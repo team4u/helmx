@@ -75,7 +75,7 @@ describe('notes-hub-widgets', () => {
     assert.equal(mods.formatSelectionQuote('line 1\nline 2'), '> line 1\n> line 2')
   })
 
-  test('NoteOutlinePopover hides below threshold, renders compact sm trigger with count badge, filters headings, supports jump & smooth scroll', async () => {
+  test('NoteOutlinePopover hides below threshold, renders a compact sm trigger, filters headings, supports jump & smooth scroll', async () => {
     await withMountedRoot(e(mods.NoteOutlinePopover, { headings: [{ id: 'only', level: 2, text: 'Only Heading', line: 1 }], locale: 'zh-CN' }), ({ host }) => assert.equal(host.innerHTML, ''))
     const headings: HeadingItem[] = [{ id: 'overview', level: 2, text: 'Overview', line: 2 }, { id: 'cache-layer', level: 3, text: 'Cache Layer', line: 8 }, { id: 'failure-modes', level: 4, text: 'Failure Modes', line: 15 }]
     const scrollBox = document.createElement('div'); const targetH3 = Object.assign(document.createElement('h3'), { textContent: 'Cache Layer' })
@@ -85,7 +85,7 @@ describe('notes-hub-widgets', () => {
     try {
       await withMountedRoot(e(mods.NoteOutlinePopover, { headings, activeHeadingId: 'overview', locale: 'zh-CN', containerRef: { current: scrollBox }, portalContainer: document.body, onSelectHeading: (i: HeadingItem) => selected.push(i) }), async ({ host }) => {
         const trigger = host.querySelector<HTMLButtonElement>('[data-notes-outline-trigger="true"]')!
-        assert.ok(trigger.textContent?.includes('大纲') && trigger.textContent?.includes('3') && trigger.querySelector('.notes-outline-count') !== null && !EMOJI_RE.test(host.textContent ?? ''))
+        assert.ok(trigger.textContent === '大纲' && trigger.getAttribute('aria-label') === '文档大纲' && !EMOJI_RE.test(host.textContent ?? ''))
         await actClick(trigger)
         assert.ok(document.body.querySelector<HTMLInputElement>('.notes-outline-popover input') !== null)
         const opts = document.body.querySelectorAll<HTMLButtonElement>('.notes-outline-item')

@@ -81,7 +81,7 @@ test('Markdown 富文本与源码大纲定位、切产物竞态/URL 回收、1Mi
   await withModal([md], buildStore([md]), 'art-outline', async () => {
     const seg = document.querySelector<HTMLElement>('.helmx-tabs-segmented.helmx-tabs-sm')!
     const trigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
-    assert.ok(seg && trigger && (seg.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && /3/.test(trigger.textContent ?? ''))
+    assert.ok(seg && trigger && (seg.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && trigger.textContent === 'Outline')
     await actClick(trigger)
     const opts = [...document.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')]
     assert.equal(opts.length, 3)

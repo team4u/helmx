@@ -312,7 +312,7 @@ describe('notes-client-vault-attachments', () => {
       await actClick([...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === 'conversation:42'))
       assert.equal(harness.logs.splitScreens.at(-1), 'conversation:42')
       assert.ok(stageHost.querySelector('.notes-doc-header-controls') === null && stageHost.querySelector('.notes-reader-body [data-notes-outline-trigger="true"]') === null)
-      assert.ok(stageHost.querySelector('.screen-header [data-notes-outline-trigger="true"] .notes-outline-count') !== null)
+      assert.equal(stageHost.querySelector('.screen-header [data-notes-outline-trigger="true"]')?.textContent, 'Outline')
 
       const backlinks = stageHost.querySelector('.notes-backlinks-section')!
       assert.ok((backlinks.textContent ?? '').includes('Mentioned by (1)') && (backlinks.textContent ?? '').includes('Linked Reference'))

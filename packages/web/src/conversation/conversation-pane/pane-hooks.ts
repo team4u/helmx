@@ -12,7 +12,7 @@ import { isConversationArchived } from '../archive-model.js'
 import type { OutlineJumpTarget } from '../ConversationOutlinePopover.js'
 import type { OutlineScrollRequest } from '../ConversationTimeline.js'
 import {
-  buildConversationOutline, countTimelineHumanTurns, resolveOutlineNodeKey, type OutlineAnchor, type OutlineNode,
+  buildConversationOutline, resolveOutlineNodeKey, type OutlineAnchor, type OutlineNode,
 } from '../outline-model.js'
 import {
   buildLiveTimelineTail, buildSettledTimelinePrefix, mergeTimelinePrefixAndTail, type TimelineItem,
@@ -95,7 +95,7 @@ const EMPTY_OUTLINE_NODES: ReadonlyArray<OutlineNode> = []
 export interface ConversationPaneOutline {
   readonly open: boolean; readonly onOpenChange: (open: boolean) => void
   readonly nodes: ReadonlyArray<OutlineNode>; readonly activeNodeKey: string | undefined
-  readonly badgeCount: number; readonly scrollRequest: OutlineScrollRequest | null
+  readonly scrollRequest: OutlineScrollRequest | null
   readonly onActiveAnchorChange: (anchor: OutlineAnchor | undefined) => void
   readonly hasEarlierHistory: boolean; readonly loadingEarlierHistory: boolean
   readonly loadEarlierHistory: () => void; readonly onSelectTarget: (target: OutlineJumpTarget) => void; readonly close: () => void
@@ -112,7 +112,6 @@ export function useConversationPaneOutline(
   const [loadingEarlierHistory, setLoadingEarlierHistory] = useState(false)
   const tickRef = useRef(0)
 
-  const badgeCount = useMemo(() => countTimelineHumanTurns(timelineItems), [timelineItems])
   const nodes = useMemo(
     () => (open ? buildConversationOutline(timelineItems, { latestAssistantTurnFailed: conversationStatus === 'error' }, t) : EMPTY_OUTLINE_NODES),
     [open, timelineItems, conversationStatus, t],
@@ -137,7 +136,7 @@ export function useConversationPaneOutline(
   const close = useStableCallback((): void => { setOpen(false); setScrollRequest(null); setActiveAnchor(undefined) })
 
   return {
-    open, onOpenChange: setOpen, nodes, activeNodeKey, badgeCount, scrollRequest, onActiveAnchorChange: setActiveAnchor,
+    open, onOpenChange: setOpen, nodes, activeNodeKey, scrollRequest, onActiveAnchorChange: setActiveAnchor,
     hasEarlierHistory, loadingEarlierHistory, loadEarlierHistory, onSelectTarget, close,
   }
 }

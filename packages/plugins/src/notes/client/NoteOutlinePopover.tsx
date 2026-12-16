@@ -4,7 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import {
-  Badge, Button, EmptyState, HelmxIcon, Popover, PopoverContent, PopoverPortal, PopoverTrigger,
+  Button, EmptyState, HelmxIcon, Popover, PopoverContent, PopoverPortal, PopoverTrigger,
   SearchBox, formatShortcutDisplay, resolveLocalizedText, useListKeyboardNav, useScreenTabHost,
 } from '@helmx/ui'
 import { usePanelShortcut, useScreenParams } from '@helmx/plugin-client'
@@ -390,11 +390,10 @@ export function NoteOutlinePopover({
           ref={triggerRef} variant="secondary" size="sm" icon="outline"
           className={['notes-outline-trigger shrink-0', open ? 'is-open' : '', className ?? ''].filter(Boolean).join(' ')}
           aria-label={t(OUTLINE_COPY.accessibilityLabel)}
-          title={locale === 'zh-CN' ? `大纲（${headings.length} 个标题，${outlineShortcut}）` : `Outline (${headings.length} headings, ${outlineShortcut})`}
+          title={locale === 'zh-CN' ? `大纲（${outlineShortcut}）` : `Outline (${outlineShortcut})`}
           data-notes-outline-trigger="true"
         >
           <span className="pane-action-label">{t(OUTLINE_COPY.triggerLabel)}</span>
-          <Badge tone="neutral" className="notes-outline-count tabular-nums">{headings.length}</Badge>
         </Button>
       </PopoverTrigger>
       <PopoverPortal container={portalContainer ?? undefined}>

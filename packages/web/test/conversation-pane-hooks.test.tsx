@@ -49,7 +49,7 @@ async function withHarness(conversation: ConversationSummary, fn: (h: { outline:
 test('useConversationPaneOutline 与 useConversationPaneActions 完整生命周期', async () => {
   await withHarness(conv(1, '旧标题'), async (h) => {
     // 1. Outline hook
-    assert.deepEqual([h.outline().open, h.outline().nodes.length, h.outline().badgeCount], [false, 0, 2])
+    assert.deepEqual([h.outline().open, h.outline().nodes.length], [false, 0])
     act(() => h.outline().onOpenChange(true))
     assert.ok(h.outline().nodes.length > 0 && h.outline().activeNodeKey === undefined)
     act(() => h.outline().onSelectTarget({ entryId: '3' }))
@@ -99,7 +99,7 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
           <PaneActionsBar
             conversation={conv(1, '原标题')} isCompacting={false} compactPending={false} actionPending={null}
             archived={false} canManageArchive={false} timelineHasItems={false}
-            outline={{ open: false, onOpenChange: noop, nodes: [], activeNodeKey: undefined, badgeCount: 0, scrollRequest: null, onActiveAnchorChange: noop, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: noop, onSelectTarget: noop, close: noop }}
+            outline={{ open: false, onOpenChange: noop, nodes: [], activeNodeKey: undefined, scrollRequest: null, onActiveAnchorChange: noop, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: noop, onSelectTarget: noop, close: noop }}
             workbench={{ tabs: [], tone: 'neutral', active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={async () => {}}
             onToggleArchive={noop} onRename={() => setRenaming(true)}

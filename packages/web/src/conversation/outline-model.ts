@@ -260,9 +260,6 @@ export function buildConversationOutline(
 export const countOutlineTurns = (nodes: ReadonlyArray<OutlineNode>): number =>
   nodes.reduce((n, node) => n + (node.kind === 'human' ? 1 : 0), 0)
 
-export const countTimelineHumanTurns = (items: ReadonlyArray<TimelineItem>): number =>
-  items.reduce((n, item) => n + (item.kind === 'human' ? 1 : 0), 0)
-
 function matchesMode(node: OutlineNode, mode: OutlineFilterMode): boolean {
   if (mode === 'all') return true
   if (mode === 'questions') return (node.kind === 'human' && node.origin === 'human') || node.kind === 'divider'
