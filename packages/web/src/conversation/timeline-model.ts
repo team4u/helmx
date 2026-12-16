@@ -1149,10 +1149,14 @@ function mergeLiveIntoTurn(
     const liveResultText = lt.result !== undefined ? (typeof lt.result === 'string' ? lt.result : contentTextOf(lt.result)) : ''
     const existing = acc.toolsByCallId.get(lt.callId)?.[0]
     if (existing) {
-      if (existing.status !== 'done' && existing.status !== 'error') existing.status = lt.status
+      const awaitingResult = existing.status !== 'done' && existing.status !== 'error'
+      if (awaitingResult) existing.status = lt.status
       if (lt.status === 'error') { existing.status = 'error'; existing.isError = true }
       if (existing.input === undefined && lt.input !== undefined) existing.input = lt.input
-      if (existing.resultText === undefined && liveResultText !== '') { existing.resultText = liveResultText; existing.artifactRef = detectArtifactRef(liveResultText) }
+      if ((awaitingResult || existing.resultText === undefined) && liveResultText !== '') {
+        existing.resultText = liveResultText
+        existing.artifactRef = detectArtifactRef(liveResultText)
+      }
       continue
     }
     const key = `tool:${lt.callId}`

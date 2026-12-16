@@ -1,5 +1,5 @@
 /** Host built-in tool expanded bodies (under Quiet Surface 26px trace rows). */
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolEditDiff } from '@helmx/protocol/browser'
 import { Badge, Button, CopyButton, HelmxIcon, KvGrid, type BadgeTone } from '@helmx/ui'
 import type { WebMessageKey } from '../i18n/catalog.js'
@@ -390,9 +390,16 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
 function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const data = useMemo(() => bashBodyData(tool), [tool])
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(tool.status === 'running')
+  const outputRef = useRef<HTMLPreElement>(null)
+  const followOutput = useRef(true)
   const failed = tool.status === 'error' || tool.isError
   const slice = data.output ? tailLines(data.output, BASH_TAIL_LINES) : undefined
+  const output = expanded ? data.output : slice?.visible
+  useLayoutEffect(() => {
+    const element = outputRef.current
+    if (element && followOutput.current && tool.status === 'running') element.scrollTop = element.scrollHeight
+  }, [output, tool.status])
   const exitTone: BadgeTone = data.timedOut || data.exitCode === null || (data.exitCode !== undefined && data.exitCode !== 0) ? 'err' : 'ok'
   return (
     <>
@@ -417,7 +424,15 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
             </div>
             {tool.status !== 'running' ? <ResultCopyGate text={data.output!} label={t('conv.bash.copyOutput')} tool={tool} resultFetch={resultFetch} /> : null}
           </div>
-          <pre tabIndex={0} className={failed ? 'code-block-pre trace-error-pre' : 'code-block-pre'}>{expanded ? data.output : slice.visible}</pre>
+          <pre
+            ref={outputRef}
+            tabIndex={0}
+            className={failed ? 'code-block-pre trace-error-pre' : 'code-block-pre'}
+            onScroll={(event) => {
+              const element = event.currentTarget
+              followOutput.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24
+            }}
+          >{output}</pre>
           <OutputFoldOrTruncFooter tool={tool} resultFetch={resultFetch} slice={slice} expanded={expanded} hiddenDirection="above" showHiddenPrefix onToggle={() => setExpanded((v) => !v)} />
         </>
       )}

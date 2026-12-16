@@ -1,4 +1,4 @@
-import { memo, useContext, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useMemo, useRef, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PaneToolbar, PopoverContent, PopoverRoot, PopoverTrigger,
@@ -24,8 +24,9 @@ import {
   type AssistantModelIdentity,
   type AssistantTurn,
   type ProcessShortcutCommand,
+  type ToolTrace,
 } from './timeline-model.js'
-import { groupTurnRenderSegments, summarizeFoldedToolPreview, summarizeTurnTouchedFiles } from './tool-execution-model.js'
+import { groupTurnRenderSegments, placeFoldedToolRows, summarizeFoldedToolPreview, summarizeTurnTouchedFiles } from './tool-execution-model.js'
 import { extractTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
 import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
 import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
@@ -55,6 +56,7 @@ export interface AssistantTurnViewProps {
    */
   modelTagVisible?: boolean
   processShortcut?: ProcessShortcutCommand
+  onInspectTool?: () => void
   onForkFromHere: (entryId: string) => Promise<void>
   onRegenerate?: () => Promise<void>
 }
@@ -209,6 +211,7 @@ function AssistantTurnContent({
   isLatestProcessTurn = false,
   modelTagVisible = true,
   processShortcut,
+  onInspectTool,
   onForkFromHere,
   onRegenerate,
 }: AssistantTurnViewProps) {
@@ -301,6 +304,32 @@ function AssistantTurnContent({
       ?? renderBlocks.findLast((block) => block.kind === 'step-group')
     : undefined, [hasLiveProgress, renderBlocks])
   const toolPreview = useMemo(() => liveGroup ? summarizeFoldedToolPreview(turn.segments) : undefined, [liveGroup, turn.segments])
+  const [inspectedTools, setInspectedTools] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set())
+  const onGroupDisclosure = useCallback((groupKey: string, open: boolean) => {
+    setExpandedGroups((previous) => {
+      if (previous.has(groupKey) === open) return previous
+      const next = new Set(previous)
+      if (open) next.add(groupKey)
+      else next.delete(groupKey)
+      return next
+    })
+  }, [])
+  const onToolInspection = useCallback((tool: ToolTrace, groupKey: string, open: boolean) => {
+    if (open) onInspectTool?.()
+    setInspectedTools((previous) => {
+      const next = new Map(previous)
+      if (open) next.set(tool.key, groupKey)
+      else next.delete(tool.key)
+      return next
+    })
+  }, [onInspectTool])
+  const previewRows = useMemo(
+    () => placeFoldedToolRows(turn.segments, liveGroup?.key, toolPreview?.tools ?? [], inspectedTools, expandedGroups),
+    [turn.segments, liveGroup, toolPreview, inspectedTools, expandedGroups],
+  )
+  const inspection = useMemo(() => ({ tools: inspectedTools, onToggle: onToolInspection, onGroupDisclosure }),
+    [inspectedTools, onToolInspection, onGroupDisclosure])
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn
 
@@ -352,7 +381,7 @@ function AssistantTurnContent({
           block.kind === 'text' ? (
             <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block.segmentIndex === lastTextSegIndex} interrupted={turn.interrupted === true && block.segmentIndex === lastTextSegIndex} />
           ) : block.kind === 'step-group' ? (
-            <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} toolPreview={block === liveGroup ? toolPreview : undefined} />
+            <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} groupKey={block.key} previewTools={previewRows.get(block.key)} hiddenRunningCount={block === liveGroup && toolPreview && toolPreview.runningCount > toolPreview.tools.length ? toolPreview.runningCount : undefined} inspection={inspection} />
           ) : block.kind === 'tool-batch' ? (
             <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
           ) : (

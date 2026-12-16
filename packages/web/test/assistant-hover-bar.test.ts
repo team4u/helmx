@@ -104,6 +104,67 @@ test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制菜
   })
 })
 
+test('折叠预览可展开命令，跨步骤更新、查看整组和回合结算保留输出', async () => {
+  const working = makeConv({ status: 'working' })
+  const user = makeUserEntry('看命令输出', { id: '1' })
+  const call = (index: number): ConversationEntry => ({
+    id: String(index === 1 ? 2 : index * 2 + 1), kind: 'pi.assistant',
+    model: [{ role: 'assistant', content: [{ type: 'toolCall', id: `cmd-${index}`, name: 'bash', arguments: { command: `echo cmd-${index}` } }] }],
+  })
+  const result = (index: number): ConversationEntry => ({
+    id: String(index === 1 ? 3 : index * 2 + 2), kind: 'pi.tool-result',
+    model: [{ role: 'toolResult', toolCallId: `cmd-${index}`, toolName: 'bash', durationMs: 250, content: [{ type: 'text', text: `finished-${index}` }] }],
+  })
+  const live = (partial: string) => ({ conversationId: 1, text: '', updatedAt: 1, tools: [
+    { callId: 'cmd-1', toolName: 'bash', status: 'running' as const, result: partial },
+  ] })
+  const entries = [user, call(1)]
+  await withMountedRoot(renderTimelineTree(working, entries, { live: live('partial output') }), async ({ host, rerender }) => {
+    const rows = () => [...host.querySelectorAll<HTMLButtonElement>('.trace-recent-tools button.helmx-timeline-row-body')]
+    const group = () => host.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
+    const first = rows()[0]!
+    await actClick(first)
+    assert.equal(group().getAttribute('aria-expanded'), 'false')
+    assert.equal(first.getAttribute('aria-expanded'), 'true')
+    assert.match(host.querySelector('.trace-recent-tools .trace-cmd-head')?.textContent ?? '', /echo cmd-1/)
+    assert.match(host.querySelector('.trace-recent-tools pre')?.textContent ?? '', /partial output/)
+    const output = host.querySelector<HTMLPreElement>('.trace-recent-tools pre')!
+    Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } })
+    await rerender(renderTimelineTree(working, entries, { live: live('partial output\nmore output') }))
+    assert.match(output.textContent ?? '', /more output/)
+    assert.equal(output.scrollTop, 500)
+    output.scrollTop = 80
+    await act(async () => { output.dispatchEvent(new Event('scroll')) })
+    await rerender(renderTimelineTree(working, entries, { live: live('partial output\nmore output\nlast output') }))
+    assert.match(output.textContent ?? '', /last output/)
+    assert.equal(output.scrollTop, 80)
+
+    const newer = [2, 3, 4].flatMap((index) => [call(index), result(index)])
+    const separated: ConversationEntry = { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '继续执行' }] }] }
+    const completed = [...entries, result(1), separated, ...newer]
+    await rerender(renderTimelineTree(working, completed, { live: { conversationId: 1, text: '汇总中', updatedAt: 2, tools: [] } }))
+    assert.equal(rows().length, 4)
+    assert.ok(rows()[0] === first)
+    assert.match(host.querySelector('.trace-recent-tools pre')?.textContent ?? '', /finished-1/)
+    await actClick(rows()[1])
+    assert.equal(host.querySelectorAll('.trace-recent-tools .trace-expanded-body').length, 2)
+
+    await actClick(group())
+    assert.match(host.querySelector('.trace-group-steps .trace-expanded-body pre')?.textContent ?? '', /finished-1/)
+    assert.equal(host.querySelectorAll('.trace-recent-tools .trace-expanded-body').length, 1)
+    await actClick(group())
+    assert.equal(rows()[0]?.getAttribute('aria-expanded'), 'true')
+
+    await rerender(renderTimelineTree({ ...working, status: 'idle' }, completed))
+    assert.equal(rows().length, 2)
+    assert.equal(host.querySelectorAll('.trace-recent-tools .trace-expanded-body').length, 2)
+    await actClick(rows()[0])
+    await actClick(rows()[0])
+    assert.ok(host.querySelector('.trace-recent-tools') === null)
+    assert.equal(group().getAttribute('aria-expanded'), 'false')
+  })
+})
+
 test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起点）与 HIG 按钮尺码对齐', async () => {
   const { observeServerEpoch, resetServerClock } = await import('../src/lib/server-clock.js')
   const now = Date.now()

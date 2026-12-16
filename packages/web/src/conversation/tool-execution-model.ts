@@ -187,6 +187,36 @@ export function summarizeFoldedToolPreview(segments: ReadonlyArray<AssistantSegm
   return { tools: tools.filter((tool) => selected.has(tool)), runningCount }
 }
 
+export function placeFoldedToolRows(
+  segments: readonly AssistantSegment[],
+  liveGroupKey: string | undefined,
+  liveTools: readonly ToolTrace[],
+  inspected: ReadonlyMap<string, string>,
+  expandedGroups: ReadonlySet<string>,
+): ReadonlyMap<string, readonly ToolTrace[]> {
+  const rows = new Map<string, ToolTrace[]>()
+  if (!inspected.size && !liveTools.length) return rows
+  const liveKeys = new Set(liveTools.map((tool) => tool.key))
+  const groups = segments.filter((segment) => segment.kind === 'step-group')
+  const groupKeys = new Set(groups.map((group) => group.key))
+  for (const group of groups) {
+    for (const step of group.steps) {
+      if (step.kind !== 'tool') continue
+      const { tool } = step
+      const pinnedTo = inspected.get(tool.key)
+      const host = pinnedTo !== undefined
+        ? expandedGroups.has(group.key) ? undefined
+          : groupKeys.has(pinnedTo) && !expandedGroups.has(pinnedTo) ? pinnedTo : group.key
+        : liveKeys.has(tool.key) ? liveGroupKey : undefined
+      if (host === undefined) continue
+      const groupRows = rows.get(host)
+      if (groupRows) groupRows.push(tool)
+      else rows.set(host, [tool])
+    }
+  }
+  return rows
+}
+
 export interface StepGroupDescription {
   readonly title: string
   readonly stepSummary: StepGroupSummary
