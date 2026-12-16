@@ -88,6 +88,8 @@ const DEFAULT_UNIT_MAX_CHARS = 4_000
 const DEFAULT_TOOL_UNIT_MAX_CHARS = 600
 const TOOL_ARGS_MAX_CHARS = 240
 const MIN_BUDGET = 200
+/** Smallest room worth clipping a final reply into. */
+const MIN_UNIT_ROOM = 80
 const HEAD_SHARE = 0.25
 const TAIL_SHARE = 0.4
 /** Room left for the few omission markers between runs so trimming never has to drop the middle run in normal cases. */
@@ -476,28 +478,48 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
   // Never below one full capped tool unit, so a block with verification evidence keeps its most recent result.
   const toolAllowance = Math.max(toolCap + 64, Math.floor(budget * BLOCK_TOOL_SHARE))
   const selected = new Set<number>()
+  /** Only the latest user constraint is untouchable; everything else yields to the budget. */
   const keep = new Set<number>()
   let used = 0
+  const clipUnitTo = (u: ConversationEvidenceUnit, room: number): void => {
+    u.text = clipMeasured(u.text, Math.max(1, room - cost(u) + measure(u.text)), measure, 0.6).text
+    u.truncated = true
+  }
   const latest = blocks[blocks.length - 1]
   if (latest !== undefined) {
-    const plan = planBlock(latest, toolAllowance, cost)
-    if (plan.cost <= Math.floor(limit * TAIL_SHARE)) {
-      for (const idx of plan.indices) selected.add(idx)
-      used = plan.cost
-    } else {
-      // Force the latest dialogue in (tools dropped); clip the latest unit so the block fits the whole budget.
-      const lastDialogue = latest.dialogue[latest.dialogue.length - 1]
-      for (const u of latest.dialogue) selected.add(u.index)
-      used = latest.dialogue.reduce((sum, u) => sum + cost(u), 0)
-      const leading = lastDialogue !== undefined ? measure(gapMarkerText(lastDialogue.index)) + 2 : 0
-      if (lastDialogue !== undefined && used + leading > limit) {
-        const others = used - cost(lastDialogue)
-        lastDialogue.text = clipMeasured(lastDialogue.text, Math.max(1, limit - others - leading - cost(lastDialogue) + measure(lastDialogue.text)), measure, 0.6).text
-        lastDialogue.truncated = true
-        used = others + cost(lastDialogue)
-      }
+    // Latest block, tail-first: the latest user unit is reserved (at most half the limit, clipped beyond that),
+    // then units from the end while they fit — tools within the per-turn allowance, dialogue within the limit,
+    // a real final reply is clipped into the remaining room, an interim announcement that does not fit stops the walk.
+    const blockUnits = [...latest.dialogue, ...latest.tools].sort((a, b) => a.index - b.index)
+    const latestUser = [...latest.dialogue].reverse().find((u) => u.role === 'user')
+    if (latestUser !== undefined) {
+      if (cost(latestUser) > Math.floor(limit / 2)) clipUnitTo(latestUser, Math.floor(limit / 2))
+      selected.add(latestUser.index)
+      keep.add(latestUser.index)
+      used = cost(latestUser)
     }
-    for (const u of latest.dialogue) keep.add(u.index)
+    const finalReply = [...latest.dialogue].reverse().find((u) => u.role === 'assistant' && u.interim !== true && u.failed !== true)
+    let toolUsed = 0
+    for (let i = blockUnits.length - 1; i >= 0; i -= 1) {
+      const u = blockUnits[i]!
+      if (selected.has(u.index)) continue
+      const c = cost(u)
+      if (u.role === 'tool') {
+        if (toolUsed + c <= toolAllowance && used + c <= limit) { selected.add(u.index); toolUsed += c; used += c }
+        continue
+      }
+      if (used + c <= limit) { selected.add(u.index); used += c; continue }
+      if (u === finalReply && limit - used >= MIN_UNIT_ROOM) { clipUnitTo(u, limit - used); selected.add(u.index); used += cost(u) }
+      break
+    }
+    // A window that holds nothing but tool results must still yield its latest unit.
+    if (selected.size === 0 && blockUnits.length > 0) {
+      const lastUnit = blockUnits[blockUnits.length - 1]!
+      if (cost(lastUnit) > limit) clipUnitTo(lastUnit, limit)
+      selected.add(lastUnit.index)
+      keep.add(lastUnit.index)
+      used = cost(lastUnit)
+    }
   }
   const takeBlock = (block: EvidenceBlock, ceiling: number): boolean => {
     if (block === latest) return false

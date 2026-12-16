@@ -185,7 +185,9 @@ export function prepareConversationTranscriptForCapture(
     ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
     includeToolEvidence: true,
   })
-  if (selection.totalUnits === 0) return { transcript: '', turnCount: 0, evidenceEntryIds: [], materialNotes: [] }
+  // An empty selection with extracted units is never produced by the selector (it forces the latest unit), but a
+  // consumer must still get an honest "nothing kept" instead of a crash.
+  if (selection.totalUnits === 0 || selection.units.length === 0) return { transcript: '', turnCount: 0, evidenceEntryIds: [], materialNotes: [] }
   const lastEntryId = [...selection.units].reverse().find((u) => u.entryId !== undefined)?.entryId
   return {
     transcript: renderEvidenceTranscript(selection),

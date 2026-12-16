@@ -282,13 +282,44 @@ test('latest user constraint wins over tool floods; tiny budgets keep the latest
     { id: '1', kind: 'helmx.input', data: { text: `OLD_INPUT_HEAD ${'o'.repeat(1_000)}` } },
     { id: '2', kind: 'helmx.input', data: { text: `NEW_INPUT_HEAD ${'n'.repeat(1_000)}` } },
   ]
-  for (const entries of [twoLong, [twoLong[0]!, { id: '2', kind: 'helmx.input', data: { text: 'short old' } }, twoLong[1]!]]) {
-    const tiny = prepareConversationTranscriptForCapture(entries, { maxChars: 200 })
-    assert.ok(tiny.transcript.length <= 200, `rendered ${tiny.transcript.length} > 200`)
-    assert.ok(tiny.transcript.includes('NEW_INPUT_HEAD') && !tiny.transcript.includes('OLD_INPUT_HEAD') && !tiny.transcript.includes('short old'), 'the latest input wins')
-    const tinySel = selectConversationEvidence({ entries, redact: (t) => t, maxChars: 200 })
-    assert.ok(tinySel.units.length === 1 && tinySel.units[0]!.truncated === true && tinySel.chars <= 200)
+  const tiny = prepareConversationTranscriptForCapture(twoLong, { maxChars: 200 })
+  assert.ok(tiny.transcript.length <= 200 && tiny.transcript.includes('NEW_INPUT_HEAD') && !tiny.transcript.includes('OLD_INPUT_HEAD'), `rendered ${tiny.transcript.length}: the latest long input wins over the old one`)
+  const tinySel = selectConversationEvidence({ entries: twoLong, redact: (t) => t, maxChars: 200 })
+  assert.ok(tinySel.units.length === 1 && tinySel.units[0]!.truncated === true && tinySel.chars <= 200)
+  const mixed = prepareConversationTranscriptForCapture([twoLong[0]!, { id: '2', kind: 'helmx.input', data: { text: 'short old' } }, twoLong[1]!], { maxChars: 200 })
+  assert.ok(mixed.transcript.length <= 200 && mixed.transcript.includes('NEW_INPUT_HEAD') && !mixed.transcript.includes('OLD_INPUT_HEAD'), 'a short older input may share a tiny budget, the latest input is never dropped')
+  // #52: a window holding only a tool result must still produce a usable (clipped) unit instead of an empty selection.
+  const toolOnly: ConversationEntry[] = [
+    { id: '5', kind: 'pi.reset' },
+    { id: '6', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 's', name: 'bash', arguments: { command: 'late' } }] }] },
+    { id: '7', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 's', toolName: 'bash', isError: false, content: 'x'.repeat(100) }] },
+  ]
+  const toolOnlySel = selectConversationEvidence({ entries: toolOnly, redact: (t) => t, includeToolEvidence: true, maxChars: 200 })
+  assert.ok(toolOnlySel.totalUnits === 1 && toolOnlySel.units.length === 1 && toolOnlySel.chars <= 200 && toolOnlySel.units[0]!.truncated === true)
+  const toolOnlyPrepared = prepareConversationTranscriptForCapture(toolOnly, { maxChars: 200 })
+  assert.ok(toolOnlyPrepared.transcript.length <= 200 && toolOnlyPrepared.turnCount === 1 && toolOnlyPrepared.transcript.includes('entry 7'))
+  assert.deepEqual(prepareConversationTranscriptForCapture([], { maxChars: 200 }), { transcript: '', turnCount: 0, evidenceEntryIds: [], materialNotes: [] })
+
+  // #52: the latest block's dialogue is not pinned — 15 final replies of 4,310 chars after one input (as `continue`
+  // without new input produces) must fit the budget by keeping the end of the block, and a short turn with interim
+  // announcements at 200 must fit too.
+  const continued: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'continue please' } }]
+  for (let i = 1; i <= 15; i += 1) continued.push({ id: String(i + 1), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `final reply ${i} ${'r'.repeat(4_290)}` }] }] })
+  for (const budget of [48_000, 6_000]) {
+    const continuedRendered = prepareConversationTranscriptForCapture(continued, { maxChars: budget }).transcript
+    assert.ok(continuedRendered.length <= budget, `${continuedRendered.length} > ${budget}`)
+    assert.ok(continuedRendered.includes('continue please') && continuedRendered.includes('final reply 15') && continuedRendered.includes('message(s) omitted'), 'latest input + final reply survive, the rest is an explicit omission (unit caps shrink with the budget)')
+    assert.equal(continuedRendered.includes('final reply 1 '), false, 'the over-budget head of the latest block is dropped')
   }
+
+  const shortTurn: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'do it' } }]
+  let sid = 2
+  for (let i = 1; i <= 3; i += 1) {
+    shortTurn.push({ id: String(sid++), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: `announcement ${i} ${'a'.repeat(180)}` }, { type: 'toolCall', id: `st${i}`, name: 'bash', arguments: { command: `c${i}` } }] }] })
+    shortTurn.push({ id: String(sid++), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `st${i}`, toolName: 'bash', isError: false, content: 'ok' }] })
+  }
+  const shortRendered = prepareConversationTranscriptForCapture(shortTurn, { maxChars: 200 }).transcript
+  assert.ok(shortRendered.length <= 200 && shortRendered.includes('do it'), `short interim turn rendered ${shortRendered.length}`)
 
   // Abandoned calls: the run closed with a final reply, so the open call is neither pending nor citable; a late
   // result renders as its own unit instead of merging into the abandoned call.
