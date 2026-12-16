@@ -579,34 +579,41 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
     assert.ok(document.activeElement === navToggle)
   })
-  test('mobile New shares the new-topic commit: keeps the resolved node/cwd and offers the way back to a draft left under another directory', async () => {
+  test('mobile New shares the new-topic commit: keeps the resolved node/cwd and each notice leads back to the draft just displaced (three directories)', async () => {
     setMobileViewport(390, 844, true)
-    const review1 = makeConversation({ id: 1, title: 'Review one', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-1', createdAt: 1000, updatedAt: 1000 })
-    const review2 = makeConversation({ id: 2, title: 'Review two', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-2', createdAt: 2000, updatedAt: 2000 })
+    const review = (id: number): ReturnType<typeof makeConversation> =>
+      makeConversation({ id, title: `Review ${id}`, profileId: 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}`, createdAt: id * 1000, updatedAt: id * 1000 })
     await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-nav-new"]') !== null, {
-      profiles: [{ id: 'coder', name: 'Coder' }], conversations: [review1, review2],
+      profiles: [{ id: 'coder', name: 'Coder' }], conversations: [review(1), review(2), review(3)],
     })
     const host = harness.getHost()!
     const newBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
-    const review1Key = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-1' })
-    const review2Key = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-2' })
+    const draftKey = (id: number) => standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}` })
+    const standbyHash = (id: number) => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent(`/srv/review-${id}`))
+    const toastMentioning = (cwd: string): HTMLElement | null =>
+      [...host.querySelectorAll<HTMLElement>('.toast-item')].find((el) => (el.querySelector('.toast-body')?.textContent ?? '').includes(cwd)) ?? null
 
-    // 从 /srv/review-1 新建：待命页继承当前会话的节点与目录，并在该坐标留下未发送草稿。
+    // /srv/review-1 新建：待命页继承当前会话的节点与目录，并留下草稿 A。
     await actClick(newBtn())
-    await waitForCondition(() => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent('/srv/review-1')))
-    updateStandbyDraft(review1Key, { text: 'unsent review-1 draft' })
-
-    // 同角色另一目录：新话题保持 /srv/review-2，草稿留在原处并给出可回跳的提示，而不是被静默顶掉。
+    await waitForCondition(() => standbyHash(1))
+    updateStandbyDraft(draftKey(1), { text: 'draft A' })
+    // 同角色 /srv/review-2：新话题保持 review-2，A 留在原处并得到指向 review-1 的提示；这里写下草稿 B。
     await navHash('#/c/2')
     await waitForCondition(() => window.location.hash.startsWith('#/c/2') && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
     await actClick(newBtn())
-    await waitForCondition(() => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent('/srv/review-2')))
-    assert.deepEqual([getStandbyDraft(review1Key).text, getStandbyDraft(review2Key).text], ['unsent review-1 draft', ''])
-    await waitForCondition(() => host.querySelector('.toast-item .toast-custom-action-btn') !== null)
-    const toast = host.querySelector<HTMLElement>('.toast-item')!
-    assert.ok((toast.querySelector('.toast-title')?.textContent ?? '').includes('Unsent draft on the previous standby page') && (toast.querySelector('.toast-body')?.textContent ?? '').includes('coder still has an unsent draft on the standby page for gpu · /srv/review-1'))
-    await actClick(toast.querySelector<HTMLElement>('.toast-custom-action-btn')!)
-    await waitForCondition(() => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent('/srv/review-1')))
-    assert.equal(getStandbyDraft(review1Key).text, 'unsent review-1 draft')
+    await waitForCondition(() => standbyHash(2) && toastMentioning('/srv/review-1') !== null)
+    assert.equal(getStandbyDraft(draftKey(1)).text, 'draft A')
+    updateStandbyDraft(draftKey(2), { text: 'draft B' })
+    // 第三个目录：刚被换出的是 B，提示必须指向 review-2（而不是更早的 A），并能回到 B 的坐标。
+    await navHash('#/c/3')
+    await waitForCondition(() => window.location.hash.startsWith('#/c/3') && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
+    await actClick(newBtn())
+    await waitForCondition(() => standbyHash(3) && toastMentioning('/srv/review-2') !== null)
+    const latest = toastMentioning('/srv/review-2')!
+    assert.ok((latest.querySelector('.toast-title')?.textContent ?? '').includes('Unsent draft on the previous standby page') && (latest.querySelector('.toast-body')?.textContent ?? '').includes('coder still has an unsent draft on the standby page for gpu · /srv/review-2'))
+    assert.deepEqual([getStandbyDraft(draftKey(1)).text, getStandbyDraft(draftKey(2)).text, getStandbyDraft(draftKey(3)).text], ['draft A', 'draft B', ''])
+    await actClick(latest.querySelector<HTMLElement>('.toast-custom-action-btn')!)
+    await waitForCondition(() => standbyHash(2))
+    assert.equal(getStandbyDraft(draftKey(2)).text, 'draft B')
   })
 })
