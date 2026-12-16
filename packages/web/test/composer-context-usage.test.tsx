@@ -1,5 +1,5 @@
 /**
- * DOM regression for Composer status row (`COMPOSER_STATUS_SLOT` & `.composer-duration-status`),
+ * DOM regression for Composer status row (`COMPOSER_STATUS_SLOT`),
  * slot layout, CSS stacking, standby/toolbar/menu slots, `/plan` command, and horizontal overflow scrolling.
  */
 import './helpers/register-happy-dom.js'
@@ -15,7 +15,7 @@ import { readComposerText, typeComposerText, waitForComposerEditor } from './hel
 import { applySnapshot, emptyLiveState, mergeConversationDetail } from '../src/lib/live-state.js'
 import { actClick, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makeConversation, makePlugin, makeSnapshot, makeTestStore } from './helpers/fixtures.js'
+import { makeAsk, makeConversation, makePlugin, makeSnapshot, makeTestStore } from './helpers/fixtures.js'
 import { readHostStyles } from './helpers/host-styles.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 
@@ -104,7 +104,7 @@ test('status slot: restart contextUsage merge, ComposerScopeProps order, zero-no
   })
 })
 
-test('CSS stacking (z-index 80/120/1002), status single-line layout/empty-collapse, and duration stopwatch', async () => {
+test('CSS stacking (z-index 80/120/1002), status single-line layout/empty-collapse, and no duplicate waiting timer', async () => {
   await withStyle(readHostStyles(), () => {
     const nodes: HTMLElement[] = []
     try {
@@ -121,27 +121,21 @@ test('CSS stacking (z-index 80/120/1002), status single-line layout/empty-collap
     } finally { nodes.forEach((n) => n.remove()) }
   })
 
-  // Duration pure helpers
-  const { conversationDurationLabel, conversationDurationNeedsLiveClock } = await import('../src/conversation/conversation-duration-model.js')
-  const { createWebTranslator } = await import('../src/i18n/catalog.js')
+  // Live-clock gate (the waiting stopwatch itself is rendered by AssistantTurn, never duplicated in the composer)
+  const { conversationDurationNeedsLiveClock } = await import('../src/conversation/conversation-duration-model.js')
   const { resetServerClock } = await import('../src/lib/server-clock.js')
-  const [tZh, tEn, createdAt] = [createWebTranslator('zh-CN'), createWebTranslator('en'), new Date(2026, 10, 10, 14, 0, 0).getTime()]
+  const createdAt = new Date(2026, 10, 10, 14, 0, 0).getTime()
   const now = createdAt + 120_000
   const blk = { status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 15_400 } as const
   assert.deepEqual([
     conversationDurationNeedsLiveClock({ status: 'idle', runDurationMs: 0 }),
-    conversationDurationLabel({ status: 'idle', runDurationMs: 0 }, now, tZh),
-    conversationDurationLabel({ status: 'done', runDurationMs: 125_000, completionSeq: 3, createdAt, updatedAt: createdAt + 300_000 }, now, tEn),
     conversationDurationNeedsLiveClock({ status: 'working', runDurationMs: 0, runStartedAt: now - 12_300 }),
-    conversationDurationLabel({ status: 'working', runDurationMs: 60_000, runStartedAt: now - 12_300, completionSeq: 1, createdAt, updatedAt: now }, now, tZh),
-    conversationDurationLabel({ ...blk, runDurationMs: 0 }, now, tZh),
-    conversationDurationLabel({ ...blk, runDurationMs: 65_000, runStartedAt: now - 15_400, completionSeq: 2, createdAt, updatedAt: now }, now, tZh),
-    conversationDurationLabel({ ...blk }, now, tEn),
     conversationDurationNeedsLiveClock({ ...blk }),
-    conversationDurationLabel({ status: 'blocked', pendingAskCount: 1 }, now, tZh),
-  ], [false, null, null, true, null, '等待审批 15s', '等待审批 15s', 'Waiting 15s', true, null])
+    conversationDurationNeedsLiveClock({ status: 'blocked', pendingAskCount: 1 }),
+    conversationDurationNeedsLiveClock({ status: 'done', runDurationMs: 125_000, completionSeq: 3, createdAt, updatedAt: createdAt + 300_000 }),
+  ], [false, true, true, false, false])
 
-  // Single-line layout, empty collapse, and blocked warn stopwatch DOM
+  // Single-line layout, empty collapse, and no waiting timer in the composer while an approval is pending
   seedPluginClientModule('builtin:empty-status', 'index.tsx', { EmptyStatusProbe: () => null })
   seedPluginClientModule('builtin:demo-scroll', 'index.tsx', { DemoStatusProbe: () => e('span', { className: 'demo-status-probe' }, '120 t/s') })
   resetServerClock()
@@ -156,10 +150,10 @@ test('CSS stacking (z-index 80/120/1002), status single-line layout/empty-collap
       await rerender(composerEl(makeTestStore({ locale: 'zh-CN', conversations: [done] }), done))
       assert.ok(q('.composer-duration-status', host) === null)
 
+      // Pending approval: the status row carries no second "waiting" timer (AssistantTurn owns that stopwatch) and stays collapsed.
       const blocked = conv(undefined, { status: 'blocked', pendingAskCount: 1, pendingAskSince: Date.now() - 10_400, runDurationMs: 30_000 })
-      await rerender(composerEl(makeTestStore({ locale: 'zh-CN', conversations: [blocked] }), blocked))
-      const dur = q('.composer-duration-status', host)!
-      assert.deepEqual([getComputedStyle(q('.composer-status-row', host)!).display, getComputedStyle(dur).order, dur.textContent, q('button', dur), getComputedStyle(dur).color], ['flex', '-1', '等待审批 10s', null, 'rgb(21, 22, 23)'])
+      await rerender(composerEl(makeTestStore({ locale: 'zh-CN', conversations: [blocked], pendingAsks: [makeAsk({ id: 'ask-1', conversationId: 1 })] }), blocked))
+      assert.deepEqual([q('.composer-duration-status', host), getComputedStyle(q('.composer-status-row', host)!).display, q('.ask-dock', host) !== null, host.textContent?.includes('等待审批')], [null, 'none', true, false])
 
       await rerender(composerEl(makeTestStore({ conversations: [populated], plugins: [seededPlugin('builtin:demo-scroll')], uiContributions: [slotContrib('builtin:demo-scroll', COMPOSER_STATUS_SLOT, 'DemoStatusProbe', 'demo-scroll')] }), populated))
       const rs = getComputedStyle(q('.composer-status-row', host)!)

@@ -17,7 +17,7 @@ import {
   type AskCardKeyboardBridge,
   type AskKeyEvent,
   type AskKeyboardChoiceTarget,
-} from '../src/conversation/ask-dock/ask-dock-keyboard-model.js'
+} from '../src/conversation/ask-dock-model.js'
 
 type Mods = { shift?: boolean; alt?: boolean; ctrl?: boolean; meta?: boolean }
 const keyEvent = (key: string, m: Mods = {}): AskKeyEvent =>

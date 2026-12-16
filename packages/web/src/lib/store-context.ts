@@ -28,7 +28,7 @@ const EMPTY_ACTIONS_LIST: ActionManifest[] = []
 const EMPTY_PLUGIN_DOCS_SUBSET: Readonly<Record<string, unknown>> = Object.freeze({})
 const EMPTY_LOAD_ERRORS_SUBSET: Readonly<Record<string, string>> = Object.freeze({})
 
-function useHelmxSelector<T>(selector: (state: HelmxZustandState) => T, fallback?: () => T): T {
+export function useHelmxSelector<T>(selector: (state: HelmxZustandState) => T, fallback?: () => T): T {
   const external = useContext(HelmxExternalStoreContext)
   const store = (external ? external.zustand : INERT_STORE) as StoreApi<HelmxZustandState | typeof UNSET>
   const value = useStore(store, (state) => (state === UNSET ? UNSET : selector(state)))

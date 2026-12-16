@@ -15,7 +15,7 @@ import {
   ComposerCommandContext,
   PluginSlot,
   createComposerCommandRegistry,
-  useSharedNowMs,
+  useHostModels,
   type ModelPickerNextTurnMode,
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -31,9 +31,9 @@ import {
   useProfilesSlice,
   useStoreActions,
 } from '../lib/store-context.js'
-import { useHideKeyboardHints } from '../lib/use-media-query.js'
-import { formatModShortcut } from '../shell/shortcuts-model.js'
+import { useHideKeyboardHints, useMediaQuery } from '../lib/use-media-query.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
+import { useAskDockPendingKey } from './ask-dock-model.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem, type ComposerUploadTaskItem } from './ComposerInputShell.js'
@@ -44,19 +44,24 @@ import { TemplateSlotComposer, type TemplateSlotComposerHandle } from './Templat
 import {
   busyEnterMode,
   canConfigureSessionEnv,
+  COMPOSER_COLLAPSE_MEDIA_QUERY,
   getComposerPlaceholder,
   normalizeNextTurnOverride,
+  resolveComposerCollapsed,
+  resolveComposerEnvTelemetry,
+  resolveConversationDefaultEnv,
   sameNextTurnOverride,
   type NextTurnModelOverride,
 } from './composer-model.js'
 import { useComposerSend, type ComposerPrefill } from './composer-send.js'
 import { useComposerArtifactDrop, useComposerShellWiring } from './composer-shell-props.js'
-import { conversationDurationLabel, conversationDurationNeedsLiveClock } from './conversation-duration-model.js'
 import {
   buildMergedInputHistory,
   conversationDraftScopeKey,
   flushPendingComposerInserts,
+  focusComposerInput,
   registerComposerInsertTarget,
+  resolveStandbyModelDefaultEnv,
   useComposerController,
   useComposerInputHistory,
   useFocusComposerShortcut,
@@ -77,11 +82,14 @@ export interface ComposerProps {
   staged?: boolean
 }
 
-function ConversationDurationStatus({ conversation }: { conversation: ConversationSummary }) {
-  const { t } = useWebLocale()
-  const nowMs = useSharedNowMs(conversationDurationNeedsLiveClock(conversation))
-  const label = conversationDurationLabel(conversation, nowMs, t)
-  return label === null ? null : <span className="composer-duration-status"><span className="mono tabular-nums">{label}</span></span>
+/** Portalled composer surfaces (Radix popovers/menus) are React children of the shell but not DOM descendants. */
+const COMPOSER_PORTALLED_SURFACE_SELECTOR = '.composer-popover, .composer-model-popover, .composer-history-popover, .composer-plus-menu, .composer-busy-dropdown-content, [data-composer-keyboard-scope="true"]'
+/** Focus inside the input box (or its portalled popovers) counts as "composing"; focus in the ask cards above it does not. */
+function isComposerInputFocused(wrapper: HTMLElement): boolean {
+  const box = wrapper.querySelector('.composer-box')
+  const active = wrapper.ownerDocument.activeElement
+  if (box === null || active === null) return false
+  return box.contains(active) || active.closest(COMPOSER_PORTALLED_SURFACE_SELECTOR) !== null
 }
 
 export const Composer = memo(function Composer({
@@ -99,6 +107,7 @@ export const Composer = memo(function Composer({
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
+  const hostModels = useHostModels()
   const { t } = useWebLocale()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
@@ -340,15 +349,62 @@ export const Composer = memo(function Composer({
     [sendState.uploadTasks, sendState.retryUpload, sendState.dismissUpload],
   )
 
+  // Read-only environment telemetry: only deviations from the profile/model default, offline nodes and worktree checkouts.
   const envNodeId = conversation.nodeId || 'local'
   const envNodeInfo = useMemo(() => nodes.find((n) => n.id === envNodeId), [nodes, envNodeId])
   const envNodeLabel = envNodeId === 'local' ? t('shell.overview.localNode') : envNodeId
   const envNodeHostname = envNodeInfo?.hostname?.trim() || ''
   const envNodeTooltip = envNodeHostname && envNodeHostname !== envNodeLabel && envNodeHostname !== envNodeId ? `${envNodeLabel} (${envNodeHostname})` : envNodeLabel
-  const envNodeOffline = envNodeInfo !== undefined && !envNodeInfo.online
+  const envTelemetry = useMemo(() => {
+    const modelDefaultEnv = resolveStandbyModelDefaultEnv(conversation.effectiveModelRef || conversation.model, hostModels)
+    const defaultEnv = resolveConversationDefaultEnv({
+      profileNodeId: conversationProfile?.nodeId, profileCwd: conversationProfile?.cwd,
+      modelNodeId: modelDefaultEnv?.nodeId, modelCwd: modelDefaultEnv?.cwd,
+    })
+    return resolveComposerEnvTelemetry({ nodeId: envNodeId, cwd: conversation.cwd, defaultEnv, nodeOnline: envNodeInfo?.online })
+  }, [conversation.effectiveModelRef, conversation.model, conversation.cwd, conversationProfile, hostModels, envNodeId, envNodeInfo])
+  const envTooltip = t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeTooltip, cwd: conversation.cwd || t('composer.env.notSet') })
+
+  // Short-screen idle collapse: folds to one row while this conversation's dock shows pending cards.
+  const dockPendingKey = useAskDockPendingKey(conversation.id)
+  const shortViewport = useMediaQuery(COMPOSER_COLLAPSE_MEDIA_QUERY)
+  const collapseRelevant = shortViewport && dockPendingKey !== ''
+  const collapseRelevantRef = useRef(collapseRelevant)
+  collapseRelevantRef.current = collapseRelevant
+  const collapseRef = useRef<HTMLDivElement | null>(null)
+  // Focus is read from the DOM at render time so a pending card that arrives mid-typing never folds the composer under the caret;
+  // the tick only re-renders on focus changes (portalled popovers count as "inside", ask cards do not).
+  const [, bumpFocusTick] = useState(0)
+  const composerFocused = collapseRelevant && collapseRef.current !== null && isComposerInputFocused(collapseRef.current)
+  const composerCollapsed = resolveComposerCollapsed({
+    shortViewport,
+    hasPendingAsks: dockPendingKey !== '',
+    focused: composerFocused,
+    draftEmpty: sendState.text === '' && sendState.attachments.length === 0 && sendState.references.length === 0 && sendState.uploadTasks.length === 0,
+    stateful: sendState.editingEntryId !== null || sendState.runningCommand !== null || sendState.recoverableDraft !== null || sendState.savedSessionDraft !== null
+      || sendState.templateSession !== undefined || sendState.envBlocker.blocked,
+  })
+  const collapsedRef = useRef(composerCollapsed)
+  collapsedRef.current = composerCollapsed
 
   return (
     <ComposerCommandContext.Provider value={commandRegistry}>
+      <div
+        ref={collapseRef}
+        className="composer-collapse"
+        data-collapsed={composerCollapsed ? 'true' : undefined}
+        onFocus={() => { if (collapseRelevantRef.current) bumpFocusTick((n) => n + 1) }}
+        onBlur={() => { if (collapseRelevantRef.current) bumpFocusTick((n) => n + 1) }}
+        onPointerDown={(e) => {
+          // Tapping the folded input row (the textarea line only) opens the full composer, suppressing the default focus change
+          // so the caret lands in the textarea. Everything else keeps its native pointer behaviour: the `+` and send controls,
+          // and the ask cards / environment / plugin trays above the box (their inputs and tabs must not lose focus).
+          if (collapsedRef.current && e.target instanceof Element && e.target.closest('.composer-box') !== null && e.target.closest('.composer-toolbar') === null) {
+            e.preventDefault()
+            focusComposerInput(textareaRef)
+          }
+        }}
+      >
       <ComposerInputShell
         {...wiring.shellProps}
         attachments={attachmentItems}
@@ -360,19 +416,23 @@ export const Composer = memo(function Composer({
               <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
-              ) : (envNodeLabel || conversation.cwd || (working && !hideKeyboardHints)) ? (
-                <div className="composer-env-telemetry-row" title={t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeTooltip, cwd: conversation.cwd || t('composer.env.notSet') })}>
-                  {(envNodeLabel || conversation.cwd) ? (
-                    <span className="composer-env-telemetry">
-                      <span className="composer-env-telemetry-node">
+              ) : envTelemetry.visible ? (
+                <div className="composer-env-telemetry-row" title={envTooltip} data-worktree={envTelemetry.worktree ? 'true' : undefined}>
+                  <span className="composer-env-telemetry">
+                    {envTelemetry.showNode ? (
+                      <span className="composer-env-telemetry-node" title={envNodeTooltip}>
                         <HelmxIcon name="server" size={11} />
                         <span>{envNodeLabel}</span>
-                        {envNodeOffline ? <Badge tone="warn">{t('composer.env.nodeOfflineTag')}</Badge> : null}
+                        {envTelemetry.offline ? <Badge tone="warn">{t('composer.env.nodeOfflineTag')}</Badge> : null}
                       </span>
-                      {conversation.cwd ? <span className="composer-env-telemetry-cwd mono"><HelmxIcon name="folder" size={11} /><span>{conversation.cwd}</span></span> : null}
-                    </span>
-                  ) : null}
-                  {working && !hideKeyboardHints ? <span className="composer-mode-badge">{t('composer.mode.busySummary', { modEnter: formatModShortcut('Enter') })}</span> : null}
+                    ) : null}
+                    {envTelemetry.showCwd ? (
+                      <span className="composer-env-telemetry-cwd mono" title={envTelemetry.nonDefaultCwd ? t('composer.env.nonDefaultCwdTitle', { defaultCwd: envTelemetry.defaultCwd ?? '' }) : conversation.cwd}>
+                        <HelmxIcon name="folder" size={11} /><span>{conversation.cwd}</span>
+                      </span>
+                    ) : null}
+                    {envTelemetry.worktree ? <Badge tone="neutral">{t('composer.env.worktreeTag')}</Badge> : null}
+                  </span>
                 </div>
               ) : null}
             </>
@@ -436,28 +496,26 @@ export const Composer = memo(function Composer({
           history: { items: mergedInputHistory, disabled: sendState.sending || sendState.templateSession !== undefined, onSelect: sendState.applyHistoryRecall },
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
-            <ComposerSendControls
-              working={working}
-              editingEntryId={sendState.editingEntryId}
-              sending={sendState.sending}
-              uploading={sendState.uploading}
-              commandRunning={sendState.runningCommand !== null}
-              envBlocker={sendState.envBlocker}
-              text={sendState.text}
-              hasAttachments={sendState.attachments.length > 0}
-              hasReferences={sendState.references.length > 0}
-              send={sendWithTemplateValidation}
-              abortTurn={abortTurn}
-            />
+            <span className="composer-send-controls" onMouseDown={(e) => { if (collapsedRef.current) e.preventDefault() }}>
+              <ComposerSendControls
+                working={working}
+                editingEntryId={sendState.editingEntryId}
+                sending={sendState.sending}
+                uploading={sendState.uploading}
+                commandRunning={sendState.runningCommand !== null}
+                envBlocker={sendState.envBlocker}
+                text={sendState.text}
+                hasAttachments={sendState.attachments.length > 0}
+                hasReferences={sendState.references.length > 0}
+                send={sendWithTemplateValidation}
+                abortTurn={abortTurn}
+              />
+            </span>
           ),
-          statusRow: (
-            <>
-              <ConversationDurationStatus conversation={conversation} />
-              <PluginSlot {...slotBase} name={COMPOSER_STATUS_SLOT} className="composer-status-slot" slotProps={composerSlotProps} />
-            </>
-          ),
+          statusRow: <PluginSlot {...slotBase} name={COMPOSER_STATUS_SLOT} className="composer-status-slot" slotProps={composerSlotProps} />,
         }}
       />
+      </div>
     </ComposerCommandContext.Provider>
   )
 })

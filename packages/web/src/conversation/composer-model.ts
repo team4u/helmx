@@ -167,6 +167,85 @@ export function envDraftError(draft: EnvDraft, t: WebMessageTranslator): string 
   return null
 }
 
+// ── Read-only environment telemetry (after the first message locks the env) ──
+// The conversation top bar already shows "profile · cwd-tail" / "@node:cwd-tail", so the composer only repeats
+// what that subtitle cannot say: a node or directory that deviates from the profile/model default, an offline
+// node, or a managed worktree checkout. Local + default + online stays silent.
+
+export interface ConversationDefaultEnv { nodeId: string; cwd?: string }
+export interface ConversationDefaultEnvInput {
+  profileNodeId?: string; profileCwd?: string
+  /** Model catalog default (`defaultNodeId` / `defaultCwd` of the effective model or tier), which overrides the profile. */
+  modelNodeId?: string; modelCwd?: string
+}
+
+/** Same precedence as the standby page: model default > profile pinned node/cwd > local node with unknown cwd. */
+export function resolveConversationDefaultEnv(input: ConversationDefaultEnvInput): ConversationDefaultEnv {
+  const profileNodeId = input.profileNodeId?.trim() || 'local'
+  const nodeId = input.modelNodeId?.trim() || profileNodeId
+  const profileCwd = input.profileCwd?.trim() || undefined
+  const modelCwd = input.modelCwd?.trim() || undefined
+  const cwd = modelCwd ?? (nodeId === profileNodeId ? profileCwd : undefined)
+  return { nodeId, ...(cwd !== undefined ? { cwd } : {}) }
+}
+
+/** Helmx-managed `<repo>/.helmx-worktrees/<name>` and the documented manual `<repo>-worktrees/<name>` fallback. */
+const WORKTREE_CWD_PATTERN = /(?:^|[\\/])\.helmx-worktrees[\\/]|(?:^|[\\/])[^\\/]+-worktrees[\\/]/
+export const isWorktreeCwd = (cwd: string): boolean => WORKTREE_CWD_PATTERN.test(cwd)
+
+const normalizeCwd = (cwd: string): string => {
+  const trimmed = cwd.trim()
+  if (trimmed === '') return ''
+  const stripped = trimmed.replace(/[\\/]$/, '')
+  return stripped === '' ? trimmed : stripped
+}
+
+export interface ComposerEnvTelemetryInput { nodeId: string; cwd: string; defaultEnv: ConversationDefaultEnv; nodeOnline?: boolean }
+export interface ComposerEnvTelemetry {
+  /** Any reason to render the row at all. */
+  visible: boolean
+  /** The execution node is not the profile/model default node. */
+  nodeDiffers: boolean
+  offline: boolean
+  worktree: boolean
+  /** The directory is known to differ from the profile/model default. */
+  nonDefaultCwd: boolean
+  /** The profile/model default directory when known (for the "differs from default" hint). */
+  defaultCwd?: string
+  showNode: boolean
+  showCwd: boolean
+}
+
+export function resolveComposerEnvTelemetry({ nodeId, cwd, defaultEnv, nodeOnline }: ComposerEnvTelemetryInput): ComposerEnvTelemetry {
+  const nodeDiffers = nodeId !== defaultEnv.nodeId
+  const offline = nodeOnline === false
+  const worktree = isWorktreeCwd(cwd)
+  const nonDefaultCwd = defaultEnv.cwd !== undefined && cwd.trim() !== '' && normalizeCwd(cwd) !== normalizeCwd(defaultEnv.cwd)
+  const showNode = nodeDiffers || offline
+  const showCwd = cwd.trim() !== '' && (worktree || nonDefaultCwd || nodeDiffers)
+  return { visible: showNode || showCwd, nodeDiffers, offline, worktree, nonDefaultCwd, ...(defaultEnv.cwd !== undefined ? { defaultCwd: defaultEnv.cwd } : {}), showNode, showCwd }
+}
+
+// ── Short-screen idle collapse ───────────────────────────────────────────────
+// Only when the viewport is short AND this conversation's dock shows pending cards: an empty, unfocused
+// composer folds to a single row so the context above keeps its room. Any draft, attachment, reference,
+// upload, edit/command/template/recovery state or env blocker keeps the full composer.
+
+export const COMPOSER_COLLAPSE_MAX_HEIGHT_PX = 500
+export const COMPOSER_COLLAPSE_MEDIA_QUERY = `(max-height: ${COMPOSER_COLLAPSE_MAX_HEIGHT_PX}px)`
+
+export interface ComposerCollapseInput {
+  shortViewport: boolean
+  hasPendingAsks: boolean
+  focused: boolean
+  /** Draft text, attachments, references and uploads are all empty. */
+  draftEmpty: boolean
+  /** Editing, running command, template session, recovery banner or env blocker in flight. */
+  stateful: boolean
+}
+export const resolveComposerCollapsed = (i: ComposerCollapseInput): boolean =>
+  i.shortViewport && i.hasPendingAsks && i.draftEmpty && !i.stateful && !i.focused
+
 export type TemplateApplyReasonKey = 'composer.draft.handleBeforeStarter' | 'composer.draft.clearTextBeforeTemplate'
 export type TemplateApplyDecision =
   | { readonly kind: 'blocked'; readonly reasonKey: TemplateApplyReasonKey }

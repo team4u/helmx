@@ -63,7 +63,8 @@
   }
   @container (max-width: 340px) { .composer-action-label { display: none; } }
   @media (max-height: 450px) {
-    .ask-dock { max-height: min(56dvh, 240px); padding: 8px 10px; gap: 6px; }
+    .ask-dock { max-height: min(50dvh, 240px); padding: 8px 10px; gap: 6px; }
+    .ask-dock-body { gap: 6px; }
     .composer-shell { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
     .composer-textarea { min-height: 34px; max-height: 90px; padding: 5px 10px 3px; }
     .composer-toolbar { min-height: 30px; line-height: normal; align-items: center; overflow: visible; padding: 0 6px 4px; }
