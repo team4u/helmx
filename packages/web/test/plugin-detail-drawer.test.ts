@@ -1,7 +1,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
-import React, { type ComponentProps } from 'react'
+import React, { act, type ComponentProps } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { PluginSummary } from '@helmx/protocol'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMicrotasks, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
@@ -9,7 +9,8 @@ import { deferred, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
 import { ApiClientError, coreRpc, nodesApi, pluginsApi, type PluginConfigResponse } from '../src/lib/api.js'
 import { buildResetFieldPayload, canResetConfigField } from '../src/modals/plugin-config-form-model.js'
 import { filterPlugins } from '../src/plugins/plugin-center-model.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
+import type { ResolvedTarget } from '../src/lib/types.js'
+import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/store.js'
 
 ensureHappyDom()
 const e = React.createElement
@@ -434,4 +435,163 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
     assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Poll seconds"]')?.value, '30')
     assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Note"]')?.value, 'edited-note')
   }, { locale: 'en' }))
+})
+
+test('Direction 10：模型供应商插件的状态卡只留一条「模型中心」入口（零插件 ID 特判），按激活态即时门控、随激活注册刷新且经中心 navigate 跳转', async () => {
+  const rpcCalls: Array<{ action: string; params: unknown }> = []
+  const manifestOf = (pluginId: string, providers: Array<{ id: string; name: string }>) => ({ pluginId, tools: [], actions: [], hooks: [], services: [], providers, routes: [] })
+  const gateway = makePlugin({ id: 'builtin:magpie', name: 'Magpie 网关', hooks: [], actions: ['status', 'refresh', 'quota'], tools: [] })
+  const disabledGateway = makePlugin({ id: 'builtin:magpie', name: 'Magpie 网关', enabled: false, hooks: [], actions: ['status', 'refresh', 'quota'], tools: [] })
+  const plain = makePlugin()
+  const navigated: unknown[] = []
+  const rawOpened: unknown[] = []
+  await withApiStubs({
+    rpcCall: (async (action: string, params?: unknown) => {
+      rpcCalls.push({ action, params })
+      if (action === 'plugins.manifest') {
+        const id = (params as { id?: string })?.id
+        return manifestOf(id ?? '', id === gateway.id ? [{ id: 'magpie', name: 'Magpie' }] : [])
+      }
+      throw new Error(`Unexpected rpc: ${action}`)
+    }) as typeof coreRpc.call,
+    getConfig: emptyConfig,
+  }, async () => {
+    // The gateway status / quota surface lives once in the Models provider drawer; the plugin drawer links there
+    // through the center-owned navigate (split / right-stage semantics) instead of duplicating it.
+    const store = makeTestStore({ locale: 'en', plugins: [gateway, disabledGateway] })
+    stubStoreActions(store, { openTarget: (target) => { rawOpened.push(target) } })
+    await withStoreRoot(store, drawerEl({ plugin: gateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }), async ({ container, rerender }) => {
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      const link = buttonByText(container, 'Models: Magpie')
+      assert.equal(link.getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
+      assert.ok(container.querySelectorAll('.plugin-drawer-provider-link').length === 1)
+      assert.ok(container.querySelector('.plugin-drawer-status-wrap .plugin-drawer-provider-link') !== null)
+      assert.doesNotMatch(container.textContent ?? '', /Extension settings panels/)
+      await actClick(link)
+      assert.deepEqual<unknown>(navigated, [{ kind: 'models', providerId: 'magpie' }])
+      assert.deepEqual<unknown>(rawOpened, [])
+
+      const manifestCount = () => rpcCalls.filter((c) => c.action === 'plugins.manifest').length
+      // Disabling while the drawer is open (SSE summary flip) drops the link at once via the live gate; the manifest is
+      // re-read for the new active state in the background and must not resurrect the link while the plugin is disabled...
+      await rerender(drawerEl({ plugin: disabledGateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }))
+      await waitForCondition(() => (container.textContent ?? '').includes('Disabled'))
+      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      await waitForCondition(() => manifestCount() === 2)
+      await flushMicrotasks()
+      await act(async () => {})
+      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      // ...and re-enabling in the same drawer re-reads the projection and restores the entry.
+      await rerender(drawerEl({ plugin: gateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }))
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      assert.equal(manifestCount(), 3)
+      assert.equal(buttonByText(container, 'Models: Magpie').getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
+    })
+
+    // Without a center navigate the link falls back to the raw openTarget.
+    const fallbackStore = makeTestStore({ locale: 'en', plugins: [gateway] })
+    stubStoreActions(fallbackStore, { openTarget: (target) => { rawOpened.push(target) } })
+    await withStoreRoot(fallbackStore, drawerEl({ plugin: gateway }), async ({ container }) => {
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      await actClick(buttonByText(container, 'Models: Magpie'))
+      assert.deepEqual(rawOpened, [{ kind: 'models', providerId: 'magpie' }])
+    })
+
+    const zhStore = makeTestStore({ locale: 'zh-CN', plugins: [gateway] })
+    await withStoreRoot(zhStore, drawerEl({ plugin: gateway }), async ({ container }) => {
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      const link = buttonByText(container, '模型中心：Magpie')
+      assert.equal(link.getAttribute('title'), '在模型中心打开供应商 Magpie（magpie）')
+      assert.equal(EMOJI_RE.test(container.textContent ?? ''), false)
+    })
+
+    // A plugin without a declared provider keeps a clean status row (no dead link).
+    await withStoreRoot(makeTestStore({ locale: 'en', plugins: [plain] }), drawerEl({ plugin: plain }), async ({ container }) => {
+      await waitForCondition(() => (container.textContent ?? '').includes('Permissions & runtime exposure'))
+      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+    })
+  })
+
+  // Initially disabled: the kernel manifest projects no providers for an inactive plugin (registration-only projection).
+  // Enabling in the same drawer re-reads the manifest and the entry appears without close/reopen; a late response
+  // from the disabled period must not clobber the refreshed projection.
+  const staleGate = deferred<void>()
+  let manifestCalls = 0
+  await withApiStubs({
+    rpcCall: (async (action: string, params?: unknown) => {
+      if (action !== 'plugins.manifest') throw new Error(`Unexpected rpc: ${action}`)
+      const id = (params as { id?: string })?.id ?? ''
+      manifestCalls += 1
+      if (manifestCalls === 1) { await staleGate.promise; return manifestOf(id, []) }
+      return manifestOf(id, [{ id: 'magpie', name: 'Magpie' }])
+    }) as typeof coreRpc.call,
+    getConfig: emptyConfig,
+  }, async () => {
+    const store = makeTestStore({ locale: 'en', plugins: [gateway, disabledGateway] })
+    await withStoreRoot(store, drawerEl({ plugin: disabledGateway }), async ({ container, rerender }) => {
+      await waitForCondition(() => manifestCalls === 1)
+      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      await rerender(drawerEl({ plugin: gateway }))
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      assert.equal(manifestCalls, 2)
+      staleGate.resolve()
+      await flushMicrotasks()
+      await act(async () => {})
+      assert.ok(container.querySelector('.plugin-drawer-provider-link') !== null)
+      assert.equal(buttonByText(container, 'Models: Magpie').getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
+      // Disabling again hides it immediately (live gate) and re-enabling re-reads the projection once more.
+      await rerender(drawerEl({ plugin: disabledGateway }))
+      await waitForCondition(() => manifestCalls === 3)
+      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      await rerender(drawerEl({ plugin: gateway }))
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      assert.equal(manifestCalls, 4)
+    })
+  })
+})
+
+test('Direction 11：快测与重载共享同一清单代次——doctor 在途时重载换供应商，旧快测结果不得把入口写回旧供应商', async () => {
+  const doctorGate = deferred<void>()
+  let manifestCalls = 0
+  const ext = makePlugin({ id: 'ext:gateway', name: { en: 'Gateway', 'zh-CN': '网关' }, hooks: [], actions: [], tools: [] })
+  const manifestOf = (providers: Array<{ id: string; name: string }>) => ({ pluginId: 'ext:gateway', tools: [], actions: [], hooks: [], services: [], providers, routes: [] })
+  const rpcCalls: string[] = []
+  await withApiStubs({
+    rpcCall: (async (action: string) => {
+      rpcCalls.push(action)
+      if (action === 'plugins.manifest') {
+        manifestCalls += 1
+        // Mount + quick test read the old registration; the reload lands a new provider (same active summary).
+        return manifestCalls <= 2 ? manifestOf([{ id: 'v1', name: 'V1' }]) : manifestOf([{ id: 'v2', name: 'V2' }])
+      }
+      if (action === 'plugins.reload') return { summary: { enabled: true, status: 'active' } }
+      if (action === 'plugins.doctor') {
+        await doctorGate.promise
+        return { ok: true, checks: [{ id: 'manifest', label: 'Manifest valid', ok: true }] }
+      }
+      throw new Error(`Unexpected rpc: ${action}`)
+    }) as typeof coreRpc.call,
+    getConfig: emptyConfig,
+  }, () => withStoreRoot(makeTestStore({ locale: 'en', plugins: [ext] }), drawerEl({ plugin: ext }), async ({ container }) => {
+    const providerLinks = () => [...container.querySelectorAll('.plugin-drawer-provider-link')].map((el) => el.textContent)
+    await waitForCondition(() => providerLinks().length === 1)
+    assert.deepEqual(providerLinks(), ['Models: V1'])
+
+    // Quick test: takes the old manifest, then blocks on doctor.
+    await actClick(buttonByText(container, 'Run safe quick check'))
+    await waitForCondition(() => manifestCalls === 2 && rpcCalls.includes('plugins.doctor'))
+    assert.deepEqual(providerLinks(), ['Models: V1'])
+
+    // Reload while doctor is in flight: the manifest sequence re-reads the new registration and the entry moves to V2.
+    await actClick(buttonByText(container, 'Reload plugin'))
+    await waitForCondition(() => providerLinks()[0] === 'Models: V2')
+    assert.equal(manifestCalls, 3)
+
+    // The stale quick test settles afterwards and must commit only its diagnostics, never the old projection.
+    doctorGate.resolve()
+    await waitForCondition(() => container.querySelector('.plugin-install-doctor') !== null)
+    assert.deepEqual(providerLinks(), ['Models: V2'])
+    assert.doesNotMatch(container.textContent ?? '', /Models: V1/)
+    assert.equal(buttonByText(container, 'Reload plugin').disabled, false)
+  }))
 })

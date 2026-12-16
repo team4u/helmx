@@ -9,7 +9,8 @@ import type { ActionManifest, PluginSummary, SkillSummary } from '@helmx/protoco
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
-import { actClick, actType, ensureHappyDom, flushMacrotask, resetHappyDom } from './helpers/dom-harness.js'
+import { coreRpc } from '../src/lib/api.js'
+import { actClick, actType, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -61,14 +62,15 @@ const assertMatches = (text: string, patterns: ReadonlyArray<RegExp>): void => {
 
 test('PluginCenter SSR：搜索框、卡片网格、failed 故障态与 zh-CN/空态文案', () => {
   const html = renderCenterHtml({ plugins: mockPlugins, primaryTarget: { kind: 'plugins' } })
+  // Core capabilities is a demoted secondary toolbar action, no longer a peer segmented tab next to the roster.
   assertMatches(html, [
-    /class="[^"]*screen-pane[^"]*"/, /class="[^"]*screen-toolbar-bar[^"]*"/, /class="[^"]*segmented-control[^"]*"/,
-    /class="[^"]*btn-primary[^"]*"[^>]*aria-label="Install plugin"/, /helmx-tab-count/,
+    /class="[^"]*screen-pane[^"]*"/, /class="[^"]*screen-toolbar-bar[^"]*"/,
+    /class="[^"]*btn-secondary[^"]*"[^>]*aria-label="Core capabilities"[^>]*>[\s\S]*?Core capabilities[\s\S]*?class="[^"]*btn-primary[^"]*"[^>]*aria-label="Install plugin"/, /helmx-tab-count/,
     /class="[^"]*search-box-toolbar[^"]*search-box-sm[^"]*"/, /placeholder="[^"]*Search/, /class="[^"]*helmx-card-grid[^"]*"/,
     /data-plugin-id="builtin:mentions"/, /data-plugin-id="builtin:workflow"/, /data-plugin-id="builtin:herdr"/,
     /data-plugin-id="builtin:triggers"/, /data-plugin-id="tools:calculator"/,
   ])
-  assert.doesNotMatch(html, /model-center-tabs|个异常/)
+  assert.doesNotMatch(html, /model-center-tabs|个异常|segmented-control/)
 
   const failHtml = renderCenterHtml({
     plugins: [...mockPlugins, makePlugin({ id: 'external:broken', name: '损坏插件', enabled: false, status: 'failed', error: { code: 'plugin_load_failed', message: '入口文件缺失', stage: 'scan' } })],
@@ -77,7 +79,7 @@ test('PluginCenter SSR：搜索框、卡片网格、failed 故障态与 zh-CN/�
   assertMatches(failHtml, [/data-plugin-id="external:broken"/, /is-failed/, /helmx-status-light-failed[\s\S]*?status-dot-error[\s\S]*?Error/])
 
   const zhHtml = renderCenterHtml({ locale: 'zh-CN', plugins: mockPlugins, primaryTarget: { kind: 'plugins' } })
-  assertMatches(zhHtml, [/扩展插件中心/, /安装插件/, /搜索插件名称、ID、Tool 或 Action…/, /全部/, /应用视图/, /已启用/, /已停用/])
+  assertMatches(zhHtml, [/扩展插件中心/, /内核能力/, /安装插件/, /搜索插件名称、ID、Tool 或 Action…/, /全部/, /应用视图/, /已启用/, /已停用/])
   assert.doesNotMatch(zhHtml, /Plugin Center/)
 
   const emptyHtml = renderCenterHtml({ locale: 'zh-CN', plugins: [], primaryTarget: { kind: 'plugins' } })
@@ -143,14 +145,23 @@ test('PluginCenter DOM 交互：搜索过滤、四态筛选药丸、详情抽屉
   })
 })
 
-test('PluginCenter Core 页签与只读抽屉：聚合过滤搜索、顶栏切换、动作选中/收起/缺失诊断与 zh-CN 零 Emoji', async () => {
+test('PluginCenter 降权的内核能力子页与只读抽屉：次级入口/返回、聚合过滤搜索、动作选中/收起/缺失诊断与 zh-CN 零 Emoji', async () => {
   const opened: unknown[] = []
   const store = makeTestStore({ plugins: mockPlugins, actions: mockCoreActions, skills: mockCoreSkills, primaryTarget: { kind: 'plugins' } })
   spyOpenTarget(store, opened)
 
   await withStoreRoot(store, e(PluginCenter, { inlineDrawer: true }), async ({ host }) => {
-    const coreTab = [...host.querySelectorAll<HTMLButtonElement>('.segmented-control [role="tab"]')].find((b) => b.textContent?.includes('Core'))!
-    await act(async () => { coreTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); coreTab.click() })
+    // Demotion: the roster has no peer "Core" tab; a secondary toolbar action opens the read-only core sub-page.
+    assert.ok(host.querySelector('.segmented-control') === null)
+    const coreAction = host.querySelector<HTMLButtonElement>('button[aria-label="Core capabilities"]')!
+    assert.ok(coreAction !== null && coreAction.classList.contains('btn-secondary') && !coreAction.classList.contains('btn-primary'))
+    await actClick(coreAction)
+    assert.deepEqual(opened.at(-1), { kind: 'plugins', tab: 'core' })
+    const backAction = host.querySelector<HTMLButtonElement>('button[aria-label="Back to plugins"]')!
+    assert.ok(backAction !== null && backAction.classList.contains('btn-ghost'))
+    await actClick(backAction)
+    assert.deepEqual(opened.at(-1), { kind: 'plugins' })
+    assert.ok(host.querySelector('button[aria-label="Back to plugins"]') === null)
     await act(async () => { store.navActions.applyPrimaryTarget({ kind: 'plugins', tab: 'core' }) })
 
     const owners = () => [...host.querySelectorAll('.core-capability-card')].map((el) => el.getAttribute('data-core-owner'))
@@ -244,4 +255,25 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：仅替�
     assert.deepEqual(primaryStore.zustand.getState().locationTargets.primaryTarget, { kind: 'skills', skillId: 'plugin-dev' })
     assert.equal(primaryStore.zustand.getState().locationTargets.rightTarget, null)
   })
+})
+
+test('PluginCenter(isSplit=true) 供应商链接经 pluginNav.navigate 留在右侧分屏：只替换 rightTarget，主屏不变', async () => {
+  const origRpc = coreRpc.call
+  coreRpc.call = (async (action: string, params?: unknown) => {
+    if (action === 'plugins.manifest') {
+      return { pluginId: (params as { id?: string })?.id, tools: [], actions: [], hooks: [], services: [], providers: [{ id: 'magpie', name: 'Magpie' }], routes: [] }
+    }
+    throw new Error(`Unexpected rpc: ${action}`)
+  }) as typeof coreRpc.call
+  try {
+    const primary = { kind: 'conversation' as const, conversationId: 42 }
+    const store = makeTestStore({ plugins: mockPlugins, primaryTarget: primary, rightTarget: { kind: 'plugins', pluginId: 'builtin:workflow' } })
+    await withStoreRoot(store, e(PluginCenter, { isSplit: true, inlineDrawer: true }), async ({ host }) => {
+      await waitForCondition(() => host.querySelector('.plugin-drawer-provider-link') !== null)
+      await actClick(host.querySelector<HTMLButtonElement>('.plugin-drawer-provider-link')!)
+      const locs = store.zustand.getState().locationTargets
+      assert.deepEqual(locs.primaryTarget, primary)
+      assert.deepEqual(locs.rightTarget, { kind: 'models', providerId: 'magpie' })
+    })
+  } finally { coreRpc.call = origRpc }
 })

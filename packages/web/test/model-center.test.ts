@@ -393,3 +393,37 @@ test('ModelCenter: All/Configured filter pills, first-3 model preview, unified c
     }
   })
 })
+
+test('ModelCenter(isSplit=true):「配置插件」与「全局默认」跳转保持右侧分屏面板，不替换主屏', async () => {
+  await withFetchStub(
+    async (input) => {
+      const path = String(input)
+      if (path === '/api/models/providers' || ASSET_ARRAY_PATHS.has(path)) return jsonOk([])
+      if (path === '/api/models/default') return jsonOk({})
+      return jsonOk({ ok: true })
+    },
+    async () => {
+      const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [], magpieCatalog(2), enT)
+      const primary = { kind: 'conversation' as const, conversationId: 42 }
+      const mountSplit = () => mountWithTestStore(e(ModelCenter, { isSplit: true, inlineDrawer: true, providers: merged }), {
+        primaryTarget: primary, rightTarget: { kind: 'models', providerId: 'magpie' },
+      })
+      // Reverse loop of the plugin drawer's "Models: <provider>" link: same right-stage panel, primary untouched.
+      const toPlugin = await mountSplit()
+      try {
+        await actClick(buttonByText(toPlugin.container, 'Configure plugin builtin:magpie')!)
+        const afterPlugin = toPlugin.store.zustand.getState().locationTargets
+        assert.deepEqual(afterPlugin.primaryTarget, primary)
+        assert.deepEqual(afterPlugin.rightTarget, { kind: 'plugins', pluginId: 'builtin:magpie' })
+      } finally { await toPlugin.unmount() }
+
+      const toDefaults = await mountSplit()
+      try {
+        await actClick(buttonByText(toDefaults.container, 'All defaults')!)
+        const afterDefaults = toDefaults.store.zustand.getState().locationTargets
+        assert.deepEqual(afterDefaults.primaryTarget, primary)
+        assert.deepEqual(afterDefaults.rightTarget, { kind: 'models', tab: 'defaults' })
+      } finally { await toDefaults.unmount() }
+    },
+  )
+})

@@ -354,7 +354,7 @@ describe('plan-client-interactions', () => {
     }
   })
 
-  test('PlanActiveTray: renders on draft/awaiting states, inline markdown preview, desktop-only auto-open workbench', async () => {
+  test('PlanActiveTray: single quiet line on draft/awaiting states (no duplicated row or second exit), on-demand preview, desktop-only auto-open', async () => {
     const spy = makeSpyCtx({ conversationId: 20 })
     const origWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
     const setWidth = (w: number) => void Object.defineProperty(window, 'innerWidth', { value: w, configurable: true, writable: true })
@@ -371,22 +371,30 @@ describe('plan-client-interactions', () => {
         }))
         const tray = mustQuery(host, '.dock-tray')
         assert.equal(tray.classList.contains('dock-tray-warn'), false)
-        for (const re of [/Planning/, /Migrate Auth Pipeline/, /v2/]) assert.match(tray.textContent ?? '', re)
+        for (const re of [/Planning/, /Migrate Auth Pipeline/]) assert.match(tray.textContent ?? '', re)
         assert.equal(EMOJI_RE.test(tray.textContent ?? ''), false)
+        // Quiet Surface: one line only — the version badge, the duplicated row and the second exit stay out of the tray.
+        assert.doesNotMatch(tray.textContent ?? '', /v2|Exit/)
+        assert.ok(tray.querySelector('.dock-tray-row') === null)
+        assert.ok(host.querySelector('.plan-tray-exit-btn') === null)
+        assert.equal(tray.querySelectorAll('.dock-tray-bar button').length, 2)
+        assert.equal(tray.querySelector('.dock-tray-bar button:nth-of-type(1)')?.getAttribute('aria-expanded'), 'false')
 
         await actClick(buttonByText(host, 'View plan'))
         assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'plan' }])
 
         const toggleBtn = mustQuery<HTMLButtonElement>(host, '.dock-tray-bar-toggle')
-        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
+        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.textContent, 'Planning · Migrate Auth Pipeline')
         await actClick(toggleBtn)
         assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
         assert.equal(host.querySelector('.plan-tray-preview h1')?.textContent, 'Plan')
-
-        const rowMain = mustQuery<HTMLButtonElement>(host, '.dock-tray-row-main')
-        assert.match(rowMain.textContent ?? '', /Migrate Auth Pipeline.*v2|v2.*Migrate Auth Pipeline/s)
-        await actClick(rowMain)
-        assert.equal(spy.openWorkbenchCalls.length, 2)
+        // The summary line keeps the draft title while the preview is open (not only the Markdown's own heading).
+        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.textContent, 'Planning · Migrate Auth Pipeline')
+        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.getAttribute('title'), 'Planning · Migrate Auth Pipeline')
+        assert.ok(host.querySelector('.dock-tray-row') === null)
+        await actClick(toggleBtn)
+        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
+        assert.ok(host.querySelector('.plan-tray-preview') === null)
 
         await act(async () => harness.setDocValue(20, {
           mode: 'planning', awaitingApproval: true,
@@ -394,18 +402,17 @@ describe('plan-client-interactions', () => {
         }))
         assert.equal(tray.classList.contains('dock-tray-warn'), true)
         assert.match(tray.textContent ?? '', /Awaiting approval/)
-        assert.match(tray.textContent ?? '', /v3/)
-        assert.equal(spy.openWorkbenchCalls.length, 3)
+        assert.doesNotMatch(tray.textContent ?? '', /v3/)
+        assert.equal(spy.openWorkbenchCalls.length, 2)
 
         setWidth(600)
         await act(async () => harness.setDocValue(20, { mode: 'planning', awaitingApproval: false }))
         await act(async () => harness.setDocValue(20, { mode: 'planning', awaitingApproval: true }))
-        assert.equal(spy.openWorkbenchCalls.length, 3)
-
-        await actClick(host.querySelector('.plan-tray-exit-btn'))
-        assert.deepEqual(spy.actionCalls[0], { actionId: 'set_mode', input: { conversationId: 20, mode: 'normal' }, options: { conversationId: 20 } })
+        assert.equal(spy.openWorkbenchCalls.length, 2)
+        assert.equal(spy.actionCalls.length, 0)
 
         await act(async () => harness.setDocValue(20, { mode: 'normal', awaitingApproval: false }))
+        assert.ok(host.querySelector('.plan-tray-exit-btn') === null)
         assert.ok((host.textContent ?? '') === '' && !host.querySelector('.dock-tray'))
       }, { harness: createSessionDocHarness(planDocEntry(20, { mode: 'normal', awaitingApproval: false })) })
 

@@ -291,6 +291,21 @@ export const shouldShowInlineWindowLabel = (label: string): boolean => {
   return trimmed.length > 0 && !INLINE_OMIT_WINDOW_LABEL_RE.test(trimmed)
 }
 
+/**
+ * Quiet Surface trigger rule: an ordinary quota (every window `ok`, no gateway / poll error) collapses to an
+ * icon-only entry; only near-limit (`<20%`), exhausted (`<5%`) or errored summaries keep their windows as text.
+ */
+export const isQuietQuotaSummary = (summary: ModelQuotaSummary, activeError: string | undefined): boolean =>
+  activeError === undefined && summary.primary !== null && summary.primary.windows.length > 0 &&
+  (summary.triggerTone === 'ok' || summary.triggerTone === 'neutral')
+
+/** Hover / accessible reading for the quiet icon entry: every window of the active account plus the extra-account count. */
+export function quietQuotaSummaryText(summary: ModelQuotaSummary): string {
+  const parts = summary.primary ? summary.primary.windows.map((win) => `${win.label} ${win.valueText}`) : []
+  if (summary.extraAccountCount > 0) parts.push(`+${summary.extraAccountCount}`)
+  return parts.join(' · ')
+}
+
 export function inlineSummaryWindows(account: ModelQuotaAccount): { visible: FormattedQuotaWindow[]; hiddenCount: number } {
   if (account.windows.length <= MAX_INLINE_WINDOWS) return { visible: account.windows, hiddenCount: 0 }
   const { total, extra, base, standard } = partitionWindows(account.windows)

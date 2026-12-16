@@ -317,12 +317,6 @@ export function createTiersPlugin(): PluginDefinition {
         keywords: ['tier', 'tiers', 'model', 'models', 'routing', 'fallback', 'template', '档位', '模型分级', '模型档位', '编制模板'],
         client: { module: 'manager.tsx', export: 'TiersManagerScreen' },
       })
-      ctx.ui.settingsPanel({
-        id: 'tiers-settings', label: TIER_LABEL, order: 26,
-        description: { en: 'Summary of active model tiers and preset templates with quick entry to Model Tiers.', 'zh-CN': '查看当前生效模型档位与模板概览，并快速进入模型档位管理页。' },
-        keywords: ['tier', 'tiers', 'model', 'routing', 'fallback', 'template', '档位', '模型分级', '模型档位'],
-        client: { module: 'settings.tsx', export: 'TiersSettingsPanel' },
-      })
       ctx.ui.command({
         id: 'tiers-create', icon: 'layers', target: `${TIER_SCREEN_TARGET}?create=1`,
         title: { en: 'Create Model Tier', 'zh-CN': '新建模型档位' },

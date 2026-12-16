@@ -685,17 +685,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         icon: 'cpu',
         client: { module: 'screen.tsx', export: 'AcpAgentsScreen' },
       })
-      ctx.ui.settingsPanel({
-        id: 'acp-settings',
-        label,
-        description: {
-          en: 'Summary of enabled external ACP agents and active/warm process pool counts.',
-          'zh-CN': '查看已启用外部 ACP 代理数量及活跃/热保活进程概览。',
-        },
-        keywords: ACP_SEARCH_KEYWORDS,
-        order: 46,
-        client: { module: 'settings.tsx', export: 'AcpSettingsPanel' },
-      })
       ctx.ui.command({
         id: 'acp-create',
         title: { en: 'Add ACP Agent', 'zh-CN': '新建 ACP 代理' },

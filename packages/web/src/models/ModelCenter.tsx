@@ -196,7 +196,7 @@ export function ModelCenter({ isSplit = false, inlineDrawer = false, providers: 
         </Stack>
       }
       overlays={
-        <ModelDetailDrawer provider={nav.isCreating ? null : nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDrawerOpen} onClose={nav.close} inline={inlineDrawer} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} />
+        <ModelDetailDrawer provider={nav.isCreating ? null : nav.selectedItem} isNewCustom={nav.isCreating} existingProviderIds={providers.map((p) => p.id)} open={nav.isDrawerOpen} onClose={nav.close} inline={inlineDrawer} onSave={handleSave} onCreateCustomGateway={handleCreateCustomGateway} onDeleteCustomGateway={handleDeleteCustomGateway} onTestConnection={onTestConnection} navigate={nav.navigate} />
       }
       customBody={!isProvidersTab ? <GlobalDefaultsPanel defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} searchQuery={defaultsQuery} onResetSearch={() => setDefaultsQuery('')} /> : undefined}
       items={filteredProviders} getItemKey={(p) => p.id}

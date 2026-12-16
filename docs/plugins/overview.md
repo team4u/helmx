@@ -44,10 +44,10 @@ flowchart LR
 | 助手与模型治理 | `builtin:memory` | 长期记忆 | 按 Profile 管理两层长期记忆（L0 `MEMORY.md` + L1 `memory/<topic>.md`）、`update_memory` 工具、Profile 详情插槽与每日 Dream 整理 | [memory](memory.md) |
 | 助手与模型治理 | `builtin:notes` | 笔记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与 `+` 菜单静默对话沉淀、`@` 行片引用解析、阅读/编辑统一划词问 AI、及只读 Git 历史与默认库 `.md` 自动提交 | [notes](notes.md) |
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
-| 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断、供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`）与设置面板 | [magpie](magpie.md) |
+| 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断与供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`，网关状态的唯一入口） | [magpie](magpie.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，提供 `/title` 命令按当前内容重整 | [title](title.md) |
 | 助手与模型治理 | `builtin:btw` | 旁路快问 (/btw) | `/btw` 临时分叉与跨角色（`@<profileId>`）旁问（右舞台原生 `ConversationPane` 多轮追问、注意力门控 `<DockTrayRow>`、同角色 `inheritPromptPrefix` 缓存复用、选择性回灌 `join`、Plan Mode 只读与 `agent_spawn` 守卫、一键转正 `keep` / 销毁 / 闲置回收） | [btw](btw.md) |
-| 助手与模型治理 | `builtin:token-speed` | 解码速率 | 输入区状态栏实时解码速率（tok/s）、首字延迟与终态对账（失败/中止回合直接清零，只读展示） | [token-speed](token-speed.md) |
+| 助手与模型治理 | `builtin:token-speed` | 解码速率 | 回合输出期间输入区状态栏实时解码速率（tok/s）与首字延迟，结算后退出状态行（失败/中止回合直接清零，只读展示） | [token-speed](token-speed.md) |
 | 助手与模型治理 | `builtin:context-receipt` | 上下文回执 | 每次请求的四桶上下文结构拆解、Prompt 前缀 SHA-256 稳定性对比（按模型与边界防误报）、近期历史查看与状态胶囊浮层 | [context-receipt](context-receipt.md) |
 | 界面渲染与过程 | `builtin:steps` | 实时步骤清单 | 由 `update_steps` 工具驱动的可折叠步骤进度条（`COMPOSER_DOCK_SLOT`）与紧凑时间线轨迹 | [steps](steps.md) |
 | 界面渲染与过程 | `builtin:changes` | 通用改动检视 | 工作台 `Changes` 面板（单文件彩色 Diff、会话内工作区/工作树切换）、分屏检视台与跨插件槽位贡献 | [changes](changes.md) |

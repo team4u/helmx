@@ -374,15 +374,6 @@ export function createPortForwardPlugin(): PluginDefinition {
         activity: { doc: PORT_FORWARD_ACTIVITY_DOC, itemsField: 'items', itemParam: 'edit', quietNotify: false },
         client: { module: 'manager.tsx', export: 'PortForwardManagerScreen' },
       })
-      ctx.ui.settingsPanel({
-        id: 'port-forward-settings', label: LABEL, order: 45,
-        description: {
-          en: 'Summary of port-forward rules, active listeners, and connection counts.',
-          'zh-CN': '查看端口映射规则总数、监听状态与活跃连接数概览。',
-        },
-        keywords: ['port', 'forward', 'tunnel', 'tcp', 'proxy', '端口转发', '端口映射', '隧道'],
-        client: { module: 'settings.tsx', export: 'PortForwardSettingsPanel' },
-      })
       ctx.ui.command({
         id: 'port-forward-create', icon: 'network', target: `${screenTarget}?create=1`,
         title: { en: 'Create Port-Forward Rule', 'zh-CN': '新建端口映射' },

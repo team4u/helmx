@@ -105,10 +105,10 @@ test('triggers1-3 & 12: 默认注册、9 动作 CLI 契约、cron CRUD 与 UI cl
 
   // UI client 单轨 + 零 Emoji
   const ui = host.listUi().filter((u) => u.pluginId === TRIGGERS)
-  assert.deepEqual(ui.map((u) => u.surface).sort(), ['commandPalette', 'plugin.slot', 'screen', 'settings.panel', 'sidebar.item'])
+  // Single navigation entry: the manager screen (the former KvGrid + "Open trigger manager" settings panel duplicated it).
+  assert.deepEqual(ui.map((u) => u.surface).sort(), ['commandPalette', 'plugin.slot', 'screen', 'sidebar.item'])
   for (const [surface, ref] of Object.entries({
     screen: { module: 'manager.tsx', export: 'TriggersManagerScreen' },
-    'settings.panel': { module: 'settings.tsx', export: 'TriggersSettingsPanel' },
     'plugin.slot': { module: 'profile-section.tsx', export: 'ProfileTriggersSection' },
   })) {
     const spec = ui.find((u) => u.surface === surface)!.spec as { json?: unknown; docs?: unknown; client?: unknown }

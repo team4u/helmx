@@ -111,19 +111,18 @@ test('enriched UI specs & all 5 helmx.search providers: metadata, search/suggest
     const findUi = (pid: string, surface: string, id: string) =>
       contribs.find((c) => c.pluginId === pid && c.surface === surface && (c.spec as Record<string, unknown>)?.['id'] === id)?.spec as Record<string, unknown> | undefined
 
-    // 1) Enriched screens/settingsPanels/commands across built-in plugins
+    // 1) Enriched screens/commands across built-in plugins (summary-only settings panels were removed as duplicate navigation)
+    for (const pid of [TRIGGERS_PLUGIN_ID, TIERS_PLUGIN_ID, PORT_FORWARD_PLUGIN_ID, MAGPIE_PLUGIN_ID, 'builtin:acp']) {
+      assert.equal(contribs.some((c) => c.pluginId === pid && c.surface === 'settings.panel'), false, `${pid} keeps a single navigation entry`)
+    }
     for (const [pid, surface, id, kw, target, screenIds] of [
       [TRIGGERS_PLUGIN_ID, 'screen', 'manager', 'cron', undefined, undefined],
-      [TRIGGERS_PLUGIN_ID, 'settings.panel', 'triggers-settings', 'webhook', undefined, undefined],
       [TRIGGERS_PLUGIN_ID, 'commandPalette', 'triggers-open-webhooks', undefined, `screen:${TRIGGERS_PLUGIN_ID}/manager?tab=webhook`, undefined],
       [TIERS_PLUGIN_ID, 'screen', TIERS_SCREEN_ID, 'tier', undefined, undefined],
-      [TIERS_PLUGIN_ID, 'settings.panel', 'tiers-settings', 'routing', undefined, undefined],
       [TIERS_PLUGIN_ID, 'commandPalette', 'tiers-create', undefined, `screen:${TIERS_PLUGIN_ID}/${TIERS_SCREEN_ID}?create=1`, undefined],
       [PORT_FORWARD_PLUGIN_ID, 'screen', PORT_FORWARD_SCREEN_ID, 'tunnel', undefined, undefined],
-      [PORT_FORWARD_PLUGIN_ID, 'settings.panel', 'port-forward-settings', 'tcp', undefined, undefined],
       [PORT_FORWARD_PLUGIN_ID, 'commandPalette', 'port-forward-create', undefined, `screen:${PORT_FORWARD_PLUGIN_ID}/${PORT_FORWARD_SCREEN_ID}?create=1`, undefined],
       [CHANGES_PLUGIN_ID, 'screen', CHANGES_SCREEN_ID, 'diff', undefined, undefined],
-      [MAGPIE_PLUGIN_ID, 'settings.panel', 'magpie-panel', 'quota', undefined, undefined],
       [WORKFLOW_PLUGIN_ID, 'screen', 'library', 'workflow', undefined, undefined],
       [WORKFLOW_PLUGIN_ID, 'commandPalette', 'view-definitions', undefined, `screen:${WORKFLOW_PLUGIN_ID}/library`, ['library']],
       [WORKFLOW_PLUGIN_ID, 'commandPalette', 'view-runs', undefined, `screen:${WORKFLOW_PLUGIN_ID}/library?tab=runs`, ['library']],

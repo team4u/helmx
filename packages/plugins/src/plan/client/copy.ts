@@ -19,15 +19,12 @@ export const PLAN_COPY = {
   toolbarTitleStandbyNormal: { en: 'Start first message in plan mode (Ctrl+.)', 'zh-CN': '首条消息将以计划模式开始 (Ctrl+.)' },
   toolbarTitleStandbyArmed: { en: 'Plan mode armed for first message — click to cancel (Ctrl+.)', 'zh-CN': '已预设首条消息进入计划模式 — 点击取消 (Ctrl+.)' },
 
-  // Active tray
+  // Active tray (single quiet line + on-demand preview; exit lives in the toolbar pill)
   trayRegionAria: { en: 'Active plan mode', 'zh-CN': '进行中的计划模式' },
   trayPlanningStatus: { en: 'Planning', 'zh-CN': '计划中' },
   trayAwaitingStatus: { en: 'Awaiting approval', 'zh-CN': '等待审批' },
-  trayNoDraftTitle: { en: 'Plan session', 'zh-CN': '计划会话' },
   trayNoDraftHint: { en: 'No draft saved yet', 'zh-CN': '暂未保存计划草稿' },
   trayOpenPlan: { en: 'View plan', 'zh-CN': '查看计划' },
-  trayExitPlanning: { en: 'Exit', 'zh-CN': '退出' },
-  trayExitPlanningTitle: { en: 'Exit plan mode (Ctrl+.)', 'zh-CN': '退出计划模式 (Ctrl+.)' },
   trayExpand: { en: 'Expand plan details', 'zh-CN': '展开计划详情' },
   trayCollapse: { en: 'Collapse plan details', 'zh-CN': '收起计划详情' },
 
@@ -89,7 +86,6 @@ export const PLAN_COPY = {
 
   // Action labels
   actionToggle: { en: 'Toggle plan mode', 'zh-CN': '切换计划模式' },
-  actionExit: { en: 'Exit plan mode', 'zh-CN': '退出计划模式' },
   actionUpdateDraft: { en: 'Save plan draft', 'zh-CN': '保存计划草稿' },
 } as const satisfies Record<string, LocalizedText>
 
@@ -115,17 +111,6 @@ export const planSaveStatsLabel = (lineCount: number, charCount: number, locale:
 
 export const planUpdatedLabel = (formattedTimestamp: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   isZh(locale) ? `更新于 ${formattedTimestamp}` : `Updated ${formattedTimestamp}`
-
-export function planDraftTrayMeta(
-  hasDraft: boolean,
-  awaitingApproval: boolean,
-  updatedText: string | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  if (!hasDraft) return resolveLocalizedText(PLAN_COPY.trayNoDraftHint, locale)
-  const statusText = resolveLocalizedText(awaitingApproval ? PLAN_COPY.trayAwaitingStatus : PLAN_COPY.trayPlanningStatus, locale)
-  return updatedText ? `${statusText} · ${updatedText}` : statusText
-}
 
 export const planStaleDraftWarning = (latestVersion: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   isZh(locale)

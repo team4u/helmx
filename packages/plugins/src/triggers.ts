@@ -149,12 +149,6 @@ export function createTriggersPlugin(): PluginDefinition {
         keywords: ['trigger', 'triggers', 'cron', 'schedule', 'timer', 'webhook', 'hook', '定时', '触发器', '计划任务'],
         icon: 'clock', client: { module: 'manager.tsx', export: 'TriggersManagerScreen' },
       })
-      ctx.ui.settingsPanel({
-        id: 'triggers-settings', label: { en: 'Triggers', 'zh-CN': '触发器' },
-        description: { en: 'Overview of configured cron jobs and webhook endpoints with quick entry to the manager.', 'zh-CN': '查看已配置的定时任务与 Webhook 端点概览，并快速进入触发器管理页。' },
-        keywords: ['trigger', 'triggers', 'cron', 'schedule', 'webhook', '定时', '触发器'],
-        order: 40, client: { module: 'settings.tsx', export: 'TriggersSettingsPanel' },
-      })
       ctx.ui.command({
         id: 'triggers-open-webhooks', title: { en: 'Open Webhook Endpoints', 'zh-CN': '打开 Webhook 端点管理' },
         description: { en: 'Jump directly to the Webhook endpoints tab in Trigger Manager.', 'zh-CN': '直接跳转到触发器管理页面的 Webhook 端点标签页。' },

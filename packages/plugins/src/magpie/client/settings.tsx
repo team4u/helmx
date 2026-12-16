@@ -1,5 +1,6 @@
 /**
- * Dedicated Settings panel surface entrypoint for `builtin:magpie` (`MagpieSettingsPanel`).
+ * Single gateway status / quota surface for `builtin:magpie`: mounted once in the Models center via
+ * `MODEL_PROVIDER_DETAIL_SECTION_SLOT` (`MagpieProviderDetailSection`), never duplicated as a plugin-drawer settings panel.
  */
 import './styles.css'
 import type { ReactNode } from 'react'

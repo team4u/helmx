@@ -1,7 +1,7 @@
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { resolveLocalizedText, type PluginSummary } from '@helmx/protocol/browser'
-import { CenterTabSwitch, ToolbarAction } from '../centers/CenterPrimitives.js'
+import { ToolbarAction } from '../centers/CenterPrimitives.js'
 import { notify, useAsyncOps, useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, pluginsApi } from '../lib/api.js'
@@ -152,17 +152,19 @@ export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCe
   return (
     <ResourceCenter<PluginSummary | CoreCapabilityOwner, string>
       dataView="plugin-center" className={isSplit ? 'is-split' : undefined} icon="puzzle" title={t('plugins.center.title')}
-      toolbarLabel={t('plugins.center.viewsAria')} categoriesAriaLabel={t(isCore ? 'plugins.core.filterAria' : 'plugins.center.filterAria')}
-      toolbarLeading={
-        <CenterTabSwitch ariaLabel={t('plugins.center.viewsAria')} value={centerTab}
-          onChange={(nextTab) => { if (nextTab !== centerTab) pluginNav.navigate(nextTab === 'core' ? coreTarget() : { kind: 'plugins' }) }}
-          items={[{ value: 'plugins', icon: 'puzzle', label: t('plugins.center.tabPlugins') }, { value: 'core', icon: 'shield', label: t('plugins.center.tabCore') }]} />
-      }
+      toolbarLabel={t(isCore ? 'plugins.core.filterAria' : 'plugins.center.filterAria')} categoriesAriaLabel={t(isCore ? 'plugins.core.filterAria' : 'plugins.center.filterAria')}
       actions={isCore ? (
-        <ToolbarAction icon="refresh-cw" spin={refreshingCore} disabled={refreshingCore} title={t('plugins.center.refreshCoreTitle')} label={t('common.refresh')}
-          onClick={async () => { if (refreshingCore) return; setRefreshingCore(true); try { await refreshAssets?.() } finally { if (ops.isMounted()) setRefreshingCore(false) } }} />
+        // The read-only core catalog is a demoted sub-page (toolbar action / Omnibox / deep link), not a peer tab of the plugin roster.
+        <>
+          <ToolbarAction variant="ghost" icon="arrow-left" title={t('plugins.center.backToPluginsTitle')} aria-label={t('plugins.center.backToPluginsTitle')} label={t('plugins.center.tabPlugins')}
+            onClick={() => pluginNav.navigate({ kind: 'plugins' })} />
+          <ToolbarAction icon="refresh-cw" spin={refreshingCore} disabled={refreshingCore} title={t('plugins.center.refreshCoreTitle')} label={t('common.refresh')}
+            onClick={async () => { if (refreshingCore) return; setRefreshingCore(true); try { await refreshAssets?.() } finally { if (ops.isMounted()) setRefreshingCore(false) } }} />
+        </>
       ) : (
         <>
+          <ToolbarAction icon="shield" title={t('plugins.center.openCoreTitle')} aria-label={t('plugins.center.openCore')} label={t('plugins.center.openCore')}
+            onClick={() => pluginNav.navigate(coreTarget())} />
           {managedPlugins.length > 0 && (
             <ToolbarAction icon="refresh-cw" spin={batchUpdate !== null} disabled={batchUpdate !== null || updatingIds.size > 0} title={t('plugins.center.updateAllTitle')} aria-label={t('plugins.center.updateAllAria')} onClick={() => void handleUpdateAll()}
               label={batchUpdate ? t('plugins.center.updatingAllProgress', batchUpdate) : t('plugins.center.updateAll', { count: managedPlugins.length })} />
@@ -193,7 +195,7 @@ export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCe
         <>
           <PluginDetailDrawer plugin={pluginNav.selectedItem} open={pluginNav.isDrawerOpen} onClose={pluginNav.close} onToggleEnabled={handleTogglePlugin} toggling={togglingId === pluginNav.selectedItem?.id}
             externalUpdating={batchUpdate !== null || (pluginNav.selectedItem ? updatingIds.has(pluginNav.selectedItem.id) : false)}
-            onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDrawer} skills={skills} onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} />
+            onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDrawer} skills={skills} navigate={pluginNav.navigate} onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} />
           <CoreCapabilityDetailDrawer owner={coreNav.selectedItem} open={coreNav.isDrawerOpen} selectedActionId={selectedCoreActionId} onClose={coreNav.close}
             onSelectAction={(actionId) => { if (coreNav.selectedItem) coreNav.navigate(coreTarget(coreNav.selectedItem.id, actionId)) }}
             onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} inline={inlineDrawer} />
