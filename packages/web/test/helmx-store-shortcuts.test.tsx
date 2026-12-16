@@ -4,7 +4,7 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import { readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
 import {
@@ -641,5 +641,37 @@ describe('helmx-store-shortcuts', () => {
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
     const textNoPlan = document.querySelector<HTMLElement>('.shortcuts-modal')!.textContent ?? ''
     assert.ok(textNoPlan.includes('Keyboard shortcuts') && !textNoPlan.includes('Ctrl+.') && !textNoPlan.includes('Toggle Plan mode'))
+  })
+  test('rail tools menu: keyboard Enter selects shortcuts / changelog, and Esc returns focus to the still-mounted trigger', async () => {
+    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="rail-more-toggle"]') !== null, {
+      profiles: [{ id: 'assistant', name: 'Assistant' }],
+      conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+    })
+    const host = harness.getHost()!
+    const moreBtn = host.querySelector<HTMLButtonElement>('[data-testid="rail-more-toggle"]')!
+    const focusedItem = (): string => document.activeElement?.textContent ?? ''
+    const escapeCloses = async (selector: string): Promise<void> => {
+      await actKey(document.querySelector<HTMLElement>(selector)!, 'Escape')
+      await waitForCondition(() => document.querySelector(selector) === null)
+    }
+
+    await act(async () => moreBtn.focus())
+    await actKey(moreBtn, 'Enter')
+    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+    assert.ok(focusedItem().includes('All shortcuts'))
+    await actKey(document.activeElement as HTMLElement, 'Enter')
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null && document.querySelector('.rail-tools-menu') === null)
+    await escapeCloses('.shortcuts-modal')
+    assert.ok(document.activeElement === moreBtn)
+
+    await actKey(moreBtn, 'ArrowDown')
+    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+    await actKey(document.activeElement as HTMLElement, 'ArrowDown')
+    await actKey(document.activeElement as HTMLElement, 'ArrowDown')
+    assert.ok(focusedItem().includes('Version & updates'))
+    await actKey(document.activeElement as HTMLElement, 'Enter')
+    await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null && document.querySelector('.rail-tools-menu') === null)
+    await escapeCloses('.hub-changelog-modal')
+    assert.ok(document.activeElement === moreBtn)
   })
 })

@@ -340,6 +340,8 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null && host.querySelector('.mobile-bottom-nav-menu') === null)
     await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
+    // 菜单项已卸载，对话框关闭后焦点仍回到仍在挂载的「设置」触发器。
+    assert.ok(document.activeElement === settingsTrigger)
 
     // 底栏可见时抽屉轨道不重复底栏：偏好 / 搜索 / 设置空间由「设置」菜单承担，抽屉里不再有第二个偏好按钮。
     await openNavMenu(settingsTrigger, host)
@@ -522,16 +524,35 @@ describe('mobile-bottom-nav', () => {
     await actKey(document.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
     await waitForCondition(() => document.querySelector('.appearance-preferences-popover') === null && document.activeElement === drawerAside().querySelector('.rail-more-toggle'))
 
+    // 抽屉内打开全局对话框：抽屉先关闭并把焦点交给仍挂载的汉堡按钮，对话框关闭后焦点回到它（而不是落空到主舞台）。
+    const navToggle = host.querySelector<HTMLElement>('.mobile-nav-toggle')!
     await pointerDown(drawerAside().querySelector<HTMLElement>('.rail-more-toggle')!)
     await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
     await actClick(railMenuItem('All shortcuts'))
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
+    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
+    assert.ok(document.activeElement === document.querySelector<HTMLElement>('.shortcuts-modal') || document.querySelector('.shortcuts-modal')?.contains(document.activeElement) === true)
     await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
+    assert.ok(document.activeElement === navToggle)
 
+    await actClick(navToggle)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
     await pointerDown(drawerAside().querySelector<HTMLElement>('.rail-more-toggle')!)
     await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
     await actClick(railMenuItem('Version & updates'))
     await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null)
+    await actKey(document.querySelector<HTMLElement>('.hub-changelog-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.hub-changelog-modal') === null)
+    assert.ok(document.activeElement === navToggle)
+
+    // 抽屉内搜索按钮同样经汉堡按钮闭环。
+    await actClick(navToggle)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    await actClick(drawerAside().querySelector<HTMLElement>('.rail-search-btn')!)
+    await waitForCondition(() => document.querySelector('.palette-modal') !== null)
+    await actKey(document.querySelector<HTMLElement>('.palette-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.palette-modal') === null)
+    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null && document.activeElement === navToggle)
   })
 })

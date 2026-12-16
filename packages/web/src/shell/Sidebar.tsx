@@ -391,11 +391,13 @@ export interface SidebarProps {
   onResizingChange?: (resizing: boolean) => void
   /** 移动端底部导航当前是否可见；可见时抽屉轨道不再重复底栏已有的会话 / 设置 / 搜索 / 工具入口。 */
   mobileBottomNavVisible?: boolean
+  /** 从侧栏打开全局浮层：宿主决定是否先关闭移动端抽屉再挂载浮层（抽屉内触发器会随抽屉卸载）。 */
+  onOpenOverlay?: (open: () => void) => void
 }
 
 export function Sidebar({
   onClose, onNavigateClose, id, drawerMode = false, drawerOpen = false, sidebarRef,
-  portalContainer, toastPortalHost, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false,
+  portalContainer, toastPortalHost, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false, onOpenOverlay,
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
   const { sseConnected } = useAuthConnection()
@@ -498,6 +500,7 @@ export function Sidebar({
   }, [assignSidebarRef, toastPortalHost, portalContainer])
 
   const handleNavigate = onNavigateClose ?? onClose
+  const openOverlay = onOpenOverlay ?? ((open: () => void) => open())
   const registerClose = sidebarSlotCtx?.registerCloseMobileSidebar
   useEffect(() => {
     if (!registerClose || !handleNavigate) return
@@ -528,9 +531,9 @@ export function Sidebar({
           drawerMode={drawerMode}
           hasActivePluginSidebar={pluginSidebarActive}
           onExpandSidebar={() => setSidebarCollapsed(false)}
-          onOpenCommandPalette={() => setActiveModal({ kind: 'command-palette' })}
-          onOpenShortcuts={() => setActiveModal({ kind: 'shortcuts' })}
-          onOpenChangelog={() => setActiveModal({ kind: 'hub-changelog' })}
+          onOpenCommandPalette={() => openOverlay(() => setActiveModal({ kind: 'command-palette' }))}
+          onOpenShortcuts={() => openOverlay(() => setActiveModal({ kind: 'shortcuts' }))}
+          onOpenChangelog={() => openOverlay(() => setActiveModal({ kind: 'hub-changelog' }))}
           attentionIndicator={attentionIndicator}
           space={space}
           suppressQuickEntryActive={effectiveViewsOverride}

@@ -60,6 +60,8 @@ export function RailToolsMenu({ side, align, showShortcutHints, onOpenShortcuts,
               if (tool === null) return
               pendingTool.current = null
               event.preventDefault()
+              // 选中的菜单项即将卸载：先把焦点交还给仍在挂载的触发器，随后的偏好弹层 / 对话框才能把它记为回焦锚点。
+              triggerRef.current?.focus({ preventScroll: true })
               if (tool === 'preferences') setPreferencesOpen(true)
               else if (tool === 'shortcuts') onOpenShortcuts()
               else onOpenChangelog()
