@@ -31,7 +31,7 @@ describe('right-stage-merged-header', () => {
       const strip = q('.right-stage-tab-bar', host!)!
       assert.equal(strip.getAttribute('data-collapse'), 'never')
       // The shared strip owns the opt-out: no compact dropdown trigger is rendered for the host.
-      assert.equal(strip.querySelector('.helmx-tab-strip-compact'), null)
+      assert.ok(strip.querySelector('.helmx-tab-strip-compact') === null)
       assert.equal(q('.right-stage-tab-count-btn'), null)
       assert.equal(q('.right-stage-back-btn'), null)
       assert.equal(q('.workbench-host-topbar'), null)

@@ -189,7 +189,7 @@ test('WorkspaceTabBar SplitOpenMenu, RightStageShell Lock, Mod+J split-mode Omni
   assert.deepEqual(s2.getRightTarget(), { ...TERMINAL_TARGET, params: { id: 'term-2' } })
 
   // The inline strip never folds (`collapse="never"`): unopened views are reached through the split opener.
-  assert.equal(mounted.container.querySelector('.right-stage-tab-bar .helmx-tab-strip-compact-trigger'), null)
+  assert.ok(mounted.container.querySelector('.right-stage-tab-bar .helmx-tab-strip-compact-trigger') === null)
   await openSplitMenuAndPick(mounted.container.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!, 'Triggers')
   assert.deepEqual(s2.getRightTarget(), TRIGGERS_TARGET)
 

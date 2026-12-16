@@ -677,7 +677,7 @@ describe('timeline-workbench-ux', () => {
       // 标签条永不折叠为紧凑切换器（collapse="never"）：未打开的工作台面板经分屏打开器直达，图标与计数徽标保持
       const strip = ui.host.querySelector<HTMLElement>('.right-stage-tab-bar')!
       assert.equal(strip.getAttribute('data-collapse'), 'never')
-      assert.equal(strip.querySelector('.helmx-tab-strip-compact-trigger'), null)
+      assert.ok(strip.querySelector('.helmx-tab-strip-compact-trigger') === null)
       const labelText = (el: HTMLElement) => (el.textContent ?? '').trim()
       const pickerItems = await openPickerMenu(pickerBtn)
       for (const [label, icon, badge] of [
@@ -690,7 +690,7 @@ describe('timeline-workbench-ux', () => {
         assert.equal(item.querySelector('.helmx-dropdown-item-trailing .badge')?.textContent?.trim() ?? null, badge)
       }
       await actClick(pickerItems.find((el) => labelText(el).startsWith('Changes'))!)
-      assert.equal(document.querySelector('.pane-more-popover [role="menuitem"]'), null)
+      assert.ok(document.querySelector('.pane-more-popover [role="menuitem"]') === null)
       assert.equal(store.getRightStage().activeKey, 'wb:primary:plugin:builtin:changes/changes')
       assert.ok(strip.querySelector('[role="tab"][aria-selected="true"] svg.lucide-file-diff') !== null)
       assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'accent')

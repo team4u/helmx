@@ -225,7 +225,7 @@ describe('notes-client-multidoc', () => {
       assert.equal(labels.some((l) => l === 'Notes list'), false)
       await clickMenuItemByText(document.body, 'Folders')
       await waitForCondition(() => document.querySelector('.notes-folders-popover') !== null)
-      assert.equal(document.querySelector('[role="menu"]'), null)
+      assert.ok(document.querySelector('[role="menu"]') === null)
       assert.ok(document.querySelector('.notes-folders-popover .notes-tree-dir-row') !== null)
 
       // Picking a note from the tree navigates this split frame and dismisses the tree.
