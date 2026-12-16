@@ -3,7 +3,7 @@
  */
 import { safeResultText, type AgentExecutionInfo, type HelmxPluginContext } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
-import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_SETTLEMENT_RULE, BACKGROUND_STARTED_INSTRUCTION, DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
+import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION, DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import type { BackgroundPolicy } from './background.js'
 import {
   InflightSubagentRegistry,
@@ -70,8 +70,8 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
       'Use subagent for one self-contained subtask that returns a single result (for an isolated code change, pass isolation: "worktree" and give the child non-overlapping ownership); never use subagent for a full-conversation handoff to another profile (load the relevant handoff skill via load_skill instead); use SubagentWorkflow only when a fixed graph genuinely needs parallel branches, staged gates, reusable saved runs, or checkpoint replay; use a peer collaboration board when available for open-ended multi-round peer collaboration.',
     ],
     description:
-      'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed graphs that truly need parallelism, gates, reuse, or replay). Omit background by default: human conversations auto-run in background and automated sessions run synchronously (parallel calls in one turn run concurrently); never pass background: true. ' +
-      `A background call returns a started handle, not a completed result: end your turn instead of waiting — ${BACKGROUND_SETTLEMENT_RULE}. ` +
+      'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed graphs that truly need parallelism, gates, reuse, or replay). ' +
+      'Omit background by default: human conversations start in the background and return a started handle (not a completed result) with automatic settlement delivery, while automated sessions run synchronously (parallel calls in one turn run concurrently); never pass background: true. ' +
       'Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
     inputSchema: subagentInputSchema,
     structuredOutputSchema: subagentOutputSchema,
@@ -143,8 +143,7 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     ],
     description:
       'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront and genuinely needs parallelism, gates, reuse, or checkpoint replay (not merely a fixed sequence of steps). Provide exactly one of script, scriptPath, name, or skill ({ skillId, path }) (or only resumeFromRunId to replay). ' +
-      'Omit background by default: human conversations auto-run in background and automated sessions run synchronously (parallel calls in one turn run concurrently); never pass background: true. ' +
-      `A background call returns a started handle, not a completed result: end your turn instead of waiting — ${BACKGROUND_SETTLEMENT_RULE}.`,
+      'Omit background by default: human conversations start in the background and return a started handle (not a completed result) with automatic settlement delivery, while automated sessions run synchronously (parallel calls in one turn run concurrently); never pass background: true.',
     inputSchema: workflowToolInputSchema,
     structuredOutputSchema: workflowOutputSchema,
     presentationMetaSchema: workflowPresentationMetaSchema,

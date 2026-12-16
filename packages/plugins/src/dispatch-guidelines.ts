@@ -10,22 +10,19 @@
 export const DIRECT_WORK_GUIDELINE =
   'Work directly in the current turn by default. Delegate only when the user explicitly asks for delegation or multi-agent collaboration, independent subtasks clearly benefit from parallel execution, or a fresh isolated context clearly improves the result (blind review, or unrelated code that would bloat this conversation); do not delegate just because a task is large, multi-step, or splittable. Needing an isolated worktree or branch is a workspace requirement, not a delegation reason: when a change must land in one, take a managed worktree for the current conversation itself (use its attach action if available and detach when done) instead of delegating merely to obtain a worktree.'
 
-/** 「不阻塞对话」只在可后台自动回报的人类会话成立；自动化会话默认同步，不得误以为并发可用。 */
+/** 「不阻塞对话」只在人类会话成立；此处一并定义后台结束回合与宿主自动投递的行为契约（自动化会话同步执行）。 */
 export const BACKGROUND_DELEGATION_GUIDELINE =
-  'Background non-blocking is a delegation reason only in human conversations (ownedBy="human"), where a delegated run starts in the background and reports back automatically; automated sessions (ownedBy="helmx") run subagent calls synchronously, so do not delegate to keep the conversation responsive.'
+  'Background non-blocking is a delegation reason only in human conversations (ownedBy="human"), where a delegated run starts in the background by default: ' +
+  'continue any independent work, and when further progress depends on a background result, briefly update the user and end your turn — ' +
+  'the host automatically delivers the result and wakes an idle conversation. Never keep a turn open by polling or blocking on a background task. ' +
+  'Automated sessions (ownedBy="helmx") run subagent calls synchronously, so do not delegate to keep the conversation responsive.'
 
 /**
- * 后台结算机制的唯一表述（后台启动提示、工具描述与参数描述共用）。
- * 为什么必须点明「结束回合」：模型在其它编排框架里学到的是「必须留在回合里才能收到结果」，
- * 只说「等待自动汇报」会让它去找等待原语（sleep、fs.watch 盯分支、轮询状态动作），
- * 而阻塞等待还会把本该在工具边界插入的汇报一并推迟。
+ * 后台 running 句柄的 model-facing 提示：返回的是「已启动」而非「已完成」。
+ * 为什么不能只写「不要轮询」：只禁止轮询却不点明可结束回合与自动唤醒，模型会在回合内继续寻找其它阻塞等待原语。
  */
-export const BACKGROUND_SETTLEMENT_RULE =
-  'when the run settles, the harness wakes this conversation with the result as a new turn, so nothing is lost by ending the turn'
-
-/** 后台成功句柄的 model-facing 提示：返回的是「已启动」而非「已完成」，当前回合应直接结束而不是等待。 */
 export const BACKGROUND_STARTED_INSTRUCTION =
-  'Started, not completed: this run keeps executing in the background after your turn ends. ' +
-  'End your turn now — briefly tell the user what was dispatched (finish only independent work that does not need this result first), then stop; ' +
-  `${BACKGROUND_SETTLEMENT_RULE}. ` +
-  'Never sleep, watch files or git refs, loop on status actions, or call resume to wait for it — a blocking wait only delays the report.'
+  'Started, not completed: running in the background. ' +
+  'Continue any independent work, or briefly update the user and end your turn when further progress depends on this result — ' +
+  'the host will deliver the result automatically and wake an idle conversation. ' +
+  'Do not poll or block this turn.'

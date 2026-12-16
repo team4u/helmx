@@ -826,6 +826,7 @@ export class WorkflowService {
     spec: PersistedSubagentSpec
     execution?: AgentExecutionInfo
     childConversationIds?: number[]
+    notifyParentOnSettle?: boolean
   }> {
     const out: ReturnType<WorkflowService['listActiveSubagentRuns']> = []
     for (const active of this.core.active.values()) {
@@ -838,6 +839,7 @@ export class WorkflowService {
           spec: active.detail.subagentSpec,
           execution: active.header.execution,
           childConversationIds: active.childConversations.size > 0 ? [...active.childConversations] : undefined,
+          notifyParentOnSettle: active.header.notifyParentOnSettle,
         }),
       )
     }
