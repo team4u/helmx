@@ -161,37 +161,33 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
   return blocks
 }
 
+export function recentFoldedTools(segments: ReadonlyArray<AssistantSegment>): ToolTrace[] {
+  const tools: ToolTrace[] = []
+  for (let index = segments.length - 1; index >= 0; index--) {
+    const segment = segments[index]!
+    if (segment.kind !== 'step-group') continue
+    for (let stepIndex = segment.steps.length - 1; stepIndex >= 0; stepIndex--) {
+      const step = segment.steps[stepIndex]!
+      if (step.kind !== 'tool') continue
+      tools.push(step.tool)
+      if (tools.length === 3) return tools.reverse()
+    }
+  }
+  return tools.reverse()
+}
+
 export interface StepGroupDescription {
   readonly title: string
-  readonly activityLabel?: string
   readonly stepSummary: StepGroupSummary
   readonly toolSummary: ToolCollectionSummary
 }
 
-function describeRunningTool(tool: ToolTrace, t: WebMessageTranslator): string {
-  if (tool.toolName === 'bash') return t('conv.exec.runningCommand')
-  if (tool.toolName === 'read' || tool.toolName === 'edit' || tool.toolName === 'write') {
-    const target = extractToolTargetLabel(tool)
-    if (target) return t(`conv.exec.runningFile.${tool.toolName}`, { target })
-  }
-  return t('conv.exec.runningTool', { name: tool.toolName })
-}
-
-export function describeStepGroup(steps: ReadonlyArray<FoldableStep>, active: boolean, t: WebMessageTranslator): StepGroupDescription {
+export function describeStepGroup(steps: ReadonlyArray<FoldableStep>, t: WebMessageTranslator): StepGroupDescription {
   const stepSummary = summarizeStepGroup(steps)
   const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
   const toolSummary = summarizeToolCollection(tools)
   const title = t(tools.length === 0 ? 'conv.thinking.steps' : 'conv.thinking.exec', { count: steps.length })
-  let activityLabel: string | undefined
-  if (active) {
-    if (toolSummary.runningCount > 1) activityLabel = t('conv.exec.runningActions', { count: toolSummary.runningCount })
-    else {
-      const runningTool = tools.find((tool) => tool.status === 'running')
-      if (runningTool) activityLabel = describeRunningTool(runningTool, t)
-      else if (steps.some((step) => step.kind === 'thinking' && step.thinking.active)) activityLabel = t('conv.thinking.activeLabel')
-    }
-  }
-  return { title, activityLabel, stepSummary, toolSummary }
+  return { title, stepSummary, toolSummary }
 }
 
 export interface TurnTouchedFilesAggregate {

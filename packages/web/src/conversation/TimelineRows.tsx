@@ -27,6 +27,7 @@ import {
 import {
   buildStepGroupNodes,
   describeStepGroup,
+  extractToolTargetLabel,
   shouldFlattenSingleToolRun,
   type StandaloneTaskBatchKind,
   type StepGroupNode,
@@ -297,15 +298,15 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
   )
 })
 
-export interface TurnLiveProgress {
+interface TurnLiveProgress {
   awaitingApproval: boolean
   elapsedMs?: number
 }
 
-export function TurnLiveIndicator({ progress, activity }: { progress: TurnLiveProgress; activity?: string }) {
+export function TurnLiveIndicator({ progress }: { progress: TurnLiveProgress }) {
   const { t } = useWebLocale()
   const { awaitingApproval, elapsedMs } = progress
-  const label = awaitingApproval ? t('conv.turn.awaitingApproval') : activity ?? t('conv.turn.generatingShort')
+  const label = awaitingApproval ? t('conv.turn.awaitingApproval') : t('conv.turn.generatingShort')
   return (
     <span className={`msg-origin-tag msg-live-indicator${awaitingApproval ? ' msg-live-indicator-warn' : ''}`} data-msg-menu-surface="true">
       {awaitingApproval ? <HelmxIcon name="clock" size={11} aria-hidden="true" /> : <span className="msg-live-dots" aria-hidden="true"><span /><span /><span /></span>}
@@ -322,27 +323,53 @@ export function TurnLiveIndicator({ progress, activity }: { progress: TurnLivePr
   )
 }
 
+function RecentToolRows({ tools }: { tools: readonly ToolTrace[] }) {
+  const { t } = useWebLocale()
+  return (
+    <ol className="trace-recent-tools" role="list" aria-label={t('conv.exec.recentActions')}>
+      {tools.map((tool) => {
+        const failed = tool.isError || tool.status === 'error'
+        const running = !failed && tool.status === 'running'
+        return (
+          <li key={tool.key}>
+            <TimelineRow
+              title={tool.toolName}
+              summary={extractToolTargetLabel(tool)}
+              icon={failed ? 'x' : toolStatusIcon(tool)}
+              spinning={running}
+              error={failed}
+              errorLabel={failed ? t('conv.tool.statusFailed') : undefined}
+            />
+            {running ? <span className="helmx-sr-only">{t('conv.tool.statusRunning')}</span>
+              : !failed && tool.status === 'done' ? <span className="helmx-sr-only">{t('conv.tool.statusCompleted')}</span> : null}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 export const StepGroup = memo(function StepGroup({
   steps,
   active,
   conversationId,
   shortcutToggle,
   showShortcutHint = false,
-  liveProgress,
+  recentTools,
 }: {
   steps: FoldableStep[]
   active: boolean
   conversationId: number
   shortcutToggle?: ProcessShortcutCommand
   showShortcutHint?: boolean
-  liveProgress?: TurnLiveProgress
+  recentTools?: readonly ToolTrace[]
 }) {
   const { t } = useWebLocale()
   const bodyId = useId()
   const { open, toggle, openedByCurrentShortcut } = useDisclosureOverride({ defaultOpen: false, shortcutToggle })
   const first = steps[0]
   const singleThinking = steps.length === 1 && first?.kind === 'thinking' && first.thinking.responseDurationMs === undefined ? first.thinking : undefined
-  const desc = useMemo(() => describeStepGroup(steps, active, t), [steps, active, t])
+  const desc = useMemo(() => describeStepGroup(steps, t), [steps, t])
   const title = singleThinking ? t('conv.thinking.label') : desc.title
   const disclosureLabel = singleThinking ? t(open ? 'conv.thinking.collapseThinking' : 'conv.thinking.expandThinking') : title
   const summary = desc.stepSummary
@@ -350,6 +377,7 @@ export const StepGroup = memo(function StepGroup({
   const thoughtSource = active && !open ? steps.findLast((step) => step.kind === 'thinking' && step.thinking.text.trim()) : undefined
   const thoughtText = thoughtSource?.kind === 'thinking' ? thoughtSource.thinking.text : ''
   const preview = useMemo(() => thoughtText ? extractMarkdownTailText(thoughtText) : '', [thoughtText])
+  const visibleRecentTools = open ? undefined : recentTools
 
   // Keep child disclosure choices when the group closes and unmounts its details.
   const [runOverrides, setRunOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
@@ -385,10 +413,10 @@ export const StepGroup = memo(function StepGroup({
           </div>
         ) : null}
       </div>
-      {liveProgress || preview ? (
+      {preview || visibleRecentTools?.length ? (
         <div className="trace-live-preview">
-          {liveProgress ? <TurnLiveIndicator progress={liveProgress} activity={open ? undefined : desc.activityLabel} /> : null}
-          {preview ? <div className="trace-live-thought"><p dir="auto">{preview}</p></div> : null}
+          {preview ? <blockquote className="trace-live-thought"><div><p dir="auto">{preview}</p></div></blockquote> : null}
+          {visibleRecentTools?.length ? <RecentToolRows tools={visibleRecentTools} /> : null}
         </div>
       ) : null}
     </div>
