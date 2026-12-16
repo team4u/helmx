@@ -1,0 +1,149 @@
+/**
+ * Deterministic tests for the shared bounded evidence selection (`conversation-evidence.ts`) driven by the
+ * reusable evaluation samples in `notes-evidence-samples.ts`: multiple reversals, rollback (reset + rewind +
+ * compaction), unconfirmed tails (unanswered / errored / pending ask), long-conversation trimming, tool
+ * evidence merging/clipping, thinking & secret exclusion, `maxTurns` windows and byte budgets.
+ */
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import type { ConversationEntry } from '@helmx/protocol'
+import { selectConversationEvidence, type ConversationEvidenceSelection } from '../src/conversation-evidence.js'
+import {
+  EVIDENCE_SAMPLES, longTrimSample, multiReversalSample, pendingAskSample, rewindRollbackSample, unconfirmedSample,
+} from './notes-evidence-samples.js'
+
+const redact = (s: string): string => s.replace(/TOP_SECRET/g, '[REDACTED]').replace(/SECRET_THINKING[A-Z_]*/g, '[REDACTED]')
+const texts = (s: ConversationEvidenceSelection): string[] => s.units.map((u) => u.text)
+const joined = (s: ConversationEvidenceSelection): string => texts(s).join('\n')
+const byRole = (s: ConversationEvidenceSelection, role: ConversationEvidenceSelection['units'][number]['role']) => s.units.filter((u) => u.role === role)
+
+test('evidence selection: every sample stays secret-free, thinking-free, chronological and within budget', () => {
+  for (const sample of EVIDENCE_SAMPLES) {
+    const full = selectConversationEvidence({ entries: sample.entries, redact, includeToolEvidence: true })
+    assert.ok(joined(full).indexOf('TOP_SECRET') === -1 && joined(full).indexOf('SECRET_THINKING') === -1, `${sample.id}: secrets/thinking leaked`)
+    for (let i = 1; i < full.units.length; i += 1) assert.ok(full.units[i]!.index > full.units[i - 1]!.index && full.units[i]!.turn >= full.units[i - 1]!.turn, `${sample.id}: not chronological`)
+    for (const budget of [1_200, 2_400, 8_000]) {
+      const trimmed = selectConversationEvidence({ entries: sample.entries, redact, includeToolEvidence: true, maxChars: budget })
+      assert.ok(trimmed.chars <= budget, `${sample.id}: ${trimmed.chars} > ${budget}`)
+      assert.equal(trimmed.totalUnits, full.totalUnits)
+      assert.equal(trimmed.omittedUnits + trimmed.units.length, trimmed.totalUnits)
+      const gapSum = trimmed.gaps.reduce((n, g) => n + g.count, 0)
+      assert.equal(gapSum, trimmed.omittedUnits, `${sample.id}: gaps must account for every omitted unit`)
+    }
+  }
+})
+
+test('multi-reversal: final state and passing verification are kept while the original decision stays as history', () => {
+  const sample = multiReversalSample()
+  const full = selectConversationEvidence({ entries: sample.entries, redact, includeToolEvidence: true })
+  const fullText = joined(full)
+  assert.ok(fullText.indexOf('最终方案：Redis 7') > fullText.indexOf('改为本地 LRU') && fullText.indexOf('改为本地 LRU') > fullText.indexOf('用 Redis 做缓存'))
+  const tools = byRole(full, 'tool')
+  assert.deepEqual(tools.map((t) => [t.toolName, t.isError === true, t.pending === true]), [['bash', true, false], ['bash', false, false]])
+  assert.ok(tools[0]!.text.startsWith('bash {"command":"pnpm test"}\n→ ERROR: FAIL src/cache.test.ts') && tools[0]!.entryId !== undefined && tools[0]!.entryId > 0)
+  assert.ok(fullText.includes('12 passed') && fullText.includes('TOP_SECRET') === false && fullText.includes('[REDACTED]'))
+
+  for (const budget of [1_200, 2_400]) {
+    const small = selectConversationEvidence({ entries: sample.entries, redact, includeToolEvidence: true, maxChars: budget })
+    const smallText = joined(small)
+    assert.ok(smallText.includes('缓存方案定为 Redis'), 'head (original decision) must survive a small budget')
+    assert.ok(smallText.includes('已按最终方案实现并验证'), 'tail (final state) must survive a small budget')
+    assert.ok(small.units[small.units.length - 1]!.role === 'assistant', 'the latest turn wins the tail')
+    const keptPadding = smallText.split('PADDING_ANSWER_').length - 1
+    assert.ok(small.gaps.length > 0 && keptPadding < 10, `padding must be partly omitted and omissions reported (kept ${keptPadding})`)
+  }
+})
+
+test('rollback: pre-reset and rewound turns are dropped, compaction is counted, invalid rewind markers are ignored', () => {
+  const sample = rewindRollbackSample()
+  const sel = selectConversationEvidence({ entries: sample.entries, redact, includeToolEvidence: true })
+  const text = joined(sel)
+  for (const gone of ['PRE_RESET_CLAIM_MONGODB', 'MongoDB', 'KAFKA_DRAFT_ANSWER', 'Kafka', 'summary of earlier context']) assert.ok(!text.includes(gone), `${gone} must not appear`)
+  assert.ok(text.includes('RABBITMQ_FINAL_ANSWER') && text.includes('QUORUM_CONFIRMED_ANSWER'))
+  assert.equal(sel.compactions, 1)
+  assert.equal(sel.units.some((u) => u.role === 'assistant' && u.text.includes('summary')), false)
+
+  const bogus: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'kept-before-bogus' } },
+    { id: '2', kind: 'helmx.rewind', data: { fromEntryId: 5, throughEntryId: 99 } },
+    { id: '3', kind: 'pi.system', model: [{ role: 'system', content: 'SYSTEM_PROMPT_LEAK' }] },
+    { id: '4', kind: 'helmx.input', data: { text: 'kept-after-bogus' } },
+  ]
+  const sel2 = selectConversationEvidence({ entries: bogus, redact: (s) => s })
+  assert.deepEqual(texts(sel2), ['kept-before-bogus', 'kept-after-bogus'])
+})
+
+test('unconfirmed tails: unanswered input, failed turn without partial text, and pending ask_user are flagged', () => {
+  const unanswered = selectConversationEvidence({ entries: unconfirmedSample().entries, redact, includeToolEvidence: true })
+  assert.deepEqual(unanswered.pending, { kind: 'unanswered_input' })
+  const failed = unanswered.units.find((u) => u.failed === true)
+  assert.ok(failed !== undefined && failed.role === 'assistant' && failed.text.includes('rate limited') && failed.text.includes('[REDACTED]'))
+  assert.ok(!joined(unanswered).includes('PARTIAL_REPLY_BEFORE_ABORT'))
+  assert.equal(unanswered.pending?.kind, 'unanswered_input', 'a failed turn earlier in the tail does not hide the trailing question')
+
+  const ask = selectConversationEvidence({ entries: pendingAskSample().entries, redact, includeToolEvidence: true })
+  assert.deepEqual(ask.pending, { kind: 'pending_tool_call', toolName: 'ask_user' })
+  const askUnit = ask.units[ask.units.length - 1]!
+  assert.ok(askUnit.pending === true && askUnit.text === 'ask_user {"question":"保留旧表吗？"}')
+
+  const withoutTools = selectConversationEvidence({ entries: pendingAskSample().entries, redact })
+  assert.equal(withoutTools.units.some((u) => u.role === 'tool'), false)
+  assert.deepEqual(withoutTools.pending, { kind: 'pending_tool_call', toolName: 'ask_user' }, 'an unanswered call is pending even without tool evidence')
+  const answered = selectConversationEvidence({ entries: [...pendingAskSample().entries, { id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-4', toolName: 'ask_user', isError: false, content: 'yes' }] }], redact })
+  assert.equal(answered.pending, undefined, 'a call that returned is no longer pending')
+})
+
+test('long trim: head, middle key decision and tail survive; tool logs are clipped head+tail and flagged; tools spend only leftover budget', () => {
+  const sample = longTrimSample()
+  const sel = selectConversationEvidence({ entries: sample.entries, redact, includeToolEvidence: true, maxChars: 6_000 })
+  const text = joined(sel)
+  assert.ok(sel.chars <= 6_000 && text.includes('Question 1:') && text.includes('MIDDLE_KEY_DECISION_QUORUM_3') && text.includes('Answer 60:'))
+  const tools = byRole(sel, 'tool')
+  assert.ok(tools.length > 0 && tools.every((t) => t.truncated === true && t.text.includes('…[truncated]…') && t.text.includes('Tests  3 passed')))
+  assert.ok(tools.every((t) => t.text.length <= 600 && !t.text.includes('log line\n'.repeat(40))))
+  assert.ok(text.includes('TOP_SECRET') === false)
+
+  const noTools = selectConversationEvidence({ entries: sample.entries, redact, maxChars: 6_000 })
+  assert.ok(noTools.chars > sel.chars - 1 || noTools.units.length > byRole(sel, 'user').length + byRole(sel, 'assistant').length)
+})
+
+test('tool evidence: kernel truncation marker is rewritten, args are clipped, unmatched results and errors are kept honest', () => {
+  const longLog = `${'a'.repeat(1_024)}\n\n...[helmx truncate: omitted 9000 characters (10000 chars / 300 lines; GET /api/conversations/1/entries/9 for untruncated original text)]...\n\n${'z'.repeat(512)}`
+  const entries: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'run it' } },
+    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'thinking', thinking: 'NEVER_LEAK_REASONING' },
+      { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.md', content: 'W'.repeat(5_000) } },
+      { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'cat big.log' } },
+    ] }] },
+    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'write', isError: false, content: 'ok' }] },
+    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c2', toolName: 'bash', isError: false, truncated: true, totalChars: 10_000, content: [{ type: 'text', text: longLog }] }] },
+    { id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'orphan', toolName: 'grep', isError: true, content: 'no match' }] },
+    { id: '6', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done' }] }] },
+  ]
+  const sel = selectConversationEvidence({ entries, redact: (s) => s, includeToolEvidence: true })
+  const tools = byRole(sel, 'tool')
+  assert.equal(tools.length, 3)
+  assert.ok(tools[0]!.text.startsWith('write {"path":"a.md","content":"WWW') && tools[0]!.text.includes('…\n→ ok') && tools[0]!.text.length < 400)
+  assert.ok(!tools[1]!.text.includes('helmx truncate') && tools[1]!.truncated === true && tools[1]!.sourceChars === 10_000 && tools[1]!.text.includes('…[truncated]…') && tools[1]!.text.includes('zzz'))
+  assert.ok(tools[2]!.text === 'grep → ERROR: no match' && tools[2]!.isError === true)
+  assert.equal(joined(sel).includes('NEVER_LEAK_REASONING'), false)
+  assert.equal(sel.units.find((u) => u.entryId === 6)?.role, 'assistant')
+})
+
+test('maxTurns window, byte budgets and empty input', () => {
+  const sample = longTrimSample(10)
+  const windowed = selectConversationEvidence({ entries: sample.entries, redact, maxTurns: 3 })
+  assert.ok(windowed.units.every((u) => u.turn > 7) && windowed.units.some((u) => u.turn === 10))
+  assert.equal(windowed.omittedUnits, windowed.totalUnits - windowed.units.length)
+  assert.deepEqual(windowed.gaps[0], { beforeIndex: 0, count: windowed.omittedUnits })
+
+  const bytes = selectConversationEvidence({ entries: sample.entries, redact, maxChars: 3_000, measure: (t) => Buffer.byteLength(t, 'utf8') })
+  assert.ok(bytes.units.every((u) => Buffer.byteLength(u.text, 'utf8') + 2 <= 3_000) && bytes.chars <= 3_000)
+
+  const empty = selectConversationEvidence({ entries: [], redact })
+  assert.deepEqual({ units: empty.units.length, total: empty.totalUnits, gaps: empty.gaps.length, pending: empty.pending }, { units: 0, total: 0, gaps: 0, pending: undefined })
+  const resetOnly = selectConversationEvidence({ entries: [{ id: '1', kind: 'helmx.input', data: { text: 'x' } }, { id: '2', kind: 'pi.reset' }], redact })
+  assert.equal(resetOnly.totalUnits, 0)
+  assert.equal(selectConversationEvidence({ entries: [{ id: '1', kind: 'helmx.input', data: { text: 'y'.repeat(5_000) } }], redact, maxChars: 300 }).units[0]!.text.length <= 300, true)
+})
