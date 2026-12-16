@@ -61,7 +61,6 @@ export const PLAN_COPY = {
   approvedSectionTitle: { en: 'Latest Approved Plan', 'zh-CN': '最近已批准计划' },
   approvedKvPlan: { en: 'Plan', 'zh-CN': '计划' },
   approvedKvArtifact: { en: 'Artifact', 'zh-CN': '产物' },
-  approvedKvArtifactId: { en: 'Artifact ID', 'zh-CN': '产物 ID' },
   approvedKvApprovedAt: { en: 'Approved', 'zh-CN': '批准时间' },
   approvedKvHandoff: { en: 'Context handoff', 'zh-CN': '上下文交接' },
   approvedKvExecutionProfile: { en: 'Execution profile', 'zh-CN': '执行角色' },
@@ -69,7 +68,6 @@ export const PLAN_COPY = {
   approvedKvExecutionModel: { en: 'Execution model', 'zh-CN': '执行模型' },
   handoffYes: { en: 'Fresh context', 'zh-CN': '新上下文执行' },
   handoffCrossProfile: { en: 'New conversation', 'zh-CN': '跨角色新会话' },
-  handoffNo: { en: 'Same context', 'zh-CN': '沿用当前上下文' },
 
   // Tool rows
   toolSaveTitle: { en: 'Save plan', 'zh-CN': '保存计划' },

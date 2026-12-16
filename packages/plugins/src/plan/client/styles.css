@@ -16,7 +16,10 @@
 .plan-tray-preview.msg-ai-body .md-alert-title { margin-bottom: 4px; }
 
 .plan-workbench { padding: 2px 4px; min-width: 0; }
-.plan-workbench-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--fg); }
+.plan-workbench-bar > .helmx-pane-toolbar-inner { padding: 0; min-height: 0; }
+.plan-approved-section .screen-section-title-text { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--fg-secondary); }
+.plan-approved-section .screen-section-head .badge { flex: none; }
+.plan-approved-summary { display: inline-block; max-width: 60%; font-size: 12px; color: var(--fg-muted); }
 
 .plan-markdown.msg-ai-body { font-size: 13.5px; line-height: 1.6; color: var(--prose-fg); overflow-wrap: anywhere; }
 .plan-markdown.msg-ai-body :is(h1, h2, h3, h4) { margin: 12px 0 6px; }
