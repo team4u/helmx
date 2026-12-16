@@ -110,7 +110,7 @@ describe('conversation-outline', () => {
       qEntry('103', '第二个问题：如何排查插件加载失败？', 2000), aEntry('104', [{ type: 'text', text: '排查步骤如下。' }]),
     ], {}, async (host) => {
       const trigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
-      assert.ok(/Outline/.test(trigger.textContent ?? '') && /2/.test(trigger.textContent ?? ''))
+      assert.equal(trigger.textContent, 'Outline')
       await actClick(trigger)
       assert.equal(outlineItems().length, 5)
       await withScrollSpy(async (scrolled) => {
@@ -351,7 +351,7 @@ describe('conversation-outline', () => {
       const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
       const workbench = host.querySelector<HTMLButtonElement>('.conv-workbench-btn')!
       assert.ok(trigger !== null && workbench !== null && trigger.nextElementSibling === workbench)
-      assert.equal(trigger.querySelector('.badge')?.textContent, '1')
+      assert.equal(trigger.getAttribute('aria-label'), 'Conversation outline navigation')
       const openState = () => trigger.getAttribute('aria-expanded')
       const fire = () => act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-outline', panel: 'primary' } })) })
 

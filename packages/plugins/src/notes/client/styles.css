@@ -269,8 +269,7 @@
 /* ---- Narrow / 50% split-screen & mobile (<= 680px) ---- */
 /* Reader controls live in the host header (workspace tab or split frame), so shrink by pane width. */
 @container (max-width: 680px) {
-  .notes-outline-count, .notes-autosave-status:not(.is-warn):not(.is-err) { display: none; }
-  .notes-outline-trigger { width: var(--control-h-sm); padding: 0; gap: 0; }
+  .notes-autosave-status:not(.is-warn):not(.is-err) { display: none; }
   .notes-stream-stage { padding: 14px 14px 28px; }
   .notes-stream-filters { width: 100%; justify-content: flex-end; }
   .notes-stream-search { flex: 1 1 180px; width: auto; min-width: 0; }
@@ -285,6 +284,5 @@
   .notes-tree-chevron { width: 28px; height: 28px; }
 }
 @media (max-width: 680px) {
-  .notes-outline-count, .notes-autosave-status:not(.is-warn):not(.is-err) { display: none; }
-  .notes-outline-trigger { width: var(--control-h-sm); padding: 0; gap: 0; }
+  .notes-autosave-status:not(.is-warn):not(.is-err) { display: none; }
 }

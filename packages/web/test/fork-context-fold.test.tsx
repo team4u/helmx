@@ -64,9 +64,17 @@ describe('fork-context-fold', () => {
     await withMountedRoot(e(HostStoreProviders, { value: store }, e(ConversationPane, { conversationId: 20 })), async ({ host }) => {
       const boundary = () => host.querySelector<HTMLElement>('.fork-context-boundary')
       const toggleBtn = () => host.querySelector<HTMLButtonElement>('.fork-context-boundary button.helmx-timeline-row-body')!
+      const inheritedQuestionInOutline = async () => {
+        const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+        await actClick(trigger)
+        const present = [...document.querySelectorAll('.conversation-outline-item')].some((item) => item.textContent?.includes('Parent secret'))
+        await actClick(trigger)
+        return present
+      }
       assert.ok(boundary()?.getAttribute('data-fork-context-state') === 'collapsed' && toggleBtn().getAttribute('aria-expanded') === 'false' && toggleBtn().textContent === 'Inherited context (2+)')
       assert.ok(!host.querySelector('[data-entry-id="1"]') && !host.querySelector('[data-entry-id="2"]') && host.querySelector('[data-entry-id="3"]') && host.querySelector('[data-entry-id="4"]'))
-      assert.ok(!host.querySelector('.timeline-load-older-btn') && host.querySelector('.conversation-outline-trigger .tabular-nums')?.textContent === '1' && !host.querySelector('button[aria-label="Regenerate response"]'))
+      assert.ok(!host.querySelector('.timeline-load-older-btn') && !host.querySelector('button[aria-label="Regenerate response"]'))
+      assert.equal(await inheritedQuestionInOutline(), false)
 
       await act(async () => store.updateLive((s) => {
         const promoted = { ...btwConv, ownedBy: 'human' as const, tags: [] }
@@ -79,10 +87,12 @@ describe('fork-context-fold', () => {
 
       await actClick(toggleBtn())
       assert.ok(boundary()?.getAttribute('data-fork-context-state') === 'expanded' && toggleBtn().getAttribute('aria-expanded') === 'true' && toggleBtn().textContent === '收起继承上下文（2+ 条）')
-      assert.ok(host.querySelector('[data-entry-id="1"]') && host.querySelector('[data-entry-id="2"]') && host.querySelector('.timeline-load-older-btn') && host.querySelector('.conversation-outline-trigger .tabular-nums')?.textContent === '2')
+      assert.ok(host.querySelector('[data-entry-id="1"]') && host.querySelector('[data-entry-id="2"]') && host.querySelector('.timeline-load-older-btn'))
+      assert.equal(await inheritedQuestionInOutline(), true)
 
       await actClick(toggleBtn())
-      assert.ok(boundary()?.getAttribute('data-fork-context-state') === 'collapsed' && !host.querySelector('[data-entry-id="1"]') && !host.querySelector('.timeline-load-older-btn') && host.querySelector('.conversation-outline-trigger .tabular-nums')?.textContent === '1')
+      assert.ok(boundary()?.getAttribute('data-fork-context-state') === 'collapsed' && !host.querySelector('[data-entry-id="1"]') && !host.querySelector('.timeline-load-older-btn'))
+      assert.equal(await inheritedQuestionInOutline(), false)
     })
 
     // Forked subagent auto-expands on highlighted inherited entry

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Badge,
   Button,
   EmptyState,
   HelmxIcon,
@@ -40,8 +39,6 @@ export interface ConversationOutlinePopoverProps {
   nodes: ReadonlyArray<OutlineNode>
   activeNodeKey?: string
   triggerLabel?: string
-  triggerTitle?: string
-  badgeCount?: number
   searchPlaceholder?: string
   accessibilityLabel?: string
   showModeToggle?: boolean
@@ -65,8 +62,6 @@ export function ConversationOutlinePopover({
   nodes,
   activeNodeKey,
   triggerLabel,
-  triggerTitle,
-  badgeCount,
   searchPlaceholder,
   accessibilityLabel,
   showModeToggle = true,
@@ -126,12 +121,10 @@ export function ConversationOutlinePopover({
     resolvedTiming?.totalRunMs ?? (typeof totalRunMs === 'number' && Number.isFinite(totalRunMs) && totalRunMs > 0 ? totalRunMs : undefined)
 
   const effectiveMode: OutlineFilterMode = showModeToggle ? mode : 'all'
-  const turnCount = useMemo(() => (open || badgeCount === undefined ? countOutlineTurns(nodes) : badgeCount), [open, badgeCount, nodes])
-  const displayCount = badgeCount ?? turnCount
-  const summaryTurns = summaryTurnCount ?? displayCount
   const outlineSummaryText =
     open && effectiveTotalRunMs !== undefined && effectiveTotalRunMs > 0
       ? (() => {
+          const summaryTurns = summaryTurnCount ?? countOutlineTurns(nodes)
           const duration = resolvedTiming?.currentRunMs !== undefined ? formatStopwatchMs(effectiveTotalRunMs) : formatDurationMs(effectiveTotalRunMs)
           return summaryTurns > 0
             ? t('conv.outline.summaryTurnsAndTotal', { count: summaryTurns, duration })
@@ -361,10 +354,9 @@ export function ConversationOutlinePopover({
           icon={<HelmxIcon name="list-tree" size={12} />}
           className={`conversation-outline-trigger${open ? ' is-open' : ''}`}
           aria-label={t('conv.outline.nav', { label: effectiveAccessibilityLabel })}
-          title={triggerTitle ?? t('conv.outline.triggerTitle', { count: displayCount })}
+          title={effectiveAccessibilityLabel}
         >
           <span className="pane-action-label">{effectiveTriggerLabel}</span>
-          {displayCount > 0 ? <Badge tone="neutral" className="tabular-nums">{displayCount}</Badge> : null}
         </Button>
       </PopoverTrigger>
       {!forceMount || open ? (
@@ -460,8 +452,6 @@ export function MarkdownOutlinePopover({ text, activeHeadingIndex, onSelectHeadi
     <ConversationOutlinePopover
       nodes={nodes}
       activeNodeKey={activeHeadingIndex === undefined ? undefined : `outline:markdown:${activeHeadingIndex}`}
-      triggerTitle={t('conv.outline.markdownTitle', { count: nodes.length })}
-      badgeCount={nodes.length}
       searchPlaceholder={t('conv.outline.markdownSearch')}
       accessibilityLabel={t('conv.outline.markdownAccessibility')}
       showModeToggle={false}

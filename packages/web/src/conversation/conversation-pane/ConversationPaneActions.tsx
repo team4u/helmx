@@ -51,7 +51,7 @@ export function ConversationPaneActions({
       {showOutlineEntry ? (
         <ConversationOutlinePopover
           open={outline.open} onOpenChange={outline.onOpenChange} hasItems={timelineHasItems}
-          panel={isSplit ? 'split' : 'primary'} badgeCount={outline.badgeCount} nodes={outline.nodes}
+          panel={isSplit ? 'split' : 'primary'} nodes={outline.nodes}
           activeNodeKey={outline.activeNodeKey} totalRunMs={conversation.runDurationMs} liveTiming={conversation}
           summaryTurnCount={conversation.completionSeq > 0 ? conversation.completionSeq : undefined}
           hasEarlierHistory={outline.hasEarlierHistory} loadingEarlierHistory={outline.loadingEarlierHistory}
