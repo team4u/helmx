@@ -29,6 +29,17 @@ const clickTab = async (scope: ParentNode, label: string) => {
   const tab = [...scope.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => el.textContent?.includes(label))!
   await act(async () => { tab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true })); tab.click() }); await flush()
 }
+const menuItemLabels = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
+/** 「刷新文件」是次级操作，收在「更多」菜单里；复制、引用、下载保持内联（PaneToolbar P0–P3）。 */
+const openPreviewMore = async () => {
+  await act(async () => { document.querySelector<HTMLButtonElement>('button.preview-more-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+  await flush()
+}
+const refreshViaMenu = async () => {
+  await openPreviewMore()
+  assert.deepEqual(menuItemLabels(), ['Refresh file'])
+  await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')][0]!); await flush()
+}
 
 async function withObjectUrlShim<T>(fn: (shim: { active: () => string[] }) => Promise<T>): Promise<T> {
   const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL, live = new Set<string>()
@@ -56,8 +67,14 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
 
           pending.resolve(mdResp('# Guide\n\nBody text\n')); await flush()
           assert.ok(!pane.querySelector('.preview-modal-loading') && pane.querySelector('.artifact-markdown-preview'))
+          // P0 start：模式 + 大纲；P1 actions：更多（刷新）+ 复制 + 下载；P2 meta：路径（体积折进 title 提示，不再常驻徽标）。
           assert.ok(topbar.querySelector('.helmx-pane-toolbar-start .helmx-tabs-segmented.helmx-tabs-sm') && topbar.querySelector('.helmx-pane-toolbar-start .conversation-outline-trigger'))
-          assert.ok(topbar.querySelector('.helmx-pane-toolbar-actions button[aria-label="Refresh file"]') && topbar.querySelector('button[aria-label="Copy"] .pane-action-label') && topbar.querySelector('button[aria-label="Download"] .pane-action-label'))
+          const actions = topbar.querySelector('.helmx-pane-toolbar-actions')!
+          assert.ok(actions.querySelector('button.preview-more-trigger') && actions.querySelector('button[aria-label="Copy"] .pane-action-label') && actions.querySelector('button[aria-label="Download"] .pane-action-label') && !actions.querySelector('button[aria-label="Refresh file"]'))
+          assert.equal(topbar.querySelector('.helmx-pane-toolbar-meta .preview-surface-path')?.getAttribute('title'), 'docs/guide.md · 19 B')
+          assert.ok(topbar.querySelector('.helmx-pane-toolbar-meta .badge') === null && actions.querySelector('.badge') === null && actions.querySelector('button[aria-label="Download"]')?.getAttribute('title') === 'Download (19 B)')
+          assert.equal(pane.querySelector('[data-preview-reference="true"]')?.getAttribute('draggable'), 'true')
+          await refreshViaMenu()
 
           failNext = true
           await rerender(e(WorkspaceFileSurface, { conversationId: 11, path: 'docs/missing.md' })); await flush()
@@ -96,7 +113,7 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           await flush(); assert.equal(fetchCount, 1)
           bodyText = '# Active Refocused\n\nFresh'; await act(async () => { window.dispatchEvent(new Event('focus')) }); await flush()
           assert.equal(fetchCount, 2); assert.match(host.textContent ?? '', /Active Refocused/)
-          failIo = true; await actClick(host.querySelector<HTMLButtonElement>('button[aria-label="Refresh file"]')); await flush()
+          failIo = true; await refreshViaMenu()
           assert.ok(s16.getNotices().length === 1 && /Disk timeout/.test(s16.getNotices()[0]!.body ?? '') && /Sync failed/.test(host.textContent ?? ''))
         })
       })
@@ -145,6 +162,8 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           await flush(); assert.equal(loadMetaCalls, 1)
           const pane = host.querySelector<HTMLElement>('.helmx-pane.preview-surface-pane[data-preview-surface="artifact"]')!
           assert.ok(pane.querySelector('.preview-surface-toolbar')?.getAttribute('aria-label') === 'report.md' && !pane.querySelector('.preview-surface-path') && pane.querySelector('.artifact-markdown-preview'))
+          // 产物拖拽手柄从体积徽标改为「引用」按钮；工具条不再常驻体积统计（折进下载提示）。
+          assert.ok(pane.querySelector('.preview-surface-toolbar :is(.helmx-pane-toolbar-meta, .helmx-pane-toolbar-actions) .badge') === null && pane.querySelector('button[data-preview-reference="true"]')?.getAttribute('draggable') === 'true')
           await clickTab(pane, 'Source')
           assert.ok(pane.querySelector('.preview-modal-code') && !pane.querySelector('.artifact-markdown-preview'))
         })
@@ -183,13 +202,20 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
         await withStoreRoot(s31, e(WorkspaceFilePreviewModal, { conversationId: 32, path: '/var/img/chart.png', onClose: () => {}, inline: true }), async ({ host }) => {
           await waitForCondition(() => host.querySelector('img.preview-modal-image') !== null)
           const t = host.querySelector('.helmx-modal-header-tools')!
-          assert.ok(!host.querySelector('.helmx-modal-toolbar') && /Outside cwd/.test(host.querySelector('.helmx-modal-title-row')?.textContent ?? '') && /mac-mini/.test(host.querySelector('.helmx-modal-title-row')?.textContent ?? ''))
-          assert.ok(t.querySelector('button[aria-label="Refresh file"]') && t.querySelector('[data-slot-probe="workspace-file:modal"]') && t.querySelector('button[aria-label="Download"]') && !t.querySelector('button[aria-label="Copy"]'))
+          const titleRow = host.querySelector('.helmx-modal-title-row')!
+          assert.ok(!host.querySelector('.helmx-modal-toolbar') && /Outside cwd/.test(titleRow.textContent ?? '') && /mac-mini/.test(titleRow.textContent ?? ''))
+          // 无工具条弹窗：头部只留状态徽标（体积折进标题提示），次级「刷新」进「更多」。
+          assert.ok(titleRow.querySelectorAll('.badge').length === 2 && /chart\.png · 4 B/.test(host.querySelector('.preview-modal-title')?.getAttribute('title') ?? ''))
+          assert.ok(t.querySelector('button.preview-more-trigger') && t.querySelector('[data-slot-probe="workspace-file:modal"]') && t.querySelector('button[aria-label="Download"]') && !t.querySelector('button[aria-label="Copy"]') && !t.querySelector('button[aria-label="Refresh file"]'))
+          await openPreviewMore(); assert.deepEqual(menuItemLabels(), ['Refresh file'])
+          await actKey(document.body.querySelector<HTMLElement>('[role="menu"]')!, 'Escape'); await flush()
         })
         await withStoreRoot(s31, e(WorkspaceFileSurface, { conversationId: 32, path: '/var/img/chart.png' }), async ({ host }) => {
           await waitForCondition(() => host.querySelector('img.preview-modal-image') !== null)
-          const a = host.querySelector('.preview-surface-toolbar .helmx-pane-toolbar-actions')!, m = host.querySelector('.preview-surface-toolbar .helmx-pane-toolbar-meta')?.textContent ?? ''
-          assert.ok(/Outside cwd/.test(m) && /mac-mini/.test(m) && a.querySelector('button[aria-label="Refresh file"]') && a.querySelector('[data-slot-probe="workspace-file:surface"]') && a.querySelector('button[aria-label="Download"]') && !a.querySelector('button[aria-label="Copy"]'))
+          const tb = host.querySelector('.preview-surface-toolbar')!, a = tb.querySelector('.helmx-pane-toolbar-actions')!, m = tb.querySelector('.helmx-pane-toolbar-meta')?.textContent ?? ''
+          assert.ok(/Outside cwd/.test(m) && /mac-mini/.test(m) && a.querySelector('button.preview-more-trigger') && a.querySelector('[data-slot-probe="workspace-file:surface"]') && a.querySelector('button[aria-label="Download"]') && !a.querySelector('button[aria-label="Copy"]') && !a.querySelector('button[aria-label="Refresh file"]'))
+          // 非文本预览无 start：P3 徽标留在首行 meta，体积不再占位（折进路径提示）。
+          assert.ok(tb.querySelector('.helmx-pane-toolbar-start') === null && tb.querySelectorAll('.badge').length === 2 && tb.querySelector('.preview-surface-path')?.getAttribute('title') === '/var/img/chart.png · 4 B')
         })
         await withStoreRoot(s31, e(ArtifactPreviewSurface, { artifactId: 'art-slot-s', conversationId: 31 }), async ({ host }) => {
           await flush(); assert.ok(host.querySelector('[data-slot-probe="artifact:surface"]'))

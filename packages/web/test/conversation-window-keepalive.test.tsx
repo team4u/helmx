@@ -218,8 +218,16 @@ describe('conversation-window-keepalive', () => {
     // 编辑预填保活与消费不复活 + 后台发送成败脏态
     detailEntriesOverride = { 1: [makeUserEntry('steer message', { id: '42' })] }
     await mount('#/c/1')
-    const ep = findPane(1)!, editBtn = () => ep.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')!
-    await actClick(editBtn()); await flushMicrotasks()
+    const ep = findPane(1)!
+    // 历史消息的「编辑并重发」位于页脚「更多」菜单内（Radix 浮层挂 document.body）。
+    const requestEdit = async () => {
+      await act(async () => { ep.querySelector<HTMLButtonElement>('.msg-human-footer .msg-more-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+      await flushMicrotasks()
+      await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
+      await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Edit and resend'))!)
+      await flushMicrotasks()
+    }
+    await requestEdit()
     await openConv(2); await openConv(1)
     assert.ok(readComposerText(paneTextarea(ep)) === 'steer message' && ep.querySelector('.composer-edit-banner'))
 
@@ -227,7 +235,7 @@ describe('conversation-window-keepalive', () => {
     await openConv(2); await openConv(1)
     assert.ok(readComposerText(paneTextarea(ep)) === '' && !ep.querySelector('.composer-edit-banner'))
 
-    await actClick(editBtn()); await flushMicrotasks()
+    await requestEdit()
     await act(async () => setComposerText(paneTextarea(ep), ''))
     await openConv(2); await openConv(1); assert.equal(readComposerText(paneTextarea(ep)), '')
 
