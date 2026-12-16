@@ -207,6 +207,8 @@ flowchart LR
 
 在会话侧栏的筛选框按 `↓` 可聚焦第一条可见会话。输入关键词后按 `Enter` 可打开会话总览，并保留搜索词和分组方式。批量管理期间禁用此回车操作。按 `Esc` 先清空筛选词，再按一次收起筛选框。输入法组词期间由输入法处理这些按键。
 
+侧栏会话列表的分组 / 定位当前 / 批量管理收在列表标题的单个 `···`「管理会话列表」菜单（`data-group-by-option` / `data-sidebar-action` 保留可测；筛选仍是直达图标，定位后焦点落目标行，无法定位时交还触发器）。空闲行默认单行（`.sidebar-overview-item-single`），仅在多角色未按角色分组、远程节点、等待 / 异常或有实时进展时显示第二行，本机节点与可推导的角色名不再显示。会话总览工具栏默认单行 = 状态分段 + 「筛选」Popover（项目 / 角色 / 节点 / 来源，按「全部已知卡片该维度 ≥ 2 个取值」判定有效，深链带入的无效果维度仍保留控件）+ `···` 视图菜单（分组 + 批量）+ 搜索；已生效条件用 `<ToggleChip>` 展示并可单独或一键清除（仍写回 `sp.*`，无第二套状态）；容器 `<= 680px` 搜索按需展开（`data-search-open`，空词 `Esc` 收起后按「搜索图标 → 筛选入口 → 视图菜单」回焦到第一个真正获得焦点的入口）。总览顶栏 `NewTopicButton` 只在缺少同义直接入口时显示：桌面主屏非专注模式且侧栏已含 `.sidebar-new-topic-btn`（多角色选角色下拉另要求侧栏展开）、或移动端底栏可见时隐藏，分屏 / 专注模式 / 底栏隐藏时保留。
+
 - **列表与网格单停靠点漫游**：`@helmx/ui` `useArrowItemNavigation({ itemSelector, rowSelector, rowActionSelector, orientation: 'vertical' | 'grid', roving })` 用方向键在真实可聚焦项间移动焦点；`roving: true` 时容器只保留一个 Tab 停靠点（WAI-ARIA composite：初值取 `aria-current="page"` 项，之后跟随焦点）。`<List>` 与 `<CardGrid>` 默认启用 `keyboardNav = true` 单停靠点漫游，`→` 步入行尾/卡片操作区（`tabIndex=-1`）、`←` 返回主触发器；侧栏三个空间（会话工作集 / 视图 / 设置）与会话总览卡片网格同样遵循该契约；带修饰键的事件（含 `Alt+↑/↓`）一律不拦截。
 - **弹层焦点归还**：Radix ≥ 1.3 的模态关闭只回焦 `DialogTrigger`，而 Helmx 抽屉/弹窗均为 URL 驱动无 trigger；`DialogContent` / `ModalDialog` 统一经 `useDialogFocusReturn` 记录打开前的焦点元素并在关闭时归还（消费方 `onCloseAutoFocus` 调 `preventDefault` 可接管）。
 - **抽屉首焦点与表单提交**：`DetailDrawer` 只读详情保持 `initialFocus="container"`（播报标题）；新建/编辑表单抽屉传 `initialFocus="first-field"` 自动聚焦首个可用表单控件，并通过 `onSubmit` 原生支持 `Mod+Enter` 提交（内置 `isImeComposingEvent` 输入法防误触）。
