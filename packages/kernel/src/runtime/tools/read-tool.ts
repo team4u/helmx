@@ -16,7 +16,7 @@ import { bool, num, obj, opt, str } from '@earendil-works/pi-schema'
 import { READ_TOOL_TRUNCATION_SCHEMA, checkSchema, isAbsoluteTargetPath, s, type JsonSchema } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
-import { FILE_REVISION_HEX_LENGTH, fileRevision, formatEditablePage, paginateRawLines } from './edit-revision.js'
+import { containsRedactions, fileRevision, formatEditablePage, paginateRawLines } from './edit-revision.js'
 import { InvalidUtf8FileError, readStrictFileSnapshot } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
 import { acquireNodeFileEnv, isCwdRestricted, resolveToolTarget, toolTextError } from './tool-target.js'
@@ -36,7 +36,7 @@ const READ_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = s.object({
   content: s.optional(s.string()),
   image: s.optional(s.object({ type: s.literal('image'), data: s.string(), mimeType: s.string() })),
   revision: s.optional(s.string({
-    description: `Editable view only: SHA-256 (${FILE_REVISION_HEX_LENGTH} lowercase hex) over node ID, canonical path and the full raw text; pass it to edit to reject a stale view`,
+    description: `Editable view only: SHA-256 (64 lowercase hex) over node ID, canonical path and the full raw text; pass it to edit to reject a stale view`,
     pattern: '^[0-9a-f]{64}$',
   })),
   truncation: s.optional(READ_TOOL_TRUNCATION_SCHEMA),
@@ -125,12 +125,12 @@ async function readEditable(deps: HelmxToolDeps, env: ExecutionEnv, nodeId: stri
   }
   // Redaction runs on the whole snapshot before any line is cut, so a secret spanning lines is caught here rather
   // than leaked by a per-line pass. Any redaction means the numbered lines would not be the text edit matches against.
-  if (deps.redact(raw) !== raw) {
+  if (containsRedactions(raw, deps.redact)) {
     return toolTextError(`read_failed: editable_unavailable: ${deps.redact(displayPath)} contains redacted content; the editable view must show the exact file text that edit matches. Re-read without editable: true.`)
   }
-  const revision = fileRevision(nodeId, statTarget, raw)
   const page = paginateRawLines(raw, args)
   if ('error' in page) return toolTextError(`read_failed: ${page.error}`)
+  const revision = fileRevision(nodeId, statTarget, raw)
   const truncation = page.truncation === undefined ? {} : { truncation: page.truncation as unknown as JsonValue }
   return {
     output: [{ type: 'text', text: formatEditablePage(revision, page) }],

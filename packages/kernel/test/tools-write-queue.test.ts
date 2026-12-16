@@ -222,6 +222,10 @@ describe('atomic write permissions, edit retarget/snapshot guards, and local exe
     assert.equal(res.isError, true)
     assert.equal(writeCalled, false)
     assert.ok((res.output as Array<{ text: string }>)[0]!.text.includes('changed concurrently'))
+    const conflict = res.structuredOutput as { error: { code: string }, revision: string }
+    assert.equal(conflict.error.code, 'revision_conflict')
+    assert.match(conflict.revision, /^[0-9a-f]{64}$/)
+    assert.equal(readCount, 2)
     assert.equal(currentBytes.toString('utf8'), 'alpha=external\n')
   })
 

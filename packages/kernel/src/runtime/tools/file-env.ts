@@ -51,8 +51,8 @@ export interface WritableFileEnv {
   canonicalProbe(path: string, context: Context): Promise<CanonicalProbeResult>
   /** Read raw snapshot and decode with strict UTF-8 validation (`fatal: true`). */
   readFileSnapshot(path: string, context: Context): Promise<FileSnapshot>
-  /** Verify target file bytes/text on disk still match the pre-edit snapshot right before atomic replacement. */
-  verifySnapshotUnchanged(path: string, snapshot: FileSnapshot, context: Context): Promise<void>
+  /** Return the newer text on conflict, so feedback needs no third read. */
+  changedSinceSnapshot(path: string, snapshot: FileSnapshot, context: Context): Promise<string | undefined>
   /** Atomically write full UTF-8 text (`temp -> fsync -> rename`, preserving existing permissions / umask for new files, following symlinks). */
   writeFile(path: string, content: string, context: Context): Promise<void>
   /** Recursively ensure parent directory exists. */
@@ -83,20 +83,15 @@ export function createWritableFileEnv(env: ExecutionEnv): WritableFileEnv {
   return {
     canonicalProbe: (path, context) => env.canonicalPath(path, context),
     readFileSnapshot: (path, context) => readStrictFileSnapshot(env, path, context),
-    verifySnapshotUnchanged: async (path, snapshot, context) => {
+    changedSinceSnapshot: async (path, snapshot, context) => {
       if (snapshot.bytes !== undefined && typeof env.readBinaryFile === 'function') {
         const result = await env.readBinaryFile(path, context)
         if (!result.ok) throw new Error(result.error.message)
-        if (!bytesEqual(snapshot.bytes, result.value)) {
-          throw new Error(`file changed concurrently during edit (${path}); refusing to overwrite external modifications`)
-        }
-        return
+        return bytesEqual(snapshot.bytes, result.value) ? undefined : decodeStrictUtf8(result.value, path)
       }
       const result = await env.readTextFile(path, context)
       if (!result.ok) throw new Error(result.error.message)
-      if (result.value !== snapshot.text) {
-        throw new Error(`file changed concurrently during edit (${path}); refusing to overwrite external modifications`)
-      }
+      return result.value === snapshot.text ? undefined : result.value
     },
     writeFile: async (path, content, context) => {
       const result = await env.writeFile(path, content, context)

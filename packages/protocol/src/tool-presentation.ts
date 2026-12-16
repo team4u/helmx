@@ -39,6 +39,7 @@ export const EDIT_TOOL_RESULT_SCHEMA = s.object({
   path: nonEmpty,
   nodeId: nonEmpty,
   replaced: s.boolean(),
+  revision: s.optional(s.string({ minLength: 64, maxLength: 64 })),
   diff: toolEditDiffSchema,
   artifactId: s.optional(nonEmpty),
 })

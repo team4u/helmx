@@ -4,12 +4,14 @@
  */
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
-import { arr, bool, obj, opt, str, type Static } from '@earendil-works/pi-schema'
-import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, s, type EditToolResult, type ToolEditDiff } from '@helmx/protocol'
+import { arr, bool, int, obj, opt, str, type Static } from '@earendil-works/pi-schema'
+import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, s, TOOL_PRESENTATION_META_MAX_BYTES, type EditToolResult } from '@helmx/protocol'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { computeMultiEditDiff } from '../tool-edit-diff.js'
-import { applyEditOperations, extractEditOperations, prepareEditArguments } from './edit-engine.js'
-import { editStatsSuffix, formatCompactEditDiff } from './edit-result-text.js'
+import { applyTextEdits, extractEditOperations, prepareEditArguments } from '@helmx/env-io'
+import { editFidelityHints, formatCompactEditDiff } from './edit-result-text.js'
+import { containsRedactions, fileRevision, formatRevisionLine } from './edit-revision.js'
+import { checkEditRevision, editFailure, editStructuredOutput } from './edit-feedback.js'
 import { basenameForShape, createWritableFileEnv, dirnameForShape, resolveWritableTarget } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
 import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget, toolTextError } from './tool-target.js'
@@ -26,12 +28,6 @@ const WRITE_STRUCTURED_OUTPUT_SCHEMA = s.object({
   bytesWritten: s.number(),
   artifactId: s.optional(s.string()),
 })
-
-/** Model-facing success text: one summary line plus a bounded (~2 KiB / 30 rows) rendering of the redacted diff. */
-function editTextResult(head: string, diff: ToolEditDiff): string {
-  const compact = formatCompactEditDiff(diff)
-  return compact === undefined ? head : `${head}\n${compact}`
-}
 
 export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof writeParameters> {
   return defineTool({
@@ -90,34 +86,38 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
   })
 }
 
-const singleEditItemParameters = obj({
-  oldText: str({ description: 'Exact text to replace' }),
-  newText: str({ description: 'Literal replacement ("" to delete)' }),
-  replaceAll: opt(bool({ description: 'Replace all occurrences' })),
+const line = (description: string) => opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description }))
+const editFields = {
+  oldText: opt(str({ minLength: 1, description: 'Exact text to match, including whitespace' })),
+  newText: opt(str({ description: 'Literal replacement (empty string deletes)' })),
+  replaceAll: opt(bool({ description: 'Replace every occurrence in the file or range' })),
   allowEmbeddedMatch: opt(bool({ description: 'Allow replaceAll inside identifiers' })),
-})
+  start: line('First line of the inclusive range'),
+  end: line('Last line of the inclusive range'),
+  before: line('Insert above this line'),
+  after: line('Insert below this line'),
+  text: opt(str({ description: 'Lines to insert, without line numbers' })),
+}
 
 const editParameters = obj({
-  path: str({ description: 'Target file path (relative to cwd or absolute)' }),
-  oldText: opt(str({ description: 'Exact text to replace (single-edit mode; mutually exclusive with edits[])' })),
-  newText: opt(str({ description: 'Literal replacement ("" to delete)' })),
-  replaceAll: opt(bool({ description: 'Replace all occurrences (default false)' })),
-  allowEmbeddedMatch: opt(bool({ description: 'Allow replaceAll inside identifiers' })),
-  edits: opt(arr(singleEditItemParameters, { description: 'Atomic non-adjacent edits (mutually exclusive with oldText/newText)' })),
-  artifact: opt(bool({ description: 'Also register the updated file as a Web conversation artifact' })),
+  path: str({ minLength: 1, description: 'Existing file path on the bound node' }),
+  revision: opt(str({ pattern: '^[0-9a-f]{64}$', description: 'File version from read(editable:true) or the last edit. Required for all line operations.' })),
+  ...editFields,
+  edits: opt(arr(obj(editFields), { minItems: 1, description: 'Atomic operations on one original snapshot. Omit single-operation fields.' })),
+  artifact: opt(bool({ description: 'Also register the result as a Web conversation artifact' })),
 })
 
 export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof editParameters> {
   return defineTool({
     name: 'edit',
     description:
-      'Replace text in an existing file on the bound node. Provide EITHER { path, oldText, newText } OR atomic { path, edits: [{ oldText, newText }, ...] } (never both). oldText must match exact whitespace/indentation and be unique unless replaceAll is true; newText must be complete literal text ("" to delete). Pass artifact: true to also register as a Web artifact.',
+      'Edit a file using one operation or a non-overlapping edits[] batch. {oldText,newText} matches exact text uniquely unless replaceAll is true. Add start,end to limit matching to a line range. {start,end,newText} replaces whole lines (empty deletes). {before,text} or {after,text} inserts lines. Line numbers are 1-based, inclusive and require the same top-level revision from read with editable:true. Check current lines on conflict. Omit line labels from all text.',
     parameters: editParameters,
     prepareArguments: (raw) => prepareEditArguments(raw) as Static<typeof editParameters>,
-    structuredOutputSchema: EDIT_TOOL_RESULT_SCHEMA,
+    structuredOutputSchema: editStructuredOutput,
     async execute(args, api, context) {
       const opsR = extractEditOperations(args)
-      if (!opsR.ok) return toolTextError(opsR.error)
+      if (!opsR.ok) return editFailure(opsR.error, deps.redact)
       if (args.artifact === true && !deps.artifacts.writeUploaded) {
         return toolTextError('edit_failed: artifact service does not support writeUploaded; cannot register conversation artifact')
       }
@@ -138,26 +138,44 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
             const target = await resolveWritableTarget(writableEnv.canonicalProbe, args.path, base, platform, context)
             if (!target.ok) return toolTextError(target.message)
             const snapshot = await writableEnv.readFileSnapshot(target.abs, context)
-            const applied = applyEditOperations(snapshot.text, opsR.operations, target.abs, deps.redact)
-            if (!applied.ok) return toolTextError(applied.error)
-            const diff = computeMultiEditDiff(applied.lfOriginal, applied.lfUpdated, applied.appliedSpans, deps.redact, {
+            if (opsR.revision !== undefined) {
+              const failure = checkEditRevision(snapshot.text, nodeId, target.abs, opsR.revision, opsR.operations, deps.redact)
+              if (failure) return failure
+            }
+            const applied = applyTextEdits(snapshot.text, opsR.operations, {
+              displayPath: target.abs, redact: deps.redact, allowLineOperations: opsR.revision !== undefined,
+            })
+            if (!applied.ok) return editFailure(applied.error, deps.redact)
+            const version = !containsRedactions(applied.updatedContent, deps.redact) && !applied.updatedContent.includes('\0')
+              ? { revision: fileRevision(nodeId, target.abs, applied.updatedContent) } : {}
+            // Redact raw CRLF secrets before LF normalization as well as secrets in the normalized text.
+            const redactDiff = (lf: string) => {
+              const raw = lf === applied.lfOriginal ? snapshot.text : applied.updatedContent
+              return raw.includes('\r') ? deps.redact(deps.redact(raw).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')) : deps.redact(lf)
+            }
+            const diff = computeMultiEditDiff(applied.lfOriginal, applied.lfUpdated, applied.appliedSpans, redactDiff, {
+              maxDetailsBytes: TOOL_PRESENTATION_META_MAX_BYTES - Buffer.byteLength(JSON.stringify(version)),
               detailsEnvelope: { path: target.abs, nodeId, reserveArtifactIdBytes: args.artifact === true ? 256 : 0 },
             })
             const replaced = applied.changed
+            const result = { path: target.abs, nodeId, replaced, diff, ...version }
             assertBoundedPresentationMeta(
-              { path: target.abs, nodeId, replaced, diff, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
+              { ...result, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
               { label: 'edit', redact: deps.redact, schema: EDIT_TOOL_RESULT_SCHEMA },
             )
             if (replaced) {
-              await writableEnv.verifySnapshotUnchanged(target.abs, snapshot, context)
-              await writableEnv.writeFile(target.abs, applied.updatedFileContent, context)
+              const changed = await writableEnv.changedSinceSnapshot(target.abs, snapshot, context)
+              if (changed !== undefined) {
+                return checkEditRevision(changed, nodeId, target.abs, undefined, opsR.operations, deps.redact)!
+              }
+              await writableEnv.writeFile(target.abs, applied.updatedContent, context)
             }
             let artifactMeta: { id: string; name: string } | undefined
             if (args.artifact === true) {
               try {
                 const meta = await deps.artifacts.writeUploaded!(api.conversationId as number, {
                   name: basenameForShape(target.abs),
-                  bytes: Buffer.from(applied.updatedFileContent, 'utf8'),
+                  bytes: Buffer.from(applied.updatedContent, 'utf8'),
                 })
                 artifactMeta = { id: meta.id, name: meta.name }
               } catch (artifactError) {
@@ -166,11 +184,11 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
                   : `edit_failed: artifact registration failed: ${deps.redact(String(artifactError))}`)
               }
             }
-            const structured: EditToolResult = { path: target.abs, nodeId, replaced, diff, ...(artifactMeta ? { artifactId: artifactMeta.id } : {}) }
-            const okLine = replaced
-              ? `edit_ok: ${target.abs} (node ${nodeId}, replaced ${applied.totalReplacements} ${applied.totalReplacements === 1 ? 'occurrence' : 'occurrences'}, ${editStatsSuffix(diff)})`
-              : `edit_noop: ${target.abs} (node ${nodeId}, ${applied.totalReplacements} ${applied.totalReplacements === 1 ? 'occurrence' : 'occurrences'} matched but newText is identical; file untouched)`
-            const text = editTextResult(okLine, diff)
+            const structured: EditToolResult = { ...result, ...(artifactMeta ? { artifactId: artifactMeta.id } : {}) }
+            const head = replaced
+              ? `edit_ok: ${target.abs} (node ${nodeId}, +${diff.addedLines} -${diff.removedLines} lines)`
+              : `edit_noop: ${target.abs} (node ${nodeId}, identical content, file untouched)`
+            const text = [head, version.revision && formatRevisionLine(version.revision), formatCompactEditDiff(diff), ...editFidelityHints(diff)].filter(Boolean).join('\n')
             return {
               output: [{ type: 'text', text: artifactMeta ? `${text}\n[Artifact] id=${artifactMeta.id} name=${artifactMeta.name}` : text }],
               structuredOutput: structured as unknown as JsonValue,

@@ -17,13 +17,9 @@ import { createReadTool } from '../src/runtime/tools.js'
 import {
   EDITABLE_PAGE_MAX_BYTES,
   EDITABLE_PAGE_MAX_LINES,
-  EDITABLE_REREAD_HINT,
-  REVISION_LINE_PREFIX,
   fileRevision,
   formatEditablePage,
   formatNumberedLines,
-  formatRevisionLine,
-  isFileRevision,
   paginateRawLines,
   splitRawLines,
   type EditablePage,
@@ -54,10 +50,6 @@ describe('fileRevision', () => {
     const base = fileRevision('local', '/w/a.ts', raw)
     assert.match(base, /^[0-9a-f]{64}$/)
     assert.equal(fileRevision('local', '/w/a.ts', raw), base)
-    assert.equal(isFileRevision(base), true)
-    for (const bad of ['', 'ABC', 'g'.repeat(64), base.toUpperCase(), `${base}0`, base.slice(0, 63), 42, undefined, null]) {
-      assert.equal(isFileRevision(bad), false, String(bad))
-    }
     const variants = [
       fileRevision('node-2', '/w/a.ts', raw),
       fileRevision('local', '/w/b.ts', raw),
@@ -72,8 +64,6 @@ describe('fileRevision', () => {
     assert.notEqual(fileRevision('a\n1\nb', 'c', 'x'), fileRevision('a', '1\nb\nc', 'x'))
     assert.equal(fileRevision('a', 'b', ''), createHash('sha256').update('1\na\n1\nb\n', 'utf8').digest('hex'))
     assert.equal(fileRevision('local', '/w/a.ts', raw), createHash('sha256').update(`5\nlocal\n7\n/w/a.ts\n${raw}`, 'utf8').digest('hex'))
-    assert.equal(formatRevisionLine(base), `${REVISION_LINE_PREFIX}${base}`)
-    assert.match(EDITABLE_REREAD_HINT, /editable: true/)
   })
 })
 
@@ -194,33 +184,14 @@ describe('splitRawLines & pagination', () => {
     assert.equal(formatEditablePage(REV, ten).split('\n').at(-1), '990 more lines in file. Use offset=11 to continue.')
   })
 
-  it('shows only the head of a first line that cannot fit, cut on a character boundary, and says so', () => {
+  it('never provides a revision for a partial line and supports paging past it', () => {
     const raw = `${'é'.repeat(40_000)}\nsecond\n`
-    const first = page(raw)
-    assert.equal(first.truncation?.firstLineExceedsLimit, true)
-    assert.equal(first.truncation?.truncatedBy, 'bytes')
-    assert.equal(first.truncation?.outputLines, 1)
-    assert.deepEqual(first.lines, ['é'.repeat(first.lines[0]!.length)])
-    assert.equal(first.lines[0]!.length, 25_464)
-    assert.equal(first.truncation?.outputBytes, Buffer.byteLength(`1 | ${first.lines[0]}`))
-    assert.deepEqual(first.firstLineExceedsLimit, { lineBytes: 80_000, shownBytes: 50_928 })
-    assert.equal(first.nextOffset, 2)
-    const text = formatEditablePage(REV, first)
-    assert.ok(Buffer.byteLength(text) <= EDITABLE_PAGE_MAX_BYTES)
-    assert.equal(text.split('\n').length, 3)
-    assert.equal(text.split('\n').at(-1), 'Line 1 is 78.1KB, more than the 50.0KB limit; showing its first 49.7KB only. Use offset=2 to continue after it.')
+    assert.match(errorOf(raw, {}), /Line 1 is too long.*offset=2/)
     assert.equal(formatEditablePage(REV, page(raw, { offset: 2 })), `Revision: ${REV}\n2 | second`)
-
-    // Alone in the file the long line still gets its explanation, without an offset to continue with.
-    const alone = page('x'.repeat(60_000))
-    assert.equal(alone.nextOffset, undefined)
-    assert.equal(alone.firstLineExceedsLimit?.lineBytes, 60_000)
-    assert.equal(formatEditablePage(REV, alone).split('\n').at(-1), 'Line 1 is 58.6KB, more than the 50.0KB limit; showing its first 49.7KB only.')
-
+    assert.match(errorOf('x'.repeat(60_000), {}), /too long/)
     // A first line that fits the byte cap is never cut; the page then ends before the next, oversized line.
     const exact = page(`${'y'.repeat(50_900)}\n${'z'.repeat(60_000)}\n`)
     assert.deepEqual(exact.lines, ['y'.repeat(50_900)])
-    assert.equal(exact.firstLineExceedsLimit, undefined)
     assert.equal(exact.nextOffset, 2)
     assert.equal(exact.truncation?.truncatedBy, 'bytes')
     assert.equal(exact.truncation?.firstLineExceedsLimit, undefined)
@@ -282,7 +253,7 @@ describe('read editable: true on the local node (real filesystem)', () => {
     assert.deepEqual(res.structuredOutput, { path: file, nodeId: 'local', revision, content: 'const a = 1\nconst b = 2' })
     assert.deepEqual(res.details, { path: file, nodeId: 'local' })
     assertBoundedPresentationMeta(res.details, { label: 'read', redact: (t) => t, schema: READ_TOOL_META_SCHEMA })
-    assert.equal(isFileRevision(revision), true)
+    assert.match(revision, /^[0-9a-f]{64}$/)
     assert.deepEqual(calls, ['readBinaryFile'])
 
     // The revision is exactly what the edit side computes from its own snapshot of the same file.
@@ -387,16 +358,13 @@ describe('read editable: true on the local node (real filesystem)', () => {
     assert.equal(textOf(badLimit), 'read_failed: invalid_arguments: limit must be a positive integer, got 0')
   })
 
-  it('shows the head of an oversized first line and continues after it', async () => {
+  it('does not serve an editable partial line and can continue after it', async () => {
     writeFileSync(join(rootDir, 'long-line.txt'), `${'z'.repeat(70_000)}\nafter\n`)
     const tool = createReadTool(await deps())
     const res = await tool.execute({ path: 'long-line.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    const out = res.structuredOutput as { content: string; truncation: { firstLineExceedsLimit?: boolean; outputBytes: number } }
-    assert.equal(out.truncation.firstLineExceedsLimit, true)
-    assert.ok(out.content.startsWith('zzzz') && out.content.length < 70_000 && !out.content.includes('\n'))
-    assert.equal(textOf(res).split('\n').at(-1), `Line 1 is 68.4KB, more than the 50.0KB limit; showing its first 49.7KB only. Use offset=2 to continue after it.`)
-    assert.equal((res.details as { truncation: { firstLineExceedsLimit?: boolean } }).truncation.firstLineExceedsLimit, true)
-    assertBoundedPresentationMeta(res.details, { label: 'read', redact: (t) => t, schema: READ_TOOL_META_SCHEMA })
+    assert.equal(res.isError, true)
+    assert.equal(res.structuredOutput, undefined)
+    assert.match(textOf(res), /Line 1 is too long.*offset=2/)
     const after = await tool.execute({ path: 'long-line.txt', editable: true, offset: 2 }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
     assert.equal(textOf(after).split('\n').at(-1), '2 | after')
   })
@@ -489,6 +457,7 @@ describe('read editable: true on the local node (real filesystem)', () => {
   })
 
   it('keeps the default read untouched: no snapshot overhead, no revision, editable: false identical, and the new parameter advertised', async () => {
+    writeFileSync(join(rootDir, 'crlf-bom.ts'), '\uFEFFconst a = 1\r\nconst b = 2\r\n')
     const tool = createReadTool(await deps())
     const parameters = tool.parameters as { properties: Record<string, { type: string }>; required: string[] }
     assert.deepEqual(Object.keys(parameters.properties).sort(), ['editable', 'limit', 'offset', 'path'])
