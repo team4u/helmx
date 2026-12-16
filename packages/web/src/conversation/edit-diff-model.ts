@@ -13,6 +13,8 @@ export interface PendingDiffRow { kind: 'add' | 'remove' | 'context'; text: stri
 export type PendingEditDiff =
   | { kind: 'computed'; rows: PendingDiffRow[]; addedLines: number; removedLines: number; truncated: boolean }
   | { kind: 'skipped'; reason: string }
+  | { kind: 'operations'; items: PendingOperation[]; total: number }
+interface PendingOperation { kind: 'insertBefore' | 'insertAfter' | 'replaceRange' | 'deleteRange' | 'findInRange' | 'findText'; lines: string; text: string }
 export interface EditTextPair { oldText: string; newText: string }
 export type AppliedDiffRowView = ToolDiffRow & { word?: WordSegment[] }
 
@@ -50,21 +52,27 @@ function decorateAdjacentWordPairs(rows: ReadonlyArray<{ kind: 'add' | 'remove' 
   }
 }
 
-function editInputPairs(input: unknown): EditTextPair[] {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return []
+function editOperations(input: unknown): Record<string, unknown>[] {
+  if (!input || typeof input !== 'object') return []
   const rec = input as Record<string, unknown>
-  let rawEdits: unknown = rec.edits
-  if (typeof rawEdits === 'string') { try { rawEdits = JSON.parse(rawEdits) } catch { rawEdits = undefined } }
-  if (rawEdits && typeof rawEdits === 'object' && !Array.isArray(rawEdits) && typeof (rawEdits as Record<string, unknown>).oldText === 'string' && typeof (rawEdits as Record<string, unknown>).newText === 'string') {
-    rawEdits = [rawEdits]
+  let edits = rec.edits
+  if (typeof edits === 'string') { try { edits = JSON.parse(edits) } catch { return [] } }
+  const items = edits === undefined ? [rec] : Array.isArray(edits) ? edits : [edits]
+  return items.every((item) => item && typeof item === 'object') ? items as Record<string, unknown>[] : []
+}
+
+// Whole-line requests contain no previous file text. Never infer a diff or partial batch totals from them.
+function pendingOperation(op: Record<string, unknown>): PendingOperation | undefined {
+  const valid = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+  const preview = (text: string) => text.length <= 240 ? text : `${text.slice(0, 239)}…`
+  if (typeof op.text === 'string') {
+    if (valid(op.before)) return { kind: 'insertBefore', lines: String(op.before), text: preview(op.text) }
+    if (valid(op.after)) return { kind: 'insertAfter', lines: String(op.after), text: preview(op.text) }
   }
-  const hasTop = typeof rec.oldText === 'string' && typeof rec.newText === 'string'
-  if (Array.isArray(rawEdits) && rawEdits.length > 0 && !hasTop) {
-    return rawEdits
-      .filter((i): i is EditTextPair => Boolean(i && typeof i === 'object' && !Array.isArray(i) && typeof (i as Record<string, unknown>).oldText === 'string' && typeof (i as Record<string, unknown>).newText === 'string'))
-      .map((i) => ({ oldText: i.oldText, newText: i.newText }))
-  }
-  return hasTop && rawEdits === undefined ? [{ oldText: rec.oldText as string, newText: rec.newText as string }] : []
+  if (typeof op.newText !== 'string') return undefined
+  const lines = valid(op.start) && valid(op.end) ? `${op.start}–${op.end}` : ''
+  if (typeof op.oldText === 'string') return { kind: lines ? 'findInRange' : 'findText', lines, text: `${preview(op.oldText)} → ${preview(op.newText)}` }
+  return lines ? { kind: op.newText ? 'replaceRange' : 'deleteRange', lines, text: preview(op.newText) } : undefined
 }
 
 function changeLines(v: string): string[] {
@@ -75,8 +83,14 @@ function changeLines(v: string): string[] {
 }
 
 export function buildPendingEditDiff(input: unknown): PendingEditDiff | undefined {
-  const pairs = editInputPairs(input)
-  if (pairs.length === 0) return undefined
+  const ops = editOperations(input)
+  if (!ops.length) return undefined
+  if (ops.some((op) => 'start' in op || 'end' in op || 'before' in op || 'after' in op)) {
+    const items = ops.slice(0, 10).map(pendingOperation)
+    return items.every((item) => item !== undefined) ? { kind: 'operations', items, total: ops.length } : undefined
+  }
+  const pairs = ops.filter((op): op is Record<string, unknown> & EditTextPair => typeof op.oldText === 'string' && typeof op.newText === 'string')
+  if (pairs.length !== ops.length) return undefined
   let totalChars = 0
   for (const p of pairs) {
     totalChars += p.oldText.length + p.newText.length

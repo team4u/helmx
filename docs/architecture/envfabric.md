@@ -102,7 +102,25 @@
 - **按需 TCP 透传**：`EnvFabric.openTunnel` 与 `tunnel-table.ts` / `ws-tunnel-gateway.ts` 在 WS 多路复用之上建立面向远端节点 localhost 端口的字节流隧道（供 `builtin:port-forward` 等功能实现预览或端口转发）。
 - **路径占用扫描（`inspectPathUsage`）**：在插件删除工作树或切换目录前，核验路径是否正被活跃会话或后台任务使用。
 - **文件修改串行队列（`file-mutation-queue.ts`）**：按目标环境的 `canonicalPath` 维度串行化写入与局部编辑请求，避免单回合并行调用多个 `edit` / `write` 工具引发竞态覆盖。
-- **`edit` 仅精确匹配可写入（`@helmx/env-io` `text-edit.ts`，内核 `edit` 工具、`ScopedNodeFs.editText` 与 `builtin:notes` 共用）**：`oldText` / `newText` 统一换行（CRLF/CR→LF）后必须在文件中逐字出现才会替换（未改动的行保留原始 BOM 与逐行混合换行）；NFKC / 智能引号 / 破折号 / Unicode 空白 / 去尾空白 / 零宽字符等归一化**仅用于诊断**，绝不选择写入位置（修复 `oldText: "user "` 经 trimEnd 命中 `userName` 以及 `replaceAll` 标识符守卫被归一化边界旁路的问题）。失败时返回机器可读错误码（`edit_failed: not_found | ambiguous | overlap | embedded_match | invalid_args`，文本形如 `edit_failed: <code>: ...`）并先脱敏再限额地给出可直接重试的真实文本：近似命中给出文件真实行文本 `fileText`、行列定位与至多 3 条码位级提示（智能引号 / NBSP / 零宽 / 尾空白 / 缩进 / 嵌入标识符等）；歧义时按“整行 → 向上/向下逐行扩展”自适应给出每处命中的最小区分上下文（且该上下文内 needle 唯一）。结果字节级不变时返回 `edit_noop`（`replaced: false`），不写文件但保留 `artifact` 行为；成功时模型获得约 2 KiB / 30 行的精简行号 diff，Web 侧继续展示 64 KiB 预算内的完整脱敏 diff。
+
+### 版本化文件编辑
+
+`read` 默认返回原文。需要按行修改时，传入 `{"path":"src/user.ts","editable":true,"offset":40,"limit":10}`。模型获得 `Revision` 和 `行号 | 正文`，程序可从 `structuredOutput` 读取 `revision` 和不带行号的正文。读取和编辑都使用目标节点的文件环境。版本为节点、规范化路径与完整文件内容的 SHA-256 摘要，覆盖 BOM 和换行符。分页只限制返回的内容，计算版本仍需读取完整快照。
+
+`edit` 支持以下单项操作。可以把操作字段与 `path`、`revision` 一起放在顶层，也可以把多个操作放入 `edits` 数组，整批共享顶层的路径和版本。
+
+| 操作 | 字段示例 | 行为 |
+| --- | --- | --- |
+| 文本替换 | `{"oldText":"return null","newText":"return user"}` | 全文精确查找。仅此形式可省略版本。 |
+| 范围替换 | `{"start":42,"end":44,"newText":"  return user"}` | 替换完整行。`newText` 为空字符串时删除整段。 |
+| 定向插入 | `{"after":42,"text":"  log(user)"}` | 在第 42 行之后插入。改用 `before` 可在该行之前插入。 |
+| 限定查找 | `{"start":42,"end":60,"oldText":"item","newText":"user","replaceAll":true}` | 只替换指定范围中的匹配项。 |
+
+行号从 1 开始，包含首尾两行。空文件按一个空行处理。提交正文时去掉显示用的行号。批次使用修改前的行号和文本，互相重叠或任一项失败则整批拒绝。写入前会再次核对文件快照。`revision_conflict` 表示文件内容或目标与读取时不同，工具会在可安全展示时返回最新版本和附近行。请重新确认目标位置再提交。文件其他位置变化同样会使版本失效。版本不记录会话或已读范围，不能证明模型已经阅读了将要替换的所有行。
+
+内核工具、`ScopedNodeFs.editText` 和 Notes 共用 `@helmx/env-io` 的文本编辑引擎。引擎统一换行后逐字匹配 `oldText`，默认要求唯一。`replaceAll` 保护标识符边界，需有意替换标识符的一部分时可指定 `allowEmbeddedMatch`。NFKC、智能引号、零宽字符和空白归一化只用于失败诊断。`not_found` 给出相近内容，`ambiguous` 尝试提供能区分匹配位置的最短上下文。复制扩大后的匹配文本时，记得在 `newText` 中保留未改动的上下文。
+
+编辑成功后，模型获得带行号的精简差异和可用的新版本。`-` 对应旧行号，`+` 和上下文对应新行号。工具可提示零宽字符、不换行空格、相似标点或行尾空白的变化。Web 通过 `details` 展示独立的 64 KiB 预算内的差异。结果字节相同会返回 `edit_noop` 和 `replaced: false`，跳过写入。显式请求 `artifact: true` 时仍会登记文件。
 
 ---
 

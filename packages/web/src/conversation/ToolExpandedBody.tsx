@@ -106,6 +106,15 @@ function TraceDiffBlock({
 function PendingDiffView({ pending }: { pending: PendingEditDiff | undefined }): ReactNode {
   const { t } = useWebLocale()
   if (!pending) return <span className="trace-tool-note">{t('conv.diff.missingArgs')}</span>
+  if (pending.kind === 'operations') {
+    return <>
+      {pending.items.map((op, i) => <div key={i}>
+        <span className="trace-tool-note">{t(`conv.edit.${op.kind}`, { lines: op.lines })}</span>
+        {op.text && <pre tabIndex={0} className="code-block-pre">{op.text}</pre>}
+      </div>)}
+      {pending.total > pending.items.length && <span className="trace-tool-note">{t('conv.edit.moreOperations', { count: pending.total - pending.items.length })}</span>}
+    </>
+  }
   if (pending.kind === 'skipped') return <span className="trace-tool-note">{t('conv.diff.skipped', { reason: pending.reason })}</span>
   const note = pending.truncated ? `${t('conv.diff.tooLong', { count: pending.rows.length, added: pending.addedLines, removed: pending.removedLines })}${t('conv.diff.statsCoverAll')}` : undefined
   return <TraceDiffBlock rows={pending.rows} numbered={false} pending truncatedNote={note} />

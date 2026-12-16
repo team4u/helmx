@@ -168,7 +168,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     assert.equal(await readFile(path.join(vault, 'notes/doc.md'), 'utf8'), '\uFEFFLINE1\r\n"plain"\r\nline3\r\n')
 
     const noopRes = await fs.editText('notes/doc.md', [{ oldText: 'LINE1', newText: 'LINE1' }])
-    assert.equal(noopRes.changed, false); assert.equal(noopRes.sha256, fuzzyRes.sha256)
+    assert.equal(noopRes.changed, false); assert.equal(noopRes.sha256, exactRes.sha256)
 
     const secret = 'tok-scoped-secret-42'
     const redact = (s: string) => s.replaceAll(secret, '[REDACTED]')

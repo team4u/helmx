@@ -85,6 +85,14 @@ test('edit：pending/batch、applied diff+word highlight、artifact 入口、服
     assert.match(host.textContent ?? '', /Pending change hunks/)
     assert.match(host.textContent ?? '', /const b = 20/)
 
+    await rerender(bodyUi(trace({ toolName: 'edit', status: 'running', input: { path: '/batch.ts', edits: [
+      { after: 3, text: 'const name = 1' }, { start: 11, end: 15, newText: '' }, { oldText: 'first', newText: 'second' },
+    ] } })))
+    assert.match(host.textContent ?? '', /Insert after line 3/)
+    assert.match(host.textContent ?? '', /Delete lines 11–15/)
+    assert.match(host.textContent ?? '', /first → second/)
+    assert.ok(host.querySelector('.trace-diff') === null)
+
     // applied diff + word-level highlight + artifact button
     modalCalls.length = 0
     await rerender(bodyUi(trace({
