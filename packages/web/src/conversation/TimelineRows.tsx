@@ -77,17 +77,12 @@ const ASK_OUTCOME_BADGE: Partial<Record<AskUserToolOutcome, { key: 'conv.ask.rep
   superseded: { key: 'conv.ask.outcomeSuperseded', tone: 'neutral' },
 }
 
-/** Shared open-override tracker for active/shortcut-driven collapsible timeline groups. Settled failures never reopen or override manual toggles. */
-function useDisclosureOverride(opts: { active: boolean; defaultOpen: boolean; shortcutToggle?: ProcessShortcutCommand }) {
+/** Shared open-override tracker for shortcut-driven collapsible timeline groups. A manual expand/collapse is sticky: settling, new failures or the same group turning active again never override it. */
+function useDisclosureOverride(opts: { defaultOpen: boolean; shortcutToggle?: ProcessShortcutCommand }) {
   const [override, setOverride] = useState<boolean | null>(null)
-  const [prevActive, setPrevActive] = useState(opts.active)
   const [prevSeq, setPrevSeq] = useState<number | undefined>(opts.shortcutToggle?.seq)
   const [shortcutExpandSeq, setShortcutExpandSeq] = useState<number | null>(null)
 
-  if (prevActive !== opts.active) {
-    setPrevActive(opts.active)
-    if (!opts.active && override === false) setOverride(null)
-  }
   if (opts.shortcutToggle !== undefined && opts.shortcutToggle.seq !== prevSeq) {
     setPrevSeq(opts.shortcutToggle.seq)
     setOverride(opts.shortcutToggle.open)
@@ -208,18 +203,18 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
 function RepeatedToolRunRow({ node, conversationId }: { node: Extract<StepGroupNode, { kind: 'tool-run' }>; conversationId: number }): ReactNode {
   const { t } = useWebLocale()
   const { toolName, tools, summary } = node
-  // 分组行不向上报失败：无红叉、无失败计数，只有「全部成功」才给 check，部分失败保持无图标中性。
-  const hasError = summary.errorCount > 0
+  // 分组行不向上报失败：无红叉、无失败计数，只有每一笔都真实 done 才给 check；部分失败或 unknown 保持无图标中性。
   const hasRunning = summary.runningCount > 0
+  const allDone = summary.doneCount >= tools.length
   const bodyId = useId()
-  const { open, toggle } = useDisclosureOverride({ active: hasRunning, defaultOpen: hasRunning })
+  const { open, toggle } = useDisclosureOverride({ defaultOpen: hasRunning })
   const effectiveMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
 
   return (
     <div className="trace-group trace-repeat-run">
       <TimelineRow
         title={toolName}
-        icon={hasRunning ? 'loader' : hasError ? undefined : 'check'}
+        icon={hasRunning ? 'loader' : allDone ? 'check' : undefined}
         spinning={hasRunning}
         badges={<span className="trace-repeat-count">{`×${tools.length}`}</span>}
         summary={summary.targetsPreview || undefined}
@@ -256,8 +251,8 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
     [tools, summary.runningCount, activeToolCallIds],
   )
   const hasActive = runningCount > 0
-  // 批次分组不向上报失败：不因失败自动展开，状态灯只在全部结算成功时给出 done，部分失败仅保留中性 n/total 进度。
-  const { open, toggle, setOverride } = useDisclosureOverride({ active: hasActive, defaultOpen: hasActive })
+  // 批次分组不向上报失败：不因失败自动展开，人工收起跨结算/再次活动保持，状态灯只在全部结算成功时给出 done，部分失败仅保留中性 n/total 进度。
+  const { open, toggle, setOverride } = useDisclosureOverride({ defaultOpen: hasActive })
 
   useEffect(() => {
     const el = rootRef.current
@@ -332,7 +327,7 @@ function MultiStepGroup({ steps, active, conversationId, shortcutToggle, showSho
   const flatten = shouldFlattenSingleToolRun(nodes)
   const summary = desc.stepSummary
   const bodyId = useId()
-  const { open, toggle, openedByCurrentShortcut } = useDisclosureOverride({ active, defaultOpen: active, shortcutToggle })
+  const { open, toggle, openedByCurrentShortcut } = useDisclosureOverride({ defaultOpen: active, shortcutToggle })
   const durationMs = (summary.modelDurationMs ?? 0) + (summary.toolWallDurationMs ?? summary.toolDurationMs ?? 0)
 
   return (
@@ -392,7 +387,7 @@ export function ThinkingRow({
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const { t } = useWebLocale()
-  const { open, toggle } = useDisclosureOverride({ active, defaultOpen: active || defaultOpen, shortcutToggle })
+  const { open, toggle } = useDisclosureOverride({ defaultOpen: active || defaultOpen, shortcutToggle })
 
   useEffect(() => { if (open && active) stickToBottomRef.current = true }, [open, active])
   useEffect(() => {

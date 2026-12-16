@@ -526,6 +526,15 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
 
     await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }], false))
     assert.equal(host.querySelector(SUMMARY_BTN_SEL)?.querySelector('.helmx-timeline-row-trailing')?.textContent, '500ms')
+    assert.equal(btn.getAttribute('aria-expanded'), 'false')
+
+    // 同一组跨失败结算后再次活动（重试进入原组）：人工收起保持，直到用户再次点击
+    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running', input: { command: 'pnpm test --retry' } }) }], true))
+    assert.equal(btn.getAttribute('aria-expanded'), 'false')
+    await actClick(btn)
+    assert.equal(btn.getAttribute('aria-expanded'), 'true')
+    await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'done', durationMs: 100 }) }], false))
+    assert.equal(btn.getAttribute('aria-expanded'), 'true')
 
     await rerender(stepGroupUi([{ kind: 'thinking', thinking: { key: 'only', text: '单步思路' } }], false))
     const singleBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
@@ -566,6 +575,19 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     assert.deepEqual([childBtn.getAttribute('aria-expanded'), ariaNameParts(childBtn)], ['false', ['bash', 'Failed', 'pnpm verify', '80ms']])
     await actClick(childBtn)
     assert.match(host.textContent ?? '', /failed line/)
+  })
+
+  await withMountedRoot(stepGroupUi([
+    { kind: 'thinking', thinking: { key: 'th-u', text: '结算缺结果' } },
+    { kind: 'tool', tool: trace({ key: 'u-1', toolName: 'bash', input: { command: 'cmd 1' }, resultText: 'ok' }) },
+    { kind: 'tool', tool: trace({ key: 'u-2', toolName: 'bash', status: 'unknown', isError: false, input: { command: 'cmd 2' } }) },
+  ], false), async ({ host }) => {
+    await actClick(host.querySelector(SUMMARY_BTN_SEL))
+    // done + unknown（已结算回合里无对应结果的调用）：没有真实全部成功，不给 check，也不报红
+    const repBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
+    assert.ok(repBtn !== null && repBtn.querySelector('.helmx-timeline-row-icon') === null && repBtn.querySelector('.helmx-timeline-row-status') === null && !repBtn.closest('.helmx-timeline-row')!.hasAttribute('data-error'))
+    await actClick(repBtn)
+    assert.equal(host.querySelectorAll('.trace-repeat-run .trace-group-steps .helmx-timeline-row[data-error]').length, 0)
   })
 
   const t0 = 1_700_000_000_000
@@ -827,13 +849,27 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       assert.match(batchBtn.textContent ?? '', /Subtasks \(2\)/)
       assert.doesNotMatch(batchBtn.textContent ?? '', /Parallel|并行|0\/2/)
 
+      // 运行中人工收起 → 结算 → 同一批次再次活动：收起保持（新失败结算不清除人工操作），用户点击才重新打开
+      await actClick(batchBtn)
+      assert.equal(batchBtn.getAttribute('aria-expanded'), 'false')
       await rerender(e(AssistantTurnView, { turn: makeSubTurn(false), conversation: conv, onForkFromHere: async () => {} }))
       const settledBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
       assert.deepEqual([settledBtn.getAttribute('aria-expanded'), settledBtn.querySelector('.helmx-timeline-row-trailing')?.textContent], ['false', '2.5s'])
       assert.match(settledBtn.textContent ?? '', /2\/2/)
+      await rerender(e(AssistantTurnView, { turn: makeSubTurn(true), conversation: conv, onForkFromHere: async () => {} }))
+      const rerunBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+      assert.equal(rerunBtn.getAttribute('aria-expanded'), 'false')
+      await actClick(rerunBtn)
+      assert.equal(rerunBtn.getAttribute('aria-expanded'), 'true')
+
+      await rerender(e(AssistantTurnView, { turn: makeSubTurn(false), conversation: conv, onForkFromHere: async () => {} }))
+      const settledAgainBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+      assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'true')
+      await actClick(settledAgainBtn)
+      assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'false')
 
       await act(async () => { host.querySelector('.trace-subtask-batch')!.dispatchEvent(new CustomEvent('helmx:reveal-outline-card', { detail: { cardId: 'tool:sub2' }, bubbles: true })) })
-      assert.equal(settledBtn.getAttribute('aria-expanded'), 'true')
+      assert.equal(settledAgainBtn.getAttribute('aria-expanded'), 'true')
 
       const touched = host.querySelector('.turn-touched-files-head')!
       assert.match(touched.textContent ?? '', /Modified files \(1\)/)
