@@ -214,6 +214,8 @@ export const composerMessages = defineMessages({
   'composer.command.runningAria': ['Running command', '命令执行中'],
   'composer.command.executed': ['Command executed', '命令已执行'],
   'composer.command.failed': ['Command failed: {command}', '命令执行失败：{command}'],
+  'composer.command.clientUnavailable': ['{command} is unavailable: the plugin interface is not loaded', '{command} 不可用：插件界面未加载'],
+  'composer.command.clientUnavailableHint': ['Nothing was run. Reload the page or re-enable the plugin, then run the command again.', '未执行任何操作。请刷新页面或重新启用插件后再运行该命令。'],
   'composer.completion.triggerMentions': ['Mentions and completion', '引用与补全'],
   'composer.completion.triggerCompletion': ['Completion', '补全'],
   'composer.completion.chooseCategory': ['Choose category', '选择分组'],

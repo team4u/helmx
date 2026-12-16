@@ -160,3 +160,5 @@ flowchart LR
 4. **移动端全局新建（`CommandSpec.create`）**
    - 通过 `ctx.ui.command` 注册 `create: true`，将已有的创建命令加入底栏「新建」菜单。`target` 须为有效的 `screen:` 目标，且省略 `scope`、`client` 和 `actionId`。目标页面负责打开创建流程。例如笔记的全局命令通过 `screen:builtin:notes/library?create=1` 打开新笔记。
    - 宿主使用命令的本地化 `title` 和可选 `icon` 渲染菜单项。「新建会话」排在第一项，其余入口按本地化标题排序。贡献所属插件和目标页面均需处于活跃目录中。无插件入口时直接进入新会话待命页。
+5. **客户端实现的命令（`CommandSpec.requiresClient`）**
+   - `ctx.ui.command` 可声明 `requiresClient: true`（[ui.ts](../../packages/protocol/src/ui.ts) `CommandSpec`，内核 [ui-spec-validators.ts](../../packages/kernel/src/plugins/ui-spec-validators.ts) 只接受 `true`），表示该命令由插件客户端实现（如经 `useComposerCommand` / `usePluginCommand` 弹确认窗后再提交）。宿主照常列出与路由，但本地处理器未注册（客户端未加载、失败或无 client 资产）时**不回退到 `actionId`**，而是显式报「命令不可用、未执行任何操作」并保留输入草稿；全局快捷键与 Omnibox 对此类命令同样只经本地处理器分发，无参仍由宿主预填。用于客户端把关的写动作（如 `builtin:plan` 的 `/handoff`）应同时把 `actionId` 绑定到只读动作作为纵深防御。

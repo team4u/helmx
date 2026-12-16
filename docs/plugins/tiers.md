@@ -59,7 +59,7 @@ helmx tiers apply-template --id daily-eng
 ### 4. 回合目录注入与全局搜索
 
 - **自动目录（`before_turn`）**：当 `autoInjectCatalog` 开启（默认 `true`）且至少存在 1 个可用且未禁用的档位时，向系统段注入紧凑的 `<available_model_tiers>` 目录（列明 `tier/<id>`、预设 `effort` 与定位说明，并提示通过 `model` 参数而非 `agentType` / `profileId` 传递）。
-- **受管技能 `model-tiers`**：启动时自举通用多档位协作指南（探索 -> 拍板 -> 编码 -> 盲审 / Fork 专家会诊 / Gate 失败逐级升级），不含硬编码档位名或具体供应商模型名。
+- **受管技能 `model-tiers`**：启动时自举通用多档位协作指南，不含硬编码档位名或具体供应商模型名。普通独立委派沿用既有门槛（用户明确要求、并行收益或新上下文能改善审查）；在此之上另起上下文寻求第二意见（独立会诊或额外一轮审查）只在卡壳、重大权衡或高风险改动时才值得，并按情况路由（独立会诊 / 聚焦审查 / 新上下文分析 / `gate` / Swarm），不强制所有任务经多代理审查、不按规范类别批量起审查 Agent、不新增会诊工具；区分 `fork` 继承上下文与独立上下文，独立会诊只给最小证据（问题、约束、diff 或失败命令、已试路径、要求输出），会诊结论是意见而非证据，采纳前对照代码核实；活跃 Swarm 组内一律走黑板（主控派 `readonly` 顾问，成员发 `review` / `blocker` 引用 `#seq`），`readonly` 是约定而非沙箱。
 - **Omnibox 联合搜索与空态推荐（`helmx.search`）**：声明 `meta.surfaces: ['models']` 领域亲和度并实现空态 `suggest`——在「模型档位」主屏（`primary`）与宿主「模型中心」（`domain`）的 `Mod+K` 空态中优先推荐当前生效模板与已绑定档位，搜索命中激活档位直达 `?edit=<id>`、已保存模板直达 `?tab=templates`。
 
 ### 5. Web 界面与共享选择器集成
@@ -92,9 +92,9 @@ helmx tiers apply-template --id daily-eng
 
 | 模块 | 路径 |
 | :--- | :--- |
-| 内核档位解析与引用投影 | `packages/kernel/src/runtime/model-registry.ts`、`packages/kernel/src/runtime/conversation-profile.ts` |
-| 插件后端、校验与技能资产 | `packages/plugins/src/tiers.ts`、`packages/plugins/src/tiers/contracts.ts`、`packages/plugins/src/tiers/validation.ts`、`packages/plugins/src/tiers/assets.ts`、`packages/plugins/src/tiers/skill/SKILL.md` |
-| 插件前端 UI | `packages/plugins/src/tiers/client/`（`manager.tsx`、`useTiersManagerModel.ts`、`list.tsx`、`TierDetailDrawer.tsx`、`SaveTemplateDialog.tsx`、`settings.tsx`、`models.ts`、`copy.ts`、`styles.css`） |
+| 内核档位解析与思考强度优先级 | `packages/kernel/src/runtime/model-registry.ts`、`packages/kernel/src/runtime/model-config-helpers.ts` |
+| 插件后端、校验与技能资产 | `packages/plugins/src/tiers.ts`、`packages/plugins/src/tiers/contracts.ts`、`packages/plugins/src/tiers/validation.ts`、`packages/plugins/src/tiers/skill/SKILL.md` |
+| 插件前端 UI | `packages/plugins/src/tiers/client/`（`index.tsx`、`manager.tsx`、`useTiersManagerModel.ts`、`list.tsx`、`TierDetailDrawer.tsx`、`models.ts`、`copy.ts`、`styles.css`） |
 | 共享选择器扩展 | `packages/plugin-client/src/ui/ModelPicker.tsx`、`packages/plugin-client/src/ui/model-picker-model.ts` |
 | 测试 | `packages/plugins/test/tiers-plugin.test.ts`、`packages/plugins/test/omnibox-search.test.ts`、`packages/web/test/tiers-client-interactions.test.tsx`、`packages/web/test/tiers-manager-model.test.tsx`、`packages/plugin-client/test/model-picker.test.ts` |
 

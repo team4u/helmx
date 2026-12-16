@@ -96,7 +96,7 @@ sequenceDiagram
 
 ### 4. 受管技能与前端界面
 
-- **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。
+- **受管技能 `workflow`**：服务启动通过 `ctx.host.skills.ensureSkill` 自举（含 `references/dsl.md` 与 `references/subagents.md`），停用本插件后即时消失；使用 `isolation: 'worktree'` 且 `worktree` 技能可用时指引按需加载 `worktree` 技能，不硬编码跨插件动作。委派门槛、后台默认与「盲审」指引单一来源在 `SKILL.md`，`subagents.md` 只保留选项级细节：盲审用独立上下文（不 `fork`）加只含最小证据的自包含简报（diff 或提交区间、带退出码的失败命令与裁剪输出、约束），`fork` 继承父会话框架与盲点、不算盲审；确定性约束（测试、类型、lint）走 `gate` 而非按规范类别加审查 Agent。
 - **前端 5 个贡献面**：
   - `timelineRenderer` `background-report`：折叠展示后台汇报卡（完成默认折叠，失败/中止/损坏默认展开）；
   - `toolView` `subagent-card` / `workflow-card` / `switch-model-card`：将调用收口为公共 `<TimelineRow>` + `<ModelBadge>`（`props.disclosure` 承接宿主输入/输出折叠；子会话 / 工作台跳转经 `navigation` 兄弟按钮，`PluginSlot` 注入的 worktree 检视动作包在 `<TimelineRowAction>` 内），只消费有界 `presentationMeta` 与共享 1Hz 时钟；

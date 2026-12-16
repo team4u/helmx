@@ -528,6 +528,7 @@ ctx.ui.command({
 - **IME 防误触**：全局派发使用 `matchesPluginCommandShortcut`，在 `event.isComposing` 期间抑制触发，并兼容中文输入法下按 `event.code`（如 `Period`、`KeyP`）精确匹配。
 - **待命页（Standby）完全对齐**：在新建话题未发送首条消息的待命页（`#/a/<profileId>`），宿主构造 `standbyScopeTarget`（`{ profileId, tags: [], ownedBy: 'human', model? }`）过滤指令与 `+` 菜单项，并通过 `draftMeta` / `setDraftMeta` 将模式状态随首条消息写入 `inputMeta`。输入区插槽组件可使用 `useComposerCommand(commandId, handler)` 接管命令在当前面板（含待命页）的本地切换，或用 `usePanelShortcut` 按 `[data-helmx-panel]` 面板隔离响应快捷键（左右分屏互不串台）。
 - **Omnibox 界面亲和（`surfaces` / `screenIds`）**：`ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重）与 `screenIds?: string[]`（非空去重，匹配本插件 `ctx.ui.screen` ID）。匹配当前激活界面时命令提升到 Omnibox 上下文分组；仅针对特定界面声明的命令不会出现在无关页面的空态快捷操作中，但输入关键词时仍可全局 0ms 搜出。
+- **客户端实现的命令（`requiresClient: true`）**：由插件客户端接管的命令（如经 `useComposerCommand` 弹确认窗后再提交写动作）应声明 `requiresClient: true`。宿主照常列出与路由，但本地处理器未注册（客户端未加载、失败或无 client 资产）时**不回退到 `actionId`**，而是显式报「命令不可用、未执行任何操作」并保留输入草稿；全局快捷键与 Omnibox 同样只经本地处理器分发。此类命令的 `actionId` 只应绑定只读动作作为纵深防御。
 
 ### 样式隔离、静态卫生门禁与代码分割
 

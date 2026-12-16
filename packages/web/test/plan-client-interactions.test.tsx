@@ -134,7 +134,7 @@ describe('plan-client-interactions', () => {
       ['builtin:plan', 'plan', 'plan-badges', 'plan', 'toggle-plan', 'plan', 'plan_save', 'plan_propose'],
     )
     const exportNames = Object.keys(rawModule).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual(exportNames, ['PlanActiveTray', 'PlanMenuItem', 'PlanToolRow', 'PlanToolbarButton', 'PlanWorkbenchPanel'])
+    assert.deepEqual(exportNames, ['PlanActiveTray', 'PlanHandoffDialog', 'PlanMenuItem', 'PlanToolRow', 'PlanToolbarButton', 'PlanWorkbenchPanel'])
     for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawModule[name] === 'function')
     const cssText = rawModule['__helmxClientCss'] as string
     assert.equal(typeof cssText, 'string')
@@ -774,22 +774,36 @@ describe('plan-client-interactions', () => {
       assert.deepEqual(rowSpy.openWorkbenchCalls, [])
     })
 
+    // 无参交回宿主预填；其余一律先问 handoff_draft：无目标直通并跳转，有目标弹确认窗（完整链路见 plan-handoff-client.test.tsx）
     const registry = createComposerCommandRegistry()
     const toolbarSpy = makeSpyCtx({
       conversationId: 10,
-      callAction: async (actionId) => actionId === PLAN_ACTION_HANDOFF
-        ? { conversationId: 99, profileId: 'reviewer', nodeId: 'local', cwd: '/repo', sourceConversationId: 10 }
-        : {},
+      callAction: async (actionId, input) => {
+        if (actionId === PLAN_ACTION_HANDOFF) return { conversationId: 99, profileId: 'reviewer', nodeId: 'local', cwd: '/repo', sourceConversationId: 10 }
+        const args = (input as { args?: string }).args
+        return args === '@reviewer'
+          ? { sourceConversationId: 10, profileId: 'reviewer', nodeId: 'local', cwd: '/repo', kind: 'plan', goal: '', title: 'Plan v2', draft: '', sources: [] }
+          : { sourceConversationId: 10, profileId: 'reviewer', nodeId: 'local', cwd: '/repo', kind: 'goal', goal: 'focus on security', title: 'Security focus', draft: 'Review auth.', sources: [] }
+      },
     })
     await withSessionHost(toolbarSpy, e(C.PlanToolbarButton, { conversation: makeConv(10) }), async () => {
       assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID), true)
       assert.equal(registry.invoke(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID, { args: '   ' }).handled, false)
       assert.equal(toolbarSpy.actionCalls.length, 0)
-      const res = registry.invoke(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID, { args: '@reviewer focus on security' })
-      assert.equal(res.handled, true)
-      if (res.handled && res.result) await res.result
-      assert.deepEqual(toolbarSpy.actionCalls, [{ actionId: PLAN_ACTION_HANDOFF, input: { conversationId: 10, args: '@reviewer focus on security' }, options: { conversationId: 10 } }])
+      await act(async () => assert.equal(registry.invoke(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID, { args: '@reviewer' }).handled, true))
+      await waitForCondition(() => toolbarSpy.actionCalls.length === 2)
+      await waitForCondition(() => document.body.querySelector('.plan-handoff-dialog') === null)
+      assert.deepEqual(toolbarSpy.actionCalls.map((c) => [c.actionId, c.input]), [
+        ['handoff_draft', { conversationId: 10, args: '@reviewer' }],
+        [PLAN_ACTION_HANDOFF, { conversationId: 10, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo' }],
+      ])
       assert.deepEqual(toolbarSpy.openScreenCalls.map((c) => c.target), ['conversation:99'])
+
+      await act(async () => assert.equal(registry.invoke(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID, { args: '@reviewer focus on security' }).handled, true))
+      await waitForCondition(() => document.body.querySelector('.plan-handoff-dialog .plan-handoff-body') !== null)
+      assert.deepEqual(toolbarSpy.actionCalls[2], { actionId: 'handoff_draft', input: { conversationId: 10, args: '@reviewer focus on security' }, options: { conversationId: 10 } })
+      assert.match(document.body.querySelector('.plan-handoff-dialog')?.textContent ?? '', /Security focus|@reviewer/)
+      assert.deepEqual(toolbarSpy.openScreenCalls.map((c) => c.target), ['conversation:99'], 'drafting never navigates before confirmation')
     }, { registry })
 
     const standbyReg = createComposerCommandRegistry()

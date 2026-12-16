@@ -1811,10 +1811,24 @@
       "inputFields": [
         "args",
         "conversationId",
+        "draft",
+        "expectedCwd",
+        "expectedNodeId",
+        "goal",
         "model",
-        "note",
         "profileId",
-        "thinkingLevel"
+        "thinkingLevel",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:plan:handoff_draft",
+      "visibility": "public",
+      "inputFields": [
+        "args",
+        "conversationId",
+        "goal",
+        "profileId"
       ]
     },
     {

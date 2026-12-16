@@ -57,6 +57,8 @@ helmx start
 
 输入 `/plan` 或按 `Ctrl+.`，将顶层会话切入只读调研模式：助手仅读取文件、跑只读命令（含只读 `run_action` 查询）并提出澄清问题，在右侧「执行计划」面板草拟并支持直接修改方案；批准后归档 `plan-v<N>.md` 并恢复写工具，还可选带摘要开启干净新上下文或切换专用执行模型。[计划模式](docs/plugins/plan.md)
 
+**把当前对话交给另一个角色**：`/handoff [@<角色>] <目标>` 把当前对话交给该角色下的一个新顶层会话；角色缺省为当前会话的 Profile。给了目标时，助手围绕目标起草一份可编辑开场，并标注对应的对话条目，你确认或改完才创建会话；已有计划只以按目标筛选的摘录进入，不整份复制。不给目标时，当前计划或最近几轮的中性摘录直接交接，不调用模型。开场是模型对一段有界对话的摘要，确认前请核对。
+
 ## 多智能体编排：Swarm 与工作流
 
 - **Swarm 对等协同看板（`/skill:swarm`）**：在共享 `#seq` 看板上按需拆分任务。写作者各持独立 Git worktree，只读审查者直接检视分支 diff 并退回修改（按需 `wake` 唤醒），仅在受阻或交付时唤醒主控。[Swarm 实战](docs/getting-started/orchestration-guide.md) · [Swarm 手册](docs/plugins/swarm.md)
@@ -65,6 +67,7 @@ helmx start
 | 当你需要…… | 使用 |
 | --- | --- |
 | 先安全调研、人工改完方案再批准动手 | 计划模式（`Ctrl+.` / `/plan`） |
+| 把当前对话交给另一个角色，目标先过目再建会话 | `/handoff [@<角色>] <目标>`（[计划模式](docs/plugins/plan.md)） |
 | 在当前对话里直接改代码，但改动要落在隔离工作树（不派子代理） | `worktree_attach_current`（[受管工作树](docs/plugins/worktree.md)） |
 | 把单个边界清晰的子任务交给独立助手 | `subagent`（[工作流手册](docs/plugins/workflow.md)） |
 | 多成员动态分工、互相审查与往返修改 | Swarm（`/skill:swarm`） |
@@ -88,7 +91,8 @@ helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<se
 - **智能体角色（Profile）**：为常用工作区固化系统提示词（`SYSTEM.md`）、默认节点与目录、绑定模型/档位、可用技能白名单、引导词和工作目录护栏。
 - **跨节点技能发现与统一 `@` 上下文引用**：自动聚合 Hub（`~/.helmx/skills`）、机器共享目录（`~/.agents/skills`）与节点工作区（`<cwd>/.helmx/skills`）技能；在任意输入框键入 `@` 即可按分组选取跨角色点名、工作区文件（`core:workspace`）或插件上下文引用（`helmx.context-resolver`）并以结构化胶囊随消息提交（支持 `helmx send --references`）。
 - **每角色独立记忆与 Dream 整理**：按 Profile 维护 `MEMORY.md`，既可显式通过 `update_memory` 记住或遗忘，也由每日低峰期的 **Dream** 任务自动脱敏提炼与收敛。
-- **内置多笔记本与 AI 知识中枢**：通过受管 `notes` 助手随手记笔记（跨仓库 `@notes` 召回）或用 `/capture` / 输入框 `+` 菜单静默提炼任意对话为带来源链接的笔记；无侵入挂载本机或在线远端节点文件夹（兼容 POSIX / Windows 路径，如 Obsidian 库、项目文档）平权读写（`helmx notes add-vault --node-id <id>`）；由插件隔离 SQLite FTS5 驱动全库秒搜与纯标准 Markdown 反向链接（远端节点离线不误删缓存索引），并支持阅读/编辑态大纲与统一划词问 AI（编辑态先保存标题与正文再退回阅读并带选区引用开启分屏待命页，不自动发送）、编辑态 `[[` 补全、及只读 Git 历史与默认库 `.md` 自动提交。[笔记手册](docs/plugins/notes.md)
+- **召回历史先核对再复述**：助手跨角色检索过往对话时，内置 `conversations` 技能要求它在复述前核对命中是否在最近一次 `/clear` 之前、之后有没有被纠正或撤销、「测试通过」这类说法背后有没有真实工具结果——核对不了的要标为未验证。
+- **内置多笔记本与 AI 知识中枢**：通过受管 `notes` 助手随手记笔记（跨仓库 `@notes` 召回）或用 `/capture` / 输入框 `+` 菜单静默提炼任意对话为带来源链接的笔记（验证证据只引用对话里真实跑过的工具结果），无侵入挂载本机或在线远端节点文件夹（兼容 POSIX / Windows 路径，如 Obsidian 库、项目文档）平权读写（`helmx notes add-vault --node-id <id>`）；由插件隔离 SQLite FTS5 驱动全库秒搜与纯标准 Markdown 反向链接（远端节点离线不误删缓存索引），并支持阅读/编辑态大纲与统一划词问 AI（编辑态先保存标题与正文再退回阅读并带选区引用开启分屏待命页，不自动发送）、编辑态 `[[` 补全、及只读 Git 历史与默认库 `.md` 自动提交。[笔记手册](docs/plugins/notes.md)
 
 [角色、技能与长期记忆](docs/guides/profiles-skills-memory.md)
 
