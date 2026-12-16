@@ -312,13 +312,24 @@ test('WorkflowWorkbenchPanel：置顶排序、默认收起、展开态跨刷新�
     assert.deepEqual(order(), ['wf_blocked', 'wf_working', 'wf_new_done', 'wf_old_failed', 'wf_sub_failed'])
     assert.deepEqual(['wf_blocked', 'wf_working', 'wf_new_done', 'wf_old_failed'].map(expanded), ['false', 'false', 'false', 'false'])
     assert.ok(card('wf_sub_failed').querySelector('.helmx-exec-card-disclosure')?.getAttribute('aria-expanded') === 'false' && card('wf_working').querySelector('.wf-run-body') === null && card('wf_sub_failed').querySelector('.wf-node-children') === null && card('wf_working').querySelector(':scope > .helmx-exec-card > .helmx-exec-card-header .btn-danger') === null)
+    // 面板名由右侧舞台标签承载：面板头只留真实数字与动作；折叠的失败 run 直接露出异常原因
+    assert.ok(ui.container.querySelector('.wf-workbench-bar .wf-workbench-count')?.textContent === '5' && !(ui.container.textContent ?? '').includes('Workflows & Subagents'))
+    assert.match(card('wf_old_failed').querySelector(':scope > .helmx-exec-card > .helmx-exec-card-body > .helmx-exec-card-live-error')?.textContent ?? '', /上游报错/)
 
     await toggle('wf_working')
     assert.ok(expanded('wf_working') === 'true' && card('wf_working').querySelector('.wf-detail-danger-footer .btn-danger') !== null)
     await toggle('wf_blocked')
     assert.match(card('wf_blocked').textContent ?? '', /Approval required in child agent/)
+    // 运行自身「running」与子树有效状态「blocked」不同：卡头灯只画后者，详情保留可见的自身状态
+    assert.match(card('wf_blocked').querySelector(':scope > .helmx-exec-card .kv-grid')?.textContent ?? '', /Status.*Running/s)
     await toggle('wf_new_done')
     assert.ok(card('wf_new_done').querySelector('.wf-result-actions button') !== null)
+    // 展开失败 run：异常由详情 Callout 承接（卡头不再重复），详情 KV 不再重复一行「状态」
+    await toggle('wf_old_failed')
+    assert.ok(card('wf_old_failed').querySelector(':scope > .helmx-exec-card > .helmx-exec-card-body > .helmx-exec-card-live') === null && /上游报错/.test(card('wf_old_failed').querySelector(':scope > .helmx-exec-card > .helmx-exec-card-body > .helmx-exec-card-children .callout-error')?.textContent ?? ''))
+    assert.doesNotMatch(card('wf_old_failed').querySelector(':scope > .helmx-exec-card .kv-grid')?.textContent ?? '', /Status/)
+    assert.match(card('wf_old_failed').querySelector(':scope > .helmx-exec-card .kv-grid')?.textContent ?? '', /Run ID/)
+    await toggle('wf_old_failed')
 
     await act(async () => { h.setRuns(1, [rOldFailed, rSubFailed, { ...rWorking, updatedAt: 85 }, rNewDone, rBlocked, rGrandSub]) })
     assert.deepEqual(['wf_working', 'wf_blocked', 'wf_new_done', 'wf_old_failed'].map(expanded), ['true', 'true', 'true', 'false'])

@@ -157,9 +157,6 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             <Select size="sm" inline={props.inlineDrawer} value={activeTerminal?.id ?? ''} options={selectOptions} onChange={(e) => focusCreated(e.target.value)} />
           </div>
         ) : undefined}
-        meta={selectableTerminals.length === 0 ? (
-          <span className="term-workbench-scope mono truncate" title={targetCwd}>{targetNodeId}{targetCwd ? ` · ${targetCwd}` : ''}</span>
-        ) : undefined}
         actions={
           <>
             <DropdownMenu>
@@ -224,7 +221,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         ) : (
           <div className="term-empty-stage">
             <EmptyState
-              compact icon="terminal" title={t(TERMINAL_COPY.workbenchEmpty)} hint={targetCwd ? `${targetNodeId} · ${targetCwd}` : undefined}
+              compact icon="terminal" title={t(TERMINAL_COPY.workbenchEmpty)} hint={`${targetNodeId}${targetCwd ? ` · ${targetCwd}` : ''}`}
               action={
                 <Button variant="primary" size="sm" icon="plus" pending={launchingPresetId === 'shell'} onClick={() => void handleQuickLaunch('shell')}>
                   {t(TERMINAL_COPY.quickLaunch)}

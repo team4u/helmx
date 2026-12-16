@@ -42,7 +42,6 @@
 .artifact-spill-toggle:focus-visible { outline: none; background: var(--bg-hover); border-color: var(--border-focus); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 @media (hover: hover) { .artifact-spill-toggle:hover { background: var(--bg-hover); color: var(--fg); } }
 .artifact-spill-title { font-weight: 500; }
-.artifact-spill-hint { margin-left: auto; font-size: 11px; color: var(--fg-muted); }
 @media (max-width: 520px) {
   .artifact-action-btn { min-width: var(--control-h-sm); min-height: var(--control-h-sm); justify-content: center; }
   .artifact-action-btn > span { display: none; }

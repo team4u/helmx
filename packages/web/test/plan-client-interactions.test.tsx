@@ -486,11 +486,18 @@ describe('plan-client-interactions', () => {
             handoffUsed: true, executionModel: 'anthropic/claude-sonnet-4-6',
           },
         }))
-        const panelText = host.textContent ?? ''
-        for (const re of [/Latest Approved Plan/, /refactor-session-state-v4\.md/, /art_plan_123/, /Fresh context/, /anthropic\/claude-sonnet-4-6/]) {
-          assert.match(panelText, re)
-        }
-        assert.equal(EMOJI_RE.test(panelText), false)
+        // 历史按需：已批准计划默认只留一行摘要（标题 + 版本 + 计划名），KV 详情不渲染
+        const approvedSection = mustQuery(host, '[data-testid="plan-approved-section"]')
+        assert.equal(approvedSection.getAttribute('data-open'), 'false')
+        const summaryText = approvedSection.querySelector('.screen-section-head')?.textContent ?? ''
+        for (const re of [/Latest Approved Plan/, /v4/, /Refactor Session State/]) assert.match(summaryText, re)
+        for (const re of [/refactor-session-state-v4\.md/, /art_plan_123/, /Fresh context/, /anthropic\/claude-sonnet-4-6/]) assert.doesNotMatch(approvedSection.textContent ?? '', re)
+        assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
+        await actClick(mustQuery<HTMLButtonElement>(approvedSection, '.screen-section-toggle'))
+        assert.equal(approvedSection.getAttribute('data-open'), 'true')
+        const detailText = approvedSection.textContent ?? ''
+        for (const re of [/refactor-session-state-v4\.md/, /Fresh context/, /anthropic\/claude-sonnet-4-6/]) assert.match(detailText, re)
+        assert.doesNotMatch(detailText, /art_plan_123/, '产物 ID 与产物链接重复，不再单列')
         await actClick(buttonByText(host, 'refactor-session-state-v4.md'))
         assert.deepEqual(spy.openArtifactCalls, ['art_plan_123'])
 
@@ -498,7 +505,10 @@ describe('plan-client-interactions', () => {
           mode: 'planning', awaitingApproval: true,
           approved: { title: 'Earlier Plan', version: 1, artifactId: 'art_old', artifactName: 'earlier-v1.md', approvedAt: 1_700_000_000_000, handoffUsed: false },
         }))
-        for (const re of [/Awaiting approval/, /No plan draft yet/, /Same context/, /earlier-v1\.md/]) assert.match(host.textContent ?? '', re)
+        // 展开态按会话记忆；未使用上下文交接时不再显示「沿用当前上下文」默认行
+        for (const re of [/Awaiting approval/, /No plan draft yet/, /earlier-v1\.md/]) assert.match(host.textContent ?? '', re)
+        assert.doesNotMatch(host.textContent ?? '', /Same context/)
+        assert.equal(mustQuery(host, '[data-testid="plan-approved-section"]').getAttribute('data-open'), 'true')
       },
       { harness: createSessionDocHarness(planDocEntry(30, { mode: 'normal', awaitingApproval: false })) },
     )
@@ -724,10 +734,27 @@ describe('plan-client-interactions', () => {
 
     const spy = makeSpyCtx({ conversationId: 10, locale: 'en' })
     await withSessionHost(spy, e(C.PlanWorkbenchPanel, { conversation: makeConv(10) }), async ({ host }) => {
+      const approvedSection = mustQuery(host, '[data-testid="plan-approved-section"]')
+      assert.equal(approvedSection.getAttribute('data-open'), 'false')
+      await actClick(mustQuery<HTMLButtonElement>(approvedSection, '.screen-section-toggle'))
       assert.ok((host.textContent ?? '').includes('reviewer') && (host.textContent ?? '').includes('Open conversation #42'))
       await actClick(buttonByText(host, 'Open conversation #42'))
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['conversation:42'])
     }, { harness: createSessionDocHarness(planDocEntry(10, parsedView)) })
+
+    // 中文：面板头只留模式徽章（面板名由右侧舞台标签承载），已批准计划折叠摘要与展开详情均为中文且无 Emoji
+    await withSessionHost(makeSpyCtx({ conversationId: 11, locale: 'zh-CN' }), e(C.PlanWorkbenchPanel, { conversation: makeConv(11) }), async ({ host }) => {
+      const barText = mustQuery(host, '.plan-workbench-bar').textContent ?? ''
+      assert.match(barText, /等待审批.*退出计划模式/s)
+      assert.doesNotMatch(barText, /执行计划/, '面板名由右侧舞台标签承载，面板头只留模式徽章与开关')
+      const approvedSection = mustQuery(host, '[data-testid="plan-approved-section"]')
+      assert.match(approvedSection.querySelector('.screen-section-head')?.textContent ?? '', /最近已批准计划.*v2.*Cross-Profile Plan/s)
+      await actClick(mustQuery<HTMLButtonElement>(approvedSection, '.screen-section-toggle'))
+      const detailText = approvedSection.textContent ?? ''
+      for (const re of [/跨角色新会话/, /执行角色/, /reviewer/, /交接会话/, /打开会话 #42/]) assert.match(detailText, re)
+      assert.doesNotMatch(detailText, /产物 ID|沿用当前上下文/)
+      assert.equal(EMOJI_RE.test(detailText), false)
+    }, { harness: createSessionDocHarness(planDocEntry(11, { ...parsedView, mode: 'planning', awaitingApproval: true })) })
 
     const rowSpy = makeSpyCtx({ conversationId: 10, locale: 'zh-CN' })
     await withSessionHost(rowSpy, e(C.PlanToolRow, {

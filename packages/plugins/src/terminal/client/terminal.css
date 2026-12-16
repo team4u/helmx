@@ -55,7 +55,6 @@
 .term-overview-card-sub-model,
 .term-overview-card-sub-node,
 .term-overview-card-sub-summary,
-.term-workbench-scope,
 .term-url-row-host,
 .term-url-row-url {
   min-width: 0;
@@ -402,7 +401,6 @@
 /* Workbench Bar, URL Drawer & Settings */
 
 .term-workbench-select { min-width: 160px; max-width: 260px; flex: 1 1 160px; }
-.term-workbench-scope { font-size: 11.5px; color: var(--fg-muted); }
 .term-url-drawer-toolbar, .term-url-row-actions { display: flex; align-items: center; gap: var(--space-1); }
 .term-url-drawer-search { flex: 1 1 auto; min-width: 0; }
 .term-url-row-head { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }

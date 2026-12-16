@@ -631,6 +631,25 @@ describe('builtin:terminal client frontend', () => {
         assertTextMatches(container.textContent ?? '', ['agy · proj'], ['train-shell'])
       },
     )
+    // 空态：节点 · 目录只在空态提示里出现一次，工具栏不再重复连接信息
+    await withMountedTerminal(
+      React.createElement(TerminalWorkbenchPanel, { inlineDrawer: true, conversation: { id: 77, profileId: 'assistant', nodeId: 'local', cwd: '/elsewhere', title: 'Empty' } as unknown as ConversationSummary, xtermCtors: createFakeXtermCtors().ctors }),
+      harness,
+      ({ container }) => {
+        assert.ok(container.querySelector('.term-workbench-scope') === null)
+        assert.equal(container.textContent?.match(/local · \/elsewhere/g)?.length, 1)
+        assertTextMatches(container.textContent ?? '', ['当前工作区暂无关联终端', '快启'])
+      },
+    )
+    // 远端节点已指定但目录为空且尚无终端：空态仍独立呈现已知节点（快启会带该节点进新建页），不虚构目录
+    await withMountedTerminal(
+      React.createElement(TerminalWorkbenchPanel, { inlineDrawer: true, conversation: { id: 78, profileId: 'assistant', nodeId: 'gpu-9', cwd: '', title: 'Remote no cwd' } as unknown as ConversationSummary, xtermCtors: createFakeXtermCtors().ctors }),
+      harness,
+      ({ container }) => {
+        const hint = container.querySelector('.term-empty-stage .empty-state-hint')
+        assert.ok(hint?.textContent === 'gpu-9', `空态提示应为 gpu-9，实得「${hint?.textContent ?? ''}」`)
+      },
+    )
     await withMountedTerminal(
       React.createElement(NodeTerminalsSection, { nodeId: 'gpu-1', isLocal: false, isOnline: true, isNew: false }),
       harness,

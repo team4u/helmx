@@ -100,6 +100,27 @@ function ArtifactCard({
   )
 }
 
+/** 一个产物分类区块：可见标题、列表可访问名称与计数共用同一分类语义（与筛选 pills 一致）。 */
+function ArtifactGroupSection({ ariaLabel, title, items, conversationId, downloadingId, onPreview, onDownload, onReference, onLocateTurn }: {
+  ariaLabel: string; title: string; items: ReadonlyArray<CorrelatedArtifactItem>; conversationId: number; downloadingId: string | null
+  onPreview: (a: ArtifactMetadata, cid: number) => void; onDownload: (a: ArtifactMetadata) => void
+  onReference: (a: ArtifactMetadata, cid: number) => void; onLocateTurn: (entryId: string, cid: number) => void
+}) {
+  return (
+    <section className="artifact-section" aria-label={ariaLabel}>
+      <div className="artifact-section-head">
+        <span className="artifact-section-title">{title}</span>
+        <Badge tone="neutral" className="tabular-nums">{items.length}</Badge>
+      </div>
+      <List density="compact" label={ariaLabel}>
+        {items.map((item) => (
+          <ArtifactCard key={item.artifact.id} item={item} sourceConversationId={conversationId} isDownloading={downloadingId === item.artifact.id} onPreview={onPreview} onDownload={onDownload} onReference={onReference} onLocateTurn={onLocateTurn} />
+        ))}
+      </List>
+    </section>
+  )
+}
+
 function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const external = useContext(HelmxExternalStoreContext)
   const rawArtifacts = useConversationArtifacts(conversationId)
@@ -159,9 +180,11 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const effectiveSpillExpanded = filter === 'spill' || searchQuery.trim() !== '' || spillExpanded
   const hasSearchNoMatch = artifacts.length > 0 && organized.deliverables.length === 0 && organized.spills.length === 0 && (searchQuery.trim() !== '' || filter !== 'all')
 
+  const deliverablesAria = t('conv.workbench.registeredSectionAria')
+  const relatedTitle = parentArtifacts.length > 0 && subtaskGroups.length === 0 && parentConversationId !== undefined ? t('conv.workbench.parentArtifactsTitle', { id: parentConversationId }) : t('conv.workbench.subtaskArtifactsTitle')
   const relatedGroups = [
     ...(parentArtifacts.length > 0 && parentConversationId !== undefined
-      ? [{ id: parentConversationId, title: parentSummary?.title?.trim() || `#${parentConversationId}`, listLabel: t('conv.workbench.parentArtifactsTitle'), artifacts: parentArtifacts }]
+      ? [{ id: parentConversationId, title: parentSummary?.title?.trim() || `#${parentConversationId}`, listLabel: t('conv.workbench.parentArtifactsTitle', { id: parentConversationId }), artifacts: parentArtifacts }]
       : []),
     ...subtaskGroups.map((g) => ({ id: g.conversation.id, title: g.conversation.title?.trim() || `#${g.conversation.id}`, listLabel: g.conversation.title?.trim() || `#${g.conversation.id}`, artifacts: g.artifacts })),
   ]
@@ -191,21 +214,20 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
       ) : (
         <>
           {filter !== 'spill' ? (
-            <section className="artifact-section" aria-label={t('conv.workbench.registeredSectionAria')}>
-              <div className="artifact-section-head">
-                <span className="artifact-section-title">{t('conv.workbench.deliverablesTitle')}</span>
-                <Badge tone="neutral" className="tabular-nums">{organized.deliverables.length}</Badge>
-              </div>
-              {organized.deliverables.length === 0 ? (
-                <EmptyState compact title={t('conv.workbench.noDeliverables')} />
-              ) : (
-                <List density="compact" label={t('conv.workbench.registeredSectionAria')}>
-                  {organized.deliverables.map((item) => (
-                    <ArtifactCard key={item.artifact.id} item={item} sourceConversationId={conversationId} isDownloading={downloadingId === item.artifact.id} onPreview={handlePreview} onDownload={handleDownload} onReference={handleReference} onLocateTurn={handleLocateTurn} />
-                  ))}
-                </List>
-              )}
-            </section>
+            <>
+              {filter === 'all' || filter === 'registered' ? (
+                organized.registered.length > 0 ? (
+                  <ArtifactGroupSection ariaLabel={deliverablesAria} title={t('conv.workbench.deliverablesTitle')} items={organized.registered} conversationId={conversationId} downloadingId={downloadingId} onPreview={handlePreview} onDownload={handleDownload} onReference={handleReference} onLocateTurn={handleLocateTurn} />
+                ) : filter === 'all' && organized.uploads.length === 0 ? (
+                  <EmptyState compact title={t('conv.workbench.noDeliverables')} />
+                ) : null
+              ) : null}
+              {filter === 'all' || filter === 'upload' ? (
+                organized.uploads.length > 0 ? (
+                  <ArtifactGroupSection ariaLabel={t('conv.workbench.uploadsTitle')} title={t('conv.workbench.uploadsTitle')} items={organized.uploads} conversationId={conversationId} downloadingId={downloadingId} onPreview={handlePreview} onDownload={handleDownload} onReference={handleReference} onLocateTurn={handleLocateTurn} />
+                ) : null
+              ) : null}
+            </>
           ) : null}
 
           {organized.spills.length > 0 && (filter === 'all' || filter === 'spill') ? (
@@ -214,7 +236,6 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
                 <HelmxIcon name={effectiveSpillExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
                 <span className="artifact-spill-title">{t('conv.workbench.spillTitle')}</span>
                 <Badge tone="neutral" className="tabular-nums">{organized.spills.length}</Badge>
-                <span className="artifact-spill-hint">{effectiveSpillExpanded ? t('common.collapse') : t('conv.workbench.clickToExpand')}</span>
               </button>
               {effectiveSpillExpanded ? (
                 <List id={spillPanelId} density="compact" className="artifact-spill-list" label={t('conv.workbench.spillTitle')}>
@@ -229,14 +250,11 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
       )}
 
       {hasRelatedArtifacts ? (
-        <section className="artifact-spill-section artifact-related-section" aria-label={t('conv.workbench.subtaskArtifactsTitle')}>
+        <section className="artifact-spill-section artifact-related-section" aria-label={relatedTitle}>
           <button type="button" className="artifact-spill-toggle" aria-expanded={relatedExpanded} aria-controls={relatedPanelId} onClick={() => setRelatedExpanded((v) => !v)}>
             <HelmxIcon name={relatedExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
-            <span className="artifact-spill-title">
-              {parentArtifacts.length > 0 && subtaskGroups.length === 0 ? t('conv.workbench.parentArtifactsTitle') : t('conv.workbench.subtaskArtifactsTitle')}
-            </span>
+            <span className="artifact-spill-title">{relatedTitle}</span>
             <Badge tone="neutral" className="tabular-nums">{parentArtifacts.length + subtaskGroups.reduce((sum, g) => sum + g.artifacts.length, 0)}</Badge>
-            <span className="artifact-spill-hint">{relatedExpanded ? t('common.collapse') : t('conv.workbench.clickToExpand')}</span>
           </button>
           {relatedExpanded ? (
             <div id={relatedPanelId} className="artifact-related-groups">
@@ -245,7 +263,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
                   <div className="artifact-section-head">
                     <span className="artifact-section-title">{group.title}</span>
                     <Button variant="ghost" size="xs" icon="arrow-up-right" onClick={() => openTarget({ kind: 'conversation', conversationId: group.id })}>
-                      {t('conv.workbench.openSourceConversation')}
+                      {t('conv.workbench.openSourceConversation', { id: group.id })}
                     </Button>
                   </div>
                   <List density="compact" label={group.listLabel}>

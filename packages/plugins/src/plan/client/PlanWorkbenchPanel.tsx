@@ -6,7 +6,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode }
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, Card, CopyButton, EmptyState, ErrorText, Field, HelmxIcon, Input, KvGrid,
-  LoadingState, MarkdownEditor, MonoId, PaneToolbar, SegmentedControl, Stack,
+  LoadingState, MarkdownEditor, PaneToolbar, ScreenSection, SegmentedControl, Stack,
   formatCompactTimestamp, resolveLocalizedText, usePersistedState, type HelmxLocale,
 } from '@helmx/ui'
 import { MarkdownView, usePluginAction, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
@@ -22,6 +22,7 @@ import { usePlanSessionView } from './use-plan-toggle.ts'
 interface EditingDraftState { baseVersion: number; title: string; markdown: string }
 type PlanViewMode = 'preview' | 'diff'
 const parsePersistedPlanViewMode = (raw: unknown): PlanViewMode | undefined => (raw === 'preview' || raw === 'diff' ? raw : undefined)
+const parsePersistedOpen = (raw: unknown): boolean | undefined => (typeof raw === 'boolean' ? raw : undefined)
 
 function PlanDiffSection({ diffResult, locale }: { diffResult: PlanDraftDiffResult; locale: HelmxLocale }): ReactNode {
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
@@ -62,9 +63,11 @@ function PlanDiffSection({ diffResult, locale }: { diffResult: PlanDraftDiffResu
   )
 }
 
-function PlanApprovedCard({ approved, locale }: { approved: PlanApprovedInfo; locale: HelmxLocale }): ReactNode {
+function PlanApprovedCard({ approved, locale, conversationId }: { approved: PlanApprovedInfo; locale: HelmxLocale; conversationId: number }): ReactNode {
   const ctx = usePluginContext()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  // 历史按需：已批准计划默认只留一行摘要，展开态按会话记忆（随会话删除回收）。
+  const [open, setOpen] = usePersistedState<boolean>('approved-history-open', false, { scopeKey: `conv:${conversationId}`, tier: 'session', parse: parsePersistedOpen })
   const items = [
     {
       key: t(PLAN_COPY.approvedKvPlan),
@@ -74,12 +77,10 @@ function PlanApprovedCard({ approved, locale }: { approved: PlanApprovedInfo; lo
       key: t(PLAN_COPY.approvedKvArtifact),
       value: <Button variant="inline" size="xs" icon="file-text" onClick={() => ctx.openArtifact(approved.artifactId)}>{approved.artifactName}</Button>,
     },
-    { key: t(PLAN_COPY.approvedKvArtifactId), value: <MonoId value={approved.artifactId} /> },
     ...(approved.approvedAt > 0 ? [{ key: t(PLAN_COPY.approvedKvApprovedAt), value: <span className="tabular-nums">{formatCompactTimestamp(approved.approvedAt)}</span> }] : []),
-    {
-      key: t(PLAN_COPY.approvedKvHandoff),
-      value: t(approved.handoffConversationId !== undefined ? PLAN_COPY.handoffCrossProfile : approved.handoffUsed ? PLAN_COPY.handoffYes : PLAN_COPY.handoffNo),
-    },
+    ...(approved.handoffUsed || approved.handoffConversationId !== undefined
+      ? [{ key: t(PLAN_COPY.approvedKvHandoff), value: t(approved.handoffConversationId !== undefined ? PLAN_COPY.handoffCrossProfile : PLAN_COPY.handoffYes) }]
+      : []),
     ...(approved.executionProfileId ? [{ key: t(PLAN_COPY.approvedKvExecutionProfile), value: <span className="mono">{approved.executionProfileId}</span> }] : []),
     ...(approved.handoffConversationId !== undefined
       ? [{
@@ -93,7 +94,15 @@ function PlanApprovedCard({ approved, locale }: { approved: PlanApprovedInfo; lo
       : []),
     ...(approved.executionModel ? [{ key: t(PLAN_COPY.approvedKvExecutionModel), value: <span className="mono">{approved.executionModel}</span> }] : []),
   ]
-  return <Card variant="subtle" className="plan-approved-card" title={t(PLAN_COPY.approvedSectionTitle)}><KvGrid items={items} /></Card>
+  return (
+    <ScreenSection
+      collapsible open={open} onOpenChange={setOpen} className="plan-approved-section" data-testid="plan-approved-section"
+      title={<>{t(PLAN_COPY.approvedSectionTitle)}<Badge tone="neutral" mono>{planVersionLabel(approved.version)}</Badge></>}
+      titleExtra={<span className="plan-approved-summary truncate" title={approved.title}>{approved.title}</span>}
+    >
+      <KvGrid items={items} />
+    </ScreenSection>
+  )
 }
 
 function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversationId: number; onDirtyChange?: (dirty: boolean) => void }): ReactNode {
@@ -157,16 +166,15 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
 
   return (
     <Stack gap="md" className="plan-workbench">
-      <Stack direction="horizontal" align="center" justify="between" gap="sm" wrap>
-        <span className="plan-workbench-title min-w-0">
-          <HelmxIcon name="list-tree" size={14} />
-          <span>{t(PLAN_COPY.panelTitle)}</span>
-          <Badge tone={modeTone}>{planModeLabel(effectiveView.mode, effectiveView.awaitingApproval, locale)}</Badge>
-        </span>
-        <Button size="sm" variant={isPlanning ? 'secondary' : 'primary'} icon={isPlanning ? 'x' : 'list-tree'} pending={toggleAction.pending} disabled={toggleAction.pending} onClick={handleToggle}>
-          {t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)}
-        </Button>
-      </Stack>
+      <PaneToolbar
+        surface="transparent" border="none" className="plan-workbench-bar" label={t(PLAN_COPY.panelTitle)}
+        start={<Badge tone={modeTone} className="nowrap">{planModeLabel(effectiveView.mode, effectiveView.awaitingApproval, locale)}</Badge>}
+        actions={
+          <Button size="sm" variant={isPlanning ? 'secondary' : 'primary'} icon={isPlanning ? 'x' : 'list-tree'} pending={toggleAction.pending} disabled={toggleAction.pending} aria-label={t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)} onClick={handleToggle}>
+            <span className="pane-action-label">{t(isPlanning ? PLAN_COPY.exitPlanning : PLAN_COPY.enterPlanning)}</span>
+          </Button>
+        }
+      />
 
       {docState.status === 'loading' && docView === undefined && !hasActionOverride ? (
         <LoadingState label={t(PLAN_COPY.loading)} />
@@ -262,7 +270,7 @@ function PlanWorkbenchPanelInner({ conversationId, onDirtyChange }: { conversati
           ) : (
             <EmptyState compact icon="list-tree" title={t(PLAN_COPY.emptyTitle)} hint={t(PLAN_COPY.emptyHint)} />
           )}
-          {approved ? <PlanApprovedCard approved={approved} locale={locale} /> : null}
+          {approved ? <PlanApprovedCard approved={approved} locale={locale} conversationId={conversationId} /> : null}
         </>
       )}
     </Stack>

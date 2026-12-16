@@ -38,8 +38,9 @@ export function JsonRenderWorkbenchPanel(props: Partial<WorkbenchPanelProps>): R
   )
   const closeDetail = useCallback(() => setActiveEntryId(undefined), [])
 
+  // 空态保持安静（无图标、无计数工具条），面板与入口本身始终可达。
   if (conversationId === undefined) {
-    return <div className="jr-wb"><EmptyState compact icon="layout-grid" title={shellTr(locale, 'pinnedEmptyTitle')} /></div>
+    return <div className="jr-wb"><EmptyState compact title={shellTr(locale, 'pinnedEmptyTitle')} /></div>
   }
   if (activeEntry !== undefined) {
     return (
@@ -70,8 +71,7 @@ function PinnedCardListPanel({ entries, onOpen, onDelete }: {
   if (entries.length === 0) {
     return (
       <div className="jr-wb" data-testid="jr-pinned-list">
-        <PaneToolbar surface="transparent" border="none" density="compact" meta={<Badge tone="neutral">0</Badge>} />
-        <EmptyState compact icon="layout-grid" title={copy.emptyTitle} hint={copy.emptyHint} />
+        <EmptyState compact title={copy.emptyTitle} hint={copy.emptyHint} />
       </div>
     )
   }

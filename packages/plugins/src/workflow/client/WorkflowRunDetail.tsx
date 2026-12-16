@@ -75,6 +75,8 @@ export interface WorkflowRunDetailProps {
   collapsibleResult?: boolean; resultOpen?: boolean; onToggleResult?: () => void; showModeRow?: boolean; showPhasesHeading?: boolean; drawerMode?: boolean
   onOpenWorkflow?: (name: string) => void; onOpenPreset?: (presetId: string) => void; onSelectRun?: (runId: string) => void
   onAbort?: () => void; abortPending?: boolean; abortDisabled?: boolean
+  /** 卡头状态灯画的是子树有效状态；运行自身状态与之不同时详情需保留自身事实（读屏标签不可见）。 */
+  selfStatusDiffers?: boolean
 }
 
 export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
@@ -82,7 +84,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     run, conversationsById, childrenByNodeId, descendantNodes, inspectedNodeById, inspectLoading = false, inspectError,
     onRequestInspect, onRetryInspect, hasResult, hasResolvedResult, resolvedResult, collapsibleResult = false,
     resultOpen = true, onToggleResult, showModeRow = false, showPhasesHeading = false, drawerMode = false,
-    onOpenWorkflow, onOpenPreset, onSelectRun, onAbort, abortPending = false, abortDisabled = false,
+    onOpenWorkflow, onOpenPreset, onSelectRun, onAbort, abortPending = false, abortDisabled = false, selfStatusDiffers = false,
   } = props
   const ctx = usePluginContext(), { locale, t } = useT()
   const [argsOpen, setArgsOpen] = useState(false)
@@ -107,7 +109,8 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     const modeVal = run.conversationId !== undefined ? link(`#${run.conversationId}`, () => ctx.openScreen(`conversation:${run.conversationId}`)) : t(COPY.libRunsStandaloneBadge)
     if (!drawerMode) {
       push(t(COPY.kvRunId), <MonoId value={run.id} />)
-      push(t(COPY.runKvStatus), runStatusLabel(run.status, locale))
+      // 卡头状态灯已表达运行状态，常态不重复；仅当子树有效状态（运行中/异常）与运行自身状态不同时保留自身事实。
+      if (selfStatusDiffers) push(t(COPY.runKvStatus), runStatusLabel(run.status, locale))
       if (showModeRow) push(t(COPY.runDrawerMode), modeVal)
       push(t(COPY.runKvCreatedAt), <span className="tabular-nums">{formatCompactTimestamp(run.createdAt)}</span>)
       if (run.settledAt !== undefined || run.status !== 'running') push(t(COPY.runKvSettledAt), <span className="tabular-nums">{formatCompactTimestamp(run.settledAt ?? run.updatedAt)}</span>)
@@ -127,7 +130,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     if (run.resumedByRunId !== undefined) push(t(COPY.runKvResumedBy), runLink(run.resumedByRunId))
     else if (run.resumable === false && run.nonResumableCode !== undefined) push(t(COPY.runKvResumability), nonResumableReasonLabel(run.nonResumableCode, locale))
     return items
-  }, [run, runModelSpecs, showModeRow, drawerMode, locale, onOpenWorkflow, onOpenPreset, onSelectRun, ctx])
+  }, [run, runModelSpecs, showModeRow, drawerMode, selfStatusDiffers, locale, onOpenWorkflow, onOpenPreset, onSelectRun, ctx])
 
   const resultSection = run.status === 'completed' && hasResult ? (
     <div className="wf-result-box flex-col gap-1">

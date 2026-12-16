@@ -292,7 +292,12 @@ describe('swarm-client-model', () => {
       posts: [makePost(1, { groupId: 'grp-1', from: 'coordinator', wake: false, kind: 'brief', body: 'Standby verifier brief', createdAt: T0 })],
     }))!
     assert.deepEqual([parsed.members[0]!.briefPostSeq, isMemberStandby(parsed.members[0]!), buildSwarmPanelModel(parsed, []).rows[0]!.standby], [1, true, true])
-    assert.deepEqual([resolvePanelHeadlineText(parsed, 'en'), resolvePanelHeadlineText(parsed, 'zh-CN')], ['1 standby member ready', '1 名待命成员已就绪'])
+    // 态势摘要去重：待命 / 执行中 / 空闲名单由成员卡承载，面板不再重复；仅无活跃成员时保留派工引导
+    assert.deepEqual([resolvePanelHeadlineText(parsed, 'en'), resolvePanelHeadlineText(parsed, 'zh-CN')], ['', ''])
+    const working = parseBoardView(boardViewFixture({ headline: { text: 'Active: @verifier', tone: 'info', kind: 'normal' } }))!
+    assert.equal(resolvePanelHeadlineText(working, 'zh-CN'), '')
+    const emptyMembers = parseBoardView(boardViewFixture({ headline: { text: 'Group ready — dispatch peer roles to start collaboration', tone: 'info', kind: 'normal' }, members: [], activeWorkingMembers: [] }))!
+    assert.deepEqual([resolvePanelHeadlineText(emptyMembers, 'en'), resolvePanelHeadlineText(emptyMembers, 'zh-CN')], ['Group ready — dispatch peer roles to start collaboration', '编组已就绪 — 请派工对等成员开始协同'])
 
     const dispatchInput = { name: 'verifier', prompt: 'Wait for author', wake: false }
     assert.equal(resolveSwarmToolFacts('swarm_dispatch_worker', dispatchInput, { groupId: 'grp-1', memberName: 'verifier', workerConversationId: 201, seq: 1, wake: false }).wake, false)
