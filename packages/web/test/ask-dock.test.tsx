@@ -66,6 +66,9 @@ const activeCard = (): HTMLFormElement => {
   if (card === undefined) throw new Error('no visible ask card')
   return card
 }
+/** Radix roving focus moves focus in a deferred macrotask; keep that inside act and let it flush. */
+const tabKey = (tab: HTMLElement, key: string): Promise<void> =>
+  act(async () => { tab.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); await new Promise((resolve) => setTimeout(resolve, 5)) })
 const choiceAsk = (id: string, conversationId = 1): AskSpec =>
   makeAsk({ id, conversationId, kind: 'question', title: `选择 ${id}`, fields: [{ name: 'pick', label: 'Pick', type: 'choice', required: true, options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] }], createdAt: conversationId * 100 })
 const sourceButtons = () => [...document.querySelectorAll<HTMLButtonElement>('.ask-dock-source-btn')]
@@ -94,10 +97,12 @@ describe('ask-dock', () => {
     assert.equal(document.querySelector('.ask-dock-tabs')?.getAttribute('aria-label'), 'Pending requests')
     assert.ok(document.activeElement === activeCard().querySelector('input.input'))
 
-    // ArrowRight on the tab strip selects and focuses the next request; a click switches too
-    await actKey(tabs()[0], 'ArrowRight')
-    assert.ok(document.activeElement === tabs()[1] && tabs()[1]!.getAttribute('aria-selected') === 'true' && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-child')
-    await actKey(tabs()[1], 'ArrowLeft'); await actClick(tabs()[1])
+    // ArrowRight on the tab strip selects and focuses the next request (Radix defers the focus to a macrotask); a click switches too
+    await tabKey(tabs()[0], 'ArrowRight')
+    assert.deepEqual([tabs()[1]!.getAttribute('aria-selected'), activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], ['true', '审批 ask-child', tabs()[1]])
+    await tabKey(tabs()[1], 'ArrowLeft')
+    assert.ok(document.activeElement === tabs()[0] && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-root')
+    await actClick(tabs()[1])
 
     // Source badge opens child conversation drawer
     await actClick(sourceButtons().find((b) => b.textContent === 'From #11'))
