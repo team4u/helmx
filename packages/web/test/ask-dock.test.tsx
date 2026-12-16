@@ -590,7 +590,7 @@ describe('ask-dock', () => {
     assert.deepEqual([stack.getAttribute('data-collapsed'), tabs().length, activeCard().querySelector('.ask-dock-body') !== null], [null, 4, true])
   })
 
-  test('a tab strip removed by a remote settlement hands focus to the remaining card (fold button on coarse pointers); external focus is left alone', async () => {
+  test('a tab strip removed by a remote settlement hands focus to the remaining card (fold button on coarse pointers); later selected cards never replay it; external focus is left alone', async () => {
     installFetch()
     const [a, b] = [ask('ask-a', 1), ask('ask-b', 11, 42)]
     // Fine pointer: focus goes to the remaining card's first control.
@@ -601,8 +601,20 @@ describe('ask-dock', () => {
     await act(async () => fine.updateLive((p) => ({ ...p, pendingAsks: [a] }))); await settle(10)
     assert.deepEqual([tabs().length, activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], [0, '审批 ask-a', activeCard().querySelector('input.input')])
     assert.equal(posts().length, 0)
+    // Continuation: a new request restores the strip; selecting it by keyboard or pointer must not replay the hand-off that
+    // was bound to ask-a (its request counter is history for every other card).
+    const c = ask('ask-c', 111)
+    await act(async () => fine.updateLive((p) => ({ ...p, pendingAsks: [a, c] }))); await settle(10)
+    assert.equal(tabs().length, 2)
+    await act(async () => tabs()[0]!.focus())
+    await tabKey(tabs()[0]!, 'ArrowRight')
+    assert.deepEqual([activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], ['审批 ask-c', tabs()[1]])
+    await tabKey(tabs()[1]!, 'ArrowLeft')
+    assert.ok(document.activeElement === tabs()[0] && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-a')
+    await actClick(tabs()[1])
+    assert.ok(activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-c' && tabs().includes(document.activeElement as HTMLButtonElement) && !activeCard().contains(document.activeElement))
 
-    // Coarse pointer: the fold button takes focus so no soft keyboard opens.
+    // Coarse pointer: the fold button takes focus so no soft keyboard opens; a later selected card still never replays it.
     const coarse = mockMatchMedia((query) => query.includes('coarse'))
     try {
       const touch = makeStore({ pendingAsks: [a, b] })
@@ -610,6 +622,11 @@ describe('ask-dock', () => {
       await act(async () => tabs()[1]!.focus())
       await act(async () => touch.updateLive((p) => ({ ...p, pendingAsks: [b] }))); await settle(10)
       assert.ok(tabs().length === 0 && document.activeElement === activeCard().querySelector('.ask-dock-collapse-btn') && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-b')
+      const d = ask('ask-d', 111)
+      await act(async () => touch.updateLive((p) => ({ ...p, pendingAsks: [b, d] }))); await settle(10)
+      await act(async () => tabs()[0]!.focus())
+      await tabKey(tabs()[0]!, 'ArrowRight')
+      assert.deepEqual([activeCard().querySelector('.ask-dock-title')?.textContent, document.activeElement], ['审批 ask-d', tabs()[1]])
     } finally {
       coarse.restore()
     }

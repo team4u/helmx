@@ -24,6 +24,8 @@ function AskDockActive({
   const pending = useMemo(() => selectAskDockPendingAsks(pendingAsks, conversations, conversationId), [pendingAsks, conversations, conversationId])
   const pendingKey = useMemo(() => pending.map((a) => a.id).join('\n'), [pending])
   const [activeId, setActiveId] = useState<string | null>(null)
+  const activeIdRef = useRef(activeId); activeIdRef.current = activeId
+  const pendingRef = useRef(pending); pendingRef.current = pending
   // A changed request set (new arrival, answer or cancel) always re-opens the folded card: fresh input needs attention.
   const [collapsed, setCollapsed] = useState(false)
   useEffect(() => { setCollapsed(false) }, [pendingKey])
@@ -31,13 +33,14 @@ function AskDockActive({
   // <body>; hand focus to the remaining card instead (external focus is left alone).
   const stripFocusedRef = useRef(false)
   const wasMultipleRef = useRef(false)
-  const [focusRequest, setFocusRequest] = useState(0)
+  const [focusRequest, setFocusRequest] = useState<{ askId: string; seq: number } | null>(null)
   const multiple = pending.length > 1
   useEffect(() => {
     const handOff = wasMultipleRef.current && !multiple && stripFocusedRef.current
     wasMultipleRef.current = multiple
     stripFocusedRef.current = multiple && stripFocusedRef.current
-    if (handOff) setFocusRequest((n) => n + 1)
+    // Bound to the one ask that remains: a card selected later must never replay a hand-off meant for another card.
+    if (handOff) setFocusRequest((prev) => ({ askId: resolveActiveAskId(activeIdRef.current, pendingRef.current) ?? '', seq: (prev?.seq ?? 0) + 1 }))
   }, [multiple])
 
   if (pending.length === 0) return null
@@ -95,7 +98,7 @@ function AskDockActive({
             source={sourceOf(ask)}
             collapse={{ collapsed, onCollapsedChange: setCollapsed }}
             autoFocus={!userSelected}
-            focusRequest={ask.id === activeAskId ? focusRequest : 0}
+            focusRequest={focusRequest !== null && focusRequest.askId === ask.id ? focusRequest.seq : 0}
           />
         </div>
       ))}
