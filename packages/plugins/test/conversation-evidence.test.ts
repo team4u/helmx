@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry } from '@helmx/protocol'
-import { selectConversationEvidence, type ConversationEvidenceSelection } from '../src/conversation-evidence.js'
+import { formatEvidenceUnitHeader, selectConversationEvidence, type ConversationEvidenceSelection } from '../src/conversation-evidence.js'
 import {
   EVIDENCE_SAMPLES, longTrimSample, multiReversalSample, pendingAskSample, rewindRollbackSample, unconfirmedSample,
 } from './notes-evidence-samples.js'
@@ -40,7 +40,7 @@ test('multi-reversal: final state and passing verification are kept while the or
   assert.ok(fullText.indexOf('最终方案：Redis 7') > fullText.indexOf('改为本地 LRU') && fullText.indexOf('改为本地 LRU') > fullText.indexOf('用 Redis 做缓存'))
   const tools = byRole(full, 'tool')
   assert.deepEqual(tools.map((t) => [t.toolName, t.isError === true, t.pending === true]), [['bash', true, false], ['bash', false, false]])
-  assert.ok(tools[0]!.text.startsWith('bash {"command":"pnpm test"}\n→ ERROR: FAIL src/cache.test.ts') && tools[0]!.entryId !== undefined && tools[0]!.entryId > 0)
+  assert.ok(tools[0]!.text.startsWith('bash {"command":"pnpm test"}\n→ ERROR: FAIL src/cache.test.ts') && tools[0]!.entryId === 6, 'a merged tool unit is anchored at its result entry')
   assert.ok(fullText.includes('12 passed') && fullText.includes('TOP_SECRET') === false && fullText.includes('[REDACTED]'))
 
   for (const budget of [1_200, 2_400]) {
@@ -89,8 +89,19 @@ test('unconfirmed tails: unanswered input, failed turn without partial text, and
   const withoutTools = selectConversationEvidence({ entries: pendingAskSample().entries, redact })
   assert.equal(withoutTools.units.some((u) => u.role === 'tool'), false)
   assert.deepEqual(withoutTools.pending, { kind: 'pending_tool_call', toolName: 'ask_user' }, 'an unanswered call is pending even without tool evidence')
-  const answered = selectConversationEvidence({ entries: [...pendingAskSample().entries, { id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-4', toolName: 'ask_user', isError: false, content: 'yes' }] }], redact })
+  const answered = selectConversationEvidence({ entries: [...pendingAskSample().entries, { id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-3', toolName: 'ask_user', isError: false, content: 'yes' }] }], redact })
   assert.equal(answered.pending, undefined, 'a call that returned is no longer pending')
+  const mixed: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'go' } },
+    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'let me check' }, { type: 'toolCall', id: 'c9', name: 'ask_user', arguments: { question: 'sure?' } }] }] },
+  ]
+  assert.deepEqual(selectConversationEvidence({ entries: mixed, redact }).pending, { kind: 'pending_tool_call', toolName: 'ask_user' }, 'text before the call in the same message must not hide the pending call')
+  const mixedDone = selectConversationEvidence({
+    entries: [...mixed, { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'ask_user', isError: false, content: 'yes' }] }, { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'proceeding' }] }] }],
+    redact, includeToolEvidence: true,
+  })
+  assert.equal(mixedDone.pending, undefined)
+  assert.deepEqual(mixedDone.units.map((u) => [u.role, u.entryId, u.pending === true]), [['user', 1, false], ['assistant', 2, false], ['tool', 3, false], ['assistant', 4, false]])
 })
 
 test('long trim: head, middle key decision and tail survive; tool logs are clipped head+tail and flagged; tools spend only leftover budget', () => {
@@ -128,15 +139,68 @@ test('tool evidence: kernel truncation marker is rewritten, args are clipped, un
   assert.ok(!tools[1]!.text.includes('helmx truncate') && tools[1]!.truncated === true && tools[1]!.sourceChars === 10_000 && tools[1]!.text.includes('…[truncated]…') && tools[1]!.text.includes('zzz'))
   assert.ok(tools[2]!.text === 'grep → ERROR: no match' && tools[2]!.isError === true)
   assert.equal(joined(sel).includes('NEVER_LEAK_REASONING'), false)
-  assert.equal(sel.units.find((u) => u.entryId === 6)?.role, 'assistant')
+  assert.deepEqual(tools.map((t) => t.entryId), [3, 4, 5])
+  assert.equal(sel.units.find((u) => u.role === 'assistant' && u.text === 'done')?.entryId, 6)
 })
+
+test('review regressions: rendered budget holds for dense short entries, parallel unanswered calls, out-of-order results, and pre-serialization redaction', () => {
+  // Dense short entries: the budget is spent on what is rendered (headers included), not only on body text.
+  const dense: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'run all' } }]
+  for (let i = 1; i <= 5_000; i += 1) {
+    dense.push({ id: String(i * 2), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `c${i}`, name: 'bash', arguments: { command: `step ${i}` } }] }] })
+    dense.push({ id: String(i * 2 + 1), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', isError: false, content: 'ok' }] })
+  }
+  const denseSel = selectConversationEvidence({ entries: dense, redact: (t) => t, includeToolEvidence: true, maxChars: 48_000 })
+  const denseRendered = renderDense(denseSel)
+  assert.ok(denseSel.chars <= 48_000 && denseRendered.length <= 48_000 + 400, `rendered ${denseRendered.length} chars for ${denseSel.units.length} units`)
+  assert.ok(denseSel.units[denseSel.units.length - 1]!.text.includes('step 5000') && denseSel.units[denseSel.units.length - 1]!.entryId === 10_001, 'the latest turn stays in the tail')
+
+  // Parallel calls where only the later one returns: the earlier one is still pending (with and without tool evidence).
+  const parallel: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'go' } },
+    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: 'a', name: 'ask_user', arguments: { question: 'A?' } }, { type: 'toolCall', id: 'b', name: 'bash', arguments: { command: 'echo B' } },
+    ] }] },
+    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
+  ]
+  for (const includeToolEvidence of [true, false]) {
+    const sel = selectConversationEvidence({ entries: parallel, redact: (t) => t, includeToolEvidence })
+    assert.deepEqual(sel.pending, { kind: 'pending_tool_call', toolName: 'ask_user' }, `includeToolEvidence=${includeToolEvidence}: call A never returned`)
+  }
+  // Out-of-order results: merged units render where their result appears, anchors stay chronological, call association is kept.
+  const reordered: ConversationEntry[] = [
+    ...parallel.slice(0, 2),
+    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
+    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'a', toolName: 'ask_user', isError: false, content: 'A' }] },
+  ]
+  const ro = selectConversationEvidence({ entries: reordered, redact: (t) => t, includeToolEvidence: true })
+  assert.deepEqual(ro.units.map((u) => [u.role, u.entryId, u.callEntryId, u.toolName]), [['user', 1, undefined, undefined], ['tool', 3, 2, 'bash'], ['tool', 4, 2, 'ask_user']])
+  assert.deepEqual(ro.units.map((u) => u.index), [0, 1, 2])
+  assert.deepEqual(ro.pending, { kind: 'unanswered_input' }, 'both calls returned but no assistant reply yet: the question is still unanswered')
+
+  // Secrets containing quotes / backslashes are redacted on the raw value, before JSON escaping; tool names are redacted too.
+  const quotedSecret = 'pa"ss\\word\'x'
+  const leaky: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'deploy' } },
+    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'k1', name: `tool_${quotedSecret}`, arguments: { [`key_${quotedSecret}`]: quotedSecret, nested: { token: quotedSecret } } }] }] },
+    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'k1', toolName: 'bash', isError: false, content: 'done' }] },
+  ]
+  const redactExact = (t: string): string => t.split(quotedSecret).join('[R]')
+  const leakySel = selectConversationEvidence({ entries: leaky, redact: redactExact, includeToolEvidence: true })
+  assert.ok(!JSON.stringify(leakySel.units).includes('pa\"ss') && leakySel.units[1]!.text.includes('[R]') && leakySel.units[1]!.toolName === 'tool_[R]')
+  assert.deepEqual(selectConversationEvidence({ entries: [{ id: '1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'z', name: 'x', arguments: undefined }] }] }], redact: (t) => t, includeToolEvidence: true }).units[0]!.text, 'x')
+})
+
+function renderDense(sel: ConversationEvidenceSelection): string {
+  return sel.units.map((u) => `${formatEvidenceUnitHeader(u)}\n${u.text}`).join('\n\n') + sel.gaps.map((g) => `[... ${g.count} message(s) omitted ...]`).join('')
+}
 
 test('maxTurns window, byte budgets and empty input', () => {
   const sample = longTrimSample(10)
   const windowed = selectConversationEvidence({ entries: sample.entries, redact, maxTurns: 3 })
   assert.ok(windowed.units.every((u) => u.turn > 7) && windowed.units.some((u) => u.turn === 10))
   assert.equal(windowed.omittedUnits, windowed.totalUnits - windowed.units.length)
-  assert.deepEqual(windowed.gaps[0], { beforeIndex: 0, count: windowed.omittedUnits })
+  assert.deepEqual(windowed.gaps, [{ beforeIndex: windowed.units[0]!.index, count: windowed.omittedUnits }], 'a gap is anchored at the first selected unit after it')
 
   const bytes = selectConversationEvidence({ entries: sample.entries, redact, maxChars: 3_000, measure: (t) => Buffer.byteLength(t, 'utf8') })
   assert.ok(bytes.units.every((u) => Buffer.byteLength(u.text, 'utf8') + 2 <= 3_000) && bytes.chars <= 3_000)
