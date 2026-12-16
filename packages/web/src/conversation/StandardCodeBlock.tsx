@@ -1,7 +1,8 @@
 /** Host standard code block (language tag, change link, fold, wrap toggle, download, copy, syntax highlight). */
-import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { pinElementViewportTop } from '../lib/dom-scroll.js'
 import { useOptionalConversationSummary, useOptionalGroupedUi, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import { resolveCodeBlockChangeLink, resolveCodeBlockFoldState, suggestCodeDownloadFilename } from './code-block-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
@@ -34,11 +35,25 @@ export function StandardCodeBlock({
   const { openFile, openingKey } = useWorkspaceFileOpener()
   const touchedFiles = useTurnTouchedFiles()
   const bodyId = useId()
+  const headerRef = useRef<HTMLDivElement>(null)
   const [wrapped, setWrapped] = useState(false)
 
   const suppressAutoFold = disableAutoFold || highlightLines !== undefined
   const foldInfo = useMemo(() => resolveCodeBlockFoldState(code, { disableAutoFold: suppressAutoFold }), [code, suppressAutoFold])
   const [foldMode, setFoldMode] = useState<'preview' | 'expanded'>(() => (foldInfo.defaultCollapsed ? 'preview' : 'expanded'))
+  // 切换折叠会整体换掉正文节点，原生 overflow-anchor 的锚点随之消失、不会补偿：在滚动展开的长代码块里点头部折叠，
+  // 视口会停在原本位于代码块下方的内容上。记下点击时头部的视口位置，DOM 更新后同步钉回去，让头部留在用户点它的地方。
+  const pinnedHeaderTopRef = useRef<number | null>(null)
+  const changeFoldMode = (next: 'preview' | 'expanded'): void => {
+    pinnedHeaderTopRef.current = headerRef.current?.getBoundingClientRect().top ?? null
+    setFoldMode(next)
+  }
+  useLayoutEffect(() => {
+    const targetTop = pinnedHeaderTopRef.current
+    if (targetTop === null) return
+    pinnedHeaderTopRef.current = null
+    if (headerRef.current !== null) pinElementViewportTop(headerRef.current, targetTop)
+  }, [foldMode])
   const changeLink = useMemo(() => (conversationId !== undefined ? resolveCodeBlockChangeLink(code, language, touchedFiles) : null), [conversationId, code, language, touchedFiles])
   const downloadFilename = useMemo(() => suggestCodeDownloadFilename(code, language), [code, language])
   const changesTabId = useMemo(
@@ -61,7 +76,7 @@ export function StandardCodeBlock({
 
   return (
     <div className={flush ? 'code-block-wrap code-block-wrap-flush' : 'code-block-wrap'} data-fold-mode={foldMode}>
-      <div className="code-block-header">
+      <div ref={headerRef} className="code-block-header">
         <div className="code-block-header-info">
           <span className="code-block-lang">{language === '' ? 'text' : language}</span>
           {foldInfo.offerCollapse ? <span className="code-block-line-meta mono tabular-nums">{t('conv.codeblock.linesCount', { count: foldInfo.lineCount })}</span> : null}
@@ -86,7 +101,7 @@ export function StandardCodeBlock({
         </div>
         <div className="code-block-header-actions">
           {foldInfo.offerCollapse ? (
-            <IconButton variant="ghost" size="xs" icon={isFolded ? 'chevron-down' : 'chevron-up'} className="code-block-collapse-btn" aria-expanded={!isFolded} aria-controls={bodyId} label={foldLabel} title={foldLabel} onClick={() => setFoldMode((p) => (p === 'preview' ? 'expanded' : 'preview'))} />
+            <IconButton variant="ghost" size="xs" icon={isFolded ? 'chevron-down' : 'chevron-up'} className="code-block-collapse-btn" aria-expanded={!isFolded} aria-controls={bodyId} label={foldLabel} title={foldLabel} onClick={() => changeFoldMode(isFolded ? 'expanded' : 'preview')} />
           ) : null}
           <IconButton variant="ghost" size="xs" icon="wrap-text" className="code-block-wrap-btn" aria-pressed={wrapped} label={wrapLabel} title={wrapLabel} onClick={() => setWrapped((v) => !v)} />
           <IconButton variant="ghost" size="xs" icon="download" className="code-block-download-btn" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => triggerCodeDownload(downloadFilename, code)} />
@@ -97,7 +112,7 @@ export function StandardCodeBlock({
         {isFolded ? (
           <div className="code-block-preview-fold">
             <SyntaxCode code={foldInfo.previewCode} language={language} showLineNumbers={showLineNumbers} wrap={wrapped} />
-            <button type="button" className="code-block-expand-bar" onClick={() => setFoldMode('expanded')}>
+            <button type="button" className="code-block-expand-bar" onClick={() => changeFoldMode('expanded')}>
               <HelmxIcon name="chevron-down" size={12} />
               <span>{t('conv.codeblock.expandAllLines', { count: foldInfo.lineCount })}</span>
             </button>

@@ -33,6 +33,7 @@ import { TimelineHumanMessage } from '../src/conversation/TimelineHumanMessage.j
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { TurnTouchedFilesContext } from '../src/conversation/turn-touched-files-context.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
+import { pinElementViewportTop } from '../src/lib/dom-scroll.js'
 import { actClick, actKey, flushMacrotask, makeRect, mockMatchMedia, mountDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore } from './helpers/fixtures.js'
@@ -256,7 +257,7 @@ describe('reading-experience', () => {
     }
   })
 
-  test('wide table modal (streaming/CSV/Activity hide/inert minimize), StandardCodeBlock auto-fold/changes jump, and TimelineHumanMessage context refs', async () => {
+  test('wide table modal (streaming/CSV/Activity hide/inert minimize), StandardCodeBlock auto-fold/fold viewport pin/changes jump, and TimelineHumanMessage context refs', async () => {
     const store = makeTestStore()
     const md = '| A | B | C | D |\n|---|---|---|---|\n| 1 | 2 | 3 | "hi,all" |'
     const tree = (text: string) => e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 1, streaming: true }))
@@ -314,16 +315,28 @@ describe('reading-experience', () => {
       await openTbl()
     } finally { mKa.unmount() }
 
-    // StandardCodeBlock auto-fold, download & changes workbench jump
+    // StandardCodeBlock auto-fold, fold viewport pin, download & changes workbench jump
     const cbStore = makeTestStore({ conversations: [makeConv(1)], plugins: [realChangesPlugin], uiContributions: [realChangesPanel] })
     const longDiff = ['--- a/src/feature.ts', '+++ b/src/feature.ts', '@@ -1,3 +1,3 @@', ...Array.from({ length: 40 }, (_, i) => `+line ${i + 1}`)].join('\n')
     const mCb = await mountDomRoot(e(HostStoreProviders, { value: cbStore },
       e(TurnTouchedFilesContext.Provider, { value: [{ conversationId: 1, path: 'src/feature.ts', displayPath: 'src/feature.ts', outsideCwd: false, kind: 'edit' as const, addedLines: 40, removedLines: 0 }] },
-        e(StandardCodeBlock, { language: 'diff', code: longDiff, conversationId: 1 }))))
+        e('div', { className: 'fake-scroller', style: { overflowY: 'auto' } }, e(StandardCodeBlock, { language: 'diff', code: longDiff, conversationId: 1 })))))
     try {
       const wrap = mCb.host.querySelector<HTMLElement>('.code-block-wrap')!
       const body = mCb.host.querySelector<HTMLElement>('.code-block-body')!
       const foldBtn = mCb.host.querySelector<HTMLButtonElement>('button.code-block-collapse-btn')!
+      // 模拟时间线滚动几何：块自然位置随 scrollTop 上移，头部 sticky 在 -20px，展开块高 900 / 预览块高 300
+      const scroller = mCb.host.querySelector<HTMLElement>('.fake-scroller')!
+      let scrollTop = 0
+      const scrollWrites: number[] = []
+      Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v; scrollWrites.push(v) } })
+      const header = wrap.querySelector<HTMLElement>('.code-block-header')!
+      const headerTop = (): number => {
+        const natural = 1000 - scrollTop
+        const height = wrap.dataset.foldMode === 'expanded' ? 900 : 300
+        return natural > -20 ? natural : natural + height >= 6 ? -20 : natural + height - 26
+      }
+      header.getBoundingClientRect = () => makeRect(0, 26, { top: headerTop() })
       assert.ok(wrap.dataset.foldMode === 'preview' && mCb.host.querySelector('.code-block-line-meta')?.textContent?.includes('43'))
       assert.ok(foldBtn.getAttribute('aria-expanded') === 'false' && foldBtn.getAttribute('aria-label') === 'Expand code block')
       assert.ok(body.textContent!.includes('+line 11') && !body.textContent!.includes('+line 12'))
@@ -336,12 +349,34 @@ describe('reading-experience', () => {
       assert.ok(mCb.host.querySelector('.code-block-expand-bar') !== null && foldBtn.getAttribute('aria-label') === 'Expand code block')
       await actClick(foldBtn)
       assert.ok(wrap.dataset.foldMode === 'expanded' && body.textContent!.includes('+line 40'))
+      // 头部没离开原位时绝不碰滚动位置
+      assert.deepEqual(scrollWrites, [])
+      // 在展开的长块里向下滚动后从 sticky 头部折叠：钉回头部，而不是让视口停在代码块下方的内容上
+      scrollTop = 1400
+      assert.ok(headerTop() === -20)
+      await actClick(foldBtn)
+      assert.ok(wrap.dataset.foldMode === 'preview' && headerTop() === -20)
+      assert.deepEqual(scrollWrites, [1294])
       await actClick(mCb.host.querySelector<HTMLButtonElement>('button[aria-label*="Download"]')!)
       assert.equal(dlStub.calls.length, 2)
       await actClick(mCb.host.querySelector<HTMLButtonElement>('button.code-block-changes-btn')!)
       assert.deepEqual([cbStore.getNavSlice().workbenchTab, cbStore.getNavSlice().workbenchParams],
         ['plugin:builtin:changes/changes', { conversationId: 1, tab: 'plugin:builtin:changes/changes', params: { scope: 'working', file: 'src/feature.ts' } }])
     } finally { dlStub.restore(); mCb.unmount() }
+
+    // pinElementViewportTop：内层滚到头时由外层补齐，非滚动祖先跳过
+    const outer = Object.assign(document.createElement('div'), { className: 'pin-outer' }); outer.style.overflowY = 'auto'
+    const middle = document.createElement('div')
+    const inner = Object.assign(document.createElement('div'), { className: 'pin-inner' }); inner.style.overflowY = 'auto'
+    const pinned = document.createElement('div')
+    inner.appendChild(pinned); middle.appendChild(inner); outer.appendChild(middle); document.body.appendChild(outer)
+    let innerTop = 200, outerTop = 500
+    Object.defineProperty(inner, 'scrollTop', { configurable: true, get: () => innerTop, set: (v: number) => { innerTop = Math.max(0, v) } })
+    Object.defineProperty(outer, 'scrollTop', { configurable: true, get: () => outerTop, set: (v: number) => { outerTop = Math.max(0, v) } })
+    pinned.getBoundingClientRect = () => makeRect(0, 20, { top: 100 - innerTop - outerTop })
+    pinElementViewportTop(pinned, -20)
+    assert.deepEqual([innerTop, outerTop, pinned.getBoundingClientRect().top], [0, 120, -20])
+    outer.remove()
 
     // TimelineHumanMessage context references
     const [conv, otherConv] = [makeConv(10), makeConv(11, { title: '另一个会话' })]
