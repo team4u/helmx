@@ -326,7 +326,7 @@ export function TurnLiveIndicator({ progress }: { progress: TurnLiveProgress }) 
 function RecentToolRows({ tools }: { tools: readonly ToolTrace[] }) {
   const { t } = useWebLocale()
   return (
-    <ol className="trace-recent-tools" role="list" aria-label={t('conv.exec.recentActions')}>
+    <ol className="trace-recent-tools" aria-label={t('conv.exec.recentActions')}>
       {tools.map((tool) => {
         const failed = tool.isError || tool.status === 'error'
         const running = !failed && tool.status === 'running'
