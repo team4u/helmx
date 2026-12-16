@@ -52,6 +52,7 @@ import {
   annotateRightStageFrame,
   canPromoteRightFrame,
   closeRightStageTab,
+  closeRightStageTabSet,
   collectRightStageConversationFrameIds,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
@@ -146,6 +147,9 @@ class TabSideTables {
   readonly dynamicMeta = new Map<string, ScreenTabMetaUpdate>()
   readonly closeGuards = new Map<string, ScreenBeforeTabCloseHandler>()
   readonly inFlightCloseGuards = new Set<string>()
+  /** Right-stage frame close guards (`Screen.onBeforeTabClose` of split frames), keyed by frame key. */
+  readonly rightCloseGuards = new Map<string, ScreenBeforeTabCloseHandler>()
+  readonly inFlightRightCloseGuards = new Set<string>()
   readonly preCatalogUnpinnedScreens = new Set<string>()
   readonly bootSceneKeys = new Set<string>()
   readonly sessionNavigatedKeys = new Set<string>()
@@ -161,6 +165,7 @@ class TabSideTables {
       migrateMapKey(this.rightMemory, oldKey, newKey)
       migrateMapKey(this.dynamicMeta, oldKey, newKey)
       migrateMapKey(this.closeGuards, oldKey, newKey)
+      migrateMapKey(this.rightCloseGuards, oldKey, newKey)
     }
   }
 
@@ -168,6 +173,8 @@ class TabSideTables {
     this.dynamicMeta.clear()
     this.closeGuards.clear()
     this.inFlightCloseGuards.clear()
+    this.rightCloseGuards.clear()
+    this.inFlightRightCloseGuards.clear()
     this.preCatalogUnpinnedScreens.clear()
   }
 
@@ -263,6 +270,19 @@ export class StoreWorkspaceTabsController {
   registerTabCloseGuard = (key: string, handler: ScreenBeforeTabCloseHandler | null): void => {
     if (handler === null) this.tabs.closeGuards.delete(key)
     else this.tabs.closeGuards.set(key, handler)
+  }
+
+  registerRightStageTabCloseGuard = (frameKey: string, handler: ScreenBeforeTabCloseHandler | null): void => {
+    if (handler === null) this.tabs.rightCloseGuards.delete(frameKey)
+    else this.tabs.rightCloseGuards.set(frameKey, handler)
+  }
+
+  /** Right-stage frame reports unsaved work: pin a single-slot preview so the next preview cannot replace it. */
+  pinDirtyRightStagePreview = (frameKey: string): void => {
+    const nav = this.store.getNavSlice()
+    if (nav.rightStage.previewKey === frameKey && nav.rightStage.tabs.some((f) => rightStageFrameKey(f) === frameKey)) {
+      this.store.navActions.pinRightTab(frameKey)
+    }
   }
 
   private liveRightStageEntry = (nav: NavSlice): RememberedTabRightStage | undefined =>
@@ -941,6 +961,63 @@ export class StoreWorkspaceTabsController {
     this.closeCandidatesWithGuards(this.getState().strip.tabs.filter((t, i) => t.fixed !== true && predicate(t.key, i)).map((t) => t.key), opts)
   }
 
+  /**
+   * The single close path for right-stage tabs. Every caller (tab `×`, strip menus, `Alt+W` /
+   * `Esc`, omnibox, `ctx.closeScreen`) lands here so `Screen.onBeforeTabClose` guards run once:
+   * sequentially (never stacking several confirmations), stopping at the first veto, and only
+   * ever closing the frames that were requested and are still open when guards settle.
+   */
+  guardedCloseRightTabs = (
+    keys: readonly string[],
+    opts: { force?: boolean; fallbackActiveKey?: string } | undefined,
+    commit: (next: RightStageState) => void,
+  ): void => {
+    const live = this.store.getNavSlice().rightStage.tabs.map(rightStageFrameKey)
+    const targets = keys.filter((k, i) => live.includes(k) && keys.indexOf(k) === i)
+    if (targets.length === 0) return
+    const apply = (allowed: ReadonlySet<string>): void => {
+      if (allowed.size === 0) return
+      const next = closeRightStageTabSet(this.store.getNavSlice().rightStage, allowed, opts?.fallbackActiveKey)
+      if (next.tabs.length !== this.store.getNavSlice().rightStage.tabs.length) commit(next)
+    }
+    if (opts?.force === true) { apply(new Set(targets)); return }
+    void (async () => {
+      const allowed = new Set<string>()
+      const vetoed: string[] = []
+      for (const key of targets) {
+        if (this.disposed || !this.store.getAuthenticated()) return
+        if (!this.store.getNavSlice().rightStage.tabs.some((f) => rightStageFrameKey(f) === key)) continue
+        const guard = this.tabs.rightCloseGuards.get(key)
+        if (guard === undefined) { allowed.add(key); continue }
+        if (this.tabs.inFlightRightCloseGuards.has(key)) { vetoed.push(key); break }
+        let result: boolean | Promise<boolean>
+        try { result = guard() } catch { result = false }
+        if (isThenable(result)) {
+          this.tabs.inFlightRightCloseGuards.add(key)
+          try { result = (await result) === true } catch { result = false } finally { this.tabs.inFlightRightCloseGuards.delete(key) }
+        } else result = result === true
+        if (result === true) allowed.add(key)
+        else { vetoed.push(key); break }
+      }
+      if (this.disposed || !this.store.getAuthenticated()) return
+      this.store.runInBatch(() => {
+        apply(allowed)
+        const after = this.store.getNavSlice()
+        const firstVetoed = vetoed.find((k) => after.rightStage.tabs.some((f) => rightStageFrameKey(f) === k))
+        if (firstVetoed === undefined) return
+        // A veto means the frame is asking the user something: bring it in front, even when the
+        // request came from a background tab or a collapsed stage, so the confirmation is visible.
+        if (after.rightStage.activeKey !== firstVetoed) this.store.navActions.activateRightTab(firstVetoed)
+        if (!after.rightOpen) this.store.navActions.expandRightStage()
+      })
+    })()
+  }
+
+  notifyDirtyRightFrameBlocked = (): void => {
+    const t = createWebTranslator(this.store.getLocale())
+    this.store.pushNotice({ type: 'notification', level: 'warning', title: t('shell.split.swapBlockedDirtyTitle'), body: t('shell.split.swapBlockedDirtyBody') })
+  }
+
   activateTab = (key: string): void => {
     this.store.runInBatch(() => {
       const next = activateWorkspaceTab(this.getState(), key, this.buildCatalog(), this.tabs.dynamicMeta)
@@ -957,15 +1034,11 @@ export class StoreWorkspaceTabsController {
     const resolved = typeof target === 'string' ? resolveTargetString(target, [...this.store.getConversations()]) : target
     if (!resolved) return
     this.closeTab(this.tabKeyOf(resolved), opts)
-    const nav = this.store.getNavSlice()
-    let nextStage = nav.rightStage
-    for (const frame of nav.rightStage.tabs) {
-      const frameTarget = rightStageFrameAsResolvedTarget(frame)
-      if (frameTarget !== null && isSameResolvedTarget(frameTarget, resolved)) {
-        nextStage = closeRightStageTab(nextStage, rightStageFrameKey(frame))
-      }
-    }
-    if (nextStage !== nav.rightStage) this.store.patchNav({ rightStage: nextStage })
+    const rightFrameKeys = this.store.getNavSlice().rightStage.tabs
+      .filter((frame) => { const frameTarget = rightStageFrameAsResolvedTarget(frame); return frameTarget !== null && isSameResolvedTarget(frameTarget, resolved) })
+      .map(rightStageFrameKey)
+    // Split frames go through the same close guards as `×` unless the caller forces it.
+    this.guardedCloseRightTabs(rightFrameKeys, opts, (next) => this.store.patchNav({ rightStage: next }))
   }
   closeOtherTabs = (keepKey: string, opts?: { force?: boolean }): void => {
     if (this.getState().strip.tabs.some((t) => t.key === keepKey)) this.closeMatchingTabs((k) => k !== keepKey, { ...opts, fallbackActiveKey: keepKey })
@@ -1083,11 +1156,7 @@ export class StoreWorkspaceTabsController {
     const frameKey = rightStageFrameKey(frame)
     const incomingPrimary = rightStageFrameAsResolvedTarget(frame)
     if (!incomingPrimary || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget)) return
-    const warnDirty = (): void => {
-      const t = createWebTranslator(this.store.getLocale())
-      this.store.pushNotice({ type: 'notification', level: 'warning', title: t('shell.split.swapBlockedDirtyTitle'), body: t('shell.split.swapBlockedDirtyBody') })
-    }
-    if (getRightStageDirtyKeys().includes(frameKey)) { warnDirty(); return }
+    if (getRightStageDirtyKeys().includes(frameKey)) { this.notifyDirtyRightFrameBlocked(); return }
     const outgoingKey = state.strip.activeKey !== '' ? state.strip.activeKey : this.tabKeyOf(nav.primaryTarget)
     if (this.tabs.closeGuards.has(outgoingKey)) {
       this.runCloseGuards([outgoingKey], (allowed) => { if (allowed.has(outgoingKey)) this.finalizeSwapWithRightStage(frameKey) })
@@ -1095,7 +1164,7 @@ export class StoreWorkspaceTabsController {
     }
     const primaryTab = state.strip.tabs.find((t) => t.key === outgoingKey)
     const dirtyConv = nav.primaryTarget.kind === 'conversation' && getComposerDirtySummary().conversationIds.includes(nav.primaryTarget.conversationId)
-    if (primaryTab?.dirty === true || dirtyConv) { warnDirty(); return }
+    if (primaryTab?.dirty === true || dirtyConv) { this.notifyDirtyRightFrameBlocked(); return }
     this.finalizeSwapWithRightStage(frameKey)
   }
 

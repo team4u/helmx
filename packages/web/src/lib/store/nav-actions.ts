@@ -8,6 +8,7 @@ import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/sh
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
+import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { entryMatchesReference } from '../live-state.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
@@ -17,9 +18,7 @@ import {
   annotateRightStageFrame,
   activeRightStageFrame,
   activeRightWorkbenchTab,
-  closeOtherRightStageTabs,
   closeRightStageTab,
-  closeRightStageTabsToRight,
   EMPTY_RIGHT_STAGE,
   isActiveRightWorkbench,
   isDuplicateOfPrimaryTarget,
@@ -44,6 +43,9 @@ import type { NavSlice, StoreUpdater } from './types.js'
 import { rightStageNavPatch, type StoreWorkspaceTabsController } from './workspace-tabs-controller.js'
 import { applyUpdater, ESC_ABORT_NOTICE_ID } from './zustand-state.js'
 
+/** `force` skips `Screen.onBeforeTabClose` guards (used after the user confirmed discarding a draft). */
+export interface RightStageCloseOptions { force?: boolean }
+
 export interface PublicStoreNavActions {
   setFocusedPanel: (panel: FocusedPanel) => void
   setSidebarCollapsed: (collapsed: boolean) => void
@@ -57,13 +59,13 @@ export interface PublicStoreNavActions {
   activateRightTab: (key: string) => void
   pinRightTab: (key: string) => void
   reorderRightTab: (fromKey: string, toIndex: number) => void
-  closeRightTab: (key: string) => void
-  closeOtherRightTabs: (keepKey: string) => void
-  closeRightTabsToRight: (pivotKey: string) => void
+  closeRightTab: (key: string, opts?: RightStageCloseOptions) => void
+  closeOtherRightTabs: (keepKey: string, opts?: RightStageCloseOptions) => void
+  closeRightTabsToRight: (pivotKey: string, opts?: RightStageCloseOptions) => void
   promoteRightTargetToPrimary: (key?: string) => void
   openFilePreview: (options: { conversationId: number; path: string; startLine?: number; endLine?: number; mode?: RightStageTabMode }) => void
   openArtifactPreview: (options: { artifactId: string; conversationId?: number; mode?: RightStageTabMode }) => void
-  closeRightStage: () => void
+  closeRightStage: (opts?: RightStageCloseOptions) => void
   setRightMaximized: (maximized: boolean) => void
   toggleRightMaximized: () => void
   setRightLocked: (locked: boolean) => void
@@ -255,15 +257,27 @@ export function createStoreNavActions(
     activateRightTab: (key) => applyRightStageUpdate(activateRightStageTab(store.getNavSlice().rightStage, key), false),
     pinRightTab: (key) => commitRightStageInPlace((s) => pinRightStageTab(s, key)),
     reorderRightTab: (fromKey, toIndex) => commitRightStageInPlace((s) => reorderRightStageTab(s, fromKey, toIndex)),
-    closeRightTab: (key) => applyRightStageUpdate(closeRightStageTab(store.getNavSlice().rightStage, key)),
-    closeOtherRightTabs: (keepKey) => applyRightStageUpdate(closeOtherRightStageTabs(store.getNavSlice().rightStage, keepKey)),
-    closeRightTabsToRight: (pivotKey) => applyRightStageUpdate(closeRightStageTabsToRight(store.getNavSlice().rightStage, pivotKey)),
+    // Guarded in the tabs controller: the one close path shared by `×`, menus, shortcuts, omnibox and ctx.closeScreen.
+    closeRightTab: (key, opts) => tabs.guardedCloseRightTabs([key], opts, (next) => applyRightStageUpdate(next)),
+    closeOtherRightTabs: (keepKey, opts) => {
+      const keys = store.getNavSlice().rightStage.tabs.map(rightStageFrameKey).filter((k) => k !== keepKey)
+      tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: keepKey }, (next) => applyRightStageUpdate(next))
+    },
+    closeRightTabsToRight: (pivotKey, opts) => {
+      const tabsNow = store.getNavSlice().rightStage.tabs
+      const idx = tabsNow.findIndex((f) => rightStageFrameKey(f) === pivotKey)
+      const keys = idx === -1 ? [] : tabsNow.slice(idx + 1).map(rightStageFrameKey)
+      tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: pivotKey }, (next) => applyRightStageUpdate(next))
+    },
 
     promoteRightTargetToPrimary: (key) => {
       const nav = store.getNavSlice()
       const frame = key !== undefined ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === key) : activeRightStageFrame(nav.rightStage)
       const nextPrimary = frame ? rightStageFrameAsResolvedTarget(frame) : null
-      if (frame && nextPrimary) tabs.openPrimary(nextPrimary, { promotedRightFrameKey: rightStageFrameKey(frame) })
+      if (!(frame && nextPrimary)) return
+      // Promoting removes the right frame; like swapping, never move a frame with unsaved edits away.
+      if (getRightStageDirtyKeys().includes(rightStageFrameKey(frame))) { tabs.notifyDirtyRightFrameBlocked(); return }
+      tabs.openPrimary(nextPrimary, { promotedRightFrameKey: rightStageFrameKey(frame) })
     },
 
     collapseRightStage: () => {
@@ -281,10 +295,17 @@ export function createStoreNavActions(
       }
     },
 
-    closeRightStage: () => {
+    closeRightStage: (opts) => {
       const nav = store.getNavSlice()
-      if (nav.rightStage.tabs.length === 0 && !nav.rightCollapsed && !nav.rightMaximized && nav.workbenchParams === null) return
-      patchNav({ rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false, focusedPanel: 'primary', workbenchParams: null })
+      if (nav.rightStage.tabs.length === 0) {
+        if (!nav.rightCollapsed && !nav.rightMaximized && nav.workbenchParams === null) return
+        patchNav({ rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false, focusedPanel: 'primary', workbenchParams: null })
+        return
+      }
+      tabs.guardedCloseRightTabs(nav.rightStage.tabs.map(rightStageFrameKey), opts, (next) => {
+        if (next.tabs.length > 0) { applyRightStageUpdate(next); return }
+        patchNav({ rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false, focusedPanel: 'primary', workbenchParams: null })
+      })
     },
 
     openFilePreview: (opts) => {

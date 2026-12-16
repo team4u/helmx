@@ -513,7 +513,9 @@ describe('WorkspaceScene DOM integration & save/load preference', () => {
           await act(async () => rsStore.navActions.collapseRightStage())
           const shell = host.querySelector<HTMLElement>('.right-stage-shell')!
           assert.ok(shell.hidden && shell.getAttribute('aria-hidden') === 'true' && shell.getAttribute('data-right-collapsed') === 'true')
-          assert.equal(host.querySelector<HTMLElement>('.right-stage-frame')?.hidden, true)
+          // The active document frame is hidden but stays mounted (its `<Activity>` keeps running underneath).
+          const frame = host.querySelector<HTMLElement>('.right-stage-frame')!
+          assert.ok(frame.hidden && frame.getAttribute('data-right-frame-visible') === 'false' && frame.isConnected && mountCount === 1)
           await act(async () => rsStore.navActions.expandRightStage())
           assert.ok(!shell.hidden && shell.getAttribute('aria-hidden') === null && mountCount === 1)
           assert.equal(host.querySelector('[data-testid="right-keepalive-counter"]')?.textContent, 'count:2')

@@ -329,13 +329,13 @@ export interface HelmxStoreValue {
   activateRightTab(key: string): void
   pinRightTab(key: string): void
   reorderRightTab(fromKey: string, toIndex: number): void
-  closeRightTab(key: string): void
-  closeOtherRightTabs(keepKey: string): void
-  closeRightTabsToRight(pivotKey: string): void
+  closeRightTab(key: string, opts?: { force?: boolean }): void
+  closeOtherRightTabs(keepKey: string, opts?: { force?: boolean }): void
+  closeRightTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
   promoteRightTargetToPrimary(key?: string): void
   openFilePreview(options: { conversationId: number; path: string; startLine?: number; endLine?: number; mode?: RightStageTabMode }): void
   openArtifactPreview(options: { artifactId: string; conversationId?: number; mode?: RightStageTabMode }): void
-  closeRightStage(): void
+  closeRightStage(opts?: { force?: boolean }): void
   setRightMaximized(maximized: boolean): void
   toggleRightMaximized(): void
   setRightLocked(locked: boolean): void

@@ -253,24 +253,28 @@ export function mockMatchMedia(
   const origMatchMedia = window.matchMedia
   const origInnerWidth = window.innerWidth
   const matchFn = typeof matcher === 'function' ? matcher : () => matcher
-  const listeners = new Set<() => void>()
+  // Listeners are notified with a `MediaQueryListEvent`-shaped value so real handlers reading
+  // `event.matches` keep working (e.g. theme / viewport subscribers of a mounted app).
+  const listeners = new Set<{ mql: { matches: boolean; media: string }; cb: (event: { matches: boolean; media: string }) => void }>()
   if (opts?.innerWidth !== undefined) {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: opts.innerWidth })
   }
-  window.matchMedia = ((query: string) =>
-    ({
+  window.matchMedia = ((query: string) => {
+    const mql = {
       matches: matchFn(query),
       media: query,
       onchange: null,
-      addEventListener: (_t: string, cb: () => void) => { listeners.add(cb) },
-      removeEventListener: (_t: string, cb: () => void) => { listeners.delete(cb) },
-      addListener: (cb: () => void) => { listeners.add(cb) },
-      removeListener: (cb: () => void) => { listeners.delete(cb) },
+      addEventListener: (_t: string, cb: (event: { matches: boolean; media: string }) => void) => { listeners.add({ mql, cb }) },
+      removeEventListener: (_t: string, cb: (event: { matches: boolean; media: string }) => void) => { for (const entry of listeners) if (entry.cb === cb && entry.mql === mql) listeners.delete(entry) },
+      addListener: (cb: (event: { matches: boolean; media: string }) => void) => { listeners.add({ mql, cb }) },
+      removeListener: (cb: (event: { matches: boolean; media: string }) => void) => { for (const entry of listeners) if (entry.cb === cb && entry.mql === mql) listeners.delete(entry) },
       dispatchEvent: () => false,
-    }) as unknown as MediaQueryList) as typeof window.matchMedia
+    }
+    return mql as unknown as MediaQueryList
+  }) as typeof window.matchMedia
   return {
     notify: async () => {
-      const run = () => { for (const cb of [...listeners]) cb() }
+      const run = () => { for (const { mql, cb } of [...listeners]) cb.call(mql, { matches: mql.matches, media: mql.media }) }
       const actFn = opts?.act ?? configuredAdapter?.act
       if (actFn) await actFn(run)
       else run()
