@@ -54,7 +54,7 @@ test('timeline-model & workbench-model 产物分类、i18n 标签、回合关联
   assert.ok(tabLabel('zh-CN', 'plugin:builtin:superagent/runs') === '工作流运行' && tabLabel('en', 'plugin:builtin:superagent/runs') === 'Workflow runs' && tabLabel('zh-CN', 'plugin:community:logger/logs') === 'Logger panels')
 
   const zh = createWebTranslator('zh-CN')
-  assert.ok(artifactKindLabel('registered', zh) === '注册产物' && artifactKindLabel('upload', zh) === '上传附件' && artifactKindLabel('spill', zh) === '输出快照')
+  assert.ok(artifactKindLabel('registered', zh) === '正式产物' && artifactKindLabel('upload', zh) === '上传附件' && artifactKindLabel('spill', zh) === '输出快照')
   assert.ok(artifactFormatLabel('image/png', 'diagram.png', zh) === '图片' && artifactFormatLabel('text/plain', 'notes.txt', zh) === '文本' && artifactFormatLabel('application/octet-stream', 'data', zh) === '文件')
   for (const [mime, name, exp] of [
     ['image/png', 'diagram.png', true], ['text/markdown', 'summary-report.md', true], ['application/pdf', 'doc.pdf', true],

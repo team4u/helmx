@@ -161,7 +161,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
 
   const relatedGroups = [
     ...(parentArtifacts.length > 0 && parentConversationId !== undefined
-      ? [{ id: parentConversationId, title: parentSummary?.title?.trim() || `#${parentConversationId}`, listLabel: t('conv.workbench.parentArtifactsTitle'), artifacts: parentArtifacts }]
+      ? [{ id: parentConversationId, title: parentSummary?.title?.trim() || `#${parentConversationId}`, listLabel: t('conv.workbench.parentArtifactsTitle', { id: parentConversationId }), artifacts: parentArtifacts }]
       : []),
     ...subtaskGroups.map((g) => ({ id: g.conversation.id, title: g.conversation.title?.trim() || `#${g.conversation.id}`, listLabel: g.conversation.title?.trim() || `#${g.conversation.id}`, artifacts: g.artifacts })),
   ]
@@ -214,7 +214,6 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
                 <HelmxIcon name={effectiveSpillExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
                 <span className="artifact-spill-title">{t('conv.workbench.spillTitle')}</span>
                 <Badge tone="neutral" className="tabular-nums">{organized.spills.length}</Badge>
-                <span className="artifact-spill-hint">{effectiveSpillExpanded ? t('common.collapse') : t('conv.workbench.clickToExpand')}</span>
               </button>
               {effectiveSpillExpanded ? (
                 <List id={spillPanelId} density="compact" className="artifact-spill-list" label={t('conv.workbench.spillTitle')}>
@@ -233,10 +232,9 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
           <button type="button" className="artifact-spill-toggle" aria-expanded={relatedExpanded} aria-controls={relatedPanelId} onClick={() => setRelatedExpanded((v) => !v)}>
             <HelmxIcon name={relatedExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
             <span className="artifact-spill-title">
-              {parentArtifacts.length > 0 && subtaskGroups.length === 0 ? t('conv.workbench.parentArtifactsTitle') : t('conv.workbench.subtaskArtifactsTitle')}
+              {parentArtifacts.length > 0 && subtaskGroups.length === 0 && parentConversationId !== undefined ? t('conv.workbench.parentArtifactsTitle', { id: parentConversationId }) : t('conv.workbench.subtaskArtifactsTitle')}
             </span>
             <Badge tone="neutral" className="tabular-nums">{parentArtifacts.length + subtaskGroups.reduce((sum, g) => sum + g.artifacts.length, 0)}</Badge>
-            <span className="artifact-spill-hint">{relatedExpanded ? t('common.collapse') : t('conv.workbench.clickToExpand')}</span>
           </button>
           {relatedExpanded ? (
             <div id={relatedPanelId} className="artifact-related-groups">
@@ -245,7 +243,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
                   <div className="artifact-section-head">
                     <span className="artifact-section-title">{group.title}</span>
                     <Button variant="ghost" size="xs" icon="arrow-up-right" onClick={() => openTarget({ kind: 'conversation', conversationId: group.id })}>
-                      {t('conv.workbench.openSourceConversation')}
+                      {t('conv.workbench.openSourceConversation', { id: group.id })}
                     </Button>
                   </div>
                   <List density="compact" label={group.listLabel}>
