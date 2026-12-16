@@ -42,7 +42,6 @@ import {
   useUiPreferences,
 } from '../lib/store-context.js'
 import { CENTER_TARGETS, isSameResolvedTarget, resolveTargetString, spaceForTarget, type ResolvedTarget, type SidebarSpace } from '../lib/types.js'
-import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries, type CanonicalSidebarScreenEntry } from './rail-views-preference.js'
@@ -65,6 +64,7 @@ import {
 } from './sidebar-model.js'
 import { SidebarConversationList } from './SidebarConversationList.js'
 import { HoverIconButton, SidebarPaneTag, StatusDot } from './SidebarPrimitives.js'
+import { RailToolsMenu } from './RailToolsMenu.js'
 import { SidebarResizeHandle } from './SidebarResizeHandle.js'
 import { SidebarViewsManager } from './SidebarViewsManager.js'
 import {
@@ -196,6 +196,7 @@ function ActivityRail({
   sseConnected, onToggleSidebarCollapsed, sidebarCollapsed, drawerMode = false, hasActivePluginSidebar = false,
   onExpandSidebar, onOpenCommandPalette, onOpenShortcuts, onOpenChangelog, attentionIndicator, space, suppressQuickEntryActive = false,
   onOpenSpace, quickEntries, store, openSidebarTarget, onNavigate, onQuickEntrySelect,
+  compact = false, hasViews = true, suppressQuickEntryDots = false,
 }: {
   sseConnected: boolean
   onToggleSidebarCollapsed?: () => void
@@ -215,6 +216,12 @@ function ActivityRail({
   openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
   onNavigate?: () => void
   onQuickEntrySelect?: () => void
+  /** 移动端抽屉且底部导航可见：轨道只保留底栏没有的入口（视图目录与固定视图），其余由底栏承担。 */
+  compact?: boolean
+  /** 是否存在任何可打开的视图；为 false 时精简轨道不再渲染视图空间按钮。 */
+  hasViews?: boolean
+  /** 固定视图已在侧栏「快捷栏视图」分区带徽标列出时，轨道不再重复画同一状态点。 */
+  suppressQuickEntryDots?: boolean
 }) {
   const { t } = useWebLocale()
   const railNav = useArrowItemNavigation<HTMLElement>({ itemSelector: 'button.rail-btn, .activity-rail-footer button', orientation: 'vertical', roving: true })
@@ -223,8 +230,7 @@ function ActivityRail({
   const attentionSummary = composeAttentionSummary(attentionIndicator, t)
   const hasAttentionSignal = attentionIndicator.totalCount > 0 && attentionIndicator.tone !== null
   const commandPaletteLabel = drawerMode ? t('shell.globalSearch') : t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
-  const shortcutsLabel = t('shell.sidebar.openShortcutsWithShortcut', { shortcut: formatModShortcut('/') })
-  const changelogLabel = t('shell.hubChangelog.entry')
+  const spaceKeys: SidebarSpace[] = compact ? (hasViews ? ['views'] : []) : ['conversations', 'views', 'settings']
 
   return (
     <nav ref={railNav.containerRef} className="activity-rail" aria-label={t('shell.sidebar.mainNavigation')} onKeyDown={railNav.onKeyDown} onFocusCapture={railNav.onFocusCapture}>
@@ -232,36 +238,42 @@ function ActivityRail({
         <img src="/favicon.svg" alt="" width="30" height="30" />
         <StatusDot connected={sseConnected} />
       </div>
-      <Tooltip content={t('shell.sidebar.expandNavWithShortcut', { shortcut: formatModShortcut('B') })} side="right">
-        <button type="button" className="rail-btn desktop-sidebar-expand-btn" aria-label={t('shell.sidebar.expandNav')} onClick={() => onToggleSidebarCollapsed?.()}>
-          <HelmxIcon name="chevron-right" size={16} />
-        </button>
-      </Tooltip>
-      <Tooltip content={commandPaletteLabel} side="right">
-        <button type="button" className="rail-btn rail-search-btn" aria-label={commandPaletteLabel} onClick={onOpenCommandPalette}>
-          <HelmxIcon name="search" size={16} />
-        </button>
-      </Tooltip>
-      <div className="activity-rail-spaces">
-        {(Object.keys(SPACE_META) as SidebarSpace[]).map((key) => {
-          const baseLabel = t(SPACE_META[key].labelKey)
-          const active = space === key
-          const tone = key === 'conversations' ? (hasAttentionSignal ? attentionIndicator.tone : null) : key === 'views' ? viewsAttention.tone : null
-          const summary = key === 'conversations' ? attentionSummary : key === 'views' ? viewsAttention.summary : ''
-          const catalogHidden = !active || (key === 'views' && hasActivePluginSidebar)
-          const collapsedOnly = tone !== null && !catalogHidden && sidebarCollapsed
-          const showBadge = (tone !== null && catalogHidden) || collapsedOnly
-          const label = showBadge && summary ? `${baseLabel} · ${summary}` : baseLabel
-          return (
-            <Tooltip content={label} side="right" key={key}>
-              <button type="button" className={`rail-btn rail-space-btn${active ? ' rail-btn-active' : ''}`} aria-label={label} aria-current={active ? 'page' : undefined} onClick={() => onOpenSpace(key)}>
-                <HelmxIcon name={SPACE_META[key].icon} size={16} />
-                {showBadge && tone && <StatusLight tone={tone} size="sm" decorative className={`rail-space-dot${collapsedOnly ? ' rail-space-dot-collapsed-only' : ''}`} />}
-              </button>
-            </Tooltip>
-          )
-        })}
-      </div>
+      {!drawerMode && (
+        <Tooltip content={t('shell.sidebar.expandNavWithShortcut', { shortcut: formatModShortcut('B') })} side="right">
+          <button type="button" className="rail-btn desktop-sidebar-expand-btn" aria-label={t('shell.sidebar.expandNav')} onClick={() => onToggleSidebarCollapsed?.()}>
+            <HelmxIcon name="chevron-right" size={16} />
+          </button>
+        </Tooltip>
+      )}
+      {!compact && (
+        <Tooltip content={commandPaletteLabel} side="right">
+          <button type="button" className="rail-btn rail-search-btn" aria-label={commandPaletteLabel} onClick={onOpenCommandPalette}>
+            <HelmxIcon name="search" size={16} />
+          </button>
+        </Tooltip>
+      )}
+      {spaceKeys.length > 0 && (
+        <div className="activity-rail-spaces">
+          {spaceKeys.map((key) => {
+            const baseLabel = t(SPACE_META[key].labelKey)
+            const active = space === key
+            const tone = key === 'conversations' ? (hasAttentionSignal ? attentionIndicator.tone : null) : key === 'views' ? viewsAttention.tone : null
+            const summary = key === 'conversations' ? attentionSummary : key === 'views' ? viewsAttention.summary : ''
+            const catalogHidden = !active || (key === 'views' && hasActivePluginSidebar)
+            const collapsedOnly = tone !== null && !catalogHidden && sidebarCollapsed
+            const showBadge = (tone !== null && catalogHidden) || collapsedOnly
+            const label = showBadge && summary ? `${baseLabel} · ${summary}` : baseLabel
+            return (
+              <Tooltip content={label} side="right" key={key}>
+                <button type="button" className={`rail-btn rail-space-btn${active ? ' rail-btn-active' : ''}`} aria-label={label} aria-current={active ? 'page' : undefined} onClick={() => onOpenSpace(key)}>
+                  <HelmxIcon name={SPACE_META[key].icon} size={16} />
+                  {showBadge && tone && <StatusLight tone={tone} size="sm" decorative className={`rail-space-dot${collapsedOnly ? ' rail-space-dot-collapsed-only' : ''}`} />}
+                </button>
+              </Tooltip>
+            )
+          })}
+        </div>
+      )}
       {quickEntries.length > 0 && (
         <div className="activity-rail-quick">
           {quickEntries.map((entry) => {
@@ -307,22 +319,24 @@ function ActivityRail({
                   onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); openPinned() } }}
                 >
                   <HelmxIcon name={entry.icon} size={16} />
-                  {badge && <StatusLight tone={resolveSidebarBadgeStatusTone(badge)} size="sm" decorative className="rail-quick-dot" />}
+                  {badge && !suppressQuickEntryDots && <StatusLight tone={resolveSidebarBadgeStatusTone(badge)} size="sm" decorative className="rail-quick-dot" />}
                 </button>
               </Tooltip>
             )
           })}
         </div>
       )}
-      <div className="activity-rail-footer">
-        <Tooltip content={shortcutsLabel} side="right">
-          <IconButton variant="ghost" size="sm" className="sidebar-shortcuts-toggle" icon={<HelmxIcon name="keyboard" size={16} />} aria-label={shortcutsLabel} onClick={onOpenShortcuts} />
-        </Tooltip>
-        <AppearanceMenuButton tooltipSide="right" menuSide="right" menuAlign="end" />
-        <Tooltip content={changelogLabel} side="right">
-          <IconButton variant="ghost" size="sm" className="sidebar-changelog-toggle" icon={<HelmxIcon name="file-text" size={16} />} aria-label={changelogLabel} onClick={onOpenChangelog} />
-        </Tooltip>
-      </div>
+      {!compact && (
+        <div className="activity-rail-footer">
+          <RailToolsMenu
+            side={drawerMode ? 'top' : 'right'}
+            align={drawerMode ? 'start' : 'end'}
+            showShortcutHints={!drawerMode}
+            onOpenShortcuts={onOpenShortcuts}
+            onOpenChangelog={onOpenChangelog}
+          />
+        </div>
+      )}
     </nav>
   )
 }
@@ -375,11 +389,13 @@ export interface SidebarProps {
   onCloseAutoFocus?: (event: Event) => void
   onContainerTabKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void
   onResizingChange?: (resizing: boolean) => void
+  /** 移动端底部导航当前是否可见；可见时抽屉轨道不再重复底栏已有的会话 / 设置 / 搜索 / 工具入口。 */
+  mobileBottomNavVisible?: boolean
 }
 
 export function Sidebar({
   onClose, onNavigateClose, id, drawerMode = false, drawerOpen = false, sidebarRef,
-  portalContainer, toastPortalHost, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange,
+  portalContainer, toastPortalHost, onCloseAutoFocus, onContainerTabKeyDown, onResizingChange, mobileBottomNavVisible = false,
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
   const { sseConnected } = useAuthConnection()
@@ -492,56 +508,68 @@ export function Sidebar({
   const isModalDrawerOpen = drawerMode && drawerOpen
   const resetViewOverrides = () => { setShowViewsCatalog(false); setViewsPanelOverride(false); setManagingViews(false) }
 
+  const clientSidebarItems = groupedUi.sidebarItems.filter((item) => item.spec.client !== undefined && resolveTargetString(item.spec.target ?? '', conversations) === null)
+  const hasSidebarViews = canonicalScreenEntries.length > 0 || clientSidebarItems.length > 0
+  const compactRail = drawerMode && mobileBottomNavVisible
+  const showRail = !compactRail || hasSidebarViews || railQuickEntries.length > 0
+  // 固定视图已在可见的「快捷栏视图」分区带徽标列出时，轨道图标不再重复画同一状态点；折叠态仍靠轨道点提示。
+  const pinnedCatalogVisible = contextSpace === 'views' && !pluginSidebarActive && !managingViews && !(sidebarCollapsed && !drawerMode)
+
   const sidebarContent = (
     <>
-      <ActivityRail
-        sseConnected={sseConnected}
-        onToggleSidebarCollapsed={toggleSidebarCollapsed}
-        sidebarCollapsed={sidebarCollapsed}
-        drawerMode={drawerMode}
-        hasActivePluginSidebar={pluginSidebarActive}
-        onExpandSidebar={() => setSidebarCollapsed(false)}
-        onOpenCommandPalette={() => setActiveModal({ kind: 'command-palette' })}
-        onOpenShortcuts={() => setActiveModal({ kind: 'shortcuts' })}
-        onOpenChangelog={() => setActiveModal({ kind: 'hub-changelog' })}
-        attentionIndicator={attentionIndicator}
-        space={space}
-        suppressQuickEntryActive={effectiveViewsOverride}
-        onOpenSpace={(nextSpace) => {
-          if (nextSpace === 'views') {
-            const hasUnpinned = partitionedViews.unpinned.length > 0
-            if (effectiveViewsOverride) {
-              if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); return }
-              setManagingViews(false); setViewsPanelOverride(false)
-              if (hasUnpinned && baseSpace !== 'views' && !drawerMode) openSpace('views')
+      {showRail && (
+        <ActivityRail
+          compact={compactRail}
+          hasViews={hasSidebarViews}
+          suppressQuickEntryDots={pinnedCatalogVisible}
+          sseConnected={sseConnected}
+          onToggleSidebarCollapsed={toggleSidebarCollapsed}
+          sidebarCollapsed={sidebarCollapsed}
+          drawerMode={drawerMode}
+          hasActivePluginSidebar={pluginSidebarActive}
+          onExpandSidebar={() => setSidebarCollapsed(false)}
+          onOpenCommandPalette={() => setActiveModal({ kind: 'command-palette' })}
+          onOpenShortcuts={() => setActiveModal({ kind: 'shortcuts' })}
+          onOpenChangelog={() => setActiveModal({ kind: 'hub-changelog' })}
+          attentionIndicator={attentionIndicator}
+          space={space}
+          suppressQuickEntryActive={effectiveViewsOverride}
+          onOpenSpace={(nextSpace) => {
+            if (nextSpace === 'views') {
+              const hasUnpinned = partitionedViews.unpinned.length > 0
+              if (effectiveViewsOverride) {
+                if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); return }
+                setManagingViews(false); setViewsPanelOverride(false)
+                if (hasUnpinned && baseSpace !== 'views' && !drawerMode) openSpace('views')
+                return
+              }
+              if (!hasUnpinned && canonicalScreenEntries.length > 0) {
+                if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
+                setViewsPanelOverride(true); setManagingViews(true)
+                return
+              }
+              if (mobileViewsFallback) { setViewsPanelOverride(true); return }
+              if (baseSpace === 'views') {
+                if (sidebarClaim !== null) {
+                  if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); setShowViewsCatalog(true) }
+                  else setShowViewsCatalog((p) => !p)
+                } else if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
+                return
+              }
+              openSpace('views')
               return
             }
-            if (!hasUnpinned && canonicalScreenEntries.length > 0) {
-              if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
-              setViewsPanelOverride(true); setManagingViews(true)
-              return
-            }
-            if (mobileViewsFallback) { setViewsPanelOverride(true); return }
-            if (baseSpace === 'views') {
-              if (sidebarClaim !== null) {
-                if (sidebarCollapsed && !drawerMode) { setSidebarCollapsed(false); setShowViewsCatalog(true) }
-                else setShowViewsCatalog((p) => !p)
-              } else if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
-              return
-            }
-            openSpace('views')
-            return
-          }
-          setManagingViews(false); setViewsPanelOverride(false)
-          if (nextSpace === baseSpace) { if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false); return }
-          openSpace(nextSpace)
-        }}
-        quickEntries={railQuickEntries}
-        store={sidebarStore}
-        openSidebarTarget={openSidebarTarget}
-        onNavigate={handleNavigate}
-        onQuickEntrySelect={resetViewOverrides}
-      />
+            setManagingViews(false); setViewsPanelOverride(false)
+            if (nextSpace === baseSpace) { if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false); return }
+            openSpace(nextSpace)
+          }}
+          quickEntries={railQuickEntries}
+          store={sidebarStore}
+          openSidebarTarget={openSidebarTarget}
+          onNavigate={handleNavigate}
+          onQuickEntrySelect={resetViewOverrides}
+        />
+      )}
       <div className="sidebar-context">
         <div className="sidebar-header">
           <div className="sidebar-context-title">

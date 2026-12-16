@@ -73,12 +73,13 @@ const attentionStore = () => sidebarStore({
   primaryTarget: { kind: 'conversation', conversationId: 50 },
 })
 
-const badgeStore = (overrides: { doc?: Record<string, unknown>; specBadge?: Record<string, unknown> | null } = {}) => {
+const badgeStore = (overrides: { doc?: Record<string, unknown>; specBadge?: Record<string, unknown> | null; inConversation?: boolean } = {}) => {
   const spec: Record<string, unknown> = overrides.specBadge === null ? {} : { badge: overrides.specBadge ?? TASK_BADGE }
   return sidebarStore({
     plugins: [makePlugin({ id: 'demo-desk', name: 'Apps', version: '0.0.0' })],
     conversations: [conv(50, 'idle', { title: '当前查看', profileId: 'coder' })],
-    primaryTarget: { kind: 'screen', pluginId: 'demo-desk', screenId: 'tasks' },
+    // 缺省停在视图空间（侧栏展开「快捷栏视图」分区）；inConversation 切到会话空间，侧栏目录不可见。
+    primaryTarget: overrides.inConversation ? { kind: 'conversation', conversationId: 50 } : { kind: 'screen', pluginId: 'demo-desk', screenId: 'tasks' },
     uiContributions: [
       sidebarItem({ spec }), screenContrib(),
       sidebarItem({ spec: { ...spec, id: 'tasks-view', label: { en: 'Tasks View', 'zh-CN': '任务视图' }, target: 'screen:demo-desk/tasks', quickEntry: false, order: 10 } }),
@@ -315,25 +316,28 @@ test('rail quick entries, sidebar.item badge pure/DOM contracts, and ScreenSpec.
   assert.deepEqual(collectSidebarBadgeDocs([vItem(), vItem({ key: 'demo-desk/app-center-2' }), vItem({ key: 'other/view', pluginId: 'other' }), vItem({ key: 'plain/view', badge: undefined })]).map((r) => `${r.pluginId}/${r.doc}`), ['demo-desk/app-center', 'other/app-center'])
 
   // Sidebar badge SSR & on-demand load
+  // 视图空间目录可见：固定分区行带徽标，轨道同一项不再重复画状态点（标签仍带摘要供读屏）。
   const errHtml = renderSidebar(badgeStore({ doc: { attentionCount: 3, badgeTone: 'error', badgeSummary: '2 awaiting review · 1 needs attention' } }))
   const errQuick = quickBtnHtml(errHtml)
-  assert.ok(errQuick.includes('aria-label="App Center · 2 awaiting review · 1 needs attention"') && errQuick.includes('helmx-status-light-failed rail-quick-dot" data-tone="failed" aria-hidden="true"') && !errHtml.includes('rail-quick-badge') && !errQuick.includes('>3<'))
+  assert.ok(errQuick.includes('aria-label="App Center · 2 awaiting review · 1 needs attention"') && !errQuick.includes('rail-quick-dot') && !errHtml.includes('rail-quick-badge') && !errQuick.includes('>3<'))
   const [unpinned = '', pinned = ''] = errHtml.split('data-testid="sidebar-pinned-views-section"')
   assert.ok(unpinned.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="App Center[^"]*"[^>]*>/) === null && pinned.includes('title="App Center'))
   assert.ok((errHtml.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="Tasks View[^"]*"[^>]*>/)?.[0] ?? '').includes('aria-label="Tasks View · 2 awaiting review · 1 needs attention"') && errHtml.includes('badge badge-err tabular-nums sidebar-view-badge'))
+  assert.ok(quickBtnHtml(renderSidebar(badgeStore({ inConversation: true, doc: { attentionCount: 3, badgeTone: 'error', badgeSummary: '2 awaiting review · 1 needs attention' } }))).includes('helmx-status-light-failed rail-quick-dot" data-tone="failed" aria-hidden="true"'))
 
-  const okQuick = quickBtnHtml(renderSidebar(badgeStore({ doc: { attentionCount: 1, badgeTone: 'ok' } })))
-  assert.ok(okQuick.includes('helmx-status-light-done rail-quick-dot" data-tone="done" aria-hidden="true"') && !okQuick.includes('>1<'))
-  const dotHtml = renderSidebar(badgeStore({ doc: { attentionCount: 0, hasRunning: true, badgeTone: 'accent' } }))
-  assert.ok(dotHtml.includes('helmx-status-light-working rail-quick-dot" data-tone="working" aria-hidden="true"') && dotHtml.includes('helmx-status-light-working sidebar-view-badge-dot" data-tone="working" aria-hidden="true"') && !dotHtml.includes('rail-quick-badge'))
+  const okQuick = quickBtnHtml(renderSidebar(badgeStore({ inConversation: true, doc: { attentionCount: 1, badgeTone: 'ok' } })))
+  assert.ok(okQuick.includes('helmx-status-light-done rail-quick-dot" data-tone="done" aria-hidden="true"') && !okQuick.includes('>1<') && !renderSidebar(badgeStore({ inConversation: true, doc: { attentionCount: 1, badgeTone: 'ok' } })).includes('sidebar-view-badge'))
+  const dotCatalogHtml = renderSidebar(badgeStore({ doc: { attentionCount: 0, hasRunning: true, badgeTone: 'accent' } }))
+  assert.ok(!quickBtnHtml(dotCatalogHtml).includes('rail-quick-dot') && dotCatalogHtml.includes('helmx-status-light-working sidebar-view-badge-dot" data-tone="working" aria-hidden="true"') && !dotCatalogHtml.includes('rail-quick-badge'))
+  assert.ok(quickBtnHtml(renderSidebar(badgeStore({ inConversation: true, doc: { attentionCount: 0, hasRunning: true, badgeTone: 'accent' } }))).includes('helmx-status-light-working rail-quick-dot" data-tone="working" aria-hidden="true"'))
   const silentHtml = renderSidebar(badgeStore({ doc: { attentionCount: 0, hasRunning: false } }))
   assert.ok(!silentHtml.includes('rail-quick-dot') && !silentHtml.includes('sidebar-view-badge') && !silentHtml.includes('rail-quick-badge') && !renderSidebar(badgeStore({ specBadge: null })).includes('sidebar-view-badge'))
 
   await withFetchJson({ '/api/plugins/demo-desk/docs/app-center': { key: 'stub', value: { attentionCount: 2, badgeTone: 'warn' } } }, async (stub) => {
-    const store = badgeStore({ doc: undefined })
+    const store = badgeStore({ inConversation: true, doc: undefined })
     await withStoreEl(store, e(Sidebar), async ({ container }) => {
       assert.deepEqual(stub.calls.map((c) => c.pathname), ['/api/plugins/demo-desk/docs/app-center'])
-      assert.ok(container.querySelector('.rail-quick-dot[data-tone="blocked"]') !== null && container.querySelector('.rail-quick-badge') === null && container.querySelector('.sidebar-view-badge') !== null)
+      assert.ok(container.querySelector('.rail-quick-dot[data-tone="blocked"]') !== null && container.querySelector('.rail-quick-badge') === null)
       await act(async () => { store.updateLive((s) => ({ ...s, uiContributions: [] })) })
       assert.ok(container.querySelectorAll('.rail-quick-dot').length === 0 && container.querySelectorAll('.sidebar-view-badge').length === 0)
     })
@@ -354,8 +358,13 @@ test('rail quick entries, sidebar.item badge pure/DOM contracts, and ScreenSpec.
       'ext:watcher/live-items': { items: [{ id: 'w-1', title: 'Build', statusTone: 'failed', statusLabel: { en: 'Failed', 'zh-CN': '失败' } }] },
     },
   }))
+  // 主屏停在 Watcher 视图（视图空间目录可见）：固定项状态点只画在分区行，轨道不重复。
   const doneQuick = quickBtnHtml(doneHtml)
-  assert.ok(doneQuick.includes('aria-label="Workflow Library · Completed"') && doneQuick.includes('helmx-status-light-done rail-quick-dot" data-tone="done" aria-hidden="true"') && doneHtml.includes('helmx-status-light-done sidebar-view-badge-dot" data-tone="done" aria-hidden="true"') && doneHtml.includes('helmx-status-light-failed sidebar-view-badge-dot" data-tone="failed" aria-hidden="true"'))
+  assert.ok(doneQuick.includes('aria-label="Workflow Library · Completed"') && !doneQuick.includes('rail-quick-dot') && doneHtml.includes('helmx-status-light-done sidebar-view-badge-dot" data-tone="done" aria-hidden="true"') && doneHtml.includes('helmx-status-light-failed sidebar-view-badge-dot" data-tone="failed" aria-hidden="true"'))
+  assert.ok(quickBtnHtml(renderSidebar(sidebarStore({
+    plugins: [makePlugin({ id: 'builtin:workflow', name: 'Workflow', version: '0.0.0' })], conversations: [conv(50, 'idle', { profileId: 'coder' })], primaryTarget: { kind: 'conversation', conversationId: 50 }, uiContributions: wfUi.slice(0, 2),
+    pluginDocs: { 'builtin:workflow/runs-signal': { standaloneRunningCount: 0, tone: 'neutral', activityItems: [{ id: 'run-1', title: 'Deploy', statusTone: 'done', statusLabel: { en: 'Completed', 'zh-CN': '已完成' } }] } },
+  }))).includes('helmx-status-light-done rail-quick-dot" data-tone="done" aria-hidden="true"'))
 
   const escHtml = renderSidebar(sidebarStore({
     plugins: [makePlugin({ id: 'builtin:workflow', name: 'Workflow', version: '0.0.0' })], conversations: [conv(50, 'idle', { profileId: 'coder' })], primaryTarget: { kind: 'conversation', conversationId: 50 }, uiContributions: wfUi.slice(0, 2),

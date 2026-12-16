@@ -77,15 +77,17 @@
   @media (max-width: 860px) {
     .split-toggle-btn, .sidebar-split-action, .sidebar-split-btn { display: none !important; }
     .desktop-sidebar-collapse-btn, .desktop-sidebar-expand-btn { display: none !important; }
-    .helmx-sidebar { position: fixed; left: 0; top: 0; width: 296px; min-width: 296px; z-index: var(--z-mobile-drawer); transform: translateX(-100%); visibility: hidden; pointer-events: none; transition: transform 150ms ease, visibility 0s linear 150ms; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+    .helmx-sidebar { position: fixed; left: 0; top: 0; width: min(340px, calc(100vw - 24px)); min-width: 0; z-index: var(--z-mobile-drawer); transform: translateX(-100%); visibility: hidden; pointer-events: none; transition: transform 150ms ease, visibility 0s linear 150ms; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
     .sidebar-open .helmx-sidebar { transform: none; visibility: visible; pointer-events: auto; transition: transform 150ms ease, visibility 0s; }
     .helmx-sidebar:focus, .helmx-sidebar:focus-visible { outline: none; }
     .sidebar-open .sidebar-backdrop { display: block; position: fixed; inset: 0; z-index: var(--z-mobile-backdrop); background: var(--bg-backdrop); border: 0; cursor: pointer; }
-    .mobile-nav-toggle { display: inline-flex; align-items: center; justify-content: center; position: fixed; top: calc(env(safe-area-inset-top) + 5px); left: max(8px, env(safe-area-inset-left)); z-index: var(--z-mobile-nav); width: 36px; height: 36px; padding: 0; border: none; background: transparent; box-shadow: none; color: var(--fg-secondary); border-radius: var(--radius-sm); }
+    /* 44px 热区：图标视觉位置不变（中心 ≈ 26px, 23px），按钮盒向外扩。 */
+    .mobile-nav-toggle { display: inline-flex; align-items: center; justify-content: center; position: fixed; top: calc(env(safe-area-inset-top) + 1px); left: max(4px, env(safe-area-inset-left)); z-index: var(--z-mobile-nav); width: 44px; height: 44px; padding: 0; border: none; background: transparent; box-shadow: none; color: var(--fg-secondary); border-radius: var(--radius-sm); }
     .mobile-nav-toggle:active { background: var(--bg-hover); }
-    .mobile-nav-toggle .mobile-nav-dot { position: absolute; top: 6px; right: 6px; pointer-events: none; }
+    .mobile-nav-toggle .mobile-nav-dot { position: absolute; top: 10px; right: 10px; pointer-events: none; }
     .sidebar-open .mobile-nav-toggle { display: none; }
-    .mobile-sidebar-close { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; }
+    /* 44px 关闭热区，负外边距让图标仍停在原位（距右缘 24px）。 */
+    .mobile-sidebar-close { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-right: -8px; padding: 0; }
     .rail-btn { width: 38px; height: 38px; }
     .sidebar-section-plus-slot, .sidebar-section-new-topic-btn { width: 28px; height: 28px; }
     .activity-rail-footer { align-self: stretch; border-top: 1px solid var(--border); padding-top: 8px; }

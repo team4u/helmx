@@ -138,12 +138,16 @@ test('HubChangelogModal renders sliced sections and honest absent states', async
   })
 })
 
-test('sidebar footer carries the changelog entry', async () => {
-  await withStoreRoot(makeTestStore(), e(Sidebar), ({ host }) => {
-    const railButton = mustQuery<HTMLElement>(host, '.sidebar-changelog-toggle')
-    assert.match(railButton.getAttribute('aria-label') ?? '', /版本与更新|Version & updates/)
-    assert.equal(railButton.getAttribute('title'), null)
-    assert.ok(host.querySelector('.sidebar-footer') === null)
+test('sidebar rail tools menu carries the changelog entry (no standalone footer button)', async () => {
+  const store = makeTestStore()
+  await withStoreRoot(store, e(Sidebar), async ({ host }) => {
+    const moreButton = mustQuery<HTMLButtonElement>(host, '[data-testid="rail-more-toggle"]')
+    assert.ok(host.querySelector('.sidebar-changelog-toggle') === null && host.querySelector('.sidebar-footer') === null && host.querySelector('.rail-tools-menu') === null)
+    await act(async () => moreButton.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
+    await waitForCondition(() => [...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].some((el) => /版本与更新|Version & updates/.test(el.textContent ?? '')))
+    const changelogItem = [...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => /版本与更新|Version & updates/.test(el.textContent ?? ''))!
+    await actClick(changelogItem)
+    assert.equal(store.getActiveModal()?.kind, 'hub-changelog')
   })
 })
 

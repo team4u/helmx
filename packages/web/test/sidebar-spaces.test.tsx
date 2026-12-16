@@ -6,7 +6,7 @@ import { act } from 'react'
 import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { SIDEBAR_GROUP_BY_STORAGE_KEY, SIDEBAR_RECENT_QUIET_LIMIT } from '../src/overview/overview-model.js'
-import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -238,7 +238,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
   assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0)
 })
 
-test('Sidebar Rail 偏好设置、快捷键面板、CommandPaletteModal/ScreenHost 双语与分组切换', async () => {
+test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、CommandPaletteModal/ScreenHost 双语与分组切换', async () => {
   const prefCalls: string[] = []
   const store = makeTestStore({
     conversations: [conv({ id: 1, title: '个人助理' }), conv({ id: 40, title: '重构方案', profileId: 'coder' })],
@@ -249,26 +249,47 @@ test('Sidebar Rail 偏好设置、快捷键面板、CommandPaletteModal/ScreenHo
   stubStoreActions(store, { setLocalePreference: (p) => { prefCalls.push(p); realSet(p) } })
   await render(store, e(LiveSidebar))
 
-  const trigger = document.body.querySelector<HTMLButtonElement>('.activity-rail-footer button.sidebar-appearance-toggle')!
-  assert.ok(trigger.getAttribute('aria-label') === 'Preferences' && trigger.getAttribute('title') === null)
-  await act(async () => trigger.focus())
-  assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'Preferences (Standard · Default text)')
-  await act(async () => trigger.blur())
-  await actClick(trigger); await flushMicrotasks()
+  // 轨道底部只剩一个「更多工具」触发器：不再并排偏好 / 快捷键 / 版本三个重复按钮，菜单项打开时才渲染。
+  const footer = document.body.querySelector<HTMLElement>('.activity-rail-footer')!
+  const moreBtn = footer.querySelector<HTMLButtonElement>('[data-testid="rail-more-toggle"]')!
+  assert.equal(footer.querySelectorAll('button').length, 1)
+  assert.ok(moreBtn.getAttribute('aria-label') === 'More tools' && document.body.querySelector('.rail-tools-menu') === null)
+  await act(async () => moreBtn.focus())
+  assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'More tools')
+  await act(async () => moreBtn.blur())
+  const railItem = (text: string): HTMLElement =>
+    [...document.body.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes(text))!
+
+  await openPointerDropdown(moreBtn)
+  await waitForCondition(() => document.body.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+  assert.deepEqual([...document.body.querySelectorAll('.rail-tools-menu [role="menuitem"]')].map((el) => el.textContent?.replace(/Ctrl\+\/$|⌘\/$/, '').trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
+  assert.match(document.querySelector('.rail-tools-menu kbd')?.textContent ?? '', /^(Ctrl\+|⌘)\/$/)
+  assert.ok(document.body.querySelector('.appearance-preferences-popover') === null)
+  await actClick(railItem('Preferences')); await flushMicrotasks()
+  await waitForCondition(() => document.body.querySelector('.appearance-preferences-popover') !== null && document.body.querySelector('.rail-tools-menu') === null)
   const zhTab = [...document.body.querySelectorAll<HTMLElement>('.appearance-preferences-popover [role="tab"]')].find((el) => el.textContent?.trim() === '简体中文')!
   await act(async () => {
-    zhTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
-    zhTab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
+    zhTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    zhTab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }))
     zhTab.click()
   })
   await flushMicrotasks()
   assert.deepEqual(prefCalls, ['zh-CN'])
-  assert.equal(document.body.querySelector('.activity-rail-footer button.sidebar-appearance-toggle')?.getAttribute('aria-label'), '偏好设置')
+  assert.equal(document.body.querySelector('.activity-rail-footer [data-testid="rail-more-toggle"]')?.getAttribute('aria-label'), '更多工具')
+  await actKey(document.body.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
+  await waitForCondition(() => document.body.querySelector('.appearance-preferences-popover') === null && document.activeElement === moreBtn)
 
-  const shortcutsBtn = document.body.querySelector<HTMLButtonElement>('.activity-rail-footer button.sidebar-shortcuts-toggle')!
-  assert.match(shortcutsBtn.getAttribute('aria-label') ?? '', /^全部快捷键 \(/)
-  await actClick(shortcutsBtn); await flushMicrotasks()
+  await openPointerDropdown(moreBtn)
+  await waitForCondition(() => document.body.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+  assert.deepEqual([...document.body.querySelectorAll('.rail-tools-menu [role="menuitem"]')].map((el) => el.textContent?.replace(/^全部快捷键.*$/, 'All shortcuts').trim()), ['All shortcuts', '偏好设置', '版本与更新'])
+  await actClick(railItem('全部快捷键')); await flushMicrotasks()
   assert.equal(store.getActiveModal()?.kind, 'shortcuts')
+  await act(async () => store.actions.setActiveModal(null))
+
+  await openPointerDropdown(moreBtn)
+  await waitForCondition(() => document.body.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+  await actClick(railItem('版本与更新')); await flushMicrotasks()
+  assert.equal(store.getActiveModal()?.kind, 'hub-changelog')
   await act(async () => store.actions.setActiveModal(null))
   assert.ok(document.body.querySelector('.sidebar-overview-open-btn') === null && document.body.querySelector('.sidebar-context-title')?.textContent === '会话' && document.body.querySelector('.sidebar-group-by-label')?.textContent === '按状态')
 

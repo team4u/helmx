@@ -74,7 +74,7 @@ export function MobileBottomNav({
 
   const [menu, setMenu] = useState<'apps' | 'settings' | 'preferences' | null>(null)
   const settingsRef = useRef<HTMLButtonElement>(null)
-  const pendingAction = useRef<'preferences' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
+  const pendingAction = useRef<'preferences' | 'shortcuts' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
 
   useEffect(() => { onMenuOpenChange?.(menu !== null) }, [menu, onMenuOpenChange])
   useEffect(() => () => onMenuOpenChange?.(false), [onMenuOpenChange])
@@ -222,6 +222,7 @@ export function MobileBottomNav({
             <DropdownMenuItem icon="sliders" onSelect={() => { pendingAction.current = 'preferences' }}>{t('shell.mobileNav.preferences')}</DropdownMenuItem>
             <DropdownMenuItem icon="maximize-2" onSelect={() => { pendingAction.current = 'focus' }}>{t('shell.focusMode.enter')}</DropdownMenuItem>
             <DropdownMenuItem icon="search" onSelect={() => { pendingAction.current = 'command-palette' }}>{t('shell.globalSearch')}</DropdownMenuItem>
+            <DropdownMenuItem icon="keyboard" onSelect={() => { pendingAction.current = 'shortcuts' }}>{t('shell.sidebar.openShortcuts')}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem icon="file-text" onSelect={() => { pendingAction.current = 'hub-changelog' }}>{t('shell.hubChangelog.entry')}</DropdownMenuItem>
           </DropdownMenuContent>

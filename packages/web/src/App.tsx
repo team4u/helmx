@@ -520,6 +520,7 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
           onCloseAutoFocus={handleMobileDrawerCloseAutoFocus}
           onContainerTabKeyDown={handleMobileDrawerContainerTab}
           onResizingChange={setResizingSidebar}
+          mobileBottomNavVisible={showMobileBottomNav}
         />
         <main ref={mainStageRef} id="helmx-main" tabIndex={-1} className="helmx-main-stage" aria-hidden={isMobileDrawerOpen || undefined} inert={isMobileDrawerOpen || undefined}>
           <ConnectionBanner connectionBannerDelayMs={connectionBannerDelayMs} />

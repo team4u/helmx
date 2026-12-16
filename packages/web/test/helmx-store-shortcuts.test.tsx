@@ -613,11 +613,16 @@ describe('helmx-store-shortcuts', () => {
 
     // Standby sidebar toggle + refocus without wiping draft + without builtin:plan omits Ctrl+.
     const planUi: PluginUiContribution[] = [{ pluginId: 'builtin:plan', surface: 'commandPalette', spec: { id: 'toggle-plan-mode', title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' }, shortcut: 'Ctrl+.', actionId: 'toggle', scope: {} } }]
-    const readyStandby = () => harness.getHost()?.querySelector('button.sidebar-shortcuts-toggle') !== null && harness.getSendEvent() !== undefined
+    const readyStandby = () => harness.getHost()?.querySelector('[data-testid="rail-more-toggle"]') !== null && harness.getSendEvent() !== undefined
+    const openShortcutsFromRail = async (): Promise<void> => {
+      await act(async () => harness.getHost()!.querySelector<HTMLButtonElement>('[data-testid="rail-more-toggle"]')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
+      await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+      await actClick([...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes('All shortcuts'))!)
+    }
     harness.unmountOnly()
     await harness.mountApp('#/a/assistant', readyStandby, { ui: planUi })
     const host = harness.getHost()!
-    await actClick(host.querySelector<HTMLButtonElement>('button.sidebar-shortcuts-toggle')!)
+    await openShortcutsFromRail()
     await waitForCondition(() => (document.querySelector('.shortcuts-modal')?.textContent ?? '').includes('Toggle Plan mode'))
     assert.ok((document.querySelector('.shortcuts-modal')?.textContent ?? '').includes('Ctrl+.'))
     dispatchWindowKey(modInit('/'))
@@ -632,7 +637,7 @@ describe('helmx-store-shortcuts', () => {
 
     harness.unmountOnly()
     await harness.mountApp('#/a/assistant', readyStandby, { ui: [] })
-    await actClick(harness.getHost()!.querySelector<HTMLButtonElement>('button.sidebar-shortcuts-toggle')!)
+    await openShortcutsFromRail()
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
     const textNoPlan = document.querySelector<HTMLElement>('.shortcuts-modal')!.textContent ?? ''
     assert.ok(textNoPlan.includes('Keyboard shortcuts') && !textNoPlan.includes('Ctrl+.') && !textNoPlan.includes('Toggle Plan mode'))
