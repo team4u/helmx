@@ -283,7 +283,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     validateOrThrow(subTool.presentationMetaSchema, bg.presentationMeta, 'subagent.bg.presentationMeta')
     assert.ok(bg.presentationMeta['background'] === true && bg.presentationMeta['runId'] === 'wf_sub_1' && !('result' in bg.presentationMeta))
     const bgText = bg.output.map((b) => b.text ?? '').join('\n')
-    assert.ok(bgText.includes('Started, not completed') && bgText.includes('Do not poll') && JSON.parse(bg.output[0]!.text!)['background'] === true)
+    assert.ok(bgText.includes('Started, not completed') && bgText.includes('End your turn now') && JSON.parse(bg.output[0]!.text!)['background'] === true)
     assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed') || JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false)
 
     syncOutcome = { ok: false, error: largeResult }
@@ -322,7 +322,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     assert.deepEqual({ bg: bg.structuredOutput['background'], sum: bg.structuredOutput['summary'], meta: bg.presentationMeta }, { bg: true, sum: currentRun, meta: { ok: true, background: true, runId: 'wf_big_1', status: 'running', label: '全量验收编排' } })
     validateOrThrow(wfTool.presentationMetaSchema, bg.presentationMeta, 'workflow.bg.presentationMeta')
     const bgText = bg.output.map((b) => b.text ?? '').join('\n')
-    assert.ok(bgText.includes('Started, not completed') && bgText.includes('Do not poll') && JSON.parse(bg.output[0]!.text!)['background'] === true)
+    assert.ok(bgText.includes('Started, not completed') && bgText.includes('End your turn now') && JSON.parse(bg.output[0]!.text!)['background'] === true)
     assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed') || JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false)
 
     const replayRun = { ...hugeRun, id: 'wf_done_1', status: 'completed' as const }
@@ -364,6 +364,11 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     for (const [g, j] of [[subG, jSub], [wfG, jWf]] as const) {
       assert.equal(j.includes('Never pass background: true') || j.includes('Omit by default'), false)
       assert.ok(g.some((x) => x.startsWith('Background non-blocking is a delegation reason only in human conversations')))
+    }
+    for (const name of ['subagent', 'SubagentWorkflow']) {
+      const desc = tools.get(name)!.description
+      assert.ok(desc.includes('started handle, not a completed result: end your turn instead of waiting') && desc.includes('the harness wakes this conversation with the result as a new turn'), `${name} 描述须点明结束回合与宿主唤醒机制`)
+      assert.equal(/wait for/i.test(desc), false, `${name} 描述不得再用「wait for」把模型引向等待原语`)
     }
 
     const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-dispatch-projection-', extraPlugins: [createWorktreePlugin(), createSwarmPlugin()], autoStart: true })

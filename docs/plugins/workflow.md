@@ -54,6 +54,7 @@ helmx workflows resume-failed --standalone
   - 每次必须且仅提供四选一互斥脚本来源：`script`（内联）、`scriptPath`（按会话节点与 `cwd` 经 EnvFabric 跨节点读取，远端离线报 `409 node_offline` 绝不回退本机磁盘）、`name`（已保存工作流）或 `skill`（`{ skillId, path }`，经宿主 Skill 端口按 `Profile.skills` 白名单、插件启停与 `Hub > ~/.agents/skills > node/workspace` 优先级直接读取，Agent 无需复读脚本源码），或仅传 `resumeFromRunId` 续跑；可选 `label` 与 JSON `args`（按脚本 `meta.inputSchema` 校验）。从 `skill` 启动的 run 展示名优先取 `meta.name` 其次 `skillId/path`，并将源码快照落入 `RunDetail` 与 `skillSource` 元信息以完整支持断点续跑与重启恢复。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
 - **后台策略与汇报投递（`deliverAgentReport`）**：
   - 默认策略严格按**当前会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（普通忙态用 `whenBusy: 'steer'`；若父会话在 `working` 且持有临时切模 `runtimeModelOverride: true`，改用 `whenBusy: 'followUp'` 排队送达以免打断临时模型回合；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
+  - **派工后结束回合而非等待**：后台句柄附带的 model-facing 提示、`subagent` / `SubagentWorkflow` 工具描述与 `background` 参数描述共用 `packages/plugins/src/dispatch-guidelines.ts` 的 `BACKGROUND_STARTED_INSTRUCTION` / `BACKGROUND_SETTLEMENT_RULE` 单一表述——告知用户已派工、做完不依赖该结果的独立工作后**直接结束回合**，结算时宿主以新回合唤醒本会话；明确禁止 `sleep`、`fs.watch` 盯分支、轮询 `builtin:workflow.*` 状态或 `resume` 来等待（阻塞等待还会把本该在工具边界插入的汇报一并推迟）。
   - 同步 `subagent` 直走内核 `ctx.host.spawnAgent` 按 `(parentConversationId, parentToolCallId)` 幂等重连，不写 `WorkflowRun` 磁盘账本；后台 `subagent` 与 `SubagentWorkflow` 均由账本持久化跟踪。
 - **`workflow_steer`（动态在途纠偏）**：
   - 通过 `steer` 动作的 `exposeAsTool` 仅在当前任务树存在运行中的 `kind: 'subagent'` 原生后台子代理时暴露给模型（DSL 多节点工作流及外部运行时执行不支持）；

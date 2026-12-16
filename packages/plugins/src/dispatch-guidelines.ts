@@ -14,6 +14,18 @@ export const DIRECT_WORK_GUIDELINE =
 export const BACKGROUND_DELEGATION_GUIDELINE =
   'Background non-blocking is a delegation reason only in human conversations (ownedBy="human"), where a delegated run starts in the background and reports back automatically; automated sessions (ownedBy="helmx") run subagent calls synchronously, so do not delegate to keep the conversation responsive.'
 
-/** 后台成功句柄的 model-facing 提示：返回的是「已启动」而非「已完成」，等待自动汇报，不要轮询。 */
+/**
+ * 后台结算机制的唯一表述（后台启动提示、工具描述与参数描述共用）。
+ * 为什么必须点明「结束回合」：模型在其它编排框架里学到的是「必须留在回合里才能收到结果」，
+ * 只说「等待自动汇报」会让它去找等待原语（sleep、fs.watch 盯分支、轮询状态动作），
+ * 而阻塞等待还会把本该在工具边界插入的汇报一并推迟。
+ */
+export const BACKGROUND_SETTLEMENT_RULE =
+  'when the run settles, the harness wakes this conversation with the result as a new turn, so nothing is lost by ending the turn'
+
+/** 后台成功句柄的 model-facing 提示：返回的是「已启动」而非「已完成」，当前回合应直接结束而不是等待。 */
 export const BACKGROUND_STARTED_INSTRUCTION =
-  'Started, not completed: this run is still executing. Do not poll or call resume; the result will be reported back to this conversation automatically when the run settles.'
+  'Started, not completed: this run keeps executing in the background after your turn ends. ' +
+  'End your turn now — briefly tell the user what was dispatched (finish only independent work that does not need this result first), then stop; ' +
+  `${BACKGROUND_SETTLEMENT_RULE}. ` +
+  'Never sleep, watch files or git refs, loop on status actions, or call resume to wait for it — a blocking wait only delays the report.'

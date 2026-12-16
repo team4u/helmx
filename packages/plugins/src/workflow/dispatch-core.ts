@@ -141,12 +141,12 @@ function resolveSubagentResume(input: {
     }
     if (header.kind !== 'subagent') {
       return header.status === 'running' || header.phase !== 'settled'
-        ? { ok: false, reason: `Workflow run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement` }
+        ? { ok: false, reason: `Workflow run '${header.id}' is still running; do not poll or call resume — end your turn, its result will be delivered to this conversation automatically upon settlement` }
         : { ok: false, reason: `Run '${header.id}' is a DSL workflow run, not a single subagent; use SubagentWorkflow({ resumeFromRunId: "${header.id}" }) to replay from checkpoint` }
     }
     if (header.status === 'running' || header.phase !== 'settled') {
       const steerHint = isHumanOwner && header.execution?.conversationId !== undefined ? '; to send mid-run guidance, use workflow_steer' : ''
-      return { ok: false, reason: `Subagent run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement${steerHint}` }
+      return { ok: false, reason: `Subagent run '${header.id}' is still running; do not poll or call resume — end your turn, its result will be delivered to this conversation automatically upon settlement${steerHint}` }
     }
     const exec = header.execution
     const targetRef = exec?.executionId ?? (exec?.conversationId !== undefined ? String(exec.conversationId) : undefined)
@@ -168,7 +168,7 @@ function resolveSubagentResume(input: {
     const steerHint = isHumanOwner && isNativeActive ? '; to send mid-run guidance, use workflow_steer' : ''
     return {
       ok: false,
-      reason: `Subagent target '${normalizedResume}' is currently executing in active run '${activeMatch.runId}'; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement${steerHint}`,
+      reason: `Subagent target '${normalizedResume}' is currently executing in active run '${activeMatch.runId}'; do not poll or call resume — end your turn, its result will be delivered to this conversation automatically upon settlement${steerHint}`,
     }
   }
 
@@ -229,7 +229,7 @@ export const workflowPresentationMetaSchema = s.object({
 })
 
 const BACKGROUND_PARAM_DESC =
-  'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries'
+  'Omit by default (human conversations auto-run in background: end your turn after dispatch, the harness wakes this conversation with the result on settlement; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries'
 
 export const subagentInputSchema = s.object({
   prompt: s.string({ description: 'Task instructions' }),
@@ -267,7 +267,7 @@ export const subagentInputSchema = s.object({
   resume: s.optional(
     s.string({
       description:
-        'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (do not resume a running subagent; wait for automatic steer report, use workflow_steer for guidance, or use workflow_switch_model to change its model live/restart)',
+        'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (never resume a running subagent: end your turn and let the settlement report wake this conversation; use workflow_steer for mid-run guidance, or workflow_switch_model to change its model live/restart)',
     }),
   ),
   model: s.optional(
