@@ -26,7 +26,7 @@ export interface StandaloneHandoffInput {
   args?: string
   draft?: string
   title?: string
-  /** With `draft`: the `(nodeId, cwd)` the draft was prepared for; a changed target is refused instead of re-sending elsewhere. */
+  /** The `(nodeId, cwd)` the caller prepared for (from `handoff_draft`); mandatory with `draft`, and any mismatch is refused. */
   expectedNodeId?: string
   expectedCwd?: string
   model?: string
@@ -446,6 +446,7 @@ export async function loadHandoffMaterialEntries(
 
 /** Render selected evidence units (chronological, with omission gaps) as citable `conversation:<id>#<entryId>` items for the model. */
 export function formatHandoffEvidence(selection: ConversationEvidenceSelection, conversationId: number): string {
+  const ref = (entryId: number | undefined): string => (entryId !== undefined ? `conversation:${conversationId}#${entryId}` : '(no entry reference)')
   const lines: string[] = []
   let gapIdx = 0
   const flushGapsBefore = (unitIndex: number): void => {
@@ -456,16 +457,43 @@ export function formatHandoffEvidence(selection: ConversationEvidenceSelection, 
   }
   for (const unit of selection.units) {
     flushGapsBefore(unit.index)
-    const ref = unit.entryId !== undefined ? `conversation:${conversationId}#${unit.entryId}` : '(no entry reference)'
-    if (unit.role === 'tool') lines.push(`[${ref} tool${unit.isError ? ' error' : ''}${unit.pending ? ' pending' : ''}]\n${unit.text}`)
-    else if (unit.failed) lines.push(`[${ref} assistant] ${unit.text}`)
-    else lines.push(`[${ref} ${unit.role}]\n${unit.text}`)
+    if (unit.role === 'tool') {
+      // A merged tool unit is anchored on its result entry; the call entry stays citable as the association anchor.
+      const call = unit.callEntryId !== undefined && unit.callEntryId !== unit.entryId ? `; call ${ref(unit.callEntryId)}` : ''
+      lines.push(`[${ref(unit.entryId)} tool${unit.isError ? ' error' : ''}${unit.pending ? ' pending' : ''}${call}]\n${unit.text}`)
+    } else if (unit.failed) lines.push(`[${ref(unit.entryId)} assistant] ${unit.text}`)
+    else lines.push(`[${ref(unit.entryId)} ${unit.role}]\n${unit.text}`)
   }
   while (gapIdx < selection.gaps.length) {
     lines.push(`[... ${selection.gaps[gapIdx]!.count} message(s) omitted from this evidence ...]`)
     gapIdx += 1
   }
   return lines.join('\n\n')
+}
+
+/**
+ * Select evidence until this module's (longer) citable rendering fits the material budget. The selector accounts its
+ * own canonical headers only, so dense short conversations are re-selected with a shrunk budget instead of letting the
+ * rendered prompt (or its gap markers) squeeze out the tail corrections the selector keeps on purpose.
+ */
+export function selectBoundedHandoffEvidence(
+  entries: ReadonlyArray<ConversationEntry>,
+  redact: (text: string) => string,
+  conversationId: number,
+): { selection: ConversationEvidenceSelection; rendered: string } {
+  let budget = PLAN_HANDOFF_MATERIAL_MAX_BYTES
+  let selection: ConversationEvidenceSelection = selectConversationEvidence({ entries, redact, maxChars: budget })
+  let rendered = ''
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    selection = selectConversationEvidence({
+      entries, redact, includeToolEvidence: true, maxChars: budget, measure: (text) => Buffer.byteLength(text, 'utf8'),
+    })
+    rendered = formatHandoffEvidence(selection, conversationId)
+    const size = Buffer.byteLength(rendered, 'utf8')
+    if (size <= PLAN_HANDOFF_MATERIAL_MAX_BYTES) return { selection, rendered }
+    budget = Math.max(200, Math.floor((budget * PLAN_HANDOFF_MATERIAL_MAX_BYTES) / size) - 512)
+  }
+  return { selection, rendered }
 }
 
 export const HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT = [
@@ -567,10 +595,7 @@ export async function distillGoalHandoff(params: {
   const redact = (text: string) => ctx.host.redact(text)
   const conversationId = sourceConv.id
   const { entries, hasOlderHistory } = await loadHandoffMaterialEntries(ctx, conversationId)
-  const selection = selectConversationEvidence({
-    entries, redact, includeToolEvidence: true,
-    maxChars: PLAN_HANDOFF_MATERIAL_MAX_BYTES, measure: (text) => Buffer.byteLength(text, 'utf8'),
-  })
+  const { selection, rendered } = selectBoundedHandoffEvidence(entries, redact, conversationId)
   if (selection.units.length === 0) {
     throw new HelmxError(
       'validation_error',
@@ -582,6 +607,7 @@ export async function distillGoalHandoff(params: {
   const citableEntryIds = new Set<number>()
   const sources: PlanHandoffSource[] = []
   for (const unit of selection.units) {
+    if (unit.callEntryId !== undefined) citableEntryIds.add(unit.callEntryId)
     if (unit.entryId === undefined || citableEntryIds.has(unit.entryId)) continue
     citableEntryIds.add(unit.entryId)
     sources.push({ entryId: unit.entryId, role: unit.role })
@@ -607,7 +633,7 @@ export async function distillGoalHandoff(params: {
       goal,
       `Source conversation: conversation:${conversationId} (profile: ${redact(sourceConv.profileId)}). Evidence is chronological (oldest first); each item starts with its source reference.`,
       ...(sourcePlan ? [formatHandoffPlanEvidence(sourcePlan, conversationId, redact)] : []),
-      formatHandoffEvidence(selection, conversationId),
+      rendered,
       ...(evidenceNotes.length > 0 ? ['Evidence notes:', ...evidenceNotes.map((note) => `- ${note}`)] : []),
     ].join('\n\n'),
     maxTokens: PLAN_HANDOFF_DISTILL_MAX_TOKENS,
@@ -733,27 +759,37 @@ export function validateConfirmedHandoffDraft(rawDraft: string, redact: (text: s
   return safe
 }
 
-/** A confirmed draft may only be sent to the exact `(nodeId, cwd)` it was prepared for. */
-export function assertConfirmedDraftTarget(
+/**
+ * A handoff may only land on the exact `(nodeId, cwd)` its caller prepared for: anchors are mandatory for a confirmed
+ * draft and, whenever given, must still match the freshly resolved target (a profile whose node/cwd was edited in the
+ * meantime gets an explicit `409` instead of silently receiving content prepared for another environment).
+ */
+export function assertHandoffTargetAnchor(
   input: Pick<StandaloneHandoffInput, 'draft' | 'expectedNodeId' | 'expectedCwd'>,
   resolved: ResolvedHandoffTarget,
 ): void {
-  if (input.draft === undefined) return
   const expectedNodeId = trimmedOpt(input.expectedNodeId)
   const expectedCwd = trimmedOpt(input.expectedCwd)
+  if (input.draft === undefined && expectedNodeId === undefined && expectedCwd === undefined) return
   if (expectedNodeId === undefined || expectedCwd === undefined) {
     throw new HelmxError(
       'validation_error',
-      'Submitting a confirmed handoff draft requires expectedNodeId and expectedCwd from handoff_draft',
+      input.draft === undefined
+        ? 'expectedNodeId and expectedCwd must be given together'
+        : 'Submitting a confirmed handoff draft requires expectedNodeId and expectedCwd from handoff_draft',
       400,
     )
   }
   if (resolved.nodeId !== expectedNodeId || resolved.cwd !== expectedCwd) {
     throw new HelmxError(
       'handoff_target_changed',
-      `Handoff target for profile '${resolved.profile.id}' changed since the draft was prepared (expected ${expectedNodeId}:${expectedCwd}, now ${resolved.nodeId}:${resolved.cwd}); regenerate the draft before sending`,
+      `Handoff target for profile '${resolved.profile.id}' changed since it was prepared (expected ${expectedNodeId}:${expectedCwd}, now ${resolved.nodeId}:${resolved.cwd}); regenerate the draft before sending`,
       409,
-      { profileId: resolved.profile.id, expectedNodeId, expectedCwd, nodeId: resolved.nodeId, cwd: resolved.cwd },
+      {
+        profileId: resolved.profile.id,
+        expected: { nodeId: expectedNodeId, cwd: expectedCwd },
+        actual: { nodeId: resolved.nodeId, cwd: resolved.cwd },
+      },
     )
   }
 }
@@ -781,7 +817,7 @@ export async function executeStandaloneHandoff(params: {
 }): Promise<PlanHandoffResult> {
   const { ctx, state, sourceConversationId, input, enforceSourceCwdScope, signal } = params
   const request = await resolveHandoffRequest({ ctx, state, sourceConversationId, input, enforceSourceCwdScope })
-  assertConfirmedDraftTarget(input, request.resolved)
+  assertHandoffTargetAnchor(input, request.resolved)
   const redact = (text: string) => ctx.host.redact(text)
   const title = resolveHandoffTitle(input.title, request.goal, sourceConversationId, redact)
   // Any distillation happens before the target conversation exists, so a failed model never leaves an empty conversation behind.

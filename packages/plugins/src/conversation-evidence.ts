@@ -5,12 +5,13 @@
  * `ConversationEntry` into redacted, locatable evidence units under a budget, so every distiller sees the
  * same honest slice of the post-`/clear` history:
  * - cuts at the latest `pi.reset`, drops turns hidden by in-place overwrite (`helmx.rewind`) and `pi.system`;
- * - never emits thinking blocks or full tool logs (tool call + result merged by `toolCallId`, clipped head+tail);
+ * - never emits thinking blocks or full tool logs (tool call + result merged by `toolCallId`, clipped head+tail,
+ *   rendered where the result appears so entry anchors stay chronological);
  * - keeps the head (early constraints) and the tail (late corrections/reversals win over earlier claims) before
  *   spending the remaining budget on the middle, and only then on tool evidence (tail first);
  * - flags a pending/failed tail so an unanswered question is never distilled as a conclusion.
  */
-import type { ConversationEntry } from '@helmx/protocol'
+import { redactJsonValue, type ConversationEntry } from '@helmx/protocol'
 
 export type ConversationEvidenceRole = 'user' | 'assistant' | 'tool'
 
@@ -19,18 +20,21 @@ export interface ConversationEvidenceUnit {
   index: number
   /** 1-based user-turn ordinal the unit belongs to. */
   turn: number
+  /** Anchor entry: the result entry for a merged tool unit, otherwise the entry the text came from. */
   entryId?: number
+  /** Entry that issued the tool call (merged units only). */
+  callEntryId?: number
   role: ConversationEvidenceRole
   text: string
   toolName?: string
   isError?: boolean
   truncated?: boolean
+  /** Tool output the kernel had already truncated; the full result had this many characters. */
+  sourceChars?: number
   /** Tool call whose result has not arrived (turn still running or blocked on an ask). */
   pending?: boolean
   /** Assistant message that ended with `error` / `aborted`; `text` is a placeholder, never a reply. */
   failed?: boolean
-  /** Tool output the kernel had already truncated; the full result had this many characters. */
-  sourceChars?: number
 }
 
 /** `count` units right before `beforeIndex` are not in the selection (`beforeIndex === totalUnits` for a trailing gap). */
@@ -46,7 +50,7 @@ export interface ConversationEvidenceSelection {
   gaps: ConversationEvidenceGap[]
   totalUnits: number
   omittedUnits: number
-  /** Measured size of the selected units including one separator per unit. */
+  /** Measured size of the selected units as rendered (canonical header + text + separators). */
   chars: number
   /** `pi.compaction` boundaries inside the post-reset window (earlier context was summarized there). */
   compactions: number
@@ -58,7 +62,7 @@ export interface SelectConversationEvidenceOptions {
   /** Chronological (oldest → newest) visible entries; pre-reset, rewound and `pi.system` entries are dropped here. */
   entries: ReadonlyArray<ConversationEntry>
   redact: (text: string) => string
-  /** Total budget for selected unit texts (default 48_000). */
+  /** Total budget for the rendered selection: canonical headers + texts + separators (default 48_000). */
   maxChars?: number
   /** Keep only the most recent N user turns (default: all). */
   maxTurns?: number
@@ -76,7 +80,6 @@ export const CONVERSATION_EVIDENCE_MEASURE_CHARS = (text: string): number => tex
 const DEFAULT_UNIT_MAX_CHARS = 4_000
 const DEFAULT_TOOL_UNIT_MAX_CHARS = 600
 const TOOL_ARGS_MAX_CHARS = 240
-const UNIT_SEPARATOR_COST = 2
 const MIN_BUDGET = 200
 const HEAD_SHARE = 0.25
 const TAIL_SHARE = 0.4
@@ -149,12 +152,25 @@ function toolResultMessageText(msg: Record<string, unknown>): { text: string; ke
   return { text, ...(kernelTotalChars !== undefined ? { kernelTotalChars } : {}) }
 }
 
+/** Redact argument values and keys *before* JSON serialization: escaping quotes/backslashes first would defeat exact-match redaction. */
 function stringifyToolArgs(args: unknown, redact: (text: string) => string): string {
+  if (args === undefined || args === null) return ''
+  let safe: unknown
+  try { safe = typeof args === 'string' ? redact(args) : redactJsonValue(args, redact) } catch { return '' }
   let json: string | undefined
-  try { json = typeof args === 'string' ? args : JSON.stringify(args) } catch { json = undefined }
+  try { json = JSON.stringify(safe) } catch { json = undefined }
   if (json === undefined || json === '{}' || json === '') return ''
-  const safe = redact(json)
-  return safe.length > TOOL_ARGS_MAX_CHARS ? `${safe.slice(0, TOOL_ARGS_MAX_CHARS)}…` : safe
+  return json.length > TOOL_ARGS_MAX_CHARS ? `${json.slice(0, TOOL_ARGS_MAX_CHARS)}…` : json
+}
+
+const safeName = (raw: unknown, redact: (text: string) => string): string => (typeof raw === 'string' && raw !== '' ? redact(raw) : '(unknown tool)')
+
+/** Canonical one-line header every consumer renders (and the budget accounts for) so `entry` anchors stay locatable. */
+export function formatEvidenceUnitHeader(u: Pick<ConversationEvidenceUnit, 'turn' | 'role' | 'toolName' | 'isError' | 'pending' | 'truncated' | 'failed' | 'entryId'>): string {
+  const label = u.role === 'tool'
+    ? `Tool ${u.toolName ?? '(unknown)'}${u.pending === true ? ' (no result yet)' : u.isError === true ? ' (error)' : ' (ok)'}${u.truncated === true ? ' [truncated]' : ''}`
+    : u.role === 'user' ? 'User' : u.failed === true ? 'Assistant (failed turn)' : 'Assistant'
+  return `[Turn ${u.turn} - ${label}${u.entryId !== undefined ? ` | entry ${u.entryId}` : ''}]`
 }
 
 /** `pi.reset` cut + `helmx.rewind` intervals → chronological units (thinking, system and marker entries never produce units). */
@@ -185,18 +201,18 @@ function extractEvidenceUnits(options: {
   const openToolCalls = new Map<string, ConversationEvidenceUnit>()
   let turn = 0
   let compactions = 0
-  /** Set when the latest assistant message ended on a tool call (turn not finished); cleared by any later unit. */
-  let trailingIncomplete: { toolName: string } | undefined
+  /** Calls of the current user turn that have not returned yet (callId → toolName); a new user turn starts a new tail. */
+  const unansweredCalls = new Map<string, string>()
   const add = (unit: Omit<ConversationEvidenceUnit, 'index'>): ConversationEvidenceUnit => {
     const u = { index: units.length, ...unit }
     units.push(u)
-    trailingIncomplete = undefined
     return u
   }
   const turnOf = (): number => Math.max(1, turn)
 
   const addUser = (entryId: number | undefined, text: string): void => {
     turn += 1
+    unansweredCalls.clear()
     add({ turn, ...(entryId !== undefined ? { entryId } : {}), role: 'user', ...clippedUnit(text, unitCap, measure, 0.7) })
   }
   const addSteer = (entryId: number | undefined, text: string): void => {
@@ -204,29 +220,34 @@ function extractEvidenceUnits(options: {
   }
   const addToolResult = (entryId: number | undefined, msg: Record<string, unknown>): void => {
     const callId = typeof msg['toolCallId'] === 'string' && msg['toolCallId'] !== '' ? msg['toolCallId'] : undefined
-    const name = typeof msg['toolName'] === 'string' && msg['toolName'] !== '' ? msg['toolName'] : undefined
+    const name = typeof msg['toolName'] === 'string' && msg['toolName'] !== '' ? redact(msg['toolName']) : undefined
     const isError = msg['isError'] === true
     const source = toolResultMessageText(msg)
     const sourceChars = typeof msg['totalChars'] === 'number' && Number.isFinite(msg['totalChars']) ? msg['totalChars'] : source.kernelTotalChars
     const outcome = collapseToolWhitespace(redact(source.text)) || '(empty output)'
     const prefix = isError ? 'ERROR: ' : ''
     const truncatedFlag = (clipped: boolean) => (clipped || msg['truncated'] === true || sourceChars !== undefined) ? { truncated: true as const } : {}
+    const extra = { ...(sourceChars !== undefined ? { sourceChars } : {}) }
     const open = callId !== undefined ? openToolCalls.get(callId) : undefined
     if (open !== undefined && callId !== undefined) {
       const r = clipMeasured(outcome, Math.max(80, toolCap - measure(open.text) - measure(prefix) - 3), measure, 0.6)
       open.text = `${open.text}\n→ ${prefix}${r.text}`
+      // The merged unit is rendered where its result appears: entry anchors stay chronological even when
+      // parallel results come back out of order; the call association is kept on `callEntryId`.
+      units.splice(units.indexOf(open), 1)
+      units.push(open)
+      open.entryId = entryId ?? open.entryId
       if (isError) open.isError = true
-      Object.assign(open, truncatedFlag(r.truncated), sourceChars !== undefined ? { sourceChars } : {})
+      Object.assign(open, truncatedFlag(r.truncated), extra)
       delete open.pending
       openToolCalls.delete(callId)
-      trailingIncomplete = undefined
       return
     }
     const label = name ?? '(unknown tool)'
     const r = clipMeasured(outcome, Math.max(80, toolCap - measure(label) - measure(prefix) - 3), measure, 0.6)
     add({
       turn: turnOf(), ...(entryId !== undefined ? { entryId } : {}), role: 'tool', ...(name !== undefined ? { toolName: name } : {}),
-      ...(isError ? { isError: true } : {}), ...truncatedFlag(r.truncated), ...(sourceChars !== undefined ? { sourceChars } : {}),
+      ...(isError ? { isError: true } : {}), ...truncatedFlag(r.truncated), ...extra,
       text: `${label} → ${prefix}${r.text}`,
     })
   }
@@ -257,8 +278,8 @@ function extractEvidenceUnits(options: {
         continue
       }
       if (role === 'toolResult' || role === 'tool') {
+        if (typeof msg['toolCallId'] === 'string') unansweredCalls.delete(msg['toolCallId'])
         if (includeToolEvidence) addToolResult(entryId, msg)
-        else trailingIncomplete = undefined // the awaited call did return; only an unanswered call is pending
         continue
       }
       if (role !== 'assistant') continue
@@ -279,18 +300,32 @@ function extractEvidenceUnits(options: {
         if (!isObj(block)) continue
         if (block['type'] === 'text' && typeof block['text'] === 'string') { if (block['text'] !== '') chunks.push(block['text']); continue }
         if (block['type'] !== 'toolCall') continue // thinking blocks never become evidence
-        const name = typeof block['name'] === 'string' && block['name'] !== '' ? block['name'] : '(unknown tool)'
-        if (!includeToolEvidence) { trailingIncomplete = { toolName: name }; continue }
-        flush()
+        const name = safeName(block['name'], redact)
         const callId = typeof block['id'] === 'string' && block['id'] !== '' ? block['id'] : typeof block['callId'] === 'string' ? block['callId'] : undefined
+        if (callId !== undefined) unansweredCalls.set(callId, name)
+        if (!includeToolEvidence) continue
+        flush()
         const args = stringifyToolArgs(block['arguments'], redact)
-        const unit = add({ turn: turnOf(), ...(entryId !== undefined ? { entryId } : {}), role: 'tool', toolName: name, pending: true, text: args !== '' ? `${name} ${args}` : name })
+        const unit = add({
+          turn: turnOf(), ...(entryId !== undefined ? { entryId, callEntryId: entryId } : {}), role: 'tool', toolName: name, pending: true,
+          text: args !== '' ? `${name} ${args}` : name,
+        })
         if (callId !== undefined) openToolCalls.set(callId, unit)
       }
       flush()
     }
   }
-  return { units, compactions, ...(trailingIncomplete !== undefined ? { pending: { kind: 'pending_tool_call' as const, toolName: trailingIncomplete.toolName } } : {}) }
+  units.forEach((u, i) => { u.index = i })
+
+  // Pending state lives in the final turn: every unanswered call counts (parallel calls, with or without tool
+  // evidence), then a user input that never got a real reply (failed placeholders are not replies).
+  const unanswered = [...unansweredCalls.values()].at(-1)
+  if (unanswered !== undefined) return { units, compactions, pending: { kind: 'pending_tool_call', toolName: unanswered } }
+  let lastUser = -1
+  for (let i = units.length - 1; i >= 0; i -= 1) if (units[i]!.role === 'user') { lastUser = i; break }
+  const tail = units.slice(lastUser + 1)
+  if (lastUser !== -1 && !tail.some((u) => u.role === 'assistant' && u.failed !== true)) return { units, compactions, pending: { kind: 'unanswered_input' } }
+  return { units, compactions }
 }
 
 /** Head (early constraints) + tail (latest state) first, then outward from the middle until `limit` is spent. */
@@ -334,8 +369,9 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
   const unitCap = Math.max(200, Math.min(unitMaxChars, Math.floor(budget / 8)))
   const toolCap = Math.max(120, Math.min(toolUnitMaxChars, Math.floor(budget / 8)))
 
-  const { units, compactions, pending: trailing } = extractEvidenceUnits({ entries, redact, includeToolEvidence, unitCap, toolCap, measure })
-  const cost = (u: ConversationEvidenceUnit): number => measure(u.text) + UNIT_SEPARATOR_COST
+  const { units, compactions, pending: pendingState } = extractEvidenceUnits({ entries, redact, includeToolEvidence, unitCap, toolCap, measure })
+  // The budget is spent on what a consumer actually renders: canonical header + text + separators.
+  const cost = (u: ConversationEvidenceUnit): number => measure(formatEvidenceUnitHeader(u)) + measure(u.text) + 3
   const lastTurn = units.length > 0 ? units[units.length - 1]!.turn : 0
   const inWindow = (u: ConversationEvidenceUnit): boolean => maxTurns === undefined || u.turn > lastTurn - Math.max(1, Math.floor(maxTurns))
   const dialogue = units.filter((u) => u.role !== 'tool' && inWindow(u))
@@ -344,38 +380,27 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
 
   const first = pickWithinBudget(dialogue, budget - toolReserve, cost)
   const selected = first.selected
-  const second = pickWithinBudget(tools, budget - first.used, cost)
-  for (const idx of second.selected) selected.add(idx)
+  for (const idx of pickWithinBudget(tools, budget - first.used, cost).selected) selected.add(idx)
 
   if (selected.size === 0 && units.length > 0) {
     const last = units[units.length - 1]!
-    last.text = clipMeasured(last.text, Math.max(1, budget - UNIT_SEPARATOR_COST), measure, 0.6).text
+    last.text = clipMeasured(last.text, Math.max(1, budget - cost(last) + measure(last.text)), measure, 0.6).text
     selected.add(last.index)
   }
 
   const gaps: ConversationEvidenceGap[] = []
   let expected = 0
   for (const idx of [...selected].sort((a, b) => a - b)) {
-    if (idx > expected) gaps.push({ beforeIndex: expected, count: idx - expected })
+    if (idx > expected) gaps.push({ beforeIndex: idx, count: idx - expected })
     expected = idx + 1
   }
   if (expected < units.length) gaps.push({ beforeIndex: units.length, count: units.length - expected })
-
-  let pending: ConversationEvidencePending | undefined
-  for (let i = units.length - 1; i >= 0 && trailing === undefined; i -= 1) {
-    const u = units[i]!
-    if (u.pending === true) { pending = { kind: 'pending_tool_call', toolName: u.toolName ?? '(unknown tool)' }; break }
-    if (u.failed === true) continue
-    if (u.role === 'user') pending = { kind: 'unanswered_input' }
-    break
-  }
-  pending ??= trailing
 
   return {
     units: units.filter((u) => selected.has(u.index)),
     gaps, totalUnits: units.length, omittedUnits: units.length - selected.size,
     chars: units.filter((u) => selected.has(u.index)).reduce((sum, u) => sum + cost(u), 0),
     compactions,
-    ...(pending !== undefined ? { pending } : {}),
+    ...(pendingState !== undefined ? { pending: pendingState } : {}),
   }
 }

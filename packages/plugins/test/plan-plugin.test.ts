@@ -30,8 +30,8 @@ import {
   type PlanPluginOptions, type PlanSessionView,
 } from '../src/plan.js'
 import {
-  HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT, assertConfirmedDraftTarget, extractHandoffCitations, formatHandoffEvidence,
-  loadHandoffMaterialEntries, resolveHandoffTitle, validateConfirmedHandoffDraft, validateDistilledBriefing,
+  HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT, assertHandoffTargetAnchor, extractHandoffCitations, formatHandoffEvidence,
+  loadHandoffMaterialEntries, resolveHandoffTitle, selectBoundedHandoffEvidence, validateConfirmedHandoffDraft, validateDistilledBriefing,
 } from '../src/plan/handoff.js'
 import { MAX_PLAN_BADGE_ENTRIES, createPlanStateManager, resolveNextPreviousDraft } from '../src/plan/state.js'
 import { selectConversationEvidence } from '../src/conversation-evidence.js'
@@ -840,6 +840,8 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
     // A confirmed draft is bound to the environment it was prepared for.
     [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text' }, 'validation_error', 400],
     [{ conversationId: 2, profileId: 'reviewer', draft: 'confirmed text', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
+    [{ conversationId: 2, profileId: 'reviewer', expectedCwd: '/repo/review' }, 'validation_error', 400],
+    [{ conversationId: 2, profileId: 'reviewer', expectedNodeId: 'local', expectedCwd: '/repo/elsewhere' }, 'handoff_target_changed', 409],
   ] as const) await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', input as Record<string, unknown>), code, status)
   assert.equal(h.createdConversations.length, 0)
   assert.equal(h.completeTextCalls.length, 0)
@@ -978,7 +980,7 @@ test('handoff_draft: goal-driven distillation is citable, bounded, redacted, and
     {
       src: 1, profileId: 'reviewer', profileName: 'Code Reviewer', nodeId: 'local', cwd: '/repo/review', kind: 'goal', goal: 'Verify the cache fix',
       title: 'Handoff: Verify the cache fix',
-      sources: [{ entryId: 1, role: 'user' }, { entryId: 2, role: 'assistant' }, { entryId: 3, role: 'tool' }, { entryId: 5, role: 'user' }, { entryId: 6, role: 'assistant' }],
+      sources: [{ entryId: 1, role: 'user' }, { entryId: 2, role: 'assistant' }, { entryId: 4, role: 'tool' }, { entryId: 5, role: 'user' }, { entryId: 6, role: 'assistant' }],
     },
   )
   assert.ok(res.draft.startsWith('Handoff from conversation:1 (profile: assistant)'))
@@ -994,7 +996,7 @@ test('handoff_draft: goal-driven distillation is citable, bounded, redacted, and
     conversationId: 1, model: undefined, systemPrompt: HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT, maxTokens: 3_000,
   })
   assert.ok(call.text.startsWith('Handoff Goal:\n\nVerify the cache fix'))
-  for (const needle of ['[conversation:1#1 user]', 'Investigate flaky cache test [REDACTED]', '[conversation:1#2 assistant]', 'Decision: add a TTL', '[conversation:1#3 tool]', 'pnpm test:unit', '99 tests passed', '[conversation:1#5 user]', 'Actually drop the TTL', '[conversation:1#6 assistant]']) {
+  for (const needle of ['[conversation:1#1 user]', 'Investigate flaky cache test [REDACTED]', '[conversation:1#2 assistant]', 'Decision: add a TTL', '[conversation:1#4 tool; call conversation:1#3]', 'pnpm test:unit', '99 tests passed', '[conversation:1#5 user]', 'Actually drop the TTL', '[conversation:1#6 assistant]']) {
     assert.ok(call.text.includes(needle), `evidence missing ${needle}`)
   }
   assert.equal(call.text.includes('SECRET_TOKEN'), false)
@@ -1133,13 +1135,36 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.throws(() => validateDistilledBriefing('## Goal\nSee [conversation:1#2]', { conversationId: 1, citableEntryIds: new Set([1]), redact }), /not part of the handoff evidence/)
 
   const target = { profile: { id: 'reviewer', name: 'Reviewer', system: '' }, nodeId: 'local', cwd: '/repo/review' }
-  assert.doesNotThrow(() => assertConfirmedDraftTarget({}, target))
-  assert.throws(() => assertConfirmedDraftTarget({ draft: 'x' }, target), /requires expectedNodeId and expectedCwd/)
-  assert.doesNotThrow(() => assertConfirmedDraftTarget({ draft: 'x', expectedNodeId: 'local', expectedCwd: '/repo/review' }, target))
-  assert.throws(() => assertConfirmedDraftTarget({ draft: 'x', expectedNodeId: 'local', expectedCwd: '/repo/other' }, target), (err: unknown) => err instanceof HelmxError && err.code === 'handoff_target_changed' && err.status === 409)
+  assert.doesNotThrow(() => assertHandoffTargetAnchor({}, target))
+  assert.throws(() => assertHandoffTargetAnchor({ draft: 'x' }, target), /requires expectedNodeId and expectedCwd/)
+  assert.throws(() => assertHandoffTargetAnchor({ expectedNodeId: 'local' }, target), /must be given together/)
+  assert.doesNotThrow(() => assertHandoffTargetAnchor({ draft: 'x', expectedNodeId: 'local', expectedCwd: '/repo/review' }, target))
+  // Anchors given without a draft are honoured too (direct pass-through path re-checks the prepared environment).
+  assert.throws(() => assertHandoffTargetAnchor({ expectedNodeId: 'local', expectedCwd: '/repo/other' }, target), (err: unknown) => err instanceof HelmxError && err.code === 'handoff_target_changed' && err.status === 409)
+  let changedDetails: unknown
+  assert.throws(() => assertHandoffTargetAnchor({ draft: 'x', expectedNodeId: 'local', expectedCwd: '/repo/other' }, target), (err: unknown) => {
+    changedDetails = (err as HelmxError).details
+    return err instanceof HelmxError && err.code === 'handoff_target_changed' && err.status === 409
+  })
+  assert.deepEqual(changedDetails, { profileId: 'reviewer', expected: { nodeId: 'local', cwd: '/repo/other' }, actual: { nodeId: 'local', cwd: '/repo/review' } })
   assert.deepEqual([
     resolveHandoffTitle(undefined, '', 12, redact), resolveHandoffTitle(undefined, 'Fix cache', 12, redact), resolveHandoffTitle('  Custom title  ', 'Fix cache', 12, redact),
   ], ['Handoff from #12', 'Handoff: Fix cache', 'Custom title'])
+
+  // Dense short conversation: the citable rendering (headers + gap markers) is re-selected until it fits, and the tail correction survives
+  const dense: ConversationEntry[] = []
+  for (let i = 0; i < 800; i += 1) {
+    dense.push({ id: String(i * 3 + 1), kind: 'helmx.input', data: { text: `ok ${i}` } })
+    dense.push({ id: String(i * 3 + 2), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `ack ${i}` }] }] })
+    dense.push({ id: String(i * 3 + 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `c${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
+    dense.push({ id: String(i * 3 + 4), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', content: [{ type: 'text', text: 'ok' }] }] })
+  }
+  dense.push({ id: '99901', kind: 'helmx.input', data: { text: 'Correction: drop everything, the final decision is LRU.' } })
+  dense.push({ id: '99902', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Final: LRU.' }] }] })
+  const denseRes = selectBoundedHandoffEvidence(dense, redact, 3)
+  assert.ok(Buffer.byteLength(denseRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
+  assert.ok(denseRes.rendered.includes('[conversation:3#99901 user]\nCorrection: drop everything') && denseRes.rendered.includes('[conversation:3#99902 assistant]'))
+  assert.ok(denseRes.rendered.includes('[... ') && denseRes.selection.omittedUnits > 0)
 
   // Material paging: newest page first, bounded by PLAN_HANDOFF_MATERIAL_MAX_ENTRIES, `hasOlderHistory` only when the start was never reached
   const page = (ids: number[], nextCursor?: string): ConversationDetail => ({ ...makeConversationSummary({ id: 1 }), entries: ids.map((n) => ({ id: String(n), kind: 'helmx.input', data: { text: `m${n}` } })), ...(nextCursor ? { nextCursor } : {}) })
