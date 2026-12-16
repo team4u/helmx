@@ -8,6 +8,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { SIDEBAR_GROUP_BY_STORAGE_KEY, SIDEBAR_RECENT_QUIET_LIMIT } from '../src/overview/overview-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { clickSidebarManageMenuItem, setSidebarBatchMode } from './helpers/overview-harness.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
@@ -270,7 +271,7 @@ test('Sidebar Rail 偏好设置、快捷键面板、CommandPaletteModal/ScreenHo
   await actClick(shortcutsBtn); await flushMicrotasks()
   assert.equal(store.getActiveModal()?.kind, 'shortcuts')
   await act(async () => store.actions.setActiveModal(null))
-  assert.ok(document.body.querySelector('.sidebar-overview-open-btn') === null && document.body.querySelector('.sidebar-context-title')?.textContent === '会话' && document.body.querySelector('.sidebar-group-by-label')?.textContent === '按状态')
+  assert.ok(document.body.querySelector('.sidebar-overview-open-btn') === null && document.body.querySelector('.sidebar-context-title')?.textContent === '会话' && document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.getAttribute('aria-label') === '管理会话列表')
 
   const navDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages') ?? Object.getOwnPropertyDescriptor(navigator, 'languages')
   Object.defineProperty(navigator, 'languages', { value: ['zh-CN'], configurable: true })
@@ -300,12 +301,14 @@ test('Sidebar Rail 偏好设置、快捷键面板、CommandPaletteModal/ScreenHo
   })
   let closeCount = 0, navBubble = 0
   await render(grpStore, e(NavBubbleWrap, { onBubble: () => { navBubble += 1 } }, e(LiveSidebar, { onClose: () => { closeCount += 1 } })))
-  const groupTrigger = document.body.querySelector<HTMLButtonElement>('.sidebar-group-by-btn')!
-  assert.equal(groupTrigger.querySelector('.sidebar-group-by-label')?.textContent, '按状态')
-  await openPointerDropdown(groupTrigger)
+  // 分组方式收进单个管理菜单（不再常驻分组触发器、定位与批量按钮）
+  const manageBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')!
+  assert.ok(document.body.querySelector('.sidebar-group-by-btn') === null && document.body.querySelector('button.sidebar-batch-toggle') === null && manageBtn.getAttribute('aria-haspopup') === 'menu')
+  await openPointerDropdown(manageBtn)
   assert.equal(navBubble, 0)
+  assert.ok(document.querySelector('[data-group-by-option="status"]')?.getAttribute('aria-checked') === 'true')
   await actClick(document.querySelector('[data-group-by-option="profile"]'))
-  assert.ok(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY) === 'profile' && groupTrigger.querySelector('.sidebar-group-by-label')?.textContent === '按角色')
+  assert.ok(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY) === 'profile' && manageBtn.getAttribute('aria-expanded') === 'false')
 
   const profileSections = [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-section-profile')]
   const coderSection = profileSections.find((s) => s.dataset.groupKey === 'profile:coder')!
@@ -323,9 +326,8 @@ test('Sidebar Rail 偏好设置、快捷键面板、CommandPaletteModal/ScreenHo
   await actClick(document.body.querySelector('.sidebar-view-all-btn'))
   assert.deepEqual(grpStore.getPrimaryTarget(), { kind: 'overview', params: { group: 'profile' } })
 
-  await openPointerDropdown(groupTrigger)
-  await actClick(document.querySelector('[data-group-by-option="node"]'))
-  assert.ok(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY) === 'node' && groupTrigger.querySelector('.sidebar-group-by-label')?.textContent === '按节点')
+  await clickSidebarManageMenuItem('[data-group-by-option="node"]')
+  assert.ok(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY) === 'node')
   const nodeKeys = [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-section-node')].map((s) => s.dataset.groupKey)
   assert.ok(nodeKeys.includes('node:gpu-1') && nodeKeys.includes('node:local') && document.body.querySelector<HTMLElement>('[data-group-key="node:gpu-1"]')!.querySelectorAll('.sidebar-overview-meta-node').length === 0)
 })
@@ -343,10 +345,9 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
   let closeCount = 0, navBubble = 0
   await render(store, e(NavBubbleWrap, { onBubble: () => { navBubble += 1 } }, e(LiveSidebar, { onClose: () => { closeCount += 1 } })))
   assert.ok(document.body.querySelector('.sidebar-batch-bar') === null)
-  const toggleBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-batch-toggle')!
-  await actClick(toggleBtn)
+  await setSidebarBatchMode(true)
   const batchBar = document.body.querySelector<HTMLElement>('.sidebar-batch-bar')!
-  assert.ok(toggleBtn.getAttribute('aria-pressed') === 'true' && document.body.querySelectorAll('.sidebar-batch-checkbox').length === 9 && document.body.querySelectorAll('.nav-item-row-actions').length === 0)
+  assert.ok(document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.classList.contains('is-active') === true && document.body.querySelectorAll('.sidebar-batch-checkbox').length === 9 && document.body.querySelectorAll('.nav-item-row-actions').length === 0)
 
   const runningRow = findRow('在跑主线')
   const runningOpen = runningRow.querySelector<HTMLButtonElement>('.sidebar-overview-open')!
@@ -398,7 +399,7 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
   })
   try {
     await render(batchStore, e(LiveSidebar))
-    await actClick(document.body.querySelector('.sidebar-batch-toggle'))
+    await setSidebarBatchMode(true)
     const bar1 = document.body.querySelector('.sidebar-batch-bar')!
     await actClick(buttonByText(bar1, /^全选$/))
     await actClick(buttonByText(bar1, /^归档 \(2\)$/))
@@ -406,7 +407,7 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
     assert.deepEqual(patches.sort((a, b) => a.id - b.id), [{ id: 1, tags: ['keep', 'helmx:archived'] }, { id: 2, tags: ['helmx:archived'] }])
     assert.ok(batchStore.getNotices().some((n) => n.title === '批量归档完成') && document.body.querySelector('.sidebar-batch-bar') === null)
 
-    await actClick(document.body.querySelector('.sidebar-batch-toggle'))
+    await setSidebarBatchMode(true)
     const bar2 = document.body.querySelector('.sidebar-batch-bar')!
     await actClick(buttonByText(bar2, /^全选$/))
     const delBtn = buttonByText(bar2, /^删除 \(2\)$/)
@@ -436,10 +437,11 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
 
   assert.ok([...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-section-new-topic-btn')].every((b) => b.tabIndex === -1))
   assert.ok([...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-overview-desc-toggle')].every((b) => b.tabIndex === -1))
-  const kbBatch = document.body.querySelector<HTMLButtonElement>('.sidebar-batch-toggle')!
-  await actClick(kbBatch)
+  const kbManage = document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')!
+  assert.ok(kbManage.tabIndex === 0)
+  await setSidebarBatchMode(true)
   assert.ok([...document.body.querySelectorAll<HTMLElement>('.sidebar-batch-check button[role="checkbox"]')].every((b) => b.tabIndex === -1))
-  await actClick(kbBatch)
+  await setSidebarBatchMode(false)
 
   await actClick(document.body.querySelector('.sidebar-filter-toggle'))
   const fInput = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!

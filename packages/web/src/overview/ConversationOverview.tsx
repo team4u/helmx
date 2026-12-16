@@ -2,8 +2,10 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Re
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
-  Button, HelmxIcon, IconButton, LoadingState, Screen, ScreenSection, ScreenToolbar,
-  SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip,
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger,
+  HelmxIcon, IconButton, LoadingState, Popover, PopoverContent, PopoverHeader, PopoverPortal, PopoverTrigger, Screen, ScreenSection, ScreenToolbar,
+  isImeComposingEvent,
+  SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip, ToggleChip,
   TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
   TriageCard, TriageCardGrid, TriageProjectPill,
   useArrowItemNavigation, useContextMenuTrigger, usePersistedState,
@@ -28,10 +30,10 @@ import { ConversationBatchCheckbox, ConversationUpdatedTime, ConversationViewAct
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import {
   OVERVIEW_DESCENDANT_LIMIT, acknowledgeConversationErrors, batchModeToggleLabel, batchToggleLabel,
-  buildArchivedOverviewCards, buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewCards,
+  buildArchivedOverviewCards, buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewActiveFilters, buildOverviewCards,
   clearErrorBatchNotice, filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards,
   hasConversationRowActions, isOverviewLongRunning, isOverviewLongWaiting, markConversationsRead,
-  markReadBatchNotice, overviewBucketCounts, overviewFilterParamsRepair, overviewNodeOptions,
+  markReadBatchNotice, overviewBucketCounts, overviewFilterAvailability, overviewFilterParamsRepair, overviewNodeOptions,
   overviewProfileOptions, overviewProjectKey, overviewProjectLabel, overviewProjectOptions,
   overviewShouldShowSectionHeaders, parseOverviewFilterParams, resolveErrorJumpTarget,
   resolveOverviewCardTiming, resolveUnreadFinalResultTarget,
@@ -47,6 +49,12 @@ const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
 const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
   needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
 }
+const GROUP_BY_OPTIONS: ReadonlyArray<{ value: OverviewGroupBy; icon: string; labelKey: 'shell.overview.groupByStatus' | 'shell.overview.groupByProject' | 'shell.overview.groupByProfile' | 'shell.overview.groupByNode' }> = [
+  { value: 'status', icon: 'activity', labelKey: 'shell.overview.groupByStatus' },
+  { value: 'project', icon: 'folder', labelKey: 'shell.overview.groupByProject' },
+  { value: 'profile', icon: 'bot', labelKey: 'shell.overview.groupByProfile' },
+  { value: 'node', icon: 'server', labelKey: 'shell.overview.groupByNode' },
+]
 
 interface OverviewCardCtx {
   isSplit: boolean
@@ -353,6 +361,19 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   }, [routeQueryFilter, clearSearchTimer])
   useEffect(() => clearSearchTimer, [clearSearchTimer])
 
+  // 窄容器（<= 680px）下搜索按需展开：仅在用户点开或深链/外部导航带入检索词时展开，空检索词 Esc 收起。
+  const [searchOpen, setSearchOpen] = useState(() => routeQueryFilter.trim() !== '')
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const pendingSearchFocusRef = useRef(false)
+  useEffect(() => { if (routeQueryFilter.trim() !== '') setSearchOpen(true) }, [routeQueryFilter])
+  useEffect(() => {
+    if (!searchOpen || !pendingSearchFocusRef.current) return
+    pendingSearchFocusRef.current = false
+    searchInputRef.current?.focus({ preventScroll: true })
+  }, [searchOpen])
+  const openSearch = useCallback(() => { pendingSearchFocusRef.current = true; setSearchOpen(true) }, [])
+
   const applyFilterParam = useCallback((patch: Partial<Record<OverviewFilterParamKey, string | undefined>>) => setScreenParams(patch, { split: isSplit }), [setScreenParams, isSplit])
   const handleSearchChange = useCallback((next: string) => {
     setSearchDraft(next)
@@ -414,7 +435,11 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
   const automatedNeedsAttentionCount = useMemo(() => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length, [cards])
   const sourcePoolTotal = isArchivedView ? archivedCards.length : sourceFilter === 'human' ? cards.length - automatedCount : sourceFilter === 'automated' ? automatedCount : cards.length
-  const anySubFilterActive = Boolean(profileFilter || nodeFilter || projectFilter || (!isArchivedView && sourceFilter !== 'human') || searchDraft.trim())
+  const activeFilters = useMemo(
+    () => buildOverviewActiveFilters({ project: projectFilter, profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, archivedView: isArchivedView, profileOptions, t }),
+    [projectFilter, profileFilter, nodeFilter, sourceFilter, isArchivedView, profileOptions, t],
+  )
+  const anySubFilterActive = activeFilters.length > 0 || searchDraft.trim() !== ''
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
   const bucketCounts = useMemo(
     () => overviewBucketCounts(cards, { profileId: profileFilter, nodeId: nodeFilter, project: projectFilter, source: sourceFilter, query: searchDraft }, archivedCards),
@@ -502,6 +527,14 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     return [{ value: '', label: t('shell.overview.projectFilter') }, ...base]
   }, [projectOptions, projectFilter, t])
 
+  // 高级筛选只在能真正改变结果时出现；深链已带入的维度即使当前无效果也保留控件供调整与清除。
+  const filterAvailability = useMemo(() => overviewFilterAvailability(allKnownCards, { automatedCount, sourceFilter }), [allKnownCards, automatedCount, sourceFilter])
+  const showProjectFilter = filterAvailability.project || projectFilter !== ''
+  const showProfileFilter = filterAvailability.profile || profileFilter !== ''
+  const showNodeFilter = filterAvailability.node || nodeFilter !== ''
+  const showSourceFilter = !isArchivedView && (filterAvailability.source || sourceFilter !== 'human')
+  const showFilterEntry = showProjectFilter || showProfileFilter || showNodeFilter || showSourceFilter
+
   const markAllReadButton = unreadVisibleCards.length > 0 && !batch.batchMode ? (
     <Button variant="secondary" size="xs" icon="check" pending={markingAllRead} className="overview-mark-all-read-btn" onClick={() => void handleMarkAllRead()}>
       {t('shell.overview.markAllRead', { count: unreadVisibleCards.length })}
@@ -549,22 +582,113 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           className="overview-toolbar"
           label={t('shell.overview.title')}
           actions={
-            <>
+            <div className="overview-toolbar-entries" data-search-open={searchOpen ? 'true' : undefined}>
+              {showFilterEntry && (
+                <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
+                  <PopoverTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon="list-filter"
+                      className="overview-filter-trigger"
+                      data-active={activeFilters.length > 0 ? 'true' : undefined}
+                      aria-label={activeFilters.length > 0 ? `${t('shell.overview.advancedFilters')} (${activeFilters.length})` : t('shell.overview.advancedFilters')}
+                    >
+                      <span className="pane-action-label">{t('shell.overview.advancedFilters')}{activeFilters.length > 0 ? ` (${activeFilters.length})` : ''}</span>
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverPortal>
+                    <PopoverContent className="overview-filter-popover" align="end" sideOffset={4} aria-label={t('shell.overview.advancedFilters')}>
+                      <PopoverHeader title={t('shell.overview.advancedFilters')} divider />
+                      <div className="overview-filter-fields">
+                        {showProjectFilter && (
+                          <Select size="sm" className="overview-filter-select" aria-label={t('shell.overview.projectFilterLabel')} value={projectFilter} options={projectSelectOptions} onChange={(e) => applyFilterParam({ project: e.target.value || undefined })} />
+                        )}
+                        {showProfileFilter && (
+                          <Select
+                            size="sm"
+                            className="overview-filter-select"
+                            aria-label={t('shell.overview.profileFilterLabel')}
+                            value={profileFilter}
+                            options={[{ value: '', label: t('shell.overview.profileFilter') }, ...profileOptions.map((o) => ({ value: o.id, label: o.label }))]}
+                            onChange={(e) => applyFilterParam({ profile: e.target.value || undefined })}
+                          />
+                        )}
+                        {showNodeFilter && (
+                          <Select
+                            size="sm"
+                            className="overview-filter-select"
+                            aria-label={t('shell.overview.nodeFilterLabel')}
+                            value={nodeFilter}
+                            options={[{ value: '', label: t('shell.overview.nodeFilter') }, ...nodeOptions.map((id) => ({ value: id, label: id === 'local' ? t('shell.overview.localNode') : id }))]}
+                            onChange={(e) => applyFilterParam({ node: e.target.value || undefined })}
+                          />
+                        )}
+                        {showSourceFilter && (
+                          <Select
+                            size="sm"
+                            className="overview-filter-select"
+                            aria-label={t('shell.overview.sourceFilterLabel')}
+                            value={sourceFilter}
+                            options={[
+                              { value: 'human', label: t('shell.overview.sourceHuman') },
+                              { value: 'automated', label: automatedCount > 0 ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount }) : t('shell.overview.sourceAutomated') },
+                              { value: 'all', label: t('shell.overview.sourceFilter') },
+                            ]}
+                            onChange={(e) => applyFilterParam({ source: e.target.value === 'human' ? undefined : (e.target.value as OverviewSourceFilter) })}
+                          />
+                        )}
+                      </div>
+                    </PopoverContent>
+                  </PopoverPortal>
+                </Popover>
+              )}
+              <DropdownMenu>
+                <Tooltip content={t('shell.overview.viewMenu')} side="top">
+                  <DropdownMenuTrigger asChild>
+                    <IconButton variant="ghost" size="sm" className="overview-view-menu-btn" active={batch.batchMode} icon={<HelmxIcon name="more" size={14} />} aria-label={t('shell.overview.viewMenu')} />
+                  </DropdownMenuTrigger>
+                </Tooltip>
+                <DropdownMenuPortal>
+                  <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
+                    <DropdownMenuLabel>{t('shell.overview.groupByLabel')}</DropdownMenuLabel>
+                    {GROUP_BY_OPTIONS.map((opt) => (
+                      <DropdownMenuItem
+                        key={opt.value}
+                        icon={opt.icon}
+                        checked={groupBy === opt.value}
+                        aria-checked={groupBy === opt.value}
+                        data-group-by-option={opt.value}
+                        onSelect={() => applyFilterParam({ group: opt.value === 'status' ? undefined : opt.value })}
+                      >
+                        {t(opt.labelKey)}
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem icon="check-square" checked={batch.batchMode} aria-checked={batch.batchMode} data-overview-action="batch" onSelect={() => batch.toggleBatchMode()}>
+                      {batchModeToggleLabel(batch.batchMode, t)}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenuPortal>
+              </DropdownMenu>
+              <IconButton variant="ghost" size="sm" className="overview-search-toggle" icon={<HelmxIcon name="search" size={13} />} aria-label={t('shell.overview.openSearch')} data-search-toggle="true" onClick={openSearch} />
               <SearchBox
                 variant="toolbar"
                 size="sm"
                 className="overview-search-box"
+                inputRef={searchInputRef}
                 value={searchDraft}
                 onChange={handleSearchChange}
                 onCleared={() => { clearSearchTimer(); setSearchDraft(''); applyFilterParam({ q: undefined }) }}
                 placeholder={t('shell.overview.searchPlaceholder')}
                 ariaLabel={t('shell.overview.searchLabel')}
                 clearLabel={t('shell.overview.clearSearch')}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Escape' || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || searchDraft !== '') return
+                  setSearchOpen(false)
+                }}
               />
-              <Tooltip content={batchModeToggleLabel(batch.batchMode, t)} side="top">
-                <IconButton variant="ghost" size="sm" active={batch.batchMode} className="overview-batch-toggle" icon="check-square" aria-label={batchModeToggleLabel(batch.batchMode, t)} aria-pressed={batch.batchMode} onClick={batch.toggleBatchMode} />
-              </Tooltip>
-            </>
+            </div>
           }
         >
           <SegmentedControl<OverviewBucketFilter>
@@ -580,55 +704,25 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               ...(archivedCards.length > 0 || isArchivedView ? [{ value: 'archived' as const, label: t('shell.overview.filterArchived'), badge: <TabCount>{bucketCounts.archived}</TabCount> }] : []),
             ]}
           />
-          <div className="overview-filter-selects">
-            {(projectOptions.length > 0 || projectFilter) && (
-              <Select size="sm" className="overview-filter-select" aria-label={t('shell.overview.projectFilterLabel')} value={projectFilter} options={projectSelectOptions} onChange={(e) => applyFilterParam({ project: e.target.value || undefined })} />
-            )}
-            <Select
-              size="sm"
-              className="overview-filter-select"
-              aria-label={t('shell.overview.profileFilterLabel')}
-              value={profileFilter}
-              options={[{ value: '', label: t('shell.overview.profileFilter') }, ...profileOptions.map((o) => ({ value: o.id, label: o.label }))]}
-              onChange={(e) => applyFilterParam({ profile: e.target.value || undefined })}
-            />
-            <Select
-              size="sm"
-              className="overview-filter-select"
-              aria-label={t('shell.overview.nodeFilterLabel')}
-              value={nodeFilter}
-              options={[{ value: '', label: t('shell.overview.nodeFilter') }, ...nodeOptions.map((id) => ({ value: id, label: id === 'local' ? t('shell.overview.localNode') : id }))]}
-              onChange={(e) => applyFilterParam({ node: e.target.value || undefined })}
-            />
-            {!isArchivedView && (sourceFilter !== 'human' || automatedCount > 0) && (
-              <Select
-                size="sm"
-                className="overview-filter-select"
-                aria-label={t('shell.overview.sourceFilterLabel')}
-                value={sourceFilter}
-                options={[
-                  { value: 'human', label: t('shell.overview.sourceHuman') },
-                  { value: 'automated', label: automatedCount > 0 ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount }) : t('shell.overview.sourceAutomated') },
-                  { value: 'all', label: t('shell.overview.sourceFilter') },
-                ]}
-                onChange={(e) => applyFilterParam({ source: e.target.value === 'human' ? undefined : (e.target.value as OverviewSourceFilter) })}
-              />
-            )}
-            <Select<OverviewGroupBy>
-              size="sm"
-              className="overview-filter-select overview-group-select"
-              prefixIcon="layers"
-              aria-label={t('shell.overview.groupByLabel')}
-              value={groupBy}
-              options={[
-                { value: 'status', label: t('shell.overview.groupByStatus') },
-                { value: 'project', label: t('shell.overview.groupByProject') },
-                { value: 'profile', label: t('shell.overview.groupByProfile') },
-                { value: 'node', label: t('shell.overview.groupByNode') },
-              ]}
-              onChange={(e) => applyFilterParam({ group: e.target.value === 'status' ? undefined : (e.target.value as OverviewGroupBy) })}
-            />
-          </div>
+          {activeFilters.length > 0 && (
+            <div className="overview-active-filters" role="group" aria-label={t('shell.overview.activeFilters')}>
+              {activeFilters.map((filter) => (
+                <ToggleChip
+                  key={filter.kind}
+                  size="sm"
+                  selected
+                  icon={filter.icon}
+                  className="overview-filter-chip"
+                  title={filter.clearLabel}
+                  aria-label={filter.clearLabel}
+                  onClick={() => applyFilterParam({ [filter.param]: undefined })}
+                >
+                  {filter.label}
+                </ToggleChip>
+              ))}
+              <Button variant="inline" size="xs" className="overview-clear-filters-inline" onClick={clearAllFilters}>{t('shell.overview.clearFilters')}</Button>
+            </div>
+          )}
         </ScreenToolbar>
       }
       banner={

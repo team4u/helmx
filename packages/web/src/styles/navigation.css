@@ -5,6 +5,7 @@
 .sidebar-plugin-slot[hidden] { display: none; }
 .sidebar-group { display: flex; flex-direction: column; gap: 2px; }
 .sidebar-group-header { height: 24px; padding: 0 8px; display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; color: var(--fg-muted); letter-spacing: 0.02em; text-transform: uppercase; }
+.sidebar-working-set-header { justify-content: flex-end; }
 .btn.sidebar-header-icon-btn { color: var(--fg-muted); }
 .btn.sidebar-header-icon-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--fg); }
 .btn.sidebar-header-icon-btn:focus-visible { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: 0 0 0 1px var(--border-focus); }
@@ -111,6 +112,8 @@
 @media (max-width: 860px) { .btn.sidebar-section-new-topic-btn { width: 28px; height: 28px; } }
 .sidebar-overview-tree { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .sidebar-overview-item-branch { color: var(--fg); }
+/* 空闲且无补充信息的会话单行：去掉第二行元信息后收紧行高 */
+.helmx-working-set-row.sidebar-overview-item-single { min-height: 32px; padding-top: 3px; padding-bottom: 3px; }
 .sidebar-status-slot:not(.helmx-working-set-row-status-slot) { width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .sidebar-batch-bar { position: sticky; top: 0; z-index: var(--z-sticky); margin: 2px 0 6px; }
 .sidebar-batch-check { display: inline-flex; align-items: center; flex-shrink: 0; }

@@ -25,6 +25,7 @@ import { actClick, mustQuery } from './helpers/dom-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
+import { setSidebarBatchMode } from './helpers/overview-harness.js'
 import { HelmxExternalStoreContext, makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
@@ -292,14 +293,15 @@ test('trailing status slot, descendant/batch DOM interaction, on-demand badge do
   assert.ok(indicatorAfterLabel(findNavRow(html, '后台在跑'), '.status-dot-background'))
   const idleRow = findNavRow(html, '纯空闲')
   assert.ok(idleRow.querySelector('.sidebar-status-slot') === null && idleRow.querySelector('.nav-item-main .nav-status-slot') === null)
-  assert.equal(idleRow.querySelector('.sidebar-overview-head-meta')?.classList.contains('sidebar-overview-head-meta-actions-only'), true)
+  // 空闲且无补充信息的会话单行：更新时间留在标题行，不再有第二行元信息
+  assert.ok(idleRow.querySelector('.helmx-working-set-row-meta') === null && idleRow.querySelector('.sidebar-overview-head-meta time') !== null && !idleRow.querySelector('.sidebar-overview-head-meta')?.classList.contains('sidebar-overview-head-meta-actions-only'))
   assert.equal((sidebarConvHtml(html).match(/class="[^"]*\bsidebar-status-slot\b[^"]*"/g) ?? []).length, 3)
 
   await withStoreRoot(store, e(Sidebar), async ({ container }) => {
     await actClick(mustQuery<HTMLButtonElement>(container, '.sidebar-overview-desc-toggle'))
     assert.ok(indicatorAfterLabel(mustQuery(container, '.sidebar-overview-descendant'), '.status-dot-working'))
 
-    await actClick(mustQuery<HTMLButtonElement>(container, '.sidebar-batch-toggle'))
+    await setSidebarBatchMode(true)
     const batchRow = [...container.querySelectorAll('.sidebar-overview-item')].find((el) => el.textContent?.includes('当前在跑'))!
     assert.ok(batchRow.querySelector('.nav-item-row-actions') === null && batchRow.querySelector('.sidebar-overview-head-meta .sidebar-status-slot .status-dot-working') !== null)
   })
@@ -386,16 +388,16 @@ test('ViewNavGroup & SettingsNavGroup split double-open, locale wiring, and Acti
     locale: 'zh-CN',
     conversations: [conv({ id: 1, title: '活跃会话' }), conv({ id: 77, title: '已归档历史', tags: [ARCHIVED_TAG] })],
   }))
-  assert.ok(!zhHtml.includes('sidebar-overview-open-btn') && zhHtml.includes('已归档会话 (1)') && zhHtml.includes('按状态') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史') && !zhHtml.includes('By status'))
+  assert.ok(!zhHtml.includes('sidebar-overview-open-btn') && zhHtml.includes('已归档会话 (1)') && zhHtml.includes('aria-label="管理会话列表"') && zhHtml.includes('筛选会话') && !zhHtml.includes('已归档历史') && !zhHtml.includes('By status') && !zhHtml.includes('sidebar-group-by-btn'))
 
   const localeStore = sidebarStore({ locale: 'en', conversations: [conv({ id: 1, title: 'Project' })] })
   try {
     await withStoreRoot(localeStore, e(Sidebar), async ({ host }) => {
-      assert.equal(mustQuery(host, '.sidebar-overview-group .sidebar-group-by-label').textContent, 'By status')
+      assert.equal(mustQuery(host, '.sidebar-overview-group .sidebar-manage-btn').getAttribute('aria-label'), 'Manage conversation list')
       await act(async () => { localeStore.setLocale('zh-CN') })
-      assert.ok(localeStore.getPrefsSlice().locale === 'zh-CN' && mustQuery(host, '.sidebar-overview-group .sidebar-group-by-label').textContent === '按状态')
+      assert.ok(localeStore.getPrefsSlice().locale === 'zh-CN' && mustQuery(host, '.sidebar-overview-group .sidebar-manage-btn').getAttribute('aria-label') === '管理会话列表')
       await act(async () => { localeStore.setLocale('en') })
-      assert.ok(localeStore.getPrefsSlice().locale === 'en' && mustQuery(host, '.sidebar-overview-group .sidebar-group-by-label').textContent === 'By status')
+      assert.ok(localeStore.getPrefsSlice().locale === 'en' && mustQuery(host, '.sidebar-overview-group .sidebar-manage-btn').getAttribute('aria-label') === 'Manage conversation list')
     })
   } finally {
     localStorage.removeItem('helmx:locale')

@@ -2,7 +2,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
-import { flushMicrotasks, mountDomRoot, resetHappyDom, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
+import { actClick, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, type RecordedFetchCall } from './fetch-stub.js'
 import { makeConversation } from './fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './store.js'
@@ -64,6 +64,47 @@ export async function withOverview<T>(store: HelmxExternalStore, fn: (mounted: M
 
 export async function openDropdownTrigger(trigger: HTMLElement): Promise<void> {
   await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+}
+
+const findOpenMenuItem = (itemSelector: string): HTMLElement => {
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.matches(itemSelector))
+  if (!item) throw new Error(`menu item not found: ${itemSelector}`)
+  return item
+}
+
+/** 打开总览「视图与批量」菜单并点击指定项（分组方式 / 批量管理）。 */
+export async function clickOverviewViewMenuItem(scope: ParentNode, itemSelector: string): Promise<void> {
+  await openDropdownTrigger(mustQuery<HTMLButtonElement>(scope, '.overview-view-menu-btn'))
+  await flushMicrotasks()
+  await actClick(findOpenMenuItem(itemSelector))
+  await flushMicrotasks()
+}
+
+/** 总览批量模式统一经视图菜单进出；已处于目标状态时不重复操作。 */
+export async function setOverviewBatchMode(scope: ParentNode, on: boolean): Promise<void> {
+  if ((scope.querySelector('.overview-batch-bar') !== null) === on) return
+  await clickOverviewViewMenuItem(scope, '[data-overview-action="batch"]')
+}
+
+/** 打开总览高级筛选浮层（项目 / 角色 / 节点 / 来源），返回浮层根节点。 */
+export async function openOverviewFilters(scope: ParentNode): Promise<HTMLElement> {
+  await actClick(mustQuery<HTMLButtonElement>(scope, '.overview-filter-trigger'))
+  await flushMicrotasks()
+  return mustQuery<HTMLElement>(document.body, '.overview-filter-popover')
+}
+
+/** 打开侧栏会话列表「管理」菜单并点击指定项（分组方式 / 定位当前 / 批量管理）。 */
+export async function clickSidebarManageMenuItem(itemSelector: string): Promise<void> {
+  await openDropdownTrigger(mustQuery<HTMLButtonElement>(document.body, '.sidebar-manage-btn'))
+  await flushMicrotasks()
+  await actClick(findOpenMenuItem(itemSelector))
+  await flushMicrotasks()
+}
+
+/** 侧栏批量模式统一经管理菜单进出；已处于目标状态时不重复操作。 */
+export async function setSidebarBatchMode(on: boolean): Promise<void> {
+  if ((document.body.querySelector('.sidebar-batch-bar') !== null) === on) return
+  await clickSidebarManageMenuItem('[data-sidebar-action="batch"]')
 }
 
 export const dropdownMenuItems = (): HTMLElement[] =>

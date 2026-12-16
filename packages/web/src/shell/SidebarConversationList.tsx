@@ -15,7 +15,9 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuPortal,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
   HelmxIcon,
@@ -30,7 +32,6 @@ import {
   usePersistedState,
   WorkingSetActionBar,
   WorkingSetControlRow,
-  WorkingSetGroupTrigger,
   WorkingSetList,
   WorkingSetRow,
   WorkingSetSection,
@@ -374,7 +375,7 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
 })
 
 const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
-  card, descendantSlice, expanded, ctx, hideProfileMeta = false, hideNodeMeta = false,
+  card, descendantSlice, expanded, ctx, hideProfileMeta = false, hideNodeMeta = false, profileAmbiguous = false,
   selected, renamingId, titleDraft, renamePending, locatedConversationId,
 }: {
   card: OverviewCard
@@ -383,6 +384,8 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   ctx: SidebarRowContext
   hideProfileMeta?: boolean
   hideNodeMeta?: boolean
+  /** 当前列表里是否同时存在多个角色；只有一个角色时角色名可由上下文推导，行内不再重复。 */
+  profileAmbiguous?: boolean
   selected: boolean
   renamingId: number | null
   titleDraft: string
@@ -486,14 +489,13 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
 
   const handleTouchCancel = useCallback(() => { clearLongPress(); gestureRef.current = null; setSwipeUi(null) }, [clearLongPress])
 
+  // 角色名仅在分组或上下文无法推导时显示；本机节点从不显示，远程节点与异常/等待在任何状态下都保留
   const leadingParts: ReactNode[] = []
-  if (!hideProfileMeta && card.profileLabel && card.profileLabel.trim() !== titleText.trim()) {
+  if (!hideProfileMeta && profileAmbiguous && card.profileLabel && card.profileLabel.trim() !== titleText.trim()) {
     leadingParts.push(<span key="profile" className="sidebar-overview-meta-profile" title={card.profileLabel}>{card.profileLabel}</span>)
   }
-  const pushRemoteNode = () => {
-    if (!hideNodeMeta && remoteNodeId !== null) {
-      leadingParts.push(<span key="node" className="sidebar-overview-meta-node mono" title={t('shell.node.title', { id: remoteNodeId })}>@{remoteNodeId}</span>)
-    }
+  if (!hideNodeMeta && remoteNodeId !== null) {
+    leadingParts.push(<span key="node" className="sidebar-overview-meta-node mono" title={t('shell.node.title', { id: remoteNodeId })}>@{remoteNodeId}</span>)
   }
   let runningNode: ReactNode = null
   const trailingParts: ReactNode[] = []
@@ -509,7 +511,6 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
       leadingParts.push(<span key="attention-err" className="sidebar-overview-meta-err" title={errLabel}>{errLabel}</span>)
     }
   } else if (card.bucket === 'running') {
-    pushRemoteNode()
     const honestSummary = card.summaryText || (card.root.status === 'working' ? t('shell.status.working') : '')
     statusSummaryText = honestSummary || t('shell.status.working')
     if (honestSummary && (card.root.status === 'working' || card.backgroundActive || descendantSlice.visible.length === 0)) {
@@ -527,18 +528,39 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
       )
     }
   } else {
-    pushRemoteNode()
     statusSummaryText = card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('shell.status.idle')
   }
 
   const showDescendantToggle = card.directDescendants.length > 0
-  const showUpdatedTime = !showDescendantToggle && (card.bucket === 'quiet' || card.bucket === 'unread_done') && card.root.updatedAt > 0
-  const hasMetaContent = leadingParts.length > 0 || runningNode !== null || trailingParts.length > 0
   const activeDescCount = card.activeDescendantCount
   const descToggleLabel = activeDescCount > 0
     ? t('shell.sidebar.overviewSubBadgeWithActivity', { active: activeDescCount, total: card.descendants.length })
     : t('shell.sidebar.overviewSubBadge', { count: card.descendants.length })
   const subtreeSignals = [card.hasError ? t('shell.overview.hasError') : '', card.hasWaiting ? t('shell.overview.waitingForYou') : ''].filter(Boolean)
+  const showUpdatedTime = !showDescendantToggle && (card.bucket === 'quiet' || card.bucket === 'unread_done') && card.root.updatedAt > 0
+  const trailingNode: ReactNode = showUpdatedTime || showDescendantToggle ? (
+    <>
+      {showUpdatedTime && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
+      {showDescendantToggle && (
+        <Tooltip content={subtreeSignals.length > 0 ? `${descToggleLabel} · ${subtreeSignals.join(' · ')}` : descToggleLabel} side="top">
+          <button
+            type="button"
+            tabIndex={-1}
+            className={`sidebar-overview-desc-toggle tabular-nums${expanded ? ' is-expanded' : ''}${card.hasError ? ' is-error' : card.hasWaiting ? ' is-warn' : activeDescCount > 0 ? ' is-active' : ''}`}
+            aria-expanded={expanded}
+            aria-label={descToggleLabel}
+            onClick={(e) => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}
+          >
+            <HelmxIcon name="git-branch" size={10} />
+            <span>{String(card.descendants.length)}</span>
+          </button>
+        </Tooltip>
+      )}
+    </>
+  ) : undefined
+  // 空闲且无需补充信息（无角色、远程节点、等待、异常、活跃摘要）时单行：更新时间与子会话折叠挪到标题行
+  const singleLine = leadingParts.length === 0 && runningNode === null && trailingParts.length === 0
+  const headLeadingNode = singleLine ? trailingNode : undefined
 
   const { rowHandlers, buttonHandlers } = makeConversationRowHandlers({
     batchMode, renaming: isRenamingRoot, selectable, renamable: renamableRoot,
@@ -548,7 +570,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
     key: 'open-split', icon: 'panel-right', label: t('shell.sidebar.openInRightSplit'),
     shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>, onSelect: () => ctx.onOpenSplit(card.targetConversationId),
   }]
-  const isHeadActionsOnly = !status.hasLight && !(batchMode || isRenamingRoot)
+  const isHeadActionsOnly = !status.hasLight && headLeadingNode === undefined && !(batchMode || isRenamingRoot)
   const previewDisabled = batchMode || isRenamingRoot || contextMenu.open || swipeUi !== null
 
   return (
@@ -593,7 +615,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             selected={selected}
             located={isLocatedRoot}
             renaming={isRenamingRoot}
-            className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${presenceNavClassSuffix(rootPresence)}${isBranchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${swipeUi !== null ? ' is-swiping' : ''}`}
+            className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${singleLine ? ' sidebar-overview-item-single' : ''}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${presenceNavClassSuffix(rootPresence)}${isBranchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${swipeUi !== null ? ' is-swiping' : ''}`}
             style={swipeUi !== null ? { transform: `translate3d(${swipeUi.offsetPx}px, 0, 0)` } : undefined}
             {...rowHandlers}
             {...contextMenu.triggerProps}
@@ -639,6 +661,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
               disabled: batchMode && !selectable,
               title: titleText,
             }}
+            headLeading={headLeadingNode}
             headMetaClassName={isHeadActionsOnly ? 'nav-item-meta sidebar-overview-head-meta sidebar-overview-head-meta-actions-only' : 'nav-item-meta sidebar-overview-head-meta'}
             statusSlotClassName="sidebar-status-slot"
             status={status.hasLight ? <ConversationStatusLight conv={status.conv} background={status.background} aggregate={status.aggregate} showDone={status.showDone} /> : undefined}
@@ -658,37 +681,16 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
             metaClassName="sidebar-overview-meta"
             metaTextClassName="sidebar-overview-meta-text"
             meta={
-              hasMetaContent ? (
+              singleLine ? undefined : (
                 <>
                   {interleaveMetaSeparators(leadingParts, 'sep')}
                   {runningNode}
                   {runningNode === null && leadingParts.length > 0 && trailingParts.length > 0 && <span className="sidebar-overview-meta-sep" aria-hidden="true">·</span>}
                   {interleaveMetaSeparators(trailingParts, 'trail-sep')}
                 </>
-              ) : undefined
+              )
             }
-            metaTrailing={
-              showUpdatedTime || showDescendantToggle ? (
-                <>
-                  {showUpdatedTime && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
-                  {showDescendantToggle && (
-                    <Tooltip content={subtreeSignals.length > 0 ? `${descToggleLabel} · ${subtreeSignals.join(' · ')}` : descToggleLabel} side="top">
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        className={`sidebar-overview-desc-toggle tabular-nums${expanded ? ' is-expanded' : ''}${card.hasError ? ' is-error' : card.hasWaiting ? ' is-warn' : activeDescCount > 0 ? ' is-active' : ''}`}
-                        aria-expanded={expanded}
-                        aria-label={descToggleLabel}
-                        onClick={(e) => { e.stopPropagation(); ctx.onToggleExpanded(card.root.id) }}
-                      >
-                        <HelmxIcon name="git-branch" size={10} />
-                        <span>{String(card.descendants.length)}</span>
-                      </button>
-                    </Tooltip>
-                  )}
-                </>
-              ) : undefined
-            }
+            metaTrailing={singleLine ? undefined : trailingNode}
           />
         </div>
       </Tooltip>
@@ -728,7 +730,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [groupBy, setGroupBy] = useState<SidebarGroupBy>(() => loadSidebarGroupBy())
-  const [groupMenuOpen, setGroupMenuOpen] = useState(false)
+  const [manageMenuOpen, setManageMenuOpen] = useState(false)
+  const skipMenuFocusReturnRef = useRef(false)
   const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>('sidebar-expanded-trees', EMPTY_EXPANDED_IDS, { tier: 'session', parse: parsePositiveIntArray })
   const expandedCardIds = useMemo<ReadonlySet<number>>(() => (expandedCardIdList.length === 0 ? EMPTY_EXPANDED_ID_SET : new Set(expandedCardIdList)), [expandedCardIdList])
 
@@ -801,6 +804,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     () => buildOverviewCards({ conversations: effectiveConversations, background, profiles: store.profiles, plugins: store.plugins, viewedConversationIds: effectiveViewedIds, t }),
     [effectiveConversations, background, store.profiles, store.plugins, effectiveViewedIds, t],
   )
+  // 仅一个角色时角色名可由上下文推导，行内不再重复显示
+  const profileAmbiguous = useMemo(() => new Set(allCards.filter((c) => !c.automated).map((c) => c.root.profileId)).size > 1, [allCards])
   const archivedCount = useMemo(
     () => buildArchivedOverviewCards({ conversations: store.conversations, background, profiles: store.profiles, plugins: store.plugins }).length,
     [store.conversations, background, store.profiles, store.plugins],
@@ -995,15 +1000,16 @@ export function SidebarConversationList({ store, background, viewedConversationI
     prevFocusedRef.current = focusedConversationId
   }, [focusedConversationId])
 
-  const handleLocateActive = useCallback(() => {
+  /** 返回是否已安排定位（菜单据此决定关闭后是否把焦点交还触发器）。 */
+  const handleLocateActive = useCallback((): boolean => {
     const res = resolveLocateConversationTarget({
       activeConversationIds, focusedConversationId, allCards, groups: cardGroups,
       collapsedKeys: activeCollapsedKeys, expandedCardIds, searchActive: workingSet.searchActive, conversations: store.conversations,
     })
-    if (res.kind === 'none') return
+    if (res.kind === 'none') return false
     if (res.kind === 'archived' || res.kind === 'automated') {
       store.pushNotice({ type: 'notification', level: 'info', title: t(res.kind === 'archived' ? 'shell.sidebar.locateUnavailableArchived' : 'shell.sidebar.locateUnavailableAutomated') })
-      return
+      return false
     }
     if (res.needsClearSearch) { setSearch(''); setSearchOpen(false) }
     if (res.needsUncollapseGroup && res.groupKey) toggleGroupCollapsed(res.groupKey)
@@ -1014,6 +1020,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
       pendingScrollTargetIdRef.current = res.targetId
       pendingFocusLocateRef.current = true
     }
+    return true
   }, [activeConversationIds, focusedConversationId, allCards, cardGroups, activeCollapsedKeys, expandedCardIds, workingSet.searchActive, store, t, toggleGroupCollapsed, setExpandedCardIdList, scrollRowIntoView])
 
   const rowCtx = useMemo<SidebarRowContext>(() => ({
@@ -1032,7 +1039,6 @@ export function SidebarConversationList({ store, background, viewedConversationI
     { value: 'profile', label: t('shell.overview.groupByProfile'), icon: 'bot' },
     { value: 'node', label: t('shell.overview.groupByNode'), icon: 'server' },
   ]
-  const currentGroupLabel = groupByOptions.find((o) => o.value === groupBy)?.label ?? t('shell.overview.groupByStatus')
   const showListControls = workingSet.totalRootCount > 0 || archivedCount > 0 || filterOpen || batch.batchMode || cardGroups.length > 0
   const hasVisibleMatchedCards = cardGroups.some((g) => g.cards.length > 0)
   const showOverview = () => {
@@ -1066,47 +1072,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
         <WorkingSetControlRow
           className="sidebar-working-set-header"
           actionsClassName="sidebar-group-header-actions"
-          start={
-            <DropdownMenu open={groupMenuOpen} onOpenChange={setGroupMenuOpen}>
-              <Tooltip content={t('shell.overview.groupByLabel')} side="top">
-                <DropdownMenuTrigger asChild>
-                  <WorkingSetGroupTrigger
-                    className="sidebar-group-by-btn"
-                    labelClassName="sidebar-group-by-label"
-                    chevronClassName="sidebar-group-by-chevron"
-                    label={currentGroupLabel}
-                    aria-label={`${t('shell.overview.groupByLabel')}: ${currentGroupLabel}`}
-                    aria-haspopup="menu"
-                    aria-expanded={groupMenuOpen}
-                  />
-                </DropdownMenuTrigger>
-              </Tooltip>
-              <DropdownMenuPortal>
-                <DropdownMenuContent className="pane-more-popover" align="start" sideOffset={4}>
-                  {groupByOptions.map((opt) => (
-                    <DropdownMenuItem
-                      key={opt.value}
-                      icon={opt.icon}
-                      checked={groupBy === opt.value}
-                      data-group-by-option={opt.value}
-                      data-active={groupBy === opt.value ? 'true' : undefined}
-                      aria-checked={groupBy === opt.value}
-                      onSelect={() => { setGroupBy(saveSidebarGroupBy(opt.value)); setGroupMenuOpen(false) }}
-                    >
-                      {opt.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenuPortal>
-            </DropdownMenu>
-          }
           actions={
             <>
-              {focusedConversationId !== null && workingSet.totalRootCount > 0 && (
-                <Tooltip content={t('shell.sidebar.locateCurrent')} side="top">
-                  <IconButton variant="ghost" size="sm" className="sidebar-header-icon-btn sidebar-locate-btn" icon={<HelmxIcon name="arrow-down-to-line" size={13} />} aria-label={t('shell.sidebar.locateCurrent')} onClick={handleLocateActive} />
-                </Tooltip>
-              )}
               <Tooltip content={t(filterOpen ? 'shell.agents.collapseFilters' : 'shell.sidebar.overviewFilter')} side="top">
                 <IconButton
                   ref={filterToggleRef}
@@ -1119,18 +1086,61 @@ export function SidebarConversationList({ store, background, viewedConversationI
                   onClick={() => { if (filterOpen) { setSearch(''); setSearchOpen(false) } else setSearchOpen(true) }}
                 />
               </Tooltip>
-              <Tooltip content={batchModeToggleLabel(batch.batchMode, t)} side="top">
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  className="sidebar-header-icon-btn sidebar-batch-toggle"
-                  icon={<HelmxIcon name="check-square" size={13} />}
-                  aria-label={batchModeToggleLabel(batch.batchMode, t)}
-                  active={batch.batchMode}
-                  disabled={batch.deleting || batch.archiving || batchQuickBusy}
-                  onClick={batch.toggleBatchMode}
-                />
-              </Tooltip>
+              {/* 分组、定位与批量选择收进单个管理菜单；筛选（搜索）保留为高频直达入口 */}
+              <DropdownMenu open={manageMenuOpen} onOpenChange={setManageMenuOpen}>
+                <Tooltip content={t('shell.sidebar.manageConversations')} side="top">
+                  <DropdownMenuTrigger asChild>
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      className="sidebar-header-icon-btn sidebar-manage-btn"
+                      icon={<HelmxIcon name="more" size={14} />}
+                      aria-label={t('shell.sidebar.manageConversations')}
+                      aria-haspopup="menu"
+                      aria-expanded={manageMenuOpen}
+                      active={batch.batchMode}
+                    />
+                  </DropdownMenuTrigger>
+                </Tooltip>
+                <DropdownMenuPortal>
+                  <DropdownMenuContent
+                    className="pane-more-popover"
+                    align="end"
+                    sideOffset={4}
+                    onCloseAutoFocus={(e) => { if (!skipMenuFocusReturnRef.current) return; skipMenuFocusReturnRef.current = false; e.preventDefault() }}
+                  >
+                    <DropdownMenuLabel>{t('shell.overview.groupByLabel')}</DropdownMenuLabel>
+                    {groupByOptions.map((opt) => (
+                      <DropdownMenuItem
+                        key={opt.value}
+                        icon={opt.icon}
+                        checked={groupBy === opt.value}
+                        data-group-by-option={opt.value}
+                        data-active={groupBy === opt.value ? 'true' : undefined}
+                        aria-checked={groupBy === opt.value}
+                        onSelect={() => { setGroupBy(saveSidebarGroupBy(opt.value)); setManageMenuOpen(false) }}
+                      >
+                        {opt.label}
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    {focusedConversationId !== null && workingSet.totalRootCount > 0 && (
+                      <DropdownMenuItem icon="arrow-down-to-line" data-sidebar-action="locate" onSelect={() => { skipMenuFocusReturnRef.current = handleLocateActive() }}>
+                        {t('shell.sidebar.locateCurrent')}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem
+                      icon="check-square"
+                      checked={batch.batchMode}
+                      data-sidebar-action="batch"
+                      disabled={batch.deleting || batch.archiving || batchQuickBusy}
+                      onSelect={() => batch.toggleBatchMode()}
+                    >
+                      {batchModeToggleLabel(batch.batchMode, t)}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenuPortal>
+              </DropdownMenu>
             </>
           }
         />
@@ -1311,6 +1321,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
                       ctx={rowCtx}
                       hideProfileMeta={groupBy === 'profile'}
                       hideNodeMeta={groupBy === 'node'}
+                      profileAmbiguous={profileAmbiguous}
                       selected={batch.selectedIds.has(card.root.id)}
                       renamingId={renamingId}
                       titleDraft={titleDraft}

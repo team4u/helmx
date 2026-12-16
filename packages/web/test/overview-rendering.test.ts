@@ -10,8 +10,8 @@ import { renderToString } from 'react-dom/server'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { OVERVIEW_DESCENDANT_LIMIT } from '../src/overview/overview-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
-import { actClick, actKey, flushMacrotask, makeRect, withMountedRoot } from './helpers/dom-harness.js'
-import { cardById, conv, disposeOverviewTestEnv, mountOverview, openDropdownTrigger, overviewScenarioStore, overviewSettle, overviewStore, withOverview } from './helpers/overview-harness.js'
+import { actClick, actKey, actType, flushMacrotask, makeRect, withMountedRoot } from './helpers/dom-harness.js'
+import { cardById, clickOverviewViewMenuItem, conv, disposeOverviewTestEnv, mountOverview, openDropdownTrigger, openOverviewFilters, overviewScenarioStore, overviewSettle, overviewStore, setOverviewBatchMode, withOverview } from './helpers/overview-harness.js'
 import { HelmxExternalStoreContext } from './helpers/store.js'
 
 const e = React.createElement
@@ -113,8 +113,14 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
     assert.ok(cardsCount(container) === 1 && container.querySelector('.overview-card')?.textContent?.includes('在跑的调研'))
   })
 
+  // 高级筛选只在能真正改变结果时出现：单角色、单节点、单项目且无自动化会话时整个筛选入口隐藏
   await withOverview(overviewStore({ conversations: [conv({ id: 2, status: 'working' })], primaryTarget: { kind: 'overview' } }), ({ container }) => {
-    assert.ok(container.querySelector('[aria-label="Filter by source"]') === null && container.querySelector('.overview-automated-banner') === null)
+    assert.ok(container.querySelector('.overview-filter-trigger') === null && container.querySelector('.overview-automated-banner') === null && container.querySelector('.overview-active-filters') === null)
+  })
+  await withOverview(overviewStore({ conversations: [conv({ id: 2, cwd: '/work/alpha', createdAt: 9000 }), conv({ id: 3, createdAt: 8000 })], primaryTarget: { kind: 'overview' } }), async ({ container }) => {
+    // 仅一个项目但仍有未指定目录的会话：项目筛选保留
+    const popover = await openOverviewFilters(container)
+    assert.deepEqual([...popover.querySelectorAll<HTMLElement>('.overview-filter-select .helmx-select-trigger')].map((el) => el.getAttribute('aria-label')), ['Filter by project'])
   })
 
   const mixed = overviewStore({
@@ -126,19 +132,35 @@ test('ConversationOverview：桶分段筛选、深链 sp.* 恢复/修复与来�
     primaryTarget: { kind: 'overview' },
   })
   await withOverview(mixed, async ({ container }) => {
-    const trigger = container.querySelector<HTMLElement>('[aria-label="Filter by source"]')!
-    assert.ok(cardsCount(container) === 1 && container.querySelector('.overview-card')?.textContent?.includes('人类主线对话'))
+    assert.ok(cardsCount(container) === 1 && container.querySelector('.overview-card')?.textContent?.includes('人类主线对话') && container.querySelector('.overview-active-filters') === null)
     await actClick(container.querySelector<HTMLButtonElement>('.overview-automated-banner .overview-automated-banner-btn')!)
     assert.deepEqual(mixed.getNavSlice().primaryTarget, { kind: 'overview', params: { source: 'automated', bucket: 'needs_attention' } })
+    const trigger = (await openOverviewFilters(container)).querySelector<HTMLElement>('[aria-label="Filter by source"]')!
     assert.match(trigger.textContent ?? '', /Automated \(2\)/)
     assert.ok(container.querySelector('.overview-card')?.textContent?.includes('Cron · broken') && container.querySelector('.overview-automated-banner') === null)
+
+    // 已生效条件可见可清除：条件标签显示来源，点击即清除该维度（仍写回 sp.* 单一状态）
+    const chips = container.querySelector<HTMLElement>('.overview-active-filters')!
+    const sourceChip = chips.querySelector<HTMLButtonElement>('.overview-filter-chip')!
+    assert.ok(sourceChip.getAttribute('aria-pressed') === 'true' && sourceChip.textContent === 'Source Automated' && chips.textContent?.includes('Clear filters') && sourceChip.getAttribute('aria-label') === 'Remove filter Source: Automated')
+    await actClick(sourceChip)
+    assert.deepEqual(mixed.getNavSlice().primaryTarget, { kind: 'overview', params: { bucket: 'needs_attention' } })
+    assert.ok(container.querySelector('.overview-active-filters') === null && container.querySelector('.overview-automated-banner') !== null)
+    await runAct(() => mixed.actions.openTarget({ kind: 'overview', params: { project: '/tmp', profile: 'assistant', node: 'local' } }))
+    assert.deepEqual([...container.querySelectorAll<HTMLElement>('.overview-filter-chip')].map((el) => el.textContent), ['Project tmp', 'Agent 个人助理', 'Node Local'])
+    assert.ok(container.querySelector<HTMLElement>('[aria-label="Active filters"]') !== null && cardsCount(container) === 1)
+    await actClick(container.querySelector<HTMLButtonElement>('.overview-clear-filters-inline')!)
+    assert.deepEqual(mixed.getNavSlice().primaryTarget, { kind: 'overview' })
   })
 
-  await withOverview(overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview', params: { source: 'automated' } }, conversations: [conv({ id: 10 }), conv({ id: 11, ownedBy: 'helmx', status: 'done' }), conv({ id: 12, ownedBy: 'helmx' })] }), ({ container }) => {
-    assert.match(container.querySelector<HTMLElement>('[aria-label="按来源筛选"]')?.textContent ?? '', /自动化会话 \(2\)/)
+  await withOverview(overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview', params: { source: 'automated' } }, conversations: [conv({ id: 10 }), conv({ id: 11, ownedBy: 'helmx', status: 'done' }), conv({ id: 12, ownedBy: 'helmx' })] }), async ({ container }) => {
+    assert.match((await openOverviewFilters(container)).querySelector<HTMLElement>('[aria-label="按来源筛选"]')?.textContent ?? '', /自动化会话 \(2\)/)
+    assert.equal(container.querySelector<HTMLElement>('.overview-filter-chip')?.textContent, '来源 自动化会话')
   })
-  await withOverview(overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview', params: { source: 'automated' } }, conversations: [conv({ id: 10 })] }), ({ container }) => {
-    assert.equal(container.querySelector<HTMLElement>('[aria-label="按来源筛选"]')?.textContent?.trim(), '自动化会话')
+  // 深链带入的来源筛选即使当前无自动化会话也保留控件供清除
+  await withOverview(overviewStore({ locale: 'zh-CN', primaryTarget: { kind: 'overview', params: { source: 'automated' } }, conversations: [conv({ id: 10 })] }), async ({ container }) => {
+    assert.equal((await openOverviewFilters(container)).querySelector<HTMLElement>('[aria-label="按来源筛选"]')?.textContent?.trim(), '自动化会话')
+    assert.ok(container.querySelector('.overview-filter-chip') !== null && cardsCount(container) === 0)
   })
 })
 
@@ -271,6 +293,33 @@ test('ConversationOverview：归档分组无状态灯、数据就绪门控、空
   }, true)
 })
 
+test('ConversationOverview：窄容器搜索按需展开（点开聚焦、空检索词 Esc 收起、外部带入检索词直接展开且深链不抢焦点）', async () => {
+  const store = overviewStore({ conversations: [conv({ id: 2, title: '在跑的调研', status: 'working' })], primaryTarget: { kind: 'overview' } })
+  await withOverview(store, async ({ container }) => {
+    const entries = () => container.querySelector<HTMLElement>('.overview-toolbar-entries')!
+    const searchInput = () => container.querySelector<HTMLInputElement>('.overview-search-box input')
+    const toggle = container.querySelector<HTMLButtonElement>('.overview-search-toggle[data-search-toggle="true"]')!
+    assert.ok(entries().dataset.searchOpen === undefined && toggle.getAttribute('aria-label') === 'Search overview' && searchInput() !== null && !(document.activeElement instanceof HTMLInputElement))
+    await actClick(toggle)
+    assert.ok(entries().dataset.searchOpen === 'true' && document.activeElement === searchInput())
+    await actKey(searchInput()!, 'Escape')
+    assert.ok(entries().dataset.searchOpen === undefined && document.activeElement !== searchInput())
+    await actClick(toggle)
+    await actType(searchInput()!, '调研')
+    assert.ok(entries().dataset.searchOpen === 'true' && cardsCount(container) === 1)
+    await actClick(container.querySelector<HTMLButtonElement>('.overview-search-box .search-box-clear')!)
+    assert.equal(store.getNavSlice().primaryTarget.kind, 'overview')
+    // 侧栏「在总览中查看匹配」等外部导航带入检索词时直接展开
+    await actKey(searchInput()!, 'Escape')
+    await runAct(() => store.actions.openTarget({ kind: 'overview', params: { q: '调研' } }))
+    await overviewSettle()
+    assert.ok(entries().dataset.searchOpen === 'true' && searchInput()?.value === '调研' && cardsCount(container) === 1)
+  })
+  await withOverview(overviewStore({ conversations: [conv({ id: 2, title: '在跑的调研', status: 'working' })], primaryTarget: { kind: 'overview', params: { q: '调研' } } }), ({ container }) => {
+    assert.ok(container.querySelector<HTMLElement>('.overview-toolbar-entries')?.dataset.searchOpen === 'true' && !(document.activeElement instanceof HTMLInputElement))
+  })
+})
+
 test('ConversationOverview：卡片结构语义、单行元信息、分组切换与键盘跨节网格导航', async () => {
   const scenStore = overviewScenarioStore()
   await withOverview(scenStore, async ({ container }) => {
@@ -290,8 +339,9 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     await actClick(open)
     assert.deepEqual(scenStore.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 2 })
 
-    await actClick(container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!)
+    await setOverviewBatchMode(container, true)
     assert.ok(cardById(container, 2)?.querySelector('.overview-card-actions') === null && cardById(container, 2)?.querySelector('.overview-card-head-meta .overview-card-status-slot .status-dot-working') !== null && cardById(container, 3)?.querySelector('.overview-card-head-meta') === null)
+    assert.ok(container.querySelector<HTMLButtonElement>('.overview-view-menu-btn')?.classList.contains('is-active') === true)
     const batchOpen = container.querySelector<HTMLButtonElement>('.overview-card-open')!
     assert.equal(batchOpen.getAttribute('aria-pressed'), 'false')
     await actClick(batchOpen)
@@ -328,8 +378,7 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     const runningTab = segTab(container, 'Running')!
     await actClick(runningTab); assert.equal(container.querySelectorAll('.overview-section').length, 0)
     await actClick(segTab(container, 'All', true)!)
-    await actClick(container.querySelector<HTMLElement>('[aria-label="Group by"]')!)
-    await actKey([...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes('By agent'))!, 'Enter')
+    await clickOverviewViewMenuItem(container, '[data-group-by-option="profile"]')
     assert.deepEqual(grpStore.getNavSlice().primaryTarget, { kind: 'overview', params: { group: 'profile' } })
     assert.deepEqual(sectionGroupKeys(container), ['profile:assistant', 'profile:coder'])
     await actClick(runningTab); assert.deepEqual(sectionGroupKeys(container), ['profile:coder'])

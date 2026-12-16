@@ -201,7 +201,8 @@ export function buildConversationHoverPreview(input: {
     pinned: Boolean(conv.pinned),
     statusText,
     profileLabel: card.profileLabel,
-    nodeLabel: conv.nodeId && conv.nodeId !== 'local' ? `@${conv.nodeId}` : t('shell.overview.localNode'),
+    // 本机是默认执行节点，不作为常驻信息重复；仅远程节点可见
+    nodeLabel: conv.nodeId && conv.nodeId !== 'local' ? `@${conv.nodeId}` : '',
     modelText: baseModel && thinking ? `${baseModel} (${thinking})` : baseModel,
     cwd: overviewProjectKey(conv),
     ...(subCount > 0 ? { subCountText: t('shell.sidebar.previewSubCount', { count: subCount }) } : {}),

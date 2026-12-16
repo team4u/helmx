@@ -316,11 +316,11 @@ test('resolveSidebarTargetPresence / getConversationPresence / activeConversatio
 test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Rail、设置空间与待命/分屏高亮', () => {
   const html = renderToString(e(HostStoreProviders, { value: makeTestStore() }, e(Sidebar)))
   for (const s of [
-    'aria-label="Conversation overview"', 'sidebar-new-topic-btn', 'aria-label="Filter conversations"', 'aria-label="Manage conversations in bulk"',
+    'aria-label="Conversation overview"', 'sidebar-new-topic-btn', 'aria-label="Filter conversations"', 'aria-label="Manage conversation list"',
     'activity-rail', 'aria-label="Conversations space"', 'aria-label="Views space"', 'aria-label="Settings space"',
     'aria-label="Preferences"', 'sidebar-overview-group', 'sidebar-appearance-toggle', 'sidebar-changelog-toggle',
   ]) assert.ok(html.includes(s), `missing ${s}`)
-  for (const s of ['activity-rail-centers', '>视图</div>', 'settings-nav', 'sidebar-search-input', 'sidebar-footer']) assert.ok(!html.includes(s), `unexpected ${s}`)
+  for (const s of ['activity-rail-centers', '>视图</div>', 'settings-nav', 'sidebar-search-input', 'sidebar-footer', 'sidebar-group-by-btn', 'sidebar-batch-toggle']) assert.ok(!html.includes(s), `unexpected ${s}`)
   const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{2190}-\u{21FF}\u{2700}-\u{27BF}]/u
   assert.ok(!EMOJI_RE.test(html) && !html.includes('✓') && !html.includes('✗') && !html.includes('▸'))
   const railHtml = html.match(/<nav[^>]*class="activity-rail"[\s\S]*?<\/nav>/)?.[0] ?? ''
@@ -355,9 +355,9 @@ test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Ra
 
   const convs = [conv({ id: 1, title: '个人助理', profileId: 'assistant' }), conv({ id: 10, title: '周末计划', profileId: 'assistant' }), conv({ id: 11, title: '代码审查', profileId: 'assistant' })]
   const convHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: convs, profiles: [{ id: 'assistant', name: '个人助理' }] }) }, e(Sidebar)))
-  assert.ok(convHtml.includes('sidebar-overview-item sidebar-overview-item-quiet nav-item-active') && !convHtml.includes('sidebar-new-topic-btn is-active'))
+  assert.ok(convHtml.includes('sidebar-overview-item sidebar-overview-item-quiet sidebar-overview-item-single nav-item-active') && !convHtml.includes('sidebar-new-topic-btn is-active'))
   const standbyHtml = renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: convs, profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'agent', profileId: 'assistant' } }) }, e(Sidebar)))
-  assert.ok(standbyHtml.includes('sidebar-new-topic-btn is-active') && !standbyHtml.includes('sidebar-overview-item-quiet nav-item-active'))
+  assert.ok(standbyHtml.includes('sidebar-new-topic-btn is-active') && !standbyHtml.includes('sidebar-overview-item-quiet sidebar-overview-item-single nav-item-active'))
 
   const splitHtml = renderToString(e(HostStoreProviders, {
     value: makeTestStore({
