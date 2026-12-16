@@ -81,6 +81,19 @@ export async function dispatchPluginSlashCommand(opts: PluginCommandDispatchOpti
     return
   }
 
+  // 命令由插件客户端实现（如确认弹窗）：本地处理器未注册（客户端缺失/加载中/出错）时显式失败，
+  // 绝不回退到绑定的 actionId——那可能是需要在客户端确认后才允许执行的写操作。草稿保持原样供用户处理。
+  if (cmd.spec.requiresClient === true) {
+    const command = `/${cmd.spec.slash ?? cmd.spec.id}`
+    pushNotice({
+      type: 'notification', level: 'error',
+      title: t('composer.command.clientUnavailable', { command }),
+      body: t('composer.command.clientUnavailableHint'),
+      ...(noticeTarget !== undefined ? { target: noticeTarget } : {}),
+    })
+    return
+  }
+
   setPending(true, cmd)
   ensureDraftUpdated()
   try {

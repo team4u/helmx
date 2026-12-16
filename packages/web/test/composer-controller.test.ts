@@ -263,4 +263,19 @@ test('plugin slash UX (optimistic banner/spinner, rollback vs edit, working abor
     await typeDraft(ta, '/grep lock'); await pressEnter(ta)
     assert.deepEqual(store.actionCalls, [{ pluginId: 'ext:search', actionId: 'grep', input: { query: 'lock' }, conversationId: 38 }])
   })
+
+  // requiresClient：命令由插件客户端实现，本地处理器缺失时显式失败且绝不回退到绑定的（写）actionId
+  const gatedUi: PluginUiContribution[] = [{ pluginId: 'ext:gated', surface: 'commandPalette', spec: { id: 'confirm', title: '需要界面确认的命令', slash: 'confirm-write', acceptsArgs: true, argField: 'args', actionId: 'write', requiresClient: true } }]
+  await withComposer(summary(39, 'idle'), gatedUi, async ({ host, ta, store }) => {
+    await typeDraft(ta, '/confirm-write ship it'); await pressEnter(ta); await flushAct()
+    assert.ok(readComposerText(ta) === '/confirm-write ship it' && store.actionCalls.length === 0)
+    assert.ok(host.querySelector('.composer-command-banner') === null)
+    const notice = store.getNotices().find((n) => n.level === 'error')!
+    assert.ok(String(notice.title) === '/confirm-write is unavailable: the plugin interface is not loaded' && String(notice.body).includes('Nothing was run'))
+    assert.deepEqual(notice.target, { kind: 'conversation', conversationId: 39 })
+
+    // 无参仍交给宿主预填，不发请求
+    await typeDraft(ta, '/confirm-write'); await pressEnter(ta); await flushAct()
+    assert.ok(readComposerText(ta) === '/confirm-write ' && store.actionCalls.length === 0)
+  })
 })
