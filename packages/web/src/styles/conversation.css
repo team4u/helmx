@@ -13,6 +13,10 @@
 .pane-more-item-label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; color: inherit; }
 .pane-more-item-label svg { color: var(--fg-muted); }
 .pane-actions-slot { display: contents; }
+/* Workbench entry carries the panels' tone as a 6px dot, never a cross-panel count. */
+.conv-workbench-btn { position: relative; }
+.conv-workbench-btn[data-badge-tone]::after { content: ''; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--accent); border: 1.5px solid var(--bg-elevated); box-sizing: content-box; pointer-events: none; }
+.conv-workbench-btn[data-badge-tone='warn']::after { background: var(--warn); }
 .pane-title-rename-input { max-width: 320px; }
 .workbench-surface-container, .helmx-workbench-view .workbench-body.is-full-bleed, .helmx-workbench-view .workbench-plugin-body.is-full-bleed { display: flex; flex-direction: column; overflow: hidden; }
 .workbench-surface-container { position: relative; flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; }

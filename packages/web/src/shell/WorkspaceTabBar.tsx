@@ -10,14 +10,16 @@ import {
   type TabStripLabels,
   type TabStripOverflowGroup,
 } from '@helmx/ui'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
+  useConversationSummary,
   useConversations,
   useFocusMode,
   useFocusedPanel,
   useGroupedUi,
+  useHelmxExternalStore,
   useHomeLandingPending,
+  useLoadError,
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
@@ -27,12 +29,12 @@ import {
 } from '../lib/store-context.js'
 import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
-import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
+import { openNewTopic } from './new-topic-navigation.js'
+import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut, resolveNewTopicTarget } from './shortcuts-model.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
 import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
 import {
   buildWorkspaceTabGroups,
-  resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabGroup,
   shouldShowWorkspaceTabBar,
 } from './workspace-tabs-model.js'
@@ -55,26 +57,40 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
   const actions = useStoreActions()
+  const externalStore = useHelmxExternalStore()
   const { locale, t } = useWebLocale()
   const { tabs, activeKey } = workspaceTabs.strip
 
-  const newTopicProfileId = useMemo(
-    () => resolvePrimaryNewTopicProfileId({ primaryTarget, conversations, profiles, plugins }),
-    [primaryTarget, conversations, profiles, plugins],
+  // Same resolver as `Mod+Shift+O` / mobile "new": a human conversation lends its agent, node and
+  // working directory; anything else (automation-owned conversation, settings, overview) opens the
+  // default agent's standby. Role picking stays in the sidebar's NewTopicButton.
+  const newTopicTarget = useMemo(
+    () => resolveNewTopicTarget({ activeTarget: primaryTarget, conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }),
+    [primaryTarget, conversations, profiles, plugins, groupedUi.sidebarItems, locale],
   )
+  const hasNewTopic = newTopicTarget.kind === 'agent'
 
   const handleNewTopic = useCallback(() => {
-    if (newTopicProfileId === null) return
-    openStandbyWithFocus({ panel: 'primary', profileId: newTopicProfileId }, () => {
-      actions.openTarget({ kind: 'agent', profileId: newTopicProfileId }, { history: 'push' })
+    if (!hasNewTopic) return
+    openNewTopic({
+      target: newTopicTarget, panel: 'primary', openTarget: actions.openTarget, t, pushNotice: actions.pushNotice,
+      getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage(),
     })
-  }, [newTopicProfileId, actions])
+  }, [hasNewTopic, newTopicTarget, actions.openTarget, actions.pushNotice, t, externalStore])
+
+  // The conversation's own top bar (hence its Workbench toggle) exists only once the conversation
+  // is loaded and its detail did not fail; the loading / error pages have no top bar, so a
+  // collapsed right stage is restored from here for them.
+  const primaryConversationId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : undefined
+  const primarySummaryLoaded = useConversationSummary(primaryConversationId) !== undefined
+  const primaryDetailFailed = useLoadError(primaryConversationId !== undefined ? `conversation:${primaryConversationId}` : undefined) !== undefined
+  const conversationOwnsRestore = primarySummaryLoaded && !primaryDetailFailed
 
   const closeShortcut = !rightOpen || focusedPanel === 'primary' ? formatShortcutDisplay('Alt+W') : undefined
 
   const afterList = useMemo(
     () =>
-      newTopicProfileId !== null ? (
+      hasNewTopic ? (
         <Tooltip content={t('conv.pane.newTopicWithShortcut', { shortcut: formatModShiftShortcut('O') })} side="bottom">
           <IconButton
             variant="ghost"
@@ -86,7 +102,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
           />
         </Tooltip>
       ) : undefined,
-    [handleNewTopic, newTopicProfileId, t],
+    [handleNewTopic, hasNewTopic, t],
   )
 
   const canReopenClosed = useMemo(() => {
@@ -144,7 +160,11 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
         />
       </Tooltip>
     )
-    const splitControl = rightOpen ? null : rightStage.tabs.length > 0 ? (
+    // One restore entry per state: a loaded conversation restores its collapsed right stage from
+    // the `Workbench` toggle in its own top bar; every other primary target (and a conversation
+    // still loading or showing its load-error page) uses this button. With no right tab at all the
+    // split opener remains next to that toggle (pick anything vs. go straight to the workbench).
+    const restoreControl = rightOpen || conversationOwnsRestore || rightStage.tabs.length === 0 ? null : (
       <Tooltip content={t('shell.split.expandRightWithShortcut', { shortcut: modJ })} side="bottom">
         <IconButton
           variant="ghost"
@@ -157,7 +177,8 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
           onClick={actions.expandRightStage}
         />
       </Tooltip>
-    ) : (
+    )
+    const splitControl = rightOpen || rightStage.tabs.length > 0 ? null : (
       <SplitOpenMenu
         triggerIcon="panel-right"
         triggerLabel={t('shell.split.openPicker')}
@@ -169,11 +190,11 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     return (
       <div className="workspace-tab-split-controls">
         <WorkspaceActivityButton />
-        {splitControl}
+        {restoreControl ?? splitControl}
         {focusButton}
       </div>
     )
-  }, [actions, rightOpen, rightStage.tabs.length, t])
+  }, [actions, conversationOwnsRestore, rightOpen, rightStage.tabs.length, t])
 
   const labels = useMemo<TabStripLabels>(
     () => ({

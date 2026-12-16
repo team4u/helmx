@@ -66,12 +66,44 @@ describe('conversation-right-stage-desktop', () => {
 
     await navHash('#/c/999?right=c/111')
     await waitForCondition(() => q('.helmx-right-pane .right-stage-conv-frame .pane-topbar', host!) !== null)
+    // One new-topic entry per main stage: the workspace tab bar `+` (the sidebar keeps the role
+    // picker); neither the primary nor the right-hand conversation repeats it in its top bar.
     const countNewTopic = (scope: Element | null) =>
       scope === null ? 0 : qa<HTMLButtonElement>('button', scope).filter((b) =>
         b.getAttribute('aria-label') === 'New topic' && !b.closest('[hidden]') && window.getComputedStyle(b).display !== 'none' &&
         b.closest('.helmx-pane')?.getAttribute('style')?.includes('display: none') !== true && !b.closest('[style*="display: none"]'),
       ).length
-    assert.deepEqual([countNewTopic(q('.helmx-right-pane', host!)), countNewTopic(q('.conversation-window-stage', primaryPane))], [0, 1])
+    assert.deepEqual([countNewTopic(q('.workspace-tab-bar', host!)), countNewTopic(q('.conversation-window-stage', primaryPane)), countNewTopic(q('.helmx-right-pane', host!))], [1, 0, 0])
+    assert.ok(q('.helmx-right-pane .conv-new-topic-btn', host!) === null && q('.conversation-window-stage .conv-new-topic-btn', host!) === null)
+  })
+
+  test('会话详情加载失败（503）时顶栏缺席，标签栏保留右侧舞台的指针恢复入口；恢复成功后会话顶栏工作台开关接管', async () => {
+    mockViewportWidth(true)
+    let failDetail = true
+    await mountReal('#/c/1?right=overview', {
+      list: conversations,
+      onFetch: (url, init) => (failDetail && /^\/api\/conversations\/1(?:\?|$)/.test(url) && (init?.method ?? 'GET') === 'GET' ? new Response('detail down', { status: 503 }) : undefined),
+    }, { waitForRightStage: false })
+    const inlineOpen = (): boolean => q('.helmx-panes.has-right .helmx-right-pane:not([hidden])', host!) !== null
+    await waitForCondition(() => q('.pane-error[role="alert"]', host!) !== null && inlineOpen())
+    assert.ok(q('.conversation-topbar', host!) === null)
+
+    await actClick(q<HTMLButtonElement>('.right-stage-collapse-btn', host!)!)
+    await waitForCondition(() => !inlineOpen() && q('.helmx-right-pane[hidden]', host!) !== null)
+    const restoreBtn = q<HTMLButtonElement>('[data-testid="workspace-tab-split-expand-btn"]', host!)
+    assert.ok(restoreBtn !== null, 'the tab bar restores a collapsed right stage while the conversation top bar is missing')
+    await actClick(restoreBtn)
+    await waitForCondition(() => inlineOpen())
+
+    // Retry succeeds: the conversation's own top bar is back and owns the restore entry again.
+    failDetail = false
+    await actClick(q<HTMLButtonElement>('.pane-error-actions button', host!)!)
+    await waitForCondition(() => q('.conversation-topbar button[aria-label="Workbench"]', host!) !== null)
+    await actClick(q<HTMLButtonElement>('.right-stage-collapse-btn', host!)!)
+    await waitForCondition(() => !inlineOpen())
+    assert.ok(q('[data-testid="workspace-tab-split-expand-btn"]', host!) === null)
+    await actClick(q<HTMLButtonElement>('.conversation-topbar button[aria-label="Workbench"]', host!)!)
+    await waitForCondition(() => inlineOpen())
   })
 
   test('桌面端按会话独立记忆与恢复伴随右舞台标签组；窄屏切走保持收起不误弹窗', async () => {
@@ -305,7 +337,10 @@ describe('conversation-right-stage-desktop', () => {
 
       // A right-stage panel with no outline (heading-less file) neither falls back to the primary
       // conversation nor swallows the browser key.
-      await actClick(q<HTMLButtonElement>('[data-testid="workspace-tab-split-expand-btn"]', host!)!)
+      // Collapsed right stage on a conversation: restored from the conversation's own workbench
+      // toggle; the tab bar does not repeat the restore button (deduplicated desktop entries).
+      assert.ok(q('[data-testid="workspace-tab-split-expand-btn"]', host!) === null && q('[data-testid="workspace-tab-split-picker-btn"]', host!) === null)
+      await actClick(q<HTMLButtonElement>('.conversation-topbar button[aria-label="Workbench"]', primaryPane())!)
       await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) !== null)
       await openLink('flat.txt')
       assert.equal(outlineTriggerIn(rightPane()), null)

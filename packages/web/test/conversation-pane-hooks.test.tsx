@@ -98,11 +98,11 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
           {renaming ? <input className="pane-title-rename-input" autoFocus defaultValue="原标题" /> : null}
           <PaneActionsBar
             conversation={conv(1, '原标题')} isCompacting={false} compactPending={false} actionPending={null}
-            canCreateThread={false} archived={false} canManageArchive={false} timelineHasItems={false}
+            archived={false} canManageArchive={false} timelineHasItems={false}
             outline={{ open: false, onOpenChange: noop, nodes: [], activeNodeKey: undefined, badgeCount: 0, scrollRequest: null, onActiveAnchorChange: noop, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: noop, onSelectTarget: noop, close: noop }}
-            workbench={{ tabs: [], badge: { totalCount: 0, tone: 'neutral' }, hasPanel: false, active: false, hasAnyArtifacts: false }}
+            workbench={{ tabs: [], tone: 'neutral', active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={async () => {}}
-            onToggleArchive={noop} onRename={() => setRenaming(true)} onNewThread={noop}
+            onToggleArchive={noop} onRename={() => setRenaming(true)}
             onOpenWorkbench={noop} onPromoteToPrimary={noop} onRequestReset={noop} onRequestDelete={noop}
           />
         </div>

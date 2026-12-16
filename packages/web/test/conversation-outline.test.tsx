@@ -315,4 +315,89 @@ describe('conversation-outline', () => {
       })
     })
   })
+
+  test('大纲投影：单笔工具失败只有左侧 --err ×（读屏可知名义），文字保持中性；回合最终失败徽标保留', async () => {
+    const failedToolResult: ConversationEntry = { id: '702r', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c-err', toolName: 'subagent', isError: true, content: [{ type: 'text', text: 'boom' }] }] }
+    // Turn 1 ends with a failed tool call that still has a final answer (only the card is marked);
+    // turn 2 fails as a whole without any content (the turn-level badge path).
+    const nodes = buildConversationOutline(buildTimelineItems([
+      qEntry('701', '巡检'), aEntry('702', [{ type: 'toolCall', id: 'c-err', name: 'subagent', arguments: { prompt: '检查' } }, { type: 'text', text: '最终回答' }]), failedToolResult,
+      qEntry('703', '重试'), aEntry('704', [{ type: 'toolCall', id: 'c-last', name: 'bash', arguments: { command: 'ls' } }]), trEntry('704r', 'c-last', 'bash'),
+    ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true } }] }), { latestAssistantTurnFailed: true }, enT)
+    const failedCard = nodes.find((n) => n.kind === 'card' && n.status === 'error')
+    assert.ok(failedCard !== null, 'fixture yields an error tool card')
+    const store = makeTestStore()
+    await withMountedRoot(e(HelmxExternalStoreContext.Provider, { value: store }, e(ConversationOutlinePopover, { nodes, showModeToggle: false, portalled: false, forceMount: true, onSelectTarget: () => {} })), async ({ host }) => {
+      await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
+      const card = host.querySelector<HTMLElement>('.conversation-outline-card[data-status="error"]')!
+      assert.ok(card !== null)
+      const leading = card.querySelector(':scope > svg')
+      assert.ok(leading !== null && leading.classList.contains('lucide-x') && leading.classList.contains('conversation-outline-card-error-icon'))
+      assert.ok(card.querySelector('svg.lucide-alert-triangle') === null && card.querySelector('.conversation-outline-status-badge') === null)
+      assert.equal(card.querySelector('.helmx-sr-only')?.textContent, 'Failed')
+      assert.match(card.querySelector('.conversation-outline-item-label')?.textContent ?? '', /subagent/)
+      // The turn-level failure keeps its own explicit badge on the assistant row.
+      const failedTurn = [...host.querySelectorAll<HTMLElement>('.conversation-outline-assistant')].find((el) => el.querySelector('.conversation-outline-status-badge') !== null)
+      assert.deepEqual([failedTurn?.querySelector('.conversation-outline-item-label')?.textContent, failedTurn?.querySelector('.conversation-outline-status-badge')?.textContent], ['This turn failed', 'Failed'])
+    })
+  })
+
+  test('窄屏把大纲收进 ··· 菜单：无内容不占位，触发器隐藏后 Mod+G 仍认领，菜单项打开浮层且关闭后焦点回到更多按钮', async () => {
+    const entries: ConversationEntry[] = [
+      qEntry('601', '第一问：编排排查', 1000),
+      aEntry('602', [{ type: 'text', text: '## 诊断结论\n\n回答正文' }]),
+    ]
+    await withPane(makeConv(24), entries, { panel: 'primary' }, async (host) => {
+      const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+      const moreBtn = host.querySelector<HTMLButtonElement>('.pane-more-menu button')!
+      assert.ok(trigger !== null && moreBtn !== null)
+      const openState = () => trigger.getAttribute('aria-expanded')
+      const fire = () => act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-outline', panel: 'primary' } })) })
+
+      // The narrow-pane CSS rule folds the trigger away; Mod+G keeps claiming through the visible `···` anchor.
+      trigger.style.display = 'none'
+      await fire()
+      assert.deepEqual([openState(), document.querySelector('.conversation-outline-popover') !== null], ['true', true])
+      await actKey(document.activeElement!, 'Escape')
+      await flushMacrotask()
+      assert.deepEqual([openState(), document.activeElement === moreBtn], ['false', true])
+      // A hidden trigger AND a hidden anchor (collapsed stage) never claim the key.
+      moreBtn.style.display = 'none'
+      await fire()
+      assert.equal(openState(), 'false')
+
+      // The `···` menu carries the outline with its turn count and opens the same popover.
+      moreBtn.style.display = ''
+      await act(async () => { moreBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); moreBtn.click() })
+      const outlineItem = [...document.body.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) => el.classList.contains('conv-more-outline-item'))!
+      assert.ok(outlineItem !== null && outlineItem.querySelector('.badge')?.textContent === '1')
+      await actClick(outlineItem)
+      assert.deepEqual([openState(), document.querySelector('.conversation-outline-popover [role="listbox"]') !== null], ['true', true])
+      await flushMacrotask()
+      assert.ok(document.activeElement === document.querySelector('.conversation-outline-popover input'), 'the menu does not pull focus back from the outline search')
+      await actKey(document.activeElement!, 'Escape')
+      await flushMacrotask()
+      assert.deepEqual([openState(), document.activeElement === moreBtn, document.querySelector('.pane-more-popover') === null], ['false', true, true])
+
+      // A pointer interaction that already focused another control (e.g. the composer) closes the
+      // outline without pulling focus back to the `···` button.
+      const outside = document.createElement('textarea')
+      document.body.appendChild(outside)
+      try {
+        await fire()
+        assert.equal(openState(), 'true')
+        await act(async () => { outside.focus(); outside.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' })) })
+        await flushMacrotask()
+        assert.deepEqual([openState(), document.activeElement === outside], ['false', true])
+      } finally { outside.remove() }
+    })
+
+    // No outline content: the trigger and the menu item both stay out of the way.
+    await withPane(makeConv(25), [], { panel: 'primary' }, async (host) => {
+      assert.ok(host.querySelector('.conversation-outline-trigger') === null)
+      const moreBtn = host.querySelector<HTMLButtonElement>('.pane-more-menu button')!
+      await act(async () => { moreBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); moreBtn.click() })
+      assert.ok(![...document.body.querySelectorAll('[role="menuitem"]')].some((el) => el.classList.contains('conv-more-outline-item')))
+    })
+  })
 })

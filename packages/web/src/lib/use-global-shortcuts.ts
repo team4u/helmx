@@ -4,8 +4,8 @@
 import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { matchesPluginCommandShortcut, parsePluginCommandShortcut } from '@helmx/protocol/browser'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { createWebTranslator } from '../i18n/catalog.js'
+import { openNewTopic } from '../shell/new-topic-navigation.js'
 import {
   collectVisibleFocusRegions, findActivePanelSearchTarget, focusElementInRegion,
   hasAnyOpenOverlay, hasBlockingAlertDialog, hasDialogOpen, hasMultipleNewTopicProfiles,
@@ -209,13 +209,13 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         const profiles = store.getProfilesSlice().profiles
         const plugins = store.getPlugins()
         const target = resolveNewTopicTarget({ activeTarget, conversations: store.getConversations(), profiles, plugins, sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale() })
+        // Already on that standby page: a second press picks the agent (or just refocuses the composer)
+        // instead of navigating and never touches the unsent draft.
         if (target.kind === 'agent' && isSameResolvedTarget(activeTarget, target)) {
           dispatchShortcut({ action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer', panel })
           return
         }
-        const openOpts = panel === 'split' ? { split: true } : undefined
-        if (target.kind === 'agent') openStandbyWithFocus({ panel, profileId: target.profileId }, () => store.actions.openTarget(target, openOpts))
-        else store.actions.openTarget(target, openOpts)
+        openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice, getWorkspaceTabs: () => store.getWorkspaceTabs(), getRightStage: () => store.getRightStage() })
         return
       }
 

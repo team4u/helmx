@@ -168,6 +168,37 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(isInlineInputEscapeTarget(document.createElement('input')), false)
   })
 
+  test('findActivePanelSearchTarget: visible input first, then the narrow-container search toggle, then the sidebar', async () => {
+    const { findActivePanelSearchTarget } = await import('../src/shell/shortcuts-model.js')
+    const paneHtml = (panel: string) => `<div data-helmx-panel="${panel}"><div class="screen-toolbar"><button type="button" data-search-toggle="true" aria-label="Toggle search"></button><div class="search-box" style="display: none"><input></div></div></div>`
+    await withDom(`<div><aside class="helmx-sidebar"><div class="sidebar-context"><input class="sidebar-search-input"></div></aside>${paneHtml('primary')}${paneHtml('split')}</div>`, async () => {
+      const paneOf = (panel: string) => document.querySelector<HTMLElement>(`[data-helmx-panel="${panel}"]`)!
+      const toggleOf = (panel: string) => paneOf(panel).querySelector<HTMLButtonElement>('[data-search-toggle]')!
+      const inputOf = (panel: string) => paneOf(panel).querySelector<HTMLInputElement>('.search-box input')!
+      // Narrow container folds the box behind its toggle: `/` targets the toggle of the *focused*
+      // panel only (it expands and focuses the input), never the other pane's controls.
+      let target = findActivePanelSearchTarget('primary')
+      assert.ok(target !== null && target.kind === 'toggle-button' && target.element === toggleOf('primary'))
+      target = findActivePanelSearchTarget('split')
+      assert.ok(target !== null && target.kind === 'toggle-button' && target.element === toggleOf('split'))
+      // A visible input always wins over the toggle, again within the same pane.
+      paneOf('split').querySelector<HTMLElement>('.search-box')!.style.display = ''
+      target = findActivePanelSearchTarget('split')
+      assert.ok(target !== null && target.kind === 'input' && target.element === inputOf('split'))
+      assert.ok(findActivePanelSearchTarget('primary')?.element === toggleOf('primary'))
+      // Disabled toggles are skipped like disabled inputs; with neither in the primary pane,
+      // `/` falls through to the sidebar filter rather than borrowing the split pane's toggle.
+      inputOf('primary').disabled = true
+      toggleOf('primary').disabled = true
+      target = findActivePanelSearchTarget('primary')
+      assert.ok(target !== null && target.kind === 'input' && target.element.classList.contains('sidebar-search-input'))
+      // A hidden pane (collapsed stage) exposes neither its input nor its toggle.
+      paneOf('split').setAttribute('hidden', '')
+      const hiddenSplit = findActivePanelSearchTarget('split')
+      assert.ok(hiddenSplit !== null && hiddenSplit.kind === 'input' && hiddenSplit.element.classList.contains('sidebar-search-input'))
+    })
+  })
+
   test('HelmxStoreProvider: unauthenticated guard, split-focus routing, Mod+K/B/J, and double-Esc misfire protection', async () => {
     // Unauthenticated ignores all global shortcuts
     await mountProvider('#/c/1', { authenticated: false })
@@ -477,6 +508,18 @@ describe('helmx-store-shortcuts', () => {
         assert.ok(document.activeElement === searchWrap.querySelector('input'))
       } finally { searchWrap.remove() }
 
+      // Narrow container (search folded behind its toolbar toggle): `/` presses the toggle of the
+      // focused pane — the host expands and focuses the input from there — and consumes the key.
+      const foldedToolbar = Object.assign(document.createElement('div'), { className: 'screen-toolbar', innerHTML: '<button type="button" data-search-toggle="true" class="overview-search-toggle" aria-label="Toggle search"></button>' })
+      primaryPane.appendChild(foldedToolbar)
+      let toggleClicks = 0
+      foldedToolbar.firstElementChild!.addEventListener('click', () => { toggleClicks += 1 })
+      try {
+        document.body.focus()
+        assert.equal(dispatchWindowKey({ key: '/', code: 'Slash' }, document.body).defaultPrevented, true)
+        assert.equal(toggleClicks, 1)
+      } finally { foldedToolbar.remove() }
+
       n = fired.length
       assert.deepEqual([dispatchWindowKey({ key: 'n', code: 'KeyN' }, document.body).defaultPrevented, fired.length], [false, n])
       await act(async () => capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }))
@@ -508,7 +551,13 @@ describe('helmx-store-shortcuts', () => {
     assert.equal(shell.classList.contains('sidebar-collapsed'), true)
     dispatchWindowKey(modInit('b'))
     assert.equal(shell.classList.contains('sidebar-collapsed'), false)
-    assert.ok(primaryPane.querySelector<HTMLButtonElement>('.conversation-topbar button[aria-label="New topic"]')?.title.includes(formatModShiftShortcut('O')))
+    // New topic is a single entry in the workspace tab bar (same target as Mod+Shift+O); the conversation top bar has no duplicate.
+    // Sidebar keeps the role picker; the conversation top bar has no third copy.
+    const newTopicButtons = [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="New topic"]')]
+    assert.deepEqual(newTopicButtons.map((b) => b.closest('.helmx-sidebar') !== null), [true, false])
+    await act(async () => { newTopicButtons[1]!.focus() })
+    assert.ok((document.body.querySelector('.helmx-tooltip-content')?.textContent ?? '').includes(formatModShiftShortcut('O')))
+    assert.ok(primaryPane.querySelector('.conversation-topbar button[aria-label="New topic"]') === null)
     assert.ok(primaryPane.querySelector<HTMLButtonElement>('button[aria-label^="Workbench"]')?.title.includes(formatModShortcut('J')))
     assert.match(wbView.textContent ?? '', /primary-artifact\.md/)
 

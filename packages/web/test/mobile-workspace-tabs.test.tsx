@@ -217,11 +217,11 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
   })
 
-  test('ConversationPaneActions renders [N] on primary mobile, keeps direct .conv-new-topic-btn, and omits New topic from ConversationMoreMenu', async () => {
+  test('ConversationPaneActions renders [N] on primary mobile, keeps the workbench toggle as the only entry (no duplicate new topic), and omits New topic from ConversationMoreMenu', async () => {
     setViewportWidth(390, true)
     const conv = makeConv(1, { title: 'Mobile Chat' })
     const store = makeMobileStore({ conversations: [conv] })
-    let newThreadCount = 0
+    let workbenchCount = 0
 
     function ActionsHost(): React.JSX.Element {
       const [moreOpen, setMoreOpen] = React.useState(false)
@@ -230,12 +230,12 @@ describe('mobile-workspace-tabs', () => {
           <div className="pane-topbar conversation-topbar">
             <ConversationPaneActions
               conversation={conv} isCompacting={false} compactPending={false} actionPending={null}
-              canCreateThread archived={false} canManageArchive showOutline={false} timelineHasItems={false}
+              archived={false} canManageArchive showOutline={false} timelineHasItems={false}
               outline={{ open: false, onOpenChange: () => {}, badgeCount: 0, nodes: [], activeNodeKey: undefined, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: () => {}, onSelectTarget: () => {}, scrollRequest: null, onActiveAnchorChange: () => {}, close: () => {} }}
-              workbench={{ tabs: [], badge: { totalCount: 0, tone: 'neutral' }, hasPanel: false, active: false, hasAnyArtifacts: false }}
+              workbench={{ tabs: [], tone: 'neutral', active: false }}
               moreOpen={moreOpen} onMoreOpenChange={setMoreOpen}
               runAction={async () => {}} onToggleArchive={() => {}} onRename={() => {}}
-              onNewThread={() => { newThreadCount += 1 }} onOpenWorkbench={() => {}} onRequestReset={() => {}} onRequestDelete={() => {}}
+              onOpenWorkbench={() => { workbenchCount += 1 }} onRequestReset={() => {}} onRequestDelete={() => {}}
             />
           </div>
         </MobileWorkspaceTabControls></TooltipProvider></HostStoreProviders>
@@ -243,15 +243,20 @@ describe('mobile-workspace-tabs', () => {
     }
 
     const host = await mount(<ActionsHost />)
-    const newTopicBtn = host.querySelector<HTMLButtonElement>('.pane-actions .conv-new-topic-btn')!
-    assert.ok(newTopicBtn !== null && host.querySelector('.pane-actions .helmx-tab-count-btn') !== null)
-    await actClick(newTopicBtn)
-    assert.equal(newThreadCount, 1)
+    // New topic is not duplicated next to the bottom-nav entry; the workbench toggle stays reachable
+    // even with no panel and no artifact (it is the mobile entry to the right stage).
+    assert.ok(host.querySelector('.pane-actions .conv-new-topic-btn') === null && host.querySelector('.pane-actions button[aria-label="New topic"]') === null)
+    assert.ok(host.querySelector('.pane-actions .helmx-tab-count-btn') !== null)
+    const workbenchBtn = host.querySelector<HTMLButtonElement>('.pane-actions button[aria-label="Workbench"]')!
+    assert.ok(workbenchBtn !== null && workbenchBtn.getAttribute('data-badge-tone') === null && workbenchBtn.querySelector('.badge') === null)
+    await actClick(workbenchBtn)
+    assert.equal(workbenchCount, 1)
 
     await openPointerMenu(host.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')!)
     const menuItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
     assert.equal(menuItems.find((el) => el.classList.contains('conv-more-new-topic-item')), undefined)
     assert.equal(menuItems.some((el) => (el.textContent ?? '').includes('New topic')), false)
+    assert.equal(menuItems.some((el) => el.classList.contains('conv-more-outline-item')), false)
     assert.ok(menuItems.some((el) => (el.textContent ?? '').includes('Rename')) && menuItems.some((el) => (el.textContent ?? '').includes('Compact')))
   })
 

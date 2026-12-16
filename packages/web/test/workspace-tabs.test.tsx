@@ -9,7 +9,7 @@ import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
-import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
@@ -698,7 +698,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const addBtn = host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!
       assert.equal(addBtn.getAttribute('aria-label'), 'New topic')
       await actClick(addBtn)
-      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
+      // Same resolver as Mod+Shift+O: outside a conversation the default agent is the one behind
+      // the latest human root conversation (here `coder`), not the first profile in the list.
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
 
       const emptyProfilesStore = makeTestStore({ primaryTarget: { kind: 'overview' }, profiles: [] })
       await rerender(e(TooltipProvider, null, e(HelmxExternalStoreContext.Provider, { value: emptyProfilesStore }, e(WorkspaceTabBar))))
@@ -738,6 +740,184 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await actDo(() => fallbackStore.actions.refreshAssets())
       assert.equal(getTab(fallbackStore, 'settings:profiles')?.fixed, false)
       assert.ok(host.querySelector('[data-tab-key="settings:profiles"] .helmx-tab-strip-close') !== null)
+    })
+  })
+
+  test('trailing [+] inherits node/cwd from a human conversation, skips automation-owned ones, keeps an unsent standby draft on its exact target, and a conversation keeps the only restore entry', async () => {
+    const profiles: Profile[] = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder', description: '', skills: [] }]
+    const remote = makeConv(1, { title: 'Remote Work', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' })
+    const automated = makeConv(2, { title: 'Automation', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/auto', ownedBy: 'helmx', updatedAt: 9_000 })
+    const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [remote, automated], profiles })
+    const envKey = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' })
+
+    await withTabBar(store, async ({ host }) => {
+      // Automation-owned (helmx) conversations lend no environment: clean standby of the default agent
+      // (the agent of the latest human root conversation, here `coder`).
+      await actDo(() => store.actions.openTarget(convT(2)))
+      await actClick(host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!)
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
+      assert.equal(tabKeys(store).filter((k) => k.startsWith('agent:')).length, 1)
+
+      // Human conversation: same agent + node + cwd as the Mod+Shift+O target.
+      await actDo(() => store.actions.openTarget(convT(1)))
+      await actClick(host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!)
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', { nodeId: 'remote-box', cwd: '/srv/app' }))
+
+      // Existing draft conflict: an unsent draft on that very standby keeps `[+]` on the same target
+      // (environment intact, one tab, draft untouched) instead of stripping node/cwd and hiding it.
+      updateStandbyDraft(envKey, { text: 'unsent draft' })
+      const tabsBefore = tabKeys(store)
+      await actClick(host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!)
+      assert.deepEqual([store.getPrimaryTarget(), tabKeys(store), getStandbyDraft(envKey).text], [agentT('coder', { nodeId: 'remote-box', cwd: '/srv/app' }), tabsBefore, 'unsent draft'])
+      assert.ok(host.querySelector<HTMLElement>('[data-tab-key="agent:coder"]')?.getAttribute('data-preview') === null)
+      resetStandbyDrafts()
+
+      // Desktop restore is deduplicated: with right tabs collapsed, a conversation restores them from
+      // its own `Workbench` toggle, so the tab bar shows neither the restore button nor the opener;
+      // any other primary target still gets the restore button, and an empty right stage keeps the opener.
+      await actDo(() => { store.actions.openTarget(convT(1)); store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
+      assert.equal(store.getRightStage().tabs.length, 1)
+      assert.ok(host.querySelector('.workspace-tab-split-expand-btn') === null && host.querySelector('.workspace-tab-split-picker-btn') === null)
+      await actDo(() => store.actions.openTarget({ kind: 'models' }))
+      assert.ok(host.querySelector('[data-testid="workspace-tab-split-picker-btn"]') !== null && host.querySelector('.workspace-tab-split-expand-btn') === null)
+      await actDo(() => { store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
+      assert.ok(host.querySelector('[data-testid="workspace-tab-split-expand-btn"]') !== null && host.querySelector('.workspace-tab-split-picker-btn') === null)
+      await actDo(() => store.actions.expandRightStage())
+      assert.ok(host.querySelector('.workspace-tab-split-expand-btn') === null && host.querySelector('.workspace-tab-split-picker-btn') === null)
+    })
+  })
+
+  test('trailing [+] keeps the resolved node/cwd and binds the recovery notice to the exact standby draft it displaces (three environments, repeated clicks, split panel, chosen environment)', async () => {
+    const profiles: Profile[] = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder', description: '', skills: [] }]
+    const env = (cwd: string) => ({ nodeId: 'gpu', cwd })
+    const conversations = [1, 2, 3].map((n) => makeConv(n, { title: `Review ${n}`, profileId: 'coder', ...env(`/srv/review-${n}`) }))
+    const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations, profiles })
+    const draftAt = (cwd: string) => standbyDraftKey({ panel: 'primary', profileId: 'coder', ...env(cwd) })
+    // Identical notices replace each other (same title + body), so "no new notice" is judged by the id of the last one.
+    const lastNotice = () => store.getNotices().at(-1)
+    const { describeStandbyEnvironment, openNewTopic } = await import('../src/shell/new-topic-navigation.js')
+    const en = createWebTranslator('en')
+    const bodyFor = (cwd: string) => `coder still has an unsent draft on the standby page for gpu · ${cwd}. It was not brought into this new topic.`
+
+    await withTabBar(store, async ({ host }) => {
+      const addBtn = () => host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!
+      const openConv = async (id: number) => { await actDo(() => store.actions.openTarget(convT(id))) }
+
+      // /srv/review-1: the standby inherits that environment and receives draft A.
+      await actClick(addBtn())
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env('/srv/review-1')))
+      updateStandbyDraft(draftAt('/srv/review-1'), { text: 'A' })
+      // /srv/review-2: the only standby tab is re-targeted, so A is the displaced draft; the notice
+      // names its page and the action leads exactly there.
+      await openConv(2)
+      let previous = lastNotice()
+      await actClick(addBtn())
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env('/srv/review-2')))
+      let notice = lastNotice()!
+      assert.deepEqual([notice.id !== previous?.id, notice.level, notice.title, notice.body, notice.action?.label], [true, 'warning', 'Unsent draft on the previous standby page', bodyFor('/srv/review-1'), 'Open that draft'])
+      assert.equal(getStandbyDraft(draftAt('/srv/review-1')).text, 'A')
+      await actDo(() => { void notice.action!.onAction() })
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env('/srv/review-1')))
+
+      // Draft B on /srv/review-2, then /srv/review-3: the tab just left B, so the notice points at
+      // /srv/review-2 (not at the older A, which had its own notice when it was displaced).
+      updateStandbyDraft(draftAt('/srv/review-2'), { text: 'B' })
+      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-2'))))
+      await openConv(3)
+      previous = lastNotice()
+      await actClick(addBtn())
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env('/srv/review-3')))
+      notice = lastNotice()!
+      assert.deepEqual([notice.id !== previous?.id, notice.body], [true, bodyFor('/srv/review-2')])
+      await actDo(() => { void notice.action!.onAction() })
+      assert.deepEqual([store.getPrimaryTarget(), getStandbyDraft(draftAt('/srv/review-2')).text, getStandbyDraft(draftAt('/srv/review-1')).text], [agentT('coder', env('/srv/review-2')), 'B', 'A'])
+
+      // Repeating [+] on that very standby re-resolves the same target: nothing is displaced, no notice.
+      previous = lastNotice()
+      await actClick(addBtn())
+      assert.deepEqual([store.getPrimaryTarget(), lastNotice()?.id], [agentT('coder', env('/srv/review-2')), previous?.id])
+      // The target page's own draft is simply shown again: no notice either.
+      await openConv(2)
+      await actClick(addBtn())
+      assert.deepEqual([store.getPrimaryTarget(), lastNotice()?.id], [agentT('coder', env('/srv/review-2')), previous?.id])
+
+      // Without an open standby tab nothing is displaced right now (the orphaned draft is untouched
+      // and simply shows up again when its page is reopened).
+      await openConv(3)
+      updateStandbyDraft(draftAt('/srv/review-3'), { text: 'C' })
+      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-3'))))
+      await actDo(() => store.actions.closeWorkspaceTab('agent:coder'))
+      await actClick(addBtn())
+      assert.deepEqual([store.getPrimaryTarget(), getStandbyDraft(draftAt('/srv/review-3')).text, lastNotice()?.id], [agentT('coder', env('/srv/review-3')), 'C', previous?.id])
+      // A clean open standby (no text) is not reported either.
+      resetStandbyDrafts()
+      await openConv(1)
+      await actClick(addBtn())
+      assert.deepEqual([store.getPrimaryTarget(), lastNotice()?.id], [agentT('coder', env('/srv/review-1')), previous?.id])
+
+      // Split panel: the right-stage `a:<profileId>` frame is displaced the same way (the primary
+      // stays on its own /srv/review-1 standby; the split moves from /srv/review-2 to /srv/review-3).
+      await actDo(() => { store.actions.openTarget(agentT('coder', env('/srv/review-2')), { split: true }) })
+      updateStandbyDraft(standbyDraftKey({ panel: 'split', profileId: 'coder', ...env('/srv/review-2') }), { text: 'split draft' })
+      previous = lastNotice()
+      await actDo(() => openNewTopic({ target: agentT('coder', env('/srv/review-3')), panel: 'split', openTarget: store.actions.openTarget, t: en, pushNotice: store.actions.pushNotice, getWorkspaceTabs: () => store.getWorkspaceTabs(), getRightStage: () => store.getRightStage() }))
+      notice = lastNotice()!
+      assert.deepEqual([notice.id !== previous?.id, notice.body], [true, bodyFor('/srv/review-2')])
+      assert.ok(store.getRightStage().tabs.some((f) => f.kind === 'agent' && f.cwd === '/srv/review-3'))
+      assert.deepEqual(store.getPrimaryTarget(), agentT('coder', env('/srv/review-1')))
+      await actDo(() => store.actions.closeRightStage())
+      resetStandbyDrafts()
+
+      // C → B → C round trip through the notices: a recovery action must read the live slot, so the
+      // draft it displaces on the way back gets its own notice instead of vanishing.
+      const textAt = (cwd: string) => getStandbyDraft(draftAt(cwd)).text
+      const actionOf = () => lastNotice()!.action!
+      // A, B and C were each written while their own page was current (C last).
+      updateStandbyDraft(draftAt('/srv/review-1'), { text: 'A' })
+      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-1'))))
+      updateStandbyDraft(draftAt('/srv/review-2'), { text: 'B' })
+      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-2'))))
+      updateStandbyDraft(draftAt('/srv/review-3'), { text: 'C' })
+      await actDo(() => store.actions.openTarget(agentT('coder', env('/srv/review-3'))))
+      // Back on /srv/review-2 the slot just left C: the notice is C's.
+      await openConv(2)
+      previous = lastNotice()
+      await actClick(addBtn())
+      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-2'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-2')), 'B', bodyFor('/srv/review-3'), true])
+      // Opening C's draft displaces B *now* (not the C the notice was created against): B gets a fresh notice.
+      previous = lastNotice()
+      await actDo(() => { void actionOf().onAction() })
+      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-3'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-3')), 'C', bodyFor('/srv/review-2'), true])
+      // And back once more: C is reported again while B returns.
+      previous = lastNotice()
+      await actDo(() => { void actionOf().onAction() })
+      assert.deepEqual([store.getPrimaryTarget(), textAt('/srv/review-2'), lastNotice()!.body, lastNotice()!.id !== previous?.id], [agentT('coder', env('/srv/review-2')), 'B', bodyFor('/srv/review-3'), true])
+      assert.deepEqual([textAt('/srv/review-1'), textAt('/srv/review-3')], ['A', 'C'])
+      resetStandbyDrafts()
+
+      // An environment changed on the standby page itself is described as chosen, not as the route it was opened with.
+      assert.equal(describeStandbyEnvironment({ panel: 'primary', profileId: 'coder' }, { envCustomized: true, envNodeId: 'gpu', envCwd: '/srv/picked' }, en), 'gpu · /srv/picked')
+      assert.equal(describeStandbyEnvironment({ panel: 'primary', profileId: 'coder', nodeId: 'local', cwd: '/srv/route' }, { envCustomized: false, envNodeId: undefined, envCwd: undefined }, en), '/srv/route')
+      assert.equal(describeStandbyEnvironment({ panel: 'primary', profileId: 'coder' }, { envCustomized: false, envNodeId: undefined, envCwd: undefined }, en), 'the default environment')
+    })
+  })
+
+  test('a conversation that is still loading or shows its load-error page keeps the tab-bar restore button: its own top bar (and Workbench toggle) is absent', async () => {
+    const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [], profiles: DEFAULT_PROFILES })
+    await withTabBar(store, async ({ host }) => {
+      const restoreBtn = () => host.querySelector('[data-testid="workspace-tab-split-expand-btn"]')
+      await actDo(() => { store.actions.openTarget({ kind: 'overview' }, { split: true }); store.actions.collapseRightStage() })
+      // Summary unknown yet → ConversationPaneLoading, no top bar: restore lives here.
+      assert.ok(restoreBtn() !== null)
+      await actDo(() => store.updateLive((prev) => ({ ...prev, conversations: [makeConv(1, { title: 'Loaded later' })] })))
+      assert.ok(restoreBtn() === null)
+      await actDo(() => store.setLoadErrors({ 'conversation:1': 'HTTP 503' }))
+      assert.ok(restoreBtn() !== null)
+      await actClick(restoreBtn()!)
+      assert.equal(store.getRightOpen(), true)
+      await actDo(() => store.actions.collapseRightStage())
+      await actDo(() => store.setLoadErrors({}))
+      assert.ok(restoreBtn() === null && host.querySelector('.workspace-tab-split-picker-btn') === null)
     })
   })
 

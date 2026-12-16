@@ -158,7 +158,10 @@ describe('agent-standby', () => {
     resetStandbyHarness(false)
 
     await mountStandbyApp('#/c/3')
-    clickButton('button[title^="Start a new topic under the current agent"]'); await settle()
+    // The conversation top bar no longer repeats "New topic": the workspace tab bar `+` shares the
+    // Mod+Shift+O resolver and inherits the human conversation's node and working directory.
+    assert.ok(q('.conversation-topbar .conv-new-topic-btn') === null && q('.conversation-topbar button[aria-label="New topic"]') === null)
+    clickButton('.workspace-tab-add-btn'); await settle()
     assert.ok(window.location.hash === `#/a/assistant?node=remote-1&cwd=${encodeURIComponent('/remote/work')}` && state.createCalls.length === 0 && q<HTMLInputElement>('input[aria-label="New conversation working directory"]')?.value === '/remote/work')
     resetStandbyHarness(false)
 

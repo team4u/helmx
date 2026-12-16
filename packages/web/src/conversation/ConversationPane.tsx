@@ -4,11 +4,10 @@ import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useScreenTopbarNavigation } from '@helmx/ui'
 import {
-  useConversationArtifacts, useConversationDetail, useConversationSummary, useLoadError,
-  useLocationTargets, usePlugins, useProfilesSlice, useRightStage, useStoreActions, useWorkbenchState,
+  useConversationDetail, useConversationSummary, useLoadError,
+  useLocationTargets, useProfilesSlice, useRightStage, useStoreActions, useWorkbenchState,
 } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
-import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { isConversationArchived } from './archive-model.js'
 import { Composer } from './Composer.js'
@@ -25,7 +24,7 @@ import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './pro
 import { openStandbyWithFocus } from './standby-focus.js'
 import type { EditRequestTarget } from './timeline-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
-import { resolveActiveWorkbenchTab, summarizeWorkbenchBadge } from './workbench-model.js'
+import { resolveActiveWorkbenchTab, summarizeWorkbenchTone } from './workbench-model.js'
 
 interface PanePrefill {
   text: string; entryId?: number; attachments?: ConversationAttachmentRef[]; tick: number
@@ -48,12 +47,10 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const parentSummary = useConversationSummary(parentConversationId)
   const forkedFrom = summary?.forkedFrom ?? detail?.forkedFrom
   const forkSourceSummary = useConversationSummary(forkedFrom?.conversationId)
-  const convArtifacts = useConversationArtifacts(conversationId)
   const detailError = useLoadError(`conversation:${conversationId}`)
   const { rightOpen } = useLocationTargets()
   const rightStageState = useRightStage()
   const { profiles } = useProfilesSlice()
-  const plugins = usePlugins()
   const { workbenchTab } = useWorkbenchState()
   const { loadConversationDetail, openTarget, openRightWorkbench, collapseRightStage, expandRightStage } = useStoreActions()
   const { t } = useWebLocale()
@@ -130,8 +127,9 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
     )
   })
 
+  // Panels report their own numbers inside the picker; the top bar entry only carries their tone.
   const workbenchTabs = useWorkbenchTabs(conversationId, conversation)
-  const workbenchBadge = summarizeWorkbenchBadge(workbenchTabs)
+  const workbenchTone = summarizeWorkbenchTone(workbenchTabs)
 
   if (detailError) return <ConversationPaneError conversationId={conversationId} detailError={detailError} onRetry={() => loadConversationDetail(conversationId, true)} />
   if (conversation === undefined) return <ConversationPaneLoading conversationId={conversationId} />
@@ -141,7 +139,6 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const forkSourceTitle = forkSourceSummary !== undefined ? forkSourceSummary.title.trim() || t('conv.pane.titleFallback', { id: forkSourceSummary.id }) : undefined
   const profile = profiles.find((p) => p.id === conversation.profileId)
   const pinnedStarters = selectEmptyPinnedStarters(profile?.starters)
-  const canCreateThread = profile !== undefined && isHumanSelectableProfile(profile, collectEnabledPluginIds(plugins))
 
   const openWorkbench = (): void => {
     if (isSplit) return
@@ -165,12 +162,12 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
         <ConversationPaneActions
           conversation={conversation} isSplit={isSplit} isCompacting={isCompacting}
           compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
-          canCreateThread={canCreateThread} archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
+          archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
           outline={outline} timelineHasItems={outlineTimelineItems.length > 0}
-          workbench={{ tabs: workbenchTabs, badge: workbenchBadge, hasPanel: workbenchTabs.some((tab) => tab.id !== 'artifacts'), active: !isSplit && rightOpen, hasAnyArtifacts: Array.isArray(convArtifacts) && convArtifacts.length > 0, hasRightTabs: rightStageState.tabs.length > 0 }}
+          workbench={{ tabs: workbenchTabs, tone: workbenchTone, active: !isSplit && rightOpen }}
           moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
           onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
-          onNewThread={() => startNewThread()} onOpenWorkbench={openWorkbench} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
+          onOpenWorkbench={openWorkbench} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
           onRequestReset={() => setConfirmAction('reset')} onRequestDelete={() => setConfirmAction('delete')}
         />
       </header>
