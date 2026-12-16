@@ -15,6 +15,7 @@ import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../src/shell/workspace-tabs-model.js'
 import { actClick, actKey, flushMacrotask, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { navHash } from './helpers/right-stage-nav-harness.js'
+import { typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { createShortcutsAppHarness, makeShortcutConversation } from './helpers/shortcuts-harness.js'
@@ -216,6 +217,58 @@ describe('mobile-bottom-nav', () => {
     await act(async () => { document.documentElement.removeAttribute('data-helmx-keyboard-open') })
     await waitForCondition(() => host.querySelector('[data-testid="mobile-bottom-nav"]') !== null)
     assert.ok(host.querySelector('.mobile-workspace-tab-btn') === null)
+  })
+
+  test('New offers plugin creation from a chat, preserves its draft, and returns to one tap when the plugin is disabled', async () => {
+    setMobileViewport()
+    const notes = makePlugin({ id: 'notes', name: 'Notes', enabled: true, status: 'active' })
+    await harness.mountApp('#/c/1', () => !!harness.getHost()?.querySelector('[data-testid="mobile-nav-new"][aria-haspopup="menu"]'), {
+      profiles: [{ id: 'assistant', name: 'Assistant' }],
+      conversations: [makeShortcutConversation(1)],
+      plugins: [notes],
+      ui: [
+        ...screenNavPair('notes', 'index', 'notes', { en: 'Notes', 'zh-CN': '笔记' }),
+        { pluginId: 'notes', surface: 'commandPalette', spec: { id: 'create-note', title: 'New note', create: true, target: 'screen:notes/index?create=1' } },
+        { pluginId: 'notes', surface: 'commandPalette', spec: { id: 'new-note', title: 'New note in this folder', target: 'command:new-note' } },
+      ],
+    })
+    const host = harness.getHost()!
+    const newTrigger = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
+    const menuSelector = '.mobile-bottom-nav-menu'
+    const draft = 'Unsent conversation draft'
+    await typeComposerText(await waitForComposerEditor(host), draft)
+    await act(async () => newTrigger().focus())
+    await actKey(newTrigger(), 'Enter')
+    await waitForCondition(() => host.querySelector(menuSelector) !== null)
+    const menu = host.querySelector<HTMLElement>(menuSelector)!
+    assert.deepEqual([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent), ['New conversation', 'New note'])
+    assert.equal(window.location.hash, '#/c/1')
+    await actKey(menu, 'Escape')
+    await waitForCondition(() => host.querySelector(menuSelector) === null && document.activeElement === newTrigger())
+
+    await openNavMenu(newTrigger(), host)
+    await actClick(menuItemByText(host, 'New note'))
+    await waitForCondition(() => window.location.hash === '#/views/notes/index?sp.create=1' && host.querySelector(menuSelector) === null)
+    await actClick(host.querySelector<HTMLElement>('[data-testid="mobile-nav-chats"]')!)
+    await waitForCondition(() => window.location.hash === '#/c/1')
+    assert.equal((await waitForComposerEditor(host)).value, draft)
+
+    await openNavMenu(newTrigger(), host)
+    await actClick(menuItemByText(host, 'New conversation'))
+    await waitForCondition(() => window.location.hash === '#/a/assistant')
+    const standby = await waitForComposerEditor(host, '.agent-standby-pane textarea.composer-textarea')
+    await waitForCondition(() => document.activeElement === standby && host.querySelector(menuSelector) === null)
+
+    await openNavMenu(newTrigger(), host)
+    await act(async () => {
+      const event = { type: 'plugin.changed', plugin: { ...notes, enabled: false, status: 'disabled' }, ui: [] }
+      harness.getSendEvent()!(encoder.encode(`event: plugin.changed\ndata: ${JSON.stringify({ seq: 2, event })}\n\n`))
+    })
+    await waitForCondition(() => host.querySelector(menuSelector) === null && !newTrigger().hasAttribute('aria-haspopup'))
+    await actClick(host.querySelector<HTMLElement>('[data-testid="mobile-nav-chats"]')!)
+    await waitForCondition(() => window.location.hash === '#/c/1')
+    await actClick(newTrigger())
+    await waitForCondition(() => window.location.hash === '#/a/assistant')
   })
 
   test('short landscape viewport keeps the tab switcher in the top bar', async () => {
