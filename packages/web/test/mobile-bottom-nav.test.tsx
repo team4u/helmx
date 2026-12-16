@@ -555,4 +555,26 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => document.querySelector('.palette-modal') === null)
     assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null && document.activeElement === navToggle)
   })
+  test('short landscape viewport hides the bottom nav: drawer rail tools menu still closes the drawer and returns focus to the hamburger', async () => {
+    setMobileViewport(390, 400, true)
+    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('.mobile-nav-toggle') !== null, {
+      profiles: [{ id: 'assistant', name: 'Assistant' }],
+      conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+    })
+    const host = harness.getHost()!
+    await waitForCondition(() => host.querySelector('[data-testid="mobile-bottom-nav"]') === null && host.querySelector('.mobile-workspace-tab-btn') !== null)
+    const navToggle = host.querySelector<HTMLElement>('.mobile-nav-toggle')!
+    await actClick(navToggle)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    const aside = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+    for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) assert.ok(aside.querySelector(selector) !== null, selector)
+    await pointerDown(aside.querySelector<HTMLElement>('.rail-more-toggle')!)
+    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+    await actClick([...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes('All shortcuts'))!)
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
+    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
+    await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
+    assert.ok(document.activeElement === navToggle)
+  })
 })
