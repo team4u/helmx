@@ -328,21 +328,36 @@ describe('mobile-bottom-nav', () => {
     const settingsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-settings"]')!
     await actKey(settingsTrigger, 'Enter')
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
-    for (const label of ['Models & credentials', 'Plugin Center', 'Global search', 'Preferences', 'Focus mode']) {
+    for (const label of ['Models & credentials', 'Plugin Center', 'Global search', 'Preferences', 'Focus mode', 'All shortcuts']) {
       assert.ok(menuItemByText(host, label) !== undefined, label)
     }
     await actClick(menuItemByText(host, 'Models & credentials'))
     await waitForCondition(() => window.location.hash.startsWith('#/settings/models'))
 
+    // 「全部快捷键」收进设置菜单：底栏可见时抽屉轨道不再带工具菜单，快捷键总览仍一键可达。
+    await openNavMenu(settingsTrigger, host)
+    await actClick(menuItemByText(host, 'All shortcuts'))
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null && host.querySelector('.mobile-bottom-nav-menu') === null)
+    await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
+    // 菜单项已卸载，对话框关闭后焦点仍回到仍在挂载的「设置」触发器。
+    assert.ok(document.activeElement === settingsTrigger)
+
+    // 底栏可见时抽屉轨道不重复底栏：偏好 / 搜索 / 设置空间由「设置」菜单承担，抽屉里不再有第二个偏好按钮。
+    await openNavMenu(settingsTrigger, host)
+    await actClick(menuItemByText(host, 'Preferences'))
+    await waitForCondition(() => host.querySelector('.appearance-preferences-popover') !== null)
+    await clickTabLabel(host.querySelector<HTMLElement>('.appearance-preferences-popover')!, '简体中文')
+    await actKey(host.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
+    await waitForCondition(() => host.querySelector('.appearance-preferences-popover') === null && document.activeElement === settingsTrigger)
+
     await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
-    await waitForCondition(() => host.querySelector('.sidebar-appearance-toggle') !== null)
-    await actClick(host.querySelector<HTMLElement>('.sidebar-appearance-toggle')!)
-    await waitForCondition(() => document.querySelector('.appearance-preferences-popover') !== null)
-    await clickTabLabel(document.querySelector<HTMLElement>('.appearance-preferences-popover')!, '简体中文')
-    await actKey(document.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
-    await waitForCondition(() => document.querySelector('.appearance-preferences-popover') === null)
-    await actClick(host.querySelector<HTMLElement>('.mobile-sidebar-close')!)
-    await waitForCondition(() => host.querySelector('[data-testid="mobile-nav-tabs"]')?.getAttribute('title')?.includes('标签页') === true)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    const compactDrawer = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+    assert.ok(compactDrawer.querySelector('.rail-search-btn') === null && compactDrawer.querySelector('.activity-rail-footer') === null && compactDrawer.querySelector('.rail-more-toggle') === null && compactDrawer.querySelector('.sidebar-appearance-toggle') === null)
+    assert.ok(compactDrawer.querySelector('button[aria-label="Conversations space"]') === null && compactDrawer.querySelector('button[aria-label="Settings space"]') === null)
+    await actClick(compactDrawer.querySelector<HTMLElement>('.mobile-sidebar-close')!)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') === null && host.querySelector('[data-testid="mobile-nav-tabs"]')?.getAttribute('title')?.includes('标签页') === true)
     assert.equal(host.querySelectorAll('[data-testid="mobile-bottom-nav"] .mobile-bottom-nav-label').length, 0)
     assert.deepEqual(
       [...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')].map((el) => el.getAttribute('aria-label')),
@@ -350,7 +365,7 @@ describe('mobile-bottom-nav', () => {
     )
 
     const zhMenu = await openNavMenu(settingsTrigger, host)
-    assert.ok(zhMenu.textContent?.includes('系统设置') && zhMenu.textContent?.includes('工具'))
+    assert.ok(zhMenu.textContent?.includes('系统设置') && zhMenu.textContent?.includes('工具') && menuItemByText(host, '全部快捷键') !== undefined)
     assert.equal(menuItemByText(host, '模型').getAttribute('data-checked'), 'true')
 
     await actClick(menuItemByText(host, '全局搜索'))
@@ -471,5 +486,95 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
     const wfRailBtn = [...host.querySelectorAll<HTMLButtonElement>('.activity-rail .rail-quick-btn')].find((el) => el.getAttribute('aria-label')?.includes('Workflow Library'))!
     assert.ok(wfRailBtn !== undefined && wfRailBtn.querySelector('.rail-quick-dot[data-tone="done"]') !== null)
+  })
+  test('drawer rail restores search, spaces, and the tools menu (preferences popover, shortcuts, changelog) while the bottom nav is hidden', async () => {
+    setMobileViewport(390, 844, true)
+    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-bottom-nav"]') !== null, {
+      profiles: [{ id: 'assistant', name: 'Assistant' }],
+      conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+      plugins: [makePlugin({ id: 'builtin:workflow', name: 'Workflow', enabled: true, status: 'active' })],
+      ui: screenNavPair('builtin:workflow', 'library', 'workflow-library', { en: 'Workflow Library', 'zh-CN': '工作流库' }, { icon: 'workflow' }, { icon: 'workflow', order: 21, quickEntry: true }),
+    })
+    const host = harness.getHost()!
+    const drawerAside = (): HTMLElement => host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+    const railMenuItem = (text: string): HTMLElement =>
+      [...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes(text))!
+
+    // 底栏可见：精简轨道只保留视图目录与固定视图。
+    await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    assert.ok(drawerAside().querySelector('button[aria-label="Views space"]') !== null && drawerAside().querySelector('.rail-quick-btn[aria-label="Workflow Library"]') !== null)
+    assert.ok(drawerAside().querySelector('.rail-search-btn') === null && drawerAside().querySelector('.rail-more-toggle') === null)
+    await actClick(drawerAside().querySelector<HTMLElement>('.mobile-sidebar-close')!)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') === null)
+
+    // 软键盘弹出隐藏底栏后：抽屉轨道恢复完整入口，搜索 / 三个空间 / 工具菜单都可达。
+    await act(async () => { document.documentElement.setAttribute('data-helmx-keyboard-open', 'true') })
+    await waitForCondition(() => host.querySelector('[data-testid="mobile-bottom-nav"]') === null && host.querySelector('.mobile-workspace-tab-btn') !== null)
+    await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Views space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) {
+      assert.ok(drawerAside().querySelector(selector) !== null, selector)
+    }
+    await pointerDown(drawerAside().querySelector<HTMLElement>('.rail-more-toggle')!)
+    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+    assert.deepEqual([...document.querySelectorAll('.rail-tools-menu [role="menuitem"]')].map((el) => el.textContent?.trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
+    await actClick(railMenuItem('Preferences'))
+    await waitForCondition(() => document.querySelector('.appearance-preferences-popover') !== null && document.querySelector('.rail-tools-menu') === null)
+    await actKey(document.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.appearance-preferences-popover') === null && document.activeElement === drawerAside().querySelector('.rail-more-toggle'))
+
+    // 抽屉内打开全局对话框：抽屉先关闭并把焦点交给仍挂载的汉堡按钮，对话框关闭后焦点回到它（而不是落空到主舞台）。
+    const navToggle = host.querySelector<HTMLElement>('.mobile-nav-toggle')!
+    await pointerDown(drawerAside().querySelector<HTMLElement>('.rail-more-toggle')!)
+    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+    await actClick(railMenuItem('All shortcuts'))
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
+    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
+    assert.ok(document.activeElement === document.querySelector<HTMLElement>('.shortcuts-modal') || document.querySelector('.shortcuts-modal')?.contains(document.activeElement) === true)
+    await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
+    assert.ok(document.activeElement === navToggle)
+
+    await actClick(navToggle)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    await pointerDown(drawerAside().querySelector<HTMLElement>('.rail-more-toggle')!)
+    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+    await actClick(railMenuItem('Version & updates'))
+    await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null)
+    await actKey(document.querySelector<HTMLElement>('.hub-changelog-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.hub-changelog-modal') === null)
+    assert.ok(document.activeElement === navToggle)
+
+    // 抽屉内搜索按钮同样经汉堡按钮闭环。
+    await actClick(navToggle)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    await actClick(drawerAside().querySelector<HTMLElement>('.rail-search-btn')!)
+    await waitForCondition(() => document.querySelector('.palette-modal') !== null)
+    await actKey(document.querySelector<HTMLElement>('.palette-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.palette-modal') === null)
+    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null && document.activeElement === navToggle)
+  })
+  test('short landscape viewport hides the bottom nav: drawer rail tools menu still closes the drawer and returns focus to the hamburger', async () => {
+    setMobileViewport(390, 400, true)
+    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('.mobile-nav-toggle') !== null, {
+      profiles: [{ id: 'assistant', name: 'Assistant' }],
+      conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+    })
+    const host = harness.getHost()!
+    await waitForCondition(() => host.querySelector('[data-testid="mobile-bottom-nav"]') === null && host.querySelector('.mobile-workspace-tab-btn') !== null)
+    const navToggle = host.querySelector<HTMLElement>('.mobile-nav-toggle')!
+    await actClick(navToggle)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    const aside = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+    for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) assert.ok(aside.querySelector(selector) !== null, selector)
+    await pointerDown(aside.querySelector<HTMLElement>('.rail-more-toggle')!)
+    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
+    await actClick([...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes('All shortcuts'))!)
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
+    assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
+    await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
+    assert.ok(document.activeElement === navToggle)
   })
 })

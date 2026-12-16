@@ -4,7 +4,7 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { act, useRef, useState } from 'react'
 import { renderToString } from 'react-dom/server'
-import type { ConversationSummary, Profile, SidebarItemSpec, SkillSummary } from '@helmx/protocol'
+import type { ConversationSummary, PluginUiContribution, Profile, SidebarItemSpec, SkillSummary } from '@helmx/protocol'
 import { resolveTargetString } from '../src/lib/types.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { ARCHIVED_TAG, archiveConversationTags, isConversationArchived, restoreConversationTags } from '../src/conversation/archive-model.js'
@@ -49,6 +49,12 @@ const sidebarItems: Array<{ pluginId: string; spec: SidebarItemSpec }> = [
   { pluginId: 'builtin:demo', spec: { id: 'root', label: '个人助理', icon: 'sparkles', target: 'conversation:1', order: 0 } },
   { pluginId: 'builtin:superagent', spec: { id: 'recall', label: '记忆与订阅图谱', icon: 'git-fork', target: 'screen:builtin:superagent/recall-graph', order: 12 } },
   { pluginId: 'builtin:triggers', spec: { id: 'triggers', label: '触发器', icon: 'zap', target: 'screen:builtin:triggers/overview', order: 40 } },
+]
+
+// 默认外露到 Activity Rail 的插件视图：抽屉精简轨道靠它保留视图目录与固定入口。
+const HERDR_VIEWS: PluginUiContribution[] = [
+  { pluginId: 'builtin:herdr', surface: 'sidebar.item', spec: { id: 'herdr', label: 'Herdr 终端', icon: 'terminal', target: 'screen:builtin:herdr/overview', quickEntry: true } },
+  { pluginId: 'builtin:herdr', surface: 'screen', spec: { id: 'overview', label: 'Herdr 终端', icon: 'terminal' } },
 ]
 
 const profiles: Profile[] = [
@@ -318,9 +324,11 @@ test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Ra
   for (const s of [
     'aria-label="Conversation overview"', 'sidebar-new-topic-btn', 'aria-label="Filter conversations"', 'aria-label="Manage conversations in bulk"',
     'activity-rail', 'aria-label="Conversations space"', 'aria-label="Views space"', 'aria-label="Settings space"',
-    'aria-label="Preferences"', 'sidebar-overview-group', 'sidebar-appearance-toggle', 'sidebar-changelog-toggle',
+    'sidebar-overview-group', 'rail-more-toggle', 'data-testid="rail-more-toggle"', 'aria-label="More tools"',
   ]) assert.ok(html.includes(s), `missing ${s}`)
-  for (const s of ['activity-rail-centers', '>视图</div>', 'settings-nav', 'sidebar-search-input', 'sidebar-footer']) assert.ok(!html.includes(s), `unexpected ${s}`)
+  // 轨道底部只保留一个「更多工具」菜单触发器：不再并排快捷键 / 偏好 / 版本三个重复按钮，菜单项在打开时才渲染。
+  for (const s of ['activity-rail-centers', '>视图</div>', 'settings-nav', 'sidebar-search-input', 'sidebar-footer', 'sidebar-appearance-toggle', 'sidebar-shortcuts-toggle', 'sidebar-changelog-toggle', 'aria-label="Preferences"', 'rail-tools-menu']) assert.ok(!html.includes(s), `unexpected ${s}`)
+  assert.equal((html.match(/class="activity-rail-footer"[\s\S]*?<\/div>/)?.[0].match(/<button/g) ?? []).length, 1)
   const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{2190}-\u{21FF}\u{2700}-\u{27BF}]/u
   assert.ok(!EMOJI_RE.test(html) && !html.includes('✓') && !html.includes('✗') && !html.includes('▸'))
   const railHtml = html.match(/<nav[^>]*class="activity-rail"[\s\S]*?<\/nav>/)?.[0] ?? ''
@@ -451,5 +459,35 @@ test('SplitResizeHandle & split-ratio-model：拖拽、双击重置、键盘步�
     }
     await act(async () => handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
     assert.ok(handle.getAttribute('aria-valuenow') === '50' && committed.at(-1) === DEFAULT_SPLIT_RATIO)
+  })
+})
+
+test('移动端抽屉轨道：底栏可见时只保留视图目录与固定视图，底栏隐藏时恢复完整入口，无视图时整条轨道不渲染', async () => {
+  const mountDrawer = (store: HelmxExternalStore, bottomNavVisible: boolean, fn: (container: HTMLElement) => Promise<void> | void) =>
+    withMountedRoot(e(HostStoreProviders, { value: store }, e(Sidebar as React.ComponentType<{ drawerMode: boolean; drawerOpen: boolean; mobileBottomNavVisible: boolean }>, { drawerMode: true, drawerOpen: true, mobileBottomNavVisible: bottomNavVisible })), async () => {
+      // 抽屉内容经 Radix Portal 挂载，宿主容器之外也要能找到打开的抽屉。
+      const aside = document.querySelector<HTMLElement>('aside.helmx-sidebar')!
+      assert.ok(aside !== null)
+      await fn(aside)
+    })
+  const viewsStore = () => makeTestStore({ uiContributions: HERDR_VIEWS })
+  await mountDrawer(viewsStore(), true, (aside) => {
+    assert.ok(aside.querySelector('button[aria-label="Views space"]') !== null && aside.querySelector('.rail-quick-btn[aria-label="Herdr 终端"]') !== null)
+    for (const selector of ['.rail-search-btn', '.activity-rail-footer', '.rail-more-toggle', 'button[aria-label="Conversations space"]', 'button[aria-label="Settings space"]', 'button[aria-label="Preferences"]', '.sidebar-appearance-toggle']) {
+      assert.ok(aside.querySelector(selector) === null, `compact drawer should not render ${selector}`)
+    }
+    assert.equal(aside.querySelectorAll('.activity-rail button').length, 2)
+  })
+  await mountDrawer(viewsStore(), false, (aside) => {
+    for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Views space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) {
+      assert.ok(aside.querySelector(selector) !== null, `full drawer missing ${selector}`)
+    }
+  })
+  // 没有任何视图 / 固定项：精简轨道整体不渲染，抽屉正文占满宽度；底栏隐藏时仍保留完整轨道。
+  await mountDrawer(makeTestStore(), true, (aside) => {
+    assert.ok(aside.querySelector('.activity-rail') === null && aside.querySelector('.sidebar-overview-group') !== null)
+  })
+  await mountDrawer(makeTestStore(), false, (aside) => {
+    assert.ok(aside.querySelector('.activity-rail') !== null && aside.querySelector('.rail-search-btn') !== null && aside.querySelector('.rail-quick-btn') === null)
   })
 })

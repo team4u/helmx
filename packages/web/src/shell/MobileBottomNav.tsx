@@ -74,7 +74,7 @@ export function MobileBottomNav({
 
   const [menu, setMenu] = useState<'apps' | 'settings' | 'preferences' | null>(null)
   const settingsRef = useRef<HTMLButtonElement>(null)
-  const pendingAction = useRef<'preferences' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
+  const pendingAction = useRef<'preferences' | 'shortcuts' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
 
   useEffect(() => { onMenuOpenChange?.(menu !== null) }, [menu, onMenuOpenChange])
   useEffect(() => () => onMenuOpenChange?.(false), [onMenuOpenChange])
@@ -206,6 +206,8 @@ export function MobileBottomNav({
               if (!action) return
               pendingAction.current = null
               e.preventDefault()
+              // 选中的菜单项即将卸载：先把焦点交还给仍在挂载的「设置」触发器，随后的偏好弹层 / 对话框才能把它记为回焦锚点。
+              settingsRef.current?.focus({ preventScroll: true })
               if (action === 'preferences') setMenu('preferences')
               else if (action === 'focus') toggleFocusMode()
               else setActiveModal({ kind: action })
@@ -222,6 +224,7 @@ export function MobileBottomNav({
             <DropdownMenuItem icon="sliders" onSelect={() => { pendingAction.current = 'preferences' }}>{t('shell.mobileNav.preferences')}</DropdownMenuItem>
             <DropdownMenuItem icon="maximize-2" onSelect={() => { pendingAction.current = 'focus' }}>{t('shell.focusMode.enter')}</DropdownMenuItem>
             <DropdownMenuItem icon="search" onSelect={() => { pendingAction.current = 'command-palette' }}>{t('shell.globalSearch')}</DropdownMenuItem>
+            <DropdownMenuItem icon="keyboard" onSelect={() => { pendingAction.current = 'shortcuts' }}>{t('shell.sidebar.openShortcuts')}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem icon="file-text" onSelect={() => { pendingAction.current = 'hub-changelog' }}>{t('shell.hubChangelog.entry')}</DropdownMenuItem>
           </DropdownMenuContent>

@@ -89,7 +89,7 @@ describe('focus-mode & host layout controls', () => {
       conversations: [makeShortcutConversation(1, { title: 'Topic 1' }), makeShortcutConversation(2, { title: 'Topic 2' })],
     })
     const host = harness.getHost()!
-    assert.ok(host.querySelector('.activity-rail-footer .sidebar-appearance-toggle') !== null && document.documentElement.hasAttribute('data-density') && document.documentElement.hasAttribute('data-font-size'))
+    assert.ok(host.querySelector('.activity-rail-footer .rail-more-toggle') !== null && document.documentElement.hasAttribute('data-density') && document.documentElement.hasAttribute('data-font-size'))
 
     const focusBtn = host.querySelector<HTMLButtonElement>('[data-testid="workspace-tab-focus-btn"]')!
     await act(async () => { focusBtn.focus() })

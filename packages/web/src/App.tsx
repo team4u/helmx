@@ -375,6 +375,14 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
   const isMobileDrawerOpen = isDrawerViewport && sidebarOpen
   const openMobileSidebar = useCallback(() => { setMobileTabSwitcherOpen(false); setSidebarOpen(true) }, [])
   const closeMobileSidebar = useCallback(() => setSidebarOpen(false), [])
+  // 抽屉内打开全局浮层（命令面板 / 快捷键 / 版本与更新）：触发器会随抽屉卸载，所以先关抽屉让焦点回到
+  // 仍挂载的汉堡按钮，再挂载浮层，使它把汉堡按钮记为关闭后的回焦锚点。
+  const pendingDrawerOverlayRef = useRef<(() => void) | null>(null)
+  const openOverlayFromSidebar = useCallback((open: () => void) => {
+    if (!isDrawerViewport || !sidebarOpen) { open(); return }
+    pendingDrawerOverlayRef.current = open
+    setSidebarOpen(false)
+  }, [isDrawerViewport, sidebarOpen])
   const closeMobileSidebarFromNavigation = useCallback(() => { skipDrawerFocusRestoreRef.current = true; setSidebarOpen(false) }, [])
   const toggleMobileSidebar = useCallback(() => setSidebarOpen((o) => { if (!o) setMobileTabSwitcherOpen(false); return !o }), [])
   const handleMobileTabSwitcherOpenChange = useCallback((open: boolean) => {
@@ -459,8 +467,13 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
   useEffect(() => {
     const wasOpen = isMobileDrawerOpenRef.current
     isMobileDrawerOpenRef.current = isMobileDrawerOpen
-    if (isMobileDrawerOpen) { if (!wasOpen) skipDrawerFocusRestoreRef.current = false }
-    else if (wasOpen) restoreMobileToggleFocusIfEligible()
+    if (isMobileDrawerOpen) { if (!wasOpen) skipDrawerFocusRestoreRef.current = false; return }
+    if (!wasOpen) return
+    restoreMobileToggleFocusIfEligible()
+    const pendingOverlay = pendingDrawerOverlayRef.current
+    if (pendingOverlay === null) return
+    pendingDrawerOverlayRef.current = null
+    pendingOverlay()
   }, [isMobileDrawerOpen, restoreMobileToggleFocusIfEligible])
 
   useIsomorphicLayoutEffect(() => {
@@ -520,6 +533,8 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
           onCloseAutoFocus={handleMobileDrawerCloseAutoFocus}
           onContainerTabKeyDown={handleMobileDrawerContainerTab}
           onResizingChange={setResizingSidebar}
+          mobileBottomNavVisible={showMobileBottomNav}
+          onOpenOverlay={openOverlayFromSidebar}
         />
         <main ref={mainStageRef} id="helmx-main" tabIndex={-1} className="helmx-main-stage" aria-hidden={isMobileDrawerOpen || undefined} inert={isMobileDrawerOpen || undefined}>
           <ConnectionBanner connectionBannerDelayMs={connectionBannerDelayMs} />
