@@ -9,6 +9,7 @@ import { SecretStash, type KernelRuntime } from '@helmx/kernel'
 import { buildManagedEnv, runShell, type HelmxToolDeps } from '@helmx/kernel/testing'
 import { NODE_ID_PATTERN, validateOrThrow, type AgentSpawnRequest, type HelmxPluginContext, type JsonSchema, type PluginToolSpec } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
+import { BACKGROUND_DELEGATION_GUIDELINE, BACKGROUND_STARTED_INSTRUCTION } from '../src/dispatch-guidelines.js'
 import { createSwarmPlugin } from '../src/swarm.js'
 import { registerWorkflowTools } from '../src/workflow/tools.js'
 import { createWorktreePlugin } from '../src/worktree.js'
@@ -274,7 +275,8 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     }).get('subagent')!
     assert.ok(subTool.structuredOutputSchema && subTool.presentationMetaSchema)
 
-    const settled = (await subTool.execute({ prompt: '大载荷子代理', background: false }, { conversationId: 1, callId: 'call_sa_1' })) as { structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    const settled = (await subTool.execute({ prompt: '大载荷子代理', background: false }, { conversationId: 1, callId: 'call_sa_1' })) as { output: Array<{ text?: string }>; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    assert.ok(settled.output.length === 1 && !settled.output[0]!.text!.includes('Started, not completed') && !settled.output[0]!.text!.includes('end your turn'))
     assert.ok(settled.structuredOutput['result'] === largeResult && !('result' in settled.presentationMeta) && JSON.stringify(settled.presentationMeta).length < 512)
     validateOrThrow(subTool.presentationMetaSchema, settled.presentationMeta, 'subagent.presentationMeta')
     assert.deepEqual(settled.presentationMeta, { ok: true, status: 'completed', execution: { nodeId: 'local', conversationId: 21, effectiveCwd: '/wt/sub-21', worktree: { id: 'local:/wt/sub-21', path: '/wt/sub-21', branch: 'helmx/sub-21' } } })
@@ -283,8 +285,28 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     validateOrThrow(subTool.presentationMetaSchema, bg.presentationMeta, 'subagent.bg.presentationMeta')
     assert.ok(bg.presentationMeta['background'] === true && bg.presentationMeta['runId'] === 'wf_sub_1' && !('result' in bg.presentationMeta))
     const bgText = bg.output.map((b) => b.text ?? '').join('\n')
-    assert.ok(bgText.includes('Started, not completed') && bgText.includes('Do not poll') && JSON.parse(bg.output[0]!.text!)['background'] === true)
-    assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed') || JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false)
+    assert.ok(
+      bgText.includes('Started, not completed') &&
+        bgText.includes('end your turn') &&
+        bgText.includes('deliver the result automatically') &&
+        bgText.includes('wake an idle conversation') &&
+        bgText.includes('Do not poll or block this turn') &&
+        JSON.parse(bg.output[0]!.text!)['background'] === true,
+    )
+    assert.equal(
+      JSON.stringify(bg.structuredOutput).includes('Started, not completed') ||
+        JSON.stringify(bg.structuredOutput).includes('end your turn') ||
+        JSON.stringify(bg.presentationMeta).includes('Started, not completed') ||
+        JSON.stringify(bg.presentationMeta).includes('end your turn'),
+      false,
+    )
+
+    const doneRun = { ...runRecord, id: 'wf_sub_done_1', status: 'completed' as const }
+    const subReplay = (await captureTools({
+      workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_sa_replay' ? doneRun : undefined), getRun: () => doneRun, loadRunHeaderAndDetail: () => ({ header: { ...doneRun, phase: 'settled', execution }, detail: { id: doneRun.id } }), isHostClosing: () => false, isAutoRecoverOnRestart: () => false },
+    }).get('subagent')!.execute({ prompt: '终态重放', background: true }, { conversationId: 1, callId: 'call_sa_replay' })) as { output: Array<{ text?: string }>; presentationMeta: Record<string, unknown> }
+    assert.deepEqual({ len: subReplay.output.length, status: subReplay.presentationMeta['status'] }, { len: 1, status: 'completed' })
+    assert.equal(subReplay.output[0]!.text!.includes('Started, not completed') || subReplay.output[0]!.text!.includes('end your turn'), false)
 
     syncOutcome = { ok: false, error: largeResult }
     const failed = (await subTool.execute({ prompt: '失败', background: false }, { conversationId: 1, callId: 'call_sa_fail' })) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
@@ -311,7 +333,8 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     const bgDesc = (wfTool.inputSchema as { properties?: Record<string, { description?: string }> }).properties!['background']?.description ?? ''
     assert.ok(bgDesc.includes('Omit by default') && bgDesc.includes('Never pass background: true'))
 
-    const settled = (await wfTool.execute({ script: 'return 1', background: false }, { conversationId: 1, callId: 'call_wf_1' })) as { structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    const settled = (await wfTool.execute({ script: 'return 1', background: false }, { conversationId: 1, callId: 'call_wf_1' })) as { output: Array<{ text?: string }>; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    assert.ok(settled.output.length === 1 && !settled.output[0]!.text!.includes('Started, not completed') && !settled.output[0]!.text!.includes('end your turn'))
     assert.deepEqual(settled.structuredOutput['summary'], hugeRun)
     assert.deepEqual(settled.presentationMeta, { ok: true, runId: 'wf_big_1', status: 'completed', label: '全量验收编排' })
     validateOrThrow(wfTool.presentationMetaSchema, settled.presentationMeta, 'workflow.presentationMeta')
@@ -322,12 +345,26 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     assert.deepEqual({ bg: bg.structuredOutput['background'], sum: bg.structuredOutput['summary'], meta: bg.presentationMeta }, { bg: true, sum: currentRun, meta: { ok: true, background: true, runId: 'wf_big_1', status: 'running', label: '全量验收编排' } })
     validateOrThrow(wfTool.presentationMetaSchema, bg.presentationMeta, 'workflow.bg.presentationMeta')
     const bgText = bg.output.map((b) => b.text ?? '').join('\n')
-    assert.ok(bgText.includes('Started, not completed') && bgText.includes('Do not poll') && JSON.parse(bg.output[0]!.text!)['background'] === true)
-    assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed') || JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false)
+    assert.ok(
+      bgText.includes('Started, not completed') &&
+        bgText.includes('end your turn') &&
+        bgText.includes('deliver the result automatically') &&
+        bgText.includes('wake an idle conversation') &&
+        bgText.includes('Do not poll or block this turn') &&
+        JSON.parse(bg.output[0]!.text!)['background'] === true,
+    )
+    assert.equal(
+      JSON.stringify(bg.structuredOutput).includes('Started, not completed') ||
+        JSON.stringify(bg.structuredOutput).includes('end your turn') ||
+        JSON.stringify(bg.presentationMeta).includes('Started, not completed') ||
+        JSON.stringify(bg.presentationMeta).includes('end your turn'),
+      false,
+    )
 
     const replayRun = { ...hugeRun, id: 'wf_done_1', status: 'completed' as const }
-    const replay = (await captureTools({ workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_wf_replay' ? replayRun : undefined), getRun: () => replayRun, isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_replay' })) as { output: unknown[]; presentationMeta: Record<string, unknown> }
+    const replay = (await captureTools({ workflows: { findRunByParentToolCall: (_c: number, id: string) => (id === 'call_wf_replay' ? replayRun : undefined), getRun: () => replayRun, isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!.execute({ script: 'return 1', background: true }, { conversationId: 1, callId: 'call_wf_replay' })) as { output: Array<{ text?: string }>; presentationMeta: Record<string, unknown> }
     assert.deepEqual({ len: replay.output.length, status: replay.presentationMeta['status'] }, { len: 1, status: 'completed' })
+    assert.equal(replay.output[0]!.text!.includes('Started, not completed') || replay.output[0]!.text!.includes('end your turn'), false)
 
     const errRes = (await captureTools({ workflows: { findRunByParentToolCall: () => undefined, run: async () => { throw new Error('boom') }, isHostClosing: () => false, isAutoRecoverOnRestart: () => false } }).get('SubagentWorkflow')!.execute({ script: 'throw 1', background: false }, { conversationId: 1, callId: 'call_wf_err' })) as { isError: boolean; structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
     assert.deepEqual({ isError: errRes.isError, summary: errRes.structuredOutput['summary'], meta: errRes.presentationMeta }, { isError: true, summary: 'boom', meta: { ok: false, status: 'failed' } })
@@ -363,7 +400,17 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     assert.ok(wfG.some((g) => g.startsWith('Reserve SubagentWorkflow') && g.includes('fixed sequence of steps alone is not a reason')) && wfG.some((g) => g.toLowerCase().includes('not for a single self-contained subtask')) && wfG.some((g) => g.startsWith('Work directly in the current turn')))
     for (const [g, j] of [[subG, jSub], [wfG, jWf]] as const) {
       assert.equal(j.includes('Never pass background: true') || j.includes('Omit by default'), false)
-      assert.ok(g.some((x) => x.startsWith('Background non-blocking is a delegation reason only in human conversations')))
+      assert.ok(g.includes(BACKGROUND_DELEGATION_GUIDELINE))
+      assert.ok(j.includes('end your turn') && j.includes('wakes an idle conversation') && j.includes('Never keep a turn open by polling or blocking'))
+    }
+    for (const name of ['subagent', 'SubagentWorkflow']) {
+      const desc = tools.get(name)!.description
+      assert.ok(
+        desc.includes('started handle (not a completed result)') &&
+          desc.includes('automatic settlement delivery') &&
+          desc.includes('automated sessions run synchronously'),
+        `${name} 描述须说明用途及后台启动句柄与同步执行语义`,
+      )
     }
 
     const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-dispatch-projection-', extraPlugins: [createWorktreePlugin(), createSwarmPlugin()], autoStart: true })
@@ -381,6 +428,7 @@ describe('subagent / SubagentWorkflow presentationMeta 轻量投影、tier 纠�
     const hm = captures.at(-1)!, hg = hm.sectionsById['prompt.tools.guidelines'] ?? ''
     for (const name of ['subagent', 'SubagentWorkflow', 'swarm_create_group']) assert.ok(hm.toolNames.includes(name))
     assert.ok(hg.includes('- subagent: Work directly in the current turn') && hg.includes('- swarm_create_group: Work directly in the current turn') && hg.includes('only in human conversations'))
+    assert.ok(hg.includes(`- subagent: ${BACKGROUND_DELEGATION_GUIDELINE}`) && hg.includes(`- SubagentWorkflow: ${BACKGROUND_DELEGATION_GUIDELINE}`))
     const swarmLines = hg.split('\n').filter((l) => l.startsWith('- swarm_create_group:')).join('\n')
     assert.equal(swarmLines.includes('subagent') || swarmLines.includes('SubagentWorkflow'), false)
 
@@ -532,8 +580,10 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
       wf_ext_done: { id: 'wf_ext_done', kind: 'subagent', name: 'ext-task', conversationId: 1, status: 'completed', phase: 'settled', agentType: 'herdr:agy', execution: { nodeId: 'local', executionId: 'herdr:pane-9' } },
       wf_ext_running: { id: 'wf_ext_running', kind: 'subagent', name: 'ext-running', conversationId: 1, status: 'running', phase: 'running', agentType: 'herdr:agy', execution: { nodeId: 'local', executionId: 'herdr:pane-10' } },
       wf_native_running: { id: 'wf_native_running', kind: 'subagent', name: 'native-running', conversationId: 1, status: 'running', phase: 'running', execution: { nodeId: 'local', conversationId: 42 } },
+      wf_native_bg_running: { id: 'wf_native_bg_running', kind: 'subagent', name: 'native-bg-running', conversationId: 1, status: 'running', phase: 'running', notifyParentOnSettle: true, execution: { nodeId: 'local', conversationId: 43 } },
       wf_other_conv: { id: 'wf_other_conv', kind: 'subagent', name: 'other', conversationId: 99, status: 'completed', phase: 'settled', execution: { conversationId: 123 } },
       wf_dsl_running: { id: 'wf_dsl_running', kind: 'workflow', name: 'dsl-run', conversationId: 1, status: 'running', phase: 'running' },
+      wf_dsl_bg_running: { id: 'wf_dsl_bg_running', kind: 'workflow', name: 'dsl-bg-run', conversationId: 1, status: 'running', phase: 'running', notifyParentOnSettle: true },
       wf_dsl_done: { id: 'wf_dsl_done', kind: 'workflow', name: 'dsl-done', conversationId: 1, status: 'completed', phase: 'settled' },
       wf_no_handle: { id: 'wf_no_handle', kind: 'subagent', name: 'early-fail', conversationId: 1, status: 'failed', phase: 'settled' },
       wf_active_child: { id: 'wf_active_child', kind: 'subagent', name: 'active-child', conversationId: 1, status: 'running', phase: 'running', parentToolCallId: 'c-active-owner', execution: { conversationId: 808 } },
@@ -555,24 +605,43 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
       const r = (await inst.execute(args, { conversationId: 1, callId })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
       const txt = String(r.structuredOutput?.['result'])
       assert.ok(r.isError && /still running/.test(txt) && !txt.includes('workflow_steer'))
+      assert.ok(txt.includes('no parent settlement notification'))
+      assert.equal(/delivered automatically|automatically upon settlement|end your turn/i.test(txt), false)
+    }
+
+    for (const [args, callId, mustSteer] of [
+      [{ prompt: '催促', resume: 'wf_native_bg_running' }, 'c-bg-notify-sub', true],
+      [{ prompt: '催促', resume: 'wf_dsl_bg_running' }, 'c-bg-notify-dsl', false],
+    ] as const) {
+      const r = (await first.subagent.execute(args, { conversationId: 1, callId })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+      const txt = String(r.structuredOutput?.['result'])
+      assert.ok(r.isError && /delivered automatically upon settlement/.test(txt))
+      assert.equal(txt.includes('workflow_steer'), mustSteer)
     }
 
     const setup = setupResume({
       headers: extHeaders,
-      activeRuns: [{ runId: 'wf_active_child', parentToolCallId: 'c-active-owner', spec: { agentId: 'wf_active_child:subagent-0', requestId: 'r1', prompt: 'active' }, execution: { conversationId: 808 }, childConversationIds: [808] }],
+      activeRuns: [{ runId: 'wf_active_child', parentToolCallId: 'c-active-owner', spec: { agentId: 'wf_active_child:subagent-0', requestId: 'r1', prompt: 'active-no-notify' }, execution: { conversationId: 808 }, childConversationIds: [808] }],
       byParentCall: { '1:c-pre-fail': extHeaders['wf_pre_fail_replay']!, '1:c-active-owner': extHeaders['wf_active_child']! },
     })
     for (const [resume, callId, re, forbid] of [
       ['wf_other_conv', 'c-cross', /belongs to conversation 99/, 'SubagentWorkflow'],
-      ['wf_dsl_running', 'c-dsl-run', /Workflow run 'wf_dsl_running' is still running/, undefined],
+      ['wf_dsl_running', 'c-dsl-run', /Workflow run 'wf_dsl_running' is still running.*no parent settlement notification/, 'delivered automatically'],
       ['wf_dsl_done', 'c-dsl-done', /SubagentWorkflow\(\{ resumeFromRunId: "wf_dsl_done" \}\)/, undefined],
       ['wf_no_handle', 'c-no-handle', /no resumable execution handle/, undefined],
       ['   ', 'c-empty-resume', /invalid resume: 必须为非空字符串/, undefined],
+      ['808', 'c-active-no-notify', /still running.*no parent settlement notification/, 'delivered automatically'],
     ] as const) {
       const r = (await setup.subagent.execute({ prompt: 'x', resume }, { conversationId: 1, callId })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
       const txt = String(r.structuredOutput?.['result'])
       assert.ok(r.isError && re.test(txt) && (!forbid || !txt.includes(forbid)))
+      if (callId === 'c-dsl-run' || callId === 'c-active-no-notify') assert.equal(/end your turn/i.test(txt), false)
     }
+
+    const dupNoNotify = (await setup.subagent.execute({ prompt: 'active-no-notify' }, { conversationId: 1, callId: 'c-dup-no-notify' })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
+    const dupNoNotifyTxt = String(dupNoNotify.structuredOutput?.['result'])
+    assert.ok(dupNoNotify.isError && /duplicate_subagent_call/.test(dupNoNotifyTxt) && dupNoNotifyTxt.includes('no parent settlement notification'))
+    assert.equal(/delivered automatically|automatically upon settlement|wait for/i.test(dupNoNotifyTxt), false)
 
     await setup.subagent.execute({ prompt: 'x', resume: 'wf_unknown:subagent-0' }, { conversationId: 1, callId: 'c-passthrough' })
     assert.equal(setup.bgCalls.at(-1)!.resume, 'wf_unknown:subagent-0')
@@ -580,5 +649,80 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
     assert.ok(replayFail.isError && replayFail.structuredOutput?.['ok'] === false && /not_a_git_repo/.test(String(replayFail.structuredOutput?.['result'])))
     const replayRun = (await setup.subagent.execute({ prompt: 'active', resume: '808' }, { conversationId: 1, callId: 'c-active-owner' })) as { isError?: boolean; structuredOutput?: Record<string, unknown> }
     assert.deepEqual({ isError: replayRun.isError, ok: replayRun.structuredOutput?.['ok'], runId: replayRun.structuredOutput?.['runId'] }, { isError: undefined, ok: true, runId: 'wf_active_child' })
+  })
+
+  it('端到端：未启用通知的运行被 resume 拒绝不误承诺唤醒；父会话空闲后后台结算自动唤醒续跑且不污染元数据', async (t) => {
+    const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-idle-wake-and-honesty-' })
+    const childEntered = deferred<void>(), childHold = deferred<void>()
+    const wfEntered = deferred<void>(), wfHold = deferred<void>()
+    let bgSubRunId = ''
+
+    const handler = async (ctx: { messages: Array<{ role: string; content: unknown }> }) => {
+      const texts = ctx.messages.map((m) => (typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? (m.content as Array<{ text?: string }>).map((b) => b.text ?? '').join('\n') : ''))
+      const last = texts.at(-1) ?? ''
+      const hasTR = ctx.messages.at(-1)?.role === 'toolResult'
+      if (!hasTR && last.includes('派发无等待后台任务')) {
+        return fauxToolMsg('subagent', { prompt: '独立后台调研', label: 'idle-wake-sub' }, { id: 'idle-bg-call' })
+      }
+      if (hasTR && last.includes('"background":true') && last.includes('Started, not completed')) {
+        bgSubRunId = (JSON.parse(last.split('\n')[0]!) as { runId: string }).runId
+        return fauxAssistantMessage('已派发后台任务，结束当前回合')
+      }
+      if (last.includes('独立后台调研')) {
+        childEntered.resolve(); await childHold.promise; return fauxAssistantMessage('调研结论已产出')
+      }
+      if (last.includes('后台子代理任务已结算') && last.includes('调研结论已产出')) {
+        return fauxAssistantMessage('已收到后台汇总并继续处理')
+      }
+      if (last.includes('工作流无通知节点')) {
+        wfEntered.resolve(); await wfHold.promise; return fauxAssistantMessage('工作流节点完成')
+      }
+      if (!hasTR && last.includes('探测无通知运行')) {
+        const match = /探测无通知运行 (wf_[0-9a-zA-Z_-]+)/.exec(last)!
+        return fauxToolMsg('subagent', { prompt: '催一下', resume: match[1]! }, { id: 'probe-no-notify' })
+      }
+      return fauxAssistantMessage('默认回应')
+    }
+    faux.setResponses(Array.from({ length: 12 }, () => handler))
+
+    try {
+      // 1. 父会话派发后台 subagent 并结束回合，进入非工作态（done）
+      await kernel.conversations.submitInput(1, '派发无等待后台任务')
+      await kernel.conversations.waitForIdle(1)
+      await childEntered.promise
+      assert.ok(bgSubRunId.startsWith('wf_'))
+      assert.equal(kernel.conversations.getConversation(1).status, 'done')
+      assert.equal(await kernel.conversations.getLastAssistantText(1), '已派发后台任务，结束当前回合')
+
+      // 工具结果正文含 BACKGROUND_STARTED_INSTRUCTION，但 details（presentationMeta）不被污染
+      const preWakeDetail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
+      const launchText = toolResultText(preWakeDetail, 'subagent')
+      const launchDetails = toolResultDetails(preWakeDetail, 'subagent')
+      assert.ok(launchText.includes(BACKGROUND_STARTED_INSTRUCTION))
+      assert.equal(JSON.stringify(launchDetails).includes('Started, not completed') || JSON.stringify(launchDetails).includes('end your turn'), false)
+
+      // 2. 启动一条未设置 notifyParentOnSettle 的工作流，验证运行中 resume 拒绝消息不承诺自动唤醒
+      const noNotifyRun = (await kernel.plugins.invokeAction('builtin:workflow', 'run', {
+        conversationId: 1,
+        script: 'export const meta = { name: "no-notify-wf", description: "t" }\nreturn await agent("工作流无通知节点")',
+      })) as { run: WorkflowRunSummary }
+      await wfEntered.promise
+      await kernel.conversations.submitInput(1, `探测无通知运行 ${noNotifyRun.run.id}`)
+      await kernel.conversations.waitForIdle(1)
+      const probeTxt = toolResultText(await kernel.conversations.getConversationDetail(1, { limit: 50 }), 'subagent')
+      assert.ok(probeTxt.includes(`Workflow run '${noNotifyRun.run.id}' is still running`) && probeTxt.includes('no parent settlement notification'))
+      assert.equal(/delivered automatically|automatically upon settlement|end your turn/i.test(probeTxt), false)
+      wfHold.resolve()
+      await waitFor(async () => ((await kernel.plugins.invokeAction('builtin:workflow', 'inspect', { runId: noNotifyRun.run.id })) as { run: { status: string } }).run.status === 'completed', { timeoutMs: 10_000 })
+
+      // 3. 此时父会话已结束回合，放行后台 subagent 结算 -> 宿主自动唤醒父会话完成下一回合
+      assert.equal(kernel.conversations.getConversation(1).status, 'done')
+      childHold.resolve()
+      await waitFor(async () => (await kernel.conversations.getLastAssistantText(1)) === '已收到后台汇总并继续处理', { timeoutMs: 10_000, intervalMs: 20 })
+      await kernel.conversations.waitForIdle(1)
+    } finally {
+      childHold.resolve()
+      wfHold.resolve()
+    }
   })
 })

@@ -121,6 +121,23 @@ function activeRunMatchesTarget(run: ReturnType<WorkflowService['listActiveSubag
   )
 }
 
+function formatRunningResumeReason(opts: {
+  subject: string
+  isWorkflow?: boolean
+  notifyParentOnSettle: boolean | undefined
+  steer?: boolean
+}): string {
+  const constraint = opts.isWorkflow
+    ? 'resume only continues settled single-subagent runs'
+    : 'resume only continues settled subagents'
+  const settlementNote =
+    opts.notifyParentOnSettle === true
+      ? '; its result will be delivered automatically upon settlement'
+      : '; this run has no parent settlement notification'
+  const steerHint = opts.steer ? '; use workflow_steer for mid-run guidance' : ''
+  return `${opts.subject} is still running (${constraint})${settlementNote}${steerHint}`
+}
+
 function resolveSubagentResume(input: {
   rawResume: string
   conversationId: number
@@ -141,12 +158,25 @@ function resolveSubagentResume(input: {
     }
     if (header.kind !== 'subagent') {
       return header.status === 'running' || header.phase !== 'settled'
-        ? { ok: false, reason: `Workflow run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement` }
+        ? {
+            ok: false,
+            reason: formatRunningResumeReason({
+              subject: `Workflow run '${header.id}'`,
+              isWorkflow: true,
+              notifyParentOnSettle: header.notifyParentOnSettle,
+            }),
+          }
         : { ok: false, reason: `Run '${header.id}' is a DSL workflow run, not a single subagent; use SubagentWorkflow({ resumeFromRunId: "${header.id}" }) to replay from checkpoint` }
     }
     if (header.status === 'running' || header.phase !== 'settled') {
-      const steerHint = isHumanOwner && header.execution?.conversationId !== undefined ? '; to send mid-run guidance, use workflow_steer' : ''
-      return { ok: false, reason: `Subagent run '${header.id}' is still running; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement${steerHint}` }
+      return {
+        ok: false,
+        reason: formatRunningResumeReason({
+          subject: `Subagent run '${header.id}'`,
+          notifyParentOnSettle: header.notifyParentOnSettle,
+          steer: isHumanOwner && header.execution?.conversationId !== undefined,
+        }),
+      }
     }
     const exec = header.execution
     const targetRef = exec?.executionId ?? (exec?.conversationId !== undefined ? String(exec.conversationId) : undefined)
@@ -165,10 +195,13 @@ function resolveSubagentResume(input: {
   if (activeMatch !== undefined) {
     const isNativeActive =
       activeMatch.execution?.conversationId !== undefined || (activeMatch.execution?.executionId === undefined && /^\d+$/.test(normalizedResume))
-    const steerHint = isHumanOwner && isNativeActive ? '; to send mid-run guidance, use workflow_steer' : ''
     return {
       ok: false,
-      reason: `Subagent target '${normalizedResume}' is currently executing in active run '${activeMatch.runId}'; do not poll or call resume — its result will be steered back to this conversation automatically upon settlement${steerHint}`,
+      reason: formatRunningResumeReason({
+        subject: `Subagent target '${normalizedResume}' (active run '${activeMatch.runId}')`,
+        notifyParentOnSettle: activeMatch.notifyParentOnSettle ?? findRunHeader?.(activeMatch.runId)?.notifyParentOnSettle,
+        steer: isHumanOwner && isNativeActive,
+      }),
     }
   }
 
@@ -229,7 +262,7 @@ export const workflowPresentationMetaSchema = s.object({
 })
 
 const BACKGROUND_PARAM_DESC =
-  'Omit by default (human conversations auto-run in background and auto-report; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries'
+  'Omit by default (human conversations start in background and auto-report on settlement; automated/worker sessions run synchronously with parallel calls in one turn already concurrent). Never pass background: true; only pass background: false in top-level human conversations for seconds-long read-only queries'
 
 export const subagentInputSchema = s.object({
   prompt: s.string({ description: 'Task instructions' }),
@@ -267,7 +300,7 @@ export const subagentInputSchema = s.object({
   resume: s.optional(
     s.string({
       description:
-        'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (do not resume a running subagent; wait for automatic steer report, use workflow_steer for guidance, or use workflow_switch_model to change its model live/restart)',
+        'Prior runId (wf_*), execution.conversationId, or executionId to continue a finished subagent (only for settled runs; never resume a still-running run — use workflow_steer for mid-run guidance or workflow_switch_model to change its model)',
     }),
   ),
   model: s.optional(
@@ -502,15 +535,20 @@ export async function executeSubagentDispatch(
     if (inflightConflict !== undefined) {
       const reason =
         inflightConflict.callId !== undefined
-          ? `duplicate_subagent_call: identical subagent call is already in flight (callId=${inflightConflict.callId}); wait for it or pass a distinct label for intentional parallel copies`
-          : 'duplicate_subagent_call: identical subagent call is already in flight; wait for it or pass a distinct label for intentional parallel copies'
+          ? `duplicate_subagent_call: identical subagent call is already in flight (callId=${inflightConflict.callId}); reuse that call or pass a distinct label for intentional parallel copies`
+          : 'duplicate_subagent_call: identical subagent call is already in flight; reuse that call or pass a distinct label for intentional parallel copies'
       throw new WorkflowDispatchError('duplicate_subagent_call', reason, 409, reason)
     }
     const activeDuplicate = (workflows.listActiveSubagentRuns?.(execCtx.conversationId) ?? []).find(
       (run) => (execCtx.callId === undefined || run.parentToolCallId !== execCtx.callId) && subagentCallSignature(run.spec, redact) === signature,
     )
     if (activeDuplicate !== undefined) {
-      const reason = `duplicate_subagent_call: identical subagent run ${activeDuplicate.runId} is already running; wait for its completion report or pass a distinct label for intentional parallel copies`
+      const notifyOnSettle = activeDuplicate.notifyParentOnSettle ?? workflows.findRunHeader?.(activeDuplicate.runId)?.notifyParentOnSettle
+      const settlementNote =
+        notifyOnSettle === true
+          ? 'its result will be delivered automatically upon settlement'
+          : 'this run has no parent settlement notification'
+      const reason = `duplicate_subagent_call: identical subagent run ${activeDuplicate.runId} is already running (${settlementNote}); pass a distinct label for intentional parallel copies`
       throw new WorkflowDispatchError('duplicate_subagent_call', reason, 409, reason)
     }
     releaseClaim = inflightSubagents.claim(dedupKey, execCtx.callId)
