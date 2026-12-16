@@ -87,6 +87,30 @@ export const PLAN_COPY = {
   // Action labels
   actionToggle: { en: 'Toggle plan mode', 'zh-CN': '切换计划模式' },
   actionUpdateDraft: { en: 'Save plan draft', 'zh-CN': '保存计划草稿' },
+
+  // Goal-driven handoff confirmation dialog (/handoff [@profile] <goal>)
+  handoffDialogTitle: { en: 'Confirm handoff draft', 'zh-CN': '确认交接草稿' },
+  handoffTargetLabel: { en: 'Target profile', 'zh-CN': '目标角色' },
+  handoffCwdLabel: { en: 'Working directory', 'zh-CN': '工作目录' },
+  handoffGoalLabel: { en: 'Goal', 'zh-CN': '目标' },
+  handoffTitleLabel: { en: 'New conversation title', 'zh-CN': '新会话标题' },
+  handoffDraftLabel: { en: 'Opening message', 'zh-CN': '开场消息' },
+  handoffDraftHint: {
+    en: 'Sent verbatim as the first message of a new conversation under the target profile. Cancelling creates nothing.',
+    'zh-CN': '确认后原样作为目标角色新会话的首条消息发送；取消不会创建会话。',
+  },
+  handoffGenerating: { en: 'Generating handoff draft…', 'zh-CN': '正在生成交接草稿…' },
+  handoffSubmitting: { en: 'Creating handoff conversation…', 'zh-CN': '正在创建交接会话…' },
+  handoffFailedTitle: { en: 'Handoff failed', 'zh-CN': '交接失败' },
+  handoffConfirm: { en: 'Confirm handoff', 'zh-CN': '确认交接' },
+  handoffRegenerate: { en: 'Regenerate draft', 'zh-CN': '重新生成草稿' },
+  handoffTargetChangedHint: {
+    en: 'The target profile, node, or working directory changed after this draft was prepared. Regenerate the draft, review it, then confirm again.',
+    'zh-CN': '目标角色、节点或工作目录在草稿生成后已变化。请重新生成草稿，核对后再确认。',
+  },
+  handoffCancel: { en: 'Cancel', 'zh-CN': '取消' },
+  handoffTitleInvalid: { en: 'Title must be 1-120 characters.', 'zh-CN': '标题须为 1-120 个字符。' },
+  handoffDraftInvalid: { en: 'Opening message cannot be empty and must stay within 128 KiB.', 'zh-CN': '开场消息不能为空且不得超过 128 KiB。' },
 } as const satisfies Record<string, LocalizedText>
 
 const OUTCOME_COPY: Record<PlanProposeOutcome, LocalizedText> = {
@@ -128,3 +152,10 @@ export const planDiffSkippedLabel = (count: number, locale: HelmxLocale = DEFAUL
 
 export const planHandoffConversationLabel = (conversationId: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   isZh(locale) ? `打开会话 #${conversationId}` : `Open conversation #${conversationId}`
+
+/** `sourceCount` = entries fed into the distillation (not the model's actual citations); empty for goal-less handoffs. */
+export const planHandoffSourceLabel = (conversationId: number, sourceCount: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => {
+  const base = isZh(locale) ? `来源：会话 #${conversationId}` : `Source: conversation #${conversationId}`
+  if (sourceCount <= 0) return base
+  return isZh(locale) ? `${base} · 材料 ${sourceCount} 条` : `${base} · ${sourceCount} source ${sourceCount === 1 ? 'entry' : 'entries'}`
+}

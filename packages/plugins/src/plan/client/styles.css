@@ -63,3 +63,7 @@
 .plan-diff-ln { padding: 0 6px; text-align: right; color: var(--fg-muted); background: var(--diff-gutter-bg); border-right: 1px solid var(--diff-gutter-border); user-select: none; white-space: nowrap; }
 .plan-diff-sign { text-align: center; user-select: none; color: var(--fg-muted); }
 .plan-diff-code { padding: 0 8px 0 4px; font-family: inherit; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; color: var(--fg); }
+
+/* 目标交接确认弹窗：只读目标摘录 + 可编辑标题/开场消息（编辑器尺寸由 MarkdownEditor 的 minRows/maxHeight 控制） */
+.plan-handoff-cwd { display: block; min-width: 0; font-size: 12px; color: var(--fg-secondary); overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+.plan-handoff-goal { padding: 8px 10px; max-height: 120px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-subtle); color: var(--prose-fg); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
