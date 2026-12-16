@@ -171,19 +171,14 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         event.preventDefault(); store.actions.toggleSidebarCollapsed(); return
       }
 
+      // Outline toggles are owned by whatever is mounted in the focused panel (conversation,
+      // Markdown preview, plugin screens via `usePanelShortcut`); the dispatcher knows no surface
+      // kinds and never falls back to the other panel. The key is consumed only when claimed.
       if (isMod && keyLower === 'g') {
         if (activeModal !== null || hasNonOutlinePopoverDialogOpen()) return
-        const claimablePanel: FocusedPanel | null = overlayRightOpen || panel === 'split'
-          ? (activeRight && activeRight.kind !== 'conversation' ? 'split' : null)
-          : (!rightMaximized && primaryTarget.kind !== 'conversation' ? 'primary' : null)
-        if (claimablePanel && dispatchShortcut({ action: 'toggle-outline', panel: claimablePanel }, true).defaultPrevented) { consume(); return }
-        const targetPanel: FocusedPanel | null = overlayRightOpen
-          ? (activeRight?.kind === 'conversation' ? 'split' : null)
-          : panel === 'split'
-            ? (activeRight?.kind === 'conversation' ? 'split' : !rightMaximized && (activeRight?.kind === 'workbench' || activeRight?.kind === 'file' || activeRight?.kind === 'artifact') && primaryTarget.kind === 'conversation' ? 'primary' : null)
-            : (!rightMaximized && primaryTarget.kind === 'conversation' ? 'primary' : null)
-        if (!targetPanel) return
-        consume(); dispatchShortcut({ action: 'toggle-outline', panel: targetPanel }); return
+        const targetPanel: FocusedPanel = overlayRightOpen ? 'split' : panel
+        if (dispatchShortcut({ action: 'toggle-outline', panel: targetPanel }, true).defaultPrevented) consume()
+        return
       }
 
       if (isAltShiftActivityKey(event)) {

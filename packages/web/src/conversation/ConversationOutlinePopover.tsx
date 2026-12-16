@@ -12,7 +12,7 @@ import {
   scrollListItemIntoView,
   useListHoverGuard,
 } from '@helmx/ui'
-import { useSharedNowMs } from '@helmx/plugin-client'
+import { usePanelShortcut, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -188,25 +188,23 @@ export function ConversationOutlinePopover({
     scrollListItemIntoView(el, listRef.current)
   }, [open, selectedIdx])
 
-  useEffect(() => {
-    if (!hasAnyItems || typeof window === 'undefined') return
-    const onShortcut = (event: Event): void => {
-      const detail = (event as CustomEvent<{ action?: unknown; panel?: unknown } | undefined>).detail
-      if (!detail || typeof detail !== 'object' || detail.action !== 'toggle-outline') return
-      if (detail.panel !== 'primary' && detail.panel !== 'split') return
+  // The host dispatches one cancelable `toggle-outline` to the focused panel; whichever outline
+  // is mounted and visible there claims it (conversation, Markdown preview, plugin screens).
+  usePanelShortcut(
+    triggerRef,
+    'toggle-outline',
+    () => {
       const triggerEl = triggerRef.current
       if (
-        triggerEl === null || !triggerEl.isConnected ||
+        !hasAnyItems || triggerEl === null || !triggerEl.isConnected ||
         !isElementVisibleInDocument(triggerEl) ||
         triggerEl.closest('[inert], [aria-hidden="true"]') !== null
-      ) return
-      const ownerAttr = triggerEl.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
-      const resolvedPanel = ownerAttr === 'primary' || ownerAttr === 'split' ? ownerAttr : panel
-      if (detail.panel === resolvedPanel) setOpen(!openRef.current)
-    }
-    window.addEventListener('helmx:shortcut', onShortcut)
-    return () => window.removeEventListener('helmx:shortcut', onShortcut)
-  }, [hasAnyItems, panel, setOpen])
+      ) return false
+      setOpen(!openRef.current)
+      return true
+    },
+    panel,
+  )
 
   if (!hasAnyItems) return null
 
