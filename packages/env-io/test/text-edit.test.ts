@@ -106,7 +106,7 @@ describe('text-edit: exact-only writes (normalization is diagnostic only)', () =
     const trimmed = expectErr(applyTextEdits('const userName = 2\n', [{ oldText: 'user ', newText: 'person ' }]), 'not_found')
     const tm = trimmed.error.closestMatch!
     assert.equal(tm.normalizedMatch, true)
-    assert.deepEqual(tm.hints.map((h) => [h.kind, h.line, h.column]), [['embedded_identifier', 1, 7], ['trailing_whitespace', 1, 5]])
+    assert.deepEqual(tm.hints.map((h) => [h.kind, h.line, h.column]), [['embedded_identifier', 1, 7], ['trailing_whitespace', 1, 11]])
     assert.ok(tm.hints[0]!.message.includes('embedded inside the identifier "userName" (line 1 col 7)'))
     assert.equal(tm.fileText, 'const userName = 2')
     // replaceAll guard: the match `user` is embedded in `userName` on line 2 — rejected unless allowEmbeddedMatch.
@@ -181,6 +181,24 @@ describe('text-edit: exact-only writes (normalization is diagnostic only)', () =
     assert.ok(nothing.error.message.includes('No similar text found'))
   })
 
+  it('locates a fragment inside its file line, retains terminal newlines, and diagnoses large files', () => {
+    const miss = (source: string, oldText: string) => expectErr(applyTextEdits(source, [{ oldText, newText: 'x' }]), 'not_found').error.closestMatch!
+    const quote = miss('const name = “hi”\n', '"hi"')
+    assert.equal(quote.column, 14)
+    const ending = miss('a\nb\nc\n', 'a\nb  \n')
+    assert.deepEqual([ending.line, ending.endLine, ending.fileText], [2, 2, 'a\nb\n'])
+    assert.equal(miss('keep\n'.repeat(5010) + 'const num = 213\n', 'const num = 211').line, 5011)
+  })
+
+  it('redacts the entire snapshot before deriving any hint or excerpt, including multi-line differences', () => {
+    const secret = 'private-section\r\nprivate-end'
+    const redact = (s: string) => s.replaceAll(secret, '[REDACTED]')
+    const source = `const name = "${secret}"\r\n`
+    const err = expectErr(applyTextEdits(source, [{ oldText: 'const name = "other"', newText: 'x' }], { redact }), 'not_found').error
+    assert.ok(!JSON.stringify(err).includes('private-'))
+    assert.ok(err.message.includes('[REDACTED]'))
+  })
+
   it('bounds the retryable text (lines and chars) after redaction', () => {
     const secret = '{{SECRET_longsecret1}}'
     const redact = (t: string) => t.replaceAll(secret, '[REDACTED]')
@@ -229,6 +247,16 @@ describe('text-edit: ambiguity diagnostics with adaptive minimal distinguishing 
     const red = expectErr(applyTextEdits(`${secret} dup\nmid\n${secret} dup\n`, [{ oldText: 'dup', newText: 'x' }], { displayPath: 'd.md', redact }), 'ambiguous')
     assert.ok(red.error.matches![0]!.distinguishingOldText!.includes('[REDACTED]') && !red.error.message.includes(secret))
     assert.equal(red.error.matches!.length, 2)
+  })
+
+  it('combines both sides when neither alone can distinguish the target and keeps the original terminator', () => {
+    const source = 'A\nX\nB\nC\nX\nD\nA\nX\nD\n'
+    const { error } = expectErr(applyTextEdits(source, [{ oldText: 'X\n', newText: 'Y\n' }]), 'ambiguous')
+    for (const { line, distinguishingOldText } of error.matches!) {
+      assert.ok(distinguishingOldText && distinguishingOldText.includes('X\n'))
+      const retry = expectOk(applyTextEdits(source, [{ oldText: distinguishingOldText, newText: distinguishingOldText.replace('X\n', 'Y\n') }]))
+      assert.equal(retry.updatedContent.split('\n')[line - 1], 'Y')
+    }
   })
 
   it('overlapping single-line occurrences are ambiguous and batches never overlap', () => {
