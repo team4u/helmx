@@ -20,11 +20,11 @@ import { createWorkflowPlugin } from '../src/workflow.js'
 import { TIERS_PLUGIN_ID } from '../src/tiers/contracts.js'
 import { TITLE_PLUGIN_ID } from '../src/title/contracts.js'
 import {
-  PLAN_ACTION_HANDOFF, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH,
+  PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH,
   PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH, PLAN_INPUT_META_KEY, PLAN_MODE_SECTION_ID,
   PLAN_MODE_TOOL_WHITELIST, PLAN_PANEL_ID, PLAN_PLUGIN_ID, PLAN_RECORD_DOC, PLAN_SESSION_DOC,
   PLAN_SKILL_ID, PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE, createPlanPlugin,
-  type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffResult, type PlanSessionView,
+  type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffDraft, type PlanHandoffResult, type PlanSessionView,
 } from '../src/plan.js'
 import {
   assertRejectsCode, cleanupDir, fauxToolMsg, makeFauxProvider, makeTempDir, openMinimalRuntime,
@@ -83,6 +83,14 @@ const readPlanBadges = (kernel: PlanKernel) =>
   kernel.plugins.getPublicDoc(PLAN_PLUGIN_ID, PLAN_BADGES_DOC).value as PlanBadgesDoc
 const planAct = <T = PlanSessionView>(kernel: PlanKernel, action: string, input: Record<string, unknown>) =>
   kernel.plugins.invokeAction(PLAN_PLUGIN_ID, action, input) as Promise<T>
+/** A faux stateless completion that cites the first and last visible entries of a conversation (grounds the handoff citation check). */
+async function briefingCiting(kernel: PlanKernel, conversationId: number, goal: string): Promise<string> {
+  const detail = await kernel.conversations.getConversationDetail(conversationId, { limit: 50 })
+  const ids = detail.entries.filter((e) => e.kind === 'helmx.input' || e.kind === 'pi.assistant').map((e) => Number(e.id))
+  assert.ok(ids.length >= 1, `conversation ${conversationId} needs at least one citable entry`)
+  return `## Goal\n${goal}\n\n## Decisions and Constraints\nHanded off from conversation:${conversationId} [conversation:${conversationId}#${ids[0]}]${ids.length > 1 ? ` [conversation:${conversationId}#${ids.at(-1)}]` : ''}`
+}
+
 async function waitAndAnswerPendingAsk(kernel: PlanKernel, answers: Record<string, string>, cid?: number) {
   await waitFor(() => (cid !== undefined ? kernel.asks.listPendingByConversation(cid) : kernel.asks.listAsks('pending')).length === 1, { timeoutMs: 10_000 })
   const ask = (cid !== undefined ? kernel.asks.listPendingByConversation(cid) : kernel.asks.listAsks('pending'))[0]!
@@ -578,31 +586,34 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     const reqBText = JSON.stringify(captured.find((r) => r.modelId === 'faux/coder')!.messages)
     assert.ok(reqBText.includes(`conversation:${convA.id}`) && reqBText.includes('plan-v1.md') && reqBText.includes('Audit token verification.') && reqBText.includes('Verify edge cases'))
 
-    // 2) Standalone handoff: node_offline 409; neutral <upstream_context> with zero assistant-role injection; draft handoff
+    // 2) Standalone handoff: node_offline 409; goal-less neutral <upstream_context> with zero assistant-role injection; plan draft verbatim
     const convTurns = await kernel.conversations.createConversation({ title: 'Cache investigation' })
     sharedEnv.faux.setResponses([fauxAssistantMessage('Cache might be stale under load.')])
     await kernel.conversations.submitInput(convTurns.id, 'Why did cache miss spike?')
     await kernel.conversations.waitForIdle(convTurns.id)
+    const callsBeforeHandoff = sharedEnv.faux.state.callCount
 
     await assertRejectsCode(() => planAct(kernel, PLAN_ACTION_HANDOFF, { conversationId: convTurns.id, profileId: 'remote-offline' }), 'node_offline', 409)
     const handoffReqs: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([captureRequest(handoffReqs, 'Independent review started.')])
-    const handoffRes = await planAct<PlanHandoffResult>(kernel, PLAN_ACTION_HANDOFF, { conversationId: convTurns.id, args: '@reviewer Check concurrency assumptions' })
+    const handoffRes = await planAct<PlanHandoffResult>(kernel, PLAN_ACTION_HANDOFF, { conversationId: convTurns.id, args: '@reviewer' })
     await kernel.conversations.waitForIdle(handoffRes.conversationId)
+    assert.equal(sharedEnv.faux.state.callCount, callsBeforeHandoff + 1)
     assert.equal(handoffReqs.length, 1)
     assert.equal(handoffReqs[0]!.messages.some((m) => m.role === 'assistant'), false)
     const hJson = JSON.stringify(handoffReqs[0]!.messages)
-    for (const s of ['<upstream_context', 'Why did cache miss spike?', 'Cache might be stale under load.', 'Check concurrency assumptions', 'unverified observations']) assert.ok(hJson.includes(s))
+    for (const s of ['<upstream_context', 'Why did cache miss spike?', 'Cache might be stale under load.', 'unverified observations']) assert.ok(hJson.includes(s))
 
     const convDraft = await kernel.conversations.createConversation({ title: 'Draft handoff' })
     await planAct(kernel, 'set_mode', { conversationId: convDraft.id, mode: 'planning' })
     await planAct(kernel, 'update_draft', { conversationId: convDraft.id, title: 'Migrate Store', markdown: '## Goal\nMigrate atomically.' })
     const draftReqs: CapturedTurnRequest[] = []
     sharedEnv.faux.setResponses([captureRequest(draftReqs, 'Draft received.')])
-    const draftRes = await planAct<PlanHandoffResult>(kernel, PLAN_ACTION_HANDOFF, { conversationId: convDraft.id, profileId: 'reviewer', model: 'tier/coder', thinkingLevel: 'high', note: 'Check transactions' })
+    const draftRes = await planAct<PlanHandoffResult>(kernel, PLAN_ACTION_HANDOFF, { conversationId: convDraft.id, profileId: 'reviewer', model: 'tier/coder', thinkingLevel: 'high' })
     await kernel.conversations.waitForIdle(draftRes.conversationId)
     assert.equal(draftReqs[0]!.modelId, 'faux/coder')
     assert.ok(JSON.stringify(draftReqs[0]!.messages).includes('Migrate atomically.'))
+    assert.ok(JSON.stringify(draftReqs[0]!.messages).includes('Plan Draft Handoff v1: Migrate Store'))
 
     // 3) Profile.restrictToCwd blocks agent/process handoff to outside profile while allowing human /handoff & plan_propose
     const restrictedConv = await kernel.conversations.createConversation({ title: 'Restricted source', profileId: 'restricted-notes', cwd: restrictedDir })
@@ -612,8 +623,8 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     const beforeRestricted = kernel.conversations.listConversations({}).length
 
     for (const [input, opts, checkHint] of [
-      [{ profileId: 'external-coder', note: 'Fix bug' }, { surface: 'run_action' }, true],
-      [{ conversationId: restrictedConv.id, profileId: 'external-coder', note: 'Fix bug' }, { surface: 'http', authKind: 'process' }, false],
+      [{ profileId: 'external-coder', goal: 'Fix bug' }, { surface: 'run_action' }, true],
+      [{ conversationId: restrictedConv.id, profileId: 'external-coder' }, { surface: 'http', authKind: 'process' }, false],
     ] as const) {
       const err = await assertRejectsCode(
         () => kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, input, { conversationId: restrictedConv.id }, opts),
@@ -624,8 +635,9 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     }
     assert.equal(kernel.conversations.listConversations({}).length, beforeRestricted)
 
+    // Human `/handoff @external-coder <goal>` (authKind 'user') is not blocked by restrictToCwd; the goal drives one stateless distillation
     const humanReqs: CapturedTurnRequest[] = []
-    sharedEnv.faux.setResponses([captureRequest(humanReqs, 'Took over.')])
+    sharedEnv.faux.setResponses([async () => fauxAssistantMessage(await briefingCiting(kernel, restrictedConv.id, 'Take over the fix')), captureRequest(humanReqs, 'Took over.')])
     const humanRes = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, { conversationId: restrictedConv.id, args: '@external-coder Take over fix' }, { conversationId: restrictedConv.id }, { surface: 'http', authKind: 'user' })) as PlanHandoffResult
     await kernel.conversations.waitForIdle(humanRes.conversationId)
     assert.deepEqual({ profileId: humanRes.profileId, cwd: humanRes.cwd }, { profileId: 'external-coder', cwd: projectDir })
@@ -650,5 +662,110 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
     await kernel.models.setDisabledModels('faux', [])
     await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
     for (const id of ['remote-offline', 'restricted-notes', 'external-coder']) await kernel.profiles.delete(id).catch(() => {})
+  }
+})
+
+test('goal-driven handoff: handoff_draft distills around the goal, confirmed draft goes verbatim to the prepared environment, run_action parity', async () => {
+  const { kernel } = sharedEnv.app
+  await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', system: 'Independent code reviewer.' })
+  try {
+    // Source: an early decision that the user later reverses
+    const src = await kernel.conversations.createConversation({ title: 'Cache reversal' })
+    sharedEnv.faux.setResponses([
+      fauxAssistantMessage('Decision: add a TTL keyed by request id.'),
+      captureRequest([], 'Switched to an LRU as you asked.'),
+    ])
+    await kernel.conversations.submitInput(src.id, 'Investigate the flaky cache test')
+    await kernel.conversations.waitForIdle(src.id)
+    await kernel.conversations.submitInput(src.id, 'Actually drop the TTL, use an LRU instead.')
+    await kernel.conversations.waitForIdle(src.id)
+    const detail = await kernel.conversations.getConversationDetail(src.id, { limit: 50 })
+    const inputIds = detail.entries.filter((e) => e.kind === 'helmx.input').map((e) => Number(e.id))
+    const assistantIds = detail.entries.filter((e) => e.kind === 'pi.assistant').map((e) => Number(e.id))
+    assert.equal(inputIds.length, 2)
+
+    // handoff_draft: one stateless completion on the source model, no conversation created, plan session doc untouched
+    const countBefore = kernel.conversations.listConversations({}).length
+    let distillPrompt = ''
+    sharedEnv.faux.setResponses([(ctx) => {
+      distillPrompt = ctx.messages.map((m) => (m.role === 'user' && typeof m.content === 'string' ? m.content : '')).join('\n')
+      return fauxAssistantMessage(`## Goal\nFinish the cache fix.\n\n## Corrections\nThe TTL decision [conversation:${src.id}#${assistantIds[0]}] was replaced by an LRU [conversation:${src.id}#${assistantIds[1]}].`)
+    }])
+    const prepared = await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF_DRAFT, { conversationId: src.id, args: '@reviewer Finish the cache fix' }) as PlanHandoffDraft
+    assert.equal(kernel.conversations.listConversations({}).length, countBefore)
+    assert.equal(prepared.kind, 'goal')
+    assert.deepEqual({ profileId: prepared.profileId, profileName: prepared.profileName, goal: prepared.goal, title: prepared.title, nodeId: prepared.nodeId }, {
+      profileId: 'reviewer', profileName: 'Reviewer', goal: 'Finish the cache fix', title: 'Handoff: Finish the cache fix', nodeId: 'local',
+    })
+    assert.ok(prepared.draft.includes('replaced by an LRU') && prepared.draft.includes('core:conversations.entry'))
+    assert.deepEqual(prepared.sources.map((s) => s.entryId), detail.entries.filter((e) => e.kind !== 'pi.system').map((e) => Number(e.id)).filter((id) => prepared.sources.some((s) => s.entryId === id)))
+    assert.ok(prepared.sources.some((s) => s.entryId === inputIds[0]) && prepared.sources.some((s) => s.entryId === inputIds[1]))
+    for (const needle of [`Handoff Goal:\n\nFinish the cache fix`, `[conversation:${src.id}#${inputIds[0]} user]\nInvestigate the flaky cache test`, `[conversation:${src.id}#${assistantIds[0]} assistant]\nDecision: add a TTL`, `[conversation:${src.id}#${inputIds[1]} user]\nActually drop the TTL`, 'Evidence is chronological']) {
+      assert.ok(distillPrompt.includes(needle), `distill prompt missing ${needle}`)
+    }
+
+    // Fabricated citation -> refused, no conversation
+    sharedEnv.faux.setResponses([fauxAssistantMessage('## Goal\nSee [conversation:9#1]')])
+    await assertRejectsCode(() => kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF_DRAFT, { conversationId: src.id, profileId: 'reviewer', goal: 'Finish' }), 'handoff_distill_failed', 502)
+    assert.equal(kernel.conversations.listConversations({}).length, countBefore)
+
+    // Confirmed draft: verbatim, bound to the prepared (nodeId, cwd); a changed target is refused
+    await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', cwd: join(sharedEnv.dataDir, 'review-moved'), system: 'Independent code reviewer.' })
+    await assertRejectsCode(
+      () => kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, { conversationId: src.id, profileId: 'reviewer', draft: prepared.draft, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd }),
+      'handoff_target_changed', 409,
+    )
+    assert.equal(kernel.conversations.listConversations({}).length, countBefore)
+    await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', system: 'Independent code reviewer.' })
+    const edited = `${prepared.draft}\n\nEdited: focus on the LRU first.`
+    const targetReqs: CapturedTurnRequest[] = []
+    sharedEnv.faux.setResponses([captureRequest(targetReqs, 'On it.')])
+    const submitted = await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, {
+      conversationId: src.id, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
+    }) as PlanHandoffResult
+    await kernel.conversations.waitForIdle(submitted.conversationId)
+    const target = kernel.conversations.getConversation(submitted.conversationId)
+    assert.deepEqual({ profileId: target.profileId, ownedBy: target.ownedBy, parent: target.parentConversationId, title: target.title }, {
+      profileId: 'reviewer', ownedBy: 'human', parent: undefined, title: 'Handoff: Finish the cache fix',
+    })
+    assert.equal(JSON.stringify(targetReqs[0]!.messages).includes('Edited: focus on the LRU first.'), true)
+    const targetDetail = await kernel.conversations.getConversationDetail(submitted.conversationId, { limit: 10 })
+    assert.equal((targetDetail.entries.find((e) => e.kind === 'helmx.input')?.data as { text?: string }).text, edited.trim())
+
+    // run_action parity from a normal-mode conversation: draft via run_action, then submit the confirmed draft via run_action
+    const agentSrc = await kernel.conversations.createConversation({ title: 'Agent-driven handoff' })
+    const countBeforeAgent = kernel.conversations.listConversations({}).length
+    const toolJson = (content: unknown): unknown => {
+      const text = typeof content === 'string' ? content : (content as Array<{ type: string; text?: string }>).find((b) => b.type === 'text')?.text ?? ''
+      return JSON.parse(text)
+    }
+    let handoffFromTool: PlanHandoffResult | undefined
+    let draftFromTool: PlanHandoffDraft | undefined
+    const closingStep: FauxResponseStep = (ctx) => {
+      const last = ctx.messages.filter((m) => m.role === 'toolResult').at(-1)
+      if (!last) return fauxAssistantMessage('On it.')
+      handoffFromTool = toolJson(last.content) as PlanHandoffResult
+      return fauxAssistantMessage('Handed off.')
+    }
+    sharedEnv.faux.setResponses([
+      () => fauxToolMsg('run_action', { actionId: 'builtin:plan.handoff_draft', input: { args: '@reviewer Wrap up' } }),
+      // The stateless distillation shares the faux queue: cite the agent conversation's own input entry.
+      async () => fauxAssistantMessage(await briefingCiting(kernel, agentSrc.id, 'Wrap up')),
+      (ctx) => {
+        draftFromTool = toolJson(ctx.messages.filter((m) => m.role === 'toolResult').at(-1)?.content) as PlanHandoffDraft
+        return fauxToolMsg('run_action', { actionId: 'builtin:plan.handoff', input: { profileId: draftFromTool.profileId, draft: draftFromTool.draft, title: draftFromTool.title, expectedNodeId: draftFromTool.nodeId, expectedCwd: draftFromTool.cwd } })
+      },
+      // The agent's closing request and the new target conversation's first turn share the queue in either order.
+      closingStep,
+      closingStep,
+    ])
+    await kernel.conversations.submitInput(agentSrc.id, 'hand this off')
+    await kernel.conversations.waitForIdle(agentSrc.id)
+    assert.ok(draftFromTool?.kind === 'goal' && draftFromTool.draft.includes('[conversation:') && draftFromTool.profileId === 'reviewer', JSON.stringify({ draftFromTool }))
+    assert.ok(handoffFromTool?.profileId === 'reviewer' && handoffFromTool.sourceConversationId === agentSrc.id)
+    assert.equal(kernel.conversations.listConversations({}).length, countBeforeAgent + 1)
+    await kernel.conversations.waitForIdle(handoffFromTool.conversationId)
+  } finally {
+    await kernel.profiles.delete('reviewer').catch(() => {})
   }
 })

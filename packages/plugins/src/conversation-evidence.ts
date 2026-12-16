@@ -346,7 +346,6 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
   const selected = first.selected
   const second = pickWithinBudget(tools, budget - first.used, cost)
   for (const idx of second.selected) selected.add(idx)
-  const used = first.used + second.used
 
   if (selected.size === 0 && units.length > 0) {
     const last = units[units.length - 1]!

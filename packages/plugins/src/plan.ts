@@ -19,30 +19,34 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
 import {
-  PLAN_ACTION_HANDOFF, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH, PLAN_ELIGIBLE_SCOPE,
-  PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH, PLAN_HANDOFF_NOTE_MAX_CHARS, PLAN_HANDOFF_OUTPUT_SCHEMA,
+  PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_BADGES_DOC, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH, PLAN_ELIGIBLE_SCOPE,
+  PLAN_HANDOFF_ARGS_MAX_CHARS, PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH,
+  PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA, PLAN_HANDOFF_GOAL_MAX_CHARS, PLAN_HANDOFF_MAX_BYTES, PLAN_HANDOFF_OUTPUT_SCHEMA,
   PLAN_MARKDOWN_MAX_BYTES, PLAN_MODES, PLAN_MODE_SECTION_ID, PLAN_PANEL_ID, PLAN_PLUGIN_ID, PLAN_RECORD_DOC,
   PLAN_SESSION_DOC, PLAN_SESSION_VIEW_SCHEMA, PLAN_TITLE_MAX_CHARS, PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE,
   isPlanConversationEligible,
-  type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffResult,
+  type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffDraft, type PlanHandoffResult,
   type PlanPluginConfig, type PlanPluginOptions, type PlanSessionView,
 } from './plan/contracts.js'
-import { executeStandaloneHandoff } from './plan/handoff.js'
+import { buildHandoffDraft, executeStandaloneHandoff, resolveHandoffRequest } from './plan/handoff.js'
 import { EXTERNAL_PLAN_MODE_SECTION, registerPlanHooks } from './plan/hooks.js'
 import { createEmptyPlanSessionView, createPlanStateManager } from './plan/state.js'
 import { registerPlanTools } from './plan/tools.js'
 
 export {
   PLAN_PLUGIN_ID, PLAN_SESSION_DOC, PLAN_BADGES_DOC, PLAN_PANEL_ID, PLAN_COMMAND_ID, PLAN_COMMAND_SLASH,
-  PLAN_ACTION_HANDOFF, PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH, PLAN_ELIGIBLE_SCOPE,
+  PLAN_ACTION_HANDOFF, PLAN_ACTION_HANDOFF_DRAFT, PLAN_HANDOFF_COMMAND_ID, PLAN_HANDOFF_COMMAND_SLASH, PLAN_ELIGIBLE_SCOPE,
   PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE, PLAN_RECORD_DOC, PLAN_MODE_SECTION_ID, PLAN_INPUT_META_KEY,
   PLAN_TITLE_MAX_CHARS, PLAN_MARKDOWN_MAX_BYTES, PLAN_SUMMARY_MAX_CHARS, PLAN_HANDOFF_MAX_BYTES,
-  PLAN_HANDOFF_NOTE_MAX_CHARS, PLAN_HANDOFF_RECENT_TURNS, PLAN_HANDOFF_MESSAGE_MAX_CHARS, PLAN_HANDOFF_CONTEXT_MAX_BYTES,
+  PLAN_HANDOFF_ARGS_MAX_CHARS, PLAN_HANDOFF_GOAL_MAX_CHARS, PLAN_HANDOFF_BRIEFING_MAX_BYTES, PLAN_HANDOFF_PLAN_EXCERPT_MAX_BYTES, PLAN_HANDOFF_RECENT_TURNS,
+  PLAN_HANDOFF_MESSAGE_MAX_CHARS, PLAN_HANDOFF_CONTEXT_MAX_BYTES, PLAN_HANDOFF_MATERIAL_MAX_BYTES, PLAN_HANDOFF_MATERIAL_MAX_ENTRIES,
+  PLAN_HANDOFF_DISTILL_MAX_TOKENS, PLAN_HANDOFF_KINDS,
   PLAN_MODE_TOOL_WHITELIST, PLAN_SAVE_META_SCHEMA, PLAN_PROPOSE_META_SCHEMA, PLAN_TOOL_META_SCHEMA,
-  PLAN_SESSION_VIEW_SCHEMA, PLAN_HANDOFF_OUTPUT_SCHEMA,
+  PLAN_SESSION_VIEW_SCHEMA, PLAN_HANDOFF_OUTPUT_SCHEMA, PLAN_HANDOFF_SOURCE_SCHEMA, PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA,
   isPlanConversationEligible, asPlanDeletedConversationId, asConversationEntryEvent,
   parsePlanSlashInput, parseHandoffSlashArgs, hasPlanModeInputMeta,
   type PlanMode, type PlanDraftSummary, type PlanApprovedInfo, type PlanSessionView, type PlanHandoffResult,
+  type PlanHandoffDraft, type PlanHandoffKind, type PlanHandoffSource,
   type PlanBadgeEntry, type PlanBadgesDoc, type PlanToolPresentationMeta,
   type PlanPluginConfig, type PlanPluginOptions, type PlanConversationRecord,
 } from './plan/contracts.js'
@@ -147,14 +151,29 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         markdown: s.string({ minLength: 1, description: `Plan draft markdown body (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)` }),
         expectedVersion: s.optional(s.integer({ minimum: 0, description: 'Optional optimistic concurrency draft version check' })),
       })
+      const handoffProfileIdProp = s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Target profile ID (defaults to the source conversation profile; a leading @<profileId> in args also works)' }))
+      const handoffGoalProp = s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_GOAL_MAX_CHARS, description: `Handoff goal for the taker (1-${PLAN_HANDOFF_GOAL_MAX_CHARS} characters); drives a model-distilled briefing when the source has no plan` }))
+      const handoffArgsProp = s.optional(s.string({ maxLength: PLAN_HANDOFF_ARGS_MAX_CHARS, description: 'Optional slash-command argument text ("[@<profileId>] <goal>")' }))
+      const handoffDraftSchema = s.object({
+        conversationId: conversationIdProp,
+        profileId: handoffProfileIdProp,
+        goal: handoffGoalProp,
+        args: handoffArgsProp,
+      })
       const handoffSchema = s.object({
         conversationId: conversationIdProp,
-        profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Target profile ID to hand off to (required unless provided via @<profileId> in args)' })),
-        note: s.optional(s.string({ maxLength: PLAN_HANDOFF_NOTE_MAX_CHARS, description: 'Optional note or instructions for the target profile' })),
-        args: s.optional(s.string({ maxLength: PLAN_HANDOFF_NOTE_MAX_CHARS, description: 'Optional slash-command argument text (e.g. "@<profileId> <note>")' })),
+        profileId: handoffProfileIdProp,
+        goal: handoffGoalProp,
+        args: handoffArgsProp,
+        draft: s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_MAX_BYTES, description: `Confirmed opening message from handoff_draft (possibly edited); sent verbatim as the first message (${PLAN_HANDOFF_MAX_BYTES} UTF-8 bytes max, same bound as the draft output). Requires expectedNodeId and expectedCwd` })),
+        expectedNodeId: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'With draft: nodeId from handoff_draft; the handoff is refused (409 handoff_target_changed) if the target now resolves elsewhere' })),
+        expectedCwd: s.optional(s.string({ minLength: 1, maxLength: 4_096, description: 'With draft: cwd from handoff_draft; the handoff is refused (409 handoff_target_changed) if the target now resolves elsewhere' })),
+        title: s.optional(s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Optional title for the new conversation (1-${PLAN_TITLE_MAX_CHARS} characters; defaults to the goal or the source conversation)` })),
         model: s.optional(s.string({ minLength: 1, maxLength: 200, description: 'Optional model ref (provider/model or tier/<id>) for the new conversation' })),
         thinkingLevel: s.optional(s.enum(MODEL_THINKING_LEVELS, { description: 'Optional thinking level for the new conversation' })),
       })
+      const enforceSourceCwdScope = (context: { authKind?: 'user' | 'process'; conversationId?: number }): boolean =>
+        context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process')
 
       const commonAction = { visibility: 'public' as const, exposeToPrompt: false as const, outputSchema: PLAN_SESSION_VIEW_SCHEMA }
       ctx.action<Infer<typeof selectorSchema>, PlanSessionView>({
@@ -191,9 +210,23 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
             ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
           }),
       })
+      ctx.action<Infer<typeof handoffDraftSchema>, PlanHandoffDraft>({
+        id: PLAN_ACTION_HANDOFF_DRAFT,
+        description: 'Prepare the opening handoff message for a target profile without creating anything: the plan verbatim when one exists, otherwise a model-distilled briefing around the goal (--conversation-id or --current, --profile-id, --goal, --args)',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: handoffDraftSchema,
+        outputSchema: PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA,
+        handler: async (input, context) => {
+          const sourceConversationId = resolveTargetConversationId(input.conversationId, context)
+          const request = await resolveHandoffRequest({ ctx, state, sourceConversationId, input, enforceSourceCwdScope: enforceSourceCwdScope(context) })
+          return buildHandoffDraft({ ctx, state, request, ...(context.signal !== undefined ? { signal: context.signal } : {}) })
+        },
+      })
       ctx.action<Infer<typeof handoffSchema>, PlanHandoffResult>({
         id: PLAN_ACTION_HANDOFF,
-        description: 'Hand off the current plan draft/approved plan or recent conversation context to a target profile in a new top-level human conversation (--profile-id, --conversation-id or --current, --note, --model, --thinking-level)',
+        description: 'Hand off to a target profile in a new top-level human conversation: a confirmed draft verbatim (with --expected-node-id and --expected-cwd from handoff_draft), else a model-distilled briefing around --goal, else the plan or recent conversation context (--profile-id, --conversation-id or --current, --title, --model, --thinking-level)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -206,8 +239,8 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
             state,
             sourceConversationId: resolveTargetConversationId(input.conversationId, context),
             input,
-            enforceSourceCwdScope:
-              context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process'),
+            enforceSourceCwdScope: enforceSourceCwdScope(context),
+            ...(context.signal !== undefined ? { signal: context.signal } : {}),
           }),
       })
 
@@ -227,8 +260,8 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         id: PLAN_HANDOFF_COMMAND_ID,
         title: { en: 'Handoff to profile', 'zh-CN': '交接给角色' },
         description: {
-          en: 'Hand off the current plan or recent conversation context to another profile (/handoff @<profileId> [note])',
-          'zh-CN': '将当前计划或近期会话上下文交接给指定角色的新会话（/handoff @<profileId> [说明]）',
+          en: 'Hand off the plan or conversation to a profile, focused on a goal (/handoff [@<profileId>] <goal>)',
+          'zh-CN': '围绕目标把计划或会话交接给角色的新会话（/handoff [@<角色>] <目标>）',
         },
         icon: 'arrow-right',
         slash: PLAN_HANDOFF_COMMAND_SLASH,
