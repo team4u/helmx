@@ -2,7 +2,7 @@
  * Display copy for the builtin:swarm client (pure copy table + builders, zero Emoji, Fast Refresh compliant).
  */
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import { isMemberStandby, type BoardPostKind, type BoardViewDoc, type MemberLiveState } from './board-model.ts'
+import { type BoardPostKind, type BoardViewDoc, type MemberLiveState } from './board-model.ts'
 
 const L = (en: string, zh: string): LocalizedText => ({ en, 'zh-CN': zh })
 const T = (locale: HelmxLocale, en: string, zh: string): string => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
@@ -141,11 +141,11 @@ export function resolvePanelHeadlineText(view: BoardViewDoc, locale: HelmxLocale
   if (headline.refSeq !== undefined) return headline.text
   if (headline.kind === 'blocker' && headline.targetMember !== undefined) return T(locale, `Member @${headline.targetMember} stopped in error state`, `成员 @${headline.targetMember} 因错误停止`)
   if (headline.kind === 'normal') {
-    if (activeWorkingMembers.length > 0) { const list = activeWorkingMembers.map((m) => `@${m}`).join(', '); return T(locale, `Active: ${list}`, `执行中：${list}`) }
+    // 执行中 / 待命 / 空闲名单均可由下方成员卡的状态灯与徽章直接读出，不再重复一行态势摘要。
+    if (activeWorkingMembers.length > 0) return ''
     const activeMembers = members.filter((m) => m.lifecycle === 'active')
     if (activeMembers.length === 0) return T(locale, 'Group ready — dispatch peer roles to start collaboration', '编组已就绪 — 请派工对等成员开始协同')
-    if (activeMembers.every((m) => isMemberStandby(m))) return T(locale, `${activeMembers.length} standby member${activeMembers.length === 1 ? '' : 's'} ready`, `${activeMembers.length} 名待命成员已就绪`)
-    return T(locale, `${activeMembers.length} active member${activeMembers.length === 1 ? '' : 's'} idle`, `${activeMembers.length} 名活跃成员空闲待命`)
+    return ''
   }
   return headline.text
 }

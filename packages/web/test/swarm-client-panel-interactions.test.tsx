@@ -151,8 +151,17 @@ describe('swarm-client-panel-interactions', () => {
       ],
     }))
     await mountPanel(async ({ host, spy }) => {
-      expectMatches(host.textContent ?? '', [/执行中：@verifier/, /gpt-5/, /claude-sonnet-4-5/])
+      expectMatches(host.textContent ?? '', [/gpt-5/, /claude-sonnet-4-5/])
       assert.ok(host.querySelector('.sw-panel-channels') === null)
+      // 成员元数据去重：「执行中：@verifier」可由成员卡状态灯读出，不再重复态势行；可写为缺省权限不标徽章，仅只读审阅成员标注
+      assert.ok(host.querySelector('.sw-panel-headline') === null)
+      const memberBadges = [...host.querySelectorAll('.sw-panel-member-item')].map((item) => [
+        item.querySelector('.helmx-exec-card-title')?.textContent ?? '',
+        item.querySelector('.helmx-exec-card-badges')?.textContent ?? '',
+        item.querySelector('.helmx-exec-card-status .helmx-status-light')?.getAttribute('aria-label') ?? '',
+      ])
+      assert.deepEqual(memberBadges, [['@verifier', '只读审阅', '执行中'], ['@author', '', '已完成']])
+      assert.doesNotMatch(host.textContent ?? '', /可写/)
 
       const refBtn = host.querySelector<HTMLButtonElement>('.sw-panel-post-ref')!
       assert.equal(refBtn.textContent, '#1')
