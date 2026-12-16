@@ -25,7 +25,7 @@ import {
   type AssistantTurn,
   type ProcessShortcutCommand,
 } from './timeline-model.js'
-import { groupTurnRenderSegments, summarizeTurnTouchedFiles } from './tool-execution-model.js'
+import { groupTurnRenderSegments, recentFoldedTools, summarizeTurnTouchedFiles } from './tool-execution-model.js'
 import { extractTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
 import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
 import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
@@ -295,7 +295,12 @@ function AssistantTurnContent({
     if (turn.live) return { awaitingApproval: false, elapsedMs: liveTiming?.currentRunMs }
     return undefined
   }, [liveTrackActive, isBlocked, turn.live, liveTiming?.waitingMs, liveTiming?.currentRunMs])
-  const liveGroup = liveProgress ? renderBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active) : undefined
+  const hasLiveProgress = liveProgress !== undefined
+  const liveGroup = useMemo(() => hasLiveProgress
+    ? renderBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
+      ?? renderBlocks.findLast((block) => block.kind === 'step-group')
+    : undefined, [hasLiveProgress, renderBlocks])
+  const recentTools = useMemo(() => liveGroup ? recentFoldedTools(turn.segments) : undefined, [liveGroup, turn.segments])
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn
 
@@ -347,7 +352,7 @@ function AssistantTurnContent({
           block.kind === 'text' ? (
             <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block.segmentIndex === lastTextSegIndex} interrupted={turn.interrupted === true && block.segmentIndex === lastTextSegIndex} />
           ) : block.kind === 'step-group' ? (
-            <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} liveProgress={block === liveGroup ? liveProgress : undefined} />
+            <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} recentTools={block === liveGroup ? recentTools : undefined} />
           ) : block.kind === 'tool-batch' ? (
             <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
           ) : (
@@ -355,7 +360,6 @@ function AssistantTurnContent({
           ),
         )}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
-        {liveProgress && !liveGroup ? <TurnLiveIndicator progress={liveProgress} /> : null}
         {hasTimeInfo || showHoverBar || showModelTag || showRetryFooter ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
             {showModelTag || hasTimeInfo || showRetryFooter ? (
@@ -422,6 +426,7 @@ function AssistantTurnContent({
             ) : null}
           </div>
         ) : null}
+        {liveProgress ? <TurnLiveIndicator progress={liveProgress} /> : null}
       </div>
     </TurnTouchedFilesContext.Provider>
   )

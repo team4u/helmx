@@ -124,6 +124,7 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       const groupToggle = host.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
       assert.equal(groupToggle.getAttribute('aria-expanded'), 'false')
       assert.equal(host.querySelector('.trace-live-thought')?.textContent, '先检查配置。')
+      assert.ok(host.querySelector('.msg-ai-block > :last-child.msg-live-indicator') !== null)
       await rerender(renderTimelineTree(waitingConv, [userEntry], { locale: 'zh-CN', live: { ...initialThinking, thinking: '先检查配置。再执行命令。', updatedAt: toolStartedAt + 1 } }))
       assert.equal(host.querySelector('.trace-live-thought')?.textContent, '先检查配置。再执行命令。')
       await actClick(groupToggle)
@@ -136,7 +137,27 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       assert.ok(/\b7s\b/.test(toolRight) && !/7\.\ds/.test(toolRight))
       await actClick(groupToggle)
       assert.equal(host.querySelectorAll('.msg-live-indicator').length, 1)
-      assert.match(host.querySelector('.trace-live-preview .msg-live-indicator')?.textContent ?? '', /正在运行命令 · 12s/)
+      assert.match(host.querySelector('.msg-ai-block > :last-child.msg-live-indicator')?.textContent ?? '', /生成中 · 12s/)
+      assert.match(host.querySelector('.trace-recent-tools li')?.textContent ?? '', /sleep 10/)
+      assert.ok(host.querySelector('.trace-recent-tools .spin-slow') !== null)
+
+      const actions = ['git status', 'git diff --stat', 'pnpm build', 'pnpm verify']
+      const completedEntries: ConversationEntry[] = [userEntry, ...actions.flatMap((command, index): ConversationEntry[] => {
+        const callId = `recent_${index}`
+        return [
+          { id: String(2 + index * 2), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command } }] }] },
+          { id: String(3 + index * 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: 'done' }], isError: false }] },
+        ]
+      })]
+      const finalLive = { conversationId: 1, text: '正在总结', tools: [], updatedAt: now - 5_000 }
+      await rerender(renderTimelineTree(waitingConv, completedEntries, { locale: 'zh-CN', live: finalLive }))
+      assert.equal(host.querySelector('[data-process-toggle="root"]')?.getAttribute('aria-expanded'), 'false')
+      assert.equal(host.querySelectorAll('.msg-live-indicator').length, 1)
+      assert.match(host.querySelector('.msg-ai-block > :last-child.msg-live-indicator')?.textContent ?? '', /生成中 · 12s/)
+      assert.deepEqual([...host.querySelectorAll('.trace-recent-tools .helmx-timeline-row-summary')].map((row) => row.textContent), actions.slice(-3))
+      assert.equal(host.querySelectorAll('.trace-recent-tools .lucide-check').length, 3)
+      await rerender(renderTimelineTree({ ...waitingConv, status: 'idle' }, completedEntries, { locale: 'zh-CN' }))
+      assert.ok(host.querySelector('.trace-recent-tools') === null)
 
       await rerender(renderTimelineTree({ ...waitingConv, status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 5_000 - 15_400 }, liveEntries, { locale: 'zh-CN' }))
       assert.match(host.querySelector('.msg-live-indicator-warn')?.textContent ?? '', /等待审批 · 15s/)

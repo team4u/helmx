@@ -46,8 +46,8 @@ test('HumanMessage 胶囊 Markdown 渲染、ThinkingRow 展开/折叠/active 与
 test('会话时间线思考生命周期（思考中折叠预览 -> 出正文收起预览 -> 结算折叠）与 StepGroup 耗时契约', () => {
   const working = mkConv({ thinkingLevel: 'medium', status: 'working' })
   const thinking = renderTimeline(working, [], { conversationId: 1, text: '', thinking: '正在 **Deep thinking** 方案…', tools: [], updatedAt: 1 })
-  assert.ok(/Thinking…/.test(thinking) && /aria-expanded="false"/.test(thinking) && !/thinking-expanded-body/.test(thinking))
-  assert.match(thinking, /trace-live-thought[^>]*><p[^>]*>正在 Deep thinking 方案…<\/p>/)
+  assert.ok(/spin-slow/.test(thinking) && /aria-expanded="false"/.test(thinking) && !/thinking-expanded-body/.test(thinking))
+  assert.match(thinking, /<blockquote class="trace-live-thought"><div><p[^>]*>正在 Deep thinking 方案…<\/p>/)
 
   const streaming = renderTimeline(working, [], { conversationId: 1, text: '这是最终生成的回复内容', thinking: '正在 **Deep thinking** 方案…', tools: [], updatedAt: 2 })
   assert.ok(/Thinking/.test(streaming) && /这是最终生成的回复内容/.test(streaming) && !/thinking-expanded-body|trace-live-thought|Thinking…/.test(streaming))

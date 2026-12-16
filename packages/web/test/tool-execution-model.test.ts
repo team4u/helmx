@@ -116,30 +116,10 @@ test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched f
   if (blocks[3]!.kind === 'tool-batch') assert.ok(blocks[3]!.batchKind === 'subagent' && blocks[3]!.tools.length === 2 && blocks[3]!.summary.targetsPreview === 'Worker A, Worker B')
   if (blocks[4]!.kind === 'tool-batch') assert.ok(blocks[4]!.batchKind === 'swarm-dispatch' && blocks[4]!.tools.length === 2 && blocks[4]!.summary.targetsPreview === '@reading, @bench')
 
-  // describeStepGroup
-  const t0 = 1_700_000_000_000
-  const openEnded = describeStepGroup([{ kind: 'thinking', thinking: { key: 'th', text: 'Plan' } }, { kind: 'tool', tool: trace({ key: 't1', toolName: 'bash', status: 'running', input: { command: 'rg foo' } }) }], true, enT)
-  assert.ok(!openEnded.toolSummary.isParallel && openEnded.activityLabel === 'Running command')
+  const described = describeStepGroup(steps, enT)
+  assert.equal(described.title, 'Thinking and steps · 5')
+  assert.equal(described.stepSummary.stepCount, steps.length)
 
-  const fixedBatch = describeStepGroup([
-    { kind: 'tool', tool: trace({ key: 't1', startedAt: t0, durationMs: 50, endedAt: t0 + 50, input: { path: 'a.ts' } }) },
-    { kind: 'tool', tool: trace({ key: 't2', startedAt: t0, durationMs: 60, endedAt: t0 + 60, input: { path: 'b.ts' } }) },
-    { kind: 'tool', tool: trace({ key: 't3', status: 'running', startedAt: t0, input: { path: 'c.ts' } }) },
-  ], true, enT)
-  assert.ok(fixedBatch.toolSummary.isParallel && fixedBatch.activityLabel === 'Reading c.ts')
-
-  const multiRun = describeStepGroup([
-    { kind: 'tool', tool: trace({ key: 't1', status: 'running', startedAt: t0, input: { path: 'a.ts' } }) },
-    { kind: 'tool', tool: trace({ key: 't2', status: 'running', startedAt: t0, input: { path: 'b.ts' } }) },
-    { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running', startedAt: t0, input: { command: 'ls' } }) },
-  ], true, enT)
-  assert.ok(multiRun.toolSummary.isParallel && multiRun.activityLabel === 'Actions running: 3')
-
-  const settledErr = describeStepGroup([
-    { kind: 'tool', tool: trace({ key: 't1', durationMs: 10 }) },
-    { kind: 'tool', tool: trace({ key: 't2', toolName: 'bash', status: 'error', isError: true, durationMs: 20 }) },
-  ], false, enT)
-  assert.equal(settledErr.activityLabel, undefined)
   const mixedTargets = summarizeToolCollection([
     trace({ key: 'm1', input: { path: 'src/a.ts' } }),
     trace({ key: 'm2', toolName: 'bash', status: 'error', isError: true, input: { command: 'pnpm test' } }),
