@@ -1,6 +1,7 @@
 /**
  * `computeMultiEditDiff` & `createEditTool` real diff tests: line numbers, ±3 context windows,
- * CRLF/EOF/empty-line/duplicate-context boundaries, row/text/UTF-16/maxEditLength budgets,
+ * CRLF/EOF/empty-line/duplicate-context boundaries, zero-width insertion spans (line start, mid-line, EOF
+ * with/without final newline, empty file, mixed batches), row/text/UTF-16/maxEditLength budgets,
  * multi-line & cross-window-boundary redaction, local/remote diff parity, and 64 KiB meta preflight.
  */
 import assert from 'node:assert/strict'
@@ -124,9 +125,10 @@ describe('computeMultiEditDiff pure function', () => {
     assert.equal(dTxt.truncated, true); assert.ok(dTxt.rows.reduce((s, r) => s + r.text.length, 0) <= TOOL_DIFF_MAX_TEXT_CHARS && dTxt.rows.length < 60)
 
     assert.deepEqual(diffOf(numbered(10), 'l4', 'l4'), { rows: [], addedLines: 0, removedLines: 0, firstChangedLine: 4, truncated: false })
-    for (const edits of [[{ matchOffset: 3, replacedLength: 2, insertedLength: 2 }], [{ matchOffset: -1, replacedLength: 1, insertedLength: 1 }], [{ matchOffset: 0, replacedLength: 0, insertedLength: 0 }], []]) {
+    for (const edits of [[{ matchOffset: 3, replacedLength: 2, insertedLength: 2 }], [{ matchOffset: -1, replacedLength: 1, insertedLength: 1 }], [{ matchOffset: 4, replacedLength: 0, insertedLength: 0 }], [{ matchOffset: 1, replacedLength: 0, insertedLength: 1 }], [{ matchOffset: 1, replacedLength: 1, insertedLength: 1 }, { matchOffset: 1, replacedLength: 0, insertedLength: 0 }], []]) {
       assert.throws(() => computeMultiEditDiff('abc', 'abc', edits, idRedact), /Edit diff precondition failed/)
     }
+    assert.deepEqual(computeMultiEditDiff('abc', 'abc', [{ matchOffset: 3, replacedLength: 0, insertedLength: 0 }], idRedact), { rows: [], addedLines: 0, removedLines: 0, firstChangedLine: 1, truncated: false })
 
     // Sparse two-hunk + 10k-line distant dual edits
     const orig400 = Array.from({ length: 400 }, (_, i) => `line-${i + 1}`).join('\n') + '\n'
@@ -142,6 +144,47 @@ describe('computeMultiEditDiff pure function', () => {
     assert.equal(d10k.truncated, false); assert.equal(d10k.removedLines, 2); assert.equal(d10k.addedLines, 3)
     assert.equal((d10k.rows.find((r) => r.kind === 'add' && r.text === 'row-9995-updated') as { newLine: number }).newLine, 9_996)
     checkSchema({ path: '/huge.txt', nodeId: 'local', replaced: true, diff: d10k })
+  })
+
+  it('zero-width spans (pure insertions): before a line, mid-line, EOF with / without final newline, empty file, mixed with replacements', () => {
+    const ins = (orig: string, at: number, text: string) => computeMultiEditDiff(orig, orig.slice(0, at) + text + orig.slice(at), [{ matchOffset: at, replacedLength: 0, insertedLength: text.length }], idRedact)
+    assert.deepEqual(ins('l1\nl2\nl3\n', 3, 'x\n'), {
+      rows: [
+        { kind: 'context', oldLine: 1, newLine: 1, text: 'l1' },
+        { kind: 'add', newLine: 2, text: 'x' },
+        { kind: 'context', oldLine: 2, newLine: 3, text: 'l2' },
+        { kind: 'context', oldLine: 3, newLine: 4, text: 'l3' },
+      ],
+      addedLines: 1, removedLines: 0, firstChangedLine: 2, truncated: false,
+    })
+    const dEofNl = ins('a\nb\n', 4, 'c\nd')
+    assert.deepEqual(dEofNl.rows, [
+      { kind: 'context', oldLine: 1, newLine: 1, text: 'a' }, { kind: 'context', oldLine: 2, newLine: 2, text: 'b' },
+      { kind: 'add', newLine: 3, text: 'c' }, { kind: 'add', newLine: 4, text: 'd' },
+    ])
+    assert.equal(dEofNl.firstChangedLine, 3); assert.equal(dEofNl.removedLines, 0)
+    // An unterminated last line is closed before the block, so the terminator change shows as a line replacement plus the new line.
+    const dEofNoNl = ins('a\nb', 3, '\nc')
+    assert.deepEqual(dEofNoNl.rows, [
+      { kind: 'context', oldLine: 1, newLine: 1, text: 'a' }, { kind: 'remove', oldLine: 2, text: 'b' },
+      { kind: 'add', newLine: 2, text: 'b' }, { kind: 'add', newLine: 3, text: 'c' },
+    ])
+    assert.equal(dEofNoNl.firstChangedLine, 2)
+    assert.deepEqual(ins('alpha beta\n', 6, 'xx ').rows, [{ kind: 'remove', oldLine: 1, text: 'alpha beta' }, { kind: 'add', newLine: 1, text: 'alpha xx beta' }])
+    assert.deepEqual(ins('', 0, 'x\n'), { rows: [{ kind: 'add', newLine: 1, text: 'x' }], addedLines: 1, removedLines: 0, firstChangedLine: 1, truncated: false })
+    // ±3 context on both sides of the inserted line: the following window starts at the line the insertion precedes.
+    assert.deepEqual(ins('r\nr\nr\nTARGET\nr\nr\nr\n', 6, 'NEW\n').rows.map((r) => (r.kind === 'add' ? `+${r.newLine}` : r.kind === 'remove' ? `-${r.oldLine}` : ` ${r.oldLine}`)), [' 1', ' 2', ' 3', '+4', ' 4', ' 5', ' 6'])
+
+    // Mixed batch: a replacement, a zero-width insertion right at its end, and a later EOF insertion; line numbers stay global.
+    const orig = 'a\nb\nc\nd\n'
+    const updated = 'a\nB\nx\nc\nd\ne\n'
+    const mixed = computeMultiEditDiff(orig, updated, [{ matchOffset: 2, replacedLength: 1, insertedLength: 1 }, { matchOffset: 4, replacedLength: 0, insertedLength: 2 }, { matchOffset: 8, replacedLength: 0, insertedLength: 2 }], idRedact)
+    assert.equal(mixed.addedLines, 3); assert.equal(mixed.removedLines, 1); assert.equal(mixed.firstChangedLine, 2)
+    assert.deepEqual(mixed.rows.filter((r) => r.kind !== 'context'), [
+      { kind: 'remove', oldLine: 2, text: 'b' }, { kind: 'add', newLine: 2, text: 'B' },
+      { kind: 'add', newLine: 3, text: 'x' }, { kind: 'add', newLine: 6, text: 'e' },
+    ])
+    checkSchema({ path: '/f.txt', nodeId: 'local', replaced: true, diff: mixed })
   })
 
   it('redaction: single-line, multi-line line-count shift fallback, cross-window-boundary, and out-of-window secret', () => {

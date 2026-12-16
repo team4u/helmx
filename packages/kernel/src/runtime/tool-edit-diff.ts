@@ -23,6 +23,7 @@ export interface ComputeEditDiffOptions {
   detailsEnvelope?: EditDiffDetailsEnvelope
 }
 
+/** One applied replacement in the original LF text; `replacedLength === 0` marks a pure insertion. */
 export interface EditReplacedSpan {
   readonly matchOffset: number
   readonly replacedLength: number
@@ -34,8 +35,9 @@ const EDIT_DIFF_MAX_EDIT_LENGTH = 2_000
 const LF = 10
 const CR = 13
 
+/** Line count under the edit engine's line model: an empty text is one empty line. */
 function countLines(text: string): number {
-  if (!text) return 0
+  if (!text) return 1
   let n = 0
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === LF) n += 1
   return text.charCodeAt(text.length - 1) === LF ? n : n + 1
@@ -56,7 +58,6 @@ function splitLineTexts(text: string): string[] {
 }
 
 function scanLineStarts(text: string): number[] {
-  if (!text) return []
   const starts = [0]
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === LF && i + 1 < text.length) starts.push(i + 1)
   return starts
@@ -176,13 +177,14 @@ export function computeMultiEditDiff(
   let expectedDelta = 0
   for (let i = 0; i < spans.length; i += 1) {
     const s = spans[i]!
-    if (!Number.isInteger(s.matchOffset) || s.matchOffset < 0 || !Number.isInteger(s.replacedLength) || s.replacedLength < 1 || s.matchOffset + s.replacedLength > original.length) {
+    // `replacedLength === 0` is a pure insertion (zero-width span; `matchOffset` may equal the file length).
+    if (!Number.isInteger(s.matchOffset) || s.matchOffset < 0 || !Number.isInteger(s.replacedLength) || s.replacedLength < 0 || s.matchOffset + s.replacedLength > original.length) {
       throw new Error(`Edit diff precondition failed: replaced range [${s.matchOffset}, ${s.matchOffset + s.replacedLength}) is out of bounds (file has ${original.length} chars)`)
     }
     if (!Number.isInteger(s.insertedLength) || s.insertedLength < 0) {
       throw new Error(`Edit diff precondition failed: invalid insertedLength ${s.insertedLength}`)
     }
-    if (i > 0 && spans[i - 1]!.matchOffset + spans[i - 1]!.replacedLength > s.matchOffset) {
+    if (i > 0 && (spans[i - 1]!.matchOffset > s.matchOffset || spans[i - 1]!.matchOffset + spans[i - 1]!.replacedLength > s.matchOffset)) {
       throw new Error('Edit diff precondition failed: spans must be sorted and non-overlapping')
     }
     expectedDelta += s.insertedLength - s.replacedLength
@@ -199,7 +201,8 @@ export function computeMultiEditDiff(
   const groups: Array<{ oldStartLine: number; oldEndLine: number; spans: EditReplacedSpan[] }> = []
   for (const span of spans) {
     const oldStartLine = Math.max(1, lineAt(lineStarts, span.matchOffset) - EDIT_CONTEXT_LINES)
-    const oldEndLine = Math.min(lineAt(lineStarts, span.matchOffset + span.replacedLength - 1) + EDIT_CONTEXT_LINES, totalLines)
+    // A zero-width span belongs to the line that contains its insertion point (start of that line for `before`).
+    const oldEndLine = Math.min(lineAt(lineStarts, span.matchOffset + Math.max(0, span.replacedLength - 1)) + EDIT_CONTEXT_LINES, totalLines)
     const prev = groups[groups.length - 1]
     if (prev && oldStartLine <= prev.oldEndLine + 1) { prev.oldEndLine = Math.max(prev.oldEndLine, oldEndLine); prev.spans.push(span) }
     else groups.push({ oldStartLine, oldEndLine, spans: [span] })
