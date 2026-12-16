@@ -28,6 +28,7 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
   const meta = parsePlanToolPresentationMeta(props.presentationMeta)
   const isError = props.status === 'error' || props.isError === true || (meta?.kind === 'propose' && meta.outcome === 'error')
   const errorLine = isError ? extractFirstErrorLine(props.result) : undefined
+  const failedLabel = isError ? t(PLAN_COPY.toolStatusError) : undefined
 
   const toolTitle =
     props.toolName === PLAN_TOOL_SAVE
@@ -49,34 +50,36 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
           .join(' · ')
     : [
         extractFallbackToolTitle(props.input),
-        isError ? (errorLine ?? t(PLAN_COPY.toolStatusError)) : isRunning ? undefined : t(PLAN_COPY.toolFallbackUnavailable),
+        isError ? (errorLine ?? failedLabel) : isRunning ? undefined : t(PLAN_COPY.toolFallbackUnavailable),
       ]
         .filter(Boolean)
         .join(' · ')
 
-  const [lightTone, lightLabel]: [StatusLightTone, string] = isRunning
-    ? ['working', t(PLAN_COPY.toolStatusRunning)]
-    : meta?.kind === 'propose'
-      ? [resolveProposeOutcomeLightTone(meta.outcome), planOutcomeLabel(meta.outcome, locale)]
-      : isError
-        ? ['failed', t(PLAN_COPY.toolStatusError)]
+  // 失败只保留左侧红叉：不出失败徽标与状态灯；非失败的审批结论徽标/状态灯照常表达真实业务结果。
+  const light: [StatusLightTone, string] | undefined = isError
+    ? undefined
+    : isRunning
+      ? ['working', t(PLAN_COPY.toolStatusRunning)]
+      : meta?.kind === 'propose'
+        ? [resolveProposeOutcomeLightTone(meta.outcome), planOutcomeLabel(meta.outcome, locale)]
         : ['done', t(meta?.kind === 'save' ? PLAN_COPY.toolStatusSaved : PLAN_COPY.toolStatusDone)]
 
   const outcomeBadge =
-    !isRunning && meta?.kind === 'propose'
+    !isRunning && !isError && meta?.kind === 'propose'
       ? { tone: resolveProposeOutcomeBadgeTone(meta.outcome), text: planOutcomeLabel(meta.outcome, locale) }
       : undefined
   const versionText = meta ? planVersionLabel(meta.version) : undefined
   const durationText = !isRunning && props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined
-  const ariaLabel = [toolTitle, summary, versionText, lightLabel, t(PLAN_COPY.toolOpenWorkbench)].filter(Boolean).join(' · ')
+  const ariaLabel = [toolTitle, summary, versionText, failedLabel ?? light?.[1], t(PLAN_COPY.toolOpenWorkbench)].filter(Boolean).join(' · ')
   const handoffConversationId = !isRunning && meta?.kind === 'propose' ? meta.handoffConversationId : undefined
 
   return (
     <TimelineRow
       title={toolTitle}
-      icon={isRunning ? 'loader' : props.toolName === PLAN_TOOL_SAVE ? 'save' : 'list-tree'}
+      icon={isRunning ? 'loader' : isError ? 'x' : props.toolName === PLAN_TOOL_SAVE ? 'save' : 'list-tree'}
       spinning={isRunning}
       error={isError}
+      errorLabel={failedLabel}
       summary={summary}
       disclosure={props.disclosure}
       navigation={{ label: ariaLabel, onClick: () => ctx.openWorkbench(PLAN_PANEL_ID) }}
@@ -97,7 +100,7 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
           </>
         ) : undefined
       }
-      statusLight={<StatusLight tone={lightTone} label={lightLabel} />}
+      statusLight={light ? <StatusLight tone={light[0]} label={light[1]} /> : undefined}
       trailing={durationText}
     />
   )

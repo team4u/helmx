@@ -46,7 +46,6 @@ export interface ToolCollectionSummary {
   readonly diffRemovedLines?: number
   readonly toolBreakdown: ReadonlyArray<ToolBreakdownEntry>
   readonly targetsPreview: string
-  readonly failedToolNames: ReadonlyArray<string>
   readonly runningToolLabels: ReadonlyArray<string>
 }
 
@@ -54,8 +53,8 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
   let doneCount = 0, errorCount = 0, runningCount = 0, unknownCount = 0, cumulativeMs = 0, hasUnanchored = false, diffAdd = 0, diffDel = 0, hasDiff = false
   const intervals: Array<readonly [number, number]> = []
   const breakdown = new Map<string, { count: number; errorCount: number; runningCount: number }>()
-  const runTargets: string[] = [], failTargets: string[] = [], otherTargets: string[] = [], seenTargets = new Set<string>()
-  const failedToolNames: string[] = [], seenFailed = new Set<string>(), runningToolLabels: string[] = []
+  const runTargets: string[] = [], settledTargets: string[] = [], seenTargets = new Set<string>()
+  const runningToolLabels: string[] = []
 
   for (const tool of tools) {
     const failed = isToolFailed(tool), running = tool.status === 'running'
@@ -68,7 +67,6 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
     b.count++; if (failed) b.errorCount++; if (running) b.runningCount++
     breakdown.set(tool.toolName, b)
 
-    if (failed && !seenFailed.has(tool.toolName)) { seenFailed.add(tool.toolName); failedToolNames.push(tool.toolName) }
     const d = tool.durationMs
     if (typeof d === 'number' && Number.isFinite(d) && d > 0) {
       cumulativeMs += d
@@ -83,11 +81,12 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
     if (running) runningToolLabels.push(target ? `${tool.toolName}: ${target}` : tool.toolName)
     if (target && !seenTargets.has(target)) {
       seenTargets.add(target)
-      ;(running ? runTargets : failed ? failTargets : otherTargets).push(target)
+      ;(running ? runTargets : settledTargets).push(target)
     }
   }
   const wallMs = !hasUnanchored ? unionDurationMs(intervals) : undefined
-  const ordered = [...runTargets, ...failTargets, ...otherTargets]
+  // 运行中目标在前表达真实进度；已结算目标按出现顺序排列，失败目标不插队、不被点名。
+  const ordered = [...runTargets, ...settledTargets]
   const shown = ordered.slice(0, MAX_TARGETS_PREVIEW)
   const hidden = ordered.length - shown.length
   return {
@@ -102,7 +101,6 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
     ...(hasDiff ? { diffAddedLines: diffAdd, diffRemovedLines: diffDel } : {}),
     toolBreakdown: Array.from(breakdown.entries(), ([toolName, c]) => ({ toolName, ...c })),
     targetsPreview: shown.length > 0 ? (hidden > 0 ? `${shown.join(', ')} (+${hidden})` : shown.join(', ')) : '',
-    failedToolNames,
     runningToolLabels,
   }
 }
@@ -189,9 +187,8 @@ export function describeStepGroup(steps: ReadonlyArray<FoldableStep>, active: bo
       if (toolSummary.runningCount === 1 && toolSummary.runningToolLabels[0]) summaryText = toolSummary.runningToolLabels[0]
       else if (toolSummary.runningCount > 1) summaryText = toolSummary.toolBreakdown.filter((b) => b.runningCount > 0).map((b) => (b.runningCount > 1 ? `${b.toolName} ×${b.runningCount}` : b.toolName)).join(' · ')
       else summaryText = toolSummary.targetsPreview ? `${digest} (${toolSummary.targetsPreview})` : digest
-    } else if (toolSummary.errorCount > 0 && toolSummary.failedToolNames.length > 0 && toolSummary.toolBreakdown.length > 1) {
-      summaryText = `${t('conv.exec.failedToolSummary', { names: toolSummary.failedToolNames.join(', ') })} · ${digest}`
     } else {
+      // 已结算分组摘要保持中性工具清单，不点名失败工具、不带错误计数。
       summaryText = toolSummary.toolBreakdown.length === 1 && toolSummary.targetsPreview ? `${digest} · ${toolSummary.targetsPreview}` : digest
     }
   }

@@ -374,23 +374,40 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     assert.ok(askRow.querySelector('.helmx-timeline-row-status .badge') && !askRow.querySelector('.helmx-timeline-row-status .helmx-timeline-row-chevron'))
   })
 
-  // 2. Failed row: manual collapse preserved across running->error, defaultOpen=false collapsed with Failed badge
-  await withMountedRoot(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'running', input: { command: 'pnpm test' } }), true), async ({ host, rerender }) => {
+  // 2. Failed row: failure is only the left --err × (tooltip + sr label), no Failed badge, neutral summary, manual collapse preserved across running->error, never auto-expanded
+  await withHostStyles(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'running', input: { command: 'pnpm test' } }), true), async ({ host, rerender }) => {
     const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
     await actClick(btn)
     assert.equal(btn.getAttribute('aria-expanded'), 'false')
     await rerender(rowUi(trace({ key: 'tr-1', toolName: 'bash', status: 'error', isError: true, durationMs: 250, input: { command: 'pnpm test' }, resultText: 'assertion boom' }), true))
-    assert.deepEqual([btn.getAttribute('aria-expanded'), btn.closest('.helmx-timeline-row')?.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status .badge')?.textContent, btn.querySelector('.helmx-timeline-row-trailing')?.textContent, host.querySelector('.trace-expanded-body')], ['false', true, 'Failed', '250ms', null])
+    const row = btn.closest<HTMLElement>('.helmx-timeline-row')!
+    const icon = btn.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
+    assert.deepEqual([btn.getAttribute('aria-expanded'), row.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), btn.querySelector('.helmx-timeline-row-trailing')?.textContent, host.querySelector('.trace-expanded-body'), icon.getAttribute('title'), icon.getAttribute('aria-hidden'), icon.querySelector('.lucide-x') !== null], ['false', true, null, '250ms', null, 'Failed', 'true', true])
+    assert.deepEqual(ariaNameParts(btn), ['bash', 'Failed', 'pnpm test', '250ms'])
+    const errProbe = host.appendChild(Object.assign(document.createElement('span'), { style: 'color: var(--err)' }))
+    const errRgb = getComputedStyle(errProbe).color
+    errProbe.remove()
+    // 只有左侧红叉着 --err；摘要保持中性色，不再整行报红
+    assert.equal(getComputedStyle(icon).color, errRgb)
+    assert.notEqual(getComputedStyle(btn.querySelector('.helmx-timeline-row-summary')!).color, errRgb)
     await actClick(btn)
     assert.match(host.querySelector('.trace-expanded-body')?.textContent ?? '', /assertion boom/)
   })
-  await withMountedRoot(rowUi(trace({ key: 'tr-2', toolName: 'bash', status: 'error', isError: true, durationMs: 420, input: { command: 'exit 2' }, resultText: 'stderr detail' })), async ({ host }) => {
+  await withHostStyles(rowUi(trace({ key: 'tr-2', toolName: 'bash', status: 'error', isError: true, durationMs: 420, input: { command: 'exit 2' }, resultText: 'stderr detail' })), async ({ host }) => {
     const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    assert.equal(btn.getAttribute('aria-expanded'), 'false')
-    assert.equal(btn.querySelector('.helmx-timeline-row-status .badge')?.textContent, 'Failed')
+    assert.deepEqual([btn.getAttribute('aria-expanded'), btn.closest('.helmx-timeline-row')?.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), ariaNameParts(btn)], ['false', true, null, ['bash', 'Failed', 'exit 2', '420ms']])
     await actClick(btn)
     assert.match(host.querySelector('.trace-expanded-body')?.textContent ?? '', /stderr detail/)
+  })
+  await withMountedRoot(rowUi(trace({ key: 'tr-3', toolName: 'bash', status: 'error', isError: true, input: { command: 'exit 3' }, resultText: 'boom' }), true), async ({ host }) => {
+    // 显式 defaultOpen 的调用方仍按其意愿展开；失败本身从不强制展开
+    assert.equal(host.querySelector('button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), 'true')
+  })
+  await withMountedRoot(rowUi(trace({ toolName: 'ask_user', status: 'done', input: { question: '继续吗？' }, presentationMeta: { title: '继续吗？', questionCount: 1, outcome: 'error' } })), async ({ host }) => {
+    // ask_user 的 error 结论同样只留红叉：不再出「失败」徽标
+    const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    assert.deepEqual([btn.closest('.helmx-timeline-row')?.hasAttribute('data-error'), btn.querySelector('.helmx-timeline-row-status'), ariaNameParts(btn), btn.querySelector('.helmx-timeline-row-icon .lucide-x') !== null], [true, null, ['Question', 'Failed', '继续吗？'], true])
   })
 
   // 3. CSS structure regression: long command ellipsis + subagent inner row parity
@@ -430,7 +447,7 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
 })
 
 test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收起、单思考步与连续同名 RepeatedToolRunRow', async () => {
-  // 1. Failed group collapsed -> expand -> failed child collapsed -> expand error -> collapse
+  // 1. Group never propagates failures upward: no red row, no failed-name summary, no "N failed" badge; only the failed child carries the left × and stays collapsed
   const failSteps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: '先检查环境' } },
     { kind: 'tool', tool: trace({ key: 't1', toolName: 'read', durationMs: 120, input: { path: '/a' } }) },
@@ -439,20 +456,21 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
   await withMountedRoot(stepGroupUi(failSteps, false), async ({ host }) => {
     const btn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
     const root = btn.closest<HTMLElement>('.helmx-timeline-row')!
-    assert.deepEqual([btn.getAttribute('aria-expanded'), root.hasAttribute('data-error'), ariaNameParts(btn), btn.querySelector('.helmx-timeline-row-status .badge')?.textContent, btn.querySelector('.helmx-timeline-row-trailing')?.textContent], [
-      'false', true, ['Thinking and execution (3 steps)', 'bash failed · read · bash', '1 failed', '1.5s'], '1 failed', '1.5s',
+    assert.deepEqual([btn.getAttribute('aria-expanded'), root.hasAttribute('data-error'), root.querySelector('.helmx-timeline-row-icon') !== null, ariaNameParts(btn), btn.querySelector('.helmx-timeline-row-status'), btn.querySelector('.helmx-timeline-row-trailing')?.textContent], [
+      'false', false, false, ['Thinking and execution (3 steps)', 'read · bash', '1.5s'], null, '1.5s',
     ])
-    assert.doesNotMatch(btn.textContent ?? '', /Model|Tools/)
+    assert.doesNotMatch(btn.textContent ?? '', /Model|Tools|failed|失败/)
 
     await actClick(btn)
-    assert.equal(root.hasAttribute('data-error'), false)
+    assert.equal(host.querySelectorAll('.trace-group-steps .helmx-timeline-row[data-error]').length, 1)
     const fBtn = host.querySelector<HTMLButtonElement>('.trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
-    assert.deepEqual([fBtn.getAttribute('aria-expanded'), fBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, fBtn.querySelector('.helmx-timeline-row-trailing')?.textContent], ['false', 'Failed', '1.4s'])
+    const fIcon = fBtn.querySelector<HTMLElement>('.helmx-timeline-row-icon')!
+    assert.deepEqual([fBtn.getAttribute('aria-expanded'), fBtn.querySelector('.helmx-timeline-row-status'), fBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, fIcon.getAttribute('title'), ariaNameParts(fBtn)], ['false', null, '1.4s', 'Failed', ['bash', 'Failed', 'pnpm test', '1.4s']])
     assert.doesNotMatch(host.querySelector('.trace-group-steps')?.textContent ?? '', /exit 1/)
     await actClick(fBtn)
     assert.match(host.querySelector('.trace-group-steps')?.textContent ?? '', /exit 1/)
     await actClick(btn)
-    assert.equal(root.hasAttribute('data-error'), true)
+    assert.equal(root.hasAttribute('data-error'), false)
   })
 
   // 2. Hover + keyboard focus tooltip timing breakdown + zh-CN locale switch
@@ -477,7 +495,8 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
       assert.equal(btn.getAttribute('aria-describedby'), tip.id)
 
       await act(async () => { localeStore.setLocale('zh-CN') })
-      assert.equal(btn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 失败')
+      // 失败不向上传播：切换语言后分组行依旧没有失败徽标，也不报红
+      assert.ok(btn.querySelector('.helmx-timeline-row-status') === null && !btn.closest('.helmx-timeline-row')!.hasAttribute('data-error'))
       assert.match(document.querySelector('[role="tooltip"]')?.textContent ?? '', /模型 3\.2s.*工具 10\.0s.*累计耗时/s)
 
       await actClick(btn)
@@ -490,7 +509,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     localStorage.removeItem('helmx:locale')
   }
 
-  // 3. Active manual collapse sticky across new errors + settled total + single thinking delegation
+  // 3. Active manual collapse sticky across new errors (failures never reopen or override the toggle) + settled total + single thinking delegation
   const activeSteps: FoldableStep[] = [
     { kind: 'tool', tool: trace({ key: 't1', toolName: 'bash', status: 'error', isError: true, durationMs: 400 }) },
     { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'running' }) },
@@ -500,10 +519,10 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
     assert.ok(btn.querySelector('.helmx-timeline-row-trailing') === null && btn.querySelector('.helmx-timeline-row-status') === null)
     await actClick(btn)
-    assert.equal(btn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
+    assert.ok(btn.querySelector('.helmx-timeline-row-status') === null && !btn.closest('.helmx-timeline-row')!.hasAttribute('data-error'))
 
     await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'error', isError: true, durationMs: 100 }) }, { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running' }) }], true))
-    assert.deepEqual([btn.getAttribute('aria-expanded'), btn.querySelector('.helmx-timeline-row-status .badge')?.textContent], ['false', '2 failed'])
+    assert.deepEqual([btn.getAttribute('aria-expanded'), btn.querySelector('.helmx-timeline-row-status'), btn.closest('.helmx-timeline-row')!.hasAttribute('data-error')], ['false', null, false])
 
     await rerender(stepGroupUi([activeSteps[0]!, { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', durationMs: 100 }) }], false))
     assert.equal(host.querySelector(SUMMARY_BTN_SEL)?.querySelector('.helmx-timeline-row-trailing')?.textContent, '500ms')
@@ -526,7 +545,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     await actClick(rootBtn)
     const rep = host.querySelector<HTMLElement>('.trace-repeat-run')!
     const repBtn = rep.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    assert.deepEqual([repBtn.getAttribute('aria-expanded'), repBtn.querySelector('.trace-repeat-count')?.textContent, repBtn.querySelector('.helmx-timeline-row-trailing')?.textContent], ['false', '×3', '150ms'])
+    assert.deepEqual([repBtn.getAttribute('aria-expanded'), repBtn.querySelector('.trace-repeat-count')?.textContent, repBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, repBtn.querySelector('.helmx-timeline-row-icon .lucide-check') !== null], ['false', '×3', '150ms', true])
     assert.match(repBtn.textContent ?? '', /src\/a\.ts, src\/b\.ts, src\/c\.ts/)
     await actClick(repBtn)
     assert.equal(rep.querySelectorAll('.trace-group-steps .helmx-timeline-row').length, 3)
@@ -539,11 +558,12 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
   ], false), async ({ host }) => {
     await actClick(host.querySelector(SUMMARY_BTN_SEL))
     const repBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
-    assert.deepEqual([repBtn.getAttribute('aria-expanded'), repBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent], ['false', '1 failed'])
+    // 部分失败的连续调用：分组行无红叉、无失败计数、不给 check（避免误报全部成功），保持中性无图标
+    assert.deepEqual([repBtn.getAttribute('aria-expanded'), repBtn.querySelector('.helmx-timeline-row-status'), repBtn.closest('.helmx-timeline-row')!.hasAttribute('data-error'), repBtn.querySelector('.helmx-timeline-row-icon'), ariaNameParts(repBtn)], ['false', null, false, null, ['bash', 'echo 1, pnpm verify', '130ms']])
     assert.doesNotMatch(host.textContent ?? '', /failed line/)
     await actClick(repBtn)
     const childBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run .trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
-    assert.equal(childBtn.getAttribute('aria-expanded'), 'false')
+    assert.deepEqual([childBtn.getAttribute('aria-expanded'), ariaNameParts(childBtn)], ['false', ['bash', 'Failed', 'pnpm verify', '80ms']])
     await actClick(childBtn)
     assert.match(host.textContent ?? '', /failed line/)
   })
@@ -562,7 +582,9 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
       { kind: 'tool', tool: trace({ key: 'b-1', toolName: 'bash', status: 'error', isError: true, durationMs: 30, input: { command: 'cmd 1' }, resultText: 'boom' }) },
       { kind: 'tool', tool: trace({ key: 'b-2', toolName: 'bash', status: 'running', input: { command: 'cmd 2' } }) },
     ], true))
-    assert.deepEqual([host.querySelector('.trace-repeat-run button.helmx-timeline-row-body')?.getAttribute('aria-expanded'), host.querySelector('.trace-repeat-run .helmx-timeline-row-status .badge')?.textContent], ['false', '1 failed'])
+    // 新增失败不覆盖人工收起：运行中的连续调用保持折叠、无失败徽标、不报红
+    const stickyRep = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
+    assert.deepEqual([stickyRep.getAttribute('aria-expanded'), stickyRep.querySelector('.helmx-timeline-row-status'), stickyRep.closest('.helmx-timeline-row')!.hasAttribute('data-error')], ['false', null, false])
 
     await rerender(stepGroupUi([
       { kind: 'tool', tool: trace({ key: 'p-1', toolName: 'read', status: 'done', startedAt: t0, durationMs: 40, endedAt: t0 + 40, input: { path: 'a.ts' } }) },
@@ -829,7 +851,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       assert.equal([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('View changes')), false)
     })
 
-    // Non-dispatch cards stay out of batch, 0ms sequential not Parallel, error batch uses badge-err, secrets redacted & Raw data collapsed
+    // Non-dispatch cards stay out of batch, 0ms sequential not Parallel, partially failed batch stays neutral (no auto-expand, no red, no light), secrets redacted & Raw data collapsed
     const regTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
       kind: 'assistant', key: 'turn:22', entryIds: ['2201'], live: false,
       segments: [
@@ -843,8 +865,10 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       const batches = host.querySelectorAll('.trace-subtask-batch')
       assert.equal(batches.length, 1)
       const bh = batches[0]!.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-      assert.deepEqual([bh.getAttribute('aria-expanded'), bh.querySelector('.badge-ok'), bh.querySelector('.badge-err')?.textContent], ['true', null, '1/2'])
-      assert.doesNotMatch(bh.textContent ?? '', /Parallel/)
+      const bhBadge = bh.querySelector('.helmx-timeline-row-status .badge')
+      // 部分失败的子任务批次：不因失败自动展开、不报红、不出失败灯，仅保留中性 1/2 真实进度
+      assert.deepEqual([bh.getAttribute('aria-expanded'), bhBadge?.textContent, bhBadge?.classList.contains('badge-neutral'), bh.closest('.helmx-timeline-row')!.hasAttribute('data-error'), batches[0]!.querySelector('.helmx-status-light'), batches[0]!.querySelector(':scope > [hidden]')?.hasAttribute('hidden')], ['false', '1/2', true, false, null, true])
+      assert.doesNotMatch(bh.textContent ?? '', /Parallel|failed|失败/)
 
       assert.doesNotMatch(host.textContent ?? '', /super-secret-token|sk-abc/)
       assert.match(host.textContent ?? '', /endpoint=\/hooks\/build/)

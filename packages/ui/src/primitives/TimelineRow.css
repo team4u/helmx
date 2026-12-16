@@ -71,7 +71,6 @@
 .helmx-timeline-row-link { flex: none; color: var(--fg-secondary); opacity: 1; transition: color 120ms ease; }
 .helmx-timeline-row [aria-expanded='true'] .helmx-timeline-row-chevron { color: var(--fg-muted); opacity: 1; }
 .helmx-timeline-row[data-error] .helmx-timeline-row-icon { color: var(--err); opacity: 1; }
-.helmx-timeline-row[data-error] .helmx-timeline-row-summary { color: var(--err); }
 .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure) { cursor: pointer; }
 .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure):focus-visible {
   outline: 1px solid var(--border-focus); outline-offset: -1px; background: var(--bg-hover);

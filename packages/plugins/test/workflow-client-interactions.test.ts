@@ -58,6 +58,9 @@ test('时间线与工作台导航：主按钮开抽屉/工作台、无 run 静�
   })
   await h.withMounted(e(WorkflowToolView, { callId: 'wf_missing', toolName: 'SubagentWorkflow', input: { script: 'y' }, status: 'error', result: 'Invalid nodeId parameter', conversationId: 1 }), (ui) => {
     const body = ui.container.querySelector<HTMLElement>('.helmx-timeline-row-body')!
+    // 调用自身失败且没有 run 可描述：只保留左侧红叉（含 Tooltip/读屏「Failed」），不出复述调用失败的红色状态灯
+    const icon = ui.container.querySelector<HTMLElement>('.helmx-timeline-row[data-error] .helmx-timeline-row-icon')!
+    assert.deepEqual([icon.getAttribute('title'), icon.getAttribute('aria-hidden'), icon.querySelector('.lucide-x') !== null, ui.container.querySelector('.helmx-status-light'), ui.container.querySelector('.lucide-workflow'), ui.container.querySelector('.helmx-timeline-row-summary')?.textContent], ['Failed', 'true', true, null, null, 'Invalid nodeId parameter'])
     assert.ok(ui.container.querySelector('.helmx-timeline-row button') === null && body.tagName === 'DIV' && body.getAttribute('aria-expanded') === null)
     const tabsBefore = h.log.workbenchTabs.length
     act(() => body.click())

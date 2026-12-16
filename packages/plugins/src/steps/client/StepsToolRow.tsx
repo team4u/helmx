@@ -14,15 +14,16 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 
   const meta = parseStepsToolPresentationMeta(props.presentationMeta)
   const isError = props.status === 'error' || props.isError === true
+  const failedLabel = isError ? t(STEPS_COPY.toolStatusError) : undefined
   const summary = isError
-    ? (extractFirstErrorLine(props.result) ?? t(STEPS_COPY.toolStatusError))
+    ? (extractFirstErrorLine(props.result) ?? failedLabel)
     : meta !== undefined
       ? stepsToolRowSummary(meta, locale)
       : !isRunning ? t(STEPS_COPY.toolFallbackUnavailable) : ''
 
-  // Light reflects this call's own execution (a failed step inside a valid update is not a failed call).
-  const lightTone: StatusLightTone = isRunning ? 'working' : isError ? 'failed' : 'done'
-  const lightLabel = t(isRunning ? STEPS_COPY.toolStatusRunning : isError ? STEPS_COPY.toolStatusError : STEPS_COPY.toolStatusDone)
+  // 灯只表达本次调用自己的执行（合法更新里的失败步骤不算调用失败）；调用失败只保留左侧红叉，不出失败灯。
+  const lightTone: StatusLightTone = isRunning ? 'working' : 'done'
+  const lightLabel = t(isRunning ? STEPS_COPY.toolStatusRunning : STEPS_COPY.toolStatusDone)
 
   let badge: ReactNode
   if (!isRunning && !isError && meta && !meta.cleared) {
@@ -33,13 +34,14 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
   return (
     <TimelineRow
       title={t(STEPS_COPY.toolTitle)}
-      icon={isRunning ? 'loader' : 'check-square'}
+      icon={isRunning ? 'loader' : isError ? 'x' : 'check-square'}
       spinning={isRunning}
       error={isError}
+      errorLabel={failedLabel}
       summary={summary}
       disclosure={props.disclosure}
       status={badge}
-      statusLight={<StatusLight tone={lightTone} label={lightLabel} />}
+      statusLight={isError ? undefined : <StatusLight tone={lightTone} label={lightLabel} />}
       trailing={!isRunning && props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}
     />
   )

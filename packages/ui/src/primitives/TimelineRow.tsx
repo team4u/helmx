@@ -20,7 +20,10 @@ export interface TimelineRowProps {
   title: string
   icon?: string
   spinning?: boolean
+  /** 失败只用左侧 `--err` 红叉表达（`data-error`），不向徽标、摘要或状态灯传播。 */
   error?: boolean
+  /** 红叉的 Tooltip 与读屏文案（经 `aria-labelledby` 并入可访问名称，图标本身对读屏隐藏）。 */
+  errorLabel?: string
   summary?: string
   badges?: ReactNode
   secondary?: ReactNode
@@ -45,16 +48,18 @@ export function TimelineRowAction({ children, className }: TimelineRowActionProp
 }
 
 export function TimelineRow({
-  title, icon, spinning, error, summary, badges, secondary, status, statusLight, stacked, trailing, actions,
+  title, icon, spinning, error, errorLabel, summary, badges, secondary, status, statusLight, stacked, trailing, actions,
   disclosure, navigation, tooltip, 'data-process-toggle': processToggle,
 }: TimelineRowProps): ReactNode {
   const baseId = useId()
   const titleId = `${baseId}-title`
+  const errorId = `${baseId}-error`
   const summaryId = `${baseId}-summary`
   const statusId = `${baseId}-status`
   const lightId = `${baseId}-light`
   const trailingId = `${baseId}-trailing`
-  const labelledBy = [titleId, summary ? summaryId : undefined, status != null ? statusId : undefined, statusLight != null ? lightId : undefined, trailing != null ? trailingId : undefined]
+  const hasErrorLabel = error === true && errorLabel !== undefined && errorLabel !== ''
+  const labelledBy = [titleId, hasErrorLabel ? errorId : undefined, summary ? summaryId : undefined, status != null ? statusId : undefined, statusLight != null ? lightId : undefined, trailing != null ? trailingId : undefined]
     .filter(Boolean)
     .join(' ')
   const split = disclosure !== undefined && navigation !== undefined
@@ -62,7 +67,12 @@ export function TimelineRow({
   const leading = (
     <span className="helmx-timeline-row-leading">
       {disclosure !== undefined ? <HelmxIcon name={disclosure.open ? 'chevron-down' : 'chevron-right'} size={11} className="helmx-timeline-row-chevron" /> : null}
-      {icon !== undefined ? <span className="helmx-timeline-row-icon"><HelmxIcon name={icon} size={12} className={spinning ? 'spin-slow' : undefined} /></span> : null}
+      {icon !== undefined ? (
+        <span className="helmx-timeline-row-icon" {...(hasErrorLabel ? { title: errorLabel, 'aria-hidden': 'true' } : {})}>
+          <HelmxIcon name={icon} size={12} className={spinning ? 'spin-slow' : undefined} />
+        </span>
+      ) : null}
+      {hasErrorLabel ? <span id={errorId} className="helmx-sr-only">{errorLabel}</span> : null}
     </span>
   )
   const content = (

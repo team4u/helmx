@@ -72,9 +72,14 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
   const { label: toolLabel, prompt: toolPrompt } = useMemo(() => extractToolMetaLabel(props), [props])
   const resolvedTitle = useMemo(() => resolveNodeTitle({ kind: 'agent', conversationId: childId, summary: childSummary, run: bgRun, toolLabel, toolPrompt }, locale), [childId, childSummary, bgRun, toolLabel, toolPrompt, locale])
 
-  const isError = status === 'error' || status === 'aborted' || props.status === 'error'
-  const errorFirstLine = props.status === 'error' ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : isError ? cleanFirstLine(bgRun?.error) : undefined
+  // 红叉只跟随本次调用自己的失败；子会话/后台 run 的真实执行状态仍由状态灯表达，摘要保留错误首行作诊断。
+  const callFailed = props.status === 'error' || props.isError === true
+  const isError = status === 'error' || status === 'aborted' || callFailed
+  const errorFirstLine = callFailed ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : isError ? cleanFirstLine(bgRun?.error) : undefined
   const displaySummary = [execMeta?.nodeId, errorFirstLine].filter(Boolean).join(' · ') || undefined
+  const failedLabel = callFailed ? statusLabel('error', locale) : undefined
+  // 没有执行可描述时，失败灯只会复述调用失败；此时省略，由红叉单独表达。
+  const lightMirrorsCallFailure = callFailed && status === 'error'
   const targetWbRunId = bgRun?.id ?? execInfo?.runId
   const navigation = childId !== undefined
     ? { label: `${resolvedTitle.text} — ${traceOpenChildLabel(childId, locale)}`, onClick: () => ctx.openConversationDrawer(childId) }
@@ -99,7 +104,7 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
 
   return (
     <TimelineRow
-      title={resolvedTitle.text} icon="bot" stacked disclosure={props.disclosure} navigation={navigation} error={isError} summary={displaySummary}
+      title={resolvedTitle.text} icon={callFailed ? 'x' : 'bot'} stacked disclosure={props.disclosure} navigation={navigation} error={callFailed} errorLabel={failedLabel} summary={displaySummary}
       badges={!isLatest ? <Badge tone="neutral">{t(COPY.resumedBelow)}</Badge> : undefined}
       secondary={hasSecondary ? (
         <>
@@ -113,7 +118,7 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
           ) : null}
         </>
       ) : undefined}
-      statusLight={<StatusDot status={status} label={isRunningInBg ? t(COPY.backgroundRunning) : statusLabel(status, locale)} />}
+      statusLight={lightMirrorsCallFailure ? undefined : <StatusDot status={status} label={isRunningInBg ? t(COPY.backgroundRunning) : statusLabel(status, locale)} />}
       trailing={<ElapsedClock active={isActive} startedAt={liveStartAt} settledMs={settledMs} />}
       actions={worktree || externalExecId ? (
         <>
@@ -144,7 +149,10 @@ export function WorkflowToolView(props: ToolViewProps): ReactNode {
 
   const isBgHandle = !run && isBackgroundWorkflowResultHandle(presentationMeta)
   const title = run ? resolveRunDisplayName(run) : resolveWorkflowToolFallbackLabel(props.input, locale, presentationMeta)
-  const isError = status === 'error' || status === 'aborted' || props.status === 'error'
+  // 红叉只跟随本次调用自己的失败；run 的真实执行状态仍由状态灯表达，摘要保留错误首行作诊断。
+  const callFailed = props.status === 'error' || props.isError === true
+  const isError = status === 'error' || status === 'aborted' || callFailed
+  const lightMirrorsCallFailure = callFailed && status === 'error'
   const summaryText =
     isError && (run?.error?.trim() || (typeof props.result === 'string' && props.result.trim()))
       ? cleanFirstLine(run?.error ?? (typeof props.result === 'string' ? props.result : undefined))
@@ -152,10 +160,10 @@ export function WorkflowToolView(props: ToolViewProps): ReactNode {
 
   return (
     <TimelineRow
-      title={title} icon="workflow" stacked disclosure={props.disclosure} error={isError} summary={summaryText}
+      title={title} icon={callFailed ? 'x' : 'workflow'} stacked disclosure={props.disclosure} error={callFailed} errorLabel={callFailed ? statusLabel('error', locale) : undefined} summary={summaryText}
       navigation={run ? { label: `${title} — ${traceOpenWorkbenchRunLabel(run.id, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: run.id }) } : undefined}
       badges={<ProgressBadge done={run?.nodes?.filter((n) => n.status === 'done').length ?? 0} total={run?.nodes?.length ?? 0} mono />}
-      statusLight={<StatusDot status={status} />}
+      statusLight={lightMirrorsCallFailure ? undefined : <StatusDot status={status} />}
       trailing={run ? <WorkflowTimingClock run={run} /> : <ElapsedClock active={props.status === 'running' && !isBgHandle} startedAt={props.startedAt} settledMs={!isBgHandle ? props.durationMs : undefined} />}
     />
   )
@@ -282,18 +290,18 @@ export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
 
   const errorLine = isError ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : undefined
   const title = t(COPY.switchModelTitle)
-  const lightStatus: ExecutionStatus = isRunning ? 'working' : isError ? 'error' : 'done'
+  const failedLabel = isError ? statusLabel('error', locale) : undefined
 
   return (
     <TimelineRow
-      title={title} icon="sliders" stacked disclosure={props.disclosure} error={isError}
+      title={title} icon={isError ? 'x' : 'sliders'} stacked disclosure={props.disclosure} error={isError} errorLabel={failedLabel}
       summary={errorLine ?? ([targetConvId !== undefined ? `#${targetConvId}` : targetRunId, modeLabel].filter(Boolean).join(' · ') || undefined)}
       secondary={model !== undefined ? <ModelBadge model={model} thinkingLevel={effort} /> : undefined}
       navigation={
         targetConvId !== undefined ? { label: `${title} — ${traceOpenChildLabel(targetConvId, locale)}`, onClick: () => ctx.openConversationDrawer(targetConvId) }
           : targetRunId !== undefined ? { label: `${title} — ${traceOpenWorkbenchRunLabel(targetRunId, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: targetRunId }) } : undefined
       }
-      statusLight={<StatusDot status={lightStatus} />}
+      statusLight={isError ? undefined : <StatusDot status={isRunning ? 'working' : 'done'} />}
       trailing={<ElapsedClock active={isRunning} startedAt={props.startedAt} settledMs={props.durationMs} />}
     />
   )
