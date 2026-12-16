@@ -2,7 +2,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
-import { actClick, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
+import { actClick, flushMacrotask, flushMicrotasks, mountDomRoot, mustQuery, resetHappyDom, waitForCondition, withMountedRoot, type MountedDomRoot } from './dom-harness.js'
 import { stubFetchJson, type RecordedFetchCall } from './fetch-stub.js'
 import { makeConversation } from './fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './store.js'
@@ -66,18 +66,27 @@ export async function openDropdownTrigger(trigger: HTMLElement): Promise<void> {
   await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
 }
 
-const findOpenMenuItem = (itemSelector: string): HTMLElement => {
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.matches(itemSelector))
-  if (!item) throw new Error(`menu item not found: ${itemSelector}`)
-  return item
+const findOpenMenuItem = (itemSelector: string): HTMLElement | undefined =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.matches(itemSelector))
+
+/** Radix 在 pointerdown 之后才挂载菜单项，选中后焦点归还与卸载都经 setTimeout(0) 延后：
+ * 等到目标项真实出现再点击，点击后等菜单收起、触发器回到闭合态并让出一次宏任务，
+ * 紧接着的再次打开才不会被仍在收尾的关闭流程吞掉。 */
+async function clickDropdownMenuItem(itemSelector: string, trigger: HTMLElement): Promise<void> {
+  let item: HTMLElement | undefined
+  await waitForCondition(() => { item = findOpenMenuItem(itemSelector); return item !== undefined })
+  await actClick(item!)
+  await flushMicrotasks()
+  await waitForCondition(() => findOpenMenuItem(itemSelector) === undefined && trigger.getAttribute('aria-expanded') === 'false')
+  await flushMacrotask(20)
 }
 
 /** 打开总览「视图与批量」菜单并点击指定项（分组方式 / 批量管理）。 */
 export async function clickOverviewViewMenuItem(scope: ParentNode, itemSelector: string): Promise<void> {
-  await openDropdownTrigger(mustQuery<HTMLButtonElement>(scope, '.overview-view-menu-btn'))
+  const trigger = mustQuery<HTMLButtonElement>(scope, '.overview-view-menu-btn')
+  await openDropdownTrigger(trigger)
   await flushMicrotasks()
-  await actClick(findOpenMenuItem(itemSelector))
-  await flushMicrotasks()
+  await clickDropdownMenuItem(itemSelector, trigger)
 }
 
 /** 总览批量模式统一经视图菜单进出；已处于目标状态时不重复操作。 */
@@ -95,10 +104,10 @@ export async function openOverviewFilters(scope: ParentNode): Promise<HTMLElemen
 
 /** 打开侧栏会话列表「管理」菜单并点击指定项（分组方式 / 定位当前 / 批量管理）。 */
 export async function clickSidebarManageMenuItem(itemSelector: string): Promise<void> {
-  await openDropdownTrigger(mustQuery<HTMLButtonElement>(document.body, '.sidebar-manage-btn'))
+  const trigger = mustQuery<HTMLButtonElement>(document.body, '.sidebar-manage-btn')
+  await openDropdownTrigger(trigger)
   await flushMicrotasks()
-  await actClick(findOpenMenuItem(itemSelector))
-  await flushMicrotasks()
+  await clickDropdownMenuItem(itemSelector, trigger)
 }
 
 /** 侧栏批量模式统一经管理菜单进出；已处于目标状态时不重复操作。 */

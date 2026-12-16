@@ -717,7 +717,12 @@ describe('helmx-store-shortcuts', () => {
     assert.ok(document.activeElement === moreBtn)
 
     await openByKeyboard('ArrowDown')
-    for (let step = 0; step < 4 && !focusedItem().includes('Version & updates'); step += 1) await actKey(document.activeElement as HTMLElement, 'ArrowDown')
+    for (let step = 0; step < 4 && !focusedItem().includes('Version & updates'); step += 1) {
+      const before = focusedItem()
+      await actKey(document.activeElement as HTMLElement, 'ArrowDown')
+      // Radix 把项焦点移到下一项也是在后续帧：等到焦点真的换了项再按下一次，否则按键会落在旧项上。
+      await waitForCondition(() => focusedItem() !== before)
+    }
     assert.ok(focusedItem().includes('Version & updates'), focusedItem())
     await actKey(document.activeElement as HTMLElement, 'Enter')
     await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null && document.querySelector('.rail-tools-menu') === null)
