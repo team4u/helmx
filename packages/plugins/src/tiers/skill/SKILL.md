@@ -30,24 +30,24 @@ You can define your own tier names and save multiple switchable preset templates
 
 ## Tier Selection and Collaboration
 
-Treat the following as conditional patterns, not a default workflow. Use tiers to choose model capability and cost. Only create another agent when the task independently warrants delegation; then select a tier that fits that agent's task.
+Use tiers to choose model capability and cost. These patterns are conditional, not a default workflow. Only create another agent when the task independently warrants delegation — a stuck loop, a consequential trade-off, or a high-risk change — then select a tier that fits that agent's task. Never make review a mandatory stage for every task, never run one reviewer per convention category (generic "check performance / security" prompts review shallowly), and never add a `consult` tool: reuse `subagent`, Swarm, and `gate`.
 
-### 1. Parallel Work and Independent Review
-Use multiple tiers only when independent subtasks materially benefit from parallel execution, or a fresh context is important for a blind review. For example:
-- Use a fast / high-quota tier when a delegated read-only reconnaissance task is worthwhile.
-- Use a stronger reasoning tier when a delegated architecture analysis or difficult root-cause investigation is worthwhile.
-- Use an implementation tier for a delegated, independently owned code slice; code isolation alone is not a reason to delegate because the current conversation can use `worktree_attach_current`.
-- Use a separate review tier only when independent review materially reduces risk; do not add a reviewer by default.
+| Situation | Handle with | Tier fit |
+| :--- | :--- | :--- |
+| Routine question or implementation | Main agent, current turn | Whatever fits the task |
+| One self-contained investigation | One `subagent` | Fast / high-quota tier |
+| Consequential architecture trade-off | Independent consultation | Strong reasoning tier |
+| Repeated failures or a local rut | Fresh-context analysis, told what was already tried | Strong reasoning tier |
+| High-risk change before merge | Focused read-only review of that risk and diff | Review tier, only when an independent read materially reduces risk |
+| Deterministic quality constraint | Automated tests and workflow `gate`, not a reviewer | — |
+| Multi-round write ↔ review ↔ fix | Swarm writer / verifier loop | Implementation tier for writers, review tier for the verifier |
 
-### 2. Expert Consultation
-When a consequential architecture decision genuinely benefits from an independent opinion, use a fresh context on a suitable reasoning tier. Otherwise, continue the analysis in the current conversation. Example:
-- `subagent({ fork: true, model: "tier/<architect>", prompt: "Review the context and decide the cleanest architecture contract..." })`
-- When coordinating an active Swarm group (when the `swarm` skill is available), use `swarm_dispatch_worker({ name: "architect", access: "readonly", forkFrom: "coordinator", model: "tier/<architect>", prompt: "Review the context and decide the cleanest architecture contract..." })` instead of `subagent`.
-- Bring the concise decision back into the main session for implementation.
-
-### 3. Escalation After Evidence
-- **Deterministic workflows**: Use a workflow only when a fixed graph genuinely needs parallel branches, staged gates, reusable runs, or checkpoint replay. Start with a suitable tier and escalate on a real gate failure, using the diagnostics; a fixed sequence alone does not justify a workflow.
-- **Peer Swarm**: Use Swarm only for open-ended multi-round collaboration. If a worker encounters a complex blocker, switch that worker to a stronger configured tier while preserving its context.
+- **Fork or fresh context**: `fork: true` gives the child the parent's completed context — use it when judging needs the whole discussion; the child inherits the parent's framing and blind spots, so a fork is not a blind review. Without `fork` the child starts from zero history — use it for blind review or for escaping a rut, with a self-contained brief.
+- **Minimal evidence brief**: state the decision or question, hard constraints, the smallest evidence that bears on it (commit range or diff, failing command with exit code and trimmed output, file paths — never whole logs), what was tried and failed when stuck, and the required output: a decision, the evidence behind it, and what remains unverified. Example: `subagent({ model: "tier/<architect>", prompt: "Decide whether <question>. Constraints: <...>. Evidence: git diff <sha>..<sha> in <path>. Tried: <...>. Return: decision, assumptions to verify." })` A consultation is an opinion, not evidence: check its claims against the code before acting.
+- **Inside an active Swarm group** (`swarm` skill available): keep consultation on the board — the coordinator dispatches a `readonly` consultant via `swarm_dispatch_worker` (add `forkFrom: 'coordinator'` only when it needs the discussion context); a worker posts `review` / `blocker` to `coordinator` citing `#seq` with the evidence instead of spawning its own consultant. `readonly` is a task convention, not a sandbox: consultants report, the owner fixes.
+- **Escalation after evidence**:
+  - **Deterministic workflows**: use a workflow only when a fixed graph genuinely needs parallel branches, staged gates, reusable runs, or checkpoint replay; start on a suitable tier and escalate on a real gate failure using the diagnostics.
+  - **Peer Swarm**: to unstick a worker, switch it to a stronger configured tier with `swarm_switch_worker_model`, preserving its context.
 
 ## Managing Tiers & Preset Templates (`run_action`)
 
