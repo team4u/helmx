@@ -111,6 +111,14 @@ export function PluginDetailDrawer({
                 {isPluginFailed(plugin) ? <Badge tone="err" icon="alert-circle" title={t('plugins.drawer.errorBadgeTitle')}>{t('plugins.status.error')}</Badge>
                   : isPluginSummaryActive(plugin) ? <Badge tone="ok" icon="check">{t('common.enabled')}</Badge>
                   : <Badge tone="neutral">{t('common.disabled')}</Badge>}
+                {/* Model-provider plugins keep their status / quota surfaces in the Models provider drawer; link there instead of duplicating them. */}
+                {(exposure?.providers ?? []).map((provider) => (
+                  <Button key={provider.id} variant="inline" size="xs" icon="arrow-up-right" className="plugin-drawer-provider-link"
+                    title={t('plugins.drawer.openProviderTitle', { name: provider.name || provider.id, id: provider.id })}
+                    onClick={() => actions?.openTarget({ kind: 'models', providerId: provider.id })}>
+                    {t('plugins.drawer.openProvider', { name: provider.name || provider.id })}
+                  </Button>
+                ))}
               </Stack>
               <Stack direction="horizontal" gap="xs" align="center" justify="end" wrap className="plugin-drawer-screen-actions">
                 {primaryScreen && actions && (

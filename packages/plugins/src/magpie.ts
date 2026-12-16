@@ -375,12 +375,6 @@ export function createMagpiePlugin(): PluginDefinition {
 
       ctx.ui.slot({ id: 'magpie-composer-quota', target: COMPOSER_STATUS_SLOT, order: 20, client: { module: 'composer-quota.tsx', export: 'MagpieComposerQuotaStatus' } })
       ctx.ui.slot({ id: 'magpie-provider-detail', target: MODEL_PROVIDER_DETAIL_SECTION_SLOT, order: 20, client: { module: 'settings.tsx', export: 'MagpieProviderDetailSection' } })
-      ctx.ui.settingsPanel({
-        id: 'magpie-panel', label: { en: 'Magpie Gateway', 'zh-CN': 'Magpie 网关' },
-        description: { en: 'Check Magpie gateway reachability, synced model catalog, and live provider quotas.', 'zh-CN': '查看 Magpie 网关连通状态、已同步模型目录与各提供方实时配额。' },
-        keywords: ['magpie', 'gateway', 'quota', 'quotas', 'models', '网关', '额度', '配额'],
-        order: 25, client: { module: 'settings.tsx', export: 'MagpieSettingsPanel' },
-      })
       ctx.ui.command({
         id: 'magpie-refresh', title: { en: 'Refresh the Magpie model catalog', 'zh-CN': '刷新 Magpie 模型目录' },
         actionId: 'refresh', input: {},

@@ -190,7 +190,7 @@ test('magpie6-8 & 20-21: providers 端口生命周期、动作契约、auth/stre
     assert.deepEqual(acts.map((a) => a.id).sort(), ['quota', 'refresh', 'status'])
     for (const a of acts) assert.equal(a.exposeToPrompt, false)
     const ui = env.host.listUi().filter((u) => u.pluginId === MAGPIE)
-    assert.deepEqual(ui.map((u) => u.surface).sort(), ['commandPalette', 'plugin.slot', 'plugin.slot', 'settings.panel'])
+    assert.deepEqual(ui.map((u) => u.surface).sort(), ['commandPalette', 'plugin.slot', 'plugin.slot'])
     assert.deepEqual(ui.filter((u) => u.surface === 'plugin.slot').map((u) => (u.spec as { target?: string })?.target).sort(), [COMPOSER_STATUS_SLOT, MODEL_PROVIDER_DETAIL_SECTION_SLOT].sort())
     assert.equal(env.fetchState.calls.some((c) => c.includes('/v1/magpie/trace')), false)
 
@@ -325,8 +325,11 @@ test('magpie17-19 & 23: turn_settled 仅刷 magpie/、配额失败 diagnostics�
     const ui = env.host.listUi().filter((u) => u.pluginId === MAGPIE)
     for (const item of ui) assert.equal(/\p{Extended_Pictographic}/u.test(JSON.stringify(item.spec)), false)
     assert.equal(ui.some((u) => u.surface === 'composer.pill'), false)
-    const panel = ui.find((u) => u.surface === 'settings.panel')!.spec as { label: unknown; json?: unknown; docs?: unknown; client?: unknown }
-    assert.deepEqual({ label: panel.label, json: panel.json, docs: panel.docs, client: panel.client }, { label: { en: 'Magpie Gateway', 'zh-CN': 'Magpie 网关' }, json: undefined, docs: undefined, client: { module: 'settings.tsx', export: 'MagpieSettingsPanel' } })
+    // Gateway status / quotas live once, in the Models provider drawer (`MODEL_PROVIDER_DETAIL_SECTION_SLOT`);
+    // the former plugin-drawer `magpie-panel` settings panel rendered the very same component and is gone.
+    assert.equal(ui.some((u) => u.surface === 'settings.panel'), false)
+    const section = ui.find((u) => u.surface === 'plugin.slot' && (u.spec as { target?: string }).target === MODEL_PROVIDER_DETAIL_SECTION_SLOT)!.spec as { target: unknown; client?: unknown }
+    assert.deepEqual({ target: section.target, client: section.client }, { target: 'builtin:model/provider-detail-section', client: { module: 'settings.tsx', export: 'MagpieProviderDetailSection' } })
     const cmd = ui.find((u) => u.surface === 'commandPalette')!.spec as { title: unknown; actionId: string }
     assert.deepEqual({ title: cmd.title, actionId: cmd.actionId }, { title: { en: 'Refresh the Magpie model catalog', 'zh-CN': '刷新 Magpie 模型目录' }, actionId: 'refresh' })
   }, { backendAtDefault: backend })

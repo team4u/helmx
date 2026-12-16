@@ -20,7 +20,6 @@ const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6
 let C: {
   PortForwardManagerScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean }) => React.ReactElement
   NodePortForwardsSection: (p: NodeDetailSlotProps) => React.ReactElement
-  PortForwardSettingsPanel: () => React.ReactElement
 }
 
 const SAMPLE_NODES: NodeInfo[] = [
@@ -69,15 +68,13 @@ const screenEl = (extra: Partial<ScreenProps> & { inlineDrawer?: boolean } = {})
 describe('port-forward-client-interactions', () => {
   beforeAll(async () => {
     mountSharedPluginNamespaces()
-    const [managerMod, slotMod, settingsMod] = await Promise.all([
+    const [managerMod, slotMod] = await Promise.all([
       importBuiltinClientModule('builtin:port-forward', 'manager.tsx'),
       importBuiltinClientModule('builtin:port-forward', 'node-slot.tsx'),
-      importBuiltinClientModule('builtin:port-forward', 'settings.tsx'),
     ])
     C = {
       PortForwardManagerScreen: managerMod['PortForwardManagerScreen'] as typeof C.PortForwardManagerScreen,
       NodePortForwardsSection: slotMod['NodePortForwardsSection'] as typeof C.NodePortForwardsSection,
-      PortForwardSettingsPanel: settingsMod['PortForwardSettingsPanel'] as typeof C.PortForwardSettingsPanel,
     }
   })
 
@@ -219,7 +216,7 @@ describe('port-forward-client-interactions', () => {
     })
   })
 
-  test('NodePortForwardsSection and PortForwardSettingsPanel: filtering and deep-link navigation', async () => {
+  test('NodePortForwardsSection (single Nodes-center entry; no summary settings panel): filtering and deep-link navigation', async () => {
     const spy = makeSpyCtx()
     setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: SAMPLE_NODES, config: { allowPublicBind: true } })
     await withCtx(spy, e(C.NodePortForwardsSection, { nodeId: 'gpu-1', isLocal: false, isOnline: true, isNew: false }), async (host) => {
@@ -229,11 +226,5 @@ describe('port-forward-client-interactions', () => {
       assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['screen:builtin:port-forward/main?node=gpu-1&create=1', 'screen:builtin:port-forward/main?node=gpu-1'])
     })
 
-    const settingsSpy = makeSpyCtx()
-    await withCtx(settingsSpy, e(C.PortForwardSettingsPanel), async (host) => {
-      assert.ok(/Allowed/.test(host.textContent ?? '') && /5/.test(host.textContent ?? ''))
-      await actClick(buttonByText(host, 'Open port forwarding'))
-      assert.deepEqual(settingsSpy.openScreenCalls.map((c) => c.target), ['screen:builtin:port-forward/main'])
-    })
   })
 })

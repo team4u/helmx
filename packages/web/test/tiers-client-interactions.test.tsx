@@ -20,7 +20,6 @@ const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6
 
 let rawTiersModule: Record<string, unknown>
 let TiersManagerScreen: (props: Record<string, unknown>) => React.ReactElement
-let TiersSettingsPanel: () => React.ReactElement
 
 const TEST_MODELS = [
   { id: 'faux/fast', provider: 'faux', modelId: 'fast', available: true, thinkingLevels: ['off', 'low', 'high'] },
@@ -61,7 +60,6 @@ describe('tiers-client-interactions', () => {
     mountSharedPluginNamespaces()
     rawTiersModule = await importBuiltinClientModule('builtin:tiers')
     TiersManagerScreen = rawTiersModule['TiersManagerScreen'] as typeof TiersManagerScreen
-    TiersSettingsPanel = rawTiersModule['TiersSettingsPanel'] as typeof TiersSettingsPanel
   })
 
   test('TiersManagerScreen: loading, starter cards, drawer validation/create/edit/delete, search, and template tabs/dialog', async () => {
@@ -164,20 +162,12 @@ describe('tiers-client-interactions', () => {
     })
   })
 
-  test('TiersSettingsPanel, Fast Refresh exports, purified CSS, pure parsers, and zero Emoji copy', async () => {
-    const ctx = makeSpyCtx()
-    setBuiltinClientStub({
-      docs: { state: { tiers: { scout: { model: 'faux/fast' }, coder: { model: 'faux/workhorse' } }, activeTemplate: 'daily', templates: { daily: { id: 'daily', name: 'Daily Dev', tiers: {}, updatedAt: 1 } } } },
-    })
-    await withHost(e(PluginClientContext.Provider, { value: ctx }, e(TiersSettingsPanel)), async (host) => {
-      assert.ok(/Daily Dev/.test(host.textContent ?? '') && /2/.test(host.textContent ?? ''))
-      await actClick(buttonByText(host, 'Open Model Tiers'))
-      assert.deepEqual(ctx.openScreenCalls.map((c) => c.target), ['screen:builtin:tiers/main'])
-    })
-
+  test('TiersManagerScreen is the single entry (no summary settings panel): Fast Refresh exports, purified CSS, pure parsers, and zero Emoji copy', async () => {
+    // Model Tiers is reached from the Models center (search surface) and the plugin drawer "Open view"; the
+    // former KvGrid + "Open Model Tiers" settings panel duplicated that navigation and is gone.
     assert.deepEqual([TIERS_PLUGIN_ID, TIERS_STATE_DOC, TIERS_SCREEN_ID], ['builtin:tiers', 'state', 'main'])
     const exportNames = Object.keys(rawTiersModule).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual(exportNames, ['TiersManagerScreen', 'TiersSettingsPanel'])
+    assert.deepEqual(exportNames, ['TiersManagerScreen'])
     for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawTiersModule[name] === 'function')
     const css = rawTiersModule['__helmxClientCss'] as string
     assert.ok(/\.tiers-drawer/.test(css) && !/\.tiers-borrow-pill|\.tiers-orch-/.test(css))

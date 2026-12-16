@@ -35,7 +35,7 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 | `#/settings/models[/<providerId>\|/defaults\|/<providerId>/defaults]` | 模型管理中心 | **`defaults`** 为保留路径段，表示全局默认配置页签 |
 | `#/settings/skills[/<skillId>]` | 技能中心 | **`?node=<nodeId>`**（仅节点作用域；缺省表示未指定特定远端节点） |
 | `#/settings/nodes[/<nodeId>]` | 节点管理中心 | 可选当前选中节点 |
-| `#/settings/plugins[/<pluginId>\|/core[/<coreOwner>[/<coreAction>]]]` | 插件与核心能力中心 | **`core`** 为保留路径段，指向微内核核心能力视图 |
+| `#/settings/plugins[/<pluginId>\|/core[/<coreOwner>[/<coreAction>]]]` | 插件与核心能力中心 | **`core`** 为保留路径段，指向微内核核心能力只读视图；该视图是降权的次级子页（工具栏「内核能力」按钮 / Omnibox 检索 / 深链 / 技能中心跳转进入，工具栏「返回插件列表」退出），不再与插件目录并列为顶层页签 |
 | `#/views/<pluginId>/<screenId>` | 插件全屏页面 | `sp.*` 页面自有查询参数 |
 
 ### 2.2 统一右侧舞台参数（`right=`）、`sp.*` / `ssp.*` 隔离与 URL/场景合并

@@ -9,7 +9,7 @@ import { deferred, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
 import { ApiClientError, coreRpc, nodesApi, pluginsApi, type PluginConfigResponse } from '../src/lib/api.js'
 import { buildResetFieldPayload, canResetConfigField } from '../src/modals/plugin-config-form-model.js'
 import { filterPlugins } from '../src/plugins/plugin-center-model.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
+import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/store.js'
 
 ensureHappyDom()
 const e = React.createElement
@@ -434,4 +434,52 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
     assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Poll seconds"]')?.value, '30')
     assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Note"]')?.value, 'edited-note')
   }, { locale: 'en' }))
+})
+
+test('Direction 10：模型供应商插件的状态卡只留一条「模型中心」入口（零插件 ID 特判），无供应商插件保持干净', async () => {
+  const rpcCalls: Array<{ action: string; params: unknown }> = []
+  const manifestOf = (pluginId: string, providers: Array<{ id: string; name: string }>) => ({ pluginId, tools: [], actions: [], hooks: [], services: [], providers, routes: [] })
+  const gateway = makePlugin({ id: 'builtin:magpie', name: 'Magpie 网关', hooks: [], actions: ['status', 'refresh', 'quota'], tools: [] })
+  const plain = makePlugin()
+  const opened: unknown[] = []
+  await withApiStubs({
+    rpcCall: (async (action: string, params?: unknown) => {
+      rpcCalls.push({ action, params })
+      if (action === 'plugins.manifest') {
+        const id = (params as { id?: string })?.id
+        return manifestOf(id ?? '', id === gateway.id ? [{ id: 'magpie', name: 'Magpie' }] : [])
+      }
+      throw new Error(`Unexpected rpc: ${action}`)
+    }) as typeof coreRpc.call,
+    getConfig: emptyConfig,
+  }, async () => {
+    // The gateway status / quota surface lives once in the Models provider drawer; the plugin drawer links there instead of duplicating it.
+    const store = makeTestStore({ locale: 'en', plugins: [gateway] })
+    stubStoreActions(store, { openTarget: (target) => { opened.push(target) } })
+    await withStoreRoot(store, drawerEl({ plugin: gateway }), async ({ container }) => {
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      const link = buttonByText(container, 'Models: Magpie')
+      assert.equal(link.getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
+      assert.ok(container.querySelectorAll('.plugin-drawer-provider-link').length === 1)
+      assert.ok(container.querySelector('.plugin-drawer-status-wrap .plugin-drawer-provider-link') !== null)
+      assert.doesNotMatch(container.textContent ?? '', /Extension settings panels/)
+      await actClick(link)
+      assert.deepEqual(opened, [{ kind: 'models', providerId: 'magpie' }])
+    })
+    assert.ok(rpcCalls.some((c) => c.action === 'plugins.manifest' && (c.params as { id?: string })?.id === 'builtin:magpie'))
+
+    const zhStore = makeTestStore({ locale: 'zh-CN', plugins: [gateway] })
+    await withStoreRoot(zhStore, drawerEl({ plugin: gateway }), async ({ container }) => {
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      const link = buttonByText(container, '模型中心：Magpie')
+      assert.equal(link.getAttribute('title'), '在模型中心打开供应商 Magpie（magpie）')
+      assert.equal(EMOJI_RE.test(container.textContent ?? ''), false)
+    })
+
+    // A plugin without a declared provider keeps a clean status row (no dead link).
+    await withStoreRoot(makeTestStore({ locale: 'en', plugins: [plain] }), drawerEl({ plugin: plain }), async ({ container }) => {
+      await waitForCondition(() => (container.textContent ?? '').includes('Permissions & runtime exposure'))
+      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+    })
+  })
 })

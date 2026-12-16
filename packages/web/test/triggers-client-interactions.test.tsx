@@ -18,7 +18,6 @@ ensureHappyDom()
 
 let C: {
   TriggersManagerScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean }) => React.ReactElement
-  TriggersSettingsPanel: () => React.ReactElement
   ProfileTriggersSection: (p: ProfileDetailSlotProps) => React.ReactElement | null
 }
 
@@ -77,15 +76,13 @@ async function withHostedScreen<T>(
 describe('triggers-client-interactions', () => {
   beforeAll(async () => {
     mountSharedPluginNamespaces()
-    const [managerMod, settingsMod, profileSectionMod] = await Promise.all([
+    const [managerMod, profileSectionMod] = await Promise.all([
       importBuiltinClientModule('builtin:triggers', 'manager.tsx'),
-      importBuiltinClientModule('builtin:triggers', 'settings.tsx'),
       importBuiltinClientModule('builtin:triggers', 'profile-section.tsx'),
     ])
     assert.deepEqual(Object.keys(profileSectionMod).filter((k) => k !== '__helmxClientCss').sort(), ['ProfileTriggersSection'])
     C = {
       TriggersManagerScreen: managerMod['TriggersManagerScreen'] as typeof C.TriggersManagerScreen,
-      TriggersSettingsPanel: settingsMod['TriggersSettingsPanel'] as typeof C.TriggersSettingsPanel,
       ProfileTriggersSection: profileSectionMod['ProfileTriggersSection'] as typeof C.ProfileTriggersSection,
     }
     restoreDefaultStub()
@@ -206,17 +203,9 @@ describe('triggers-client-interactions', () => {
     })
   })
 
-  test('settingsPanel、zh-CN locale 与 ProfileTriggersSection（过滤、触发导航、空态与中文）', async () => {
-    const spy = makeSpyCtx()
-    await withCtx(spy, e(C.TriggersSettingsPanel), async (host) => {
-      for (const re of [/Triggers/, /Cron jobs/, /Webhook endpoints/, /helmx CLI/]) assert.match(host.textContent ?? '', re)
-      await actClick(buttonByText(host, 'Open trigger manager'))
-      assert.deepEqual(spy.openScreenCalls.map((c) => c.target), ['screen:builtin:triggers/manager'])
-    })
-
+  test('zh-CN locale 与 ProfileTriggersSection（过滤、触发导航、空态与中文；管理页为唯一入口，无概览设置面板）', async () => {
     const zhSpy = makeSpyCtx('zh-CN')
     await withCtx(zhSpy, managerEl(), (host) => { for (const re of [/触发器管理/, /Cron 定时任务/, /Webhook 端点/, /立即触发/]) assert.match(host.textContent ?? '', re) })
-    await withCtx(zhSpy, e(C.TriggersSettingsPanel), (host) => { for (const re of [/Cron 任务数/, /Webhook 端点数/, /打开触发器管理/]) assert.match(host.textContent ?? '', re) })
 
     setBuiltinClientStub({
       docs: {

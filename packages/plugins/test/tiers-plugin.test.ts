@@ -96,12 +96,12 @@ test('integration: default enabled, managed skill, client bundles, reserved name
   assert.ok(_types)
   const manifest = kernel.plugins.getManifest(TIERS_PLUGIN_ID)
   assert.deepEqual([manifest.tools.length, manifest.ui.some((u) => u.surface === 'tool.view'), manifest.ui.some((u) => u.surface === 'plugin.slot')], [0, false, false])
+  // Single navigation entry: the manager screen only (no summary settings panel duplicating "Open view").
+  assert.deepEqual(manifest.ui.map((u) => u.surface).sort(), ['commandPalette', 'screen', 'sidebar.item'])
   const managerMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'manager.tsx')
-  const settingsMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'settings.tsx')
   const indexMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'index.tsx')
   assert.ok(/TiersManagerScreen/.test(managerMod.code) && !/TiersSettingsPanel/.test(managerMod.code))
-  assert.ok(/TiersSettingsPanel/.test(settingsMod.code) && !/TiersManagerScreen/.test(settingsMod.code))
-  assert.ok(/TiersManagerScreen/.test(indexMod.code) && /TiersSettingsPanel/.test(indexMod.code))
+  assert.ok(/TiersManagerScreen/.test(indexMod.code) && !/TiersSettingsPanel/.test(indexMod.code))
 
   assert.deepEqual(kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC).value, { tiers: {}, templates: {} })
   assert.ok(kernel.plugins.listPublicDocs().some((d) => d.pluginId === TIERS_PLUGIN_ID && d.name === TIERS_STATE_DOC))

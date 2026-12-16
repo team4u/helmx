@@ -18,9 +18,6 @@ export const PF_COPY = {
   stopAll: { en: 'Stop all', 'zh-CN': '全部停止' },
   clearNodeFilter: { en: 'Show all nodes', 'zh-CN': '显示全部节点' },
   resetFilters: { en: 'Reset filters', 'zh-CN': '重置筛选' },
-  kvTotalRules: { en: 'Total rules', 'zh-CN': '规则总数' },
-  kvListening: { en: 'Listening', 'zh-CN': '监听中' },
-  kvActiveConns: { en: 'Active connections', 'zh-CN': '当前连接数' },
   kvStatus: { en: 'Runtime status', 'zh-CN': '运行状态' },
   kvConnections: { en: 'Connections (active / total)', 'zh-CN': '连接数（活跃 / 累计）' },
   kvLastError: { en: 'Last error', 'zh-CN': '最近错误' },
@@ -65,11 +62,6 @@ export const PF_COPY = {
   confirmStopAllBody: { en: 'This stops all listeners, disconnects active tunnels, and persists every rule as disabled.', 'zh-CN': '此操作将停止全部监听、断开当前隧道，并将所有规则持久化设为停用。' },
   nodeSlotEmpty: { en: 'No port-forward rules target this node yet.', 'zh-CN': '当前尚无指向该节点的端口映射规则。' },
   nodeSlotManage: { en: 'Manage all', 'zh-CN': '管理全部' },
-  settingsNote: { en: 'Manage Hub-to-node TCP forwarding rules in the Port Forwarding view or via helmx port-forward CLI commands.', 'zh-CN': '可在端口映射主视图或通过 helmx port-forward CLI 管理 Hub 到计算节点的 TCP 端口映射规则。' },
-  settingsAllowPublic: { en: 'Non-loopback bind policy', 'zh-CN': '非回环绑定策略' },
-  settingsAllowed: { en: 'Allowed', 'zh-CN': '已允许' },
-  settingsDenied: { en: 'Loopback only', 'zh-CN': '仅限回环' },
-  openManager: { en: 'Open port forwarding', 'zh-CN': '打开端口映射' },
 } as const satisfies Record<string, LocalizedText>
 
 const STATUS_LABELS: Record<PortForwardViewStatusKind, LocalizedText> = {

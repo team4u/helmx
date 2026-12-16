@@ -7,7 +7,6 @@ export const TRIGGERS_COPY = {
   screenTitle: { en: 'Triggers', 'zh-CN': '触发器管理' },
   cronSection: { en: 'Cron jobs', 'zh-CN': 'Cron 定时任务' },
   webhookSection: { en: 'Webhook endpoints', 'zh-CN': 'Webhook 端点' },
-  settingsSection: { en: 'Triggers', 'zh-CN': '触发器' },
 
   cronLoading: { en: 'Loading cron jobs…', 'zh-CN': 'Cron 任务读取中...' },
   webhookLoading: { en: 'Loading webhooks…', 'zh-CN': 'Webhook 端点读取中...' },
@@ -60,18 +59,10 @@ export const TRIGGERS_COPY = {
   secretConfigured: { en: 'Configured (plaintext protected, never delivered)', 'zh-CN': '已配置（明文受保护不下发）' },
   secretMissing: { en: 'Not configured', 'zh-CN': '未配置' },
 
-  kvCronCount: { en: 'Cron jobs', 'zh-CN': 'Cron 任务数' },
-  kvWebhookCount: { en: 'Webhook endpoints', 'zh-CN': 'Webhook 端点数' },
-
   managerNote: {
     en: 'Secrets are never shown in docs; create and delete via the helmx cron / helmx webhook commands or the matching action endpoints.',
     'zh-CN': 'secret 不在文档中展示；创建与删除请使用 helmx cron / helmx webhook 命令或对应动作端点。',
   },
-  settingsNote: {
-    en: 'Manage cron schedules and webhook signing secrets in the trigger manager view or via the helmx CLI.',
-    'zh-CN': 'cron 调度细节与 webhook 验签 secret 的管理请前往触发器管理视图或使用 helmx CLI。',
-  },
-  openManager: { en: 'Open trigger manager', 'zh-CN': '打开触发器管理' },
 
   profileSection: { en: 'Triggers', 'zh-CN': '触发器' },
   profileOpenManager: { en: 'Open in Triggers', 'zh-CN': '打开管理' },

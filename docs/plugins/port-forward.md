@@ -39,7 +39,7 @@ helmx port-forward start --id <ruleId>
 | 对比维度 | `builtin:port-forward` 规则（技能 `port-forward`） | `helmx nodes forward`（技能 `nodes`） |
 | :--- | :--- | :--- |
 | 生命周期 | 持久化；Hub 启动经 `reconcile()` 自动恢复 `enabled` 规则 | 一次性前台进程；绑定当前终端，Ctrl-C 或断开即退出 |
-| 管理入口 | Web「端口映射」页 / 设置面板 / 节点详情插槽 / `helmx port-forward <action>` | `helmx nodes forward` / `forwards` / `forward-inspect` / `forward-stop` |
+| 管理入口 | Web「端口映射」页 / 节点中心详情插槽 / `helmx port-forward <action>` | `helmx nodes forward` / `forwards` / `forward-inspect` / `forward-stop` |
 | 适用场景 | 长期访问远端节点的 Web 应用、API、数据库或后台面板 | 临时调试一次，用完即撤 |
 
 ## 核心能力与工作机制
@@ -60,7 +60,7 @@ helmx port-forward start --id <ruleId>
 ### 3. 运行态投影与界面集成
 
 - **三文档分离与全局活动投影**：规则配置持久化在公开文档 `ctx.doc('rules')`；实时监听态（`listenerState`: `'stopped' | 'listening' | 'error'`、`activeConnections`、`totalConnections`、`startedAt`、`lastError`）通过瞬态公开文档 `ctx.doc('runtime', { durable: false })` 发布（状态变化/错误/0-1 连接跳变立即推送，稳态连接计数按 `1s` 合并节流）；独立瞬态文档 `ctx.doc('activity', { durable: false })` 配合主屏 `ScreenSpec.activity`（`itemParam: 'edit'`、`quietNotify: false`）与侧栏错误徽标，仅在规则处于 `error` 态时投影至全局活动总览（健康监听隧道零广播、零噪音）。
-- **4 处 UI 与上下文搜索集成**：管理主屏 `PortForwardManagerScreen`、设置面板概览 `PortForwardSettingsPanel`、节点详情抽屉插槽 `NodePortForwardsSection`（`NODE_DETAIL_SECTION_SLOT`）、命令面板 `port-forward-create`（直达 `?create=1`）以及声明 `meta.surfaces: ['nodes']` 领域亲和度与空态 `suggest` 的 `helmx.search` 提供方（在「端口映射」主屏获 `primary`、宿主「节点管理」获 `domain` 亲和度；位于具体节点详情 `surface.entityId` 时对当前节点规则加权并在空态置顶，随后按异常 > 监听中 > 已停止排序，直达 `?edit=<id>`）。
+- **3 处 UI 与上下文搜索集成**：管理主屏 `PortForwardManagerScreen`（插件抽屉「打开视图」直达；原仅含概览与跳转按钮的设置面板与之重复，已移除）、节点中心详情抽屉插槽 `NodePortForwardsSection`（`NODE_DETAIL_SECTION_SLOT`）、命令面板 `port-forward-create`（直达 `?create=1`）以及声明 `meta.surfaces: ['nodes']` 领域亲和度与空态 `suggest` 的 `helmx.search` 提供方（在「端口映射」主屏获 `primary`、宿主「节点管理」获 `domain` 亲和度；位于具体节点详情 `surface.entityId` 时对当前节点规则加权并在空态置顶，随后按异常 > 监听中 > 已停止排序，直达 `?edit=<id>`）。
 
 ## 动作、工具与 CLI 速查
 
@@ -88,7 +88,7 @@ helmx port-forward start --id <ruleId>
 | `allowPublicBind` | `boolean` | `false` | 是否允许规则监听 `0.0.0.0`、`::` 等非回环地址；默认关闭，防止把节点内网服务意外暴露到外部网络 |
 
 - **持久化与服务阶段**：规则存于 `ctx.doc('rules')`，运行态存于内存态 `ctx.doc('runtime', { durable: false })`。服务按 `prepare()`（重置生命周期标志）-> `start()`（自举 `port-forward` 技能）-> `reconcile()`（在节点接入窗口后自动拉起所有 `enabled: true` 规则，单条失败只记入 `error` 不阻塞 Hub 启动）顺序运行。
-- **停用语义**：存在运行中的监听时，停用插件会被 `inUse()` 拦下并返回 `409 plugin_in_use`（逐条列出活跃映射）；使用 `--force` 或先执行 `pause_runtime` / `stop_all` 后停用，插件会在 `stop()` 窗口内中止待建拨号、销毁全部活跃隧道与套接字并等待所有 `net.Server` 关闭完成。停用后管理页、设置面板、节点详情插槽、`helmx port-forward` CLI 命令、Omnibox 搜索项与受管技能 `port-forward` 即时消失；磁盘规则配置保留，重新启用后自动恢复。
+- **停用语义**：存在运行中的监听时，停用插件会被 `inUse()` 拦下并返回 `409 plugin_in_use`（逐条列出活跃映射）；使用 `--force` 或先执行 `pause_runtime` / `stop_all` 后停用，插件会在 `stop()` 窗口内中止待建拨号、销毁全部活跃隧道与套接字并等待所有 `net.Server` 关闭完成。停用后管理页、节点详情插槽、`helmx port-forward` CLI 命令、Omnibox 搜索项与受管技能 `port-forward` 即时消失；磁盘规则配置保留，重新启用后自动恢复。
 
 ## 源码与测试入口
 
@@ -99,7 +99,7 @@ helmx port-forward start --id <ruleId>
 | Hub 监听与 EnvFabric 隧道管理器 | `packages/plugins/src/port-forward/forward-manager.ts` |
 | 主机、端口与冲突校验 | `packages/plugins/src/port-forward/validation.ts` |
 | 受管技能资产 | `packages/plugins/src/port-forward/skill/SKILL.md` |
-| 前端管理页、设置面板与节点插槽 | `packages/plugins/src/port-forward/client/` |
+| 前端管理页与节点插槽 | `packages/plugins/src/port-forward/client/` |
 | 测试 | `packages/plugins/test/port-forward.test.ts`、`packages/web/test/port-forward-client-interactions.test.tsx`、`packages/web/test/port-forward-manager-model.test.tsx` |
 
 ## 相关文档

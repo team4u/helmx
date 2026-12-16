@@ -497,12 +497,16 @@ function PanelBody(): ReactNode {
 | `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `none` | `ProfileDetailSlotProps` (`{ profileId, isNew, disabled }`) |
 | `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `none` | `ModelProviderDetailSlotProps` (`{ providerId, pluginId?, isDynamic, isNew }`)；新建自定义供应商或含密钥字段时保持克制，不直接回显 API Key |
 | `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `none` | `NodeDetailSlotProps` (`{ nodeId, isLocal, isOnline, isNew }`)；不接收或泄露节点接入令牌，新建节点表单应跳过 |
-| `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `optional` | `ComposerStatusSlotProps`（已持久化会话传 `conversation` + `composer`，待命页草稿传 `effectiveModel` + `profileId`）；遵守二元语法：只读指标用纯文本，可点击状态指示用 `.helmx-toolbar-pill` |
+| `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `optional` | `ComposerStatusSlotProps`（已持久化会话传 `conversation` + `composer`，待命页草稿传 `effectiveModel` + `profileId`）；遵守二元语法：只读指标用纯文本，可点击状态指示用 `.helmx-toolbar-pill`。普通遥测安静按需可见：默认收敛为图标入口（读数放 `aria-label` / `title`，明细放 Popover），只在接近上限、异常、离线阻塞或启用模式时显示文字与色调；回合结束后不残留上一回合读数 |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `optional` | `ComposerToolbarSlotProps`（含 `draftMeta`、`setDraftMeta`、`disabled`）；仅放紧凑激活态胶囊或微控件 |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `required` | `ComposerScopeProps` (`{ conversation, composer }`)；显示在输入框上方、AskDock 之上，无内容时返回 `null` 归零高度 |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `required` | `OverviewCardMetaSlotProps` (`{ rootConversation, memberIds }`)；仅放只读徽章/跳转胶囊 |
 | `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `optional` | `PreviewToolbarSlotProps` (`{ source, name, mime, markdown, loaded, textExceeded?, surface }`)；挂载在产物与工作区文件预览工具栏（弹窗与右侧舞台共享），仅放 `sm (28px)` 紧凑动作按钮 |
+
+### `settingsPanel` 只放真正的设置，不重复导航
+
+`ctx.ui.settingsPanel` 渲染在插件中心详情抽屉底部。插件抽屉顶部已有「打开视图 / 右屏打开」直达 `ctx.ui.screen`，因此**不要注册只含计数概览 + 「打开管理页」按钮的设置面板**（同屏重复导航）；管理页本身就是入口，模型档位、端口映射、触发器与外部 ACP 代理均只保留管理页。`settingsPanel` 仅用于真正落在插件抽屉里的设置，例如终端的本地偏好（字号、主题、按键栏）。与模型网关相关的状态 / 配额面板只挂在 `MODEL_PROVIDER_DETAIL_SECTION_SLOT`（模型中心供应商抽屉）一处，插件抽屉由宿主自动提供「模型中心：<供应商>」链接。
 
 ### 插件命令、快捷键（`Ctrl+.` 等）与待命页对齐（Standby Parity）
 
