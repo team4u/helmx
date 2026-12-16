@@ -145,19 +145,20 @@ export const isSlashShortcutKey = (e: ShortcutKeyEventShape, o?: SymbolShortcutM
 export const isSemicolonShortcutKey = (e: ShortcutKeyEventShape, o?: SymbolShortcutMatchOptions): boolean =>
   !isImeComposing(e, o?.blockProcessKeyCode ?? false) && (e.key === ';' || e.key === '；' || e.code === 'Semicolon')
 
+/**
+ * The agent of a "new topic": the current human conversation lends its agent only, and a standby page
+ * keeps its agent. Node and cwd are never lent — a conversation's directory is often a managed worktree
+ * checkout that is already gone by the next new topic — so the topic always opens on the agent's
+ * default environment; `openNewTopic` reports a draft the re-targeted standby page displaces.
+ */
 export function resolveNewTopicTarget(input: ResolveNewTopicTargetInput): ResolvedTarget {
   const { activeTarget, conversations, profiles, plugins = [], sidebarItems = [], locale } = input
   const enabled = collectEnabledPluginIds(plugins)
   const isSelectable = (pid: string) => { const p = profiles.find((x) => x.id === pid); return p !== undefined && isHumanSelectableProfile(p, enabled) }
-  if (activeTarget.kind === 'conversation') {
-    const conv = conversations.find((c) => c.id === activeTarget.conversationId)
-    if (conv && (conv.ownedBy ?? 'human') === 'human' && isSelectable(conv.profileId)) {
-      const nodeId = conv.nodeId || 'local'
-      return { kind: 'agent', profileId: conv.profileId, ...(nodeId !== 'local' ? { nodeId } : {}), ...(conv.cwd ? { cwd: conv.cwd } : {}) }
-    }
-  } else if (activeTarget.kind === 'agent' && isSelectable(activeTarget.profileId)) {
-    return activeTarget
-  }
+  const currentProfileId = activeTarget.kind === 'conversation'
+    ? conversations.find((c) => c.id === activeTarget.conversationId && (c.ownedBy ?? 'human') === 'human')?.profileId
+    : activeTarget.kind === 'agent' ? activeTarget.profileId : undefined
+  if (currentProfileId !== undefined && isSelectable(currentProfileId)) return { kind: 'agent', profileId: currentProfileId }
   const first = buildNewTopicCandidates({ profiles: [...profiles], conversations: [...conversations], plugins, sidebarItems: [...sidebarItems], locale })[0]
   return first ? { kind: 'agent', profileId: first.profileId } : { kind: 'profiles' }
 }

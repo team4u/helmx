@@ -54,7 +54,8 @@ describe('agent-standby-commands', () => {
     const convIn = await waitForComposerEditor(document, 'textarea.composer-textarea[aria-label="Type a message"]')
     typeText(convIn, '/new'); await sendEnter(convIn); await flushMacrotask(0); await sendEnter(convIn)
     await waitForCondition(() => window.location.hash.startsWith('#/a/assistant'))
-    assert.equal(window.location.hash, `#/a/assistant?cwd=${encodeURIComponent('/tmp')}`)
+    // `/new` lends the conversation's agent only: the topic opens on the agent's default environment, not on /tmp.
+    assert.equal(window.location.hash, '#/a/assistant')
     assert.equal(state.resetCalls.length + state.createCalls.length, 0)
     resetStandbyHarness(true)
 

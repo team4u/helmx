@@ -146,10 +146,14 @@ test('key matchers, platform modifiers, conversation navigation, and new-topic r
     makeConv(13, { profileId: 'managed-disabled', ownedBy: 'human', cwd: '/srv/disabled', updatedAt: 300 }),
   ]
   const standby: ResolvedTarget = { kind: 'agent', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' }
+  const coderDefault: ResolvedTarget = { kind: 'agent', profileId: 'coder' }
+  // A human conversation lends its agent only — never its node/cwd, which may be a worktree checkout
+  // that is already gone — and a standby opened on another environment is re-targeted the same way.
   const topicCases: Array<[ResolvedTarget, ResolvedTarget]> = [
-    [{ kind: 'conversation', conversationId: 10 }, standby],
+    [{ kind: 'conversation', conversationId: 10 }, coderDefault],
     [{ kind: 'conversation', conversationId: 11 }, { kind: 'agent', profileId: 'assistant' }],
-    [standby, standby],
+    [standby, coderDefault],
+    [coderDefault, coderDefault],
     [{ kind: 'overview' }, { kind: 'agent', profileId: 'coder' }],
     [{ kind: 'conversation', conversationId: 12 }, { kind: 'agent', profileId: 'coder' }],
     [{ kind: 'conversation', conversationId: 13 }, { kind: 'agent', profileId: 'coder' }],

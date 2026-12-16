@@ -579,7 +579,7 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
     assert.ok(document.activeElement === navToggle)
   })
-  test('mobile New shares the new-topic commit: keeps the resolved node/cwd and each notice leads back to the draft just displaced (three directories)', async () => {
+  test('mobile New opens the agent default standby whatever the conversation node/cwd is, and each notice leads back to the environment draft just displaced (three directories)', async () => {
     setMobileViewport(390, 844, true)
     const review = (id: number): ReturnType<typeof makeConversation> =>
       makeConversation({ id, title: `Review ${id}`, profileId: 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}`, createdAt: id * 1000, updatedAt: id * 1000 })
@@ -589,29 +589,40 @@ describe('mobile-bottom-nav', () => {
     const host = harness.getHost()!
     const newBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
     const draftKey = (id: number) => standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}` })
+    const defaultKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+    const envHash = (id: number) => `#/a/coder?node=gpu&cwd=${encodeURIComponent(`/srv/review-${id}`)}`
+    const onDefault = () => window.location.hash === '#/a/coder'
     const standbyHash = (id: number) => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent(`/srv/review-${id}`))
     const toastMentioning = (cwd: string): HTMLElement | null =>
       [...host.querySelectorAll<HTMLElement>('.toast-item')].find((el) => (el.querySelector('.toast-body')?.textContent ?? '').includes(cwd)) ?? null
+    const openConversation = async (id: number) => {
+      await navHash(`#/c/${id}`)
+      await waitForCondition(() => window.location.hash.startsWith(`#/c/${id}`) && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
+    }
 
-    // /srv/review-1 新建：待命页继承当前会话的节点与目录，并留下草稿 A。
+    // 新建不继承会话的 gpu · /srv/review-1：待命页落在角色默认环境（没有自定义目录输入框），并留下草稿 D。
     await actClick(newBtn())
+    await waitForCondition(() => onDefault())
+    assert.ok(host.querySelector('input[aria-label="New conversation working directory"]') === null)
+    updateStandbyDraft(defaultKey, { text: 'draft D' })
+    // 显式打开的 /srv/review-1 待命页留下草稿 A；从 /srv/review-2 会话新建仍回到默认环境，A 留在原处并得到指向 review-1 的提示。
+    await navHash(envHash(1))
     await waitForCondition(() => standbyHash(1))
     updateStandbyDraft(draftKey(1), { text: 'draft A' })
-    // 同角色 /srv/review-2：新话题保持 review-2，A 留在原处并得到指向 review-1 的提示；这里写下草稿 B。
-    await navHash('#/c/2')
-    await waitForCondition(() => window.location.hash.startsWith('#/c/2') && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
+    await openConversation(2)
     await actClick(newBtn())
-    await waitForCondition(() => standbyHash(2) && toastMentioning('/srv/review-1') !== null)
+    await waitForCondition(() => onDefault() && toastMentioning('/srv/review-1') !== null)
     assert.equal(getStandbyDraft(draftKey(1)).text, 'draft A')
+    // /srv/review-2 待命页写下草稿 B；第三个会话新建时刚被换出的是 B，提示必须指向 review-2（而不是更早的 A），并能回到 B 的坐标。
+    await navHash(envHash(2))
+    await waitForCondition(() => standbyHash(2))
     updateStandbyDraft(draftKey(2), { text: 'draft B' })
-    // 第三个目录：刚被换出的是 B，提示必须指向 review-2（而不是更早的 A），并能回到 B 的坐标。
-    await navHash('#/c/3')
-    await waitForCondition(() => window.location.hash.startsWith('#/c/3') && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
+    await openConversation(3)
     await actClick(newBtn())
-    await waitForCondition(() => standbyHash(3) && toastMentioning('/srv/review-2') !== null)
+    await waitForCondition(() => onDefault() && toastMentioning('/srv/review-2') !== null)
     const latest = toastMentioning('/srv/review-2')!
     assert.ok((latest.querySelector('.toast-title')?.textContent ?? '').includes('Unsent draft on the previous standby page') && (latest.querySelector('.toast-body')?.textContent ?? '').includes('coder still has an unsent draft on the standby page for gpu · /srv/review-2'))
-    assert.deepEqual([getStandbyDraft(draftKey(1)).text, getStandbyDraft(draftKey(2)).text, getStandbyDraft(draftKey(3)).text], ['draft A', 'draft B', ''])
+    assert.deepEqual([getStandbyDraft(draftKey(1)).text, getStandbyDraft(draftKey(2)).text, getStandbyDraft(draftKey(3)).text, getStandbyDraft(defaultKey).text], ['draft A', 'draft B', '', 'draft D'])
     await actClick(latest.querySelector<HTMLElement>('.toast-custom-action-btn')!)
     await waitForCondition(() => standbyHash(2))
     assert.equal(getStandbyDraft(draftKey(2)).text, 'draft B')

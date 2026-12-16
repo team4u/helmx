@@ -117,12 +117,12 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
     })
   }, [])
 
+  // `/new` opens the agent's default environment; the conversation's node and cwd stay with it.
   const startNewThread = useStableCallback((opts?: { flush?: boolean }): void => {
     if (conversation === undefined) return
-    const targetNodeId = conversation.nodeId || 'local'
     openStandbyWithFocus(
       { panel: isSplit ? 'split' : 'primary', profileId: conversation.profileId },
-      () => openTarget({ kind: 'agent', profileId: conversation.profileId, ...(targetNodeId !== 'local' ? { nodeId: targetNodeId } : {}), ...(conversation.cwd !== '' ? { cwd: conversation.cwd } : {}) }, isSplit ? { split: true } : undefined),
+      () => openTarget({ kind: 'agent', profileId: conversation.profileId }, isSplit ? { split: true } : undefined),
       opts,
     )
   })

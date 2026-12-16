@@ -378,7 +378,7 @@ describe('helmx-store-shortcuts', () => {
     assert.deepEqual(capturedStore?.activeModal, { kind: 'shortcuts' })
     await act(async () => capturedStore?.setActiveModal(null))
 
-    // Mod+Shift+O from overview -> standby -> profile picker toggle -> conv env inheritance
+    // Mod+Shift+O from overview -> standby -> profile picker toggle -> a conversation lends its agent only
     assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
     assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder' })
 
@@ -395,9 +395,10 @@ describe('helmx-store-shortcuts', () => {
         assert.deepEqual([dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, fired.length], [false, n])
       })
 
+      // The conversation's remote node and /remote/repo are not lent: the new topic opens on the agent's default environment.
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder', nodeId: 'remote-1', cwd: '/remote/repo' })
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder' })
       let n = fired.length
       assert.equal(dispatchWindowKey({ key: '。', code: 'Period', ctrlKey: true }).defaultPrevented, true)
       assert.deepEqual(fired.slice(n), [{ action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' }])
