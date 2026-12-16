@@ -215,7 +215,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           dispatchShortcut({ action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer', panel })
           return
         }
-        openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice })
+        openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice, workspaceTabs: store.getWorkspaceTabs(), rightStage: store.getRightStage() })
         return
       }
 

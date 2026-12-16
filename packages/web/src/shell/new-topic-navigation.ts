@@ -3,16 +3,19 @@
  * "New conversation" command routes through it as well): both resolve one target with
  * `resolveNewTopicTarget` and navigate from here.
  *
- * It also keeps an unsent standby draft of the same agent reachable. The workspace tab key is
- * `agent:<profileId>` regardless of node/cwd, so opening the standby under another environment
- * swaps that tab's target and the earlier draft would drop out of sight without a trace. The new
- * topic keeps the node/cwd exactly as resolved (never the draft's), and a warning offers the way
- * back to the draft, which stays at its own coordinates.
+ * It also keeps an unsent standby draft reachable when the new topic displaces it. The standby
+ * tab key is `agent:<profileId>` (the split frame key `a:<profileId>`) regardless of node/cwd, so
+ * opening the same agent under another environment re-targets that tab and the draft written
+ * under the previous coordinates would drop out of sight without a trace. The new topic keeps its
+ * node/cwd exactly as resolved; the displaced draft stays at its own coordinates and a warning
+ * bound to exactly those coordinates leads back to it.
  */
-import { getStandbyDraft, standbyDirtyDraftKeys, standbyDraftKey } from '../conversation/conversation-stores.js'
+import { getStandbyDraft, isStandbyDraftDirty, standbyDraftKey, type StandbyDraftState } from '../conversation/conversation-stores.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import type { RightStageState } from '../lib/right-stage-model.js'
 import type { ResolvedTarget, ToastNotice } from '../lib/types.js'
+import { resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
 export type NewTopicOpenTarget = (target: ResolvedTarget, opts?: { split?: boolean; history?: 'push' | 'replace' }) => void
 
@@ -21,8 +24,11 @@ export interface OpenNewTopicInput {
   panel: 'primary' | 'split'
   openTarget: NewTopicOpenTarget
   t: WebMessageTranslator
-  /** Receives the warning that leads back to a draft left under another environment. */
+  /** Receives the warning that leads back to the standby draft the new topic displaces. */
   pushNotice?: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
+  /** Open workspace tabs (primary panel) and right stage (split panel): they tell which standby tab is re-targeted. */
+  workspaceTabs?: WorkspaceTabsControllerState
+  rightStage?: RightStageState
 }
 
 export interface StandbyDraftCoordinate {
@@ -32,66 +38,74 @@ export interface StandbyDraftCoordinate {
   cwd?: string
 }
 
-/** Draft keys are `JSON.stringify` of `{ panel, profileId, nodeId?, cwd? }`; unknown shapes yield `null`. */
-export function parseStandbyDraftKey(key: string): StandbyDraftCoordinate | null {
-  try {
-    const raw: unknown = JSON.parse(key)
-    if (raw === null || typeof raw !== 'object') return null
-    const rec = raw as Record<string, unknown>
-    const { panel, profileId } = rec
-    if ((panel !== 'primary' && panel !== 'split') || typeof profileId !== 'string' || profileId === '') return null
-    return {
-      panel, profileId,
-      ...(typeof rec['nodeId'] === 'string' && rec['nodeId'] !== '' ? { nodeId: rec['nodeId'] } : {}),
-      ...(typeof rec['cwd'] === 'string' && rec['cwd'] !== '' ? { cwd: rec['cwd'] } : {}),
+const coordinateOf = (panel: 'primary' | 'split', target: Extract<ResolvedTarget, { kind: 'agent' }>): StandbyDraftCoordinate =>
+  ({ panel, profileId: target.profileId, ...(target.nodeId !== undefined ? { nodeId: target.nodeId } : {}), ...(target.cwd !== undefined ? { cwd: target.cwd } : {}) })
+
+/**
+ * The standby tab (primary) or split frame whose unsent draft the new `target` pushes out of its
+ * slot: the open standby of the same agent whose coordinates differ from the target. A clean
+ * standby, a draft that is sending or anchored to a conversation being created (it settles on its
+ * own), or no open standby at all yields `null`.
+ */
+export function findDisplacedStandbyDraft(input: {
+  target: StandbyDraftCoordinate
+  workspaceTabs?: WorkspaceTabsControllerState
+  rightStage?: RightStageState
+}): StandbyDraftCoordinate | null {
+  const { target } = input
+  const open: Extract<ResolvedTarget, { kind: 'agent' }> | null = (() => {
+    if (target.panel === 'primary') {
+      const key = `agent:${target.profileId}`
+      const tabs = input.workspaceTabs
+      if (tabs === undefined || !tabs.strip.tabs.some((tab) => tab.key === key)) return null
+      const resolved = resolveWorkspaceTabTarget(tabs, key)
+      return resolved?.kind === 'agent' ? resolved : null
     }
-  } catch {
-    return null
-  }
+    const frame = input.rightStage?.tabs.find((f) => f.kind === 'agent' && f.profileId === target.profileId)
+    return frame !== undefined && frame.kind === 'agent' ? frame : null
+  })()
+  if (open === null) return null
+  const current = coordinateOf(target.panel, open)
+  if (standbyDraftKey(current) === standbyDraftKey(target)) return null
+  const key = standbyDraftKey(current)
+  if (!isStandbyDraftDirty(key)) return null
+  const record = getStandbyDraft(key)
+  if (record.sending || record.conversationId !== undefined) return null
+  return current
 }
 
 /**
- * The unsent draft of the same agent in the same panel under another environment (node/cwd), if
- * any. A draft that is sending or anchored to a conversation being created settles on its own
- * (the tab swap during a send is an existing, tested flow) and is not reported.
+ * Human-readable environment of a standby page: the environment explicitly chosen on it (node and
+ * directory pickers), otherwise the coordinates it was opened with. `remote-box · /srv/app`,
+ * `/srv/app`, `remote-box`, or the default-environment label.
  */
-export function findStandbyDraftLeftBehind(target: StandbyDraftCoordinate): StandbyDraftCoordinate | null {
-  const toKey = standbyDraftKey(target)
-  for (const key of standbyDirtyDraftKeys()) {
-    const coord = parseStandbyDraftKey(key)
-    if (key === toKey || coord === null || coord.panel !== target.panel || coord.profileId !== target.profileId) continue
-    const record = getStandbyDraft(key)
-    if (record.sending || record.conversationId !== undefined) continue
-    return coord
-  }
-  return null
+export function describeStandbyEnvironment(coord: StandbyDraftCoordinate, draft: Pick<StandbyDraftState, 'envCustomized' | 'envNodeId' | 'envCwd'>, t: WebMessageTranslator): string {
+  const nodeId = draft.envCustomized ? draft.envNodeId || 'local' : coord.nodeId
+  const cwd = draft.envCustomized ? (draft.envCwd ?? '').trim() : coord.cwd
+  const parts = [nodeId !== undefined && nodeId !== 'local' ? nodeId : undefined, cwd].filter((part): part is string => part !== undefined && part !== '')
+  return parts.length > 0 ? parts.join(' · ') : t('conv.pane.newTopicDraftDefaultEnv')
 }
 
 const agentTargetOf = (coord: StandbyDraftCoordinate): ResolvedTarget =>
   ({ kind: 'agent', profileId: coord.profileId, ...(coord.nodeId !== undefined ? { nodeId: coord.nodeId } : {}), ...(coord.cwd !== undefined ? { cwd: coord.cwd } : {}) })
 
-/** `remote-box · /srv/app`, `/srv/app`, `remote-box`, or the default-environment label. */
-export function describeStandbyEnvironment(coord: StandbyDraftCoordinate, t: WebMessageTranslator): string {
-  const parts = [coord.nodeId !== undefined && coord.nodeId !== 'local' ? coord.nodeId : undefined, coord.cwd]
-    .filter((part): part is string => part !== undefined && part !== '')
-  return parts.length > 0 ? parts.join(' · ') : t('conv.pane.newTopicDraftDefaultEnv')
-}
-
 /** Navigate to a resolved new-topic target (standby page, or the profiles center when no agent qualifies). */
 export function openNewTopic(input: OpenNewTopicInput): void {
-  const { target, panel, openTarget, t, pushNotice } = input
+  const { target, panel, openTarget, t, pushNotice, workspaceTabs, rightStage } = input
   const opts = panel === 'split' ? { split: true } : undefined
   if (target.kind !== 'agent') { openTarget(target, opts); return }
-  const leftBehind = findStandbyDraftLeftBehind({ panel, profileId: target.profileId, nodeId: target.nodeId, cwd: target.cwd })
-  if (leftBehind !== null) {
-    const leftBehindTarget = agentTargetOf(leftBehind)
+  const displaced = findDisplacedStandbyDraft({ target: coordinateOf(panel, target), workspaceTabs, rightStage })
+  if (displaced !== null) {
     pushNotice?.({
       type: 'notification', level: 'warning',
-      title: t('conv.pane.newTopicDraftLeftTitle'),
-      body: t('conv.pane.newTopicDraftLeftBody', { profileId: target.profileId, environment: describeStandbyEnvironment(leftBehind, t) }),
+      title: t('conv.pane.newTopicDraftDisplacedTitle'),
+      body: t('conv.pane.newTopicDraftDisplacedBody', {
+        profileId: target.profileId,
+        environment: describeStandbyEnvironment(displaced, getStandbyDraft(standbyDraftKey(displaced)), t),
+      }),
       action: {
-        label: t('conv.pane.newTopicOpenLeftDraft'),
-        onAction: () => openNewTopic({ ...input, target: leftBehindTarget, panel: leftBehind.panel }),
+        label: t('conv.pane.newTopicOpenDisplacedDraft'),
+        onAction: () => openNewTopic({ ...input, target: agentTargetOf(displaced), panel: displaced.panel }),
       },
     })
   }
