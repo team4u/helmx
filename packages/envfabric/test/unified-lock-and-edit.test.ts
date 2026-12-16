@@ -154,13 +154,11 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     )
 
     // Normalization is diagnostic only: the smart-quote miss is reported with retryable real text, never written through.
-    let smartMiss: HelmxError | undefined
     await rejectsHelmx(
       () => fs.editText('notes/doc.md', [{ oldText: 'line1', newText: 'LINE1' }, { oldText: '"smart"', newText: '"plain"' }], { expectedSha256: initial.sha256 }),
       'edit_not_found', 400,
-      (e) => { smartMiss = e; return detailsOf(e)['editIndex'] === 1 && (detailsOf(e)['closestMatch'] as { normalizedMatch: boolean }).normalizedMatch === true },
+      (e) => detailsOf(e)['editIndex'] === 1 && (detailsOf(e)['closestMatch'] as { normalizedMatch: boolean }).normalizedMatch === true && e.message.includes('Retry with oldText copied exactly from the file'),
     )
-    assert.ok(smartMiss!.message.includes('Retry with oldText copied exactly from the file'))
     assert.equal((await fs.readText('notes/doc.md')).sha256, initial.sha256)
     const exactRes = await fs.editText('notes/doc.md', [{ oldText: 'line1', newText: 'LINE1' }, { oldText: '“smart”', newText: '"plain"' }], { expectedSha256: initial.sha256 })
     assert.equal(exactRes.changed, true); assert.equal(exactRes.totalReplacements, 2)
