@@ -46,7 +46,6 @@ export interface ToolCollectionSummary {
   readonly diffRemovedLines?: number
   readonly toolBreakdown: ReadonlyArray<ToolBreakdownEntry>
   readonly targetsPreview: string
-  readonly runningToolLabels: ReadonlyArray<string>
 }
 
 export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCollectionSummary {
@@ -54,7 +53,6 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
   const intervals: Array<readonly [number, number]> = []
   const breakdown = new Map<string, { count: number; errorCount: number; runningCount: number }>()
   const runTargets: string[] = [], settledTargets: string[] = [], seenTargets = new Set<string>()
-  const runningToolLabels: string[] = []
 
   for (const tool of tools) {
     const failed = isToolFailed(tool), running = tool.status === 'running'
@@ -78,7 +76,6 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
       if (checked.ok && checked.value.replaced) { hasDiff = true; diffAdd += checked.value.diff.addedLines; diffDel += checked.value.diff.removedLines }
     }
     const target = extractToolTargetLabel(tool)
-    if (running) runningToolLabels.push(target ? `${tool.toolName}: ${target}` : tool.toolName)
     if (target && !seenTargets.has(target)) {
       seenTargets.add(target)
       ;(running ? runTargets : settledTargets).push(target)
@@ -101,7 +98,6 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
     ...(hasDiff ? { diffAddedLines: diffAdd, diffRemovedLines: diffDel } : {}),
     toolBreakdown: Array.from(breakdown.entries(), ([toolName, c]) => ({ toolName, ...c })),
     targetsPreview: shown.length > 0 ? (hidden > 0 ? `${shown.join(', ')} (+${hidden})` : shown.join(', ')) : '',
-    runningToolLabels,
   }
 }
 
@@ -167,32 +163,35 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
 
 export interface StepGroupDescription {
   readonly title: string
-  readonly summaryText?: string
-  readonly hasOnlyThinking: boolean
+  readonly activityLabel?: string
   readonly stepSummary: StepGroupSummary
   readonly toolSummary: ToolCollectionSummary
 }
 
-const formatDigest = (b: ReadonlyArray<ToolBreakdownEntry>): string => b.map((e) => (e.count > 1 ? `${e.toolName} ×${e.count}` : e.toolName)).join(' · ')
+function describeRunningTool(tool: ToolTrace, t: WebMessageTranslator): string {
+  if (tool.toolName === 'bash') return t('conv.exec.runningCommand')
+  if (tool.toolName === 'read' || tool.toolName === 'edit' || tool.toolName === 'write') {
+    const target = extractToolTargetLabel(tool)
+    if (target) return t(`conv.exec.runningFile.${tool.toolName}`, { target })
+  }
+  return t('conv.exec.runningTool', { name: tool.toolName })
+}
 
 export function describeStepGroup(steps: ReadonlyArray<FoldableStep>, active: boolean, t: WebMessageTranslator): StepGroupDescription {
   const stepSummary = summarizeStepGroup(steps)
-  const toolSummary = summarizeToolCollection(steps.filter((s): s is Extract<FoldableStep, { kind: 'tool' }> => s.kind === 'tool').map((s) => s.tool))
-  const hasOnlyThinking = stepSummary.toolCount === 0
-  const title = t(hasOnlyThinking ? (active ? 'conv.thinking.stepsActive' : 'conv.thinking.steps') : (active ? 'conv.thinking.execActive' : 'conv.thinking.exec'), { count: steps.length })
-  let summaryText: string | undefined
-  if (!hasOnlyThinking) {
-    const digest = formatDigest(toolSummary.toolBreakdown)
-    if (active) {
-      if (toolSummary.runningCount === 1 && toolSummary.runningToolLabels[0]) summaryText = toolSummary.runningToolLabels[0]
-      else if (toolSummary.runningCount > 1) summaryText = toolSummary.toolBreakdown.filter((b) => b.runningCount > 0).map((b) => (b.runningCount > 1 ? `${b.toolName} ×${b.runningCount}` : b.toolName)).join(' · ')
-      else summaryText = toolSummary.targetsPreview ? `${digest} (${toolSummary.targetsPreview})` : digest
-    } else {
-      // 已结算分组摘要保持中性工具清单，不点名失败工具、不带错误计数。
-      summaryText = toolSummary.toolBreakdown.length === 1 && toolSummary.targetsPreview ? `${digest} · ${toolSummary.targetsPreview}` : digest
+  const tools = steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : [])
+  const toolSummary = summarizeToolCollection(tools)
+  const title = t(tools.length === 0 ? 'conv.thinking.steps' : 'conv.thinking.exec', { count: steps.length })
+  let activityLabel: string | undefined
+  if (active) {
+    if (toolSummary.runningCount > 1) activityLabel = t('conv.exec.runningActions', { count: toolSummary.runningCount })
+    else {
+      const runningTool = tools.find((tool) => tool.status === 'running')
+      if (runningTool) activityLabel = describeRunningTool(runningTool, t)
+      else if (steps.some((step) => step.kind === 'thinking' && step.thinking.active)) activityLabel = t('conv.thinking.activeLabel')
     }
   }
-  return { title, ...(summaryText ? { summaryText } : {}), hasOnlyThinking, stepSummary, toolSummary }
+  return { title, activityLabel, stepSummary, toolSummary }
 }
 
 export interface TurnTouchedFilesAggregate {

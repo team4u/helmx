@@ -43,13 +43,14 @@ test('HumanMessage 胶囊 Markdown 渲染、ThinkingRow 展开/折叠/active 与
   assert.ok(/aria-label="Generating"/.test(waiting) && /spin-slow/.test(waiting) && !/正在等待响应…/.test(waiting))
 })
 
-test('会话时间线思考生命周期（思考中展开 -> 出正文自动折叠 -> 结算折叠）与 StepGroup 耗时契约', () => {
+test('会话时间线思考生命周期（思考中折叠预览 -> 出正文收起预览 -> 结算折叠）与 StepGroup 耗时契约', () => {
   const working = mkConv({ thinkingLevel: 'medium', status: 'working' })
-  const thinking = renderTimeline(working, [], { conversationId: 1, text: '', thinking: '正在Deep thinking方案…', tools: [], updatedAt: 1 })
-  assert.ok(/Thinking…/.test(thinking) && /thinking-expanded-body/.test(thinking) && /正在Deep thinking方案…/.test(thinking) && !/思考与执行过程/.test(thinking))
+  const thinking = renderTimeline(working, [], { conversationId: 1, text: '', thinking: '正在 **Deep thinking** 方案…', tools: [], updatedAt: 1 })
+  assert.ok(/Thinking…/.test(thinking) && /aria-expanded="false"/.test(thinking) && !/thinking-expanded-body/.test(thinking))
+  assert.match(thinking, /trace-live-thought[^>]*><p[^>]*>正在 Deep thinking 方案…<\/p>/)
 
-  const streaming = renderTimeline(working, [], { conversationId: 1, text: '这是最终生成的回复内容', thinking: '正在Deep thinking方案…', tools: [], updatedAt: 2 })
-  assert.ok(/Thinking/.test(streaming) && /这是最终生成的回复内容/.test(streaming) && !/thinking-expanded-body|Thinking…/.test(streaming))
+  const streaming = renderTimeline(working, [], { conversationId: 1, text: '这是最终生成的回复内容', thinking: '正在 **Deep thinking** 方案…', tools: [], updatedAt: 2 })
+  assert.ok(/Thinking/.test(streaming) && /这是最终生成的回复内容/.test(streaming) && !/thinking-expanded-body|trace-live-thought|Thinking…/.test(streaming))
 
   const settled = renderTimeline(mkConv({ status: 'idle' }), [{
     id: '100', kind: 'pi.assistant', createdAt: 1000,

@@ -119,28 +119,27 @@ test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched f
   // describeStepGroup
   const t0 = 1_700_000_000_000
   const openEnded = describeStepGroup([{ kind: 'thinking', thinking: { key: 'th', text: 'Plan' } }, { kind: 'tool', tool: trace({ key: 't1', toolName: 'bash', status: 'running', input: { command: 'rg foo' } }) }], true, enT)
-  assert.ok(!openEnded.toolSummary.isParallel && openEnded.summaryText === 'bash: rg foo')
+  assert.ok(!openEnded.toolSummary.isParallel && openEnded.activityLabel === 'Running command')
 
   const fixedBatch = describeStepGroup([
     { kind: 'tool', tool: trace({ key: 't1', startedAt: t0, durationMs: 50, endedAt: t0 + 50, input: { path: 'a.ts' } }) },
     { kind: 'tool', tool: trace({ key: 't2', startedAt: t0, durationMs: 60, endedAt: t0 + 60, input: { path: 'b.ts' } }) },
     { kind: 'tool', tool: trace({ key: 't3', status: 'running', startedAt: t0, input: { path: 'c.ts' } }) },
   ], true, enT)
-  assert.ok(fixedBatch.toolSummary.isParallel && fixedBatch.summaryText === 'read: c.ts')
+  assert.ok(fixedBatch.toolSummary.isParallel && fixedBatch.activityLabel === 'Reading c.ts')
 
   const multiRun = describeStepGroup([
     { kind: 'tool', tool: trace({ key: 't1', status: 'running', startedAt: t0, input: { path: 'a.ts' } }) },
     { kind: 'tool', tool: trace({ key: 't2', status: 'running', startedAt: t0, input: { path: 'b.ts' } }) },
     { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running', startedAt: t0, input: { command: 'ls' } }) },
   ], true, enT)
-  assert.ok(multiRun.toolSummary.isParallel && multiRun.summaryText === 'read ×2 · bash')
+  assert.ok(multiRun.toolSummary.isParallel && multiRun.activityLabel === 'Actions running: 3')
 
   const settledErr = describeStepGroup([
     { kind: 'tool', tool: trace({ key: 't1', durationMs: 10 }) },
     { kind: 'tool', tool: trace({ key: 't2', toolName: 'bash', status: 'error', isError: true, durationMs: 20 }) },
   ], false, enT)
-  // 失败不向上传播：摘要只是中性工具清单，不点名失败工具、不带错误计数
-  assert.equal(settledErr.summaryText, 'read · bash')
+  assert.equal(settledErr.activityLabel, undefined)
   const mixedTargets = summarizeToolCollection([
     trace({ key: 'm1', input: { path: 'src/a.ts' } }),
     trace({ key: 'm2', toolName: 'bash', status: 'error', isError: true, input: { command: 'pnpm test' } }),
@@ -148,11 +147,6 @@ test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched f
     trace({ key: 'm4', input: { path: 'src/c.ts' }, status: 'running' }),
   ])
   assert.ok(mixedTargets.errorCount === 1 && mixedTargets.targetsPreview === 'src/c.ts, src/a.ts, pnpm test (+1)' && !('failedToolNames' in mixedTargets))
-  const sameToolErr = describeStepGroup([
-    { kind: 'tool', tool: trace({ key: 's1', input: { path: 'src/a.ts' } }) },
-    { kind: 'tool', tool: trace({ key: 's2', status: 'error', isError: true, input: { path: 'src/b.ts' } }) },
-  ], false, enT)
-  assert.equal(sameToolErr.summaryText, 'read ×2 · src/a.ts, src/b.ts')
 
   // summarizeTurnTouchedFiles & summarizeTurnExecution
   const files: TurnTouchedFile[] = [

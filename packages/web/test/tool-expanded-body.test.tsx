@@ -457,7 +457,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     const btn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
     const root = btn.closest<HTMLElement>('.helmx-timeline-row')!
     assert.deepEqual([btn.getAttribute('aria-expanded'), root.hasAttribute('data-error'), root.querySelector('.helmx-timeline-row-icon') !== null, ariaNameParts(btn), btn.querySelector('.helmx-timeline-row-status'), btn.querySelector('.helmx-timeline-row-trailing')?.textContent], [
-      'false', false, false, ['Thinking and execution (3 steps)', 'read · bash', '1.5s'], null, '1.5s',
+      'false', false, false, ['Thinking and steps · 3', '1.5s'], null, '1.5s',
     ])
     assert.doesNotMatch(btn.textContent ?? '', /Model|Tools|failed|失败/)
 
@@ -516,6 +516,8 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
   ]
   await withMountedRoot(stepGroupUi(activeSteps, true), async ({ host, rerender }) => {
     const btn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
+    assert.equal(btn.getAttribute('aria-expanded'), 'false')
+    await actClick(btn)
     assert.equal(btn.getAttribute('aria-expanded'), 'true')
     assert.ok(btn.querySelector('.helmx-timeline-row-trailing') === null && btn.querySelector('.helmx-timeline-row-status') === null)
     await actClick(btn)
@@ -550,7 +552,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', durationMs: 100, input: { command: 'pnpm test' } }) },
   ], false), async ({ host }) => {
     const rootBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
-    assert.match(rootBtn.textContent ?? '', /read ×3 · bash/)
+    assert.match(rootBtn.textContent ?? '', /Thinking and steps · 5/)
     await actClick(rootBtn)
     const rep = host.querySelector<HTMLElement>('.trace-repeat-run')!
     const repBtn = rep.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
@@ -596,6 +598,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     { kind: 'tool', tool: trace({ key: 'b-1', toolName: 'bash', status: 'done', durationMs: 20, input: { command: 'cmd 1' } }) },
     { kind: 'tool', tool: trace({ key: 'b-2', toolName: 'bash', status: 'running', input: { command: 'cmd 2' } }) },
   ], true), async ({ host, rerender }) => {
+    await actClick(host.querySelector(SUMMARY_BTN_SEL))
     const repBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
     assert.ok(repBtn.querySelector('.helmx-timeline-row-status .badge') === null && !/1\/2/.test(repBtn.textContent ?? ''))
     await actClick(repBtn)
@@ -629,8 +632,8 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
   ], true), async ({ host, rerender }) => {
     const outer = () => host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
     const inner = () => host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
+    await actClick(outer())
     assert.deepEqual([outer().getAttribute('aria-expanded'), inner().getAttribute('aria-expanded'), rowcount(host)], ['true', 'true', 2])
-    // 外层保持默认，只手动收起内层
     await actClick(inner())
     assert.equal(inner().getAttribute('aria-expanded'), 'false')
 
@@ -639,12 +642,14 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
       { kind: 'tool', tool: trace({ key: 'n-1', toolName: 'bash', status: 'done', durationMs: 20, input: { command: 'cmd 1' } }) },
       { kind: 'tool', tool: trace({ key: 'n-2', toolName: 'bash', status: 'done', durationMs: 30, input: { command: 'cmd 2' } }) },
     ]
-    // 全部结算：外层按默认收起并卸载子组（IO 懒加载）
+    await actClick(outer())
     await rerender(stepGroupUi(settled, false))
     assert.ok(outer().getAttribute('aria-expanded') === 'false' && host.querySelector('.trace-repeat-run') === null)
 
-    // 同组再次活动：外层默认打开并重新挂载子组（子组默认值是运行中=打开），人工收起必须沿用；用户点击才重开
+    // 同组再次活动，重新挂载子组时沿用之前的手动收起。
     await rerender(stepGroupUi([...settled, { kind: 'tool', tool: trace({ key: 'n-3', toolName: 'bash', status: 'running', input: { command: 'cmd 3' } }) }], true))
+    assert.equal(outer().getAttribute('aria-expanded'), 'false')
+    await actClick(outer())
     assert.deepEqual([outer().getAttribute('aria-expanded'), inner().getAttribute('aria-expanded'), host.querySelector('.trace-repeat-run .trace-group-steps')], ['true', 'false', null])
     await actClick(inner())
     assert.equal(rowcount(host), 3)
@@ -953,11 +958,11 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       assert.doesNotMatch(bh.textContent ?? '', /Parallel|failed|失败/)
 
       assert.doesNotMatch(host.textContent ?? '', /super-secret-token|sk-abc/)
-      assert.match(host.textContent ?? '', /endpoint=\/hooks\/build/)
       const errGroupBtn = host.querySelector<HTMLButtonElement>('.trace-group:not(.trace-subtask-batch) > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')!
       assert.equal(errGroupBtn.getAttribute('aria-expanded'), 'false')
       await actClick(errGroupBtn)
       const errChildBtn = host.querySelector<HTMLButtonElement>('.trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
+      assert.match(errChildBtn.textContent ?? '', /endpoint=\/hooks\/build/)
       await actClick(errChildBtn)
       const rawToggles = [...host.querySelectorAll<HTMLButtonElement>('button.btn-inline')].filter((b) => b.textContent?.includes('Raw data'))
       assert.ok(rawToggles.length >= 1 && rawToggles.every((t) => t.getAttribute('aria-expanded') === 'false'))
