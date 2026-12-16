@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { assignRef } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuPortal, DropdownMenuTrigger, type DropdownMenuContentProps } from './DropdownMenu.js'
+import { useFloatingPortalContainer } from './floating-portal-container.js'
 import type { ContextMenuPoint } from './context-menu-model.js'
 import { findFallbackFocusTarget, getOpenOverlayCount, isElementVisiblyFocusable } from './primitive-helpers.js'
 
@@ -59,6 +60,7 @@ function MountedPointDropdownMenu({
   forwardedRef: React.ForwardedRef<React.ComponentRef<typeof DropdownMenuContent>>
 }) {
   const contentRef = React.useRef<HTMLDivElement | null>(null)
+  const portalContainer = useFloatingPortalContainer(container)
   const openOverlayCountAtMountRef = React.useRef(getOpenOverlayCount())
   const initialTarget = resolveTarget(returnFocusRef, returnFocusTarget)
   const focusSnapshotRef = React.useRef({
@@ -124,7 +126,7 @@ function MountedPointDropdownMenu({
       />
     </DropdownMenuTrigger>
   )
-  const portalHost = portalled && !inline && typeof window !== 'undefined' && typeof document !== 'undefined' ? (container ?? document.body) : null
+  const portalHost = portalled && !inline && typeof window !== 'undefined' && typeof document !== 'undefined' ? (portalContainer ?? document.body) : null
   const contentNode = (
     <DropdownMenuContent
       ref={(node) => {

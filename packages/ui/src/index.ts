@@ -123,6 +123,7 @@ export {
 
 export { KeepAliveBoundary, type KeepAliveBoundaryProps } from './primitives/KeepAliveBoundary.js'
 export { useKeepAliveBoundary, useKeepAliveCleanup, type KeepAliveBoundaryHandle } from './primitives/keep-alive-context.js'
+export { FloatingPortalContainerHost, type FloatingPortalContainerHostProps } from './primitives/FloatingPortalContainerHost.js'
 export { ViewBoundary, EmptyState, LoadingState, type ViewBoundaryProps, type EmptyStateProps, type LoadingStateProps } from './primitives/FeedbackPrimitives.js'
 export { StatusLight, type StatusLightProps, type StatusLightSize } from './primitives/StatusLight.js'
 export {

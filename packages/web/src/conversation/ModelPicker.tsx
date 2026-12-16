@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useIsomorphicLayoutEffect, useKeepAliveBoundary } from '@helmx/ui'
 import { MODEL_TIER_PREFIX, parseModelTierRef, type ConversationSummary } from '@helmx/protocol/browser'
 import {
   ModelPickerControl,
@@ -28,7 +29,13 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
   const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const { copy, onNotice, onOpenModelsCenter } = useModelPickerControlAdapter(conversation.id, isSplit)
+  const [open, setOpen] = useState(false)
   const [pending, setPending] = useState(false)
+  const boundary = useKeepAliveBoundary()
+  useIsomorphicLayoutEffect(() => () => {
+    // A hidden conversation keeps component state while Escape may only clear the model search.
+    if (boundary?.isHidden()) setOpen(false)
+  }, [boundary])
 
   const isRuntimeOverrideActive = conversation.runtimeModelOverride === true
   const persistedOverride = nonBlank(conversation.modelOverride)
@@ -102,6 +109,8 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
 
   return (
     <ModelPickerControl
+      open={open}
+      onOpenChange={setOpen}
       effectiveModel={displayEffectiveModel}
       effectiveTierRef={tierRef}
       activeThinkingLevel={conversation.thinkingLevel}

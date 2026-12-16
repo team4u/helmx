@@ -2,6 +2,7 @@ import * as React from 'react'
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu'
 import { HelmxIcon } from '../icons.js'
 import { useOverlayChildStyle } from './primitive-helpers.js'
+import { useFloatingPortalContainer } from './floating-portal-container.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
@@ -11,7 +12,8 @@ export interface DropdownMenuPortalProps extends DropdownMenuPrimitive.DropdownM
 }
 
 export function DropdownMenuPortal({ children, container, inline = false }: DropdownMenuPortalProps) {
-  return inline || typeof window === 'undefined' ? <>{children}</> : <DropdownMenuPrimitive.Portal container={container}>{children}</DropdownMenuPrimitive.Portal>
+  const target = useFloatingPortalContainer(container)
+  return inline || typeof window === 'undefined' ? <>{children}</> : <DropdownMenuPrimitive.Portal container={target}>{children}</DropdownMenuPrimitive.Portal>
 }
 
 export function DropdownMenuRoot({ modal = false, ...props }: DropdownMenuPrimitive.DropdownMenuProps) {

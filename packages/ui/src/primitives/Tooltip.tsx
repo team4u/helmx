@@ -1,6 +1,7 @@
 import * as React from 'react'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { useOverlayChildStyle } from './primitive-helpers.js'
+import { useFloatingPortalContainer } from './floating-portal-container.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 
@@ -51,7 +52,8 @@ export interface TooltipPortalProps extends TooltipPrimitive.TooltipPortalProps 
 }
 
 export function TooltipPortal({ children, container, inline = false }: TooltipPortalProps) {
-  return inline || typeof window === 'undefined' ? <>{children}</> : <TooltipPrimitive.Portal container={container}>{children}</TooltipPrimitive.Portal>
+  const target = useFloatingPortalContainer(container)
+  return inline || typeof window === 'undefined' ? <>{children}</> : <TooltipPrimitive.Portal container={target}>{children}</TooltipPrimitive.Portal>
 }
 
 export interface TooltipContentProps extends React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Content> {}

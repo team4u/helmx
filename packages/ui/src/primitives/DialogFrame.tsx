@@ -9,6 +9,7 @@ type InteractOutsideEvent = Parameters<NonNullable<InteractOutsideHandler>>[0]
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { useUiScopeId } from '../ui-scope-context.js'
+import { FloatingPortalContainerContext } from './floating-portal-container.js'
 import {
   isImeComposingEvent,
   OverlayLayerContext,
@@ -99,7 +100,12 @@ export function DialogFramePortal({
 }): ReactNode {
   const contextInline = React.useContext(DialogInlineContext)
   if (inline || contextInline || typeof window === 'undefined') return <>{children}</>
-  return <Portal {...restProps}>{children}</Portal>
+  // A portalled dialog opens a new overlay surface. Its layers must escape the parent host.
+  return (
+    <FloatingPortalContainerContext.Provider value={null}>
+      <Portal {...restProps}>{children}</Portal>
+    </FloatingPortalContainerContext.Provider>
+  )
 }
 
 export const DialogFrameOverlay = React.forwardRef<

@@ -3,7 +3,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncE
 import { createPortal } from 'react-dom'
 import {
   Badge, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
-  FloatingLayerRegistryContext, HelmxIcon, IconButton, KeepAliveBoundary, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
+  FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
   useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection,
 } from '@helmx/ui'
@@ -692,12 +692,16 @@ export function RightStageShell({
 
   if (!hasLiveRightTabs && !rememberedDrafts.length && (!inline || !convWindows.length)) return null
 
+  // The persistent stage portal has its own React ancestry. Put its floating layers in the
+  // overlay's DOM for hit testing and focus, and use the default body portal in the inline pane.
   const stageContent = (
-    <div className="right-stage-stage-content">
-      <FloatingLayerRegistryContext.Provider value={floatingLayerRegistry}>
-        <ScreenTopbarNavigationContext.Provider value={navigationValue ?? EMPTY_TOPBAR_NAVIGATION}>{stageInner}</ScreenTopbarNavigationContext.Provider>
-      </FloatingLayerRegistryContext.Provider>
-    </div>
+    <FloatingPortalContainerHost active={!inline}>
+      <div className="right-stage-stage-content">
+        <FloatingLayerRegistryContext.Provider value={floatingLayerRegistry}>
+          <ScreenTopbarNavigationContext.Provider value={navigationValue ?? EMPTY_TOPBAR_NAVIGATION}>{stageInner}</ScreenTopbarNavigationContext.Provider>
+        </FloatingLayerRegistryContext.Provider>
+      </div>
+    </FloatingPortalContainerHost>
   )
 
   if (stageHostRef.current === null) return null

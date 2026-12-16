@@ -5,7 +5,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
-import { actClick, actKey, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, waitForCondition } from './helpers/dom-harness.js'
 import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   doAndSettle, mockViewportWidth, mount, mountReal, navHash, observed, originalMatchMedia,
@@ -118,6 +118,38 @@ describe('conversation-right-stage-nav', () => {
     assert.deepEqual([storeHandle!.rightOpen, storeHandle!.rightCollapsed, observed?.rightStage.tabs], [true, false, [wbArt, conv11]])
     await doAndSettle(() => storeHandle!.openTarget({ kind: 'conversation', conversationId: 999 }, { history: 'push' }))
     assert.deepEqual([storeHandle!.rightOpen, storeHandle!.rightCollapsed, observed?.rightStage.tabs], [false, true, [{ kind: 'conversation', conversationId: 1 }]])
+  })
+
+  test('窄屏工作台的标题和模型浮层在覆盖层内交互，收起时随工作台关闭', async () => {
+    mockViewportWidth(false)
+    await mountReal('#/c/1?right=c/11')
+    await waitForCondition(() => q('.right-stage-overlay-dialog .composer-model-button') !== null)
+    const dialog = q('.right-stage-overlay-dialog')!
+    const title = q('.pane-title-btn', dialog)!
+    const model = q('.composer-model-button', dialog)!
+
+    await actClick(title)
+    await waitForCondition(() => q('.pane-title-popover', dialog) !== null)
+    assert.match(q('.pane-title-popover', dialog)!.textContent ?? '', /会话 11/)
+    await actKey(title, 'Escape')
+    await waitForCondition(() => q('.pane-title-popover') === null)
+    assert.ok(q('.right-stage-overlay-dialog') === dialog)
+
+    await actClick(model)
+    await waitForCondition(() => q('.composer-model-popover', dialog) !== null)
+    const search = q<HTMLInputElement>('.composer-model-search-input input', dialog)!
+    assert.ok(search !== null)
+    await act(async () => search.focus())
+    assert.ok(document.activeElement === search)
+    await actType(search, 'model')
+
+    await actClick(q('.right-stage-back-btn', dialog)!)
+    await waitForCondition(() => q('.right-stage-overlay-dialog') === null)
+    const parked = q('.composer-model-popover')
+    assert.ok(parked === null || parked.closest('.right-stage-shell[hidden]') !== null)
+    await actClick(q('.helmx-primary-pane .conv-workbench-btn')!)
+    await waitForCondition(() => q('.right-stage-overlay-dialog .composer-model-button') !== null)
+    assert.ok(q('.composer-model-popover') === null)
   })
 
   test('顶层预览弹窗正交 z-index 与右舞台 aria-label 标题回退', async () => {

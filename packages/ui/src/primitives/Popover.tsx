@@ -2,6 +2,7 @@ import * as React from 'react'
 import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { HelmxIcon } from '../icons.js'
 import { useOverlayChildStyle } from './primitive-helpers.js'
+import { useFloatingPortalContainer } from './floating-portal-container.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
@@ -9,9 +10,10 @@ import { hasRenderable } from '../has-renderable.js'
 export interface PopoverPortalProps extends PopoverPrimitive.PopoverPortalProps {}
 
 export function PopoverPortal({ children, container, forceMount }: PopoverPortalProps) {
+  const target = useFloatingPortalContainer(container)
   return typeof window === 'undefined'
     ? <>{children}</>
-    : <PopoverPrimitive.Portal container={container} forceMount={forceMount}>{children}</PopoverPrimitive.Portal>
+    : <PopoverPrimitive.Portal container={target} forceMount={forceMount}>{children}</PopoverPrimitive.Portal>
 }
 
 export function PopoverRoot(props: PopoverPrimitive.PopoverProps) {

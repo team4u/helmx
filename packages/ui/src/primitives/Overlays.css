@@ -5,6 +5,9 @@
 }
 
 [data-radix-popper-content-wrapper] { z-index: var(--z-popover); }
+/* Zero-size sibling node that scoped floating layers portal into (see FloatingPortalContainerHost):
+   position: fixed wrappers ignore its box, so it never takes layout space inside its flex host. */
+.helmx-floating-portal-container { flex: 0 0 auto; width: 0; height: 0; min-width: 0; min-height: 0; }
 
 .helmx-popover-content,
 .helmx-dropdown-content {

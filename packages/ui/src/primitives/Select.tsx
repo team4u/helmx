@@ -14,6 +14,7 @@ import {
   type SelectChangeEvent,
   type SelectOption,
 } from './primitive-helpers.js'
+import { useFloatingPortalContainer } from './floating-portal-container.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 
@@ -63,9 +64,10 @@ export function SelectPortal({
   children,
   container,
 }: RadixSelect.SelectPortalProps & { inline?: boolean }) {
+  const target = useFloatingPortalContainer(container)
   if (inline || typeof window === 'undefined') return <>{children}</>
   return (
-    <RadixSelect.Portal container={container ?? (typeof document !== 'undefined' ? document.body : undefined)}>
+    <RadixSelect.Portal container={target ?? (typeof document !== 'undefined' ? document.body : undefined)}>
       {children}
     </RadixSelect.Portal>
   )
