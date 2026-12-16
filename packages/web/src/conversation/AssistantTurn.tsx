@@ -1,7 +1,7 @@
 import { memo, useContext, useMemo, useRef, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
+  Badge, Button, CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PaneToolbar, PopoverContent, PopoverRoot, PopoverTrigger,
   useContextMenuTrigger, type CopyOption,
 } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
@@ -90,6 +90,8 @@ function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: read
   const agg = summarizeTurnTouchedFiles(files)
   const activeFile = activeKey ? files.find((f) => `${f.conversationId}:${f.path}` === activeKey && f.edits?.length) : undefined
   const activeOpening = Boolean(activeFile && openingKey === workspaceFileRequestKey({ conversationId: activeFile.conversationId, path: activeFile.path }))
+  const viewChangesLabel = t('conv.turn.viewInChanges')
+  const openFileLabel = t('conv.turn.openFullFile')
 
   const openTouched = (file: TurnTouchedFile) => {
     if (file.artifactId) openArtifactPreview({ artifactId: file.artifactId, conversationId: file.conversationId })
@@ -108,7 +110,7 @@ function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: read
         ) : null}
         {changesTabId && turnEntryId ? (
           <Button variant="inline" size="xs" icon="git-compare" onClick={() => openRightWorkbench({ tab: changesTabId, conversationId, params: { scope: 'turn', turnEntryId } })}>
-            {t('conv.turn.viewInChanges')}
+            {viewChangesLabel}
           </Button>
         ) : null}
       </div>
@@ -151,23 +153,33 @@ function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: read
       </div>
       {activeFile?.edits ? (
         <div className="turn-touched-diff-panel" role="region" aria-label={t('conv.turn.diffPreviewAria', { path: activeFile.path })}>
-          <div className="turn-touched-diff-head">
-            <div className="turn-touched-diff-title">
-              <HelmxIcon name="file-diff" size={12} aria-hidden="true" />
-              <span className="turn-touched-diff-path mono" title={activeFile.path}>{activeFile.path}</span>
-              {activeFile.outsideCwd ? <Badge tone="warn">{t('conv.workspaceFile.outsideCwdBadge')}</Badge> : null}
-              {activeFile.edits.length > 1 ? <Badge tone="neutral" className="tabular-nums">{t('conv.turn.editStepsCount', { count: activeFile.edits.length })}</Badge> : null}
-            </div>
-            <div className="turn-touched-diff-actions">
-              {changesTabId ? (
-                <Button variant="ghost" size="xs" icon="git-compare" onClick={() => openRightWorkbench({ tab: changesTabId, conversationId: activeFile.conversationId, params: { scope: 'turn', ...(turnEntryId ? { turnEntryId } : {}), file: activeFile.path } })}>
-                  {t('conv.turn.viewInChanges')}
+          <PaneToolbar
+            density="compact"
+            label={t('conv.turn.diffPreviewAria', { path: activeFile.path })}
+            meta={(
+              <>
+                <span className="helmx-pane-toolbar-title turn-touched-diff-path mono" dir="rtl" title={activeFile.path}><bdi dir="ltr">{activeFile.path}</bdi></span>
+                {activeFile.outsideCwd ? <Badge tone="warn">{t('conv.workspaceFile.outsideCwdBadge')}</Badge> : null}
+                {activeFile.edits.length > 1 ? <Badge tone="neutral">{t('conv.turn.editStepsCount', { count: activeFile.edits.length })}</Badge> : null}
+              </>
+            )}
+            actions={(
+              <>
+                {changesTabId ? (
+                  <Button
+                    variant="ghost" size="sm" icon="git-compare" aria-label={viewChangesLabel} title={viewChangesLabel}
+                    onClick={() => openRightWorkbench({ tab: changesTabId, conversationId: activeFile.conversationId, params: { scope: 'turn', ...(turnEntryId ? { turnEntryId } : {}), file: activeFile.path } })}
+                  >
+                    <span className="pane-action-label">{viewChangesLabel}</span>
+                  </Button>
+                ) : null}
+                <Button variant="secondary" size="sm" icon="external-link" pending={activeOpening} aria-label={openFileLabel} title={openFileLabel} onClick={() => openTouched(activeFile)}>
+                  <span className="pane-action-label">{openFileLabel}</span>
                 </Button>
-              ) : null}
-              <Button variant="secondary" size="xs" icon="external-link" pending={activeOpening} onClick={() => openTouched(activeFile)}>{t('conv.turn.openFullFile')}</Button>
-              <IconButton variant="ghost" size="xs" icon="x" label={t('common.close')} onClick={() => setActiveKey(null)} />
-            </div>
-          </div>
+                <IconButton variant="ghost" size="sm" icon="x" label={t('common.close')} onClick={() => setActiveKey(null)} />
+              </>
+            )}
+          />
           <div className="turn-touched-diff-body">
             {activeFile.edits.length === 1 ? (
               <AppliedDiffView diff={activeFile.edits[0]!.diff} />

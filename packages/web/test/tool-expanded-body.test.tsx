@@ -917,6 +917,11 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
       assert.match(touched.textContent ?? '', /\+1/)
       await actClick(buttonByText(host, /^View changes$/))
       assert.deepEqual(workbenchCalls[0], { tab: 'plugin:builtin:changes/changes', conversationId: 9, params: { scope: 'turn', turnEntryId: '901' } })
+
+      await actClick(host.querySelector('.turn-touched-file-chip'))
+      const previewToolbar = host.querySelector('.turn-touched-diff-panel [role="toolbar"]')!
+      await actClick(previewToolbar.querySelector('button[aria-label="View changes"]'))
+      assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 9, params: { scope: 'turn', turnEntryId: '901', file: '/abs/x.ts' } })
     })
 
     // Decoy changes panel without capability must not expose View changes
