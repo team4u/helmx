@@ -11,8 +11,8 @@ import { setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   MODIFIED_OVERVIEW_MS, SAMPLE_INDEX, SAMPLE_NOTES, actClick, actKey, actType, buttonByText,
   clickAndSettle, clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
-  createNotesMemoryActions, dispatchNotesCommand, findCardMain, findSidebarFile, findTabTrigger, makeNoteFixture,
-  makePngResponse, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
+  createNotesMemoryActions, dispatchNotesCommand, e, findCardMain, findSidebarFile, findTabTrigger, makeNoteFixture,
+  expandSidebarDir, makePngResponse, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
   setupNotesTestSuite, waitForCondition, waitForProseMirror, withBlobUrlMock, withMockClipboard,
   withNotesMounted,
 } from './helpers/notes-client-harness.js'
@@ -69,10 +69,13 @@ describe('notes-client-multidoc', () => {
     })
     mem.noteStore['topics/overview.md'] = { ...mem.noteStore['topics/overview.md']!, content: rich, ...noteLineMeta(rich) }
 
-    await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+    await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && (stageHost.textContent ?? '').includes('Vault Overview'))
       assert.deepEqual(harness.logs.tabMetaUpdates.at(-1), { title: 'Vault Overview', icon: 'file-text', tooltip: 'topics/overview.md', dirty: false })
       assert.ok(topbarActionsSlot.querySelectorAll('button').length <= 3 && topbarActionsSlot.querySelector('button[aria-label="Document outline"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Copy full note"]') === null)
+      // Main-stage document tabs keep the host frame title; only split frames hand the title area over.
+      assert.equal(harness.logs.titleClaims.filter((c) => c.claimed).length, 0)
+      assert.equal(headerTitleSlot!.childElementCount, 0)
       const editBtn = buttonByText(topbarActionsSlot, 'Edit')
       const moreBtn = topbarActionsSlot.querySelector<HTMLButtonElement>('button[aria-label="Note actions"]')!
 
@@ -166,8 +169,10 @@ describe('notes-client-multidoc', () => {
       await setWysiwygBody(stageHost, '# Vault Overview\n\nFlushed when hidden.'); await setActive(false)
       await waitForCondition(() => harness.logs.actions.some((a) => a.actionId === 'save'))
     })
-    await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, { path: 'topics/overview.md' }, ({ stageHost }) => {
-      assert.ok(stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.screen-header .notes-folders-popover-trigger') !== null && stageHost.querySelector('.notes-doc-list-btn') !== null)
+    await withNotesMounted({ locale: 'en', isSplit: true, hostedSidebar: false, onAction: mem.onAction }, { path: 'topics/overview.md' }, ({ stageHost, headerTitleSlot }) => {
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null)
+      // Un-hosted fallback (no host title slot): the leading navigation stays inside the screen's own header.
+      assert.ok(stageHost.querySelector('.screen-header .notes-folders-popover-trigger') !== null && stageHost.querySelector('.notes-doc-list-btn') !== null)
     })
   })
 
@@ -175,23 +180,59 @@ describe('notes-client-multidoc', () => {
     const mem = createNotesMemoryActions()
     const outlineBody = '# Vault Overview\n\n## Details\n\nSee the spec.\n\n## More\n\nBody.'
     mem.noteStore['topics/overview.md'] = { ...mem.noteStore['topics/overview.md']!, content: outlineBody, ...noteLineMeta(outlineBody) }
-    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
       await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null && stageHost.querySelector('h1.notes-doc-title') !== null)
       assert.ok(harness.logs.tabMetaUpdates.some((m) => m.title === 'Vault Overview' && m.icon === 'file-text' && m.tooltip === 'topics/overview.md'))
       assert.ok(topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Note actions"]') !== null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Refresh"]') === null && topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') === null && topbarActionsSlot.querySelector('button[aria-label="New Note"]') === null)
-      assert.ok(topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') !== null && topbarActionsSlot.querySelector('button[aria-label="Note actions"]') !== null)
-      assert.ok(stageHost.querySelector('.notes-tabstrip') === null && topbarActionsSlot.querySelector('.notes-folders-popover-trigger') !== null && topbarActionsSlot.querySelector('.notes-doc-list-btn') !== null)
+      // The frame topbar no longer repeats the note title (tab label + body H1 already name it):
+      // the screen claims the host title area for its leading navigation and the host drops the frame icon.
+      assert.deepEqual(harness.logs.titleClaims.at(-1), { claimed: true, hideIcon: true })
+      assert.ok(headerTitleSlot!.querySelector('.pane-header-leading') !== null && headerTitleSlot!.querySelector('.notes-doc-list-btn') !== null && headerTitleSlot!.querySelector('.notes-folders-popover-trigger') !== null)
+      assert.ok(topbarActionsSlot.querySelector('.notes-folders-popover-trigger') === null && topbarActionsSlot.querySelector('.notes-doc-list-btn') === null)
+      assert.ok(stageHost.querySelector('.notes-tabstrip') === null)
 
-      await actClick(topbarActionsSlot.querySelector('.notes-doc-list-btn')); await settle()
+      await actClick(headerTitleSlot!.querySelector('.notes-doc-list-btn')); await settle()
       assert.ok(harness.logs.splitScreens.some((target) => target.includes('screen:builtin:notes/library') && !target.includes('path=')))
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') !== null)
     })
-    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, topbarActionsSlot }) => {
+    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, topbarActionsSlot, headerTitleSlot, harness }) => {
       await waitForCondition(() => topbarActionsSlot.querySelector('button[aria-label="Refresh"]') !== null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Open Notes Assistant"]') !== null && buttonByText(topbarActionsSlot, 'New Note') !== null)
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger') !== null)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Edit"]') === null && topbarActionsSlot.querySelector('[data-notes-outline-trigger="true"]') === null)
+      // The library tab keeps the host title ("Notes Library") and never claims the title area.
+      assert.equal(harness.logs.titleClaims.filter((c) => c.claimed).length, 0)
+      assert.equal(headerTitleSlot!.childElementCount, 0)
+    })
+  })
+
+  test('merged host navigation keeps the document title in the frame topbar and opens the selectable folder tree from `...` → Folders', async () => {
+    const mem = createNotesMemoryActions()
+    const hostNavigation = { merged: true, leading: e('button', { className: 'right-stage-back-btn' }, 'back'), trailing: e('button', { className: 'right-stage-tab-count-btn' }, '2') }
+    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, hostNavigation, metaRev: 1, onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ topbarActionsSlot, headerTitleSlot, harness }) => {
+      await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null)
+      // No title-area claim and no leading buttons: the host keeps the document title between back and `[N]`.
+      assert.equal(harness.logs.titleClaims.filter((c) => c.claimed).length, 0)
+      assert.equal(headerTitleSlot!.childElementCount, 0)
+      assert.ok(topbarActionsSlot.querySelector('.notes-folders-popover-trigger') === null && topbarActionsSlot.querySelector('.notes-doc-list-btn') === null)
+
+      // `...` → Folders opens the real directory tree (no "library" duplicate: All Notes already exists).
+      await openDropdownMenu(topbarActionsSlot.querySelector<HTMLButtonElement>('button[aria-label="Note actions"]')!)
+      const labels = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '')
+      assert.equal(labels[0], 'Folders')
+      assert.ok(labels.some((l) => l.startsWith('Version History')))
+      assert.equal(labels.some((l) => l === 'Notes list'), false)
+      await clickMenuItemByText(document.body, 'Folders')
+      await waitForCondition(() => document.querySelector('.notes-folders-popover') !== null)
+      assert.equal(document.querySelector('[role="menu"]'), null)
+      assert.ok(document.querySelector('.notes-folders-popover .notes-tree-dir-row') !== null)
+
+      // Picking a note from the tree navigates this split frame and dismisses the tree.
+      await expandSidebarDir(document.querySelector('.notes-folders-popover')!, 'topics')
+      await actClick(findSidebarFile(document.querySelector('.notes-folders-popover')!, 'Linked Guide'))
+      await waitForCondition(() => document.querySelector('.notes-folders-popover') === null)
+      assert.equal(harness.logs.splitScreens.at(-1), 'screen:builtin:notes/library?path=topics%2Flinked.md')
     })
   })
 
@@ -394,6 +435,7 @@ describe('notes-client-multidoc', () => {
     await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, { path: 'topics/MultiDoc Ask Final.md' }, async ({ stageHost, topbarActionsSlot }) => {
       assert.ok(buttonByText(topbarActionsSlot, 'Edit') !== null && stageHost.querySelector('.notes-reader-prose-host') !== null)
       assert.ok((stageHost.textContent ?? '').includes('Handoff line in renamed multiDoc tab.'))
+
     })
   })
 })

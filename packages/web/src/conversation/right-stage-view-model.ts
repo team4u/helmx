@@ -16,7 +16,7 @@ import {
 import type { GroupedUiSpecs, RightStageFrame } from '../lib/types.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { COMPACT_WORKBENCH_SPLIT_RATIO, DEFAULT_SPLIT_RATIO } from '../shell/split-ratio-model.js'
-import { resolveConversationTabStatus } from '../shell/workspace-tabs-model.js'
+import { extractScreenTitleParamBasename, resolveConversationTabStatus } from '../shell/workspace-tabs-model.js'
 
 export interface ResolvedWorkbenchPanelMeta { layout: WorkbenchPanelLayout; preferredWidth: WorkbenchPanelWidth; spec?: WorkbenchPanelSpec }
 export interface RightFrameParentInfo { readonly parentId: number; readonly label: string }
@@ -69,11 +69,25 @@ export function resolveRightWorkbenchPanelIcon(tabId: string, groupedUi?: Pick<G
   return (icon || 'layers') as HelmxIconName
 }
 
+function matchScreenSpec(frame: Extract<RightStageFrame, { kind: 'screen' }>, groupedUi?: Pick<GroupedUiSpecs, 'screens'>): GroupedUiSpecs['screens'][number] | undefined {
+  return groupedUi?.screens.find((s) => s.pluginId === frame.pluginId && s.spec.id === frame.screenId)
+}
+
+/** Document title derived from the frame's own `titleParam` (no mounted instance needed). */
+function resolveScreenDocTitle(frame: Extract<RightStageFrame, { kind: 'screen' }>, matched: ReturnType<typeof matchScreenSpec>): string | undefined {
+  const titleParam = matched?.spec.workspaceTabs?.titleParam
+  if (titleParam === undefined || frame.rightStageKey === undefined) return undefined
+  const raw = frame.params?.[titleParam]
+  return raw !== undefined && raw.trim() !== '' ? extractScreenTitleParamBasename(raw) : undefined
+}
+
 export function resolveRightFrameIcon(frame: RightStageFrame, groupedUi?: Pick<GroupedUiSpecs, 'screens' | 'workbenchPanels'>): HelmxIconName {
   if (frame.kind === 'workbench') return resolveRightWorkbenchPanelIcon(frame.tab, groupedUi)
   if (frame.kind === 'screen') {
-    const matched = groupedUi?.screens.find((s) => s.pluginId === frame.pluginId && s.spec.id === frame.screenId)
-    return (matched?.spec.icon?.trim() || 'layout-grid') as HelmxIconName
+    const matched = matchScreenSpec(frame, groupedUi)
+    // Document frames advertise the per-document icon even before their instance is mounted.
+    const docIcon = frame.rightStageKey !== undefined ? matched?.spec.workspaceTabs?.itemIcon?.trim() : undefined
+    return (docIcon || matched?.spec.icon?.trim() || 'layout-grid') as HelmxIconName
   }
   return STATIC_FRAME_ICONS[frame.kind] ?? 'layout-grid'
 }
@@ -126,8 +140,11 @@ export function resolveRightFrameLabel({
   }
   if (frame.kind === 'agent') return `@${frame.profileId}`
   if (frame.kind === 'screen') {
-    const matched = groupedUi.screens.find((s) => s.pluginId === frame.pluginId && s.spec.id === frame.screenId)
-    return matched !== undefined ? resolveLocalizedText(matched.spec.title ?? matched.spec.label, locale) : `${frame.pluginId}/${frame.screenId}`
+    const matched = matchScreenSpec(frame, groupedUi)
+    // Unmounted (evicted keep-alive) document frames keep their document title instead of
+    // degrading to the screen label until their instance republishes dynamic metadata.
+    return resolveScreenDocTitle(frame, matched)
+      ?? (matched !== undefined ? resolveLocalizedText(matched.spec.title ?? matched.spec.label, locale) : `${frame.pluginId}/${frame.screenId}`)
   }
   return t(STATIC_FRAME_LABEL_KEYS[frame.kind]!)
 }

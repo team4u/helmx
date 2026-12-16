@@ -8,7 +8,7 @@ import { ScreenParamsContext } from '@helmx/plugin-client'
 import { resolveLocalizedText, type ScreenParamsScope, type ScreenSpec } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, useLocationTargets, useStoreActions } from '../lib/store-context.js'
-import type { ResolvedTarget } from '../lib/types.js'
+import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
 import { useScreenSidebarSlot } from '../shell/screen-sidebar-slot-context.js'
 import { extractScreenTitleParamBasename, isDocScreenTarget } from '../shell/workspace-tabs-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
@@ -37,8 +37,9 @@ export function ScreenHost({
   const [headerActionsSlot, setHeaderActionsSlot] = useState<HTMLDivElement | null>(null)
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null)
   const coordKey = `${pluginId}/${screenId}:${tabKey ?? ''}`
-  const [scopedTitleClaimed, setScopedTitleClaimed] = useState({ coordKey, claimed: false })
+  const [scopedTitleClaimed, setScopedTitleClaimed] = useState({ coordKey, claimed: false, hideIcon: false })
   const titleClaimed = scopedTitleClaimed.coordKey === coordKey && scopedTitleClaimed.claimed
+  const titleClaimHidesIcon = titleClaimed && scopedTitleClaimed.hideIcon
   const [scopedDynamicMeta, setScopedDynamicMeta] = useState<{ coordKey: string; meta: ScreenTabMetaUpdate }>({ coordKey, meta: {} })
   const dynamicMeta = scopedDynamicMeta.coordKey === coordKey ? scopedDynamicMeta.meta : {}
   const sidebarSlotCtx = useScreenSidebarSlot()
@@ -51,13 +52,19 @@ export function ScreenHost({
   const matched = groupedUi.screens.find((s) => s.pluginId === pluginId && (s.spec as { id?: string }).id === screenId)
 
   const isVisible = visible !== false
-  const isVisibleRef = useRef(isVisible)
-  isVisibleRef.current = isVisible
-  // Synchronously flip isVisibleRef on React 19 <Activity mode="hidden"> commit before deferred re-renders.
+  // Only the active, expanded right-stage frame owns `ssp.*`; a hidden (background, collapsed or
+  // evicted) split instance must never write params into whichever frame is active now. Primary
+  // instances own theirs only while visible. Read through a ref at call time so stale async
+  // callbacks observe the latest commit and never write after hide or unmount.
+  const splitOwnsParams = isSplit !== true || targetOverride === undefined || isSameResolvedTarget(rightTarget, targetOverride)
+  const ownsParams = isSplit === true ? splitOwnsParams : isVisible
+  const ownsParamsRef = useRef(ownsParams)
+  ownsParamsRef.current = ownsParams
+  // Synchronously flip on React 19 <Activity mode="hidden"> commit before deferred re-renders.
   useIsomorphicLayoutEffect(() => {
-    isVisibleRef.current = isVisible
-    return () => { isVisibleRef.current = false }
-  }, [isVisible])
+    ownsParamsRef.current = ownsParams
+    return () => { ownsParamsRef.current = false }
+  }, [ownsParams])
 
   const canHostSidebar = isSplit !== true && isVisible && sidebarSlotCtx !== null && matched !== undefined
   const setOwnedClaim = sidebarSlotCtx?.setOwnedClaim
@@ -75,12 +82,15 @@ export function ScreenHost({
   )
 
   const handleHeaderTitleClaimChange = useCallback(
-    (claimed: boolean) => setScopedTitleClaimed((p) => (p.coordKey === coordKey && p.claimed === claimed ? p : { coordKey, claimed })),
+    (claimed: boolean, options?: { hideIcon?: boolean }) => {
+      const hideIcon = claimed && options?.hideIcon === true
+      setScopedTitleClaimed((p) => (p.coordKey === coordKey && p.claimed === claimed && p.hideIcon === hideIcon ? p : { coordKey, claimed, hideIcon }))
+    },
     [coordKey],
   )
 
   useIsomorphicLayoutEffect(() => {
-    if (!isVisible) setScopedTitleClaimed((p) => (p.coordKey === coordKey && !p.claimed ? p : { coordKey, claimed: false }))
+    if (!isVisible) setScopedTitleClaimed((p) => (p.coordKey === coordKey && !p.claimed ? p : { coordKey, claimed: false, hideIcon: false }))
   }, [isVisible, coordKey])
 
   const handleTabMetaChange = useCallback(
@@ -135,7 +145,7 @@ export function ScreenHost({
       isSplit: isSplit === true,
       params,
       setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => {
-        if (isSplit !== true && !isVisibleRef.current) return
+        if (!ownsParamsRef.current) return
         setScreenParams(patch, { split: isSplit === true, push: options?.push })
       },
     }
@@ -163,7 +173,7 @@ export function ScreenHost({
 
   return (
     <ScreenFrame
-      icon={resolvedIcon}
+      icon={titleClaimHidesIcon && isVisible ? undefined : resolvedIcon}
       title={resolvedTitle}
       titleHidden={titleClaimed && isVisible}
       titleSlot={<span ref={setHeaderTitleSlot} className="pane-title-slot" />}

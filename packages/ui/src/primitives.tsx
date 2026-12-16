@@ -101,6 +101,13 @@ export interface ScreenProps {
   titlePopover?: ReactNode
   titlePopoverOpen?: boolean
   onTitlePopoverOpenChange?: (open: boolean) => void
+  /**
+   * Leading content that replaces the host topbar's frame title and icon (hosted mode only), e.g.
+   * the screen's own navigation controls. The tab label keeps following `tabTitle`. Screens that
+   * also render under merged host navigation should omit it there and surface the same entries
+   * from their own menu instead.
+   */
+  headerLeading?: ReactNode
   subtitle?: ReactNode
   actions?: ReactNode
   topbarEnd?: ReactNode
@@ -155,7 +162,7 @@ function ScreenTitlePopoverTrigger({
 
 export function Screen(props: ScreenProps): ReactNode {
   const {
-    className, contentClassName, layout = 'contained', topbar, icon, header, title,
+    className, contentClassName, layout = 'contained', topbar, icon, header, title, headerLeading,
     titlePopover, titlePopoverOpen, onTitlePopoverOpenChange, subtitle, actions, topbarEnd,
     toolbar, banner, sidebar, sidebarTitle, tabTitle, tabIcon, tabTooltip, tabDirty,
     tabStatusTone, tabStatusLabel, onBeforeTabClose, overlays, dataView, bodyId, bodyRole, children,
@@ -176,14 +183,16 @@ export function Screen(props: ScreenProps): ReactNode {
   const topbarMode = topbar !== undefined && topbar !== false
   const isHostActive = active !== false
   const titlePopoverInHostSlot = !topbarMode && hosted && isHostActive && headerTitleSlot != null && hasTitlePopover
+  const headerLeadingInHostSlot = !topbarMode && hosted && isHostActive && headerTitleSlot != null && hasRenderable(headerLeading)
+  const titleSlotClaimed = titlePopoverInHostSlot || headerLeadingInHostSlot
   const sidebarInHostSlot = !topbarMode && hosted && isHostActive && sidebarSlot != null && hasSidebar
   const resolvedSidebarLabel = sidebarTitle ?? (typeof title === 'string' ? title : undefined)
 
   useIsomorphicLayoutEffect(() => {
     if (topbarMode || !hosted || onHeaderTitleClaimChange === undefined) return
-    onHeaderTitleClaimChange(titlePopoverInHostSlot)
+    if (titleSlotClaimed) onHeaderTitleClaimChange(true, headerLeadingInHostSlot ? { hideIcon: true } : undefined)
     return () => { onHeaderTitleClaimChange(false) }
-  }, [topbarMode, hosted, onHeaderTitleClaimChange, titlePopoverInHostSlot])
+  }, [topbarMode, hosted, onHeaderTitleClaimChange, titleSlotClaimed, headerLeadingInHostSlot])
 
   useEffect(() => {
     if (topbarMode || !hosted || onSidebarClaimChange === undefined) return
@@ -345,6 +354,9 @@ export function Screen(props: ScreenProps): ReactNode {
             <ScreenTitlePopoverTrigger label={hostedTitleLabel} content={titlePopover} open={titlePopoverOpen} onOpenChange={onTitlePopoverOpenChange} />,
             headerTitleSlot,
           )
+        : null}
+      {headerLeadingInHostSlot && headerTitleSlot
+        ? createPortal(<span className="pane-header-leading" data-plugin-id={pluginScopeId}>{headerLeading}</span>, headerTitleSlot)
         : null}
       {actionsInHostTopbar && headerActionsSlot ? createPortal(actionsCluster, headerActionsSlot) : null}
       {toolbarInHostSlot && toolbarSlot ? createPortal(toolbarBar, toolbarSlot) : toolbarBar}

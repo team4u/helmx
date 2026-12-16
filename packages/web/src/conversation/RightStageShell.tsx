@@ -3,7 +3,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncE
 import {
   Badge, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
   HelmxIcon, IconButton, KeepAliveBoundary, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
-  useIsomorphicLayoutEffect, useScreenTopbarNavigation, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type TabStripItem,
+  useIsomorphicLayoutEffect, useScreenTopbarNavigation, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection,
 } from '@helmx/ui'
 import { ScreenParamsContext } from '@helmx/plugin-client'
@@ -20,7 +20,8 @@ import {
   useLocationTargets, usePlugins, useRememberedRightConversationIds, useRightLocked,
   useRightMaximized, useRightStage, useStoreActions, useUiPreferences, useWorkbenchState, useWorkspaceTabs,
 } from '../lib/store-context.js'
-import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
+import { isSameResolvedTarget, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ResolvedTarget } from '../lib/types.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from '../shell/rail-views-preference.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
@@ -47,6 +48,8 @@ import { WorkspaceFileSurface } from './WorkspaceFileSurface.js'
 export interface RightStageTargetRenderOptions {
   visible?: boolean; tabKey?: string; onTabMetaChange?: (meta: ScreenTabMetaUpdate) => void
   setBeforeTabClose?: (handler: ScreenBeforeTabCloseHandler | null) => void
+  /** Pins this frame's tab (drops the single-slot preview state) when the screen enters a dirty session. */
+  onPinTab?: () => void
 }
 export interface RightStageShellProps {
   inline: boolean
@@ -58,6 +61,7 @@ export interface RightStageShellProps {
 }
 
 const EMPTY_WORKBENCH_ROUTE_PARAMS: Readonly<Record<string, string>> = Object.freeze({})
+const EMPTY_TOPBAR_NAVIGATION: ScreenTopbarNavigationState = Object.freeze({})
 
 const sameScreenTabMeta = (a: ScreenTabMetaUpdate | undefined, b: ScreenTabMetaUpdate): boolean =>
   a !== undefined && a.title === b.title && a.icon === b.icon && a.tooltip === b.tooltip &&
@@ -86,13 +90,9 @@ function RightStageTabBar({
   onCloseTab: (key: string) => void; onCloseOthers: (keepKey: string) => void
   onCloseToRight: (pivotKey: string) => void; onCloseAll: () => void
 }) {
-  const { locale, t } = useWebLocale()
-  const { primaryTarget } = useLocationTargets()
-  const conversations = useConversations()
-  const plugins = usePlugins()
-  const groupedUi = useGroupedUi()
-  const uiPreferences = useUiPreferences()
+  const { t } = useWebLocale()
   const actions = useStoreActions()
+  const conversations = useConversations()
   const scopedSummary = useConversationSummary(workbenchScopeConvId)
   const scopedDetail = useConversationDetail(workbenchScopeConvId)
   const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, scopedSummary ?? scopedDetail)
@@ -108,42 +108,12 @@ function RightStageTabBar({
   }, [rightStage.tabs, workbenchScopeConvId, activeConversationId])
 
   const unopenedWorkbenchTabs = useMemo(() => availableWorkbenchTabs.filter((p) => !openWorkbenchTabIds.has(p.id)), [availableWorkbenchTabs, openWorkbenchTabIds])
+  // The strip never folds (`collapse="never"`), so unopened panels/views are reached through the
+  // split opener in the trailing cluster; only its status dot depends on what is still unopened.
   const unopenedBadgeTone = useMemo<'warn' | 'accent' | undefined>(
     () => (unopenedWorkbenchTabs.some((p) => p.count > 0 && p.tone === 'warn') ? 'warn' : unopenedWorkbenchTabs.some((p) => p.count > 0) ? 'accent' : undefined),
     [unopenedWorkbenchTabs],
   )
-  const openRightKeys = useMemo(() => new Set(rightStage.tabs.map(rightStageFrameKey)), [rightStage.tabs])
-  const unopenedViews = useMemo(() => {
-    const canonical = buildCanonicalScreenSidebarEntries({ sidebarItems: groupedUi.sidebarItems, screens: groupedUi.screens, conversations, locale, plugins })
-    const { pinned, unpinned } = partitionSidebarViewEntries(canonical, uiPreferences.sidebarViews)
-    return [...pinned, ...unpinned].filter((e) => !isSameResolvedTarget(e.target, primaryTarget) && !openRightKeys.has(rightStageFrameKey(e.target)))
-  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, plugins, uiPreferences.sidebarViews, primaryTarget, openRightKeys])
-
-  const compactSections = useMemo<ReadonlyArray<TabSwitcherSection> | undefined>(() => {
-    const sections: TabSwitcherSection[] = []
-    if (workbenchScopeConvId !== undefined && unopenedWorkbenchTabs.length > 0) {
-      sections.push({
-        label: t('conv.rightStage.workbenchLabel'),
-        items: unopenedWorkbenchTabs.map((p) => ({
-          key: p.id, label: p.label, icon: resolveRightWorkbenchPanelIcon(p.id, groupedUi),
-          trailing: p.count > 0 ? <Badge tone={p.tone}>{p.count}</Badge> : undefined,
-        })),
-        onSelect: onOpenWorkbenchTab,
-      })
-    }
-    if (unopenedViews.length > 0) {
-      const targetByKey = new Map(unopenedViews.map((e) => [e.screenKey, e.target] as const))
-      sections.push({
-        label: t('shell.split.viewsSection'),
-        items: unopenedViews.map((e) => ({ key: `view:${e.screenKey}`, label: e.label, icon: e.icon as HelmxIconName })),
-        onSelect: (key) => {
-          const target = targetByKey.get(key.startsWith('view:') ? key.slice('view:'.length) : key)
-          if (target !== undefined) actions.openTarget(target, { split: true })
-        },
-      })
-    }
-    return sections.length > 0 ? sections : undefined
-  }, [workbenchScopeConvId, unopenedWorkbenchTabs, unopenedViews, t, groupedUi, onOpenWorkbenchTab, actions])
 
   const labels = useMemo<TabStripLabels>(() => ({
     pin: t('shell.tabs.pin'), close: t('shell.tabs.close'), closeOthers: t('shell.tabs.closeOthers'),
@@ -190,8 +160,8 @@ function RightStageTabBar({
 
   return (
     <TabStrip
-      variant="panel" visible={visible} className="right-stage-tab-bar" items={tabItems} activeKey={rightStage.activeKey}
-      compactSections={compactSections} ariaLabel={t('conv.rightStage.tabStripAria')}
+      variant="panel" collapse="never" visible={visible} className="right-stage-tab-bar" items={tabItems} activeKey={rightStage.activeKey}
+      ariaLabel={t('conv.rightStage.tabStripAria')}
       onActivate={actions.activateRightTab} onReorder={actions.reorderRightTab} onPin={actions.pinRightTab}
       onClose={onCloseTab} onCloseOthers={onCloseOthers} onCloseToRight={onCloseToRight}
       onCloseAll={onCloseAll} renderMenuItems={renderMenuItems} labels={labels} closeShortcut={closeShortcut}
@@ -284,13 +254,14 @@ function RightStageConversationFrameHost({ frameKey, conversationId, isActive, o
 
 function RightStageAuxiliaryFrameHost({
   frameKey, frame, isActive, primaryConversationId, rightLocked, lockedWorkbenchConversationId,
-  onResetInvalidTab, onScreenTabMetaChange, registerBeforeTabClose, renderTargetPane,
+  onResetInvalidTab, onScreenTabMetaChange, registerBeforeTabClose, renderTargetPane, onPinTab,
 }: {
   frameKey: string; frame: Exclude<RightStageFrame, { kind: 'conversation' }>; isActive: boolean
   primaryConversationId: number | undefined; rightLocked: boolean; lockedWorkbenchConversationId: number | undefined
   onResetInvalidTab: (tab: string) => void; onScreenTabMetaChange: (frameKey: string, meta: ScreenTabMetaUpdate | null) => void
   registerBeforeTabClose: (frameKey: string, handler: ScreenBeforeTabCloseHandler | null) => void
   renderTargetPane: (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => ReactNode
+  onPinTab: () => void
 }): ReactNode {
   const dirtyRef = useRef(false)
   const tabMetaRef = useRef<ScreenTabMetaUpdate | null>(null)
@@ -336,6 +307,7 @@ function RightStageAuxiliaryFrameHost({
       {renderTargetPane(frame, {
         visible: isActive, tabKey: frameKey, onTabMetaChange: handleTabMetaChange,
         setBeforeTabClose: (handler) => registerBeforeTabClose(frameKey, handler),
+        onPinTab,
       })}
     </div>
   )
@@ -499,9 +471,11 @@ export function RightStageShell({
     : t('conv.rightStage.stageAria'),
   [activeFrame, conversations, activeConvDetail, artifactNames, groupedUi, locale, t])
 
-  // Only the mobile overlay dialog merges navigation into the frame topbar. The desktop inline
-  // right pane always keeps its horizontal TabStrip, however narrow the user drags the split.
-  const mergedNavigation = !inline
+  // Only the compact overlay dialog merges navigation into the frame topbar (back + `[N]`).
+  // Wider tablet overlays and the desktop inline pane always keep their horizontal TabStrip,
+  // however narrow the dialog or the user-dragged split gets (`collapse="never"`).
+  const isCompactOverlay = useMaxWidthMediaQuery(RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH)
+  const mergedNavigation = !inline && isCompactOverlay
   const [stageSwitcherOpen, setStageSwitcherOpen] = useState(false)
   useEffect(() => { if (!mergedNavigation && stageSwitcherOpen) setStageSwitcherOpen(false) }, [mergedNavigation, stageSwitcherOpen])
 
@@ -541,12 +515,14 @@ export function RightStageShell({
       primaryConversationId={activeConversationId} rightLocked={rightLocked} lockedWorkbenchConversationId={lockedWorkbenchConversationId}
       onResetInvalidTab={actions.setWorkbenchTab} onScreenTabMetaChange={handleScreenTabMetaChange}
       registerBeforeTabClose={registerBeforeTabClose} renderTargetPane={renderTargetPane}
+      onPinTab={() => actions.pinRightTab(key)}
     />
   )
 
   const activeTabItem = tabItems.find((item) => item.key === rightStage.activeKey)
   const navigationValue = mergedNavigation
     ? {
+        merged: true,
         leading: (
           <IconButton
             variant="ghost" size="sm" icon="arrow-left" className="right-stage-back-btn"
@@ -610,9 +586,7 @@ export function RightStageShell({
   )
   const stageContent = (
     <div className="right-stage-stage-content">
-      {navigationValue !== undefined
-        ? <ScreenTopbarNavigationContext.Provider value={navigationValue}>{stageInner}</ScreenTopbarNavigationContext.Provider>
-        : stageInner}
+      <ScreenTopbarNavigationContext.Provider value={navigationValue ?? EMPTY_TOPBAR_NAVIGATION}>{stageInner}</ScreenTopbarNavigationContext.Provider>
     </div>
   )
   const switcherDialog = mergedNavigation ? (

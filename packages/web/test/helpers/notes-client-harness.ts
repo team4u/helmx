@@ -9,9 +9,10 @@ import { beforeAll, beforeEach } from 'vitest'
 import type { CloseScreenOptions, ConversationSummary, OpenAgentStandbyOptions, OpenScreenOptions, PluginClientContext as PluginClientContextType, ScreenProps } from '@helmx/protocol/browser'
 import type { MarkdownViewProps } from '@helmx/plugin-client'
 import {
-  KeepAliveBoundary, ScreenHostContext, UiStateProvider, UiStateScope, UiStateStore,
+  KeepAliveBoundary, ScreenHostContext, ScreenTopbarNavigationContext, UiStateProvider, UiStateScope, UiStateStore,
   type HelmxLocale, type MarkdownEditorActiveState, type MarkdownEditorLoader, type MarkdownWysiwygEditorInstance,
   type MarkdownWysiwygEditorOptions, type ScreenBeforeTabCloseHandler, type ScreenHostState, type ScreenTabMetaUpdate,
+  type ScreenTopbarNavigationState,
 } from '@helmx/ui'
 import { PluginClientContext, PluginClientHostContext, ScreenParamsContext } from '@helmx/plugin-client'
 import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './builtin-clients.js'
@@ -315,6 +316,10 @@ export function setupNotesTestSuite(): void {
 
 export interface NotesHarnessOptions {
   locale?: HelmxLocale; isSplit?: boolean; hostedSidebar?: boolean; multiDocHosted?: boolean; initialActive?: boolean
+  /** Host-injected merged navigation (narrow right-stage overlay) consumed by the frame topbar. */
+  hostNavigation?: ScreenTopbarNavigationState
+  /** Hides the slot the screen claims for leading controls, as the host does while the screen is inactive. */
+  withoutHeaderTitleSlot?: boolean
   wrapInActivity?: boolean; strictMode?: boolean; conversations?: ConversationSummary[]; editorLoader?: MarkdownEditorLoader
   autoSaveDelayMs?: number; onAction: (actionId: string, input: Record<string, unknown>) => unknown
   onFetchRoute?: (path: string, init?: RequestInit) => Promise<Response>
@@ -329,6 +334,7 @@ export function createHarness(options: NotesHarnessOptions) {
     paramUpdates: [] as Array<{ patch: Record<string, string | undefined>; push?: boolean }>,
     sidebarClaims: [] as Array<{ claimed: boolean; label?: string }>, tabMetaUpdates: [] as ScreenTabMetaUpdate[],
     pinCount: 0, closeTabCalls: [] as Array<{ force?: boolean } | undefined>, mobileCloses: 0,
+    titleClaims: [] as Array<{ claimed: boolean; hideIcon: boolean }>,
   }
   let beforeTabCloseHandler: ScreenBeforeTabCloseHandler | null = null
   const base = createBuiltinHostHarness({
@@ -365,7 +371,10 @@ export function createHarness(options: NotesHarnessOptions) {
   const mount = async (initialParams: Record<string, string> = {}) => {
     const host = document.createElement('div'); document.body.appendChild(host)
     const topbarActionsSlot = isMultiDocMode ? Object.assign(document.createElement('div'), { className: 'pane-actions test-topbar-actions' }) : null
+    const headerTitleSlot = isMultiDocMode && options.withoutHeaderTitleSlot !== true
+      ? Object.assign(document.createElement('span'), { className: 'pane-title-slot test-header-title-slot' }) : null
     if (topbarActionsSlot) host.appendChild(topbarActionsSlot)
+    if (headerTitleSlot) host.appendChild(headerTitleSlot)
     const sidebarSlot = options.hostedSidebar === true || isMultiDocMode ? Object.assign(document.createElement('div'), { className: 'sidebar-plugin-slot' }) : null
     if (sidebarSlot) {
       sidebarSlot.addEventListener('click', (ev) => { if (ev.target instanceof Element && ev.target.closest('[data-sidebar-nav-close="true"]')) logs.mobileCloses += 1 })
@@ -388,7 +397,7 @@ export function createHarness(options: NotesHarnessOptions) {
         })
       }
       const screenHostValue: ScreenHostState = isMultiDocMode
-        ? { hosted: true, multiDocHosted: options.multiDocHosted !== false, active: tabActive, headerActionsSlot: topbarActionsSlot, sidebarSlot: options.isSplit === true ? null : sidebarSlot, sidebarPluginId: 'builtin:notes', onTabMetaChange: (m) => logs.tabMetaUpdates.push(m), setBeforeTabClose: (h) => { beforeTabCloseHandler = h }, onPinTab: () => { logs.pinCount += 1 }, onCloseTab: (o) => logs.closeTabCalls.push(o) }
+        ? { hosted: true, multiDocHosted: options.multiDocHosted !== false, active: tabActive, headerActionsSlot: topbarActionsSlot, headerTitleSlot, onHeaderTitleClaimChange: (claimed, opts) => logs.titleClaims.push({ claimed, hideIcon: opts?.hideIcon === true }), sidebarSlot: options.isSplit === true ? null : sidebarSlot, sidebarPluginId: 'builtin:notes', onTabMetaChange: (m) => logs.tabMetaUpdates.push(m), setBeforeTabClose: (h) => { beforeTabCloseHandler = h }, onPinTab: () => { logs.pinCount += 1 }, onCloseTab: (o) => logs.closeTabCalls.push(o) }
         : options.hostedSidebar === true
           ? { hosted: true, sidebarSlot, sidebarPluginId: 'builtin:notes', onSidebarClaimChange: (claimed, label) => logs.sidebarClaims.push({ claimed, ...(label !== undefined ? { label } : {}) }), closeMobileSidebar: () => { logs.mobileCloses += 1 } }
           : { hosted: false }
@@ -399,11 +408,12 @@ export function createHarness(options: NotesHarnessOptions) {
       return e(UiStateProvider, { store: uiStateStore }, e(UiStateScope, { owner: NOTES_UI_STATE_OWNER, lockOwner: true },
         e(ScreenHostContext.Provider, { value: screenHostValue }, e(PluginClientHostContext.Provider, { value: port },
           e(PluginClientContext.Provider, { value: ctx }, e(ScreenParamsContext.Provider, { value: { isSplit: options.isSplit === true, params, setParams } },
-            options.wrapInActivity === true ? e(KeepAliveBoundary, { active: tabActive, children: screenNode }) : screenNode))))))
+            e(ScreenTopbarNavigationContext.Provider, { value: options.hostNavigation ?? {} },
+              options.wrapInActivity === true ? e(KeepAliveBoundary, { active: tabActive, children: screenNode }) : screenNode)))))))
     }
     await act(async () => { root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper)) }); await settle()
     return {
-      host, stageHost, sidebarSlot, topbarActionsSlot: topbarActionsSlot!,
+      host, stageHost, sidebarSlot, topbarActionsSlot: topbarActionsSlot!, headerTitleSlot,
       getParams: () => currentParams, getBeforeTabClose: () => beforeTabCloseHandler,
       setActive: async (next: boolean) => { await act(async () => setActiveExternal?.(next)); await settle() },
       rerender: async () => { await act(async () => rerenderExternal?.()); await settle() },

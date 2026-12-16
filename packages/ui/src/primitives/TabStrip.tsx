@@ -40,6 +40,12 @@ import { useTabStripReorder } from './use-tab-strip-reorder.js'
 
 export type { TabStripItem }
 export type TabStripVariant = 'workspace' | 'panel'
+/**
+ * Narrow-width strategy. `'auto'` (default) folds the strip into a single compact trigger
+ * opening the shared switcher; `'never'` keeps every tab directly clickable in a horizontally
+ * scrolling list with the real overflow button, however narrow the host container gets.
+ */
+export type TabStripCollapse = 'auto' | 'never'
 export interface TabStripOverflowGroup { id: string; label: string; itemKeys: ReadonlyArray<string> }
 
 export interface TabStripLabels {
@@ -76,6 +82,7 @@ export interface TabStripProps {
   closeShortcut?: string
   visible?: boolean
   className?: string
+  collapse?: TabStripCollapse
 }
 
 interface ResolvedTabStripLabels extends TabMenuLabels { allTabs: string; openTabsCount: (count: number) => string; tabActions: string }
@@ -101,7 +108,7 @@ const bindMapRef = <T extends Element>(map: Map<string, T>, key: string) => (nod
 export function TabStrip({
   items, activeKey, variant = 'panel', ariaLabel, onActivate, onReorder, onPin, onClose, onCloseOthers,
   onCloseToRight, onCloseAll, renderMenuItems, leading, afterList, trailing, overflowGroups,
-  overflowGroupThreshold = 4, compactSections, labels, closeShortcut, visible = true, className,
+  overflowGroupThreshold = 4, compactSections, labels, closeShortcut, visible = true, className, collapse = 'auto',
 }: TabStripProps): ReactNode {
   const resolvedLabels: ResolvedTabStripLabels = useMemo(
     () => ({
@@ -339,6 +346,7 @@ export function TabStrip({
       data-overflowing={isOverflowing ? 'true' : undefined}
       data-multi-tabs={hasMultipleTabs ? 'true' : undefined}
       data-reordering={reorder.isReordering ? 'true' : undefined}
+      data-collapse={collapse}
     >
       {hasSlot(leading) && <div className="helmx-tab-strip-leading">{leading}</div>}
       <div
@@ -404,7 +412,7 @@ export function TabStrip({
         })}
       </div>
 
-      {items.length > 0 && (
+      {items.length > 0 && collapse !== 'never' && (
         <div className="helmx-tab-strip-compact">
           {firstFixedItem && activeKey !== firstFixedItem.key && (
             <IconButton icon="arrow-left" size="sm" variant="ghost" label={firstFixedItem.label} title={firstFixedItem.title ?? firstFixedItem.label} className="helmx-tab-strip-compact-back" onClick={() => onActivate(firstFixedItem.key)} />

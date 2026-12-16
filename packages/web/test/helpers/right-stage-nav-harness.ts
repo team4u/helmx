@@ -11,7 +11,7 @@ import { clearWindowUiStateStorage } from './store.js'
 import { hangingEventStream } from './sse-stream.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../../src/shell/split-ratio-model.js'
 import { activeRightStageFrame } from '../../src/lib/right-stage-model.js'
-import { isInlineRightStageViewport, RIGHT_STAGE_INLINE_MIN_WIDTH, type ActiveModal, type ResolvedTarget, type RightStageState } from '../../src/lib/types.js'
+import { isInlineRightStageViewport, RIGHT_STAGE_INLINE_MIN_WIDTH, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ActiveModal, type ResolvedTarget, type RightStageState } from '../../src/lib/types.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { TooltipProvider } = await import('@helmx/ui')
@@ -47,9 +47,12 @@ export interface FetchFixture {
   onFetch?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined
 }
 
+/** `true` → desktop inline (>= 1024px); `false` → a phone: narrow overlay that merges its topbar. */
 export function mockViewportWidth(minWidthInline: boolean): void {
   mediaHandle?.restore()
-  mediaHandle = mockMatchMedia((q) => minWidthInline && q === `(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`)
+  mediaHandle = mockMatchMedia((q) => minWidthInline
+    ? q === `(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`
+    : q === `(max-width: ${RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH}px)`)
 }
 
 function installFetch(fixture: FetchFixture = {}): void {

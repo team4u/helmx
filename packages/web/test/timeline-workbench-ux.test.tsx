@@ -642,7 +642,7 @@ describe('timeline-workbench-ux', () => {
     })
   })
 
-  test('RightStageTabBar 紧凑切换器融合分段/图标/badge-tone，并在 popstate/hashchange/收起时自动关闭', async () => {
+  test('RightStageTabBar 永不折叠为紧凑切换器，未打开面板经分屏打开器直达并在 popstate/hashchange/收起时自动关闭', async () => {
     const [conv1, conv11] = [makeConv(1, { title: '主会话' }), makeConv(11, { title: '子代理排查', parentConversationId: 1 })]
     const panels: PluginUiContribution[] = [
       { pluginId: 'builtin:changes', surface: 'workbench.panel', spec: { id: 'changes', label: 'Changes', icon: 'file-diff', order: 10, badge: { doc: 'summary', byConversationField: 'byConversation' }, json: { root: 't', elements: { t: { type: 'Text', props: { text: 'Changes Body' } } } } } },
@@ -674,46 +674,33 @@ describe('timeline-workbench-ux', () => {
       assert.equal(pickerBtn.getAttribute('aria-label'), 'Open in right panel')
       assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'warn')
 
-      const compactTrigger = ui.host.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-compact-trigger')!
-      await actClick(compactTrigger)
-      const dialog = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
-      const openKeys = [...dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row[data-tab-key]')].map((el) => el.getAttribute('data-tab-key'))
-      assert.ok(openKeys.includes('wb:primary:artifacts') && openKeys.includes('c:11'))
-      assert.equal(dialog.querySelector('.helmx-tab-switcher-section-label')?.textContent?.trim(), 'Workbench')
-      assert.deepEqual(
-        [...dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row[data-section-item-key]')].map((el) => el.getAttribute('data-section-item-key')),
-        ['plugin:builtin:changes/changes', 'plugin:builtin:workflow/tasks', 'plugin:sample/plain'],
-      )
-      for (const [k, icon, badge] of [
-        ['plugin:builtin:changes/changes', 'svg.lucide-file-diff', '4'],
-        ['plugin:builtin:workflow/tasks', 'svg.lucide-git-branch', '2'],
-        ['plugin:sample/plain', 'svg.lucide-layers', null],
+      // 标签条永不折叠为紧凑切换器（collapse="never"）：未打开的工作台面板经分屏打开器直达，图标与计数徽标保持
+      const strip = ui.host.querySelector<HTMLElement>('.right-stage-tab-bar')!
+      assert.equal(strip.getAttribute('data-collapse'), 'never')
+      assert.equal(strip.querySelector('.helmx-tab-strip-compact-trigger'), null)
+      const labelText = (el: HTMLElement) => (el.textContent ?? '').trim()
+      const pickerItems = await openPickerMenu(pickerBtn)
+      for (const [label, icon, badge] of [
+        ['Changes', 'svg.lucide-file-diff', '4'],
+        ['Tasks', 'svg.lucide-git-branch', '2'],
+        ['Plain Panel', 'svg.lucide-layers', null],
       ] as const) {
-        const row = dialog.querySelector<HTMLElement>(`[data-section-item-key="${k}"]`)!
-        assert.ok(row.querySelector(icon) !== null)
-        assert.equal(row.querySelector('.helmx-tab-switcher-trailing .badge')?.textContent?.trim() ?? null, badge)
+        const item = pickerItems.find((el) => labelText(el).startsWith(label))!
+        assert.ok(item.querySelector(`.helmx-dropdown-item-icon ${icon}`) !== null && item.getAttribute('data-checked') === 'false')
+        assert.equal(item.querySelector('.helmx-dropdown-item-trailing .badge')?.textContent?.trim() ?? null, badge)
       }
-
-      await actClick(dialog.querySelector<HTMLButtonElement>('[data-section-item-key="plugin:builtin:changes/changes"] .helmx-tab-switcher-item'))
-      assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null)
+      await actClick(pickerItems.find((el) => labelText(el).startsWith('Changes'))!)
+      assert.equal(document.querySelector('.pane-more-popover [role="menuitem"]'), null)
       assert.equal(store.getRightStage().activeKey, 'wb:primary:plugin:builtin:changes/changes')
-      assert.ok(ui.host.querySelector('.right-stage-tab-bar [role="tab"][aria-selected="true"] svg.lucide-file-diff') !== null)
+      assert.ok(strip.querySelector('[role="tab"][aria-selected="true"] svg.lucide-file-diff') !== null)
       assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'accent')
 
-      // popstate / hashchange / collapseRightStage 自动关闭紧凑切换器与菜单
+      // popstate / hashchange / collapseRightStage 自动关闭分屏打开器菜单
       const dismissTriggers = [
         () => window.dispatchEvent(new Event('popstate')),
         () => window.dispatchEvent(new Event('hashchange')),
         () => store.actions.collapseRightStage(),
       ]
-      for (const fire of dismissTriggers) {
-        await actClick(compactTrigger)
-        assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
-        await act(async () => { fire() })
-        assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null)
-      }
-      await act(async () => { store.actions.expandRightStage() })
-      assert.ok(document.body.querySelector('.helmx-tab-switcher[role="dialog"]') === null)
       for (const fire of dismissTriggers) {
         await openPickerMenu(pickerBtn)
         await act(async () => { fire() })

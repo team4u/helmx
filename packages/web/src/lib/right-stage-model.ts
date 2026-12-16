@@ -35,6 +35,8 @@ export interface RightStageScreenCatalogEntry {
     readonly workspaceTabs?: {
       readonly keyParams: readonly string[]
       readonly requiredKeyParams?: readonly string[]
+      readonly titleParam?: string
+      readonly itemIcon?: string
     }
   }
 }

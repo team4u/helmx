@@ -4,12 +4,12 @@
  */
 import './styles.css'
 import './hub-widgets.css'
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Button, Callout, Checkbox, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, IconButton, Kbd,
   KeepAliveBoundary, LoadingState, Popover, PopoverContent, PopoverPortal, PopoverTrigger, Screen,
-  Stack, TabStrip, formatShortcutDisplay, useScreenSidebarHosted,
+  PopoverAnchor, Stack, TabStrip, formatShortcutDisplay, useScreenHost, useScreenSidebarHosted, useScreenTopbarNavigation,
   type MarkdownEditorHandle, type TabStripItem, type TabStripLabels,
 } from '@helmx/ui'
 import { usePluginCommand, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
@@ -44,6 +44,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const { hosted: sidebarHosted } = useScreenSidebarHosted()
+  // Compact right-stage overlays merge host navigation (back + `[N]`) into this topbar and keep
+  // the document title there (the host states this explicitly); wider split hosts hand the title
+  // area over to the screen instead.
+  const mergedHostNavigation = useScreenTopbarNavigation().merged === true
+  const { hosted: screenHosted } = useScreenHost()
   const [foldersPopoverOpen, setFoldersPopoverOpen] = useState(false)
   const [vaultDrawerMode, setVaultDrawerMode] = useState<VaultDrawerMode>(null)
   const [folderDialogMode, setFolderDialogMode] = useState<FolderDialogMode | null>(null)
@@ -286,13 +291,19 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     onRequestDeleteNote: (notePath: string, title: string) => model.requestDelete({ path: notePath, title, vaultId: model.activeVaultId }),
   }
 
-  const foldersPopover = !sidebarHosted ? (
+  // The same selectable folder tree, either behind its own trigger button or anchored to another
+  // control (`virtualRef`) when the compact merged topbar has no room for the button.
+  const foldersPopoverFor = (anchor?: RefObject<HTMLElement>): ReactNode => !sidebarHosted ? (
     <Popover open={foldersPopoverOpen} onOpenChange={setFoldersPopoverOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="ghost" size="sm" icon="list-tree" className="notes-folders-popover-trigger shrink-0" aria-label={t(NOTES_COPY.toggleSidebar)}>
-          <span className="pane-action-label">{t(NOTES_COPY.sectionFolders)}</span>
-        </Button>
-      </PopoverTrigger>
+      {anchor !== undefined ? (
+        <PopoverAnchor virtualRef={anchor} />
+      ) : (
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="sm" icon="folder" className="notes-folders-popover-trigger shrink-0" aria-label={t(NOTES_COPY.toggleSidebar)}>
+            <span className="pane-action-label">{t(NOTES_COPY.sectionFolders)}</span>
+          </Button>
+        </PopoverTrigger>
+      )}
       <PopoverPortal container={portalContainer}>
         <PopoverContent portalled={false} align="start" sideOffset={6} className="notes-folders-popover flex-col">
           <NotesSidebar {...sidebarProps} onNavigate={() => setFoldersPopoverOpen(false)} />
@@ -300,6 +311,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       </PopoverPortal>
     </Popover>
   ) : null
+  const foldersPopover = foldersPopoverFor()
+  const noteActionsButtonRef = useRef<HTMLButtonElement | null>(null)
 
   const renderNoteMenuItems = useCallback(
     (opts: {
@@ -310,12 +323,20 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       isEditing: boolean
       hasNote: boolean
       docExtras?: boolean
+      /** Compact merged host topbar: the folder tree lives here (anchored to `...`) instead of the title area. */
+      mergedNav?: { openFolders: () => void }
       closeMenu?: () => void
     }): ReactNode => {
-      const { tabKey, notePath, noteTitle, vaultId, isEditing, hasNote, docExtras = false, closeMenu } = opts
+      const { tabKey, notePath, noteTitle, vaultId, isEditing, hasNote, docExtras = false, mergedNav, closeMenu } = opts
       const run = (fn: () => void) => () => { closeMenu?.(); fn() }
       return (
         <>
+          {mergedNav ? (
+            <>
+              <DropdownMenuItem icon="folder" onSelect={run(mergedNav.openFolders)}>{t(NOTES_COPY.sectionFolders)}</DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
           {isEditing ? (
             <DropdownMenuItem
               icon="search"
@@ -530,24 +551,32 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     </>
   )
 
+  // Split document frames (never the main stage): the tab label and the body H1 already name the
+  // note, so the frame's topbar drops its duplicate title and spends the row on navigation instead
+  // — library and folders on the left (host title area), outline / edit / more on the right. Under
+  // a merged host topbar the title stays and the folder tree moves behind `...` → Folders.
+  const docLeading = isSplitHostedDoc && !mergedHostNavigation ? (
+    <>
+      <Button
+        variant="secondary" size="sm" icon="book-open" className="notes-list-tab-btn notes-doc-list-btn"
+        title={t(NOTES_COPY.showNotesList)} aria-label={t(NOTES_COPY.showNotesList)}
+        onClick={model.showListView}
+      >
+        <span className="pane-action-label">{t(NOTES_COPY.showNotesList)}</span>
+      </Button>
+      {foldersPopover}
+    </>
+  ) : null
+  // Un-hosted (standalone) renders keep the leading controls inside the screen's own action row.
+  const docHeaderLeading = screenHosted ? docLeading : undefined
   const docTopbarActions = isReading ? (
     <>
-      {isSplitHostedDoc ? (
-        <>
-          <Button
-            variant="secondary" size="sm" icon="book-open" className="notes-list-tab-btn notes-doc-list-btn"
-            title={t(NOTES_COPY.showNotesList)} aria-label={t(NOTES_COPY.showNotesList)}
-            onClick={model.showListView}
-          >
-            <span className="pane-action-label">{t(NOTES_COPY.showNotesList)}</span>
-          </Button>
-          {foldersPopover}
-        </>
-      ) : null}
+      {!screenHosted ? docLeading : null}
+      {isSplitHostedDoc && mergedHostNavigation ? foldersPopoverFor(noteActionsButtonRef as RefObject<HTMLElement>) : null}
       {renderActiveNoteControls()}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <IconButton variant="ghost" size="sm" icon="more-horizontal" label={t(NOTES_COPY.noteActions)} />
+          <IconButton ref={noteActionsButtonRef} variant="ghost" size="sm" icon="more-horizontal" label={t(NOTES_COPY.noteActions)} />
         </DropdownMenuTrigger>
         <DropdownMenuPortal container={portalContainer ?? undefined}>
           <DropdownMenuContent
@@ -568,6 +597,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               isEditing: docEditing,
               hasNote: activeNote !== undefined,
               docExtras: true,
+              ...(isSplitHostedDoc && mergedHostNavigation ? { mergedNav: { openFolders: () => setFoldersPopoverOpen(true) } } : {}),
             })}
           </DropdownMenuContent>
         </DropdownMenuPortal>
@@ -624,6 +654,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       sidebar={<NotesSidebar {...sidebarProps} />}
       sidebarTitle={t(NOTES_COPY.screenTitle)}
       tabTitle={isReading ? readerTitle : undefined}
+      headerLeading={docHeaderLeading}
       tabIcon={isReading ? 'file-text' : isMultiDocListTab ? 'book-open' : undefined}
       tabTooltip={isReading ? readingPath : undefined}
       tabDirty={isHostDocTab ? model.activeIsDirty : model.hasAnyDirtyTab}

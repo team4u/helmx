@@ -195,6 +195,13 @@ export const SPLIT_NARROW_MAX_WIDTH = 860
 export const COMPACT_MOBILE_DETAIL_TURNS = 5
 export const DESKTOP_DETAIL_TURNS = 10
 export const RIGHT_STAGE_INLINE_MIN_WIDTH = 1024
+/**
+ * Narrow overlay dialogs merge their navigation into the active frame topbar (back + `[N]`) only
+ * while compact. The overlay is `min(740px, 94vw)` wide, so its usable width exceeds the compact
+ * `680px` boundary once the viewport is wider than `680 / 0.94 ≈ 723px`; wider tablet overlays
+ * keep the horizontal tab strip exactly like the desktop inline pane.
+ */
+export const RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH = 723
 
 export const isCompactMobileViewport = (): boolean =>
   typeof window !== 'undefined' && (typeof window.matchMedia === 'function' ? window.matchMedia(`(max-width: ${COMPACT_MOBILE_MAX_WIDTH}px)`).matches : typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= COMPACT_MOBILE_MAX_WIDTH)

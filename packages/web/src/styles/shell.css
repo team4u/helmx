@@ -84,8 +84,9 @@
 .right-stage-wb-picker-btn { position: relative; flex-shrink: 0; }
 .right-stage-wb-picker-btn[data-badge-tone]::after { content: ''; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--accent); border: 1.5px solid var(--tab-strip-bg, var(--bg)); box-sizing: content-box; pointer-events: none; }
 .right-stage-wb-picker-btn[data-badge-tone='warn']::after { background: var(--warn); }
-@container (max-width: 420px) { .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn { display: none; } }
-@media (max-width: 680px) { .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn { display: none; } }
+/* Narrow split: swap with primary moves into the strip `···` menu (per-tab action); lock, maximize,
+   collapse and the split opener stay. Tabs themselves never fold (`TabStrip collapse="never"`). */
+@container (max-width: 420px) { .helmx-tab-strip.right-stage-tab-bar .right-stage-swap-btn { display: none; } }
 .right-stage-lock-btn, .right-stage-maximize-btn, .right-stage-collapse-btn { flex-shrink: 0; }
 .workspace-tab-split-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .workspace-tab-split-expand-btn { position: relative; flex-shrink: 0; }

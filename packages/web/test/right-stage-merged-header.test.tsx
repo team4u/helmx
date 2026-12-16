@@ -1,29 +1,51 @@
 /**
- * Right-stage header modes: the mobile overlay merges navigation into each frame's own topbar
- * (back button + tab-count switcher), while the desktop inline pane always keeps its TabStrip.
+ * Right-stage header modes: the desktop inline pane and wide tablet overlays keep the horizontal
+ * TabStrip (never folding into a dropdown), while only the compact overlay merges host navigation
+ * into the active frame's own topbar (back button + tab-count switcher).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import { actClick, mockMatchMedia, waitForCondition } from './helpers/dom-harness.js'
+import { act } from 'react'
+import { actClick, actKey, mockMatchMedia, waitForCondition } from './helpers/dom-harness.js'
+import { RIGHT_STAGE_INLINE_MIN_WIDTH, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH } from '../src/lib/types.js'
 import {
-  mount, originalMatchMedia, reset, rightWorkbenchFixture, settle,
+  host, mount, originalMatchMedia, reset, rightWorkbenchFixture, settle,
 } from './helpers/right-stage-nav-harness.js'
 
 const q = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)
-const qa = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => [...root.querySelectorAll<T>(sel)]
+const qa = <T extends HTMLElement>(sel: string, root: ParentNode = document) => [...root.querySelectorAll<T>(sel)]
+const matches = (query: string, token: string): boolean => query.includes(token)
+const inlineViewport = (query: string): boolean => matches(query, `min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px`)
+const compactOverlayViewport = (query: string): boolean =>
+  matches(query, `max-width: ${RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH}px`) || matches(query, 'max-width: 860px')
 
 describe('right-stage-merged-header', () => {
   afterEach(() => { reset(); window.matchMedia = originalMatchMedia })
 
-  test('desktop inline right pane keeps the horizontal TabStrip even when the split is narrow', async () => {
-    const media = mockMatchMedia((query) => query.includes('min-width: 1024px') || query.includes('min-width: 860px'), { innerWidth: 1280 })
+  test('desktop inline right pane keeps the horizontal TabStrip (collapse="never") even when the split is narrow', async () => {
+    const media = mockMatchMedia((query) => inlineViewport(query) || matches(query, 'min-width: 860px'), { innerWidth: 1280 })
     try {
       await mount('#/c/1?right=c/11', rightWorkbenchFixture())
       await waitForCondition(() => q('.right-stage-shell.is-inline .right-stage-tab-bar [role="tab"]') !== null)
+      const strip = q('.right-stage-tab-bar', host!)!
+      assert.equal(strip.getAttribute('data-collapse'), 'never')
+      // The shared strip owns the opt-out: no compact dropdown trigger is rendered for the host.
+      assert.equal(strip.querySelector('.helmx-tab-strip-compact'), null)
       assert.equal(q('.right-stage-tab-count-btn'), null)
       assert.equal(q('.right-stage-back-btn'), null)
       assert.equal(q('.workbench-host-topbar'), null)
+      // Lock, the single maximize toggle, collapse and the split opener all survive a narrow split;
+      // swapping with the primary pane is reached from the strip `···` menu instead.
+      for (const cls of ['right-stage-wb-picker-btn', 'right-stage-lock-btn', 'right-stage-maximize-btn', 'right-stage-collapse-btn']) {
+        assert.ok(q(`.${cls}`, strip) !== null, `missing ${cls}`)
+      }
+      // The per-tab swap action stays reachable from the strip `···` menu.
+      await act(async () => { q<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-menu-btn')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })) })
+      await waitForCondition(() => q('[role="menu"]', document.body) !== null)
+      assert.ok(qa('[role="menuitem"]', document.body).some((el) => /Swap left and right/.test(el.textContent ?? '')))
+      await actKey(q('[role="menu"]', document.body)!, 'Escape')
+      await waitForCondition(() => q('[role="menu"]', document.body) === null)
       await actClick(q<HTMLButtonElement>('.right-stage-tab-bar [role="tab"][data-tab-key="c:11"]')!)
       await waitForCondition(() => q('.right-stage-frame[data-right-frame-visible="true"] .right-stage-conv-frame') !== null)
       assert.ok(q('.right-stage-tab-bar [role="tab"][aria-selected="true"]') !== null)
@@ -33,7 +55,7 @@ describe('right-stage-merged-header', () => {
   })
 
   test('narrow overlay merges conversation navigation into the frame topbar and opens the tab switcher', async () => {
-    const media = mockMatchMedia((query) => query.includes('max-width: 680px') || query.includes('max-width: 860px'), { innerWidth: 390 })
+    const media = mockMatchMedia((query) => compactOverlayViewport(query) || matches(query, 'max-width: 680px'), { innerWidth: 390 })
     try {
       await mount('#/c/1?right=c/11')
       await waitForCondition(() => q('.right-stage-overlay-dialog .right-stage-tab-count-btn') !== null)
@@ -55,8 +77,29 @@ describe('right-stage-merged-header', () => {
     }
   })
 
+  test('wide tablet overlay (usable width > 680px) keeps horizontal tabs and the stage controls instead of merging', async () => {
+    const media = mockMatchMedia((query) => matches(query, 'max-width: 860px') && !matches(query, `max-width: ${RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH}px`), { innerWidth: 800 })
+    try {
+      await mount('#/c/1?right=wb/artifacts', rightWorkbenchFixture())
+      await waitForCondition(() => q('.right-stage-overlay-dialog .right-stage-tab-bar [role="tab"]') !== null)
+      const dialog = q('.right-stage-overlay-dialog')!
+      assert.ok(q('.right-stage-back-btn', dialog) === null && q('.right-stage-tab-count-btn', dialog) === null)
+      assert.equal(dialog.querySelector('.right-stage-tab-bar')!.getAttribute('data-collapse'), 'never')
+      // Overlay frames keep lock + collapse and the split opener; primary-swap and maximize are desktop-inline only.
+      assert.ok(q('.right-stage-lock-btn', dialog) !== null && q('.right-stage-collapse-btn', dialog) !== null && q('.right-stage-wb-picker-btn', dialog) !== null)
+      assert.equal(q('.right-stage-swap-btn', dialog), null)
+      assert.equal(q('.right-stage-maximize-btn', dialog), null)
+      assert.equal(q('.workbench-host-topbar'), null)
+
+      await actClick(q<HTMLButtonElement>('.right-stage-collapse-btn', dialog)!)
+      await waitForCondition(() => q('.right-stage-overlay-dialog') === null)
+    } finally {
+      media.restore()
+    }
+  })
+
   test('narrow overlay gives workbench frames a merged host topbar', async () => {
-    const media = mockMatchMedia((query) => query.includes('max-width: 680px') || query.includes('max-width: 860px'), { innerWidth: 390 })
+    const media = mockMatchMedia((query) => compactOverlayViewport(query) || matches(query, 'max-width: 680px'), { innerWidth: 390 })
     try {
       await mount('#/c/1?right=wb/artifacts', rightWorkbenchFixture())
       await waitForCondition(() => q('.workbench-host-topbar') !== null)

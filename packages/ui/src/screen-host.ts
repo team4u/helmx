@@ -17,7 +17,8 @@ export interface ScreenHostState {
   readonly hosted: boolean
   readonly headerTitleSlot?: HTMLElement | null
   readonly headerTitle?: string
-  readonly onHeaderTitleClaimChange?: (claimed: boolean) => void
+  /** `hideIcon` asks the host to drop the frame icon while the screen owns the title area. */
+  readonly onHeaderTitleClaimChange?: (claimed: boolean, options?: { hideIcon?: boolean }) => void
   readonly headerActionsSlot?: HTMLElement | null
   readonly toolbarSlot?: HTMLElement | null
   readonly sidebarSlot?: HTMLDivElement | null
@@ -51,6 +52,8 @@ export const ScreenTopbarTrailingContext = createContext<ReactNode>(null)
 export const useScreenTopbarTrailing = (): ReactNode => useContext(ScreenTopbarTrailingContext)
 
 export interface ScreenTopbarNavigationState {
+  /** Explicit: the host merged its stage navigation into this frame's topbar (compact overlay). */
+  readonly merged?: boolean
   readonly leading?: ReactNode
   readonly trailing?: ReactNode
 }
