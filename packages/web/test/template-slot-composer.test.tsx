@@ -392,8 +392,14 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.equal(readComposerText(ta), 'keep 总结今天的工作进展 keep tail')
       await waitForCondition(() => ta.selectionStart === 14 && ta.selectionEnd === 14)
 
-      // Clean draft → slotted template from the picker opens the slot editor; while it is open `+` hides text triggers and templates but keeps manage
+      // Clean draft → slotted template from the picker opens the slot editor; the apply logic owns focus (first empty slot), the picker never takes it back
       await typeComposerText(ta, '')
+      await pickTemplate(await openTemplatePicker(), '剪藏摘录')
+      const contentSlot = m.host.querySelector<HTMLTextAreaElement>('textarea[data-slot-name="原文内容"]')
+      assert.ok(contentSlot !== null && document.activeElement === contentSlot)
+      await actClick(m.host.querySelector<HTMLButtonElement>('.template-slot-clear-btn')); await flushMacrotask(10)
+      assert.ok(readComposerText(await waitForComposerEditor(m.host)) === '')
+      // While a template session is open `+` hides text triggers and templates but keeps manage
       await pickTemplate(await openTemplatePicker(), '整理笔记')
       assert.ok(m.host.querySelector('[data-template-slot-composer]') !== null)
       await openPlusMenu()

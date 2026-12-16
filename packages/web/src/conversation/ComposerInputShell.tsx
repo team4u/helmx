@@ -399,7 +399,8 @@ export function ComposerInputShell({
   )
 
   const returnFromTemplatePicker = useCallback((): boolean => {
-    // Touch keeps the neutral trigger focus; otherwise hand focus back to the editor with its selection intact.
+    // Touch never focuses the editor from the picker (soft keyboard): the shell falls back to the `+` trigger on Esc,
+    // and a rejected pick lands on it too. Desktop hands focus back to the editor with its selection intact.
     if (isCoarseTouch) return false
     const el = textareaRef.current
     if (el === null || !el.isConnected || draft.readOnly) return false

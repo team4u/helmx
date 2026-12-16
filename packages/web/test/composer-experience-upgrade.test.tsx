@@ -441,7 +441,7 @@ describe('composer experience upgrades', () => {
       // 1. Mobile + coarse touch: + menu order, no kbd hints, `/` popover, visualViewport keyboard sync, history popover focus
       const conv = makeConv(50, { status: 'working', nodeId: 'gpu-1', cwd: '/srv/app' })
       const mobStore = makeTestStore({
-        conversations: [conv], templates: [{ id: 't1', label: 'Daily Summary', prompt: 'Summarize' }],
+        conversations: [conv], templates: [{ id: 't1', label: 'Daily Summary', prompt: 'Summarize' }, { id: 't2', label: 'Slotted Review', prompt: 'Review {{path}} now' }],
         uiContributions: [{ pluginId: 'builtin:extra-cmd', surface: 'commandPalette', spec: { id: 'sync', title: 'Sync Notes', slash: 'sync', shortcut: 'Ctrl+.', actionId: 'sync' } }],
         conversationDetails: { 50: { ...conv, entries: [{ id: 1, kind: 'helmx.input', createdAt: 100, data: { text: 'prior mobile prompt', origin: 'human' } }] as unknown as ConversationDetail['entries'] } },
         primaryTarget: { kind: 'conversation', conversationId: 50 },
@@ -491,11 +491,14 @@ describe('composer experience upgrades', () => {
         assert.ok(document.activeElement === ta)
 
         // `+` → Prompt templates opens the searchable picker without editing the draft; coarse touch keeps the soft keyboard closed until the search is tapped
+        const openTemplates = async (): Promise<HTMLElement> => {
+          const tplMenu = await openPlusMenu(plusBtn)
+          await actClick(tplMenu.querySelector('.composer-plus-menu-templates-item'))
+          await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
+          return document.body.querySelector<HTMLElement>('.composer-template-popover')!
+        }
         await act(async () => setComposerText(ta, '')); await flushAct()
-        const tplMenu = await openPlusMenu(plusBtn)
-        await actClick(tplMenu.querySelector('.composer-plus-menu-templates-item'))
-        await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
-        const tplLayer = document.body.querySelector<HTMLElement>('.composer-template-popover')!
+        const tplLayer = await openTemplates()
         const tplSearch = tplLayer.querySelector<HTMLInputElement>('.helmx-completion-search input')!
         assert.ok(readComposerText(ta) === '' && plusBtn.getAttribute('data-state') === 'open' && !plusBtn.classList.contains('is-active'))
         assert.ok(document.activeElement === tplLayer && document.activeElement !== tplSearch)
@@ -506,6 +509,18 @@ describe('composer experience upgrades', () => {
         await flushAct()
         assert.equal(readComposerText(ta), 'Summarize')
         assert.ok(document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta)
+        // Coarse pointer: a slotted pick the draft guard rejects keeps text + selection and lands focus on the `+` trigger, never the editor (no soft keyboard)
+        await act(async () => { setComposerText(ta, 'keep head keep tail'); setComposerSelection(ta, 5, 9) }); await flushAct()
+        const rejPicker = await openTemplates()
+        assert.ok(document.activeElement === rejPicker && readComposerText(ta) === 'keep head keep tail')
+        await actClick([...rejPicker.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('Slotted Review'))!)
+        await waitForCondition(() => document.body.querySelector('.composer-template-popover') === null && document.activeElement === plusBtn)
+        assert.ok(readComposerText(ta) === 'keep head keep tail' && ta.selectionStart === 5 && ta.selectionEnd === 9)
+        assert.ok(mobStore.getNotices().some((n) => n.level === 'warning' && /Clear or select existing text/.test(n.title)))
+        // A plain pick still hands focus to the editor through the apply logic
+        await actClick([...(await openTemplates()).querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('Daily Summary'))!)
+        await waitForCondition(() => document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta)
+        assert.equal(readComposerText(ta), 'keep Summarize keep tail')
         await act(async () => ta.blur()); await flushAct()
         assert.equal(document.documentElement.getAttribute('data-helmx-keyboard-open'), null)
       })

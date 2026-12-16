@@ -822,12 +822,20 @@ export function ComposerTemplatePicker({
     onOpenChange(false)
   }, [onOpenChange])
 
-  // After a pick the editor gets focus back (a rejected pick leaves the draft untouched, so the user continues typing).
+  // After a pick, the apply logic owns focus (editor caret or the first template slot). When nothing claimed it —
+  // a pick the draft guard rejected — focus goes back the way the caller wants, or to the surviving trigger on touch
+  // (never the editor, which would open the soft keyboard).
   const pick = useCallback((item: SlashMenuItem): void => {
     onSelect(item)
     close()
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => { onReturnFocus() })
-  }, [close, onReturnFocus, onSelect])
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return
+    window.requestAnimationFrame(() => {
+      const active = document.activeElement
+      const unclaimed = active === null || active === document.body || active === document.documentElement
+      if (!unclaimed || onReturnFocus()) return
+      triggerRef?.current?.focus({ preventScroll: true })
+    })
+  }, [close, onReturnFocus, onSelect, triggerRef])
 
   const nav = useListKeyboardNav({
     count: filtered.length,
