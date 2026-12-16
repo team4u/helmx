@@ -232,4 +232,67 @@ describe('composer short-screen fold & env telemetry', () => {
       assert.ok(q(host, '.composer-env-error')?.textContent?.includes('absolute path'))
     })
   })
+
+  test('transient overflow readings during fold or width changes never stick: empty and short drafts keep the quiet toolbar, `+` / Shift+E still open the editor, a truly overflowing draft surfaces the button', async () => {
+    const mm = mockMatchMedia((query) => query.includes('max-height'))
+    try {
+      await withComposerCss(async () => {
+        const c = conv()
+        const store = makeTestStore({ conversations: [c], pendingAsks: [ask], primaryTarget: { kind: 'conversation', conversationId: 1 }, conversationDetails: { 1: { ...c, entries: [] } } })
+        await withStoreRoot(store, e(Composer, { conversation: c, prefill: null }), async ({ host }) => {
+          const ta = await waitForComposerEditor(host)
+          const wrap = q(host, '.composer-collapse')!
+          const box = q(host, '.composer-box')!
+          assert.equal(wrap.getAttribute('data-collapsed'), 'true')
+          // happy-dom has no layout: drive the textarea's reported box explicitly. `transientLeft` models the mid-transition
+          // box the browser reports for exactly one synchronous reading (effect time); the next frame sees the settled box.
+          let transientLeft = 0
+          let overflowing = false
+          Object.defineProperty(ta, 'clientHeight', { configurable: true, get: () => (transientLeft > 0 || overflowing ? 20 : 34) })
+          Object.defineProperty(ta, 'scrollHeight', {
+            configurable: true,
+            get: () => { const tall = transientLeft > 0 || overflowing; transientLeft = Math.max(0, transientLeft - 1); return tall ? 40 : 34 },
+          })
+          const resize = async (): Promise<void> => { await act(async () => window.dispatchEvent(new Event('resize'))); await flushAct() }
+
+          // 1. The fold applies while the browser still reports the wide box: the transient effect-time reading is not committed and the settled next-frame reading wins.
+          transientLeft = 1
+          await actType(ta, 'short')
+          assert.equal(q(host, '.composer-expand-btn'), null)
+          await flushMacrotask(40)
+          assert.equal(q(host, '.composer-expand-btn'), null)
+
+          // 2. A width switch that re-measures mid-transition ends on the settled box once the layout reports again (ResizeObserver / next resize).
+          transientLeft = 1
+          await resize(); await flushMacrotask(40)
+          await resize(); await flushMacrotask(40)
+          assert.equal(q(host, '.composer-expand-btn'), null)
+
+          // 3. A short draft whose text really overflows the clipped box surfaces the button until the box can show it all.
+          overflowing = true
+          await actType(ta, 'two\nlines')
+          await flushMacrotask(40)
+          assert.ok(q<HTMLButtonElement>(host, '.composer-expand-btn') !== null)
+          overflowing = false
+          await resize(); await flushMacrotask(40)
+          assert.equal(q(host, '.composer-expand-btn'), null)
+
+          // 4. An empty draft is never long by overflow: even a persistent overflowing reading keeps the quiet toolbar,
+          //    while the `+` menu and Shift+E still open the editor.
+          overflowing = true
+          await actType(ta, '')
+          await resize(); await flushMacrotask(40)
+          assert.deepEqual([q(host, '.composer-expand-btn'), wrap.getAttribute('data-collapsed')], [null, 'true'])
+          await act(async () => window.dispatchEvent(new window.CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } })))
+          await flushMacrotask(20)
+          const menu = document.body.querySelector<HTMLElement>('.composer-plus-menu')
+          assert.ok(menu !== null && menu.querySelector('.composer-plus-menu-expand-item') !== null)
+          await actKey(menu, 'Escape'); await flushMacrotask(20)
+          assert.equal(q(host, '.composer-expand-btn'), null)
+          await actKey(ta, 'E', { ctrlKey: true, shiftKey: true })
+          assert.equal(box.getAttribute('data-expanded'), 'true')
+        })
+      })
+    } finally { mm.restore() }
+  })
 })

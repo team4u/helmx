@@ -263,15 +263,29 @@ export function ComposerInputShell({
   const expandShortcutLabel = formatModShortcut('Shift+E')
   const expandOpenLabel = hideShortcutHints ? t('composer.expand.openLabel') : t('composer.expand.open', { shortcut: expandShortcutLabel })
 
+  // Collapse / width transitions record intermediate textarea boxes, so a single layout-time reading can call an
+  // empty or short draft "long": false wins immediately, true is confirmed on the next frame and on every box change.
   useLayoutEffect(() => {
     if (!canExpand || isExpanded) { setTextareaOverflowing(false); return }
     const el = draft.textareaRef.current
-    const overflowing = el !== null && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2
-    setTextareaOverflowing((prev) => (prev === overflowing ? prev : overflowing))
+    if (el === null) { setTextareaOverflowing(false); return }
+    const measure = (): boolean => el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2
+    const commit = (): void => setTextareaOverflowing(measure())
+    if (!measure()) setTextareaOverflowing(false)
+    const frame = typeof window !== 'undefined' ? window.requestAnimationFrame(commit) : null
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(commit)
+    ro?.observe(el)
+    if (typeof window !== 'undefined') window.addEventListener('resize', commit)
+    return () => {
+      if (frame !== null) window.cancelAnimationFrame(frame)
+      ro?.disconnect()
+      if (typeof window !== 'undefined') window.removeEventListener('resize', commit)
+    }
   }, [canExpand, draft.textareaRef, draft.value, isCompactToolbar, isExpanded])
 
   // A long draft surfaces the expand button on every screen; short drafts reach it through the `+` menu or Shift+E.
-  const isLongDraft = canExpand && (textareaOverflowing || isComposerLongDraft(draft.value))
+  // An empty draft is never long by overflow — only the length heuristic applies.
+  const isLongDraft = canExpand && (isComposerLongDraft(draft.value) || (draft.value !== '' && textareaOverflowing))
   const showToolbarExpandButton = canExpand && !isExpanded && isLongDraft
   const showMenuExpandItem = canExpand && !isExpanded && !isLongDraft
 
