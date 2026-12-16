@@ -10,9 +10,11 @@ import {
   MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX, activeMobileBottomNavTab, formatMobileNavTabCount,
   isSoftKeyboardEditableElement, isVisualViewportKeyboardOpen, resolveMobileConversationsJumpTarget,
 } from '../src/shell/mobile-bottom-nav-model.js'
+import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../src/shell/workspace-tabs-model.js'
 import { actClick, actKey, flushMacrotask, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { navHash } from './helpers/right-stage-nav-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { createShortcutsAppHarness, makeShortcutConversation } from './helpers/shortcuts-harness.js'
@@ -576,5 +578,35 @@ describe('mobile-bottom-nav', () => {
     await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
     assert.ok(document.activeElement === navToggle)
+  })
+  test('mobile New shares the new-topic commit: keeps the resolved node/cwd and offers the way back to a draft left under another directory', async () => {
+    setMobileViewport(390, 844, true)
+    const review1 = makeConversation({ id: 1, title: 'Review one', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-1', createdAt: 1000, updatedAt: 1000 })
+    const review2 = makeConversation({ id: 2, title: 'Review two', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-2', createdAt: 2000, updatedAt: 2000 })
+    await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-nav-new"]') !== null, {
+      profiles: [{ id: 'coder', name: 'Coder' }], conversations: [review1, review2],
+    })
+    const host = harness.getHost()!
+    const newBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
+    const review1Key = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-1' })
+    const review2Key = standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu', cwd: '/srv/review-2' })
+
+    // 从 /srv/review-1 新建：待命页继承当前会话的节点与目录，并在该坐标留下未发送草稿。
+    await actClick(newBtn())
+    await waitForCondition(() => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent('/srv/review-1')))
+    updateStandbyDraft(review1Key, { text: 'unsent review-1 draft' })
+
+    // 同角色另一目录：新话题保持 /srv/review-2，草稿留在原处并给出可回跳的提示，而不是被静默顶掉。
+    await navHash('#/c/2')
+    await waitForCondition(() => window.location.hash.startsWith('#/c/2') && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
+    await actClick(newBtn())
+    await waitForCondition(() => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent('/srv/review-2')))
+    assert.deepEqual([getStandbyDraft(review1Key).text, getStandbyDraft(review2Key).text], ['unsent review-1 draft', ''])
+    await waitForCondition(() => host.querySelector('.toast-item .toast-custom-action-btn') !== null)
+    const toast = host.querySelector<HTMLElement>('.toast-item')!
+    assert.ok((toast.querySelector('.toast-title')?.textContent ?? '').includes('Unsent draft on the previous standby page') && (toast.querySelector('.toast-body')?.textContent ?? '').includes('coder still has an unsent draft on the standby page for gpu · /srv/review-1'))
+    await actClick(toast.querySelector<HTMLElement>('.toast-custom-action-btn')!)
+    await waitForCondition(() => window.location.hash.startsWith('#/a/coder') && window.location.hash.includes(encodeURIComponent('/srv/review-1')))
+    assert.equal(getStandbyDraft(review1Key).text, 'unsent review-1 draft')
   })
 })
