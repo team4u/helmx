@@ -81,7 +81,7 @@ async function gatewayFixture() {
   }
 }
 
-test('Magpie 默认启用：启动即注册 provider、actions 与 settings.panel / commandPalette UI，且与 KernelRuntimeOptions.providers 共存',
+test('Magpie 默认启用：启动即注册 provider、actions 与 commandPalette / 供应商详情插槽 UI（不再注册 settings.panel），且与 KernelRuntimeOptions.providers 共存',
   async (t) => {
   const { kernel } = await openHelmxApp({ t, prefix: 'helmx-magpie-default-' })
   const plugin = kernel.plugins.list().find((item) => item.id === 'builtin:magpie')
@@ -96,7 +96,9 @@ test('Magpie 默认启用：启动即注册 provider、actions 与 settings.pane
   assert.deepEqual(actions, ['quota', 'refresh', 'status'])
 
   const ui = kernel.plugins.listUi().filter((item) => item.pluginId === plugin.id)
-  assert.ok(ui.some((item) => item.surface === 'settings.panel'))
+  // 网关状态 / 配额只在模型中心供应商抽屉的详情插槽里出现一次，不再注册重复的插件设置面板。
+  assert.equal(ui.some((item) => item.surface === 'settings.panel'), false)
+  assert.ok(ui.some((item) => item.surface === 'plugin.slot'))
   assert.ok(ui.some((item) => item.surface === 'commandPalette'))
   assert.equal(kernel.plugins.getConfigSchema(plugin.id).apiKey?.secret, true)
 })
@@ -120,7 +122,7 @@ test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→�
   assert.deepEqual(magpieModels.map((m) => m.modelId).sort(),
     ['anthropic/claude-sonnet-4-6', 'fixture/responses', 'group/fixture-smart'])
   assert.ok(magpieModels.every((m) => m.available))
-  assert.ok(h1.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'settings.panel'))
+  assert.ok(!h1.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'settings.panel'))
   assert.ok(!h1.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'composer.pill'))
 
   for (const [model, text, path] of [
@@ -203,6 +205,6 @@ test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→�
   await h2.kernel.plugins.invokeAction('builtin:magpie', 'refresh', {})
   assert.equal(h2.kernel.models.listModelProviders().find((p) => p.id === 'magpie')?.modelCount, 3)
   assert.ok(gateway2.requests.includes('/v1/models'))
-  assert.ok(h2.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'settings.panel'))
+  assert.ok(!h2.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'settings.panel'))
   assert.ok(h2.kernel.plugins.listActions().some((a) => a.pluginId === 'builtin:magpie' && a.id === 'refresh'))
 })

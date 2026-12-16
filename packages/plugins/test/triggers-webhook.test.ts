@@ -198,7 +198,8 @@ test('工厂注册、webhook CRUD、0600 凭据、stash 脱敏、校验边界与
   assert.equal(createM.promptGuidelines, undefined)
   assert.ok(h.backend.ensuredSkills.some((s) => s.id === 'triggers' && s.skillMd.includes('managedByPlugin: builtin:triggers')))
   const ui = h.host.listUi().filter((u) => u.pluginId === TRIGGERS_PLUGIN_ID)
-  assert.ok(ui.some((u) => u.surface === 'sidebar.item') && ui.some((u) => u.surface === 'settings.panel'))
+  // 管理入口只有主屏；原仅含概览与跳转按钮的 settings.panel 与「打开视图」重复，已移除。
+  assert.ok(ui.some((u) => u.surface === 'sidebar.item') && !ui.some((u) => u.surface === 'settings.panel'))
   assert.deepEqual((ui.find((u) => u.surface === 'screen')!.spec as { client: unknown }).client, { module: 'manager.tsx', export: 'TriggersManagerScreen' })
 
   const secret = 's3cret-value-不上-model'

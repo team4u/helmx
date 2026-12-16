@@ -264,7 +264,7 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
 
 ## 3. Right-Side `DetailDrawer` Form
 
-Pair with `useScreenDrawer` for URL-hash and Back-stack integration. Headers are icon-free; create shows `"New <Entity>"`, edit shows title + status `<Badge>` + `<MonoId>`. Fields use `md (32px)` parity, `Input` `prefix`/`suffix`, `ModelPickerControl variant="field"`, `Mod+Enter` submit, dirty-state gating, and left-danger / right-cancel / rightmost-primary footer.
+Pair with `useScreenDrawer` for URL-hash / Back-stack integration. Icon-free headers: create shows `"New <Entity>"`, edit title + status `<Badge>` + `<MonoId>`. `md (32px)` fields (`Input` `prefix`/`suffix`, `ModelPickerControl variant="field"`), `Mod+Enter` submit, dirty-state gating, left-danger / right-cancel / rightmost-primary footer.
 
 ```tsx
 import type { KeyboardEvent, ReactNode } from 'react'
@@ -355,7 +355,7 @@ export function TierFormDrawer({
 
 ## 4. Narrow `settingsPanel`, `workbenchPanel`, or Drawer `slot`
 
-In narrow containers (`360–520px`), lock controls to `sm (28px)` / `xs (22px)`, omit redundant headers, and compose with `Card(variant="subtle")`, `KvGrid`, and `List(density="compact")` (never `CardGrid` or `> 3`-column `DataTable`). Use `Tabs(variant="underline")` + `<TabsList scrollable>` for static dividers.
+In narrow containers (`360–520px`) lock controls to `sm (28px)` / `xs (22px)`, omit redundant headers, compose with `Card(variant="subtle")`, `KvGrid`, and `List(density="compact")` (never `CardGrid` or `> 3`-column `DataTable`); `Tabs(variant="underline")` + `<TabsList scrollable>` for static dividers.
 
 ```tsx
 import type { ReactNode } from 'react'
@@ -477,7 +477,7 @@ export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave
 
 ## 6. Interactive List Popover (`CompletionPopoverShell`), Collapsible Sections, `BatchBar`, and `MasterDetail`
 
-Compose `<MasterDetail>` inside `<Screen layout="full-bleed">`, collapsible `<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>` + `<BatchBar>`, and `<CompletionPopoverShell header search triggerRef>` + `<PopoverItem>` + `.helmx-completion-row` + `useListKeyboardNav` (mandatory for all composer/input list popovers; never hand-roll raw `<PopoverRoot>`/`<PopoverContent>`).
+Compose `<MasterDetail>` inside `<Screen layout="full-bleed">`, collapsible `<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>` + `<BatchBar>`, and `<CompletionPopoverShell header search triggerRef>` + `<PopoverItem>` + `.helmx-completion-row` + `useListKeyboardNav` (mandatory for every input-attached list popover; never raw `<PopoverRoot>`/`<PopoverContent>`).
 
 ```tsx
 import { useRef, useState, type ReactNode } from 'react'
@@ -548,10 +548,9 @@ import { Badge, StatusLight, TimelineRow, formatDurationMs } from '@helmx/ui'
 export function StepsToolRow(props: ToolViewProps): ReactNode {
   const running = props.status === 'running'
   const failed = props.status === 'error' || props.isError === true
-  const failedLabel = failed ? 'Failed' : undefined
   return (
     <TimelineRow title="Update steps" icon={running ? 'loader' : failed ? 'x' : 'check-square'} spinning={running}
-      error={failed} errorLabel={failedLabel}
+      error={failed} errorLabel={failed ? 'Failed' : undefined}
       summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'} disclosure={props.disclosure}
       status={failed ? undefined : <Badge tone="accent" mono>2/3</Badge>}
       statusLight={failed ? undefined : <StatusLight tone={running ? 'working' : 'done'} label={running ? 'Running' : 'Done'} />}
@@ -560,13 +559,13 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 }
 ```
 
-- **Zone order**: Leading (chevron + `icon`) → Content (`title`, `badges`, `secondary`, `summary`) → Result (`trailing`, `status`) → `navigation` → Actions (`<TimelineRowAction>`) → rightmost `statusLight`. `timelineRenderer` cards own `open` + local `disclosure` and render body in `<div id={bodyId} hidden={!open}>`.
-- **Failure**: a failed call renders only the leading `x` icon with `error` + `errorLabel` (tooltip + accessible name via `aria-labelledby`); omit the failure badge and the `statusLight`, keep summary / elapsed neutral, and never propagate `data-error` to parent groups—the host keeps raw IO diagnostics in the expanded body.
-- **Jumps & space**: Express jumps strictly via `navigation` (`{ label, onClick }`, never nested with `disclosure`). Single-line across desktop and narrow panes (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px` unless `stacked`).
+- **Zone order**: Leading (chevron + `icon`) → Content (`title`, `badges`, `secondary`, `summary`) → Result (`trailing`, `status`) → `navigation` → Actions (`<TimelineRowAction>`) → rightmost `statusLight`. `timelineRenderer` cards own `open` + `disclosure`; body in `<div id={bodyId} hidden={!open}>`.
+- **Failure**: a failed call shows only the leading `x` with `error` + `errorLabel` (tooltip + accessible name); omit badge and `statusLight`, keep summary / elapsed neutral, never propagate `data-error` to parents—the host keeps raw IO in the expanded body.
+- **Jumps & space**: jumps go through `navigation` (`{ label, onClick }`, never nested with `disclosure`). Single-line everywhere (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px` unless `stacked`).
 
 ## 8. Compact Reader, Modal, and Workbench Toolbar (`PaneToolbar` + `CopyButton responsiveLabel`)
 
-Use `<PaneToolbar start meta actions />` for secondary, reader, preview, modal (`<ModalDialog toolbar>`), and workbench toolbars—never `<ScreenToolbar>` or bespoke toolbar CSS. Driven purely by `@container (max-width: 680px)` with zero JS `ResizeObserver`.
+Use `<PaneToolbar start meta actions />` for secondary, reader, preview, modal (`<ModalDialog toolbar>`), and workbench toolbars—never `<ScreenToolbar>` or bespoke CSS; pure `@container (max-width: 680px)`, zero JS `ResizeObserver`.
 
 ```tsx
 import { useState, type ReactNode } from 'react'
@@ -585,8 +584,8 @@ export function DocumentReaderHeader({ filePath, content, byteLength, lineCount,
 }
 ```
 
-- **Priority order at `@container (max-width: 680px)`**: P0 `start` (`SegmentedControl` `flex-shrink: 0`) stays Row 1 left; P1 `actions` pins Row 1 right while `.pane-action-label` buttons and `<CopyButton responsiveLabel />` auto-collapse to `28×28` square icons (buttons with sibling `<Badge>`, dual-icon dropdowns, or `.helmx-copy-menu-trigger` preserve readable width); P2 `.helmx-pane-toolbar-title` ellipsizes; P3 `meta` drops onto Row 2 full-width only when `start` is non-empty (stays Row 1 left without `start`; zero Row 2 markup when `meta` is omitted).
-- **Modal integration**: Inside `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />`, `.helmx-modal-toolbar > .helmx-pane-toolbar` strips outer chrome automatically so there are zero double borders.
+- **Priority order at `@container (max-width: 680px)`** (full contract in SKILL.md §5): P0 `start` never crushed → P1 `actions` (`.pane-action-label` / `<CopyButton responsiveLabel />` collapse to `28×28`) → P2 `.helmx-pane-toolbar-title` ellipsizes → P3 `meta` drops to Row 2 only when `start` is non-empty.
+- **Modal integration**: inside `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" />}>` the outer chrome is stripped automatically (`.helmx-modal-toolbar > .helmx-pane-toolbar`).
 
 ## 9. Text Selection Action Bar (`SelectionAskBar` + `useSelectionAsk`)
 
@@ -614,4 +613,4 @@ export function ReaderSelectionSurface({ docKey, active = true, onAskSelection, 
 ```
 
 - **Domain metadata extraction**: Pass `extract: (container, selection, range) => ({ text, data }) | null` to `useSelectionAsk<TData>` when attaching line ranges or source metadata without adding extra chrome to the bar.
-- **In-tree placement inside `<ModalDialog>`**: Render `<SelectionAskBar>` inside the dialog/surface tree (never portalled to `document.body` outside Radix `DialogContent`) so clicks bypass `onPointerDownOutside` and stack-aware `Esc` dismisses the selection bar before closing the modal.
+- **In-tree placement inside `<ModalDialog>`**: Render `<SelectionAskBar>` inside the dialog/surface tree (never portalled outside Radix `DialogContent`), so clicks bypass `onPointerDownOutside` and stack-aware `Esc` dismisses the bar before the modal.
