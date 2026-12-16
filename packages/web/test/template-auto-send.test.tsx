@@ -28,20 +28,27 @@ const BASE_MODELS = [
 const makeConv = (id: number, patch: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: `Conv ${id}`, cwd: '/tmp', model: 'faux/glm-4.6', thinkingLevel: 'low', createdAt: 0, updatedAt: 0, ...patch })
 
+/** `+` → "Prompt templates" opens the searchable picker over the template items; the `+` menu itself never lists templates. */
 async function openPlusAndClick(host: HTMLElement, text: string, checkAutoSend = false): Promise<void> {
   act(() => host.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
   await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length > 0)
   const items = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-  if (checkAutoSend) assert.ok(items.some((el) => (el.textContent ?? '').includes(text) && (el.textContent ?? '').includes('Auto-send')))
-  const item = items.find((el) => (el.textContent ?? '').includes(text))!
-  assert.ok(item !== undefined)
-  await act(async () => { item.click(); await Promise.resolve() })
+  assert.ok(!items.some((el) => (el.textContent ?? '').includes(text)), 'plus menu must not list templates directly')
+  const entry = items.find((el) => el.classList.contains('composer-plus-menu-templates-item'))!
+  assert.ok(entry !== undefined)
+  await act(async () => { entry.click(); await Promise.resolve() })
+  const option = (): HTMLElement | undefined => [...document.body.querySelectorAll<HTMLElement>('.composer-template-popover [role="option"]')].find((el) => (el.textContent ?? '').includes(text))
+  await waitForCondition(() => option() !== undefined)
+  // Opening the picker never edits the draft; auto-send stays visible as a row hint
+  assert.ok(document.body.querySelector('.composer-template-popover .helmx-completion-search input') !== null)
+  if (checkAutoSend) assert.ok((option()!.textContent ?? '').includes('Auto-send'))
+  await act(async () => { option()!.click(); await Promise.resolve() })
 }
 
 describe('prompt template autoSend', () => {
   afterEach(() => { resetStandbyDrafts(); resetHappyDom() })
 
-  test('Composer + menu & / slash menu autoSend with model preset, non-empty/working/ask fallbacks, prefill dedupe & failure rollback', async () => {
+  test('Composer + template picker (draft untouched until pick) & / slash menu autoSend with model preset, non-empty/working/ask fallbacks, prefill dedupe & failure rollback', async () => {
     let failNext = false
     const submits: Array<{ id: number; body: Record<string, unknown> }> = []
     const origSubmit = conversationsApi.submitInput
@@ -86,6 +93,12 @@ describe('prompt template autoSend', () => {
         await openPlusAndClick(host, 'Quick Review')
         assert.equal(submits.length, 1)
         assert.equal(readComposerText(ed()), 'Context first: Run a quick review of recent changes.')
+        // A full selection is replaced by the pick only (auto-send never fires over replaced text)
+        act(() => setComposerText(ed(), 'obsolete selection'))
+        await act(async () => { ed().focus(); ed().setSelectionRange(0, ed().value.length) })
+        await openPlusAndClick(host, 'Quick Review')
+        assert.equal(submits.length, 1)
+        assert.equal(readComposerText(ed()), 'Run a quick review of recent changes.')
 
         for (const patch of [{ status: 'working' as const }, { status: 'idle' as const, pendingAskCount: 1 }]) {
           act(() => setComposerText(ed(), ''))

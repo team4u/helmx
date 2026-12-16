@@ -19,6 +19,9 @@ export interface PluginSlashCommandOptions {
 }
 export interface SlashMenuItem {
   id: string; label: string; hint?: string; badge?: string; icon?: string; searchText?: string; plainLabel?: boolean; apply?: string; run?: () => void
+  /** `template` items come from prompt templates and carry their source so the `+` menu picker can apply them over the same list. */
+  kind?: 'template'
+  template?: ResolvedPromptTemplate
 }
 export interface BuildSlashMenuOptions {
   templates?: ReadonlyArray<ResolvedPromptTemplate>
@@ -147,7 +150,7 @@ export function buildSlashMenuItems(
         ].filter(Boolean).join(' · ')
         const searchText = [tpl.label, tpl.templateId].filter(Boolean).join(' ')
         return {
-          id: `template:${tpl.key}`, label: tpl.label, plainLabel: true,
+          id: `template:${tpl.key}`, label: tpl.label, plainLabel: true, kind: 'template', template: tpl,
           icon: templateActionIcon(parsed.hasSlots, tpl.autoSend),
           badge: tpl.source === 'profile' ? t('composer.command.templateProfileBadge') : t('composer.command.templateGlobalBadge'),
           ...(hint ? { hint } : {}),
@@ -163,6 +166,13 @@ export function insertAtCaret(text: string, caret: number, fragment: string, sel
   const pos = Math.max(0, Math.min(text.length, Math.trunc(caret) || 0))
   const end = Math.max(pos, Math.min(text.length, Math.trunc(selectionEnd) || 0))
   return { next: text.slice(0, pos) + fragment + text.slice(end), nextCaret: pos + fragment.length }
+}
+
+/** Insert a `@` / `/` trigger at the caret (replacing the selection), keeping a word separator so the trigger token stays detectable. */
+export function insertTriggerSymbol(text: string, caret: number, selectionEnd: number, symbol: '@' | '/'): { next: string; nextCaret: number } {
+  const pos = Math.max(0, Math.min(text.length, Math.trunc(caret) || 0))
+  const prevChar = pos > 0 ? text[pos - 1]! : ''
+  return insertAtCaret(text, pos, prevChar !== '' && !/\s/.test(prevChar) ? ` ${symbol}` : symbol, selectionEnd)
 }
 
 const SLASH_REPLACE_RE = /(?:^|\s)(\/[^\s/]*)$/

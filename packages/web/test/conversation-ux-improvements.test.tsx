@@ -90,7 +90,7 @@ function makeShellProps(overrides: Partial<React.ComponentProps<typeof ComposerI
     draft: { textareaRef: React.createRef<HTMLTextAreaElement | null>(), ariaLabel: 'Message', value: '', placeholder: 'Ask', onTextChange: noop, onKeyUp: noop, onClick: noop, onKeyDown: noop, onPaste: noop },
     dnd: { dragging: false, onDragEnter: noop, onDragOver: noop, onDragLeave: noop, onDrop: noop },
     plusMenu: { fileInputRef: React.createRef<HTMLInputElement | null>(), uploadButtonLabel: 'Upload', onOpenFilePicker: noop, onFileInputChange: noop },
-    completions: { slashOpen: false, popoverQuery: '', slashMenuItems: [], onPickSlash: noop, onCloseSlash: noop, completionOpen: false, completionTrigger: '@', completionSnapshot: { hasSources: false, items: [], total: 0, truncated: false, loading: false, errors: [] }, onPickCompletion: noop, onCloseCompletion: noop },
+    completions: { slashOpen: false, popoverQuery: '', slashMenuItems: [], detectPopover: noop, onPickSlash: noop, onCloseSlash: noop, completionOpen: false, completionTrigger: '@', completionSnapshot: { hasSources: false, items: [], total: 0, truncated: false, loading: false, errors: [] }, onPickCompletion: noop, onCloseCompletion: noop },
     slots: {
       modelPicker: e('span', null, 'model'),
       sendControls: e(ComposerSendControls, { working: false, editingEntryId: null, sending: false, uploading: 0, envBlocker: { blocked: false, reason: null }, text: '', hasAttachments: false, send: asyncNoop, abortTurn: asyncNoop }),
