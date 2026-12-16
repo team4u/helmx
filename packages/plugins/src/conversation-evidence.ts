@@ -7,9 +7,11 @@
  * - cuts at the latest `pi.reset`, drops turns hidden by in-place overwrite (`helmx.rewind`) and `pi.system`;
  * - never emits thinking blocks or full tool logs (tool call + result merged by `toolCallId`, clipped head+tail,
  *   rendered where the result appears so entry anchors stay chronological);
- * - keeps the head (early constraints) and the tail (late corrections/reversals win over earlier claims) before
- *   spending the remaining budget on the middle, and only then on tool evidence (tail first);
- * - flags a pending/failed tail so an unanswered question is never distilled as a conclusion.
+ * - selects contiguous runs in index space — head (early constraints), tail (late corrections/reversals win over
+ *   earlier claims), then outward from the middle — so omissions are a few explicit markers whose cost is part of
+ *   the budget (the rendered selection never exceeds `maxChars`);
+ * - flags a pending/failed tail (open calls, announcements that are not final replies) so an unanswered question is
+ *   never distilled as a conclusion.
  */
 import { redactJsonValue, type ConversationEntry } from '@helmx/protocol'
 
@@ -35,6 +37,8 @@ export interface ConversationEvidenceUnit {
   pending?: boolean
   /** Assistant message that ended with `error` / `aborted`; `text` is a placeholder, never a reply. */
   failed?: boolean
+  /** Assistant text that preceded a tool call in the same message (an announcement, not the turn's final reply). */
+  interim?: boolean
 }
 
 /** `count` units right before `beforeIndex` are not in the selection (`beforeIndex === totalUnits` for a trailing gap). */
@@ -50,7 +54,7 @@ export interface ConversationEvidenceSelection {
   gaps: ConversationEvidenceGap[]
   totalUnits: number
   omittedUnits: number
-  /** Measured size of the selected units as rendered (canonical header + text + separators). */
+  /** Measured size of the selection as rendered by `renderEvidenceTranscript` (headers, texts, omission markers, separators). */
   chars: number
   /** `pi.compaction` boundaries inside the post-reset window (earlier context was summarized there). */
   compactions: number
@@ -62,7 +66,7 @@ export interface SelectConversationEvidenceOptions {
   /** Chronological (oldest → newest) visible entries; pre-reset, rewound and `pi.system` entries are dropped here. */
   entries: ReadonlyArray<ConversationEntry>
   redact: (text: string) => string
-  /** Total budget for the rendered selection: canonical headers + texts + separators (default 48_000). */
+  /** Total budget for the rendered selection: canonical headers + texts + separators + omission markers (default 48_000). */
   maxChars?: number
   /** Keep only the most recent N user turns (default: all). */
   maxTurns?: number
@@ -83,7 +87,8 @@ const TOOL_ARGS_MAX_CHARS = 240
 const MIN_BUDGET = 200
 const HEAD_SHARE = 0.25
 const TAIL_SHARE = 0.4
-const TOOL_RESERVE_SHARE = 0.25
+/** Room left for the few omission markers between runs so trimming never has to drop the middle run in normal cases. */
+const GAP_RESERVE_MAX_CHARS = 160
 const KERNEL_TRUNCATION_MARKER_RE = /\n\n\.\.\.\[helmx truncate: omitted \d+ characters \((\d+) chars \/ \d+ lines;[^\n]*\)\]\.\.\.\n\n/g
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
@@ -181,7 +186,7 @@ function extractEvidenceUnits(options: {
   unitCap: number
   toolCap: number
   measure: (text: string) => number
-}): { units: ConversationEvidenceUnit[]; compactions: number; pending?: ConversationEvidencePending } {
+}): { units: ConversationEvidenceUnit[]; compactions: number; turns: number; pending?: ConversationEvidencePending } {
   const { entries, redact, includeToolEvidence, unitCap, toolCap, measure } = options
   let start = 0
   for (let i = entries.length - 1; i >= 0; i -= 1) if (entries[i]?.kind === 'pi.reset') { start = i + 1; break }
@@ -201,8 +206,12 @@ function extractEvidenceUnits(options: {
   const openToolCalls = new Map<string, ConversationEvidenceUnit>()
   let turn = 0
   let compactions = 0
-  /** Calls of the current user turn that have not returned yet (callId → toolName); a new user turn starts a new tail. */
-  const unansweredCalls = new Map<string, string>()
+  /**
+   * Calls that have not returned yet (callId → toolName). They stay active across in-place steers (a `helmx.input`
+   * can land between a call and its result) and are released by their result or when the run ends with a real
+   * reply / a failure; only calls still open at the very end are "pending".
+   */
+  const activeCalls = new Map<string, string>()
   const add = (unit: Omit<ConversationEvidenceUnit, 'index'>): ConversationEvidenceUnit => {
     const u = { index: units.length, ...unit }
     units.push(u)
@@ -212,7 +221,6 @@ function extractEvidenceUnits(options: {
 
   const addUser = (entryId: number | undefined, text: string): void => {
     turn += 1
-    unansweredCalls.clear()
     add({ turn, ...(entryId !== undefined ? { entryId } : {}), role: 'user', ...clippedUnit(text, unitCap, measure, 0.7) })
   }
   const addSteer = (entryId: number | undefined, text: string): void => {
@@ -241,6 +249,7 @@ function extractEvidenceUnits(options: {
       Object.assign(open, truncatedFlag(r.truncated), extra)
       delete open.pending
       openToolCalls.delete(callId)
+      activeCalls.delete(callId)
       return
     }
     const label = name ?? '(unknown tool)'
@@ -278,23 +287,27 @@ function extractEvidenceUnits(options: {
         continue
       }
       if (role === 'toolResult' || role === 'tool') {
-        if (typeof msg['toolCallId'] === 'string') unansweredCalls.delete(msg['toolCallId'])
+        if (typeof msg['toolCallId'] === 'string') activeCalls.delete(msg['toolCallId'])
         if (includeToolEvidence) addToolResult(entryId, msg)
         continue
       }
       if (role !== 'assistant') continue
       const stop = msg['stopReason']
       if (stop === 'error' || stop === 'aborted') {
+        activeCalls.clear() // the run ended without a reply; its open calls are abandoned, not pending
         const err = typeof msg['errorMessage'] === 'string' ? collapseMessageWhitespace(redact(msg['errorMessage'])) : ''
         add({ turn: turnOf(), ...(entryId !== undefined ? { entryId } : {}), role: 'assistant', failed: true, text: `[assistant turn ${stop}${err !== '' ? `: ${clipMeasured(err, 200, measure, 1).text}` : ''} — no reply]` })
         continue
       }
       const content = typeof msg['content'] === 'string' ? [{ type: 'text', text: msg['content'] }] : Array.isArray(msg['content']) ? msg['content'] : []
+      const lastBlock = content.length > 0 && isObj(content[content.length - 1]) ? content[content.length - 1] : undefined
+      const endsOnCall = stop === 'toolUse' || (lastBlock !== undefined && lastBlock['type'] === 'toolCall')
       let chunks: string[] = []
       const flush = (): void => {
         const text = collapseMessageWhitespace(redact(chunks.join('\n')))
         chunks = []
-        if (text !== '') add({ turn: turnOf(), ...(entryId !== undefined ? { entryId } : {}), role: 'assistant', ...clippedUnit(text, unitCap, measure, 0.7) })
+        // Text sharing a message with a tool call is an announcement before the call, never the final reply.
+        if (text !== '') add({ turn: turnOf(), ...(entryId !== undefined ? { entryId } : {}), role: 'assistant', ...(endsOnCall ? { interim: true } : {}), ...clippedUnit(text, unitCap, measure, 0.7) })
       }
       for (const block of content) {
         if (!isObj(block)) continue
@@ -302,7 +315,7 @@ function extractEvidenceUnits(options: {
         if (block['type'] !== 'toolCall') continue // thinking blocks never become evidence
         const name = safeName(block['name'], redact)
         const callId = typeof block['id'] === 'string' && block['id'] !== '' ? block['id'] : typeof block['callId'] === 'string' ? block['callId'] : undefined
-        if (callId !== undefined) unansweredCalls.set(callId, name)
+        if (callId !== undefined) activeCalls.set(callId, name)
         if (!includeToolEvidence) continue
         flush()
         const args = stringifyToolArgs(block['arguments'], redact)
@@ -313,22 +326,26 @@ function extractEvidenceUnits(options: {
         if (callId !== undefined) openToolCalls.set(callId, unit)
       }
       flush()
+      if (!endsOnCall) activeCalls.clear() // a real final reply closes the run
     }
   }
   units.forEach((u, i) => { u.index = i })
 
-  // Pending state lives in the final turn: every unanswered call counts (parallel calls, with or without tool
-  // evidence), then a user input that never got a real reply (failed placeholders are not replies).
-  const unanswered = [...unansweredCalls.values()].at(-1)
-  if (unanswered !== undefined) return { units, compactions, pending: { kind: 'pending_tool_call', toolName: unanswered } }
+  // Pending state: calls still open at the very end (parallel calls, with or without tool evidence, across
+  // in-place steers), else a latest user input that never got a real final reply (failed placeholders and
+  // pre-call announcements are not replies).
+  const unanswered = [...activeCalls.values()].at(-1)
+  if (unanswered !== undefined) return { units, compactions, turns: turn, pending: { kind: 'pending_tool_call', toolName: unanswered } }
   let lastUser = -1
   for (let i = units.length - 1; i >= 0; i -= 1) if (units[i]!.role === 'user') { lastUser = i; break }
   const tail = units.slice(lastUser + 1)
-  if (lastUser !== -1 && !tail.some((u) => u.role === 'assistant' && u.failed !== true)) return { units, compactions, pending: { kind: 'unanswered_input' } }
-  return { units, compactions }
+  if (lastUser !== -1 && !tail.some((u) => u.role === 'assistant' && u.failed !== true && u.interim !== true)) {
+    return { units, compactions, turns: turn, pending: { kind: 'unanswered_input' } }
+  }
+  return { units, compactions, turns: turn }
 }
 
-/** Head (early constraints) + tail (latest state) first, then outward from the middle until `limit` is spent. */
+/** Head (early constraints) + tail (latest state) first, then outward from the middle until `limit` is spent (contiguous runs). */
 function pickWithinBudget(candidates: ReadonlyArray<ConversationEvidenceUnit>, limit: number, cost: (u: ConversationEvidenceUnit) => number): { selected: Set<number>; used: number } {
   const selected = new Set<number>()
   let used = 0
@@ -357,6 +374,61 @@ function pickWithinBudget(candidates: ReadonlyArray<ConversationEvidenceUnit>, l
   return { selected, used }
 }
 
+const gapMarkerText = (count: number): string => `[... ${count} message(s) omitted ...]`
+
+/** Exact rendered size (headers + texts + omission markers + separators, 2 per part) — what `renderEvidenceTranscript` emits, +2. */
+function renderedSize(units: ReadonlyArray<ConversationEvidenceUnit>, selected: ReadonlySet<number>, cost: (u: ConversationEvidenceUnit) => number, measure: (text: string) => number): number {
+  let size = 0
+  let expected = 0
+  for (const idx of [...selected].sort((a, b) => a - b)) {
+    if (idx > expected) size += measure(gapMarkerText(idx - expected)) + 2
+    size += cost(units[idx]!)
+    expected = idx + 1
+  }
+  if (expected < units.length) size += measure(gapMarkerText(units.length - expected)) + 2
+  return size
+}
+
+/** Maximal contiguous selected index ranges, ascending. */
+function selectedRuns(selected: ReadonlySet<number>): Array<{ start: number; end: number }> {
+  const runs: Array<{ start: number; end: number }> = []
+  for (const idx of [...selected].sort((a, b) => a - b)) {
+    const last = runs[runs.length - 1]
+    if (last !== undefined && last.end + 1 === idx) last.end = idx
+    else runs.push({ start: idx, end: idx })
+  }
+  return runs
+}
+
+/**
+ * Trim whole runs (never the head or tail run) — or shrink the head/tail run from its inner end — until the
+ * rendered size fits. Runs stay contiguous, so omission markers stay few and the latest material survives.
+ */
+function trimToRenderedBudget(units: ReadonlyArray<ConversationEvidenceUnit>, selected: Set<number>, budget: number, cost: (u: ConversationEvidenceUnit) => number, measure: (text: string) => number): void {
+  while (selected.size > 1 && renderedSize(units, selected, cost, measure) > budget) {
+    const runs = selectedRuns(selected)
+    const middle = units.length / 2
+    const inner = runs.filter((_, i) => i > 0 && i < runs.length - 1)
+    if (inner.length > 0) {
+      // Drop the middle run closest to the center of the window (ties: the shorter one).
+      const victim = inner.reduce((best, r) => {
+        const score = Math.abs((r.start + r.end) / 2 - middle) - (r.end - r.start) * 1e-3
+        const bestScore = Math.abs((best.start + best.end) / 2 - middle) - (best.end - best.start) * 1e-3
+        return score < bestScore ? r : best
+      })
+      for (let idx = victim.start; idx <= victim.end; idx += 1) selected.delete(idx)
+      continue
+    }
+    // Only head and/or tail runs left: give up the unit closest to the middle (head run's end or tail run's start).
+    const head = runs[0]!
+    const tail = runs[runs.length - 1]!
+    const headCandidate = runs.length === 1 ? -1 : head.end
+    const tailCandidate = tail.start
+    const pickHead = headCandidate >= 0 && Math.abs(headCandidate - middle) < Math.abs(tailCandidate - middle)
+    selected.delete(pickHead ? headCandidate : tailCandidate)
+  }
+}
+
 export function selectConversationEvidence(options: SelectConversationEvidenceOptions): ConversationEvidenceSelection {
   const {
     entries, redact, maxTurns, includeToolEvidence = false,
@@ -369,24 +441,25 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
   const unitCap = Math.max(200, Math.min(unitMaxChars, Math.floor(budget / 8)))
   const toolCap = Math.max(120, Math.min(toolUnitMaxChars, Math.floor(budget / 8)))
 
-  const { units, compactions, pending: pendingState } = extractEvidenceUnits({ entries, redact, includeToolEvidence, unitCap, toolCap, measure })
-  // The budget is spent on what a consumer actually renders: canonical header + text + separators.
+  const { units, compactions, turns, pending: pendingState } = extractEvidenceUnits({ entries, redact, includeToolEvidence, unitCap, toolCap, measure })
+  // The budget is spent on what a consumer actually renders: canonical header + text + separators, plus the
+  // omission markers between runs (see `renderedSize`); a small reserve keeps room for those markers.
   const cost = (u: ConversationEvidenceUnit): number => measure(formatEvidenceUnitHeader(u)) + measure(u.text) + 3
-  const lastTurn = units.length > 0 ? units[units.length - 1]!.turn : 0
-  const inWindow = (u: ConversationEvidenceUnit): boolean => maxTurns === undefined || u.turn > lastTurn - Math.max(1, Math.floor(maxTurns))
-  const dialogue = units.filter((u) => u.role !== 'tool' && inWindow(u))
-  const tools = units.filter((u) => u.role === 'tool' && inWindow(u))
-  const toolReserve = tools.length === 0 ? 0 : Math.min(tools.reduce((sum, u) => sum + cost(u), 0), Math.floor(budget * TOOL_RESERVE_SHARE))
-
-  const first = pickWithinBudget(dialogue, budget - toolReserve, cost)
-  const selected = first.selected
-  for (const idx of pickWithinBudget(tools, budget - first.used, cost).selected) selected.add(idx)
+  const reserve = Math.min(GAP_RESERVE_MAX_CHARS, Math.floor(budget / 10))
+  // `maxTurns` is anchored at the latest user turn (not at the last unit: a late result of an older call renders last).
+  const inWindow = (u: ConversationEvidenceUnit): boolean => maxTurns === undefined || u.turn > turns - Math.max(1, Math.floor(maxTurns))
+  // Runs grow over consecutive units, so tool evidence inside a kept turn travels with it (bounded by `toolCap`)
+  // and skipped regions collapse into a few explicit omission markers instead of hundreds of one-unit gaps.
+  const window = units.filter(inWindow)
+  const picked = pickWithinBudget(window, budget - reserve, cost)
+  const selected = picked.selected
 
   if (selected.size === 0 && units.length > 0) {
     const last = units[units.length - 1]!
     last.text = clipMeasured(last.text, Math.max(1, budget - cost(last) + measure(last.text)), measure, 0.6).text
     selected.add(last.index)
   }
+  trimToRenderedBudget(units, selected, budget, cost, measure)
 
   const gaps: ConversationEvidenceGap[] = []
   let expected = 0
@@ -399,7 +472,7 @@ export function selectConversationEvidence(options: SelectConversationEvidenceOp
   return {
     units: units.filter((u) => selected.has(u.index)),
     gaps, totalUnits: units.length, omittedUnits: units.length - selected.size,
-    chars: units.filter((u) => selected.has(u.index)).reduce((sum, u) => sum + cost(u), 0),
+    chars: renderedSize(units, selected, cost, measure),
     compactions,
     ...(pendingState !== undefined ? { pending: pendingState } : {}),
   }

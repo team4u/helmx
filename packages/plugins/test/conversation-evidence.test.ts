@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry } from '@helmx/protocol'
 import { formatEvidenceUnitHeader, selectConversationEvidence, type ConversationEvidenceSelection } from '../src/conversation-evidence.js'
+import { prepareConversationTranscriptForCapture } from '../src/notes/capture.js'
 import {
   EVIDENCE_SAMPLES, longTrimSample, multiReversalSample, pendingAskSample, rewindRollbackSample, unconfirmedSample,
 } from './notes-evidence-samples.js'
@@ -151,9 +152,24 @@ test('review regressions: rendered budget holds for dense short entries, paralle
     dense.push({ id: String(i * 2 + 1), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', isError: false, content: 'ok' }] })
   }
   const denseSel = selectConversationEvidence({ entries: dense, redact: (t) => t, includeToolEvidence: true, maxChars: 48_000 })
-  const denseRendered = renderDense(denseSel)
-  assert.ok(denseSel.chars <= 48_000 && denseRendered.length <= 48_000 + 400, `rendered ${denseRendered.length} chars for ${denseSel.units.length} units`)
+  const denseRendered = prepareConversationTranscriptForCapture(dense).transcript
+  assert.ok(denseSel.chars <= 48_000 && denseRendered.length <= 48_000, `rendered ${denseRendered.length} chars for ${denseSel.units.length} units`)
   assert.ok(denseSel.units[denseSel.units.length - 1]!.text.includes('step 5000') && denseSel.units[denseSel.units.length - 1]!.entryId === 10_001, 'the latest turn stays in the tail')
+  // 1,666 short turns (input → call → result, 4,998 entries) with many omission markers: the rendered transcript itself must fit.
+  const turnwise: ConversationEntry[] = []
+  for (let i = 1; i <= 1_666; i += 1) {
+    const base = (i - 1) * 3 + 1
+    turnwise.push({ id: String(base), kind: 'helmx.input', data: { text: `question ${i}` } })
+    turnwise.push({ id: String(base + 1), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `t${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
+    turnwise.push({ id: String(base + 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `t${i}`, toolName: 'bash', isError: false, content: `out ${i}` }] })
+  }
+  for (const budget of [48_000, 6_000, 1_200]) {
+    const turnwiseRendered = prepareConversationTranscriptForCapture(turnwise, { maxChars: budget }).transcript
+    assert.ok(turnwiseRendered.length <= budget, `${turnwiseRendered.length} > ${budget}`)
+    assert.ok(turnwiseRendered.includes('question 1') && turnwiseRendered.includes('→ out 1666') && turnwiseRendered.includes('message(s) omitted'), 'head and latest turn survive with explicit omissions')
+  }
+  const turnwiseSel = selectConversationEvidence({ entries: turnwise, redact: (t) => t, includeToolEvidence: true })
+  assert.ok(turnwiseSel.gaps.length <= 6, `runs stay contiguous (${turnwiseSel.gaps.length} gaps)`)
 
   // Parallel calls where only the later one returns: the earlier one is still pending (with and without tool evidence).
   const parallel: ConversationEntry[] = [
@@ -189,6 +205,48 @@ test('review regressions: rendered budget holds for dense short entries, paralle
   const leakySel = selectConversationEvidence({ entries: leaky, redact: redactExact, includeToolEvidence: true })
   assert.ok(!JSON.stringify(leakySel.units).includes('pa\"ss') && leakySel.units[1]!.text.includes('[R]') && leakySel.units[1]!.toolName === 'tool_[R]')
   assert.deepEqual(selectConversationEvidence({ entries: [{ id: '1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'z', name: 'x', arguments: undefined }] }] }], redact: (t) => t, includeToolEvidence: true }).units[0]!.text, 'x')
+
+  // A pre-call announcement is not the final reply: the turn is unanswered once the result is in, with or without tool evidence.
+  const announcement: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'is it green?' } },
+    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'I will check first.' }, { type: 'toolCall', id: 'c', name: 'bash', arguments: { command: 'make test' } }] }] },
+    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', toolName: 'bash', isError: false, content: 'ok' }] },
+  ]
+  for (const includeToolEvidence of [true, false]) {
+    const sel = selectConversationEvidence({ entries: announcement, redact: (t) => t, includeToolEvidence })
+    assert.deepEqual(sel.pending, { kind: 'unanswered_input' }, `includeToolEvidence=${includeToolEvidence}: announcement + result is not a final reply`)
+    assert.equal(sel.units.find((u) => u.text === 'I will check first.')?.interim, true)
+    const done = selectConversationEvidence({ entries: [...announcement, { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Yes, it is green.' }] }] }], redact: (t) => t, includeToolEvidence })
+    assert.equal(done.pending, undefined)
+    assert.equal(done.units.find((u) => u.text === 'Yes, it is green.')?.interim, undefined)
+  }
+
+  // An in-place steer (helmx.input landing between a call and its result) never drops the open call; the
+  // maxTurns window is anchored at the latest user turn, not at a late result of an older call.
+  const steer: ConversationEntry[] = [
+    ...parallel.slice(0, 2), // input(1) + assistant with calls a (ask_user) and b (bash)
+    { id: '3', kind: 'helmx.input', data: { text: 'also check CI', whenBusy: 'steer' } },
+    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
+  ]
+  for (const includeToolEvidence of [true, false]) {
+    assert.deepEqual(selectConversationEvidence({ entries: steer, redact: (t) => t, includeToolEvidence }).pending, { kind: 'pending_tool_call', toolName: 'ask_user' }, `steer keeps the open call (tools=${includeToolEvidence})`)
+  }
+  const steerWindow = selectConversationEvidence({ entries: steer, redact: (t) => t, includeToolEvidence: true, maxTurns: 1 })
+  assert.deepEqual(steerWindow.units.map((u) => [u.role, u.turn]), [['user', 2]], 'only the latest user turn is in the window')
+  const steerResolved = selectConversationEvidence({
+    entries: [...steer, { id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'a', toolName: 'ask_user', isError: false, content: 'A' }] }], redact: (t) => t, includeToolEvidence: true,
+  })
+  assert.deepEqual(steerResolved.pending, { kind: 'unanswered_input' }, 'every call returned but the latest input has no final reply')
+  const abandoned = selectConversationEvidence({
+    entries: [
+      { id: '1', kind: 'helmx.input', data: { text: 'go' } },
+      { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'x', name: 'bash', arguments: {} }, { type: 'toolCall', id: 'y', name: 'bash', arguments: {} }] }] },
+      { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'y', toolName: 'bash', isError: false, content: 'ok' }] },
+      { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done with what I have.' }] }] },
+    ],
+    redact: (t) => t, includeToolEvidence: true,
+  })
+  assert.equal(abandoned.pending, undefined, 'a real final reply closes the run even if one parallel call never returned')
 })
 
 function renderDense(sel: ConversationEvidenceSelection): string {

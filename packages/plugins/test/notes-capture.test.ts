@@ -92,6 +92,9 @@ test('capture transcript over evaluation samples: reversals keep final state, ro
   assert.ok(reversal.materialNotes[0] === 'Tool evidence available: 2 tool result(s) (1 errored). Only these entry ids may be cited as verification evidence: 6, 31.')
   const trimmedReversal = prepareConversationTranscriptForCapture(multiReversalSample().entries, { redact, maxChars: 1_200 })
   assert.ok(trimmedReversal.transcript.includes('缓存方案定为 Redis') && trimmedReversal.transcript.includes('已按最终方案实现并验证') && trimmedReversal.transcript.includes('message(s) omitted'))
+  assert.ok(trimmedReversal.transcript.length <= 1_200 && trimmedReversal.evidenceEntryIds.length === 1, 'small budget: head decision + latest state + the passing verification; the earlier failing run is omitted with its middle segment')
+  const mediumReversal = prepareConversationTranscriptForCapture(multiReversalSample().entries, { redact, maxChars: 2_400 })
+  assert.ok(mediumReversal.transcript.length <= 2_400 && mediumReversal.evidenceEntryIds.length === 2, '2_400 keeps both verifications')
 
   const rollback = prepareConversationTranscriptForCapture(rewindRollbackSample().entries, { redact })
   for (const gone of ['MongoDB', 'KAFKA_DRAFT_ANSWER', 'summary of earlier context']) assert.ok(!rollback.transcript.includes(gone))
