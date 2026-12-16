@@ -9,6 +9,7 @@ import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/do
 import { jsonOk } from './helpers/fetch-stub.js'
 import { makeAssistantEntry, makeUserEntry } from './helpers/fixtures.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
+import { isApplePlatform } from '../src/shell/shortcuts-model.js'
 import { clearRightStageTabDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
 import {
   WIDE_PANEL, conversations, doAndSettle, host, mockViewportWidth, mount, mountMemory, mountReal,
@@ -215,6 +216,107 @@ describe('conversation-right-stage-desktop', () => {
       await navHash('#/c/1?modal=artifact&conv=1&id=art-e2e-1')
       await waitForCondition(() => (q('[role="dialog"].preview-modal .artifact-markdown-preview')?.textContent ?? '').includes('Artifact Report'))
     } finally { URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke }
+  })
+
+  test('Mod+G 大纲只对激活面板生效：右舞台 Markdown 预览与主会话各管各的，无大纲面板不回退也不劫持按键', async () => {
+    const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL
+    let urlSeq = 0
+    URL.createObjectURL = (() => `blob:e2e-outline-${++urlSeq}`) as typeof URL.createObjectURL
+    URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL
+    // Primary conversation carries assistant headings (live outline) and links to two Markdown files:
+    // one with headings (outline in PreviewShell) and one without (no outline to claim).
+    const conv1Detail = {
+      ...summary(1, undefined, 'Outline Routing'), cwd: '/repo',
+      entries: [
+        makeUserEntry('Check outline routing', { id: '10', createdAt: 1000 }),
+        makeAssistantEntry('## Left answer\n\nOpen [right.md](docs/right.md) or [flat.txt](docs/flat.txt).', { id: '11', createdAt: 2000 }),
+      ],
+    }
+    const mdBody = '# Right Doc\n\n## Section A\n\n## Section B\n'
+    const flatBody = 'No headings here at all.\n'
+    const fired: Array<{ action: string; panel: string }> = []
+    const listener = (ev: Event) => { const d = (ev as CustomEvent<{ action?: string; panel?: string }>).detail; if (d?.action === 'toggle-outline') fired.push({ action: d.action, panel: d.panel ?? '' }) }
+    window.addEventListener('helmx:shortcut', listener)
+    const primaryPane = () => q('[data-helmx-panel="primary"]', host!)!
+    const rightPane = () => q('[data-helmx-panel="split"]', host!)!
+    // Popover content is portalled to <body>, so openness is read from each pane's trigger.
+    const outlineOpenIn = (pane: Element) => pane.querySelector<HTMLElement>('.conversation-outline-trigger')?.getAttribute('aria-expanded') === 'true'
+    const outlineTriggerIn = (pane: Element) => pane.querySelector<HTMLElement>('.conversation-outline-trigger')
+    const focusedPanel = () => document.querySelector('[data-helmx-panel-focused="true"]')?.getAttribute('data-helmx-panel')
+    const pressG = async (target: Element) => {
+      const before = fired.length
+      const ev = await actKey(target, 'g', isApplePlatform() ? { metaKey: true } : { ctrlKey: true })
+      await flushMacrotask()
+      return { consumed: ev.defaultPrevented, dispatched: fired.slice(before) }
+    }
+    const openLink = async (label: string) => {
+      await actClick(qa<HTMLElement>('.msg-ai-body .attachment-chip', primaryPane()).find((a) => a.textContent?.includes(label))!)
+      // Rich-text render and heading extraction settle asynchronously; wait for the preview body.
+      await waitForCondition(() => (q('.helmx-right-pane [data-preview-surface="file"] .artifact-markdown-preview', host!)?.textContent ?? '').includes(label === 'right.md' ? 'Section B' : 'No headings'))
+      await flushMacrotask()
+    }
+    try {
+      mockViewportWidth(true)
+      await mountReal('#/c/1', {
+        list: [summary(1, undefined, 'Outline Routing')], detailMap: { 1: conv1Detail },
+        onFetch: (url) => {
+          if (!url.includes('/files/content')) return undefined
+          const p = new URL(url, 'http://localhost').searchParams.get('path') ?? ''
+          return new Response(new Blob([p === 'docs/flat.txt' ? flatBody : mdBody], { type: 'text/markdown' }), { status: 200, headers: { 'content-type': 'text/markdown; charset=utf-8' } })
+        },
+      }, { waitForRightStage: false })
+      await waitForCondition(() => q('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]', host!) !== null && qa('.msg-ai-body .attachment-chip', primaryPane()).length >= 2)
+
+      // Open the Markdown preview from a left-stage link: the right stage shows it, focus stays primary.
+      await openLink('right.md')
+      assert.deepEqual([focusedPanel(), outlineTriggerIn(rightPane()) !== null], ['primary', true])
+
+      // Primary focused → only the primary conversation outline toggles; the right preview is untouched.
+      await act(async () => primaryPane().focus())
+      let res = await pressG(primaryPane())
+      assert.deepEqual([res.consumed, res.dispatched, outlineTriggerIn(primaryPane())?.getAttribute('aria-expanded'), outlineTriggerIn(rightPane())?.getAttribute('aria-expanded')], [true, [{ action: 'toggle-outline', panel: 'primary' }], 'true', 'false'])
+      assert.deepEqual([outlineOpenIn(primaryPane()), outlineOpenIn(rightPane())], [true, false])
+      res = await pressG(primaryPane())
+      assert.deepEqual([res.consumed, outlineOpenIn(primaryPane()), outlineOpenIn(rightPane())], [true, false, false])
+
+      // Right focused → only the Markdown preview outline toggles; the primary outline never opens.
+      await act(async () => rightPane().focus())
+      assert.equal(focusedPanel(), 'split')
+      res = await pressG(rightPane())
+      assert.deepEqual([res.consumed, res.dispatched], [true, [{ action: 'toggle-outline', panel: 'split' }]])
+      assert.deepEqual([outlineOpenIn(primaryPane()), outlineOpenIn(rightPane())], [false, true])
+      res = await pressG(rightPane())
+      assert.deepEqual([res.consumed, outlineOpenIn(primaryPane()), outlineOpenIn(rightPane()), focusedPanel()], [true, false, false, 'split'])
+
+      // Maximized right stage is still `split`; a collapsed stage leaves the primary outline alone.
+      await actClick(q<HTMLButtonElement>('.right-stage-maximize-btn', rightPane())!)
+      await waitForCondition(() => q('.helmx-panes', host!)!.classList.contains('is-right-maximized'))
+      res = await pressG(rightPane())
+      assert.deepEqual([res.consumed, res.dispatched, outlineOpenIn(rightPane())], [true, [{ action: 'toggle-outline', panel: 'split' }], true])
+      await pressG(rightPane())
+      await actClick(q<HTMLButtonElement>('.right-stage-maximize-btn', rightPane())!)
+      await waitForCondition(() => !q('.helmx-panes', host!)!.classList.contains('is-right-maximized'))
+      await actClick(q<HTMLButtonElement>('.right-stage-collapse-btn', rightPane())!)
+      await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) === null)
+      await act(async () => primaryPane().focus())
+      res = await pressG(primaryPane())
+      assert.deepEqual([res.consumed, res.dispatched, outlineOpenIn(primaryPane())], [true, [{ action: 'toggle-outline', panel: 'primary' }], true])
+      await pressG(primaryPane())
+
+      // A right-stage panel with no outline (heading-less file) neither falls back to the primary
+      // conversation nor swallows the browser key.
+      await actClick(q<HTMLButtonElement>('[data-testid="workspace-tab-split-expand-btn"]', host!)!)
+      await waitForCondition(() => q('.helmx-right-pane:not([hidden])', host!) !== null)
+      await openLink('flat.txt')
+      assert.equal(outlineTriggerIn(rightPane()), null)
+      await act(async () => rightPane().focus())
+      res = await pressG(rightPane())
+      assert.deepEqual([res.consumed, res.dispatched], [false, [{ action: 'toggle-outline', panel: 'split' }]])
+      assert.deepEqual([outlineOpenIn(primaryPane()), outlineOpenIn(rightPane())], [false, false])
+    } finally {
+      window.removeEventListener('helmx:shortcut', listener)
+      URL.createObjectURL = origCreate; URL.revokeObjectURL = origRevoke
+    }
   })
 
   test('右舞台 TabStrip 菜单（Move to main 晋升）、跨会话锁定、子任务父上下文与左右交换脏态守卫', async () => {

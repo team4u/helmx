@@ -373,21 +373,47 @@ describe('helmx-store-shortcuts', () => {
       n = fired.length
       assert.deepEqual([dispatchWindowKey({ key: 'm', ctrlKey: true, shiftKey: true }).defaultPrevented, fired.length], [false, n])
 
-      // Strict Mod, Mod+G (conversation & plugin screen with outline popover), Alt+Shift+A
+      // Strict Mod, Mod+G (single cancelable dispatch to the focused panel; consumed only when claimed), Alt+Shift+A
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
       assert.deepEqual([dispatchWindowKey({ key: 'k', metaKey: true }).defaultPrevented, capturedStore?.activeModal], [false, null])
-      assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, true)
-      assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
-
-      await act(async () => capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }))
-      assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, false)
-      assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
-      await withDom('<div role="dialog" data-helmx-outline-popover="true"></div>', () => {
-        const claim = (ev: Event) => { const d = (ev as CustomEvent<{ action?: string; panel?: string }>).detail; if (d?.action === 'toggle-outline' && d.panel === 'primary') ev.preventDefault() }
+      // No outline mounted in this harness: one dispatch, key left to the browser.
+      n = fired.length
+      assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'primary' }]])
+      const claimOutline = (panel: string) => {
+        const claim = (ev: Event) => { const d = (ev as CustomEvent<{ action?: string; panel?: string }>).detail; if (d?.action === 'toggle-outline' && d.panel === panel) ev.preventDefault() }
         window.addEventListener('helmx:shortcut', claim)
-        try { assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, true) } finally { window.removeEventListener('helmx:shortcut', claim) }
+        return () => window.removeEventListener('helmx:shortcut', claim)
+      }
+      // A consumer that claims the event consumes the key.
+      const unclaimPrimary = claimOutline('primary')
+      try {
+        n = fired.length
+        assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [true, [{ action: 'toggle-outline', panel: 'primary' }]])
+      } finally { unclaimPrimary() }
+      // Right stage focused → only `split` is addressed, never the primary conversation, claimed or not.
+      await act(async () => { capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }, { split: true }); capturedStore?.setFocusedPanel('split') })
+      n = fired.length
+      assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'split' }]])
+      const unclaimSplit = claimOutline('split')
+      try {
+        n = fired.length
+        assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [true, [{ action: 'toggle-outline', panel: 'split' }]])
+      } finally { unclaimSplit() }
+      // An open outline popover is not a blocking dialog: the dispatch still goes out to the focused panel.
+      await withDom('<div role="dialog" data-helmx-outline-popover="true"></div>', () => {
+        n = fired.length
+        assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'split' }]])
       })
-      await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
+      // Any other open dialog blocks the dispatch entirely.
+      await withDom('<div role="dialog"></div>', () => {
+        n = fired.length
+        assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.length], [false, n])
+      })
+      // Focused panel without an outline (right workbench) never falls back to the primary conversation outline.
+      await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openRightWorkbench({ tab: 'artifacts' }); capturedStore?.setFocusedPanel('split') })
+      n = fired.length
+      assert.deepEqual([dispatchWindowKey(modInit('g')).defaultPrevented, fired.slice(n)], [false, [{ action: 'toggle-outline', panel: 'split' }]])
+      await act(async () => { capturedStore?.closeRightStage(); capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }) })
 
       // Alt+Shift+A claimed vs unclaimed desktop Omnibox activity scope
       const claimAct = (ev: Event) => { if ((ev as CustomEvent<{ action?: string }>).detail?.action === 'toggle-activity') ev.preventDefault() }

@@ -99,6 +99,14 @@ export function resolveElementPanel(el: Element | null | undefined, fallback: He
 export const isShortcutPanelMatch = (el: Element | null | undefined, targetPanel: unknown, fallback: HelmxPanel = 'primary'): boolean =>
   (targetPanel === 'primary' || targetPanel === 'split') && resolveElementPanel(el, fallback) === targetPanel
 
+/**
+ * Claim protocol for host-dispatched panel shortcuts: the host dispatches ONE cancelable
+ * `helmx:shortcut` per keypress to the focused panel and consumes the original key only when a
+ * consumer claims it (`handler` returns `true` → `preventDefault`). `helmx:shortcut` is a window
+ * broadcast, so every mounted consumer in that panel hears it; an already-claimed event is skipped
+ * so two visible consumers never both act on one keypress. The handler owns its own gating
+ * (visibility, inert, open state) and must only claim after actually handling the action.
+ */
 export function usePanelShortcut(
   rootRef: { current: Element | null },
   action: HelmxShortcutEventDetail['action'],
@@ -109,6 +117,7 @@ export function usePanelShortcut(
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onShortcut = (event: Event): void => {
+      if (event.defaultPrevented) return
       const detail = (event as CustomEvent<Partial<HelmxShortcutEventDetail> | undefined>).detail
       if (detail == null || detail.action !== action || !isShortcutPanelMatch(rootRef.current, detail.panel, fallback)) return
       if (handlerRef.current(event) === true) event.preventDefault()
