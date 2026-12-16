@@ -42,7 +42,7 @@ import {
   type StandbyDraftState,
   type StandbyModelDefaultEnv,
 } from '../conversation-stores.js'
-import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
+import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import { StandbyModelPicker } from '../StandbyControls.js'
 import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../TemplateSlotComposer.js'
 import { updateTemplateSessionValue } from '../template-slots-model.js'
@@ -70,7 +70,6 @@ interface StandbyComposerProps {
   templateHandleRef?: RefObject<TemplateSlotComposerHandle | null>
   onSend: () => void
   onAddFiles: (files: ReadonlyArray<File>) => void
-  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => void
   onApplySlashTemplate?: (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
 }
 
@@ -95,7 +94,6 @@ export function StandbyComposer({
   templateHandleRef: templateHandleRefProp,
   onSend,
   onAddFiles,
-  onApplyStarter,
   onApplySlashTemplate,
 }: StandbyComposerProps) {
   const { t } = useWebLocale()
@@ -246,7 +244,6 @@ export function StandbyComposer({
     renderMenuSlot: (closeMenu) => (
       <PluginSlot {...slotBase} name={COMPOSER_MENU_SLOT} slotProps={{ ...draftSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps} />
     ),
-    onApplyStarter,
     onApplySlashTemplate,
     onSubmitEnter: handleSend,
   })

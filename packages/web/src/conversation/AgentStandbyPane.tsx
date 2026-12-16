@@ -165,7 +165,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     commandPendingRef: commands.commandPendingRef, executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
     slashPluginCommands, pushNotice, t,
   })
-  const { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({
+  const { addFiles, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({
     draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend: submitDraft,
   })
   const { resetEnvToDefault, switchProfile } = useStandbyProfileNavigation({ draftKey, draft, panel, profileId, isSplit, pushNotice, t })
@@ -287,7 +287,6 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
               templateHandleRef={templateHandleRef}
               onSend={submitDraft}
               onAddFiles={addFiles}
-              onApplyStarter={applyStarter}
               onApplySlashTemplate={applySlashTemplate}
             />
           </ComposerCommandContext.Provider>

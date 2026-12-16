@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { COMPOSER_MENU_SLOT, CORE_WORKSPACE_REF_PROVIDER, type ContextReference, type Profile } from '@helmx/protocol/browser'
-import type { QualifiedCommand } from '../src/lib/commands-model.js'
+import { insertTriggerSymbol, type QualifiedCommand } from '../src/lib/commands-model.js'
 import { resolveSlashTemplateApplication, resolveStarterApplication } from '../src/conversation/composer-model.js'
 import {
   buildComposerCompletionGroup,
@@ -36,11 +36,11 @@ const fileHandlers: UseComposerAttachmentsResult = {
   onDragEnter: () => {}, onDragOver: () => {}, onDragLeave: () => {}, onDrop: () => {}, onFileInputChange: () => {},
 }
 const completions: UseComposerCompletionsResult = {
-  slashOpen: true, popoverQuery: 'sk', slashMenuItems: [{ id: 'skill:a', label: 'A' }],
+  slashOpen: true, slashTemplatesOnly: false, popoverQuery: 'sk', slashMenuItems: [{ id: 'skill:a', label: 'A' }],
   completionOpen: false, completionTrigger: '@',
   completionSnapshot: { hasSources: false, items: [], total: 0, truncated: false, loading: false, errors: [] },
   detectPopover: noop, handleTextareaKeyUp: () => {}, handleTextareaClick: () => {},
-  shouldDeferKeyToPopover: () => false, applySlashPick: () => {}, closeSlashPopover: () => {},
+  shouldDeferKeyToPopover: () => false, applySlashPick: () => {}, closeSlashPopover: () => {}, openTemplatePicker: noop,
   applyCompletionPick: () => {}, selectCompletionCategory: () => {}, clearCompletionCategory: () => {},
   closeCompletionPopover: () => {}, resetPopovers: noop,
 }
@@ -74,13 +74,22 @@ test('shell prop builders: draft, dnd, plusMenu, and completion groups forward s
   assert.deepEqual([standbyMenu.disabled, 'commands' in standbyMenu, 'uploadDisabled' in standbyMenu], [true, false, false])
 
   const group = buildComposerCompletionGroup(completions)
-  assert.deepEqual([group.slashOpen, group.popoverQuery, group.completionOpen, group.completionTrigger], [true, 'sk', false, '@'])
+  assert.deepEqual([group.slashOpen, group.slashTemplatesOnly, group.popoverQuery, group.completionOpen, group.completionTrigger], [true, false, 'sk', false, '@'])
   assert.ok(
     group.slashMenuItems === completions.slashMenuItems && group.onPickSlash === completions.applySlashPick &&
-    group.onCloseSlash === completions.closeSlashPopover && group.completionSnapshot === completions.completionSnapshot &&
+    group.onCloseSlash === completions.closeSlashPopover && group.onOpenTemplatePicker === completions.openTemplatePicker && group.completionSnapshot === completions.completionSnapshot &&
     group.onPickCompletion === completions.applyCompletionPick && group.onSelectCompletionCategory === completions.selectCompletionCategory &&
     group.onClearCompletionCategory === completions.clearCompletionCategory && group.onCloseCompletion === completions.closeCompletionPopover,
   )
+})
+
+test('insertTriggerSymbol keeps a word separator, replaces the selection and clamps the caret', () => {
+  assert.deepEqual(insertTriggerSymbol('hello world', 11, 11, '/'), { next: 'hello world /', nextCaret: 13 })
+  assert.deepEqual(insertTriggerSymbol('hello ', 6, 6, '@'), { next: 'hello @', nextCaret: 7 })
+  assert.deepEqual(insertTriggerSymbol('abc', 0, 0, '/'), { next: '/abc', nextCaret: 1 })
+  assert.deepEqual(insertTriggerSymbol('keep prefix and suffix', 5, 11, '/'), { next: 'keep / and suffix', nextCaret: 6 })
+  assert.deepEqual(insertTriggerSymbol('ab', 99, 99, '@'), { next: 'ab @', nextCaret: 4 })
+  assert.deepEqual(insertTriggerSymbol('ab', -3, -3, '/'), { next: '/ab', nextCaret: 1 })
 })
 
 test('resolveStarterApplication & resolveSlashTemplateApplication: plain insert, onlyIfEmpty, autoSend, and slotted template guards', () => {

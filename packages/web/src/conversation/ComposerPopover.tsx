@@ -149,6 +149,9 @@ export interface CommandPopoverProps {
   listboxId?: string
   onActiveOptionIdChange?: (optionId: string | undefined) => void
   slashPrefs?: UseComposerSlashPrefsResult
+  /** Header / aria label override, e.g. the templates-only picker opened from the `+` menu. */
+  headerLabel?: string
+  emptyLabel?: string
 }
 
 export function CommandPopover({
@@ -161,6 +164,8 @@ export function CommandPopover({
   listboxId,
   onActiveOptionIdChange,
   slashPrefs,
+  headerLabel,
+  emptyLabel,
 }: CommandPopoverProps) {
   const { t } = useWebLocale()
   const fallbackId = useId()
@@ -219,20 +224,21 @@ export function CommandPopover({
     onClose,
     onActiveOptionIdChange,
   })
+  const header = headerLabel ?? t('composer.command.header')
   if (anchor === null) return null
 
   return (
-    <CompletionPopoverShell open anchor={anchor} inputRef={inputRef} side="top" align="start" sideOffset={8} className="composer-popover composer-completion-popover" ariaLabel={t('composer.command.header')} onClose={onClose}>
+    <CompletionPopoverShell open anchor={anchor} inputRef={inputRef} side="top" align="start" sideOffset={8} className="composer-popover composer-completion-popover" ariaLabel={header} onClose={onClose}>
       {visible.length === 0 ? (
         <div id={effectiveListboxId} className="composer-completion-state" role="status">
-          <EmptyState compact title={t('composer.command.noMatches')} />
+          <EmptyState compact title={emptyLabel ?? t('composer.command.noMatches')} />
         </div>
       ) : (
         <>
           <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
-            {t('composer.command.header')}
+            {header}
           </PopoverHeader>
-          <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="helmx-completion-list">
+          <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={header} className="helmx-completion-list">
             {visibleSections.map((section) => {
               const sectionLabel = t(
                 section.kind === 'favorites' ? 'composer.command.favoritesGroup'

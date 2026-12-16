@@ -43,13 +43,7 @@ import type { PendingAttachment } from './composer-model.js'
 import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
 import { focusComposerInput } from './conversation-stores.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
-import {
-  mergePromptTemplates,
-  presetOfTemplate,
-  type ApplyStarterOptions,
-  type PromptTemplateModelPreset,
-  type ResolvedPromptTemplate,
-} from './prompt-templates-model.js'
+import { mergePromptTemplates, presetOfTemplate, type PromptTemplateModelPreset, type ResolvedPromptTemplate } from './prompt-templates-model.js'
 import { slashMenuSkillsWithScope } from './slash-menu-skills.js'
 import type { TemplateSessionState } from './template-slots-model.js'
 import { useComposerAttachments, type UseComposerAttachmentsResult } from './use-composer-attachments.js'
@@ -113,10 +107,12 @@ export const buildComposerPlusMenuGroup = (fileHandlers: PlusMenuFileHandlers, m
 
 export const buildComposerCompletionGroup = (c: UseComposerCompletionsResult): ComposerCompletionGroupProps => ({
   slashOpen: c.slashOpen,
+  slashTemplatesOnly: c.slashTemplatesOnly,
   popoverQuery: c.popoverQuery,
   slashMenuItems: c.slashMenuItems,
   onPickSlash: c.applySlashPick,
   onCloseSlash: c.closeSlashPopover,
+  onOpenTemplatePicker: c.openTemplatePicker,
   completionOpen: c.completionOpen,
   completionTrigger: c.completionTrigger,
   completionSnapshot: c.completionSnapshot,
@@ -233,9 +229,9 @@ export interface ComposerShellWiringInput {
   onDropArtifacts?: (artifacts: DroppedArtifactDescriptor[]) => void
   onDropRejectedArtifact?: (count: number) => void
   commandsDisabled?: boolean
+  /** Disables the `+` "Prompt templates" entry while a send is in flight (the resolvers still guard direct `/` picks). */
   startersDisabled?: boolean
   renderMenuSlot: (closeMenu: () => void) => React.ReactNode
-  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => void
   onApplySlashTemplate?: (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
   onSubmitEnter: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   onExtraKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>, completions: UseComposerCompletionsResult) => void
@@ -258,7 +254,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const { locale, t } = useWebLocale()
   const isMobile = useIsMobileViewport()
   const panel: 'primary' | 'split' = input.isSplit ? 'split' : 'primary'
-  const { textareaRef, locked, onApplySlashTemplate, onRemoveReference } = input
+  const { textareaRef, locked, onRemoveReference } = input
 
   useLayoutEffect(() => { autoGrowTextarea(textareaRef.current) }, [textareaRef, input.draftText, isMobile])
   useElementWidthResize(textareaRef, () => autoGrowTextarea(textareaRef.current))
@@ -269,10 +265,11 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   }, [input.slashPluginCommands, groupedUi.pluginSlots])
 
   const profileStarters = input.profile?.starters?.length ? input.profile.starters : undefined
+  // One template source for both `/` and the `+` menu "Prompt templates" picker: role starters merged with global templates.
   const mergedTemplates = useMemo(() => mergePromptTemplates(profileStarters, globalTemplates), [profileStarters, globalTemplates])
   const handleSelectSlashTemplate = useCallback(
-    (tpl: ResolvedPromptTemplate) => onApplySlashTemplate?.(tpl.prompt, presetOfTemplate(tpl), tpl.autoSend === true ? { autoSend: true } : undefined),
-    [onApplySlashTemplate],
+    (tpl: ResolvedPromptTemplate) => input.onApplySlashTemplate?.(tpl.prompt, presetOfTemplate(tpl), tpl.autoSend === true ? { autoSend: true } : undefined),
+    [input.onApplySlashTemplate],
   )
 
   const popovers = useComposerPopovers({
@@ -297,10 +294,10 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const slashMenuItems = useMemo(
     () =>
       buildSlashMenuItems(availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, {
-        templates: onApplySlashTemplate !== undefined ? mergedTemplates : undefined,
-        onSelectTemplate: onApplySlashTemplate !== undefined ? handleSelectSlashTemplate : undefined,
+        templates: input.onApplySlashTemplate !== undefined ? mergedTemplates : undefined,
+        onSelectTemplate: input.onApplySlashTemplate !== undefined ? handleSelectSlashTemplate : undefined,
       }),
-    [availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, onApplySlashTemplate, mergedTemplates, handleSelectSlashTemplate],
+    [availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, input.onApplySlashTemplate, mergedTemplates, handleSelectSlashTemplate],
   )
   const completions: UseComposerCompletionsResult = { ...popovers, slashMenuItems }
 
@@ -386,19 +383,12 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
         commands: plusMenuCommands,
         commandsDisabled: input.commandsDisabled,
         onRunCommand: input.onRunPluginCommandDirect,
+        templatesDisabled: input.startersDisabled,
         onManageTemplates: () =>
           openTarget(
             { kind: 'profiles', tab: 'templates' },
             shouldOpenCenterInRightSplit(input.isSplit, externalStore?.getRightStage().tabs.length ?? 0) ? { split: true } : undefined,
           ),
-        ...(input.onApplyStarter !== undefined && (profileStarters !== undefined || globalTemplates.length > 0)
-          ? {
-              starters: profileStarters,
-              globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
-              startersDisabled: input.startersDisabled,
-              onApplyStarter: input.onApplyStarter,
-            }
-          : {}),
       }),
       completions: buildComposerCompletionGroup(completions),
     },

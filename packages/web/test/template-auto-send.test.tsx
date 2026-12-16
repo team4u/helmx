@@ -28,20 +28,25 @@ const BASE_MODELS = [
 const makeConv = (id: number, patch: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: `Conv ${id}`, cwd: '/tmp', model: 'faux/glm-4.6', thinkingLevel: 'low', createdAt: 0, updatedAt: 0, ...patch })
 
+/** `+` → "Prompt templates" opens the `/` popover on template items only; the `+` menu itself never lists templates. */
 async function openPlusAndClick(host: HTMLElement, text: string, checkAutoSend = false): Promise<void> {
   act(() => host.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
   await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length > 0)
   const items = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-  if (checkAutoSend) assert.ok(items.some((el) => (el.textContent ?? '').includes(text) && (el.textContent ?? '').includes('Auto-send')))
-  const item = items.find((el) => (el.textContent ?? '').includes(text))!
-  assert.ok(item !== undefined)
+  assert.ok(!items.some((el) => (el.textContent ?? '').includes(text)), 'plus menu must not list templates directly')
+  const entry = items.find((el) => el.classList.contains('composer-plus-menu-templates-item'))!
+  assert.ok(entry !== undefined)
+  await act(async () => { entry.click(); await Promise.resolve() })
+  await waitForCondition(() => [...document.body.querySelectorAll<HTMLElement>('.composer-popover [role="option"]')].some((el) => (el.textContent ?? '').includes(text)))
+  const item = [...document.body.querySelectorAll<HTMLElement>('.composer-popover [role="option"]')].find((el) => (el.textContent ?? '').includes(text))!
+  if (checkAutoSend) assert.ok((item.textContent ?? '').includes('Auto-send'))
   await act(async () => { item.click(); await Promise.resolve() })
 }
 
 describe('prompt template autoSend', () => {
   afterEach(() => { resetStandbyDrafts(); resetHappyDom() })
 
-  test('Composer + menu & / slash menu autoSend with model preset, non-empty/working/ask fallbacks, prefill dedupe & failure rollback', async () => {
+  test('Composer + template picker & / slash menu autoSend with model preset, non-empty/working/ask fallbacks, prefill dedupe & failure rollback', async () => {
     let failNext = false
     const submits: Array<{ id: number; body: Record<string, unknown> }> = []
     const origSubmit = conversationsApi.submitInput

@@ -167,10 +167,9 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 .composer-model-temp-badge { flex-shrink: 0; font-size: 10.5px; line-height: 1.2; }
 .composer-model-next-turn-clear { flex-shrink: 0; width: 22px; height: 22px; border-radius: var(--radius-xs); color: var(--fg-muted); }
 .composer-plus-menu { min-width: 224px; max-width: calc(100vw - 16px); max-height: min(440px, 70dvh, var(--radix-popper-available-height, 70dvh)); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-.composer-plus-menu > .helmx-dropdown-item, .composer-plus-menu > .helmx-dropdown-separator, .composer-plus-menu-group > *, .composer-plus-menu-templates-scroll .helmx-dropdown-item, .composer-plus-menu-templates-scroll .helmx-dropdown-separator, .composer-plus-menu-templates-scroll .helmx-dropdown-label { flex-shrink: 0; }
+.composer-plus-menu > .helmx-dropdown-item, .composer-plus-menu > .helmx-dropdown-separator, .composer-plus-menu-group > * { flex-shrink: 0; }
 .composer-plus-menu-group { display: contents; }
 .composer-plus-menu-group:not(:has([role='menuitem'])) { display: none; }
-.composer-plus-menu-templates-scroll { display: flex; flex-direction: column; max-height: min(240px, 40vh); overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
 .composer-plus-menu-command-hints { display: inline-flex; align-items: center; gap: 6px; }
 .composer-toolbar-slot, .composer-status-row .composer-status-slot { display: contents; }
 .composer-toolbar-slot > *, .composer-toolbar-slot > [data-plugin-id] > * { flex-shrink: 0; }
@@ -186,7 +185,6 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 .composer-pinned-unpin { width: 16px; height: 16px; }
 @media (hover: hover) { .composer-pinned-chip:hover { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); } }
 .composer-upload-task-chip.is-failed { border-color: var(--err); background: var(--err-bg); }
-.composer-quick-triggers { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .composer-status-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; min-width: 0; padding: 2px 14px; margin-top: -2px; margin-bottom: -6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; color: var(--fg-muted); font-size: 11.5px; line-height: 1.4; user-select: none; }
 .composer-status-row::-webkit-scrollbar { display: none; }
 .composer-status-row[data-overflow-left='true']:not([data-overflow-right='true']) { -webkit-mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%); mask-image: linear-gradient(to right, transparent 0, #000 18px, #000 100%); }
@@ -227,7 +225,7 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 @media (hover: none) and (pointer: coarse) {
   .composer-toolbar .btn, .composer-toolbar .btn-icon-sm { min-height: 34px; }
   .composer-toolbar .btn-send { width: 34px; height: 34px; min-height: 34px; }
-  .composer-quick-trigger-btn, .composer-history-trigger, .composer-expand-btn { min-width: 34px; }
+  .composer-expand-btn { min-width: 34px; }
   .composer-plus-menu .helmx-dropdown-item { min-height: 36px; }
 }
 :root[data-helmx-keyboard-open='true'] .composer-shell { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
@@ -235,9 +233,6 @@ button.attachment-chip:focus-visible:not(:disabled), .composer-att-thumb-btn:foc
 :root[data-helmx-keyboard-open='true'] .composer-box[data-expanded='true'] .composer-textarea { min-height: min(132px, calc(var(--composer-vvh, 100dvh) * 0.30)); max-height: min(40dvh, calc(var(--composer-vvh, 100dvh) * 0.36)); }
 :root[data-helmx-keyboard-open='true'] .composer-plus-menu { max-height: min(260px, calc(var(--composer-vvh, 100dvh) * 0.56), var(--radix-popper-available-height, 56dvh)); }
 :root[data-helmx-keyboard-open='true'] .composer-status-row { display: none; }
-.composer-starter-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.composer-starter-model-badge { font-size: 10.5px; max-width: 120px; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
-.composer-starter-slot-badge { font-size: 10.5px; }
 .template-slot-composer { display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 6px; }
 .template-slot-composer--compact { gap: 4px; padding: 6px 10px 4px; }
 .template-slot-composer--compact .template-slot-body { font-size: 14px; line-height: 1.65; max-height: 120px; }
