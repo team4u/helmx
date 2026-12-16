@@ -6,7 +6,8 @@
 import { createHash } from 'node:crypto'
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
 import type { BinaryReader, ExecutionEnv, FileError, FileInfo } from '@earendil-works/pi-durable/env'
-import { applyTextEdits, skipLeadingUtf8Continuation, sniffBinaryMime, type KeyedAsyncMutex, type TextEditError } from '@helmx/env-io'
+import { applyTextEdits, checkEditSnapshot, extractEditOperations, FILE_REVISION_RE, skipLeadingUtf8Continuation, sniffBinaryMime, type KeyedAsyncMutex, type NormalizedTextEditOperation, type TextEditError } from '@helmx/env-io'
+import { computeTextEditDiff, SCOPED_EDIT_DIFF_MAX_BYTES } from '@helmx/env-io/text-edit-diff'
 import {
   HelmxError,
   normalizeTargetPath,
@@ -42,6 +43,7 @@ import {
   type ScopedFsWriteTextCasOptions,
   type ScopedNodeFs,
   type TargetPathRef,
+  type ToolEditDiff,
 } from '@helmx/protocol'
 import {
   localCanonicalLockPath,
@@ -209,7 +211,7 @@ function mapTextEditError(error: TextEditError, nodeId: string, normRel: string)
   switch (error.code) {
     case 'invalid_args': return new HelmxError('validation_error', error.message, 400, base)
     case 'not_found': return new HelmxError('edit_not_found', error.message, 400, { ...base, ...(error.closestMatch !== undefined ? { closestMatch: error.closestMatch } : {}) })
-    case 'ambiguous': return new HelmxError('edit_ambiguous', error.message, 409, { ...base, ...(error.matchCount !== undefined ? { matchCount: error.matchCount } : {}), ...(error.matchLines !== undefined ? { lines: [...error.matchLines] } : {}) })
+    case 'ambiguous': return new HelmxError('edit_ambiguous', error.message, 409, { ...base, ...(error.matchCount !== undefined ? { matchCount: error.matchCount } : {}), ...(error.matchLines !== undefined ? { lines: [...error.matchLines] } : {}), ...(error.matches !== undefined ? { matches: error.matches } : {}) })
     case 'overlap': return new HelmxError('edit_overlap', error.message, 409, { ...base, ...(error.conflictingEditIndex !== undefined ? { conflictingEditIndex: error.conflictingEditIndex } : {}) })
     case 'embedded_match': return new HelmxError('edit_embedded_match', error.message, 409, { ...base, ...(error.line !== undefined ? { line: error.line } : {}), ...(error.surroundingToken !== undefined ? { surroundingToken: error.surroundingToken } : {}) })
   }
@@ -381,7 +383,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     return { absPath, existingInfo: leafInfo.value }
   }
 
-  const readExistingText = async (r: ResolvedRoot, normRel: string, maxBytes?: number) => {
+  const readExistingText = async (r: ResolvedRoot, normRel: string, maxBytes?: number, requireExactUtf8 = false) => {
     const resolved = await resolveExistingContained(r, normRel)
     let fileMeta = resolved.info
     if (fileMeta.kind === 'symlink') {
@@ -394,7 +396,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     }
     assertWithinMaxBytes(fileMeta.size, normRel, maxBytes)
     if (typeof r.env.readBinaryFile === 'function') {
-      const binRes = await r.env.readBinaryFile(resolved.absPath, r.ctx)
+      const binRes = await r.env.readBinaryFile(resolved.canonPath, r.ctx)
       if (!binRes.ok) throw mapFsError(binRes.error, nodeId, normRel)
       assertWithinMaxBytes(binRes.value.byteLength, normRel, maxBytes)
       let content: string
@@ -403,13 +405,14 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       } catch {
         throw new HelmxError('invalid_utf8', `file '${normRel}' on node ${nodeId} contains invalid UTF-8 bytes`, 400, { nodeId, path: normRel })
       }
-      return { absPath: resolved.absPath, content, size: binRes.value.byteLength, mtimeMs: fileMeta.mtimeMs, sha256: sha256Digest(binRes.value) }
+      return { absPath: resolved.absPath, canonicalPath: resolved.canonPath, content, size: binRes.value.byteLength, mtimeMs: fileMeta.mtimeMs, sha256: sha256Digest(binRes.value) }
     }
-    const textRes = await r.env.readTextFile(resolved.absPath, r.ctx)
+    if (requireExactUtf8) throw new HelmxError('not_supported', 'Versioned editing requires a byte-exact UTF-8 snapshot', 501, { nodeId, path: normRel })
+    const textRes = await r.env.readTextFile(resolved.canonPath, r.ctx)
     if (!textRes.ok) throw mapFsError(textRes.error, nodeId, normRel)
     const size = Buffer.byteLength(textRes.value, 'utf8')
     assertWithinMaxBytes(size, normRel, maxBytes)
-    return { absPath: resolved.absPath, content: textRes.value, size, mtimeMs: fileMeta.mtimeMs, sha256: sha256Digest(textRes.value) }
+    return { absPath: resolved.absPath, canonicalPath: resolved.canonPath, content: textRes.value, size, mtimeMs: fileMeta.mtimeMs, sha256: sha256Digest(textRes.value) }
   }
 
   /** Shared noFollow open + regular-file verification used by `readTextTail` and `openBinaryStream`. */
@@ -457,19 +460,39 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     relPath: string,
     computeNext: (snapshot: ScopedFsUpdateTextSnapshot) => string | Promise<string>,
     opts?: ScopedFsUpdateTextCasOptions,
+    operations: readonly NormalizedTextEditOperation[] = [],
   ): Promise<ScopedFsUpdateTextResult> => {
     assertValidMaxBytes(opts?.maxBytes, nodeId)
+    const revision = opts?.revision
+    if (revision !== undefined && (typeof revision !== 'string' || !FILE_REVISION_RE.test(revision))) {
+      throw new HelmxError('validation_error', 'revision must be 64 lowercase hexadecimal characters', 400, { nodeId, path: relPath })
+    }
     return withScopedTarget(relPath, { signal: opts?.signal, lock: 'target' }, async (r) => {
-      const current = await readExistingText(r, r.normRel, opts?.maxBytes)
-      assertExpectedSha256(r.normRel, opts?.expectedSha256, current.sha256)
-      const nextContent = await computeNext({ content: current.content, size: current.size, mtimeMs: current.mtimeMs, sha256: current.sha256 })
+      const read = () => readExistingText(r, r.normRel, opts?.maxBytes, revision !== undefined || opts?.requireExactUtf8)
+      const validate = (snapshot: ScopedFsUpdateTextSnapshot) => {
+        if (revision !== undefined) {
+          const failure = checkEditSnapshot(snapshot.content, nodeId, snapshot.canonicalPath, revision, operations, opts?.redact ?? ((text) => text))
+          if (failure) {
+            const { code, message, ...details } = failure
+            throw new HelmxError(code, message, code === 'revision_conflict' ? 409 : 400, { nodeId, path: r.normRel, ...details })
+          }
+        }
+        assertExpectedSha256(r.normRel, opts?.expectedSha256, snapshot.sha256)
+      }
+      const { absPath, ...current } = await read()
+      validate(current)
+      const nextContent = await computeNext(current)
       if (typeof nextContent !== 'string') throw new HelmxError('validation_error', 'updater must return a string', 400, { nodeId, path: r.normRel })
       const nextByteSize = Buffer.byteLength(nextContent, 'utf8')
       assertWithinMaxBytes(nextByteSize, r.normRel, opts?.maxBytes, 'content for')
-      if (nextContent === current.content) {
-        return { content: current.content, size: current.size, mtimeMs: current.mtimeMs, sha256: current.sha256, changed: false }
+      if (nextContent === current.content) return { ...current, changed: false }
+      // The queue serializes Helmx writers. Recheck a versioned request against outside writers too.
+      if (revision !== undefined) validate(await read())
+      const writePath = revision === undefined ? absPath : current.canonicalPath
+      return {
+        canonicalPath: current.canonicalPath, content: nextContent,
+        ...(await commitFileWrite(r, writePath, r.normRel, nextContent, nextByteSize)), changed: true,
       }
-      return { content: nextContent, ...(await commitFileWrite(r, current.absPath, r.normRel, nextContent, nextByteSize)), changed: true }
     })
   }
 
@@ -497,8 +520,8 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     async readText(relPath: string, opts?: ScopedFsReadTextOptions): Promise<ScopedFsReadTextResult> {
       assertValidMaxBytes(opts?.maxBytes, nodeId)
       return withScopedTarget(relPath, { signal: opts?.signal }, async (r) => {
-        const { content, size, mtimeMs, sha256 } = await readExistingText(r, r.normRel, opts?.maxBytes)
-        return { content, size, mtimeMs, sha256 }
+        const { absPath: _, ...snapshot } = await readExistingText(r, r.normRel, opts?.maxBytes, opts?.requireExactUtf8)
+        return snapshot
       })
     },
 
@@ -570,20 +593,27 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       if (opts?.transformContent !== undefined && typeof opts.transformContent !== 'function') {
         throw new HelmxError('validation_error', 'transformContent must be a function', 400, { nodeId, path: normRel })
       }
-      let totalReplacements = 0
+      const parsed = extractEditOperations({ edits, revision: opts?.revision })
+      if (!parsed.ok) throw mapTextEditError(parsed.error, nodeId, normRel)
+      const redact = opts?.redact ?? ((text: string) => text)
+      let edit: { totalReplacements: number; diff: ToolEditDiff } | undefined
       const updated = await updateExistingTextLocked(normRel, ({ content }) => {
-        const applied = applyTextEdits(content, edits, {
-          displayPath: normRel, ...(opts?.redact !== undefined ? { redact: opts.redact } : {}),
+        const applied = applyTextEdits(content, parsed.operations, {
+          displayPath: normRel, redact, allowLineOperations: parsed.revision !== undefined,
         })
         if (!applied.ok) throw mapTextEditError(applied.error, nodeId, normRel)
-        totalReplacements = applied.totalReplacements
-        if (opts?.transformContent === undefined) return applied.updatedContent
-        assertWithinMaxBytes(Buffer.byteLength(applied.updatedContent, 'utf8'), normRel, opts.maxBytes, 'content for')
-        const finalContent = opts.transformContent(applied.updatedContent)
+        assertWithinMaxBytes(Buffer.byteLength(applied.updatedContent, 'utf8'), normRel, opts?.maxBytes, 'content for')
+        const finalContent = opts?.transformContent === undefined ? applied.updatedContent : opts.transformContent(applied.updatedContent)
         if (typeof finalContent !== 'string') throw new HelmxError('validation_error', 'transformContent must return a string', 400, { nodeId, path: normRel })
+        assertWithinMaxBytes(Buffer.byteLength(finalContent, 'utf8'), normRel, opts?.maxBytes, 'content for')
+        edit = {
+          totalReplacements: applied.totalReplacements,
+          diff: computeTextEditDiff(content, finalContent, redact, { maxDetailsBytes: SCOPED_EDIT_DIFF_MAX_BYTES },
+            finalContent === applied.updatedContent ? applied.appliedSpans : undefined),
+        }
         return finalContent
-      }, opts)
-      return { ...updated, totalReplacements }
+      }, opts, parsed.operations)
+      return { ...updated, ...edit! }
     },
 
     async createExclusive(relPath: string, content: string, opts?: ScopedFsCreateExclusiveOptions): Promise<ScopedFsWriteResult> {

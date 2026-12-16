@@ -23,7 +23,7 @@ export type ToolDiffRow = Infer<typeof contextDiffRowSchema> | Infer<typeof remo
 
 const toolDiffRowSchema = { oneOf: [contextDiffRowSchema, removeDiffRowSchema, addDiffRowSchema] } as unknown as Schema<ToolDiffRow>
 
-const toolEditDiffSchema = s.object({
+export const TOOL_EDIT_DIFF_SCHEMA = s.object({
   rows: s.array(toolDiffRowSchema, { maxItems: TOOL_DIFF_MAX_ROWS }),
   addedLines: nonNegInt,
   removedLines: nonNegInt,
@@ -32,7 +32,7 @@ const toolEditDiffSchema = s.object({
   lineNumbersKnown: s.optional(s.boolean()),
 })
 
-export type ToolEditDiff = Infer<typeof toolEditDiffSchema>
+export type ToolEditDiff = Infer<typeof TOOL_EDIT_DIFF_SCHEMA>
 
 /** `replaced: false` marks an explicit noop (byte-identical result; the file was not written). */
 export const EDIT_TOOL_RESULT_SCHEMA = s.object({
@@ -40,7 +40,7 @@ export const EDIT_TOOL_RESULT_SCHEMA = s.object({
   nodeId: nonEmpty,
   replaced: s.boolean(),
   revision: s.optional(s.string({ minLength: 64, maxLength: 64 })),
-  diff: toolEditDiffSchema,
+  diff: TOOL_EDIT_DIFF_SCHEMA,
   artifactId: s.optional(nonEmpty),
 })
 

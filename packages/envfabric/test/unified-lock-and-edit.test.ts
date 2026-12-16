@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, test } from 'vitest'
+import { fileRevision } from '@helmx/env-io'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { FileError, err, ok, type BinaryReader, type ExecutionEnv, type Result } from '@earendil-works/pi-durable/env'
 import { deferred } from '@helmx/test-kit'
@@ -235,6 +236,14 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     )
     await rejectsHelmx(() => localFs.createExclusive('big.txt', '123456789', { maxBytes: 4 }), 'payload_too_large', 413, (e) => e.message.includes("content for 'big.txt'"))
     await rejectsHelmx(() => localFs.writeBinary('big.bin', new Uint8Array([1, 2, 3, 4, 5]), { maxBytes: 4 }), 'payload_too_large', 413, (e) => e.message.includes("binary payload for 'big.bin'"))
+
+    const snapshot = await localFs.readText('a.md', { requireExactUtf8: true })
+    const revision = fileRevision(localFs.nodeId, snapshot.canonicalPath, snapshot.content)
+    await rejectsHelmx(() => localFs.updateTextCas('a.md', async () => {
+      await writeFile(path.join(dir, 'a.md'), 'outside writer\n')
+      return 'scoped writer\n'
+    }, { revision }), 'revision_conflict', 409, (e) => detailsOf(e)['numberedContent'] === '1 | outside writer')
+    assert.equal(await readFile(path.join(dir, 'a.md'), 'utf8'), 'outside writer\n')
 
     await localFs.createDir('parent/child', { recursive: true })
     await fabric.execution.withTargetLock({ nodeId: 'local', path: await localFs.canonicalRoot() }, async () => {

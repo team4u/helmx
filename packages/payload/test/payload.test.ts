@@ -376,10 +376,13 @@ test('payload prebuilt mermaid: unpacked plugins.tgz serves mermaid & chunks wit
     const dataDir = path.join(outsideRoot, 'data');
     mkdirSync(dataDir, { recursive: true });
     H.extractTar(path.join(H.stagingDir, 'plugins.tgz'), isoPlugins, outsideRoot);
-    H.extractTar(path.join(H.stagingDir, 'protocol.tgz'), path.join(isoPlugins, 'node_modules/@helmx/protocol'), outsideRoot);
+    for (const pkg of ['protocol', 'env-io']) {
+      H.extractTar(path.join(H.stagingDir, `${pkg}.tgz`), path.join(isoPlugins, 'node_modules/@helmx', pkg), outsideRoot);
+    }
     assert.ok(existsSync(path.join(isoPlugins, 'dist/mermaid/dist-client/manifest.json')));
     assert.ok(existsSync(path.join(isoPlugins, 'dist/notes/dist-client/manifest.json')));
     cpSync(realpathSync(path.join(H.repoRoot, 'packages/protocol/node_modules/typebox')), path.join(isoPlugins, 'node_modules/typebox'), { recursive: true });
+    cpSync(realpathSync(path.join(H.repoRoot, 'packages/env-io/node_modules/diff')), path.join(isoPlugins, 'node_modules/diff'), { recursive: true });
 
     const [def, notesDef] = [
       ((await import(pathToFileURL(path.join(isoPlugins, 'dist/mermaid.js')).href)) as { createMermaidPlugin: typeof createMermaidPlugin }).createMermaidPlugin(),

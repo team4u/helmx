@@ -88,9 +88,9 @@
 | `remove_vault` | `helmx notes remove-vault <id>` | 否 | 取消关联外挂笔记本（仅移除注册项、绝不删除磁盘文件）并递增 `meta.rev` |
 | `index` | `helmx notes index [--vault <id>] [--folder <dir>]` | 是 | 扫描指定本地或远端 Vault，返回 `{ vaultDir, notes, tree }`（`notes` 按 `modifiedAt` 倒序，`tree` 为非空可见目录树）；传 `folder` 时只返回该目录（含子目录）下的笔记与对应子树 |
 | `search` | `helmx notes search <query> [--vault <id>] [--folder <dir>] [--limit <n>] [--offset <n>]` | 是 | 基于插件隔离 `<ctx.dataDir>/notes-index.sqlite` 执行混合 FTS5 `trigram` + 短词 `LIKE` 跨库全文检索，返回带片段与相关度分数的 `{ hits, hasMore }`；可按目录前缀（`folder`）过滤并支持 `offset` 翻页（空查询的浏览模式同样分页） |
-| `read` | `helmx notes read <path> [--vault <id>] [--offset <n>] [--limit <n>]` | 是 | 读取单篇 `.md`，返回唯一正文真源 `content` 与 1-based 分页元字段 `{ path, title, content, totalLines, startLine, endLine, hasMore, backlinks?, modifiedAt, size, sha256 }`（不传 `offset`/`limit` 时逐字节无损返回全文） |
+| `read` | `helmx notes read <path> [--vault <id>] [--offset <n>] [--limit <n>] [--editable]` | 是 | 普通读取返回 Markdown、反链、分页元数据和全文 `sha256`。`--editable` 返回完整的 `行号 \| 正文`、`revision` 和可用的续读位置 `nextOffset`。 |
 | `grep` | `helmx notes grep <path> [query] [--vault <id>] [--queries <json>] [--ignore-case] [--context-lines <n>] [--max-matches <n>]` | 是 | 单篇笔记内按字面子串（`query` 或多词 OR `queries`，禁用正则）精准定位 1-based 行号与上下文行，返回 `{ path, totalLines, matches: [{ line, text, before?, after? }], truncated }`（单行 `<= 500` 字符、总输出 `<= 32 KiB`、脱敏防护） |
-| `edit` | `helmx notes edit <path> [--vault <id>] [--old-text <text>] [--new-text <text>] [--replace-all] [--allow-embedded-match] [--edits <json>] [--append <text>] [--expected-sha256 <sha>]` | 否 | 经 `ScopedNodeFs.editText` / `updateTextCas` 在单文件统一写锁内对单篇笔记执行精确替换（共享引擎仅精确匹配、不做模糊回退，单处唯一匹配、开启 `replaceAll` 全文替换并防半词误伤 `409 notes_edit_embedded_match`，或 1~50 处基于当前快照的原子无重叠批量替换，重叠报 `409 notes_edit_overlap`）或文末追加（保留 BOM/CRLF），支持可选 `expectedSha256` CAS 校验，仅返回精简元数据 `{ path, sha256, modifiedAt, size, totalLines, appliedEdits }` |
+| `edit` | `helmx notes edit <path> [--vault <id>] [--revision <rev>] [--edits <json>]` | 否 | 支持精确替换、整行替换或删除、定向插入、行范围内精确替换、最多 50 项的原子批量编辑和文末追加。按行操作必须传 `revision`。返回精简差异 `diff`、是否发生写入 `replaced` 和可用的新版本。 |
 | `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>]` | 否 | 免覆盖原子新建标准 `.md` 笔记（直接以可读标题命名 `<标题>.md`，冲突自动追加 ` 2`/` 3`；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）、更新索引并递增 `meta.rev` |
 | `import` | `helmx notes import [sourcePath] [--artifact-id <id>] [--conversation-id <id>] [--node-id <id>] [--vault <id>] [--folder <dir>] [--title <title>]` | 否 | 免复述无损导入本机/远端节点 Markdown 或 UTF-8 文本文件（`sourcePath`，相对路径按当前会话 `cwd` 解析并校验 `restrictToCwd`）或对话产物（`artifactId`，与 `sourcePath` 互斥）至指定 Vault；100% 原样脱敏落盘、同步索引并返回精简元数据与 `target` 深链 |
 | `save` | `helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘、更新索引并递增 `meta.rev` |
@@ -108,6 +108,8 @@
 | `delete_asset` | `helmx notes delete-asset <path> [--vault <id>] [--force]` | 否 | 安全删除目标 Vault `assets/` 下单个附件（拒绝符号链接叶节点）并递增 `meta.rev`；非 `force` 模式下先检查全库引用，若仍被引用或扫描不完整则报 `409 notes_asset_in_use` |
 | `complete_notes` | `helmx notes complete_notes [--query <q>] [--limit <n>]` | 是 | 基于 `NotesSearchIndex` 跨全部可用笔记本检索笔记并返回带结构化 `ContextReference` 的 `@` 输入框补全项（空查询按最近修改时间倒序返回最多 50 项） |
 
+按行修改时，先用 `helmx notes read topics/计划.md --editable --offset 12 --limit 10 --json` 读取目标段落，再把返回的 `revision` 传给 `helmx notes edit topics/计划.md --revision <rev> --start 12 --end 14 --new-text '更新后的段落'`。批量编辑的所有行号都对应修改前的笔记。版本过期返回 `409 revision_conflict`，可用时附上当前版本和附近行。`expectedSha256` 仍可用于按内容校验，Web 所见即所得编辑器通过 `notes.save` 保存整篇草稿。
+
 此外插件挂载两条默认 Bearer 认证保护（`public: false`）的二进制附件路由（`/api/plugins/builtin%3Anotes/routes/assets`）：
 
 - `POST /assets?name=<filename>[&notePath=<relMdPath>][&vault=<id>]`：接收原始 `application/octet-stream` 流（20 MiB 硬上限，超限立即返回 `413 notes_asset_too_large`），经 `ScopedNodeFs.writeBinary` 写入本机或远端目标 Vault `assets/YYYY-MM/` 并返回 `201` JSON 元数据（含 `relativePath` / `markdownLink`）；远端离线报 `409 node_offline`。
@@ -122,6 +124,7 @@
 - **预览工具栏「转为笔记」插槽**：注册 `PREVIEW_TOOLBAR_SLOT`（`notes-preview-save-button`，导出自 `client.tsx` `PreviewSaveToNotesButton`），在产物与工作区 Markdown 文件预览工具栏提供一键转存（单库直接存入 `inbox/YYYY-MM/`，多在线库经轻量 `DropdownMenu` 选择目标库），完成后可一键打开目标笔记；停用插件后即时消失。
 - **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`）与 `create-note`（「新建笔记」，指向 `screen:builtin:notes/library?create=1`），会话命令 `capture-conversation`（`/capture`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
 - **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——跨全部可用笔记本检索与推荐，外挂库副标题带笔记本名称前缀，命中深链在非默认库携带 `?vault=<enc>&path=<enc>`，停用即时释放。
+
 
 ## 配置、数据边界与停用语义
 

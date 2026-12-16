@@ -2,7 +2,7 @@
  * Shared backend contracts, constants, and JSON Schemas for `builtin:notes`.
  * All JSON Schema `description` fields remain plain English (no Chinese).
  */
-import { s, SCHEMA_PRIMITIVES, type Infer } from '@helmx/protocol/browser'
+import { READ_TOOL_TRUNCATION_SCHEMA, s, SCHEMA_PRIMITIVES, TOOL_EDIT_DIFF_SCHEMA, type Infer } from '@helmx/protocol/browser'
 
 export const NOTES_PLUGIN_ID = 'builtin:notes' as const
 export const NOTES_PROFILE_ID = 'notes' as const
@@ -41,6 +41,7 @@ const NOTE_PATH_PROP = s.string({ minLength: 1, description: 'Vault-relative POS
 const FOLDER_OPT = s.optional(s.string({
   description: 'Optional Vault-relative POSIX folder path (defaults to inbox/YYYY-MM in default vault, or vault root in external vaults)',
 }))
+const REVISION_OPT = s.optional(s.string({ pattern: '^[0-9a-f]{64}$', description: 'Canonical file revision from an editable read or a successful edit' }))
 const CAS_SHA_OPT = s.optional(s.string({
   minLength: 1,
   description: 'Optional SHA-256 digest of the previous file content for optimistic CAS conflict checks',
@@ -164,6 +165,7 @@ export const INDEX_OUTPUT_SCHEMA = s.object({
 export const READ_INPUT_SCHEMA = s.object({
   ...VAULT_OPT,
   path: NOTE_PATH_PROP,
+  editable: s.optional(s.boolean({ description: 'Return complete numbered lines and a revision for line-based edits' })),
   offset: s.optional(s.integer({ minimum: 1, description: 'Optional 1-based starting line number in the Markdown file' })),
   limit: s.optional(s.integer({ minimum: 1, description: 'Optional maximum number of lines to return starting from offset (defaults to line 1)' })),
 })
@@ -178,7 +180,10 @@ export const NOTE_BACKLINK_SCHEMA = s.object({
 export const READ_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
   ...FILE_SHA_STAT_PROPS,
   title: s.string({ description: 'Resolved note display title' }),
-  content: s.string({ description: 'Raw Markdown source (verbatim full file when offset and limit are omitted, or 1-based line slice)' }),
+  content: s.string({ description: 'Markdown source (full file or line slice), with display-only line numbers when editable is true' }),
+  revision: REVISION_OPT,
+  nextOffset: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
+  truncation: s.optional(READ_TOOL_TRUNCATION_SCHEMA),
   totalLines: s.integer({ minimum: 0, description: 'Total number of lines in the full raw Markdown file' }),
   startLine: s.integer({ minimum: 0, description: '1-based starting line number of returned content (0 when empty or out of range)' }),
   endLine: s.integer({ minimum: 0, description: '1-based inclusive ending line number of returned content (0 when empty or out of range)' }),
@@ -210,29 +215,39 @@ export const GREP_OUTPUT_SCHEMA = s.object({
   truncated: s.boolean({ description: 'Whether additional matching lines were omitted due to maxMatches or the 32 KiB output budget' }),
 })
 
-const NOTE_TEXT_EDIT_SCHEMA = s.object({
-  oldText: s.string({ minLength: 1, description: 'Exact text to replace (unique unless replaceAll is true)' }),
-  newText: s.string({ description: 'Replacement text (must differ from oldText)' }),
-  replaceAll: s.optional(s.boolean({ description: 'Replace every exact occurrence of oldText in the note instead of requiring a unique match (defaults to false)' })),
-  allowEmbeddedMatch: s.optional(s.boolean({ description: 'When replaceAll is true, allow replacing occurrences embedded inside longer identifier tokens (defaults to false)' })),
-})
+const editLine = (description: string) => s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description }))
+const NOTE_EDIT_FIELDS = {
+  oldText: s.optional(s.string({ minLength: 1, description: 'Exact text to replace (unique unless replaceAll is true)' })),
+  newText: s.optional(s.string({ description: 'Literal replacement text (empty string deletes)' })),
+  replaceAll: s.optional(s.boolean({ description: 'Replace every exact occurrence in the note or specified range' })),
+  allowEmbeddedMatch: s.optional(s.boolean({ description: 'Allow replaceAll to replace occurrences inside longer identifiers' })),
+  start: editLine('First line of the inclusive edit or search range. Requires revision.'),
+  end: editLine('Last line of the inclusive edit or search range. Requires revision.'),
+  before: editLine('Insert immediately above this line. Requires revision.'),
+  after: editLine('Insert immediately below this line. Requires revision.'),
+  text: s.optional(s.string({ minLength: 1, description: 'Text to insert with before or after, without line number labels' })),
+}
+
+const NOTE_TEXT_EDIT_SCHEMA = s.object(NOTE_EDIT_FIELDS)
 
 export const EDIT_INPUT_SCHEMA = s.object({
   ...VAULT_OPT,
   path: NOTE_PATH_PROP,
-  oldText: s.optional(s.string({ minLength: 1, description: 'Exact text to replace in single-edit mode (requires newText; mutually exclusive with edits and append; unique unless replaceAll is true)' })),
-  newText: s.optional(s.string({ description: 'Replacement text in single-edit mode (requires oldText; must differ from oldText)' })),
-  replaceAll: s.optional(s.boolean({ description: 'Single-edit mode only: replace every exact occurrence of oldText in the note instead of requiring a unique match (defaults to false)' })),
-  allowEmbeddedMatch: s.optional(s.boolean({ description: 'Single-edit mode only (with replaceAll: true): allow replacing occurrences embedded inside longer identifier tokens (defaults to false)' })),
-  edits: s.optional(s.array(NOTE_TEXT_EDIT_SCHEMA, { minItems: 1, maxItems: NOTES_EDIT_MAX_BATCH_EDITS, description: 'Atomic list of non-overlapping exact text replacements applied against the current note snapshot (1-50 items; mutually exclusive with oldText/newText and append)' })),
-  append: s.optional(s.string({ minLength: 1, description: 'Markdown text to append at the end of the note (mutually exclusive with oldText/newText and edits)' })),
+  revision: REVISION_OPT,
+  ...NOTE_EDIT_FIELDS,
+  edits: s.optional(s.array(NOTE_TEXT_EDIT_SCHEMA, { minItems: 1, maxItems: NOTES_EDIT_MAX_BATCH_EDITS, description: 'Atomic list of non-overlapping edits against one original snapshot. Omit top-level operation fields and append.' })),
+  append: s.optional(s.string({ minLength: 1, description: 'Markdown text to append at the end of the note. Omit other operation fields and edits.' })),
   expectedSha256: CAS_SHA_OPT,
 })
 
 export const EDIT_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
   ...FILE_SHA_STAT_PROPS,
+  revision: REVISION_OPT,
+  replaced: s.boolean({ description: 'Whether the edit changed the persisted note' }),
+  diff: TOOL_EDIT_DIFF_SCHEMA,
+  hints: s.optional(s.array(s.string(), { maxItems: 3, description: 'Warnings about whitespace or Unicode changes in the diff' })),
   totalLines: s.integer({ minimum: 0, description: 'Total number of lines in the updated note file' }),
-  appliedEdits: s.integer({ minimum: 1, description: 'Number of applied replacements or append operations' }),
+  appliedEdits: s.integer({ minimum: 1, description: 'Number of planned replacements or append operations' }),
 })
 
 export const SAVE_INPUT_SCHEMA = s.object({

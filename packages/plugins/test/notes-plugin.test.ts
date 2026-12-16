@@ -416,7 +416,13 @@ test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sy
   try {
     assert.equal((await invoke<NotesVaultInfo>('add_vault', { nodeId: 'remote-box', path: posixDir, id: 'remote-kb' })).online, true)
     assert.equal((await invoke<NotesVaultInfo>('add_vault', { nodeId: 'win-box', path: 'D:\\Docs', id: 'win-docs' })).path, 'D:\\Docs')
-    assert.equal((await invoke<NoteReadResult>('read', { vault: 'win-docs', path: 'specs/win-note.md' })).target, 'screen:builtin:notes/library?vault=win-docs&path=specs%2Fwin-note.md')
+    const winRef = { vault: 'win-docs', path: 'specs/win-note.md' }
+    const winView = await invoke<NoteReadResult>('read', { ...winRef, editable: true })
+    assert.equal(winView.target, 'screen:builtin:notes/library?vault=win-docs&path=specs%2Fwin-note.md')
+    assert.equal(winView.content, '1 | Stored on D:\\Docs.')
+    const winEdit = await invoke<EditNoteResult>('edit', { ...winRef, revision: winView.revision, after: 1, text: 'Updated remotely.' })
+    assert.equal(await readFile(path.join(winDir, winRef.path), 'utf8'), 'Stored on D:\\Docs.\nUpdated remotely.\n')
+    assert.equal(winEdit.revision, (await invoke<NoteReadResult>('read', { ...winRef, editable: true })).revision)
 
     // Cross-node same path allowed; same-node overlap 409
     await invoke('add_vault', { nodeId: 'local', path: sharedDir, id: 'shared-local' })
@@ -562,6 +568,82 @@ test('vault .md-only autoCommit, dual-track onTurnSettled reconcile, and agent_t
   rtAt.faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: 'Guard note', summaryBody: 'Explicit LLM capture.' }))])
   assert.equal(((await rtAt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'capture_conversation', { conversationId: atConv.id, model: 'faux/faux-1' })) as CaptureConversationResult).title, 'Guard note')
   assert.equal(acpCalls, 0)
+})
+
+test('Notes editable read and line edits share a bounded, canonical snapshot across actions', async (t) => {
+  const notePath = 'topics/Plan.md'
+  const original = '\uFEFFFirst\r\nRepeat\r\nMiddle\r\nRepeat\r\nLast\r\n'
+  const secret = '{{NOTES_EDITABLE_SECRET}}'
+  const oversizedLine = '汉'.repeat(20_000)
+  const h = await openNotesTestVault(t, { files: {
+    [notePath]: original,
+    'topics/Other.md': original,
+    'topics/Empty.md': '',
+    'topics/Oversized.md': `Before\n${oversizedLine}\nAfter\n`,
+    'topics/Budget.md': '汉'.repeat(12_000) + '\n' + '字'.repeat(12_000) + '\n',
+    'topics/Secret.md': `Start\n${secret}\n`,
+    'topics/Nul.md': 'before\0after',
+    'topics/Invalid.md': new Uint8Array([0xff]),
+  } })
+  h.kernel.stash.addRedaction(secret)
+
+  const view = await h.invoke<NoteReadResult>('read', { path: notePath, editable: true, offset: 2, limit: 2 })
+  assert.match(view.revision ?? '', /^[a-f0-9]{64}$/)
+  assert.equal(view.content, '2 | Repeat\n3 | Middle')
+  assert.equal(view.nextOffset, 4)
+  assert.equal((await h.invoke<NoteReadResult>('read', { path: notePath, editable: true, offset: view.nextOffset })).revision, view.revision)
+  assert.equal((await h.invoke<NoteReadResult>('read', { path: 'topics/Empty.md', editable: true })).content, '1 | ')
+  const budgetPage = await h.invoke<NoteReadResult>('read', { path: 'topics/Budget.md', editable: true })
+  assert.equal(budgetPage.endLine, 1)
+  assert.equal(budgetPage.truncation?.truncatedBy, 'bytes')
+  assert.equal(budgetPage.nextOffset, 2)
+  for (const path of ['topics/Secret.md', 'topics/Nul.md', 'topics/Invalid.md']) {
+    await assertRejectsCode(() => h.invoke('read', { path, editable: true }), 'editable_unavailable', 400)
+  }
+  await assertRejectsCode(() => h.invoke('read', { path: 'topics/Oversized.md', editable: true, offset: 2 }), 'editable_unavailable', 400, /too long/)
+  const oversized = await h.invoke<NoteReadResult>('read', { path: 'topics/Oversized.md', editable: true })
+  await assertRejectsCode(() => h.invoke('edit', { path: oversized.path, revision: oversized.revision, start: 2, end: 2, newText: '' }), 'unsafe_snapshot', 400)
+
+  const readAt = (path: string) => h.invoke<NoteReadResult>('read', { path, editable: true })
+  await assertRejectsCode(() => h.invoke('edit', { path: notePath, before: 1, text: 'No revision' }), 'validation_error', 400, /revision/)
+  await assertRejectsCode(() => h.invoke('edit', { path: notePath, after: 1, text: 'Mixed', append: 'Invalid' }), 'validation_error', 400)
+  const foreign = await assertRejectsCode(() => h.invoke('edit', { path: 'topics/Other.md', revision: view.revision, start: 2, end: 2, newText: 'Wrong' }), 'revision_conflict', 409)
+  assert.equal((foreign.details as { revision: string }).revision, (await readAt('topics/Other.md')).revision)
+  await assertRejectsCode(() => h.invoke('edit', { path: notePath, revision: view.revision, edits: [
+    { start: 2, end: 2, newText: 'Overlapping A' }, { start: 2, end: 3, newText: 'Overlapping B' },
+  ] }), 'notes_edit_overlap', 409)
+  assert.equal((await readAt(notePath)).revision, view.revision)
+
+  const http = createNotesAssetsHttpHarness(h.kernel)
+  const action = (id: string, input: Record<string, unknown>) => http.handler(new Request(`http://localhost/api/actions/${NOTES_PLUGIN_ID}/${id}`, {
+    method: 'POST', headers: { ...http.authHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ input }),
+  }))
+  const response = await action('edit', { path: notePath, revision: view.revision, edits: [
+    { before: 1, text: '# Header' }, { start: 2, end: 2, oldText: 'Repeat', newText: 'ChangedToken' },
+    { start: 5, end: 5, newText: '' }, { oldText: 'Middle', newText: 'Center' },
+  ] })
+  assert.equal(response.status, 200)
+  const edited = await response.json() as EditNoteResult
+  assert.equal(edited.appliedEdits, 4)
+  assert.equal(edited.replaced, true)
+  assert.ok(edited.diff.rows.some((row) => row.kind === 'add' && row.newLine === 3 && row.text === 'ChangedToken'))
+  assert.equal(edited.revision, (await readAt(notePath)).revision)
+  assert.equal(await readFile(path.join(h.vaultDir, notePath), 'utf8'), '\uFEFF# Header\r\nFirst\r\nChangedToken\r\nCenter\r\nRepeat\r\n')
+  assert.equal((await h.invoke<SearchNotesResult>('search', { query: 'ChangedToken' })).hits[0]?.path, notePath)
+
+  const conflict = await action('edit', { path: notePath, revision: view.revision, start: 3, end: 3, newText: 'Stale' })
+  assert.equal(conflict.status, 409)
+  const { error } = await conflict.json() as { error: { code: string; details: { revision: string; numberedContent: string } } }
+  assert.equal(error.code, 'revision_conflict')
+  assert.equal(error.details.revision, edited.revision)
+  assert.match(error.details.numberedContent, /3 \| ChangedToken/)
+  const noop = await h.invoke<EditNoteResult>('edit', { path: notePath, revision: edited.revision, start: 3, end: 3, newText: 'ChangedToken' })
+  assert.equal(noop.replaced, false)
+  assert.equal(noop.revision, edited.revision)
+  assert.deepEqual(noop.diff.rows, [])
+  await h.invoke('edit', { path: notePath, revision: edited.revision, append: 'Appended' })
+  await assertRejectsCode(() => h.invoke('edit', { path: notePath, revision: edited.revision, append: 'Stale append' }), 'revision_conflict', 409)
+  assert.match((await h.invoke<NoteReadResult>('read', { path: notePath })).content, /Repeat\r\n\r\nAppended\r\n$/)
 })
 
 test('read pagination, @ context truncation/outline, grep, edit + Plan Mode guard, rename, and folder lifecycle', async (t) => {

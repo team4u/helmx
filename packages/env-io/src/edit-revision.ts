@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Infer, READ_TOOL_TRUNCATION_SCHEMA } from '@helmx/protocol'
+import type { NormalizedTextEditOperation } from './text-edit.js'
 
 export const EDITABLE_PAGE_MAX_LINES = 2_000
 export const EDITABLE_PAGE_MAX_BYTES = 50 * 1024
@@ -87,4 +88,43 @@ export function formatEditablePage(revision: string, page: EditablePage): string
     text.push(`${info}. Use offset=${page.nextOffset} to continue.`)
   }
   return text.join('\n')
+}
+
+export function editableRevision(nodeId: string, path: string, raw: string, redact: (text: string) => string): string | undefined {
+  return raw.includes('\0') || containsRedactions(raw, redact) ? undefined : fileRevision(nodeId, path, raw)
+}
+
+type EditSnapshotError =
+  | { code: 'unsafe_snapshot'; message: string; line?: number }
+  | { code: 'revision_conflict'; message: string; line: number; startLine: number; numberedContent: string; revision: string }
+
+export function checkEditSnapshot(
+  raw: string, nodeId: string, path: string, expected: string | undefined,
+  ops: readonly NormalizedTextEditOperation[], redact: (text: string) => string,
+): EditSnapshotError | undefined {
+  const revision = editableRevision(nodeId, path, raw, redact)
+  if (revision === undefined) return { code: 'unsafe_snapshot', message: 'Versioned editing requires unredacted UTF-8 text.' }
+  if (revision !== expected) {
+    const lines = splitRawLines(raw)
+    const op = ops.find((item) => 'start' in item || 'before' in item || 'after' in item)
+    const anchor = !op ? 1 : 'start' in op ? op.start : 'before' in op ? op.before : op.after
+    const line = Math.min(lines.length, anchor)
+    const startLine = Math.max(1, line - 2)
+    const rows = lines.slice(startLine - 1, line + 2).map((text) => text.length > 180 ? '[long line omitted]' : text)
+    return {
+      code: 'revision_conflict', line, startLine, revision, numberedContent: formatNumberedLines(startLine, rows),
+      message: 'File changed concurrently or the revision belongs to another target. Nothing was written.',
+    }
+  }
+  let lines: string[] | undefined
+  for (const op of ops) {
+    if (!('start' in op) || 'oldText' in op) continue
+    lines ??= splitRawLines(raw)
+    for (let line = op.start; line <= Math.min(op.end, lines.length); line++) {
+      if (!lineFitsView(line, lines[line - 1]!)) {
+        return { code: 'unsafe_snapshot', line, message: `Line ${line} exceeds the editable view. Use an exact text match.` }
+      }
+    }
+  }
+  return undefined
 }

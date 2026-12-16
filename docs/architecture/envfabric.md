@@ -120,7 +120,7 @@
 
 批次使用修改前的行号和文本，互相重叠或任一项失败则整批拒绝。写入前会再次核对文件快照。`revision_conflict` 表示文件内容或目标与读取时不同，工具会在可安全展示时返回最新版本和附近行。请重新确认目标位置再提交。文件其他位置变化同样会使版本失效。版本不记录会话或已读范围，不能证明模型已经阅读了将要替换的所有行。
 
-内核工具、`ScopedNodeFs.editText` 和 Notes 共用 `@helmx/env-io` 的文本编辑引擎。引擎统一换行后逐字匹配 `oldText`，默认要求唯一。`replaceAll` 保护标识符边界，需有意替换标识符的一部分时可指定 `allowEmbeddedMatch`。NFKC、智能引号、零宽字符和空白归一化只用于失败诊断。`not_found` 给出相近内容，`ambiguous` 尝试提供能区分匹配位置的最短上下文。复制扩大后的匹配文本时，记得在 `newText` 中保留未改动的上下文。
+内核工具、`ScopedNodeFs.editText` 和 Notes 共用 `@helmx/env-io` 的文本编辑引擎。`notes.read(editable:true)` 和 `notes.edit` 采用同一版本算法、按行语义和冲突检查，并继续在 Vault 范围内执行。引擎统一换行后逐字匹配 `oldText`，默认要求唯一。`replaceAll` 保护标识符边界，需有意替换标识符的一部分时可指定 `allowEmbeddedMatch`。NFKC、智能引号、零宽字符和空白归一化只用于失败诊断。`not_found` 给出相近内容，`ambiguous` 尝试提供能区分匹配位置的最短上下文。复制扩大后的匹配文本时，记得在 `newText` 中保留未改动的上下文。
 
 编辑成功后，模型获得带行号的精简差异和可用的新版本。`-` 对应旧行号，`+` 和上下文对应新行号。工具可提示零宽字符、不换行空格、相似标点或行尾空白的变化。Web 通过 `details` 展示独立的 64 KiB 预算内的差异。结果字节相同会返回 `edit_noop` 和 `replaced: false`，跳过写入。显式请求 `artifact: true` 时仍会登记文件。
 
