@@ -72,6 +72,7 @@ import {
   setRememberedTabRightStage,
   type RememberedTabRightStage,
   type RightStageFrame,
+  type RightStageScreenFrame,
   type RightStageState,
   type RightStageTabMode,
 } from '../right-stage-model.js'
@@ -165,7 +166,6 @@ class TabSideTables {
       migrateMapKey(this.rightMemory, oldKey, newKey)
       migrateMapKey(this.dynamicMeta, oldKey, newKey)
       migrateMapKey(this.closeGuards, oldKey, newKey)
-      migrateMapKey(this.rightCloseGuards, oldKey, newKey)
     }
   }
 
@@ -309,6 +309,22 @@ export class StoreWorkspaceTabsController {
     })
   }
 
+  // A primary tab change parks its split in rightMemory. Keep only live drafts mounted there.
+  collectRememberedRightDrafts(): RightStageScreenFrame[] {
+    const keys = getRightStageDirtyKeys()
+    if (!keys.length || !this.tabs.rightMemory.size) return []
+    const missing = new Set(keys)
+    for (const frame of this.store.getRightStage().tabs) missing.delete(rightStageFrameKey(frame))
+    const drafts: RightStageScreenFrame[] = []
+    for (const entry of this.tabs.rightMemory.values()) {
+      if (!missing.size) break
+      for (const frame of entry.stage.tabs) {
+        if (frame.kind === 'screen' && missing.delete(rightStageFrameKey(frame))) drafts.push(frame)
+      }
+    }
+    return drafts
+  }
+
   collectRememberedRightConversationIds(): number[] {
     if (this.tabs.rightMemory.size === 0) return []
     const ids = new Set<number>()
@@ -336,6 +352,22 @@ export class StoreWorkspaceTabsController {
 
   resolveHomeLandingCandidate = (spaceInput: SpaceTargetInput, inlineDesktop: boolean): HomeLandingSceneCandidate | null =>
     resolveHomeLandingFromScene(this.bootSceneSnapshot, this.buildCatalog(), spaceInput, { inlineDesktop })
+
+  openRightFrame = (stage: RightStageState, frame: RightStageFrame, mode: RightStageTabMode): RightStageState =>
+    openRightStageTab(stage, frame, { mode, protectedKeys: getRightStageDirtyKeys() })
+
+  /** A second editor for the same document would start from disk, masking the unsaved version. */
+  revealRightDraft = (target: ResolvedTarget): boolean => {
+    if (target.kind !== 'screen') return false
+    const key = rightStageFrameKey(annotateRightStageFrame(target, this.store.getGroupedUi().screens))
+    if (!getRightStageDirtyKeys().includes(key)) return false
+    const draft = [...this.store.getRightStage().tabs, ...this.store.getStateInternal().rememberedRightDrafts]
+      .find((frame) => frame.kind === 'screen' && rightStageFrameKey(frame) === key)
+    if (draft?.kind !== 'screen') return false
+    this.store.navActions.openTarget(draft, { split: true, tabMode: 'pinned' })
+    this.notifyDirtyRightFrameBlocked()
+    return true
+  }
 
   openPrimary = (target: ResolvedTarget, intent: PrimaryOpenIntent): void => {
     this.applyPrimaryOpen(target, intent, this.buildCatalog(), { fresh: true })
@@ -456,7 +488,7 @@ export class StoreWorkspaceTabsController {
         return baseStage.tabs.length > 0 ? { stage: baseStage, collapsed: true, maximized: false } : EMPTY_PLACEMENT
       }
       const mode: RightStageTabMode = baseStage.previewKey === rightStageFrameKey(rightFrame) ? 'preview' : 'pinned'
-      return { stage: openRightStageTab(baseStage, rightFrame, { mode }), collapsed: false, maximized: false }
+      return { stage: this.openRightFrame(baseStage, rightFrame, mode), collapsed: false, maximized: false }
     }
 
     if (nav.rightLocked && nav.rightStage.tabs.length > 0) {
@@ -954,6 +986,20 @@ export class StoreWorkspaceTabsController {
     const closable = rawCandidates.filter((k) => tabs.some((t) => t.key === k && t.fixed !== true))
     if (closable.length === 0) return
     if (opts?.force === true) { this.finalizeGuardedClose(new Set(closable), [], opts.fallbackActiveKey); return }
+    // Closing the owning primary tab also deletes its remembered split. Reveal any unsaved
+    // document before asking a primary guard to tear down the owner.
+    const dirty = getRightStageDirtyKeys()
+    if (dirty.length) {
+      const stages = this.snapshotRightByKey()
+      for (const owner of closable) {
+        const draft = stages.get(owner)?.stage.tabs.find((f) => f.kind === 'screen' && dirty.includes(rightStageFrameKey(f)))
+        if (!draft) continue
+        if (owner !== this.getState().strip.activeKey) this.activateTab(owner)
+        this.store.navActions.activateRightTab(rightStageFrameKey(draft))
+        this.notifyDirtyRightFrameBlocked()
+        return
+      }
+    }
     this.runCloseGuards(closable, (allowed, vetoed) => this.finalizeGuardedClose(allowed, vetoed, opts?.fallbackActiveKey))
   }
 
@@ -972,24 +1018,25 @@ export class StoreWorkspaceTabsController {
     opts: { force?: boolean; fallbackActiveKey?: string } | undefined,
     commit: (next: RightStageState) => void,
   ): void => {
-    const live = this.store.getNavSlice().rightStage.tabs.map(rightStageFrameKey)
-    const targets = keys.filter((k, i) => live.includes(k) && keys.indexOf(k) === i)
+    const live = new Map(this.store.getRightStage().tabs.map((frame) => [rightStageFrameKey(frame), frame]))
+    const targets = [...new Set(keys)].filter((key) => live.has(key))
+    const stillOpen = (key: string) => this.store.getRightStage().tabs.includes(live.get(key)!)
     if (targets.length === 0) return
     const apply = (allowed: ReadonlySet<string>): void => {
-      if (allowed.size === 0) return
-      const next = closeRightStageTabSet(this.store.getNavSlice().rightStage, allowed, opts?.fallbackActiveKey)
-      if (next.tabs.length !== this.store.getNavSlice().rightStage.tabs.length) commit(next)
+      const current = this.store.getRightStage()
+      const next = closeRightStageTabSet(current, new Set([...allowed].filter(stillOpen)), opts?.fallbackActiveKey)
+      if (next !== current) commit(next)
     }
     if (opts?.force === true) { apply(new Set(targets)); return }
     void (async () => {
       const allowed = new Set<string>()
-      const vetoed: string[] = []
+      let vetoed: string | undefined
       for (const key of targets) {
         if (this.disposed || !this.store.getAuthenticated()) return
-        if (!this.store.getNavSlice().rightStage.tabs.some((f) => rightStageFrameKey(f) === key)) continue
+        if (!stillOpen(key)) continue
         const guard = this.tabs.rightCloseGuards.get(key)
         if (guard === undefined) { allowed.add(key); continue }
-        if (this.tabs.inFlightRightCloseGuards.has(key)) { vetoed.push(key); break }
+        if (this.tabs.inFlightRightCloseGuards.has(key)) break
         let result: boolean | Promise<boolean>
         try { result = guard() } catch { result = false }
         if (isThenable(result)) {
@@ -997,17 +1044,16 @@ export class StoreWorkspaceTabsController {
           try { result = (await result) === true } catch { result = false } finally { this.tabs.inFlightRightCloseGuards.delete(key) }
         } else result = result === true
         if (result === true) allowed.add(key)
-        else { vetoed.push(key); break }
+        else { vetoed = key; break }
       }
       if (this.disposed || !this.store.getAuthenticated()) return
       this.store.runInBatch(() => {
         apply(allowed)
         const after = this.store.getNavSlice()
-        const firstVetoed = vetoed.find((k) => after.rightStage.tabs.some((f) => rightStageFrameKey(f) === k))
-        if (firstVetoed === undefined) return
+        if (!vetoed || !stillOpen(vetoed)) return
         // A veto means the frame is asking the user something: bring it in front, even when the
         // request came from a background tab or a collapsed stage, so the confirmation is visible.
-        if (after.rightStage.activeKey !== firstVetoed) this.store.navActions.activateRightTab(firstVetoed)
+        if (after.rightStage.activeKey !== vetoed) this.store.navActions.activateRightTab(vetoed)
         if (!after.rightOpen) this.store.navActions.expandRightStage()
       })
     })()
@@ -1021,8 +1067,9 @@ export class StoreWorkspaceTabsController {
   activateTab = (key: string): void => {
     this.store.runInBatch(() => {
       const next = activateWorkspaceTab(this.getState(), key, this.buildCatalog(), this.tabs.dynamicMeta)
-      this.emitWorkspaceTabsState(next)
       const target = resolveWorkspaceTabTarget(next, key)
+      if (target && this.revealRightDraft(target)) return
+      this.emitWorkspaceTabsState(next)
       if (target && !isSameResolvedTarget(target, this.store.getPrimaryTarget())) this.store.navActions.openTarget(target, { history: 'push' })
     })
   }
@@ -1091,7 +1138,7 @@ export class StoreWorkspaceTabsController {
       const movedFrame = annotateRightStageFrame(moved, this.buildCatalog().groupedUi.screens)
       this.store.patchNav({
         ...(fallback ? { primaryTarget: fallback, workbenchParams: null } : {}),
-        rightStage: openRightStageTab(baseStage, movedFrame, { mode: 'pinned' }),
+        rightStage: this.openRightFrame(baseStage, movedFrame, 'pinned'),
         rightCollapsed: false,
         rightMaximized: false,
         focusedPanel: 'split',

@@ -36,7 +36,7 @@ import {
   isSameRightStageState,
   openRightStageTab,
   rightStageActiveAsResolvedTarget,
-  type RightStageState,
+  type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
 import { groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ToastNotice } from '../types.js'
@@ -98,6 +98,7 @@ export interface HelmxZustandState {
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
   rememberedRightConversationIds: ReadonlyArray<number>
+  rememberedRightDrafts: readonly RightStageScreenFrame[]
   conversationArtifacts: Record<number, ArtifactMetadata[]>
   loadErrors: Record<string, string>
   notices: ToastNotice[]
@@ -195,6 +196,7 @@ export function createHelmxZustandStore(options: {
     nav,
     workspaceTabs: createEmptyWorkspaceTabsState(),
     rememberedRightConversationIds: EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS,
+    rememberedRightDrafts: [],
     conversationArtifacts: {},
     loadErrors: {},
     notices: [],

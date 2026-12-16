@@ -42,11 +42,10 @@ const control = {
   guards: [] as string[],
   modes: {} as Record<string, GuardMode>,
   pendingResolvers: [] as Array<() => void>,
-  /** Path whose instance keeps rewriting its own `path` param (must never leak into the active frame). */
-  noiseFrom: null as string | null,
+  writeParams: new Map<string, () => void>(),
 }
 const resetControl = (): void => {
-  control.store = null; control.guards = []; control.modes = {}; control.pendingResolvers = []; control.noiseFrom = null
+  control.store = null; control.guards = []; control.modes = {}; control.pendingResolvers = []; control.writeParams.clear()
 }
 const S = (): StoreHandle => { assert.ok(control.store !== null, "store not captured"); return control.store }
 const docHash = (path: string): string => formatLocationHash({
@@ -64,9 +63,7 @@ function DocsScreen(_props: Partial<ScreenProps>): React.ReactElement {
   const [dirty, setDirty] = React.useState(false)
   const [confirming, setConfirming] = React.useState(false)
   React.useEffect(() => {
-    if (control.noiseFrom !== path) return
-    const timer = window.setInterval(() => { setParams({ path }) }, 5)
-    return () => { window.clearInterval(timer) }
+    control.writeParams.set(path, () => setParams({ path }))
   }, [path, setParams])
   React.useEffect(() => { if (dirty) pinTab?.() }, [dirty, pinTab])
   const onBeforeTabClose = React.useCallback(async (): Promise<boolean> => {
@@ -146,12 +143,11 @@ describe('right-stage-draft-guard', () => {
     assert.equal(visibleDocPath(), '第二篇笔记.md')
     assert.ok(qa('[data-testid="doc-path"]').map((el) => el.textContent).includes('test.md'))
 
-    // A hidden instance keeps rewriting its own path: the active frame and URL must stay untouched.
-    control.noiseFrom = 'test.md'
-    await act(async () => { await new Promise<void>((r) => setTimeout(r, 40)) })
+    // A late callback captured before Activity hid the document tries to rewrite its path: the active frame and URL must stay untouched.
+    await act(async () => control.writeParams.get('test.md')!())
     await settle()
     assert.deepEqual([visibleDocPath(), S().rightTarget], ['第二篇笔记.md', { kind: 'screen', pluginId: PLUGIN, screenId: 'docs', params: { path: '第二篇笔记.md' } }])
-    control.noiseFrom = null
+    control.writeParams.clear()
 
     // Entering edit pins the single-slot preview so the next preview cannot replace the draft.
     await openDoc('preview.md', { tabMode: 'preview' })
@@ -174,10 +170,47 @@ describe('right-stage-draft-guard', () => {
     assert.equal(tabLabel('a3.md'), 'a3.md')
     assert.equal(qa('.right-stage-tab-bar .helmx-tab-strip-label').some((el) => el.textContent === 'Drafts'), false)
 
+    for (const p of ['a10.md', 'a11.md', 'a12.md', 'a13.md', 'a14.md']) await openDoc(p)
+    assert.equal(S().rightStage.tabs.length, 12)
+    assert.equal(draftInput('preview.md').value, 'unsaved preview text')
+    assert.equal(draftInput('第二篇笔记.md').value, 'unsaved draft')
+
     // Re-activating an evicted document remounts it and the live title takes over again.
-    await actClick(q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey('test.md')}"] [role="tab"]`)!)
-    await waitForCondition(() => tabLabel('test.md') === 'test' && visibleDocPath() === 'test.md')
-    assert.equal(qa('[data-testid="doc-path"]').filter((el) => el.textContent === 'test.md').length, 1)
+    await actClick(q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey('a7.md')}"] [role="tab"]`)!)
+    await waitForCondition(() => tabLabel('a7.md') === 'a7' && visibleDocPath() === 'a7.md')
+    assert.equal(qa('[data-testid="doc-path"]').filter((el) => el.textContent === 'a7.md').length, 1)
+  })
+
+  test('primary navigation reveals an existing split draft and preserves the editor across unrelated primary tabs', async () => {
+    mockViewportWidth(true)
+    await mountDrafts(docHash('a.md'))
+    const input = draftInput('a.md')
+    await actType(input, 'local only')
+    await doAndSettle(() => S().collapseRightStage())
+    await doAndSettle(() => S().openTarget(`screen:${PLUGIN}/docs?path=a.md`))
+    assert.equal(S().primaryTarget.kind, 'conversation')
+    assert.ok(S().rightOpen && input === draftInput('a.md'))
+    await navHash(`#/views/${PLUGIN}/docs?sp.path=a.md`)
+    assert.equal(S().primaryTarget.kind, 'conversation')
+    assert.ok(window.location.hash.startsWith('#/c/1?right='))
+    await navHash('#/c/11')
+    assert.ok(!S().rightOpen && input.isConnected)
+    await doAndSettle(() => S().closeWorkspaceTab('c/1'))
+    assert.ok(S().rightOpen && input === draftInput('a.md') && input.value === 'local only')
+  })
+
+  test('a late guard may not close a newly opened instance with the same key', async () => {
+    mockViewportWidth(true)
+    await mountDrafts(docHash('delayed.md'))
+    await actType(draftInput('delayed.md'), 'first')
+    control.modes['delayed.md'] = 'async'
+    await actClick(closeBtn('delayed.md'))
+    await waitForCondition(() => control.pendingResolvers.length === 1)
+    await doAndSettle(() => S().closeRightTab(frameKey('delayed.md'), { force: true }))
+    await openDoc('delayed.md')
+    await actType(draftInput('delayed.md'), 'second')
+    await act(async () => { control.pendingResolvers[0]!() })
+    assert.equal(draftInput('delayed.md').value, 'second')
   })
 
   test('every close path shares one guard: Alt+W / × / batch stop at the first veto, reveal the asking frame, never stack dialogs, and only close what was requested', async () => {
@@ -301,10 +334,10 @@ describe('right-stage-draft-guard', () => {
     assert.ok(draftInput('m.md') === input && input.value === 'keep this draft')
 
     // Crossing the breakpoint inline → overlay keeps the very same mounted editor.
-    mockViewportWidth(true)
+    await act(async () => { mockViewportWidth(true) })
     await waitForCondition(() => q('.helmx-panes.has-right .helmx-right-pane:not([hidden]) [data-testid="doc-path"]')?.textContent === 'm.md')
     assert.ok(draftInput('m.md') === input && input.value === 'keep this draft' && q('.right-stage-overlay-dialog') === null)
-    mockViewportWidth(false)
+    await act(async () => { mockViewportWidth(false) })
     await waitForCondition(() => q('.right-stage-overlay-dialog [data-testid="doc-path"]')?.textContent === 'm.md')
     assert.ok(draftInput('m.md') === input && input.value === 'keep this draft' && qa('[data-testid="doc-path"]').length === 1)
 

@@ -296,13 +296,14 @@ function toStrip(stage: RightStageState): { strip: TabStripState; byKey: Map<str
   return { strip: { tabs, activeKey: stage.activeKey, mru: stage.mru }, byKey }
 }
 
-function fromStrip(strip: TabStripState, byKey: Map<string, RightStageFrame>, promoteKey?: string): RightStageState {
+function fromStrip(strip: TabStripState, byKey: Map<string, RightStageFrame>, promoteKey?: string, protectedKeys?: readonly string[]): RightStageState {
   if (strip.tabs.length === 0) return EMPTY_RIGHT_STAGE
   let tabs = strip.tabs.map((t) => byKey.get(t.key)!).filter(Boolean)
   let previewKey = strip.tabs.find((t) => t.preview === true)?.key
   let mru = touchMru(strip.mru, tabs, promoteKey)
-  while (tabs.length > MAX_RIGHT_STAGE_TABS) {
-    const victim = [...mru].reverse().find((k) => k !== strip.activeKey) ?? tabs.map(rightStageFrameKey).find((k) => k !== strip.activeKey)
+  // Evict only on open or scene restoration. A full set of drafts may exceed the soft limit.
+  while (protectedKeys && tabs.length > MAX_RIGHT_STAGE_TABS) {
+    const victim = [...mru].reverse().find((k) => k !== strip.activeKey && !protectedKeys.includes(k))
     if (!victim) break
     tabs = tabs.filter((t) => rightStageFrameKey(t) !== victim)
     mru = mru.filter((k) => k !== victim)
@@ -354,20 +355,21 @@ export function normalizeRightStageState(stage: RightStageState): RightStageStat
     { tabs: deduped.map((f) => { const k = rightStageFrameKey(f); return { key: k, label: k, preview: previewKey === k } }), activeKey, mru: stage.mru },
     byKey,
     activeKey,
+    [],
   )
 }
 
 export function openRightStageTab(
   stage: RightStageState,
   frame: RightStageFrame,
-  opts?: { mode?: RightStageTabMode },
+  opts?: { mode?: RightStageTabMode; protectedKeys?: readonly string[] },
 ): RightStageState {
   const normalized = normalizeRightStageFrame(frame)
   const key = rightStageFrameKey(normalized)
   const mode: RightStageTabMode = opts?.mode ?? 'pinned'
   const { strip, byKey } = toStrip(stage)
   byKey.set(key, normalized)
-  const next = fromStrip(openTab(strip, { key, label: key }, { mode }), byKey, key)
+  const next = fromStrip(openTab(strip, { key, label: key }, { mode }), byKey, key, opts?.protectedKeys ?? [])
   return isSameRightStageState(stage, next) ? stage : next
 }
 
@@ -604,7 +606,7 @@ export function computeRightStageKeptAliveKeys(
   if (limit <= 0) return protectedKeys
   const { strip } = toStrip(stage)
   const hasValidActive = stage.activeKey !== '' && strip.tabs.some((t) => t.key === stage.activeKey)
-  const cleanLimit = Math.max(0, limit - protectedKeys.size - (hasValidActive ? 1 : 0))
+  const cleanLimit = Math.max(0, limit - protectedKeys.size - (hasValidActive && !protectedKeys.has(stage.activeKey) ? 1 : 0))
   const kept = new Set(computeKeptAliveKeys(strip, { protectedKeys, cleanMruLimit: cleanLimit }))
   for (const f of stage.tabs) {
     if (kept.size >= limit) break

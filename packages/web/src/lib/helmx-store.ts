@@ -235,6 +235,11 @@ export class HelmxExternalStore {
     try {
       this.navActions.reconcileEscAbort()
       this.workspaceTabs.reconcileFromStates(start, this.pendingBatchState)
+      const prevDrafts = this.getStateInternal().rememberedRightDrafts
+      const nextDrafts = this.workspaceTabs.collectRememberedRightDrafts()
+      if (prevDrafts.length !== nextDrafts.length || prevDrafts.some((frame, i) => frame !== nextDrafts[i])) {
+        this.commitInternal({ rememberedRightDrafts: nextDrafts })
+      }
       const prevIds = this.getStateInternal().rememberedRightConversationIds
       const nextIds = this.workspaceTabs.collectRememberedRightConversationIds()
       if (prevIds.length !== nextIds.length || prevIds.some((id, i) => id !== nextIds[i])) {

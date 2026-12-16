@@ -156,7 +156,11 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
         if (window.location.hash === pending.expectedHash) return
       }
       const parsed = parseLocationHash(window.location.hash)
-      if (!isSameLocationState(parsed, store.lastSyncedLocation)) store.navActions.applyExternalLocation(parsed)
+      if (!isSameLocationState(parsed, store.lastSyncedLocation)) {
+        store.navActions.applyExternalLocation(parsed)
+        // A navigation redirected to the already-visible editor has no location change effect.
+        if (store.pendingHistoryMode === 'replace') flushLatestLocation()
+      }
     }
     window.addEventListener('hashchange', applyUrl)
     window.addEventListener('popstate', applyUrl)

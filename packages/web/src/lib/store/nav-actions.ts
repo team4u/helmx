@@ -23,7 +23,6 @@ import {
   isActiveRightWorkbench,
   isDuplicateOfPrimaryTarget,
   normalizeWorkbenchTab,
-  openRightStageTab,
   pinRightStageTab,
   reorderRightStageTab,
   replaceActiveRightWorkbenchTab,
@@ -158,7 +157,7 @@ export function createStoreNavActions(
     if (!isInlineRightStageViewport()) { publicNavActions.setActiveModal(modal); return }
     const nav = store.getNavSlice()
     patchNav({
-      rightStage: openRightStageTab(nav.rightStage, frame, { mode: mode ?? 'preview' }),
+      rightStage: tabs.openRightFrame(nav.rightStage, frame, mode ?? 'preview'),
       rightCollapsed: false,
       ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
     })
@@ -216,7 +215,7 @@ export function createStoreNavActions(
       }
       const frame: RightStageFrame = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === `c:${conversationId}`) ?? { kind: 'conversation', conversationId }
       patchNav({
-        rightStage: openRightStageTab(nav.rightStage, frame, { mode: 'pinned' }),
+        rightStage: tabs.openRightFrame(nav.rightStage, frame, 'pinned'),
         rightCollapsed: false,
         focusedPanel: 'split',
         ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
@@ -244,7 +243,7 @@ export function createStoreNavActions(
         : null
       const dismissPreview = nav.activeModal?.kind === 'workspace-file' || nav.activeModal?.kind === 'artifact-preview'
       patchNav({
-        rightStage: openRightStageTab(nav.rightStage, nextFrame, { mode: 'pinned' }),
+        rightStage: tabs.openRightFrame(nav.rightStage, nextFrame, 'pinned'),
         rightCollapsed: false,
         focusedPanel: 'split',
         workbenchTab: tab,
@@ -260,7 +259,9 @@ export function createStoreNavActions(
     // Guarded in the tabs controller: the one close path shared by `×`, menus, shortcuts, omnibox and ctx.closeScreen.
     closeRightTab: (key, opts) => tabs.guardedCloseRightTabs([key], opts, (next) => applyRightStageUpdate(next)),
     closeOtherRightTabs: (keepKey, opts) => {
-      const keys = store.getNavSlice().rightStage.tabs.map(rightStageFrameKey).filter((k) => k !== keepKey)
+      const live = store.getRightStage().tabs.map(rightStageFrameKey)
+      if (!live.includes(keepKey)) return
+      const keys = live.filter((k) => k !== keepKey)
       tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: keepKey }, (next) => applyRightStageUpdate(next))
     },
     closeRightTabsToRight: (pivotKey, opts) => {
@@ -372,6 +373,7 @@ export function createStoreNavActions(
       const highlightedEntry = resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined ? { conversationId: resolved.conversationId, entryId: opts.highlightEntryId } : undefined
 
       if (!opts?.split) {
+        if (!resolvedReplace && tabs.revealRightDraft(resolved)) return
         if (!resolvedReplace && opts?.tabMode === 'pinned' && isSameResolvedTarget(nav.primaryTarget, resolved)) {
           tabs.pinTab(targetToWorkspaceTabKey(resolved, store.getGroupedUi().screens))
           patchNav({ ...(opts.focus !== false ? { focusedPanel: 'primary' as const } : {}), ...(highlightedEntry ? { highlightedEntry } : {}) })
@@ -417,7 +419,7 @@ export function createStoreNavActions(
           })()
       const nextStage = replaceKey !== undefined
         ? replaceRightStageTab(nav.rightStage, replaceKey, frame, opts.tabMode ? { mode: opts.tabMode } : undefined)
-        : openRightStageTab(nav.rightStage, frame, { mode: opts.tabMode ?? 'pinned' })
+        : tabs.openRightFrame(nav.rightStage, frame, opts.tabMode ?? 'pinned')
       patchNav({
         rightStage: nextStage,
         rightCollapsed: false,
@@ -491,6 +493,7 @@ export function createStoreNavActions(
     applyExternalLocation: (parsed) => {
       clearStandbyFocusRequest()
       store.pendingHistoryMode = null
+      if (tabs.revealRightDraft(parsed.primaryTarget)) { store.pendingHistoryMode = 'replace'; return }
       store.lastSyncedLocation = parsed
       tabs.openPrimary(parsed.primaryTarget, { focus: false, external: { rightFrame: parsed.rightFrame, activeModal: parsed.activeModal } })
     },

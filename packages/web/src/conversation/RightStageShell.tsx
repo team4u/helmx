@@ -18,7 +18,7 @@ import {
 import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
   useConversationDetail, useConversations, useConversationSummary, useFocusedPanel, useGroupedUi,
-  useLocationTargets, usePlugins, useRememberedRightConversationIds, useRightLocked,
+  useLocationTargets, usePlugins, useRememberedRightDrafts, useRememberedRightConversationIds, useRightLocked,
   useRightMaximized, useRightStage, useStoreActions, useUiPreferences, useWorkbenchState, useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ResolvedTarget } from '../lib/types.js'
@@ -353,6 +353,7 @@ export function RightStageShell({
   const externalStore = useContext(HelmxExternalStoreContext)
   const rightStage = useRightStage()
   const rememberedRightConversationIds = useRememberedRightConversationIds()
+  const rememberedDrafts = useRememberedRightDrafts()
   const { rightOpen, primaryTarget } = useLocationTargets()
   const plugins = usePlugins()
   const uiPreferences = useUiPreferences()
@@ -586,14 +587,14 @@ export function RightStageShell({
               return <RightStageConversationFrameHost key={key} frameKey={key} conversationId={win.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} onPromoteToPrimary={() => actions.promoteRightTargetToPrimary(key)} />
             })
           : null}
-        {rightStage.tabs.map((frame) => {
+        {[...rightStage.tabs, ...rememberedDrafts].map((frame) => {
           if (frame.kind === 'conversation') {
             if (inline || !keptAliveKeys.has(rightStageFrameKey(frame))) return null
             const key = rightStageFrameKey(frame)
             return <RightStageConversationFrameHost key={key} frameKey={key} conversationId={frame.conversationId} isActive={isVisibleStage && key === rightStage.activeKey} onPromoteToPrimary={() => actions.promoteRightTargetToPrimary(key)} />
           }
           const key = rightStageFrameKey(frame)
-          return keptAliveKeys.has(key) ? renderAuxFrame(frame, key) : null
+          return keptAliveKeys.has(key) || dirtyTabKeySet.has(key) ? renderAuxFrame(frame, key) : null
         })}
       </div>
     </>
@@ -689,7 +690,7 @@ export function RightStageShell({
     if (!isVisibleStage && stageSwitcherOpen) setStageSwitcherOpen(false)
   }, [isVisibleStage, stageSwitcherOpen])
 
-  if (!hasLiveRightTabs && (inline ? convWindows.length === 0 : true)) return null
+  if (!hasLiveRightTabs && !rememberedDrafts.length && (!inline || !convWindows.length)) return null
 
   const stageContent = (
     <div className="right-stage-stage-content">

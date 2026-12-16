@@ -49,6 +49,7 @@ import {
   useHomeLandingPending,
   useLocationTargets,
   useRightStage,
+  useRememberedRightDrafts,
   useSidebarCollapsed,
   useStoreActions,
 } from './lib/store-context.js'
@@ -280,7 +281,8 @@ function HelmxShellInner({ connectionBannerDelayMs = DEFAULT_CONNECTION_BANNER_D
   const showInlineRightStage = rightOpen && isInlineRightStage
   // One persistent right-stage instance serves both the inline pane and the narrow overlay: the
   // shell keeps frames mounted while collapsed and only moves their DOM host between the two.
-  const mountRightStage = rightStage.tabs.length > 0 || (isInlineRightStage && hasRememberedRight)
+  const rememberedDrafts = useRememberedRightDrafts()
+  const mountRightStage = rightStage.tabs.length > 0 || rememberedDrafts.length > 0 || (isInlineRightStage && hasRememberedRight)
   const showOverlayRightStage = rightOpen && !isInlineRightStage
   const hasDockedModal = !isDrawerViewport && !focusMode && modalWindowSnap.dockedEntry !== null
   const mobileKeyboardOpen = useMobileKeyboardOpen(isDrawerViewport && authenticated && !homeLandingPending && !focusMode)
