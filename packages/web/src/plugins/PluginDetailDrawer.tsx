@@ -4,6 +4,7 @@ import { Badge, Button, Callout, Card, ConfirmDialog, DetailDrawer, EmptyState, 
 import { CollapsibleSettingsGroup, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useOptionalProfiles, useOptionalWebLocale } from '../centers/center-hooks.js'
 import { useOptionalGroupedUi, useOptionalModels, useOptionalNodes, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
+import type { ResolvedTarget } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { getPluginDescription, pluginErrorStageLabel } from './plugin-card-model.js'
@@ -23,11 +24,13 @@ export interface PluginDetailDrawerProps {
   onToggleEnabled: (plugin: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => Promise<void>
   toggling: boolean; onPackageChanged?: () => void; onRemoved?: () => void
   externalUpdating?: boolean; inline?: boolean; skills?: SkillSummary[]; onOpenSkill?: (skillId: string) => void
+  /** Center-owned navigation (keeps split / right-stage panel semantics for cross-center jumps); falls back to raw `openTarget`. */
+  navigate?: (target: ResolvedTarget) => void
 }
 
 export function PluginDetailDrawer({
   plugin, open, onClose, onToggleEnabled, toggling, onPackageChanged, onRemoved,
-  externalUpdating = false, inline = false, skills, onOpenSkill,
+  externalUpdating = false, inline = false, skills, onOpenSkill, navigate,
 }: PluginDetailDrawerProps): React.JSX.Element {
   const { locale, t } = useOptionalWebLocale()
   const groupedUi = useOptionalGroupedUi()
@@ -56,6 +59,9 @@ export function PluginDetailDrawer({
   const exposure = plugin ? analyzePluginExposure(plugin, diagnostics.manifest, activeConfig) : null
   const readinessChecks = plugin && diagnostics.checkedAt !== null
     ? evaluatePluginReadinessChecks({ plugin, allPlugins, manifest: diagnostics.manifest, config: activeConfig, nodes, profiles, models, locale, t }) : null
+  // Provider entries come from the (possibly cached) manifest; the live `plugin` summary gates them so a plugin
+  // disabled while its drawer is open drops the link immediately and a re-enable in the same drawer restores it.
+  const providerLinks = plugin !== null && isPluginSummaryActive(plugin) ? exposure?.providers ?? [] : []
 
   return (
     <DetailDrawer
@@ -112,10 +118,10 @@ export function PluginDetailDrawer({
                   : isPluginSummaryActive(plugin) ? <Badge tone="ok" icon="check">{t('common.enabled')}</Badge>
                   : <Badge tone="neutral">{t('common.disabled')}</Badge>}
                 {/* Model-provider plugins keep their status / quota surfaces in the Models provider drawer; link there instead of duplicating them. */}
-                {(exposure?.providers ?? []).map((provider) => (
+                {providerLinks.map((provider) => (
                   <Button key={provider.id} variant="inline" size="xs" icon="arrow-up-right" className="plugin-drawer-provider-link"
                     title={t('plugins.drawer.openProviderTitle', { name: provider.name || provider.id, id: provider.id })}
-                    onClick={() => actions?.openTarget({ kind: 'models', providerId: provider.id })}>
+                    onClick={() => (navigate ? navigate({ kind: 'models', providerId: provider.id }) : actions?.openTarget({ kind: 'models', providerId: provider.id }))}>
                     {t('plugins.drawer.openProvider', { name: provider.name || provider.id })}
                   </Button>
                 ))}

@@ -9,7 +9,8 @@ import type { ActionManifest, PluginSummary, SkillSummary } from '@helmx/protoco
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
-import { actClick, actType, ensureHappyDom, flushMacrotask, resetHappyDom } from './helpers/dom-harness.js'
+import { coreRpc } from '../src/lib/api.js'
+import { actClick, actType, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -254,4 +255,25 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：仅替�
     assert.deepEqual(primaryStore.zustand.getState().locationTargets.primaryTarget, { kind: 'skills', skillId: 'plugin-dev' })
     assert.equal(primaryStore.zustand.getState().locationTargets.rightTarget, null)
   })
+})
+
+test('PluginCenter(isSplit=true) 供应商链接经 pluginNav.navigate 留在右侧分屏：只替换 rightTarget，主屏不变', async () => {
+  const origRpc = coreRpc.call
+  coreRpc.call = (async (action: string, params?: unknown) => {
+    if (action === 'plugins.manifest') {
+      return { pluginId: (params as { id?: string })?.id, tools: [], actions: [], hooks: [], services: [], providers: [{ id: 'magpie', name: 'Magpie' }], routes: [] }
+    }
+    throw new Error(`Unexpected rpc: ${action}`)
+  }) as typeof coreRpc.call
+  try {
+    const primary = { kind: 'conversation' as const, conversationId: 42 }
+    const store = makeTestStore({ plugins: mockPlugins, primaryTarget: primary, rightTarget: { kind: 'plugins', pluginId: 'builtin:workflow' } })
+    await withStoreRoot(store, e(PluginCenter, { isSplit: true, inlineDrawer: true }), async ({ host }) => {
+      await waitForCondition(() => host.querySelector('.plugin-drawer-provider-link') !== null)
+      await actClick(host.querySelector<HTMLButtonElement>('.plugin-drawer-provider-link')!)
+      const locs = store.zustand.getState().locationTargets
+      assert.deepEqual(locs.primaryTarget, primary)
+      assert.deepEqual(locs.rightTarget, { kind: 'models', providerId: 'magpie' })
+    })
+  } finally { coreRpc.call = origRpc }
 })

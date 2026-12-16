@@ -11,6 +11,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import { useOptionalModels, useOptionalStoreActions } from '../lib/store-context.js'
+import type { ResolvedTarget } from '../lib/types.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import {
   buildProviderSetupSteps, isProviderFilterEligible, listProviderDefaultCandidates,
@@ -34,6 +35,8 @@ export interface ModelDetailDrawerProps {
   onCreateCustomGateway?: (input: CustomGatewayCreateInput) => Promise<void> | void
   onDeleteCustomGateway?: (providerId: string) => Promise<void> | void
   onTestConnection?: (providerId: string, baseUrl?: string) => Promise<{ success: boolean; latencyMs?: number; message?: string }>
+  /** Center-owned navigation (keeps split / right-stage panel semantics for in-center and cross-center jumps); falls back to raw `openTarget`. */
+  navigate?: (target: ResolvedTarget) => void
 }
 
 interface ProviderTestResult { success: boolean; latencyMs?: number; message?: string; report?: ModelProviderTestResult }
@@ -63,11 +66,12 @@ const toInitialDraft = (provider: ProviderItem | null, isNewCustom: boolean): Pr
 
 export function ModelDetailDrawer({
   provider, isNewCustom = false, existingProviderIds = [], open, onClose, inline = false,
-  availableModels, onSave, onCreateCustomGateway, onDeleteCustomGateway, onTestConnection,
+  availableModels, onSave, onCreateCustomGateway, onDeleteCustomGateway, onTestConnection, navigate,
 }: ModelDetailDrawerProps): React.JSX.Element {
   const storeModels = useOptionalModels()
   const modelDefaults = useOptionalModelDefaults()
   const actions = useOptionalStoreActions()
+  const jump = useCallback((target: ResolvedTarget) => (navigate ? navigate(target) : actions?.openTarget(target)), [navigate, actions])
   const { t } = useWebLocale()
   const ops = useAsyncOps<ProviderOpKind>()
   const catalogModels = availableModels ?? storeModels ?? []
@@ -287,7 +291,7 @@ export function ModelDetailDrawer({
                   <Field label={t('models.apiKey')} htmlFor={false} hint={t('models.apiKey.pluginManagedHint')} layout="horizontal">
                     <Stack direction="vertical" gap="xs">
                       <div className="provider-readonly-value" title={t('models.apiKey.pluginKeyTitle')}>{t('models.apiKey.pluginManaged', { pluginId: provider.pluginId })}</div>
-                      {actions !== null && <div><Button variant="secondary" size="xs" icon="puzzle" onClick={() => actions.openTarget({ kind: 'plugins', pluginId: provider.pluginId! })}>{t('models.plugin.openSettings', { pluginId: provider.pluginId })}</Button></div>}
+                      {actions !== null && <div><Button variant="secondary" size="xs" icon="puzzle" onClick={() => jump({ kind: 'plugins', pluginId: provider.pluginId! })}>{t('models.plugin.openSettings', { pluginId: provider.pluginId })}</Button></div>}
                     </Stack>
                   </Field>
                 ) : (
@@ -407,7 +411,7 @@ export function ModelDetailDrawer({
                           </Button>
                         </Stack>
                       )}
-                      {actions !== null && <div><Button variant="inline" size="xs" icon="sliders" onClick={() => actions.openTarget({ kind: 'models', tab: 'defaults' })}>{t('models.drawer.openDefaultsLink')}</Button></div>}
+                      {actions !== null && <div><Button variant="inline" size="xs" icon="sliders" onClick={() => jump({ kind: 'models', tab: 'defaults' })}>{t('models.drawer.openDefaultsLink')}</Button></div>}
                     </div>
                   )}
                 </Card>

@@ -59,5 +59,13 @@ export function magpieRelativeAgeLabel(timestampMs: number | undefined, nowMs: n
 export const magpieQuietQuotaTitle = (summaryText: string, locale: HelmxLocale): string =>
   locale === 'zh-CN' ? `配额 ${summaryText}，点击查看详情` : `Quota ${summaryText} — click for details`
 
+/** Accessible name for a trigger whose gateway / poll failed while cached readings for the same gateway are still shown. */
+export const magpieQuotaStaleTitle = (summaryText: string, error: string, locale: HelmxLocale): string => {
+  const reading = summaryText !== '' ? summaryText : locale === 'zh-CN' ? '暂无配额窗口读数' : 'no quota window reading'
+  return locale === 'zh-CN'
+    ? `配额读数可能已过期：${reading}（最近错误：${error}），点击查看`
+    : `Quota readings may be stale: ${reading} (last error: ${error}) — click for details`
+}
+
 export const magpieMoreAccountsTitle = (totalAccounts: number, locale: HelmxLocale): string =>
   locale === 'zh-CN' ? `共 ${totalAccounts} 个相关账号，点击查看列表` : `${totalAccounts} related accounts, click to view list`

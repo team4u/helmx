@@ -49,13 +49,15 @@ function PlanActiveTrayInner({ conversationId }: { conversationId: number }): Re
   const statusText = t(awaitingApproval ? PLAN_COPY.trayAwaitingStatus : PLAN_COPY.trayPlanningStatus)
   const draftTitle = draft?.title ?? t(PLAN_COPY.trayNoDraftHint)
   const toggleVerb = t(expanded ? PLAN_COPY.trayCollapse : PLAN_COPY.trayExpand)
+  // The summary line rides on `count` (always visible) rather than `frontline` (hidden once the tray expands),
+  // so the draft title stays readable next to the on-demand preview.
+  const summary = `${statusText} · ${draftTitle}`
 
   return (
     <DockTray
       classPrefix="plan-tray" warn={awaitingApproval} regionLabel={t(PLAN_COPY.trayRegionAria)} expanded={expanded}
       onToggle={() => setExpanded((v) => !v)} toggleLabel={`${statusText} — ${toggleVerb}`} toggleTitle={toggleVerb}
-      status={statusTone} statusLabel={statusText} count={statusText}
-      frontline={<span className="dock-tray-frontline" title={draftTitle}>{draftTitle}</span>}
+      status={statusTone} statusLabel={statusText} count={summary}
       barAction={
         <Button variant="ghost" size="xs" icon="file-text" className="dock-tray-workbench dock-tray-workbench-btn" title={t(PLAN_COPY.trayOpenPlan)} aria-label={t(PLAN_COPY.trayOpenPlan)} onClick={() => ctx.openWorkbench(PLAN_PANEL_ID)}>
           <span className="dock-tray-action-label">{t(PLAN_COPY.trayOpenPlan)}</span>

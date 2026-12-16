@@ -195,7 +195,7 @@ export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCe
         <>
           <PluginDetailDrawer plugin={pluginNav.selectedItem} open={pluginNav.isDrawerOpen} onClose={pluginNav.close} onToggleEnabled={handleTogglePlugin} toggling={togglingId === pluginNav.selectedItem?.id}
             externalUpdating={batchUpdate !== null || (pluginNav.selectedItem ? updatingIds.has(pluginNav.selectedItem.id) : false)}
-            onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDrawer} skills={skills} onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} />
+            onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDrawer} skills={skills} navigate={pluginNav.navigate} onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} />
           <CoreCapabilityDetailDrawer owner={coreNav.selectedItem} open={coreNav.isDrawerOpen} selectedActionId={selectedCoreActionId} onClose={coreNav.close}
             onSelectAction={(actionId) => { if (coreNav.selectedItem) coreNav.navigate(coreTarget(coreNav.selectedItem.id, actionId)) }}
             onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} inline={inlineDrawer} />

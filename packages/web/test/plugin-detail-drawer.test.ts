@@ -9,6 +9,7 @@ import { deferred, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
 import { ApiClientError, coreRpc, nodesApi, pluginsApi, type PluginConfigResponse } from '../src/lib/api.js'
 import { buildResetFieldPayload, canResetConfigField } from '../src/modals/plugin-config-form-model.js'
 import { filterPlugins } from '../src/plugins/plugin-center-model.js'
+import type { ResolvedTarget } from '../src/lib/types.js'
 import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/store.js'
 
 ensureHappyDom()
@@ -436,12 +437,14 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
   }, { locale: 'en' }))
 })
 
-test('Direction 10：模型供应商插件的状态卡只留一条「模型中心」入口（零插件 ID 特判），无供应商插件保持干净', async () => {
+test('Direction 10：模型供应商插件的状态卡只留一条「模型中心」入口（零插件 ID 特判），按激活态即时门控且经中心 navigate 跳转', async () => {
   const rpcCalls: Array<{ action: string; params: unknown }> = []
   const manifestOf = (pluginId: string, providers: Array<{ id: string; name: string }>) => ({ pluginId, tools: [], actions: [], hooks: [], services: [], providers, routes: [] })
   const gateway = makePlugin({ id: 'builtin:magpie', name: 'Magpie 网关', hooks: [], actions: ['status', 'refresh', 'quota'], tools: [] })
+  const disabledGateway = makePlugin({ id: 'builtin:magpie', name: 'Magpie 网关', enabled: false, hooks: [], actions: ['status', 'refresh', 'quota'], tools: [] })
   const plain = makePlugin()
-  const opened: unknown[] = []
+  const navigated: unknown[] = []
+  const rawOpened: unknown[] = []
   await withApiStubs({
     rpcCall: (async (action: string, params?: unknown) => {
       rpcCalls.push({ action, params })
@@ -453,10 +456,11 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
     }) as typeof coreRpc.call,
     getConfig: emptyConfig,
   }, async () => {
-    // The gateway status / quota surface lives once in the Models provider drawer; the plugin drawer links there instead of duplicating it.
-    const store = makeTestStore({ locale: 'en', plugins: [gateway] })
-    stubStoreActions(store, { openTarget: (target) => { opened.push(target) } })
-    await withStoreRoot(store, drawerEl({ plugin: gateway }), async ({ container }) => {
+    // The gateway status / quota surface lives once in the Models provider drawer; the plugin drawer links there
+    // through the center-owned navigate (split / right-stage semantics) instead of duplicating it.
+    const store = makeTestStore({ locale: 'en', plugins: [gateway, disabledGateway] })
+    stubStoreActions(store, { openTarget: (target) => { rawOpened.push(target) } })
+    await withStoreRoot(store, drawerEl({ plugin: gateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }), async ({ container, rerender }) => {
       await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
       const link = buttonByText(container, 'Models: Magpie')
       assert.equal(link.getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
@@ -464,9 +468,28 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
       assert.ok(container.querySelector('.plugin-drawer-status-wrap .plugin-drawer-provider-link') !== null)
       assert.doesNotMatch(container.textContent ?? '', /Extension settings panels/)
       await actClick(link)
-      assert.deepEqual(opened, [{ kind: 'models', providerId: 'magpie' }])
+      assert.deepEqual<unknown>(navigated, [{ kind: 'models', providerId: 'magpie' }])
+      assert.deepEqual<unknown>(rawOpened, [])
+
+      // Disabling while the drawer is open (SSE summary flip) drops the link at once even though the cached manifest still declares the provider...
+      await rerender(drawerEl({ plugin: disabledGateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }))
+      await waitForCondition(() => (container.textContent ?? '').includes('Disabled'))
+      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      assert.ok(rpcCalls.filter((c) => c.action === 'plugins.manifest').length === 1)
+      // ...and re-enabling in the same drawer restores it from the same (static) manifest without a stale response race.
+      await rerender(drawerEl({ plugin: gateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }))
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      assert.equal(buttonByText(container, 'Models: Magpie').getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
     })
-    assert.ok(rpcCalls.some((c) => c.action === 'plugins.manifest' && (c.params as { id?: string })?.id === 'builtin:magpie'))
+
+    // Without a center navigate the link falls back to the raw openTarget.
+    const fallbackStore = makeTestStore({ locale: 'en', plugins: [gateway] })
+    stubStoreActions(fallbackStore, { openTarget: (target) => { rawOpened.push(target) } })
+    await withStoreRoot(fallbackStore, drawerEl({ plugin: gateway }), async ({ container }) => {
+      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      await actClick(buttonByText(container, 'Models: Magpie'))
+      assert.deepEqual(rawOpened, [{ kind: 'models', providerId: 'magpie' }])
+    })
 
     const zhStore = makeTestStore({ locale: 'zh-CN', plugins: [gateway] })
     await withStoreRoot(zhStore, drawerEl({ plugin: gateway }), async ({ container }) => {

@@ -384,9 +384,13 @@ describe('plan-client-interactions', () => {
         assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'plan' }])
 
         const toggleBtn = mustQuery<HTMLButtonElement>(host, '.dock-tray-bar-toggle')
+        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.textContent, 'Planning · Migrate Auth Pipeline')
         await actClick(toggleBtn)
         assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
         assert.equal(host.querySelector('.plan-tray-preview h1')?.textContent, 'Plan')
+        // The summary line keeps the draft title while the preview is open (not only the Markdown's own heading).
+        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.textContent, 'Planning · Migrate Auth Pipeline')
+        assert.equal(toggleBtn.querySelector('.dock-tray-count')?.getAttribute('title'), 'Planning · Migrate Auth Pipeline')
         assert.ok(host.querySelector('.dock-tray-row') === null)
         await actClick(toggleBtn)
         assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')

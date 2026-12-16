@@ -1,12 +1,13 @@
 /**
  * Dedicated composer status-row quota indicator surface for `builtin:magpie` (`COMPOSER_STATUS_SLOT`).
  * Quiet Surface: ordinary quotas collapse to an icon-only entry (reading on hover / in the popover); near-limit,
- * exhausted or errored quotas keep their window text and tone.
+ * exhausted or errored quotas keep their window text and tone, and a gateway / poll error over cached readings
+ * stays flagged as stale (warn tone + issue dot + error in the accessible name) instead of passing for live data.
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import './styles.css'
 import type { ComposerStatusSlotProps } from '@helmx/protocol/browser'
-import { Badge, HelmxIcon, IconButton, Popover, PopoverClose, PopoverContent, PopoverHeader, PopoverTrigger } from '@helmx/ui'
+import { Badge, HelmxIcon, IconButton, Popover, PopoverClose, PopoverContent, PopoverHeader, PopoverTrigger, StatusLight } from '@helmx/ui'
 import {
   useHostModels, usePluginAction, usePluginConfig, usePluginContext, usePluginDoc,
   usePluginLocale, usePluginTranslator, useSharedNowMs,
@@ -17,7 +18,7 @@ import {
   resolveShowQuotaStatus, selectModelQuotas, shouldShowInlineWindowLabel, type FormattedQuotaWindow, type ModelQuotaAccount,
 } from './quota-model.ts'
 import { noteMagpieManualRefresh, subscribeMagpieAutoRefresh } from './auto-refresh.ts'
-import { MAGPIE_COPY as C, magpieMoreAccountsTitle, magpieQuietQuotaTitle, magpieRelativeAgeLabel } from './copy.ts'
+import { MAGPIE_COPY as C, magpieMoreAccountsTitle, magpieQuietQuotaTitle, magpieQuotaStaleTitle, magpieRelativeAgeLabel } from './copy.ts'
 
 function InlineWindowItems({ account }: { account: ModelQuotaAccount }): ReactNode {
   const t = usePluginTranslator()
@@ -134,15 +135,21 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
 
   const freshnessAt = lastCheckedAt !== undefined && (summary.updatedAt === undefined || lastCheckedAt > summary.updatedAt) ? lastCheckedAt : summary.updatedAt
   const ageLabel = magpieRelativeAgeLabel(freshnessAt, nowMs, locale)
-  const triggerToneClass = summary.triggerTone === 'err'
+  // A gateway / poll / refresh error must stay visible even when the gateway kept cached readings for the same URL:
+  // the stale trigger carries a warning tone, an issue dot and the error in its accessible name instead of passing for a live quota.
+  const stale = activeError !== undefined
+  const triggerTone = summary.triggerTone === 'err' ? 'err' : summary.triggerTone === 'warn' || stale ? 'warn' : 'neutral'
+  const triggerToneClass = triggerTone === 'err'
     ? ' helmx-toolbar-pill--err magpie-quota-trigger--err'
-    : summary.triggerTone === 'warn' ? ' helmx-toolbar-pill--warn magpie-quota-trigger--warn' : ''
+    : triggerTone === 'warn' ? ' helmx-toolbar-pill--warn magpie-quota-trigger--warn' : ''
   const hasMultipleAccounts = summary.extraAccountCount > 0
   // Quiet Surface: an ordinary quota collapses to an icon-only entry; the reading stays in `title` / `aria-label` and the popover.
   const quiet = isQuietQuotaSummary(summary, activeError)
-  const triggerTitle = quiet
-    ? magpieQuietQuotaTitle(quietQuotaSummaryText(summary), locale)
-    : hasMultipleAccounts ? magpieMoreAccountsTitle(summary.accounts.length, locale) : t(C.composerQuotaAria)
+  const triggerTitle = stale
+    ? magpieQuotaStaleTitle(quietQuotaSummaryText(summary), activeError, locale)
+    : quiet
+      ? magpieQuietQuotaTitle(quietQuotaSummaryText(summary), locale)
+      : hasMultipleAccounts ? magpieMoreAccountsTitle(summary.accounts.length, locale) : t(C.composerQuotaAria)
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -154,6 +161,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
           title={triggerTitle}
           data-magpie-model={activeModel.bareModelId}
           data-magpie-quota-quiet={quiet ? 'true' : undefined}
+          data-magpie-quota-stale={stale ? 'true' : undefined}
         >
           {quiet ? (
             <HelmxIcon name="globe" size={11} />
@@ -168,6 +176,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
               <HelmxIcon name="chevron-up" size={11} className="magpie-quota-trigger-chevron shrink-0" />
             </span>
           ) : null}
+          {stale ? <span data-magpie-quota-stale-dot="true"><StatusLight tone="blocked" size="sm" decorative /></span> : null}
         </button>
       </PopoverTrigger>
       <PopoverContent

@@ -210,9 +210,29 @@ describe('magpie-client-interactions', () => {
     await withComposerQuota(enSpy, { conversation: makeConv('magpie/ai-studio/gemini-flash') }, async (host) => {
       const trigger = assertAttentionQuotaTrigger(host, 'warn')
       assert.match(trigger.textContent ?? '', /Quota n\/a/)
+      // An account-level error without readings is already explicit text, not a stale-reading flag.
+      assert.ok(trigger.getAttribute('data-magpie-quota-stale') === null && trigger.querySelector('[data-magpie-quota-stale-dot="true"]') === null)
       await actClick(trigger)
       assert.match(document.body.querySelector('.magpie-quota-popover')?.textContent ?? '', /no admin API available/)
     })
+
+    // Cached readings for the same gateway + a known gateway error must not pass for a live quota:
+    // the trigger keeps the windows but takes the warn tone, an issue dot and the error in its accessible name.
+    setBuiltinClientStub({
+      docs: { status: { ...MULTI_ACCOUNT_DOC, reachable: false, lastError: 'connect ECONNREFUSED 127.0.0.1:3425', summaryText: 'Magpie · 未连接' } },
+      config: { refreshIntervalSec: 0 },
+    })
+    await withComposerQuota(enSpy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, async (host) => {
+      const trigger = assertAttentionQuotaTrigger(host, 'warn')
+      assert.ok(trigger.getAttribute('data-magpie-quota-stale') === 'true' && trigger.getAttribute('data-magpie-quota-quiet') === null)
+      assert.match(trigger.textContent ?? '', /5h\s*96%/)
+      assert.ok(trigger.querySelector('[data-magpie-quota-stale-dot="true"] .helmx-status-light-blocked') !== null)
+      assert.equal(trigger.getAttribute('aria-label'), 'Quota readings may be stale: 5h 96% · 7d 99% · +1 (last error: connect ECONNREFUSED 127.0.0.1:3425) — click for details')
+      assert.equal(trigger.getAttribute('title'), trigger.getAttribute('aria-label'))
+      await actClick(trigger)
+      assert.match(mustQuery(document.body, '.magpie-quota-popover [role="alert"]').textContent ?? '', /ECONNREFUSED/)
+    })
+    setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { refreshIntervalSec: 0 } })
   })
 
   test('quota-model 与 auto-refresh 纯逻辑：版本专属池优先、间隔钳位、单飞抑制、耗尽账号让位与紧凑双窗摘要', async () => {
