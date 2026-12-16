@@ -20,6 +20,7 @@ import {
   mountDomRoot,
   resetHappyDom,
   typeIntoControl,
+  waitForCondition,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
@@ -86,24 +87,25 @@ const stubMatchMediaFalse = () => { mockMatchMedia(false) }
 const openPlusMenu = (panel: 'primary' | 'split' = 'primary') =>
   act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel } })) })
 
-/** `+` → "Prompt templates": the single template entry opens the `/` popover restricted to template items. */
+/** `+` → "Prompt templates": the single template entry opens a searchable picker over the `/` menu's template items. */
 const openTemplatePicker = async () => {
   await openPlusMenu()
   const entry = document.body.querySelector<HTMLElement>('.composer-plus-menu-templates-item[role="menuitem"]')
   assert.ok(entry !== null, 'plus menu must expose one Prompt templates entry')
   await actClick(entry)
   await flushMacrotask(0)
-  const layer = document.body.querySelector<HTMLElement>('.composer-popover.composer-completion-popover')
+  const layer = document.body.querySelector<HTMLElement>('.composer-template-popover')
   assert.ok(layer !== null && document.body.querySelector('.composer-plus-menu') === null, 'template picker popover must replace the plus menu')
   assert.match(layer.getAttribute('aria-label') ?? '', /^(Prompt templates|提示模板)$/)
   return layer
 }
+const pickerSearch = (layer: HTMLElement): HTMLInputElement => layer.querySelector<HTMLInputElement>('.helmx-completion-search input')!
 const templateOptionLabels = (layer: HTMLElement) => [...layer.querySelectorAll<HTMLElement>('[role="option"] .popover-item-label')].map((el) => el.textContent ?? '')
 const pickTemplate = async (layer: HTMLElement, label: string) => {
   const opt = [...layer.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes(label))
   assert.ok(opt !== undefined, `template option ${label}`)
   await actClick(opt)
-  await flushMacrotask(0)
+  await flushMacrotask(20)
 }
 
 function dispatchKey(target: HTMLElement, key: string, opts: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; isComposing?: boolean; keyCode?: number } = {}): KeyboardEvent {
@@ -351,20 +353,44 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.equal(readComposerText(ta), 'existing draft /')
       await actKey(ta, 'Escape')
 
-      // "Prompt templates" opens the `/` popover restricted to templates: profile starters then global templates with source badges
+      // "Prompt templates" opens a searchable picker over the `/` menu's template items (profile starters, then global) without touching the draft
       const picker = await openTemplatePicker()
-      assert.deepEqual([readComposerText(ta), document.activeElement, templateOptionLabels(picker)], ['existing draft /', ta, ['纯文本引导', '剪藏摘录', '整理笔记', '双槽联动', '每日总结']])
+      assert.equal(readComposerText(ta), 'existing draft /')
+      assert.ok(document.activeElement === pickerSearch(picker))
+      assert.deepEqual(templateOptionLabels(picker), ['纯文本引导', '剪藏摘录', '整理笔记', '双槽联动', '每日总结'])
       assert.deepEqual([...picker.querySelectorAll<HTMLElement>('.popover-item-badge')].map((b) => b.textContent), ['Profile', 'Profile', 'Profile', 'Profile', 'Global'])
       assert.ok(picker.querySelector('[role="option"][data-active="true"] .popover-item-label')?.textContent === '纯文本引导')
-      // Slotted template keeps the existing draft and explains; plain template replaces the `/` token at the caret
-      await pickTemplate(picker, '整理笔记')
+      // Search narrows the list; the two-stage Esc clears the query, then closes and hands focus back to the editor with the draft intact
+      await actType(pickerSearch(picker), '每日')
+      assert.deepEqual(templateOptionLabels(picker), ['每日总结'])
+      await actKey(pickerSearch(picker), 'Escape')
+      assert.equal(pickerSearch(picker).value, '')
+      await actKey(pickerSearch(picker), 'Escape')
+      await flushMacrotask(0)
+      assert.ok(document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta && readComposerText(ta) === 'existing draft /')
+      // A slotted template with other text in the draft is rejected: text and caret stay exactly as they were
+      await pickTemplate(await openTemplatePicker(), '整理笔记')
       assert.ok(readComposerText(ta) === 'existing draft /' && document.activeElement === ta && store.getNotices().length === 1 && store.getNotices()[0]!.level === 'warning')
       assert.match(String(store.getNotices()[0]!.title), /Clear or select existing text before opening a template with variables/)
-      // Re-opening reuses the `/` already before the caret; a plain template replaces that token and keeps the surrounding draft
-      const picker2 = await openTemplatePicker()
-      assert.equal(readComposerText(ta), 'existing draft /')
-      await pickTemplate(picker2, '每日总结')
-      assert.equal(readComposerText(ta), 'existing draft 总结今天的工作进展')
+      // A plain template is inserted at the caret; the pick never rewrites text the user typed
+      await pickTemplate(await openTemplatePicker(), '每日总结')
+      assert.equal(readComposerText(ta), 'existing draft /总结今天的工作进展')
+
+      // Partial selection: Esc keeps text + selection; a slotted pick is rejected without touching them; a plain pick replaces only the selection
+      await act(async () => { setComposerText(ta, 'keep head keep tail'); setComposerSelection(ta, 5, 9) })
+      const selPicker = await openTemplatePicker()
+      assert.equal(readComposerText(ta), 'keep head keep tail')
+      await actKey(pickerSearch(selPicker), 'Escape')
+      await flushMacrotask(0)
+      assert.deepEqual([readComposerText(ta), ta.selectionStart, ta.selectionEnd], ['keep head keep tail', 5, 9])
+      assert.ok(document.activeElement === ta)
+      await pickTemplate(await openTemplatePicker(), '整理笔记')
+      assert.ok(readComposerText(ta) === 'keep head keep tail' && ta.selectionStart === 5 && ta.selectionEnd === 9 && document.activeElement === ta)
+      // Identical warnings are de-duplicated by the notice store, so the same explanation stays on screen once
+      assert.deepEqual(store.getNotices().map((n) => n.level), ['warning'])
+      await pickTemplate(await openTemplatePicker(), '每日总结')
+      assert.equal(readComposerText(ta), 'keep 总结今天的工作进展 keep tail')
+      await waitForCondition(() => ta.selectionStart === 14 && ta.selectionEnd === 14)
 
       // Clean draft → slotted template from the picker opens the slot editor; while it is open `+` hides text triggers and templates but keeps manage
       await typeComposerText(ta, '')
@@ -682,11 +708,16 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actClick(opts.find((el) => (el.textContent ?? '').includes('纯文本引导')))
       assert.ok(readComposerText(ta) === '原始需求 你好，帮我总结今天的工作。' && m.host.querySelector('.composer-edit-banner') !== null && store.getNotices().length === 0)
 
-      // History-edit mode: selecting the whole draft and opening the picker replaces the selection with `/`, so the slotted template can take over
+      // History-edit mode: select all → the picker leaves the draft and the full selection alone on Esc, and a slotted pick replaces the selection
+      const editDraft = readComposerText(ta)
       await act(async () => { ta.setSelectionRange(0, ta.value.length) })
       const editPicker = await openTemplatePicker()
-      assert.equal(readComposerText(ta), '/')
-      await pickTemplate(editPicker, '定向复盘')
+      assert.equal(readComposerText(ta), editDraft)
+      await actKey(pickerSearch(editPicker), 'Escape')
+      await flushMacrotask(0)
+      assert.deepEqual([readComposerText(ta), ta.selectionStart, ta.selectionEnd], [editDraft, 0, editDraft.length])
+      assert.ok(document.activeElement === ta && m.host.querySelector('.composer-edit-banner') !== null)
+      await pickTemplate(await openTemplatePicker(), '定向复盘')
       assert.ok(m.host.querySelector('[data-template-slot-composer]') !== null && m.host.querySelector('.composer-edit-banner') !== null && /临时/.test(m.host.textContent ?? ''))
 
       await actClick(m.host.querySelector<HTMLButtonElement>('.composer-edit-cancel'))

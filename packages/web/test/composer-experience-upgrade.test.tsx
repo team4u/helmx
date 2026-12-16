@@ -490,19 +490,22 @@ describe('composer experience upgrades', () => {
         assert.equal(readComposerText(ta), 'prior mobile prompt')
         assert.ok(document.activeElement === ta)
 
-        // `+` → Prompt templates opens the `/` popover restricted to template items (profile/global badges, model & auto-send hints)
+        // `+` → Prompt templates opens the searchable picker without editing the draft; coarse touch keeps the soft keyboard closed until the search is tapped
         await act(async () => setComposerText(ta, '')); await flushAct()
         const tplMenu = await openPlusMenu(plusBtn)
         await actClick(tplMenu.querySelector('.composer-plus-menu-templates-item'))
-        await waitForCondition(() => document.body.querySelector('.composer-completion-popover[aria-label="Prompt templates"]') !== null)
-        const tplLayer = document.body.querySelector<HTMLElement>('.composer-completion-popover')!
-        assert.equal(readComposerText(ta), '/')
-        assert.ok(document.activeElement === ta)
+        await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
+        const tplLayer = document.body.querySelector<HTMLElement>('.composer-template-popover')!
+        const tplSearch = tplLayer.querySelector<HTMLInputElement>('.helmx-completion-search input')!
+        assert.ok(readComposerText(ta) === '' && plusBtn.getAttribute('data-state') === 'open' && !plusBtn.classList.contains('is-active'))
+        assert.ok(document.activeElement === tplLayer && document.activeElement !== tplSearch)
+        await actType(tplSearch, 'daily')
         const tplOpts = [...tplLayer.querySelectorAll<HTMLElement>('[role="option"]')]
         assert.deepEqual([tplOpts.length, tplOpts[0]?.textContent, tplOpts[0]?.dataset.active], [1, 'Daily SummaryGlobalSummarize', 'true'])
         await actClick(tplOpts[0]!)
         await flushAct()
-        assert.deepEqual([readComposerText(ta), document.body.querySelector('.composer-completion-popover')], ['Summarize', null])
+        assert.equal(readComposerText(ta), 'Summarize')
+        assert.ok(document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta)
         await act(async () => ta.blur()); await flushAct()
         assert.equal(document.documentElement.getAttribute('data-helmx-keyboard-open'), null)
       })
@@ -568,7 +571,7 @@ describe('composer experience upgrades', () => {
         assert.equal(host.querySelector('.composer-mode-badge')?.textContent?.trim(), '运行中：Enter 插话 · Ctrl+Enter 排队')
       })
 
-      // 4. Desktop `+` menu is the single entry for @ / templates / history / expand; templates-only picker falls back to the full `/` menu and pinned template chips keep working
+      // 4. Desktop `+` menu is the single entry for @ / templates / history / expand; the picker leaves the draft alone, "Commands (/)" reuses an open `/` list, pinned template chips keep working
       mediaMatcher = () => false
       const tplProfile: Profile = { id: 'coder', name: 'Coder', model: 'anthropic/claude-sonnet-4-6', starters: [{ label: 'Plan day', prompt: 'Plan the day' }] }
       const tplConv = makeConv(77)
@@ -586,22 +589,50 @@ describe('composer experience upgrades', () => {
         for (const [idx, sub] of [[0, 'Mention (@)'], [1, 'Commands (/)'], [2, 'Prompt templates'], [3, 'Input history'], [4, 'Expand editor'], [5, 'Upload attachment'], [6, 'Manage prompt templates']] as const) assert.ok(labels[idx]?.includes(sub), labels[idx])
         assert.ok(menu.querySelector('.composer-plus-menu-expand-item .helmx-kbd')?.textContent?.includes('Shift+E') && plusBtn.getAttribute('data-state') === 'open' && !plusBtn.classList.contains('is-active'))
         await actClick(menu.querySelector('.composer-plus-menu-templates-item'))
-        await waitForCondition(() => document.body.querySelector('.composer-popover.composer-completion-popover') !== null)
-        const layer = document.body.querySelector<HTMLElement>('.composer-popover.composer-completion-popover')!
-        assert.deepEqual([layer.getAttribute('aria-label'), plusBtn.getAttribute('data-state')], ['Prompt templates', 'closed'])
-        assert.ok(document.activeElement === ta)
+        await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
+        const layer = document.body.querySelector<HTMLElement>('.composer-template-popover')!
+        const search = layer.querySelector<HTMLInputElement>('.helmx-completion-search input')!
+        assert.deepEqual([layer.getAttribute('aria-label'), plusBtn.getAttribute('data-state')], ['Prompt templates', 'open'])
+        assert.ok(document.activeElement === search && readComposerText(ta) === '')
         assert.deepEqual([...layer.querySelectorAll('[role="option"] .popover-item-label')].map((x) => x.textContent), ['Plan day', 'Code Review'])
         assert.deepEqual([...layer.querySelectorAll('.popover-item-badge')].map((x) => x.textContent), ['Profile', 'Global'])
-        // Pin "Code Review" from the picker; Esc keeps `/` in the draft and a click back into the editor reopens the full `/` menu
-        await actClick(layer.querySelectorAll<HTMLButtonElement>('.composer-command-pin-btn')[1])
+        // Esc hands focus back to the editor and clears the trigger's open state
+        await actKey(search, 'Escape')
+        await waitForCondition(() => document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta)
+        assert.equal(plusBtn.getAttribute('data-state'), 'closed')
+        // Typed `/` opens the full list; switching from the picker with "Commands (/)" (keyboard path) keeps that list on the existing token
+        await act(async () => { setComposerText(ta, '/'); setComposerSelection(ta, 1) })
+        const fullSelector = '.composer-popover.composer-completion-popover[aria-label="Commands, templates & skills"]'
+        await waitForCondition(() => document.body.querySelector(fullSelector) !== null)
+        await act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } })) })
+        await waitForCondition(() => document.activeElement?.classList.contains('composer-plus-menu-mention-item') === true)
+        await actKey(document.activeElement, 'ArrowDown')
+        await waitForCondition(() => document.activeElement?.classList.contains('composer-plus-menu-slash-item') === true)
+        await actKey(document.activeElement!, 'Enter')
+        await flushAct()
+        assert.equal(readComposerText(ta), '/')
+        assert.ok(document.activeElement === ta && document.body.querySelector('.composer-plus-menu') === null && document.body.querySelector(fullSelector) !== null)
+        // Pointer path from the open picker: `+` supersedes the picker, "Commands (/)" inserts `/` and shows the full list
+        await actKey(ta, 'Escape'); await flushAct()
+        await openPlusMenu(plusBtn)
+        await actClick(document.body.querySelector('.composer-plus-menu-templates-item'))
+        await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
+        await openPlusMenu(plusBtn)
+        await waitForCondition(() => document.body.querySelector('.composer-template-popover') === null)
+        await actClick(document.body.querySelector('.composer-plus-menu-slash-item'))
+        await waitForCondition(() => document.body.querySelector(fullSelector) !== null)
+        assert.equal(readComposerText(ta), '/')
+        // Pin "Code Review" from the open `/` list; the pinned chip runs the same template path (slot editor on a clean draft)
+        await actKey(ta, 'Escape'); await flushAct()
+        await act(async () => { setComposerText(ta, ''); setComposerSelection(ta, 0) })
+        await waitForCondition(() => document.body.querySelector('.composer-popover') === null)
+        await act(async () => { setComposerText(ta, '/'); setComposerSelection(ta, 1) })
+        await waitForCondition(() => document.body.querySelector(fullSelector) !== null)
+        const full = document.body.querySelector<HTMLElement>(fullSelector)!
+        const reviewRow = [...full.querySelectorAll<HTMLElement>('.helmx-completion-row')].find((row) => (row.textContent ?? '').includes('Code Review'))!
+        await actClick(reviewRow.querySelector<HTMLButtonElement>('.composer-command-pin-btn'))
         await actKey(ta, 'Escape')
         await waitForCondition(() => document.body.querySelector('.composer-popover') === null)
-        assert.equal(readComposerText(ta), '/')
-        await act(async () => { setComposerSelection(ta, 1); ta.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-        await waitForCondition(() => document.body.querySelector('.composer-popover.composer-completion-popover') !== null)
-        const full = document.body.querySelector<HTMLElement>('.composer-popover.composer-completion-popover')!
-        assert.ok(full.getAttribute('aria-label') === 'Commands, templates & skills' && [...full.querySelectorAll('[role="option"] .popover-item-label')].some((x) => x.textContent === '/new'))
-        await actKey(ta, 'Escape'); await flushAct()
         // Pinned template chip runs the same template path: slotted template opens the slot editor on a clean draft
         const chip = host.querySelector<HTMLButtonElement>('.composer-pinned-bar .composer-pinned-trigger')!
         assert.ok(chip.textContent === 'Code Review' && host.querySelector('.composer-quick-triggers') === null)

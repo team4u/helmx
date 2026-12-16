@@ -1,7 +1,7 @@
 /**
  * Unified composer popovers: CommandPopover (`/`), CompletionPopover (`@`/`#`/`:`),
- * and ComposerHistoryPopover, all built on `@helmx/ui` `<CompletionPopoverShell>`.
- * Exports only components and TS types (Fast Refresh safe).
+ * ComposerHistoryPopover and the `+` menu's searchable ComposerTemplatePicker, all built on
+ * `@helmx/ui` `<CompletionPopoverShell>`. Exports only components and TS types (Fast Refresh safe).
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
@@ -22,6 +22,7 @@ import {
   type ListHoverPointerEvent,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import type { SlashMenuItem } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
@@ -149,9 +150,6 @@ export interface CommandPopoverProps {
   listboxId?: string
   onActiveOptionIdChange?: (optionId: string | undefined) => void
   slashPrefs?: UseComposerSlashPrefsResult
-  /** Header / aria label override, e.g. the templates-only picker opened from the `+` menu. */
-  headerLabel?: string
-  emptyLabel?: string
 }
 
 export function CommandPopover({
@@ -164,8 +162,6 @@ export function CommandPopover({
   listboxId,
   onActiveOptionIdChange,
   slashPrefs,
-  headerLabel,
-  emptyLabel,
 }: CommandPopoverProps) {
   const { t } = useWebLocale()
   const fallbackId = useId()
@@ -224,21 +220,20 @@ export function CommandPopover({
     onClose,
     onActiveOptionIdChange,
   })
-  const header = headerLabel ?? t('composer.command.header')
   if (anchor === null) return null
 
   return (
-    <CompletionPopoverShell open anchor={anchor} inputRef={inputRef} side="top" align="start" sideOffset={8} className="composer-popover composer-completion-popover" ariaLabel={header} onClose={onClose}>
+    <CompletionPopoverShell open anchor={anchor} inputRef={inputRef} side="top" align="start" sideOffset={8} className="composer-popover composer-completion-popover" ariaLabel={t('composer.command.header')} onClose={onClose}>
       {visible.length === 0 ? (
         <div id={effectiveListboxId} className="composer-completion-state" role="status">
-          <EmptyState compact title={emptyLabel ?? t('composer.command.noMatches')} />
+          <EmptyState compact title={t('composer.command.noMatches')} />
         </div>
       ) : (
         <>
           <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
-            {header}
+            {t('composer.command.header')}
           </PopoverHeader>
-          <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={header} className="helmx-completion-list">
+          <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="helmx-completion-list">
             {visibleSections.map((section) => {
               const sectionLabel = t(
                 section.kind === 'favorites' ? 'composer.command.favoritesGroup'
@@ -774,6 +769,157 @@ export function ComposerHistoryPopover({
                   />
                 </div>
               </div>
+            )
+          })}
+        </div>
+      )}
+    </CompletionPopoverShell>
+  )
+}
+
+// ============================================================================
+// ComposerTemplatePicker ("Prompt templates" entry of the `+` menu)
+// ============================================================================
+export interface ComposerTemplatePickerProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** Template items of the shared slash menu (`kind: 'template'`), role starters first, then global templates. */
+  items: ReadonlyArray<SlashMenuItem>
+  onSelect: (item: SlashMenuItem) => void
+  anchorRef: React.RefObject<HTMLElement | null>
+  triggerRef?: React.RefObject<HTMLElement | null>
+  onReturnFocus: () => boolean
+}
+
+/**
+ * Searchable template picker over the same template items as the `/` menu. It never edits the draft:
+ * the pick is applied by the caller against the draft selection that was current when the picker opened.
+ */
+export function ComposerTemplatePicker({
+  open,
+  onOpenChange,
+  items,
+  onSelect,
+  anchorRef,
+  triggerRef,
+  onReturnFocus,
+}: ComposerTemplatePickerProps): React.JSX.Element | null {
+  const { t } = useWebLocale()
+  const listboxId = useId()
+  const headerLabel = t('composer.command.templatesHeader')
+  const [query, setQuery] = useState('')
+
+  const filtered = useMemo(() => {
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    return tokens.length === 0 ? items : items.filter((item) => {
+      const hay = `${item.label} ${item.searchText ?? ''} ${item.hint ?? ''}`.toLowerCase()
+      return tokens.every((tok) => hay.includes(tok))
+    })
+  }, [items, query])
+
+  const close = useCallback((): void => {
+    setQuery('')
+    onOpenChange(false)
+  }, [onOpenChange])
+
+  // After a pick the editor gets focus back (a rejected pick leaves the draft untouched, so the user continues typing).
+  const pick = useCallback((item: SlashMenuItem): void => {
+    onSelect(item)
+    close()
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => { onReturnFocus() })
+  }, [close, onReturnFocus, onSelect])
+
+  const nav = useListKeyboardNav({
+    count: filtered.length,
+    initialIndex: 0,
+    enabled: open && filtered.length > 0,
+    onSelect: (index) => {
+      const hit = filtered[index]
+      if (hit !== undefined) pick(hit)
+    },
+  })
+  useEffect(() => {
+    if (open) nav.setActiveIndex(filtered.length > 0 ? 0 : -1)
+    // Reset active option to the top match whenever the picker opens or the search query changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, query, filtered.length])
+
+  const activeOptionId = open && filtered.length > 0 && nav.activeIndex >= 0 && nav.activeIndex < filtered.length
+    ? `${listboxId}-opt-${nav.activeIndex}`
+    : undefined
+
+  const handleContainerKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.target instanceof Element && event.target.closest('input, textarea, button') !== null) return
+    nav.onKeyDown(event)
+  }, [nav])
+
+  if (!open || anchorRef.current === null) return null
+
+  return (
+    <CompletionPopoverShell
+      open={open}
+      anchor={anchorRef.current}
+      triggerRef={triggerRef}
+      side="top"
+      align="start"
+      sideOffset={8}
+      collisionPadding={12}
+      preserveFocus={false}
+      className="composer-popover composer-completion-popover composer-template-popover"
+      ariaLabel={headerLabel}
+      header={
+        <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
+          {headerLabel}
+        </PopoverHeader>
+      }
+      search={
+        items.length > 0
+          ? {
+              value: query,
+              onChange: setQuery,
+              placeholder: t('composer.command.templatesSearchPlaceholder'),
+              ariaLabel: t('composer.command.templatesSearchPlaceholder'),
+              onKeyDown: nav.onKeyDown,
+              inputRole: 'combobox',
+              ariaAutocomplete: 'list',
+              ariaControls: listboxId,
+              ariaExpanded: open,
+              ariaActiveDescendant: activeOptionId,
+            }
+          : undefined
+      }
+      contentProps={{ onKeyDown: handleContainerKeyDown }}
+      onReturnFocus={onReturnFocus}
+      onClose={close}
+    >
+      {filtered.length === 0 ? (
+        <div id={listboxId} className="helmx-completion-state composer-completion-state" role="status">
+          <EmptyState compact title={t('composer.command.templatesNoMatches')} />
+        </div>
+      ) : (
+        <div id={listboxId} className="helmx-completion-list" role="listbox" aria-label={headerLabel}>
+          {filtered.map((item, idx) => {
+            const isActive = idx === nav.activeIndex
+            return (
+              <UiPopoverItem
+                key={item.id}
+                ref={nav.getItemRef(idx)}
+                id={`${listboxId}-opt-${idx}`}
+                role="option"
+                tabIndex={-1}
+                aria-selected={isActive}
+                active={isActive}
+                className="composer-template-item"
+                title={item.hint}
+                icon={item.icon !== undefined ? <HelmxIcon name={item.icon} size={12} /> : undefined}
+                badge={item.badge !== undefined ? <Badge tone="neutral">{item.badge}</Badge> : undefined}
+                trailing={item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : undefined}
+                onMouseEnter={(e) => nav.hoverIndex(idx, e)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(item)}
+              >
+                <span className="popover-item-label">{item.label}</span>
+              </UiPopoverItem>
             )
           })}
         </div>

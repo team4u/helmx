@@ -43,7 +43,7 @@ import type { PendingAttachment } from './composer-model.js'
 import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
 import { focusComposerInput } from './conversation-stores.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
-import { mergePromptTemplates, presetOfTemplate, type PromptTemplateModelPreset, type ResolvedPromptTemplate } from './prompt-templates-model.js'
+import { mergePromptTemplates, presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset, type ResolvedPromptTemplate } from './prompt-templates-model.js'
 import { slashMenuSkillsWithScope } from './slash-menu-skills.js'
 import type { TemplateSessionState } from './template-slots-model.js'
 import { useComposerAttachments, type UseComposerAttachmentsResult } from './use-composer-attachments.js'
@@ -107,12 +107,11 @@ export const buildComposerPlusMenuGroup = (fileHandlers: PlusMenuFileHandlers, m
 
 export const buildComposerCompletionGroup = (c: UseComposerCompletionsResult): ComposerCompletionGroupProps => ({
   slashOpen: c.slashOpen,
-  slashTemplatesOnly: c.slashTemplatesOnly,
   popoverQuery: c.popoverQuery,
   slashMenuItems: c.slashMenuItems,
+  detectPopover: c.detectPopover,
   onPickSlash: c.applySlashPick,
   onCloseSlash: c.closeSlashPopover,
-  onOpenTemplatePicker: c.openTemplatePicker,
   completionOpen: c.completionOpen,
   completionTrigger: c.completionTrigger,
   completionSnapshot: c.completionSnapshot,
@@ -232,6 +231,8 @@ export interface ComposerShellWiringInput {
   /** Disables the `+` "Prompt templates" entry while a send is in flight (the resolvers still guard direct `/` picks). */
   startersDisabled?: boolean
   renderMenuSlot: (closeMenu: () => void) => React.ReactNode
+  /** Selection-aware template application used by the `+` menu picker (plain text replaces the selection, slots need an empty remainder). */
+  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => void
   onApplySlashTemplate?: (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
   onSubmitEnter: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void
   onExtraKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>, completions: UseComposerCompletionsResult) => void
@@ -270,6 +271,11 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const handleSelectSlashTemplate = useCallback(
     (tpl: ResolvedPromptTemplate) => input.onApplySlashTemplate?.(tpl.prompt, presetOfTemplate(tpl), tpl.autoSend === true ? { autoSend: true } : undefined),
     [input.onApplySlashTemplate],
+  )
+  // `/` picks replace the typed token; `+` picks keep the draft untouched until the choice and then apply over the selection.
+  const handlePickStarter = useCallback(
+    (tpl: ResolvedPromptTemplate): void => input.onApplyStarter?.(tpl.prompt, presetOfTemplate(tpl), tpl.autoSend === true ? { autoSend: true } : undefined),
+    [input.onApplyStarter],
   )
 
   const popovers = useComposerPopovers({
@@ -384,6 +390,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
         commandsDisabled: input.commandsDisabled,
         onRunCommand: input.onRunPluginCommandDirect,
         templatesDisabled: input.startersDisabled,
+        ...(input.onApplyStarter !== undefined ? { onApplyStarter: handlePickStarter } : {}),
         onManageTemplates: () =>
           openTarget(
             { kind: 'profiles', tab: 'templates' },

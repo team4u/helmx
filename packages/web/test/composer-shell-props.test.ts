@@ -36,11 +36,11 @@ const fileHandlers: UseComposerAttachmentsResult = {
   onDragEnter: () => {}, onDragOver: () => {}, onDragLeave: () => {}, onDrop: () => {}, onFileInputChange: () => {},
 }
 const completions: UseComposerCompletionsResult = {
-  slashOpen: true, slashTemplatesOnly: false, popoverQuery: 'sk', slashMenuItems: [{ id: 'skill:a', label: 'A' }],
+  slashOpen: true, popoverQuery: 'sk', slashMenuItems: [{ id: 'skill:a', label: 'A' }],
   completionOpen: false, completionTrigger: '@',
   completionSnapshot: { hasSources: false, items: [], total: 0, truncated: false, loading: false, errors: [] },
   detectPopover: noop, handleTextareaKeyUp: () => {}, handleTextareaClick: () => {},
-  shouldDeferKeyToPopover: () => false, applySlashPick: () => {}, closeSlashPopover: () => {}, openTemplatePicker: noop,
+  shouldDeferKeyToPopover: () => false, applySlashPick: () => {}, closeSlashPopover: () => {},
   applyCompletionPick: () => {}, selectCompletionCategory: () => {}, clearCompletionCategory: () => {},
   closeCompletionPopover: () => {}, resetPopovers: noop,
 }
@@ -74,10 +74,10 @@ test('shell prop builders: draft, dnd, plusMenu, and completion groups forward s
   assert.deepEqual([standbyMenu.disabled, 'commands' in standbyMenu, 'uploadDisabled' in standbyMenu], [true, false, false])
 
   const group = buildComposerCompletionGroup(completions)
-  assert.deepEqual([group.slashOpen, group.slashTemplatesOnly, group.popoverQuery, group.completionOpen, group.completionTrigger], [true, false, 'sk', false, '@'])
+  assert.deepEqual([group.slashOpen, group.popoverQuery, group.completionOpen, group.completionTrigger], [true, 'sk', false, '@'])
   assert.ok(
-    group.slashMenuItems === completions.slashMenuItems && group.onPickSlash === completions.applySlashPick &&
-    group.onCloseSlash === completions.closeSlashPopover && group.onOpenTemplatePicker === completions.openTemplatePicker && group.completionSnapshot === completions.completionSnapshot &&
+    group.slashMenuItems === completions.slashMenuItems && group.detectPopover === completions.detectPopover && group.onPickSlash === completions.applySlashPick &&
+    group.onCloseSlash === completions.closeSlashPopover && group.completionSnapshot === completions.completionSnapshot &&
     group.onPickCompletion === completions.applyCompletionPick && group.onSelectCompletionCategory === completions.selectCompletionCategory &&
     group.onClearCompletionCategory === completions.clearCompletionCategory && group.onCloseCompletion === completions.closeCompletionPopover,
   )

@@ -1,7 +1,7 @@
 /** Shared trigger-popover and auto-grow hooks for Composer and StandbyComposer. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ComposerCompleterSpec, ContextReference, ConversationScopeTarget, ConversationSummary } from '@helmx/protocol/browser'
-import { insertTriggerSymbol, replaceSlashToken } from '../lib/commands-model.js'
+import { replaceSlashToken } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
@@ -47,8 +47,6 @@ export interface UseComposerPopoversInput {
 
 export interface UseComposerPopoversResult {
   slashOpen: boolean
-  /** The `/` popover was opened from the `+` menu "Prompt templates" entry and lists template items only. */
-  slashTemplatesOnly: boolean
   popoverQuery: string
   completionOpen: boolean
   completionTrigger: '@' | '#' | ':'
@@ -59,8 +57,6 @@ export interface UseComposerPopoversResult {
   shouldDeferKeyToPopover: (e: React.KeyboardEvent<HTMLTextAreaElement>) => boolean
   applySlashPick: (apply: string) => void
   closeSlashPopover: () => void
-  /** Insert `/` at the caret and open the `/` popover restricted to prompt templates. */
-  openTemplatePicker: () => void
   applyCompletionPick: (entry: MergedCompletionItem) => void
   selectCompletionCategory: (sourceKey: string, options?: { clearQuery?: boolean }) => void
   clearCompletionCategory: () => void
@@ -82,14 +78,12 @@ export function useComposerPopovers({
   disabled = false,
 }: UseComposerPopoversInput): UseComposerPopoversResult {
   const [slashQuery, setSlashQuery] = useState<string | null>(null)
-  const [slashTemplatesOnly, setSlashTemplatesOnly] = useState(false)
   const [completionToken, setCompletionToken] = useState<CompletionToken | null>(null)
   const [lockedSourceKey, setLockedSourceKey] = useState<string | null>(null)
   const tokenSessionRef = useRef<{ trigger: '@' | '#' | ':'; tokenStart: number } | null>(null)
 
   const resetPopovers = useCallback(() => {
     setSlashQuery(null)
-    setSlashTemplatesOnly(false)
     tokenSessionRef.current = null
     setCompletionToken(null)
     setLockedSourceKey(null)
@@ -109,7 +103,6 @@ export function useComposerPopovers({
       return
     }
     setSlashQuery(null)
-    setSlashTemplatesOnly(false)
     const prev = tokenSessionRef.current
     if (prev === null || prev.trigger !== token.trigger || prev.tokenStart !== token.tokenStart) {
       setLockedSourceKey(null)
@@ -128,23 +121,10 @@ export function useComposerPopovers({
     focusWithCaret(el, nextCaret)
   }
 
-  const closeSlashPopover = useStableCallback(() => { setSlashQuery(null); setSlashTemplatesOnly(false) })
   const applySlashPick = useStableCallback((apply: string) =>
-    applyReplacement((t, c) => replaceSlashToken(t, c, apply), closeSlashPopover),
+    applyReplacement((t, c) => replaceSlashToken(t, c, apply), () => setSlashQuery(null)),
   )
-  // Inserts `/` at the caret (reusing a `/` token already before the caret) and opens the `/` popover on template items only.
-  const openTemplatePicker = useStableCallback(() => {
-    if (disabled) return
-    const el = textareaRef.current
-    const text = readLiveDraft()
-    const caret = el?.selectionStart ?? text.length
-    const existing = detectCompletionToken(text.slice(0, caret))
-    const next = existing !== null && existing.trigger === '/' ? { next: text, nextCaret: caret } : insertTriggerSymbol(text, caret, el?.selectionEnd ?? caret, '/')
-    setSlashTemplatesOnly(true)
-    if (next.next !== text) setDraftState(next.next)
-    detectPopover(next.next, next.nextCaret)
-    if (el !== null) focusWithCaret(el, next.nextCaret)
-  })
+  const closeSlashPopover = useStableCallback(() => setSlashQuery(null))
   const clearCompletionState = () => {
     tokenSessionRef.current = null
     setCompletionToken(null)
@@ -202,7 +182,6 @@ export function useComposerPopovers({
 
   return {
     slashOpen,
-    slashTemplatesOnly: slashOpen && slashTemplatesOnly,
     popoverQuery: slashQuery ?? '',
     completionOpen,
     completionTrigger,
@@ -213,7 +192,6 @@ export function useComposerPopovers({
     shouldDeferKeyToPopover,
     applySlashPick,
     closeSlashPopover,
-    openTemplatePicker,
     applyCompletionPick,
     selectCompletionCategory,
     clearCompletionCategory,

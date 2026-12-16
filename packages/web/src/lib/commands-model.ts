@@ -19,8 +19,9 @@ export interface PluginSlashCommandOptions {
 }
 export interface SlashMenuItem {
   id: string; label: string; hint?: string; badge?: string; icon?: string; searchText?: string; plainLabel?: boolean; apply?: string; run?: () => void
-  /** `template` items come from prompt templates so the `+` menu can offer a templates-only picker over the same list. */
+  /** `template` items come from prompt templates and carry their source so the `+` menu picker can apply them over the same list. */
   kind?: 'template'
+  template?: ResolvedPromptTemplate
 }
 export interface BuildSlashMenuOptions {
   templates?: ReadonlyArray<ResolvedPromptTemplate>
@@ -149,7 +150,7 @@ export function buildSlashMenuItems(
         ].filter(Boolean).join(' · ')
         const searchText = [tpl.label, tpl.templateId].filter(Boolean).join(' ')
         return {
-          id: `template:${tpl.key}`, label: tpl.label, plainLabel: true, kind: 'template',
+          id: `template:${tpl.key}`, label: tpl.label, plainLabel: true, kind: 'template', template: tpl,
           icon: templateActionIcon(parsed.hasSlots, tpl.autoSend),
           badge: tpl.source === 'profile' ? t('composer.command.templateProfileBadge') : t('composer.command.templateGlobalBadge'),
           ...(hint ? { hint } : {}),
