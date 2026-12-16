@@ -108,6 +108,7 @@ export const COPY = {
   runSavedBadge: L('Saved', '已保存'),
   runGatePassed: L('Gate passed', '门禁通过'),
   runGateFailed: L('Gate failed', '门禁失败'),
+  runKvStatus: L('Status', '状态'),
   runKvCreatedAt: L('Created', '创建时间'),
   runKvSettledAt: L('Settled', '结束时间'),
   runKvSavedDef: L('Definition', '定义名'),

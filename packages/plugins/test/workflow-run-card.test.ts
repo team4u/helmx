@@ -320,6 +320,8 @@ test('WorkflowWorkbenchPanel：置顶排序、默认收起、展开态跨刷新�
     assert.ok(expanded('wf_working') === 'true' && card('wf_working').querySelector('.wf-detail-danger-footer .btn-danger') !== null)
     await toggle('wf_blocked')
     assert.match(card('wf_blocked').textContent ?? '', /Approval required in child agent/)
+    // 运行自身「running」与子树有效状态「blocked」不同：卡头灯只画后者，详情保留可见的自身状态
+    assert.match(card('wf_blocked').querySelector(':scope > .helmx-exec-card .kv-grid')?.textContent ?? '', /Status.*Running/s)
     await toggle('wf_new_done')
     assert.ok(card('wf_new_done').querySelector('.wf-result-actions button') !== null)
     // 展开失败 run：异常由详情 Callout 承接（卡头不再重复），详情 KV 不再重复一行「状态」

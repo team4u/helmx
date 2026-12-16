@@ -93,7 +93,7 @@ function WorkflowRunCard(props: {
             inspectedNodeById={inspectedNodeById} inspectLoading={inspected.loading} inspectError={inspected.error}
             onRequestInspect={() => setNodeInspectRequested(true)} onRetryInspect={inspected.retry}
             hasResult={inspected.hasResult} hasResolvedResult={inspected.hasResolvedResult} resolvedResult={inspected.result}
-            collapsibleResult resultOpen={resultOpen} onToggleResult={onToggleResult}
+            collapsibleResult resultOpen={resultOpen} onToggleResult={onToggleResult} selfStatusDiffers={selfStatus !== effectiveStatus}
             onAbort={run.status === 'running' ? () => void actionCtl.run('abort', { runId: run.id }, { key: `abort:${run.id}` }) : undefined}
             abortPending={actionCtl.pendingKey === `abort:${run.id}`} abortDisabled={actionCtl.pending}
           />
