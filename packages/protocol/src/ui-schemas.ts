@@ -156,13 +156,14 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
     keywords: TB.opt(Keywords),
     surfaces: TB.opt(TB.arr(TB.en(OMNIBOX_SURFACE_KINDS), { minItems: 1 })),
     screenIds: TB.opt(TB.arr(TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), { minItems: 1 })),
+    create: TB.opt(Type.Literal(true)),
   }),
   'settings.panel': TB.obj({ keywords: TB.opt(Keywords) }),
   'plugin.slot': TB.obj({ target: Type.String({ minLength: 1, maxLength: 512 }) }),
 } as const satisfies { readonly [S in UiSurfaceName]: TObject })
 
 type _UiLocks = [
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS.commandPalette>, Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS.commandPalette>, Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds' | 'create'>>,
   AssertExact<Static<typeof MarkReadSchema>, ScreenActivityMarkReadSpec>,
   AssertExact<Static<typeof TabItemStatusSchema>, ScreenWorkspaceTabItemStatusSpec>,
   AssertExact<Static<typeof WorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,

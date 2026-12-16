@@ -27,7 +27,7 @@ import {
 import { CENTER_TARGETS } from '../lib/types.js'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { resolveTabsButtonStatusLight } from './activity-model.js'
-import { activeMobileBottomNavTab, formatMobileNavTabCount, resolveMobileConversationsJumpTarget } from './mobile-bottom-nav-model.js'
+import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabCount, resolveMobileConversationsJumpTarget } from './mobile-bottom-nav-model.js'
 import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
 import { openNewTopic } from './new-topic-navigation.js'
 import { resolveNewTopicTarget } from './shortcuts-model.js'
@@ -74,13 +74,17 @@ export function MobileBottomNav({
   const screenAttention = useAllScreenEntriesAttention()
   const activitySummary = useGlobalActivity()
 
-  const [menu, setMenu] = useState<'apps' | 'settings' | 'preferences' | null>(null)
+  const [menu, setMenu] = useState<'new' | 'apps' | 'settings' | 'preferences' | null>(null)
+  const createEntries = useMemo(() => buildMobileCreateEntries(groupedUi, locale), [groupedUi, locale])
+  const hasCreateMenu = createEntries.length > 0
+  const createSelected = useRef(false)
   const settingsRef = useRef<HTMLButtonElement>(null)
   const pendingAction = useRef<'preferences' | 'shortcuts' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
 
   useEffect(() => { onMenuOpenChange?.(menu !== null) }, [menu, onMenuOpenChange])
   useEffect(() => () => onMenuOpenChange?.(false), [onMenuOpenChange])
   useEffect(() => { if (tabSwitcherOpen || activeModal !== null) setMenu(null) }, [tabSwitcherOpen, activeModal])
+  useEffect(() => { if (!hasCreateMenu) setMenu((current) => current === 'new' ? null : current) }, [hasCreateMenu])
 
   const activeTab = activeMobileBottomNavTab(primaryTarget)
   const tabCount = workspaceTabs.strip.tabs.length
@@ -124,6 +128,11 @@ export function MobileBottomNav({
   }
 
   const tabsAriaLabel = t('shell.tabs.mobileSwitcherAria', { count: tabCount })
+  const newButton = (
+    <button type="button" className={`mobile-bottom-nav-btn${activeTab === 'new' || menu === 'new' ? ' active' : ''}`} aria-label={t(hasCreateMenu ? 'shell.mobileNav.new' : 'shell.mobileNav.newAria')} title={t('shell.mobileNav.new')} aria-current={activeTab === 'new' ? 'page' : undefined} data-testid="mobile-nav-new" onClick={hasCreateMenu ? undefined : handleNewClick}>
+      <span className="mobile-bottom-nav-create-pill"><HelmxIcon name="plus" size={20} /></span>
+    </button>
+  )
 
   return (
     <nav className="mobile-bottom-nav" aria-label={t('shell.mobileNav.ariaLabel')} data-swipe-ignore="true" data-testid="mobile-bottom-nav">
@@ -153,9 +162,39 @@ export function MobileBottomNav({
         </span>
       </button>
 
-      <button type="button" className={`mobile-bottom-nav-btn${activeTab === 'new' ? ' active' : ''}`} aria-label={t('shell.mobileNav.newAria')} title={t('shell.mobileNav.new')} aria-current={activeTab === 'new' ? 'page' : undefined} data-testid="mobile-nav-new" onClick={handleNewClick}>
-        <span className="mobile-bottom-nav-create-pill"><HelmxIcon name="plus" size={20} /></span>
-      </button>
+      {hasCreateMenu ? (
+        <DropdownMenu open={menu === 'new'} onOpenChange={(open) => {
+          if (open) createSelected.current = false
+          setMenu(open ? 'new' : null)
+        }}>
+          <DropdownMenuTrigger asChild>{newButton}</DropdownMenuTrigger>
+          <DropdownMenuPortal container={portalContainer ?? undefined}>
+            <DropdownMenuContent
+              className="pane-more-popover mobile-bottom-nav-menu"
+              side="top"
+              align="center"
+              sideOffset={8}
+              collisionPadding={8}
+              data-swipe-ignore="true"
+              onCloseAutoFocus={(event) => {
+                // The destination may already have focused its editor in the original user gesture.
+                if (createSelected.current && document.activeElement !== document.body) event.preventDefault()
+              }}
+            >
+              <DropdownMenuItem icon="message-square" onSelect={() => {
+                createSelected.current = true
+                handleNewClick()
+              }}>{t('modals.palette.cmd.newConversation')}</DropdownMenuItem>
+              {createEntries.map(({ key, label, icon, target }) => (
+                <DropdownMenuItem key={key} icon={icon} onSelect={() => {
+                  createSelected.current = true
+                  openTarget(target)
+                }}>{label}</DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenu>
+      ) : newButton}
 
       <DropdownMenu open={menu === 'apps'} onOpenChange={(open) => setMenu(open ? 'apps' : null)}>
         <DropdownMenuTrigger asChild>

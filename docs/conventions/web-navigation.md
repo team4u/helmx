@@ -153,7 +153,8 @@ flowchart LR
 ### 5.2.1 移动端单手底部导航栏（`<= 860px`）与偏好设置入口
 
 - 登录并完成加载后，移动端（`<= 860px`）在 `main.helmx-main-stage` 底部显示紧凑纯图标 `<MobileBottomNav />`（`会话 · 标签页 · 新建 · 应用 · 设置`，通过 `aria-label` 与 `title` 保留完整语义）。
-  - **会话 / 新建**：从其他空间点击「会话」按 `WorkspaceTabs` MRU 或最近活跃人类会话直达，已处会话空间再点打开完整侧栏抽屉；点击「新建」始终走 `#/a/<profileId>` 待命页与首发原子落库；
+  - 从其他空间点击「会话」会打开最近使用的会话。在会话页面再次点击会打开完整侧栏抽屉。
+  - 有插件通过 `ctx.ui.command({ create: true, … })` 提供全局创建命令时，点击「新建」会向上展开菜单，第一项为「新建会话」。没有可用的插件入口时，点击「新建」直接打开待命页。新会话在首发时落库。
   - 点击「标签页」打开共享的 `<TabSwitcherDialog>`。
   - 点击「应用」查看已启用的应用。点击「设置」访问 5 个系统中心、偏好设置、专注模式、全局搜索、全部快捷键和版本与更新。会话侧栏的「会话总览」可查看所有任务。
   - **手势与软键盘协同**：底部导航与侧栏左/右滑会话行均标注 `data-swipe-ignore="true"` 以避免触发侧栏抽屉的滑动手势；`useMobileKeyboardOpen` 监听 `visualViewport` 缩水与 `[data-helmx-keyboard-open="true"]`，同时以 `matchMedia` 监听 `(max-height: 450px)`，软键盘弹出时自动收起底栏并适配 `env(safe-area-inset-bottom)`。会话、标签页和应用分别显示未查看的会话、后台标签和应用状态。
