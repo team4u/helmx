@@ -1,0 +1,55 @@
+name: Full process isolation
+
+# Every test file runs in a fresh process (`pnpm test:isolated`). The CI matrix reuses warm
+# workers for speed, which hides tests that only pass because an earlier file left state behind;
+# this comparison channel surfaces those hidden dependencies. It is a reference run, not a
+# per-PR gate: the matrix in ci.yml stays the gate.
+on:
+  schedule:
+    # Daily at 18:37 UTC (02:37 Asia/Shanghai). An off-the-hour minute avoids GitHub's congested
+    # top-of-hour cron window; scheduled runs may still be delayed by minutes to hours.
+    - cron: '37 18 * * *'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Queue instead of cancelling: a newer push waits for the in-flight ~11 minute run to finish
+# rather than discarding it (GitHub itself keeps at most one pending run per group).
+concurrency:
+  group: full-process-isolation
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test-isolated:
+    name: ubuntu-latest (full process isolation)
+    runs-on: ubuntu-latest
+    # A hung test file otherwise burns the 6-hour default job budget; a healthy run takes ~11 minutes.
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 12.16.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24.12.0
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Same 4-vCPU fan-out cap as the CI matrix (see ci.yml): test files spawn their own
+      # Hub/git/node child processes, so leaving CPU headroom avoids oversubscription.
+      - name: Build and run full process-isolation tests
+        run: pnpm build && pnpm test:isolated
+        env:
+          TEST_CONCURRENCY: '3'
+          VITEST_USE_DIST: '1'
