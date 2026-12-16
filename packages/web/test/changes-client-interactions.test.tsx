@@ -6,7 +6,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
-import type { ConversationSummary, PluginSummary, PreviewToolbarSlotProps, ScreenProps } from '@helmx/protocol/browser'
+import type { ConversationDetail, ConversationSummary, PluginSummary, PreviewToolbarSlotProps, ScreenProps } from '@helmx/protocol/browser'
 import type { HelmxLocale } from '@helmx/ui'
 import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
@@ -366,6 +366,71 @@ describe('changes-client-interactions', () => {
         await rerender(previewEl({ ...hidden, loaded: true, surface: 'surface' }))
         assert.ok(container.querySelector('button[data-changes-preview-diff="true"]') === null, hidden.name)
       }
+    })
+  })
+
+  test('ChangesWorkbenchPanel 只收无效筛选：已加载会话窗口内无按轮改动、提交为空时隐藏对应范围入口，生效范围与深链始终保留', async () => {
+    const pluginSummary = makePlugin({ id: 'builtin:changes', name: { en: 'Changes', 'zh-CN': '改动' }, status: 'active', actions: ['inspect_workspace', 'inspect_workspace_file'], clientHashes: { 'workbench.tsx': 'seeded' } })
+    const worktreePlugin = makePlugin({ id: 'builtin:worktree', name: { en: 'Managed Worktrees', 'zh-CN': '受管工作树' }, version: '0.1.0', status: 'active' })
+    seedPluginClientModule('builtin:changes', 'workbench.tsx', { ChangesWorkbenchPanel: C.ChangesWorkbenchPanel })
+    const conv1 = makeConv(1)
+    const noEditDetail = {
+      ...conv1,
+      entries: [
+        { id: '31', createdAt: 1000, kind: 'helmx.input', data: { text: 'Just explain' }, model: [] },
+        { id: '32', createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'text', text: 'No files touched' }] }] },
+      ],
+    }
+    const editDetail = {
+      ...conv1,
+      entries: [
+        ...noEditDetail.entries,
+        { id: '33', createdAt: 1002, kind: 'helmx.input', data: { text: 'Write notes' }, model: [] },
+        { id: '34', createdAt: 1003, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-w', name: 'write', arguments: { path: '/repo/main/notes.md', content: 'hello' } }] }] },
+        { id: '35', createdAt: 1004, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-w', toolName: 'write', isError: false, content: [] }] },
+      ],
+    }
+    const noCommitsWorkspace = {
+      ...SAMPLE_WORKSPACE_WORKING, commits: [], upstream: undefined, commitsAheadOfUpstream: 0,
+      summary: { totalFiles: 1, additions: 1, deletions: 0, untrackedCount: 0, dirtyFileCount: 1 }, files: [makeFileEntry('notes.md', 'M', 1, 0)],
+    }
+    const noCommitWorktree = {
+      ...SAMPLE_WORKTREE_INSPECT, commits: [], commitsAhead: 0, unmergedCommits: 0,
+      summary: { totalFiles: 1, additions: 3, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 }, files: [makeFileEntry('wt-file.ts', 'A', 3, 0)],
+    }
+    const scopes = (root: ParentNode) => [...root.querySelectorAll('[aria-label="Diff scope"] [role="tab"]')].map((el) => el.textContent?.trim())
+    const mountScope = (detail: ConversationDetail, params: Record<string, unknown>, check: (host: HTMLElement) => void, workspace: Record<string, unknown> = noCommitsWorkspace) => {
+      const store = makeTestStore({ conversations: [conv1], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary, worktreePlugin], conversationDetails: { 1: detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })
+      return withFetchStub(async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        const body = JSON.parse(String(init?.body ?? '{}')) as { input?: Record<string, unknown> }
+        if (url.includes('/inspect_workspace_file')) return jsonOk(makeDiffRes(String(body.input?.filePath ?? 'notes.md'), [{ kind: 'add', newLine: 1, text: 'hello' }]))
+        if (url.includes('/inspect_worktree')) return jsonOk({ ...noCommitWorktree, ...(typeof body.input?.['commit'] === 'string' ? { selectedCommit: body.input['commit'] } : {}) })
+        return jsonOk(url.includes('/inspect_workspace') ? workspace : { worktrees: [SAMPLE_WORKTREE_INSPECT.record] })
+      }, () => withMountedRoot(makeChangesWorkbenchElement(store, conv1, params), async ({ host }) => {
+        await waitForCondition(() => scopes(host).length > 0 && host.querySelector('.chg-file-row, .chg-stage-state') !== null)
+        check(host)
+      }))
+    }
+
+    // 会话工作区：无提交 → 「提交」隐藏；已加载会话窗口内无文件改动 → 「按轮」隐藏；只留生效的「未提交」
+    await mountScope(noEditDetail, { scope: 'working' }, (host) => {
+      assert.deepEqual(scopes(host), ['Uncommitted'])
+    })
+    await mountScope(editDetail, { scope: 'working' }, (host) => {
+      assert.deepEqual(scopes(host), ['Uncommitted', 'By turn'])
+    })
+    // 显式深链进入按轮范围时即使无改动也保留入口（避免生效范围消失）；按轮视图不加载摘要，「提交」按可能有效保留
+    await mountScope(noEditDetail, { scope: 'turn' }, (host) => {
+      assert.deepEqual(scopes(host), ['Uncommitted', 'By turn', 'Commits'])
+      assert.match(host.textContent ?? '', /No file changes in turns yet/)
+    }, { ...SAMPLE_WORKSPACE_WORKING, files: [makeFileEntry('src/app.ts', 'M', 1, 0)] })
+    // 受管工作树：基线后无提交 → 「已提交」隐藏；深链 committed 范围仍保留
+    await mountScope(noEditDetail, { wt: SAMPLE_WORKTREE_INSPECT.record.id }, (host) => {
+      assert.deepEqual(scopes(host), ['All', 'Uncommitted'])
+    })
+    await mountScope(noEditDetail, { wt: SAMPLE_WORKTREE_INSPECT.record.id, scope: 'committed' }, (host) => {
+      assert.deepEqual(scopes(host), ['All', 'Committed', 'Uncommitted'])
     })
   })
 

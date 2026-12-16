@@ -175,7 +175,8 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const scopedWorktrees = useMemo(() => (worktreeEnabled ? filterActiveWorktreesForConversation(worktrees, scopedConversationId) : []), [worktreeEnabled, worktrees, scopedConversationId])
   const watchedConvId = stableSelection?.kind === 'workspace' ? stableSelection.conversationId : (currentWorktree?.record.conversationId ?? fallbackConversationId)
-  const watchedConv = useConversation(watchedConvId, { includeDetail: isTurnScope })
+  // 会话工作区下始终读取（有界窗口的）会话详情：按轮视图依赖它，同时用来判断「按轮」筛选是否有效。
+  const watchedConv = useConversation(watchedConvId, { includeDetail: isTurnScope || stableSelection?.kind === 'workspace' })
 
   const refresh = useCallback((): void => {
     fileCacheRef.current.clear()
@@ -193,7 +194,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   }, [watchedConvId, watchedConv.summary])
 
   const turnWorkspaceCwd = watchedConv.summary?.cwd ?? currentWorkspace?.cwd ?? readyWorkspace?.repoRoot
-  const turnChanges = useMemo(() => (isTurnScope ? extractConversationTurnChanges(watchedConv.detail?.entries, turnWorkspaceCwd) : []), [isTurnScope, watchedConv.detail?.entries, turnWorkspaceCwd])
+  const turnChanges = useMemo(() => (watchedConv.detail !== undefined ? extractConversationTurnChanges(watchedConv.detail.entries, turnWorkspaceCwd) : []), [watchedConv.detail, turnWorkspaceCwd])
   const selectedTurnGroup = useMemo(() => (isTurnScope ? findTurnChangeGroup(turnChanges, turnEntryId) : undefined), [isTurnScope, turnChanges, turnEntryId])
 
   const isUnavailableWorktree = currentWorktree !== undefined && !currentWorktree.exists
@@ -296,19 +297,28 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const fileError = isTurnScope ? undefined : resolveScopedError(fileErrorState, activeFileCacheKey, locale)
   const workspaceHasUnpushed = readyWorkspace?.upstream !== undefined && (readyWorkspace.commitsAheadOfUpstream ?? 0) > 0
 
+  // 只收无效筛选：按轮视图在已加载的会话窗口内没有任何文件改动、提交列表为空时不再展示对应入口；当前生效的范围始终保留。
+  const turnScopeIneffective = watchedConv.detail !== undefined && turnChanges.length === 0
+  // 按轮视图不加载工作区/工作树摘要，此时提交列表未知，按「可能有效」保留入口。
+  const commitScopeIneffective = !isTurnScope && hasReadySummary && activeCommits.length === 0
   const scopeSegmentItems = useMemo(() => {
     const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
     if (stableSelection?.kind === 'worktree') {
-      return [{ value: 'all', label: t(CHG_COPY.scopeAll) }, { value: 'committed', label: t(CHG_COPY.scopeCommitted) }, { value: 'uncommitted', label: t(CHG_COPY.scopeUncommitted) }]
+      return [
+        { value: 'all', label: t(CHG_COPY.scopeAll) },
+        ...(commitScopeIneffective && worktreeScope !== 'committed' ? [] : [{ value: 'committed', label: t(CHG_COPY.scopeCommitted) }]),
+        { value: 'uncommitted', label: t(CHG_COPY.scopeUncommitted) },
+      ]
     }
+    const showTurn = stableSelection?.kind === 'workspace' && stableSelection.conversationId !== undefined && (effectiveWorkspaceScope === 'turn' || !turnScopeIneffective)
     return [
       { value: 'working', label: t(CHG_COPY.scopeWorking) },
-      ...(stableSelection?.kind === 'workspace' && stableSelection.conversationId !== undefined ? [{ value: 'turn', label: t(CHG_COPY.scopeTurn) }] : []),
+      ...(showTurn ? [{ value: 'turn', label: t(CHG_COPY.scopeTurn) }] : []),
       ...(workspaceHasUnpushed || effectiveWorkspaceScope === 'unpushed' ? [{ value: 'unpushed', label: t(CHG_COPY.scopeUnpushed) }] : []),
-      { value: 'commit', label: t(CHG_COPY.scopeCommit) },
+      ...(commitScopeIneffective && effectiveWorkspaceScope !== 'commit' ? [] : [{ value: 'commit', label: t(CHG_COPY.scopeCommit) }]),
       ...(effectiveWorkspaceScope === 'since' && effectiveBase !== undefined ? [{ value: 'since', label: t(CHG_COPY.scopeSince) }] : []),
     ]
-  }, [stableSelection?.kind, selConvId, workspaceHasUnpushed, effectiveWorkspaceScope, effectiveBase, locale])
+  }, [stableSelection?.kind, selConvId, workspaceHasUnpushed, effectiveWorkspaceScope, effectiveBase, locale, turnScopeIneffective, commitScopeIneffective, worktreeScope])
 
   const turnOptions = useMemo<SelectOption<string>[]>(
     () => (!isTurnScope || turnChanges.length === 0 ? [] : [...turnChanges].reverse().map((g) => ({
