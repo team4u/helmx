@@ -188,15 +188,6 @@ function buildTokenDisplay(
   return { text: usedLabel, tone: 'default', isCompacting: false, isEstimatedFallback: opts.isEstimatedFallback, usedLabel }
 }
 
-/**
- * Ordinary occupancy stays quiet: the pill collapses to an icon-only entry whose `aria-label` / `title`
- * still carries the reading and whose popover keeps every detail on demand. Only capacity tones
- * (`>70%` warn / `>90%` high), an in-progress compaction, or a drift / warn / failed receipt
- * surface the reading as text so near-limit and anomaly hints stay reliable.
- */
-export const isQuietContextPill = (usage: ContextUsageDisplay, hasIssue: boolean): boolean =>
-  usage.tone === 'default' && !usage.isCompacting && !hasIssue
-
 export function resolveContextUsageDisplay(
   usage: ConversationContextUsage | undefined, latest: ContextReceiptRecord | null, compactingText: string,
 ): ContextUsageDisplay | null {

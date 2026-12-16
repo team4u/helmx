@@ -1,5 +1,5 @@
 /**
- * builtin:token-speed compiled client TSX interactive DOM & contract tests (live-only composer status badge).
+ * builtin:token-speed compiled client TSX interactive DOM & contract tests (live and last-turn composer status badge).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -97,28 +97,28 @@ describe('token-speed-client-interactions', () => {
     })
   })
 
-  test('settled readings leave the status row (live-only), including the live -> settled transition, with zh-CN live copy', async () => {
+  test('settled readings stay in the status row as the last turn rate, including the live -> settled transition, with zh-CN copy', async () => {
     const zh = makeSpyHost({ pluginId: TOKEN_SPEED_PLUGIN_ID, conversationId: CONV, theme: 'dark', locale: 'zh-CN' })
     const preset = createSessionDocHarness(SETTLED)
-    await withBadge({ hostPort: preset.hostPort, ctx: zh }, ({ container, badge }) => {
-      assert.equal(container.innerHTML, '')
-      assert.equal(badge(), null)
+    await withBadge({ hostPort: preset.hostPort, ctx: zh }, ({ badge }) => {
+      assert.equal(badge()!.textContent, '125 t/s')
+      assert.match(badge()!.getAttribute('title') ?? '', /^最近回合解码 125 tok\/s（对账累计 1200 tok，解码净耗时 9\.6s，口径 供应商 usage \+ 中英字符估算混合；不含首字延迟与工具执行；首字延迟 180ms）$/)
     })
 
     const harness = createSessionDocHarness(LIVE)
-    await withBadge({ hostPort: harness.hostPort, ctx: zh }, async ({ container, badge }) => {
+    await withBadge({ hostPort: harness.hostPort, ctx: zh }, async ({ badge }) => {
       const live = badge()!
       assert.equal(live.textContent, '52 t/s')
       const title = live.getAttribute('title') ?? ''
       assert.match(title, /^实时解码 52 tok\/s（1\.0s 滑动窗口速率，口径 供应商 usage \+ 中英字符估算混合；不含首字延迟与工具执行；已生成 500 tok \/ 解码 4\.0s；首字延迟 180ms）$/)
       assert.equal(EMOJI_RE.test(title), false)
 
-      // Turn settlement keeps the reconciled value in the doc but removes the stale reading from the composer row.
+      // Turn settlement keeps the reconciled last-turn rate in the row; the tooltip switches from live decode to the settled reconciliation.
       await act(async () => harness.setDoc(SETTLED))
-      assert.equal(container.innerHTML, '')
-      assert.equal(badge(), null)
+      assert.equal(badge()!.textContent, '125 t/s')
+      assert.match(badge()!.getAttribute('title') ?? '', /^最近回合解码 125 tok\/s（对账累计 1200 tok，解码净耗时 9\.6s/)
 
-      // A new turn's first live frame brings the badge back without remount noise.
+      // A new turn's first live frame replaces the settled reading without remount noise.
       await act(async () => harness.setDoc({ ...LIVE, phase: 'decoding', tps: 30.2, outputTokens: 20, decodeMs: 600, ttftMs: undefined }))
       assert.equal(badge()!.textContent, '30 t/s')
       assert.doesNotMatch(badge()!.getAttribute('title') ?? '', /；首字延迟 \d+ms/)

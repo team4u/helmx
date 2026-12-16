@@ -1,4 +1,4 @@
-/** builtin:token-speed: live decoding speed (tok/s) read-only composer status plugin (quiet once a turn settles). */
+/** builtin:token-speed: real-time decoding speed (tok/s) read-only composer status plugin. */
 import { COMPOSER_STATUS_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { asConversationEntryEvent, asDeletedConversationId, ignoreConversationNotFound } from './shared-helpers.js'
@@ -31,8 +31,8 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
     id: TOKEN_SPEED_PLUGIN_ID,
     name: { en: 'Token Speed', 'zh-CN': '解码速率' },
     description: {
-      en: 'Live decoding speed (tok/s) in the composer status line while a turn streams; goes quiet once the turn settles.',
-      'zh-CN': '回合流式输出期间在输入区状态行显示实时解码速率（tok/s），回合结算后自动退出状态行。',
+      en: 'Live decoding speed (tok/s) in the composer status line, with the settled rate shown after a successful turn.',
+      'zh-CN': '输入区状态行显示实时解码速率（tok/s），回合成功结算后显示该回合的速率。',
     },
     icon: 'gauge',
     version: '0.1.0',

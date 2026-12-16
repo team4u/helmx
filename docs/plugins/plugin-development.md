@@ -497,7 +497,7 @@ function PanelBody(): ReactNode {
 | `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `none` | `ProfileDetailSlotProps` (`{ profileId, isNew, disabled }`) |
 | `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `none` | `ModelProviderDetailSlotProps` (`{ providerId, pluginId?, isDynamic, isNew }`)；新建自定义供应商或含密钥字段时保持克制，不直接回显 API Key |
 | `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `none` | `NodeDetailSlotProps` (`{ nodeId, isLocal, isOnline, isNew }`)；不接收或泄露节点接入令牌，新建节点表单应跳过 |
-| `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `optional` | `ComposerStatusSlotProps`（已持久化会话传 `conversation` + `composer`，待命页草稿传 `effectiveModel` + `profileId`）；遵守二元语法：只读指标用纯文本，可点击状态指示用 `.helmx-toolbar-pill`。普通遥测安静按需可见：默认收敛为图标入口（读数放 `aria-label` / `title`，明细放 Popover），只在接近上限、异常、离线阻塞或启用模式时显示文字与色调；回合结束后不残留上一回合读数 |
+| `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `optional` | `ComposerStatusSlotProps`（已持久化会话传 `conversation` + `composer`，待命页草稿传 `effectiveModel` + `profileId`）；只读指标用纯文本。可点击指标用 `.helmx-toolbar-pill` 直接显示读数，详情放在 Popover。容量告警和异常使用对应的状态色或状态点 |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `optional` | `ComposerToolbarSlotProps`（含 `draftMeta`、`setDraftMeta`、`disabled`）；仅放紧凑激活态胶囊或微控件 |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `optional` | `ComposerMenuSlotProps`（在 `ComposerToolbarSlotProps` 基础上增加 `onCloseMenu`）；挂载进输入框 `+` 菜单，优先用 `<DropdownMenuItem>` |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `required` | `ComposerScopeProps` (`{ conversation, composer }`)；显示在输入框上方、AskDock 之上，无内容时返回 `null` 归零高度 |

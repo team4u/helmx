@@ -41,7 +41,6 @@ const {
   parseAcpRuntimeDoc,
   parseAcpTurnTrace,
   parseAcpTurnsDoc,
-  isQuietAcpContextPill,
   resolveAcpContextOccupancy,
   resolveAcpContextPillDisplay,
   resolveEffectiveAcpModel,
@@ -321,13 +320,12 @@ describe('builtin:acp Web UI & bundle checks', () => {
       )
     }
 
-    // Quiet Surface: ordinary occupancy is an icon-only entry carrying the reading on its accessible name; capacity tones keep text.
-    assert.deepEqual([isQuietAcpContextPill(resolveAcpContextPillDisplay({ used: 23_000, size: 1_000_000 }, 'mounted', 'MCP 未连通')!), isQuietAcpContextPill(resolveAcpContextPillDisplay({ used: 750_000, size: 1_000_000 }, 'mounted', 'MCP 未连通')!), isQuietAcpContextPill(resolveAcpContextPillDisplay({ used: 0, size: 1_000_000 }, 'mounted', 'MCP 未连通')!), isQuietAcpContextPill(resolveAcpContextPillDisplay({ used: 23_000, size: 1_000_000 }, 'hub_url_missing', 'MCP 未连通')!), isQuietAcpContextPill(resolveAcpContextPillDisplay(null, 'hub_url_missing', 'MCP 未连通')!)], [true, false, true, false, false])
+    // The occupancy reading is always textual; only the capacity tone classes change.
     for (const tc of [
-      { contextUsed: 23_000, contextSize: 1_000_000, expectedText: '2.3%/1M', quiet: true },
+      { contextUsed: 23_000, contextSize: 1_000_000, expectedText: '2.3%/1M' },
       { contextUsed: 750_000, contextSize: 1_000_000, expectedText: '75.0%/1M', expectedClass: 'helmx-toolbar-pill--warn' },
       { contextUsed: 950_000, contextSize: 1_000_000, expectedText: '95.0%/1M', expectedClass: 'helmx-toolbar-pill--err' },
-      { contextUsed: 24_500, expectedText: '24.5k', quiet: true },
+      { contextUsed: 24_500, expectedText: '24.5k' },
     ]) {
       await withMountedUi(
         React.createElement(AcpComposerStatus, { conversation: { id: 10, model: 'tier/coding' } as never, effectiveModel: 'tier/coding', inlinePopover: true }),
@@ -337,18 +335,10 @@ describe('builtin:acp Web UI & bundle checks', () => {
           assert.ok(trigger !== null && trigger.classList.contains('helmx-toolbar-pill'))
           if (tc.expectedClass) assert.ok(trigger.classList.contains(tc.expectedClass))
           else assert.equal(trigger.classList.contains('helmx-toolbar-pill--warn') || trigger.classList.contains('helmx-toolbar-pill--err'), false)
-          assert.equal(trigger.getAttribute('data-acp-context-quiet'), tc.quiet ? 'true' : null)
-          assert.equal(trigger.textContent?.trim(), tc.quiet ? '' : tc.expectedText)
-          assert.equal(trigger.querySelector('svg') !== null, tc.quiet === true)
+          assert.equal(trigger.textContent?.trim(), tc.expectedText)
+          assert.ok(trigger.querySelector('svg') === null && trigger.querySelector('[data-acp-mcp-warn-dot]') === null)
           assert.ok((trigger.getAttribute('aria-label') ?? '').startsWith(`ACP 上下文 ${tc.expectedText} · Codex · 热保活`))
           assert.equal(trigger.getAttribute('title'), trigger.getAttribute('aria-label'))
-          assert.ok(trigger.querySelector('[data-acp-mcp-warn-dot]') === null)
-          if (tc.quiet) {
-            // The icon entry still opens the full occupancy / usage / runtime details on demand.
-            act(() => trigger.click())
-            const detail = c.querySelector('.acp-context-window-value')?.textContent ?? ''
-            assert.ok(detail === (tc.contextSize !== undefined ? `23k / 1M (2.3%)` : '24.5k'), detail)
-          }
         },
       )
     }

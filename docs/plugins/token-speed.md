@@ -1,17 +1,17 @@
 # 解码速率（`builtin:token-speed`）
 
-`builtin:token-speed` 在回合流式输出期间于聊天输入区状态行实时显示当前对话的模型解码速率（`<N> t/s`），悬停提示展示净解码耗时、估算口径与精确首字延迟（TTFT），帮助你直观判断模型响应快慢与是否受工具阻塞；回合结算后读数自动退出状态行，不把上一回合的速率当常驻遥测。
+`builtin:token-speed` 在聊天输入区状态行实时显示模型解码速率（`<N> t/s`）。回合成功结算后，状态行显示该回合的速率。悬停可查看耗时、计量口径和首字延迟（TTFT）。
 
 ## 为什么好用 / 适用场景
 
-- **实时看清模型到底有多快**：生成过程中实时更新滑动窗口速率，工具执行期间自动暂停计时并保持最近有效速率，不会把跑 shell 或读文件的耗时算成模型变慢；回合结束即安静，状态行只在真正输出时出现读数。
+- **实时看清模型到底有多快**：生成过程中实时更新滑动窗口速率。工具执行期间暂停计时并保留最近有效速率。回合成功结算后显示对账后的读数。
 - **非思考短回复与工具调用同样精准**：直接基于内核在模型流边界透传的原始无节流流事件测量，即使是不带思考链的极快短回复或快速 `toolCall` 参数流，也能以 0ms 延迟准确捕获。
 - **诚实呈现，绝不残留假数字**：回合失败或被中途停止时立即清零，重置、压缩或回退上下文后即时抹除旧读数，只用单 token 瞬回时绝不编造虚假速率。
 
 ## 快速上手
 
-1. 本插件默认启用，无需任何配置。打开任意会话并发送消息，模型开始输出后输入区状态行会自动出现紧凑的等宽读数（如 `68 t/s`）；回合结算后读数消失，下一回合首个有效速率帧出现时再回来。
-2. 将鼠标悬停在该读数上，即可看到完整说明：当前阶段（实时解码 / 工具执行暂停计时）、累计输出 Token 数、净解码时长、统计口径（`供应商 usage` / `中英字符估算` / `混合`）及首字延迟（TTFT）。
+1. 本插件默认启用，无需任何配置。打开任意会话并发送消息，模型开始输出后输入区状态行会自动出现紧凑的等宽读数（如 `68 t/s`）。回合成功结算后，读数更新为该回合的速率。
+2. 将鼠标悬停在该读数上，即可看到完整说明：当前阶段（实时解码 / 工具执行暂停计时 / 回合已结算）、累计输出 Token 数、净解码时长、统计口径（`供应商 usage` / `中英字符估算` / `混合`）及首字延迟（TTFT）。
 3. **调优慢速本地或远端服务**：如果模型吐字抖动大，可在「插件中心 -> 解码速率」中把 `slidingWindowMs`（默认 `1000` 毫秒）调大至 `3000–15000` 毫秒，保存后立即对当前与后续状态生效。
 
 ## 核心能力与工作机制
@@ -42,12 +42,12 @@ flowchart LR
 ### 3. 滑动窗口、CJK 估算与整包单块降级
 
 - **Token 计量口径**：优先采信模型流增量中的 `usage.output`；缺少实时 usage 增量时使用 **CJK 感知轻量估算**（CJK/全角按 `0.7 tok/char`、ASCII/JSON 按 `0.25 tok/char`）；当 `response_end` 携带权威 `usage.output` 时立即对账覆盖，`source` 如实标为 `provider`、`estimate` 或 `mixed`。
-- **终态对账与整包降级**：正常流式输出汇总解码跨度 `>= 20ms`（`MIN_SETTLED_DECODE_MS`）的成功段并标记 `basis: 'decode'`；若整回合均为上游缓冲后一次性整包返回（总解码跨度 `< 20ms`，且至少 `2` 个 Token、`requestMs >= 100ms`），则按端到端请求耗时计算并诚实标注 `basis: 'end_to_end'`；仅 `1` 个 Token 的瞬时响应不编造速率。终态值仍写入公共 `speed` 文档供其他消费者读取，只是不再回到输入区状态行。
+- **终态对账与整包降级**：正常流式输出汇总解码跨度 `>= 20ms`（`MIN_SETTLED_DECODE_MS`）的成功段并标记 `basis: 'decode'`；若整回合均为上游缓冲后一次性整包返回（总解码跨度 `< 20ms`，且至少 `2` 个 Token、`requestMs >= 100ms`），则按端到端请求耗时计算并诚实标注 `basis: 'end_to_end'`；仅 `1` 个 Token 的瞬时响应不编造速率。终态值写入公共 `speed` 文档，并显示在输入区状态行。
 
-### 4. 发布节流与仅在输出期间可见的徽标
+### 4. 发布节流与状态行读数
 
 - 写入 `speed` 文档采用 `120ms`（`DOC_WRITE_INTERVAL_MS`）节流与窗口尾部补写，但在**首次读数、阶段切换（`decoding` / `tools` / `settled`）、速率首现、失败清零及终态结算**时立即同步写入。
-- 前端组件 `TokenSpeedStatusBadge` 注入 `COMPOSER_STATUS_SLOT`，仅在 `phase` 为 `decoding` / `tools` 且 `tps > 0` 时显示四舍五入整数 `<N> t/s`；`settled`（回合已结算）、`status` 为空或 `tps <= 0` 时返回 `null` 隐藏，让普通速率「安静按需可见」，状态行不残留上一回合的读数。显示时按 `8ch` 等宽预留最小宽度，避免数字位数跳动影响状态栏排版。
+- 前端组件 `TokenSpeedStatusBadge` 在 `COMPOSER_STATUS_SLOT` 将有效速率四舍五入为整数 `<N> t/s`。`decoding`、`tools` 和 `settled` 阶段分别提供对应的悬停提示。读数按 `8ch` 预留最小宽度，避免数字位数变化时挤动其他状态项。
 
 ## 动作、工具与 CLI 速查
 
@@ -72,7 +72,7 @@ flowchart LR
 | 契约、常量与事件边界校验 | `packages/plugins/src/token-speed/contracts.ts` |
 | 纯状态机（可注入时钟） | `packages/plugins/src/token-speed/tracker.ts` |
 | 前端徽标与多语言文案 | `packages/plugins/src/token-speed/client/index.tsx`、`packages/plugins/src/token-speed/client/label.ts` |
-| 测试 | `packages/plugins/test/token-speed.test.ts`、`packages/plugins/test/token-speed-metering.test.ts`、`packages/plugins/test/token-speed.integration.test.ts`、`packages/web/test/token-speed-client-interactions.test.tsx`（仅输出期间可见的徽标）；内核旁路测试 `packages/kernel/test/stream-observer.test.ts`、`packages/kernel/test/event-validation.test.ts` |
+| 测试 | `packages/plugins/test/token-speed.test.ts`、`packages/plugins/test/token-speed-metering.test.ts`、`packages/plugins/test/token-speed.integration.test.ts`、`packages/web/test/token-speed-client-interactions.test.tsx`（实时与结算读数）；内核旁路测试 `packages/kernel/test/stream-observer.test.ts`、`packages/kernel/test/event-validation.test.ts` |
 
 ## 相关文档
 

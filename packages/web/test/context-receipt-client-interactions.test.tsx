@@ -80,19 +80,12 @@ const makeCtx = (opts: { locale?: 'en' | 'zh-CN'; onHistory?: (input: unknown) =
     callAction: async (_id, input) => opts.onHistory ? opts.onHistory(input) : ({ conversationId: 10, receipts: [], totalStored: 0 } satisfies ContextReceiptHistoryResult),
   })
 
-/** Quiet Surface: ordinary occupancy collapses to an icon-only entry whose accessible name / tooltip keeps the reading. */
-const assertQuietPill = (trigger: HTMLButtonElement, ariaPattern: RegExp): void => {
-  assert.equal(trigger.textContent, '')
-  assert.equal(trigger.getAttribute('data-context-receipt-quiet'), 'true')
-  assert.match(trigger.getAttribute('aria-label') ?? '', ariaPattern)
-  assert.equal(trigger.getAttribute('title'), trigger.getAttribute('aria-label'))
-  assert.ok(trigger.querySelector('svg') !== null && trigger.querySelector('[data-context-receipt-dot="true"]') === null)
-  assert.ok(!trigger.classList.contains('helmx-toolbar-pill--warn') && !trigger.classList.contains('helmx-toolbar-pill--err'))
-}
-const assertReadingPill = (trigger: HTMLButtonElement, text: string, tone: '' | 'warn' | 'err'): void => {
-  assert.equal(trigger.getAttribute('data-context-receipt-quiet'), null)
+/** The pill always shows its textual reading; `tone` is the capacity tone class, `ariaPattern` the accessible name (also used as the tooltip). */
+const assertReadingPill = (trigger: HTMLButtonElement, text: string, tone: '' | 'warn' | 'err', ariaPattern?: RegExp): void => {
   assert.equal(trigger.textContent, text)
   for (const cls of ['warn', 'err']) assert.equal(trigger.classList.contains(`helmx-toolbar-pill--${cls}`), cls === tone)
+  assert.equal(trigger.getAttribute('title'), trigger.getAttribute('aria-label'))
+  if (ariaPattern) assert.match(trigger.getAttribute('aria-label') ?? '', ariaPattern)
 }
 
 async function withReceiptPill(
@@ -128,8 +121,9 @@ describe('context-receipt-client-interactions', () => {
 
       await rerenderConv(makeConv(10, { tokens: 75_000, contextWindow: 200_000 }))
       const trigger = pill()!
-      // Ordinary occupancy stays quiet: icon-only entry, reading on the accessible name / tooltip and in the popover.
-      assertQuietPill(trigger, /^Context 37\.5%\/200k$/)
+      // Ordinary occupancy shows the textual reading (also on the accessible name / tooltip) with no tone and no issue dot.
+      assertReadingPill(trigger, '37.5%/200k', '', /^Context 37\.5%\/200k$/)
+      assert.ok(!trigger.querySelector('svg') && trigger.querySelector('[data-context-receipt-dot="true"]') === null)
 
       await actClick(trigger)
       const popover = mustQuery(document.body, '.context-receipt-popover')
@@ -191,14 +185,14 @@ describe('context-receipt-client-interactions', () => {
       assertReadingPill(cp, 'Compacting…', '')
       assert.ok(!cp.querySelector('svg') && !cp.querySelector('[data-context-receipt-dot="true"]'))
 
-      // Unknown usage after compaction with a clean receipt is honest but not an alarm: quiet entry carrying `?/100k`.
+      // Unknown usage after compaction with a clean receipt is honest but not an alarm: `?/100k` with no tone.
       await act(async () => harness.setDoc(10, { latest: makeReceipt({ seq: 3, warnCount: 0 }), historyCount: 1 }))
       await rerenderConv(makeConv(10, { tokens: null, contextWindow: 100_000 }))
-      assertQuietPill(pill()!, /^Context \?\/100k, request #3$/)
+      assertReadingPill(pill()!, '?/100k', '', /^Context \?\/100k, request #3$/)
 
-      // Back to ordinary occupancy: the pill goes quiet again and the popover still carries the full reading.
+      // Back to ordinary occupancy: the popover still carries the full reading.
       await rerenderConv(makeConv(10, { tokens: 12_000, contextWindow: 100_000 }))
-      assertQuietPill(pill()!, /^Context 12\.0%\/100k, request #3$/)
+      assertReadingPill(pill()!, '12.0%/100k', '', /^Context 12\.0%\/100k, request #3$/)
       await actClick(pill()!)
       assert.match(mustQuery(document.body, '.context-receipt-popover').textContent ?? '', /12k \/ 100k \(12\.0%\)/)
     })
@@ -219,7 +213,7 @@ describe('context-receipt-client-interactions', () => {
 
     await withReceiptPill({ hostPort: harness.hostPort, ctx, conversation: makeConv(10, { tokens: 12_000, contextWindow: 100_000 }) }, async ({ pill }) => {
       const trigger = pill()!
-      assertQuietPill(trigger, /^上下文 12\.0%\/100k，第 2 次请求$/)
+      assertReadingPill(trigger, '12.0%/100k', '', /^上下文 12\.0%\/100k，第 2 次请求$/)
       await actClick(trigger)
       assert.equal(ctx.actionCalls[0]?.actionId, 'history')
 
@@ -284,7 +278,7 @@ describe('context-receipt-client-interactions', () => {
     const ctx = makeCtx({ locale: 'en', onHistory: async () => ({ conversationId: 10, receipts: receiptsForHistory, totalStored: receiptsForHistory.length }) })
 
     await withReceiptPill({ hostPort: harness.hostPort, ctx, conversation: makeConv(10, { tokens: 1_260, contextWindow: 100_000 }) }, async ({ pill }) => {
-      assertQuietPill(pill()!, /^Context 1\.3%\/100k, request #2$/)
+      assertReadingPill(pill()!, '1.3%/100k', '', /^Context 1\.3%\/100k, request #2$/)
       await actClick(pill()!)
       const popover = mustQuery(document.body, '.context-receipt-popover')
       assert.equal(/Cache hit/.test(popover.textContent ?? ''), false)

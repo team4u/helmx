@@ -215,13 +215,6 @@ export function resolveAcpContextOccupancy(
   return null
 }
 
-/**
- * Quiet Surface trigger rule: ordinary reported occupancy collapses to an icon-only entry (reading kept in
- * `aria-label` / `title` and the popover); capacity tones and a missing Hub MCP URL keep the textual hint.
- */
-export const isQuietAcpContextPill = (display: AcpContextPillDisplay): boolean =>
-  display.tone === 'default' && display.isOccupancy && !display.showMcpWarningDot
-
 export function resolveAcpContextPillDisplay(
   occupancy: AcpContextOccupancyState | null,
   mcpStatus: AcpMcpStatus | undefined,

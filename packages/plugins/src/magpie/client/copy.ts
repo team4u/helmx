@@ -56,9 +56,6 @@ export function magpieRelativeAgeLabel(timestampMs: number | undefined, nowMs: n
   return zh ? `${days}天前` : `${days}d ago`
 }
 
-export const magpieQuietQuotaTitle = (summaryText: string, locale: HelmxLocale): string =>
-  locale === 'zh-CN' ? `配额 ${summaryText}，点击查看详情` : `Quota ${summaryText} — click for details`
-
 /** Accessible name for a trigger whose gateway / poll failed while cached readings for the same gateway are still shown. */
 export const magpieQuotaStaleTitle = (summaryText: string, error: string, locale: HelmxLocale): string => {
   const reading = summaryText !== '' ? summaryText : locale === 'zh-CN' ? '暂无配额窗口读数' : 'no quota window reading'

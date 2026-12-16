@@ -36,19 +36,16 @@ const withSettings = <T,>(ctx: PluginClientContextType, fn: (host: HTMLElement) 
 const withComposerQuota = <T,>(ctx: PluginClientContextType, props: ComposerStatusSlotProps, fn: (host: HTMLElement) => Promise<T> | T) =>
   withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, e(MagpieComposerQuotaStatus, props)), async ({ host }) => { await act(async () => {}); return fn(host) })
 
-/** Quiet Surface: an ordinary quota collapses to an icon-only entry whose accessible name / tooltip carries the reading. */
-const assertQuietQuotaTrigger = (host: HTMLElement, expectedAria: string): HTMLButtonElement => {
-  const trigger = mustQuery<HTMLButtonElement>(host, 'button.magpie-quota-trigger[data-magpie-quota-quiet="true"]')
-  assert.equal(trigger.textContent, '')
-  assert.equal(trigger.getAttribute('aria-label'), expectedAria)
-  assert.equal(trigger.getAttribute('title'), expectedAria)
-  assert.ok(trigger.querySelector('svg') !== null && trigger.querySelector('.magpie-quota-trigger-more') === null)
+/** Ordinary quota: the trigger always shows its window readings as text and carries no attention tone. */
+const assertTextQuotaTrigger = (host: HTMLElement): HTMLButtonElement => {
+  const trigger = mustQuery<HTMLButtonElement>(host, 'button.magpie-quota-trigger')
+  assert.notEqual(trigger.textContent, '')
+  assert.equal(trigger.getAttribute('title'), trigger.getAttribute('aria-label'))
   assert.ok(!trigger.classList.contains('magpie-quota-trigger--warn') && !trigger.classList.contains('magpie-quota-trigger--err'))
   return trigger
 }
 const assertAttentionQuotaTrigger = (host: HTMLElement, tone: 'warn' | 'err'): HTMLButtonElement => {
   const trigger = mustQuery<HTMLButtonElement>(host, `button.magpie-quota-trigger.magpie-quota-trigger--${tone}`)
-  assert.equal(trigger.getAttribute('data-magpie-quota-quiet'), null)
   assert.notEqual(trigger.textContent, '')
   return trigger
 }
@@ -160,7 +157,7 @@ describe('magpie-client-interactions', () => {
     })
   })
 
-  test('showQuotaStatus 开关、非 Magpie 模型隐藏、安静图标入口/多账号 Popover、耗尽提示、待命 tier 解引用与报错', async () => {
+  test('showQuotaStatus 开关、非 Magpie 模型隐藏、单/多账号状态栏与 Popover、待命 tier 解引用与报错', async () => {
     assert.deepEqual([resolveShowQuotaStatus(undefined), resolveShowQuotaStatus({}), resolveShowQuotaStatus({ showQuotaStatus: true }), resolveShowQuotaStatus({ showQuotaStatus: false })], [true, true, true, false])
 
     setBuiltinClientStub({ docs: { status: MULTI_ACCOUNT_DOC }, config: { showQuotaStatus: false, refreshIntervalSec: 5 } })
@@ -172,16 +169,22 @@ describe('magpie-client-interactions', () => {
     const spy = makeSpyCtx('zh-CN')
     await withComposerQuota(spy, { conversation: makeConv('anthropic/claude-sonnet-4-6') }, (host) => assert.ok(host.textContent === '' && spy.actionCalls.length === 0))
 
-    // Quiet Surface: ordinary quotas (every window >= 20%) collapse to an icon-only entry; MCP/image side windows stay filtered out.
+    // Ordinary quotas always show their window readings as text; MCP/image side windows stay filtered out.
     await withComposerQuota(spy, { conversation: makeConv('magpie/auto/glm-5.3') }, (host) => {
-      assertQuietQuotaTrigger(host, '配额 5h 99%，点击查看详情')
+      const trigger = assertTextQuotaTrigger(host)
+      const t = trigger.textContent ?? ''
+      assert.ok(/5h/.test(t) && /99%/.test(t) && /\(4h\)/.test(t) && !/MCP|zhipu/.test(t) && !trigger.querySelector('.magpie-quota-trigger-more'))
       assert.equal(spy.actionCalls.length, 0)
     })
-    await withComposerQuota(spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, (host) =>
-      assertQuietQuotaTrigger(host, '配额 5h 88%，点击查看详情'))
+    await withComposerQuota(spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, (host) => {
+      const t = assertTextQuotaTrigger(host).textContent ?? ''
+      assert.ok(/5h/.test(t) && /88%/.test(t) && !/Image/.test(t))
+    })
 
     await withComposerQuota(spy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, async (host) => {
-      const trigger = assertQuietQuotaTrigger(host, '配额 5h 96% · 7d 99% · +1，点击查看详情')
+      const trigger = assertTextQuotaTrigger(host)
+      const tt = trigger.textContent ?? ''
+      assert.ok(/5h.*96%.*\(2h\)/.test(tt) && /7d.*99%/.test(tt) && /\+1/.test(tt) && !/Claude|ites|zhipu|codex/.test(tt))
 
       await actClick(trigger)
       const popover = mustQuery(document.body, '.magpie-quota-popover')
@@ -202,11 +205,15 @@ describe('magpie-client-interactions', () => {
       hostModels: { models: [], modelTiers: [{ id: 'architect', model: 'magpie/auto/gemini-4-carbon', available: true, thinkingLevels: ['high'] }] },
     })
     const enSpy = makeSpyCtx('en')
-    await withComposerQuota(enSpy, { effectiveModel: 'tier/architect', profileId: 'assistant' }, (host) =>
-      assertQuietQuotaTrigger(host, 'Quota 5h 96% · 7d 99% · +1 — click for details'))
-    // Unbounded credit balances without a percentage stay quiet as well; the balance reading is on the accessible name.
-    await withComposerQuota(enSpy, { conversation: makeConv('magpie/workbuddy/wb-1') }, (host) =>
-      assertQuietQuotaTrigger(host, 'Quota Credits 0 / 6900 · Extra ∞ — click for details'))
+    await withComposerQuota(enSpy, { effectiveModel: 'tier/architect', profileId: 'assistant' }, (host) => {
+      const t = assertTextQuotaTrigger(host).textContent ?? ''
+      assert.ok(/5h.*96%/.test(t) && /\+1/.test(t))
+    })
+    // Unbounded credit balances without a percentage show their balance reading as text.
+    await withComposerQuota(enSpy, { conversation: makeConv('magpie/workbuddy/wb-1') }, (host) => {
+      const t = assertTextQuotaTrigger(host).textContent ?? ''
+      assert.ok(/0 \/ 6900/.test(t) && /∞/.test(t))
+    })
     await withComposerQuota(enSpy, { conversation: makeConv('magpie/ai-studio/gemini-flash') }, async (host) => {
       const trigger = assertAttentionQuotaTrigger(host, 'warn')
       assert.match(trigger.textContent ?? '', /Quota n\/a/)
@@ -224,7 +231,7 @@ describe('magpie-client-interactions', () => {
     })
     await withComposerQuota(enSpy, { conversation: makeConv('magpie/auto/gemini-4-carbon') }, async (host) => {
       const trigger = assertAttentionQuotaTrigger(host, 'warn')
-      assert.ok(trigger.getAttribute('data-magpie-quota-stale') === 'true' && trigger.getAttribute('data-magpie-quota-quiet') === null)
+      assert.ok(trigger.getAttribute('data-magpie-quota-stale') === 'true')
       assert.match(trigger.textContent ?? '', /5h\s*96%/)
       assert.ok(trigger.querySelector('[data-magpie-quota-stale-dot="true"] .helmx-status-light-blocked') !== null)
       assert.equal(trigger.getAttribute('aria-label'), 'Quota readings may be stale: 5h 96% · 7d 99% · +1 (last error: connect ECONNREFUSED 127.0.0.1:3425) — click for details')
@@ -272,15 +279,18 @@ describe('magpie-client-interactions', () => {
     const spy = makeSpyCtx('zh-CN')
     await withComposerQuota(spy, { conversation: makeConv('magpie/auto/gpt-6.2-sol') }, async (host) => {
       assert.deepEqual([shouldShowInlineWindowLabel('Subscription'), shouldShowInlineWindowLabel('Quota'), shouldShowInlineWindowLabel('5h'), shouldShowInlineWindowLabel('Credits')], [false, false, true, true])
-      const trigger = assertQuietQuotaTrigger(host, '配额 Subscription 78% · +1，点击查看详情')
+      const trigger = assertTextQuotaTrigger(host)
+      assert.ok(!/Subscription/.test(trigger.textContent ?? '') && /78%.*\(2h\)/.test(trigger.textContent ?? '') && /\+1/.test(trigger.textContent ?? ''))
       await actClick(trigger)
       const pop = mustQuery(document.body, '.magpie-quota-popover')
       assert.match(pop.textContent ?? '', /Subscription/)
       assert.deepEqual([...pop.querySelectorAll('.magpie-quota-account-name')].map((el) => el.textContent), ['fjay', 'blue'])
     })
-    await withComposerQuota(spy, { conversation: makeConv('magpie/auto/gemini-4-neon') }, (host) =>
+    await withComposerQuota(spy, { conversation: makeConv('magpie/auto/gemini-4-neon') }, (host) => {
       // The exhausted account yields to the healthy one but stays counted (+1); its zeros remain visible in the popover.
-      assertQuietQuotaTrigger(host, '配额 5h 100% · 7d 100% · +1，点击查看详情'))
+      const t = assertTextQuotaTrigger(host).textContent ?? ''
+      assert.ok(/5h.*100%/.test(t) && /7d.*100%/.test(t) && /\+1/.test(t))
+    })
 
     const wbSummary = selectModelQuotas(resolveEffectiveMagpieModel('magpie/workbuddy/wb-1')!, parseStatus({
       ...MULTI_ACCOUNT_DOC,
@@ -344,15 +354,17 @@ describe('magpie-client-interactions', () => {
     assert.equal(wbAcc.exhausted, false)
     assert.deepEqual([inlineSummaryWindows(wbAcc).visible.map((w) => w.label), inlineSummaryWindows(wbAcc).hiddenCount], [['Total credits', 'Extra credits'], 1])
 
-    // Near-limit windows (<20% warn / <5% err) keep the textual two-window summary with reset countdown and the account count.
+    // Three windows: the trigger summarizes the two inline windows plus the account count; the third stays in the popover.
     setBuiltinClientStub({ docs: { status: threeWinDoc }, config: { refreshIntervalSec: 0 } })
     await withComposerQuota(spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, async (host) => {
-      const trigger = assertQuietQuotaTrigger(host, '配额 5h 88% · 7d 92% · 30d 96%，点击查看详情')
+      const trigger = assertTextQuotaTrigger(host)
+      assert.ok(/5h\s*88%/.test(trigger.textContent ?? '') && /7d\s*92%/.test(trigger.textContent ?? '') && !/30d/.test(trigger.textContent ?? '') && /\+1/.test(trigger.textContent ?? ''))
       await actClick(trigger)
       assert.match(document.body.querySelector('.magpie-quota-popover')?.textContent ?? '', /30d/)
     })
     setBuiltinClientStub({ docs: { status: { ...threeWinDoc, quotas: threeWinDoc.quotas.map((q, i) => (i === 0 ? { ...q, remainingPercent: 16 } : q)) } }, config: { refreshIntervalSec: 0 } })
     await withComposerQuota(spy, { conversation: makeConv('magpie/codex/gpt-5.2') }, (host) => {
+      // Near-limit windows (<20% warn / <5% err) add the attention tone; reset countdown and account count stay visible.
       const trigger = assertAttentionQuotaTrigger(host, 'warn')
       const text = trigger.textContent ?? ''
       assert.ok(/5h\s*16%/.test(text) && /\(1h\)/.test(text) && /7d\s*92%/.test(text) && !/30d/.test(text) && /\+1/.test(text))

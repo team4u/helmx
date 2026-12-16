@@ -1,7 +1,5 @@
 /**
  * builtin:context-receipt unified composer context status pill and 3-layer details popover (`COMPOSER_STATUS_SLOT`).
- * Quiet Surface: ordinary occupancy renders an icon-only entry (reading on hover / in the popover); capacity tones,
- * compaction and receipt anomalies keep the textual reading.
  * Fast Refresh compliant: exports ONLY the PascalCase `ContextReceiptPill` component.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -19,7 +17,7 @@ import {
 } from './copy.js'
 import {
   RECEIPT_DOC_NAME, computeBucketShares, errorTextOf, formatCacheHitPercent, formatChars, formatCompactTokens,
-  formatSignedTokenDelta, hasObservedCacheActivity, isQuietContextPill, parseReceiptHistoryResult, parseReceiptSessionDoc,
+  formatSignedTokenDelta, hasObservedCacheActivity, parseReceiptHistoryResult, parseReceiptSessionDoc,
   resolveContextUsageDisplay, shortHash, sortSectionsForDisplay,
 } from './models.js'
 import './styles.css'
@@ -116,8 +114,6 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
   const pillFailed = latest !== null && latest.outcome !== 'pending' && latest.outcome !== 'ok'
   const pillHasIssue = !usageDisplay.isCompacting && latest !== null && (latest.prefixChanged || latest.warnCount > 0 || pillFailed)
   const pillToneClass = usageDisplay.tone === 'high' ? ' helmx-toolbar-pill--err' : usageDisplay.tone === 'warn' ? ' helmx-toolbar-pill--warn' : ''
-  // Quiet Surface: ordinary occupancy collapses to an icon-only entry; the reading stays in `aria-label` / `title` and the popover.
-  const quiet = isQuietContextPill(usageDisplay, pillHasIssue)
   const hasObservedCache = hasObservedCacheActivity(mergedReceipts)
 
   const triggerAria = t(contextPillAriaLabel({
@@ -163,9 +159,8 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
           aria-label={triggerAria}
           title={triggerAria}
           {...(latest ? { 'data-receipt-seq': latest.seq } : {})}
-          data-context-receipt-quiet={quiet ? 'true' : undefined}
         >
-          {quiet ? <HelmxIcon name="layers" size={11} /> : <span className="truncate mono tabular-nums">{usageDisplay.text}</span>}
+          <span className="truncate mono tabular-nums">{usageDisplay.text}</span>
           {pillHasIssue ? <span data-context-receipt-dot="true"><StatusLight tone={pillFailed ? 'failed' : 'blocked'} size="sm" decorative /></span> : null}
         </button>
       </PopoverTrigger>

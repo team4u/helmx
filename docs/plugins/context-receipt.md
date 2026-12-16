@@ -1,6 +1,6 @@
 # 上下文回执（`builtin:context-receipt`）
 
-`builtin:context-receipt` 统一承接输入区上下文水位展示（如 `9.1%/200k`、`?/200k`、`精简中…`）与每次模型请求的「上下文结构、实测缓存命中与 Prompt Cache 稳定性回执」。在聊天输入区状态行最左侧渲染单一胶囊：普通占用时只留一个安静的图标入口（悬停可见读数、点击打开三层详情浮层），接近上限（`>70%` / `>90%`）、精简中或回执异常时才以文字读数与色调可靠提示；详情浮层同时提供当前窗口水位、本轮实测输入/缓存命中率、四桶占比进度条，以及精简可折叠的前缀漂移与分段明细。
+`builtin:context-receipt` 统一承接输入区上下文水位展示（如 `9.1%/200k`、`?/200k`、`精简中…`）与每次模型请求的「上下文结构、实测缓存命中与 Prompt Cache 稳定性回执」。输入区状态行最左侧的胶囊直接显示读数，点击可查看当前窗口水位、本轮实测输入和缓存命中率、四桶占比，以及可折叠的前缀漂移与分段明细。
 
 ## 为什么好用 / 适用场景
 
@@ -46,8 +46,7 @@ flowchart LR
 
 - **扩展插槽**：向 `COMPOSER_STATUS_SLOT` 注册 `ContextReceiptPill`（`order: 5`，配合 CSS `order: -2` 稳居 `.composer-status-row` 最左侧；新建待命态及既无 `contextUsage` 又无回执 `receipt` 时返回 `null` 自动隐藏）。
 - **状态语法与解耦配色**：统一复用 `22px` `.helmx-toolbar-pill` 触发器：
-  - **普通占用安静按需可见**：容量 `<=70%`、未精简且回执无漂移 / 告警 / 失败时，胶囊收敛为纯图标入口（`layers`，`data-context-receipt-quiet="true"`），读数完整保留在 `aria-label` 与 `title` 悬停提示中，点击仍打开同一详情浮层（`isQuietContextPill`）。
-  - **外显读数（需要时才出现文字）**：`>70%` / `>90%` 容量告警、`精简中…`/`Compacting…`，以及回执漂移 / 告警 / 失败时直接采用内核 `conversation.contextUsage`（`75.1%/100k`、`?/200k`、`12k`）；新会话首轮请求尚未结算正 `tokens` 但已有 `receipt` 时兜底显示估算水位（`~4.2%/200k` 或 `~8.4k`）。
+  - **文字读数**。胶囊直接显示占用百分比和窗口大小（`9.1%/200k`）、已用 Token 数（`12k`）、精简状态（`精简中…`）或未知占用（`?/200k`）。首轮请求尚未结算用量且已有估算回执时，显示 `~4.2%/200k` 或 `~8.4k`。
   - **容量色独占胶囊**：`<=70%` 中性、`>70%` `.helmx-toolbar-pill--warn`、`>90%` `.helmx-toolbar-pill--err`。
   - **漂移/告警指示点**：同基线前缀漂移（`prefixChanged: true`）、存在告警分段（`warnCount > 0`）或请求处于失败态（`error`/`aborted`/`deferred`）时在胶囊右侧亮起一颗 `5px` 黄色指示点（不抢占容量阈值色；`compacting: true` 时抑制旧圆点），并将原因同步拼入 `aria-label` 与 `title`。
 - **三层详情浮层**：点击胶囊弹出 Radix `Popover`：
