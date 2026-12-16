@@ -231,7 +231,9 @@ describe('read editable: true on the local node (real filesystem)', () => {
   const calls: string[] = []
   let fabric: ExecutionTargetPort
   beforeAll(async () => {
-    rootDir = await makeTempDir('helmx-read-editable-')
+    // The product canonicalizes with the native fs/promises realpath, which on Windows expands 8.3 short names
+    // (e.g. the `RUNNER~1` temp dir on CI runners) while the JS `realpathSync` does not; expected paths must match it.
+    rootDir = realpathSync.native(await makeTempDir('helmx-read-editable-'))
     fabric = spyFabric(createEnvFabric({}).execution, calls)
   })
   afterAll(async () => { await cleanupDir(rootDir) })
@@ -248,7 +250,7 @@ describe('read editable: true on the local node (real filesystem)', () => {
     const tool = createReadTool(await deps())
     const res = await tool.execute({ path: 'crlf-bom.ts', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
     assert.equal(res.isError, undefined)
-    const revision = fileRevision('local', realpathSync(file), raw)
+    const revision = fileRevision('local', realpathSync.native(file), raw)
     assert.equal(textOf(res), `Revision: ${revision}\n1 | const a = 1\n2 | const b = 2`)
     assert.deepEqual(res.structuredOutput, { path: file, nodeId: 'local', revision, content: 'const a = 1\nconst b = 2' })
     assert.deepEqual(res.details, { path: file, nodeId: 'local' })
@@ -262,9 +264,9 @@ describe('read editable: true on the local node (real filesystem)', () => {
     assert.equal(snapshot.text, raw)
     assert.equal(fileRevision('local', await env.canonicalPath(file, BACKGROUND_CONTEXT).then((r) => (r.ok ? r.value : '')), snapshot.text), revision)
     const editEnv = createWritableFileEnv(env)
-    assert.equal(fileRevision('local', realpathSync(file), (await editEnv.readFileSnapshot(realpathSync(file), BACKGROUND_CONTEXT)).text), revision)
+    assert.equal(fileRevision('local', realpathSync.native(file), (await editEnv.readFileSnapshot(realpathSync.native(file), BACKGROUND_CONTEXT)).text), revision)
     // BOM and line endings are part of the revision: LF / no-BOM twins of the same text differ.
-    assert.notEqual(fileRevision('local', realpathSync(file), 'const a = 1\nconst b = 2\n'), revision)
+    assert.notEqual(fileRevision('local', realpathSync.native(file), 'const a = 1\nconst b = 2\n'), revision)
 
     calls.length = 0
     const paginated = await tool.execute({ path: 'crlf-bom.ts', editable: true, offset: 2 }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
@@ -297,7 +299,7 @@ describe('read editable: true on the local node (real filesystem)', () => {
     symlinkSync(real, join(rootDir, 'link.txt'))
     const tool = createReadTool(await deps())
     const res = await tool.execute({ path: 'link.txt', editable: true }, makeMockToolApi(rootDir), BACKGROUND_CONTEXT)
-    const revision = fileRevision('local', realpathSync(real), 'via link\n')
+    const revision = fileRevision('local', realpathSync.native(real), 'via link\n')
     assert.equal(textOf(res), `Revision: ${revision}\n1 | via link`)
     assert.equal((res.structuredOutput as { path: string }).path, join(rootDir, 'link.txt'))
     assert.notEqual(revision, fileRevision('local', join(rootDir, 'link.txt'), 'via link\n'))
