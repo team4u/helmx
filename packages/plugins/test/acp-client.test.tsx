@@ -32,7 +32,6 @@ import { registerTerminalCssStub } from './helpers/terminal-test-harness.js'
 registerTerminalCssStub()
 
 const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
-const { AcpSettingsPanel } = await import('../src/acp/client/settings.tsx')
 const { AcpComposerStatus } = await import('../src/acp/client/composer-status.tsx')
 const { AcpProviderDetailSection } = await import('../src/acp/client/provider-detail-section.tsx')
 const {
@@ -42,6 +41,7 @@ const {
   parseAcpRuntimeDoc,
   parseAcpTurnTrace,
   parseAcpTurnsDoc,
+  isQuietAcpContextPill,
   resolveAcpContextOccupancy,
   resolveAcpContextPillDisplay,
   resolveEffectiveAcpModel,
@@ -206,12 +206,12 @@ describe('builtin:acp Web UI & bundle checks', () => {
     }
     const built = await buildPluginClientBundleDir({
       pluginId: ACP_PLUGIN_ID, clientRoot: ACP_CLIENT_DIR, outDir: useTempDir(t, 'acp-client-bundle-'),
-      modules: ['screen.tsx', 'settings.tsx', 'composer-status.tsx', 'provider-detail-section.tsx'],
+      modules: ['screen.tsx', 'composer-status.tsx', 'provider-detail-section.tsx'],
     })
-    assert.equal(Object.keys(built.manifest.modules).length, 4)
+    assert.equal(Object.keys(built.manifest.modules).length, 3)
   })
 
-  test('renders roster, opens edit drawer, probes models, toggles whitelist, saves without echoing secrets, and renders AcpSettingsPanel', async () => {
+  test('renders roster, opens edit drawer, probes models, toggles whitelist, saves without echoing secrets (no summary settings panel)', async () => {
     const harness = createAcpUiHarness({
       docs: makeAcpDocs([makeAcpAgent({ defaultNodeId: 'gpu-1', defaultCwd: '/srv/remote-repo', secretEnvKeys: ['API_TOKEN'], selectedModels: [{ id: 'gemini-3-pro', supportedThinkingValues: ['low', 'high'] }], defaultModelId: 'gemini-3-pro' })], { agy: { active: 0, idle: 2 } }),
       onAction: async (actionId) => {
@@ -249,16 +249,8 @@ describe('builtin:acp Web UI & bundle checks', () => {
       if (emptyBuilt.ok) assert.equal(emptyBuilt.payload['defaultCwd'], undefined)
     })
 
-    // AcpSettingsPanel metrics & navigation
-    const settingsHarness = createAcpUiHarness({
-      docs: makeAcpDocs([makeAcpAgent({ name: 'Antigravity', defaultNodeId: 'gpu-1', defaultCwd: '/srv/remote-repo', selectedModels: [{ id: 'gemini-3-pro' }] })], { agy: { active: 1, idle: 3 } }),
-    })
-    await withMountedUi(React.createElement(AcpSettingsPanel), settingsHarness, async (container) => {
-      const text = container.textContent ?? ''
-      assert.ok(text.includes('ACP Agents') && text.includes('Manage ACP Agents'))
-      await actClick(btnByText(container, 'Manage ACP Agents'))
-      assert.deepEqual(settingsHarness.openScreenCalls, ['screen:builtin:acp/acp'])
-    })
+    // The former AcpSettingsPanel (counts + "Manage ACP Agents") duplicated the drawer's own "Open view" target and is gone.
+    assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'settings.tsx')), false)
   })
 
   test('quick presets: EmptyState shortcuts, drawer prefill preserves node/cwd and skips blank secret keys', async () => {
@@ -329,12 +321,13 @@ describe('builtin:acp Web UI & bundle checks', () => {
       )
     }
 
-    // Quiet Surface tones
+    // Quiet Surface: ordinary occupancy is an icon-only entry carrying the reading on its accessible name; capacity tones keep text.
+    assert.deepEqual([isQuietAcpContextPill(resolveAcpContextPillDisplay({ used: 23_000, size: 1_000_000 }, 'mounted', 'MCP 未连通')!), isQuietAcpContextPill(resolveAcpContextPillDisplay({ used: 750_000, size: 1_000_000 }, 'mounted', 'MCP 未连通')!), isQuietAcpContextPill(resolveAcpContextPillDisplay({ used: 0, size: 1_000_000 }, 'mounted', 'MCP 未连通')!), isQuietAcpContextPill(resolveAcpContextPillDisplay({ used: 23_000, size: 1_000_000 }, 'hub_url_missing', 'MCP 未连通')!), isQuietAcpContextPill(resolveAcpContextPillDisplay(null, 'hub_url_missing', 'MCP 未连通')!)], [true, false, true, false, false])
     for (const tc of [
-      { contextUsed: 23_000, contextSize: 1_000_000, expectedText: '2.3%/1M' },
+      { contextUsed: 23_000, contextSize: 1_000_000, expectedText: '2.3%/1M', quiet: true },
       { contextUsed: 750_000, contextSize: 1_000_000, expectedText: '75.0%/1M', expectedClass: 'helmx-toolbar-pill--warn' },
       { contextUsed: 950_000, contextSize: 1_000_000, expectedText: '95.0%/1M', expectedClass: 'helmx-toolbar-pill--err' },
-      { contextUsed: 24_500, expectedText: '24.5k' },
+      { contextUsed: 24_500, expectedText: '24.5k', quiet: true },
     ]) {
       await withMountedUi(
         React.createElement(AcpComposerStatus, { conversation: { id: 10, model: 'tier/coding' } as never, effectiveModel: 'tier/coding', inlinePopover: true }),
@@ -344,8 +337,18 @@ describe('builtin:acp Web UI & bundle checks', () => {
           assert.ok(trigger !== null && trigger.classList.contains('helmx-toolbar-pill'))
           if (tc.expectedClass) assert.ok(trigger.classList.contains(tc.expectedClass))
           else assert.equal(trigger.classList.contains('helmx-toolbar-pill--warn') || trigger.classList.contains('helmx-toolbar-pill--err'), false)
-          assert.equal(trigger.textContent?.trim(), tc.expectedText)
-          assert.ok(trigger.querySelector('svg') === null && trigger.querySelector('[data-acp-mcp-warn-dot]') === null)
+          assert.equal(trigger.getAttribute('data-acp-context-quiet'), tc.quiet ? 'true' : null)
+          assert.equal(trigger.textContent?.trim(), tc.quiet ? '' : tc.expectedText)
+          assert.equal(trigger.querySelector('svg') !== null, tc.quiet === true)
+          assert.ok((trigger.getAttribute('aria-label') ?? '').startsWith(`ACP 上下文 ${tc.expectedText} · Codex · 热保活`))
+          assert.equal(trigger.getAttribute('title'), trigger.getAttribute('aria-label'))
+          assert.ok(trigger.querySelector('[data-acp-mcp-warn-dot]') === null)
+          if (tc.quiet) {
+            // The icon entry still opens the full occupancy / usage / runtime details on demand.
+            act(() => trigger.click())
+            const detail = c.querySelector('.acp-context-window-value')?.textContent ?? ''
+            assert.ok(detail === (tc.contextSize !== undefined ? `23k / 1M (2.3%)` : '24.5k'), detail)
+          }
         },
       )
     }

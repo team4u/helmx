@@ -1,4 +1,4 @@
-/** builtin:token-speed composer status badge (Fast Refresh compliant). */
+/** builtin:token-speed composer status badge: live-only, `null` after the turn settles (Fast Refresh compliant). */
 import type { ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import { usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'

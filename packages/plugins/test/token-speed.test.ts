@@ -85,13 +85,11 @@ test('SlidingWindow、estimateTokensOf、状态机全景与展示/事件守卫',
 
   // Label formatting & event guard
   const base = { outputTokens: 500, decodeMs: 4_000, source: 'mixed', windowMs: 1000 }
-  assert.deepEqual([tokenSpeedLabelOf({ ...base, phase: 'tools' }), tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 0 }), tokenSpeedLabelOf({ ...base, phase: 'settled', tps: Number.NaN }), tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 0.3 })?.text], [null, null, null, '1 t/s'])
+  // Settled readings never return to the status row (live-only badge); invalid live rates stay hidden.
+  assert.deepEqual([tokenSpeedLabelOf({ ...base, phase: 'tools' }), tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 0 }), tokenSpeedLabelOf({ ...base, phase: 'settled', tps: 125 }), tokenSpeedLabelOf({ ...base, phase: 'settled', basis: 'end_to_end', tps: 50 }, 'zh-CN'), tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 0.3 })?.text], [null, null, null, null, '1 t/s'])
   const live = tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 52.35, ttftMs: 180 })!
   assert.ok(live.text === '52 t/s' && /Live decode 52 tok\/s.*1\.0s sliding-window rate.*CJK-aware char estimate.*TTFT 180ms\)$/.test(live.title) && !/first observed by the plugin|throttled-frame approximation/.test(live.title))
   assert.match(tokenSpeedLabelOf({ ...base, phase: 'tools', tps: 52.35, ttftMs: 180 })!.title, /Timer paused during tools · latest decode 52 tok\/s/)
-  assert.match(tokenSpeedLabelOf({ ...base, phase: 'settled', tps: 125 })!.title, /Last turn decode 125 tok\/s \(settled total 500 tok, net decode time 4\.0s/)
-  assert.match(tokenSpeedLabelOf({ ...base, phase: 'settled', basis: 'end_to_end', tps: 50 }, 'en')!.title, /buffered single-chunk response: 500 tok over 4\.0s end-to-end incl\. request latency/)
-  assert.match(tokenSpeedLabelOf({ ...base, phase: 'settled', basis: 'end_to_end', tps: 50, ttftMs: 500 }, 'zh-CN')!.title, /整包响应：500 tok \/ 端到端 4\.0s，含请求等待.*首字延迟 500ms/)
   assert.match(tokenSpeedLabelOf({ ...base, phase: 'decoding', source: 'provider', tps: 52.35 }, 'zh-CN')!.title, /实时解码 52 tok\/s（1\.0s 滑动窗口速率，口径 供应商 usage；不含首字延迟与工具执行；已生成 500 tok \/ 解码 4\.0s）$/)
 
   for (const bad of [null, { type: 'conversation.live' }, { type: 'conversation.stream', kind: 'request_start', conversationId: 0, taskId: 1, attempt: 1, at: 1 }, { type: 'conversation.stream', kind: 'request_start', conversationId: 1, taskId: 1, attempt: 1, at: -1 }, { type: 'conversation.stream', kind: 'block_start', conversationId: 1, taskId: 1, attempt: 1, blockType: 'text', cjkChars: 1, at: 1 }, { type: 'conversation.stream', kind: 'delta', conversationId: 1, taskId: 1, attempt: 1, blockType: 'text', chars: 2, cjkChars: 3, at: 1 }, { type: 'conversation.stream', kind: 'block_end', conversationId: 1, taskId: 1, attempt: 1, blockType: 'thinking', usageOutput: 0, at: 1 }, { type: 'conversation.stream', kind: 'response_end', conversationId: 1, taskId: 1, attempt: 1, stopReason: '', at: 1 }]) {

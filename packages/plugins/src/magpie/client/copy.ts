@@ -56,5 +56,8 @@ export function magpieRelativeAgeLabel(timestampMs: number | undefined, nowMs: n
   return zh ? `${days}天前` : `${days}d ago`
 }
 
+export const magpieQuietQuotaTitle = (summaryText: string, locale: HelmxLocale): string =>
+  locale === 'zh-CN' ? `配额 ${summaryText}，点击查看详情` : `Quota ${summaryText} — click for details`
+
 export const magpieMoreAccountsTitle = (totalAccounts: number, locale: HelmxLocale): string =>
   locale === 'zh-CN' ? `共 ${totalAccounts} 个相关账号，点击查看列表` : `${totalAccounts} related accounts, click to view list`

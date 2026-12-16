@@ -83,14 +83,6 @@ export const ACP_CONFIRM_DELETE_DESC = loc(
   'This removes the agent configuration, parks warm idle processes, and deletes its stored secret environment variables.',
   '将删除代理配置、关闭热保活空闲进程，并清除该代理已存储的敏感环境变量。',
 )
-export const ACP_KV_CONFIGURED = loc('Configured Agents', '已配置代理')
-export const ACP_KV_ENABLED = loc('Enabled Agents', '已启用代理')
-export const ACP_KV_ACTIVE = loc('Active Executions', '在途执行')
-export const ACP_KV_IDLE = loc('Warm Idle Processes', '热保活空闲进程')
-export const ACP_SETTINGS_NOTE = loc(
-  'External ACP coding agents are opt-in and inject zero prompt tokens when disabled or unconfigured.',
-  '外部 ACP 编码代理采用显式启用模式，未配置或全部停用时零进程、零提示词开销。',
-)
 export const ACP_OPEN_MANAGER = loc('Manage ACP Agents', '管理 ACP 代理')
 export const ACP_PROVIDER_DRAWER_TITLE = loc('External ACP Agents', '外部 ACP 代理')
 export const ACP_PROVIDER_DRAWER_EMPTY = loc(

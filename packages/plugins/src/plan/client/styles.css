@@ -6,7 +6,6 @@
   .plan-toolbar-btn:hover:not(:disabled) .plan-toolbar-btn-close { opacity: 1; }
 }
 
-.plan-tray-bar-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .plan-tray-preview { margin-top: var(--space-2); padding: 8px 10px; max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); }
 .plan-tray-preview.msg-ai-body { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .plan-tray-preview.msg-ai-body :is(h1, h2, h3, h4) { margin: 10px 0 4px; }

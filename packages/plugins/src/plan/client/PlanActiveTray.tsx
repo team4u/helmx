@@ -1,13 +1,15 @@
 /**
  * Composer-dock plan tray (`COMPOSER_DOCK_SLOT`) for builtin:plan.
  * Returns null (0px height) in normal mode and on non-eligible conversations.
+ * Single quiet line (mode · draft title · open plan) plus an on-demand markdown preview: the enabled-mode
+ * indicator and exit live in the composer toolbar pill, so the tray carries no second exit or duplicated row.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
-import { Badge, Button, DockTray, DockTrayRow, formatCompactTimestamp } from '@helmx/ui'
-import { MarkdownView, usePluginAction, usePluginContext } from '@helmx/plugin-client'
-import { PLAN_COPY, planDraftTrayMeta, planVersionLabel } from './copy.ts'
+import { Button, DockTray } from '@helmx/ui'
+import { MarkdownView, usePluginContext } from '@helmx/plugin-client'
+import { PLAN_COPY } from './copy.ts'
 import { isPlanEligibleConversation } from './models.ts'
 import { PLAN_PANEL_ID } from './types.ts'
 import { usePlanSessionView } from './use-plan-toggle.ts'
@@ -16,8 +18,7 @@ const DESKTOP_AUTO_OPEN_MIN_WIDTH = 900
 
 function PlanActiveTrayInner({ conversationId }: { conversationId: number }): ReactNode {
   const ctx = usePluginContext()
-  const { locale, t, docState, docView, effectiveView, captureBaseDoc, applyViewOverride, formatActionError } =
-    usePlanSessionView(conversationId)
+  const { t, docState, docView, effectiveView } = usePlanSessionView(conversationId)
 
   const [expanded, setExpanded] = useState(false)
   const prevConversationIdRef = useRef(conversationId)
@@ -26,8 +27,6 @@ function PlanActiveTrayInner({ conversationId }: { conversationId: number }): Re
     prevConversationIdRef.current = conversationId
     setExpanded(false)
   }, [conversationId])
-
-  const exitAction = usePluginAction({ notifyError: true, formatError: formatActionError(PLAN_COPY.actionExit) })
 
   const settledApprovalRef = useRef<{ conversationId: number; awaitingApproval: boolean } | null>(null)
   useEffect(() => {
@@ -49,49 +48,20 @@ function PlanActiveTrayInner({ conversationId }: { conversationId: number }): Re
   const statusTone = awaitingApproval ? 'blocked' : 'working'
   const statusText = t(awaitingApproval ? PLAN_COPY.trayAwaitingStatus : PLAN_COPY.trayPlanningStatus)
   const draftTitle = draft?.title ?? t(PLAN_COPY.trayNoDraftHint)
-  const updatedText = draft && draft.updatedAt > 0 ? formatCompactTimestamp(draft.updatedAt) : undefined
-  const rowMeta = planDraftTrayMeta(draft !== undefined, awaitingApproval, updatedText, locale)
   const toggleVerb = t(expanded ? PLAN_COPY.trayCollapse : PLAN_COPY.trayExpand)
-
-  const handleExit = (): void => {
-    const baseDoc = captureBaseDoc()
-    void exitAction.run('set_mode', { conversationId, mode: 'normal' }, { conversationId, onSuccess: (raw) => applyViewOverride(baseDoc, raw) })
-  }
-
-  const versionBadge = draft ? (
-    <Badge tone={awaitingApproval ? 'warn' : 'accent'} className="dock-tray-badge tabular-nums">{planVersionLabel(draft.version)}</Badge>
-  ) : undefined
-
-  const renderExitButton = (extraClass?: string): ReactNode => (
-    <Button
-      variant="ghost" size="xs" icon="x" className={extraClass} pending={exitAction.pending} disabled={exitAction.pending}
-      title={t(PLAN_COPY.trayExitPlanningTitle)} aria-label={t(PLAN_COPY.trayExitPlanning)} onClick={handleExit}
-    >
-      <span className="dock-tray-action-label">{t(PLAN_COPY.trayExitPlanning)}</span>
-    </Button>
-  )
 
   return (
     <DockTray
       classPrefix="plan-tray" warn={awaitingApproval} regionLabel={t(PLAN_COPY.trayRegionAria)} expanded={expanded}
       onToggle={() => setExpanded((v) => !v)} toggleLabel={`${statusText} — ${toggleVerb}`} toggleTitle={toggleVerb}
-      status={statusTone} statusLabel={statusText} badge={versionBadge} count={statusText}
+      status={statusTone} statusLabel={statusText} count={statusText}
       frontline={<span className="dock-tray-frontline" title={draftTitle}>{draftTitle}</span>}
       barAction={
-        <div className="plan-tray-bar-actions">
-          <Button variant="ghost" size="xs" icon="file-text" className="dock-tray-workbench dock-tray-workbench-btn" title={t(PLAN_COPY.trayOpenPlan)} aria-label={t(PLAN_COPY.trayOpenPlan)} onClick={() => ctx.openWorkbench(PLAN_PANEL_ID)}>
-            <span className="dock-tray-action-label">{t(PLAN_COPY.trayOpenPlan)}</span>
-          </Button>
-          {renderExitButton('dock-tray-workbench plan-tray-exit-btn')}
-        </div>
+        <Button variant="ghost" size="xs" icon="file-text" className="dock-tray-workbench dock-tray-workbench-btn" title={t(PLAN_COPY.trayOpenPlan)} aria-label={t(PLAN_COPY.trayOpenPlan)} onClick={() => ctx.openWorkbench(PLAN_PANEL_ID)}>
+          <span className="dock-tray-action-label">{t(PLAN_COPY.trayOpenPlan)}</span>
+        </Button>
       }
     >
-      <DockTrayRow
-        classPrefix="plan-tray" status={statusTone} statusLabel={statusText}
-        title={draft?.title ?? t(PLAN_COPY.trayNoDraftTitle)} badge={versionBadge}
-        live={<span className="dock-tray-row-live" title={rowMeta}>{rowMeta}</span>}
-        onOpen={() => ctx.openWorkbench(PLAN_PANEL_ID)} openAriaLabel={t(PLAN_COPY.trayOpenPlan)} actions={renderExitButton()}
-      />
       {draft && draft.markdown.trim() !== '' ? <MarkdownView className="plan-tray-preview selectable" text={draft.markdown} conversationId={conversationId} /> : null}
     </DockTray>
   )

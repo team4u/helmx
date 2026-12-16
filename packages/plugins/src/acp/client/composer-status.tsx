@@ -1,5 +1,7 @@
 /**
- * Quiet Surface ACP context occupancy pill and details popover (`COMPOSER_STATUS_SLOT`).
+ * Quiet Surface ACP context occupancy pill and details popover (`COMPOSER_STATUS_SLOT`): ordinary occupancy
+ * renders an icon-only entry (reading on hover / in the popover); capacity tones and a missing Hub MCP URL
+ * keep the textual hint.
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import './styles.css'
@@ -7,6 +9,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ComposerStatusSlotProps } from '@helmx/protocol/browser'
 import {
   Badge,
+  HelmxIcon,
   IconButton,
   Popover,
   PopoverClose,
@@ -45,6 +48,7 @@ import {
   ACP_TURNS_SESSION_DOC,
   acpProcessStateTone,
   formatAcpContextTokens,
+  isQuietAcpContextPill,
   parseAcpRuntimeDoc,
   parseAcpTurnsDoc,
   resolveAcpContextOccupancy,
@@ -116,6 +120,8 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
   const stateLabel = acpProcessStateLabel(processState, locale)
   const mcpLabel = mcpStatus ? acpMcpStatusLabel(mcpStatus, locale) : undefined
   const pillToneClass = display.tone === 'err' ? ' helmx-toolbar-pill--err' : display.tone === 'warn' ? ' helmx-toolbar-pill--warn' : ''
+  // Quiet Surface: ordinary occupancy collapses to an icon-only entry; the reading stays in `aria-label` / `title` and the popover.
+  const quiet = isQuietAcpContextPill(display)
   const triggerAria = acpContextPillAriaLabel({
     displayText: display.text,
     agentName,
@@ -155,8 +161,9 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
           title={triggerAria}
           data-process-state={processState}
           data-mcp-status={mcpStatus}
+          data-acp-context-quiet={quiet ? 'true' : undefined}
         >
-          <span className={display.isOccupancy ? 'truncate mono tabular-nums' : 'truncate'}>{display.text}</span>
+          {quiet ? <HelmxIcon name="cpu" size={11} /> : <span className={display.isOccupancy ? 'truncate mono tabular-nums' : 'truncate'}>{display.text}</span>}
           {display.showMcpWarningDot ? (
             <span data-acp-mcp-warn-dot="true">
               <StatusLight tone="blocked" size="sm" decorative />

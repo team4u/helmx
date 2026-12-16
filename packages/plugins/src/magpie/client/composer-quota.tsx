@@ -1,5 +1,7 @@
 /**
  * Dedicated composer status-row quota indicator surface for `builtin:magpie` (`COMPOSER_STATUS_SLOT`).
+ * Quiet Surface: ordinary quotas collapse to an icon-only entry (reading on hover / in the popover); near-limit,
+ * exhausted or errored quotas keep their window text and tone.
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import './styles.css'
@@ -11,11 +13,11 @@ import {
 } from '@helmx/plugin-client'
 import { parseStatus, type MagpieStatusView } from './models.ts'
 import {
-  inlineSummaryWindows, resolveEffectiveMagpieModel, resolveRefreshIntervalSec, resolveShowQuotaStatus,
-  selectModelQuotas, shouldShowInlineWindowLabel, type FormattedQuotaWindow, type ModelQuotaAccount,
+  inlineSummaryWindows, isQuietQuotaSummary, quietQuotaSummaryText, resolveEffectiveMagpieModel, resolveRefreshIntervalSec,
+  resolveShowQuotaStatus, selectModelQuotas, shouldShowInlineWindowLabel, type FormattedQuotaWindow, type ModelQuotaAccount,
 } from './quota-model.ts'
 import { noteMagpieManualRefresh, subscribeMagpieAutoRefresh } from './auto-refresh.ts'
-import { MAGPIE_COPY as C, magpieMoreAccountsTitle, magpieRelativeAgeLabel } from './copy.ts'
+import { MAGPIE_COPY as C, magpieMoreAccountsTitle, magpieQuietQuotaTitle, magpieRelativeAgeLabel } from './copy.ts'
 
 function InlineWindowItems({ account }: { account: ModelQuotaAccount }): ReactNode {
   const t = usePluginTranslator()
@@ -136,7 +138,11 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
     ? ' helmx-toolbar-pill--err magpie-quota-trigger--err'
     : summary.triggerTone === 'warn' ? ' helmx-toolbar-pill--warn magpie-quota-trigger--warn' : ''
   const hasMultipleAccounts = summary.extraAccountCount > 0
-  const triggerTitle = hasMultipleAccounts ? magpieMoreAccountsTitle(summary.accounts.length, locale) : t(C.composerQuotaAria)
+  // Quiet Surface: an ordinary quota collapses to an icon-only entry; the reading stays in `title` / `aria-label` and the popover.
+  const quiet = isQuietQuotaSummary(summary, activeError)
+  const triggerTitle = quiet
+    ? magpieQuietQuotaTitle(quietQuotaSummaryText(summary), locale)
+    : hasMultipleAccounts ? magpieMoreAccountsTitle(summary.accounts.length, locale) : t(C.composerQuotaAria)
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -147,13 +153,16 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
           aria-label={triggerTitle}
           title={triggerTitle}
           data-magpie-model={activeModel.bareModelId}
+          data-magpie-quota-quiet={quiet ? 'true' : undefined}
         >
-          {summary.primary ? (
+          {quiet ? (
+            <HelmxIcon name="globe" size={11} />
+          ) : summary.primary ? (
             <InlineWindowItems account={summary.primary} />
           ) : (
             <span className="magpie-quota-trigger-item shrink-0">{t(C.composerQuotaNaShort)}</span>
           )}
-          {hasMultipleAccounts ? (
+          {!quiet && hasMultipleAccounts ? (
             <span className="magpie-quota-trigger-more shrink-0 mono tabular-nums">
               <span>+{summary.extraAccountCount}</span>
               <HelmxIcon name="chevron-up" size={11} className="magpie-quota-trigger-chevron shrink-0" />

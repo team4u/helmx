@@ -17,7 +17,8 @@
 | 快捷键 | 在主屏、分屏或待命页按 `Ctrl+.` | 最快开关计划模式 |
 | 输入框 `+` 菜单 | 点左下角 `+` 按钮，选择「计划模式」 | 鼠标操作或查看当前开关状态 |
 | 斜杠命令 | 输入 `/plan` 切换模式，或直接发送 `/plan <任务描述>`；输入 `/handoff @<profileId> [说明]` 将计划或会话上下文交接给指定角色 | 一句话进入计划模式，或一键跨角色交接 |
-| 激活态胶囊 | 开启后模型选择器旁出现「计划 / 待审批」胶囊，点 `×` 退出 | 确认当前处于计划模式或一键退出 |
+| 激活态胶囊 | 开启后模型选择器旁出现「计划 / 待审批」胶囊（启用模式的唯一常驻指示），点 `×` 退出 | 确认当前处于计划模式或一键退出 |
+| 输入区上方托盘 | 仅一行「计划中 / 等待审批 · 草稿标题」+「查看计划」，点标题展开按需的 Markdown 预览；不再重复版本徽标、第二行明细或第二个退出按钮 | 不打开工作台也能看到当前草稿并快速预览 |
 
 > [!TIP]
 > 在新建会话待命页（`#/a/<profileId>`）切入计划模式时，系统只在本地草稿元信息中预武装（`inputMeta['builtin:plan'] = { mode: 'planning' }`），不会创建空会话；发出首条消息时才在 `onInput` 原子进入计划模式，并自动剥离 `/plan ` 前缀后生成干净标题。
@@ -143,7 +144,7 @@ HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversat
 - **公开文档**：
   - `plan`（`ctx.sessionDoc`, `public: true, durable: false`）：按会话分片推送 `PlanSessionView`（仅当 `previousDraft.version !== draft.version` 时投影 `previousDraft`，内部锚点 `lastProposedVersion` 不对外暴露）；
   - `plan-badges`（`ctx.doc`, `public: true, durable: false`）：全局角标摘要（`warn` 等待审批 / `accent` 计划中 / `neutral` 已批准或已有草稿），上限 `MAX_PLAN_BADGE_ENTRIES = 200`，超限按时间淘汰最旧的 `neutral` 终态条目。
-- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，展开含可滚动计划预览）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`：行首 chevron 经 `props.disclosure` 承接宿主输入/输出折叠，标题起为独立导航按钮打开计划工作台；版本 / 结果徽标与耗时永不截断，仅计划标题摘要可省略）。
+- **前端组件（`packages/plugins/src/plan/client/`）**：`PlanMenuItem`（`COMPOSER_MENU_SLOT`）、`PlanToolbarButton`（`COMPOSER_TOOLBAR_SLOT`，普通态零占位仅注册快捷键命令）、`PlanActiveTray`（`COMPOSER_DOCK_SLOT`，单行状态 + 草稿标题 + 「查看计划」，展开仅含可滚动计划预览；退出与版本归工具栏胶囊 / 工作台面板，不重复）、`PlanWorkbenchPanel`（`workbenchPanel: 'plan'`）、`PlanToolRow`（`toolView` 以公共 `<TimelineRow>` 渲染 `plan_save` 与 `plan_propose`：行首 chevron 经 `props.disclosure` 承接宿主输入/输出折叠，标题起为独立导航按钮打开计划工作台；版本 / 结果徽标与耗时永不截断，仅计划标题摘要可省略）。
 
 ### 生命周期与停用语义
 
