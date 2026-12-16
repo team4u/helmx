@@ -46,6 +46,8 @@ export interface CreateNotesPluginOptions {
 }
 
 const NOTES_SCREEN_TARGET = `screen:${C.NOTES_PLUGIN_ID}/${C.NOTES_SCREEN_ID}`
+/** Upper bound of timeline entries `/capture` walks back from the newest turn (reached only by very long post-`/clear` histories). */
+const MAX_CAPTURE_ENTRIES = 5_000
 const NOTES_TOOLS_SUFFIX = '(use builtin:notes.grep to locate lines, and read with editable:true before line-based builtin:notes.edit)'
 
 const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
@@ -682,35 +684,36 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           const parsedArgs = Cap.parseCaptureArgs(input?.hint)
           return withResolvedVault(input?.vault?.trim() || parsedArgs.vault, async (target) => {
             const conv = ctx.host.getConversation(conversationId)
+            // Newest-first pages until the latest `/clear`; rewound turns are already hidden by the kernel, the rest
+            // (reset cut, thinking, tool clipping, budget) is handled by the shared evidence selection.
             const pages: ConversationEntry[][] = []
             let cursor: string | undefined
             let totalFetched = 0
-            while (totalFetched < 2_000) {
-              const detail = await ctx.host.getConversationDetail(conversationId, { limit: Math.min(500, 2_000 - totalFetched), ...(cursor !== undefined ? { cursor } : {}) })
+            let olderEntriesNotLoaded = false
+            for (;;) {
+              const detail = await ctx.host.getConversationDetail(conversationId, { limit: Math.min(500, MAX_CAPTURE_ENTRIES - totalFetched), ...(cursor !== undefined ? { cursor } : {}) })
               pages.push(detail.entries)
               totalFetched += detail.entries.length
               if (detail.entries.some((e) => e.kind === 'pi.reset') || !detail.nextCursor || detail.entries.length === 0) break
+              if (totalFetched >= MAX_CAPTURE_ENTRIES) { olderEntriesNotLoaded = true; break }
               cursor = detail.nextCursor
             }
-            const prepared = Cap.prepareConversationTranscriptForCapture(pages.reverse().flat(), { redact })
+            const prepared = Cap.prepareConversationTranscriptForCapture(pages.reverse().flat(), { redact, olderEntriesNotLoaded })
             if (prepared.turnCount === 0) {
               throw new HelmxError('notes_capture_empty', `Conversation ${conversationId} has no messages to capture into a note yet`, 400, { conversationId })
             }
             const cleanTitle = typeof conv.title === 'string' && conv.title.trim() ? redact(conv.title.trim()) : ''
             const cleanHint = parsedArgs.hint?.trim() ? redact(parsedArgs.hint.trim()) : ''
-            const promptParts = [
-              ...(cleanTitle ? [`Conversation title: ${cleanTitle}`] : []),
-              ...(cleanHint ? [`Focus Hint (prioritize this semantic focus): ${cleanHint}`] : []),
-              '', 'Conversation transcript:', prepared.transcript,
-            ]
             const requestedModel = input?.model?.trim() || undefined
             await assertStatelessLlmModel(requestedModel, conversationId)
             const rawCompletion = await ctx.host.completeText({
               conversationId, ...(requestedModel !== undefined ? { model: requestedModel } : {}),
-              systemPrompt: Cap.CAPTURE_DISTILL_SYSTEM_PROMPT, text: promptParts.join('\n'), maxTokens: Cap.CAPTURE_MAX_TOKENS, signal: context.signal,
+              systemPrompt: Cap.CAPTURE_DISTILL_SYSTEM_PROMPT,
+              text: Cap.buildCapturePromptText({ ...(cleanTitle ? { title: cleanTitle } : {}), ...(cleanHint ? { hint: cleanHint } : {}), prepared }),
+              maxTokens: Cap.CAPTURE_MAX_TOKENS, signal: context.signal,
             })
-            const distilled = Cap.parseCaptureModelOutput(redact(rawCompletion))
-            const fullContent = Cap.buildCapturedNoteMarkdown({ title: distilled.title, conversationId, summaryBody: distilled.summaryBody })
+            const distilled = Cap.parseCaptureModelOutput(redact(rawCompletion), { allowedEntryIds: new Set(prepared.evidenceEntryIds) })
+            const fullContent = Cap.buildCapturedNoteMarkdown({ title: distilled.title, conversationId, summaryBody: distilled.summaryBody, evidence: distilled.evidence })
             if (target.isDefault) await registry.ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
             const created = await V.writeUniqueMarkdownNoteWithFs(target.fs, {
               folder: target.isDefault ? Cap.formatDefaultInboxFolder(new Date()) : '',
