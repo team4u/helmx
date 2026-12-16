@@ -4,7 +4,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
-import { Badge, Button, EmptyState, ExecutionCard, HelmxIcon, IconButton, LoadingState, Stack } from '@helmx/ui'
+import { Badge, Button, EmptyState, ExecutionCard, IconButton, LoadingState, PaneToolbar } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY, replayAcceptedNotice, reportToggleLabel, resumeInitiatedNotice, selfVsSubtreeAriaLabel, statusLabel, workbenchResumeFailedButton } from './copy.js'
@@ -14,7 +14,7 @@ import { ProgressBadge, RetryableErrorCallout, RunModelBadges, StatusDot } from 
 import { WorkflowReplayPopover, WorkflowRunDetail } from './WorkflowRunDetail.js'
 import {
   aggregateExecutionNodes, buildExecutionTree, canReplayWorkflowRun, canResumeWorkflowRun, effectiveRunStatus,
-  listResumableFailedRuns, resolveRunDisplayName, resolveRunModelSpecs, statusFromRun, toSyntheticWorkflowNode, type ExecutionNode,
+  listResumableFailedRuns, resolveLiveSnippet, resolveRunDisplayName, resolveRunModelSpecs, statusFromRun, toSyntheticWorkflowNode, type ExecutionNode,
 } from './models.js'
 import { launchExistingWorkflowRun, useConversationsById, useInspectedRun, usePersistedIdList, useResumeFailedRuns, useT, useWorkflowAction, useWorkflowRunsDoc } from './hooks.js'
 
@@ -42,6 +42,11 @@ function WorkflowRunCard(props: {
   const runModelSpecs = useMemo(() => resolveRunModelSpecs(run, conversationsById), [run, conversationsById])
   const totalNodes = run.nodes?.length ?? 0, doneNodes = run.nodes?.filter((n) => n.status === 'done').length ?? 0
   const canResume = canResumeWorkflowRun(run), canReplay = canReplayWorkflowRun(run)
+  // 折叠时也要能看到异常原因（与子代理卡一致），展开后由详情里的错误 Callout 承接，避免重复。
+  const collapsedSnippet = useMemo(
+    () => (!open && (effectiveStatus === 'error' || effectiveStatus === 'aborted') ? resolveLiveSnippet({ status: effectiveStatus, run }, locale) : undefined),
+    [open, effectiveStatus, run, locale],
+  )
 
   return (
     <ExecutionCard
@@ -52,6 +57,12 @@ function WorkflowRunCard(props: {
       title={displayName}
       badges={run.savedName || totalNodes > 0 ? <>{run.savedName ? <Badge tone="neutral">{t(COPY.runSavedBadge)}</Badge> : null}<ProgressBadge done={doneNodes} total={totalNodes} /></> : undefined}
       timing={<WorkflowTimingClock run={run} className="wf-run-elapsed" />}
+      live={collapsedSnippet ? (
+        <span title={collapsedSnippet.tag ? `${collapsedSnippet.tag}: ${collapsedSnippet.text}` : collapsedSnippet.text}>
+          {collapsedSnippet.tag ? <span className="wf-node-subline-tag">{`${collapsedSnippet.tag}: `}</span> : null}<span>{collapsedSnippet.text}</span>
+        </span>
+      ) : undefined}
+      liveError={collapsedSnippet?.isError === true}
       actions={canResume || canReplay ? (
         <>
           {canResume ? (
@@ -139,20 +150,21 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
 
   return (
     <div className="wf-workbench flex-col gap-2">
-      <div className="wf-workbench-head flex-between flex-wrap">
-        <span className="wf-workbench-title">
-          <HelmxIcon name="workflow" size={14} /><span>{t(COPY.workbenchTitle)}</span>
-          {tree.length > 0 ? <Badge tone="neutral" className="tabular-nums">{tree.length}</Badge> : null}
-        </span>
-        <Stack direction="horizontal" gap="sm" align="center" wrap>
-          {conversationId !== undefined && resumableRuns.length > 0 ? (
-            <Button size="xs" icon="rotate-cw" pending={batchResume.pending} title={t(COPY.workbenchResumeTitle)} onClick={() => batchResume.resumeFailed({ conversationId }, { notifyNoneAsInfo: true })}>
-              {workbenchResumeFailedButton(resumableRuns.length, locale)}
-            </Button>
-          ) : null}
-          <Button size="xs" icon="folder" onClick={() => ctx.openScreen(`screen:${ctx.pluginId}/library`)}>{t(COPY.workbenchLibrary)}</Button>
-        </Stack>
-      </div>
+      {/* 面板名已由右侧舞台标签承载，这里只保留本面板自己的真实数字与动作。 */}
+      <PaneToolbar
+        surface="transparent" border="none" className="wf-workbench-bar" label={t(COPY.workbenchTitle)}
+        start={tree.length > 0 ? <Badge tone="neutral" className="wf-workbench-count tabular-nums" title={t(COPY.workbenchTitle)} aria-label={`${t(COPY.workbenchTitle)}: ${tree.length}`}>{tree.length}</Badge> : undefined}
+        actions={
+          <>
+            {conversationId !== undefined && resumableRuns.length > 0 ? (
+              <Button size="xs" icon="rotate-cw" pending={batchResume.pending} title={t(COPY.workbenchResumeTitle)} onClick={() => batchResume.resumeFailed({ conversationId }, { notifyNoneAsInfo: true })}>
+                {workbenchResumeFailedButton(resumableRuns.length, locale)}
+              </Button>
+            ) : null}
+            <Button size="xs" icon="folder" onClick={() => ctx.openScreen(`screen:${ctx.pluginId}/library`)}>{t(COPY.workbenchLibrary)}</Button>
+          </>
+        }
+      />
 
       {conversationId === undefined ? <EmptyState compact title={t(COPY.workbenchNoConversation)} />
         : runsStatus === 'loading' && runs.length === 0 ? <LoadingState label={t(COPY.loading)} />

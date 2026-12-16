@@ -12,7 +12,7 @@ import {
 } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
-import { COPY, libRunsConvBadge, nonResumableReasonLabel, replayMetaText, runDrawerPendingAskItem, runStatusLabel } from './copy.js'
+import { COPY, libRunsConvBadge, nonResumableReasonLabel, replayMetaText, runDrawerPendingAskItem } from './copy.js'
 import { ExecutionNodeRow } from './ExecutionNodeRow.js'
 import { AbortRunFooter, DetailBlock, MarkdownOrCode, ProgressBadge, RetryableErrorCallout, RunModelBadges, StatusDot } from './ExecutionPrimitives.js'
 import { useT } from './hooks.js'
@@ -107,7 +107,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     const modeVal = run.conversationId !== undefined ? link(`#${run.conversationId}`, () => ctx.openScreen(`conversation:${run.conversationId}`)) : t(COPY.libRunsStandaloneBadge)
     if (!drawerMode) {
       push(t(COPY.kvRunId), <MonoId value={run.id} />)
-      push(t(COPY.runKvStatus), runStatusLabel(run.status, locale))
+      // 运行状态已由卡头状态灯（含子树聚合差异）表达，详情不再重复一行「状态」。
       if (showModeRow) push(t(COPY.runDrawerMode), modeVal)
       push(t(COPY.runKvCreatedAt), <span className="tabular-nums">{formatCompactTimestamp(run.createdAt)}</span>)
       if (run.settledAt !== undefined || run.status !== 'running') push(t(COPY.runKvSettledAt), <span className="tabular-nums">{formatCompactTimestamp(run.settledAt ?? run.updatedAt)}</span>)
