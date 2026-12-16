@@ -101,6 +101,7 @@ export const conversationMessages = defineMessages({
   'conv.tool.showIoAria': ['Show input & output for {name}', '查看 {name} 的输入与输出'],
   'conv.tool.hideIoAria': ['Hide input & output for {name}', '收起 {name} 的输入与输出'],
   'conv.exec.recentActions': ['Recent actions', '最近执行'],
+  'conv.exec.runningActionCount': ['{count} running', '{count} 个运行中'],
   'conv.exec.runningOnlyCount': ['{running} running', '{running} 进行中'],
   'conv.exec.repeatRunToggle': ['{name} ×{count} calls', '{name} ×{count} 次调用'],
   'conv.exec.subtasksTitle': ['Subtasks ({count})', '子任务 ({count})'],

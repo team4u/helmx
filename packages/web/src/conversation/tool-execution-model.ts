@@ -161,19 +161,30 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
   return blocks
 }
 
-export function recentFoldedTools(segments: ReadonlyArray<AssistantSegment>): ToolTrace[] {
-  const tools: ToolTrace[] = []
-  for (let index = segments.length - 1; index >= 0; index--) {
-    const segment = segments[index]!
-    if (segment.kind !== 'step-group') continue
-    for (let stepIndex = segment.steps.length - 1; stepIndex >= 0; stepIndex--) {
-      const step = segment.steps[stepIndex]!
-      if (step.kind !== 'tool') continue
-      tools.push(step.tool)
-      if (tools.length === 3) return tools.reverse()
-    }
+export interface FoldedToolPreview {
+  readonly tools: readonly ToolTrace[]
+  readonly runningCount: number
+}
+
+const FOLDED_TOOL_LIMIT = 3
+
+function knownStart(tool: ToolTrace): number {
+  const start = tool.startedAt
+  return start !== undefined && Number.isFinite(start) && start > 0 ? start : Number.POSITIVE_INFINITY
+}
+
+export function summarizeFoldedToolPreview(segments: ReadonlyArray<AssistantSegment>): FoldedToolPreview {
+  const tools = segments.flatMap((segment) => segment.kind === 'step-group'
+    ? segment.steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : []) : [])
+  const running = tools.filter((tool) => tool.status === 'running' && !isToolFailed(tool))
+  const runningCount = running.length
+  if (runningCount > FOLDED_TOOL_LIMIT) running.sort((a, b) => knownStart(a) - knownStart(b))
+  const selected = new Set(running.slice(0, FOLDED_TOOL_LIMIT))
+  for (let index = tools.length - 1; index >= 0 && selected.size < FOLDED_TOOL_LIMIT; index--) {
+    const tool = tools[index]!
+    if (tool.status === 'done' || isToolFailed(tool)) selected.add(tool)
   }
-  return tools.reverse()
+  return { tools: tools.filter((tool) => selected.has(tool)), runningCount }
 }
 
 export interface StepGroupDescription {

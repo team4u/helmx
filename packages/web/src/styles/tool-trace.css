@@ -8,6 +8,8 @@
 .trace-live-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; padding-inline: 8px; padding-block-end: 4px; }
 .trace-recent-tools { list-style: none; margin: 0; padding: 0; min-width: 0; }
 .trace-recent-tools .helmx-timeline-row { --timeline-row-height: var(--control-h-xs); }
+.trace-recent-tools .helmx-timeline-row-summary { font-size: 12px; }
+.trace-recent-tools .helmx-timeline-row-trailing { min-inline-size: 7ch; text-align: end; }
 .trace-live-thought, .trace-expanded-body {
   border-left: 2px solid var(--border-strong);
   background: color-mix(in srgb, var(--bg-subtle) 78%, transparent);
@@ -18,7 +20,7 @@
   display: flex;
   flex-direction: column;
   justify-content: end;
-  max-block-size: 2lh;
+  max-block-size: 3lh;
   overflow: clip;
   overflow-wrap: anywhere;
 }
