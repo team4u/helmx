@@ -408,6 +408,12 @@ function planBlock(block: EvidenceBlock, toolAllowance: number, cost: (u: Conver
   return { indices, cost: total }
 }
 
+function rangeIndices(run: { start: number; end: number }): number[] {
+  const out: number[] = []
+  for (let idx = run.start; idx <= run.end; idx += 1) out.push(idx)
+  return out
+}
+
 /** Maximal contiguous selected index ranges, ascending. */
 function selectedRuns(selected: ReadonlySet<number>): Array<{ start: number; end: number }> {
   const runs: Array<{ start: number; end: number }> = []
@@ -432,12 +438,16 @@ function trimToRenderedBudget(
   const distance = (idx: number): number => Math.abs(idx - middle)
   while (selected.size > 1 && renderedSize(units, selected, cost, measure) > budget) {
     const runs = selectedRuns(selected)
-    const inner = runs.filter((_, i) => i > 0 && i < runs.length - 1)
+    // A run holding a kept unit only releases its other units; a run made of kept units alone is never a victim.
+    const inner = runs
+      .filter((_, i) => i > 0 && i < runs.length - 1)
+      .map((r) => ({ run: r, releasable: rangeIndices(r).filter((idx) => !keep.has(idx)) }))
+      .filter((c) => c.releasable.length > 0)
     if (inner.length > 0) {
-      const victim = inner.reduce((best, r) => (
-        distance((r.start + r.end) / 2) - (r.end - r.start) * 1e-3 < distance((best.start + best.end) / 2) - (best.end - best.start) * 1e-3 ? r : best
+      const victim = inner.reduce((best, c) => (
+        distance((c.run.start + c.run.end) / 2) - (c.run.end - c.run.start) * 1e-3 < distance((best.run.start + best.run.end) / 2) - (best.run.end - best.run.start) * 1e-3 ? c : best
       ))
-      for (let idx = victim.start; idx <= victim.end; idx += 1) selected.delete(idx)
+      for (const idx of victim.releasable) selected.delete(idx)
       continue
     }
     // Inner candidates: head run's end and tail run's start; prefer a tool unit, then the one closest to the middle.

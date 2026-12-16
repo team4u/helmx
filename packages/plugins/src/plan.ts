@@ -166,6 +166,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         goal: handoffGoalProp,
         args: handoffArgsProp,
         draft: s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_MAX_BYTES, description: `Confirmed opening message from handoff_draft (possibly edited); sent verbatim as the first message (${PLAN_HANDOFF_MAX_BYTES} UTF-8 bytes max, same bound as the draft output). Requires expectedNodeId and expectedCwd` })),
+        draftPath: s.optional(s.string({ minLength: 1, maxLength: 4_096, description: 'CLI only: positional path to a plain-text draft file whose content becomes draft; HTTP and Agent callers pass draft directly' })),
         expectedNodeId: s.optional(s.string({ minLength: 1, maxLength: 128, description: 'nodeId from handoff_draft (required with draft; give together with expectedCwd); 409 handoff_target_changed if the target now resolves elsewhere' })),
         expectedCwd: s.optional(s.string({ minLength: 1, maxLength: 4_096, description: 'cwd from handoff_draft (required with draft; give together with expectedNodeId); 409 handoff_target_changed if the target now resolves elsewhere' })),
         title: s.optional(s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Optional title for the new conversation (1-${PLAN_TITLE_MAX_CHARS} characters; defaults to the goal or the source conversation)` })),
@@ -233,7 +234,11 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         exposeToPrompt: false,
         idempotent: false,
         // No CLI timeout: a timed-out submit is ambiguous (the server may already have created the conversation), so wait for the outcome.
-        cli: { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0, jsonFileFields: ['draft'] },
+        // `helmx plan handoff <file>` reads a plain-text draft via the generic file positional (no JSON quoting needed).
+        cli: {
+          command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0,
+          positional: [{ field: 'draftPath', readFileInto: 'draft' }],
+        },
         inputSchema: handoffSchema,
         outputSchema: PLAN_HANDOFF_OUTPUT_SCHEMA,
         handler: (input, context) =>
