@@ -80,7 +80,6 @@
 .right-stage-tab-bar .helmx-tab-strip-trigger { padding: 0 12px; }
 .right-stage-tab-bar .helmx-tab-strip-item.is-closable .helmx-tab-strip-trigger { padding-right: 4px; }
 .right-stage-tab-bar .helmx-tab-strip-item:has(.helmx-tab-strip-trigger:focus-visible)::after { inset: 7px 1px; }
-.right-stage-exit-maximize-btn { align-self: center; flex-shrink: 0; }
 .right-stage-tab-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .right-stage-wb-picker-btn { position: relative; flex-shrink: 0; }
 .right-stage-wb-picker-btn[data-badge-tone]::after { content: ''; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--accent); border: 1.5px solid var(--tab-strip-bg, var(--bg)); box-sizing: content-box; pointer-events: none; }

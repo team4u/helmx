@@ -239,8 +239,6 @@ export const conversationMessages = defineMessages({
   'conv.rightStage.unlockSplit': ['Unlock right panel', '取消锁定右侧分屏'],
   'conv.rightStage.collapse': ['Collapse right panel', '收起右侧面板'],
   'conv.rightStage.collapseTitle': ['Collapse right panel ({shortcut})', '收起右侧面板 ({shortcut})'],
-  'conv.rightStage.exitMaximize': ['Exit full width', '退出放大'],
-  'conv.rightStage.exitMaximizeTitle': ['Exit full width (Esc)', '退出放大 (Esc)'],
   'conv.rightStage.workbenchLabel': ['Workbench', '工作台'],
   'conv.rightStage.workbenchAria': ['Workbench panel', '工作台面板'],
   'conv.rightStage.fileAria': ['File {path}', '文件 {path}'],

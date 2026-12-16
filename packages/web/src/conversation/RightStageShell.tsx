@@ -1,7 +1,7 @@
 /** Unified right-stage host container (`RightStageShell`). */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  Badge, Button, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
+  Badge, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
   HelmxIcon, IconButton, KeepAliveBoundary, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
   useIsomorphicLayoutEffect, useScreenTopbarNavigation, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type TabStripItem,
   type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection,
@@ -195,13 +195,6 @@ function RightStageTabBar({
       onActivate={actions.activateRightTab} onReorder={actions.reorderRightTab} onPin={actions.pinRightTab}
       onClose={onCloseTab} onCloseOthers={onCloseOthers} onCloseToRight={onCloseToRight}
       onCloseAll={onCloseAll} renderMenuItems={renderMenuItems} labels={labels} closeShortcut={closeShortcut}
-      leading={inline && rightMaximized ? (
-        <Tooltip content={t('conv.rightStage.exitMaximizeTitle')} side="bottom">
-          <Button variant="secondary" size="sm" icon={<HelmxIcon name="arrow-left" size={13} />} className="right-stage-exit-maximize-btn" onClick={actions.toggleRightMaximized}>
-            {t('conv.rightStage.exitMaximize')}
-          </Button>
-        </Tooltip>
-      ) : undefined}
       trailing={
         <div className="right-stage-tab-trailing">
           <SplitOpenMenu

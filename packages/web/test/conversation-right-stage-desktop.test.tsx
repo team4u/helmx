@@ -36,12 +36,15 @@ describe('conversation-right-stage-desktop', () => {
     await navHash('#/c/1?right=wb/artifacts'); await settle()
     assert.equal(splitRatio(), '0.5')
 
+    // Maximize/restore is a single highlighted toggle in the trailing cluster; no second exit button.
     const maxBtn = q<HTMLButtonElement>('.right-stage-maximize-btn', rightPane)!
-    assert.ok(maxBtn.getAttribute('aria-pressed') === 'false' && !q('.right-stage-exit-maximize-btn', rightPane))
+    assert.ok(maxBtn.getAttribute('aria-pressed') === 'false' && maxBtn.classList.contains('btn-ghost') && q('.helmx-tab-strip-leading', rightPane) === null)
     await actClick(maxBtn); await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
-    assert.ok(primaryPane.hasAttribute('inert') && maxBtn.getAttribute('aria-pressed') === 'true')
-    await actClick(q<HTMLButtonElement>('.right-stage-exit-maximize-btn', rightPane)!)
-    await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
+    assert.ok(primaryPane.hasAttribute('inert') && maxBtn.getAttribute('aria-pressed') === 'true' && maxBtn.classList.contains('btn-primary'))
+    assert.equal(maxBtn.getAttribute('aria-label'), 'Restore split view')
+    assert.equal(q('.right-stage-exit-maximize-btn', rightPane), null)
+    await actClick(maxBtn); await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
+    assert.ok(maxBtn.getAttribute('aria-pressed') === 'false' && maxBtn.classList.contains('btn-ghost'))
 
     await actClick(maxBtn); await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
     await actKey(window, 'Escape'); await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
