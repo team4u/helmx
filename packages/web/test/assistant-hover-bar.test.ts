@@ -140,13 +140,15 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       assert.match(host.querySelector('.msg-ai-block > :last-child.msg-live-indicator')?.textContent ?? '', /生成中 · 12s/)
       assert.match(host.querySelector('.trace-recent-tools li')?.textContent ?? '', /sleep 10/)
       assert.ok(host.querySelector('.trace-recent-tools .spin-slow') !== null)
+      assert.ok(groupToggle.querySelector('.spin-slow') === null)
+      assert.match(host.querySelector('.trace-recent-tools .helmx-timeline-row-trailing')?.textContent ?? '', /^7s$/)
 
       const actions = ['git status', 'git diff --stat', 'pnpm build', 'pnpm verify']
       const completedEntries: ConversationEntry[] = [userEntry, ...actions.flatMap((command, index): ConversationEntry[] => {
         const callId = `recent_${index}`
         return [
           { id: String(2 + index * 2), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command } }] }] },
-          { id: String(3 + index * 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: 'done' }], isError: false }] },
+          { id: String(3 + index * 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: 'done' }], isError: false, ...(index >= 2 ? { durationMs: 1_300 + (index - 2) * 600 } : {}) }] },
         ]
       })]
       const finalLive = { conversationId: 1, text: '正在总结', tools: [], updatedAt: now - 5_000 }
@@ -156,6 +158,7 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       assert.match(host.querySelector('.msg-ai-block > :last-child.msg-live-indicator')?.textContent ?? '', /生成中 · 12s/)
       assert.deepEqual([...host.querySelectorAll('.trace-recent-tools .helmx-timeline-row-summary')].map((row) => row.textContent), actions.slice(-3))
       assert.equal(host.querySelectorAll('.trace-recent-tools .lucide-check').length, 3)
+      assert.deepEqual([...host.querySelectorAll('.trace-recent-tools li')].map((row) => row.querySelector('.helmx-timeline-row-trailing')?.textContent), [undefined, '1.3s', '1.9s'])
       await rerender(renderTimelineTree({ ...waitingConv, status: 'idle' }, completedEntries, { locale: 'zh-CN' }))
       assert.ok(host.querySelector('.trace-recent-tools') === null)
 

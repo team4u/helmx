@@ -7,6 +7,7 @@ import { afterEach, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import { serverNow } from '../src/lib/server-clock.js'
 import { actClick, actKey, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { makeAssistantEntry, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
@@ -254,7 +255,7 @@ test('长按仅限消息外围（页脚）：正文/已有选区不触发；同�
 })
 
 test('等待审批秒表只认会话自身状态：本会话待决时照常显示（输入区重复计时由 Composer 侧去重），子会话待决不误标父会话', async () => {
-  const now = Date.now()
+  const now = serverNow()
   const blocked = conv({ status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 15_400 })
   const entries = [humanAt('1', 'q', now - 20_000), aiEntry('2', '请确认后继续', { at: now - 16_000, durationMs: 500 })]
   // #16/#23：当前会话自身的等待计时单处保留在尾轮，AskDock 卡片可见时也不隐藏。

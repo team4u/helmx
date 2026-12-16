@@ -4,7 +4,7 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { AssistantSegment, AssistantTurn, FoldableStep, ToolTrace } from '../src/conversation/timeline-model.js'
 import {
   buildStepGroupNodes, describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments,
-  resolveBatchableTaskKind, shouldFlattenSingleToolRun, summarizeToolCollection,
+  resolveBatchableTaskKind, shouldFlattenSingleToolRun, summarizeFoldedToolPreview, summarizeToolCollection,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
 import type { TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
@@ -139,4 +139,25 @@ test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched f
     segments: [{ kind: 'step-group', key: 'g0', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 't1', status: 'error', isError: true }) }] }, { kind: 'text', key: 'x0', text: 'Final summary' }],
   }
   assert.deepEqual(summarizeTurnExecution(turn), { hasExecutionSteps: true, toolCount: 1, errorCount: 1, runningCount: 0, hasFinalText: true })
+})
+
+test('折叠预览优先保留运行最久的动作，按调用顺序展示，空位补最近结束的动作', () => {
+  const oldest = trace({ key: 'running-first', status: 'running', startedAt: 10 })
+  const completed = ['done-1', 'done-2', 'done-3'].map((key) => trace({ key }))
+  const failed = trace({ key: 'failed', status: 'error', isError: true })
+  const pending = trace({ key: 'pending', status: 'unknown' })
+  const group = (key: string, tools: ToolTrace[]): AssistantSegment => ({
+    kind: 'step-group', key, stepCount: tools.length, steps: tools.map((tool) => ({ kind: 'tool', tool })),
+  })
+  const prior = [group('first', [oldest, ...completed]), { kind: 'text', key: 'text', text: '继续' } as const]
+  assert.deepEqual(summarizeFoldedToolPreview([...prior, group('latest', [failed, pending])]), {
+    runningCount: 1, tools: [oldest, completed[2], failed],
+  })
+  const later = trace({ key: 'running-later', status: 'running', startedAt: 50 })
+  const second = trace({ key: 'running-second', status: 'running', startedAt: 20 })
+  const third = trace({ key: 'running-third', status: 'running', startedAt: 30 })
+  const unknownStart = trace({ key: 'unknown-start', status: 'running' })
+  assert.deepEqual(summarizeFoldedToolPreview([...prior, group('latest', [later, third, unknownStart, second, failed])]), {
+    runningCount: 5, tools: [oldest, third, second],
+  })
 })

@@ -29,6 +29,7 @@ import {
   describeStepGroup,
   extractToolTargetLabel,
   shouldFlattenSingleToolRun,
+  type FoldedToolPreview,
   type StandaloneTaskBatchKind,
   type StepGroupNode,
   type ToolCollectionSummary,
@@ -37,6 +38,13 @@ import {
 function RunningElapsed({ startedAt }: { startedAt: number }): ReactNode {
   const nowMs = useSharedNowMs(true)
   return nowMs === undefined ? null : <span className="tabular-nums">{formatStopwatchMs(Math.max(0, nowMs - startedAt))}</span>
+}
+
+function renderToolElapsed(tool: ToolTrace): ReactNode {
+  if (tool.status !== 'running' || tool.isError) return formatDurationMs(tool.durationMs) || undefined
+  const startedAt = tool.startedAt
+  return startedAt !== undefined && Number.isFinite(startedAt) && startedAt > 0
+    ? <RunningElapsed startedAt={startedAt} /> : undefined
 }
 
 function renderDiffStatsBadge(added: number | undefined, removed: number | undefined, title: string): ReactNode {
@@ -107,10 +115,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
   const toolView = tool.toolView
   const isAskUserRow = toolView === undefined && tool.toolName === 'ask_user'
   const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
-  const elapsed: ReactNode =
-    tool.status === 'running'
-      ? (tool.startedAt !== undefined ? <RunningElapsed startedAt={tool.startedAt} /> : undefined)
-      : (tool.durationMs !== undefined ? formatDurationMs(tool.durationMs) : undefined)
+  const elapsed = renderToolElapsed(tool)
   // 失败只在左侧红叉表达：不出失败徽标，摘要与耗时保持中性，展开体仍承载完整诊断。
   const settledStatus = tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('conv.tool.statusCompleted') : undefined
   const stats = useMemo(() => toolRowStats(tool, t), [tool, t])
@@ -339,6 +344,7 @@ function RecentToolRows({ tools }: { tools: readonly ToolTrace[] }) {
               spinning={running}
               error={failed}
               errorLabel={failed ? t('conv.tool.statusFailed') : undefined}
+              trailing={renderToolElapsed(tool)}
             />
             {running ? <span className="helmx-sr-only">{t('conv.tool.statusRunning')}</span>
               : !failed && tool.status === 'done' ? <span className="helmx-sr-only">{t('conv.tool.statusCompleted')}</span> : null}
@@ -355,14 +361,14 @@ export const StepGroup = memo(function StepGroup({
   conversationId,
   shortcutToggle,
   showShortcutHint = false,
-  recentTools,
+  toolPreview,
 }: {
   steps: FoldableStep[]
   active: boolean
   conversationId: number
   shortcutToggle?: ProcessShortcutCommand
   showShortcutHint?: boolean
-  recentTools?: readonly ToolTrace[]
+  toolPreview?: FoldedToolPreview
 }) {
   const { t } = useWebLocale()
   const bodyId = useId()
@@ -377,7 +383,9 @@ export const StepGroup = memo(function StepGroup({
   const thoughtSource = active && !open ? steps.findLast((step) => step.kind === 'thinking' && step.thinking.text.trim()) : undefined
   const thoughtText = thoughtSource?.kind === 'thinking' ? thoughtSource.thinking.text : ''
   const preview = useMemo(() => thoughtText ? extractMarkdownTailText(thoughtText) : '', [thoughtText])
-  const visibleRecentTools = open ? undefined : recentTools
+  const visibleToolPreview = open ? undefined : toolPreview
+  const runningCount = visibleToolPreview && visibleToolPreview.runningCount > visibleToolPreview.tools.length
+    ? t('conv.exec.runningActionCount', { count: visibleToolPreview.runningCount }) : undefined
 
   // Keep child disclosure choices when the group closes and unmounts its details.
   const [runOverrides, setRunOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
@@ -392,13 +400,13 @@ export const StepGroup = memo(function StepGroup({
     <div className="trace-group">
       <TimelineRow
         title={title}
-        icon={active ? 'loader' : undefined}
-        spinning={active}
+        icon={active && open ? 'loader' : undefined}
+        spinning={active && open}
         disclosure={{ open, controls: bodyId, label: disclosureLabel, onToggle: toggle }}
         data-process-toggle="root"
         tooltip={buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)}
         status={!open && !active ? renderDiffStatsBadge(desc.toolSummary.diffAddedLines, desc.toolSummary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
-        trailing={!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined}
+        trailing={runningCount ?? (!active && durationMs > 0 ? formatDurationMs(durationMs) : undefined)}
       />
       <div id={bodyId} hidden={!open}>
         {open ? singleThinking ? (
@@ -413,10 +421,10 @@ export const StepGroup = memo(function StepGroup({
           </div>
         ) : null}
       </div>
-      {preview || visibleRecentTools?.length ? (
+      {preview || visibleToolPreview?.tools.length ? (
         <div className="trace-live-preview">
           {preview ? <blockquote className="trace-live-thought"><div><p dir="auto">{preview}</p></div></blockquote> : null}
-          {visibleRecentTools?.length ? <RecentToolRows tools={visibleRecentTools} /> : null}
+          {visibleToolPreview?.tools.length ? <RecentToolRows tools={visibleToolPreview.tools} /> : null}
         </div>
       ) : null}
     </div>
