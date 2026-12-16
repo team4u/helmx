@@ -86,7 +86,20 @@
 .right-stage-wb-picker-btn[data-badge-tone='warn']::after { background: var(--warn); }
 /* Narrow split: swap with primary moves into the strip `···` menu (per-tab action); lock, maximize,
    collapse and the split opener stay. Tabs themselves never fold (`TabStrip collapse="never"`). */
-@container (max-width: 420px) { .helmx-tab-strip.right-stage-tab-bar .right-stage-swap-btn { display: none; } }
+@container (max-width: 420px) {
+  .helmx-tab-strip.right-stage-tab-bar .right-stage-swap-btn { display: none; }
+  .right-stage-tab-bar .helmx-tab-strip-item.is-closable .helmx-tab-strip-trigger { gap: 4px; padding: 0 2px 0 6px; }
+  .right-stage-tab-bar .helmx-tab-strip-close { margin-right: 2px; }
+  .right-stage-tab-bar[data-multi-tabs] .helmx-tab-strip-item { min-width: min(80px, 100%); }
+}
+/* At the split's narrowest drag positions, reserve row one for tabs and their menus. */
+@container (max-width: 300px) {
+  .helmx-tab-strip.right-stage-tab-bar { flex-wrap: wrap; height: auto; }
+  .right-stage-tab-bar .helmx-tab-strip-list { min-height: 36px; flex-basis: 0; }
+  .right-stage-tab-bar .helmx-tab-strip-end { display: contents; }
+  .right-stage-tab-bar .helmx-tab-strip-menu-btn { align-self: center; }
+  .right-stage-tab-bar .helmx-tab-strip-trailing { flex-basis: 100%; justify-content: flex-end; padding-bottom: 4px; margin: 0; }
+}
 .right-stage-lock-btn, .right-stage-maximize-btn, .right-stage-collapse-btn { flex-shrink: 0; }
 .workspace-tab-split-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .workspace-tab-split-expand-btn { position: relative; flex-shrink: 0; }

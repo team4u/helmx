@@ -8,6 +8,7 @@ export interface HorizontalOverflowState {
 export interface UseHorizontalOverflowOptions {
   enabled?: boolean
   layoutKey?: string | number
+  onResize?: () => void
 }
 
 const NO_OVERFLOW: HorizontalOverflowState = { left: false, right: false }
@@ -19,6 +20,7 @@ export function useHorizontalOverflow(
 ): HorizontalOverflowState {
   const enabled = options?.enabled ?? true
   const layoutKey = options?.layoutKey
+  const onResize = options?.onResize
   const [overflow, setOverflow] = useState<HorizontalOverflowState>(NO_OVERFLOW)
 
   const syncOverflow = useCallback(() => {
@@ -41,7 +43,10 @@ export function useHorizontalOverflow(
     el.addEventListener('scroll', syncOverflow, { passive: true })
     const hasWindow = typeof window !== 'undefined'
     if (hasWindow) window.addEventListener('resize', syncOverflow)
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(syncOverflow) : null
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      onResize?.()
+      syncOverflow()
+    }) : null
     ro?.observe(el)
     const mo = typeof MutationObserver === 'function' ? new MutationObserver(syncOverflow) : null
     mo?.observe(el, { childList: true, subtree: true, characterData: true })
@@ -51,7 +56,7 @@ export function useHorizontalOverflow(
       ro?.disconnect()
       mo?.disconnect()
     }
-  }, [enabled, ref, syncOverflow, layoutKey])
+  }, [enabled, ref, syncOverflow, layoutKey, onResize])
 
   return enabled ? overflow : NO_OVERFLOW
 }

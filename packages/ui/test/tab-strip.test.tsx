@@ -14,7 +14,7 @@ import {
 } from '../src/primitives/use-tab-strip-reorder.js'
 import {
   actClick, actEvent, actKey, actPointer, actRender, actType,
-  assertExcludesAll, assertIncludesAll, flushMacrotask, makeRect, resetHappyDom, withMountedRoot,
+  assertExcludesAll, assertIncludesAll, flushMacrotask, makeRect, resetHappyDom, stubResizeObserver, withMountedRoot,
 } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
@@ -218,6 +218,23 @@ test('TabStrip DOM: zero nested buttons, roving nav, Mod+W ignored, clicks, auto
       assert.deepEqual(scrolled, ['dirty-1'])
     })
   } finally { for (const { p, had, val } of saved) { if (had) p.scrollIntoView = val; else delete p.scrollIntoView } }
+})
+
+test('non-collapsing strip reveals the active tab after resize and respects manual scroll', async () => {
+  const ro = stubResizeObserver()
+  const items = [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }]
+  try {
+    await withMountedRoot(<TabStrip collapse="never" items={items} activeKey="b" ariaLabel="Docs" onActivate={() => {}} />, async ({ host }) => {
+      const list = q(host, '[role="tablist"]')!
+      Object.defineProperties(list, { clientWidth: { value: 100 }, scrollWidth: { value: 176 } })
+      let reveals = 0
+      itemEl(host, 'b').scrollIntoView = () => { reveals++ }
+      await actRender(() => ro.trigger(100, 36))
+      assert.equal(reveals, 1)
+      await actEvent(list, new Event('scroll'))
+      assert.equal(reveals, 1)
+    })
+  } finally { ro.restore() }
 })
 
 test('TabStrip DOM: per-tab contextmenu, active-tab "..." actions menu, overflow popover labels', async () => {

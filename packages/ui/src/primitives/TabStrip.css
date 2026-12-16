@@ -260,6 +260,9 @@
 /* Hosts that must keep every tab directly clickable (e.g. a split pane dragged narrow) opt out of
    the compact trigger; the list keeps scrolling horizontally and the real overflow button stays. */
 .helmx-tab-strip[data-collapse='never'] .helmx-tab-strip-list { display: flex; }
+.helmx-tab-strip-panel[data-collapse='never'][data-multi-tabs] .helmx-tab-strip-item {
+  flex-shrink: 1; min-width: min(100px, 100%);
+}
 .helmx-tab-strip[data-collapse='never'][data-overflowing='true'] .helmx-tab-strip-overflow { display: inline-flex; }
 
 @media (prefers-reduced-motion: reduce) {

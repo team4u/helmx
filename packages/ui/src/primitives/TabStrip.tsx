@@ -153,7 +153,17 @@ export function TabStrip({
   useNavigationDismiss(overflowOpen || stripMenuOpen, () => { setOverflowOpen(false); setStripMenuOpen(false) })
 
   const itemsLayoutKey = useMemo(() => items.map((i) => `${i.key}\u001f${i.label}`).join('\u001e'), [items])
-  const overflow = useHorizontalOverflow(listRef, { layoutKey: itemsLayoutKey })
+  // The overflow trigger can shrink the list again after activation. Follow layout changes only,
+  // so manual scrolling never snaps back to the selected tab.
+  const revealSelection = useCallback(() => {
+    const list = listRef.current
+    if (!visible || !list || list.scrollWidth <= list.clientWidth) return
+    const item = itemRefs.current.get(rovingKey ?? activeKey)
+    item?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+  }, [activeKey, rovingKey, visible])
+  const overflow = useHorizontalOverflow(listRef, {
+    layoutKey: itemsLayoutKey, onResize: collapse === 'never' ? revealSelection : undefined,
+  })
   const isOverflowing = overflow.left || overflow.right
   const hasMultipleTabs = items.length >= 2
 
