@@ -1,9 +1,10 @@
-import { useMemo } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import type { AskSpec } from '@helmx/protocol/browser'
-import { Stack } from '@helmx/ui'
+import { resolveLocalizedText, Stack, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useConversations, usePendingAsks } from '../lib/store-context.js'
-import { collectSubtreeIds } from './ancestry-model.js'
 import { AskCard } from './ask-dock/AskCard.js'
+import { resolveActiveAskId, selectAskDockPendingAsks } from './ask-dock-model.js'
 
 export interface AskDockProps {
   conversationId: number
@@ -17,26 +18,70 @@ function AskDockActive({
 }: {
   conversationId: number; pendingAsks: ReadonlyArray<AskSpec>; shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; onFocusReturn?: () => void
 }) {
+  const { locale, t } = useWebLocale()
+  const baseId = useId()
   const conversations = useConversations()
-  const subtreeIds = useMemo(() => collectSubtreeIds(conversations, conversationId), [conversations, conversationId])
-  const pending = pendingAsks.filter((a) => a.status === 'pending' && subtreeIds.has(a.conversationId))
+  const pending = useMemo(() => selectAskDockPendingAsks(pendingAsks, conversations, conversationId), [pendingAsks, conversations, conversationId])
+  const pendingKey = useMemo(() => pending.map((a) => a.id).join('\n'), [pending])
+  const [activeId, setActiveId] = useState<string | null>(null)
+  // A changed request set (new arrival, answer or cancel) always re-opens the folded card: fresh input needs attention.
+  const [collapsed, setCollapsed] = useState(false)
+  useEffect(() => { setCollapsed(false) }, [pendingKey])
+
   if (pending.length === 0) return null
+  const activeAskId = resolveActiveAskId(activeId, pending)
+  if (activeAskId === null) return null
+  const multiple = pending.length > 1
+  // Focus hand-off only when the request the user was on has settled (or on first arrival); switching tabs keeps focus on the strip.
+  const userSelected = activeId !== null && pending.some((a) => a.id === activeId)
+  const sourceOf = (ask: AskSpec) =>
+    ask.conversationId !== conversationId
+      ? { conversationId: ask.conversationId, title: conversations.find((c) => c.id === ask.conversationId)?.title ?? '' }
+      : undefined
+
+  // Every card stays mounted (only `hidden` changes) so partially filled answers, stepper position and conflict locks survive switching.
   return (
-    <Stack gap="sm" className="ask-dock-stack" data-ask-count={pending.length}>
-      {pending.map((ask, cardIndex) => (
-        <AskCard
-          key={ask.id}
-          ask={ask}
-          hostConversationId={conversationId}
-          isPrimaryCard={cardIndex === 0}
-          hasNextPendingAsk={pending.length > 1}
-          shortcutPanel={shortcutPanel}
-          shortcutActive={shortcutActive}
-          onFocusReturn={onFocusReturn}
-          {...(ask.conversationId !== conversationId
-            ? { source: { conversationId: ask.conversationId, title: conversations.find((c) => c.id === ask.conversationId)?.title ?? '' } }
-            : {})}
-        />
+    <Stack gap="sm" className="ask-dock-stack" data-ask-count={pending.length} data-collapsed={collapsed ? 'true' : undefined}>
+      {multiple ? (
+        <Tabs value={activeAskId} onValueChange={setActiveId} variant="pills" size="sm" className="ask-dock-tabs-root">
+          <TabsList scrollable className="ask-dock-tabs" aria-label={t('composer.ask.tabsLabel')}>
+            {pending.map((ask, index) => {
+              const source = sourceOf(ask)
+              const title = resolveLocalizedText(ask.title, locale)
+              return (
+                <TabsTrigger
+                  key={ask.id} value={ask.id} className="ask-dock-tab" id={`${baseId}-tab-${ask.id}`} aria-controls={`${baseId}-panel-${ask.id}`}
+                  aria-label={t('composer.ask.tabLabel', {
+                    position: t('composer.ask.tabPosition', { index: index + 1, total: pending.length }), title,
+                    source: source !== undefined ? t('composer.ask.tabSourceSuffix', { id: source.conversationId }) : '',
+                  })}
+                >
+                  <span className="ask-dock-tab-label truncate">{title}</span>
+                  {source !== undefined ? <span className="ask-dock-tab-source mono">#{source.conversationId}</span> : null}
+                </TabsTrigger>
+              )
+            })}
+          </TabsList>
+        </Tabs>
+      ) : null}
+      {pending.map((ask) => (
+        <div
+          key={ask.id} className="ask-dock-panel" hidden={ask.id !== activeAskId}
+          role={multiple ? 'tabpanel' : undefined} id={`${baseId}-panel-${ask.id}`} aria-labelledby={multiple ? `${baseId}-tab-${ask.id}` : undefined}
+        >
+          <AskCard
+            ask={ask}
+            hostConversationId={conversationId}
+            isPrimaryCard={ask.id === activeAskId}
+            hasNextPendingAsk={pending.length > 1}
+            shortcutPanel={shortcutPanel}
+            shortcutActive={shortcutActive}
+            onFocusReturn={onFocusReturn}
+            source={sourceOf(ask)}
+            collapse={{ collapsed, onCollapsedChange: setCollapsed }}
+            autoFocus={!userSelected}
+          />
+        </div>
       ))}
     </Stack>
   )

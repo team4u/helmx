@@ -58,6 +58,16 @@ async function renderAskDock(store: HelmxExternalStore, conversationId: number, 
   await settle(10)
 }
 const cardTitles = () => [...document.querySelectorAll('.ask-dock-title')].map((n) => n.textContent ?? '')
+const tabs = () => [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+const panels = () => [...document.querySelectorAll<HTMLElement>('[role="tabpanel"]')]
+const cards = () => [...document.querySelectorAll<HTMLFormElement>('form.ask-dock')]
+const activeCard = (): HTMLFormElement => {
+  const card = cards().find((form) => !(form.closest('.ask-dock-panel') as HTMLElement | null)?.hidden)
+  if (card === undefined) throw new Error('no visible ask card')
+  return card
+}
+const choiceAsk = (id: string, conversationId = 1): AskSpec =>
+  makeAsk({ id, conversationId, kind: 'question', title: `选择 ${id}`, fields: [{ name: 'pick', label: 'Pick', type: 'choice', required: true, options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] }], createdAt: conversationId * 100 })
 const sourceButtons = () => [...document.querySelectorAll<HTMLButtonElement>('.ask-dock-source-btn')]
 const radiosIn = (scope: ParentNode = document) => [...scope.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
 const boxesIn = (scope: ParentNode = document) => [...scope.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')]
@@ -76,25 +86,38 @@ describe('ask-dock', () => {
     assert.deepEqual(sourceButtons().map((b) => b.textContent ?? '').sort(), ['From #11', 'From #111'])
     assert.ok((sourceButtons().find((b) => b.textContent === 'From #11')?.getAttribute('title') ?? '').includes('会话 11'))
 
+    // Parallel requests render one visible card behind a pill tab strip (every card stays mounted for its own form state)
+    assert.deepEqual([tabs().length, tabs().map((tab) => tab.getAttribute('aria-selected')), panels().map((p) => p.hidden)], [3, ['true', 'false', 'false'], [false, true, true]])
+    assert.deepEqual(tabs().map((tab) => tab.textContent), ['审批 ask-root', '审批 ask-child#11', '审批 ask-grand#111'])
+    assert.deepEqual(tabs().map((tab) => tab.getAttribute('aria-label')), ['Request 1 of 3: 审批 ask-root', 'Request 2 of 3: 审批 ask-child (from conversation #11)', 'Request 3 of 3: 审批 ask-grand (from conversation #111)'])
+    assert.ok(panels().every((panel, i) => panel.getAttribute('aria-labelledby') === tabs()[i]!.id && tabs()[i]!.getAttribute('aria-controls') === panel.id))
+    assert.equal(document.querySelector('.ask-dock-tabs')?.getAttribute('aria-label'), 'Pending requests')
+    assert.ok(document.activeElement === activeCard().querySelector('input.input'))
+
+    // ArrowRight on the tab strip selects and focuses the next request; a click switches too
+    await actKey(tabs()[0], 'ArrowRight')
+    assert.ok(document.activeElement === tabs()[1] && tabs()[1]!.getAttribute('aria-selected') === 'true' && activeCard().querySelector('.ask-dock-title')?.textContent === '审批 ask-child')
+    await actKey(tabs()[1], 'ArrowLeft'); await actClick(tabs()[1])
+
     // Source badge opens child conversation drawer
     await actClick(sourceButtons().find((b) => b.textContent === 'From #11'))
     assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
 
     // Descendant submit carries CAS expectedStateSeq; grandchild cancel hits /cancel
-    const cards = [...document.querySelectorAll('.ask-dock')]
-    await actType(cards[1]!.querySelector<HTMLInputElement>('input.input'), 'yes')
-    await actClick(buttonByText(cards[1]!, 'Submit'))
+    await actType(cards()[1]!.querySelector<HTMLInputElement>('input.input'), 'yes')
+    await actClick(buttonByText(cards()[1]!, 'Submit'))
     await settle(10)
     assert.deepEqual([posts()[0]?.url, posts()[0]?.json], ['/api/asks/ask-child/answer', { answers: { word: 'yes' }, expectedStateSeq: 42 }])
 
-    await actClick(buttonByText(cards[2]!, /^Cancel$/))
+    await actClick(tabs()[2])
+    await actClick(buttonByText(cards()[2]!, /^Cancel$/))
     await settle(10)
     assert.equal(posts()[1]?.url, '/api/asks/ask-grand/cancel')
 
-    // Card disappears when leaving pending state
+    // Card disappears when leaving pending state; the request the user was viewing stays active
     await mounted!.rerender(e(TestStoreProvider, { value: makeStore({ pendingAsks: pendingAsks.filter((a) => a.id !== 'ask-child') }) }, e(AskDock, { conversationId: 1 })))
     await settle(10)
-    assert.deepEqual(cardTitles(), ['审批 ask-root', '审批 ask-grand'])
+    assert.deepEqual([cardTitles(), tabs().map((tab) => tab.getAttribute('aria-selected')), activeCard().querySelector('.ask-dock-title')?.textContent], [['审批 ask-root', '审批 ask-grand'], ['false', 'true'], '审批 ask-grand'])
 
     // Leaf conversation shows only own ask; minimalist header hides ownerPluginId/seq/meta chrome
     await renderAskDock(makeStore(), 111)
@@ -136,6 +159,7 @@ describe('ask-dock', () => {
       assert.equal(host.querySelector('.ask-dock-title')?.textContent, '计划审批 v1：Refactor Auth')
       assert.equal(host.querySelector('.ask-dock-desc')?.textContent, '中文方案摘要')
       assert.ok(sourceButtons().some((b) => b.textContent === '来自 #11'))
+      assert.deepEqual([host.querySelector('.ask-dock-tabs')?.getAttribute('aria-label'), host.querySelector<HTMLButtonElement>('.ask-dock-tab')?.getAttribute('aria-label'), host.querySelector<HTMLButtonElement>('.ask-dock-tab-source')?.textContent, host.querySelector<HTMLButtonElement>('.ask-dock-collapse-btn')?.getAttribute('aria-label')], ['待处理请求', '请求 1/2：计划审批 v1：Refactor Auth', '#11', '收起卡片'])
       assert.equal(host.querySelector<HTMLInputElement>('input.input')?.placeholder, '补充意见（可选）')
       const trigger = host.querySelector<HTMLButtonElement>('.helmx-select-trigger')!
       await actKey(trigger, 'Enter')
@@ -149,6 +173,7 @@ describe('ask-dock', () => {
         'en', 'Plan Approval v1: Refactor Auth', 'English summary', 'Feedback (optional)', 'Approve & keep current context',
       ])
       assert.ok([...host.querySelectorAll('.ask-dock-actions button')].some((b) => b.textContent === 'Submit'))
+      assert.deepEqual([host.querySelector('.ask-dock-tabs')?.getAttribute('aria-label'), host.querySelector<HTMLButtonElement>('.ask-dock-tab')?.getAttribute('aria-label'), host.querySelector<HTMLButtonElement>('.ask-dock-collapse-btn')?.getAttribute('aria-label')], ['Pending requests', 'Request 1 of 2: Plan Approval v1: Refactor Auth', 'Collapse card'])
     })
 
     // data-ask-count & 409 ask_state_conflict localized error guidance
@@ -182,6 +207,8 @@ describe('ask-dock', () => {
     await settle(10)
     assert.deepEqual([posts()[0]!.url, posts()[0]!.json], ['/api/asks/ask-ctx/answer', { answers: { approve: 'true' }, expectedStateSeq: 19 }])
 
+    await actClick(tabs()[1])
+    assert.ok(activeCard() === fenceCard)
     assert.equal(fenceCard!.querySelector('.ask-dock-desc')?.textContent, 'Summary line before fence')
     const snapBtn = fenceCard!.querySelector<HTMLButtonElement>('.ask-dock-snapshot-btn')!
     await actClick(snapBtn)
@@ -473,5 +500,70 @@ describe('ask-dock', () => {
       assert.match(rows[3]!.textContent ?? '', /Old Prompt.*Superseded/)
       assert.match(host.querySelector('.ask-user-tool-head')?.textContent ?? '', /Database Choice.*1 question.*Answered/)
     })
+  })
+
+  test('parallel cards keep their own answers, conflict lock and focus across switching; a folded card yields shortcuts and never sends a request', async () => {
+    installFetch()
+    await renderAskDock(makeStore({ pendingAsks: [choiceAsk('ask-root'), ask('ask-child', 11, 42), ask('ask-grand', 111)] }), 1)
+    // Answer the first card, type into the second, then come back: both keep their state
+    await actKey(radiosIn(activeCard())[0], 'ArrowDown')
+    await actClick(tabs()[1])
+    await actType(activeCard().querySelector<HTMLInputElement>('input.input'), 'half typed')
+    await act(async () => tabs()[0]!.focus())
+    await actClick(tabs()[0])
+    assert.deepEqual(radiosIn(activeCard()).map((r) => r.getAttribute('aria-checked')), ['false', 'true'])
+    // Switching to a card never steals focus from the tab strip (no auto-focus into its form)
+    assert.ok(document.activeElement === tabs()[0])
+    await actClick(tabs()[1])
+    assert.equal(activeCard().querySelector<HTMLInputElement>('input.input')!.value, 'half typed')
+
+    // A CAS conflict locks only its own card; the lock survives switching away and back
+    fetchStub?.restore()
+    fetchStub = stubFetchJson([{ match: '/api/asks/ask-child/answer', method: 'POST', respond: () => jsonOk({ error: { code: 'ask_state_conflict', message: 'stale seq' } }, 409) }], { fallback: [] })
+    await actClick(activeCard().querySelector('.ask-dock-submit-btn')); await settle(10)
+    assert.equal(activeCard().querySelector<HTMLButtonElement>('.ask-dock-submit-btn')!.disabled, true)
+    await actClick(tabs()[2]); await actClick(tabs()[0])
+    assert.equal(activeCard().querySelector<HTMLButtonElement>('.ask-dock-submit-btn')!.disabled, false)
+    await actClick(tabs()[1])
+    assert.deepEqual([activeCard().querySelector<HTMLInputElement>('input.input')!.value, activeCard().querySelector<HTMLButtonElement>('.ask-dock-submit-btn')!.disabled, (activeCard().querySelector('.callout-error')?.textContent ?? '').includes('stale seq')], ['half typed', true, true])
+
+    // Fold: UI-only, the request stays pending, focus leaves the hidden body, window digits no longer act on the hidden form
+    installFetch()
+    await actClick(tabs()[0])
+    const stack = document.querySelector<HTMLElement>('.ask-dock-stack')!
+    const foldBtn = activeCard().querySelector<HTMLButtonElement>('.ask-dock-collapse-btn')!
+    assert.deepEqual([foldBtn.getAttribute('aria-expanded'), foldBtn.getAttribute('aria-label'), foldBtn.title], ['true', 'Collapse card', 'Collapse to read the context above; the request stays pending'])
+    radiosIn(activeCard())[0]!.focus()
+    await actClick(foldBtn)
+    assert.deepEqual([stack.getAttribute('data-collapsed'), activeCard().getAttribute('data-collapsed'), activeCard().querySelector('.ask-dock-body'), activeCard().querySelector('.ask-dock-actions'), document.activeElement], ['true', 'true', null, null, foldBtn])
+    assert.deepEqual([foldBtn.getAttribute('aria-expanded'), foldBtn.getAttribute('aria-label'), activeCard().querySelector('.ask-dock-title')?.textContent], ['false', 'Expand card', '选择 ask-root'])
+    // Window digits must not change the hidden form state while folded (verified after expanding)
+    document.body.focus()
+    await actKey(window, '1')
+    // Switching tabs while folded shows the other header only (children keep their source badge)
+    await actClick(tabs()[1])
+    assert.deepEqual([activeCard().getAttribute('data-collapsed'), activeCard().querySelector('.ask-dock-body'), sourceButtons().some((b) => b.textContent === 'From #11'), stack.getAttribute('data-collapsed')], ['true', null, true, 'true'])
+    assert.equal(posts().length, 0)
+
+    // Expand restores the form with its answers; Cancel stays distinct from Stop (dismiss only)
+    await actClick(tabs()[0])
+    const expandBtn = activeCard().querySelector<HTMLButtonElement>('.ask-dock-collapse-btn')!
+    await actClick(expandBtn)
+    assert.deepEqual([stack.getAttribute('data-collapsed'), activeCard().querySelector('.ask-dock-body') !== null, activeCard().querySelector('.ask-dock-actions') !== null, expandBtn.getAttribute('aria-expanded')], [null, true, true, 'true'])
+    assert.deepEqual(radiosIn(activeCard()).map((r) => r.getAttribute('aria-checked')), ['false', 'true'])
+    document.body.focus()
+    await actKey(window, '1')
+    assert.deepEqual(radiosIn(activeCard()).map((r) => r.getAttribute('aria-checked')), ['true', 'false'])
+    assert.match(activeCard().querySelector<HTMLButtonElement>('.ask-dock-cancel-btn')!.title, /continues without an answer/)
+    await actClick(tabs()[1])
+    assert.match(activeCard().querySelector<HTMLButtonElement>('.ask-dock-cancel-btn')!.title, /not stopped/)
+
+    // Folded again, then a new request arrives: the dock re-opens so fresh input is seen
+    await actClick(tabs()[0])
+    await actClick(activeCard().querySelector('.ask-dock-collapse-btn'))
+    assert.equal(stack.getAttribute('data-collapsed'), 'true')
+    await mounted!.rerender(e(TestStoreProvider, { value: makeStore({ pendingAsks: [choiceAsk('ask-root'), ask('ask-child', 11, 42), ask('ask-grand', 111), ask('ask-late', 111)] }) }, e(AskDock, { conversationId: 1 })))
+    await settle(10)
+    assert.deepEqual([stack.getAttribute('data-collapsed'), tabs().length, activeCard().querySelector('.ask-dock-body') !== null], [null, 4, true])
   })
 })

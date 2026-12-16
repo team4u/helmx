@@ -4,15 +4,16 @@
  */
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import type { AskAnswers, AskFieldSpec, AskKind, AskSpec } from '@helmx/protocol/browser'
+import type { AskAnswers, AskFieldSpec, AskKind, AskSpec, ConversationSummary } from '@helmx/protocol/browser'
 import { coreRpc } from '../lib/api.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
-import { HelmxExternalStoreContext } from '../lib/store-context.js'
+import { HelmxExternalStoreContext, useHelmxSelector } from '../lib/store-context.js'
 import { isInlineRightStageViewport } from '../lib/types.js'
 import { hasAnyOpenOverlay, isEditableShortcutTarget } from '../shell/shortcuts-model.js'
+import { collectSubtreeIds } from './ancestry-model.js'
 import type { FocusChoiceOptionRequest } from './AskDockFields.js'
 
 export interface TerminalSnapshot { source: 'context' | 'description'; text: string; prefix?: string }
@@ -24,6 +25,35 @@ export interface AskKeyEvent {
   key: string; shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean
   defaultPrevented: boolean; target: EventTarget | null
   preventDefault(): void; stopPropagation(): void
+}
+
+// ── Dock Aggregation (host conversation + descendants) ───────────────────────
+
+const NO_PENDING_ASKS: AskSpec[] = []
+
+/** Pending asks surfaced by the AskDock of `conversationId`: its own asks plus those of descendant conversations. */
+export function selectAskDockPendingAsks(
+  pendingAsks: ReadonlyArray<AskSpec>, conversations: ReadonlyArray<ConversationSummary>, conversationId: number,
+): AskSpec[] {
+  if (!pendingAsks.some((a) => a.status === 'pending')) return NO_PENDING_ASKS
+  const subtreeIds = collectSubtreeIds(conversations as ConversationSummary[], conversationId)
+  return pendingAsks.filter((a) => a.status === 'pending' && subtreeIds.has(a.conversationId))
+}
+
+/** Stable primitive signature of the dock's pending asks (cheap subscription for gates such as the Composer collapse). */
+export function askDockPendingKey(pendingAsks: ReadonlyArray<AskSpec>, conversations: ReadonlyArray<ConversationSummary>, conversationId: number): string {
+  return selectAskDockPendingAsks(pendingAsks, conversations, conversationId).map((a) => a.id).join('\n')
+}
+
+/** Reactive `askDockPendingKey`; empty string when the dock renders no card. */
+export function useAskDockPendingKey(conversationId: number): string {
+  return useHelmxSelector((s) => askDockPendingKey(s.live.pendingAsks, s.live.conversations, conversationId))
+}
+
+/** Keeps the user's selected ask when still pending, otherwise falls back to the first pending ask. */
+export function resolveActiveAskId(current: string | null, asks: ReadonlyArray<AskSpec>): string | null {
+  if (asks.length === 0) return null
+  return current !== null && asks.some((a) => a.id === current) ? current : asks[0]!.id
 }
 
 // ── Pure AskDoc Helpers ───────────────────────────────────────────────────────
@@ -377,10 +407,12 @@ export function useAskCardAnswers({
 const FOCUSABLE_STEP_CONTROL_SELECTOR =
   '[role="radio"][tabindex="0"], [role="checkbox"][tabindex="0"], [role="radio"], [role="checkbox"], input:not(:disabled), textarea:not(:disabled), .helmx-select-trigger:not(:disabled), [role="combobox"]:not(:disabled):not([aria-disabled="true"]), .ask-dock-confirm-actions button:not(:disabled), button.helmx-model-picker-trigger:not(:disabled), button.composer-model-button:not(:disabled)'
 
-export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive, hostConversationId }: {
+export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive, hostConversationId, autoFocus = true }: {
   askId: string; formRef: React.RefObject<HTMLFormElement | null>; isPrimaryCard: boolean
   safeActiveStep: number; safeActiveStepRef: React.RefObject<number>
   shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; hostConversationId: number
+  /** false when the card became primary only because the user switched to it: never steal focus from the tab strip. */
+  autoFocus?: boolean
 }) {
   const externalStore = useContext(HelmxExternalStoreContext)
 
@@ -419,10 +451,10 @@ export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep,
       return
     }
     prevAutoFocusKeyRef.current = nextKey
-    if (isWindowShortcutOwner() && shouldAutoFocusAskDock(document.activeElement, formRef.current)) {
+    if (autoFocus && isWindowShortcutOwner() && shouldAutoFocusAskDock(document.activeElement, formRef.current)) {
       focusStepPrimaryControl(safeActiveStepRef.current)
     }
-  }, [askId, isPrimaryCard, isWindowShortcutOwner, focusStepPrimaryControl, formRef, safeActiveStepRef])
+  }, [askId, isPrimaryCard, isWindowShortcutOwner, focusStepPrimaryControl, formRef, safeActiveStepRef, autoFocus])
 
   const prevStepRef = useRef<number | null>(null)
   useEffect(() => {

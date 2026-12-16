@@ -338,9 +338,11 @@ describe('composer experience upgrades', () => {
 
       await withStoreRoot(store, e(Composer, { conversation: conv, prefill: null }), async ({ host, rerender }) => {
         await waitForComposerEditor(host)
+        // Telemetry only reports what the top bar subtitle cannot: a non-default (remote, offline) node and its full directory.
         const tel = host.querySelector<HTMLElement>('.composer-env-telemetry-row')!
-        assert.ok(tel.textContent?.includes('gpu-box') && !tel.textContent?.includes('gpu-worker-01') && tel.getAttribute('title')?.includes('gpu-box (gpu-worker-01)') && tel.textContent?.includes('offline') && tel.textContent?.includes('/srv/project') && tel.textContent?.includes('Enter steers'))
+        assert.ok(tel.textContent?.includes('gpu-box') && !tel.textContent?.includes('gpu-worker-01') && tel.getAttribute('title')?.includes('gpu-box (gpu-worker-01)') && tel.textContent?.includes('offline') && tel.textContent?.includes('/srv/project'))
         assert.ok(host.querySelector('.composer-queue-bar') === null && host.querySelector('.composer-abort-button') !== null)
+        assert.ok(host.querySelector('.composer-mode-badge') === null && host.querySelector('.composer-duration-status') === null)
         assert.equal(host.querySelector('.composer-model-label')?.textContent, 'claude-sonnet-4-6')
         assert.ok(host.querySelector('.composer-model-temp-badge') !== null)
 
@@ -531,7 +533,7 @@ describe('composer experience upgrades', () => {
         mockBoxWidth = 640
         await act(async () => window.dispatchEvent(new Event('resize'))); await flushAct()
         assert.deepEqual([toolbar.getAttribute('data-compact-toolbar'), host.querySelectorAll('.composer-quick-trigger-btn').length], [null, 2])
-        assert.equal(host.querySelector('.composer-mode-badge')?.textContent?.trim(), '运行中：Enter 插话 · Ctrl+Enter 排队')
+        assert.ok(host.querySelector('.composer-mode-badge') === null && findVisibleComposerEditor(host)!.placeholder.includes('Enter 插话 · Ctrl+Enter 排队'))
       })
 
       // 4. zh-CN <=860px narrow busy queue dropdown omits kbd & uses unified queue terminology

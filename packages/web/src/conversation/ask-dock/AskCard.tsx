@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { resolveLocalizedText, type AskSpec } from '@helmx/protocol/browser'
-import { Button, Callout, Field, HelmxIcon, HelperText, Stack } from '@helmx/ui'
+import { Button, Callout, Field, HelmxIcon, HelperText, IconButton, Stack } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useStoreActions } from '../../lib/store-context.js'
 import {
@@ -30,12 +30,20 @@ export interface AskSourceInfo {
   title: string
 }
 
+export interface AskCardCollapseProps {
+  /** UI-only folded state: the request stays pending while the body is hidden to free the timeline above. */
+  collapsed: boolean
+  onCollapsedChange: (collapsed: boolean) => void
+}
+
 export function AskCard({
-  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn,
+  ask, source, hostConversationId, isPrimaryCard, hasNextPendingAsk, shortcutPanel, shortcutActive, compact = false, onOpenSource, onFocusReturn, collapse, autoFocus = true,
 }: {
   ask: AskSpec; source?: AskSourceInfo; hostConversationId: number; isPrimaryCard: boolean; hasNextPendingAsk: boolean
   shortcutPanel: 'primary' | 'split'; shortcutActive: boolean; compact?: boolean
   onOpenSource?: (conversationId: number) => void; onFocusReturn?: () => void
+  collapse?: AskCardCollapseProps
+  autoFocus?: boolean
 }) {
   const { openRightConversation } = useStoreActions()
   const { locale, t } = useWebLocale()
@@ -43,6 +51,8 @@ export function AskCard({
   const snapshotPanelId = useId()
   const formRef = useRef<HTMLFormElement | null>(null)
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
+  const collapseBtnRef = useRef<HTMLButtonElement | null>(null)
+  const collapsed = collapse?.collapsed === true
 
   const askKind = resolveAskKind(ask)
   const isQuestion = askKind === 'question'
@@ -64,8 +74,9 @@ export function AskCard({
   const safeActiveStepRef = useRef(safeActiveStep); safeActiveStepRef.current = safeActiveStep
   const [snapshotOpen, setSnapshotOpen] = useState(false)
 
+  // A folded card must never own window-level shortcuts: its fields are hidden and digit/arrow keys would act invisibly.
   const { isWindowShortcutOwner, focusStepPrimaryControl } = useAskCardFocus({
-    askId: ask.id, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive, hostConversationId,
+    askId: ask.id, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive: shortcutActive && !collapsed, hostConversationId, autoFocus,
   })
   const { submitting, submittingRef, submitLocked, submitLockedRef, error, submitAnswers, cancel } = useAskCardSubmission({
     ask, formRef, hasNextPendingAsk, onFocusReturn,
@@ -104,19 +115,27 @@ export function AskCard({
   const goToPrevStep = (): void => setActiveStep((s) => Math.max(0, s - 1))
   const goToNextStep = (): void => setActiveStep((s) => Math.min(lastStepIndex, s + 1))
   const openSource = onOpenSource ?? openRightConversation
+  const toggleCollapsed = (): void => {
+    if (collapse === undefined) return
+    const next = !collapsed
+    // Focus must not stay inside the region that is about to be hidden.
+    if (next && formRef.current !== null && formRef.current.contains(document.activeElement)) collapseBtnRef.current?.focus({ preventScroll: true })
+    collapse.onCollapsedChange(next)
+  }
 
   return (
     <form
       ref={formRef}
       className={`ask-dock ask-dock--${askKind}${compact ? ' ask-dock--compact' : ''}`}
       data-ask-kind={askKind}
+      data-collapsed={collapsed ? 'true' : undefined}
       tabIndex={-1}
       onKeyDown={(e) => handleSharedKeyDown(e, 'form')}
       onSubmit={(e) => { e.preventDefault(); void submitForm() }}
     >
       <div className="ask-dock-header">
         <span className="ask-dock-title">{headerTitle}</span>
-        {isStepper ? (
+        {isStepper && !collapsed ? (
           <div className="ask-dock-step-nav">
             <button type="button" className="ask-dock-step-nav-btn" aria-label={t('composer.ask.stepPrev')} title={t('composer.ask.stepPrev')} disabled={submitting !== null || safeActiveStep === 0} onClick={goToPrevStep}>
               <HelmxIcon name="chevron-left" size={13} />
@@ -139,93 +158,117 @@ export function AskCard({
             {t('composer.ask.fromSource', { id: source.conversationId })}
           </Button>
         ) : null}
+        {collapse !== undefined ? (
+          <IconButton
+            ref={collapseBtnRef}
+            variant="ghost" size="sm"
+            icon={<HelmxIcon name={collapsed ? 'chevron-down' : 'chevron-up'} size={13} />}
+            className="ask-dock-collapse-btn"
+            label={t(collapsed ? 'composer.ask.expand' : 'composer.ask.collapse')}
+            title={t(collapsed ? 'composer.ask.expandTitle' : 'composer.ask.collapseTitle')}
+            aria-expanded={!collapsed}
+            onClick={toggleCollapsed}
+          />
+        ) : null}
       </div>
 
-      {visibleDescription !== undefined ? <div className="ask-dock-desc">{visibleDescription}</div> : null}
+      {collapsed ? (
+        visibleDescription !== undefined ? <div className="ask-dock-collapsed-summary truncate">{visibleDescription}</div> : null
+      ) : (
+        <div className="ask-dock-body">
+          {visibleDescription !== undefined ? <div className="ask-dock-desc">{visibleDescription}</div> : null}
 
-      {snapshot !== undefined ? (
-        <div className="ask-dock-snapshot">
-          <Button variant="ghost" size="sm" icon={<HelmxIcon name={snapshotOpen ? 'chevron-down' : 'chevron-right'} size={12} />} className="ask-dock-snapshot-btn" aria-expanded={snapshotOpen} aria-controls={snapshotPanelId} onClick={() => setSnapshotOpen((v) => !v)}>
-            {t('composer.ask.terminalSnapshot')}
-          </Button>
-          {snapshotOpen ? (
-            <pre id={snapshotPanelId} tabIndex={0} role="region" aria-label={t('composer.ask.terminalSnapshot')} className="code-block-pre selectable ask-dock-snapshot-pre">
-              <code>{snapshot.text}</code>
-            </pre>
+          {snapshot !== undefined ? (
+            <div className="ask-dock-snapshot">
+              <Button variant="ghost" size="sm" icon={<HelmxIcon name={snapshotOpen ? 'chevron-down' : 'chevron-right'} size={12} />} className="ask-dock-snapshot-btn" aria-expanded={snapshotOpen} aria-controls={snapshotPanelId} onClick={() => setSnapshotOpen((v) => !v)}>
+                {t('composer.ask.terminalSnapshot')}
+              </Button>
+              {snapshotOpen ? (
+                <pre id={snapshotPanelId} tabIndex={0} role="region" aria-label={t('composer.ask.terminalSnapshot')} className="code-block-pre selectable ask-dock-snapshot-pre">
+                  <code>{snapshot.text}</code>
+                </pre>
+              ) : null}
+            </div>
+          ) : null}
+
+          {ask.fields.length > 0 ? (
+            <Stack gap="sm" className="ask-dock-fields">
+              {ask.fields.map((field, index) => {
+                const fieldLabel = resolveLocalizedText(field.label, locale)
+                const fieldId = `${formId}-${field.name}`
+                const rawThinking = typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '' ? answers[field.thinkingLevelField] : undefined
+                const control = (
+                  <AskFieldInput
+                    conversationId={ask.conversationId}
+                    askKind={askKind}
+                    isStepper={isStepper}
+                    field={field}
+                    fieldId={fieldId}
+                    fieldLabel={fieldLabel}
+                    value={answers[field.name]}
+                    thinkingLevelValue={typeof rawThinking === 'string' ? rawThinking : undefined}
+                    focusCustomSignal={customFocusSignals[field.name] ?? 0}
+                    focusOptionReq={optionFocusReqs[field.name]}
+                    disabled={submitting !== null || (submitLocked && isSingleConfirm)}
+                    onPatchAnswers={(patch, meta) => applyFieldPatch(index, patch, meta)}
+                    onSingleOptionEnter={(optValue) => submitSingleOption(index, field.name, optValue)}
+                    onEnterNextOrSubmit={() => enterNextOrSubmit(index)}
+                    onExitTextToCard={() => formRef.current?.focus()}
+                  />
+                )
+                return (
+                  <div key={field.name} className="ask-dock-step-panel" hidden={isStepper && index !== safeActiveStep}>
+                    {promoteLabelToHeader ? (
+                      <div className="ask-dock-field">{control}</div>
+                    ) : (
+                      <Field className="ask-dock-field" label={fieldLabel} required={!isQuestion && field.required === true} htmlFor={field.type === 'confirm' || field.type === 'choice' ? false : fieldId}>
+                        {control}
+                      </Field>
+                    )}
+                  </div>
+                )
+              })}
+            </Stack>
+          ) : null}
+
+          {hintText.trim() !== '' ? <HelperText className="ask-dock-hint">{hintText}</HelperText> : null}
+
+          {error !== null || submitLocked ? (
+            <Callout tone="err">
+              <span className="callout-text">
+                {error}
+                {submitLocked ? (error ? ` — ${t('composer.ask.conflictLockedHint')}` : t('composer.ask.conflictLockedHint')) : ''}
+              </span>
+            </Callout>
           ) : null}
         </div>
-      ) : null}
+      )}
 
-      {ask.fields.length > 0 ? (
-        <Stack gap="sm" className="ask-dock-fields">
-          {ask.fields.map((field, index) => {
-            const fieldLabel = resolveLocalizedText(field.label, locale)
-            const fieldId = `${formId}-${field.name}`
-            const rawThinking = typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '' ? answers[field.thinkingLevelField] : undefined
-            const control = (
-              <AskFieldInput
-                conversationId={ask.conversationId}
-                askKind={askKind}
-                isStepper={isStepper}
-                field={field}
-                fieldId={fieldId}
-                fieldLabel={fieldLabel}
-                value={answers[field.name]}
-                thinkingLevelValue={typeof rawThinking === 'string' ? rawThinking : undefined}
-                focusCustomSignal={customFocusSignals[field.name] ?? 0}
-                focusOptionReq={optionFocusReqs[field.name]}
-                disabled={submitting !== null || (submitLocked && isSingleConfirm)}
-                onPatchAnswers={(patch, meta) => applyFieldPatch(index, patch, meta)}
-                onSingleOptionEnter={(optValue) => submitSingleOption(index, field.name, optValue)}
-                onEnterNextOrSubmit={() => enterNextOrSubmit(index)}
-                onExitTextToCard={() => formRef.current?.focus()}
-              />
-            )
-            return (
-              <div key={field.name} className="ask-dock-step-panel" hidden={isStepper && index !== safeActiveStep}>
-                {promoteLabelToHeader ? (
-                  <div className="ask-dock-field">{control}</div>
-                ) : (
-                  <Field className="ask-dock-field" label={fieldLabel} required={!isQuestion && field.required === true} htmlFor={field.type === 'confirm' || field.type === 'choice' ? false : fieldId}>
-                    {control}
-                  </Field>
-                )}
-              </div>
-            )
-          })}
+      {collapsed ? null : (
+        <Stack direction="horizontal" justify="between" wrap gap="sm" className="ask-dock-actions">
+          <div className="ask-dock-actions-left">
+            <Button
+              ref={cancelBtnRef} variant="ghost" size="sm" className="ask-dock-cancel-btn" pending={submitting === 'cancel'}
+              disabled={submitting !== null && submitting !== 'cancel'} onClick={() => void cancel()}
+              title={t(isQuestion ? 'composer.ask.skipTitle' : 'composer.ask.cancelTitle')}
+            >
+              {t(isQuestion ? 'composer.ask.skip' : 'common.cancel')}
+            </Button>
+            {shortcutHint !== null ? <span className="ask-dock-shortcut-hint">{shortcutHint}</span> : null}
+          </div>
+          {isSingleConfirm ? null : isStepper && safeActiveStep < lastStepIndex && missingRequiredCount > 0 ? (
+            <Button variant="primary" size="sm" className="ask-dock-submit-btn" disabled={submitting !== null} onClick={goToNextStep}>{t('composer.ask.stepNext')}</Button>
+          ) : (
+            <Button
+              type="submit" variant="primary" size="sm" className="ask-dock-submit-btn"
+              icon={<HelmxIcon name="check" size={12} />} pending={submitting === 'answer'}
+              disabled={submitLocked || (submitting !== null && submitting !== 'answer') || missingRequiredCount > 0}
+            >
+              {t(isQuestion ? 'composer.ask.confirm' : 'composer.ask.submit')}
+            </Button>
+          )}
         </Stack>
-      ) : null}
-
-      {hintText.trim() !== '' ? <HelperText className="ask-dock-hint">{hintText}</HelperText> : null}
-
-      {error !== null || submitLocked ? (
-        <Callout tone="err">
-          <span className="callout-text">
-            {error}
-            {submitLocked ? (error ? ` — ${t('composer.ask.conflictLockedHint')}` : t('composer.ask.conflictLockedHint')) : ''}
-          </span>
-        </Callout>
-      ) : null}
-
-      <Stack direction="horizontal" justify="between" wrap gap="sm" className="ask-dock-actions">
-        <div className="ask-dock-actions-left">
-          <Button ref={cancelBtnRef} variant="ghost" size="sm" className="ask-dock-cancel-btn" pending={submitting === 'cancel'} disabled={submitting !== null && submitting !== 'cancel'} onClick={() => void cancel()}>
-            {t(isQuestion ? 'composer.ask.skip' : 'common.cancel')}
-          </Button>
-          {shortcutHint !== null ? <span className="ask-dock-shortcut-hint">{shortcutHint}</span> : null}
-        </div>
-        {isSingleConfirm ? null : isStepper && safeActiveStep < lastStepIndex && missingRequiredCount > 0 ? (
-          <Button variant="primary" size="sm" className="ask-dock-submit-btn" disabled={submitting !== null} onClick={goToNextStep}>{t('composer.ask.stepNext')}</Button>
-        ) : (
-          <Button
-            type="submit" variant="primary" size="sm" className="ask-dock-submit-btn"
-            icon={<HelmxIcon name="check" size={12} />} pending={submitting === 'answer'}
-            disabled={submitLocked || (submitting !== null && submitting !== 'answer') || missingRequiredCount > 0}
-          >
-            {t(isQuestion ? 'composer.ask.confirm' : 'composer.ask.submit')}
-          </Button>
-        )}
-      </Stack>
+      )}
     </form>
   )
 }

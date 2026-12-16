@@ -1,7 +1,16 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { canConfigureSessionEnv, envDraftError, envDraftOnNodeChange, formatEnvSubtitle } from '../src/conversation/composer-model.js'
+import {
+  canConfigureSessionEnv,
+  envDraftError,
+  envDraftOnNodeChange,
+  formatEnvSubtitle,
+  isWorktreeCwd,
+  resolveComposerCollapsed,
+  resolveComposerEnvTelemetry,
+  resolveConversationDefaultEnv,
+} from '../src/conversation/composer-model.js'
 
 const enT = createWebTranslator('en')
 const e = (kind: string) => ({ kind })
@@ -65,4 +74,50 @@ test('envDraftOnNodeChange, envDraftError, and formatEnvSubtitle (POSIX / Window
     [{ profileId: 'p', nodeId: 'win', cwd: 'C:\\' }, 'p · @win:C:'],
     [{ profileId: 'p', nodeId: 'local', cwd: '/x/y', compact: true }, ''],
   ] as const) assert.equal(formatEnvSubtitle(opts, enT).text, expectedText)
+})
+
+test('default env precedence (model default > profile pin) and worktree detection', () => {
+  assert.deepEqual(resolveConversationDefaultEnv({}), { nodeId: 'local' })
+  assert.deepEqual(resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work' }), { nodeId: 'gpu-box', cwd: '/work' })
+  assert.deepEqual(resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work', modelNodeId: 'local', modelCwd: ' /home/me ' }), { nodeId: 'local', cwd: '/home/me' })
+  // A model default node without a model cwd does not borrow a cwd pinned to another node.
+  assert.deepEqual(resolveConversationDefaultEnv({ profileCwd: '/work', modelNodeId: 'gpu-box' }), { nodeId: 'gpu-box' })
+  for (const [cwd, expected] of [
+    ['/root/code/helm/.helmx-worktrees/helm-7e0e6e0c', true], ['/root/code/helm-worktrees/feat-x', true], ['C:\\code\\helm\\.helmx-worktrees\\x', true],
+    ['/root/code/helm', false], ['/root/code/.helmx-worktrees', false], ['/srv/project', false], ['', false],
+  ] as const) assert.equal(isWorktreeCwd(cwd), expected, cwd)
+})
+
+test('read-only env telemetry: silent for local + default + online, visible for remote / offline / worktree / non-default cwd', () => {
+  const local = { nodeId: 'local', cwd: '/root/code/helm' }
+  const defaults = resolveConversationDefaultEnv({ profileCwd: '/root/code/helm' })
+  // Local node, default directory (also with trailing-slash noise), online: nothing to add to the top bar subtitle.
+  assert.equal(resolveComposerEnvTelemetry({ ...local, cwd: '/root/code/helm/', defaultEnv: defaults, nodeOnline: true }).visible, false)
+  // Unknown default directory on the local node is treated as default (cannot be reported as a deviation).
+  assert.equal(resolveComposerEnvTelemetry({ ...local, defaultEnv: resolveConversationDefaultEnv({}), nodeOnline: true }).visible, false)
+  // Non-default directory on the local node.
+  const nonDefault = resolveComposerEnvTelemetry({ ...local, cwd: '/srv/project', defaultEnv: defaults, nodeOnline: true })
+  assert.deepEqual([nonDefault.visible, nonDefault.showNode, nonDefault.showCwd, nonDefault.nonDefaultCwd, nonDefault.defaultCwd, nonDefault.worktree], [true, false, true, true, '/root/code/helm', false])
+  // Managed worktree checkout: visible even when the default directory is unknown, flagged as worktree.
+  const worktree = resolveComposerEnvTelemetry({ ...local, cwd: '/root/code/helm/.helmx-worktrees/helm-7e0e6e0c', defaultEnv: resolveConversationDefaultEnv({}), nodeOnline: true })
+  assert.deepEqual([worktree.visible, worktree.showCwd, worktree.worktree, worktree.nonDefaultCwd], [true, true, true, false])
+  // Remote node that is the profile default: silent while online with the default cwd, reported when offline.
+  const remoteDefaults = resolveConversationDefaultEnv({ profileNodeId: 'gpu-box', profileCwd: '/work' })
+  const remote = { nodeId: 'gpu-box', cwd: '/work', defaultEnv: remoteDefaults }
+  assert.equal(resolveComposerEnvTelemetry({ ...remote, nodeOnline: true }).visible, false)
+  const offline = resolveComposerEnvTelemetry({ ...remote, nodeOnline: false })
+  assert.deepEqual([offline.visible, offline.showNode, offline.offline, offline.nodeDiffers, offline.showCwd], [true, true, true, false, false])
+  // Node deviating from the default (local default, remote execution) shows node + full path even with an unknown default cwd.
+  const deviated = resolveComposerEnvTelemetry({ nodeId: 'gpu-box', cwd: '/srv/project', defaultEnv: resolveConversationDefaultEnv({}), nodeOnline: true })
+  assert.deepEqual([deviated.visible, deviated.nodeDiffers, deviated.showNode, deviated.showCwd], [true, true, true, true])
+  // Unknown node (not in the catalog) is never reported as offline.
+  assert.equal(resolveComposerEnvTelemetry({ nodeId: 'ghost', cwd: '', defaultEnv: resolveConversationDefaultEnv({}) }).offline, false)
+})
+
+test('short-screen composer collapse gate: only short viewport + pending cards + empty idle unfocused draft', () => {
+  const base = { shortViewport: true, hasPendingAsks: true, focused: false, draftEmpty: true, stateful: false }
+  assert.equal(resolveComposerCollapsed(base), true)
+  for (const override of [
+    { shortViewport: false }, { hasPendingAsks: false }, { focused: true }, { draftEmpty: false }, { stateful: true },
+  ] as const) assert.equal(resolveComposerCollapsed({ ...base, ...override }), false, JSON.stringify(override))
 })

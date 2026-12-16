@@ -1,7 +1,5 @@
-/** Pure display model for the Composer waiting-approval duration readout. */
+/** Live-clock gate shared by the per-conversation timing readouts (title meta popover); the waiting stopwatch itself lives on AssistantTurn. */
 import type { ConversationStatus } from '@helmx/protocol/browser'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
 
 export interface ConversationDurationInput {
   status: ConversationStatus
@@ -22,11 +20,4 @@ export function conversationDurationNeedsLiveClock(conv: ConversationDurationInp
   const isBlocked = conv.status === 'blocked' || hasPendingAsk
   if (isBlocked && (conv.pendingAskCount === undefined || hasPendingAsk) && isNonNeg(conv.pendingAskSince)) return true
   return (conv.status === 'working' || (isBlocked && isNonNeg(conv.runStartedAt))) && isNonNeg(conv.runStartedAt)
-}
-
-export function conversationDurationLabel(conv: ConversationDurationInput, nowMs: number | undefined, t: WebMessageTranslator): string | null {
-  const timing = resolveConversationTiming(conv, nowMs)
-  return timing.isBlocked && timing.waitingMs !== undefined
-    ? t('composer.duration.waiting', { duration: formatStopwatchMs(timing.waitingMs) })
-    : null
 }
