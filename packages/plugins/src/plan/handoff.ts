@@ -7,6 +7,7 @@ import {
 } from '@helmx/protocol'
 import { selectConversationEvidence, type ConversationEvidenceSelection } from '../conversation-evidence.js'
 import {
+  PLAN_ACTION_HANDOFF_DRAFT,
   PLAN_HANDOFF_BRIEFING_MAX_BYTES, PLAN_HANDOFF_CONTEXT_MAX_BYTES, PLAN_HANDOFF_DISTILL_MAX_TOKENS, PLAN_HANDOFF_GOAL_MAX_CHARS,
   PLAN_HANDOFF_MATERIAL_MAX_BYTES, PLAN_HANDOFF_MATERIAL_MAX_ENTRIES, PLAN_HANDOFF_MAX_BYTES, PLAN_HANDOFF_MESSAGE_MAX_CHARS,
   PLAN_HANDOFF_PLAN_EXCERPT_MAX_BYTES,
@@ -75,7 +76,7 @@ export async function loadActiveProfiles(ctx: HelmxPluginContext): Promise<Profi
 export async function validateTargetProfile(ctx: HelmxPluginContext, profileId: string): Promise<Profile> {
   const trimmed = profileId.trim()
   if (trimmed === '') {
-    throw new HelmxError('validation_error', 'Missing target profileId. Specify --profile-id <id> or use /handoff @<profileId> [note].', 400)
+    throw new HelmxError('validation_error', 'Missing target profileId. Specify --profile-id <id> or use /handoff @<profileId> <goal>.', 400)
   }
   const profile = await ctx.host.profiles.get(trimmed)
   if (profile === undefined) throw new HelmxError('not_found', `Target profile '${trimmed}' not found`, 404, { profileId: trimmed })
@@ -460,7 +461,7 @@ export function formatHandoffEvidence(selection: ConversationEvidenceSelection, 
     if (unit.role === 'tool') {
       // A merged tool unit is anchored on its result entry; the call entry stays citable as the association anchor.
       const call = unit.callEntryId !== undefined && unit.callEntryId !== unit.entryId ? `; call ${ref(unit.callEntryId)}` : ''
-      lines.push(`[${ref(unit.entryId)} tool${unit.isError ? ' error' : ''}${unit.pending ? ' pending' : ''}${call}]\n${unit.text}`)
+      lines.push(`[${ref(unit.entryId)} tool${unit.isError ? ' error' : ''}${unit.pending ? ' pending' : ''}${unit.abandoned ? ' abandoned' : ''}${call}]\n${unit.text}`)
     } else if (unit.failed) lines.push(`[${ref(unit.entryId)} assistant] ${unit.text}`)
     // `interim` is an announcement before a tool call, never a final reply; keep that visible to the model.
     else lines.push(`[${ref(unit.entryId)} ${unit.role}${unit.interim ? ' interim' : ''}]\n${unit.text}`)
@@ -586,6 +587,26 @@ export function formatHandoffPlanEvidence(sourcePlan: HandoffSourcePlan, convers
   ].join('\n')
 }
 
+/**
+ * When the draft is requested from inside the source conversation's own turn (agent `run_action`), that very
+ * `builtin:plan.handoff_draft` call shows up as a pending tool unit. It is not evidence about the goal, so it is
+ * dropped from the material and never reported as "pending" (the turn is simply still in progress).
+ */
+export function stripSelfHandoffCall(selection: ConversationEvidenceSelection): ConversationEvidenceSelection {
+  const last = selection.units.at(-1)
+  if (selection.pending?.kind !== 'pending_tool_call' || !last || last.role !== 'tool' || last.pending !== true) return selection
+  if (last.toolName !== 'run_action' || !last.text.includes(PLAN_ACTION_HANDOFF_DRAFT)) return selection
+  const units = selection.units.slice(0, -1)
+  // A gap that opened right before the call and any trailing gap fold into one trailing gap.
+  const beforeCall = selection.gaps.find((gap) => gap.beforeIndex === last.index)?.count ?? 0
+  const trailing = selection.gaps.find((gap) => gap.beforeIndex === selection.totalUnits)?.count ?? 0
+  const gaps = [
+    ...selection.gaps.filter((gap) => gap.beforeIndex !== last.index && gap.beforeIndex !== selection.totalUnits),
+    { beforeIndex: selection.totalUnits, count: beforeCall + 1 + trailing },
+  ]
+  return { ...selection, units, gaps, pending: undefined }
+}
+
 /** Goal-driven handoff: distill the bounded post-reset evidence (plus a plan excerpt when one exists) around the goal into a citable, editable opening message. */
 export async function distillGoalHandoff(params: {
   ctx: HelmxPluginContext
@@ -598,7 +619,9 @@ export async function distillGoalHandoff(params: {
   const redact = (text: string) => ctx.host.redact(text)
   const conversationId = sourceConv.id
   const { entries, hasOlderHistory } = await loadHandoffMaterialEntries(ctx, conversationId)
-  const { selection, rendered } = selectBoundedHandoffEvidence(entries, redact, conversationId)
+  const bounded = selectBoundedHandoffEvidence(entries, redact, conversationId)
+  const selection = stripSelfHandoffCall(bounded.selection)
+  const rendered = formatHandoffEvidence(selection, conversationId)
   if (selection.units.length === 0) {
     throw new HelmxError(
       'validation_error',
@@ -607,12 +630,18 @@ export async function distillGoalHandoff(params: {
       { conversationId },
     )
   }
+  // Only evidence that actually exists counts: a call whose result never arrived (pending / abandoned) is shown to the
+  // model as such but is neither a source nor a citable reference. `sources` counts distinct material entries.
   const citableEntryIds = new Set<number>()
   const sources: PlanHandoffSource[] = []
+  const sourceEntryIds = new Set<number>()
   for (const unit of selection.units) {
+    if (unit.pending === true || unit.abandoned === true) continue
     if (unit.callEntryId !== undefined) citableEntryIds.add(unit.callEntryId)
-    if (unit.entryId === undefined || citableEntryIds.has(unit.entryId)) continue
+    if (unit.entryId === undefined) continue
     citableEntryIds.add(unit.entryId)
+    if (sourceEntryIds.has(unit.entryId)) continue
+    sourceEntryIds.add(unit.entryId)
     sources.push({ entryId: unit.entryId, role: unit.role })
   }
   const evidenceNotes = [
@@ -750,12 +779,13 @@ export async function buildHandoffDraft(params: {
 }
 
 /**
- * A confirmed (possibly user-edited) draft is sent verbatim: redacted, non-empty, and bounded by the same
- * `PLAN_HANDOFF_MAX_BYTES` that caps `handoff_draft` output, so every generated draft can be submitted.
+ * A confirmed (possibly user-edited) draft is sent verbatim (only redacted): whitespace is part of what the user
+ * approved, so it is used purely to detect an empty body, and the size check counts the same redacted text the
+ * caller sees, bounded by the `PLAN_HANDOFF_MAX_BYTES` that also caps `handoff_draft` output.
  */
 export function validateConfirmedHandoffDraft(rawDraft: string, redact: (text: string) => string): string {
-  const safe = redact(rawDraft).trim()
-  if (safe === '') throw new HelmxError('validation_error', 'Handoff draft is empty after redaction', 400)
+  const safe = redact(rawDraft)
+  if (safe.trim() === '') throw new HelmxError('validation_error', 'Handoff draft is empty after redaction', 400)
   if (Buffer.byteLength(safe, 'utf8') > PLAN_HANDOFF_MAX_BYTES) {
     throw new HelmxError('validation_error', `Handoff draft exceeds maximum size of ${PLAN_HANDOFF_MAX_BYTES} UTF-8 bytes`, 400)
   }
@@ -822,11 +852,15 @@ export async function executeStandaloneHandoff(params: {
   const request = await resolveHandoffRequest({ ctx, state, sourceConversationId, input, enforceSourceCwdScope })
   assertHandoffTargetAnchor(input, request.resolved)
   const redact = (text: string) => ctx.host.redact(text)
-  const title = resolveHandoffTitle(input.title, request.goal, sourceConversationId, redact)
   // Any distillation happens before the target conversation exists, so a failed model never leaves an empty conversation behind.
-  const prompt = input.draft !== undefined
-    ? validateConfirmedHandoffDraft(input.draft, redact)
-    : (await buildHandoffDraft({ ctx, state, request, ...(signal !== undefined ? { signal } : {}) })).draft
+  const prepared = input.draft !== undefined
+    ? { draft: validateConfirmedHandoffDraft(input.draft, redact), title: undefined }
+    : await buildHandoffDraft({ ctx, state, request, ...(signal !== undefined ? { signal } : {}) })
+  // The prepared opening and its suggested title come from the same build; an explicit title still wins.
+  const title = input.title !== undefined || prepared.title === undefined
+    ? resolveHandoffTitle(input.title, request.goal, sourceConversationId, redact)
+    : prepared.title
+  const prompt = prepared.draft
   signal?.throwIfAborted()
   const { conversation: targetConv } = await createAndSubmitHandoffConversation({
     ctx, title, resolved: request.resolved, model: request.model, thinkingLevel: request.thinkingLevel,

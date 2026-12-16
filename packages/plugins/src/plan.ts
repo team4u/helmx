@@ -152,7 +152,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         expectedVersion: s.optional(s.integer({ minimum: 0, description: 'Optional optimistic concurrency draft version check' })),
       })
       const handoffProfileIdProp = s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Target profile ID (defaults to the source conversation profile; a leading @<profileId> in args also works)' }))
-      const handoffGoalProp = s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_GOAL_MAX_CHARS, description: `Handoff goal for the taker (1-${PLAN_HANDOFF_GOAL_MAX_CHARS} characters); drives a model-distilled briefing when the source has no plan` }))
+      const handoffGoalProp = s.optional(s.string({ minLength: 1, maxLength: PLAN_HANDOFF_GOAL_MAX_CHARS, description: `Handoff goal for the taker (1-${PLAN_HANDOFF_GOAL_MAX_CHARS} characters); always yields a model-distilled briefing around the goal, filtering any existing plan` }))
       const handoffArgsProp = s.optional(s.string({ maxLength: PLAN_HANDOFF_ARGS_MAX_CHARS, description: 'Optional slash-command argument text ("[@<profileId>] <goal>")' }))
       const handoffDraftSchema = s.object({
         conversationId: conversationIdProp,
@@ -212,10 +212,12 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       })
       ctx.action<Infer<typeof handoffDraftSchema>, PlanHandoffDraft>({
         id: PLAN_ACTION_HANDOFF_DRAFT,
-        description: 'Prepare the opening handoff message for a target profile without creating anything: the plan verbatim when one exists, otherwise a model-distilled briefing around the goal (--conversation-id or --current, --profile-id, --goal, --args)',
+        description: 'Prepare the opening handoff message for a target profile without creating anything: a model-distilled briefing around --goal (an existing plan is only excerpted and reconciled with the goal), else the plan verbatim, else the neutral recent-turn excerpt (--conversation-id or --current, --profile-id, --args)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: true,
+        // Distillation is a model call of unbounded latency; a CLI-side timeout would misreport a finished draft as failed.
+        cli: { timeoutMs: 0 },
         inputSchema: handoffDraftSchema,
         outputSchema: PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA,
         handler: async (input, context) => {
@@ -230,7 +232,8 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
-        cli: { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile' },
+        // No CLI timeout: a timed-out submit is ambiguous (the server may already have created the conversation), so wait for the outcome.
+        cli: { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0, jsonFileFields: ['draft'] },
         inputSchema: handoffSchema,
         outputSchema: PLAN_HANDOFF_OUTPUT_SCHEMA,
         handler: (input, context) =>
@@ -267,7 +270,8 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         slash: PLAN_HANDOFF_COMMAND_SLASH,
         acceptsArgs: true,
         argField: 'args',
-        actionId: PLAN_ACTION_HANDOFF,
+        // The host fallback (plugin client not loaded) must stay side-effect free: only the confirmation dialog submits.
+        actionId: PLAN_ACTION_HANDOFF_DRAFT,
         scope: PLAN_ELIGIBLE_SCOPE,
         surfaces: ['conversation'],
         keywords: ['handoff', 'hand off', 'transfer', 'profile', 'delegate', '交接', '转交', '角色'],

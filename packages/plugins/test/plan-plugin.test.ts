@@ -31,7 +31,7 @@ import {
 } from '../src/plan.js'
 import {
   HANDOFF_GOAL_DISTILL_SYSTEM_PROMPT, assertHandoffTargetAnchor, extractHandoffCitations, formatHandoffEvidence,
-  loadHandoffMaterialEntries, resolveHandoffTitle, selectBoundedHandoffEvidence, validateConfirmedHandoffDraft, validateDistilledBriefing,
+  loadHandoffMaterialEntries, resolveHandoffTitle, selectBoundedHandoffEvidence, stripSelfHandoffCall, validateConfirmedHandoffDraft, validateDistilledBriefing,
 } from '../src/plan/handoff.js'
 import { MAX_PLAN_BADGE_ENTRIES, createPlanStateManager, resolveNextPreviousDraft } from '../src/plan/state.js'
 import { selectConversationEvidence } from '../src/conversation-evidence.js'
@@ -212,8 +212,11 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   })
   const handoffCmd = findUi('commandPalette', PLAN_HANDOFF_COMMAND_ID)
   assert.deepEqual({ id: handoffCmd['id'], slash: handoffCmd['slash'], acceptsArgs: handoffCmd['acceptsArgs'], argField: handoffCmd['argField'], actionId: handoffCmd['actionId'], icon: handoffCmd['icon'], scope: handoffCmd['scope'], surfaces: handoffCmd['surfaces'] }, {
-    id: PLAN_HANDOFF_COMMAND_ID, slash: PLAN_HANDOFF_COMMAND_SLASH, acceptsArgs: true, argField: 'args', actionId: PLAN_ACTION_HANDOFF, icon: 'arrow-right', scope: { topLevelOnly: true }, surfaces: ['conversation'],
+    id: PLAN_HANDOFF_COMMAND_ID, slash: PLAN_HANDOFF_COMMAND_SLASH, acceptsArgs: true, argField: 'args',
+    // Side-effect-free binding: without the plugin client the host fallback only prepares a draft and never creates a conversation.
+    actionId: PLAN_ACTION_HANDOFF_DRAFT, icon: 'arrow-right', scope: { topLevelOnly: true }, surfaces: ['conversation'],
   })
+  assert.match((handoffCmd['description'] as { en: string }).en, /\/handoff \[@<profileId>\] <goal>/)
 
   for (const [id, target, exp] of [
     ['plan-menu-item', COMPOSER_MENU_SLOT, 'PlanMenuItem'],
@@ -255,8 +258,9 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   assert.equal((handoffAction!.inputSchema['properties'] as Record<string, { maxLength?: number }>)['draft']?.maxLength, PLAN_HANDOFF_MAX_BYTES)
   assert.deepEqual(draftAction!.outputSchema, PLAN_HANDOFF_DRAFT_OUTPUT_SCHEMA)
   assert.equal(HAN_RE.test(draftAction!.description + JSON.stringify(draftAction!.inputSchema) + JSON.stringify(draftAction!.outputSchema)), false)
-  assert.deepEqual(actions.find((a) => a.id === PLAN_ACTION_HANDOFF)?.cli?.command, ['plan', 'handoff'])
-  assert.equal(draftAction?.cli?.command, undefined)
+  assert.deepEqual(handoffAction?.cli, { command: ['plan', 'handoff'], description: 'Hand off the current plan or conversation context to a target profile', timeoutMs: 0, jsonFileFields: ['draft'] })
+  assert.deepEqual(draftAction?.cli, { timeoutMs: 0 })
+  assert.equal(handoffAction?.idempotent, false)
 
   const tools = h.host.listTools().filter((tl) => tl.sourcePluginId === PLAN_PLUGIN_ID)
   assert.deepEqual(tools.map((tl) => tl.name).sort(), [PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE])
@@ -917,10 +921,15 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   assert.match(h.sentInputs.at(-1)!.text, /Plan Draft Handoff v\d+: Refactor Auth/)
   assert.ok(h.sentInputs.at(-1)!.text.includes('Move token parsing to middleware.') && h.sentInputs.at(-1)!.text.includes('core:conversations.grep'))
   assert.equal(h.completeTextCalls.length, 0)
+  // Goal-less direct handoff keeps the suggested title of the same build (plan title / source title), explicit title still wins
+  assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Refactor Auth')
+  assert.equal((await h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'reviewer', title: 'Custom' })).conversationId > 0, true)
+  assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Custom')
 
   const resTurns = await h.act<PlanHandoffResult>('handoff', { args: '@reviewer' }, { conversationId: 2 })
   assert.equal(resTurns.sourceConversationId, 2)
-  const sent2 = h.sentInputs.at(-1)!
+  assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Debugging Thread')
+  const sent2 = h.sentInputs[3]!
   for (const s of ['<upstream_context', 'core:conversations.grep', 'core:conversations.get', 'core:conversations.entry', 'Investigate flaky test [REDACTED]', 'Suspect race in cache']) {
     assert.ok(sent2.text.includes(s), `missing ${s}`)
   }
@@ -1096,13 +1105,13 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
   assert.equal(remote.completeTextCalls.length, 1)
 
   // Confirmed draft: verbatim (edited) text, prepared title, no second model call, model/thinkingLevel applied to the new conversation
-  const edited = `${prepared.draft}\n\n**Edited by user**: focus on the LRU first.`
+  const edited = `${prepared.draft}\n\n**Edited by user**: focus on the LRU first.\n\n    indented code stays indented`
   const res = await h.act<PlanHandoffResult>('handoff', {
     conversationId: 1, profileId: prepared.profileId, draft: edited, title: prepared.title, expectedNodeId: prepared.nodeId, expectedCwd: prepared.cwd,
     model: 'tier/strong', thinkingLevel: 'high',
   })
   assert.deepEqual({ profileId: res.profileId, nodeId: res.nodeId, cwd: res.cwd, src: res.sourceConversationId }, { profileId: 'reviewer', nodeId: 'local', cwd: '/repo/review', src: 1 })
-  assert.equal(h.sentInputs.at(-1)!.text, edited.trim())
+  assert.equal(h.sentInputs.at(-1)!.text, edited)
   assert.equal(h.sentInputs.at(-1)!.origin, 'agent')
   assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Verify the cache fix')
   assert.equal(h.createdConversations.at(-1)!.init.model, 'tier/strong')
@@ -1142,7 +1151,8 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.ok(rendered.includes('[conversation:7#5 user]\nActually drop the TTL, use an LRU instead.') && rendered.includes('[conversation:7#6 assistant]'))
 
   const redact = (s: string) => s.replaceAll('SECRET_TOKEN', '[REDACTED]')
-  assert.equal(validateConfirmedHandoffDraft('  body SECRET_TOKEN  ', redact), 'body [REDACTED]')
+  assert.equal(validateConfirmedHandoffDraft('  body SECRET_TOKEN  ', redact), '  body [REDACTED]  ')
+  assert.equal(validateConfirmedHandoffDraft('    code\n  more', redact), '    code\n  more')
   assert.throws(() => validateConfirmedHandoffDraft('SECRET_TOKEN', (s) => s.replaceAll('SECRET_TOKEN', '')), (err: unknown) => err instanceof HelmxError && err.code === 'validation_error')
   const ok = validateDistilledBriefing('## Goal\nSee [conversation:1#1]', { conversationId: 1, citableEntryIds: new Set([1]), redact })
   assert.equal(ok, '## Goal\nSee [conversation:1#1]')
@@ -1164,6 +1174,52 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.deepEqual([
     resolveHandoffTitle(undefined, '', 12, redact), resolveHandoffTitle(undefined, 'Fix cache', 12, redact), resolveHandoffTitle('  Custom title  ', 'Fix cache', 12, redact),
   ], ['Handoff from #12', 'Handoff: Fix cache', 'Custom title'])
+
+  // Same-turn tool flood after the latest user correction: the correction and its turn stay in the material (selector blocks by user turn)
+  const flooded: ConversationEntry[] = []
+  for (let i = 0; i < 100; i += 1) {
+    flooded.push({ id: String(1000 + i * 3), kind: 'helmx.input', data: { text: `context question ${i} ${'x'.repeat(480)}` } })
+    flooded.push({ id: String(1001 + i * 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `answer ${i} ${'y'.repeat(480)}` }] }] })
+    flooded.push({ id: String(1002 + i * 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ack' }] }] })
+  }
+  flooded.push({ id: '5000', kind: 'helmx.input', data: { text: `LATEST_CORRECTION: withdraw the earlier migration, keep the legacy table. ${'z'.repeat(440)}` } })
+  for (let i = 0; i < 80; i += 1) {
+    flooded.push({ id: String(5001 + i * 2), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `f${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
+    flooded.push({ id: String(5002 + i * 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `f${i}`, toolName: 'bash', content: [{ type: 'text', text: `diagnostic output ${i} ${'w'.repeat(500)}` }] }] })
+  }
+  const floodedRes = selectBoundedHandoffEvidence(flooded, redact, 9)
+  assert.ok(Buffer.byteLength(floodedRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
+  assert.ok(floodedRes.rendered.includes('[conversation:9#5000 user]\nLATEST_CORRECTION: withdraw the earlier migration'), 'latest correction kept')
+  assert.ok(floodedRes.rendered.includes('context question 0'), 'earliest constraint kept')
+  assert.deepEqual(floodedRes.selection.pending, { kind: 'unanswered_input' })
+  assert.ok(floodedRes.rendered.includes('[... ') && floodedRes.selection.gaps.length <= 6)
+  assert.equal(floodedRes.selection.units.filter((u) => u.role === 'tool').length <= 10, true, 'same-turn tool results are capped')
+
+  // Pending / abandoned tool units are rendered as such but are neither sources nor citable references
+  const pendingEntries: ConversationEntry[] = [
+    ...goalEntries(),
+    { id: '7', kind: 'helmx.input', data: { text: 'One more check' } },
+    { id: '8', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
+  ]
+  const pendingRes = selectBoundedHandoffEvidence(pendingEntries, redact, 1)
+  assert.deepEqual(pendingRes.selection.pending, { kind: 'pending_tool_call', toolName: 'bash' })
+  assert.ok(pendingRes.rendered.includes('[conversation:1#8 tool pending]'))
+  const pendingIds = new Set(pendingRes.selection.units.filter((u) => u.pending !== true && u.abandoned !== true && u.entryId !== undefined).map((u) => u.entryId))
+  assert.equal(pendingIds.has(8), false)
+  assert.throws(() => validateDistilledBriefing('## Goal\nSee [conversation:1#8]', { conversationId: 1, citableEntryIds: pendingIds as Set<number>, redact }), /not part of the handoff evidence/)
+
+  // The draft's own run_action call (agent path) is stripped from the material and never reported as pending
+  const selfCall: ConversationEntry[] = [
+    ...goalEntries(),
+    { id: '7', kind: 'helmx.input', data: { text: 'Wrap up' } },
+    { id: '8', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'run_action', arguments: { actionId: 'builtin:plan.handoff_draft', input: { goal: 'Wrap up' } } }] }] },
+  ]
+  const selfSel = stripSelfHandoffCall(selectBoundedHandoffEvidence(selfCall, redact, 1).selection)
+  assert.equal(selfSel.pending, undefined)
+  assert.equal(selfSel.units.some((u) => u.entryId === 8), false)
+  assert.ok(selfSel.gaps.at(-1)!.beforeIndex === selfSel.totalUnits && selfSel.gaps.at(-1)!.count >= 1)
+  const pendingSel = selectBoundedHandoffEvidence(pendingEntries, redact, 1).selection
+  assert.equal(stripSelfHandoffCall(pendingSel), pendingSel)
 
   // Dense short conversation: the citable rendering (headers + gap markers) is re-selected until it fits, and the tail correction survives
   const dense: ConversationEntry[] = []

@@ -83,10 +83,10 @@ const readPlanBadges = (kernel: PlanKernel) =>
   kernel.plugins.getPublicDoc(PLAN_PLUGIN_ID, PLAN_BADGES_DOC).value as PlanBadgesDoc
 const planAct = <T = PlanSessionView>(kernel: PlanKernel, action: string, input: Record<string, unknown>) =>
   kernel.plugins.invokeAction(PLAN_PLUGIN_ID, action, input) as Promise<T>
-/** A faux stateless completion that cites the first and last visible entries of a conversation (grounds the handoff citation check). */
+/** A faux stateless completion that cites the first and last user entries of a conversation (grounds the handoff citation check). */
 async function briefingCiting(kernel: PlanKernel, conversationId: number, goal: string): Promise<string> {
   const detail = await kernel.conversations.getConversationDetail(conversationId, { limit: 50 })
-  const ids = detail.entries.filter((e) => e.kind === 'helmx.input' || e.kind === 'pi.assistant').map((e) => Number(e.id))
+  const ids = detail.entries.filter((e) => e.kind === 'helmx.input').map((e) => Number(e.id))
   assert.ok(ids.length >= 1, `conversation ${conversationId} needs at least one citable entry`)
   return `## Goal\n${goal}\n\n## Decisions and Constraints\nHanded off from conversation:${conversationId} [conversation:${conversationId}#${ids[0]}]${ids.length > 1 ? ` [conversation:${conversationId}#${ids.at(-1)}]` : ''}`
 }
@@ -107,7 +107,7 @@ test('T3 & T4: /plan <task>, standby inputMeta, strict 8-tool whitelist, normal 
   assert.deepEqual((cmd?.spec as { scope?: unknown }).scope, { topLevelOnly: true })
   const handoffCmd = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'commandPalette' && (u.spec as { id?: unknown }).id === PLAN_HANDOFF_COMMAND_ID)
   assert.deepEqual({ slash: (handoffCmd?.spec as { slash?: unknown }).slash, acceptsArgs: (handoffCmd?.spec as { acceptsArgs?: unknown }).acceptsArgs, actionId: (handoffCmd?.spec as { actionId?: unknown }).actionId, surfaces: (handoffCmd?.spec as { surfaces?: unknown }).surfaces }, {
-    slash: PLAN_HANDOFF_COMMAND_SLASH, acceptsArgs: true, actionId: PLAN_ACTION_HANDOFF, surfaces: ['conversation'],
+    slash: PLAN_HANDOFF_COMMAND_SLASH, acceptsArgs: true, actionId: PLAN_ACTION_HANDOFF_DRAFT, surfaces: ['conversation'],
   })
   const panel = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'workbench.panel')
   assert.deepEqual({ id: (panel?.spec as { id?: unknown }).id, scope: (panel?.spec as { scope?: unknown }).scope }, { id: PLAN_PANEL_ID, scope: { topLevelOnly: true } })
@@ -734,7 +734,7 @@ test('goal-driven handoff: handoff_draft distills around the goal, confirmed dra
     })
     assert.equal(JSON.stringify(targetReqs[0]!.messages).includes('Edited: focus on the LRU first.'), true)
     const targetDetail = await kernel.conversations.getConversationDetail(submitted.conversationId, { limit: 10 })
-    assert.equal((targetDetail.entries.find((e) => e.kind === 'helmx.input')?.data as { text?: string }).text, edited.trim())
+    assert.equal((targetDetail.entries.find((e) => e.kind === 'helmx.input')?.data as { text?: string }).text, edited)
 
     // run_action parity from a normal-mode conversation: draft via run_action, then submit the confirmed draft via run_action
     const agentSrc = await kernel.conversations.createConversation({ title: 'Agent-driven handoff' })
@@ -756,7 +756,8 @@ test('goal-driven handoff: handoff_draft distills around the goal, confirmed dra
       // The stateless distillation shares the faux queue: cite the agent conversation's own input entry.
       async () => fauxAssistantMessage(await briefingCiting(kernel, agentSrc.id, 'Wrap up')),
       (ctx) => {
-        draftFromTool = toolJson(ctx.messages.filter((m) => m.role === 'toolResult').at(-1)?.content) as PlanHandoffDraft
+        const lastContent = ctx.messages.filter((m) => m.role === 'toolResult').at(-1)?.content
+        try { draftFromTool = toolJson(lastContent) as PlanHandoffDraft } catch { assert.fail(`first tool result was not a draft: ${JSON.stringify(lastContent).slice(0, 1500)}`) }
         return fauxToolMsg('run_action', { actionId: 'builtin:plan.handoff', input: { profileId: draftFromTool.profileId, draft: draftFromTool.draft, title: draftFromTool.title, expectedNodeId: draftFromTool.nodeId, expectedCwd: draftFromTool.cwd } })
       },
       // The agent's closing request and the new target conversation's first turn share the queue in either order.
@@ -766,6 +767,9 @@ test('goal-driven handoff: handoff_draft distills around the goal, confirmed dra
     await kernel.conversations.submitInput(agentSrc.id, 'hand this off')
     await kernel.conversations.waitForIdle(agentSrc.id)
     assert.ok(draftFromTool?.kind === 'goal' && draftFromTool.draft.includes('[conversation:') && draftFromTool.profileId === 'reviewer', JSON.stringify({ draftFromTool }))
+    // The agent's own `run_action handoff_draft` call is not evidence: no pending note, only the user's input is a source.
+    assert.equal(draftFromTool.draft.includes('pending tool call'), false)
+    assert.deepEqual(draftFromTool.sources.map((s) => s.role), ['user'])
     assert.ok(handoffFromTool?.profileId === 'reviewer' && handoffFromTool.sourceConversationId === agentSrc.id)
     assert.equal(kernel.conversations.listConversations({}).length, countBeforeAgent + 1)
     await kernel.conversations.waitForIdle(handoffFromTool.conversationId)
