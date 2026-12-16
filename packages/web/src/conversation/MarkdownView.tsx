@@ -29,7 +29,6 @@ import { useKeepAliveBlobUrl, useOpenWorkspaceFile } from './preview-blob-hooks.
 import { StandardCodeBlock } from './StandardCodeBlock.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 import { extractTableMetrics, type TableMetrics } from './table-export-model.js'
-import { useBeforeAnchorJump } from './timeline-reading-jump-context.js'
 import { isDisallowedFileUrl, resolveWorkspaceFileRef, type ResolvedWorkspaceFileTarget, type WorkspaceFileRef } from './workspace-file-url.js'
 
 export type { MarkdownViewProps }
@@ -517,8 +516,6 @@ export const MarkdownView = memo(function MarkdownView({
   const conversationCwd = summary?.cwd
   const onLinkClickRef = useRef(onLinkClick); onLinkClickRef.current = onLinkClick
   const resolveImageRef = useRef(resolveImage); resolveImageRef.current = resolveImage
-  const beforeAnchorJump = useBeforeAnchorJump()
-  const beforeAnchorJumpRef = useRef(beforeAnchorJump); beforeAnchorJumpRef.current = beforeAnchorJump
   const hasResolveImage = resolveImage !== undefined
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
@@ -605,7 +602,6 @@ export const MarkdownView = memo(function MarkdownView({
                 const targetEl = findElementByIdWithin(event.currentTarget.closest('.msg-ai-body'), targetId) ??
                   (typeof document !== 'undefined' ? document.getElementById(targetId) : null)
                 if (targetEl !== null) {
-                  beforeAnchorJumpRef.current?.()
                   targetEl.scrollIntoView?.({ behavior: 'smooth', block: /^H[1-6]$/.test(targetEl.tagName) ? 'start' : 'nearest' })
                   if (!targetEl.hasAttribute('tabindex')) targetEl.setAttribute('tabindex', '-1')
                   targetEl.focus({ preventScroll: true })

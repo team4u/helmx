@@ -26,13 +26,12 @@ import { findWorkspaceChangesWorkbenchTab } from '../src/conversation/workbench-
 import { ConversationTimeline, type OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
 import { ConversationVisibilityContext } from '../src/conversation/conversation-visibility-context.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
-import { countNewTimelineMessages, resolveActiveReadingContext } from '../src/conversation/reading-context-model.js'
+import { countNewTimelineMessages } from '../src/conversation/timeline-unread-model.js'
 import { StandardCodeBlock } from '../src/conversation/StandardCodeBlock.js'
 import { extractTableMetrics } from '../src/conversation/table-export-model.js'
 import { TimelineHumanMessage } from '../src/conversation/TimelineHumanMessage.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { TurnTouchedFilesContext } from '../src/conversation/turn-touched-files-context.js'
-import { createWebTranslator } from '../src/i18n/catalog.js'
 import { pinElementViewportTop } from '../src/lib/dom-scroll.js'
 import { actClick, actKey, flushMacrotask, makeRect, mockMatchMedia, mountDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
@@ -41,7 +40,6 @@ import { HostStoreProviders } from './helpers/host-store.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const e = React.createElement
-const enT = createWebTranslator('en')
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: '长文本阅读测试', cwd: '/workspace/demo', model: 'faux/model', completionSeq: 2, ...overrides })
@@ -81,13 +79,11 @@ const realChangesPanel: PluginUiContribution = {
 describe('reading-experience', () => {
   afterEach(() => { FakeIO.instances = [] })
 
-  test('pure models: reading-context, code-block-model, table-export, changes capability guard, and tail message counting', () => {
+  test('pure models: unread tail counting, code-block-model, table-export, and changes capability guard', () => {
     const items = buildTimelineItems([
       humanEntry('1', '请先解释微内核与插件边界，再给出迁移方案。'),
       assistantEntry('2', '# 架构概览\n\n第一段\n\n## 扩展机制\n\n第二段'),
     ])
-    const ctx = resolveActiveReadingContext(items, { entryId: '2', headingIndex: 1 }, enT)!
-    assert.deepEqual([ctx.question?.entryId, ctx.question?.turnIndex, ctx.turnHeadings.length, ctx.activeHeadingText], ['1', 1, 2, '扩展机制'])
     const nextItems = buildTimelineItems([humanEntry('1', '请先解释微内核与插件边界，再给出迁移方案。'), assistantEntry('2', '# 架构概览\n\n第一段\n\n## 扩展机制\n\n第二段'), humanEntry('3', '追问细节'), assistantEntry('4', '补充说明')])
     assert.equal(countNewTimelineMessages(items, nextItems), 2)
 
@@ -144,70 +140,13 @@ describe('reading-experience', () => {
     assert.equal(countNewTimelineMessages([question, unsaved], [question, unsaved, steer, { ...split, entryIds: [], live: true, turnKey: unsaved.key }]), 1)
   })
 
-  test('ConversationTimeline: reading bar (sticky question, outline popover, jump & return point) + unread pill / error fallback / card reveal', async () => {
-    const entries: ConversationEntry[] = [
-      humanEntry('101', '核心问题是长对话定位与返回'),
-      assistantEntry('102', '# 第一章\n\n背景\n\n## 第二章\n\n深入方案\n\n## 第三章\n\n验证收口'),
-    ]
-    const conv = makeConv(201)
-    const store = makeTestStore({ conversations: [conv], conversationDetails: { [conv.id]: { ...conv, entries } } })
+  test('ConversationTimeline: unread pill / error fallback / card reveal', async () => {
     const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
     ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIO as unknown as typeof IntersectionObserver
-    const origGBCR = Element.prototype.getBoundingClientRect
     const origScrollIntoView = HTMLElement.prototype.scrollIntoView
     const scrolledEls: HTMLElement[] = []
     HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { scrolledEls.push(this) }
-
-    let scrollTop = 0
-    let historyHeight = 0
     try {
-      const m = await mountDomRoot(e(HostStoreProviders, { value: store }, e(ConversationTimeline, { conversation: conv, detailEntries: entries, onRequestEdit: () => {} })))
-      try {
-        const scroller = m.host.querySelector<HTMLElement>('.timeline-scroll')!
-        const qWrap = m.host.querySelector<HTMLElement>('[data-entry-id="101"]')!
-        const aWrap = m.host.querySelector<HTMLElement>('[data-entry-id="102"]')!
-        const headings = [...aWrap.querySelectorAll<HTMLElement>('.msg-ai-body h1, .msg-ai-body h2')]
-        assert.equal(headings.length, 3)
-
-        Object.defineProperties(scroller, { scrollHeight: { configurable: true, get: () => 5000 }, clientHeight: { configurable: true, get: () => 600 }, scrollTop: { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = Math.max(0, Math.min(v, 4400)) } } })
-        scroller.scrollTo = ((opts?: ScrollToOptions) => { if (opts?.top !== undefined) scrollTop = opts.top }) as HTMLElement['scrollTo']
-        Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
-          if (this === scroller) return makeRect({ top: 0, width: 800, height: 600 })
-          if (this === qWrap) return makeRect({ top: 0 - scrollTop, width: 800, height: 120 })
-          if (this === headings[0]) return makeRect({ top: 160 - scrollTop, width: 800, height: 28 })
-          if (this === headings[1]) return makeRect({ top: 800 + historyHeight - scrollTop, width: 800, height: 28 })
-          if (this === headings[2]) return makeRect({ top: 1600 - scrollTop, width: 800, height: 28 })
-          return origGBCR.call(this)
-        }
-
-        scrollTop = 820
-        await act(async () => {
-          const wheel = new Event('wheel', { bubbles: true })
-          Object.defineProperty(wheel, 'deltaY', { value: -120 })
-          scroller.dispatchEvent(wheel)
-          scroller.dispatchEvent(new Event('scroll'))
-          FakeIO.instances.at(-1)?.deliver([{ target: qWrap, isIntersecting: true }, { target: aWrap, isIntersecting: true }])
-        })
-        await flushMacrotask(30)
-
-        assert.match(m.host.querySelector('.timeline-reading-question-btn')?.textContent ?? '', /核心问题是长对话定位与返回/)
-        const sectionBtn = m.host.querySelector<HTMLButtonElement>('.timeline-reading-section-btn')!
-        assert.match(sectionBtn.textContent ?? '', /第二章/)
-        await actClick(sectionBtn)
-        assert.equal(document.querySelectorAll('.timeline-reading-outline-list [role="option"]').length, 3)
-        const pop = document.querySelector<HTMLElement>('.timeline-reading-outline-popover')!
-        await actKey(pop, 'ArrowDown')
-        await actKey(pop, 'Enter')
-        assert.ok(scrolledEls.at(-1) === headings[2])
-
-        const returnBtn = m.host.querySelector<HTMLButtonElement>('.timeline-reading-return-btn')!
-        assert.ok(returnBtn.querySelector('svg.lucide-corner-up-left') !== null)
-        historyHeight = 240
-        scrollTop = 1600
-        await actClick(returnBtn)
-        assert.ok(scrollTop === 1060 && m.host.querySelector('.timeline-reading-return-btn') === null)
-      } finally { m.unmount() }
-
       // Unread pill ignores loadEarlier prepend, counts real appends in 33..240px zone, error notice fallback & card reveal
       const conv2 = makeConv(202, { status: 'error' })
       const [e1, e2, e3, e4] = [humanEntry('10', '最早一问'), assistantEntry('11', '较早回答'), humanEntry('12', '当前提问'), assistantEntry('13', '当前回答')]
@@ -252,7 +191,6 @@ describe('reading-experience', () => {
       } finally { m2.unmount() }
     } finally {
       ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = savedIO
-      Element.prototype.getBoundingClientRect = origGBCR
       HTMLElement.prototype.scrollIntoView = origScrollIntoView
     }
   })
