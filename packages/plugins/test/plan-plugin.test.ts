@@ -1081,6 +1081,20 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
   const prepared = await h.draft({ conversationId: 1, args: '@reviewer Verify the cache fix' })
   assert.equal(h.completeTextCalls.length, 1)
 
+  // Cross-node: an online remote profile resolves to its own node/cwd and the confirmed draft lands there verbatim
+  const remote = await openGoalHarness(t, {
+    completeText: async () => briefingFor('[conversation:1#6]'),
+    profiles: [{ id: 'assistant', name: 'Assistant', system: 'Main' }, { id: 'remote-on', name: 'Remote Coder', nodeId: 'node-on', cwd: '/remote/work', system: 'R' }],
+    onlineNodes: new Set(['local', 'node-on']),
+  })
+  const remoteDraft = await remote.draft({ conversationId: 1, args: '@remote-on Verify the cache fix' })
+  assert.deepEqual({ profileId: remoteDraft.profileId, nodeId: remoteDraft.nodeId, cwd: remoteDraft.cwd }, { profileId: 'remote-on', nodeId: 'node-on', cwd: '/remote/work' })
+  const remoteRes = await remote.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'remote-on', draft: remoteDraft.draft, title: remoteDraft.title, expectedNodeId: 'node-on', expectedCwd: '/remote/work' })
+  assert.deepEqual({ nodeId: remoteRes.nodeId, cwd: remoteRes.cwd, init: remote.createdConversations[0]!.init.nodeId, sent: remote.sentInputs[0]!.text === remoteDraft.draft }, {
+    nodeId: 'node-on', cwd: '/remote/work', init: 'node-on', sent: true,
+  })
+  assert.equal(remote.completeTextCalls.length, 1)
+
   // Confirmed draft: verbatim (edited) text, prepared title, no second model call, model/thinkingLevel applied to the new conversation
   const edited = `${prepared.draft}\n\n**Edited by user**: focus on the LRU first.`
   const res = await h.act<PlanHandoffResult>('handoff', {
