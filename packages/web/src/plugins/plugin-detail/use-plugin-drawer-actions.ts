@@ -157,19 +157,24 @@ export function usePluginDiagnostics(
   // the previous state is dropped (`invalidate` + per-op `begin`).
   const active = plugin !== null && isPluginSummaryActive(plugin)
 
-  const loadManifest = useCallback((): void => {
-    if (!pluginId) return
+  // Every writer of the displayed manifest goes through this single `manifest` op sequence (drawer open, active-state
+  // flip, reload, quick test), so a slower reader can never write an older projection over a newer one.
+  const loadManifest = useCallback((): Promise<{ error: string | null }> => {
+    if (!pluginId) return Promise.resolve({ error: null })
     const isCurrent = ops.begin('manifest')
-    void coreRpc.call('plugins.manifest', { id: pluginId }).then((manifest) => {
-      if (isCurrent()) setDiag((p) => ({ ...p, manifest }))
-    }).catch(() => {})
+    return coreRpc.call('plugins.manifest', { id: pluginId })
+      .then((manifest) => {
+        if (isCurrent()) setDiag((p) => ({ ...p, manifest }))
+        return { error: null }
+      })
+      .catch((err) => ({ error: errorText(err) }))
   }, [pluginId, ops])
 
   useEffect(() => {
     ops.invalidate()
     setDiag(INITIAL_DIAGNOSTICS)
     if (!open || !pluginId) return
-    loadManifest()
+    void loadManifest()
   }, [open, pluginId, active, ops, loadManifest])
 
   const runQuickTest = async () => {
@@ -177,9 +182,10 @@ export function usePluginDiagnostics(
     const isCurrent = ops.begin('test')
     const targetId = plugin.id
     setDiag((p) => ({ ...p, testing: true, testError: null, doctorReport: null }))
-    let loadedManifest = diag.manifest
-    let manifestFailure: string | null = null
-    try { loadedManifest = await coreRpc.call('plugins.manifest', { id: targetId }) } catch (err) { manifestFailure = errorText(err) }
+    // The quick test refreshes the display manifest through the shared sequence and commits only its own diagnostics;
+    // a reload landing while `plugins.doctor` is in flight therefore keeps the newer projection.
+    const manifestRead = loadManifest()
+    const { error: manifestFailure } = await manifestRead
     if (!isCurrent()) return
     let doctorReport: PluginDoctorReport | null = null
     let doctorFailure: string | null = null
@@ -191,7 +197,7 @@ export function usePluginDiagnostics(
         if (doctorReport === null) doctorFailure = errorText(err)
       }
     }
-    if (isCurrent()) setDiag((p) => ({ ...p, manifest: loadedManifest, checkedAt: Date.now(), testing: false, doctorReport, testError: doctorFailure ?? manifestFailure }))
+    if (isCurrent()) setDiag((p) => ({ ...p, checkedAt: Date.now(), testing: false, doctorReport, testError: doctorFailure ?? manifestFailure }))
   }
 
   const handleReloadPlugin = async () => {
@@ -204,7 +210,7 @@ export function usePluginDiagnostics(
       if (!isCurrent()) return
       setDiag((p) => ({ ...p, reloading: false }))
       // A reload may change the plugin's registrations while its summary stays active: re-read the manifest projection.
-      loadManifest()
+      void loadManifest()
       notify(actions?.pushNotice, 'info', t('plugins.diagnostics.reloadNoticeTitle'), t('plugins.diagnostics.reloadNoticeBody', {
         name: resolveLocalizedText(target.name, locale) || target.id,
         status: result.summary.status ?? (result.summary.enabled ? 'loaded' : 'disabled'),

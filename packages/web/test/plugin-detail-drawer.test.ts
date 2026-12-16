@@ -549,3 +549,49 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
     })
   })
 })
+
+test('Direction 11：快测与重载共享同一清单代次——doctor 在途时重载换供应商，旧快测结果不得把入口写回旧供应商', async () => {
+  const doctorGate = deferred<void>()
+  let manifestCalls = 0
+  const ext = makePlugin({ id: 'ext:gateway', name: { en: 'Gateway', 'zh-CN': '网关' }, hooks: [], actions: [], tools: [] })
+  const manifestOf = (providers: Array<{ id: string; name: string }>) => ({ pluginId: 'ext:gateway', tools: [], actions: [], hooks: [], services: [], providers, routes: [] })
+  const rpcCalls: string[] = []
+  await withApiStubs({
+    rpcCall: (async (action: string) => {
+      rpcCalls.push(action)
+      if (action === 'plugins.manifest') {
+        manifestCalls += 1
+        // Mount + quick test read the old registration; the reload lands a new provider (same active summary).
+        return manifestCalls <= 2 ? manifestOf([{ id: 'v1', name: 'V1' }]) : manifestOf([{ id: 'v2', name: 'V2' }])
+      }
+      if (action === 'plugins.reload') return { summary: { enabled: true, status: 'active' } }
+      if (action === 'plugins.doctor') {
+        await doctorGate.promise
+        return { ok: true, checks: [{ id: 'manifest', label: 'Manifest valid', ok: true }] }
+      }
+      throw new Error(`Unexpected rpc: ${action}`)
+    }) as typeof coreRpc.call,
+    getConfig: emptyConfig,
+  }, () => withStoreRoot(makeTestStore({ locale: 'en', plugins: [ext] }), drawerEl({ plugin: ext }), async ({ container }) => {
+    const providerLinks = () => [...container.querySelectorAll('.plugin-drawer-provider-link')].map((el) => el.textContent)
+    await waitForCondition(() => providerLinks().length === 1)
+    assert.deepEqual(providerLinks(), ['Models: V1'])
+
+    // Quick test: takes the old manifest, then blocks on doctor.
+    await actClick(buttonByText(container, 'Run safe quick check'))
+    await waitForCondition(() => manifestCalls === 2 && rpcCalls.includes('plugins.doctor'))
+    assert.deepEqual(providerLinks(), ['Models: V1'])
+
+    // Reload while doctor is in flight: the manifest sequence re-reads the new registration and the entry moves to V2.
+    await actClick(buttonByText(container, 'Reload plugin'))
+    await waitForCondition(() => providerLinks()[0] === 'Models: V2')
+    assert.equal(manifestCalls, 3)
+
+    // The stale quick test settles afterwards and must commit only its diagnostics, never the old projection.
+    doctorGate.resolve()
+    await waitForCondition(() => container.querySelector('.plugin-install-doctor') !== null)
+    assert.deepEqual(providerLinks(), ['Models: V2'])
+    assert.doesNotMatch(container.textContent ?? '', /Models: V1/)
+    assert.equal(buttonByText(container, 'Reload plugin').disabled, false)
+  }))
+})
