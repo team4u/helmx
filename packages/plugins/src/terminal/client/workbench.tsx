@@ -157,9 +157,6 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             <Select size="sm" inline={props.inlineDrawer} value={activeTerminal?.id ?? ''} options={selectOptions} onChange={(e) => focusCreated(e.target.value)} />
           </div>
         ) : undefined}
-        meta={selectableTerminals.length === 0 ? (
-          <span className="term-workbench-scope mono truncate" title={targetCwd}>{targetNodeId}{targetCwd ? ` · ${targetCwd}` : ''}</span>
-        ) : undefined}
         actions={
           <>
             <DropdownMenu>
