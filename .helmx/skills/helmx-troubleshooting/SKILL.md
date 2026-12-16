@@ -10,7 +10,7 @@ Gate commands, foreground / CI-waiting discipline, worktree ownership, and test-
 ## 1. Timing Baselines & Merge Shortcuts
 
 - `pnpm test:all` fits the 1800s bash cap (`pnpm verify` ≈ 70s for ~700 test files on an otherwise idle dev host, measured 2026-12), so full gates run in the foreground as one run.
-- Suspected flake: rerun the single file with `node scripts/run-tests.mjs <file>` before chasing it. A standalone pass under the sanctioned runner means an ordering / load flake, not a regression.
+- Suspected flake: rerun the single file with `node scripts/run-tests.mjs <file>` first to pin down the reproduction condition. A standalone pass does not clear it: suite-only regressions (shared worker state, concurrency, resource cleanup) also pass standalone. Reproduce the original failing combination — same suite tier, `TEST_CONCURRENCY`, shard / worker order, Node / platform — before calling it an ordering / load flake; a failure that passes only with `--force-process-isolation` points to state leaked between files, and one that recurs under the original conditions is a regression to chase.
 - After `git merge --no-ff <branch>` into `main`, if `git rev-parse HEAD^{tree}` matches the verified branch tree byte-for-byte, no redundant full rerun is needed.
 - If `main` advanced concurrently during worktree verification, confirm the two sides' changed files do not intersect, then run `pnpm build` + affected tests on the merged tree before pushing.
 - Parallel slices integrate cleanly via same-origin `cherry-pick`, letting git deduplicate shared commits.

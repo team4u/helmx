@@ -30,7 +30,7 @@ You can define your own tier names and save multiple switchable preset templates
 
 ## Tier Selection and Collaboration
 
-Use tiers to choose model capability and cost. These patterns are conditional, not a default workflow. Only create another agent when the task independently warrants delegation — a stuck loop, a consequential trade-off, or a high-risk change — then select a tier that fits that agent's task. Never make review a mandatory stage for every task, never run one reviewer per convention category (generic "check performance / security" prompts review shallowly), and never add a `consult` tool: reuse `subagent`, Swarm, and `gate`.
+Use tiers to choose model capability and cost. These patterns are conditional, not a default workflow. Only create another agent when the task independently warrants delegation (the threshold in the opening paragraph), then select a tier that fits that agent's task. A second opinion beyond what the task itself needs — a consultation, or an extra review round — pays off only for a stuck loop, a consequential trade-off, or a high-risk change. Never make review a mandatory stage for every task, never run one reviewer per convention category (generic "check performance / security" prompts review shallowly), and never add a `consult` tool: reuse `subagent`, Swarm, and `gate`.
 
 | Situation | Handle with | Tier fit |
 | :--- | :--- | :--- |
