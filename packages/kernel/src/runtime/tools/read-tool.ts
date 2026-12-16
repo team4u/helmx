@@ -1,17 +1,23 @@
 /**
  * Kernel `read` tool: wraps pi-durable `createReadTool` over EnvFabric with target-platform
  * normalization, `Profile.restrictToCwd`, lazy Photon WASM image scaling, and SecretStash redaction.
+ *
+ * `editable: true` takes a separate branch after the same path/guard resolution: one strict UTF-8 snapshot (the
+ * bytes `edit` matches), a stateless `Revision` header, 1-based line numbers and the same offset/limit paging
+ * (`edit-revision.ts`). The default read is untouched, so it pays nothing for the editable view.
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
-import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable'
+import { defineTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node'
 import { createReadTool as createDurableReadTool, type ImageProcessor, type ReadToolDetails } from '@earendil-works/pi-durable/tools'
-import { num, obj, opt, str } from '@earendil-works/pi-schema'
+import { bool, num, obj, opt, str } from '@earendil-works/pi-schema'
 import { READ_TOOL_TRUNCATION_SCHEMA, checkSchema, isAbsoluteTargetPath, s, type JsonSchema } from '@helmx/protocol'
 import { throwIfToolAborted, type HelmxToolDeps } from '../tool-deps.js'
 import { cwdScopeViolationText } from './cwd-scope.js'
+import { FILE_REVISION_HEX_LENGTH, fileRevision, formatEditablePage, paginateRawLines } from './edit-revision.js'
+import { InvalidUtf8FileError, readStrictFileSnapshot } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
 import { acquireNodeFileEnv, isCwdRestricted, resolveToolTarget, toolTextError } from './tool-target.js'
 
@@ -21,6 +27,7 @@ const readParameters = obj({
   path: str({ description: 'File path (relative to cwd or absolute)' }),
   offset: opt(num({ description: '1-indexed start line' })),
   limit: opt(num({ description: 'Maximum lines to read' })),
+  editable: opt(bool({ description: 'Return the editable view: a `Revision: <sha256>` header plus 1-based line numbers (`42 | text`) for exact-match `edit` (UTF-8 text files only)' })),
 })
 
 const READ_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = s.object({
@@ -28,6 +35,10 @@ const READ_STRUCTURED_OUTPUT_SCHEMA: JsonSchema = s.object({
   nodeId: s.string({ description: 'Node where file was read' }),
   content: s.optional(s.string()),
   image: s.optional(s.object({ type: s.literal('image'), data: s.string(), mimeType: s.string() })),
+  revision: s.optional(s.string({
+    description: `Editable view only: SHA-256 (${FILE_REVISION_HEX_LENGTH} lowercase hex) over node ID, canonical path and the full raw text; pass it to edit to reject a stale view`,
+    pattern: '^[0-9a-f]{64}$',
+  })),
   truncation: s.optional(READ_TOOL_TRUNCATION_SCHEMA),
 })
 
@@ -86,11 +97,53 @@ function extractTruncationMeta(raw: unknown): Record<string, JsonValue> | undefi
   return checkSchema(READ_TOOL_TRUNCATION_SCHEMA, projected) ? (projected as Record<string, JsonValue>) : undefined
 }
 
+interface EditableReadArgs {
+  offset?: number | undefined
+  limit?: number | undefined
+}
+
+/**
+ * `editable: true` view of the already resolved `statTarget` (canonical path on `nodeId`): one strict snapshot, a
+ * revision over its raw text, then the numbered page. Refuses explicitly — never silently degrades to the default
+ * read — when the file is not UTF-8 text or contains a registered secret: the model would edit text it cannot see
+ * verbatim, and a secret split across lines could leak through a per-line redaction.
+ */
+async function readEditable(deps: HelmxToolDeps, env: ExecutionEnv, nodeId: string, displayPath: string, statTarget: string, args: EditableReadArgs, ctx: Context): Promise<ToolExecutionResult> {
+  let raw: string
+  try {
+    raw = (await readStrictFileSnapshot(env, statTarget, ctx)).text
+  } catch (error) {
+    throwIfToolAborted(ctx.abortSignal)
+    if (error instanceof InvalidUtf8FileError) {
+      return toolTextError(`read_failed: editable_unavailable: ${deps.redact(displayPath)} is not UTF-8 text (binary or invalid bytes); editable: true reads UTF-8 text only. Use the default read for other files.`)
+    }
+    return toolTextError(`read_failed: ${deps.redact(error instanceof Error ? error.message : String(error))}`)
+  }
+  throwIfToolAborted(ctx.abortSignal)
+  if (raw.includes('\u0000')) {
+    return toolTextError(`read_failed: editable_unavailable: ${deps.redact(displayPath)} contains NUL bytes (binary); editable: true reads UTF-8 text only. Use the default read for other files.`)
+  }
+  // Redaction runs on the whole snapshot before any line is cut, so a secret spanning lines is caught here rather
+  // than leaked by a per-line pass. Any redaction means the numbered lines would not be the text edit matches against.
+  if (deps.redact(raw) !== raw) {
+    return toolTextError(`read_failed: editable_unavailable: ${deps.redact(displayPath)} contains redacted content; the editable view must show the exact file text that edit matches. Re-read without editable: true.`)
+  }
+  const revision = fileRevision(nodeId, statTarget, raw)
+  const page = paginateRawLines(raw, args)
+  if ('error' in page) return toolTextError(`read_failed: ${page.error}`)
+  const truncation = page.truncation === undefined ? {} : { truncation: page.truncation as unknown as JsonValue }
+  return {
+    output: [{ type: 'text', text: formatEditablePage(revision, page) }],
+    structuredOutput: { path: displayPath, nodeId, revision, content: page.lines.join('\n'), ...truncation } as JsonValue,
+    details: { path: displayPath, nodeId, ...truncation } as JsonValue,
+  }
+}
+
 export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof readParameters> {
   return defineTool({
     name: 'read',
     replay: 'safe',
-    description: 'Read text files (capped at 2000 lines / 50 KiB per call; paginate via offset/limit) or images (jpg, png, gif, webp, bmp) on the bound node.',
+    description: 'Read text files or images (jpg, png, gif, webp, bmp) on the bound node. Text is capped at 2000 lines / 50 KiB per call; paginate with offset/limit. With editable: true, text comes as an editable view for edit: a `Revision: <sha256>` header, 1-based line numbers (`42 | text`) and the same pagination; pass that revision to edit so a stale view is rejected. UTF-8 text only: binary, images and files containing redacted secrets are refused (use the default read).',
     parameters: readParameters,
     structuredOutputSchema: READ_STRUCTURED_OUTPUT_SCHEMA,
     async execute(args, api, context) {
@@ -141,6 +194,7 @@ export function createReadTool(deps: HelmxToolDeps): ToolRegistration<typeof rea
 
         const displayPath = resolvedDisplay ?? primaryDisplay ?? rawResolvedR.abs
         const statTarget = resolvedStat ?? primaryStat ?? rawResolvedR.abs
+        if (args.editable === true) return await readEditable(deps, env, nodeId, displayPath, statTarget, args, ctx)
         const readEnvProxy = wrapReadExecutionEnv(env, statTarget)
         const modelsPort = api.models && typeof (api.models as { getModel?: unknown }).getModel === 'function'
           ? api.models

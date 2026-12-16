@@ -1,8 +1,8 @@
 /**
- * Unified execution environment adapter for `write`/`edit`: wraps a single `ExecutionEnv`
- * (the `@helmx/envfabric` substrate for local or remote nodes) with `@helmx/envfabric`'s unified
- * `file-mutation-queue` canonical lock (shared with `ScopedNodeFs` and `withTargetLock`),
- * strict UTF-8 snapshot decoding, and pre-write byte verification.
+ * Strict UTF-8 file snapshots plus the unified execution environment adapter for `write`/`edit`: wraps a single
+ * `ExecutionEnv` (the `@helmx/envfabric` substrate for local or remote nodes) with `@helmx/envfabric`'s unified
+ * `file-mutation-queue` canonical lock (shared with `ScopedNodeFs` and `withTargetLock`) and pre-write byte
+ * verification. `read editable` shares the same snapshot reader so its revision covers exactly what `edit` matches.
  */
 import type { Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
@@ -15,12 +15,19 @@ type CanonicalProbeResult =
   | { ok: true; value: string }
   | { ok: false; error: { code: string; message: string } }
 
+/** Strict decoding refused the file's bytes (binary or non-UTF-8); `path` is the file that was read. */
+export class InvalidUtf8FileError extends Error {
+  constructor(readonly path: string) {
+    super(`invalid UTF-8 bytes in ${path}; binary or non-UTF-8 files are not supported`)
+  }
+}
+
 /** Strict UTF-8 decoder: rejects invalid byte sequences instead of producing U+FFFD, while preserving leading BOM. */
 function decodeStrictUtf8(bytes: Uint8Array, path: string): string {
   try {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
-    throw new Error(`invalid UTF-8 bytes in ${path}; refusing to edit binary or non-UTF-8 file`)
+    throw new InvalidUtf8FileError(path)
   }
 }
 
@@ -54,20 +61,28 @@ export interface WritableFileEnv {
   withMutationQueue<T>(path: string, fn: () => Promise<T>, context: Context): Promise<T>
 }
 
+/**
+ * One complete strict UTF-8 snapshot of `path` (the bytes `edit` matches against and `read editable` numbers):
+ * raw text with BOM and original line breaks intact, decoded with `fatal: true` so binary or non-UTF-8 content is
+ * refused instead of silently replaced by U+FFFD. Prefers `readBinaryFile` so the bytes can be re-verified before a
+ * write; falls back to `readTextFile` on environments without it.
+ */
+export async function readStrictFileSnapshot(env: ExecutionEnv, path: string, context: Context): Promise<FileSnapshot> {
+  if (typeof env.readBinaryFile === 'function') {
+    const result = await env.readBinaryFile(path, context)
+    if (!result.ok) throw new Error(result.error.message)
+    return { text: decodeStrictUtf8(result.value, path), bytes: result.value }
+  }
+  const result = await env.readTextFile(path, context)
+  if (!result.ok) throw new Error(result.error.message)
+  return { text: result.value }
+}
+
 /** Unified `write`/`edit` adapter over `ExecutionEnv`: unwraps `Result` and serializes via `envWithFileMutationQueue`. */
 export function createWritableFileEnv(env: ExecutionEnv): WritableFileEnv {
   return {
     canonicalProbe: (path, context) => env.canonicalPath(path, context),
-    readFileSnapshot: async (path, context) => {
-      if (typeof env.readBinaryFile === 'function') {
-        const result = await env.readBinaryFile(path, context)
-        if (!result.ok) throw new Error(result.error.message)
-        return { text: decodeStrictUtf8(result.value, path), bytes: result.value }
-      }
-      const result = await env.readTextFile(path, context)
-      if (!result.ok) throw new Error(result.error.message)
-      return { text: result.value }
-    },
+    readFileSnapshot: (path, context) => readStrictFileSnapshot(env, path, context),
     verifySnapshotUnchanged: async (path, snapshot, context) => {
       if (snapshot.bytes !== undefined && typeof env.readBinaryFile === 'function') {
         const result = await env.readBinaryFile(path, context)
