@@ -260,6 +260,15 @@ function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   }
   if (tool.status === 'done') {
     if (check?.ok) {
+      if (check.value.replaced === false) {
+        return (
+          <>
+            <div className="trace-section-label">{t('conv.edit.noopLabel')}<PathSuffix path={check.value.path} conversationId={conversationId} /></div>
+            <span className="trace-tool-note">{t('conv.edit.noopNote')}</span>
+            <RawToolData tool={tool} resultFetch={resultFetch} />
+          </>
+        )
+      }
       return (
         <>
           <div className="trace-section-label">

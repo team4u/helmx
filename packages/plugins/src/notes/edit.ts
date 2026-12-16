@@ -154,7 +154,6 @@ export async function editVaultNoteWithFs(
     if (params.mode.kind === 'replace') {
       const edited = await fs.editText(params.relPath, params.mode.edits, {
         ...commonOpts,
-        fuzzy: false,
         redact: deps.redact,
         transformContent: (next) => {
           const safe = deps.redact(next)

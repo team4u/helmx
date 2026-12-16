@@ -120,7 +120,7 @@ export function toolRowStats(tool: ToolTrace, t: WebMessageTranslator): ToolRowS
   if (tool.toolName === 'edit') {
     if (tool.status === 'done' && !tool.isError) {
       const check = checkEditToolResult(tool.presentationMeta)
-      return check.ok ? { addCount: check.value.diff.addedLines, removeCount: check.value.diff.removedLines, title: t('conv.stats.appliedDiff') } : undefined
+      return check.ok && check.value.replaced ? { addCount: check.value.diff.addedLines, removeCount: check.value.diff.removedLines, title: t('conv.stats.appliedDiff') } : undefined
     }
     if (tool.status === 'running') {
       const pending = buildPendingEditDiff(tool.input)

@@ -77,7 +77,7 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
     }
     if (tool.toolName === 'edit' && tool.status === 'done' && !tool.isError) {
       const checked = checkEditToolResult(tool.presentationMeta)
-      if (checked.ok) { hasDiff = true; diffAdd += checked.value.diff.addedLines; diffDel += checked.value.diff.removedLines }
+      if (checked.ok && checked.value.replaced) { hasDiff = true; diffAdd += checked.value.diff.addedLines; diffDel += checked.value.diff.removedLines }
     }
     const target = extractToolTargetLabel(tool)
     if (running) runningToolLabels.push(target ? `${tool.toolName}: ${target}` : tool.toolName)

@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { applyTextEdits, extractEditOperations, prepareEditArguments } from '../src/text-edit.js'
+import { applyTextEdits, extractEditOperations, prepareEditArguments, type TextEditError } from '../src/text-edit.js'
 
-function expectOk<T extends { ok: boolean }>(res: T): Extract<T, { ok: true }> {
+type Ok<T extends { ok: boolean }> = Extract<T, { ok: true }>
+type Err<T extends { ok: boolean }> = Extract<T, { ok: false }>
+
+function expectOk<T extends { ok: boolean }>(res: T): Ok<T> {
   assert.equal(res.ok, true)
-  return res as Extract<T, { ok: true }>
+  return res as Ok<T>
 }
 
-function expectErr<T extends { ok: boolean; error?: { code: string } }>(res: T, code: string): Extract<T, { ok: false }> {
+function expectErr<T extends { ok: boolean; error: TextEditError }>(res: T, code: TextEditError['code']): Err<T> {
   assert.equal(res.ok, false)
-  const errRes = res as Extract<T, { ok: false }>
-  assert.equal((errRes as { error: { code: string } }).error.code, code)
+  const errRes = res as Err<T>
+  assert.equal(errRes.error.code, code)
   return errRes
 }
 
@@ -40,10 +43,15 @@ describe('text-edit: BOM, mixed EOLs, and snapshot-based batching', () => {
     const res = expectOk(applyTextEdits('\uFEFFfirst\r\nsecond\nthird\rfourth\r\n', [{ oldText: 'second', newText: 'SECOND_A\nSECOND_B' }], { displayPath: 'mixed.txt' }))
     assert.equal(res.updatedContent, '\uFEFFfirst\r\nSECOND_A\nSECOND_B\nthird\rfourth\r\n')
     assert.equal(res.totalReplacements, 1)
+    assert.equal(res.changed, true)
     assert.deepEqual(res.appliedSpans, [{ matchOffset: 6, replacedLength: 6, insertedLength: 17 }])
 
     const crlfRes = expectOk(applyTextEdits('line1\r\nline2\r\nline3\r\n', [{ oldText: 'line1\nline2', newText: 'L1\nL2\nL2b' }], { displayPath: 'win.txt' }))
     assert.equal(crlfRes.updatedContent, 'L1\r\nL2\r\nL2b\r\nline3\r\n')
+
+    const noop = expectOk(applyTextEdits('same\r\n', [{ oldText: 'same', newText: 'same' }]))
+    assert.equal(noop.changed, false)
+    assert.equal(noop.updatedContent, 'same\r\n')
   })
 
   it('evaluates batch edits against the original snapshot and rejects overlapping replacements', () => {
@@ -58,26 +66,175 @@ describe('text-edit: BOM, mixed EOLs, and snapshot-based batching', () => {
   })
 })
 
-describe('text-edit: fuzzy mode toggle and NFKC boundary protection', () => {
-  it('defaults to exact-only matching (fuzzy: false) and supports explicit opt-in and per-item override', () => {
+describe('text-edit: exact-only writes (normalization is diagnostic only)', () => {
+  it('never writes through normalized matches: smart quotes, trailing whitespace and look-alikes are rejected with retryable real text', () => {
     const raw = 'const a = “hi”  \nconst b = 1\nconst c = 2  \n'
-    const strict = expectErr(applyTextEdits(raw, [{ oldText: 'const a = "hi"', newText: 'const a = "bye"' }], { displayPath: 'notes/a.md' }), 'not_found')
-    assert.equal(strict.error.editIndex, 0)
-    assert.equal(strict.error.closestMatch?.line, 1)
-    assert.ok(strict.error.closestMatch?.unicodeClues.some((c) => c.includes('smart-quote')))
+    const miss = expectErr(applyTextEdits(raw, [{ oldText: 'const a = "hi"', newText: 'const a = "bye"' }], { displayPath: 'notes/a.md' }), 'not_found')
+    assert.equal(miss.error.editIndex, 0)
+    const cm = miss.error.closestMatch!
+    assert.equal(cm.normalizedMatch, true)
+    assert.deepEqual([cm.line, cm.column, cm.endLine], [1, 11, 1])
+    assert.deepEqual(cm.hints.map((h) => h.kind), ['smart_quote'])
+    assert.ok(cm.hints[0]!.message.includes('U+201C LEFT DOUBLE QUOTATION MARK vs \"\\\"\" at col 11') && cm.hints[0]!.message.includes('line 1 col 11'), cm.hints[0]!.message)
+    assert.equal(cm.fileText, 'const a = “hi”  ')
+    assert.ok(miss.error.message.includes('Retry with oldText copied exactly from the file'))
+    // The proposed real text is a directly retryable oldText.
+    const retry = expectOk(applyTextEdits(raw, [{ oldText: cm.fileText!, newText: 'const a = "bye"' }], { displayPath: 'notes/a.md' }))
+    assert.equal(retry.updatedContent, 'const a = "bye"\nconst b = 1\nconst c = 2  \n')
 
-    const fuzzyOk = expectOk(applyTextEdits(raw, [{ oldText: 'const a = "hi"', newText: 'const a = "bye"' }, { oldText: 'const b = 1', newText: 'const b = 10' }], { displayPath: 'fuzzy.ts', fuzzy: true }))
-    assert.equal(fuzzyOk.updatedContent, 'const a = "bye"  \nconst b = 10\nconst c = 2  \n')
+    // Trailing whitespace differences on either side are diagnosed, never written through.
+    const trailing = expectErr(applyTextEdits('line1  \nline2   \nline3\n', [{ oldText: 'line1\nline2', newText: 'L1\nL2' }]), 'not_found').error.closestMatch!
+    assert.deepEqual([trailing.line, trailing.endLine, trailing.fileText], [1, 2, 'line1  \nline2   '])
+    assert.deepEqual(trailing.hints.map((h) => [h.kind, h.line]), [['trailing_whitespace', 1], ['trailing_whitespace', 2]])
+    assert.ok(trailing.hints[0]!.message.includes('2 spaces that oldText lacks'))
+    const extraNeedleWs = expectErr(applyTextEdits('line1\nline2\n', [{ oldText: 'line1  \nline2', newText: 'x' }]), 'not_found').error.closestMatch!
+    assert.equal(extraNeedleWs.hints[0]!.kind, 'trailing_whitespace')
+    assert.ok(extraNeedleWs.hints[0]!.message.includes('oldText ends with 2 spaces that the file line lacks'))
 
-    expectErr(applyTextEdits(raw, [{ oldText: 'const a = "hi"', newText: 'const a = "bye"', fuzzy: false }], { displayPath: 'fuzzy.ts', fuzzy: true }), 'not_found')
+    // A stray `fuzzy` flag has no effect any more.
+    expectErr(applyTextEdits(raw, [{ oldText: 'const a = "hi"', newText: 'x', fuzzy: true } as never]), 'not_found')
   })
 
-  it('protects NFKC ligature and unit boundaries in fuzzy mode', () => {
-    const ligature = 'ﬁle ㎡\n'
-    for (const needle of ['f', 'i', '2']) {
-      assert.equal(applyTextEdits(ligature, [{ oldText: needle, newText: 'X' }], { fuzzy: true }).ok, false, `partial NFKC match for "${needle}"`)
-    }
-    assert.equal(expectOk(applyTextEdits(ligature, [{ oldText: 'm2', newText: 'sqm' }], { fuzzy: true })).updatedContent, 'ﬁle sqm\n')
+  it('does not let `oldText: "user "` damage `userName`, and the replaceAll identifier guard sees real match boundaries', () => {
+    const src = 'const user = 1\nconst userName = 2\nlet user = 3\n'
+    // `user ` with the trailing space occurs exactly once: the write is exact and leaves `userName` untouched.
+    const exact = expectOk(applyTextEdits(src, [{ oldText: 'user = 1', newText: 'account = 1' }]))
+    assert.equal(exact.updatedContent, 'const account = 1\nconst userName = 2\nlet user = 3\n')
+    assert.equal(exact.totalReplacements, 1)
+    // Normalization used to trim the trailing space and hit `userName`; now the trimmed form is diagnosed as
+    // embedded in `userName` with no standalone occurrence, and nothing is written.
+    const trimmed = expectErr(applyTextEdits('const userName = 2\n', [{ oldText: 'user ', newText: 'person ' }]), 'not_found')
+    const tm = trimmed.error.closestMatch!
+    assert.equal(tm.normalizedMatch, true)
+    assert.deepEqual(tm.hints.map((h) => [h.kind, h.line, h.column]), [['embedded_identifier', 1, 7], ['trailing_whitespace', 1, 5]])
+    assert.ok(tm.hints[0]!.message.includes('embedded inside the identifier "userName" (line 1 col 7)'))
+    assert.equal(tm.fileText, 'const userName = 2')
+    // replaceAll guard: the match `user` is embedded in `userName` on line 2 — rejected unless allowEmbeddedMatch.
+    const blocked = expectErr(applyTextEdits(src, [{ oldText: 'user', newText: 'account', replaceAll: true }]), 'embedded_match')
+    assert.deepEqual([blocked.error.line, blocked.error.surroundingToken], [2, 'userName'])
+    const allowed = expectOk(applyTextEdits(src, [{ oldText: 'user', newText: 'account', replaceAll: true, allowEmbeddedMatch: true }]))
+    assert.equal(allowed.totalReplacements, 3)
+    assert.ok(allowed.updatedContent.includes('const accountName = 2'))
+  })
+
+  it('diagnoses zero-width characters, NBSP / Unicode spaces, dashes and fullwidth forms with code points and line/column', () => {
+    const secret = 'tok-secret-edit-777'
+    const redact = (t: string) => t.replaceAll(secret, '[REDACTED]')
+    const raw = `header\nconst key = "${secret}"\nconst\u200Bval = 42\nprice\u00A0=\u00A01\nrange: 1\u20132\nwidth: \uFF01\n`
+    const zeroWidth = expectErr(applyTextEdits(raw, [{ oldText: `const key = "${secret}"\nconstval = 42`, newText: 'x' }], { displayPath: 'notes/inv.md', redact }), 'not_found')
+    const cm = zeroWidth.error.closestMatch!
+    assert.equal(cm.normalizedMatch, true)
+    assert.equal(cm.line, 3)
+    assert.deepEqual(cm.hints.map((h) => [h.kind, h.line]), [['zero_width', 3]])
+    assert.ok(cm.hints[0]!.message.includes('U+200B ZERO WIDTH SPACE') && cm.hints[0]!.message.includes('line 3 col 6'))
+    assert.ok(cm.unicodeClues.some((c) => c === 'zero_width'))
+    assert.ok(cm.fileText!.includes('\u200B') && cm.fileText!.includes('[REDACTED]') && !cm.fileText!.includes(secret))
+    assert.ok(!zeroWidth.error.message.includes(secret))
+    // Without a secret in range the proposed real text is directly retryable.
+    const plain = `header\nconst key = "k"\nconst\u200Bval = 42\nprice\u00A0=\u00A01\nrange: 1\u20132\nwidth: \uFF01\n`
+    const plainCm = expectErr(applyTextEdits(plain, [{ oldText: 'const key = "k"\nconstval = 42', newText: 'x' }]), 'not_found').error.closestMatch!
+    const retry = expectOk(applyTextEdits(plain, [{ oldText: plainCm.fileText!, newText: 'x' }]))
+    assert.ok(retry.updatedContent.startsWith('header\nx\n'))
+
+    const nbsp = expectErr(applyTextEdits(plain, [{ oldText: 'price = 1', newText: 'x' }]), 'not_found').error.closestMatch!
+    assert.equal(nbsp.hints[0]!.kind, 'unicode_space')
+    assert.ok(nbsp.hints[0]!.message.includes('U+00A0 NO-BREAK SPACE vs \" \" at col 6'), nbsp.hints[0]!.message)
+    assert.equal(expectErr(applyTextEdits(plain, [{ oldText: 'range: 1-2', newText: 'x' }]), 'not_found').error.closestMatch!.hints[0]!.kind, 'dash')
+    assert.equal(expectErr(applyTextEdits(plain, [{ oldText: 'width: !', newText: 'x' }]), 'not_found').error.closestMatch!.hints[0]!.kind, 'fullwidth')
+    const ligature = expectErr(applyTextEdits('ﬁle ㎡\n', [{ oldText: 'file m2', newText: 'x' }]), 'not_found').error.closestMatch!
+    assert.equal(ligature.hints[0]!.kind, 'nfkc')
+  })
+
+  it('reports indentation differences, caps hints at three, and stays quiet about noise', () => {
+    const raw = 'a\n\tif (x) {\n\t\treturn 1\n\t}\nb\n'
+    const indent = expectErr(applyTextEdits(raw, [{ oldText: '  if (x) {\n    return 1\n  }', newText: 'x' }]), 'not_found').error.closestMatch!
+    assert.equal(indent.normalizedMatch, false)
+    assert.deepEqual(indent.hints.map((h) => h.kind), ['indentation', 'indentation', 'indentation'])
+    assert.equal(indent.hints.length, 3)
+    assert.ok(indent.hints[0]!.message.includes('file has 1 tab, oldText has 2 spaces'))
+    assert.equal(indent.fileText, '\tif (x) {\n\t\treturn 1\n\t}')
+
+    // More than three differing lines are summarized, not enumerated.
+    const many = Array.from({ length: 6 }, (_, i) => `line ${i + 1}  `).join('\n')
+    const capped = expectErr(applyTextEdits(`${many}\n`, [{ oldText: many.replace(/  $/gm, ''), newText: 'x' }]), 'not_found').error.closestMatch!
+    assert.equal(capped.hints.length, 3)
+    assert.equal(capped.endLine, 6)
+  })
+
+  it('returns real text for similar (non-normalized) near misses and first-line anchors for multi-line misses', () => {
+    const raw = 'const total = compute(items)\nexport default total\n'
+    const similar = expectErr(applyTextEdits(raw, [{ oldText: 'const total = compute(thingz)', newText: 'x' }], { displayPath: 'sum.ts' }), 'not_found')
+    const cm = similar.error.closestMatch!
+    assert.equal(cm.normalizedMatch, false)
+    assert.equal(cm.hints[0]!.kind, 'character')
+    assert.ok(cm.hints[0]!.message.includes('the file has "items" (line 1 col 23) where oldText has "thingz"'))
+    assert.equal(cm.fileText, 'const total = compute(items)')
+    assert.ok(similar.error.message.includes('Closest match near line 1 differs from oldText') && similar.error.message.includes('Real file text of line 1'))
+    assert.equal(expectOk(applyTextEdits(raw, [{ oldText: cm.fileText!, newText: 'x' }])).totalReplacements, 1)
+
+    const multi = expectErr(applyTextEdits('alpha\nbeta one\ngamma\nbeta two\n', [{ oldText: 'beta\nsomething completely different', newText: 'x' }]), 'not_found')
+    assert.deepEqual(multi.error.matchLines, [2, 4])
+    assert.ok(multi.error.message.includes('The first line of oldText occurs at line 2, line 4'))
+
+    const nothing = expectErr(applyTextEdits('alpha\n', [{ oldText: 'omega', newText: 'x' }]), 'not_found')
+    assert.equal(nothing.error.closestMatch, undefined)
+    assert.ok(nothing.error.message.includes('No similar text found'))
+  })
+
+  it('bounds the retryable text (lines and chars) after redaction', () => {
+    const secret = '{{SECRET_longsecret1}}'
+    const redact = (t: string) => t.replaceAll(secret, '[REDACTED]')
+    const lines = Array.from({ length: 40 }, (_, i) => `row-${i + 1} ${secret}  `)
+    const raw = `${lines.join('\n')}\n`
+    const cm = expectErr(applyTextEdits(raw, [{ oldText: lines.join('\n').replace(/ {2}/g, ' '), newText: 'x' }], { redact }), 'not_found').error.closestMatch!
+    assert.ok(cm.fileText!.endsWith('... (+20 more lines)'))
+    assert.ok(!cm.fileText!.includes(secret) && cm.fileText!.includes('[REDACTED]'))
+    const longCore = `x ${'y'.repeat(2_000)}`
+    const cmLong = expectErr(applyTextEdits(`${longCore}  \nnext\n`, [{ oldText: `${longCore}\nnext`, newText: 'x' }]), 'not_found').error.closestMatch!
+    assert.equal(cmLong.normalizedMatch, true)
+    assert.ok(cmLong.fileText!.endsWith('...') && cmLong.fileText!.length <= 1_024 + 3)
+    assert.deepEqual(cmLong.hints.map((h) => h.kind), ['trailing_whitespace'])
+  })
+})
+
+describe('text-edit: ambiguity diagnostics with adaptive minimal distinguishing context', () => {
+  it('proposes a unique oldText per occurrence (whole line first, then growing context) that retries successfully', () => {
+    const raw = 'function a() {\n  return x\n}\nfunction b() {\n  return x\n}\n'
+    const dup = expectErr(applyTextEdits(raw, [{ oldText: '  return x', newText: '  return y' }], { displayPath: 'f.ts' }), 'ambiguous')
+    assert.deepEqual([dup.error.matchCount, dup.error.matchLines], [2, [2, 5]])
+    assert.deepEqual(dup.error.matches, [
+      { line: 2, endLine: 2, distinguishingOldText: 'function a() {\n  return x' },
+      { line: 5, endLine: 5, distinguishingOldText: 'function b() {\n  return x' },
+    ])
+    assert.ok(dup.error.message.includes('Match 1 (line 2): retry with oldText "function a() {\\n  return x"'))
+    const retry = expectOk(applyTextEdits(raw, [{ oldText: dup.error.matches![1]!.distinguishingOldText!, newText: 'function b() {\n  return y' }]))
+    assert.equal(retry.updatedContent, 'function a() {\n  return x\n}\nfunction b() {\n  return y\n}\n')
+    assert.equal(retry.totalReplacements, 1)
+
+    // A unique single-line occurrence needs no growth.
+    const once = expectErr(applyTextEdits('let n = 1\nlet n = 2\n', [{ oldText: 'let n = 1', newText: 'x' }, { oldText: 'let n', newText: 'let m' }]), 'ambiguous')
+    assert.deepEqual(once.error.matches, [
+      { line: 1, endLine: 1, distinguishingOldText: 'let n = 1' },
+      { line: 2, endLine: 2, distinguishingOldText: 'let n = 2' },
+    ])
+
+    // Context must also disambiguate within the line itself (two needles on one unique line).
+    const sameLine = expectErr(applyTextEdits('unique header\nf("a", "a")\n', [{ oldText: '"a"', newText: '"b"' }]), 'ambiguous')
+    assert.deepEqual(sameLine.error.matches, [{ line: 2, endLine: 2 }, { line: 2, endLine: 2 }])
+    assert.ok(sameLine.error.message.includes('not unique even with'))
+
+    // Redaction applies to the proposed context; long contexts are clipped.
+    const secret = '{{SECRET_ctxsecret9}}'
+    const redact = (t: string) => t.replaceAll(secret, '[REDACTED]')
+    const red = expectErr(applyTextEdits(`${secret} dup\nmid\n${secret} dup\n`, [{ oldText: 'dup', newText: 'x' }], { displayPath: 'd.md', redact }), 'ambiguous')
+    assert.ok(red.error.matches![0]!.distinguishingOldText!.includes('[REDACTED]') && !red.error.message.includes(secret))
+    assert.equal(red.error.matches!.length, 2)
+  })
+
+  it('overlapping single-line occurrences are ambiguous and batches never overlap', () => {
+    const overlapDup = expectErr(applyTextEdits('aaa\n', [{ oldText: 'aa', newText: 'bb' }]), 'ambiguous')
+    assert.deepEqual([overlapDup.error.matchCount, overlapDup.error.matchLines], [2, [1, 1]])
+    assert.equal(overlapDup.error.matches![0]!.distinguishingOldText, undefined)
   })
 })
 
@@ -91,27 +248,5 @@ describe('text-edit: replaceAll identifier guard & structured diagnostics', () =
     const allowed = expectOk(applyTextEdits(raw, [{ oldText: 'Context', newText: 'AppContext', replaceAll: true, allowEmbeddedMatch: true }], { displayPath: 'ctx.ts' }))
     assert.equal(allowed.totalReplacements, 4)
     assert.equal(allowed.updatedContent, 'const x: AppContext = createAppContext()\nconst y: AppContext = defaultAppContext()\n')
-  })
-
-  it('returns structured ambiguous match lines/counts and redacted diagnostics', () => {
-    const secret = 'tok-secret-edit-777'
-    const redact = (t: string) => t.replaceAll(secret, '[REDACTED]')
-
-    const dup = expectErr(
-      applyTextEdits(`head\n${secret} dupBlock()\nendA\nmid\n${secret} dupBlock()\nendB\n`, [{ oldText: `${secret} dupBlock()`, newText: 'x' }], { displayPath: 'notes/dup.md', redact }),
-      'ambiguous',
-    )
-    assert.deepEqual([dup.error.editIndex, dup.error.matchCount, dup.error.matchLines], [0, 2, [2, 5]])
-    assert.ok(dup.error.message.includes('notes/dup.md') && dup.error.message.includes('appeared 2 times') && dup.error.message.includes('[REDACTED]') && !dup.error.message.includes(secret))
-
-    const overlapDup = expectErr(applyTextEdits('aaa\n', [{ oldText: 'aa', newText: 'bb' }]), 'ambiguous')
-    assert.deepEqual([overlapDup.error.matchCount, overlapDup.error.matchLines], [2, [1, 1]])
-
-    const missing = expectErr(
-      applyTextEdits(`header\nconst key = "${secret}"\nconst\u200Bval = 42\n`, [{ oldText: `const key = "${secret}"\nconstval = 42`, newText: 'x' }], { displayPath: 'notes/inv.md', redact, fuzzy: true }),
-      'not_found',
-    )
-    assert.equal(missing.error.closestMatch?.line, 3)
-    assert.ok(missing.error.closestMatch?.unicodeClues.some((c) => c.includes('zero-width')) && !missing.error.message.includes(secret))
   })
 })

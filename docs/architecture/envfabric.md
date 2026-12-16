@@ -102,6 +102,7 @@
 - **按需 TCP 透传**：`EnvFabric.openTunnel` 与 `tunnel-table.ts` / `ws-tunnel-gateway.ts` 在 WS 多路复用之上建立面向远端节点 localhost 端口的字节流隧道（供 `builtin:port-forward` 等功能实现预览或端口转发）。
 - **路径占用扫描（`inspectPathUsage`）**：在插件删除工作树或切换目录前，核验路径是否正被活跃会话或后台任务使用。
 - **文件修改串行队列（`file-mutation-queue.ts`）**：按目标环境的 `canonicalPath` 维度串行化写入与局部编辑请求，避免单回合并行调用多个 `edit` / `write` 工具引发竞态覆盖。
+- **`edit` 仅精确匹配可写入（`@helmx/env-io` `text-edit.ts`，内核 `edit` 工具、`ScopedNodeFs.editText` 与 `builtin:notes` 共用）**：`oldText` / `newText` 统一换行（CRLF/CR→LF）后必须在文件中逐字出现才会替换（未改动的行保留原始 BOM 与逐行混合换行）；NFKC / 智能引号 / 破折号 / Unicode 空白 / 去尾空白 / 零宽字符等归一化**仅用于诊断**，绝不选择写入位置（修复 `oldText: "user "` 经 trimEnd 命中 `userName` 以及 `replaceAll` 标识符守卫被归一化边界旁路的问题）。失败时返回机器可读错误码（`edit_failed: not_found | ambiguous | overlap | embedded_match | invalid_args`，文本形如 `edit_failed: <code>: ...`）并先脱敏再限额地给出可直接重试的真实文本：近似命中给出文件真实行文本 `fileText`、行列定位与至多 3 条码位级提示（智能引号 / NBSP / 零宽 / 尾空白 / 缩进 / 嵌入标识符等）；歧义时按“整行 → 向上/向下逐行扩展”自适应给出每处命中的最小区分上下文（且该上下文内 needle 唯一）。结果字节级不变时返回 `edit_noop`（`replaced: false`），不写文件但保留 `artifact` 行为；成功时模型获得约 2 KiB / 30 行的精简行号 diff，Web 侧继续展示 64 KiB 预算内的完整脱敏 diff。
 
 ---
 

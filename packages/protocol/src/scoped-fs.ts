@@ -63,16 +63,15 @@ export interface ScopedFsUpdateTextResult extends ScopedFsWriteResult {
   changed: boolean
 }
 
+/** Exact-text replacement only (line-ending-unified); Unicode normalization is used by the engine for diagnostics only. */
 export interface ScopedFsTextEdit {
   readonly oldText: string
   readonly newText: string
   readonly replaceAll?: boolean
   readonly allowEmbeddedMatch?: boolean
-  readonly fuzzy?: boolean
 }
 
 export interface ScopedFsEditTextOptions extends ScopedFsUpdateTextCasOptions {
-  fuzzy?: boolean
   redact?: (text: string) => string
   transformContent?: (content: string) => string
 }

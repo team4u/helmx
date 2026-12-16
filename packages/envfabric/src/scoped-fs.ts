@@ -573,7 +573,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       let totalReplacements = 0
       const updated = await updateExistingTextLocked(normRel, ({ content }) => {
         const applied = applyTextEdits(content, edits, {
-          displayPath: normRel, fuzzy: opts?.fuzzy === true, ...(opts?.redact !== undefined ? { redact: opts.redact } : {}),
+          displayPath: normRel, ...(opts?.redact !== undefined ? { redact: opts.redact } : {}),
         })
         if (!applied.ok) throw mapTextEditError(applied.error, nodeId, normRel)
         totalReplacements = applied.totalReplacements

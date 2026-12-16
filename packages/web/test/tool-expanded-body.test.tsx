@@ -109,6 +109,16 @@ test('edit：pending/batch、applied diff+word highlight、artifact 入口、服
     assert.equal(host.querySelector('.trace-diff-row-remove .trace-diff-content')?.textContent, '−  const a = 1')
     assert.equal(host.querySelector('.trace-diff-row-add .trace-diff-content')?.textContent, '+  const a = 2')
 
+    // explicit noop (replaced: false): no diff block, honest "file untouched" note, artifact entry kept
+    await rerender(bodyUi(trace({
+      toolName: 'edit', status: 'done', input: { path: '/a.ts', oldText: 'same', newText: 'same', artifact: true },
+      presentationMeta: { path: '/abs/x.ts', nodeId: 'local', replaced: false, diff: { rows: [], addedLines: 0, removedLines: 0, truncated: false }, artifactId: 'art-edit-1' },
+      artifactRef: 'art-edit-1',
+    })))
+    assert.match(host.textContent ?? '', /No changes \(file untouched\)/)
+    assert.match(host.textContent ?? '', /nothing was written/)
+    assert.ok(host.querySelector('.trace-diff') === null && host.querySelector('.callout-error') === null)
+
     const artBtn = buttonByText(host, /^Open full artifact$/)
     assert.equal(artBtn.title, 'art-edit-1')
     assert.equal(artBtn.classList.contains('btn-inline'), true)

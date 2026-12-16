@@ -5,10 +5,11 @@
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
 import { arr, bool, obj, opt, str, type Static } from '@earendil-works/pi-schema'
-import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, s, type EditToolResult } from '@helmx/protocol'
+import { EDIT_TOOL_RESULT_SCHEMA, WRITE_TOOL_META_SCHEMA, assertBoundedPresentationMeta, s, type EditToolResult, type ToolEditDiff } from '@helmx/protocol'
 import type { HelmxToolDeps } from '../tool-deps.js'
 import { computeMultiEditDiff } from '../tool-edit-diff.js'
 import { applyEditOperations, extractEditOperations, prepareEditArguments } from './edit-engine.js'
+import { editStatsSuffix, formatCompactEditDiff } from './edit-result-text.js'
 import { basenameForShape, createWritableFileEnv, dirnameForShape, resolveWritableTarget } from './file-env.js'
 import { resolveTargetPath } from './target-path.js'
 import { acquireNodeFileEnv, checkCwdScope, resolveToolTarget, toolTextError } from './tool-target.js'
@@ -26,8 +27,11 @@ const WRITE_STRUCTURED_OUTPUT_SCHEMA = s.object({
   artifactId: s.optional(s.string()),
 })
 
-const editOkText = (abs: string, nodeId: string, count: number) =>
-  `edit_ok: ${abs} (node ${nodeId}, replaced ${count} ${count === 1 ? 'occurrence' : 'occurrences'})`
+/** Model-facing success text: one summary line plus a bounded (~2 KiB / 30 rows) rendering of the redacted diff. */
+function editTextResult(head: string, diff: ToolEditDiff): string {
+  const compact = formatCompactEditDiff(diff)
+  return compact === undefined ? head : `${head}\n${compact}`
+}
 
 export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof writeParameters> {
   return defineTool({
@@ -139,12 +143,15 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
             const diff = computeMultiEditDiff(applied.lfOriginal, applied.lfUpdated, applied.appliedSpans, deps.redact, {
               detailsEnvelope: { path: target.abs, nodeId, reserveArtifactIdBytes: args.artifact === true ? 256 : 0 },
             })
+            const replaced = applied.changed
             assertBoundedPresentationMeta(
-              { path: target.abs, nodeId, replaced: true, diff, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
+              { path: target.abs, nodeId, replaced, diff, ...(args.artifact === true ? { artifactId: 'x'.repeat(240) } : {}) },
               { label: 'edit', redact: deps.redact, schema: EDIT_TOOL_RESULT_SCHEMA },
             )
-            await writableEnv.verifySnapshotUnchanged(target.abs, snapshot, context)
-            await writableEnv.writeFile(target.abs, applied.updatedFileContent, context)
+            if (replaced) {
+              await writableEnv.verifySnapshotUnchanged(target.abs, snapshot, context)
+              await writableEnv.writeFile(target.abs, applied.updatedFileContent, context)
+            }
             let artifactMeta: { id: string; name: string } | undefined
             if (args.artifact === true) {
               try {
@@ -154,13 +161,18 @@ export function createEditTool(deps: HelmxToolDeps): ToolRegistration<typeof edi
                 })
                 artifactMeta = { id: meta.id, name: meta.name }
               } catch (artifactError) {
-                return toolTextError(`edit_failed: file was updated at ${target.abs}, but artifact registration failed: ${deps.redact(String(artifactError))}`)
+                return toolTextError(replaced
+                  ? `edit_failed: file was updated at ${target.abs}, but artifact registration failed: ${deps.redact(String(artifactError))}`
+                  : `edit_failed: artifact registration failed: ${deps.redact(String(artifactError))}`)
               }
             }
-            const structured: EditToolResult = { path: target.abs, nodeId, replaced: true, diff, ...(artifactMeta ? { artifactId: artifactMeta.id } : {}) }
-            const okLine = editOkText(target.abs, nodeId, applied.totalReplacements)
+            const structured: EditToolResult = { path: target.abs, nodeId, replaced, diff, ...(artifactMeta ? { artifactId: artifactMeta.id } : {}) }
+            const okLine = replaced
+              ? `edit_ok: ${target.abs} (node ${nodeId}, replaced ${applied.totalReplacements} ${applied.totalReplacements === 1 ? 'occurrence' : 'occurrences'}, ${editStatsSuffix(diff)})`
+              : `edit_noop: ${target.abs} (node ${nodeId}, ${applied.totalReplacements} ${applied.totalReplacements === 1 ? 'occurrence' : 'occurrences'} matched but newText is identical; file untouched)`
+            const text = editTextResult(okLine, diff)
             return {
-              output: [{ type: 'text', text: artifactMeta ? `${okLine}\n[Artifact] id=${artifactMeta.id} name=${artifactMeta.name}` : okLine }],
+              output: [{ type: 'text', text: artifactMeta ? `${text}\n[Artifact] id=${artifactMeta.id} name=${artifactMeta.name}` : text }],
               structuredOutput: structured as unknown as JsonValue,
               details: structured as unknown as JsonValue,
             }

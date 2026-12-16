@@ -47,13 +47,15 @@ test('checkEditToolResult：Schema 校验、非法行号/多余字段/预算拒�
   const ok = checkEditToolResult(validEditResult())
   assert.ok(ok.ok && ok.value.path === '/abs/x.ts' && ok.value.diff.addedLines === 1 && ok.value.diff.rows.length === 3)
   assert.equal(firstChangedDiffLine(ok.value.diff), 10)
+  const noop = checkEditToolResult(validEditResult({ replaced: false, diff: { rows: [], addedLines: 0, removedLines: 0, truncated: false } }))
+  assert.ok(noop.ok && noop.value.replaced === false && noop.value.diff.rows.length === 0)
 
   const invalidCases: Array<[unknown, RegExp?]> = [
     [undefined],
     ['edit_ok'],
     [null],
     [{ path: '/a', nodeId: 'local', replaced: true }, /diff/],
-    [validEditResult({ replaced: false }), /replaced/],
+    [validEditResult({ replaced: 'no' }), /replaced/],
     [withDiff({ rows: [{ kind: 'remove', oldLine: 0, text: 'x' }] }), /rows(?:\[0\]|\/0)/],
     [withDiff({ rows: [{ kind: 'context', oldLine: 3, text: '缺 newLine' }] })],
     [withDiff({ rows: [{ kind: 'add', newLine: 2.5, text: 'x' }] })],

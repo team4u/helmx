@@ -50,6 +50,7 @@ export function extractTurnTouchedFiles(turn: AssistantTurn, opts: ExtractTurnTo
     let rawPath: string | undefined, addedLines: number | undefined, removedLines: number | undefined, lineCount: number | undefined, startLine: number | undefined, editRecord: TurnTouchedFileEdit | undefined
     if (tool.toolName === 'edit') {
       const checked = checkEditToolResult(tool.presentationMeta)
+      if (checked.ok && checked.value.replaced === false) continue
       if (checked.ok) {
         rawPath = checked.value.path
         addedLines = checked.value.diff.addedLines

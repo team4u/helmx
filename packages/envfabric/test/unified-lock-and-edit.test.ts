@@ -136,7 +136,7 @@ describe('unified file mutation & target lock', () => {
 })
 
 describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
-  test('BOM/CRLF, CAS conflict, error codes, fuzzy toggle, redact/transformContent, maxBytes, strict UTF-8, symlink escape', async (t) => {
+  test('BOM/CRLF, CAS conflict, error codes, exact-only diagnostics, redact/transformContent, maxBytes, strict UTF-8, symlink escape', async (t) => {
     const base = useTempDir(t, 'helmx-scoped-edit-')
     const [vault, outside] = [path.join(base, 'vault'), path.join(base, 'outside')]
     await mkdir(vault, { recursive: true }); await mkdir(outside, { recursive: true })
@@ -153,9 +153,18 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
       (e) => detailsOf(e)['path'] === 'notes/doc.md' && detailsOf(e)['editIndex'] === 0 && e.message.includes('notes/doc.md') && !e.message.includes(vault),
     )
 
-    const fuzzyRes = await fs.editText('notes/doc.md', [{ oldText: 'line1', newText: 'LINE1' }, { oldText: '"smart"', newText: '"plain"' }], { expectedSha256: initial.sha256, fuzzy: true })
-    assert.equal(fuzzyRes.changed, true); assert.equal(fuzzyRes.totalReplacements, 2)
-    assert.equal(fuzzyRes.content, '\uFEFFLINE1\r\n"plain"\r\nline3\r\n')
+    // Normalization is diagnostic only: the smart-quote miss is reported with retryable real text, never written through.
+    let smartMiss: HelmxError | undefined
+    await rejectsHelmx(
+      () => fs.editText('notes/doc.md', [{ oldText: 'line1', newText: 'LINE1' }, { oldText: '"smart"', newText: '"plain"' }], { expectedSha256: initial.sha256 }),
+      'edit_not_found', 400,
+      (e) => { smartMiss = e; return detailsOf(e)['editIndex'] === 1 && (detailsOf(e)['closestMatch'] as { normalizedMatch: boolean }).normalizedMatch === true },
+    )
+    assert.ok(smartMiss!.message.includes('Retry with oldText copied exactly from the file'))
+    assert.equal((await fs.readText('notes/doc.md')).sha256, initial.sha256)
+    const exactRes = await fs.editText('notes/doc.md', [{ oldText: 'line1', newText: 'LINE1' }, { oldText: '“smart”', newText: '"plain"' }], { expectedSha256: initial.sha256 })
+    assert.equal(exactRes.changed, true); assert.equal(exactRes.totalReplacements, 2)
+    assert.equal(exactRes.content, '\uFEFFLINE1\r\n"plain"\r\nline3\r\n')
     assert.equal(await readFile(path.join(vault, 'notes/doc.md'), 'utf8'), '\uFEFFLINE1\r\n"plain"\r\nline3\r\n')
 
     const noopRes = await fs.editText('notes/doc.md', [{ oldText: 'LINE1', newText: 'LINE1' }])

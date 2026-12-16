@@ -34,10 +34,11 @@ const toolEditDiffSchema = s.object({
 
 export type ToolEditDiff = Infer<typeof toolEditDiffSchema>
 
+/** `replaced: false` marks an explicit noop (byte-identical result; the file was not written). */
 export const EDIT_TOOL_RESULT_SCHEMA = s.object({
   path: nonEmpty,
   nodeId: nonEmpty,
-  replaced: s.literal(true),
+  replaced: s.boolean(),
   diff: toolEditDiffSchema,
   artifactId: s.optional(nonEmpty),
 })

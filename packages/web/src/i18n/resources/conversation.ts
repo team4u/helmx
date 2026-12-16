@@ -335,6 +335,8 @@ export const conversationMessages = defineMessages({
   'conv.edit.noErrorDetails': ['(no error details)', '（无错误详情）'],
   'conv.edit.requestedHunksFailed': ['Requested change hunks (execution failed; file state undetermined)', '请求的变更片段（执行失败，不判定文件是否已变）'],
   'conv.edit.appliedDiffLabel': ['Applied diff', '已应用的差异'],
+  'conv.edit.noopLabel': ['No changes (file untouched)', '无变化（文件未改动）'],
+  'conv.edit.noopNote': ['The matched text was replaced with identical content; nothing was written.', '匹配文本替换后内容完全相同，未写入文件。'],
   'conv.edit.succeededNoDiff': ['Execution succeeded · diff data unavailable', '执行成功 · 差异数据不可用'],
   'conv.edit.invalidMeta': ['edit succeeded but diff metadata is missing or invalid ({reason}), so the real file diff cannot be shown; the raw input and output are kept below without fabricating file context.', 'edit 成功但差异元数据缺失或非法（{reason}），无法展示真实文件差异；以下保留原始入参与输出，不伪造文件上下文。'],
   'conv.edit.missingStructured': ['missing presentationMeta', '缺少 presentationMeta'],

@@ -34,6 +34,7 @@ test('edit presentation contract accepts valid/truncated/no-op diffs and rejects
     editResult({ diff: { ...editResult().diff, rows: [], truncated: true } }),
     editResult({ diff: { ...editResult().diff, rows: [], addedLines: 0, removedLines: 0 } }),
   ]
+  validCases.push({ ...editResult(), replaced: false, diff: { ...editResult().diff, rows: [], addedLines: 0, removedLines: 0 } })
   for (const val of validCases) {
     validateOrThrow(EDIT_TOOL_RESULT_SCHEMA, val, 'invalid edit diff result')
     assert.equal(validateEditToolResult(val).ok, true)
@@ -42,7 +43,7 @@ test('edit presentation contract accepts valid/truncated/no-op diffs and rejects
   const addRow = { kind: 'add', newLine: 1, text: 'line' }
   const invalid: unknown[] = [
     { path: '/workspace/example.ts', nodeId: 'local', replaced: true },
-    { ...editResult(), replaced: false }, { ...editResult(), nodeId: '' },
+    { ...editResult(), replaced: 'yes' }, { ...editResult(), nodeId: '' },
     { ...editResult(), artifactId: '' }, { ...editResult(), artifactId: 123 }, { ...editResult(), unexpected: true },
     ...[
       { kind: 'context', oldLine: 1, text: 'missing newLine' }, { kind: 'remove', oldLine: 1, newLine: 1, text: 'unexpected newLine' },
