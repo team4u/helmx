@@ -337,6 +337,37 @@ test('latest user constraint wins over tool floods; tiny budgets keep the latest
   assert.deepEqual(late.units.filter((u) => u.role === 'tool').map((u) => [u.abandoned === true, u.text]), [[true, 'bash {"command":"never-returns"}'], [false, 'bash → late']])
 })
 
+test('trim never drops the latest user constraint when it forms an isolated inner run (32,000 UTF-8 bytes, Chinese turns)', () => {
+  // Reviewer repro: turns t∈{0,13,14} (or 0..14) with Chinese-heavy user/final texts and bash tool groups whose
+  // preliminary texts make the latest user unit an isolated run; the trim's inner-run branch used to delete it whole.
+  const buildTurns = (ts: number[]): ConversationEntry[] => {
+    const out: ConversationEntry[] = []
+    let id = 1
+    for (const t of ts) {
+      out.push({ id: String(id++), kind: 'helmx.input', data: { text: `user feedback ${t} ${'字'.repeat((613 + 138 * t) % 1_500)}` } })
+      const j0 = t === 13 ? 0 : 2
+      const j1 = t === 0 ? 0 : t === 13 ? 5 : 10
+      for (let j = j0; j <= j1; j += 1) {
+        out.push({ id: String(id++), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: `preliminary progress ${j} ${'字'.repeat((613 + t * j) % 1_500)}` }, { type: 'toolCall', id: `t${t}j${j}`, name: 'bash', arguments: { command: 'test' } }] }] })
+        out.push({ id: String(id++), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `t${t}j${j}`, toolName: 'bash', isError: false, content: `output ${j} ${'字'.repeat((613 + 105 * j) % 1_500)}` }] })
+      }
+      out.push({ id: String(id++), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `final ${t} ${'字'.repeat((613 + 272 * (t + 1)) % 1_500)}` }] }] })
+    }
+    return out
+  }
+  const bytes = (t: string): number => Buffer.byteLength(t, 'utf8')
+  for (const [ts, budget] of [[[0, 13, 14], 32_000], [[0, 13, 14], 16_000], [Array.from({ length: 15 }, (_, i) => i), 32_000]] as const) {
+    const entries = buildTurns(ts as number[])
+    const lastUserEntry = entries.filter((e) => e.kind === 'helmx.input').at(-1)!
+    const sel = selectConversationEvidence({ entries, redact: (t) => t, includeToolEvidence: true, maxChars: budget, measure: bytes })
+    const rendered = renderDense(sel)
+    assert.ok(sel.units.some((u) => u.role === 'user' && u.entryId === Number(lastUserEntry.id)), `${budget}: the latest user constraint survives the trim even as an isolated inner run`)
+    assert.ok(sel.units.at(-1)!.role === 'assistant' && sel.units.at(-1)!.text.startsWith(`final ${ts.at(-1)}`), 'the final reply of the latest turn survives')
+    assert.ok(bytes(rendered) <= budget + 2, `rendered ${bytes(rendered)} bytes > ${budget}`)
+    assert.ok(sel.gaps.length <= 8, `${sel.gaps.length} gaps`)
+  }
+})
+
 test('maxTurns window, byte budgets and empty input', () => {
   const sample = longTrimSample(10)
   const windowed = selectConversationEvidence({ entries: sample.entries, redact, maxTurns: 3 })
