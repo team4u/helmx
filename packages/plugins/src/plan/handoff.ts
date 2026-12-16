@@ -462,7 +462,8 @@ export function formatHandoffEvidence(selection: ConversationEvidenceSelection, 
       const call = unit.callEntryId !== undefined && unit.callEntryId !== unit.entryId ? `; call ${ref(unit.callEntryId)}` : ''
       lines.push(`[${ref(unit.entryId)} tool${unit.isError ? ' error' : ''}${unit.pending ? ' pending' : ''}${call}]\n${unit.text}`)
     } else if (unit.failed) lines.push(`[${ref(unit.entryId)} assistant] ${unit.text}`)
-    else lines.push(`[${ref(unit.entryId)} ${unit.role}]\n${unit.text}`)
+    // `interim` is an announcement before a tool call, never a final reply; keep that visible to the model.
+    else lines.push(`[${ref(unit.entryId)} ${unit.role}${unit.interim ? ' interim' : ''}]\n${unit.text}`)
   }
   while (gapIdx < selection.gaps.length) {
     lines.push(`[... ${selection.gaps[gapIdx]!.count} message(s) omitted from this evidence ...]`)
