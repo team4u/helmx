@@ -26,3 +26,5 @@ export function isMessageMenuSurfaceTarget(target: EventTarget | null, container
   return target.closest('button, a, input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="link"], [role="menuitem"]') === null
 }
 
+/** `useContextMenuTrigger` adapter: anything that is not message chrome passes through to the native context menu. */
+export const ignoreNonMessageMenuSurfaceTarget = (target: EventTarget | null, currentTarget: HTMLElement | null): boolean => !isMessageMenuSurfaceTarget(target, currentTarget)

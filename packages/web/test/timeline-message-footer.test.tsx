@@ -56,17 +56,15 @@ const rightClick = async (target: Element) => {
   await flushMicrotasks()
   return ev
 }
-/** Arms fake timers first so the press timer created by the app is the one we advance. */
-const touchPress = async (target: Element) => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+const pressTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+/** Arms the press under fake timers first, so the timer created by the app is the one we advance. */
+const armLongPress = async (target: Element) => {
   await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true, pointerId: 7, button: 0, clientX: 40, clientY: 160 })) })
   await flushMicrotasks()
 }
-const advanceLongPress = async () => {
-  await act(async () => { vi.advanceTimersByTime(600) })
-  vi.useRealTimers()
-  await flushMicrotasks()
-}
+const advance = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms) }) }
+const touchPress = async (target: Element) => { pressTimers(); await armLongPress(target) }
+const advanceLongPress = async () => { await advance(600); vi.useRealTimers(); await flushMicrotasks() }
 const expectMenuSoon = async () => { await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null); await flushMicrotasks() }
 
 test('selectModelTagTurnKeys：仅首个已知模型轮（分隔线后重新计数），未知模型不占位', () => {
@@ -188,25 +186,59 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
   })
 })
 
-test('长按仅限消息外围（页脚）：正文/已有选区不触发，不阻断原生选择；右键同菜单；同手势去重；Esc 回焦', async () => {
+test('长按仅限消息外围（页脚）：正文/已有选区不触发；同手势平台重复事件被消费，Shift+右键/选区/正文照常放行；Esc 回焦', async () => {
+  const fire = async (target: Element, init: MouseEventInit) => {
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ...init })
+    await act(async () => { target.dispatchEvent(ev) })
+    await flushMicrotasks()
+    return ev
+  }
   await withMountedRoot(tree(conv(), twoTurns()), async ({ host }) => {
     const history = turnBlocks(host)[0]!
     const footer = history.querySelector<HTMLElement>('.msg-ai-footer')!
     const prose = history.querySelector<HTMLElement>('.msg-ai-body p') ?? history.querySelector<HTMLElement>('.msg-ai-body')!
     // Prose keeps the native context menu and never arms the long-press.
-    assert.equal((await rightClick(prose)).defaultPrevented, false)
+    assert.equal((await fire(prose, { button: 2, clientX: 60, clientY: 120 })).defaultPrevented, false)
     await touchPress(prose); await advanceLongPress()
     assert.ok(document.body.querySelector('[role="menu"]') === null)
-    // Long-press on chrome opens the shared point menu at the touch point.
+
+    // Long-press on chrome opens the shared point menu at the touch point (40,160).
     await touchPress(footer); await advanceLongPress(); await expectMenuSoon()
     assert.ok(history.getAttribute('data-context-menu-open') === 'true')
     assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
-    // Android fires its own contextmenu for the same gesture: still one menu.
-    await act(async () => { history.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, clientX: 41, clientY: 161 })) })
-    await flushMicrotasks()
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 1)
+    const openedMenu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    // Android then fires its own contextmenu on the same target for the same touch point: it is consumed so the
+    // platform menu never opens, and ours stays the only one without re-mounting.
+    const platformDuplicate = await fire(footer, { button: 0, clientX: 43, clientY: 158 })
+    assert.ok(platformDuplicate.defaultPrevented === true)
+    assert.ok(document.body.querySelectorAll('[role="menu"]').length === 1 && document.body.querySelector('[role="menu"]') === openedMenu)
     await dismissMenu()
     assert.ok(history.getAttribute('data-context-menu-open') === null && document.activeElement === footer.querySelector('.msg-more-trigger'))
+    // The claimed gesture never swallows what the shared guards let through: Shift+right-click on the very same point...
+    const shifted = await fire(footer, { button: 2, shiftKey: true, clientX: 43, clientY: 158 })
+    assert.ok(shifted.defaultPrevented === false && document.body.querySelector('[role="menu"]') === null)
+    // ...a press on prose...
+    const onProse = await fire(prose, { button: 2, clientX: 60, clientY: 120 })
+    assert.ok(onProse.defaultPrevented === false && document.body.querySelector('[role="menu"]') === null)
+    // ...and a contextmenu on the claimed point while a text selection exists inside the message (selection-ask flow).
+    const range = document.createRange(); range.selectNodeContents(prose)
+    const sel = document.getSelection()!; sel.removeAllRanges(); sel.addRange(range)
+    const withSelection = await fire(footer, { button: 0, clientX: 43, clientY: 158 })
+    assert.ok(withSelection.defaultPrevented === false && document.body.querySelector('[role="menu"]') === null)
+    await touchPress(footer); await advanceLongPress()
+    assert.ok(document.body.querySelector('[role="menu"]') === null)
+    sel.removeAllRanges()
+
+    // Race: the platform's own contextmenu arrives first and opens the menu; our synthetic one is then the duplicate.
+    pressTimers(); await armLongPress(footer)
+    const platformFirst = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: 160 })
+    await act(async () => { footer.dispatchEvent(platformFirst) })
+    await advance(50)
+    const raceMenu = document.body.querySelector<HTMLElement>('[role="menu"]')
+    assert.ok(platformFirst.defaultPrevented === true && raceMenu !== null)
+    await advance(600); vi.useRealTimers(); await flushMicrotasks()
+    assert.ok(document.body.querySelectorAll('[role="menu"]').length === 1 && document.body.querySelector('[role="menu"]') === raceMenu)
+    await dismissMenu()
 
     // Movement cancels the press.
     await touchPress(footer)
@@ -214,21 +246,10 @@ test('长按仅限消息外围（页脚）：正文/已有选区不触发，不�
     await advanceLongPress()
     assert.ok(document.body.querySelector('[role="menu"]') === null)
 
-    // Desktop right-click on chrome opens the same menu; Shift+Right-click escapes to the native menu.
-    assert.equal((await rightClick(footer)).defaultPrevented, true)
+    // Desktop right-click on chrome opens the same menu.
+    assert.equal((await fire(footer, { button: 2, clientX: 40, clientY: 160 })).defaultPrevented, true)
     assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
     await dismissMenu()
-    const native = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, shiftKey: true, clientX: 40, clientY: 160 })
-    await act(async () => { footer.dispatchEvent(native) })
-    assert.equal(native.defaultPrevented, false)
-
-    // An existing text selection (selection-ask flow) inside the message passes through untouched.
-    const range = document.createRange(); range.selectNodeContents(prose)
-    const sel = document.getSelection()!; sel.removeAllRanges(); sel.addRange(range)
-    assert.equal((await rightClick(footer)).defaultPrevented, false)
-    await touchPress(footer); await advanceLongPress()
-    assert.ok(document.body.querySelector('[role="menu"]') === null)
-    sel.removeAllRanges()
   })
 })
 

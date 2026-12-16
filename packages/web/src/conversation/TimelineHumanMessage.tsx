@@ -6,10 +6,9 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import { useOptionalGroupedUi, useOptionalPlugins, useOptionalSkills, usePluginCatalogReady, useStoreActions } from '../lib/store-context.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
-import { isMessageMenuSurfaceTarget } from './timeline-message-meta.js'
-import { useGestureDedupedContextMenu } from './use-context-menu-gesture.js'
-import { useMessageLongPress } from './use-message-long-press.js'
+import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
+import { useTouchContextMenu } from './use-touch-context-menu.js'
 import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
 import { MarkdownView } from './MarkdownView.js'
 import { useOpenWorkspaceFile } from './preview-modal/workspace-file-opener.js'
@@ -124,18 +123,8 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
 
   // Queued inputs are transient and keep discard / withdraw inline; every other input folds its actions into one
   // `...` menu so history stays quiet. Long-press and right-click open the same menu (context-menu alias).
-  const contextMenu = useContextMenuTrigger({
-    disabled: isQueued,
-    returnFocusSelector: '.msg-more-trigger',
-    shouldIgnoreTarget: (target, currentTarget) => !isMessageMenuSurfaceTarget(target, currentTarget),
-  })
-  const longPress = useMessageLongPress({
-    enabled: !isQueued,
-    onLongPress: ({ x, y, target }) => {
-      target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: Math.round(x), clientY: Math.round(y), button: 0 }))
-    },
-  })
-  const handleContextMenu = useGestureDedupedContextMenu(contextMenu.triggerProps.onContextMenu, contextMenu.open)
+  const contextMenu = useContextMenuTrigger({ disabled: isQueued, returnFocusSelector: '.msg-more-trigger', shouldIgnoreTarget: ignoreNonMessageMenuSurfaceTarget })
+  const touchMenu = useTouchContextMenu({ enabled: !isQueued, isMenuOpen: contextMenu.open, onContextMenu: contextMenu.triggerProps.onContextMenu })
 
   const forkFromHere = async () => {
     if (forkingRef.current) return
@@ -159,8 +148,8 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
     <div
       className={`msg-human-row${item.origin !== 'human' ? ' msg-human-row-external' : ''}${isEditing ? ' msg-human-row-editing' : ''}`}
       {...contextMenu.triggerProps}
-      onContextMenu={handleContextMenu}
-      {...longPress}
+      onContextMenu={touchMenu.onContextMenu}
+      {...touchMenu.pointerProps}
     >
       {isEditing ? <span className="msg-origin-tag msg-editing-tag" role="status"><HelmxIcon name="edit" size={11} />{t('conv.human.editingBadge')}</span> : null}
       {channelDisplay && channelIcon && channelLabel && channelMeta ? (

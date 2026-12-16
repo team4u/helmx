@@ -9,10 +9,9 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatMessageTime, formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
 import { useConversationTreeWorkspaces, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
-import { isMessageMenuSurfaceTarget } from './timeline-message-meta.js'
+import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
-import { useGestureDedupedContextMenu } from './use-context-menu-gesture.js'
-import { useMessageLongPress } from './use-message-long-press.js'
+import { useTouchContextMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
@@ -313,19 +312,8 @@ function AssistantTurnContent({
     try { await onForkFromHere(entryId) } finally { forkingRef.current = false; setForking(false) }
   }
 
-  const contextMenu = useContextMenuTrigger({
-    disabled: !historyMenuActive,
-    returnFocusSelector: '.msg-more-trigger',
-    shouldIgnoreTarget: (target, currentTarget) => !isMessageMenuSurfaceTarget(target, currentTarget),
-  })
-  const longPress = useMessageLongPress({
-    enabled: historyMenuActive,
-    onLongPress: ({ x, y, target }) => {
-      // Reuse the context-menu path (same guards, focus return and point anchoring) for the touch long-press.
-      target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: Math.round(x), clientY: Math.round(y), button: 0 }))
-    },
-  })
-  const handleContextMenu = useGestureDedupedContextMenu(contextMenu.triggerProps.onContextMenu, contextMenu.open)
+  const contextMenu = useContextMenuTrigger({ disabled: !historyMenuActive, returnFocusSelector: '.msg-more-trigger', shouldIgnoreTarget: ignoreNonMessageMenuSurfaceTarget })
+  const touchMenu = useTouchContextMenu({ enabled: historyMenuActive, isMenuOpen: contextMenu.open, onContextMenu: contextMenu.triggerProps.onContextMenu })
 
   const historyMenuItems = historyMenuActive ? (
     <>
@@ -338,12 +326,7 @@ function AssistantTurnContent({
 
   return (
     <TurnTouchedFilesContext.Provider value={touchedFiles}>
-      <div
-        className="msg-ai-block"
-        {...contextMenu.triggerProps}
-        onContextMenu={handleContextMenu}
-        {...longPress}
-      >
+      <div className="msg-ai-block" {...contextMenu.triggerProps} onContextMenu={touchMenu.onContextMenu} {...touchMenu.pointerProps}>
         {renderBlocks.map((block) =>
           block.kind === 'text' ? (
             <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block.segmentIndex === lastTextSegIndex} interrupted={turn.interrupted === true && block.segmentIndex === lastTextSegIndex} />
