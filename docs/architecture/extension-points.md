@@ -125,7 +125,7 @@ flowchart LR
 | `toolView` | `'tool.view'` | 自定义特定工具调用条目的单行摘要与展开视图：行统一渲染 `@helmx/ui` `<TimelineRow>`（工具名与耗时永不截断，仅摘要可省略），`replaceRow: true` 时透传宿主 `props.disclosure` 承接输入/输出面板（原始入参、输出、截断与运行中诊断仍归宿主），建议配合 `useTimelineToolCalls` 读取同回合工具追踪。 |
 | `composerCompleter` | `'composer.completer'` | 输入框触发字符补全数据源；`COMPOSER_COMPLETER_TRIGGERS` 限定合法触发符为 **`'@'` \| `'#'` \| `':'`**（`'/'` 保留给宿主命令与技能，禁止用于补全器）。 |
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页（支持 `layout: 'padded' \| 'full-bleed'`、`preferredWidth: 'compact' \| 'wide'` 自适应宿主容器、可选语义能力声明 `purpose: 'workspace-changes'` 供宿主零硬编码深链路由、右栏会话内联页签切换，以及通过 `WorkbenchPanelProps.onDirtyChange` 向右舞台页签与版本自动刷新门控上报未保存编辑态）。 |
-| `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选全局快捷键绑定，以及基于 `surfaces` / `screenIds` 的 Omnibox 上下文亲和声明。 |
+| `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选快捷键和移动端全局「新建」入口。`surfaces` / `screenIds` 声明 Omnibox 上下文亲和度。 |
 | `settingsPanel` | `'settings.panel'` | 插件中心 / 设置页中的配置面板视图。 |
 | `slot` | `'plugin.slot'` | 精准注入宿主预留的 9 个界面扩展插槽之一。 |
 
@@ -157,3 +157,6 @@ flowchart LR
 3. **命令面板上下文亲和（`CommandSpec.surfaces` / `screenIds`）**：
    - `ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重、成员须在 `OMNIBOX_SURFACE_KINDS` 内）与 `screenIds?: string[]`（非空去重且经 trim 的 screen ID 列表），在注册期由 [ui-spec-validators.ts](../../packages/kernel/src/plugins/ui-spec-validators.ts) 强校验；
    - 命中当前激活界面或所属插件 Screen 时，命令在 `Mod+K` 提升至当前界面上下文分组；仅声明 `screenIds` / `surfaces` 的受限命令不会泄漏到无关界面的空态快捷操作中，但输入关键词时仍支持全局 0ms 检索。
+4. **移动端全局新建（`CommandSpec.create`）**
+   - 通过 `ctx.ui.command` 注册 `create: true`，将已有的创建命令加入底栏「新建」菜单。`target` 须为有效的 `screen:` 目标，且省略 `scope`、`client` 和 `actionId`。目标页面负责打开创建流程。例如笔记的全局命令通过 `screen:builtin:notes/library?create=1` 打开新笔记。
+   - 宿主使用命令的本地化 `title` 和可选 `icon` 渲染菜单项。「新建会话」排在第一项，其余入口按本地化标题排序。贡献所属插件和目标页面均需处于活跃目录中。无插件入口时直接进入新会话待命页。

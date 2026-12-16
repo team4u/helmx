@@ -234,6 +234,8 @@ export interface CommandSpec extends UiSpecBase {
   keywords?: string[]
   surfaces?: OmniboxSurfaceKind[]
   screenIds?: string[]
+  /** Offer this global screen navigation command in the mobile New menu. */
+  create?: true
 }
 
 export interface SettingsPanelSpec extends UiSpecBase {

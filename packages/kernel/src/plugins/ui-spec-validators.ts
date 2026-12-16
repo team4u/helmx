@@ -16,6 +16,7 @@ import {
   findIssueByPathPrefix,
   isPlainObject,
   isReservedPluginCommandShortcut,
+  parseNavigationTarget,
   parseNonEmptyLocalizedText,
   parsePluginCommandShortcut,
   pluginShortcutConflictKey,
@@ -136,12 +137,20 @@ const COMMAND_PALETTE_RULES: readonly PathRule[] = [
   ['/keywords', 'keywords must be an array of non-empty trimmed strings'],
   ['/surfaces', `surfaces must be a non-empty array of valid Omnibox surface kinds (${OMNIBOX_SURFACE_KINDS.join(' | ')})`],
   ['/screenIds', 'screenIds must be a non-empty array of non-empty trimmed strings'],
+  ['/create', 'create must be true when provided'],
 ];
 
 function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
   validateOptionalDescription(spec, id, ctx);
   validateWithRules('commandPalette', spec, id, ctx, COMMAND_PALETTE_RULES, 'actionPluginId must be a non-empty plugin ID');
+  if (spec['create'] === true) {
+    const target = typeof spec['target'] === 'string' ? parseNavigationTarget(spec['target']) : null;
+    if (target?.kind !== 'screen') failCtx(ctx, 'create requires a valid screen navigation target', { pluginId, id });
+    if (spec['scope'] !== undefined || spec['client'] !== undefined || spec['actionId'] !== undefined) {
+      failCtx(ctx, 'create requires global navigation without scope, client, or actionId', { pluginId, id });
+    }
+  }
   const surfaces = spec['surfaces'] as string[] | undefined;
   const screenIds = spec['screenIds'] as string[] | undefined;
   if (surfaces) assertUnique(surfaces, ctx, id, 'surfaces');

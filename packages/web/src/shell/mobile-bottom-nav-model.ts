@@ -1,6 +1,6 @@
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { parseNavigationTarget, resolveLocalizedText, type ConversationSummary, type HelmxLocale } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
-import type { ResolvedTarget } from '../lib/types.js'
+import type { GroupedUiSpecs, ResolvedTarget } from '../lib/types.js'
 import { buildWorkspaceTabMruKeys, resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
 export type MobileBottomNavTab = 'conversations' | 'new' | 'apps' | 'settings'
@@ -25,6 +25,15 @@ export function activeMobileBottomNavTab(target: ResolvedTarget): MobileBottomNa
   if (target.kind === 'screen') return 'apps'
   if (target.kind === 'agent') return 'new'
   return 'settings'
+}
+
+export function buildMobileCreateEntries({ commands, screens }: Pick<GroupedUiSpecs, 'commands' | 'screens'>, locale: HelmxLocale) {
+  return commands.flatMap(({ pluginId, spec }) => {
+    if (spec.create !== true) return []
+    const target = parseNavigationTarget(spec.target)
+    if (target?.kind !== 'screen' || !screens.some((screen) => screen.pluginId === target.pluginId && screen.spec.id === target.screenId)) return []
+    return [{ key: `${pluginId}/${spec.id}`, label: resolveLocalizedText(spec.title, locale), icon: spec.icon ?? 'plus', target }]
+  }).sort((a, b) => a.label.localeCompare(b.label, locale) || a.key.localeCompare(b.key))
 }
 
 const pickLatest = (list: ConversationSummary[]): ConversationSummary | null =>
