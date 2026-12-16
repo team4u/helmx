@@ -466,15 +466,18 @@ describe('timeline-workbench-ux', () => {
       assert.ok(wfItem.querySelector('.helmx-dropdown-item-icon svg.lucide-git-branch') !== null)
       await closePickerMenu(artItem)
 
-      // 正式交付突出：交付区只列注册产物与上传附件，注册产物以强调徽章「Deliverable」标识，上传以中性「Upload」区分
-      const deliv = ui.host.querySelector('[aria-label="Deliverables"]')!
-      assert.ok(deliv.querySelector('.artifact-section-title')?.textContent === 'Deliverables', '交付区标题为 Deliverables')
-      assert.ok(deliv.querySelector('[data-artifact-id="art-reg"] .badge-accent')?.textContent === 'Deliverable', '注册产物带强调徽章')
-      assert.ok(deliv.querySelector('[data-artifact-id="art-up"] .badge-accent') === null, '上传附件不带强调徽章')
-      for (const pat of [/summary-report\.md/, /diagram\.png/, /Upload/]) assert.match(deliv.textContent ?? '', pat)
-      assert.doesNotMatch(deliv.textContent ?? '', /bash-stdout-001\.log/)
-      assert.ok(deliv.querySelector('.helmx-list.helmx-list-compact') !== null && deliv.querySelectorAll('.artifact-format').length >= 2)
-      const mimes = [...deliv.querySelectorAll('.artifact-mime')].map((el) => el.textContent ?? '')
+      // 分类语义一致：区块可见标题、列表可访问名称与计数都与筛选 pills 同义——正式产物（registered）与上传附件分列，注册产物带强调徽章
+      const sectionMeta = () => [...ui.host.querySelectorAll('.workbench-artifacts-body .artifact-section')].map((sec) => [sec.getAttribute('aria-label'), sec.querySelector('.artifact-section-title')?.textContent ?? '', sec.querySelector('.artifact-section-head .badge')?.textContent ?? ''])
+      assert.deepEqual(sectionMeta(), [['Deliverables', 'Deliverables', '1'], ['Uploads', 'Uploads', '1']])
+      const [deliverables, uploads] = [...ui.host.querySelectorAll<HTMLElement>('.workbench-artifacts-body .artifact-section')]
+      assert.ok(deliverables!.querySelector('[data-artifact-id="art-reg"] .badge-accent')?.textContent === 'Deliverable', '注册产物带强调徽章')
+      assert.ok(deliverables!.querySelector('[data-artifact-id="art-up"]') === null, '上传附件不混入正式产物区')
+      assert.ok(uploads!.querySelector('.badge-accent') === null && /Upload/.test(uploads!.textContent ?? ''), '上传区为中性 Upload 徽章')
+      const bodyText = ui.host.querySelector('.workbench-artifacts-body')?.textContent ?? ''
+      for (const pat of [/summary-report\.md/, /diagram\.png/]) assert.match(bodyText, pat)
+      assert.doesNotMatch(bodyText, /bash-stdout-001\.log/)
+      assert.ok(ui.host.querySelectorAll('.workbench-artifacts-body .helmx-list.helmx-list-compact').length === 2 && ui.host.querySelectorAll('.artifact-format').length >= 2)
+      const mimes = [...ui.host.querySelectorAll('.artifact-mime')].map((el) => el.textContent ?? '')
       assert.ok(!mimes.includes('image/png') && !mimes.includes('text/markdown'))
 
       const spillToggle = ui.host.querySelector<HTMLButtonElement>('.artifact-spill-toggle')!
@@ -544,7 +547,7 @@ describe('timeline-workbench-ux', () => {
       })
       await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
       await waitForCondition(() => ui.host.querySelector('[aria-label="工作台面板"]') !== null)
-      for (const sel of ['[aria-label="工作台面板"]', '[aria-label="收起右侧面板"]', '[aria-label="交付产物"]']) assert.ok(ui.host.querySelector(sel) !== null)
+      for (const sel of ['[aria-label="工作台面板"]', '[aria-label="收起右侧面板"]', '[aria-label="正式产物"]']) assert.ok(ui.host.querySelector(sel) !== null)
       assert.ok([...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('产物')))
       for (const pat of [/正式产物/, /预览/, /下载/]) assert.match(ui.host.textContent ?? '', pat)
       await act(async () => { storeZh.setLocale('en') })
@@ -761,6 +764,18 @@ describe('timeline-workbench-ux', () => {
       assert.ok(ui.host.querySelector('[data-artifact-id="art-r1"]') !== null)
 
       await act(async () => { setNativeControlValue(searchInput, '') })
+      await waitForCondition(() => ui.host.querySelector('[data-artifact-id="art-u1"]') !== null)
+
+      // 筛选后标题、可访问名称与计数跟随同一分类：Uploads 只列上传附件，Deliverables 只列注册产物，All 两区分列
+      const sectionMeta = () => [...ui.host.querySelectorAll('.workbench-artifacts-body .artifact-section')].map((sec) => [sec.getAttribute('aria-label'), sec.querySelector('.artifact-section-title')?.textContent ?? '', sec.querySelector('.artifact-section-head .badge')?.textContent ?? '', String(sec.querySelectorAll('[data-artifact-id]').length)])
+      assert.deepEqual(sectionMeta(), [['Deliverables', 'Deliverables', '3', '3'], ['Uploads', 'Uploads', '2', '2']])
+      await actClick(buttonByText(ui.host, 'Uploads'))
+      await waitForCondition(() => ui.host.querySelectorAll('[data-artifact-id]').length === 2)
+      assert.deepEqual(sectionMeta(), [['Uploads', 'Uploads', '2', '2']])
+      await actClick(buttonByText(ui.host, 'Deliverables'))
+      await waitForCondition(() => ui.host.querySelectorAll('[data-artifact-id]').length === 3)
+      assert.deepEqual(sectionMeta(), [['Deliverables', 'Deliverables', '3', '3']])
+      await actClick(buttonByText(ui.host, 'All'))
       await waitForCondition(() => ui.host.querySelector('[data-artifact-id="art-u1"]') !== null)
 
       const rowReg1 = ui.host.querySelector<HTMLElement>('[data-artifact-id="art-r1"]')!
