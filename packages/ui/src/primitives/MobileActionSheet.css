@@ -1,0 +1,69 @@
+@keyframes helmxMobileActionSheetEnter {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.helmx-mobile-action-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg-backdrop) 75%, transparent);
+  z-index: var(--z-modal);
+}
+
+.helmx-mobile-action-sheet {
+  position: fixed;
+  inset: auto 0 0;
+  box-sizing: border-box;
+  max-height: 60dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px max(8px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  border-top: 1px solid var(--border);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--bg-elevated);
+  color: var(--fg);
+  outline: none;
+  z-index: var(--z-dialog-top);
+}
+
+.helmx-mobile-action-sheet-items {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 320px;
+  margin-inline: auto;
+}
+
+.helmx-mobile-action-sheet-item {
+  display: flex;
+  flex: 0 0 25%;
+  min-width: 0;
+  min-height: 64px;
+  box-sizing: border-box;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: var(--control-font-sm);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.helmx-mobile-action-sheet-item svg { flex-shrink: 0; }
+.helmx-mobile-action-sheet-item:active { background: var(--bg-active); }
+.helmx-mobile-action-sheet-item:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
+
+@media (hover: hover) {
+  .helmx-mobile-action-sheet-item:hover { background: var(--bg-hover); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .helmx-mobile-action-sheet[data-state='open'] { animation: helmxMobileActionSheetEnter var(--dur-fast) var(--ease-out); }
+  .helmx-mobile-action-sheet-backdrop[data-state='open'] { animation: helmxOverlayFadeIn var(--dur-fast) var(--ease-out); }
+}

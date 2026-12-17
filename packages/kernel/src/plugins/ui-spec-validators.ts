@@ -145,6 +145,12 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
   const { pluginId } = ctx;
   validateOptionalDescription(spec, id, ctx);
   validateWithRules('commandPalette', spec, id, ctx, COMMAND_PALETTE_RULES, 'actionPluginId must be a non-empty plugin ID');
+  if (spec['createLabel'] !== undefined) {
+    if (spec['create'] !== true) failCtx(ctx, 'createLabel requires create: true', { pluginId, id });
+    if (parseNonEmptyLocalizedText(spec['createLabel']) === undefined) {
+      failCtx(ctx, 'createLabel must be non-empty localized text', { pluginId, id, field: 'createLabel' });
+    }
+  }
   if (spec['create'] === true) {
     const target = typeof spec['target'] === 'string' ? parseNavigationTarget(spec['target']) : null;
     if (target?.kind !== 'screen') failCtx(ctx, 'create requires a valid screen navigation target', { pluginId, id });

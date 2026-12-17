@@ -8,9 +8,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   HelmxIcon,
+  MobileActionSheet,
   STATUS_LIGHT_PRIORITY,
   StatusLight,
-  useArrowItemNavigation,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
@@ -77,11 +77,7 @@ export function MobileBottomNav({
 
   const [menu, setMenu] = useState<'new' | 'apps' | 'settings' | 'preferences' | null>(null)
   const createEntries = useMemo(() => buildMobileCreateEntries(groupedUi, locale), [groupedUi, locale])
-  const createActionCount = 1 + createEntries.length
-  const hasCreateMenu = createActionCount > 1
-  const createMenuColumns = createActionCount === 2 || createActionCount === 4 ? 2 : 3
-  const createMenuNav = useArrowItemNavigation({ itemSelector: '[role="menuitem"]', orientation: 'grid' })
-  const createSelected = useRef(false)
+  const hasCreateMenu = createEntries.length > 0
   const settingsRef = useRef<HTMLButtonElement>(null)
   const pendingAction = useRef<'preferences' | 'shortcuts' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
 
@@ -167,39 +163,25 @@ export function MobileBottomNav({
       </button>
 
       {hasCreateMenu ? (
-        <DropdownMenu open={menu === 'new'} onOpenChange={(open) => {
-          if (open) createSelected.current = false
-          setMenu(open ? 'new' : null)
-        }}>
-          <DropdownMenuTrigger asChild>{newButton}</DropdownMenuTrigger>
-          <DropdownMenuPortal container={portalContainer ?? undefined}>
-            <DropdownMenuContent
-              className="pane-more-popover mobile-bottom-nav-menu mobile-bottom-nav-create-menu"
-              data-columns={createMenuColumns}
-              onKeyDown={createMenuNav.onKeyDown}
-              side="top"
-              align="center"
-              sideOffset={8}
-              collisionPadding={8}
-              data-swipe-ignore="true"
-              onCloseAutoFocus={(event) => {
-                // The destination may already have focused its editor in the original user gesture.
-                if (createSelected.current && document.activeElement !== document.body) event.preventDefault()
-              }}
-            >
-              <DropdownMenuItem icon="message-square" onSelect={() => {
-                createSelected.current = true
-                handleNewClick()
-              }}>{t('modals.palette.cmd.newConversation')}</DropdownMenuItem>
-              {createEntries.map(({ key, label, icon, target }) => (
-                <DropdownMenuItem key={key} icon={icon} onSelect={() => {
-                  createSelected.current = true
-                  openTarget(target)
-                }}>{label}</DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenu>
+        <MobileActionSheet
+          open={menu === 'new'}
+          onOpenChange={(open) => setMenu(open ? 'new' : null)}
+          title={t('shell.mobileNav.new')}
+          trigger={newButton}
+          portalContainer={portalContainer}
+          items={[
+            {
+              id: 'conversation',
+              label: t('shell.mobileNav.createConversation'),
+              ariaLabel: t('modals.palette.cmd.newConversation'),
+              icon: 'message-square',
+              onSelect: handleNewClick,
+            },
+            ...createEntries.map(({ key, label, title, icon, target }) => ({
+              id: key, label, ariaLabel: title, icon, onSelect: () => openTarget(target),
+            })),
+          ]}
+        />
       ) : newButton}
 
       <DropdownMenu open={menu === 'apps'} onOpenChange={(open) => setMenu(open ? 'apps' : null)}>

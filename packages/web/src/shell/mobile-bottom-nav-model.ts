@@ -32,8 +32,9 @@ export function buildMobileCreateEntries({ commands, screens }: Pick<GroupedUiSp
     if (spec.create !== true) return []
     const target = parseNavigationTarget(spec.target)
     if (target?.kind !== 'screen' || !screens.some((screen) => screen.pluginId === target.pluginId && screen.spec.id === target.screenId)) return []
-    return [{ key: `${pluginId}/${spec.id}`, label: resolveLocalizedText(spec.title, locale), icon: spec.icon ?? 'plus', target }]
-  }).sort((a, b) => a.label.localeCompare(b.label, locale) || a.key.localeCompare(b.key))
+    const title = resolveLocalizedText(spec.title, locale)
+    return [{ key: `${pluginId}/${spec.id}`, label: spec.createLabel ? resolveLocalizedText(spec.createLabel, locale) : title, title, icon: spec.icon ?? 'plus', target }]
+  }).sort((a, b) => a.title.localeCompare(b.title, locale) || a.key.localeCompare(b.key))
 }
 
 const pickLatest = (list: ConversationSummary[]): ConversationSummary | null =>

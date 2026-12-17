@@ -222,47 +222,56 @@ describe('mobile-bottom-nav', () => {
   test('New offers plugin creation from a chat, preserves its draft, and returns to one tap when the plugin is disabled', async () => {
     setMobileViewport()
     const notes = makePlugin({ id: 'notes', name: 'Notes', enabled: true, status: 'active' })
-    await harness.mountApp('#/c/1', () => !!harness.getHost()?.querySelector('[data-testid="mobile-nav-new"][aria-haspopup="menu"]'), {
+    await harness.mountApp('#/c/1', () => !!harness.getHost()?.querySelector('[data-testid="mobile-nav-new"][aria-haspopup="dialog"]'), {
       profiles: [{ id: 'assistant', name: 'Assistant' }],
       conversations: [makeShortcutConversation(1)],
       plugins: [notes],
       ui: [
         ...screenNavPair('notes', 'index', 'notes', { en: 'Notes', 'zh-CN': '笔记' }),
-        { pluginId: 'notes', surface: 'commandPalette', spec: { id: 'create-note', title: 'New note', create: true, target: 'screen:notes/index?create=1' } },
+        { pluginId: 'notes', surface: 'commandPalette', spec: { id: 'create-note', title: 'New note', create: true, createLabel: 'Note', target: 'screen:notes/index?create=1' } },
         { pluginId: 'notes', surface: 'commandPalette', spec: { id: 'new-note', title: 'New note in this folder', target: 'command:new-note' } },
       ],
     })
     const host = harness.getHost()!
     const newTrigger = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
-    const menuSelector = '.mobile-bottom-nav-create-menu'
+    const sheet = () => host.querySelector<HTMLElement>('.helmx-mobile-action-sheet[role="dialog"]')
+    const actions = () => [...(sheet()?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+    const openSheet = async () => {
+      await actClick(newTrigger())
+      await waitForCondition(() => sheet() !== null)
+    }
     const draft = 'Unsent conversation draft'
     await typeComposerText(await waitForComposerEditor(host), draft)
     await act(async () => newTrigger().focus())
-    await actKey(newTrigger(), 'Enter')
-    await waitForCondition(() => host.querySelector(menuSelector) !== null)
-    const menu = host.querySelector<HTMLElement>(menuSelector)!
-    assert.equal(menu.dataset.columns, '2')
-    assert.deepEqual([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent), ['New conversation', 'New note'])
+    await openSheet()
+    assert.deepEqual(actions().map((item) => [item.textContent, item.getAttribute('aria-label')]), [['Conversation', 'New conversation'], ['Note', 'New note']])
     assert.equal(window.location.hash, '#/c/1')
-    await actKey(menu, 'Escape')
-    await waitForCondition(() => host.querySelector(menuSelector) === null && document.activeElement === newTrigger())
+    await actKey(sheet()!, 'Escape')
+    await waitForCondition(() => sheet() === null && document.activeElement === newTrigger())
 
-    await openNavMenu(newTrigger(), host)
-    await actClick(menuItemByText(host, 'New note'))
-    await waitForCondition(() => window.location.hash === '#/views/notes/index?sp.create=1' && host.querySelector(menuSelector) === null)
+    await openSheet()
+    const backdrop = host.querySelector<HTMLElement>('.helmx-mobile-action-sheet-backdrop')!
+    await flushMacrotask()
+    await pointerDown(backdrop)
+    await actClick(backdrop)
+    await waitForCondition(() => sheet() === null && document.activeElement === newTrigger())
+
+    await openSheet()
+    await actClick(actions()[1]!)
+    await waitForCondition(() => window.location.hash === '#/views/notes/index?sp.create=1' && sheet() === null)
     await actClick(host.querySelector<HTMLElement>('[data-testid="mobile-nav-chats"]')!)
     await waitForCondition(() => window.location.hash === '#/c/1')
     assert.equal((await waitForComposerEditor(host)).value, draft)
 
-    await openNavMenu(newTrigger(), host)
-    await actClick(menuItemByText(host, 'New conversation'))
+    await openSheet()
+    await actClick(actions()[0]!)
     await waitForCondition(() => window.location.hash === '#/a/assistant')
     const standby = await waitForComposerEditor(host, '.agent-standby-pane textarea.composer-textarea')
-    await waitForCondition(() => document.activeElement === standby && host.querySelector(menuSelector) === null)
+    await waitForCondition(() => document.activeElement === standby && sheet() === null)
 
-    await openNavMenu(newTrigger(), host)
+    await openSheet()
     let seq = 2
-    for (const [count, columns] of [[3, '3'], [4, '2'], [5, '3'], [9, '3'], [10, '3']] as const) {
+    for (const count of [4, 5, 9, 10]) {
       const commands = Array.from({ length: count - 1 }, (_, index) => ({
         pluginId: 'notes', surface: 'commandPalette',
         spec: { id: `create-${index}`, title: `Create ${index}`, create: true, target: `screen:notes/index?create=${index}` },
@@ -271,16 +280,15 @@ describe('mobile-bottom-nav', () => {
       await act(async () => {
         harness.getSendEvent()!(encoder.encode(`event: plugin.changed\ndata: ${JSON.stringify({ seq: seq++, event })}\n\n`))
       })
-      const items = () => host.querySelectorAll(`${menuSelector} [role="menuitem"]`)
-      await waitForCondition(() => items().length === count)
-      assert.equal(host.querySelector<HTMLElement>(menuSelector)?.dataset.columns, columns)
-      assert.equal(items()[0]?.textContent, 'New conversation')
+      await waitForCondition(() => actions().length === count)
+      assert.equal(actions()[0]?.textContent, 'Conversation')
+      assert.equal(actions()[1]?.textContent, 'Create 0')
     }
     await act(async () => {
       const event = { type: 'plugin.changed', plugin: { ...notes, enabled: false, status: 'disabled' }, ui: [] }
       harness.getSendEvent()!(encoder.encode(`event: plugin.changed\ndata: ${JSON.stringify({ seq, event })}\n\n`))
     })
-    await waitForCondition(() => host.querySelector(menuSelector) === null && !newTrigger().hasAttribute('aria-haspopup'))
+    await waitForCondition(() => sheet() === null && !newTrigger().hasAttribute('aria-haspopup'))
     await actClick(host.querySelector<HTMLElement>('[data-testid="mobile-nav-chats"]')!)
     await waitForCondition(() => window.location.hash === '#/c/1')
     await actClick(newTrigger())

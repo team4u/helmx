@@ -234,8 +234,10 @@ export interface CommandSpec extends UiSpecBase {
   keywords?: string[]
   surfaces?: OmniboxSurfaceKind[]
   screenIds?: string[]
-  /** Offer this global screen navigation command in the mobile New menu. */
+  /** Offer this global screen navigation command in the mobile New sheet. */
   create?: true
+  /** Short visible label in the mobile New sheet. The command title still names the action. */
+  createLabel?: LocalizedText
   /**
    * The command is implemented by the plugin client (e.g. a confirmation dialog via `useComposerCommand` /
    * `usePluginCommand`). Hosts list and route it like any bound command but never fall back to `actionId`

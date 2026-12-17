@@ -158,7 +158,8 @@ flowchart LR
    - `ctx.ui.command` 支持声明可选 `surfaces?: OmniboxSurfaceKind[]`（非空去重、成员须在 `OMNIBOX_SURFACE_KINDS` 内）与 `screenIds?: string[]`（非空去重且经 trim 的 screen ID 列表），在注册期由 [ui-spec-validators.ts](../../packages/kernel/src/plugins/ui-spec-validators.ts) 强校验；
    - 命中当前激活界面或所属插件 Screen 时，命令在 `Mod+K` 提升至当前界面上下文分组；仅声明 `screenIds` / `surfaces` 的受限命令不会泄漏到无关界面的空态快捷操作中，但输入关键词时仍支持全局 0ms 检索。
 4. **移动端全局新建（`CommandSpec.create`）**
-   - 通过 `ctx.ui.command` 注册 `create: true`，将已有的创建命令加入底栏「新建」菜单。`target` 须为有效的 `screen:` 目标，且省略 `scope`、`client` 和 `actionId`。目标页面负责打开创建流程。例如笔记的全局命令通过 `screen:builtin:notes/library?create=1` 打开新笔记。
-   - 宿主使用命令的本地化 `title` 和可选 `icon` 渲染菜单项。「新建会话」排在第一项，其余入口按本地化标题排序。贡献所属插件和目标页面均需处于活跃目录中。无插件入口时直接进入新会话待命页。
+   - 通过 `ctx.ui.command` 注册 `create: true`，将创建命令加入移动端底栏「新建」面板。`target` 须为有效的 `screen:` 目标，且省略 `scope`、`client` 和 `actionId`。目标页面负责打开创建流程。
+   - 可用 `createLabel` 单独提供面板短标签。笔记命令用 `title`「新建笔记」和 `createLabel`「笔记」，目标为 `screen:builtin:notes/library?create=1`。省略 `createLabel` 时，面板显示 `title`。
+   - 「会话」排在第一项，其余入口按本地化命令标题排序。贡献所属插件和目标页面均需处于活跃目录中。无插件入口时直接进入新会话待命页。
 5. **客户端实现的命令（`CommandSpec.requiresClient`）**
    - `ctx.ui.command` 可声明 `requiresClient: true`（[ui.ts](../../packages/protocol/src/ui.ts) `CommandSpec`，内核 [ui-spec-validators.ts](../../packages/kernel/src/plugins/ui-spec-validators.ts) 只接受 `true`），表示该命令由插件客户端实现（如经 `useComposerCommand` / `usePluginCommand` 弹确认窗后再提交）。宿主照常列出与路由，但本地处理器未注册（客户端未加载、失败或无 client 资产）时**不回退到 `actionId`**，而是显式报「命令不可用、未执行任何操作」并保留输入草稿；全局快捷键与 Omnibox 对此类命令同样只经本地处理器分发，无参仍由宿主预填。用于客户端把关的写动作（如 `builtin:plan` 的 `/handoff`）应同时把 `actionId` 绑定到只读动作作为纵深防御。
