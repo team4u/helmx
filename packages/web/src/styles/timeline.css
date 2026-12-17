@@ -78,6 +78,7 @@
 .msg-live-indicator-warn { color: var(--warn); }
 .conv-activity-line { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 6px; white-space: nowrap; vertical-align: middle; }
 .conv-activity-line > :is(.helmx-timeline-row-icon, .msg-live-indicator) { display: inline-flex; flex: none; }
+.conv-activity-line :is(.msg-live-indicator, .msg-live-label, .msg-live-elapsed, .conv-activity-text) { font-size: inherit; line-height: inherit; }
 .conv-activity-line .conv-activity-text { flex: 0 1 auto; }
 .conv-activity-line .conv-activity-label, .conv-activity-line .conv-activity-text { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .conv-activity-line .conv-activity-label:has(+ .conv-activity-text) { flex-shrink: 0; max-width: 60%; }
