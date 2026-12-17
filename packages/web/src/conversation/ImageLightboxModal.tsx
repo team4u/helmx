@@ -54,7 +54,7 @@ export function ImageLightboxModal({ src, alt, openExternalUrl, onClose, inline 
         showControls
         enableKeyboardShortcuts
         resetKey={src}
-        controlsLabels={{ zoomIn: t('conv.preview.zoomIn'), zoomOut: t('conv.preview.zoomOut'), reset: t('conv.preview.zoomReset') }}
+        controlsLabels={{ zoomIn: t('conv.preview.zoomIn'), zoomOut: t('conv.preview.zoomOut'), reset: t('common.reset') }}
       >
         <img ref={imgRef} src={src} alt={displayTitle} className="image-lightbox-img" draggable={false} onLoad={onImageLoad} />
       </ZoomPanStage>

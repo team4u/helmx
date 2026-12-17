@@ -80,7 +80,7 @@ export function SkillCenter({ isSplit = false, inlineDrawer = false, kitsTranspo
       }
       {...filters.resourceProps}
       searchPlaceholder={t('skills.center.searchPlaceholder')} searchAriaLabel={t('skills.center.searchLabel')}
-      clearSearchLabel={t('skills.center.clearSearch')} resetFiltersLabel={t('skills.center.resetFilters')}
+      clearSearchLabel={t('common.clearSearch')} resetFiltersLabel={t('common.resetFilters')}
       emptyTitle={t('skills.center.emptyTitle')} emptyHint={t('skills.center.emptyHint')}
       actions={
         <ToolbarAction icon="refresh-cw" onClick={() => { setReloadSeq((s) => s + 1); if (scope === undefined) void refreshAssets?.() }}
@@ -91,7 +91,7 @@ export function SkillCenter({ isSplit = false, inlineDrawer = false, kitsTranspo
           {hasScopeDiag && (
             <div className="skill-scope-diagnostics flex-col gap-2 shrink-0">
               {scopeLoadError !== null && (
-                <StatusCallout tone="err" action={<Button size="sm" icon="rotate-ccw" onClick={() => setReloadSeq((s) => s + 1)}>{t('skills.scope.retry')}</Button>}>
+                <StatusCallout tone="err" action={<Button size="sm" icon="rotate-ccw" onClick={() => setReloadSeq((s) => s + 1)}>{t('common.retry')}</Button>}>
                   {t('skills.scope.loadFailed', { error: scopeLoadError })}
                 </StatusCallout>
               )}
@@ -103,7 +103,7 @@ export function SkillCenter({ isSplit = false, inlineDrawer = false, kitsTranspo
           )}
           {skillKits.error !== null && (
             <div className="skill-kits-diagnostics flex-col gap-2 shrink-0">
-              <StatusCallout tone="warn" role="status" action={<Button size="sm" icon="rotate-ccw" onClick={() => setKitsReloadSeq((s) => s + 1)}>{t('skills.scope.retry')}</Button>}>
+              <StatusCallout tone="warn" role="status" action={<Button size="sm" icon="rotate-ccw" onClick={() => setKitsReloadSeq((s) => s + 1)}>{t('common.retry')}</Button>}>
                 {t('skills.kit.loadFailed', { error: skillKits.error })}
               </StatusCallout>
             </div>

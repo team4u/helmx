@@ -105,8 +105,8 @@ function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState 
         onValueChange={preview.setView}
         aria-label={t('conv.artifact.viewModeAria')}
         items={[
-          { value: 'rich', label: t('conv.artifact.viewRich') },
-          { value: 'source', label: t('conv.artifact.viewSource') },
+          { value: 'rich', label: t('common.richText') },
+          { value: 'source', label: t('common.sourceCode') },
         ]}
       />
       {preview.markdownOutline.length > 0 ? (
@@ -171,7 +171,7 @@ export function PreviewShell({
         </DropdownMenu>
       ) : null}
       <PluginSlot ownerPluginId="builtin:preview" name={PREVIEW_TOOLBAR_SLOT} conversationId={toolbarSlotProps.source.conversationId} inline slotProps={{ ...toolbarSlotProps }} />
-      {hasCopy ? <CopyButton text={copyText} label={t('conv.artifact.copy')} responsiveLabel className="btn btn-secondary btn-sm" /> : null}
+      {hasCopy ? <CopyButton text={copyText} label={t('common.copy')} responsiveLabel className="btn btn-secondary btn-sm" /> : null}
       {onReferenceToComposer !== undefined ? (
         <Button
           variant="secondary"

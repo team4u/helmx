@@ -80,7 +80,7 @@ export function ModelCenter({ isSplit = false, inlineDrawer = false, providers: 
   const filters = useCenterFilters({
     isSplit, queryKey: 'models-query', tabKey: 'models-status-tab', defaultTab: 'all',
     tabs: STATUS_TABS, parseTab: parseProviderFilterTab, counts: statusCounts,
-    getLabel: useCallback((key: ProviderFilterTab) => t(key === 'all' ? 'common.all' : 'models.configured'), [t]),
+    getLabel: useCallback((key: ProviderFilterTab) => t(key === 'all' ? 'common.all' : 'status.configured'), [t]),
   })
   const [defaultsQuery, setDefaultsQuery] = usePersistedState<string>('models-defaults-query', '', { tier: 'session', scopeKey: isSplit ? 'split' : 'primary', parse: parseSearchQuery })
   const filteredProviders = useMemo(() => filterProviders(providers, { query: filters.query, statusTab: filters.activeTab }), [providers, filters.query, filters.activeTab])
@@ -177,13 +177,13 @@ export function ModelCenter({ isSplit = false, inlineDrawer = false, providers: 
       onResetFilters={isProvidersTab ? filters.reset : () => setDefaultsQuery('')}
       searchPlaceholder={t(isProvidersTab ? 'models.searchPlaceholder' : 'models.defaults.searchPlaceholder')}
       searchAriaLabel={t(isProvidersTab ? 'models.searchAria' : 'models.defaults.searchAria')}
-      clearSearchLabel={t('models.searchClear')} resetFiltersLabel={t('models.resetFilters')}
+      clearSearchLabel={t('common.clearSearch')} resetFiltersLabel={t('common.resetFilters')}
       emptyTitle={t('models.emptyTitle')} emptyHint={t('models.emptyHint')}
       banner={
         <Stack direction="vertical" gap="xs" className="shrink-0">
           <div className="model-defaults-status flex-row-md flex-wrap shrink-0 text-sm">
             <HelmxIcon name="sliders" size={13} />
-            <Badge tone={defaultModelInfo?.defaultModel ? 'ok' : 'neutral'}>{t(defaultModelInfo?.defaultModel ? 'models.configured' : 'models.defaults.notSet')}</Badge>
+            <Badge tone={defaultModelInfo?.defaultModel ? 'ok' : 'neutral'}>{t(defaultModelInfo?.defaultModel ? 'status.configured' : 'models.defaults.notSet')}</Badge>
             {defaultModelInfo?.defaultModel ? (
               <span>{t('models.defaults.currentPrefix')} <strong className="mono">{defaultModelInfo.defaultModel}</strong>{defaultThinkingLevel !== '' && t('models.defaults.thinkingLevelSuffix', { level: defaultThinkingLevel })}</span>
             ) : <span>{t('models.defaults.unsetHint')}</span>}

@@ -93,15 +93,15 @@ const EMPTY_VIEWED_CONVS: ReadonlySet<number> = new Set()
 const EMPTY_VIEWED_SCREENS: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>> = []
 const EMPTY_OPEN_TABS: ReadonlySet<string> = new Set()
 const BUCKET_ORDER: ReadonlyArray<GlobalActivityBucket> = ['needs_attention', 'unread_done', 'running']
-const TONE_LABEL_KEY: Record<ActiveActivityStatusTone, 'shell.status.error' | 'shell.status.blocked' | 'shell.status.done' | 'shell.status.working'> = {
-  failed: 'shell.status.error',
-  blocked: 'shell.status.blocked',
-  done: 'shell.status.done',
-  working: 'shell.status.working',
-  background: 'shell.status.working',
+const TONE_LABEL_KEY: Record<ActiveActivityStatusTone, 'status.error' | 'status.awaitingConfirmation' | 'status.completed' | 'status.running'> = {
+  failed: 'status.error',
+  blocked: 'status.awaitingConfirmation',
+  done: 'status.completed',
+  working: 'status.running',
+  background: 'status.running',
 }
-const BUCKET_META: Record<GlobalActivityBucket, { labelKey: 'shell.activity.bucketNeeds' | 'shell.activity.bucketDone' | 'shell.activity.bucketRunning'; omniboxGroup: 'activity-needs' | 'activity-done' | 'activity-running' }> = {
-  needs_attention: { labelKey: 'shell.activity.bucketNeeds', omniboxGroup: 'activity-needs' },
+const BUCKET_META: Record<GlobalActivityBucket, { labelKey: 'status.needsAttention' | 'shell.activity.bucketDone' | 'shell.activity.bucketRunning'; omniboxGroup: 'activity-needs' | 'activity-done' | 'activity-running' }> = {
+  needs_attention: { labelKey: 'status.needsAttention', omniboxGroup: 'activity-needs' },
   unread_done: { labelKey: 'shell.activity.bucketDone', omniboxGroup: 'activity-done' },
   running: { labelKey: 'shell.activity.bucketRunning', omniboxGroup: 'activity-running' },
 }
@@ -189,7 +189,7 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
       bucket,
       statusTone,
       statusLabel: t(TONE_LABEL_KEY[statusTone]),
-      title: root.title.trim() || t('shell.conversationFallback', { id: root.id }),
+      title: root.title.trim() || t('conv.labelWithId', { id: root.id }),
       icon: 'message-square',
       sourceLabel: resolveProfileSourceLabel(root.profileId, profiles, locale),
       ...(detail ? { detail } : {}),

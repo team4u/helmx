@@ -241,7 +241,7 @@ export function ModelDetailDrawer({
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')} titleClassName="break-word"
         titleExtra={isNewCustom ? <Badge tone="neutral">{t('models.customBadge')}</Badge> : (
           <>
-            <Badge tone={provider?.configured ? 'ok' : 'neutral'}>{t(provider?.configured ? 'models.configured' : 'models.notConfigured')}</Badge>
+            <Badge tone={provider?.configured ? 'ok' : 'neutral'}>{t(provider?.configured ? 'status.configured' : 'status.notConfigured')}</Badge>
             {provider?.dynamic && <Badge tone="neutral">{t('models.dynamicSyncBadge')}</Badge>}
             {provider?.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
           </>
@@ -255,7 +255,7 @@ export function ModelDetailDrawer({
               {asyncState.saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(asyncState.saveError, t)}>{asyncState.saveError}</StatusCallout>}
             </div>
             <Button variant="primary" size="sm" icon="check" pending={asyncState.saving} onClick={handleSaveProvider} disabled={!isNewCustom && !provider}>
-              {t(asyncState.saving ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'models.saveConfig')}
+              {t(asyncState.saving ? 'models.saving' : isNewCustom ? 'models.custom.createAction' : 'common.saveConfiguration')}
             </Button>
           </Stack>
         }
@@ -425,7 +425,7 @@ export function ModelDetailDrawer({
         open={confirmDialog !== 'none'} onOpenChange={(next) => { if (!next) setConfirmDialog('none') }}
         title={t(confirmDialog === 'gateway' ? 'models.custom.deleteConfirmTitle' : 'models.confirm.title')}
         description={t(confirmDialog === 'gateway' ? 'models.custom.deleteConfirmBody' : 'models.confirm.body', { name: provider?.name ?? provider?.id ?? t('models.confirm.thisProvider') })}
-        confirmText={t('models.confirm.confirm')} cancelText={t('common.cancel')} danger inline={inline}
+        confirmText={t('common.confirmDeletion')} cancelText={t('common.cancel')} danger inline={inline}
         onConfirm={handleConfirmDelete} onCancel={() => setConfirmDialog('none')}
       />
     </>

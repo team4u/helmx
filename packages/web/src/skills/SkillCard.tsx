@@ -11,7 +11,7 @@ export function SkillCard({ skill, selected = false, onSelect, kitStatus }: Skil
   const sourceBadge = getSkillSourceBadge(skill, t)
   const refSummary = summarizeSkillReferences(skill.references)
   const kitBadge = getSkillKitBadge(refSummary.hasKit, kitStatus, t)
-  const description = skill.description || t('skills.card.noDescription')
+  const description = skill.description || t('common.noDescription')
   const slashCommand = `/skill:${skill.id}`
   const [copied, setCopied] = useState(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -40,7 +40,7 @@ export function SkillCard({ skill, selected = false, onSelect, kitStatus }: Skil
           <Button variant="secondary" size="xs" icon={copied ? 'check' : 'copy'} className="mono min-w-0"
             title={t('skills.card.copyCommandTitle', { command: slashCommand })} aria-label={t('skills.card.copyCommandTitle', { command: slashCommand })}
             onClick={(e) => void handleCopyCommand(e)}>
-            {copied ? t('skills.card.copied') : slashCommand}
+            {copied ? t('common.copied') : slashCommand}
           </Button>
           {refSummary.referenceCount > 0 && (
             <Badge tone="neutral" icon="file-text" className="tabular-nums shrink-0" title={t('skills.card.referenceFiles', { count: refSummary.referenceCount })}>

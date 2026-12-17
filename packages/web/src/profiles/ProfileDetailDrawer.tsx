@@ -146,9 +146,9 @@ export function ProfileDetailDrawer({
 
       {settingsSearchOpen && (
         <div className="center-drawer-search">
-          <SearchBox size="sm" surface="subtle" inputRef={settingsSearchInputRef} value={settingsQuery} onChange={setSettingsQuery} placeholder={t('profiles.drawer.searchSettingsPlaceholder')} ariaLabel={t('profiles.drawer.searchSettingsAria')} clearLabel={t('profiles.center.clearSearch')} />
+          <SearchBox size="sm" surface="subtle" inputRef={settingsSearchInputRef} value={settingsQuery} onChange={setSettingsQuery} placeholder={t('profiles.drawer.searchSettingsPlaceholder')} ariaLabel={t('profiles.drawer.searchSettingsAria')} clearLabel={t('common.clearSearch')} />
           {isSearchingSettings && !Object.values(matchedSections).some(Boolean) && (
-            <EmptyState compact icon="search" title={t('profiles.drawer.searchSettingsEmpty')} action={<Button size="xs" icon="rotate-ccw" onClick={() => setSettingsQuery('')}>{t('profiles.center.resetFilters')}</Button>} />
+            <EmptyState compact icon="search" title={t('profiles.drawer.searchSettingsEmpty')} action={<Button size="xs" icon="rotate-ccw" onClick={() => setSettingsQuery('')}>{t('common.resetFilters')}</Button>} />
           )}
         </div>
       )}
@@ -173,8 +173,8 @@ export function ProfileDetailDrawer({
             <Field label={t('profiles.drawer.field.defaultNode')} htmlFor="profile-form-node" hint={fieldHints.nodeWarning ?? t('profiles.drawer.nodeHint')} layout="horizontal">
               <Select id="profile-form-node" value={form.nodeId} options={nodeOptions} popoverClassName="helmx-select-popover-wide" className="w-full mono" inline={inline} placeholder={t('profiles.drawer.unboundNode')} onChange={(e) => patch({ nodeId: e.target.value })} />
             </Field>
-            <Field label={t('profiles.drawer.field.cwd')} htmlFor="profile-form-cwd" hint={fieldHints.cwdWarning} layout="horizontal">
-              <DirectoryInput nodeId={form.nodeId || 'local'} value={form.cwd} disabled={editor.busy} inline={inline} resetKey={isNew ? '__new__' : (profile?.id ?? '')} locale={locale} placeholder={t('profiles.drawer.field.cwdPlaceholder')} browseLabel={t('profiles.drawer.field.browseCwd')} browseAriaLabel={t('profiles.drawer.field.browseCwdAria')} onChange={(cwd) => patch({ cwd })} />
+            <Field label={t('common.workingDirectory')} htmlFor="profile-form-cwd" hint={fieldHints.cwdWarning} layout="horizontal">
+              <DirectoryInput nodeId={form.nodeId || 'local'} value={form.cwd} disabled={editor.busy} inline={inline} resetKey={isNew ? '__new__' : (profile?.id ?? '')} locale={locale} placeholder={t('profiles.drawer.field.cwdPlaceholder')} browseLabel={t('profiles.drawer.field.browseCwd')} browseAriaLabel={t('common.browseWorkingDirectory')} onChange={(cwd) => patch({ cwd })} />
             </Field>
           </Stack>
         </Card>
@@ -200,7 +200,7 @@ export function ProfileDetailDrawer({
           {form.useAllSkills ? <HelperText>{t('profiles.drawer.skills.allHint')}</HelperText> : (
             <>
               {skills.length > PROFILE_SKILL_SEARCH_THRESHOLD && (
-                <SearchBox value={skillQuery} onChange={setSkillQuery} inputRef={skillSearchInputRef} placeholder={t('profiles.drawer.skills.searchPlaceholder')} ariaLabel={t('profiles.drawer.skills.searchAria')} clearLabel={t('profiles.drawer.skills.clearSearch')} onCleared={() => skillSearchInputRef.current?.focus()} />
+                <SearchBox value={skillQuery} onChange={setSkillQuery} inputRef={skillSearchInputRef} placeholder={t('profiles.drawer.skills.searchPlaceholder')} ariaLabel={t('profiles.drawer.skills.searchAria')} clearLabel={t('common.clearSearch')} onCleared={() => skillSearchInputRef.current?.focus()} />
               )}
               <Stack direction="vertical" gap="sm" className="profile-skills-scroll">
                 {skills.length === 0 ? <HelperText>{t('profiles.drawer.skills.empty')}</HelperText>

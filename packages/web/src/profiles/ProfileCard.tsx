@@ -45,7 +45,7 @@ export function ProfileCard({ profile, selected = false, onSelect, defaultModelI
       badges={isSystem ? <Badge tone="neutral" mono icon="lock" title={t('profiles.card.systemPillTitle')}>{t('profiles.card.systemPill')}</Badge> : undefined}
       status={<StatusLight tone={ACTIVITY_LIGHT_TONE[activity.stateKind]} label={activity.stateLabel} className="tabular-nums" />}
       subtitle={<span className="mono break-word">{profile.id}</span>}
-      description={<span title={profile.description || undefined}>{profile.description || t('profiles.card.noDescription')}</span>}
+      description={<span title={profile.description || undefined}>{profile.description || t('common.noDescription')}</span>}
       footer={
         <>
           <span className="text-subtle tabular-nums truncate">

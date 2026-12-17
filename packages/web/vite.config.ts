@@ -2,38 +2,15 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import { commonMessages } from './src/i18n/resources/common.js'
-import { composerMessages } from './src/i18n/resources/composer.js'
-import { conversationMessages } from './src/i18n/resources/conversation.js'
-import { modalsMessages } from './src/i18n/resources/modals.js'
-import { modelsMessages } from './src/i18n/resources/models.js'
-import { nodesMessages } from './src/i18n/resources/nodes.js'
-import { pluginsMessages } from './src/i18n/resources/plugins.js'
-import { profilesMessages } from './src/i18n/resources/profiles.js'
-import { shellMessages } from './src/i18n/resources/shell.js'
-import { skillsMessages } from './src/i18n/resources/skills.js'
-import { uiMessages } from './src/i18n/resources/ui.js'
+import { webMessages } from './src/i18n/catalog.js'
 
 const hubPort = process.env.HELMX_PORT ?? '3202'
 const hubTarget = `http://127.0.0.1:${hubPort}`
 
 function splitWebLocalesPlugin(): Plugin {
-  const merged = {
-    ...commonMessages,
-    ...conversationMessages,
-    ...composerMessages,
-    ...shellMessages,
-    ...uiMessages,
-    ...modelsMessages,
-    ...nodesMessages,
-    ...pluginsMessages,
-    ...profilesMessages,
-    ...skillsMessages,
-    ...modalsMessages,
-  }
   const enDict: Record<string, string> = {}
   const zhDict: Record<string, string> = {}
-  for (const [key, entry] of Object.entries(merged)) {
+  for (const [key, entry] of Object.entries(webMessages)) {
     enDict[key] = entry.en
     zhDict[key] = entry['zh-CN']
   }

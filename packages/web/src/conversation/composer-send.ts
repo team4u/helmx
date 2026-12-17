@@ -555,8 +555,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
   const runSessionCommand = async (
     strict: boolean, operation: () => Promise<unknown>,
-    successKey: 'composer.compaction.resetDone' | 'composer.compaction.submitted',
-    failureKey: 'composer.compaction.resetFailed' | 'composer.compaction.failed',
+    successKey: 'conv.context.resetDone' | 'conv.context.compactionSubmitted',
+    failureKey: 'composer.compaction.resetFailed' | 'conv.context.compactionFailed',
   ): Promise<boolean> => {
     if (commandPendingRef.current) { if (strict) throw new Error(t('composer.send.busyOrEmpty')); return true }
     const targetId = conversationId
@@ -594,7 +594,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       else pushNotice({ type: 'notification', level: 'warning', title: t('composer.send.newTopicFromTopBar'), target: { kind: 'conversation', conversationId } })
       return true
     }
-    if (cmd === '/clear') return runSessionCommand(strict, () => conversationsApi.reset(conversationId), 'composer.compaction.resetDone', 'composer.compaction.resetFailed')
+    if (cmd === '/clear') return runSessionCommand(strict, () => conversationsApi.reset(conversationId), 'conv.context.resetDone', 'composer.compaction.resetFailed')
     const compactCmd = parseCompactSlashCommand(cmd)
     if (compactCmd !== null) {
       if (conversation.contextUsage?.compacting === true) {
@@ -602,7 +602,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         pushNotice({ type: 'notification', level: 'info', title: t('composer.compaction.inProgress'), target: { kind: 'conversation', conversationId } })
         return true
       }
-      return runSessionCommand(strict, () => conversationsApi.compact(conversationId, compactCmd.instructions), 'composer.compaction.submitted', 'composer.compaction.failed')
+      return runSessionCommand(strict, () => conversationsApi.compact(conversationId, compactCmd.instructions), 'conv.context.compactionSubmitted', 'conv.context.compactionFailed')
     }
     return false
   }
@@ -648,10 +648,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
           }
         }
       } else {
-        pushNotice({ type: 'notification', level: 'warning', title: t('composer.send.cannotWithdrawTitle'), body: t('composer.send.cannotWithdrawBody', { status: res.status }), target: { kind: 'conversation', conversationId: targetId } })
+        pushNotice({ type: 'notification', level: 'warning', title: t('conv.withdraw.cannotTitle'), body: t('conv.withdraw.enteredExecutionBody', { status: res.status }), target: { kind: 'conversation', conversationId: targetId } })
       }
     } catch (err) {
-      notifyErrorFor(targetId, t('composer.send.withdrawFailed'), err)
+      notifyErrorFor(targetId, t('conv.withdraw.failedTitle'), err)
     } finally {
       withdrawingRef.current = false
     }

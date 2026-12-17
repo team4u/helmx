@@ -39,7 +39,7 @@ export function PluginCard({
       className={['plugin-card', active ? 'is-enabled' : 'is-disabled', failed && 'is-failed'].filter(Boolean).join(' ')}
       selected={selected} tone={failed ? 'danger' : 'default'} onSelect={onSelect} data-plugin-id={plugin.id}
       title={<span title={name}>{name}</span>}
-      badges={versionLabel ? <span className="plugin-card-version" title={t('plugins.card.versionTitle', { version: versionLabel })}>{versionLabel}</span> : undefined}
+      badges={versionLabel ? <span className="plugin-card-version" title={t('common.version', { version: versionLabel })}>{versionLabel}</span> : undefined}
       status={failed ? <StatusLight tone="failed" label={t('plugins.status.error')} /> : undefined}
       subtitle={<span className="mono break-word" title={plugin.id}>{plugin.id}</span>}
       description={<span title={errorSummary ? `${description}\n${errorSummary}` : description}>{description}</span>}
@@ -59,7 +59,7 @@ export function PluginCard({
                 size="xs" icon="play" className="plugin-card-open-btn" title={t('plugins.card.openViewTitle')} aria-label={t('plugins.card.openViewAria', { name })}
                 onClick={(e) => { e.stopPropagation(); actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId }) }}
               >
-                {t('plugins.openView')}
+                {t('common.openView')}
               </Button>
               <IconButton
                 variant="secondary" size="xs" icon="columns" className="split-toggle-btn plugin-card-split-btn"

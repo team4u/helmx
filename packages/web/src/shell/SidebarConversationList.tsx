@@ -247,7 +247,7 @@ function SidebarHoverPreviewContent({
       {facts.length > 0 && <div className="sidebar-hover-preview-facts tabular-nums">{facts.join(' · ')}</div>}
       {preview.modelText && (
         <div className="sidebar-hover-preview-row">
-          <span className="sidebar-hover-preview-key">{t('shell.sidebar.previewModel')}</span>
+          <span className="sidebar-hover-preview-key">{t('common.model')}</span>
           <span className="sidebar-hover-preview-val mono">{preview.modelText}</span>
         </div>
       )}
@@ -320,7 +320,7 @@ const SidebarWorkingSetDescendantRow = memo(function SidebarWorkingSetDescendant
         <InlineTitleInput
           titleDraft={titleDraft}
           pending={renamePending}
-          ariaLabel={t('shell.sidebar.renameConversation')}
+          ariaLabel={t('common.rename')}
           onDraftChange={ctx.onTitleDraftChange}
           onCommit={() => ctx.onCommitRename(descendant.conv)}
           onCancel={() => ctx.onCancelRename(descendant.conv.id)}
@@ -511,8 +511,8 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
       leadingParts.push(<span key="attention-err" className="sidebar-overview-meta-err" title={errLabel}>{errLabel}</span>)
     }
   } else if (card.bucket === 'running') {
-    const honestSummary = card.summaryText || (card.root.status === 'working' ? t('shell.status.working') : '')
-    statusSummaryText = honestSummary || t('shell.status.working')
+    const honestSummary = card.summaryText || (card.root.status === 'working' ? t('status.running') : '')
+    statusSummaryText = honestSummary || t('status.running')
     if (honestSummary && (card.root.status === 'working' || card.backgroundActive || descendantSlice.visible.length === 0)) {
       trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={honestSummary}>{honestSummary}</span>)
     }
@@ -528,7 +528,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
       )
     }
   } else {
-    statusSummaryText = card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('shell.status.idle')
+    statusSummaryText = card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('status.idle')
   }
 
   const showDescendantToggle = card.directDescendants.length > 0
@@ -642,7 +642,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
                 <InlineTitleInput
                   titleDraft={titleDraft}
                   pending={renamePending}
-                  ariaLabel={t('shell.sidebar.renameConversation')}
+                  ariaLabel={t('common.rename')}
                   onDraftChange={ctx.onTitleDraftChange}
                   onCommit={() => ctx.onCommitRename(card.root)}
                   onCancel={() => ctx.onCancelRename(card.root.id)}
@@ -927,7 +927,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     setRenamePendingId(conv.id)
     try {
       await conversationsApi.patch(conv.id, { title: next })
-      store.pushNotice({ type: 'notification', level: 'info', title: t('shell.sidebar.renamedTitle'), body: next })
+      store.pushNotice({ type: 'notification', level: 'info', title: t('conv.pane.conversationRenamed'), body: next })
       setRenamingId((cur) => (cur === conv.id ? null : cur))
       releaseHeldUnread(conv.id)
     } catch (err) {
@@ -962,7 +962,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const nextPinned = !conv.pinned
     try {
       await conversationsApi.patch(conv.id, { pinned: nextPinned })
-      store.pushNotice({ type: 'notification', level: 'info', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle'), body: conv.title || t('shell.conversationFallback', { id: conv.id }) })
+      store.pushNotice({ type: 'notification', level: 'info', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle'), body: conv.title || t('conv.labelWithId', { id: conv.id }) })
     } catch (err) {
       store.pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.pinFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }

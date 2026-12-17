@@ -59,7 +59,7 @@ export function TemplateDetailDrawer({ template, isNew = false, open, onClose, i
           <Field label={t('profiles.templates.drawer.field.label')} htmlFor="template-form-label" required error={fieldHints.labelError} layout="horizontal">
             <Input id="template-form-label" invalid={Boolean(fieldHints.labelError)} placeholder={t('profiles.templates.drawer.field.labelPlaceholder')} value={form.label} disabled={disabled} onChange={(e) => patch({ label: e.target.value })} />
           </Field>
-          <CollapsibleSettingsGroup title={t('profiles.templates.drawer.advancedTitle')} summary={<Badge tone={hasAdvancedOptions ? 'accent' : 'neutral'}>{t(hasAdvancedOptions ? 'profiles.templates.drawer.advancedConfigured' : 'profiles.templates.drawer.advancedDefault')}</Badge>} icon="sliders" persistKey="template-advanced-options" defaultOpen keepMounted>
+          <CollapsibleSettingsGroup title={t('profiles.templates.drawer.advancedTitle')} summary={<Badge tone={hasAdvancedOptions ? 'accent' : 'neutral'}>{t(hasAdvancedOptions ? 'profiles.templates.drawer.advancedConfigured' : 'common.default')}</Badge>} icon="sliders" persistKey="template-advanced-options" defaultOpen keepMounted>
             <Field label={t('profiles.templates.drawer.field.model')} htmlFor="template-form-model" hint={t('profiles.templates.drawer.field.modelHint')} layout="horizontal">
               <CenterModelPicker buttonId="template-form-model" ariaLabel={t('profiles.templates.drawer.field.model')} placeholder={t('profiles.drawer.starters.modelDefault')} model={form.model} thinkingLevel={form.thinkingLevel}
                 presetScopeMode={{ scope: form.modelScope, onScopeChange: (modelScope) => patch({ modelScope }) }} disabled={disabled}

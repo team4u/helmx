@@ -352,7 +352,7 @@ export const Composer = memo(function Composer({
   // Read-only environment telemetry: only deviations from the profile/model default, offline nodes and worktree checkouts.
   const envNodeId = conversation.nodeId || 'local'
   const envNodeInfo = useMemo(() => nodes.find((n) => n.id === envNodeId), [nodes, envNodeId])
-  const envNodeLabel = envNodeId === 'local' ? t('shell.overview.localNode') : envNodeId
+  const envNodeLabel = envNodeId === 'local' ? t('common.localMachine') : envNodeId
   const envNodeHostname = envNodeInfo?.hostname?.trim() || ''
   const envNodeTooltip = envNodeHostname && envNodeHostname !== envNodeLabel && envNodeHostname !== envNodeId ? `${envNodeLabel} (${envNodeHostname})` : envNodeLabel
   const envTelemetry = useMemo(() => {

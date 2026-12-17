@@ -107,7 +107,7 @@ export function isProviderFilterEligible(
 
 export const buildProviderFilterTabs = (t: WebMessageTranslator): Array<{ key: ProviderFilterTab; label: string }> => [
   { key: 'all', label: t('common.all') },
-  { key: 'configured', label: t('models.configured') },
+  { key: 'configured', label: t('status.configured') },
 ]
 
 type PresetModelSeed = readonly [id: string, name: string, tags: ReadonlyArray<WebMessageKey | `=${string}`>]

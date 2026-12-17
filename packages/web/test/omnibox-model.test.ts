@@ -308,7 +308,7 @@ describe('omnibox-model', () => {
     assert.deepEqual(searchView.sections.map((s) => [s.key, s.items.length]), [['pages', ALL_SCOPE_QUOTAS.pages], ['conversations', ALL_SCOPE_QUOTAS.conversations], ['resources', ALL_SCOPE_QUOTAS.resources], ['messages', ALL_SCOPE_QUOTAS.messages]])
     assert.ok(searchView.rows.findIndex((r) => r.isAsync === true) > searchView.rows.map((r) => r.isAsync !== true).lastIndexOf(true))
     assert.equal(viewFor({ query: '#3', recentConversationItems: recentConvs, conversationItems: localConvs }).rows[0]?.id, 'conv:3')
-    assert.deepEqual([viewFor({ query: 'Deploy Skill 2', pageItems: manyPages }).sections[0]?.key, tZh('modals.omnibox.scope.all')], ['top-hit', '全部'])
+    assert.deepEqual([viewFor({ query: 'Deploy Skill 2', pageItems: manyPages }).sections[0]?.key, tZh('common.all')], ['top-hit', '全部'])
 
     // Declarative secondaryAction mapping
     const wfPlugins = [mkPlugin('builtin:workflow', { en: 'Workflows', 'zh-CN': '工作流' })]

@@ -350,7 +350,7 @@ export function useOmniboxCatalog({
       actions.pushNotice({ type: 'notification', level: 'info', title: t('conv.pane.conversationRenamed'), target: { kind: 'conversation', conversationId: conv.id } })
       return true
     } catch (err: unknown) {
-      actions.pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.actionFailedTitle', { title: t('modals.omnibox.action.rename') }), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conv.id } })
+      actions.pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.actionFailedTitle', { title: t('common.rename') }), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId: conv.id } })
       return false
     }
   }, [actions, t])

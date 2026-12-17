@@ -133,8 +133,8 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   if (conversation === undefined) return <ConversationPaneLoading conversationId={conversationId} />
 
   const currentNodeId = conversation.nodeId || 'local'
-  const parentTitle = parentSummary?.title.trim() || t('conv.pane.titleFallback', { id: parentConversationId ?? 0 })
-  const forkSourceTitle = forkSourceSummary !== undefined ? forkSourceSummary.title.trim() || t('conv.pane.titleFallback', { id: forkSourceSummary.id }) : undefined
+  const parentTitle = parentSummary?.title.trim() || t('conv.labelWithId', { id: parentConversationId ?? 0 })
+  const forkSourceTitle = forkSourceSummary !== undefined ? forkSourceSummary.title.trim() || t('conv.labelWithId', { id: forkSourceSummary.id }) : undefined
   const profile = profiles.find((p) => p.id === conversation.profileId)
   const pinnedStarters = selectEmptyPinnedStarters(profile?.starters)
 

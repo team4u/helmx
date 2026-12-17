@@ -61,7 +61,7 @@ export function ConversationRowActionsMenu({
     setPinning(true)
     try {
       await conversationsApi.patch(conversation.id, { pinned: nextPinned })
-      pushNotice({ type: 'notification', level: 'info', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle'), body: conversation.title || t('shell.conversationFallback', { id: conversation.id }) })
+      pushNotice({ type: 'notification', level: 'info', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle'), body: conversation.title || t('conv.labelWithId', { id: conversation.id }) })
       closeMenus()
     } catch (err) { notifyErr(t('shell.sidebar.pinFailed'), err) }
     finally { setPinning(false) }
@@ -97,7 +97,7 @@ export function ConversationRowActionsMenu({
         </>
       )}
       {canPin && rowItem(pinLabel, pinning ? 'loader' : conversation.pinned ? 'pin-off' : 'pin', { disabled: pinning, spin: pinning, onSelect: () => void runHostPinAction() })}
-      {canRename && rowItem(t('shell.sidebar.renameConversation'), 'edit-3', { onSelect: () => { suppressCloseFocusRestoreRef.current = true; closeMenus(); onRequestRename?.() } })}
+      {canRename && rowItem(t('common.rename'), 'edit-3', { onSelect: () => { suppressCloseFocusRestoreRef.current = true; closeMenus(); onRequestRename?.() } })}
       {hostArchiveAction !== null && rowItem(
         t(hostArchiveAction === 'archive' ? 'conv.pane.archiveConversation' : 'conv.pane.restoreConversation'),
         archiving ? 'loader' : hostArchiveAction === 'archive' ? 'archive' : 'rotate-ccw',
@@ -106,7 +106,7 @@ export function ConversationRowActionsMenu({
       {canDelete && (
         <>
           {hasHostItems && <DropdownMenuSeparator className="popover-separator" />}
-          {rowItem(t('conv.pane.deleteConversation'), 'trash-2', { danger: true, disabled: deleting, title: t('conv.pane.deleteConfirmDesc'), onSelect: () => { suppressCloseFocusRestoreRef.current = true; setDeleteConfirmOpen(true) } })}
+          {rowItem(t('conv.pane.deleteConversation'), 'trash-2', { danger: true, disabled: deleting, title: t('common.irreversibleAction'), onSelect: () => { suppressCloseFocusRestoreRef.current = true; setDeleteConfirmOpen(true) } })}
         </>
       )}
     </>
@@ -128,7 +128,7 @@ export function ConversationRowActionsMenu({
       {canDelete && (
         <ConfirmDialog
           open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}
-          title={t('conv.pane.deleteConfirmTitle', { id: conversation.id })} description={t('conv.pane.deleteConfirmDesc')}
+          title={t('conv.pane.deleteConfirmTitle', { id: conversation.id })} description={t('common.irreversibleAction')}
           confirmText={t('conv.pane.deleteConversation')} danger onCancel={() => setDeleteConfirmOpen(false)}
           onConfirm={() => {
             if (deletingRef.current) return

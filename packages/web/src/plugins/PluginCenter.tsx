@@ -175,7 +175,7 @@ export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCe
       searchValue={activeFilters.query} onSearchChange={activeFilters.setQuery}
       searchPlaceholder={t(isCore ? 'plugins.core.searchPlaceholder' : 'plugins.center.searchPlaceholder')}
       searchAriaLabel={t(isCore ? 'plugins.core.searchAria' : 'plugins.center.searchAria')}
-      clearSearchLabel={t(isCore ? 'plugins.core.clearSearch' : 'plugins.center.clearSearch')}
+      clearSearchLabel={t(isCore ? 'plugins.core.clearSearch' : 'common.clearSearch')}
       activeCategory={activeFilters.activeTab}
       onCategoryChange={(next) => (isCore ? coreFilters.setActiveTab(next as CoreCapabilityFilter) : pluginFilters.setActiveTab(next as PluginStatusFilter))}
       categories={activeFilters.pills} canResetFilters={activeFilters.canReset}

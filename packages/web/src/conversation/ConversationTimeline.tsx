@@ -367,7 +367,7 @@ export function ConversationTimeline({
           <HelmxIcon name="arrow-down" size={hasScrollActivity ? 14 : 16} />
           {hasScrollActivity ? (
             <span className="timeline-scroll-bottom-label">
-              {scroll.hasUnreadScrollUpdates ? (scroll.unreadMessageCount > 1 ? t('conv.timeline.newUpdatesCount', { count: scroll.unreadMessageCount }) : t('conv.timeline.newUpdates')) : t('conv.timeline.generatingShort')}
+              {scroll.hasUnreadScrollUpdates ? (scroll.unreadMessageCount > 1 ? t('conv.timeline.newUpdatesCount', { count: scroll.unreadMessageCount }) : t('conv.timeline.newUpdates')) : t('status.generating')}
             </span>
           ) : null}
         </button>

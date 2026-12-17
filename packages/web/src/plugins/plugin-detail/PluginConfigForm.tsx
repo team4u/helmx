@@ -126,7 +126,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
     const fieldError = submitAttempted ? validation.fieldErrors[key] : undefined
     const isModified = isPluginConfigFieldModified(schema, values[key], baselineValues[key])
     const placeholder = schema.secret === true
-      ? (secretConfigured(savedValue) ? t('plugins.config.secretConfiguredPlaceholder') : (description ?? '') || t('plugins.config.secretUnconfiguredPlaceholder'))
+      ? (secretConfigured(savedValue) ? t('plugins.config.secretConfiguredPlaceholder') : (description ?? '') || t('status.notConfigured'))
       : (spec.kind === 'string-list' || spec.kind === 'text' || spec.kind === 'directory' || spec.kind === 'file') ? description : undefined
     const handleChange = (next: SchemaFieldDraftValue): void => {
       if (schema.type === 'number') {
@@ -147,7 +147,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
               {schema.secret === true && <HelmxIcon name="lock" size={11} />}
               <span className="plugin-config-field-name">{fieldTitle}</span>
               {isModified && <Badge tone="accent" className="plugin-config-source-tag" title={t('plugins.config.unsavedTitle')}>{t('plugins.config.unsaved')}</Badge>}
-              {source === 'configured' && <Badge tone="neutral" className="plugin-config-source-tag" title={t('plugins.config.configuredTitle')}>{t('plugins.config.configured')}</Badge>}
+              {source === 'configured' && <Badge tone="neutral" className="plugin-config-source-tag" title={t('plugins.config.configuredTitle')}>{t('status.configured')}</Badge>}
               {source === 'default' && <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.defaultTitle')}>{t('common.default')}</span>}
               {source === 'unset' && <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.unsetTitle')}>{t('plugins.config.unsetOption')}</span>}
             </span>
@@ -157,7 +157,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
             <SchemaFieldControl spec={spec} value={values[key]} onChange={handleChange} id={fieldId} ariaLabel={fieldTitle} placeholder={placeholder} size="md" invalid={fieldError !== undefined} disabled={saving} inline={inline} browseNodeId="local" locale={locale} copy={controlCopy} onNotice={onNotice} />
             {canResetPluginConfigField(schema, source, savedValue) && (
               <Button variant="ghost" size="xs" icon="rotate-ccw" disabled={saving || resettingKey !== null} onClick={() => void resetField(key)} title={t(schema.secret ? 'plugins.config.clearSecretTitle' : 'plugins.config.resetDefaultTitle')}>
-                {t(schema.secret ? 'plugins.config.clear' : 'plugins.config.reset')}
+                {t(schema.secret ? 'plugins.config.clear' : 'common.reset')}
               </Button>
             )}
           </div>
@@ -168,7 +168,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
 
   return (
     <Stack direction="vertical" gap="sm">
-      {entries.length >= 4 && <SearchBox size="sm" surface="subtle" value={searchQuery} onChange={setSearchQuery} placeholder={t('plugins.config.searchPlaceholder')} ariaLabel={t('plugins.config.searchAria')} clearLabel={t('plugins.center.clearSearch')} />}
+      {entries.length >= 4 && <SearchBox size="sm" surface="subtle" value={searchQuery} onChange={setSearchQuery} placeholder={t('plugins.config.searchPlaceholder')} ariaLabel={t('plugins.config.searchAria')} clearLabel={t('common.clearSearch')} />}
       {isSearching && filteredEntries.length === 0 ? (
         <EmptyState compact icon="search" title={t('plugins.config.searchEmpty')} action={<Button size="xs" icon="rotate-ccw" onClick={() => setSearchQuery('')}>{t('plugins.center.resetSearch')}</Button>} />
       ) : (
@@ -181,8 +181,8 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
           )}
         </Stack>
       )}
-      {error && <StatusCallout tone="err" selectable onRetry={validation.firstError === null ? () => void save() : undefined} retryLabel={t('plugins.config.retry')} retryDisabled={saving}>{error}</StatusCallout>}
-      <div><Button variant="primary" size="sm" icon="check" pending={saving} onClick={() => void save()}>{t('plugins.config.save')}</Button></div>
+      {error && <StatusCallout tone="err" selectable onRetry={validation.firstError === null ? () => void save() : undefined} retryLabel={t('common.retry')} retryDisabled={saving}>{error}</StatusCallout>}
+      <div><Button variant="primary" size="sm" icon="check" pending={saving} onClick={() => void save()}>{t('common.saveConfiguration')}</Button></div>
     </Stack>
   )
 }

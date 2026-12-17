@@ -9,11 +9,12 @@ import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
-import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
+import { resolveConversationTiming } from '../lib/format.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
+import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import type { DividerItem, EditRequestTarget, PluginCardItem } from './timeline-model.js'
 import { diagnoseTurnError } from './turn-error-recovery-model.js'
 
@@ -76,7 +77,7 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
             {item.pending === true
               ? t('conv.divider.compacting')
               : item.divider === 'reset'
-                ? t('conv.divider.reset')
+                ? t('conv.context.resetDone')
                 : t('conv.divider.compacted')}
           </span>
         </span>
@@ -191,7 +192,7 @@ export function TurnErrorNotice({ conversation, editTarget, onRequestEdit, onCon
       await conversationsApi.compact(conversation.id, undefined, { expectedStateSeq: conversation.stateChangeSeq })
       store?.pushNotice({ type: 'notification', level: 'info', title: t('conv.turnFailed.compactSubmitted'), target: { kind: 'conversation', conversationId: conversation.id } })
     } catch (err) {
-      store?.pushNotice({ type: 'notification', level: 'error', title: t('conv.turnFailed.compactFailedTitle'), body: errorText(err), target: { kind: 'conversation', conversationId: conversation.id } })
+      store?.pushNotice({ type: 'notification', level: 'error', title: t('conv.context.compactionFailed'), body: errorText(err), target: { kind: 'conversation', conversationId: conversation.id } })
     }
   }
 
@@ -208,7 +209,7 @@ export function TurnErrorNotice({ conversation, editTarget, onRequestEdit, onCon
   } else if (suggested?.kind === 'inspect_node' && store !== null) {
     suggestedButton = <Button variant="ghost" size="xs" icon="server" disabled={anyBusy} onClick={() => store.actions.openTarget({ kind: 'nodes', nodeId: suggested.nodeId })}>{t('conv.turnFailed.actionInspectNode')}</Button>
   } else if (suggested?.kind === 'compact_context') {
-    suggestedButton = <Button variant="ghost" size="xs" icon="archive" pending={busyAction === 'compact'} disabled={busyAction === 'retry' || busyAction === 'ignore'} onClick={() => runGuarded('compact', handleCompactContext)}>{t('conv.turnFailed.actionCompact')}</Button>
+    suggestedButton = <Button variant="ghost" size="xs" icon="archive" pending={busyAction === 'compact'} disabled={busyAction === 'retry' || busyAction === 'ignore'} onClick={() => runGuarded('compact', handleCompactContext)}>{t('conv.context.compact')}</Button>
   } else if (suggested?.kind === 'switch_model') {
     suggestedButton = <Button variant="ghost" size="xs" icon="sparkles" disabled={anyBusy} onClick={handleSwitchModel}>{t('conv.turnFailed.actionSwitchModel')}</Button>
   }
@@ -284,24 +285,12 @@ export function QueuedIdleNotice({ count, onContinueTurn }: { count: number; onC
 }
 
 export function TimelineLiveWaitingRow({ conversation, isWorking }: { conversation: ConversationSummary; isWorking: boolean }) {
-  const { t } = useWebLocale()
   const clockActive = isWorking && typeof conversation.runStartedAt === 'number' && Number.isFinite(conversation.runStartedAt) && conversation.runStartedAt >= 0
   const nowMs = useSharedNowMs(clockActive)
   const currentRunMs = clockActive ? resolveConversationTiming(conversation, nowMs).currentRunMs : undefined
   return (
-    <div className="msg-ai-block" role="status" aria-live="polite">
-      <span className="msg-origin-tag msg-live-waiting" aria-label={t('conv.timeline.generating')}>
-        <span className="msg-live-dots" aria-hidden="true"><span /><span /><span /></span>
-        {currentRunMs !== undefined ? (
-          <span className="msg-live-meta">
-            <span className="msg-live-label">{t('conv.turn.generatingShort')}</span>
-            <span className="msg-live-sep" aria-hidden="true">{' · '}</span>
-            <span className="msg-live-elapsed mono tabular-nums">{formatStopwatchMs(currentRunMs)}</span>
-          </span>
-        ) : (
-          <span className="msg-live-label">{t('conv.timeline.generating')}</span>
-        )}
-      </span>
+    <div className="msg-ai-block msg-live-waiting">
+      <TurnLiveIndicator status="generating" elapsedMs={currentRunMs} />
     </div>
   )
 }

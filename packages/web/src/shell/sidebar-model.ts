@@ -196,7 +196,7 @@ export function buildConversationHoverPreview(input: {
   const thinking = conv.thinkingLevel && conv.thinkingLevel !== 'off' ? conv.thinkingLevel : ''
   const subCount = card.descendants.length
   return {
-    title: conv.title.trim() || t('shell.conversationFallback', { id: conv.id }),
+    title: conv.title.trim() || t('conv.labelWithId', { id: conv.id }),
     idText: `#${conv.id}`,
     pinned: Boolean(conv.pinned),
     statusText,

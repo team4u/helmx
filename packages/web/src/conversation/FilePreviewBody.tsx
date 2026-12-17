@@ -27,7 +27,7 @@ function ImagePreviewStage({ blobUrl, name, mime }: { blobUrl: string; name: str
       showControls
       enableKeyboardShortcuts
       resetKey={blobUrl}
-      controlsLabels={{ zoomIn: t('conv.preview.zoomIn'), zoomOut: t('conv.preview.zoomOut'), reset: t('conv.preview.zoomReset') }}
+      controlsLabels={{ zoomIn: t('conv.preview.zoomIn'), zoomOut: t('conv.preview.zoomOut'), reset: t('common.reset') }}
     >
       <img ref={imgRef} src={blobUrl} alt={name} className="preview-modal-image" draggable={false} onLoad={onImageLoad} />
     </ZoomPanStage>

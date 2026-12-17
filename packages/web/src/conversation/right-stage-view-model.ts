@@ -126,7 +126,7 @@ export function resolveRightFrameLabel({
     const normalized = normalizeWorkbenchTab(frame.tab)
     const meta = resolveRightWorkbenchTabMeta(normalized, groupedUi)
     const baseLabel = meta.spec !== undefined ? resolveLocalizedText(meta.spec.label, locale)
-      : normalized === DEFAULT_WORKBENCH_TAB ? t('conv.workbench.artifactsTab') : t('conv.rightStage.workbenchLabel')
+      : normalized === DEFAULT_WORKBENCH_TAB ? t('conv.workbench.artifactsTab') : t('common.workbench')
     const effectiveConvId = frame.conversationId ?? (rightLocked ? lockedWorkbenchConversationId : undefined)
     return effectiveConvId !== undefined && effectiveConvId !== primaryConversationId ? `#${effectiveConvId} · ${baseLabel}` : baseLabel
   }
@@ -218,7 +218,7 @@ export function resolveRightStageAriaLabel({
 }): string {
   if (activeFrame.kind === 'conversation') {
     const title = meaningfulConversationTitle(conversations.find((c) => c.id === activeFrame.conversationId)?.title) ?? meaningfulConversationTitle(activeConversationDetailTitle)
-    return title !== undefined ? t('conv.rightStage.convAriaWithName', { id: activeFrame.conversationId, title }) : t('conv.rightStage.convAria', { id: activeFrame.conversationId })
+    return title !== undefined ? t('conv.rightStage.convAriaWithName', { id: activeFrame.conversationId, title }) : t('conv.labelWithId', { id: activeFrame.conversationId })
   }
   if (activeFrame.kind === 'workbench') return t('conv.rightStage.workbenchAria')
   if (activeFrame.kind === 'file') return t('conv.rightStage.fileAria', { path: activeFrame.path.trim() })

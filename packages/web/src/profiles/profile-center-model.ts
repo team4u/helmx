@@ -132,7 +132,7 @@ export function summarizeProfileActivity(
   const base = { conversationCount, workingCount, blockedCount, errorCount, managingPluginDisabled }
 
   if (managingPluginDisabled) return { ...base, stateKind: 'plugin-disabled', stateLabel: t('profiles.activity.pluginDisabled') }
-  if (workingCount > 0) return { ...base, stateKind: 'working', stateLabel: workingCount > 1 ? t('profiles.activity.runningCount', { count: workingCount }) : t('profiles.activity.running') }
+  if (workingCount > 0) return { ...base, stateKind: 'working', stateLabel: workingCount > 1 ? t('profiles.activity.runningCount', { count: workingCount }) : t('status.running') }
   if (blockedCount > 0) return { ...base, stateKind: 'blocked', stateLabel: blockedCount > 1 ? t('profiles.activity.pendingApprovalCount', { count: blockedCount }) : t('profiles.activity.pendingApproval') }
   if (errorCount > 0) return { ...base, stateKind: 'error', stateLabel: errorCount > 1 ? t('profiles.activity.errors', { count: errorCount }) : t('profiles.activity.hasErrors') }
   if (conversationCount > 0) return { ...base, stateKind: 'active', stateLabel: t('profiles.activity.conversations', { count: conversationCount }) }

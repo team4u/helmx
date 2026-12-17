@@ -13,7 +13,7 @@ export interface PluginSummaryStats {
 }
 
 const STATUS_LABEL_KEYS: Record<PluginStatusFilter, WebMessageKey> = {
-  all: 'common.all', views: 'plugins.center.tabViews', enabled: 'common.enabled', disabled: 'common.disabled',
+  all: 'common.all', views: 'plugins.center.tabViews', enabled: 'status.enabled', disabled: 'status.disabled',
 }
 export const pluginsCenterTab = (target: Extract<ResolvedTarget, { kind: 'plugins' }>): PluginsCenterTab =>
   target.tab === 'core' || target.coreOwner !== undefined ? 'core' : 'plugins'

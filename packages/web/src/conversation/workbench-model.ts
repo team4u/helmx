@@ -121,7 +121,7 @@ export function artifactFormatLabel(mimeType: string, filename: string, t: WebMe
     const ext = filename.slice(dot + 1).trim()
     if (ext.length > 0 && ext.length <= 6) return ext.toUpperCase()
   }
-  return t('conv.workbench.formatFile')
+  return t('common.file')
 }
 
 export function artifactMimeRedundant(mimeType: string, _filename: string): boolean {

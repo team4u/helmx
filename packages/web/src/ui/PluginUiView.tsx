@@ -38,7 +38,7 @@ export function PluginUiView(props: PluginUiViewProps): ReactNode {
           <div>
             <strong>{t('ui.pluginUi.loadFailedTitle', { pluginId })}</strong>
             <p className="selectable">{message}</p>
-            <Button size="sm" onClick={retry}>{t('ui.pluginUi.retry')}</Button>
+            <Button size="sm" onClick={retry}>{t('common.retryLoading')}</Button>
           </div>
         </div>
       )}

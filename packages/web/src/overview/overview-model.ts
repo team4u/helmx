@@ -120,10 +120,10 @@ export type OverviewFilterParamKey = (typeof OVERVIEW_FILTER_PARAM_KEYS)[number]
 const ORDERED_BUCKETS: readonly OverviewCardBucket[] = ['needs_attention', 'unread_done', 'running', 'quiet', 'archived']
 const CARD_BUCKET_ORDER: Record<OverviewCardBucket, number> = { needs_attention: 0, unread_done: 1, running: 2, quiet: 3, archived: 4 }
 const BUCKET_LABEL_KEYS: Record<OverviewCardBucket, WebMessageKey> = {
-  needs_attention: 'shell.overview.sectionNeeds',
+  needs_attention: 'status.needsAttention',
   running: 'shell.overview.sectionRunning',
   unread_done: 'shell.overview.sectionUnread',
-  quiet: 'shell.overview.sectionQuiet',
+  quiet: 'status.idle',
   archived: 'shell.archived.groupTitle',
 }
 const OVERVIEW_DEFAULT_FILTER: OverviewFilterState = { bucket: 'all', profileId: '', nodeId: '', project: '', source: 'human', query: '', groupBy: 'status' }
@@ -423,7 +423,7 @@ export function buildOverviewActiveFilters(input: {
   }
   if (input.project !== '') push('project', overviewProjectLabel(input.project) || input.project)
   if (input.profileId !== '') push('profile', input.profileOptions.find((o) => o.id === input.profileId)?.label ?? input.profileId)
-  if (input.nodeId !== '') push('node', input.nodeId === 'local' ? t('shell.overview.localNode') : input.nodeId)
+  if (input.nodeId !== '') push('node', input.nodeId === 'local' ? t('common.localMachine') : input.nodeId)
   if (!input.archivedView && input.source !== 'human') push('source', t(input.source === 'automated' ? 'shell.overview.sourceAutomated' : 'shell.overview.sourceFilter'))
   return out
 }
@@ -446,7 +446,7 @@ export function groupOverviewCards(cards: ReadonlyArray<OverviewCard>, groupBy: 
       init = () => ({ key: `project:${id || 'none'}`, kind: 'project', projectKey: id, label: id ? overviewProjectLabel(id, allProjects) : t('shell.overview.noProject'), cards: [] })
     } else {
       id = overviewNodeKey(card.root)
-      init = () => ({ key: `node:${id}`, kind: 'node', nodeId: id, label: id === 'local' ? t('shell.overview.localNode') : id, cards: [] })
+      init = () => ({ key: `node:${id}`, kind: 'node', nodeId: id, label: id === 'local' ? t('common.localMachine') : id, cards: [] })
     }
     let g = byKey.get(id)
     if (!g) {

@@ -148,7 +148,7 @@ export function ViewerWindowStage({
             ? t('shell.hubChangelog.loading')
             : spec.kind === 'skill-preview'
               ? t('skills.drawer.readingContent')
-              : t('conv.shell.loadingPreview')
+              : t('common.loadingPreview')
         const content =
           spec.kind === 'hub-changelog' ? (
             <HubChangelogModal windowId={key} from={spec.from} onWindowModeChange={onWindowModeChange} onClose={onClose} />

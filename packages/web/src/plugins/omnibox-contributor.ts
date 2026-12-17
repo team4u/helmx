@@ -108,7 +108,7 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
           settingIntentSwap: {
             swapInPagesScope: false, subtitle: t('modals.omnibox.subtitle.pluginSettings', { id: pluginId }),
             intent: { type: 'navigate', target: { kind: 'plugins', pluginId } },
-            secondaryAction: { label: t('modals.omnibox.action.openView'), icon: spec.icon ?? 'panel-right', intent: { type: 'navigate', target: { kind: 'screen', pluginId, screenId: spec.id } } },
+            secondaryAction: { label: t('common.openView'), icon: spec.icon ?? 'panel-right', intent: { type: 'navigate', target: { kind: 'screen', pluginId, screenId: spec.id } } },
           },
         },
       })
@@ -119,7 +119,7 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
       return omniboxPageItem({
         id: `plugin-detail:${p.id}`, surface: 'plugins', title: pName, breadcrumb: [pluginsCrumb],
         subtitle: resolveOptionalLocalizedText(p.description, locale) ?? p.id, icon: p.icon ?? 'puzzle',
-        statusBadge: isFailed ? { label: t('modals.omnibox.status.error'), tone: 'warn' } : { label: t(p.enabled ? 'modals.omnibox.status.enabled' : 'modals.omnibox.status.disabled'), tone: p.enabled ? 'ok' : 'neutral' },
+        statusBadge: isFailed ? { label: t('modals.omnibox.status.error'), tone: 'warn' } : { label: t(p.enabled ? 'status.enabled' : 'status.disabled'), tone: p.enabled ? 'ok' : 'neutral' },
         affinity: { pluginId: p.id },
         search: {
           primary: [pName, ...extractLocalizedStrings(p.name), p.id], breadcrumb: [pluginsCrumb, 'Plugins', 'Settings', '插件', '设置'],
@@ -164,7 +164,7 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
         return omniboxPageItem({
           id: `plugin-config:${entry.pluginId}/${field.key}`, surface: 'plugins', alsoSurfaces: ['screen'], title: label, breadcrumb: [configCrumb, pName],
           subtitle: resolveOptionalLocalizedText(field.description, locale) ?? field.key, icon: field.secret ? 'lock' : 'sliders',
-          ...(!entry.enabled ? { statusBadge: { label: t('modals.omnibox.status.disabled'), tone: 'neutral' as const } } : {}),
+          ...(!entry.enabled ? { statusBadge: { label: t('status.disabled'), tone: 'neutral' as const } } : {}),
           affinity: { pluginId: entry.pluginId },
           search: {
             primary: [label, ...extractLocalizedStrings(field.label), field.key],

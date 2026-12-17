@@ -73,7 +73,7 @@ export function useConversationPaneActions(conversationId: number, conversation:
     })
   }
 
-  const resetContext = (): Promise<void> => runAction('reset', () => conversationsApi.reset(conversationId), t('conv.pane.contextReset'))
+  const resetContext = (): Promise<void> => runAction('reset', () => conversationsApi.reset(conversationId), t('conv.context.resetDone'))
 
   const deleteConversation = (): Promise<void> =>
     withPending('delete', async () => {

@@ -22,7 +22,7 @@ function ConversationTitleTimingMeta({ conversation }: { conversation: Conversat
         <><span className="kv-key">{t('conv.pane.metaTotalRun')}</span><span className="kv-val mono tabular-nums">{timing.currentRunMs !== undefined ? formatStopwatchMs(timing.totalRunMs) : formatDurationMs(timing.totalRunMs)}</span></>
       ) : null}
       {timing.currentRunMs !== undefined ? <><span className="kv-key">{t('conv.pane.metaCurrentRun')}</span><span className="kv-val mono tabular-nums">{formatStopwatchMs(timing.currentRunMs)}</span></> : null}
-      {timing.waitingMs !== undefined ? <><span className="kv-key">{t('conv.pane.metaWaitingApproval')}</span><span className="kv-val mono tabular-nums pane-title-meta-warn">{formatStopwatchMs(timing.waitingMs)}</span></> : null}
+      {timing.waitingMs !== undefined ? <><span className="kv-key">{t('status.awaitingApproval')}</span><span className="kv-val mono tabular-nums pane-title-meta-warn">{formatStopwatchMs(timing.waitingMs)}</span></> : null}
       {conversation.completionSeq > 0 ? <><span className="kv-key">{t('conv.pane.metaSettledTurns')}</span><span className="kv-val mono tabular-nums">{conversation.completionSeq}</span></> : null}
     </>
   )
@@ -42,12 +42,12 @@ export function ConversationTitleGroup({
 }: ConversationTitleGroupProps) {
   const { t } = useWebLocale()
   const [metaOpen, setMetaOpen] = useState(false)
-  const titleText = conversation.title === '' ? t('conv.pane.titleFallback', { id: conversation.id }) : conversation.title
+  const titleText = conversation.title === '' ? t('conv.labelWithId', { id: conversation.id }) : conversation.title
   const envSubtitle = formatEnvSubtitle({ profileId: conversation.profileId, nodeId: currentNodeId, cwd: conversation.cwd }, t)
   const envSubtitleCompact = formatEnvSubtitle({ profileId: conversation.profileId, nodeId: currentNodeId, cwd: conversation.cwd, compact: true }, t)
   const resolvedForkedFrom = forkedFrom ?? conversation.forkedFrom
   const forkSourceExists = forkSourceTitle !== undefined
-  const parentFallback = parentConversationId !== undefined ? t('conv.pane.titleFallback', { id: parentConversationId }) : ''
+  const parentFallback = parentConversationId !== undefined ? t('conv.labelWithId', { id: parentConversationId }) : ''
   const parentMetaText = parentConversationId === undefined ? null : parentTitle !== '' && parentTitle !== parentFallback ? `#${parentConversationId} · ${parentTitle}` : `#${parentConversationId}`
   const forkMetaText = resolvedForkedFrom === undefined ? null
     : resolvedForkedFrom.entryId !== undefined
@@ -119,9 +119,9 @@ export function ConversationTitleGroup({
               ) : null}
               <span className="kv-key">{t('conv.pane.metaAgents')}</span><span className="kv-val">{conversation.profileId}</span>
               <span className="kv-key">{t('conv.pane.metaNode')}</span><span className="kv-val mono">{currentNodeId}</span>
-              <span className="kv-key">{t('conv.pane.metaCwd')}</span><span className="kv-val mono">{conversation.cwd || t('conv.pane.cwdNotSet')}</span>
+              <span className="kv-key">{t('common.workingDirectory')}</span><span className="kv-val mono">{conversation.cwd || t('conv.pane.cwdNotSet')}</span>
               {conversation.ownedBy !== undefined ? <><span className="kv-key">{t('conv.pane.metaOwnership')}</span><span className="kv-val mono">{conversation.ownedBy}</span></> : null}
-              {conversation.model !== '' ? <><span className="kv-key">{t('conv.pane.metaModel')}</span><span className="kv-val mono">{conversation.model}</span></> : null}
+              {conversation.model !== '' ? <><span className="kv-key">{t('common.model')}</span><span className="kv-val mono">{conversation.model}</span></> : null}
               <ConversationTitleTimingMeta conversation={conversation} />
             </div>
           </PopoverContent>

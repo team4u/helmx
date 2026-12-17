@@ -44,7 +44,7 @@ export function inputKvEntries(input: unknown): KvEntry[] {
 
 export function truncationPreviewNote(truncation: ToolResultTruncation, t: WebMessageTranslator): string {
   const total =
-    truncation.totalLines !== undefined ? t('conv.trunc.linesTotal', { count: truncation.totalLines })
+    truncation.totalLines !== undefined ? t('conv.tool.linesTotal', { count: truncation.totalLines })
       : truncation.totalChars !== undefined ? t('conv.trunc.charsTotal', { count: truncation.totalChars })
       : ''
   return total === '' ? t('conv.trunc.previewOnly') : t('conv.trunc.previewOnlyWithTotal', { total })
@@ -130,7 +130,7 @@ export function toolRowStats(tool: ToolTrace, t: WebMessageTranslator): ToolRowS
   }
   if (tool.toolName === 'write') {
     const content = strField(asRecord(tool.input), 'content')
-    return content !== undefined ? { text: t('conv.stats.linesCount', { count: splitForLines(content).length }), title: t('conv.stats.writtenLines') } : undefined
+    return content !== undefined ? { text: t('common.linesCount', { count: splitForLines(content).length }), title: t('conv.stats.writtenLines') } : undefined
   }
   return undefined
 }

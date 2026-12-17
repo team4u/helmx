@@ -27,7 +27,7 @@ function makeConversationItem(conv: ConversationSummary, group: 'recent' | 'conv
     kind: 'conversation',
     scope: 'conversations',
     group,
-    title: conv.title.trim() || t('shell.conversationFallback', { id: conv.id }),
+    title: conv.title.trim() || t('conv.labelWithId', { id: conv.id }),
     subtitle: t(group === 'recent' ? 'modals.palette.recentSnippet' : 'modals.palette.convSnippet', { id: conv.id, profileId: conv.profileId }),
     metaText: `#${conv.id}`,
     conv,
@@ -82,7 +82,7 @@ export function buildAsyncMessageItems(
     if (seen.has(key)) continue
     seen.add(key)
     const conv = convById.get(hit.conversationId)
-    const title = hit.title?.trim() || conv?.title?.trim() || t('shell.conversationFallback', { id: hit.conversationId })
+    const title = hit.title?.trim() || conv?.title?.trim() || t('conv.labelWithId', { id: hit.conversationId })
     const subtitle = hit.snippet || (conv ? t('modals.palette.convSnippet', { id: hit.conversationId, profileId: conv.profileId }) : '')
     out.push({
       id: `msg:${key}`, kind: 'message', scope: 'conversations', group: 'messages', title,
@@ -122,7 +122,7 @@ function buildWorkbenchCommandItems(ctx: OmniboxDomainBuildContext): OmniboxItem
   }
   if (!activeConversation) return items
   const pluginById = new Map(plugins.map((p) => [p.id, p] as const))
-  const wbCrumb = t('modals.omnibox.crumb.workbench')
+  const wbCrumb = t('common.workbench')
   const artifactsLabel = t('conv.workbench.artifactsTab')
   items.push(omniboxCommandItem({
     id: `workbench:${WORKBENCH_ARTIFACTS_TAB_ID}`, title: t('modals.omnibox.cmd.openWorkbenchTab', { label: artifactsLabel }),
@@ -186,7 +186,7 @@ function buildConversationContextCommands(ctx: OmniboxDomainBuildContext): Omnib
 function describeConversationSurface(ctx: OmniboxDomainBuildContext): OmniboxActiveSurfaceSpec | null {
   const { activeSurface, activeConversation, profiles, conversations, background, t } = ctx
   if (activeSurface.kind === 'conversation') {
-    const label = activeConversation?.title.trim() || t('shell.conversationFallback', { id: activeSurface.conversationId ?? 0 })
+    const label = activeConversation?.title.trim() || t('conv.labelWithId', { id: activeSurface.conversationId ?? 0 })
     const emptyStateItems = buildWorkbenchCommandItems(ctx).slice(0, WORKBENCH_EMPTY_STATE_LIMIT)
     return { surface: activeSurface, label, icon: 'message-square', sectionOrder: ['conversations', 'files', 'messages', 'commands', 'pages', 'resources'], ...(emptyStateItems.length > 0 ? { emptyStateItems } : {}) }
   }

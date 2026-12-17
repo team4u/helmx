@@ -9,7 +9,7 @@ export function useMessageCopyNotice(): (text: string) => void {
   const { pushNotice } = useStoreActions()
   return useCallback((text: string) => {
     void copyToClipboard(text).then((ok) =>
-      pushNotice({ type: 'notification', level: ok ? 'info' : 'error', title: t(ok ? 'conv.message.copied' : 'conv.message.copyFailed') }),
+      pushNotice({ type: 'notification', level: ok ? 'info' : 'error', title: t(ok ? 'common.copied' : 'conv.message.copyFailed') }),
     )
   }, [pushNotice, t])
 }

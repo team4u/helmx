@@ -48,8 +48,8 @@ export function BatchActionBar({
       <ConfirmDialog
         open={confirmOpen} onOpenChange={onConfirmOpenChange}
         title={t('shell.batch.deleteConfirmTitle', { count: selectedCount })}
-        description={t('shell.batch.deleteConfirmDesc')}
-        confirmText={t('shell.batch.deleteConfirmButton')}
+        description={t('common.irreversibleAction')}
+        confirmText={t('conv.pane.deleteConversation')}
         danger onConfirm={onConfirmDelete} onCancel={() => onConfirmOpenChange(false)}
       >
         {deleteConfirmChildren}

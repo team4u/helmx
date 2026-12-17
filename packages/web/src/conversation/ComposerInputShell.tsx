@@ -503,7 +503,7 @@ export function ComposerInputShell({
                     <HelmxIcon name={isFailed ? 'alert-circle' : 'loader'} size={11} className={isFailed ? undefined : 'spin'} />
                     <span className="attachment-chip-name">{task.name}</span>
                     <span className="attachment-chip-size mono tabular-nums">{formatBytes(task.size)}</span>
-                    <Badge tone={isFailed ? 'err' : 'neutral'}>{t(isFailed ? 'composer.attach.failedBadge' : 'composer.attach.uploadingBadge')}</Badge>
+                    <Badge tone={isFailed ? 'err' : 'neutral'}>{t(isFailed ? 'status.failed' : 'composer.attach.uploadingBadge')}</Badge>
                     {isFailed && task.onRetry !== undefined ? (
                       <IconButton size="xs" variant="ghost" icon="rotate-ccw" label={t('composer.attach.retryUploadTitle', { name: task.name })} title={t('composer.attach.retryUploadTitle', { name: task.name })} className="composer-upload-retry-btn" onClick={task.onRetry} />
                     ) : null}

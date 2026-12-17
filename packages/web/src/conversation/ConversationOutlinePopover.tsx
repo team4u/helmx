@@ -283,7 +283,7 @@ export function ConversationOutlinePopover({
         <>
           <HelmxIcon name={node.live ? 'loader' : 'sparkles'} size={11} className={node.live ? 'spin-slow' : undefined} />
           <span className="conversation-outline-item-label">{node.label}</span>
-          {node.status === 'failed' ? <span className="conversation-outline-status-badge">{t('conv.tool.statusFailed')}</span> : null}
+          {node.status === 'failed' ? <span className="conversation-outline-status-badge">{t('status.failed')}</span> : null}
           {durationText !== '' || timeText !== '' ? (
             <span className="conversation-outline-meta mono tabular-nums">
               {durationText !== '' ? <span className="conversation-outline-duration">{durationText}</span> : null}
@@ -304,7 +304,7 @@ export function ConversationOutlinePopover({
         <>
           <HelmxIcon name={icon} size={11} className={node.status === 'running' ? 'spin-slow' : failed ? 'conversation-outline-card-error-icon' : undefined} />
           <span className="conversation-outline-item-label">{node.label}</span>
-          {failed ? <span className="helmx-sr-only">{t('conv.tool.statusFailed')}</span> : null}
+          {failed ? <span className="helmx-sr-only">{t('status.failed')}</span> : null}
         </>
       )
     } else {

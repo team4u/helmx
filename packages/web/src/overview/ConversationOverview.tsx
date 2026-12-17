@@ -654,7 +654,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                             className="overview-filter-select"
                             aria-label={t('shell.overview.nodeFilterLabel')}
                             value={nodeFilter}
-                            options={[{ value: '', label: t('shell.overview.nodeFilter') }, ...nodeOptions.map((id) => ({ value: id, label: id === 'local' ? t('shell.overview.localNode') : id }))]}
+                            options={[{ value: '', label: t('shell.overview.nodeFilter') }, ...nodeOptions.map((id) => ({ value: id, label: id === 'local' ? t('common.localMachine') : id }))]}
                             onChange={(e) => applyFilterParam({ node: e.target.value || undefined })}
                           />
                         )}
@@ -716,7 +716,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 onCleared={() => { clearSearchTimer(); setSearchDraft(''); applyFilterParam({ q: undefined }) }}
                 placeholder={t('shell.overview.searchPlaceholder')}
                 ariaLabel={t('shell.overview.searchLabel')}
-                clearLabel={t('shell.overview.clearSearch')}
+                clearLabel={t('common.clearSearch')}
                 onKeyDown={(e) => {
                   if (e.key !== 'Escape' || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || searchDraft !== '') return
                   closeSearchFromKeyboard()
@@ -731,8 +731,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             aria-label={t('shell.overview.title')}
             onValueChange={(value) => applyFilterParam({ bucket: value === 'all' ? undefined : value })}
             items={[
-              { value: 'all', label: t('shell.overview.filterAll'), badge: <TabCount>{bucketCounts.all}</TabCount> },
-              { value: 'needs_attention', label: t('shell.overview.filterNeeds'), badge: <TabCount>{bucketCounts.needs_attention}</TabCount> },
+              { value: 'all', label: t('common.all'), badge: <TabCount>{bucketCounts.all}</TabCount> },
+              { value: 'needs_attention', label: t('status.needsAttention'), badge: <TabCount>{bucketCounts.needs_attention}</TabCount> },
               { value: 'unread_done', label: t('shell.overview.filterUnread'), badge: <TabCount>{bucketCounts.unread_done}</TabCount> },
               { value: 'running', label: t('shell.overview.filterRunning'), badge: <TabCount>{bucketCounts.running}</TabCount> },
               ...(archivedCards.length > 0 || isArchivedView ? [{ value: 'archived' as const, label: t('shell.overview.filterArchived'), badge: <TabCount>{bucketCounts.archived}</TabCount> }] : []),

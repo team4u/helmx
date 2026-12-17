@@ -30,7 +30,7 @@ function CodeBlockError({ language, code, message, onRetry, chrome }: {
         <div>
           <strong>{t('conv.codeblock.renderFailed')}</strong>
           <p className="selectable">{message}</p>
-          <Button size="sm" onClick={onRetry}>{t('conv.codeblock.retryLoading')}</Button>
+          <Button size="sm" onClick={onRetry}>{t('common.retryLoading')}</Button>
         </div>
       </div>
       <pre tabIndex={0} className="code-block-pre code-block-pre-flush selectable"><code>{code}</code></pre>

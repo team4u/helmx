@@ -41,7 +41,7 @@ function buildModelsPageItems({ providers, credentials, models, t }: OmniboxDoma
     ...merged.map((p) => omniboxPageItem({
       id: `provider:${p.id}`, surface: 'models', title: p.name || p.id, breadcrumb: [crumb],
       subtitle: p.description || p.baseUrl || p.id, icon: 'cpu',
-      statusBadge: p.configured ? { label: t('models.configured'), tone: 'ok' } : undefined,
+      statusBadge: p.configured ? { label: t('status.configured'), tone: 'ok' } : undefined,
       affinity: { entityId: p.id },
       search: {
         primary: [p.name, p.id], breadcrumb: [crumb, 'Models', 'Provider', '模型', '供应商'],

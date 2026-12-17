@@ -175,8 +175,8 @@ export function CommandPopover({
         ? [...slashItems]
         : [
             { id: '/new', label: '/new', hint: t('composer.command.newHint'), apply: '/new' },
-            { id: '/clear', label: '/clear', hint: t('composer.command.clearHint'), apply: '/clear' },
-            { id: '/compact', label: '/compact', hint: t('composer.command.compactHint'), apply: '/compact' },
+            { id: '/clear', label: '/clear', hint: t('conv.context.reset'), apply: '/clear' },
+            { id: '/compact', label: '/compact', hint: t('conv.context.compact'), apply: '/compact' },
           ],
     [slashItems, t],
   )
@@ -480,7 +480,7 @@ export function CompletionPopover({
             {onClearCategory !== undefined ? (
               <button type="button" className="composer-completion-back" aria-label={t('composer.completion.backToAllAria')} onMouseDown={(e) => e.preventDefault()} onClick={onClearCategory}>
                 <HelmxIcon name="chevron-left" size={12} />
-                <span>{t('composer.completion.backToAll')}</span>
+                <span>{t('common.all')}</span>
               </button>
             ) : null}
             <span className="composer-completion-locked-title">

@@ -15,7 +15,7 @@ export function DeleteImpactSummary({ mode, targetIds }: DeleteImpactSummaryProp
   const conversations = live?.conversations ?? []
   const impact = computeDeletionImpact(targetIds, conversations, live?.pendingAsks ?? [], store?.getConversationArtifactsMap())
   const targetConv = mode === 'single' && targetIds.length === 1 ? conversations.find((c) => c.id === targetIds[0]) : undefined
-  const targetTitle = targetConv ? targetConv.title.trim() || t('conv.pane.titleFallback', { id: targetConv.id }) : undefined
+  const targetTitle = targetConv ? targetConv.title.trim() || t('conv.labelWithId', { id: targetConv.id }) : undefined
   const rows: Array<{ key: string; icon: string; text: string; tone?: 'warn' | 'note'; tabular?: boolean }> = []
   if (targetConv && targetTitle) {
     rows.push({ key: 'target', icon: 'message-square', text: t('conv.pane.deleteImpactTarget', { id: targetConv.id, title: targetTitle }) })
@@ -44,7 +44,7 @@ export function DeleteImpactSummary({ mode, targetIds }: DeleteImpactSummaryProp
       icon: 'alert-circle',
       tone: 'warn',
       tabular: true,
-      text: t(mode === 'single' ? 'conv.pane.deleteImpactPendingAsks' : 'shell.batch.deleteImpactPendingAsks', { count: impact.pendingAskCount }),
+      text: t(mode === 'single' ? 'conv.pane.deleteImpactPendingAsks' : 'conv.pane.deleteImpactPendingAsks', { count: impact.pendingAskCount }),
     })
   }
   if (mode === 'single' && impact.knownArtifactCount > 0) {

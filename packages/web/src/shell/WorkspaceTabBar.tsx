@@ -198,7 +198,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
 
   const labels = useMemo<TabStripLabels>(
     () => ({
-      close: t('shell.tabs.close'),
+      close: t('common.close'),
       closeOthers: t('shell.tabs.closeOthers'),
       closeToRight: t('shell.tabs.closeToRight'),
       closeAll: t('shell.tabs.closeAll'),

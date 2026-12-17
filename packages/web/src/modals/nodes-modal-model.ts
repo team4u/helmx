@@ -172,7 +172,7 @@ export function buildNodeSelectOptions({
       value: node.id,
       label: nodeOptionLabel(node, t),
       icon: isLocal ? 'monitor' : 'network',
-      meta: isLocal ? undefined : node.online ? t('common.online') : t('common.offline'),
+      meta: isLocal ? undefined : node.online ? t('status.online') : t('status.offline'),
     })
   }
   if (ensureLocal && !seen.has('local')) {

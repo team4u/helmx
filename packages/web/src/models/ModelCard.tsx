@@ -28,7 +28,7 @@ export function ModelCard({ provider, selected = false, onSelect }: ModelCardPro
           {provider.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
         </>
       ) : undefined}
-      status={<StatusLight tone={provider.configured ? 'done' : 'pending'} label={t(provider.configured ? 'models.configured' : 'models.notConfigured')} />}
+      status={<StatusLight tone={provider.configured ? 'done' : 'pending'} label={t(provider.configured ? 'status.configured' : 'status.notConfigured')} />}
       subtitle={<span className="mono break-word">{provider.id}</span>}
       description={provider.description || t('models.cardFallbackDescription')}
       footer={<Badge tone="neutral" mono className="tabular-nums">{t('models.modelsAvailable', { count: provider.modelsCount })}</Badge>}

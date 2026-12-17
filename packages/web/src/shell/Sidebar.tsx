@@ -90,8 +90,8 @@ const CENTER_META = {
 
 const SPACE_META = {
   conversations: { icon: 'message-square', labelKey: 'shell.space.conversations', headerKey: 'shell.sidebar.spaceHeaderConversations' },
-  views: { icon: 'layout-grid', labelKey: 'shell.space.views', headerKey: 'shell.sidebar.viewsHeader' },
-  settings: { icon: 'settings', labelKey: 'shell.space.settings', headerKey: 'shell.sidebar.spaceHeaderSettings' },
+  views: { icon: 'layout-grid', labelKey: 'shell.space.views', headerKey: 'common.views' },
+  settings: { icon: 'settings', labelKey: 'shell.space.settings', headerKey: 'common.settings' },
 } as const
 
 const makeSidebarTargetRowHandlers = (open: (pinned: boolean) => void, onOpenSplit?: () => void) =>
