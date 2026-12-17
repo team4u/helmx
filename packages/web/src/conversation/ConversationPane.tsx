@@ -24,7 +24,7 @@ import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './pro
 import { openStandbyWithFocus } from './standby-focus.js'
 import type { EditRequestTarget } from './timeline-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
-import { resolveActiveWorkbenchTab, summarizeWorkbenchTone } from './workbench-model.js'
+import { resolveActiveWorkbenchTab } from './workbench-model.js'
 
 interface PanePrefill {
   text: string; entryId?: number; attachments?: ConversationAttachmentRef[]; tick: number
@@ -127,9 +127,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
     )
   })
 
-  // Panels report their own numbers inside the picker; the top bar entry only carries their tone.
   const workbenchTabs = useWorkbenchTabs(conversationId, conversation)
-  const workbenchTone = summarizeWorkbenchTone(workbenchTabs)
 
   if (detailError) return <ConversationPaneError conversationId={conversationId} detailError={detailError} onRetry={() => loadConversationDetail(conversationId, true)} />
   if (conversation === undefined) return <ConversationPaneLoading conversationId={conversationId} />
@@ -164,7 +162,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
           compactPending={actions.actionPending === 'compact' || isCompacting} actionPending={actions.actionPending}
           archived={isConversationArchived(conversation)} canManageArchive={isConversationArchivable(conversation)}
           outline={outline} timelineHasItems={outlineTimelineItems.length > 0}
-          workbench={{ tabs: workbenchTabs, tone: workbenchTone, active: !isSplit && rightOpen }}
+          workbench={{ tabs: workbenchTabs, active: !isSplit && rightOpen }}
           moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
           onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
           onOpenWorkbench={openWorkbench} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}

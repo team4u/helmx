@@ -10,15 +10,14 @@ import { conversationsApi } from '../../lib/api.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { isConversationDeletable } from '../../shell/sidebar-model.js'
 import { ConversationOutlinePopover } from '../ConversationOutlinePopover.js'
-import { describeWorkbenchPanels, type WorkbenchBadgeTone, type WorkbenchTab } from '../workbench-model.js'
+import { describeWorkbenchPanels, type WorkbenchTab } from '../workbench-model.js'
 import type { ConversationPaneActions as ConversationPaneActionsApi, ConversationPaneOutline } from './pane-hooks.js'
 
 export interface ConversationPaneActionsProps {
   conversation: ConversationSummary; isSplit?: boolean; isCompacting: boolean; compactPending: boolean
   actionPending: string | null; archived: boolean; canManageArchive: boolean
   outline: ConversationPaneOutline; showOutline?: boolean; timelineHasItems: boolean
-  /** `tone` is the aggregated status of panels that currently report a count; each panel keeps its own number in the picker. */
-  workbench: { tabs: ReadonlyArray<WorkbenchTab>; tone: WorkbenchBadgeTone; active: boolean }
+  workbench: { tabs: ReadonlyArray<WorkbenchTab>; active: boolean }
   moreOpen: boolean; onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']; onToggleArchive: () => void; onRename: () => void
   onOpenWorkbench: () => void; onPromoteToPrimary?: () => void
@@ -38,8 +37,6 @@ export function ConversationPaneActions({
   const suppressCloseFocusRef = useRef(false)
 
   const archivePending = actionPending === 'archive' || actionPending === 'restore-archive'
-  // The toggle is the single right-stage entry of a conversation (desktop restore, mobile workbench);
-  // it is a status dot rather than a sum across panels, and never infers an error.
   const showWorkbench = !isSplit
   const workbenchPanels = describeWorkbenchPanels(workbench.tabs)
   const workbenchLabel = workbenchPanels === '' ? t('conv.pane.workbench') : t('conv.pane.workbenchWithPanels', { panels: workbenchPanels })
@@ -61,7 +58,7 @@ export function ConversationPaneActions({
       {showWorkbench ? (
         <Button
           size="sm" variant={workbench.active ? 'primary' : 'secondary'} icon={<HelmxIcon name="panel-right" size={12} />}
-          className="conv-workbench-btn" data-badge-tone={workbench.tone === 'neutral' ? undefined : workbench.tone}
+          className="conv-workbench-btn"
           aria-label={workbenchLabel} title={workbenchTitle} aria-pressed={workbench.active} onClick={onOpenWorkbench}
         >
           <span className="pane-action-label">{t('conv.pane.workbench')}</span>

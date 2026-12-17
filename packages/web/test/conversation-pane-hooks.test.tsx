@@ -100,7 +100,7 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
             conversation={conv(1, '原标题')} isCompacting={false} compactPending={false} actionPending={null}
             archived={false} canManageArchive={false} timelineHasItems={false}
             outline={{ open: false, onOpenChange: noop, nodes: [], activeNodeKey: undefined, scrollRequest: null, onActiveAnchorChange: noop, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: noop, onSelectTarget: noop, close: noop }}
-            workbench={{ tabs: [], tone: 'neutral', active: false }}
+            workbench={{ tabs: [], active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={async () => {}}
             onToggleArchive={noop} onRename={() => setRenaming(true)}
             onOpenWorkbench={noop} onPromoteToPrimary={noop} onRequestReset={noop} onRequestDelete={noop}

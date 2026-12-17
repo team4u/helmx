@@ -614,9 +614,8 @@ describe('timeline-workbench-ux', () => {
       assert.ok(!docFetchUrls.some((url) => url.includes('/docs/hidden')))
 
       await ui.render(store, e(ConversationPane, { conversationId: 1 }))
-      // The entry never sums across panels: it carries the strongest tone as a dot and names each panel's own number.
       const workbench = buttonByText(ui.host, 'Workbench')
-      assert.equal(workbench.getAttribute('data-badge-tone'), 'warn')
+      assert.equal(workbench.getAttribute('data-badge-tone'), null)
       assert.doesNotMatch(workbench.textContent!, /\d/)
       assert.ok(workbench.querySelector('.badge') === null)
       assert.equal(workbench.getAttribute('aria-label'), 'Workbench: 动态队列 3')

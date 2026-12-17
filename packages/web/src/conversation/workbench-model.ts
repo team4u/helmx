@@ -80,21 +80,6 @@ export function buildWorkbenchTabs(input: {
   return tabs.sort((a, b) => a.order - b.order)
 }
 
-/**
- * Tone of the workbench entry: the strongest tone among panels that currently report a count
- * (`warn` over `accent`). Counts are never summed across panels and no tone is derived from the
- * conversation status, so a dot never claims an error the panels did not report.
- */
-export function summarizeWorkbenchTone(tabs: ReadonlyArray<WorkbenchTab>): WorkbenchBadgeTone {
-  let tone: WorkbenchBadgeTone = 'neutral'
-  for (const tab of tabs) {
-    if (tab.count <= 0) continue
-    if (tab.tone === 'warn') tone = 'warn'
-    else if (tab.tone === 'accent' && tone !== 'warn') tone = 'accent'
-  }
-  return tone
-}
-
 /** Each panel's own number, e.g. `Changes 4 · Tasks 2`; panels without a count are omitted. */
 export function describeWorkbenchPanels(tabs: ReadonlyArray<WorkbenchTab>, separator = ' · '): string {
   return tabs.filter((tab) => tab.count > 0).map((tab) => `${tab.label} ${tab.count}`).join(separator)
