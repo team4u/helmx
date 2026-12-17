@@ -66,6 +66,25 @@ export async function readLatestAssistantText(
   return undefined
 }
 
+/** During an active tool round, the latest assistant entry owns the tool slots. */
+export async function readToolRoundAssistant(
+  harness: Harness, conversationId: number, before: EntryRecord['id'], first?: number,
+): Promise<EntryRecord | undefined> {
+  const conversation = await getSdkConversation(harness, conversationId)
+  if (conversation === undefined) return undefined
+  const query = { order: 'descending' as const, maxEntryId: before, ...(first !== undefined ? { minEntryId: asEntryId(first) } : {}) }
+  let cursor: Cursor | undefined
+  do {
+    const page = await conversation.entries(query, 8, cursor, BACKGROUND_CONTEXT)
+    for (const entry of page.items) {
+      if (endsAssistantHistory(entry)) return undefined
+      if (entry.kind === 'pi.assistant') return entry
+    }
+    cursor = page.next
+  } while (cursor !== undefined)
+  return undefined
+}
+
 export function collectWindowWatermarks(entries: ReadonlyArray<EntryRecord>, initialWatermark: number, initialSeenEntryId: number) {
   let watermark = initialWatermark
   let usageWatermark = -1

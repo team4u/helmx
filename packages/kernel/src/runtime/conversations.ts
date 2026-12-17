@@ -21,10 +21,10 @@ import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conver
 import {
   collectWindowWatermarks, detectCompactionTransitions, endsAssistantHistory, extractHelmxInputMetas,
   isReportableRunFailure, lastErrorOf, latestVisibleEntryIdOf, loadRunInputEntriesFromSdk,
-  loadTurnInputsSince, readLatestAssistantText, statusNow, summaryKeyOf,
+  loadTurnInputsSince, readLatestAssistantText, readToolRoundAssistant, statusNow, summaryKeyOf,
 } from './conversation-tracker-helpers.js'
 import { emitDiagnostic, type KernelDiagnosticInput, type KernelDiagnosticSink } from './diagnostics.js'
-import { assistantTextOfEntry, toConversationEntry, type EntryRecordLike, type ObservedLiveGeneration } from './entries.js'
+import { assistantTextOfEntry, toConversationEntry, withLiveToolArguments, type EntryRecordLike, type ObservedLiveGeneration } from './entries.js'
 import { appendedSdkEntries, asConversationId, asEntryId, getSdkConversation, observeSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
 import { summaryOf, type ConvMeta, type HelmxStore } from './store.js'
 import {
@@ -282,7 +282,14 @@ export class ConversationTracker {
   private async adoptInitial(id: number, view: ConversationView, generation: symbol): Promise<void> {
     const mirror = this.mirrorOf(id)
     const live = view.docs['pi.live'] as LiveStateShape | undefined
-    mirror.live = live ?? {}
+    let liveWithInputs = live
+    if (live?.tools?.length) {
+      const assistant = view.entries.findLast((entry) => entry.kind === 'pi.assistant')
+        ?? (view.before !== undefined ? await readToolRoundAssistant(this.o.harness, id, view.before, live.run?.first) : undefined)
+      if (this.mirrors.get(id)?.observeGeneration !== generation) return
+      liveWithInputs = withLiveToolArguments(live, assistant)
+    }
+    mirror.live = liveWithInputs ?? {}
     if (!live?.run) {
       const meta = this.o.store.getConv(id)
       if (meta?.runStartedAt !== undefined) this.o.store.upsertConv({ ...meta, runStartedAt: undefined })
@@ -363,8 +370,9 @@ export class ConversationTracker {
 
   private adopt(id: number, view: ConversationView, appended: readonly EntryRecord[]): void {
     const mirror = this.mirrorOf(id)
-    const live = view.docs['pi.live'] as LiveStateShape | undefined
     const prev = mirror.live
+    const next = view.docs['pi.live'] as LiveStateShape | undefined
+    const live = withLiveToolArguments(next, appended.findLast((entry) => entry.kind === 'pi.assistant'), prev)
     mirror.live = live ?? {}
     noteCompactionFailure(this.liveHost, this.notifiedCompactionFailures, id, live)
     this.usage.noteBoundary(id, { ...view, entries: appended }, prev, live)

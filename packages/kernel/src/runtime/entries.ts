@@ -10,7 +10,7 @@ import {
   type ConversationLiveModelIdentity,
   type QueuedConversationInput,
 } from '@helmx/protocol'
-import { normalizeContextReferences, normalizeInputChannel } from './conversation-mirror.js'
+import { normalizeContextReferences, normalizeInputChannel, type LiveStateShape } from './conversation-mirror.js'
 
 export interface EntryRecordLike {
   readonly id: number | string
@@ -156,6 +156,36 @@ export function deriveQueuedInputs(inboxItems: ReadonlyArray<InboxItemLike> | un
     })
   }
   return out.sort((a, b) => (a.mode === 'steer' ? 0 : 1) - (b.mode === 'steer' ? 0 : 1))
+}
+
+/** pi.live carries model-issued tool IDs and status. Their arguments are committed with the assistant reply. */
+export function withLiveToolArguments(
+  live: LiveStateShape | undefined,
+  assistant: EntryRecordLike | undefined,
+  previous?: LiveStateShape,
+): LiveStateShape | undefined {
+  if (!live?.tools?.length) return live
+  const inputs = new Map<string, { name: string; arguments?: unknown }>()
+  if (assistant !== undefined) {
+    for (const message of assistant.model ?? []) {
+      if (!isPlainObject(message) || !Array.isArray(message['content'])) continue
+      for (const block of message['content']) {
+        if (!isPlainObject(block) || block['type'] !== 'toolCall' || typeof block['id'] !== 'string' || typeof block['name'] !== 'string') continue
+        inputs.set(block['id'], { name: block['name'], arguments: block['arguments'] })
+      }
+    }
+  } else if (previous?.run?.taskId === live.run?.taskId && previous?.run?.turns === live.run?.turns) {
+    for (const slot of previous?.tools ?? []) inputs.set(slot.callId, slot)
+  }
+  if (inputs.size === 0) return live
+  let changed = false
+  const tools = live.tools.map((slot) => {
+    const input = inputs.get(slot.callId)
+    if (slot.arguments !== undefined || input?.name !== slot.name || input.arguments === undefined) return slot
+    changed = true
+    return { ...slot, arguments: input.arguments }
+  })
+  return changed ? { ...live, tools } : live
 }
 
 export function deriveConversationLive(

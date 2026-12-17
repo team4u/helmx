@@ -36,11 +36,11 @@ const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js
 const { useTurnTouchedFiles } = await import('../src/conversation/turn-touched-files-context.js')
 const { bashBodyData, inputKvEntries } = await import('../src/conversation/tool-body-model.js')
 
-test('单行动态实时切换思考、工具、生成和审批，沿用正文的工具摘要', async () => {
+test('未打开会话时，单行动态仍实时显示思考、工具参数、回复和审批', async () => {
   const conversation = makeConversation({ id: 45, status: 'working', doing: 'thinking...' })
   const baseLive: ConversationLive = { conversationId: 45, text: '', tools: [], updatedAt: 100 }
   const read = { callId: 'c1', toolName: 'read', input: { path: '/repo/config.ts' }, status: 'running' as const }
-  const activityStore = makeTestStore({ conversations: [conversation], conversationDetails: { 45: { ...conversation, entries: [] } } })
+  const activityStore = makeTestStore({ conversations: [conversation] })
   const publish = async (live: ConversationLive) => {
     await act(async () => activityStore.updateLive((state) => ({ ...state, conversationLives: { 45: live } })))
   }
@@ -54,6 +54,10 @@ test('单行动态实时切换思考、工具、生成和审批，沿用正文�
     await publish({ ...baseLive, thinking: 'First pass\nCheck the config', tools: [read] })
     assert.equal(line().querySelector('.conv-activity-label')?.textContent, 'read')
     assert.equal(body(), '/repo/config.ts')
+    await publish({ ...baseLive, tools: [{ ...read, status: 'done' }, { callId: 'c2', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }] })
+    assert.equal(line().querySelector('.conv-activity-label')?.textContent, 'bash')
+    assert.equal(body(), 'pnpm typecheck')
+    assert.equal(activityStore.getConversationDetail(45), undefined)
     await publish({ ...baseLive, text: 'Config verified.', thinking: 'First pass', tools: [{ ...read, status: 'done' }], generation: { taskId: 1, attempt: 1, message: { content: [{ type: 'thinking', thinking: 'First pass' }, { type: 'text', text: 'Config verified.' }] } } })
     assert.equal(line().querySelector('[role=status]')?.textContent, 'Generating')
     assert.equal(body(), 'Config verified.')

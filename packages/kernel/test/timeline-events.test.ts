@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { GenerationTask, Harness, createRegistry, defineExtension, hook } from '@earendil-works/pi-durable'
 import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxSnapshot, HelmxTransientLiveFrame, TurnSettledPayload } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
@@ -302,6 +302,47 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     for (let i = 1; i < nums.length; i += 1) assert.ok(nums[i]! > nums[i - 1]!)
     const kinds = entries.map((e) => e.entry.kind)
     assert.ok(kinds.includes('helmx.input') && kinds.some((k) => k.startsWith('pi.')) && lives.length >= 1)
+  })
+
+  it('publishes tool arguments in the live frame and recovers them with a one-entry observer window', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-live-tool-arguments-' })
+    const release = deferred<void>()
+    const running = deferred<void>()
+    await kernel.plugins.register({
+      id: 'test:live-arguments', name: 'Live arguments',
+      definePlugin(ctx) {
+        ctx.tool({
+          name: 'hold_for_preview', description: 'Wait for the test to inspect the live frame',
+          inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+          execute: async () => { running.resolve(); await release.promise; return { output: 'ready' } },
+        })
+      },
+    })
+    const path = 'src/config.ts'
+    kernel.__faux.setResponses([
+      fauxAssistantMessage([fauxToolCall('hold_for_preview', { path })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('Done'),
+    ])
+    const snapshots: ConversationLive[] = []
+    t.onTestFinished(kernel.events.subscribeTransientLive(({ live }) => snapshots.push(live)))
+    const findTool = (live: ConversationLive | undefined) => live?.tools.find((tool) => tool.toolName === 'hold_for_preview' && tool.status === 'running')
+    try {
+      await kernel.conversations.submitInput(1, 'Inspect configuration')
+      await running.promise
+      await waitFor(() => snapshots.some(findTool))
+      const frameWithTool = snapshots.find(findTool)
+      assert.deepEqual(findTool(frameWithTool)?.input, { path })
+
+      const { harness, tracker } = kernel as unknown as { harness: Harness; tracker: ConversationTracker }
+      const conversation = (await harness.conversation(1 as never, BACKGROUND_CONTEXT))!
+      await conversation.submit({ type: 'write', entry: { kind: 'helmx.note', data: { text: 'Move the tool-calling entry outside the observer window' } } }, BACKGROUND_CONTEXT)
+      tracker.stopObserving(1)
+      await tracker.observe(1)
+      assert.deepEqual(findTool(kernel.events.currentSnapshot().conversationLives?.find((live) => live.conversationId === 1))?.input, { path })
+    } finally {
+      release.resolve()
+    }
+    await kernel.conversations.waitForIdle(1)
   })
 
   it('live throttling merges snapshots within window and stops emitting after terminal state', async (t) => {
