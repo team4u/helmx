@@ -74,7 +74,12 @@ let processRuns = 0
 export function tryReserveRun(): (() => void) | undefined {
   if (processRuns >= MAX_PROCESS_RUNS) return undefined
   processRuns++
-  return () => { processRuns-- }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    processRuns--
+  }
 }
 
 export function reserveRun(): () => void {

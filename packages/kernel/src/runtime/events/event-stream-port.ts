@@ -19,8 +19,8 @@ export interface EventStreamFrame {
 /**
  * Per-stream sink implemented by the transport. `send` returns `false` when the sink is closed or over its byte
  * budget (it closes itself); the hub then stops that subscription. `close` is idempotent and is invoked by the hub
- * when the stream must end (runtime shutdown, plugin/conversation teardown); a transport-initiated close calls back
- * into `EventStreamHandle.close()` so both sides tear down exactly once.
+ * when the stream must end (runtime shutdown, plugin/conversation teardown or a failed handshake). A
+ * transport-initiated close calls back into `EventStreamHandle.close()` so both sides tear down exactly once.
  */
 export interface EventStreamSink {
   send(frame: EventStreamFrame): boolean
