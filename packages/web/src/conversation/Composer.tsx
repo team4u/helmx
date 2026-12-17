@@ -68,6 +68,7 @@ import {
 } from './conversation-stores.js'
 import { useConversationDirtySink } from './conversation-window-model.js'
 import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } from './keybindings-model.js'
+import { isConversationTailTrimmed } from './entry-window-model.js'
 import type { PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { lastEditableHumanInput } from './timeline-model.js'
 import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
@@ -118,7 +119,9 @@ export const Composer = memo(function Composer({
   const compacting = conversation.contextUsage?.compacting === true
   const working = conversation.status === 'working' || conversation.status === 'blocked' || compacting
   const hideKeyboardHints = useHideKeyboardHints()
-  const detailEntries = detail?.nextCursor && !detail.entries.some((entry) => entry.kind === 'pi.reset') ? undefined : detail?.entries
+  // Env configuration and "edit last input" need the live end; a trimmed window (either side) cannot answer for it.
+  const tailTrimmed = isConversationTailTrimmed(detail)
+  const detailEntries = tailTrimmed ? undefined : detail?.nextCursor && !detail.entries.some((entry) => entry.kind === 'pi.reset') ? undefined : detail?.entries
   const envConfigurable = canConfigureSessionEnv(detailEntries, conversation.status)
   const slashPluginCommands = useMemo(() => pluginSlashCommandsFor(groupedUi.commands, conversation), [groupedUi.commands, conversation])
 
@@ -283,7 +286,7 @@ export const Composer = memo(function Composer({
       if (isPlainArrowUpEvent(e) && !isImeComposing(e) && sendState.editingEntryId === null && canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)) {
         const queued = latestRecallableQueuedInput(externalStore?.getConversationLive(conversation.id)?.queuedInputs)
         if (queued !== undefined) { e.preventDefault(); void sendState.withdrawQueuedInput(queued); return }
-        const target = lastEditableHumanInput(detail?.entries ?? [])
+        const target = lastEditableHumanInput(tailTrimmed ? [] : detail?.entries ?? [])
         if (target !== undefined) { e.preventDefault(); sendState.applyHistoryEdit(target) }
       }
     },

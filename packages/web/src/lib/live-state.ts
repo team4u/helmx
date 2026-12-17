@@ -16,15 +16,29 @@ import {
   type PluginSummary,
   type PluginUiContribution,
 } from '@helmx/protocol/browser'
+import {
+  fitEntryWindow,
+  fitLiveEntryWindow,
+  isTurnBoundaryKind,
+  PENDING_ENTRIES_LIMIT,
+  readEntryWindow,
+  recordPageAnchor,
+  resolveHeadCursor,
+  withEntryWindow,
+  type EntryWindowAnchor,
+  type EntryWindowState,
+} from '../conversation/entry-window-model.js'
 import { isStructurallyEqual } from './structural-equal.js'
 
-export { isPluginSummaryActive, type PluginActivityLike }
+export { isPluginSummaryActive, isTurnBoundaryKind, type PluginActivityLike }
 
 export interface LiveState {
   seq: number
   conversations: ConversationSummary[]
   conversationDetails: Record<number, ConversationDetail>
   pendingEntries: Record<number, ConversationEntry[]>
+  /** Conversations whose buffered live entries hit `PENDING_ENTRIES_LIMIT` while loading. */
+  pendingEntryOverflow: ReadonlySet<number>
   conversationLives: Record<number, ConversationLive>
   pendingAsks: AskSpec[]
   plugins: PluginSummary[]
@@ -34,8 +48,10 @@ export interface LiveState {
   nodesLoaded: boolean
 }
 
+const EMPTY_PENDING_OVERFLOW: ReadonlySet<number> = new Set()
+
 export const emptyLiveState = (): LiveState => ({
-  seq: -1, conversations: [], conversationDetails: {}, pendingEntries: {}, conversationLives: {},
+  seq: -1, conversations: [], conversationDetails: {}, pendingEntries: {}, pendingEntryOverflow: EMPTY_PENDING_OVERFLOW, conversationLives: {},
   pendingAsks: [], plugins: [], uiContributions: [], pluginDocs: {}, nodes: [], nodesLoaded: false,
 })
 
@@ -232,23 +248,57 @@ export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): Liv
 
 export const entryMatchesReference = (entry: ConversationEntry, reference: string): boolean => entry.id === reference
 
-export function mergeConversationDetail(state: LiveState, detail: ConversationDetail, olderPage = false): LiveState {
+export interface MergeConversationDetailOptions {
+  /** The page was fetched with the current head cursor and is older than the window. */
+  readonly olderPage?: boolean
+  /** Cursor the page was fetched with (recorded so head trims keep `nextCursor` exact). */
+  readonly cursor?: string
+}
+
+const compareEntries = (a: ConversationEntry, b: ConversationEntry): number => {
+  const l = Number(a.id), r = Number(b.id)
+  return Number.isSafeInteger(l) && Number.isSafeInteger(r) ? l - r : (a.createdAt ?? 0) - (b.createdAt ?? 0)
+}
+
+const sortEntries = (entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] => [...entries].sort(compareEntries)
+
+const omitPendingOverflow = (overflow: ReadonlySet<number>, id: number): ReadonlySet<number> => {
+  if (!overflow.has(id)) return overflow
+  const next = new Set(overflow)
+  next.delete(id)
+  return next
+}
+
+export function mergeConversationDetail(state: LiveState, detail: ConversationDetail, opts: MergeConversationDetailOptions = {}): LiveState {
+  const olderPage = opts.olderPage === true
   const current = state.conversationDetails[detail.id]
   const pending = state.pendingEntries[detail.id] ?? []
+  const pendingOverflow = state.pendingEntryOverflow.has(detail.id)
+  const prevWindow = readEntryWindow(current)
   const detailIds = new Set(detail.entries.map((e) => e.id))
   const preserveWindow = olderPage || (current !== undefined && current.entries.some((e) => detailIds.has(e.id)) && detail.nextCursor !== undefined)
+  const pageEntries = new Map<string, ConversationEntry>()
+  for (const e of [...detail.entries, ...pending]) pageEntries.set(e.id, e)
   const entries = new Map<string, ConversationEntry>()
-  for (const e of preserveWindow ? [...detail.entries, ...(current?.entries ?? []), ...pending] : [...detail.entries, ...pending]) entries.set(e.id, e)
-  const sorted = [...entries.values()].sort((a, b) => {
-    const l = Number(a.id), r = Number(b.id)
-    return Number.isSafeInteger(l) && Number.isSafeInteger(r) ? l - r : (a.createdAt ?? 0) - (b.createdAt ?? 0)
-  })
+  for (const e of preserveWindow ? [...detail.entries, ...(current?.entries ?? []), ...pending] : pageEntries.values()) entries.set(e.id, e)
+  const sorted = sortEntries([...entries.values()])
   let nextEntries = sorted
   if (current) {
     const byId = new Map(current.entries.map((e) => [e.id, e]))
     const stabilized = sorted.map((e) => { const ex = byId.get(e.id); return ex && isStructurallyEqual(ex, e) ? ex : e })
     nextEntries = stabilized.length === current.entries.length && stabilized.every((e, i) => e === current.entries[i]) ? current.entries : stabilized
   }
+  // Window bookkeeping: remember the fetched page, then enforce the entry/byte budget.
+  const pageAnchor: EntryWindowAnchor | undefined = detail.entries.length > 0
+    ? { first: detail.entries[0]!.id, before: olderPage ? opts.cursor : undefined, after: detail.nextCursor }
+    : undefined
+  const anchors = pageAnchor !== undefined ? recordPageAnchor(preserveWindow ? prevWindow.anchors : [], pageAnchor) : preserveWindow ? prevWindow.anchors : []
+  const fit = fitEntryWindow({
+    entries: nextEntries, pageEntries: sortEntries([...pageEntries.values()]), anchors, pageAnchor, pageCursor: detail.nextCursor, olderPage,
+    newerTrimmed: preserveWindow && prevWindow.newerTrimmed, pendingOverflow,
+    headFallbackCursor: !olderPage && preserveWindow && current !== undefined ? current.nextCursor : detail.nextCursor,
+  })
+  nextEntries = fit.entries as ConversationEntry[]
   const summary = state.conversations.find((c) => c.id === detail.id)
   const usage = summary?.contextUsage ?? detail.contextUsage
   const conversations = summary && usage !== undefined && summary.contextUsage === undefined
@@ -260,14 +310,17 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
     lastEntryId: olderPage && current ? current.lastEntryId : detail.lastEntryId,
     ...(usage !== undefined ? { contextUsage: usage } : {}),
     entries: nextEntries,
-    nextCursor: olderPage || !preserveWindow ? detail.nextCursor : current!.nextCursor,
+    nextCursor: fit.nextCursor,
   }, summary ?? detail)
-  const nextDetail = current && nextEntries === current.entries && isStructurallyEqual(current, candidate) ? current : candidate
+  const windowState: EntryWindowState = { anchors: fit.anchors, bytes: fit.bytes, newerTrimmed: fit.newerTrimmed, overflow: fit.overflow }
+  const withWindow = withEntryWindow(candidate, windowState)
+  const nextDetail = current && nextEntries === current.entries && isStructurallyEqual(current, withWindow) ? current : withWindow
   const hadPending = Object.hasOwn(state.pendingEntries, String(detail.id))
-  if (conversations === state.conversations && !hadPending && nextDetail === current) return state
+  if (conversations === state.conversations && !hadPending && !pendingOverflow && nextDetail === current) return state
   return {
     ...state, conversations,
     pendingEntries: hadPending ? omit(state.pendingEntries, String(detail.id)) : state.pendingEntries,
+    pendingEntryOverflow: omitPendingOverflow(state.pendingEntryOverflow, detail.id),
     conversationDetails: nextDetail === current ? state.conversationDetails : { ...state.conversationDetails, [detail.id]: nextDetail },
   }
 }
@@ -281,24 +334,49 @@ function upsertEntryStable(entries: ConversationEntry[], entry: ConversationEntr
   return next
 }
 
+function withLiveWindow(detail: ConversationDetail, entries: ReadonlyArray<ConversationEntry>, prev: EntryWindowState): ConversationDetail {
+  const fit = fitLiveEntryWindow(entries, prev.anchors)
+  const next: ConversationDetail = { ...detail, entries: fit.entries as ConversationEntry[], nextCursor: resolveHeadCursor(fit.anchors, fit.entries, detail.nextCursor) }
+  return withEntryWindow(next, { anchors: fit.anchors, bytes: fit.bytes, newerTrimmed: prev.newerTrimmed, overflow: fit.overflow })
+}
+
+/**
+ * Live entry append / in-place update. Once deep paging trimmed the live end (`newerTrimmed`)
+ * only in-place updates land: newer entries belong to the unloaded side and come back through
+ * a latest-page reload. Growth beyond the budget trims the head; an un-trimmable head flags
+ * `overflow` so the store re-fetches the latest page.
+ */
 export function applyConversationEntry(state: LiveState, conversationId: number, entry: ConversationEntry, opts?: { bufferIfMissing?: boolean }): LiveState {
   const detail = state.conversationDetails[conversationId]
   if (detail) {
-    const entries = upsertEntryStable(detail.entries, entry)
-    return entries === detail.entries ? state : { ...state, conversationDetails: { ...state.conversationDetails, [conversationId]: { ...detail, entries } } }
+    const window = readEntryWindow(detail)
+    const idx = detail.entries.findIndex((i) => i.id === entry.id)
+    const known = idx >= 0
+    if (!known && window.newerTrimmed) return state
+    if (known && detail.entries[idx] === entry) return state
+    const next = withLiveWindow(detail, known ? detail.entries.map((e, i) => (i === idx ? entry : e)) : [...detail.entries, entry], window)
+    return { ...state, conversationDetails: { ...state.conversationDetails, [conversationId]: next } }
   }
   if (opts?.bufferIfMissing !== true) return state
   const existing = state.pendingEntries[conversationId]
+  if (existing !== undefined && existing.length >= PENDING_ENTRIES_LIMIT && !existing.some((e) => e.id === entry.id)) {
+    // Keep the buffer bounded while the detail request hangs; the merge then marks the live end as unloaded.
+    return state.pendingEntryOverflow.has(conversationId) ? state : { ...state, pendingEntryOverflow: new Set(state.pendingEntryOverflow).add(conversationId) }
+  }
   const pending = existing ? upsertEntryStable(existing, entry) : [entry]
   return pending === existing ? state : { ...state, pendingEntries: { ...state.pendingEntries, [conversationId]: pending } }
 }
 
-export const clearPendingEntries = (state: LiveState, id: number): LiveState =>
-  Object.hasOwn(state.pendingEntries, id) ? { ...state, pendingEntries: omit(state.pendingEntries, String(id)) } : state
+export const clearPendingEntries = (state: LiveState, id: number): LiveState => {
+  const hadPending = Object.hasOwn(state.pendingEntries, id)
+  const hadOverflow = state.pendingEntryOverflow.has(id)
+  if (!hadPending && !hadOverflow) return state
+  return { ...state, ...(hadPending ? { pendingEntries: omit(state.pendingEntries, String(id)) } : {}), ...(hadOverflow ? { pendingEntryOverflow: omitPendingOverflow(state.pendingEntryOverflow, id) } : {}) }
+}
 
 export function evictConversationDetails(state: LiveState, conversationIds: Iterable<number>): LiveState {
   const drop = new Set<number>()
-  for (const id of conversationIds) if (Object.hasOwn(state.conversationDetails, id) || Object.hasOwn(state.pendingEntries, id)) drop.add(id)
+  for (const id of conversationIds) if (Object.hasOwn(state.conversationDetails, id) || Object.hasOwn(state.pendingEntries, id) || state.pendingEntryOverflow.has(id)) drop.add(id)
   if (drop.size === 0) return state
   const filterNum = <T>(src: Record<number, T>): { next: Record<number, T>; changed: boolean } => {
     const next: Record<number, T> = {}
@@ -308,7 +386,13 @@ export function evictConversationDetails(state: LiveState, conversationIds: Iter
   }
   const d = filterNum(state.conversationDetails)
   const p = filterNum(state.pendingEntries)
-  return { ...state, ...(d.changed ? { conversationDetails: d.next } : {}), ...(p.changed ? { pendingEntries: p.next } : {}) }
+  const overflow = [...drop].reduce((set, id) => omitPendingOverflow(set, id), state.pendingEntryOverflow)
+  return {
+    ...state,
+    ...(d.changed ? { conversationDetails: d.next } : {}),
+    ...(p.changed ? { pendingEntries: p.next } : {}),
+    ...(overflow !== state.pendingEntryOverflow ? { pendingEntryOverflow: overflow } : {}),
+  }
 }
 
 export function applyTransientLiveFrame(state: LiveState, frame: HelmxTransientLiveFrame): LiveState {
@@ -374,6 +458,7 @@ export function applyEventFrame(state: LiveState, frame: HelmxEventFrame, opts?:
         next.conversations = state.conversations.filter((c) => c.id !== id)
         next.conversationDetails = omit(state.conversationDetails, String(id))
         next.pendingEntries = omit(state.pendingEntries, String(id))
+        next.pendingEntryOverflow = omitPendingOverflow(state.pendingEntryOverflow, id)
         next.conversationLives = omit(state.conversationLives, String(id))
         next.pendingAsks = state.pendingAsks.filter((a) => a.conversationId !== id)
       }

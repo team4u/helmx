@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { isPluginSummaryActive as protocolIsPluginSummaryActive } from '@helmx/protocol/browser'
-import type { ConversationDetail, ConversationLive, ConversationSummary, HelmxSnapshot, NodeInfo } from '@helmx/protocol'
+import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary, HelmxSnapshot, NodeInfo } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import {
   applyConversationEntry,
@@ -23,6 +23,7 @@ import {
   sseClientTimings,
   SseParser,
 } from '../src/lib/live-state.js'
+import { ENTRY_WINDOW_MAX_BYTES, ENTRY_WINDOW_MAX_ENTRIES, ENTRY_WINDOW_TRIM_RATIO, PENDING_ENTRIES_LIMIT, readEntryWindow } from '../src/conversation/entry-window-model.js'
 import { assetsApi, conversationsApi, coreRpc, getAuthTokenEpoch, normalizeModelCatalogInfo, setStoredToken } from '../src/lib/api.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation } from './helpers/fixtures.js'
@@ -119,7 +120,7 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
   state = applyEventFrame(state, { seq: 12, event: { type: 'conversation.upsert', conversation: { ...conv, title: '新标题' } } })
   state = mergeConversationDetail(state, d1)
   assert.deepEqual([state.conversationDetails[1]?.entries.map((e) => e.id), state.conversationDetails[1]?.title], [['2', '3'], '新标题'])
-  state = mergeConversationDetail(state, { ...conv, entries: [{ id: '1', kind: 'helmx.input' }] }, true)
+  state = mergeConversationDetail(state, { ...conv, entries: [{ id: '1', kind: 'helmx.input' }] }, { olderPage: true })
   assert.deepEqual([state.conversationDetails[1]?.entries.map((e) => e.id), state.conversationDetails[1]?.nextCursor], [['1', '2', '3'], undefined])
 
   // Pending entries buffered only when in-flight
@@ -155,7 +156,7 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
   assert.deepEqual(stReplace.conversationDetails[1]!.entries.map((e) => e.id), ['1', '2', '3'])
   assert.ok(stReplace.conversationDetails[1]!.entries[1] === full && stReplace.conversationDetails[1]!.nextCursor === 'cursor-1' && applyConversationEntry(stReplace, 1, full) === stReplace)
 
-  const pageMerged = mergeConversationDetail(stReplace, { ...conv, entries: [trunc], nextCursor: 'cur2' }, true)
+  const pageMerged = mergeConversationDetail(stReplace, { ...conv, entries: [trunc], nextCursor: 'cur2' }, { olderPage: true })
   assert.ok(pageMerged.conversationDetails[1]!.entries.find((e) => e.id === '2') === full)
 
   const stEmpty = emptyLiveState()
@@ -222,6 +223,82 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
     const resnap = applySnapshot(sn, { ...snapshot, conversations: [{ ...conv, model: 'faux/base', thinkingLevel: 'low' }] })
     assert.equal(field in (resnap.conversationDetails[1] ?? {}), false)
   }
+})
+
+test('会话条目窗口：实时增长按回合裁头且游标精确、不可裁头的最新页溢出后重定基、深翻页裁尾标记未加载', () => {
+  const win = (st: ReturnType<typeof emptyLiveState>) => readEntryWindow(st.conversationDetails[1])
+  const turns = (from: number, count: number): ConversationEntry[] => {
+    const out: ConversationEntry[] = []
+    for (let t = 0; t < count; t += 1) {
+      const u = from + t * 2
+      out.push({ id: String(u), kind: 'helmx.input', data: { text: `q${u}`, origin: 'human' } })
+      out.push({ id: String(u + 1), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `a${u + 1}` }] }] })
+    }
+    return out
+  }
+  const live = (st: ReturnType<typeof emptyLiveState>, id: number) =>
+    applyEventFrame(st, { seq: st.seq + 1, event: { type: 'conversation.entry', conversationId: 1, entry: { id: String(id), kind: 'pi.assistant' } } })
+  const detail = (st: ReturnType<typeof emptyLiveState>) => st.conversationDetails[1]!
+
+  // Latest-page head cannot be trimmed: growth keeps appending behind `overflow` until a latest-page merge rebases.
+  let st = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: turns(1, 10), nextCursor: 'c1' })
+  assert.deepEqual([detail(st).entries.length, win(st).anchors, detail(st).nextCursor, win(st).bytes > 0], [20, [{ first: '1', before: undefined, after: 'c1' }], 'c1', true])
+  for (let id = 21; id < 21 + ENTRY_WINDOW_MAX_ENTRIES; id += 1) st = live(st, id)
+  assert.deepEqual([detail(st).entries.length, detail(st).entries[0]!.id, win(st).overflow, detail(st).nextCursor], [20 + ENTRY_WINDOW_MAX_ENTRIES, '1', true, 'c1'])
+  const latestPage = turns(21 + ENTRY_WINDOW_MAX_ENTRIES - 20, 10)
+  st = mergeConversationDetail(st, { ...conv, entries: latestPage, nextCursor: 'c9' })
+  assert.deepEqual([detail(st).entries, detail(st).nextCursor, win(st)], [latestPage, 'c9', { anchors: [{ first: latestPage[0]!.id, before: undefined, after: 'c9' }], bytes: win(st).bytes, newerTrimmed: false, overflow: false }])
+
+  // Deep paging records the cursor each page was fetched with; live growth then trims into that page and rewinds `nextCursor` exactly.
+  let pg = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: turns(5001, 10), nextCursor: 'c1' })
+  pg = mergeConversationDetail(pg, { ...conv, entries: turns(1001, 700), nextCursor: 'c2' }, { olderPage: true, cursor: 'c1' })
+  assert.deepEqual([detail(pg).entries.length, detail(pg).entries[0]!.id, detail(pg).nextCursor, win(pg).anchors.map((a) => a.first), win(pg).newerTrimmed], [1420, '1001', 'c2', ['1001', '5001'], false])
+  let grown = pg
+  for (let id = 6001; id <= 6081; id += 1) grown = live(grown, id)
+  assert.deepEqual([detail(grown).entries[0]!.id, detail(grown).entries.length, detail(grown).nextCursor, win(grown).anchors.map((a) => a.first), win(grown).overflow], ['1377', 1125, 'c1', ['1001', '5001'], false])
+  const restored = mergeConversationDetail(grown, { ...conv, entries: turns(1001, 700), nextCursor: 'c2' }, { olderPage: true, cursor: 'c1' })
+  const rd = detail(restored)
+  assert.deepEqual([rd.entries[0]!.id, rd.nextCursor, win(restored).newerTrimmed, win(restored).overflow, rd.entries.at(-1)!.kind, rd.entries.length], ['1001', 'c2', true, false, 'pi.assistant', 1124])
+  assert.ok(rd.entries.length <= ENTRY_WINDOW_MAX_ENTRIES * ENTRY_WINDOW_TRIM_RATIO)
+
+  // An older page without visible entries still advances the cursor instead of stalling on the same request.
+  const skipped = mergeConversationDetail(pg, { ...conv, entries: [], nextCursor: 'c-empty' }, { olderPage: true, cursor: 'c1' })
+  assert.deepEqual([detail(skipped).entries, detail(skipped).nextCursor, win(skipped).anchors.map((a) => a.first)], [detail(pg).entries, 'c-empty', ['1001', '5001']])
+
+  // Trimmed live end: new live entries are dropped, in-place updates still land, and "Jump to latest" merges or replaces.
+  assert.ok(detail(live(restored, 99999)).entries === rd.entries && win(live(restored, 99999)).newerTrimmed === true)
+  const edited = { ...rd.entries[0]!, data: { text: 'edited', origin: 'human' } }
+  const updated = applyConversationEntry(restored, 1, edited)
+  assert.ok(detail(updated).entries[0] === edited && win(updated).newerTrimmed === true && detail(updated).nextCursor === 'c2')
+  const tailId = Number(rd.entries.at(-1)!.id)
+  const bridged = mergeConversationDetail(restored, { ...conv, entries: turns(tailId - 9, 10), nextCursor: 'c0' })
+  assert.deepEqual([detail(bridged).entries[0]!.id, detail(bridged).entries.at(-1)!.id, detail(bridged).nextCursor, win(bridged).newerTrimmed], ['1001', String(tailId + 10), 'c2', false])
+  const jumped = mergeConversationDetail(restored, { ...conv, entries: turns(5001, 10), nextCursor: 'c1' })
+  assert.deepEqual([detail(jumped).entries.map((e) => e.id), detail(jumped).nextCursor, win(jumped).newerTrimmed, win(jumped).anchors.length], [turns(5001, 10).map((e) => e.id), 'c1', false, 1])
+
+  // Byte budget: a few huge entries overflow without anchors and the latest page alone is the floor (never re-flags overflow).
+  const huge = (id: string): ConversationEntry => ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', content: [{ type: 'text', text: 'x'.repeat(3 * 1024 * 1024) }] }] })
+  let big = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: [huge('1'), huge('2')] })
+  assert.ok(win(big).overflow === false && win(big).bytes > ENTRY_WINDOW_MAX_BYTES)
+  big = applyConversationEntry(big, 1, huge('3'))
+  assert.deepEqual([win(big).overflow, detail(big).entries.length], [true, 3])
+  const floor = mergeConversationDetail(big, { ...conv, entries: [huge('1'), huge('2')], nextCursor: undefined })
+  assert.deepEqual([detail(floor).entries.length, win(floor).overflow, win(floor).newerTrimmed], [2, false, false])
+
+  // Pending buffer stays bounded while the detail request hangs; the merge then marks the live end as unloaded.
+  let pend: ReturnType<typeof emptyLiveState> = { ...emptyLiveState(), seq: 0 }
+  for (let id = 1; id <= PENDING_ENTRIES_LIMIT + 5; id += 1) pend = applyConversationEntry(pend, 7, { id: String(id), kind: 'pi.assistant' }, { bufferIfMissing: true })
+  assert.deepEqual([pend.pendingEntries[7]!.length, pend.pendingEntryOverflow.has(7)], [PENDING_ENTRIES_LIMIT, true])
+  const mergedPending = mergeConversationDetail(pend, { ...conv, id: 7, entries: [] })
+  assert.deepEqual([mergedPending.conversationDetails[7]!.entries.length, readEntryWindow(mergedPending.conversationDetails[7]).newerTrimmed, mergedPending.pendingEntryOverflow.has(7)], [PENDING_ENTRIES_LIMIT, true, false])
+  assert.ok(applyConversationEntry(mergedPending, 7, { id: '99999', kind: 'pi.assistant' }) === mergedPending)
+  pend = applyConversationEntry(pend, 8, { id: '1', kind: 'pi.assistant' }, { bufferIfMissing: true })
+  const cleared = clearPendingEntries(pend, 7)
+  assert.deepEqual([cleared.pendingEntries[7], cleared.pendingEntryOverflow.has(7), cleared.pendingEntries[8]!.length], [undefined, false, 1])
+  const evictedPending = evictConversationDetails(pend, [7])
+  assert.deepEqual([evictedPending.pendingEntries[7], evictedPending.pendingEntryOverflow.has(7)], [undefined, false])
+  const deletedPending = applyEventFrame({ ...pend, seq: 0 }, { seq: 1, event: { type: 'conversation.deleted', conversationId: 7 } })
+  assert.deepEqual([deletedPending.pendingEntries[7], deletedPending.pendingEntryOverflow.has(7)], [undefined, false])
 })
 
 test('conversationLives：快照重建、resumed 对账、终态交接与 applyTransientLiveDeltaFrame 增量合并', () => {
