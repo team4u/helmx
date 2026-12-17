@@ -9,6 +9,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { CompactionTask, defineExtension, hook } from '@earendil-works/pi-durable'
 import type { HelmxEventFrame } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
+import { MAX_QUEUED_INPUTS } from '../src/runtime/conversation-service/input-rewind.js'
 import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { assertRejectsCode, deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { extractContentText, findLive } from './helpers/conv-fixture.js'
@@ -97,6 +98,20 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     assert.ok(cIdx >= 0 && sIdx > cIdx && fIdx > cIdx && hasReply(final.entries, 'reply based on compacted summary'))
     const joined = seenPrompts[0]!.join('\n')
     assert.ok(seenPrompts.length === 1 && joined.includes('compacted summary of prior history') && !joined.includes('round-1-unique-marker'))
+  })
+
+  it('uses the same input budget for compaction-only admission', async (t) => {
+    const k = await openCompact(t)
+    await seedLargeContext(k, k.__faux)
+    await startGatedCompaction(k, k.__faux, t, () => fauxAssistantMessage('must not finish'))
+    const results = await Promise.allSettled(Array.from({ length: MAX_QUEUED_INPUTS + 1 }, (_, i) =>
+      k.conversations.submitInput(1, `compaction input ${i}`, { whenBusy: i % 2 === 0 ? 'steer' : 'followUp' }),
+    ))
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, MAX_QUEUED_INPUTS)
+    const rejected = results.find((r) => r.status === 'rejected')
+    assert.ok(rejected?.reason.code === 'conversation_queue_full')
+    await waitQueued(k, MAX_QUEUED_INPUTS)
+    await k.conversations.abortConversation(1)
   })
 
   it('withdrawQueuedInput withdraws during compaction; abortConversation keeps queued input dormant until withdrawn', async (t) => {

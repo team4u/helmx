@@ -36,7 +36,7 @@ const makeConv = (id: number, title: string, status: ConversationSummary['status
 
 const makeSnapshot = (): HelmxSnapshot => makeBaseSnapshot({
   bootId: 'boot-rerender-test',
-  conversations: [makeConv(1, 'Streaming Conv', 'working'), makeConv(2, 'Inactive Split Conv', 'idle')],
+  conversations: [{ ...makeConv(1, 'Streaming Conv', 'working'), runStartedAt: Date.now() - 10_000 }, makeConv(2, 'Inactive Split Conv', 'idle')],
   plugins: [makePlugin({ id: 'builtin:mentions', name: 'Role Mentions' }), makePlugin({ id: 'test:plugin', name: 'Test Plugin' })],
   nodes: [{ id: 'local', kind: 'local', online: true, hostname: 'local', connectedAt: 100, lastSeenAt: 100 }],
 })
@@ -50,7 +50,7 @@ const mountedCleanups: Array<() => Promise<void> | void> = []
 describe('helmx-store-rerender-isolation', () => {
   afterEach(async () => { while (mountedCleanups.length > 0) await mountedCleanups.pop()?.() })
 
-  test('conversation.live 流式增量只重渲染订阅对应会话的子树，不级联重渲染静态面板、Sidebar 与其他分屏会话', async () => {
+  test('conversation.live 只更新同一会话的时间线，侧栏、静态面板与其他分屏不重渲染', async () => {
     window.history.replaceState(null, '', '#/c/1')
     let sseStream: ControlledEventStream | undefined
     let resolvedEventsCount = 0
@@ -125,6 +125,11 @@ describe('helmx-store-rerender-isolation', () => {
       async ({ host }) => {
         await waitForCondition(() => resolvedEventsCount > 0 && sseStream !== undefined && conv1DetailLoaded && conv2Ready)
         await act(async () => { await new Promise((r) => setTimeout(r, 40)) })
+
+        const sidebarTimer = host.querySelector('.helmx-working-set-row-meta-trailing .sidebar-overview-meta-time')
+        assert.ok(sidebarTimer && host.querySelector('.sidebar-overview-meta-summary') === null)
+        await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: '', thinking: 'Review the change', tools: [], updatedAt: 990 })) })
+        await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: '', tools: [{ callId: 'check', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }], updatedAt: 991 })) })
 
         resetCounts()
         for (let i = 1; i <= 10; i++) {

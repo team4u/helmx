@@ -389,7 +389,7 @@ function buildBackgroundSubagentOutcome(
     exec ??
     (() => {
       const loaded = workflows.loadRunHeaderAndDetail(runId)
-      return loaded.header.kind === 'subagent' ? loaded.header.execution : undefined
+      return loaded.header.kind === 'subagent' ? (loaded.detail.subagentMeta?.execution ?? loaded.header.execution) : undefined
     })()
   const payload = compactObj({
     ok: true as const,

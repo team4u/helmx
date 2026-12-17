@@ -1,6 +1,5 @@
 /**
  * builtin:swarm crash-recovery & boot-reconciliation helpers:
- * - WAL tail inspection/rollback against meta.headSeq;
  * - authoritative inflight submission classification (pi_submissions);
  * - settled member timeline outcome classification;
  * - orphan conversation tag & worktree hold cleanup on boot.
@@ -12,56 +11,10 @@ import { lastAssistantText, truncate } from '../entry-text.js'
 import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG,
-  assertBoardPost, setConversationTags, swarmError,
-  type BoardPost, type CollabGroupRecord, type GroupMemberState,
+  setConversationTags,
+  type CollabGroupRecord, type GroupMemberState,
 } from './contracts.js'
 import { WORKTREE_PLUGIN_ID, cleanupManagedWorktree, isUsageUnverifiableWorktreeError, releaseWorktreeHoldById } from './worktree-bridge.js'
-
-export interface WalInspectionResult { posts: BoardPost[]; trimmed: boolean; trimReason?: string }
-
-export function inspectBoardWalLines(rawBoard: string, groupId: string, headSeq: number): WalInspectionResult {
-  const corrupt = (detail: string, extra?: Record<string, unknown>): HelmxError =>
-    swarmError('swarm_doc_corrupt', `协作组 '${groupId}' ${detail}`, 500, { groupId, ...extra })
-
-  if (rawBoard === '') {
-    if (headSeq !== 0) throw corrupt(`board.jsonl 为空但 meta.headSeq=${headSeq}`, { postsCount: 0, headSeq })
-    return { posts: [], trimmed: false }
-  }
-  const rawLines = rawBoard.split('\n')
-  if (rawBoard.endsWith('\n')) rawLines.pop()
-  if (rawLines.length < headSeq) throw corrupt(`board.jsonl 条数(${rawLines.length})少于 meta.headSeq(${headSeq})`, { postsCount: rawLines.length, headSeq })
-
-  const posts: BoardPost[] = []
-  for (let i = 0; i < headSeq; i += 1) {
-    const line = rawLines[i]!
-    if (line.trim() === '') throw corrupt(`board.jsonl 第 ${i + 1} 行为空行`, { line: i + 1 })
-    let parsed: unknown
-    try { parsed = JSON.parse(line) } catch (err) { throw corrupt(`board.jsonl 第 ${i + 1} 行 JSON 非法：${errorMessageOf(err)}`, { line: i + 1 }) }
-    const post = assertBoardPost(parsed)
-    if (post.groupId !== groupId || post.seq !== i + 1) throw corrupt(`board.jsonl 第 ${i + 1} 行序号或 groupId 不连续（收到 seq=${post.seq}）`, { line: i + 1, seq: post.seq })
-    posts.push(post)
-  }
-
-  const extraCount = rawLines.length - headSeq
-  if (extraCount === 0) return { posts, trimmed: false }
-  if (extraCount > 1) throw corrupt(`board.jsonl 条数(${rawLines.length})超出 meta.headSeq(${headSeq}) 多行（${extraCount} 行），拒绝静默丢弃`, { postsCount: rawLines.length, headSeq })
-
-  const extraLine = rawLines[headSeq]!
-  let extraParsedOk = false
-  if (extraLine.trim() !== '') {
-    try {
-      const extraPost = assertBoardPost(JSON.parse(extraLine))
-      extraParsedOk = true
-      if (extraPost.groupId !== groupId || extraPost.seq !== headSeq + 1) {
-        throw corrupt(`board.jsonl 第 ${headSeq + 1} 行未提交记录序号或 groupId 异常（收到 seq=${extraPost.seq}）`, { line: headSeq + 1, seq: extraPost.seq })
-      }
-    } catch (err) { if (err instanceof HelmxError) throw err }
-  }
-  return {
-    posts, trimmed: true,
-    trimReason: extraParsedOk ? `uncommitted post seq=${headSeq + 1} before meta.json commit` : `truncated tail line after headSeq=${headSeq}`,
-  }
-}
 
 export type InflightIntentStatus = 'missing_conv' | 'active' | 'settled' | 'unanswered' | 'uncommitted'
 

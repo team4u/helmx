@@ -7,8 +7,8 @@ import {
   Badge, Button, Callout, Checkbox, ExecutionCard, HelmxIcon, IconButton, ModalDialog, ModelBadge,
   Stack, StatusLight, Tooltip, resolveLocalizedText, type LocalizedText, type StatusLightTone,
 } from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
-import { extractPostRefs, postKindBadgeTone, shouldCollapsePostBody, type BoardPost, type BoardViewDoc } from './board-model.ts'
+import { ConversationActivityLine, PluginSlot } from '@helmx/plugin-client'
+import { extractPostRefs, isMemberInFlight, postKindBadgeTone, shouldCollapsePostBody, type BoardPost, type BoardViewDoc } from './board-model.ts'
 import type { SwarmPanelModel } from './model-panel.ts'
 import { resolvePanelMemberTimingView, resolvePostTimeDisplay } from './model-timing.ts'
 import type { PostPeekState } from './model-post-nav.ts'
@@ -43,7 +43,9 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
             const activityText = row.latestActivity
               ? `${t(row.latestActivity.direction === 'received' ? C.PANEL_ACTIVITY_RECEIVED : C.PANEL_ACTIVITY_AUTHORED)} · ${C.postKindLabel(row.latestActivity.kind, locale)}: ${row.latestActivity.digest}` : undefined
             const timing = resolvePanelMemberTimingView(row, effectiveBoard.group.status, nowMs, locale)
-            const liveText = row.doing ?? activityText
+            const activity = isMemberInFlight(row)
+              ? <ConversationActivityLine conversationId={row.conversationId} status={row.liveState === 'blocked' ? 'blocked' : 'working'} />
+              : activityText !== undefined ? <span title={activityText}>{activityText}</span> : undefined
             return (
               <ExecutionCard
                 key={row.name} className="sw-panel-member-item"
@@ -70,7 +72,7 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
                     ) : null}
                   </>
                 ) : undefined}
-                live={liveText !== undefined ? <span title={liveText}>{liveText}</span> : undefined}
+                live={activity}
               />
             )
           })}
@@ -111,7 +113,7 @@ export interface SwarmBoardPostsSectionProps {
   locale: HelmxLocale; conversationId: number; effectiveBoard: BoardViewDoc; model: SwarmPanelModel
   historyExpanded: boolean; highlightedSeq: number | undefined; jumpBackStack: number[]
   peekState: PostPeekState | undefined; peekPost: BoardPost | undefined; peekAnchorRef: MutableRefObject<HTMLElement | null>
-  peekLoading: boolean; peekError: string | undefined; hasEarlier: boolean; loadingEarlier: boolean
+  peekLoading: boolean; peekError: string | undefined; hasEarlier: boolean; loadingEarlier: boolean; onShowLatest?: () => void
   readLoading: boolean; readError: string | undefined; resolvePostConversationId: (post: { from: string }) => number
   onToggleHistory: () => void; onJumpBack: () => void; onDismissJumpBack: () => void; onLoadEarlier: () => void; onRetryRead: () => void
   onOpenPeek: (originSeq: number, targetSeq: number, anchorEl: HTMLElement) => void
@@ -123,7 +125,7 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
   const {
     locale, conversationId, effectiveBoard, model, historyExpanded, highlightedSeq, jumpBackStack,
     peekState, peekPost, peekAnchorRef, peekLoading, peekError, hasEarlier, loadingEarlier, readLoading, readError,
-    resolvePostConversationId, onToggleHistory, onJumpBack, onDismissJumpBack, onLoadEarlier, onRetryRead,
+    resolvePostConversationId, onToggleHistory, onJumpBack, onDismissJumpBack, onLoadEarlier, onShowLatest, onRetryRead,
     onOpenPeek, onPushPeekRef, onPopPeekRef, onLocateFromPeek, onRetryPeek, onClosePeek,
   } = props
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
@@ -145,6 +147,7 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
           <IconButton variant="ghost" size="xs" icon="x" className="sw-panel-jump-back-clear" label={t(C.JUMP_BACK_DISMISS)} onClick={onDismissJumpBack} />
         </div>
       ) : null}
+      {onShowLatest ? <Button variant="ghost" size="xs" icon="arrow-down" onClick={onShowLatest}>{t(C.PANEL_SHOW_LATEST)}</Button> : null}
       {hasEarlier ? (
         <Button variant="ghost" size="xs" icon="chevron-up" className="sw-panel-load-earlier" disabled={loadingEarlier || readLoading} onClick={onLoadEarlier}>
           {t(loadingEarlier ? C.PANEL_LOADING_EARLIER : C.PANEL_LOAD_EARLIER)}

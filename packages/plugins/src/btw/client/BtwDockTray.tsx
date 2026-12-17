@@ -9,7 +9,7 @@ import {
   PopoverContent, PopoverHeader, PopoverRoot, PopoverTrigger, formatStopwatchMs,
 } from '@helmx/ui'
 import {
-  useComposerCommand, useConversation, useConversations, usePluginAction, usePluginContext,
+  ConversationActivityLine, useComposerCommand, useConversation, useConversations, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
   type ComposerCommandInvokeMeta,
 } from '@helmx/plugin-client'
@@ -192,7 +192,6 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
   const isError = summary.status === 'error'
   const isRunning = isWorking || isBlocked
 
-  const { live } = useConversation(pointer.btwConversationId, { includeDetail: false, includeLive: isWorking })
   const nowMs = useSharedNowMs(isWorking)
   const [turnStartedAt, setTurnStartedAt] = useState<number>(pointer.startedAt)
   const prevTurnRef = useRef({ pointerId: pointer.id, wasWorking: isWorking })
@@ -207,7 +206,7 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
   const dismissCtl = useBtwAction('dismiss')
   const activeCtl = isRunning ? stopCtl : dismissCtl
   const activeAction = isRunning ? BTW_ACTION_STOP : BTW_ACTION_DISMISS
-  const snippet = deriveBtwTraySnippet(pointer, summary, live, locale)
+  const snippet = isRunning ? undefined : deriveBtwTraySnippet(pointer, summary, locale)
   const crossProfileId = resolveBtwCrossProfileId(pointer, parentProfileId, summary.profileId)
   const rootClass = isBlocked ? 'dock-tray btw-dock-tray dock-tray-warn' : isError ? 'dock-tray btw-dock-tray btw-dock-error' : 'dock-tray btw-dock-tray'
 
@@ -220,7 +219,9 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
         title={t(BTW_COPY.trayTitle)}
         badge={crossProfileId !== undefined ? <Badge tone="accent" mono>{`@${crossProfileId}`}</Badge> : undefined}
         elapsed={isWorking && nowMs !== undefined ? formatStopwatchMs(Math.max(0, nowMs - turnStartedAt)) : undefined}
-        live={<span className="dock-tray-row-live" title={snippet}>{snippet}</span>}
+        live={isRunning ? (
+          <ConversationActivityLine conversationId={pointer.btwConversationId} status={isBlocked ? 'blocked' : 'working'} className="dock-tray-row-live" />
+        ) : <span className="dock-tray-row-live" title={snippet}>{snippet}</span>}
         onOpen={() => ctx.openConversationDrawer(pointer.btwConversationId)}
         openAriaLabel={btwTrayOpenAria(pointer.question, locale)}
         actions={

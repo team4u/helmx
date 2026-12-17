@@ -55,14 +55,14 @@ test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray、导航�
   })
 })
 
-test('WorkflowActiveTray：子树 live bash 透传、审批压过 working、settled 父展示子孙 live 且零 detail 拉取', async () => {
+test('WorkflowActiveTray：将子树中的运行会话和审批会话交给宿主动态行', async () => {
   const deepWf = run({ id: 'wf_tray_deep', kind: 'workflow', name: '深水流水线', nodes: [{ id: 'build', label: '编译', kind: 'action', status: 'done' }, { id: 'deploy', label: '部署', kind: 'agent', status: 'running', conversationId: 11 }] })
   const h1 = createWorkflowHostHarness({
     conversationId: 1, conversations: [rootConv, makeConvSummary(11, { parentConversationId: 1, status: 'working', title: '部署子会话' })],
     conversationLives: { 11: liveBash(11, 'pnpm --filter @helmx/plugins test') }, runsByConversation: { 1: [deepWf] }, locale: 'en',
   })
   await h1.withMounted(e(WorkflowActiveTray, { conversation: rootConv }), (ui) => {
-    assert.ok(ui.container.textContent?.includes('pnpm --filter @helmx/plugins test'))
+    assert.ok(ui.container.querySelector('.dock-tray-frontline[data-activity-conversation-id="11"]'))
     assert.deepEqual(h1.log.loadDetailCalls, [])
     act(() => ui.container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
     act(() => [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('深水流水线') && b.getAttribute('aria-expanded') === null)!.click())
@@ -77,7 +77,7 @@ test('WorkflowActiveTray：子树 live bash 透传、审批压过 working、sett
     runsByConversation: { 1: [subRun('wf_p', 1, 21, { name: '运行子代理' }), subRun('wf_c', 21, 31, { name: '待审批' })] }, locale: 'en',
   })
   await hBlocked.withMounted(e(WorkflowActiveTray, { conversation: rootConv }), (ui) => {
-    assert.ok(ui.container.textContent?.includes('确认部署到生产环境') && !ui.container.textContent?.includes('pnpm build'))
+    assert.ok(ui.container.querySelector('.dock-tray-frontline[data-activity-conversation-id="31"][data-activity-status="blocked"]'))
   })
 
   const hSettled = createWorkflowHostHarness({
@@ -87,7 +87,7 @@ test('WorkflowActiveTray：子树 live bash 透传、审批压过 working、sett
     runsByConversation: { 1: [subRun('wf_s', 1, 11, { status: 'completed', name: '调度子代理', nodes: [{ id: 's', kind: 'agent', status: 'done', conversationId: 11 }] }), subRun('wf_d', 11, 21, { name: '子任务' })] }, locale: 'en',
   })
   await hSettled.withMounted(e(WorkflowActiveTray, { conversation: rootConv }), (ui) => {
-    assert.ok(ui.container.textContent?.includes('pnpm --filter web build') && !ui.container.textContent?.includes('旧收尾文案'))
+    assert.ok(ui.container.querySelector('.dock-tray-frontline[data-activity-conversation-id="21"]'))
   })
 })
 
@@ -103,7 +103,7 @@ test('WorkflowActiveTray：无 #ID 噪音、常显耗时与 warn 提示、并发
     pendingAsks: [{ id: 'ask-13', conversationId: 13, title: '确认发布生产环境', fields: [], status: 'pending', createdAt: NOW - 15_000 }],
   })
   await h.withMounted(e(WorkflowActiveTray, { conversation: rootConv }), (ui) => {
-    assert.ok(ui.container.textContent?.includes('确认发布生产环境') && (ui.container.querySelector('.dock-tray-bar-toggle .dock-tray-elapsed')?.textContent ?? '').includes('15s'))
+    assert.ok(ui.container.querySelector('.dock-tray-frontline[data-activity-conversation-id="13"][data-activity-status="blocked"]') && (ui.container.querySelector('.dock-tray-bar-toggle .dock-tray-elapsed')?.textContent ?? '').includes('15s'))
     act(() => ui.container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
     const rows = [...ui.container.querySelectorAll('.dock-tray-row')]
     assert.deepEqual([rows.length, ui.container.querySelectorAll('.dock-tray-row-id').length], [3, 0])

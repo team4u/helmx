@@ -40,7 +40,7 @@ import { helmxInputText } from './conversation-detail.js'
 import { requireConv } from './conversation-require.js'
 import { ConversationService } from './conversation-service.js'
 import { ConversationTracker } from './conversations.js'
-import { projectDetailEntry } from './entry-projection.js'
+import { projectPublicEntry } from './entry-projection.js'
 import { EventHub, SessionDocEventHub } from './events.js'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import { HookBridge, prepareToolResultWith } from './hook-bridge.js'
@@ -325,6 +325,7 @@ export function assembleRuntimeServices(
       forkSourceOf: (id) => late.conversations.get().forkSourceOf(id),
       activeGenerationOf: (id) => streamObserver.activeGenerationOf(id),
       onStopObserving: (id) => streamObserver.clearConversation(id),
+      onSettleInflight: options.onSettleInflight,
       events: {
         onSummaryChanged: (summary) => {
           if (store.getConv(summary.id) !== undefined && !store.isDeleted(summary.id)) {
@@ -333,7 +334,6 @@ export function assembleRuntimeServices(
         },
         onInputCommitted: () => {},
         onAssistantText: (conversationId, entryId, text) => {
-          tracker.recordAssistantText(conversationId, entryId, text)
           store.indexFts(conversationId, entryId, store.getConv(conversationId)?.title ?? '', text)
         },
         onEntryCommitted: (conversationId, entry) => {
@@ -342,18 +342,14 @@ export function assembleRuntimeServices(
             const safeText = Number.isSafeInteger(entryId) && entryId > 0 ? redact(helmxInputText(entry)) : ''
             if (safeText) store.indexFts(conversationId, entryId, store.getConv(conversationId)?.title ?? '', safeText)
           }
-          const projected = projectDetailEntry(entry)
+          const projected = projectPublicEntry(entry)
           if (!projected) events.dispatchInternalOnly('conversation.entry', { conversationId, entry })
           else if (projected === entry) events.publish('conversation.entry', { conversationId, entry })
           else events.publish('conversation.entry', { conversationId, entry: projected }, { internalPayload: { conversationId, entry } })
         },
         onLiveChanged: (live) => events.publishTransientLive(live),
         onNotification: (payload) => { events.publish('notification', payload) },
-        onTurnSettled: (payload, consumed) => {
-          const run = options.dispatchTurnSettled(payload, consumed)
-          options.onSettleInflight(run)
-          return run
-        },
+        onTurnSettled: options.dispatchTurnSettled,
       },
     }),
   )

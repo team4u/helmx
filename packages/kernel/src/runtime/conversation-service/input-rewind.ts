@@ -29,6 +29,12 @@ import { applyRuntimeModelOverride, resolveEffectiveModelDetails, updateConversa
 
 type SdkConv = NonNullable<Awaited<ReturnType<Harness['conversation']>>>
 
+export const MAX_INPUT_ENTRY_BYTES = 1024 * 1024
+// Allow an inlined image at the artifact size limit, including its base64 encoding.
+export const MAX_INPUT_BYTES = 24 * 1024 * 1024
+export const MAX_QUEUED_INPUT_BYTES = 32 * 1024 * 1024
+export const MAX_QUEUED_INPUTS = 32
+
 export interface SubmitInputOptions {
   origin?: InputOrigin
   whenBusy?: WhenBusy
@@ -101,13 +107,13 @@ export async function collectRewindIntervals(conversation: SdkConv): Promise<Rew
   return intervals
 }
 
-function buildInputEntryData(input: ConversationInput, whenBusy: WhenBusy, text = input.text, attachments = input.attachments) {
+function buildInputEntryData(input: ConversationInput, whenBusy: WhenBusy) {
   return copyJson(
     {
-      id: input.id, text, origin: input.origin, createdAt: input.createdAt, whenBusy,
+      id: input.id, text: input.text, origin: input.origin, createdAt: input.createdAt, whenBusy,
       ...(input.whenPendingAsk !== undefined ? { whenPendingAsk: input.whenPendingAsk } : {}),
       ...(input.meta !== undefined ? { meta: input.meta } : {}),
-      ...(attachments?.length ? { attachments } : {}),
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       ...(input.references?.length ? { references: input.references } : {}),
       ...(input.channel !== undefined ? { channel: input.channel } : {}),
     },
@@ -122,70 +128,87 @@ function normalizeBusyError(error: unknown): unknown {
   return error
 }
 
+function assertInputSize(conversationId: number, actualBytes: number, maxBytes: number): void {
+  if (actualBytes <= maxBytes) return
+  throw new HelmxError('conversation_input_too_large', `Conversation ${conversationId} input is ${actualBytes} bytes and exceeds the ${maxBytes}-byte limit`, 413, { conversationId, actualBytes, maxBytes })
+}
+
+function prepareAdmission(conversationId: number, input: ConversationInput, content: PromptContent, whenBusy: WhenBusy, onAbort?: 'withdraw' | 'keep') {
+  const entry = { kind: 'helmx.input', data: buildInputEntryData(input, whenBusy) }
+  assertInputSize(conversationId, Buffer.byteLength(JSON.stringify(entry)), MAX_INPUT_ENTRY_BYTES)
+  const queued = {
+    mode: whenBusy === 'steer' ? 'steer' as const : 'followUp' as const,
+    content: copyJson(content, { omitUndefinedProperties: true }) as JsonRepresentation<UserInput>,
+    entry,
+    ...(onAbort === 'keep' ? { onAbort: 'keep' as const } : {}),
+  }
+  const bytes = Buffer.byteLength(JSON.stringify({ ...queued, id: Number.MAX_SAFE_INTEGER }))
+  assertInputSize(conversationId, bytes, MAX_INPUT_BYTES)
+  return { queued, bytes }
+}
+
+function assertQueueCapacity(conversationId: number, items: ReadonlyArray<{ mode: 'steer' | 'followUp' | 'write' }>, inputBytes: number): void {
+  const inputs = items.filter((item) => item.mode !== 'write')
+  const queuedCount = inputs.length
+  if (queuedCount >= MAX_QUEUED_INPUTS) {
+    throw new HelmxError('conversation_queue_full', `Conversation ${conversationId} has ${queuedCount} queued inputs (limit ${MAX_QUEUED_INPUTS})`, 429, { conversationId, queuedCount, maxCount: MAX_QUEUED_INPUTS })
+  }
+  let queuedBytes = 0
+  for (const item of inputs) {
+    queuedBytes += Buffer.byteLength(JSON.stringify(item))
+    if (queuedBytes + inputBytes > MAX_QUEUED_INPUT_BYTES) {
+      throw new HelmxError('conversation_queue_full', `Conversation ${conversationId} cannot queue this input within the ${MAX_QUEUED_INPUT_BYTES}-byte limit`, 429, { conversationId, queuedCount, queuedBytesAtLeast: queuedBytes, inputBytes, maxBytes: MAX_QUEUED_INPUT_BYTES })
+    }
+  }
+}
+
 export async function submitDurableInput(options: DurableInputSubmitOptions): Promise<DurableInputSubmitResult> {
   const { harness, conversation, conversationId, input, whenBusy, content, whenIdle, onAbort, tracker, assertMutationGuard } = options
   const requestId = options.requestId ?? input.id
-  const entryData = buildInputEntryData(input, whenBusy)
-  tracker?.registerInput(conversationId, input)
-  let queueResult: { handled: true; submissionId: number; alreadySettled: boolean } | { handled: false }
+  const { queued, bytes } = prepareAdmission(conversationId, input, content, whenBusy, onAbort)
+  const convId = asConversationId(conversationId)
+  let registered = false
+  let admission: { submissionId: SubmissionId; fresh: boolean }
   try {
-    const convId = asConversationId(conversationId)
-    queueResult = await conversation.commit(async (tx) => {
-      const live = await tx.doc(LiveDoc, convId)
-      const inbox = await tx.doc(InboxDoc, convId)
+    admission = await conversation.commit(async (tx) => {
       const existing = await tx.submissionByRequest(convId, requestId)
       if (existing !== undefined) {
         if (existing.type !== 'input') throw new Error(`Request ${requestId} already identifies a submission of type ${existing.type}`)
-        return { handled: true as const, submissionId: existing.id as number, alreadySettled: existing.status === 'done' || existing.status === 'unanswered' }
+        return { submissionId: existing.id, fresh: false }
       }
-      if (live.run === undefined && (live.compactions?.length ?? 0) > 0 && whenIdle !== 'reject') {
-        if (whenBusy === 'reject') {
-          throw new HelmxError('conversation_busy', `conversation ${conversationId} is currently compacting context; rejecting submission (whenBusy=reject)`, 409, { conversationId })
-        }
-        assertMutationGuard?.()
+      const live = await tx.doc(LiveDoc, convId)
+      const inbox = await tx.doc(InboxDoc, convId)
+      const running = live.run !== undefined
+      const duringCompaction = !running && (live.compactions?.length ?? 0) > 0 && whenIdle !== 'reject'
+      if (duringCompaction && whenBusy === 'reject') {
+        throw new HelmxError('conversation_busy', `conversation ${conversationId} is currently compacting context; rejecting submission (whenBusy=reject)`, 409, { conversationId })
+      }
+      // SDK admission can also enqueue behind an idle inbox, e.g. after an aborted run kept its inputs.
+      const canQueue = running ? whenBusy !== 'reject' : whenIdle !== 'reject' && (duringCompaction || inbox.items.length > 0)
+      if (canQueue) assertQueueCapacity(conversationId, inbox.items, bytes)
+      assertMutationGuard?.()
+      tracker?.registerInput(conversationId, input)
+      registered = tracker !== undefined
+      if (duringCompaction) {
         const sub = await tx.createSubmission({ conversationId: convId, requestId, type: 'input', status: 'queued' })
-        inbox.items.push({
-          id: sub.id, mode: whenBusy === 'steer' ? 'steer' : 'followUp',
-          content: copyJson(content, { omitUndefinedProperties: true }) as JsonRepresentation<UserInput>,
-          entry: { kind: 'helmx.input', data: entryData },
-          ...(onAbort === 'keep' ? { onAbort: 'keep' as const } : {}),
-        })
-        return { handled: true as const, submissionId: sub.id as number, alreadySettled: false }
+        inbox.items.push({ ...queued, id: sub.id })
+        return { submissionId: sub.id, fresh: true }
       }
-      return { handled: false as const }
+      const submissionId = await conversation.admit(tx, {
+        type: 'input', content: queued.content, whenBusy, whenIdle, onAbort, entry: queued.entry, requestId,
+      })
+      return { submissionId, fresh: true }
     }, BACKGROUND_CONTEXT)
   } catch (error) {
-    tracker?.dropInput(conversationId, input.id)
+    if (registered) tracker?.dropInput(conversationId, input.id)
     throw normalizeBusyError(error)
   }
-
-  if (queueResult.handled) {
-    if (queueResult.alreadySettled) tracker?.dropInput(conversationId, input.id)
-    else tracker?.bindSubmission(conversationId, input.id, queueResult.submissionId)
-    const submission = await getSdkSubmission(harness, queueResult.submissionId, BACKGROUND_CONTEXT)
-    if (submission === undefined) {
-      throw new HelmxError('not_found', `submission ${queueResult.submissionId} disappeared immediately after admission`, 500, { conversationId, submissionId: queueResult.submissionId })
-    }
-    return { submissionId: String(queueResult.submissionId), submission }
+  if (admission.fresh) tracker?.bindSubmission(conversationId, input.id, admission.submissionId)
+  const submission = await getSdkSubmission(harness, admission.submissionId, BACKGROUND_CONTEXT)
+  if (submission === undefined) {
+    throw new HelmxError('not_found', `submission ${admission.submissionId} disappeared immediately after admission`, 500, { conversationId, submissionId: admission.submissionId })
   }
-
-  try {
-    assertMutationGuard?.()
-    const submission = await conversation.submit(
-      {
-        type: 'input', content, whenBusy,
-        ...(whenIdle !== undefined ? { whenIdle } : {}),
-        ...(onAbort !== undefined ? { onAbort } : {}),
-        entry: { kind: 'helmx.input', data: entryData }, requestId,
-      },
-      BACKGROUND_CONTEXT,
-    )
-    tracker?.bindSubmission(conversationId, input.id, submission.id as number)
-    return { submissionId: String(submission.id), submission }
-  } catch (error) {
-    tracker?.dropInput(conversationId, input.id)
-    throw normalizeBusyError(error)
-  }
+  return { submissionId: String(admission.submissionId), submission }
 }
 
 // ------------------------------------------------------------------
@@ -230,9 +253,10 @@ async function validateReplaceTarget(conversation: SdkConv, id: number, raw: num
 
 async function rewriteConversationFrom(
   ctx: ConversationCtx, id: number, conversation: SdkConv, replaceFromEntryId: number,
-  newInput: { finalInput: ConversationInput; effectiveText: string; resolvedAttachments?: Array<{ ref: ConversationAttachmentRef }>; content: PromptContent },
+  newInput: { finalInput: ConversationInput; content: PromptContent },
   assertBeforeRewrite?: () => void,
 ): Promise<{ submissionId: string }> {
+  const { queued } = prepareAdmission(id, newInput.finalInput, newInput.content, 'reject')
   assertBeforeRewrite?.()
   const hadLiveRun = ctx.tracker.hasLiveWork(id)
   if (hadLiveRun || ctx.tracker.isCompacting(id)) {
@@ -246,7 +270,7 @@ async function rewriteConversationFrom(
   return ctx.withMutationGate(id, async () => {
     ctx.assertNotDeleting(id)
     assertBeforeRewrite?.()
-    const { submissionId, covered, ftsKeys } = await conversation.commit(async (tx: Tx) => {
+    const { submissionId, ftsKeys } = await conversation.commit(async (tx: Tx) => {
       const convId = asConversationId(id)
       const live = await tx.doc(LiveDoc, convId)
       const busyDetail = { conversationId: id, replaceFromEntryId }
@@ -297,8 +321,7 @@ async function rewriteConversationFrom(
       }
       assertBeforeRewrite?.()
       const submissionId: SubmissionId = await conversation.admit(tx, {
-        type: 'input', content: newInput.content, whenBusy: 'reject', requestId: newInput.finalInput.id,
-        entry: { kind: 'helmx.input', data: buildInputEntryData(newInput.finalInput, 'reject', newInput.effectiveText, newInput.resolvedAttachments?.map((r) => r.ref)) },
+        type: 'input', content: queued.content, whenBusy: 'reject', requestId: newInput.finalInput.id, entry: queued.entry,
       })
       const edits = omittedEntryIds.map((t) => ({ target: asEntryId(t), action: 'omit' as const }))
       await tx.appendEntry(convId, {
@@ -306,7 +329,7 @@ async function rewriteConversationFrom(
         data: copyJson({ fromEntryId: replaceFromEntryId, throughEntryId: tailId, omittedEntryIds, omittedInputIds, createdAt }, { omitUndefinedProperties: true }),
         ...(edits.length > 0 ? { edits } : {}),
       })
-      return { submissionId, covered: { from: replaceFromEntryId, through: tailId }, ftsKeys }
+      return { submissionId, ftsKeys }
     }, BACKGROUND_CONTEXT)
 
     ctx.tracker.registerInput(id, newInput.finalInput)
@@ -315,7 +338,6 @@ async function rewriteConversationFrom(
       throw error
     }
     ctx.store.removeFtsEntries(id, ftsKeys)
-    ctx.tracker.invalidateLastAssistantWithin(id, covered.from, covered.through)
     const meta = ctx.store.getConv(id)
     if (meta) ctx.store.upsertConv({ ...meta, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
     return { submissionId: String(submissionId) }
@@ -545,6 +567,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
     ctx.assertNotDeleting(id)
     if (previous !== undefined) return { submissionId: String(previous.id) }
   }
+  assertInputSize(id, Buffer.byteLength(text), MAX_INPUT_ENTRY_BYTES)
   if (opts?.attachments !== undefined && (!Array.isArray(opts.attachments) || opts.attachments.some((a) => typeof a !== 'string' || a.length === 0))) {
     throw new HelmxError('validation_error', 'attachments must be an array of non-empty artifact ID strings', 400, { conversationId: id })
   }
@@ -588,6 +611,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
   opts?.assertBeforeCommit?.()
   if (prepared.kind === 'handled') return { submissionId: prepared.submissionId }
+  assertInputSize(id, Buffer.byteLength(prepared.effectiveText), MAX_INPUT_ENTRY_BYTES)
   if (prepared.finalWhenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
 
   ctx.assertOpen()
@@ -676,20 +700,18 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
       assertNotAlreadyRewound(current.entries, replaceFromEntryId)
       assertRewindAllowed()
       return await dispatchWithModelOverride(false, async () => {
-        if (!assertPendingAsk) applyFirstInputTitle(ctx, requireConv(ctx.store, id), prepared.effectiveText, attachmentNames, referenceLabels)
         const result = await rewriteConversationFrom(
           ctx, id, conversation, replaceFromEntryId,
-          { finalInput, effectiveText: prepared.effectiveText, resolvedAttachments: prepared.resolvedAttachments, content },
+          { finalInput, content },
           assertRewindAllowed,
         )
-        if (assertPendingAsk) applyTitleIfPresent()
+        applyTitleIfPresent()
         return result
       })
     } finally { ctx.historyEditsInFlight.delete(id) }
   }
 
   const hasExplicitBeforeCommit = assertPendingAsk !== undefined || opts?.assertBeforeCommit !== undefined
-  const deferTitle = opts?.mutationGuard !== undefined || hasExplicitBeforeCommit
   const combinedBeforeCommit = (): void => { ctx.assertNotDeleting(id); opts?.assertBeforeCommit?.(); assertPendingAsk?.() }
   if (hasExplicitBeforeCommit && opts?.mutationGuard === undefined) combinedBeforeCommit()
 
@@ -697,7 +719,6 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
     if (hasExplicitBeforeCommit && opts?.mutationGuard === undefined) combinedBeforeCommit()
     else ctx.assertNotDeleting(id)
     return dispatchWithModelOverride(true, async (effectiveGuard) => {
-      if (!deferTitle) applyFirstInputTitle(ctx, requireConv(ctx.store, id), prepared.effectiveText, attachmentNames, referenceLabels)
       const onAbort = opts?.onAbort ?? (opts?.whenIdle === 'reject' ? 'withdraw' : 'keep')
       const { submissionId } = await submitDurableInput({
         harness: ctx.harness, conversation, conversationId: id,
@@ -706,7 +727,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
         whenIdle: opts?.whenIdle, onAbort, tracker: ctx.tracker,
         assertMutationGuard: () => { if (effectiveGuard !== undefined) ctx.assertMutationGuard(id, effectiveGuard); combinedBeforeCommit() },
       })
-      if (deferTitle) applyTitleIfPresent()
+      applyTitleIfPresent()
       if (opts?.mutationGuard === undefined && assertPendingAsk === undefined && prepared.finalInput.origin === 'human' && prepared.finalWhenBusy !== 'reject') {
         await ctx.o.supersedePendingAsks?.(id)
       }

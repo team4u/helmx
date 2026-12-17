@@ -14,7 +14,7 @@ import { ProgressBadge, RetryableErrorCallout, RunModelBadges, StatusDot } from 
 import { WorkflowReplayPopover, WorkflowRunDetail } from './WorkflowRunDetail.js'
 import {
   aggregateExecutionNodes, buildExecutionTree, canReplayWorkflowRun, canResumeWorkflowRun, effectiveRunStatus,
-  listResumableFailedRuns, resolveLiveSnippet, resolveRunDisplayName, resolveRunModelSpecs, statusFromRun, toSyntheticWorkflowNode, type ExecutionNode,
+  listResumableFailedRuns, resolveNodeStatusSnippet, resolveRunDisplayName, resolveRunModelSpecs, statusFromRun, toSyntheticWorkflowNode, type ExecutionNode,
 } from './models.js'
 import { launchExistingWorkflowRun, useConversationsById, useInspectedRun, usePersistedIdList, useResumeFailedRuns, useT, useWorkflowAction, useWorkflowRunsDoc } from './hooks.js'
 
@@ -44,7 +44,7 @@ function WorkflowRunCard(props: {
   const canResume = canResumeWorkflowRun(run), canReplay = canReplayWorkflowRun(run)
   // 折叠时也要能看到异常原因（与子代理卡一致），展开后由详情里的错误 Callout 承接，避免重复。
   const collapsedSnippet = useMemo(
-    () => (!open && (effectiveStatus === 'error' || effectiveStatus === 'aborted') ? resolveLiveSnippet({ status: effectiveStatus, run }, locale) : undefined),
+    () => (!open && (effectiveStatus === 'error' || effectiveStatus === 'aborted') ? resolveNodeStatusSnippet({ status: effectiveStatus, run }, locale) : undefined),
     [open, effectiveStatus, run, locale],
   )
 

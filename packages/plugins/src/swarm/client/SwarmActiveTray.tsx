@@ -4,24 +4,13 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import { Badge, Button, DockTray, DockTrayRow, Tooltip, resolveLocalizedText } from '@helmx/ui'
-import { useConversation, useConversations, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
+import { ConversationActivityLine, useConversations, usePluginContext, usePluginDoc, usePluginLocale, usePluginSessionDoc } from '@helmx/plugin-client'
 import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
-import { buildSwarmTraySummary, resolveSwarmTrayLiveSnippet, type SwarmTrayItem } from './model-tray.ts'
+import { buildSwarmTraySummary, type SwarmTrayItem } from './model-tray.ts'
 import { resolveGroupTimingView, resolveTrayMemberTimingView } from './model-timing.ts'
 import { parseBoardState, resolveConversationBoardLink, type BoardStateDoc } from './board-model.ts'
 import { useElapsedNowMs } from './hooks.ts'
 import * as C from './copy.ts'
-
-function SwarmTrayLiveLine(props: { conversationId: number; isBlocked: boolean; fallback?: string; emptyFallback?: string; inline?: boolean }): ReactNode {
-  const locale = usePluginLocale(), conv = useConversation(props.conversationId, { includeDetail: false })
-  const text = resolveSwarmTrayLiveSnippet({
-    isBlocked: props.isBlocked, ...(conv.summary ? { summary: conv.summary } : {}), ...(conv.live ? { live: conv.live } : {}),
-    ...(conv.pendingAsks[0] ? { pendingAsk: conv.pendingAsks[0] } : {}), ...(conv.loadError ? { detailError: conv.loadError } : {}),
-    ...(props.fallback ? { fallbackDoing: props.fallback } : {}),
-  }, locale) ?? props.emptyFallback
-  if (!text?.trim()) return null
-  return <span className={props.inline ? 'dock-tray-frontline sw-tray-frontline' : 'dock-tray-row-live sw-tray-row-live'} title={text}>{text}</span>
-}
 
 function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | undefined }): ReactNode {
   const ctx = usePluginContext(), locale = usePluginLocale(), rowTiming = resolveTrayMemberTimingView(item, nowMs, locale)
@@ -30,7 +19,7 @@ function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | un
       classPrefix="sw-tray" status={item.isBlocked ? 'blocked' : 'running'}
       statusLabel={C.memberLiveStateLabel(item.isBlocked ? 'blocked' : 'working', locale)} title={`@${item.name}`}
       elapsed={rowTiming ? <Tooltip content={rowTiming.tooltip} className="sw-timing-tooltip"><span className={`dock-tray-elapsed sw-tray-row-elapsed shrink-0 nowrap tabular-nums${rowTiming.isWarn ? ' sw-tray-row-elapsed-warn' : ''}`}>{rowTiming.label}</span></Tooltip> : undefined}
-      live={<SwarmTrayLiveLine conversationId={item.conversationId} isBlocked={item.isBlocked} fallback={item.doing} />}
+      live={<ConversationActivityLine conversationId={item.conversationId} status={item.isBlocked ? 'blocked' : 'working'} className="dock-tray-row-live sw-tray-row-live" />}
       onOpen={() => ctx.openConversationDrawer(item.conversationId)} openAriaLabel={`@${item.name} — ${C.trayRowOpenLabel(item.name, locale)}`}
     />
   )
@@ -48,7 +37,6 @@ function SwarmCoordinatorTray({ conversationId, groupId }: { conversationId: num
   if (!summary || summary.items.length === 0 || !board) return null
 
   const hasBlocked = summary.blockedCount > 0, countText = C.trayCount(summary.blockedCount, summary.workingCount, locale)
-  const frontlineText = summary.frontline ? C.trayFrontline(summary.frontline, locale) : undefined
   const headlineItem = summary.items.find((i) => i.isBlocked) ?? summary.items[0]
   const groupTiming = resolveGroupTimingView(board, conversations, nowMs, locale)
   const baseTitle = resolveLocalizedText(expanded ? C.TRAY_COLLAPSE : C.TRAY_EXPAND, locale)
@@ -62,7 +50,7 @@ function SwarmCoordinatorTray({ conversationId, groupId }: { conversationId: num
       status={hasBlocked ? 'blocked' : 'running'} statusLabel={countText}
       badge={<Badge tone="neutral" className="dock-tray-badge sw-tray-badge tabular-nums">{C.trayProgress(summary.doneCount, summary.activeCount, locale)}</Badge>}
       count={summary.items.length > 1 || expanded ? countText : undefined}
-      frontline={headlineItem ? <SwarmTrayLiveLine conversationId={headlineItem.conversationId} isBlocked={headlineItem.isBlocked} fallback={headlineItem.doing} emptyFallback={frontlineText} inline /> : frontlineText ? <span className="dock-tray-frontline sw-tray-frontline">{frontlineText}</span> : undefined}
+      frontline={headlineItem ? <ConversationActivityLine conversationId={headlineItem.conversationId} status={headlineItem.isBlocked ? 'blocked' : 'working'} className="dock-tray-frontline sw-tray-frontline" /> : undefined}
       elapsed={groupTiming?.label}
       barAction={<Button variant="secondary" size="xs" icon="network" className="dock-tray-workbench sw-tray-workbench" title={workbenchLabel} aria-label={workbenchLabel} onClick={() => ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, { groupId: board.group.id })}><span className="dock-tray-action-label">{workbenchLabel}</span></Button>}
     >

@@ -145,7 +145,6 @@ describe('EventHub resume: snapshot fallbacks (cross-process, eviction, oversize
     assert.equal((cross.frames[0]?.data as HelmxSnapshot).seq, 7)
 
     const unknown = connect(hub1, { afterSeq: 0, bootId: 'other-boot' })
-    assert.deepEqual(unknown.handle.handshake.map((f) => f.name), ['snapshot'])
     await waitFor(() => unknown.frames.length >= 1)
     unknown.abort()
     assert.equal(unknown.frames[0]?.name, 'snapshot')

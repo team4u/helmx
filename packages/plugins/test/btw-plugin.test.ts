@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import {
-  HelmxError, type ConversationEntry, type ConversationLive, type ConversationSummary,
+  HelmxError, type ConversationEntry, type ConversationSummary,
   type HelmxPluginContext, type ModelCatalog, type PluginKvHandle, type PluginSessionDocHandle,
 } from '@helmx/protocol'
 import {
@@ -105,10 +105,8 @@ describe('btw-plugin pure helpers & client models', () => {
       assert.equal(shouldShowBtwParentTray(conv), show)
     }
     assert.deepEqual(['working', 'blocked', 'error', 'idle'].map((s) => btwParentTrayStatusLight(makeConv(88, { status: s as ConversationSummary['status'], unread: true }))), ['running', 'blocked', 'error', 'done'])
-    const live: ConversationLive = { conversationId: 88, text: 'Line 1\nChecking HookBridge.', tools: [], updatedAt: 2_000 }
-    assert.equal(deriveBtwTraySnippet(ptr, makeConv(88, { status: 'working', doing: 'Reading' }), live, 'en'), 'Reading')
-    assert.equal(deriveBtwTraySnippet(ptr, makeConv(88, { status: 'working' }), live, 'en'), 'Checking HookBridge.')
-    assert.equal(deriveBtwTraySnippet(ptr, makeConv(88, { status: 'error', lastError: 'Rate limited' }), undefined, 'en'), 'Rate limited')
+    assert.equal(deriveBtwTraySnippet(ptr, makeConv(88, { status: 'idle' }), 'en'), 'where cache?')
+    assert.equal(deriveBtwTraySnippet(ptr, makeConv(88, { status: 'error', lastError: 'Rate limited' }), 'en'), 'Rate limited')
     assert.ok(btwTrayOpenAria('logs', 'zh-CN').includes('logs') && btwActionFailedNotice('join', 'busy', 'en').includes('busy') && !/[\u{1F300}-\u{1FAFF}]/u.test(JSON.stringify(BTW_COPY)))
     assert.deepEqual(parseBtwSlashArgs('@reviewer check race'), { profileId: 'reviewer', question: 'check race' })
     assert.equal(resolveBtwCrossProfileId({ ...ptr, profileId: 'reviewer', parentProfileId: 'assistant' }), 'reviewer')

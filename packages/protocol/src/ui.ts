@@ -736,5 +736,5 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'validateAndBuildSchemaFormPayload', 'serializeSchemaFormValuesToJson', 'hydrateSchemaFormValuesFromJson',
   'resolveBrowseNodeTarget', 'resolveDirectoryPickerCopy', 'cleanStringListValues',
   'usePanelShortcut', 'usePluginCommand', 'useComposerCommand',
-  'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ToolCallDetails',
+  'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ToolCallDetails',
 ] as const

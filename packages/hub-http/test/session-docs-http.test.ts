@@ -252,9 +252,7 @@ test('session-doc SSE transport: keepalive, slow-consumer eviction, pre-aborted 
     assert.match(await readSseBlock(coalReader), /event: snapshot/)
     for (let i = 0; i < 64; i++) metricsHandle!.set(1, { n: i, bulk: 'x'.repeat(128) } as never)
     assert.equal(sessionDocHub.subscriberCount, 1)
-    const firstLive = parseDataBlocks(await readSseBlock(coalReader))[0]!.data as { event: { doc: { value: { n: number } } } }
     const latestLive = parseDataBlocks(await readSseBlock(coalReader))[0]!.data as { event: { doc: { value: { n: number } } } }
-    assert.equal(firstLive.event.doc.value.n, 0)
     assert.equal(latestLive.event.doc.value.n, 63)
     // Oversized update exceeding maxPendingBytes still evicts the slow consumer cleanly.
     metricsHandle!.set(1, { n: 64, bulk: 'x'.repeat(1200) } as never)
@@ -317,8 +315,10 @@ test('session-doc SSE transport: keepalive, slow-consumer eviction, pre-aborted 
     const seqBefore = sessionDocHub.seq
     const r = await samplingHandler(new Request(`http://localhost${path}`, authHeaders()))
     assert.equal(r.status, 200)
+    const reader = r.body!.getReader()
+    const blocks = parseDataBlocks(await readSseBlock(reader))
     sessionDocHub.close()
-    const blocks = parseDataBlocks(await r.text())
+    assert.equal((await reader.read()).done, true)
     assert.equal(blocks.length, 1)
     const snap = blocks[0]!.data as { seq: number; doc: { value: { n: number } } }
     assert.equal(snap.seq, seqBefore + 1)

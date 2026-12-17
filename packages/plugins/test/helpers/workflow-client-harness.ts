@@ -429,6 +429,8 @@ export function createWorkflowHostHarness(init: {
         return React.createElement(SDK.PluginClientContext.Provider, { value: slotCtx }, React.createElement(Component, options.slotProps ?? {}))
       },
     },
+    conversationActivityLine: ({ conversationId, status, className }) =>
+      React.createElement('span', { className, 'data-activity-conversation-id': conversationId, 'data-activity-status': status }),
     markdown: {
       view: ({ text, conversationId, className, onLinkClick }) =>
         React.createElement(

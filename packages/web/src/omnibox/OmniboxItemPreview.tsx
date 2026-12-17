@@ -1,3 +1,4 @@
+import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import React, { Fragment, useEffect, useState } from 'react'
 import { Badge, Button, EmptyState, HelmxIcon, IconButton, LoadingState, StatusLight, formatShortcutDisplay } from '@helmx/ui'
 import { isConversationArchived } from '../conversation/archive-model.js'
@@ -156,7 +157,9 @@ export function OmniboxItemPreview({
                   {focusedChildConvId !== undefined && <Badge tone="neutral" className="mono tabular-nums">{t('modals.omnibox.previewActivityFocusChild', { id: focusedChildConvId })}</Badge>}
                   {activityUpdated && <span className="omnibox-preview-activity-time tabular-nums">{activityUpdated}</span>}
                 </div>
-                {activityMeta.detail && <p className="omnibox-preview-activity-detail">{activityMeta.detail}</p>}
+                {activityMeta.statusTone === 'working' && item.conv?.status === 'working' ? (
+                  <ConversationActivityLine conversationId={item.conv.id} status="working" className="omnibox-preview-activity-detail" />
+                ) : activityMeta.detail ? <p className="omnibox-preview-activity-detail">{activityMeta.detail}</p> : null}
               </div>
             )}
             {item.conv && (

@@ -89,6 +89,8 @@ export const conversationMessages = defineMessages({
   'conv.timeline.newUpdates': ['New updates', '有新消息'],
   'conv.timeline.newUpdatesCount': ['{count} new updates', '{count} 条新消息'],
   'conv.timeline.backToBottom': ['Back to bottom', '回到底部'],
+  'conv.timeline.newerNotLoaded': ['Newer messages are not loaded', '有较新的消息未加载'],
+  'conv.timeline.jumpToLatest': ['Jump to latest', '跳到最新'],
   'conv.timeline.regionLabel': ['Conversation messages (PageUp / PageDown to scroll)', '会话消息（PageUp / PageDown 翻页阅读）'],
   'conv.timeline.cardsLabel': ['Timeline cards', '时间线卡片'],
   'conv.tool.viewLabel': ['Tool view {name}', '工具视图 {name}'],

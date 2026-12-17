@@ -437,7 +437,7 @@ export class ConversationService {
     await conversation.waitForIdle(BACKGROUND_CONTEXT)
     await this.ctx.tracker.waitTurnSettled(id)
   }
-  async getLastAssistantText(id: number): Promise<string> { return this.ctx.tracker.getLastAssistantText(id) ?? '' }
+  async getLastAssistantText(id: number): Promise<string> { return (await this.ctx.tracker.getLastAssistantText(id)) ?? '' }
   async search(query: string, options?: SearchOptions): Promise<ConversationSearchResponse> {
     const normalized = normalizeConversationSearchInput(query, options)
     return this.ctx.store.search(normalized.query, normalized.options)

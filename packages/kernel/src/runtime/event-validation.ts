@@ -238,6 +238,14 @@ export function assertSessionDocUpdateShape(payload: unknown): PublicPluginSessi
   )
 }
 
+export function validateConversationLive(payload: unknown): ConversationLive {
+  return parseEventShape(
+    VALIDATORS.conversationLive,
+    payload,
+    'conversation.live requires a { conversationId, text, tools, updatedAt, generation? }-shaped live payload',
+  )
+}
+
 export function validateAndRedactConversationLive(
   payload: unknown,
   redact: (text: string) => string,
@@ -251,11 +259,7 @@ export function validateAndRedactConversationLive(
     cache.set(text, out)
     return out
   }
-  return parseEventShape(
-    VALIDATORS.conversationLive,
-    redactJsonValue(payload, memoRedact, { stripUndefined: 'object-proto-only' }),
-    'conversation.live requires a { conversationId, text, tools, updatedAt, generation? }-shaped live payload',
-  )
+  return validateConversationLive(redactJsonValue(payload, memoRedact, { stripUndefined: 'object-proto-only' }))
 }
 
 export function validateConversationStreamEvent(payload: unknown): ConversationStreamEvent {

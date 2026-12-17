@@ -3,20 +3,23 @@ import { MAX_PENDING_EVENTS } from './constants.js'
 /** Subscribe before sampling. Each multiplexed target has its own snapshot watermark. */
 export function bufferedDelivery<T>(
   send: (value: T) => boolean,
-  dispose: () => void,
+  dispose: (error?: unknown) => void,
   onError?: (error: unknown, value: T) => void,
   onLive?: () => void,
+  size?: (value: T) => number,
 ) {
   let closed = false
   let started = false
   /** Frames still waiting for their turn; `undefined` once live. Drained from the head so handed-over frames are released. */
-  let pending: Array<{ seq: number; value: T; target: number }> | undefined = []
+  let pending: Array<{ seq: number; value: T; target: number; bytes: number }> | undefined = []
+  let pendingBytes = 0
 
-  function close(): void {
+  function close(error?: unknown): void {
     if (closed) return
     closed = true
     pending = undefined
-    dispose()
+    pendingBytes = 0
+    dispose(error)
   }
 
   /** A sink that rejects or throws ends its own stream; its peers are never affected. */
@@ -32,8 +35,10 @@ export function bufferedDelivery<T>(
   function push(seq: number, value: T, target = 0): void {
     if (closed) return
     if (!pending) return deliver(value)
-    if (pending.length >= MAX_PENDING_EVENTS) return close()
-    pending.push({ seq, value, target })
+    const bytes = size?.(value) ?? 0
+    if (pending.length >= MAX_PENDING_EVENTS || pendingBytes + bytes > 4 * 1024 * 1024) return close()
+    pendingBytes += bytes
+    pending.push({ seq, value, target, bytes })
   }
 
   function goLive(watermarks: readonly number[]): boolean {
@@ -41,6 +46,7 @@ export function bufferedDelivery<T>(
     started = true
     // A send may synchronously publish. Take one frame at a time so new frames queue behind the backlog.
     for (let item = pending!.shift(); item !== undefined; item = pending!.shift()) {
+      pendingBytes -= item.bytes
       if (item.seq > watermarks[item.target]!) deliver(item.value)
       if (closed) return false
     }
@@ -53,9 +59,12 @@ export function bufferedDelivery<T>(
     try {
       return snapshot()
     } catch (error) {
-      close()
+      close(error)
       throw error
     }
   }
-  return { push, goLive, close, sample }
+  function* sampleFrames<R>(frames: Iterable<R>): Generator<R> {
+    try { yield* frames } catch (error) { close(error); throw error }
+  }
+  return { push, goLive, close, sample, sampleFrames }
 }

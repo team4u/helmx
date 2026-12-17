@@ -12,7 +12,12 @@ import { resolveShellConfigWithIo, type ResolveShellResult, type ShellProbeIo } 
 const KILL_EXIT_WAIT_MS = 10_000
 const MAX_PROBE_STDOUT_CHARS = 64 * 1024
 
-/** Terminate a process tree (`taskkill /F /T` on Windows; process-group `SIGKILL` on POSIX). */
+/**
+ * Terminate a process tree (`taskkill /F /T` on Windows; process-group `SIGKILL` on POSIX).
+ * Fire-and-forget by design: it only proves the kill was *issued*. Callers that must know the process is
+ * gone (before rebinding its port, deleting its files, or treating a pid as dead) follow up with
+ * `killChildProcessTree`, which confirms the exit through the process handle instead of the pid.
+ */
 export function killProcessTree(pid: number): void {
   if (process.platform === 'win32') {
     try {
@@ -105,13 +110,30 @@ function appendTailChars(buf: { text: string; truncated: boolean }, chunk: strin
   }
 }
 
-function waitForChildExit(child: ChildProcess): Promise<void> {
+/**
+ * Wait (bounded) for `child` to exit through its process handle. Resolves `true` once the exit is
+ * confirmed, `false` when `timeoutMs` elapses first. Unlike pid polling this cannot be fooled by pid
+ * reuse: Windows recycles a dead process's pid almost immediately, so a bare `isProcessAlive(pid)`
+ * check may observe an unrelated new process. The deadline stays ref'd because callers await this
+ * promise to decide what happens next (an unref'd timer could let a process with only unref'd
+ * children exit before the caller's rollback runs).
+ */
+export function waitForChildExit(child: ChildProcess, timeoutMs: number = KILL_EXIT_WAIT_MS): Promise<boolean> {
   return new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) { resolve(); return }
-    const deadline = setTimeout(resolve, KILL_EXIT_WAIT_MS)
-    deadline.unref?.()
-    child.once('exit', () => { clearTimeout(deadline); resolve() })
+    if (child.exitCode !== null || child.signalCode !== null) { resolve(true); return }
+    const deadline = setTimeout(() => resolve(false), timeoutMs)
+    child.once('exit', () => { clearTimeout(deadline); resolve(true) })
   })
+}
+
+/**
+ * Terminate `child`'s process tree and wait for the exit to be confirmed through the process handle.
+ * Resolves `true` once exited, `false` when `timeoutMs` elapses with the process still alive — such a
+ * result must be surfaced in diagnostics (the process may still hold its port), never swallowed.
+ */
+export async function killChildProcessTree(child: ChildProcess, timeoutMs: number = KILL_EXIT_WAIT_MS): Promise<boolean> {
+  if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) killProcessTree(child.pid)
+  return waitForChildExit(child, timeoutMs)
 }
 
 /** Shared shell-free bounded subprocess runner with tail-capped output and process-tree timeout kill. */

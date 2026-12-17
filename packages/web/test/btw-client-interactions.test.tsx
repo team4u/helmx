@@ -13,7 +13,7 @@ import type {
 import type { PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
 import { BTW_COPY } from '../../plugins/src/btw/client/copy.ts'
 import { BTW_COMMAND_ID, BTW_JOIN_REPORT_RENDERER, BTW_PLUGIN_ID, BTW_SESSION_DOC, BTW_TAG, type BtwSessionState } from '../../plugins/src/btw/client/types.ts'
-import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
+import { createBuiltinHostHarness, loadTestActivityLine, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
@@ -57,6 +57,8 @@ const makeSpyCtx = (overrides: Partial<PluginClientContextType> = {}, nextBtwId 
     ...overrides,
   })
 
+const conversationActivityLine = await loadTestActivityLine()
+
 function createHarness() {
   const base = createBuiltinHostHarness({ pluginId: BTW_PLUGIN_ID })
   const docStates = new Map<string, PluginSessionDocState>()
@@ -82,6 +84,7 @@ function createHarness() {
 
   const hostPort = {
     ...base.port,
+    conversationActivityLine,
     getConversations: () => convList,
     subscribeConversations: (fn: () => void) => { convListL.add(fn); return () => { convListL.delete(fn) } },
     getConversationSummary: (id: number) => summaryMap.get(id),

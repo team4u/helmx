@@ -34,10 +34,10 @@ test('HumanMessage 胶囊 Markdown 渲染、ThinkingRow 展开/折叠/active 与
   assert.doesNotMatch(expanded, /code-block-pre-flush/)
 
   const collapsed = render(e(ThinkingRow, { text: '# 思考内容\n\n已完成', conversationId: 1 }))
-  assert.ok(/Thinking/.test(collapsed) && /title="Expand thinking"/.test(collapsed) && !/Thinking…|thinking-expanded-body|<h1[^>]*>思考内容<\/h1>/.test(collapsed))
+  assert.ok(/Thinking/.test(collapsed) && /title="Expand thinking"/.test(collapsed) && !/spin-slow|thinking-expanded-body|<h1[^>]*>思考内容<\/h1>/.test(collapsed))
 
   const active = render(e(ThinkingRow, { text: '# 思考中…', conversationId: 1, active: true }))
-  for (const re of [/Thinking…/, /spin-slow/, /thinking-expanded-body/, /title="Collapse thinking"/]) assert.match(active, re)
+  for (const re of [/Thinking/, /spin-slow/, /thinking-expanded-body/, /title="Collapse thinking"/]) assert.match(active, re)
 
   const waiting = renderTimeline(mkConv({ status: 'working' }), [])
   assert.ok(/aria-label="Generating"/.test(waiting) && /spin-slow/.test(waiting) && !/正在等待响应…/.test(waiting))

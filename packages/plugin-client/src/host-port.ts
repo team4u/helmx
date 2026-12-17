@@ -121,7 +121,14 @@ export interface PluginClientNavigationPort {
   notify(message: string, tone: 'info' | 'warning' | 'error', conversationId?: number, options?: PluginNotifyOptions): void
 }
 
+export interface ConversationActivityLineProps {
+  conversationId: number
+  status: 'working' | 'blocked'
+  className?: string
+}
+
 export interface PluginClientRenderPort {
+  conversationActivityLine: ComponentType<ConversationActivityLineProps>
   slots: {
     collectItems(qualifiedName: string, conversationId: number | undefined, scopeTarget?: ConversationScopeTarget): ReadonlyArray<PluginSlotPortItem>
     renderItem(item: PluginSlotPortItem, options: { slotProps?: Record<string, unknown>; conversationId?: number; composer?: ComposerController; label: string }): ReactNode

@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { assertValidPluginRoutePath, type PluginClientHostPort, type PluginSlotPortItem } from '@helmx/plugin-client'
 import { createLocaleTranslator, type HelmxLocale, type LocaleTranslator } from '@helmx/protocol/browser'
+import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import { mergeContextReferences } from '../conversation/context-references.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-modal/workspace-file-opener.js'
@@ -178,6 +179,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       },
       renderItem: (item, opts) => createElement(PluginUiView, { pluginId: item.pluginId, spec: item.spec, slotProps: opts.slotProps, conversationId: opts.conversationId, composer: opts.composer, label: opts.label }),
     },
+    conversationActivityLine: ConversationActivityLine,
     markdown: { view: MarkdownView, codeBlock: CodeBlockView },
   }
 }

@@ -1,3 +1,4 @@
+import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import {
   Badge, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
@@ -68,6 +69,7 @@ export function OmniboxRow({
   }, [isRenaming, item.conv?.title, item.title])
 
   const isNavigable = item.intent.type === 'navigate' || item.intent.type === 'activate-tab' || item.intent.type === 'reopen-closed-tab' || item.intent.type === 'workspace-file'
+  const liveConvId = item.activity?.statusTone === 'working' && item.conv?.status === 'working' ? item.conv.id : undefined
   const hasSubtitle = Boolean(item.subtitle)
   const hasBreadcrumb = Boolean(item.breadcrumb?.length)
   const isMessage = item.kind === 'message'
@@ -151,11 +153,13 @@ export function OmniboxRow({
                 </span>
               )}
             </span>
-            {hasSubtitle && (
+            {liveConvId !== undefined ? (
+              <ConversationActivityLine conversationId={liveConvId} status="working" className="omnibox-subtitle" />
+            ) : hasSubtitle ? (
               <span className={isMessage ? 'mono selectable palette-hit-snippet' : 'omnibox-subtitle'}>
                 <HighlightedText segments={subSegments} />
               </span>
-            )}
+            ) : null}
           </span>
         )}
       </span>

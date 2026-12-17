@@ -2,7 +2,7 @@
 import type { ChildProcess } from 'node:child_process'
 import process from 'node:process'
 import {
-  killProcessTree, readLogTailBounded, spawnDetachedHubRelease,
+  killChildProcessTree, killProcessTree, readLogTailBounded, spawnDetachedHubRelease,
   stopHubViaControlChannel, waitForPidExit, withCrossProcessFileLock,
 } from '@helmx/env-io'
 import { DEFAULTS, assertInstallIsolation, defaultHubDataDir, pathsOf } from './layout.js'
@@ -154,9 +154,10 @@ export async function startHubLocked(root: string, io: LauncherIo, options: Star
     await writeLaunchConfig(root, persistableLaunchConfig(config))
     return { pid: spawned.pid, version: current.version, entryPath: current.entryPath, url: spawned.listenUrl, logPath: spawned.logPath, logStartOffset: spawned.logStartOffset, health }
   } catch (error) {
-    killProcessTree(spawned.pid)
-    await waitForPidExit(spawned.pid, 5_000, isAlive).catch(() => undefined)
-    const reason = error instanceof Error ? error.message : String(error)
+    // Exit is confirmed through the process handle (pid polling cannot prove it: Windows recycles a dead pid at once).
+    const exited = await killChildProcessTree(spawned.child, 5_000)
+    const reason = (error instanceof Error ? error.message : String(error))
+      + (exited ? '' : `; spawned hub pid ${spawned.pid} is still alive 5000ms after its kill was issued (it may still hold port ${config.port})`)
     const tail = await readLogTailBounded(paths.hubLogPath, LOG_TAIL_LINES)
     throw new Error(`hub failed to become ready: ${reason}${tail && !reason.includes('---') ? `\n--- ${paths.hubLogPath} last ${LOG_TAIL_LINES} lines ---\n${tail}` : ''}`)
   }

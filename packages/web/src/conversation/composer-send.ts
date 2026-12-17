@@ -18,7 +18,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { insertAtCaret, matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../lib/commands-model.js'
-import { useOptionalLocale, useStoreActions } from '../lib/store-context.js'
+import { useHelmxExternalStore, useOptionalLocale, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
   ENV_BLOCKER_CLEAR,
@@ -57,7 +57,9 @@ import {
   type ComposerDirtySnapshot,
   type PersistedSessionDraft,
 } from './conversation-stores.js'
+import { loadFullEditTarget } from './history-edit.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
+import { isConversationTailTrimmed } from './entry-window-model.js'
 import { dispatchPluginSlashCommand } from './plugin-command-exec.js'
 import { presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { updateTemplateSessionValue, type TemplateSessionState } from './template-slots-model.js'
@@ -69,7 +71,7 @@ export interface UploadFileTask {
 }
 
 export interface ComposerPrefill {
-  text: string; entryId?: number; attachments?: ConversationAttachmentRef[]; references?: ContextReference[]
+  text: string; entryId?: number; truncated?: true; attachments?: ConversationAttachmentRef[]; references?: ContextReference[]
   tick: number; onlyIfEmpty?: boolean; activateTemplate?: boolean; autoSend?: boolean
   model?: string; thinkingLevel?: string; modelScope?: PromptModelScope
 }
@@ -101,7 +103,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     envConfigurable, working, dirtyKey, dirtySink, commandRegistry, onApplyNextTurnOverride, onClearTemplatePreset,
   } = input
   const conversationId = conversation.id
-  const { invokePluginAction, pushNotice } = useStoreActions()
+  const { invokePluginAction, pushNotice, loadConversationDetail } = useStoreActions()
+  const externalStore = useHelmxExternalStore()
   const { t: localeT } = useWebLocale()
   const t = tOverride ?? localeT
   const locale = useOptionalLocale() ?? DEFAULT_HELMX_LOCALE
@@ -133,6 +136,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const liveDraftRef = useRef<ComposerDraftVersion>(draftVersionOf('', null, [], []))
   const dirtySinkRef = useRef(dirtySink); dirtySinkRef.current = dirtySink
   const activeConvIdRef = useRef(conversationId)
+  // A submitted input lands at the live end; a window trimmed by deep paging must reload the latest page to show it.
+  const revealSubmittedInput = useStableCallback((targetId: number): void => {
+    if (isConversationTailTrimmed(externalStore?.getConversationDetail(targetId))) void loadConversationDetail(targetId, true, { silent: true })
+  })
   const workingRef = useRef(working); workingRef.current = working
   const pendingAskCountRef = useRef(conversation.pendingAskCount); pendingAskCountRef.current = conversation.pendingAskCount
   const nextTurnOverrideRef = useRef(input.nextTurnOverride); nextTurnOverrideRef.current = input.nextTurnOverride
@@ -299,10 +306,29 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const applyStarter = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => applyPromptKind('starter', prompt, preset, options), [applyPromptKind])
   const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => applyPromptKind('slash', prompt, preset, options), [applyPromptKind])
 
+  const historyEditRequest = useRef(0)
+  const applyHistoryEdit = useCallback((target: EditRequestTarget) => {
+    const request = ++historyEditRequest.current
+    const apply = (full: EditRequestTarget) => {
+      replaceFullDraft(full.text, full.entryId ?? null, attachmentsOfEditTarget(full), referencesOfEditTarget(full))
+      focusEndNextFrame()
+    }
+    if (!target.truncated) { apply(target); return }
+    const draft = liveDraftRef.current
+    void loadFullEditTarget(conversationId, target).then((full) => {
+      if (historyEditRequest.current === request && isActiveMountedConv(conversationId) && liveDraftRef.current === draft && !sendingRef.current) apply(full)
+    }).catch((error: unknown) => {
+      if (historyEditRequest.current !== request || !isActiveMountedConv(conversationId)) return
+      pushNotice({ type: 'notification', level: 'error', title: t('conv.human.cannotEditTitle'), body: error instanceof Error ? error.message : String(error), target: { kind: 'conversation', conversationId } })
+    })
+  }, [conversationId, isActiveMountedConv, focusEndNextFrame, pushNotice, replaceFullDraft, t])
+
   useEffect(() => {
     if (!prefill || prefill === lastPrefillRef.current || prefill.tick === lastPrefillTickRef.current) return
     lastPrefillRef.current = prefill
     lastPrefillTickRef.current = prefill.tick
+    if (prefill.truncated) { applyHistoryEdit(prefill); return }
+    historyEditRequest.current++
     if (prefill.activateTemplate && prefill.onlyIfEmpty) {
       applyStarter(prefill.text, presetOfTemplate(prefill), { onlyIfEmpty: true, ...(prefill.autoSend ? { autoSend: true } : {}) })
       return
@@ -321,7 +347,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     replaceFullDraft(prefill.text, isHistoricalEdit(target) ? prefill.entryId! : null, attachmentsOfEditTarget(target), referencesOfEditTarget(target))
     focusComposerInput(textareaRef, 'end')
-  }, [prefill, applyStarter, replaceFullDraft, warnBlocked, textareaRef])
+  }, [prefill, applyHistoryEdit, applyStarter, replaceFullDraft, warnBlocked, textareaRef])
 
   const cancelEdit = useCallback(() => {
     draftPersistence.clearSavedDraft(sessionScopeKey)
@@ -419,11 +445,6 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (next.length === referencesRef.current.length) return
     setReferences(next); syncLiveReferences(next)
   }, [setReferences, syncLiveReferences])
-
-  const applyHistoryEdit = useCallback((target: EditRequestTarget) => {
-    replaceFullDraft(target.text, target.entryId ?? null, attachmentsOfEditTarget(target), referencesOfEditTarget(target))
-    focusEndNextFrame()
-  }, [focusEndNextFrame, replaceFullDraft])
 
   const applyHistoryRecall = useCallback(
     (recalledText: string, recalledReferences?: ReadonlyArray<ContextReference>, mode: 'replace' | 'append' = 'replace') => {
@@ -614,14 +635,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     withdrawingRef.current = true
     try {
       const res = await conversationsApi.withdraw(targetId, queued.submissionId)
-      const baseTarget: EditRequestTarget = {
-        text: queued.text,
-        ...(queued.attachments?.length ? { attachments: queued.attachments } : {}),
-        ...(queued.references?.length ? { references: queued.references } : {}),
-      }
+      const baseTarget: EditRequestTarget = res.input ?? queued
       const wAtts = attachmentsOfEditTarget(baseTarget)
       const wRefs = referencesOfEditTarget(baseTarget)
-      const summary = formatRecoverableDraftSummary(queued.text, wAtts, 'withdrawn', t, wRefs)
+      const summary = formatRecoverableDraftSummary(baseTarget.text, wAtts, 'withdrawn', t, wRefs)
       const activeAndMounted = isActiveMountedConv(targetId)
       const sameConv = isActiveConv(targetId)
       const live = liveDraftRef.current
@@ -633,7 +650,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
           publishHiddenDirty()
         }
         if (!activeAndMounted || modified) {
-          setRecoverableDraft({ conversationId: targetId, text: queued.text, ...(isExecuted ? { entryId: res.entryId } : {}), attachments: wAtts, ...(wRefs.length > 0 ? { references: wRefs } : {}), kind: 'withdrawn' })
+          setRecoverableDraft({ conversationId: targetId, text: baseTarget.text, ...(isExecuted ? { entryId: res.entryId } : {}), attachments: wAtts, ...(wRefs.length > 0 ? { references: wRefs } : {}), kind: 'withdrawn' })
           if (isExecuted) {
             const baseBody = t('composer.send.enteredExecutionBody')
             pushNotice({ type: 'notification', level: 'warning', title: t('composer.send.enteredExecutionTitle'), body: summary ? (activeAndMounted ? `${baseBody}\n${summary}` : summary) : baseBody, target: { kind: 'conversation', conversationId: targetId } })
@@ -641,8 +658,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
             pushNotice({
               type: 'notification', level: 'info', title: t('composer.send.withdrawnTitle'),
               body: wAtts.length > 0 || wRefs.length > 0 || !activeAndMounted
-                ? (activeAndMounted ? t('composer.send.withdrawnBodyWithSummary', { summary: summary || queued.text }) : summary || queued.text)
-                : t('composer.send.withdrawnBody', { text: queued.text }),
+                ? (activeAndMounted ? t('composer.send.withdrawnBodyWithSummary', { summary: summary || baseTarget.text }) : summary || baseTarget.text)
+                : t('composer.send.withdrawnBody', { text: baseTarget.text }),
               target: { kind: 'conversation', conversationId: targetId },
             })
           }
@@ -703,6 +720,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         ...(frozenRefs.length > 0 ? { references: frozenRefs } : {}),
       })
       onSubmittedInputRef.current?.(payload, frozenRefs)
+      revealSubmittedInput(targetId)
       clearSavedSessionDraft(targetId)
       if (isActiveConv(targetId)) {
         if (stagedOneTurn) onConsumeNextTurnOverrideRef.current?.(stagedOneTurn)
@@ -738,7 +756,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (isActiveConv(targetId)) { setSending(false); publishHiddenDirty() }
       onSendingChange?.(false)
     }
-  }, [attachments, editingEntryId, working, runSlashCommand, syncLiveDraft, onSendingChange, pushNotice, conversationId, envBlocker, executePluginCommand, isActiveConv, isActiveMountedConv, slashPluginCommands, publishHiddenDirty, setReferences, setTemplateSession, clearSavedSessionDraft, t])
+  }, [attachments, editingEntryId, working, runSlashCommand, syncLiveDraft, onSendingChange, pushNotice, conversationId, envBlocker, executePluginCommand, isActiveConv, isActiveMountedConv, slashPluginCommands, publishHiddenDirty, setReferences, setTemplateSession, clearSavedSessionDraft, revealSubmittedInput, t])
 
   autoSendTriggerRef.current = (overrideModel) => { void send('followUp', false, overrideModel) }
 
@@ -753,6 +771,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     sendingRef.current = true; setSending(true); onSendingChange?.(true)
     try {
       await conversationsApi.submitInput(targetId, { text: payload, origin: 'human', ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
+      revealSubmittedInput(targetId)
     } catch (err) {
       if (isActiveMountedConv(targetId)) notifyErrorFor(targetId, t('composer.send.sendFailed'), err)
       throw err
@@ -761,7 +780,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (isActiveConv(targetId)) { setSending(false); publishHiddenDirty() }
       onSendingChange?.(false)
     }
-  }, [working, onSendingChange, notifyErrorFor, pushNotice, conversationId, envBlocker, isActiveConv, isActiveMountedConv, publishHiddenDirty, t])
+  }, [working, onSendingChange, notifyErrorFor, pushNotice, conversationId, envBlocker, isActiveConv, isActiveMountedConv, publishHiddenDirty, revealSubmittedInput, t])
 
   const dirtySnapshot = useMemo<ComposerDirtySnapshot>(
     () => ({

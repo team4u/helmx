@@ -19,12 +19,12 @@ export interface EventStreamFrame {
 /**
  * Per-stream sink implemented by the transport. `send` returns `false` when the sink is closed or over its byte
  * budget (it closes itself); the hub then stops that subscription. `close` is idempotent and is invoked by the hub
- * when the stream must end (runtime shutdown, plugin/conversation teardown); a transport-initiated close calls back
- * into `EventStreamHandle.close()` so both sides tear down exactly once.
+ * when the stream must end (runtime shutdown, plugin/conversation teardown or a failed handshake). A
+ * transport-initiated close calls back into `EventStreamHandle.close()` so both sides tear down exactly once.
  */
 export interface EventStreamSink {
   send(frame: EventStreamFrame): boolean
-  close(): void
+  close(error?: unknown): void
 }
 
 /** Short-disconnect resume credentials (`?afterSeq` + `?bootId`); the transport validates their shape, the hub decides eligibility. */
@@ -36,7 +36,7 @@ export interface EventResumeCredentials {
 /** One open event stream: the kernel subscribed and sampled synchronously before returning, so no frame in between is lost or duplicated. */
 export interface EventStreamHandle {
   /** Frames to write first, in order: the `snapshot` handshake (one per multiplexed session-doc target) or `resumed` (ring replay follows). */
-  readonly handshake: readonly EventStreamFrame[]
+  readonly handshake: Iterable<EventStreamFrame>
   /** Ring replay frames (`seq > afterSeq`) for the transport to drain at consumer pace before live frames; empty unless resumed. */
   readonly replay: readonly EventStreamFrame[]
   /**

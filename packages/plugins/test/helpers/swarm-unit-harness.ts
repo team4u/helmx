@@ -1,18 +1,34 @@
+import type { ScanPosts } from '../../src/swarm/board-storage.js'
 /** `builtin:swarm` 纯内存单测与 DOM 客户端单测共享基座。 */
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { getCurrentTest } from 'vitest/suite'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext, type PluginClientContext as PluginClientContextType } from '@helmx/protocol'
 import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
 import { createCollabGroupRuntime } from '../../src/swarm/group-store.js'
+import type { CollabGroupRuntime, SwarmCoordinator } from '../../src/swarm/contracts.js'
 import { createWakeDispatcher } from '../../src/swarm/wake-dispatcher.js'
 import { createMemberHealing } from '../../src/swarm/member-healing.js'
 import {
   SWARM_PLUGIN_ID, SWARM_SKILL_ID, createSwarmPlugin, resolveSwarmConfig,
   type BoardPost, type CollabGroupRecord, type GroupMemberState,
 } from '../../src/swarm.js'
+
+/**
+ * 协作组运行时持有 `board-index.sqlite` / `group-catalog.sqlite` 句柄，Windows 不删打开中的文件：
+ * 忘记 `stopAndClear()` 的运行时会让 `useTempDir` 清理在重试 ≈11s 后以 EPERM 失败（POSIX 无感）。
+ * 因此测试用运行时一律绑定到当前用例，在临时目录移除之前关闭（`onTestFinished` 逆序执行，晚于 `useTempDir` 注册）。
+ */
+export function createTestCollabRuntime(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
+  const runtime = createCollabGroupRuntime(ctx, getCoordinator)
+  const current = getCurrentTest()
+  if (!current) throw new Error('createTestCollabRuntime 必须在运行中的用例内调用，以便把 SQLite 句柄绑定到用例生命周期')
+  current.context.onTestFinished(() => runtime.stopAndClear())
+  return runtime
+}
 
 export const assertThrowsCode = (fn: () => unknown, code: string, status?: number): void =>
   assert.throws(fn, (err: unknown) => err instanceof HelmxError && err.code === code && (status === undefined || err.status === status))
@@ -163,6 +179,13 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
   return { fakeCtx: fakeCtx as never, rawCtx: fakeCtx, boardViewDoc }
 }
 
+export const scanFixturePosts = (posts: BoardPost[]): ScanPosts => (groupId, options = {}) => {
+  const result = posts.filter((p) => p.groupId === groupId && p.seq > (options.sinceSeq ?? 0) && p.seq < (options.beforeSeq ?? Infinity) &&
+    (options.from === undefined || p.from === options.from) && (options.kind === undefined || p.kind === options.kind) &&
+    (options.seqs === undefined || options.seqs.includes(p.seq)) && (options.target === undefined || p.resolvedTargets.includes(options.target)))
+  return options.descending ? result.reverse() : result
+}
+
 export function makeFakeGroupCoordinator(
   group: CollabGroupRecord,
   convs: Map<number, Record<string, unknown>>,
@@ -193,7 +216,11 @@ export function makeFakeGroupCoordinator(
       listGroups: () => [group],
       findActiveGroupByCoordinator: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
       findLatestGroupForConversation: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
-      getPosts: () => posts, hasInflightWakeup: () => false, awaitInflightWakeup: async () => {},
+      prepareBoardRead: async () => {}, scanPosts: scanFixturePosts(posts), findPostByKey: (_id: string, key: string) => posts.find((p) => p.idempotencyKey === key),
+      findMember: (g: CollabGroupRecord, target: string | number) => g.members.find((m) => m.name === target || m.conversationId === target),
+      findWorkerMember: (id: number) => { const member = group.members.find((m) => m.conversationId === id); return member ? { group, member } : undefined },
+      admitPost: async <T>(_id: string, _bytes: number, fn: () => Promise<T>): Promise<T> => fn(),
+      hasInflightWakeup: () => false, awaitInflightWakeup: async () => {},
       addMemberWithBrief: opts.addMemberWithBrief ?? (async (_gid: string, member: GroupMemberState) => { group.members.push(member); return { post: { seq: 1 } } }),
       mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) => fn(group, posts).result,
       ...(opts.appendPost ? { appendPost: opts.appendPost } : {}),
@@ -218,7 +245,7 @@ export function makeFakeHealingPair(
   const updateMember = async (_id: string, name: string, fn: (m: GroupMemberState) => void) => { const t = group.members.find((m) => m.name === name); if (t) fn(t) }
   const dispatcher = createWakeDispatcher({
     ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
-    getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts, updateGroupMeta, updateMember,
+    getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,
     reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
     resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
     getBusyActiveMemberNames: () => new Set<string>(),
@@ -227,7 +254,7 @@ export function makeFakeHealingPair(
   const healing = createMemberHealing({
     ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
     store: {
-      getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts, updateGroupMeta, updateMember,
+      getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,
       appendPost: async (_id, draft) => {
         const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
         posts.push(p)
@@ -259,7 +286,8 @@ export function makeMockCollabRuntime(
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: reader, readMemberRuntime: (member: GroupMemberState) => reader(member.conversationId),
   } as never
-  return { runtime: createCollabGroupRuntime(rawCtx as never, () => fakeCoordinator), fakeCtx: rawCtx }
+  const fakeCtx = rawCtx as unknown as HelmxPluginContext
+  return { runtime: createTestCollabRuntime(fakeCtx, () => fakeCoordinator), fakeCtx }
 }
 
 export function mountSwarmPluginDefinition(
@@ -339,6 +367,7 @@ export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; in
       ensurePluginDoc: async () => undefined, loadConversationDetail: async () => undefined,
       getSessionDocState: (key: { pluginId: string; docName: string; conversationId: number }) =>
         cachedSessionDocs.get(`${key.pluginId}/${key.docName}/${key.conversationId}`) ?? EMPTY_SESSION_STATE,
+      conversationActivityLine: () => null,
       markdown: { view: () => null, codeBlock: () => null },
     },
     (prop) => (prop.startsWith('subscribe') ? noopSub : prop.startsWith('get') ? noopGet : undefined),

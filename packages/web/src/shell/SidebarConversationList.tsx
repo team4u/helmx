@@ -497,7 +497,6 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
   if (!hideNodeMeta && remoteNodeId !== null) {
     leadingParts.push(<span key="node" className="sidebar-overview-meta-node mono" title={t('shell.node.title', { id: remoteNodeId })}>@{remoteNodeId}</span>)
   }
-  let runningNode: ReactNode = null
   const trailingParts: ReactNode[] = []
   let statusSummaryText = ''
   if (card.bucket === 'needs_attention') {
@@ -511,21 +510,10 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
       leadingParts.push(<span key="attention-err" className="sidebar-overview-meta-err" title={errLabel}>{errLabel}</span>)
     }
   } else if (card.bucket === 'running') {
-    const honestSummary = card.summaryText || (card.root.status === 'working' ? t('status.running') : '')
-    statusSummaryText = honestSummary || t('status.running')
-    if (honestSummary && (card.root.status === 'working' || card.backgroundActive || descendantSlice.visible.length === 0)) {
-      trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={honestSummary}>{honestSummary}</span>)
-    }
-    if (runningSince !== undefined) {
-      runningNode = (
-        <ElapsedTimer
-          since={runningSince}
-          className="sidebar-overview-meta-time mono tabular-nums"
-          separatorClassName="sidebar-overview-meta-sep"
-          leadingSeparator={leadingParts.length > 0}
-          trailingSeparator={trailingParts.length > 0}
-        />
-      )
+    statusSummaryText = card.root.status === 'working' ? t('status.running') : (card.summaryText || t('status.running'))
+    // The sidebar stays quiet: the status light, elapsed time and attention facts are stable; live activity reads in the tray, overview and conversation.
+    if (card.root.status !== 'working' && card.summaryText && (card.backgroundActive || descendantSlice.visible.length === 0)) {
+      trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={card.summaryText}>{card.summaryText}</span>)
     }
   } else {
     statusSummaryText = card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('status.idle')
@@ -538,8 +526,11 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
     : t('shell.sidebar.overviewSubBadge', { count: card.descendants.length })
   const subtreeSignals = [card.hasError ? t('shell.overview.hasError') : '', card.hasWaiting ? t('shell.overview.waitingForYou') : ''].filter(Boolean)
   const showUpdatedTime = !showDescendantToggle && (card.bucket === 'quiet' || card.bucket === 'unread_done') && card.root.updatedAt > 0
-  const trailingNode: ReactNode = showUpdatedTime || showDescendantToggle ? (
+  const runningTimer = card.bucket === 'running' && runningSince !== undefined
+    ? <ElapsedTimer since={runningSince} className="sidebar-overview-meta-time mono tabular-nums" /> : undefined
+  const trailingNode: ReactNode = showUpdatedTime || showDescendantToggle || runningTimer !== undefined ? (
     <>
+      {runningTimer}
       {showUpdatedTime && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
       {showDescendantToggle && (
         <Tooltip content={subtreeSignals.length > 0 ? `${descToggleLabel} · ${subtreeSignals.join(' · ')}` : descToggleLabel} side="top">
@@ -559,7 +550,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
     </>
   ) : undefined
   // 空闲且无需补充信息（无角色、远程节点、等待、异常、活跃摘要）时单行：更新时间与子会话折叠挪到标题行
-  const singleLine = leadingParts.length === 0 && runningNode === null && trailingParts.length === 0
+  const singleLine = leadingParts.length === 0 && runningTimer === undefined && trailingParts.length === 0
   const headLeadingNode = singleLine ? trailingNode : undefined
 
   const { rowHandlers, buttonHandlers } = makeConversationRowHandlers({
@@ -684,8 +675,7 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
               singleLine ? undefined : (
                 <>
                   {interleaveMetaSeparators(leadingParts, 'sep')}
-                  {runningNode}
-                  {runningNode === null && leadingParts.length > 0 && trailingParts.length > 0 && <span className="sidebar-overview-meta-sep" aria-hidden="true">·</span>}
+                  {leadingParts.length > 0 && trailingParts.length > 0 && <span className="sidebar-overview-meta-sep" aria-hidden="true">·</span>}
                   {interleaveMetaSeparators(trailingParts, 'trail-sep')}
                 </>
               )

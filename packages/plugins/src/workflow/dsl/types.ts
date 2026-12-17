@@ -205,7 +205,7 @@ export interface RunWorkflowOptions {
   onEvent?: (event: WorkflowRuntimeEvent) => void
   journal?: {
     entries?: readonly WorkflowJournalEntry[]
-    inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
+    copyReplayResults?: boolean
     inPlaceResume?: boolean
     retryFailedCalls?: boolean
     append?: (entry: JournalWriteInput) => Promise<void> | void
@@ -272,5 +272,5 @@ export type WorkerMessage =
   | { type: 'call'; callId: number; method: 'action'; payload: WorkerActionCallPayload }
   | { type: 'call'; callId: number; method: 'sleep'; payload: WorkerSleepCallPayload }
   | { type: 'call'; callId: number; method: 'workflow'; payload: WorkerWorkflowCallPayload }
-  | { type: 'complete'; resultJson?: string }
+  | { type: 'complete'; value?: unknown }
   | { type: 'error'; message: string; stack?: string }

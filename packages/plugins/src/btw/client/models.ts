@@ -1,5 +1,5 @@
 /** Pure parsers and attention-gated view-model helpers for `builtin:btw` (zero React/DOM deps). */
-import type { ConversationDetail, ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
 import type { HelmxLocale } from '@helmx/ui'
 import { BTW_COPY, resolveBtwCopy } from './copy.ts'
 import { BTW_TAG, type BtwSessionState } from './types.ts'
@@ -80,29 +80,8 @@ export const btwParentTrayStatusLabel = (summary: ConversationSummary, locale: H
     locale,
   )
 
-function lastNonEmptyLine(text: string): string {
-  const lines = text.split('\n')
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const trimmed = lines[i]?.trim() ?? ''
-    if (trimmed !== '') return collapseSingleLine(trimmed)
-  }
-  return ''
-}
-
-export function deriveBtwTraySnippet(pointer: BtwSessionState, summary: ConversationSummary, live: ConversationLive | undefined, locale: HelmxLocale): string {
+export function deriveBtwTraySnippet(pointer: BtwSessionState, summary: ConversationSummary, locale: HelmxLocale): string {
   if (summary.status === 'error') return (summary.lastError ? collapseSingleLine(summary.lastError) : '') || resolveBtwCopy(BTW_COPY.statusError, locale)
-  if (summary.status === 'blocked') return (summary.doing ? collapseSingleLine(summary.doing) : '') || resolveBtwCopy(BTW_COPY.statusBlocked, locale)
-  if (summary.status === 'working') {
-    const doing = summary.doing ? collapseSingleLine(summary.doing) : ''
-    if (doing !== '') return doing
-    if (live !== undefined) {
-      const line = lastNonEmptyLine(live.text)
-      if (line !== '') return line
-      const runningTool = [...live.tools].reverse().find((t) => t.status === 'running')
-      if (runningTool?.toolName) return runningTool.toolName
-    }
-    return collapseSingleLine(pointer.question) || resolveBtwCopy(BTW_COPY.statusWorking, locale)
-  }
   return collapseSingleLine(pointer.question) || resolveBtwCopy(BTW_COPY.readyHint, locale)
 }
 

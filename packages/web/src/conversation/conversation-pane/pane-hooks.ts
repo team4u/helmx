@@ -9,6 +9,7 @@ import {
 import { useStableCallback } from '../../lib/use-stable-callback.js'
 import { executeSingleArchiveWithUndo } from '../../shell/archive-ops.js'
 import { isConversationArchived } from '../archive-model.js'
+import { isConversationTailTrimmed } from '../entry-window-model.js'
 import type { OutlineJumpTarget } from '../ConversationOutlinePopover.js'
 import type { OutlineScrollRequest } from '../ConversationTimeline.js'
 import {
@@ -148,6 +149,8 @@ const EMPTY_ENTRIES: ReadonlyArray<ConversationEntry> = []
 export interface ConversationPaneTimeline {
   readonly detailEntries: ReadonlyArray<ConversationEntry>
   readonly hasEarlierHistory: boolean
+  /** Deep paging trimmed the live end: the window is history until "Jump to latest". */
+  readonly tailTrimmed: boolean
   readonly timelineItems: ReadonlyArray<TimelineItem>
   readonly live: ConversationLive | undefined
 }
@@ -155,14 +158,17 @@ export interface ConversationPaneTimeline {
 export function useConversationPaneTimeline(
   conversationId: number, detail: ConversationDetail | undefined, staged: boolean, isWorking: boolean, isCompacting: boolean,
 ): ConversationPaneTimeline {
-  const live = useConversationLive(conversationId, staged)
+  const streamedLive = useConversationLive(conversationId, staged)
   const summary = useConversationSummary(conversationId)
   const groupedUi = useGroupedUi()
   const detailEntries = detail?.entries ?? EMPTY_ENTRIES
+  const tailTrimmed = isConversationTailTrimmed(detail)
+  const live = tailTrimmed ? undefined : streamedLive
+  const timelineWorking = tailTrimmed ? false : isWorking
   const { settled: settledExternalTraces, live: liveExternalTrace } = useExternalTurnTraces({
     enabled: true, conversationId, detailEntries,
     modelRefs: [summary?.model, summary?.effectiveModelRef, summary?.modelOverride, detail?.model, detail?.effectiveModelRef, detail?.modelOverride],
-    liveActive: isWorking || live !== undefined || staged,
+    liveActive: timelineWorking || live !== undefined || staged,
     liveTaskId: live?.generation?.taskId,
   })
   const settledPrefix = useMemo(() => buildSettledTimelinePrefix(detailEntries, {
@@ -171,13 +177,13 @@ export function useConversationPaneTimeline(
   }), [detailEntries, groupedUi.timelineRenderers, groupedUi.toolViews, settledExternalTraces])
 
   const timelineTail = useMemo(() => buildLiveTimelineTail(settledPrefix, {
-    ...(live !== undefined ? { live } : {}), working: isWorking, compacting: isCompacting,
+    ...(live !== undefined ? { live } : {}), working: timelineWorking, compacting: tailTrimmed ? false : isCompacting,
     timelineRenderers: groupedUi.timelineRenderers, toolViews: groupedUi.toolViews,
     ...(settledExternalTraces !== undefined || liveExternalTrace !== null
       ? { externalTraces: { ...(settledExternalTraces !== undefined ? { settled: settledExternalTraces } : {}), ...(liveExternalTrace !== null ? { live: liveExternalTrace } : {}) } }
       : {}),
-  }), [settledPrefix, live, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews, settledExternalTraces, liveExternalTrace])
+  }), [settledPrefix, live, timelineWorking, tailTrimmed, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews, settledExternalTraces, liveExternalTrace])
 
   const timelineItems = useMemo(() => mergeTimelinePrefixAndTail(settledPrefix, timelineTail), [settledPrefix, timelineTail])
-  return { detailEntries, hasEarlierHistory: Boolean(detail?.nextCursor), timelineItems, live }
+  return { detailEntries, hasEarlierHistory: Boolean(detail?.nextCursor), tailTrimmed, timelineItems, live }
 }

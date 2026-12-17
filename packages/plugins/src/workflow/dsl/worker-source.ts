@@ -7,6 +7,10 @@
  * Provides terminability via worker_threads, a single root VM context with `DETERMINISM_PRELUDE`,
  * stable tree coordinates via AsyncLocalStorage, and `parallel`/`pipeline`/nested `workflow()`.
  */
+import {
+  checkJsonBudget, MAX_PROGRESS_BYTES, MAX_PROGRESS_ENTRIES, MAX_PROGRESS_LINE_BYTES, MAX_WORKER_MESSAGE_BYTES,
+  MAX_WORKER_PENDING_CALLS, MAX_WORKER_TRANSFER_BYTES, MAX_WORKFLOW_PHASES, WORKFLOW_BUDGET_EXCEEDED,
+} from '../budgets.js'
 import { DETERMINISM_PRELUDE } from './meta.js'
 
 /** Root workflow is depth 0; nested workflow() may nest up to 2 levels deep (0 -> 1 -> 2). */
@@ -23,6 +27,38 @@ const ITEM_CAP = workerData.itemCap;
 const PRELUDE = ${JSON.stringify(DETERMINISM_PRELUDE)};
 const MAX_NESTING = ${MAX_WORKFLOW_NESTING_DEPTH};
 const journalCtx = new AsyncLocalStorage();
+const checkJsonBudget = ${checkJsonBudget.toString()};
+const MESSAGE_BYTES = ${MAX_WORKER_MESSAGE_BYTES};
+const PROGRESS_LINE_BYTES = ${MAX_PROGRESS_LINE_BYTES};
+let progressBytes = 0, progressEntries = 0, sentBytes = 0;
+let budgetError;
+function failBudget(reason) {
+  if (budgetError === undefined) {
+    budgetError = new Error("[${WORKFLOW_BUDGET_EXCEEDED}] " + reason);
+    budgetError.workflowFatal = true;
+    progressQueue = [];
+    port.postMessage(JSON.stringify({ type: "error", message: budgetError.message }));
+  }
+  throw budgetError;
+}
+function encode(value, limit, label) {
+  const fail = () => failBudget(label + " exceeds " + limit + " bytes or maximum JSON depth");
+  checkJsonBudget(value, limit, fail);
+  const json = JSON.stringify(value);
+  if (json !== undefined && Buffer.byteLength(json) > limit) fail();
+  return json;
+}
+function send(message) {
+  if (budgetError !== undefined) throw budgetError;
+  const encoded = encode(message, MESSAGE_BYTES, "worker message");
+  sentBytes += Buffer.byteLength(encoded);
+  if (sentBytes > ${MAX_WORKER_TRANSFER_BYTES}) failBudget("worker outbound message budget exhausted");
+  port.postMessage(encoded);
+}
+function nextPhase() {
+  if (nextPhaseIndex >= ${MAX_WORKFLOW_PHASES}) failBudget("worker phase limit exceeded");
+  return nextPhaseIndex++;
+}
 
 let nextCallId = 1, nextPhaseIndex = 0, nestedCount = 0;
 const pendingCalls = new Map();
@@ -34,21 +70,31 @@ function flushProgress() {
   if (progressQueue.length === 0) return;
   const entries = progressQueue;
   progressQueue = [];
-  port.postMessage({ type: "progress", entries });
+  send({ type: "progress", entries });
 }
 
 function emit(entry) {
+  if (budgetError !== undefined) throw budgetError;
+  const text = entry.type === "workflow_phase" ? entry.title : entry.message;
+  if (text.length > PROGRESS_LINE_BYTES) failBudget("worker progress entry exceeds " + PROGRESS_LINE_BYTES + " bytes");
+  const bytes = Buffer.byteLength(text);
+  progressBytes += bytes;
+  if (bytes > PROGRESS_LINE_BYTES || ++progressEntries > ${MAX_PROGRESS_ENTRIES} || progressBytes > ${MAX_PROGRESS_BYTES}) {
+    failBudget("worker progress budget exceeded (" + PROGRESS_LINE_BYTES + " bytes per entry, ${MAX_PROGRESS_BYTES} total bytes, ${MAX_PROGRESS_ENTRIES} entries)");
+  }
   progressQueue.push(entry);
-  if (flushTimer === null) flushTimer = setTimeout(flushProgress, 0);
+  if (flushTimer === null) flushTimer = setTimeout(() => {
+    try { flushProgress(); } catch (error) { reportError(error); }
+  }, 0);
 }
 
 function callHost(method, payload) {
   flushProgress();
-  return new Promise((resolve, reject) => {
-    const callId = nextCallId++;
-    pendingCalls.set(callId, { resolve, reject });
-    port.postMessage({ type: "call", callId, method, payload });
-  });
+  if (pendingCalls.size >= ${MAX_WORKER_PENDING_CALLS}) failBudget("too many outstanding worker calls (${MAX_WORKER_PENDING_CALLS})");
+  const callId = nextCallId++;
+  checkBoundary(payload, method + " call", true, undefined, true);
+  send({ type: "call", callId, method, payload });
+  return new Promise((resolve, reject) => { pendingCalls.set(callId, { resolve, reject }); });
 }
 
 port.on("message", (msg) => {
@@ -76,7 +122,8 @@ function assertPlainObj(v, path) {
 
 const BAD_PRIMITIVES = { bigint: "a BigInt", symbol: "a symbol", function: "a function" };
 
-function checkBoundary(value, path, allowRootUndefined, seen) {
+function checkBoundary(value, path, allowRootUndefined, seen, allowOptionalFields = false) {
+  if (seen === undefined) checkJsonBudget(value, MESSAGE_BYTES, () => failBudget("boundary value exceeds message size or depth budget"));
   if (value === null) return value;
   const kind = typeof value;
   if (kind === "string" || kind === "boolean") return value;
@@ -90,11 +137,11 @@ function checkBoundary(value, path, allowRootUndefined, seen) {
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
       if (!Object.hasOwn(value, i)) throw boundaryError("a sparse array", path + "[" + i + "]");
-      checkBoundary(value[i], path + "[" + i + "]", false, visited);
+      checkBoundary(value[i], path + "[" + i + "]", false, visited, allowOptionalFields);
     }
   } else {
     assertPlainObj(value, path);
-    for (const [key, entry] of Object.entries(value)) checkBoundary(entry, path + "." + key, false, visited);
+    for (const [key, entry] of Object.entries(value)) checkBoundary(entry, path + "." + key, allowOptionalFields, visited, allowOptionalFields);
   }
   visited.delete(value);
   return value;
@@ -112,7 +159,7 @@ function checkCallOptionsBoundary(rawOpts, optsPath, allowKeysWithUndefined) {
 function describe(v) {
   if (typeof v === "string") return v;
   if (v && typeof v === "object" && typeof v.message === "string" && typeof v.stack === "string") return v.message;
-  try { const j = JSON.stringify(v); if (j !== undefined) return j; } catch {}
+  try { const j = encode(v, PROGRESS_LINE_BYTES, "log value"); if (j !== undefined) return j; } catch (error) { if (isFatal(error)) throw error; }
   return String(v);
 }
 
@@ -174,7 +221,8 @@ function makeScope(name, depth, rootPath) {
   const definePhase = (title) => {
     let idx = scope.phaseIndexByTitle.get(title);
     if (idx !== undefined) return idx;
-    idx = nextPhaseIndex++;
+    if (title.length > PROGRESS_LINE_BYTES) failBudget("worker phase title exceeds its budget");
+    idx = nextPhase();
     scope.phaseIndexByTitle.set(title, idx);
     emit({ type: "workflow_phase", index: idx, title: scopedTitle(title) });
     return idx;
@@ -189,7 +237,13 @@ function makeScope(name, depth, rootPath) {
   const log = (message) => emit({ type: "workflow_log", message: (scope.prefix === "" ? "" : scope.prefix + ": ") + describe(message) });
   const writeConsole = function () {
     const parts = [];
-    for (let i = 0; i < arguments.length; i++) parts.push(describe(arguments[i]));
+    let chars = 0;
+    for (let i = 0; i < arguments.length; i++) {
+      const part = describe(arguments[i]);
+      chars += part.length + 1;
+      if (chars > PROGRESS_LINE_BYTES) failBudget("worker console entry exceeds its budget");
+      parts.push(part);
+    }
     log(parts.join(" "));
   };
 
@@ -209,7 +263,7 @@ function makeScope(name, depth, rootPath) {
   }
 
   async function invokeAction(actionId, input, opts, withMeta) {
-    if (isObj(input)) checkBoundary(input, "action('" + String(actionId) + "') input", false);
+    if (input !== undefined) checkBoundary(input, "action('" + String(actionId) + "') input", false);
     checkCallOptionsBoundary(opts, withMeta ? "action.withMeta() opts" : "action() opts", true);
     const st = activeState();
     return toRealmValue(await callHost("action", {
@@ -265,7 +319,7 @@ function makeScope(name, depth, rootPath) {
     }
     if (loaded && loaded.kind === "node") return toRealmValue(loaded.result);
     const child = makeScope(loaded.name, scope.depth + 1, childPath);
-    child.ambientPhaseIndex = nextPhaseIndex++;
+    child.ambientPhaseIndex = nextPhase();
     child.ambientPhaseTitle = child.prefix;
     emit({ type: "workflow_phase", index: child.ambientPhaseIndex, title: child.prefix });
 
@@ -340,17 +394,16 @@ async function main() {
   const value = await journalCtx.run({ rootPath: root.rootPath, state: root }, () => script.runInContext(realmContext));
   checkBoundary(value, "the workflow result", true);
   flushProgress();
-  port.postMessage({ type: "complete", resultJson: value === undefined ? undefined : JSON.stringify(value) });
+  send({ type: "complete", value });
 }
 
-main().catch((err) => {
-  flushProgress();
-  port.postMessage({
-    type: "error",
-    message: err && err.message ? String(err.message) : String(err),
-    stack: err && err.stack ? String(err.stack) : undefined,
-  });
-});
+function reportError(err) {
+  if (budgetError !== undefined) return;
+  try { flushProgress(); } catch (error) { if (isFatal(error)) return; }
+  const message = (err && err.message ? String(err.message) : String(err)).slice(0, 2048);
+  port.postMessage(JSON.stringify({ type: "error", message }));
+}
+main().catch(reportError);
 `
 }
 

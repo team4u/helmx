@@ -200,8 +200,10 @@ test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级
   backend.conversations.set(5, makeConv(5, 4))
   backend.conversations.set(6, makeConv(6, 999))
   await withHost(async (host) => {
-    const rootRun = await runWf(host, 'root-run', 'return 1', { conversationId: 1 })
-    const childRun = await runWf(host, 'child-run', 'return 1', { conversationId: 11 })
+    // Every run is awaited to completion: a settle re-projects the run's ancestor shards and emits
+    // their session-doc events, which the event-count windows below must never observe (CI 上偶发 3 !== 2).
+    const rootRun = await runWf(host, 'root-run', 'return 1', { conversationId: 1, wait: true })
+    const childRun = await runWf(host, 'child-run', 'return 1', { conversationId: 11, wait: true })
     const shard1 = readShard(host, 1)
     assert.equal(shard1.runs.length, 2)
     assert.equal(readShard(host, 11).runs.length, 1)
@@ -214,8 +216,8 @@ test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级
     assert.equal(badges.byConversation['2'], undefined)
 
     // 环与缺父：有界完成且不虚构 999
-    await runWf(host, 'cycle-run', 'return 1', { conversationId: 4 })
-    await runWf(host, 'orphan-run', 'return 1', { conversationId: 6 })
+    await runWf(host, 'cycle-run', 'return 1', { conversationId: 4, wait: true })
+    await runWf(host, 'orphan-run', 'return 1', { conversationId: 6, wait: true })
     assert.equal(readShard(host, 4).runs.length, 1)
     assert.equal(readShard(host, 5).runs.length, 1)
     assert.equal(readShard(host, 4).runs[0]!.conversationId, 4)
@@ -242,7 +244,7 @@ test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级
     backend.conversations.set(12, makeConv(12, 1))
     backend.emit('conversation.upsert', { conversation: backend.conversations.get(12) })
     await tick()
-    await runWf(host, 'upsert-child', 'return 2', { conversationId: 12 })
+    await runWf(host, 'upsert-child', 'return 2', { conversationId: 12, wait: true })
     assert.equal(readShard(host, 1).runs.length, 2)
     assert.equal(readShard(host, 12).runs.length, 1)
   })
@@ -449,7 +451,8 @@ function legacyShardBudget(runs: WorkflowRunSummary[], maxBytes: number): { runs
 
 test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL timelineCap/actionCap 上限', async () => {
   const giant = makeFatRun(0, 'running', MAX_HEADER_NODES + 80, MAX_HEADER_PROGRESS + 60)
-  const slimmed = slimProjectedRun(giant)
+  const slimmed = slimProjectedRun({ ...giant, args: { heavy: giant.result }, liveOutput: 'x'.repeat(100000), argsRedacted: true })
+  assert.deepEqual([slimmed.result, slimmed.args, slimmed.liveOutput, slimmed.argsRedacted], [undefined, undefined, undefined, undefined])
   assert.ok((slimmed.nodes?.length ?? 0) <= MAX_HEADER_NODES)
   assert.ok((slimmed.progress?.length ?? 0) <= MAX_HEADER_PROGRESS)
   assert.ok((slimmed.nodes?.[0]?.prompt?.length ?? 0) <= 256)

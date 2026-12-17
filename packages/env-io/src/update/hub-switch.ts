@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { atomicWriteJson } from '../atomic-write.js';
 import { controlRequest, CONTROL_STOP_TIMEOUT_MS, readHubControlRecord } from '../control.js';
-import { killProcessTree } from '../node-shell-config-io.js';
+import { killChildProcessTree, killProcessTree } from '../node-shell-config-io.js';
 import { isProcessAlive, readLogFrom, readLogTailBounded, readProcessPpid, readProcessStartTime, waitForPidExit } from '../process-utils.js';
 import { assertStrictSemver } from './semver.js';
 import { clearBlockedRelease, deleteCurrentRelease, readStateJson, requireReleaseEntry, writeBlockedRelease, writeCurrentRelease, type CurrentReleaseRecord } from './state.js';
@@ -249,6 +249,8 @@ export interface SpawnDetachedHubOptions {
 
 export interface SpawnedDetachedHub {
   pid: number;
+  /** Handle of the spawned (unref'd) process — the exact identity for kill/exit confirmation, unlike the reusable pid. */
+  child: ChildProcess;
   launchId: string;
   listenUrl: string;
   logPath: string;
@@ -302,11 +304,10 @@ export async function spawnDetachedHubRelease(options: SpawnDetachedHubOptions):
       timeoutMs: options.timeoutMs ?? 60_000, pollMs: options.pollMs ?? 500, expectedPort: options.config.port, exitDetail: () => exitDetail,
     });
     assertListenUrlMatches(listenUrl, options.config);
-    return { pid, launchId, listenUrl, logPath: logFile, logStartOffset: startOffset, startTime };
+    return { pid, child, launchId, listenUrl, logPath: logFile, logStartOffset: startOffset, startTime };
   } catch (error) {
-    killProcessTree(pid);
-    await waitForPidExit(pid, 5_000, isAlive).catch(() => undefined);
-    const reason = msgOf(error);
+    const exited = await killChildProcessTree(child, 5_000);
+    const reason = msgOf(error) + (exited ? '' : `; spawned hub pid ${pid} is still alive 5000ms after its kill was issued (it may still hold port ${options.config.port})`);
     const tail = await readLogTailBounded(logFile, LOG_TAIL_LINES);
     throw new Error(`hub failed to become ready: ${reason}${tail !== '' && !reason.includes('---') ? `\n--- ${logFile} last ${LOG_TAIL_LINES} lines ---\n${tail}` : ''}`);
   }

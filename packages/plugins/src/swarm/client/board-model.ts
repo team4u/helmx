@@ -215,6 +215,8 @@ function parseBoardEnvelope(raw: unknown): Omit<BoardStateDoc, 'frontline'> | un
       ...(h.refSeq !== undefined ? { refSeq: h.refSeq } : {}),
     },
     members, activeWorkingMembers: raw.activeWorkingMembers,
+    ...(isNonNegInt(raw.archivedMemberCount) ? { archivedMemberCount: raw.archivedMemberCount } : {}),
+    ...(isPosInt(raw.nextArchivedBefore) ? { nextArchivedBefore: raw.nextArchivedBefore } : {}),
   }
 }
 
@@ -235,8 +237,15 @@ export function parseBoardView(raw: unknown): BoardViewDoc | undefined {
   return { ...base, posts }
 }
 
-export const parseBoardReadPosts = (raw: unknown): BoardPost[] | undefined =>
-  isPlainObject(raw) ? parseStrictArray(raw.posts, parseBoardPost)?.sort((a, b) => a.seq - b.seq) : undefined
+export function parseBoardReadPage(raw: unknown) {
+  if (!isPlainObject(raw) || !isNonEmptyStr(raw.groupId) || !isNonNegInt(raw.headSeq) ||
+    !opt(raw.nextSinceSeq, isPosInt) || !opt(raw.nextBeforeSeq, isPosInt)) return undefined
+  const posts = parseStrictArray(raw.posts, parseBoardPost)?.sort((a, b) => a.seq - b.seq)
+  if (!posts) return undefined
+  return { groupId: raw.groupId, headSeq: raw.headSeq, posts, nextSinceSeq: raw.nextSinceSeq, nextBeforeSeq: raw.nextBeforeSeq }
+}
+
+export const parseBoardReadPosts = (raw: unknown): BoardPost[] | undefined => parseBoardReadPage(raw)?.posts
 
 export function mergeBoardViewWithRead(view: BoardViewDoc, readPosts: ReadonlyArray<BoardPost>): BoardViewDoc {
   if (readPosts.length === 0) return view
@@ -439,7 +448,7 @@ export function resolveConversationBoardLink(conversationId: number | undefined,
   return cg ? { groupId: cg.id, coordinatorConversationId: cg.coordinatorConversationId, count: cg.activeWorkerCount, tone: cg.status === 'active' ? 'accent' : 'neutral' } : undefined
 }
 
-export const isMemberInFlight = (m: BoardMemberView): boolean => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')
+export const isMemberInFlight = (m: Pick<BoardMemberView, 'lifecycle' | 'liveState'>): boolean => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')
 export const isMemberStandby = (m: Pick<BoardMemberView, 'lifecycle' | 'liveState' | 'briefPostSeq' | 'lastWakeTaskSeq' | 'pendingWakeupSeq' | 'readCursorSeq' | 'turnCount'>): boolean =>
   m.lifecycle === 'active' && m.liveState === 'idle' && m.briefPostSeq !== undefined && m.readCursorSeq < m.briefPostSeq && m.lastWakeTaskSeq === undefined && m.pendingWakeupSeq <= m.readCursorSeq && (m.turnCount ?? 0) === 0
 

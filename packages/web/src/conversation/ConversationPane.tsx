@@ -27,7 +27,7 @@ import { useWorkbenchTabs } from './workbench-hooks.js'
 import { resolveActiveWorkbenchTab } from './workbench-model.js'
 
 interface PanePrefill {
-  text: string; entryId?: number; attachments?: ConversationAttachmentRef[]; tick: number
+  text: string; entryId?: number; truncated?: true; attachments?: ConversationAttachmentRef[]; tick: number
   onlyIfEmpty?: boolean; activateTemplate?: boolean; autoSend?: boolean
   model?: string; thinkingLevel?: string; modelScope?: 'nextTurn' | 'session'
 }
@@ -59,7 +59,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const conversation = summary ?? detail
   const isWorking = conversation?.status === 'working'
   const isCompacting = conversation?.contextUsage?.compacting === true
-  const { detailEntries, hasEarlierHistory, timelineItems, live } = useConversationPaneTimeline(conversationId, detail, staged, isWorking, isCompacting)
+  const { detailEntries, hasEarlierHistory, tailTrimmed, timelineItems, live } = useConversationPaneTimeline(conversationId, detail, staged, isWorking, isCompacting)
 
   const [renaming, setRenaming] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
@@ -83,6 +83,8 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const handleForkCollapsedChange = useCallback((collapsed: boolean): void => setForkCollapseState({ conversationId, collapsed }), [conversationId])
 
   const sendingPending = conversation !== undefined ? sendingPendingVisible(sendingInFlight, conversation.status) : false
+  // A trimmed live end is history: an in-flight send belongs to the unloaded side and reappears on "Jump to latest".
+  const visibleSendingPending = tailTrimmed ? false : sendingPending
   const forkPartition = useMemo(() => partitionForkTimelineItems(timelineItems, forkedFrom), [timelineItems, forkedFrom])
   const isForkFolded = canCollapseForkContext(forkPartition, { isWorking, sendingPending }) && effectiveForkCollapsed
   const outlineTimelineItems = isForkFolded ? forkPartition.branchItems : timelineItems
@@ -172,7 +174,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
       <ConversationVisibilityContext.Provider value={visibility}>
         <ConversationTimeline
           conversation={conversation} detailEntries={detailEntries} timelineItems={timelineItems}
-          editingEntryId={editingEntryId} sendingPending={sendingPending} outlineOpen={outline.open}
+          editingEntryId={editingEntryId} sendingPending={visibleSendingPending} outlineOpen={outline.open}
           outlineScrollRequest={outline.scrollRequest} onActiveOutlineChange={outline.onActiveAnchorChange}
           {...(live !== undefined ? { live } : {})} starters={pinnedStarters.length > 0 ? pinnedStarters : undefined}
           forkedFrom={forkedFrom} forkContextCollapsed={effectiveForkCollapsed} onForkContextCollapsedChange={handleForkCollapsedChange}

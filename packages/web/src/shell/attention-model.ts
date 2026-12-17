@@ -193,10 +193,9 @@ export function composeHonestTreeSummary(input: {
 }): string {
   const { representative: rep, root, t } = input
   if (rep.status === 'error' && rep.lastError?.trim()) return rep.lastError.trim()
-  if (root?.status === 'working' && root.doing?.trim()) return root.doing.trim()
+  if (root?.status === 'working' || (root === undefined && input.activeDescendantCount === 0 && rep.status === 'working')) return ''
   if (input.activeDescendantCount > 0) return t('shell.attention.descendantsActive', { count: input.activeDescendantCount })
   if (input.backgroundActive && input.backgroundSummary.trim()) return input.backgroundSummary.trim()
-  if (root === undefined && input.activeDescendantCount === 0 && rep.status === 'working' && rep.doing?.trim()) return rep.doing.trim()
   return ''
 }
 

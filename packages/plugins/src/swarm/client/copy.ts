@@ -56,13 +56,7 @@ export const TRAY_COLLAPSE = L('Collapse', '收起')
 export const TRAY_EXPAND = L('Expand', '展开')
 export const TRAY_WORKBENCH = L('Workbench', '工作台')
 export const ACTION_ABORT = L('Abort', '中止')
-export const TRAY_AWAITING_APPROVAL = L('Awaiting approval', '待审批')
-export const TRAY_AWAITING_HUMAN = L('Waiting for confirmation', '等待确认')
-export const TRAY_OUTPUT_TAG = L('Output', '输出')
-export const TRAY_THINKING_TAG = L('Thinking', '思考')
-export const TRAY_LOAD_FAILED_TAG = L('Load failed', '加载失败')
 
-export const trayParallelToolsTag = (n: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${n} tools running`, `并行 ${n} 个工具`)
 export const trayCount = (blocked: number, working: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   blocked > 0
     ? working > 0 ? T(locale, `${blocked} blocked · ${working} working`, `${blocked} 项受阻 · ${working} 项执行中`) : T(locale, `${blocked} blocked`, `${blocked} 项受阻`)
@@ -74,11 +68,6 @@ export const trayAbortFailed = (err: string, locale: HelmxLocale = DEFAULT_HELMX
 export const trayAbortStillSettling = (memberName: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   T(locale, `Abort requested for @${memberName}, but the worker has not settled to idle yet.`, `已向 @${memberName} 发送中止请求，但成员尚未完全进入空闲状态。`)
 export const trayProgress = (done: number, total: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${done}/${total} delivered`, `已交付 ${done}/${total}`)
-export function trayFrontline(frontline: { from: string; to: string; kind: BoardPostKind | string; digest: string }, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  const kindText = frontline.kind in POST_KIND_LABELS ? postKindLabel(frontline.kind as BoardPostKind, locale) : frontline.kind
-  return `${frontline.from}${frontline.to ? ` -> ${frontline.to}` : ''} ${kindText}: ${frontline.digest}`
-}
-
 // Workbench orchestration panel
 export const PANEL_EMPTY_TITLE = L('No swarm group in this conversation', '当前会话没有协同编组')
 export const PANEL_EMPTY_HINT = L('Send /skill:swarm <task> in a top-level conversation to start one.', '在顶层对话发送 /skill:swarm <任务> 即可发起协同。')
@@ -214,3 +203,7 @@ export const timingTooltipCurrentTurn = (d: string, l: HelmxLocale = DEFAULT_HEL
 export const timingTooltipCumulativeRun = (d: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Cumulative runtime: ${d}`, `累计运行：${d}`)
 export const timingTooltipTurns = (n: number, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Completed turns: ${n}`, `已完成轮次：${n}`)
 export const timingTooltipJoinedAt = (ts: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Joined: ${ts}`, `加入时间：${ts}`)
+
+export const PANEL_SHOW_LATEST: LocalizedText = { en: 'Back to latest', 'zh-CN': '回到最新' }
+export const PANEL_OLDER_GROUPS: LocalizedText = { en: 'Older groups', 'zh-CN': '更早编组' }
+export const PANEL_OLDER_MEMBERS: LocalizedText = { en: 'Older archived members', 'zh-CN': '更早归档成员' }

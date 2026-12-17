@@ -63,15 +63,28 @@ function asWatchedSnapshot(raw: unknown): WatchedConversationSnapshot | undefine
 export function eventsWatchCommand(): CommandSpec {
   return {
     path: ['events', 'watch'],
-    description: 'Subscribe to the global SSE event stream (GET /api/events; initial snapshot + incremental updates)',
+    description: 'Subscribe to the global SSE event stream (GET /api/events; snapshot frames + incremental updates)',
     async run(ctx: CommandContext) {
       assertNoExtraPositionals(ctx.positionals, 0)
+      let counts = { conversations: 0, pendingAsks: 0, plugins: 0 }
       await watchJsonSse(await ctx.hub(), ctx.io, '/api/events', (event, payload) => {
-        if (ctx.json) return ctx.io.out(`${JSON.stringify(payload ?? null)}\n`)
-        if (event === 'snapshot') {
+        if (ctx.json) {
+          const frame = isPlainObject(payload) && (event.startsWith('snapshot.') || payload['more'] === true)
+            ? { ...payload, type: event }
+            : payload
+          return ctx.io.out(`${JSON.stringify(frame ?? null)}\n`)
+        }
+        if (event === 'snapshot' || event === 'snapshot.part' || event === 'snapshot.end') {
           if (!isPlainObject(payload)) return ctx.io.out('snapshot (invalid payload)\n')
-          const len = (k: string): number => (Array.isArray(payload[k]) ? payload[k].length : 0)
-          return ctx.io.out(`snapshot seq=${typeof payload['seq'] === 'number' ? payload['seq'] : '?'} conversations=${len('conversations')} pendingAsks=${len('pendingAsks')} plugins=${len('plugins')}\n`)
+          if (event === 'snapshot') counts = { conversations: 0, pendingAsks: 0, plugins: 0 }
+          for (const key of ['conversations', 'pendingAsks', 'plugins'] as const) {
+            const items = payload[key]
+            if (Array.isArray(items)) counts[key] += items.length
+          }
+          if (event !== 'snapshot.part' && payload['more'] !== true) {
+            ctx.io.out(`snapshot seq=${typeof payload['seq'] === 'number' ? payload['seq'] : '?'} conversations=${counts.conversations} pendingAsks=${counts.pendingAsks} plugins=${counts.plugins}\n`)
+          }
+          return
         }
         ctx.io.out(`${summarizeEvent(payload)}\n`)
       })
@@ -105,6 +118,7 @@ export function conversationsWatchCommand(): CommandSpec {
       const quiet = ctx.flags.get('quiet') === true
       const startedAt = Date.now()
       let snapshotSeen = false, missing = false, deleted = false
+      let snapshotSeq: number | undefined
       let settled: ConversationStatus | undefined
       let lastStatus: ConversationStatus | undefined
       let lastDoing: string | undefined
@@ -138,12 +152,21 @@ export function conversationsWatchCommand(): CommandSpec {
         '/api/events',
         (event, payload, stream) => {
           if (settled !== undefined || deleted || missing || !isPlainObject(payload)) return
-          if (event === 'snapshot') {
-            snapshotSeen = true
-            const list = Array.isArray(payload['conversations']) ? payload['conversations'] : []
-            const found = list.map(asWatchedSnapshot).find((c) => c?.id === id)
-            if (!found) { missing = true; stream.abort() }
-            else applySummary(found, stream.abort)
+          if (event === 'snapshot' || event === 'snapshot.part' || event === 'snapshot.end') {
+            if (event === 'snapshot') snapshotSeq = typeof payload['seq'] === 'number' ? payload['seq'] : undefined
+            else if (snapshotSeq === undefined || snapshotSeq !== payload['seq'] || snapshotSeen) {
+              throw new CliError('Unexpected SSE snapshot continuation', 'invalid_response')
+            }
+            if (event !== 'snapshot.end') {
+              const list = Array.isArray(payload['conversations']) ? payload['conversations'] : []
+              const found = list.find((entry) => isPlainObject(entry) && entry['id'] === id)
+              if (found !== undefined) summary = asWatchedSnapshot(found)
+            }
+            if (event !== 'snapshot.part' && payload['more'] !== true) {
+              snapshotSeen = true
+              if (!summary) { missing = true; stream.abort() }
+              else applySummary(summary, stream.abort)
+            }
             return
           }
           const inner = payload['event']

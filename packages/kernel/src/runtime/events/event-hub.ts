@@ -6,8 +6,10 @@ import {
   type HelmxTransientLiveFrame, type MaybePromise,
 } from '@helmx/protocol'
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
-import { assembleHelmxEvent, validateAndRedactConversationLive, validateConversationStreamEvent, validateConversationTurnContextEvent } from '../event-validation.js'
+import { assembleHelmxEvent, validateAndRedactConversationLive, validateConversationLive, validateConversationStreamEvent, validateConversationTurnContextEvent } from '../event-validation.js'
 import { bufferedDelivery } from './buffered-delivery.js'
+import { boundLiveView } from './live-view.js'
+import { snapshotFrames } from './snapshot-frames.js'
 import { eventStreamFrameBytes, serializeEventFrame, type EventResumeCredentials, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
 
 export type SnapshotProvider = () => Omit<HelmxSnapshot, 'bootId'>
@@ -93,11 +95,11 @@ export class EventHub {
   }
 
   publishTransientLive(live: ConversationLive): MaybePromise<void> | undefined {
-    const validated = validateAndRedactConversationLive(live, (t) => this.redact(t))
-    const { conversationId: id, text, thinking, tools, generation, queuedInputs } = validated
+    const view = this.publicLive(live)
+    const { conversationId: id, text, thinking, tools, generation, queuedInputs } = view
     const rev = (this.liveRevs.get(id) ?? 0) + 1
     this.liveRevs.set(id, rev)
-    const stamped = { ...validated, rev }
+    const stamped = { ...view, rev }
     const base = this.latestLives.get(id)
     const bytes = this.transientStreamSenders.size
       ? base?.rev === undefined
@@ -115,11 +117,11 @@ export class EventHub {
         try { send(bytes) } catch (err) { this.report('events.transient_stream', 'Transient live stream sender failed while handling conversation.live', err, id) }
       }
     }
-    const frame = { live: validated }
+    const frame = { live: view }
     for (const listen of [...this.transientListeners]) {
       try { listen(frame) } catch (err) { this.report('events.transient_listener', 'Transient live listener failed while handling conversation.live', err, id) }
     }
-    return this.hostDispatcher?.({ type: 'conversation.live', live: validated })
+    return this.hostDispatcher?.({ type: 'conversation.live', live: view })
   }
 
   subscribeTransientLive(listener: (frame: HelmxTransientLiveFrame) => void): () => void {
@@ -160,18 +162,29 @@ export class EventHub {
     return afterSeq >= beforeRing && this.ring.every((e, i) => e.seq === beforeRing + i + 1)
   }
 
-  currentSnapshot(): HelmxSnapshot {
+  private publicLive(live: ConversationLive): ConversationLive {
+    const redact = (text: string) => this.redact(text)
+    return boundLiveView(validateAndRedactConversationLive(boundLiveView(validateConversationLive(live), redact), redact), redact)
+  }
+
+  private sampleSnapshot(): HelmxSnapshot {
     const snap = this.options.snapshot()
-    const result = redactJsonValue(snap, (t) => this.redact(t), { stripUndefined: 'object-proto-only' }) as HelmxSnapshot
-    if (this.deltaIds.size) {
+    const result = { ...snap }
+    if (snap.conversationLives !== undefined || this.deltaIds.size > 0) {
       const missing = new Set(this.deltaIds)
-      result.conversationLives = (result.conversationLives ?? []).map((item) => {
+      result.conversationLives = (snap.conversationLives ?? []).map((item) => {
         missing.delete(item.conversationId)
-        return this.deltaIds.has(item.conversationId) ? this.latestLives.get(item.conversationId)! : item
+        return this.deltaIds.has(item.conversationId)
+          ? this.latestLives.get(item.conversationId)!
+          : this.publicLive(item)
       })
       for (const id of missing) result.conversationLives.push(this.latestLives.get(id)!)
     }
     return { ...result, seq: Math.max(snap.seq, this.seq), bootId: this.bootId, serverTime: Date.now() }
+  }
+
+  currentSnapshot(): HelmxSnapshot {
+    return redactJsonValue(this.sampleSnapshot(), (text) => this.redact(text), { stripUndefined: 'object-proto-only' }) as HelmxSnapshot
   }
 
   subscribe(listener: (frame: HelmxEventFrame) => void): () => void {
@@ -186,12 +199,13 @@ export class EventHub {
     const push: Subscriber = (frame, bytes) => stream.push(frame.seq, { frame, bytes })
     const stream = bufferedDelivery<{ frame: HelmxEventFrame; bytes: EventStreamFrame }>(
       ({ frame, bytes }) => send(frame, bytes),
-      () => {
+      (error) => {
         this.subscribers.delete(push); this.streamClosers.delete(stream.close)
-        this.transientStreamSenders.delete(transient); sink?.close()
+        this.transientStreamSenders.delete(transient); sink?.close(error)
       },
       (err, { frame: { event } }) => this.report('events.stream_consumer', `Event stream consumer failed while handling ${event.type}`, err, conversationOf(event)),
       () => { if (sink) this.transientStreamSenders.add(transient) },
+      ({ bytes }) => eventStreamFrameBytes(bytes),
     )
     this.subscribers.add(push); this.streamClosers.add(stream.close)
     return stream
@@ -212,8 +226,9 @@ export class EventHub {
     const stream = this.buffered((_, bytes) => sink.send(bytes), sink)
     return stream.sample(() => {
       if (!resume || !this.canResume(resume)) {
-        const snap = this.currentSnapshot()
-        return { handshake: [serializeEventFrame('snapshot', snap)], replay: [], goLive: () => stream.goLive([snap.seq]), close: stream.close }
+        const snap = this.sampleSnapshot()
+        const seq = snap.seq
+        return { handshake: stream.sampleFrames(snapshotFrames('snapshot', snap, (text) => this.redact(text))), replay: [], goLive: () => stream.goLive([seq]), close: stream.close }
       }
       const headSeq = this.seq
       const resumed: HelmxResumedFrame = {
@@ -221,7 +236,7 @@ export class EventHub {
         conversationLives: [...this.latestLives.values()], serverTime: Date.now(),
       }
       return {
-        handshake: [serializeEventFrame('resumed', resumed)],
+        handshake: stream.sampleFrames(snapshotFrames('resumed', resumed, (text) => this.redact(text))),
         replay: this.ring.filter((item) => item.seq > resume.afterSeq).map((item) => item.frame),
         goLive: () => stream.goLive([headSeq]),
         close: stream.close,

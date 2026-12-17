@@ -107,7 +107,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
         pushNotice({ type: 'notification', level: 'error', title: t('conv.human.cannotEditTitle'), body: t('conv.human.cannotEditBody', { entryId: item.entryId }), target: { kind: 'conversation', conversationId: conversation.id } })
         return
       }
-      onRequestEdit({ text: item.text, entryId: numericId, ...extra })
+      onRequestEdit({ text: item.text, entryId: numericId, ...(item.truncated ? { truncated: true } : {}), ...extra })
       return
     }
     setWithdrawing(true)

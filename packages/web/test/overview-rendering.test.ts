@@ -53,7 +53,7 @@ test('ConversationOverview：背景空心环状态灯、网格渲染、主/分�
     const reason = cards[0]!.querySelector('.overview-card-attention')!
     assert.equal(reason.textContent, 'Waiting for you')
     assert.equal(cards[0]!.querySelector('.overview-card-open')?.getAttribute('aria-describedby'), reason.id)
-    assert.ok(cards[1]!.querySelector('.overview-card-head .status-dot-working') !== null && cards[1]!.textContent?.includes('正在检索文档') && container.textContent?.includes('3 conversation groups'))
+    assert.ok(cards[1]!.querySelector('.overview-card-head .status-dot-working') !== null && cards[1]!.querySelector('.conv-activity-line')?.textContent === 'Generating' && container.textContent?.includes('3 conversation groups'))
 
     await actClick(cards[0] as HTMLElement)
     assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 11 })
@@ -355,7 +355,11 @@ test('ConversationOverview：卡片结构语义、单行元信息、分组切换
     assert.ok(container.querySelector<HTMLElement>('.overview-card')?.classList.contains('is-selected') && container.querySelector<HTMLButtonElement>('.overview-card-open')?.getAttribute('aria-pressed') === 'true')
   })
 
-  await withOverview(overviewStore({ conversations: [conv({ id: 9, title: '远端调研', profileId: 'coder', nodeId: 'remote-1', status: 'working', doing: 'researching docs', createdAt: 9000 })], primaryTarget: { kind: 'overview' } }), ({ container }) => {
+  await withOverview(overviewStore({
+    conversations: [conv({ id: 9, title: '远端调研', profileId: 'coder', nodeId: 'remote-1', status: 'working', doing: 'thinking...', createdAt: 9000 })],
+    conversationLives: { 9: { conversationId: 9, text: '', thinking: 'researching docs', tools: [], updatedAt: 9001 } },
+    primaryTarget: { kind: 'overview' },
+  }), ({ container }) => {
     const sub = container.querySelector<HTMLElement>('.overview-card .overview-card-sub')!
     for (const piece of ['编码专员', '@remote-1', 'researching docs']) assert.ok(sub.textContent?.includes(piece))
     assert.ok(container.querySelector('.overview-card-node') === null && sub.querySelectorAll('.overview-card-sub > *').length === 5)

@@ -1,3 +1,4 @@
+import { assertBoardBodySize, postAdmissionBytes } from './admission.js'
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
   HelmxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
@@ -16,7 +17,7 @@ import {
   computeActiveStallWatermark, createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
   type DispatchWorkerResult, type SwarmDispatchGuard,
 } from './actions-group.js'
-import { countPausedUnreadWakeups } from './board-router.js'
+import { countPausedUnreadWakeups, findMemberBrief } from './board-router.js'
 import {
   WORKTREE_PLUGIN_ID, checkMemberWorktree, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
 } from './worktree-bridge.js'
@@ -122,7 +123,7 @@ export function createWorkerHandlers(
       const name = assertMemberName(input.name)
       const group = targetGroupId ? groups.getGroup(targetGroupId) : callerConvId !== undefined ? groups.findLatestGroupForConversation(callerConvId) : undefined
       if (!group) throw swarmError('swarm_group_not_found', '未找到目标协作组', 404)
-      const member = group.members.find((m) => m.name === name)
+      const member = groups.findMember(group, name)
       if (!member) throw swarmError('swarm_unknown_target', `协作组 '${group.id}' 中不存在成员 '${name}'`, 404, { groupId: group.id, name })
       if (hasId && assertWorkerConversationId(input.workerConversationId) !== member.conversationId) {
         throw new HelmxError('validation_error', 'workerConversationId 与 name 指向不同成员', 400, {})
@@ -130,11 +131,10 @@ export function createWorkerHandlers(
       return { group, member, workerConversationId: member.conversationId }
     }
     const workerId = assertWorkerConversationId(input.workerConversationId)
-    for (const g of groups.listGroups()) {
-      if (targetGroupId && g.id !== targetGroupId) continue
-      const m = g.members.find((i) => i.conversationId === workerId)
-      if (m) return { group: g, member: m, workerConversationId: workerId }
-    }
+    const found = targetGroupId === undefined ? groups.findWorkerMember(workerId) : undefined
+    const group = targetGroupId === undefined ? found?.group : groups.getGroup(targetGroupId)
+    const member = targetGroupId === undefined ? found?.member : group && groups.findMember(group, workerId)
+    if (group && member) return { group, member, workerConversationId: workerId }
     throw swarmError('not_found', `会话 #${workerId} 不是 ${SWARM_PLUGIN_ID} 登记的协作组成员`, 404, { workerConversationId: workerId })
   }
 
@@ -144,6 +144,13 @@ export function createWorkerHandlers(
     if (typeof input.prompt !== 'string' || !input.prompt.trim()) throw new HelmxError('validation_error', 'dispatch_worker 需要 prompt（非空文本）', 400, {})
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, true, callerPrincipal)
     const memberName = assertMemberName(input.name)
+    const admissionBytes = postAdmissionBytes({ body: input.prompt, to: [memberName], idempotencyKey })
+    return groups.admitPost(group.id, admissionBytes, () => dispatchAdmittedWorker(input, group, memberName, signal, idempotencyKey))
+  }
+
+  const dispatchAdmittedWorker = async (
+    input: DispatchInput, group: CollabGroupRecord, memberName: string, signal?: AbortSignal, idempotencyKey?: string,
+  ): Promise<DispatchWorkerResult> => {
     const access: WorkerAccess = input.access ?? 'readwrite'
     if (access !== 'readwrite' && access !== 'readonly') throw new HelmxError('validation_error', `access 非法（期望 readwrite | readonly，收到：${String(access)}）`, 400, {})
     const isolation: WorkerIsolation = input.isolation ?? 'inherit'
@@ -157,7 +164,7 @@ export function createWorkerHandlers(
       const token = input.forkFrom.trim()
       if (token === 'coordinator') sourceConvId = group.coordinatorConversationId
       else {
-        const peer = group.members.find((m) => m.name === (token.startsWith('@') ? token.slice(1) : token))
+        const peer = groups.findMember(group, token.startsWith('@') ? token.slice(1) : token)
         if (!peer) throw swarmError('swarm_unknown_target', `forkFrom 目标成员 '${token}' 不存在`, 404, { groupId: group.id, forkFrom: token })
         sourceConvId = peer.conversationId
       }
@@ -191,11 +198,10 @@ export function createWorkerHandlers(
     const admission = await enqueueDispatch<Admission>(`group:${group.id}`, async () => {
       const fresh = groups.getGroup(group.id)
       if (!fresh || fresh.status !== 'active' || dispatchGuard.isClosing(group.id)) throw groupClosedError(group.id, '已不可用或已结单')
-      const existing = fresh.members.find((m) => m.name === memberName)
+      const existing = groups.findMember(fresh, memberName)
       if (existing) {
         if (idempotencyKey && existing.dispatchKey === idempotencyKey) {
-          const allPosts = groups.getPosts(fresh.id)
-          const briefPost = (existing.briefPostSeq !== undefined ? allPosts.find((p) => p.seq === existing.briefPostSeq) : undefined) ?? allPosts.find((p) => p.kind === 'brief' && p.to.includes(existing.name))
+          const briefPost = findMemberBrief(groups.scanPosts, fresh, existing)
           return {
             kind: 'cached',
             result: {
@@ -370,7 +376,7 @@ export function createWorkerHandlers(
     const { attempt, settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
     const freshGroup = groups.getGroup(group.id)
     const freshMember = freshGroup?.members.find((m) => m.name === member.name)
-    const pausedWakeupCount = attempt.aborted && freshGroup && freshMember ? countPausedUnreadWakeups(freshMember, groups.getPosts(freshGroup.id), freshGroup.headSeq) : 0
+    const pausedWakeupCount = attempt.aborted && freshGroup && freshMember ? countPausedUnreadWakeups(freshMember, groups.scanPosts(freshGroup.id, { sinceSeq: freshMember.readCursorSeq, target: freshMember.name }), freshGroup.headSeq) : 0
     groups.syncCoordinatorProjection(group.coordinatorConversationId)
     return { aborted: attempt.aborted, settled, workerConversationId, name: member.name, ...(pausedWakeupCount > 0 ? { pausedWakeupCount } : {}) }
   }
@@ -384,66 +390,70 @@ export function createWorkerHandlers(
 
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
     assertCoordinatorAuthority(conversationId, group, callerPrincipal)
-    if (group.status !== 'active') throw groupClosedError(group.id, '已结单，无法切换模型')
-    if (member.lifecycle !== 'active') throw swarmError('swarm_unknown_target', `成员 @${member.name} 已归档，无法切换模型`, 409, { groupId: group.id, name: member.name })
+    if (prompt !== undefined) assertBoardBodySize(prompt)
+    const admissionBytes = postAdmissionBytes({ body: prompt ?? '', to: [member.name], idempotencyKey })
+    return groups.admitPost(group.id, admissionBytes, async () => {
+      if (group.status !== 'active') throw groupClosedError(group.id, '已结单，无法切换模型')
+      if (member.lifecycle !== 'active') throw swarmError('swarm_unknown_target', `成员 @${member.name} 已归档，无法切换模型`, 409, { groupId: group.id, name: member.name })
 
-    const summary = readConversationOrUndefined(workerConversationId)
-    if (!summary) throw new HelmxError('not_found', `会话 #${workerConversationId} 不存在`, 404, { workerConversationId })
+      const summary = readConversationOrUndefined(workerConversationId)
+      if (!summary) throw new HelmxError('not_found', `会话 #${workerConversationId} 不存在`, 404, { workerConversationId })
 
-    const makeRes = (c: ConversationSummary, appliedMode: 'live' | 'restarted' | 'idle', postSeq?: number) => {
-      const effectiveEffort = normalizeThinkingLevel(c.thinkingLevel)
-      return { workerConversationId: c.id, model: c.model, name: member.name, ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}), appliedMode, ...(postSeq !== undefined ? { postSeq } : {}) }
-    }
-
-    if (idempotencyKey) {
-      const existing = groups.getPosts(group.id).find((p) => p.idempotencyKey === idempotencyKey)
-      if (existing) return makeRes(summary, restart ? 'restarted' : 'idle', existing.seq)
-    }
-
-    const resolvedTargetModel = await resolveEffectiveWorkerModel(ctx, { explicitModel: requestedModel })
-    await assertModelMcpReady(ctx, resolvedTargetModel?.canonicalModel ?? requestedModel, summary.nodeId || member.nodeId || 'local')
-
-    const busy = isWorkerBusy(coordinator, member, summary.status, group.id) || summary.status === 'blocked' || (summary.pendingAskCount ?? 0) > 0
-    let appliedMode: 'live' | 'restarted' | 'idle' = busy ? 'live' : 'idle'
-    if (restart && busy) {
-      const { settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
-      if (!settled) {
-        throw swarmError(
-          'swarm_worker_busy',
-          `成员 @${member.name} (#${workerConversationId}) 刹停后尚未稳定（settled=false），无法立即重启切换模型；请稍后检查 swarm_board_status 重试`,
-          409, { workerConversationId, name: member.name },
-        )
+      const makeRes = (c: ConversationSummary, appliedMode: 'live' | 'restarted' | 'idle', postSeq?: number) => {
+        const effectiveEffort = normalizeThinkingLevel(c.thinkingLevel)
+        return { workerConversationId: c.id, model: c.model, name: member.name, ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}), appliedMode, ...(postSeq !== undefined ? { postSeq } : {}) }
       }
-      appliedMode = 'restarted'
-    }
 
-    const updated = await ctx.host.updateConversationGuarded(
-      workerConversationId, { model: requestedModel, ...(effort ? { thinkingLevel: effort } : {}) },
-      { expectedOwnership: 'helmx', ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}) },
-    )
-    const nextModel = updated.model?.trim(), nextThinkingLevel = normalizeThinkingLevel(updated.thinkingLevel)
-    await groups.mutateGroup(group.id, (draft) => {
-      const target = draft.members.find((m) => m.name === member.name)
-      if (target) {
-        if (nextModel) target.model = nextModel
-        if (nextThinkingLevel !== undefined) target.thinkingLevel = nextThinkingLevel
-        else delete target.thinkingLevel
+      if (idempotencyKey) {
+        const existing = groups.findPostByKey(group.id, idempotencyKey)
+        if (existing) return makeRes(summary, restart ? 'restarted' : 'idle', existing.seq)
       }
-      return { group: draft, result: undefined }
-    })
 
-    const effectiveBrief = prompt ?? (appliedMode === 'restarted'
-      ? `模型已切换至 ${updated.model}${nextThinkingLevel !== undefined ? `（思考等级 ${nextThinkingLevel}）` : ''}，请基于当前工作区与黑板状态继续未完成任务。`
-      : undefined)
-    if (effectiveBrief) {
-      const post = await groups.appendPost(group.id, {
-        from: 'coordinator', to: [member.name], resolvedTargets: [member.name],
-        wake: true, kind: 'brief', refs: [], body: effectiveBrief, ...(idempotencyKey ? { idempotencyKey } : {}),
+      const resolvedTargetModel = await resolveEffectiveWorkerModel(ctx, { explicitModel: requestedModel })
+      await assertModelMcpReady(ctx, resolvedTargetModel?.canonicalModel ?? requestedModel, summary.nodeId || member.nodeId || 'local')
+
+      const busy = isWorkerBusy(coordinator, member, summary.status, group.id) || summary.status === 'blocked' || (summary.pendingAskCount ?? 0) > 0
+      let appliedMode: 'live' | 'restarted' | 'idle' = busy ? 'live' : 'idle'
+      if (restart && busy) {
+        const { settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
+        if (!settled) {
+          throw swarmError(
+            'swarm_worker_busy',
+            `成员 @${member.name} (#${workerConversationId}) 刹停后尚未稳定（settled=false），无法立即重启切换模型；请稍后检查 swarm_board_status 重试`,
+            409, { workerConversationId, name: member.name },
+          )
+        }
+        appliedMode = 'restarted'
+      }
+
+      const updated = await ctx.host.updateConversationGuarded(
+        workerConversationId, { model: requestedModel, ...(effort ? { thinkingLevel: effort } : {}) },
+        { expectedOwnership: 'helmx', ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}) },
+      )
+      const nextModel = updated.model?.trim(), nextThinkingLevel = normalizeThinkingLevel(updated.thinkingLevel)
+      await groups.mutateGroup(group.id, (draft) => {
+        const target = draft.members.find((m) => m.name === member.name)
+        if (target) {
+          if (nextModel) target.model = nextModel
+          if (nextThinkingLevel !== undefined) target.thinkingLevel = nextThinkingLevel
+          else delete target.thinkingLevel
+        }
+        return { group: draft, result: undefined }
       })
-      return makeRes(updated, appliedMode, post.seq)
-    }
-    groups.syncCoordinatorProjection(group.coordinatorConversationId)
-    return makeRes(updated, appliedMode)
+
+      const effectiveBrief = prompt ?? (appliedMode === 'restarted'
+        ? `模型已切换至 ${updated.model}${nextThinkingLevel !== undefined ? `（思考等级 ${nextThinkingLevel}）` : ''}，请基于当前工作区与黑板状态继续未完成任务。`
+        : undefined)
+      if (effectiveBrief) {
+        const post = await groups.appendPost(group.id, {
+          from: 'coordinator', to: [member.name], resolvedTargets: [member.name],
+          wake: true, kind: 'brief', refs: [], body: effectiveBrief, ...(idempotencyKey ? { idempotencyKey } : {}),
+        })
+        return makeRes(updated, appliedMode, post.seq)
+      }
+      groups.syncCoordinatorProjection(group.coordinatorConversationId)
+      return makeRes(updated, appliedMode)
+    })
   }
 
   const inspectWorker = async (input: WorkerIdInput, conversationId: number | undefined, callerPrincipal?: string): Promise<InspectWorkerResult> => {

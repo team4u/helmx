@@ -144,6 +144,25 @@ test('events watch & conversations watch: SSE snapshot/deltas, NDJSON frames, --
   await waitFor(() => disconnected, { timeoutMs: 5_000, message: 'watch must disconnect after settle' })
 })
 
+test('CLI watches a split snapshot and keeps the wire parts separate for JSON output', async (t) => {
+  const conv = makeConversationSummary({ id: 12, title: 'deploy', status: 'working' })
+  const continuation = (event: string, payload: object) => `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
+  const cli = await openMockHubCli(t, {
+    'GET /api/events': (_b, _req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(sseSnap([], { more: true })
+        + continuation('snapshot.part', { seq: 5, conversations: [conv] })
+        + continuation('snapshot.end', { seq: 5 })
+        + sseUpsert(6, { ...conv, status: 'done' }))
+      return null
+    },
+  })
+  assert.match((await cli.ok(['conversations', 'watch', '12'])).out, /settled: done/)
+  assert.match((await cli.ok(['events', 'watch'])).out, /snapshot seq=5 conversations=1/)
+  const records = (await cli.ok(['events', 'watch', '--json'])).out.trim().split('\n').map((line) => JSON.parse(line))
+  assert.deepEqual(records.slice(0, 3).map((frame) => frame.type), ['snapshot', 'snapshot.part', 'snapshot.end'])
+})
+
 test('conversations watch: deterministic abort against hostile stream ignoring AbortSignal & hanging cancel()', async (t) => {
   const { ok, fail } = openOfflineCli(t, { prefix: 'helmx-cli-watch-' })
   const conv = makeConversationSummary({ id: 12, title: 'deploy', status: 'working' })

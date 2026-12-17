@@ -197,8 +197,9 @@ test('SessionDocEventHub dedicated streams: dispatch, invalid payloads, targetin
   // 3. Handshake/replay=0/live update/close cleanup
   const hub4 = new SessionDocEventHub()
   const live = openDedicated(hub4, t1, { n: 0 })
-  assert.deepEqual([live.handle.handshake.map((f) => f.name), live.handle.replay.length], [['snapshot'], 0])
+  assert.equal(live.handle.replay.length, 0)
   assert.equal(startStream(live.handle, live.sink), true)
+  assert.deepEqual(live.sink.names(), ['snapshot'])
   hub4.dispatch({ type: 'plugin.session_doc.updated', doc: { ...t1, value: { n: 2 } } })
   assert.deepEqual(live.sink.names(), ['snapshot', 'plugin.session_doc.updated'])
   assert.deepEqual(live.sink.frames[1]!.data, { seq: 1, event: { type: 'plugin.session_doc.updated', doc: { ...t1, value: { n: 2 } } } })
@@ -298,7 +299,9 @@ test('SessionDocEventHub.openMultiplexStream: validation, snapshots/updates/dele
       return { seq: hub.seq, doc: { ...subB, value: { phase: 'snap-b' } } }
     },
   })
-  assert.deepEqual([hub.subscriberCount, handle.handshake.length, startStream(handle, sink)], [2, 2, true])
+  assert.equal(hub.subscriberCount, 2)
+  assert.equal(startStream(handle, sink), true)
+  assert.equal(sink.frames.length, 2)
 
   const summary = (f: SessionDocMultiplexFrame) => ({ action: f.action, pluginId: f.pluginId, name: f.name, conversationId: f.conversationId, value: f.doc.value })
   const collected = () => sink.frames.map((f) => f.data as SessionDocMultiplexFrame)

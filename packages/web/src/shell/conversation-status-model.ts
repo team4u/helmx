@@ -35,12 +35,10 @@ export const conversationStatusLabel = (status: ConversationSummary['status'], t
 
 export function conversationStatusTooltip(
   status: ConversationSummary['status'],
-  doing: string | undefined,
   lastError: string | undefined,
   t: WebMessageTranslator,
 ): string {
   const base = conversationStatusLabel(status, t)
-  if (status === 'working' && doing?.trim()) return `${base}: ${doing.trim()}`
   if (status === 'error' && lastError?.trim()) return `${base}: ${lastError.trim()}`
   return base
 }

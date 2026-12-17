@@ -10,6 +10,7 @@ import type { HelmxExternalStore } from '../helmx-store.js'
 import {
   applyConversationEntry,
   isPluginSummaryActive,
+  isTurnBoundaryKind,
   mergeConversationDetail,
   omitPluginDocLoadErrors,
   reconcilePluginsState,
@@ -23,10 +24,9 @@ import { defaultConversationDetailTurns, type HelmxStoreValue } from '../types.j
 import type { CatalogSlice } from './types.js'
 import { reconcileArtifactList } from './zustand-state.js'
 
-const TURN_BOUNDARY_KINDS: ReadonlySet<string> = new Set(['helmx.input', 'pi.user', 'pi.reset', 'pi.compaction'])
 const NON_MEANINGFUL_KINDS: ReadonlySet<string> = new Set(['pi.tool-result', 'pi.system', 'helmx.rewind'])
 
-const hasTurnBoundaryEntry = (entries: ReadonlyArray<ConversationEntry>): boolean => entries.some((e) => TURN_BOUNDARY_KINDS.has(e.kind))
+const hasTurnBoundaryEntry = (entries: ReadonlyArray<ConversationEntry>): boolean => entries.some((e) => isTurnBoundaryKind(e.kind))
 
 function hasAssistantTextBlock(entry: ConversationEntry): boolean {
   if (!Array.isArray(entry.model)) return false
@@ -37,7 +37,7 @@ function hasAssistantTextBlock(entry: ConversationEntry): boolean {
 }
 
 const hasMeaningfulTimelineEntry = (entries: ReadonlyArray<ConversationEntry>): boolean =>
-  entries.some((e) => TURN_BOUNDARY_KINDS.has(e.kind) || (e.kind === 'pi.assistant' ? hasAssistantTextBlock(e) : !NON_MEANINGFUL_KINDS.has(e.kind)))
+  entries.some((e) => isTurnBoundaryKind(e.kind) || (e.kind === 'pi.assistant' ? hasAssistantTextBlock(e) : !NON_MEANINGFUL_KINDS.has(e.kind)))
 
 function catalogRead<T>(
   title: WebMessageKey,
@@ -201,12 +201,13 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
             if (isStale()) return undefined
             pages = [page1, page2]
           } catch (error) {
-            if (!isAbortError(error) && !isStale()) store.updateLive((s) => mergeConversationDetail(s, page1, true))
+            if (!isAbortError(error) && !isStale()) store.updateLive((s) => mergeConversationDetail(s, page1, { olderPage: true, cursor }))
             throw error
           }
         }
         release()
-        store.updateLive((s) => pages.reduce((acc, p) => mergeConversationDetail(acc, p, true), s))
+        // Each page is merged with the cursor it was fetched with so head trims keep `nextCursor` exact.
+        store.updateLive((s) => pages.reduce((acc, p, i) => mergeConversationDetail(acc, p, { olderPage: true, cursor: i === 0 ? cursor : pages[i - 1]!.nextCursor }), s))
         if (opts?.quiet !== true && Boolean(pages[pages.length - 1]!.nextCursor) && !hasMeaningfulTimelineEntry(pages.flatMap((p) => p.entries))) {
           store.pushNotice({
             type: 'notification', level: 'info', target: { kind: 'conversation', conversationId: id },

@@ -31,9 +31,44 @@ const { StatusLight, TimelineRow, TimelineRowAction } = await import('@helmx/ui'
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { TraceRow, StepGroup } = await import('../src/conversation/TimelineRows.js')
+const { ConversationActivityLine } = await import('../src/conversation/ConversationActivityLine.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
 const { useTurnTouchedFiles } = await import('../src/conversation/turn-touched-files-context.js')
 const { bashBodyData, inputKvEntries } = await import('../src/conversation/tool-body-model.js')
+
+test('未打开会话时，单行动态仍实时显示思考、工具参数、回复和审批', async () => {
+  const conversation = makeConversation({ id: 45, status: 'working', doing: 'thinking...' })
+  const baseLive: ConversationLive = { conversationId: 45, text: '', tools: [], updatedAt: 100 }
+  const read = { callId: 'c1', toolName: 'read', input: { path: '/repo/config.ts' }, status: 'running' as const }
+  const activityStore = makeTestStore({ conversations: [conversation] })
+  const publish = async (live: ConversationLive) => {
+    await act(async () => activityStore.updateLive((state) => ({ ...state, conversationLives: { 45: live } })))
+  }
+
+  await withStoreRoot(activityStore, e(ConversationActivityLine, { conversationId: 45, status: 'working' }), async ({ container }) => {
+    const line = () => container.querySelector('.conv-activity-line')!
+    const body = () => line().querySelector('.conv-activity-text')?.textContent
+    assert.equal(line().querySelector('[role=status]')?.textContent, 'Generating')
+    await publish({ ...baseLive, thinking: 'First pass\nCheck the config' })
+    assert.equal(body(), 'Check the config')
+    await publish({ ...baseLive, thinking: 'First pass\nCheck the config', tools: [read] })
+    assert.equal(line().querySelector('.conv-activity-label')?.textContent, 'read')
+    assert.equal(body(), '/repo/config.ts')
+    await publish({ ...baseLive, tools: [{ ...read, status: 'done' }, { callId: 'c2', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }] })
+    assert.equal(line().querySelector('.conv-activity-label')?.textContent, 'bash')
+    assert.equal(body(), 'pnpm typecheck')
+    assert.equal(activityStore.getConversationDetail(45), undefined)
+    await publish({ ...baseLive, text: 'Config verified.', thinking: 'First pass', tools: [{ ...read, status: 'done' }], generation: { taskId: 1, attempt: 1, message: { content: [{ type: 'thinking', thinking: 'First pass' }, { type: 'text', text: 'Config verified.' }] } } })
+    assert.equal(line().querySelector('[role=status]')?.textContent, 'Generating')
+    assert.equal(body(), 'Config verified.')
+
+    await act(async () => activityStore.updateLive((state) => ({ ...state, pendingAsks: [{ id: 'approve', conversationId: 45, title: 'Confirm deploy', fields: [], status: 'pending', createdAt: 1 }] })))
+    assert.equal(line().querySelector('[role=status]')?.textContent, 'Waiting for approval')
+    assert.equal(body(), 'Confirm deploy')
+    assert.ok(line().querySelector('button') === null)
+  })
+  activityStore.dispose()
+})
 
 const modalCalls: Array<{ kind: string; artifactId?: string }> = []
 const store = makeTestStore({

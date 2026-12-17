@@ -41,6 +41,7 @@ export interface HelmxInputMeta {
 
 export interface ConversationMirror {
   detach: (() => void) | undefined
+  attaching: Promise<void> | undefined
   live: LiveStateShape | undefined
   inbox: ReadonlyArray<InboxItemShape> | undefined
   trackedInputs: Map<string, ConversationInput>
@@ -53,6 +54,7 @@ export interface ConversationMirror {
   lastSettledRun: number | undefined
   settledInflight: number
   settledError: unknown
+  pendingSettlementDispatch: Promise<void> | undefined
   settledWaiters: Array<() => void>
   lastEmittedEntry: number
   lastSeenEntryId: number
@@ -65,8 +67,7 @@ export interface ConversationMirror {
   cachedQueuedInputs: QueuedConversationInput[] | undefined
   lastSummaryKey: string | undefined
   observeGeneration: symbol | undefined
-  lastAssistant: { entryId: number; text: string } | undefined
-  lastIndexedAssistantEntryId: number | undefined
+  lastAssistantEntryId: number | undefined
   pendingAskCount: number
   steerListeners: Set<() => void>
   busyActive: 0 | 1
@@ -77,17 +78,17 @@ export interface ConversationMirror {
 
 export function createConversationMirror(): ConversationMirror {
   return {
-    detach: undefined, live: undefined, inbox: undefined,
+    detach: undefined, attaching: undefined, live: undefined, inbox: undefined,
     trackedInputs: new Map(), submissionIndex: new Map(),
     runFirstEntry: undefined, consumedInputs: undefined, stagedContinueInputs: undefined,
     runTaskId: undefined, settledRunOrder: [], lastSettledRun: undefined,
-    settledInflight: 0, settledError: undefined, settledWaiters: [],
+    settledInflight: 0, settledError: undefined, pendingSettlementDispatch: undefined, settledWaiters: [],
     lastEmittedEntry: 0, lastSeenEntryId: 0,
     pendingLive: undefined, liveDirty: false, liveTimer: undefined,
     lastEmittedLive: undefined, lastEmittedInbox: undefined,
     cachedQueuedInbox: undefined, cachedQueuedInputs: undefined,
     lastSummaryKey: undefined, observeGeneration: undefined,
-    lastAssistant: undefined, lastIndexedAssistantEntryId: undefined,
+    lastAssistantEntryId: undefined,
     pendingAskCount: 0, steerListeners: new Set(),
     busyActive: 0, busyCompactions: 0, busyQueued: 0, busySettling: 0,
   }

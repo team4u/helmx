@@ -8,7 +8,9 @@ import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/sh
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
+import { isConversationTailTrimmed } from '../../conversation/entry-window-model.js'
 import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
+import type { ConversationDetail } from '@helmx/protocol/browser'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { entryMatchesReference } from '../live-state.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
@@ -92,6 +94,12 @@ export interface StoreNavActions extends PublicStoreNavActions {
   stepHighlightedEntry: () => void
   clearEscAbortPrompt: () => void
   confirmOrArmEscAbort: (conversationId: number) => void
+}
+
+/** Numeric entry ids order the window; non-numeric ids are unknown and never assumed older. */
+const precedesWindowHead = (detail: ConversationDetail, entryId: string): boolean => {
+  const head = Number(detail.entries[0]?.id), target = Number(entryId)
+  return Number.isSafeInteger(head) && Number.isSafeInteger(target) && target < head
 }
 
 export function createStoreNavActions(
@@ -524,6 +532,10 @@ export function createStoreNavActions(
       if (matched) {
         if (matched.id !== cur.entryId) { patchNav({ highlightedEntry: { ...cur, entryId: matched.id } }); return }
         store.requests.delay(() => { if (store.getNavSlice().highlightedEntry === cur) patchNav({ highlightedEntry: null }) }, 5000)
+      } else if (isConversationTailTrimmed(detail) && !precedesWindowHead(detail, cur.entryId)) {
+        // The entry may be newer than the trimmed live end: reload the latest page first (deduped while in flight);
+        // this watcher re-runs on the resulting detail change and pages older only if the entry is still missing.
+        void store.requestActions.loadConversationDetail(detail.id, true, { silent: true })
       } else if (detail.nextCursor && !store.getLoadErrorsMap()[`history:${detail.id}`]) {
         void store.requestActions.loadEarlierEntries(detail.id, { quiet: true })
       } else if (!detail.nextCursor) {

@@ -4,6 +4,7 @@
  * ready-gate + semaphore admission (native reattaches bypass both), schema + gate
  * enforcement, bounded retry loop, and best-effort terminal journaling.
  */
+import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, WORKFLOW_BUDGET_EXCEEDED } from '../budgets.js'
 import { errorMessageOf, type AgentExecutionInfo } from '@helmx/protocol'
 import { extractWorktreeExecutionMeta, type WorkflowNodeState } from '../../contracts.js'
 import {
@@ -274,7 +275,7 @@ class AgentCallRunner {
       applyReplayedMeta(node, failed)
       Object.assign(node, { attempt: this.attempt, status: 'failed' as const, cached: true, error: redactedError })
       run.replayedCount++
-      if (run.shouldPersistReplay(failed)) {
+      if (run.shouldPersistReplay()) {
         const { type: _t, v: _v, seq: _s, scopePath: _sp, scopeCallIndex: _sc, ...rest } = failed
         await this.recordAttempt({ ...rest, error: redactedError, index: this.attemptIndex })
       }
@@ -336,7 +337,7 @@ class AgentCallRunner {
         : undefined
     this.recordCompleted(nativeResumeRef !== undefined ? { resumeRef: nativeResumeRef } : { replayed: true })
     run.emitNode(cfg.index, node)
-    if (run.shouldPersistReplay(entry)) {
+    if (run.shouldPersistReplay()) {
       await this.recordAttempt(omitUndefined({
         index: this.attemptIndex, key: entry.key, ok: true, text: replayedText,
         resumed: entry.resumed === true ? (true as const) : undefined,
@@ -417,6 +418,7 @@ class AgentCallRunner {
         result = await run.host.spawnAgent(req)
       }
 
+      encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, 'workflow agent outcome')
       if (result.executionInfo !== undefined) {
         applyExecutionToNode(node, result.executionInfo, result.model, result.thinkingLevel)
       } else {
@@ -431,6 +433,7 @@ class AgentCallRunner {
             result, command: opts.gate, agentId, runGate: run.host.runGate?.bind(run.host),
             reported: node.gate, gateTimeoutMs: opts.gateTimeoutMs, effectiveCwd: node.effectiveCwd,
           })
+          encodeBoundedJson(result.gate, MAX_WORKER_MESSAGE_BYTES, 'workflow agent gate result')
           if (result.gate !== undefined) node.gate = result.gate
         }
       }
@@ -477,6 +480,10 @@ class AgentCallRunner {
       delete node.error
       if (this.attempt > 1) delete node.gate
       run.emitNode(index, node)
+      if (run.workerStopped) {
+        if (permit.acquired) run.semaphore.release()
+        return
+      }
 
       const { result, pendingStartedWrite } = await this.launchAttempt(currentReattach, isNativeReattach, permit.acquired)
       if (pendingStartedWrite !== undefined) await pendingStartedWrite
@@ -506,11 +513,20 @@ class AgentCallRunner {
       const resumeRef = node.executionId ?? (node.conversationId !== undefined ? String(node.conversationId) : undefined)
       const failureHandle = resumeRef !== undefined ? this.completedChild({ resumeRef }) : undefined
       if (failureHandle !== undefined) this.recordCompleted({ resumeRef })
-      const redactedErr = run.redactText(result.error ?? 'Agent failed.')
+      const redactedErr = run.redactText((result.error ?? 'Agent failed.').slice(0, 8192))
       const failedAttempt: AgentAttemptRecord = omitUndefined({
         ...baseRecord, ok: false as const, error: redactedErr,
         timedOut: result.timedOut === true ? true : undefined,
       })
+
+      if (redactedErr.startsWith(`[${WORKFLOW_BUDGET_EXCEEDED}]`)) {
+        node.status = 'failed'
+        node.error = redactedErr
+        run.emitNode(index, node)
+        await this.recordAttempt(failedAttempt)
+        run.finish({ status: 'failed', error: redactedErr })
+        return
+      }
 
       if (failureHandle !== undefined && this.attempt < attemptLimit && run.host.resumeAgent !== undefined) {
         await this.recordAttempt(failedAttempt)

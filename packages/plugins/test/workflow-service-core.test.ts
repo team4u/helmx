@@ -1,6 +1,6 @@
 /** WorkflowService / RunRepository / DSL Journal / SpawnBridge 核心回归测试。 */
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, statSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { describe, test, type TestContext } from 'vitest'
@@ -12,9 +12,11 @@ import {
   JournalWriter, agentJournalKey, readJournal, redactJournalEntry, redactPlainValue, type JournalWriteInput,
 } from '../src/workflow/dsl/index.js'
 import {
-  createMemoryKvStore, createWorkflowEngineHost, WorkflowService,
+  createMemoryKvStore, createWorkflowEngineHost, RunRepository, WorkflowService,
   type RunDetail, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
+
+import { MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES, MAX_JOURNAL_BYTES, MAX_PROCESS_RUNS, MAX_WORKER_MESSAGE_BYTES } from '../src/workflow/budgets.js'
 
 const META = (n: string) => `export const meta = { name: "${n}", description: "d" }\n`
 const makeParent = (id: number, cwd: string) => makeConversationSummary({ id, title: '测试父会话', cwd, createdAt: 0, updatedAt: 0 })
@@ -675,6 +677,42 @@ test('A4-1：零字节崩溃只读合并 replayedFrom 无重复坐标；显式�
   assert.deepEqual([tailCalls, dSpawned.filter((s) => s.startsWith('recover:'))], [2, ['recover:step2-new']])
 })
 
+test('repeated resume reuses large results without rewriting the ancestor ledger', async (t) => {
+  const dir = createTempDir(t, 'helmx-wf-replay-budget-')
+  const kv = createMemoryKvStore<RunHeader>()
+  let loads = 0
+  let attempts = 0
+  const service = new WorkflowService({
+    dataDir: dir, kv,
+    host: makeWorkflowServiceHost({
+      getConversation: (id) => makeParent(id, dir),
+      listActions: () => ['load', 'finish'].map((id) => ({ pluginId: 'test', id, description: id, idempotent: true, inputSchema: {}, outputSchema: {} })),
+      prepareAction: () => ({ idempotent: true }),
+      invokeAction: async (_pluginId, id) => {
+        if (id === 'load') { loads++; return 'x'.repeat(1_600_000) }
+        if (++attempts < 3) throw new Error('temporary failure')
+        return 'done'
+      },
+    }),
+  })
+  t.onTestFinished(() => service.close())
+  const script = `${META('replay-budget')}
+    for (let i = 0; i < 4; i++) await action('load', { i })
+    return await action('finish', {})
+  `
+  const first = await service.run({ script, conversationId: 1 })
+  await service.wait(first.id)
+  assert.equal(service.getRun(first.id).status, 'failed')
+  const second = await service.run({ resumeFromRunId: first.id })
+  await service.wait(second.id)
+  assert.equal(service.getRun(second.id).status, 'failed')
+  const journal = kv.get(second.id)
+  assert.ok(journal?.kind === 'workflow' && statSync(journal.journalPath).size < 4096)
+  const third = await service.run({ resumeFromRunId: second.id })
+  assert.equal(await service.wait(third.id), 'done')
+  assert.deepEqual([loads, attempts], [4, 3])
+})
+
 test('A4-2：缺失 journal 拒绝盲重跑；幂等 action 双次重启恢复不抛重复坐标', async (t) => {
   // 1) ENOENT 缺失账本拒绝 resumeFromRunId 与 startup_in_place
   const dir = createTempDir(t, 'helmx-wf-a4-2-'), kv = createMemoryKvStore<RunHeader>()
@@ -841,4 +879,105 @@ test('WorkflowService.collectRecoveryNodeIds returns only remote nodes for reatt
   ])
   await on.init()
   assert.deepEqual([...on.collectRecoveryNodeIds()], [])
+})
+
+test('进程名额覆盖多个服务和后台子代理，拒绝排队并在执行结算后归还', async (t) => {
+  const hold = deferred<string>()
+  const a = makeEnv(t, async (request) => {
+    request.onResolved?.({ conversationId: 2 })
+    return hold.promise
+  })
+  const b = makeEnv(t, async () => 'unused')
+  const runs: string[] = []
+  try {
+    for (let i = 0; i < MAX_PROCESS_RUNS; i++) {
+      const { run } = await a.service.startBackgroundAgent({ parentConversationId: 1, prompt: 'hold' })
+      runs.push(run.id)
+    }
+    await assertRejectsCode(() => b.service.run({ script: `${META('capacity')}return 42` }), 'workflow_run_capacity', 429)
+    assert.deepEqual(b.service.listRuns(), [])
+    hold.resolve('done')
+    await Promise.all(runs.map((id) => a.service.wait(id)))
+    const run = await b.service.run({ script: `${META('capacity')}return 42` })
+    assert.equal(await b.service.wait(run.id), 42)
+  } finally {
+    hold.resolve('done')
+    await a.service.close()
+    await b.service.close()
+  }
+})
+
+test('超限 action 保留失败终态，拒绝重新执行已产生副作用的调用', async (t) => {
+  let calls = 0
+  const env = makeEnv(t, async () => 'unused', {
+    listActions: () => [{ pluginId: 'test:effects', id: 'write' }] as ReturnType<WorkflowServiceHost['listActions']>,
+    invokeAction: async () => { calls++; return '中'.repeat(MAX_WORKER_MESSAGE_BYTES / 2) },
+  })
+  const started = await env.service.run({ conversationId: 1, script: `${META('huge-action')}try { await action("test:effects.write", {}) } catch {}\nreturn 1` })
+  await env.service.wait(started.id)
+  const run = env.service.getRun(started.id)
+  assert.equal(run.status, 'failed')
+  assert.equal(run.errorCode, 'workflow_budget_exceeded')
+  const header = env.service.findRunHeader(run.id)
+  assert.ok(header?.kind === 'workflow')
+  const journal = readJournal(header.journalPath)
+  assert.deepEqual(journal.entries.map((row) => row.type), ['action_started', 'action'])
+  assert.equal(journal.actionUncertain, true)
+  await assertRejectsCode(() => env.service.run({ resumeFromRunId: run.id }), 'workflow_action_uncertain', 409)
+  assert.equal(calls, 1)
+})
+
+test('恢复按创建顺序接纳，超额和超大历史显式收口并保留原始文件', async (t) => {
+  const dir = createTempDir(t, 'helmx-workflow-recovery-budget-')
+  const kv = createMemoryKvStore<RunHeader>()
+  const script = `${META('recover-budget')}await sleep(3600000)`
+  for (let i = MAX_PROCESS_RUNS; i >= 0; i--) {
+    seedRun(dir, kv, { runId: `wf_seed_${i}`, conversationId: 1, phase: 'suspended', status: 'running', createdAt: i + 1, script })
+  }
+  const { journalPath } = seedRun(dir, kv, { runId: 'wf_old_journal', conversationId: 1, status: 'running', createdAt: 0, script })
+  truncateSync(journalPath, MAX_JOURNAL_BYTES + 1)
+  seedRun(dir, kv, { runId: 'wf_old_detail', conversationId: 1, status: 'running', createdAt: 0, script })
+  const detailPath = runDetailPath(dir, 'wf_old_detail')
+  truncateSync(detailPath, MAX_DETAIL_BYTES + 1)
+  const host = makeWorkflowServiceHost({ getConversation: (id) => makeParent(id, dir) })
+  const service = new WorkflowService({ dataDir: dir, host, kv })
+  t.onTestFinished(() => service.close())
+  await service.prepareRecovery()
+  await service.init()
+  assert.deepEqual(service.listActiveRuns().map(({ id }) => id).sort(), Array.from({ length: MAX_PROCESS_RUNS }, (_, i) => `wf_seed_${i}`))
+  assert.equal(service.getRun(`wf_seed_${MAX_PROCESS_RUNS}`).errorCode, 'workflow_recovery_capacity')
+  assert.equal(service.getRun('wf_old_journal').nonResumableCode, 'journal_read_failed')
+  assert.match(service.getRun('wf_old_journal').error ?? '', /journal.*bytes/)
+  assert.throws(() => service.getRun('wf_old_detail'), (error) => error instanceof HelmxError && error.code === 'workflow_detail_too_large')
+  assert.equal(service.listRuns().find(({ id }) => id === 'wf_old_detail')?.status, 'failed')
+  assert.equal(statSync(detailPath).size, MAX_DETAIL_BYTES + 1)
+  assert.equal(statSync(journalPath).size, MAX_JOURNAL_BYTES + 1)
+})
+
+test('journal 累计预算拒绝追加，之前的完整行仍可重放', async (t) => {
+  const path = join(createTempDir(t, 'helmx-workflow-journal-budget-'), 'bounded.jsonl')
+  const writer = new JournalWriter(path, true, 0, { maxBytes: 512 })
+  const row = { type: 'action', index: 0, key: 'effect', scopePath: 'root', scopeCallIndex: 0, ok: true } as const
+  await writer.append({ ...row, result: 'a'.repeat(128) })
+  await assert.rejects(writer.append({ ...row, index: 1, result: 'b'.repeat(256) }), /workflow_budget_exceeded.*cumulative budget/)
+  await writer.close()
+  const journal = readJournal(path)
+  assert.deepEqual(journal.entries.map(({ index, seq }) => [index, seq]), [[0, 0]])
+  assert.equal(journal.actionUncertain, false)
+})
+
+test('detail LRU 按字节逐出旧记录，重新读取时完整载荷仍可用', (t) => {
+  const dir = createTempDir(t, 'helmx-workflow-detail-cache-')
+  const kv = createMemoryKvStore<RunHeader>()
+  const repo = new RunRepository({ dataDir: dir, kv, redact: (value) => value })
+  const ids = ['wf_large_a', 'wf_large_b', 'wf_large_c']
+  const bytes = Math.ceil(MAX_DETAIL_CACHE_BYTES / ids.length) + 1
+  const result = 'x'.repeat(bytes)
+  for (const id of ids) {
+    seedRun(dir, kv, { runId: id, conversationId: 1, status: 'completed' })
+    writeFileSync(runDetailPath(dir, id), JSON.stringify({ id, result }))
+  }
+  for (const id of ids) assert.equal((repo.loadDetail(repo.getHeader(id)).result as string).length, bytes)
+  writeFileSync(runDetailPath(dir, ids[0]!), JSON.stringify({ id: ids[0], result: 'reloaded' }))
+  assert.equal(repo.loadDetail(repo.getHeader(ids[0]!)).result, 'reloaded')
 })

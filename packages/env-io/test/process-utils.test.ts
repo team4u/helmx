@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { test, type TestContext } from 'vitest';
 import { deferred, sleep } from '@helmx/test-kit';
 import { useTempDir } from '@helmx/test-kit/node';
+import { killChildProcessTree, waitForChildExit } from '../src/node-shell-config-io.js';
 import {
   isProcessAlive, parseLinuxStartTime, readLogFrom, readLogTailBounded,
   readProcessStartTime, waitForPidExit, withCrossProcessFileLock,
@@ -50,6 +52,25 @@ test('parseLinuxStartTime, isProcessAlive, waitForPidExit, and readProcessStartT
   }
   process.kill = realKill;
   assert.equal(isProcessAlive(process.pid), true);
+});
+
+test('waitForChildExit & killChildProcessTree confirm an exit through the ChildProcess handle (bounded, no pid polling)', async (t) => {
+  const spawnNode = (source: string) => {
+    const child = spawn(process.execPath, ['-e', source], { stdio: 'ignore' });
+    // Handle-based safety net: never kill by a pid that may already have been recycled.
+    t.onTestFinished(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+    return child;
+  };
+  const exitedChild = spawnNode('');
+  await new Promise<void>((resolve) => exitedChild.once('exit', () => resolve()));
+  assert.equal(await waitForChildExit(exitedChild, 10_000), true);
+
+  const liveChild = spawnNode('setInterval(() => {}, 1000)');
+  assert.equal(await waitForChildExit(liveChild, 50), false, 'a live child must exhaust the bounded wait with false');
+  assert.equal(liveChild.exitCode, null);
+  assert.equal(await killChildProcessTree(liveChild, 10_000), true, 'kill + handle wait must confirm the exit');
+  assert.ok(liveChild.exitCode !== null || liveChild.signalCode !== null);
+  assert.equal(await killChildProcessTree(liveChild, 10_000), true, 'an already exited child is confirmed at once');
 });
 
 test('readLogTailBounded and readLogFrom preserve UTF-8 across byte boundaries and rethrow EISDIR', async (t) => {

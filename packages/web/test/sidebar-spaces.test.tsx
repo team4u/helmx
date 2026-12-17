@@ -178,7 +178,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
       conv({ id: 10, title: '审批主任务', status: 'idle', createdAt: 9000 }),
       conv({ id: 11, parentConversationId: 10, title: '待审批子代理', status: 'blocked', pendingAskCount: 1, pendingAskSince: Date.now() - 12_000, createdAt: 9200 }),
       conv({ id: 12, parentConversationId: 10, title: '已完成调研', status: 'idle', createdAt: 9100 }),
-      conv({ id: 20, title: '远程重构中', profileId: 'coder', nodeId: 'gpu-1', status: 'working', doing: '执行类型检查', runStartedAt: Date.now() - 35_000, createdAt: 8000 }),
+      conv({ id: 20, title: '远程重构中', profileId: 'coder', nodeId: 'gpu-1', status: 'working', doing: 'thinking...', runStartedAt: Date.now() - 35_000, createdAt: 8000 }),
       conv({ id: 30, title: '未读汇报', status: 'done', unread: true, runDurationMs: 95_000, createdAt: 7000 }),
       conv({ id: 40, title: '历史安静话题', profileId: 'coder', status: 'idle', runDurationMs: 120_000, createdAt: 6000 }),
       conv({ id: 41, parentConversationId: 40, title: '安静历史子会话', profileId: 'coder', status: 'idle', createdAt: 6100 }),
@@ -191,7 +191,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
 
   const runningItem = findRow('远程重构中')
   assert.ok(runningItem.className.includes('nav-item-active') && runningItem.className.includes('nav-item-focused') && runningItem.querySelector('.nav-pane-tag') === null)
-  assert.ok(runningItem.textContent!.includes('编码专员') && runningItem.textContent!.includes('@gpu-1') && runningItem.textContent!.includes('执行类型检查'))
+  assert.ok(runningItem.textContent!.includes('编码专员') && runningItem.textContent!.includes('@gpu-1') && runningItem.textContent!.includes('执行类型检查') === false && runningItem.querySelector('.sidebar-overview-meta-time') !== null)
 
   const waitingRoot = findRow('审批主任务')
   const descRows = [...document.body.querySelectorAll('.sidebar-overview-descendant')]

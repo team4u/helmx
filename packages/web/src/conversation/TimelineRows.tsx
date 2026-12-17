@@ -11,7 +11,6 @@ import { useStepGroupScroll } from './use-step-group-scroll.js'
 import { ToolExpandedBody, ToolIoBody, ToolRawBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
-  toolStatusIcon,
   toolSummaryText,
   type FoldableStep,
   type ProcessShortcutCommand,
@@ -27,6 +26,7 @@ import {
 import {
   buildStepGroupNodes,
   describeStepGroup,
+  toolLinePresentation,
   shouldFlattenSingleToolRun,
   type StandaloneTaskBatchKind,
   type StepGroupNode,
@@ -118,7 +118,8 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
   registerOpenDetail?: () => () => void
   bounded?: boolean
 }) {
-  const rowFailed = Boolean(tool.isError) || tool.status === 'error'
+  const line = toolLinePresentation(tool)
+  const rowFailed = line.error
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const open = userOverride ?? defaultOpen
   useOpenDetailRegistration(userOverride === true, registerOpenDetail)
@@ -189,12 +190,8 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
       {replaceRow ? view : (
         <>
           <TimelineRow
-            title={tool.toolName}
-            icon={toolStatusIcon(tool)}
-            spinning={tool.status === 'running'}
-            error={rowFailed}
+            {...line}
             errorLabel={rowFailed ? t('status.failed') : undefined}
-            summary={toolSummaryText(tool.toolName, tool.input)}
             disclosure={disclosure}
             status={
               !rowFailed && stats ? (

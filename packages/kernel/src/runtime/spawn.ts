@@ -38,6 +38,7 @@ import { MAX_TIMEOUT_MS, runGate } from './tools.js'
 const bg = BACKGROUND_CONTEXT
 const DEFAULT_SPAWN_PROFILE = 'assistant'
 const MAX_SPAWN_TITLE_LENGTH = 120
+const MAX_SPAWN_ALIAS_BYTES = 1024
 
 export function assertSpawnRequestTitle(title: unknown): void {
   if (title === undefined) return
@@ -80,14 +81,14 @@ export interface RegisterChildConversationOptions {
 
 export interface NativeSpawnDeps extends HelmxToolDeps {
   harness: Harness
-  getLastAssistantText(conversationId: number): string | undefined
+  getLastAssistantText(conversationId: number): Promise<string | undefined> | string | undefined
   resolveModel(): { provider: string; modelId: string; tierThinkingLevel?: string }
   resolveModelRef?(ref: string): ResolvedModelRef
   modelsForClamp?(): Models | undefined
   assertModelEnabled?(provider: string, modelId: string): void
   resolveThinkingLevel?(): string | undefined
   modelThinkingLevelOf?(model: ModelRefParts): string | undefined
-  agentSessions: Map<string, number>
+  agentSessions: Pick<Map<string, number>, 'get'> & { set(alias: string, childId: number): void }
   structuredOutputSessions?: Map<number, StructuredOutputSession>
   tracker?: DurableInputTracker
   registerChildConversation(options: RegisterChildConversationOptions): Promise<void>
@@ -142,9 +143,14 @@ function assertChildOwnedByHelmx(deps: NativeSpawnDeps, childId: number): void {
   }
 }
 
+export function resolveSpawnResumeId(sessions: Pick<NativeSpawnDeps['agentSessions'], 'get'>, ref: string): number | undefined {
+  const id = sessions.get(ref) ?? (/^\d+$/.test(ref) ? Number(ref) : undefined)
+  return id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : undefined
+}
+
 function resolveResumeRef(deps: NativeSpawnDeps, ref: string, parentId: number): number | undefined {
-  const candidate = deps.agentSessions.get(ref) ?? (/^\d+$/.test(ref) ? Number(ref) : undefined)
-  if (candidate === undefined || !Number.isSafeInteger(candidate) || candidate <= 0) return undefined
+  const candidate = resolveSpawnResumeId(deps.agentSessions, ref)
+  if (candidate === undefined) return undefined
   if (deps.getParentOfConversation(candidate) !== parentId) return undefined
   assertChildOwnedByHelmx(deps, candidate)
   return candidate
@@ -169,6 +175,9 @@ function resolveReattachRef(deps: NativeSpawnDeps, convId: number, parentId: num
 function assertSpawnRequestShape(request: AgentSpawnRequest): void {
   assertSpawnRequestModes(request)
   assertSpawnRequestTitle(request.title)
+  if (request.agentId !== undefined && Buffer.byteLength(request.agentId) > MAX_SPAWN_ALIAS_BYTES) {
+    throw new HelmxError('validation_error', `agentId exceeds the ${MAX_SPAWN_ALIAS_BYTES}-byte alias limit`, 400, { maxBytes: MAX_SPAWN_ALIAS_BYTES })
+  }
   if (request.isolation !== undefined && request.isolation !== null && request.isolation !== '') {
     throw new HelmxError(
       'unsupported_runtime',
@@ -256,26 +265,20 @@ async function runNativeReattachTurn(deps: NativeSpawnDeps, request: AgentSpawnR
   assertChildOwnedByHelmx(deps, childId)
   const target = { nodeId: existing.nodeId ?? 'local', childCwd: existing.cwd !== '' ? existing.cwd : (request.reattach?.effectiveCwd ?? deps.defaultCwd) }
   const structured = prepareStructuredSession(deps, request)
-  if (request.agentId) deps.agentSessions.set(request.agentId, childId)
-  notifyResumeResolved(deps, request, childId, target)
-
-  let structuredExt: Extension | undefined
-  if (structured) {
-    structured.sessions.set(childId, structured.session)
-    structuredExt = buildStructuredOutputExtension(structured.sessions)
-    deps.installChildExtension(structuredExt)
-  }
   const conversation = await getSdkConversation(deps.harness, childId, bg)
   if (!conversation) {
-    if (structured && structured.sessions.get(childId) === structured.session) structured.sessions.delete(childId)
     throw new HelmxError('not_found', `Child conversation not found: ${childId}`, 404, { conversationId: childId })
   }
-  if (structured && structuredExt) {
+  if (structured) {
+    const extension = buildStructuredOutputExtension(structured.sessions)
+    deps.installChildExtension(extension)
     const agent = await conversation.agent(bg)
     if (!agent.extensions.some((ext) => ext.name === STRUCTURED_OUTPUT_EXTENSION_NAME)) {
-      await conversation.configure({ extensions: { add: [structuredExt] } }, bg)
+      await conversation.configure({ extensions: { add: [extension] } }, bg)
     }
   }
+  if (request.agentId) deps.agentSessions.set(request.agentId, childId)
+  notifyResumeResolved(deps, request, childId, target)
   return await runChildTurn(deps, request, conversation, childId, structured, target.childCwd)
 }
 
@@ -393,7 +396,6 @@ async function runNativeSpawnTurn(deps: NativeSpawnDeps, request: AgentSpawnRequ
       conv = await deps.harness.createConversation({ ownership: { kind: 'ownerless' }, agent: agentChange }, bg)
     }
     childId = Number(conv.id)
-    if (request.agentId) deps.agentSessions.set(request.agentId, childId)
     claimSpawnConversation(deps.harness, childId)
     execution.childId = childId
     await deps.registerChildConversation({
@@ -409,6 +411,7 @@ async function runNativeSpawnTurn(deps: NativeSpawnDeps, request: AgentSpawnRequ
       title: normalizeSpawnTitle(request.title, childId, deps.redact),
       ...(forkedFrom !== undefined ? { forkedFrom } : {}),
     })
+    if (request.agentId) deps.agentSessions.set(request.agentId, childId)
     request.onResolved?.({ nodeId: target.nodeId, conversationId: childId, effectiveCwd: target.childCwd })
   } else {
     childId = resume.childId
@@ -537,7 +540,7 @@ async function driveTurn(
     if (typeof conversation.entries === 'function' && s.type === 'input' && s.status === 'done' && s.answer !== undefined) {
       return await readSubmissionAssistantText(conversation, s, { redact: deps.redact })
     }
-    const fallback = deps.getLastAssistantText(childId)
+    const fallback = await deps.getLastAssistantText(childId)
     return fallback === undefined ? undefined : (deps.redact ? deps.redact(fallback) : fallback)
   }
 

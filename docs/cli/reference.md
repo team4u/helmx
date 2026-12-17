@@ -81,7 +81,7 @@
 
 | 命令 | 说明与参数 |
 | --- | --- |
-| `helmx events watch` | 订阅全局 SSE 事件流（`/api/events`，首帧全量快照 + 增量事件；`--json` 输出 NDJSON） |
+| `helmx events watch` | 订阅全局 SSE 事件流（`/api/events`，快照与增量事件，`--json` 按帧输出 NDJSON） |
 | `helmx conversations list` | 默认仅列 `human` 顶层会话。选项：`--profile <id>`、`--status <working\|idle\|done\|blocked\|error>`、`--tag <tag>`、`--owned-by <human\|helmx>`、`--top-level[=false]`、`--all`、`--parent <id>`（`--all` / `--parent` / `--top-level=true` 互斥）、`--q <keywords>`（大小写不敏感、分词 AND 匹配标题、`cwd`、`profileId` 与 `tags`，可找到空的或仅有标题的会话）、`--node <nodeId>`（未绑定节点的会话按 `local` 匹配）、`--cwd <dir>`（精确匹配或目录前缀）、`--sort <id\|updatedAt>`（默认 `id` 新建在前，`updatedAt` 最近更新在前）、`--limit <1-500>`、`--offset <0-100000>`（先过滤排序再切片） |
 | `helmx conversations get [id]` | 查看详情与分页时间线。支持 `--current`、`--limit <1-500>`、`--turns <1-50>`（与 `--limit` 互斥）、`--cursor <str>`、`--view <full\|compact>`（`compact` 省略大块原始文本，仅保留计时与工具元数据） |
 | `helmx conversations entry [id] <entryId>` | `--current`。按条目 ID 读取单条完整未截断记录 |

@@ -11,6 +11,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { AskService } from '../src/runtime/asks.js'
 import { assistantTextOfEntry, assistantTextOfModel } from '../src/runtime/entries.js'
+import { MAX_NATIVE_SPAWN_ALIASES, NativeSpawnAliases } from '../src/runtime/runtime-agent-spawn.js'
+import { resolveSpawnResumeId } from '../src/runtime/spawn.js'
 import { readSubmissionAssistantText } from '../src/runtime/spawn-reattach.js'
 import { openHelmxDatabase, type HelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
@@ -157,6 +159,26 @@ describe('spawn abort: signal wired to SDK', () => {
 })
 
 describe('spawn resume: never creates new conversation on false resume', () => {
+  it('scopes recent aliases to the parent, evicts older aliases, and resolves numeric IDs independently', () => {
+    const aliases = new NativeSpawnAliases()
+    const first = aliases.forParent(10)
+    const second = aliases.forParent(11)
+    first.set('shared', 20)
+    second.set('shared', 21)
+    assert.equal(first.get('shared'), 20)
+    assert.equal(second.get('shared'), 21)
+    for (let i = 0; i < MAX_NATIVE_SPAWN_ALIASES - 2; i++) first.set(`alias-${i}`, i + 100)
+    assert.equal(second.get('shared'), 21)
+    first.set('newest', 2000)
+    assert.equal(first.get('shared'), undefined)
+    assert.equal(resolveSpawnResumeId(first, '20'), 20)
+    assert.equal(second.get('shared'), 21)
+    aliases.deleteConversation(11)
+    assert.equal(second.get('shared'), undefined)
+    aliases.deleteConversation(2000)
+    assert.equal(first.get('newest'), undefined)
+  })
+
   it('rejects missing/malformed refs and wrong parent; reuses original id and dynamically attaches schema', async (t) => {
     const th = await useNativeSpawnEnv(t)
 

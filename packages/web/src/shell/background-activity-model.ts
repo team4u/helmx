@@ -180,7 +180,7 @@ export function resolveConversationStatusLight(input: ResolveConversationStatusL
   const parts = input.background?.active && input.background.summary.trim() ? input.background.summary.trim().split(SUMMARY_SEPARATOR) : []
   if (compacting && input.t) appendUniqueFragment(parts, input.t('shell.background.compacting'))
   const tooltip = input.t
-    ? backgroundAwareStatusTooltip({ status, doing: input.conv.doing, lastError: input.conv.lastError, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR), t: input.t })
+    ? backgroundAwareStatusTooltip({ status, lastError: input.conv.lastError, backgroundActive, backgroundSummary: parts.join(SUMMARY_SEPARATOR), t: input.t })
     : ''
   return { tone, background: backgroundActive, tooltip }
 }
@@ -194,13 +194,12 @@ export const hasConversationStatusLight = (input: {
 
 export function backgroundAwareStatusTooltip(input: {
   status: ConversationSummary['status']
-  doing?: string
   lastError?: string
   backgroundActive: boolean
   backgroundSummary?: string
   t: WebMessageTranslator
 }): string {
-  const base = conversationStatusTooltip(input.status, input.doing, input.lastError, input.t)
+  const base = conversationStatusTooltip(input.status, input.lastError, input.t)
   if (input.status === 'working' || input.status === 'blocked' || input.status === 'error' || !input.backgroundActive) return base
   const summary = input.backgroundSummary?.trim() ?? ''
   return summary ? input.t('shell.background.tooltipWithSummary', { base, summary }) : input.t('shell.background.tooltipRunning', { base })

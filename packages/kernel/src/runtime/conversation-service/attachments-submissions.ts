@@ -7,6 +7,8 @@ import { InboxDoc } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import {
   HelmxError,
+  isPlainObject,
+  redactJsonValue,
   type ArtifactMetadata,
   type ConversationAttachmentRef,
   type ConversationInputResult,
@@ -16,6 +18,7 @@ import {
   type GuardedMutationExpectation,
   type ReadArtifactOptions,
 } from '@helmx/protocol'
+import { normalizeContextReferences } from '../conversation-mirror.js'
 import { requireConv } from '../conversation-require.js'
 import { assistantTextOfModel, readEntryById, toConversationEntry } from '../entries.js'
 import { requireModelRef } from '../models.js'
@@ -301,17 +304,37 @@ export async function withdrawQueuedInput(
 ): Promise<ConversationWithdrawResponse> {
   const raw = opts.submissionId
   const { sub, rec } = await requireOwnedQueuedSubmission(ctx, id, raw, 'withdrawal', guard, assertBeforeCommit)
+  const queued = rec.status === 'queued' ? await ctx.harness.commit(async (tx) => {
+    const inbox = await tx.doc(InboxDoc, asConversationId(id))
+    return withdrawnDraft(ctx, inbox.items.find((item) => item.id === raw)?.entry?.data)
+  }, BACKGROUND_CONTEXT) : undefined
+  ctx.assertNotDeleting(id)
+  if (guard !== undefined) ctx.assertMutationGuard(id, guard)
+  assertBeforeCommit?.()
   const outcome = await abortSdkSubmission(ctx.harness, raw, BACKGROUND_CONTEXT, id)
   if (outcome === 'not_found') {
     throw new HelmxError('not_found', `submission ${raw} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId: raw })
   }
   if (outcome === 'aborted') {
     ctx.tracker.dropSubmission(id, raw, rec.requestId)
-    return { status: 'withdrawn' }
+    return { status: 'withdrawn', ...queued }
   }
   if (!sub) return { status: outcome }
   const latest = await sub.status(BACKGROUND_CONTEXT)
-  return { status: outcome, ...('entry' in latest && typeof latest.entry === 'number' ? { entryId: latest.entry } : {}) }
+  if (!('entry' in latest) || typeof latest.entry !== 'number') return { status: outcome }
+  const conversation = queued?.input === undefined ? await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT) : undefined
+  const placed = conversation === undefined ? undefined : await readEntryById(conversation, latest.entry)
+  return { status: outcome, entryId: latest.entry, ...(queued?.input === undefined ? withdrawnDraft(ctx, placed?.data) : queued) }
+}
+
+function withdrawnDraft(ctx: ConversationCtx, data: unknown): Pick<ConversationWithdrawResponse, 'input'> {
+  if (!isPlainObject(data) || typeof data['text'] !== 'string') return {}
+  const input = {
+    text: data['text'],
+    ...(Array.isArray(data['attachments']) ? { attachments: data['attachments'] } : {}),
+    ...(Array.isArray(data['references']) ? { references: normalizeContextReferences(data['references']) } : {}),
+  }
+  return { input: redactJsonValue(input, (text) => ctx.stash.redact(text), { stripUndefined: 'object-proto-only' }) as ConversationWithdrawResponse['input'] }
 }
 
 export async function promoteQueuedInput(

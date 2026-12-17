@@ -1,5 +1,5 @@
 /** Fixed HTTP boundary DTOs and canonical static core CLI command paths (browser-safe). */
-import type { ConversationOwnership, ConversationSummary, ModelThinkingLevel } from './conversation.js'
+import type { ConversationOwnership, ConversationSummary, ModelThinkingLevel, QueuedConversationInput } from './conversation.js'
 import type { HelmxErrorDetail } from './error.js'
 
 export interface ApiErrorBody { error: HelmxErrorDetail }
@@ -33,6 +33,7 @@ export interface ConversationWithdrawRequest { submissionId: number }
 export interface ConversationWithdrawResponse {
   status: 'withdrawn' | 'already_placed' | 'settled'
   entryId?: number
+  input?: Pick<QueuedConversationInput, 'text' | 'attachments' | 'references'>
 }
 
 export interface ConversationPromoteQueuedRequest { submissionId: number }

@@ -10,8 +10,8 @@ import { HelmxError } from '@helmx/protocol'
 import { formatUrlHost, type HubListenInfo } from '@helmx/kernel'
 import type { NodeControlPort, NodeGatewayHandle } from '@helmx/envfabric'
 import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } from './hub.js'
-import { describeError } from './http-utils.js'
-import type { SseTransportOptions } from './sse.js'
+import { describeError, errorToResponse } from './http-utils.js'
+import { createStreamAdmission, DEFAULT_MAX_ACTIVE_STREAMS, DEFAULT_STREAM_STALL_MS, type SseTransportOptions } from './sse.js'
 import { createStaticServe } from './static.js'
 import { attachPluginChannelGateway, type PluginChannelGatewayHandle } from './ws-plugin-gateway.js'
 
@@ -62,19 +62,31 @@ function toWebRequest(req: http.IncomingMessage, signal?: AbortSignal): Request 
   })
 }
 
-export async function writeWebResponse(webResponse: Response, res: http.ServerResponse): Promise<void> {
+export async function writeWebResponse(webResponse: Response, res: http.ServerResponse, stallMs = DEFAULT_STREAM_STALL_MS): Promise<void> {
   const headers: Record<string, string | string[]> = {}
   webResponse.headers.forEach((value, name) => {
     headers[name] = name === 'set-cookie' ? [...((headers[name] as string[] | undefined) ?? []), value] : value
   })
   res.writeHead(webResponse.status, webResponse.statusText || undefined, headers)
+  const media = webResponse.headers.get('content-type')?.split(';')[0]
+  if (media === 'text/event-stream' || media === 'application/x-ndjson') res.flushHeaders()
   const nodeStream = webResponse.body !== null
     ? Readable.fromWeb(webResponse.body as Parameters<typeof Readable.fromWeb>[0])
     : undefined
 
   await new Promise<void>((resolve, reject) => {
     let settled = false
+    let stalled: ReturnType<typeof setTimeout> | undefined
+    const onDrain = () => { if (stalled !== undefined) clearTimeout(stalled); stalled = undefined }
+    const onPause = () => {
+      if (!res.writableNeedDrain || stalled !== undefined) return
+      stalled = setTimeout(() => res.destroy(), stallMs)
+      stalled.unref?.()
+    }
     const cleanup = () => {
+      onDrain()
+      nodeStream?.off('pause', onPause)
+      res.off('drain', onDrain)
       nodeStream?.off('error', onError)
       res.off('error', onError)
       res.off('finish', onFinish)
@@ -84,6 +96,8 @@ export async function writeWebResponse(webResponse: Response, res: http.ServerRe
     const onClose = () => { if (!settled) { settled = true; cleanup(); nodeStream?.destroy(); resolve() } }
     const onError = (err: unknown) => { if (!settled) { settled = true; cleanup(); nodeStream?.destroy(); reject(err) } }
     nodeStream?.on('error', onError)
+    nodeStream?.on('pause', onPause)
+    res.on('drain', onDrain)
     res.on('error', onError)
     res.on('finish', onFinish)
     res.on('close', onClose)
@@ -118,6 +132,8 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
   const port = options.port ?? 3202
   const hostname = options.hostname ?? '127.0.0.1'
   const inflight = new Set<AbortController>()
+  // A producer can finish while the socket still holds unread output. Count those responses until the socket drains.
+  const admitStreamingResponse = createStreamAdmission(DEFAULT_MAX_ACTIVE_STREAMS)
   let ingressClosing = false
   let ingressClosedPromise: Promise<void> | undefined
   let closedPromise: Promise<void> | undefined
@@ -136,13 +152,26 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
       const controller = new AbortController()
       inflight.add(controller)
       res.on('close', () => controller.abort())
+      let releaseResponse: (() => void) | undefined
       try {
-        await writeWebResponse(await handler(toWebRequest(req, controller.signal)), res)
+        let response = await handler(toWebRequest(req, controller.signal))
+        const media = response.headers.get('content-type')?.split(';')[0]
+        if (media === 'text/event-stream' || media === 'application/x-ndjson') {
+          try { releaseResponse = admitStreamingResponse() } catch (error) {
+            void response.body?.cancel().catch(() => {})
+            response = errorToResponse(undefined, (text) => kernel.stash?.redact(text) ?? text, error)
+          }
+        }
+        await writeWebResponse(response, res, options.sse?.stallMs)
       } catch (error) {
         logError('node adapter error', error)
-        if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
-        if (!res.writableEnded) res.end(JSON.stringify({ error: { code: 'internal_error', message: 'internal server error' } }))
+        if (res.headersSent) res.destroy()
+        else if (!res.writableEnded) {
+          res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: { code: 'internal_error', message: 'internal server error' } }))
+        }
       } finally {
+        releaseResponse?.()
         inflight.delete(controller)
       }
     })()

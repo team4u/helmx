@@ -1,7 +1,8 @@
 /** Pure execution organization & summary model (plain .ts, zero React/DOM deps). */
+import type { ConversationLive } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { isStringRecord, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ThinkingTrace, type ToolTrace } from './timeline-model.js'
+import { isStringRecord, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ThinkingTrace, type ToolTrace } from './timeline-model.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { formatCompactFilePath, type TurnTouchedFile } from './turn-touched-files.js'
 
@@ -159,6 +160,46 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
   })
   flush()
   return blocks
+}
+
+export function toolLinePresentation(tool: ToolTrace) {
+  const error = isToolFailed(tool)
+  return {
+    title: tool.toolName,
+    icon: error ? 'x' : toolStatusIcon(tool),
+    spinning: tool.status === 'running' && !error,
+    error,
+    summary: toolSummaryText(tool.toolName, tool.input),
+  }
+}
+
+export type ConversationActivity =
+  | { kind: 'tool'; tool: ToolTrace }
+  | { kind: 'thinking'; text: string }
+  | { kind: 'generating'; text?: string }
+  | { kind: 'blocked'; text?: string }
+
+export function selectConversationActivity(turn: AssistantTurn | undefined, live: ConversationLive | undefined): ConversationActivity {
+  // The merged turn carries tool names, statuses and input from external traces as well as native calls.
+  for (const segment of (turn?.segments ?? []).toReversed()) {
+    if (segment.kind === 'tool' && segment.tool.status === 'running') return { kind: 'tool', tool: segment.tool }
+    if (segment.kind !== 'step-group') continue
+    const active = segment.steps.findLast((step) => step.kind === 'thinking' ? step.thinking.active : step.tool.status === 'running')
+    if (active?.kind === 'thinking') return { kind: 'thinking', text: active.thinking.text }
+    if (active?.kind === 'tool') return { kind: 'tool', tool: active.tool }
+  }
+
+  const blocks = live?.generation?.message?.content
+  const lastBlock = blocks?.at(-1)
+  const text = lastBlock?.type === 'text' ? lastBlock.text : blocks === undefined ? live?.text : undefined
+  if (text?.trim()) return { kind: 'generating', text }
+
+  const last = turn?.segments.at(-1)
+  const lastStep = last?.kind === 'step-group' ? last.steps.at(-1) : last
+  if (lastStep?.kind === 'tool' && isToolFailed(lastStep.tool) && live?.tools.some((tool) => tool.callId === lastStep.tool.callId && tool.status !== 'running')) {
+    return { kind: 'tool', tool: lastStep.tool }
+  }
+  return { kind: 'generating' }
 }
 
 export interface StepGroupDescription {

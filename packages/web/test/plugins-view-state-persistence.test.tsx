@@ -61,6 +61,7 @@ function createHostPortAndCtx(options: HostHarnessOptions) {
     subscribeSessionDoc: (_k, cb) => { sessionDocListeners.add(cb); return () => void sessionDocListeners.delete(cb) },
     getSessionDocState: (k) => sessionDocs.get(sessionKey(k)) ?? defaultReady,
     fetchPluginRoute: async () => new Response('', { status: 404 }),
+    conversationActivityLine: () => null,
     markdown: { view: ({ text, className }: MarkdownViewProps) => e('div', { className: className ?? 'test-md' }, text), codeBlock: ({ code }: { code: string }) => e('pre', null, code) },
   }
   const ctx = {

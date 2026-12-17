@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ContextView, ConversationView, Harness, Observation, Observer } from '@earendil-works/pi-durable'
 import { createModels } from '@earendil-works/pi-ai/models'
 import type { Models, Provider, UserMessage } from '@earendil-works/pi-ai'
@@ -28,14 +29,20 @@ class FakeHarness {
   contextCalls = 0
   private readonly queue: Array<{ view: ContextView } | { deferred: Promise<ContextView> }> = []
   private observer: Observer<ConversationView> | undefined
-  constructor(private readonly initial: ConversationView) {}
+  private tail: ConversationView['entries'][number] | undefined
+  constructor(private readonly initial: ConversationView) { this.tail = initial.entries.at(-1) }
   pushView(view: ContextView): void { this.queue.push({ view }) }
   pushDeferred() {
     const d = deferred<ContextView>()
     this.queue.push({ deferred: d.promise })
     return { resolve: d.resolve }
   }
-  advance(view: ConversationView): void { this.observer?.advance({ kind: 'value', value: view } as never, undefined as never) }
+  advance(view: ConversationView): void {
+    const appended = view.entries.filter((entry) => Number(entry.id) > Number(this.tail?.id ?? 0))
+    const ops = appended.length === 0 ? [] : [['p', ['entries'], this.tail === undefined ? 0 : 1, 0, appended] as const]
+    this.tail = appended.at(-1) ?? this.tail
+    this.observer?.advance({ kind: 'value', value: { ...view, entries: this.tail ? [this.tail] : [] }, ops: ops as never, retired: false }, BACKGROUND_CONTEXT)
+  }
   readonly observeConversation = async (_id: never, observer: Observer<ConversationView>): Promise<Observation<ConversationView>> => {
     this.observer = observer
     return { value: this.initial, detach: () => {} } as never

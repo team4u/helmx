@@ -2013,10 +2013,12 @@
       "qualifiedId": "builtin:swarm:board_read",
       "visibility": "public",
       "inputFields": [
+        "beforeSeq",
         "from",
         "groupId",
         "kind",
         "limit",
+        "postOffset",
         "q",
         "seqs",
         "sinceSeq"
@@ -2026,6 +2028,7 @@
       "qualifiedId": "builtin:swarm:board_status",
       "visibility": "public",
       "inputFields": [
+        "archivedBefore",
         "groupId"
       ]
     },
@@ -2091,7 +2094,9 @@
       "qualifiedId": "builtin:swarm:list_groups",
       "visibility": "public",
       "inputFields": [
+        "afterGroupId",
         "coordinatorConversationId",
+        "limit",
         "status"
       ]
     },

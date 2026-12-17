@@ -94,6 +94,7 @@ export interface HumanInputItem {
   key: string
   entryId: string
   text: string
+  truncated?: true
   origin: InputOrigin
   meta?: Record<string, unknown>
   attachments?: ConversationAttachmentRef[]
@@ -128,6 +129,7 @@ export type TimelineItem = HumanInputItem | DividerItem | PluginCardItem | Assis
 export interface EditRequestTarget {
   text: string
   entryId?: number
+  truncated?: true
   attachments?: ConversationAttachmentRef[]
   references?: ContextReference[]
 }
@@ -274,6 +276,25 @@ export function extractUserMessageText(entry: ConversationEntry): string {
   return text
 }
 
+export function editableInputTarget(entry: ConversationEntry): EditRequestTarget | undefined {
+  const entryId = Number(entry.id)
+  if (!isSafePositiveInt(entryId)) return undefined
+  const truncated = isStringRecord(entry.data) && entry.data.truncated === true ? { truncated: true as const } : {}
+  if (entry.kind === 'helmx.input') {
+    const data = parseHelmxInputData(entry.data)
+    if (!data || data.origin !== 'human') return undefined
+    if (data.text.trim() === '' && !data.attachments?.length && !data.references?.length && !truncated.truncated) return undefined
+    return {
+      text: data.text, entryId, ...truncated,
+      ...(data.attachments?.length ? { attachments: data.attachments } : {}),
+      ...(data.references?.length ? { references: data.references } : {}),
+    }
+  }
+  if (entry.kind !== 'pi.user') return undefined
+  const text = extractUserMessageText(entry)
+  return text.trim() !== '' ? { text, entryId, ...truncated } : undefined
+}
+
 export function lastEditableHumanInput(
   entries: ReadonlyArray<ConversationEntry>,
   options?: { readonly afterEntryId?: number },
@@ -285,22 +306,8 @@ export function lastEditableHumanInput(
     if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
     const numericId = Number(entry.id)
     if (afterId !== undefined && isSafePositiveInt(numericId) && numericId <= afterId) return undefined
-    if (!isSafePositiveInt(numericId)) continue
-    if (entry.kind === 'helmx.input') {
-      const data = parseHelmxInputData(entry.data)
-      if (!data || data.origin !== 'human') continue
-      if (data.text.trim() !== '' || (data.attachments?.length ?? 0) > 0 || (data.references?.length ?? 0) > 0) {
-        return {
-          text: data.text,
-          entryId: numericId,
-          ...(data.attachments?.length ? { attachments: data.attachments } : {}),
-          ...(data.references?.length ? { references: data.references } : {}),
-        }
-      }
-    } else if (entry.kind === 'pi.user') {
-      const text = extractUserMessageText(entry)
-      if (text.trim() !== '') return { text, entryId: numericId }
-    }
+    const target = editableInputTarget(entry)
+    if (target !== undefined) return target
   }
   return undefined
 }
@@ -1222,6 +1229,7 @@ function humanItemOf(entry: ConversationEntry, data: HelmxInputData, fallback: b
     entryId: entry.id,
     ...(data.id !== undefined ? { inputId: data.id } : {}),
     text: data.text,
+    ...(isStringRecord(entry.data) && entry.data.truncated === true ? { truncated: true } : {}),
     origin: data.origin,
     ...(data.meta ? { meta: data.meta } : {}),
     ...(data.attachments?.length ? { attachments: data.attachments } : {}),

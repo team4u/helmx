@@ -13,7 +13,7 @@
 每次工作流运行数据按 `runId` 平铺落在 `builtin:workflow` 插件目录的 `<ctx.dataDir>/runs/` 下（独立运行与会话绑定运行统一存储，不再依赖 `<conversationId>` 子目录）：
 
 - **账本文件**：`runs/<runId>.jsonl`（逐行 JSON 记录，`action` 写入启用 `fsyncActions` 强持久化）。
-- **详情快照**：`runs/<runId>.detail.json`（存储节点进度、门禁输出与错误预览，单段文本受 `MAX_DETAIL_TEXT_CHARS = 1024` 截断，服务端保留容量 `128` 的内存 LRU 缓存）。
+- `runs/<runId>.detail.json` 保存经脱敏的结果、参数、实时输出尾部和节点详情。`inspect` 按需读取单条记录，文件上限为 16 MiB。详情缓存最多保留 128 条记录或 32 MiB 序列化数据，先达到任一上限就逐出最久未访问的记录。KV header 和会话投影只保留列表所需的有界预览。
 - **原子创建时序**：新建 `runId` 时，协调器先用排他标志 `openSync(journalPath, 'wx')` + `fsyncSync` 建好账本文件，再持久化 detail 与 header；若 header 尚未保存前发生失败，自动清理空账本，绝不留下无账本的幽灵运行记录。
 
 ---
@@ -63,11 +63,11 @@ flowchart TD
 
 ### 3. 多跳恢复链（`replayedFrom` 链合并）
 
-当对一次运行连续多次执行 `resumeFromRunId` 时，引擎按 `replayedFrom` 指针回溯整条恢复链（内置环路检测），通过 `resolveMergedWorkflowJournal` 合并祖先确定性前缀作为只读 `inheritedEntries`：
+当对一次运行连续多次执行 `resumeFromRunId` 时，引擎按 `replayedFrom` 指针回溯整条恢复链（内置环路检测），合并祖先确定性前缀作为只读 `inheritedEntries`。整条回放链最多读取 64 份账本、16 MiB 和 20,000 行。引擎分块读取，每行最多 4 MiB。旧账本超出任一上限时返回 `journal_read_failed` 并保留原文件。
 
 - 祖先中已确定的成功条目可直接贯穿复用；
 - 一旦当前脚本发生显式脚本覆盖（`hasExplicitScriptOverride`）或实跑重试引起作用域分叉，该作用域分叉点之后的剩余继承条目自动失效；
-- 原地恢复写入时按 `!inPlaceResume || inheritedEntries?.has(...)` 控制持久化，防止覆盖历史证据。
+- 续跑从原账本读取命中的结果。新账本只追加本次执行产生的记录。回收运行时，仍有存续运行引用的祖先账本继续保留。
 
 ---
 
@@ -75,8 +75,9 @@ flowchart TD
 
 默认配置下（`autoRecoverOnRestart: true`，可通过环境变量 `HELMX_AUTO_RECOVER=0` 或 `false` 关闭），Hub 重启时由 `builtin:workflow` 协同内核执行严格时序的恢复流程：
 
-1. **阶段一 · `prepareRecovery()`（`init` 之前）**：扫描 `RunRepository` 中所有处于 `running`、`suspended`、`cleanup_pending` 的非终态运行，校验崩溃恢复计数（单条恢复链上限 **`MAX_CRASH_RECOVERIES = 3`**；超限转入 `crash_recovery_limit`）。
+1. **阶段一 · `prepareRecovery()`（`init` 之前）**：扫描 `RunRepository` 中所有处于 `running`、`suspended`、`cleanup_pending` 的非终态运行，校验崩溃恢复计数。连续异常恢复超过 3 次时记录 `crash_recovery_limit`。恢复候选按创建时间和 `runId` 升序占用进程名额。计划只保留运行标识、远程节点和清理所需的信息。容量用尽时，其余候选以 `workflow_recovery_capacity` 结算，并按会话归属守卫取消遗留子会话。账本仍可检查，符合条件的运行仍可显式续跑。
 2. **阶段二 · `init` 与 `reconcile()`（HTTP 对外开放前）**：
+   - 启动时逐条重读获准恢复的详情和账本。原生子会话的重新挂载若超过 60 秒，运行以 `workflow_setup_timeout` 结算。
    - 先运行 `workflow` 恢复逻辑，再依 `reconcileAfter: [WORKFLOW_PLUGIN_ID]` 由 `builtin:worktree` 执行 `reconcileStoppedNativeLeases()` 校准停机遗留工作树租约。
    - **原生子会话原地 Reattach**：对中断时已在目标节点跑起来的原生子会话，恢复引擎绕过工作流 `runtimeReadyGate` 与 `semaphore` 并发配额直接重新挂载监听（避免恢复本身死锁），并保留已有 `execution` 现场。
    - **Cleanup 并发等待保护（v0.8.0）**：`reattachWithWorktree` 持有对应工作树的 `store.withWorktreeLock`，因此恢复过程中收到 `cleanup_worktree` 会安全排队等待恢复落锁，不会抢删正在被 reattach 的工作区；同时 HTTP 网关在 `harness.resume()` 与全部插件 `reconcile()` 完成前统一返回 **`503 hub_starting`**。
@@ -91,7 +92,7 @@ flowchart TD
 以下 7 类错误属于结构性或副作用不确定阻断（`NON_RETRYABLE_ERROR_CODES`），无法通过原地续跑自动修复：
 
 - `workflow_action_uncertain`：非幂等动作结果未知或分叉后缀含未消费副作用
-- `journal_read_failed`：既有运行的账本文件丢失或损坏无法解析
+- `journal_read_failed`：既有运行的账本丢失、无法读取或超出回放预算
 - `validation_error` / `syntax_error`：参数或脚本语法/静态校验未通过
 - `crash_recovery_limit`：连续重启崩溃恢复已达 3 次上限
 - `missing_subagent_spec` / `missing_script_source`：缺少恢复所需的子代理定义或脚本源码快照
@@ -99,3 +100,11 @@ flowchart TD
 使用 `helmx workflows resume-failed --current`（或 `--standalone` / `--all`）批量恢复失败任务时，引擎会先调用 `inspectResumability` 逐条体检：命中上述不可恢复错误码或已被后续 `resumedByRunId` 接管的运行记录，会如实列入返回结果的 `skipped` 数组并附原因说明，绝不跳过校验强行重启。
 
 相关参考：[JavaScript 工作流 DSL 手册](dsl-guide.md) · [Git Worktree、测试门禁与清理](worktree-and-gate.md) · [CLI 命令参考](../cli/reference.md)。
+
+## 六、进程与单次运行预算
+
+每个 Hub 进程最多接纳 8 个运行，涵盖 DSL 工作流、目标节点原生脚本和后台子代理。启动和结算期间占用名额。容量满时立即返回 HTTP `429 workflow_run_capacity`。底层调用收到取消后若仍在执行，会继续占用原有名额直到返回，以限制此类调用的总量。
+
+- 每个 DSL Worker 的 V8 老生代上限为 64 MiB，新生代上限为 16 MiB。Worker 同时最多等待 128 个宿主调用。单条消息上限为 2 MiB，两个方向各有 16 MiB 的累计预算。
+- 每个 DSL 运行最多声明 512 个执行阶段并发出 4,096 条进度。阶段或日志单行上限为 8 KiB，累计 256 KiB。单次动作和脚本返回值上限为 2 MiB，DSL 节点状态累计上限为 8 MiB。目标节点原生脚本的输出累计上限为 8 MiB，检查器继续保留有界尾部。
+- 超限会结算为失败，并保留已经写入的账本。当非幂等动作已经启动而无法记录可信结果时，后续回放以 `workflow_action_uncertain` 拒绝重复执行。旧详情文件超出读取预算时，`inspect` 返回 `workflow_detail_too_large`，列表仍可读取 header。

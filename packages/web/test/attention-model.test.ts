@@ -126,7 +126,7 @@ test('aggregateAttentionTrees: rollup, boundaries, honest summaries, recency tie
   const sum = (c: ConversationSummary, extra: { backgroundActive?: boolean; backgroundSummary?: string; activeDescendantCount?: number } = {}) =>
     composeHonestTreeSummary({ representative: c, backgroundActive: extra.backgroundActive ?? false, backgroundSummary: extra.backgroundSummary ?? '', activeDescendantCount: extra.activeDescendantCount ?? 0, t: enT })
   assert.equal(sum(conv(1, 'error', { lastError: 'model_error: boom' })), 'model_error: boom')
-  assert.equal(sum(conv(2, 'working', { doing: '正在重构解析器' })), '正在重构解析器')
+  assert.equal(sum(conv(2, 'working', { doing: 'thinking...' })), '')
   assert.equal(sum(conv(5, 'done', { unread: true })), '')
   assert.equal(sum(conv(3), { backgroundActive: true, backgroundSummary: '2 Running' }), '2 Running')
   assert.equal(sum(conv(4), { activeDescendantCount: 2 }), '2 sub-conversations active')

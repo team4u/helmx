@@ -451,10 +451,10 @@ export class PluginHost {
     return this.docRegistry.getPublicDoc(pluginId, name, s !== undefined && isPluginStateActive(s));
   }
 
-  getPublicSessionDoc(pluginId: string, name: string, conversationId: number): PublicPluginSessionDoc {
+  getPublicSessionDoc(pluginId: string, name: string, conversationId: number, options?: { snapshot?: boolean }): PublicPluginSessionDoc {
     this.assertNotDisposed();
     const s = this.plugins.get(pluginId);
-    return this.docRegistry.getPublicSessionDoc(pluginId, name, conversationId, s !== undefined && isPluginStateActive(s));
+    return this.docRegistry.getPublicSessionDoc(pluginId, name, conversationId, s !== undefined && isPluginStateActive(s), options?.snapshot);
   }
 
   listPublicDocs(): PublicPluginDoc[] { this.assertNotDisposed(); return this.docRegistry.listPublicDocs(getActiveEnabledPluginIds(this.plugins)); }

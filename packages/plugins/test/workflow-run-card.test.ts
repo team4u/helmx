@@ -76,18 +76,15 @@ test('纯逻辑：Phase 分组 / 日志 / 统计 / 模型聚合 / 恢复与重�
     m.resolveSubagentElapsedMs({ status: 'done', durationMs: 34, isBackgroundHandle: true }), m.resolveSubagentElapsedMs({ status: 'working', startedAt: t0, nowMs: t0 + 5_000 }),
   ], [4_000, undefined, 30_000, 5_000, 800, 10_000, 7_000, 2, undefined, 5_000])
 
-  const conv = makeConvSummary(11, { cwd: '/workspace/demo', doing: '兜底 doing' })
-  const snippetCases: Array<[Parameters<typeof m.resolveLiveSnippet>[0], 'en' | 'zh-CN', unknown]> = [
-    [{ status: 'working', summary: conv, live: { conversationId: 11, text: '正文', thinking: '思考', tools: [{ callId: 'c1', toolName: 'read', input: { path: '/workspace/demo/src/app.ts' }, status: 'running' }], updatedAt: 1 } }, 'en', { tag: 'Tool', text: 'read: src/app.ts' }],
-    [{ status: 'working', summary: conv, live: { conversationId: 11, text: '输出结论', thinking: '旧思考', tools: [], updatedAt: 1 } }, 'en', { tag: 'Output', text: '输出结论' }],
-    [{ status: 'blocked', pendingAsk: { id: 'a1', conversationId: 11, title: '确认发布', fields: [], status: 'pending', createdAt: 1 } }, 'zh-CN', { tag: '审批', text: '确认发布' }],
+  const snippetCases: Array<[Parameters<typeof m.resolveNodeStatusSnippet>[0], 'en' | 'zh-CN', unknown]> = [
+    [{ status: 'working', runNode: node({ id: 'x', phaseTitle: '编译项目' }) }, 'en', { text: '编译项目' }],
     [{ status: 'aborted', runNode: node({ id: 'x', status: 'aborted' }) }, 'en', { text: 'Aborted', isError: false }],
     [{ status: 'aborted', runNode: node({ id: 'x', status: 'aborted', error: 'Workflow aborted.' }) }, 'en', { text: 'Workflow aborted.', isError: false }],
     [{ status: 'aborted', run: run({ status: 'failed', error: 'Sibling fatal' }), runNode: node({ id: 'x', status: 'aborted' }) }, 'en', { text: 'Aborted', isError: false }],
     [{ status: 'done', runNode: node({ id: 'slim-step', status: 'done', outputPreview: '## 结论\n\n步骤一已完成' }) }, 'en', { tag: 'Output', text: '步骤一已完成' }],
     [{ status: 'done', runNode: node({ id: 'slim-preview', status: 'done', outputPreview: '步骤二实质结果' }) }, 'zh-CN', { tag: '输出', text: '步骤二实质结果' }],
   ]
-  for (const [input, locale, expected] of snippetCases) assert.deepEqual(m.resolveLiveSnippet(input, locale), expected)
+  for (const [input, locale, expected] of snippetCases) assert.deepEqual(m.resolveNodeStatusSnippet(input, locale), expected)
   for (const [raw, exp] of [
     ['## 总结报告\n\n- **通过**：核心逻辑已对齐 `outputPreview`', '通过：核心逻辑已对齐 outputPreview'],
     ['```json\n{"ok":true}\n```\n\n最终验收通过', '最终验收通过'], ['### 仅标题输出', '仅标题输出'],
@@ -265,7 +262,7 @@ test('DOM：ModelBadge 展示、ExecutionNodeRow 副行对齐与瘦身步骤/独
     assert.ok(inspectCount() === 0 && sublines.length === 2 && sublines.every((s) => s.querySelectorAll('svg').length === 0))
     const wfSteps = [...wfCard.querySelectorAll('.wf-phase-nodes .helmx-exec-card')]
     const liveCard = ui.container.querySelector('[data-run-id="wf_live_sub"]')!
-    assert.ok(wfSteps[0]!.querySelector('.helmx-exec-card-live') === null && liveCard.querySelector('.wf-node-subline-tag')?.textContent === 'Tool: ' && /read:/.test(liveCard.querySelector('.helmx-exec-card-live')?.textContent ?? ''))
+    assert.ok(wfSteps[0]!.querySelector('.helmx-exec-card-live') === null && liveCard.querySelector('.helmx-exec-card-live [data-activity-conversation-id][data-activity-status="working"]') !== null)
 
     await actClick(wfSteps[0]!.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
     await waitFor(() => wfSteps[0]!.querySelector('.wf-node-md-box strong')?.textContent === '通过')

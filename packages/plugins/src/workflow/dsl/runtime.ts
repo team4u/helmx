@@ -6,6 +6,10 @@
  */
 import { Worker } from 'node:worker_threads'
 import { errorMessageOf } from '@helmx/protocol'
+import {
+  encodeBoundedJson, MAX_PROGRESS_BYTES, MAX_RUN_NODES_BYTES, MAX_WORKER_MESSAGE_BYTES, MAX_WORKER_TRANSFER_BYTES,
+  RUN_SETUP_TIMEOUT_MS, WorkflowBudgetError,
+} from '../budgets.js'
 import type { WorkflowNodeState, WorkflowProgressEntry } from '../../contracts.js'
 import {
   assertBoundarySafe, defaultWorkflowConcurrency, MAX_SCRIPT_LENGTH, normalizeWorkflowArgs, omitUndefined,
@@ -23,6 +27,8 @@ import type {
   WorkerSleepCallPayload, WorkerWorkflowCallPayload, WorkflowHost, WorkflowJournalEntry, WorkflowMeta, WorkflowRunResult,
 } from './types.js'
 import { WORKER_SOURCE } from './worker-source.js'
+
+const MAX_JOURNAL_NODE_BYTES = 2 * MAX_WORKER_MESSAGE_BYTES
 
 /** Counting semaphore bounding concurrent host-side calls of one workflow run. */
 export class Semaphore {
@@ -86,7 +92,6 @@ export class WorkflowRunState {
   readonly redactText: (text: string) => string
   readonly semaphore: Semaphore
   readonly replay: JournalReplay
-  readonly inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
   readonly inPlaceResume: boolean
   readonly retryFailedCalls: boolean
   readonly appendJournal: NonNullable<RunWorkflowOptions['journal']>['append']
@@ -103,6 +108,14 @@ export class WorkflowRunState {
   readonly pendingNativeReattaches: Set<string>
   readonly journalIoErrors: string[] = []
 
+  private readonly executionAbort = new AbortController()
+  private readonly nodeSizes = new Map<number, number>()
+  private retainedNodeBytes = 0
+  private requestBytes = 0
+  private responseBytes = 0
+  private actionResultBytes = 0
+  private progressBytes = 0
+  private horizonTimer?: ReturnType<typeof setTimeout>
   private readonly timelineCap: number
   private readonly ring: Array<WorkflowProgressEntry | undefined> = []
   private ringHead = 0; private ringSize = 0; private callIndex = 0
@@ -125,7 +138,6 @@ export class WorkflowRunState {
     this.timelineCap = Math.max(1, options.timelineCap ?? WORKFLOW_TIMELINE_CAP)
     this.semaphore = new Semaphore(options.concurrency ?? defaultWorkflowConcurrency())
     this.inPlaceResume = options.journal?.inPlaceResume === true
-    this.inheritedEntries = options.journal?.inheritedEntries
     this.retryFailedCalls = options.journal?.retryFailedCalls === true
     this.appendJournal = options.journal?.append
     this.replay = new JournalReplay(options.journal?.entries ?? [])
@@ -142,11 +154,12 @@ export class WorkflowRunState {
 
   isSuspended = (): boolean => this.options.isSuspended?.() === true
   nextCallIndex = (): number => this.callIndex++
-  shouldPersistReplay = (entry: WorkflowJournalEntry): boolean => !this.inPlaceResume || this.inheritedEntries?.has(entry) === true
+  shouldPersistReplay = (): boolean => this.options.journal?.copyReplayResults ?? !this.inPlaceResume
 
   fireReattachHorizon(): void {
     if (this.horizonFired) return
     this.horizonFired = true
+    clearTimeout(this.horizonTimer)
     this.options.onReattachHorizon?.()
   }
 
@@ -191,6 +204,15 @@ export class WorkflowRunState {
   }
 
   emitTimeline(entry: WorkflowProgressEntry): void {
+    const bounded = entry.kind === 'phase'
+      ? { ...entry, title: this.redactText(entry.title) }
+      : { ...entry, message: this.redactText(entry.message) }
+    this.progressBytes += Buffer.byteLength(bounded.kind === 'phase' ? bounded.title : bounded.message)
+    if (this.progressBytes > MAX_PROGRESS_BYTES) {
+      this.fail(new WorkflowBudgetError(`workflow progress exceeds ${MAX_PROGRESS_BYTES} bytes`))
+      return
+    }
+    entry = bounded
     if (this.ringSize < this.timelineCap) { this.ring.push(entry); this.ringSize++ }
     else { this.ring[this.ringHead] = entry; this.ringHead = (this.ringHead + 1) % this.timelineCap }
     this.options.onEvent?.(
@@ -206,8 +228,18 @@ export class WorkflowRunState {
   }
 
   emitNode(index: number, node: WorkflowNodeState): void {
-    if (this.settled) return
+    if (this.workerStopped) return
     const snapshot = { ...node }
+    try {
+      const bytes = Buffer.byteLength(encodeBoundedJson(snapshot, MAX_JOURNAL_NODE_BYTES, 'workflow node')!)
+      const total = this.retainedNodeBytes - (this.nodeSizes.get(index) ?? 0) + bytes
+      if (total > MAX_RUN_NODES_BYTES) throw new WorkflowBudgetError(`workflow nodes exceed ${MAX_RUN_NODES_BYTES} bytes in total`)
+      this.retainedNodeBytes = total
+      this.nodeSizes.set(index, bytes)
+    } catch (error) {
+      this.fail(error)
+      return
+    }
     this.nodesByIndex.set(index, snapshot)
     this.options.onEvent?.({ type: 'node', node: snapshot })
   }
@@ -218,7 +250,10 @@ export class WorkflowRunState {
   async recordBestEffort(entry: JournalWriteInput): Promise<void> {
     if (this.appendJournal === undefined) return
     try { await this.appendJournal(entry) }
-    catch (error) { this.journalIoErrors.push(this.redactText(`journal ${entry.type} write failed: ${errorMessageOf(error)}`)) }
+    catch (error) {
+      if (error instanceof WorkflowBudgetError) this.fail(error)
+      else if (this.journalIoErrors.length < 8) this.journalIoErrors.push(this.redactText(`journal ${entry.type} write failed: ${errorMessageOf(error).slice(0, 1024)}`))
+    }
   }
 
   private recordAction = (scope: JournalScope, entry: ActionJournalPayload): Promise<void> | void =>
@@ -229,7 +264,7 @@ export class WorkflowRunState {
     const boundNodeIndex = this.nodeIndexByCallId.get(callId)
     this.nodeIndexByCallId.delete(callId)
     if (this.workerStopped) return
-    const safeError = error === undefined ? undefined : this.redactText(error)
+    const safeError = error === undefined ? undefined : this.redactText(error.slice(0, 8192))
     if (fatal) {
       const fatalError = safeError ?? 'Fatal workflow error.'
       const existing = boundNodeIndex !== undefined ? this.nodesByIndex.get(boundNodeIndex) : undefined
@@ -244,7 +279,12 @@ export class WorkflowRunState {
       this.finish({ status: 'failed', error: fatalError })
       return
     }
-    this.worker?.postMessage({ type: 'response', callId, ok, value, error: safeError, fatal })
+    const response = { type: 'response', callId, ok, value, error: safeError, fatal }
+    try {
+      this.responseBytes += Buffer.byteLength(encodeBoundedJson(response, MAX_WORKER_MESSAGE_BYTES, 'workflow host response')!)
+      if (this.responseBytes > MAX_WORKER_TRANSFER_BYTES) throw new WorkflowBudgetError('workflow host response budget exhausted')
+      this.worker?.postMessage(response)
+    } catch (error) { this.fail(error) }
   }
 
   respondError = (callId: number, error: string, fatal = false): void => this.respond(callId, false, undefined, error, fatal)
@@ -282,17 +322,19 @@ export class WorkflowRunState {
   /** Unified replay + permit + WAL `action_started`/`action` pipeline for `action()` and nested node scripts. */
   private async runJournaledAction<TExtra = undefined>(spec: JournaledActionSpec<TExtra>): Promise<void> {
     const { callId, index, scope, key, node, kindLabel } = spec
+    if (this.workerStopped) return
     const replayed = this.replay.match(scope, key, 'action')
     if (replayed.conflictError !== undefined) { this.respondError(callId, replayed.conflictError, true); return }
     if (replayed.hit && replayed.entry?.type === 'action') {
       const entry = replayed.entry
-      if (this.shouldPersistReplay(entry)) {
+      if (this.shouldPersistReplay()) {
         try {
           await this.recordAction(scope, {
             type: 'action', index, key, ok: true, result: redactPlainValue(entry.result, this.redactText),
             ...(spec.replayIdempotent(entry) ? { idempotent: true } : {}),
           })
         } catch (error) {
+          if (error instanceof WorkflowBudgetError) { this.fail(error); return }
           const msg = error instanceof JournalWriteError ? error.message : String(error)
           this.respondError(callId, `workflow journal replay bookkeeping failed; aborting to keep the run resumable: ${msg}`, true)
           return
@@ -314,16 +356,34 @@ export class WorkflowRunState {
       const idempotentTag = prep.effectiveIdempotent ? ({ idempotent: true } as const) : {}
       const startedAt = Date.now()
       try { await this.recordAction(scope, { type: 'action_started', index, key, ...idempotentTag }) }
-      catch (error) { this.respondError(callId, `workflow_action_uncertain: ${errorMessageOf(error)}`, true); return }
+      catch (error) {
+        if (error instanceof WorkflowBudgetError) this.fail(error)
+        else this.respondError(callId, `workflow_action_uncertain: ${errorMessageOf(error)}`, true)
+        return
+      }
       if (this.aborted || this.workerStopped) { if (spec.abortOnPostStartCancel) this.respondAborted(callId); return }
 
       node.status = 'running'; node.startedAt = startedAt
       this.emitNode(index, node)
+      if (this.workerStopped) return
 
       const task = (async () => {
         let outcome: TaskOutcome<TExtra>
-        try { outcome = await spec.execute() }
-        catch (error) { outcome = { ok: false, error: this.redactText(errorMessageOf(error)) } }
+        let overBudget = false
+        let journalResult: unknown
+        try {
+          outcome = await spec.execute()
+          if (outcome.ok) {
+            const json = encodeBoundedJson(outcome.result, MAX_WORKER_MESSAGE_BYTES, `${kindLabel} result`)
+            this.actionResultBytes += json === undefined ? 0 : Buffer.byteLength(json)
+            if (this.actionResultBytes > MAX_WORKER_TRANSFER_BYTES) throw new WorkflowBudgetError('cumulative action and node script result budget exhausted')
+            journalResult = spec.redactJournalResult ? redactPlainValue(outcome.result, this.redactText) : outcome.result
+            if (spec.redactJournalResult) encodeBoundedJson(journalResult, MAX_WORKER_MESSAGE_BYTES, `redacted ${kindLabel} result`)
+          }
+        } catch (error) {
+          overBudget = error instanceof WorkflowBudgetError
+          outcome = { ok: false, error: this.redactText(errorMessageOf(error).slice(0, 8192)) }
+        }
         finally { this.openLaunches.delete(callId) }
         if (this.settled || ((this.isSuspended() || this.aborted) && !outcome.ok)) return
 
@@ -331,7 +391,7 @@ export class WorkflowRunState {
         const writeTerminal = Promise.resolve().then(() => this.recordAction(
           scope,
           outcome.ok
-            ? { type: 'action', index, key, ok: true, result: spec.redactJournalResult ? redactPlainValue(outcome.result, this.redactText) : outcome.result, ...idempotentTag }
+            ? { type: 'action', index, key, ok: true, result: journalResult, ...idempotentTag }
             : { type: 'action', index, key, ok: false, error: outcome.error, ...idempotentTag },
         ))
         this.inflightActionWrites.add(writeTerminal)
@@ -351,7 +411,11 @@ export class WorkflowRunState {
         node.settledAt = finishedAt
         node.durationMs = spec.clampDuration ? Math.max(0, finishedAt - startedAt) : finishedAt - startedAt
         if (outcome.ok) { node.status = 'done'; spec.onSuccess(outcome.result, outcome.extra) }
-        else { node.status = 'failed'; node.error = outcome.error; this.emitNode(index, node); spec.onFailure(outcome.error) }
+        else {
+          node.status = 'failed'; node.error = outcome.error; this.emitNode(index, node)
+          if (overBudget) this.finish({ status: 'failed', error: outcome.error })
+          else spec.onFailure(outcome.error)
+        }
       })()
 
       this.inflightActions.add(task)
@@ -369,7 +433,7 @@ export class WorkflowRunState {
     const { index, node } = slot
     const withMeta = payload.withMeta === true
     const key = actionJournalKey(opts.actionId, opts.input)
-    const actionCtx = omitUndefined({ index, signal: this.options.signal })
+    const actionCtx = omitUndefined({ index, signal: this.executionAbort.signal })
 
     await this.runJournaledAction({
       callId, index, scope, key, node, kindLabel: 'action', redactJournalResult: true,
@@ -397,6 +461,7 @@ export class WorkflowRunState {
       },
       execute: async () => {
         const invoked = await this.host.invokeAction(opts.actionId, opts.input, actionCtx)
+        encodeBoundedJson(invoked.result, MAX_WORKER_MESSAGE_BYTES, 'action result')
         assertBoundarySafe(invoked.result, `action('${opts.actionId}') result`, false)
         return { ok: true, result: invoked.result }
       },
@@ -428,7 +493,7 @@ export class WorkflowRunState {
       const replayed = this.replay.match(scope, key, 'sleep')
       if (replayed.conflictError !== undefined) { this.respondError(callId, replayed.conflictError, true); return }
       if (replayed.hit && replayed.entry?.type === 'sleep') {
-        if (this.shouldPersistReplay(replayed.entry)) await this.recordBestEffort({ type: 'sleep', ...scope, index, key, ok: true, durationMs: opts.ms })
+        if (this.shouldPersistReplay()) await this.recordBestEffort({ type: 'sleep', ...scope, index, key, ok: true, durationMs: opts.ms })
         this.replayedCount++
         const at = Date.now()
         Object.assign(node, { status: 'done' as const, cached: true, startedAt: at, settledAt: at, durationMs: 0 })
@@ -489,9 +554,10 @@ export class WorkflowRunState {
       execute: async () => {
         const res = await runNodeScript(omitUndefined({
           name: childMeta.name, script: scriptSource, args: effectiveArgs,
-          nodeId: callOpts.nodeId, cwd: callOpts.cwd, timeoutMs: callOpts.timeoutMs ?? childMeta.timeoutMs, signal: this.options.signal,
+          nodeId: callOpts.nodeId, cwd: callOpts.cwd, timeoutMs: callOpts.timeoutMs ?? childMeta.timeoutMs, signal: this.executionAbort.signal,
           onOutput: (snapshot: string) => { if (!this.settled && !this.aborted) { node.streamOutput = this.redactText(snapshot); this.emitNode(index, node) } },
         }))
+        encodeBoundedJson(res, MAX_WORKER_MESSAGE_BYTES, 'node script result')
         assertBoundarySafe(res.result, `workflow('${childMeta.name}') result`, true)
         return {
           ok: true, result: redactPlainValue(res.result, this.redactText),
@@ -524,6 +590,7 @@ export class WorkflowRunState {
     } else {
       try { source = await loadWorkflow(ref) } catch (error) { this.respondError(callId, errorMessageOf(error)); return }
     }
+    if (this.workerStopped) return
     if (!source.ok) { this.respondError(callId, source.message); return }
     try {
       const child = validateScript(source.script)
@@ -547,6 +614,7 @@ export class WorkflowRunState {
     if (message.type === 'progress') {
       const now = Date.now()
       for (const e of message.entries) {
+        if (this.workerStopped) break
         this.emitTimeline(e.type === 'workflow_phase' ? { at: now, kind: 'phase', index: e.index, title: e.title } : { at: now, kind: 'log', message: e.message })
       }
     } else if (message.type === 'call') {
@@ -555,19 +623,22 @@ export class WorkflowRunState {
           : message.method === 'action' ? this.handleActionCall(message.callId, message.payload)
           : message.method === 'sleep' ? this.handleSleepCall(message.callId, message.payload)
           : handleAgentCall(this, message.callId, message.payload)
-      void run.catch((error: unknown) => this.finish({ status: 'failed', error: errorMessageOf(error) }))
+      void run.catch((error: unknown) => this.fail(error))
     } else if (message.type === 'complete') {
       const unawaited = [...this.openLaunches.values()]
       if (unawaited.length > 0) this.finish({ status: 'failed', error: unawaitedLaunchMessage(unawaited) })
-      else this.finish({ status: 'completed', ...(message.resultJson === undefined ? {} : { value: JSON.parse(message.resultJson) }) })
+      else this.finish({ status: 'completed', ...(message.value === undefined ? {} : { value: message.value }) })
     } else if (message.type === 'error') {
       this.finish({ status: 'failed', error: message.message })
     }
   }
 
+  fail(error: unknown): void { this.finish({ status: 'failed', error: errorMessageOf(error) }) }
+
   finish(result: Omit<WorkflowRunResult, 'meta' | 'nodes' | 'timeline' | 'agentCount' | 'replayedCount' | 'journalIoErrors'>): void {
     if (this.workerStopped) return
     this.workerStopped = true
+    this.executionAbort.abort()
     this.fireReattachHorizon()
     this.options.signal?.removeEventListener('abort', this.boundOnAbort)
     if (!this.isSuspended()) for (const agentId of this.inflightAgents) this.host.abortAgent(agentId)
@@ -576,7 +647,7 @@ export class WorkflowRunState {
     this.activeSleepWakeups.clear()
     this.semaphore.drain()
 
-    const finalized = result.error !== undefined ? { ...result, error: this.redactText(result.error) } : result
+    const finalized = result.error !== undefined ? { ...result, error: this.redactText(result.error.slice(0, 8192)) } : result
     void (async () => {
       if (this.isSuspended() && this.inflightActions.size > 0) await Promise.allSettled([...this.inflightActions])
       while (this.inflightActionWrites.size > 0) await Promise.allSettled([...this.inflightActionWrites])
@@ -598,16 +669,26 @@ export class WorkflowRunState {
       this.resolveRun = resolve
       if (this.options.signal?.aborted) { this.boundOnAbort(); return }
       this.options.signal?.addEventListener('abort', this.boundOnAbort, { once: true })
+      if (!this.horizonFired) {
+        this.horizonTimer = setTimeout(() => this.finish({ status: 'failed', error: `[workflow_setup_timeout] Workflow did not reattach within ${RUN_SETUP_TIMEOUT_MS}ms.` }), RUN_SETUP_TIMEOUT_MS)
+        this.horizonTimer.unref?.()
+      }
       const worker = new Worker(WORKER_SOURCE, {
         eval: true,
+        resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
         workerData: {
           body, argsJson: normalizedArgs === undefined ? undefined : JSON.stringify(normalizedArgs),
           itemCap: this.options.itemCap ?? WORKFLOW_ITEM_CAP, nestedCap: this.options.nestedCap ?? WORKFLOW_NESTED_CAP,
         },
       })
       this.worker = worker
-      worker.on('message', (message: WorkerMessage) => this.handleMessage(message))
-      worker.on('error', (error) => this.finish({ status: 'failed', error: errorMessageOf(error) }))
+      worker.on('message', (message: string) => {
+        if (this.workerStopped) return
+        try { this.handleMessage(JSON.parse(message) as WorkerMessage) } catch (error) { this.fail(error) }
+      })
+      worker.on('error', (error: NodeJS.ErrnoException) => this.fail(
+        error.code === 'ERR_WORKER_OUT_OF_MEMORY' ? new WorkflowBudgetError('workflow worker exhausted its V8 heap limit') : error,
+      ))
       worker.on('exit', () => this.finish({ status: 'failed', error: 'Workflow worker exited before completing.' }))
     })
   }
@@ -615,6 +696,7 @@ export class WorkflowRunState {
 
 export async function runWorkflow(options: RunWorkflowOptions): Promise<WorkflowRunResult> {
   let normalizedArgs = normalizeWorkflowArgs(options.args)
+  encodeBoundedJson(normalizedArgs, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
   assertBoundarySafe(normalizedArgs, 'args', true)
   const { meta, body } = validateScript(options.script)
   if (meta.inputSchema !== undefined) {
@@ -624,5 +706,6 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
     if (!checked.ok) throw new WorkflowRuntimeError(checked.message)
     normalizedArgs = checked.args
   }
+  encodeBoundedJson(normalizedArgs, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
   return new WorkflowRunState(options, meta).run(body, normalizedArgs)
 }
