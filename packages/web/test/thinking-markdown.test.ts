@@ -21,7 +21,7 @@ const mkConv = (overrides: Partial<ConversationSummary> = {}) =>
 const renderTimeline = (conv: ConversationSummary, detailEntries: ConversationEntry[], live?: ConversationLive) =>
   render(e(ConversationTimeline, { conversation: conv, detailEntries, ...(live ? { live } : {}), onRequestEdit: () => {} }), [conv])
 
-test('HumanMessage 胶囊 Markdown 渲染、ThinkingRow 展开/折叠/active 与等待态 spinner', () => {
+test('HumanMessage 胶囊 Markdown 渲染、ThinkingRow 展开/折叠/active 与等待态生成提示', () => {
   const humanHtml = renderTimeline(mkConv(), [
     makeUserEntry('**加粗** 与 `code`，见 [链接](https://example.com)\n第二行续写', { id: '21', data: { id: 'h-1', text: '**加粗** 与 `code`，见 [链接](https://example.com)\n第二行续写', origin: 'human', createdAt: 1 } }),
   ])
@@ -40,7 +40,8 @@ test('HumanMessage 胶囊 Markdown 渲染、ThinkingRow 展开/折叠/active 与
   for (const re of [/Thinking/, /spin-slow/, /thinking-expanded-body/, /title="Collapse thinking"/]) assert.match(active, re)
 
   const waiting = renderTimeline(mkConv({ status: 'working' }), [])
-  assert.ok(/aria-label="Generating"/.test(waiting) && /spin-slow/.test(waiting) && !/正在等待响应…/.test(waiting))
+  assert.match(waiting, /msg-live-dots/)
+  assert.match(waiting, /role="status"[^>]*>Generating<\//)
 })
 
 test('会话时间线思考生命周期（思考与输出阶段限高展开 -> 结算折叠）与 StepGroup 耗时契约', () => {

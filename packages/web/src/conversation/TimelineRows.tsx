@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
-import { Badge, Button, HelmxIcon, IconButton, StatusLight, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone } from '@helmx/ui'
+import { Badge, Button, IconButton, StatusLight, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'

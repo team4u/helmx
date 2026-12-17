@@ -54,12 +54,13 @@ test('shared labels have one translation across Web message domains', () => {
 test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale', async () => {
   const { MaximizeRightStageButton } = await import('../src/ui/SplitControls.js')
   const { TurnLiveIndicator } = await import('../src/conversation/TurnLiveIndicator.js')
+  const { ConversationActivityLineView } = await import('../src/conversation/ConversationActivityLine.js')
   const store = makeTestStore({ locale: 'en' })
   try {
     await withMountedRoot(
       <HelmxExternalStoreContext.Provider value={store}>
         <MaximizeRightStageButton maximized={false} onToggle={() => {}} />
-        <TurnLiveIndicator status="generating" />
+        <ConversationActivityLineView activity={{ kind: 'generating', text: 'Live text' }} />
         <TurnLiveIndicator status="awaitingApproval" elapsedMs={12_000} />
       </HelmxExternalStoreContext.Provider>,
       async ({ host }) => {
@@ -67,6 +68,7 @@ test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale'
         const toggle = host.querySelector<HTMLButtonElement>('.right-stage-maximize-btn')!
         assert.ok(toggle !== null && toggle.getAttribute('aria-label') === 'Expand right panel' && toggle.getAttribute('title') === null)
         assert.deepEqual(liveStatuses(), ['Generating', 'Waiting for approval · 12s'])
+        assert.equal(host.querySelector('.conv-activity-line')?.getAttribute('title'), 'Generating · Live text')
         await act(async () => { toggle.focus() })
         assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'Expand right panel')
 
@@ -74,6 +76,7 @@ test('useWebLocale consumers switch en -> zh-CN -> en immediately via setLocale'
         assert.ok(store.getPrefsSlice().locale === 'zh-CN' && host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label') === '最大化右侧面板')
         assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, '最大化右侧面板')
         assert.deepEqual(liveStatuses(), ['生成中', '等待审批 · 12s'])
+        assert.equal(host.querySelector('.conv-activity-line')?.getAttribute('title'), '生成中 · Live text')
 
         await act(async () => { store.setLocale('en') })
         assert.ok(store.getPrefsSlice().locale === 'en' && host.querySelector('.right-stage-maximize-btn')!.getAttribute('aria-label') === 'Expand right panel')
