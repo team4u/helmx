@@ -1,6 +1,6 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
-import { Badge, Button, HelmxIcon, IconButton, StatusLight, TimelineRow, TimelineRowAction, type BadgeTone } from '@helmx/ui'
+import { Badge, Button, HelmxIcon, IconButton, StatusLight, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -100,19 +100,28 @@ function useDisclosureOverride(opts: { defaultOpen: boolean; shortcutToggle?: Pr
   const open = override ?? opts.defaultOpen
   const openedByCurrentShortcut = Boolean(opts.shortcutToggle?.open && shortcutExpandSeq === opts.shortcutToggle.seq)
   const toggle = () => { setShortcutExpandSeq(null); setOverride(!open) }
-  return { open, toggle, setOverride, openedByCurrentShortcut }
+  return { open, toggle, override, setOverride, openedByCurrentShortcut }
 }
 
-export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOpen, onInspect, bounded = false }: {
+// Release the parent hold when a detail closes or its row is removed.
+function useOpenDetailRegistration(open: boolean, register: (() => () => void) | undefined) {
+  useIsomorphicLayoutEffect(() => {
+    if (open) return register?.()
+  }, [open, register])
+}
+
+export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOpen, onInspect, registerOpenDetail, bounded = false }: {
   tool: ToolTrace
   conversationId: number
   defaultOpen: boolean
   onInspect?: () => void
+  registerOpenDetail?: () => () => void
   bounded?: boolean
 }) {
   const rowFailed = Boolean(tool.isError) || tool.status === 'error'
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const open = userOverride ?? defaultOpen
+  useOpenDetailRegistration(userOverride === true, registerOpenDetail)
   const ioPanelId = useId()
   const { t } = useWebLocale()
 
@@ -216,12 +225,13 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
 
 type ToolRunNode = Extract<StepGroupNode, { kind: 'tool-run' }>
 
-function RepeatedToolRunRow({ node, conversationId, open, onToggle, onInspect, bounded }: {
+function RepeatedToolRunRow({ node, conversationId, open, onToggle, onInspect, registerOpenDetail, bounded }: {
   node: ToolRunNode
   conversationId: number
   open: boolean
   onToggle: () => void
   onInspect: () => void
+  registerOpenDetail: () => () => void
   bounded: boolean
 }): ReactNode {
   const { t } = useWebLocale()
@@ -246,7 +256,7 @@ function RepeatedToolRunRow({ node, conversationId, open, onToggle, onInspect, b
         trailing={!hasRunning && effectiveMs && effectiveMs > 0 ? formatDurationMs(effectiveMs) : undefined}
       />
       <div id={bodyId} hidden={!open}>
-        {open ? <div className="trace-group-steps">{tools.map((tool) => <TraceRow key={tool.key} tool={tool} conversationId={conversationId} defaultOpen={false} onInspect={onInspect} bounded={bounded} />)}</div> : null}
+        {open ? <div className="trace-group-steps">{tools.map((tool) => <TraceRow key={tool.key} tool={tool} conversationId={conversationId} defaultOpen={false} onInspect={onInspect} registerOpenDetail={registerOpenDetail} bounded={bounded} />)}</div> : null}
       </div>
     </div>
   )
@@ -360,8 +370,17 @@ export const StepGroup = memo(function StepGroup({
 }) {
   const { t } = useWebLocale()
   const bodyId = useId()
-  const { open, toggle, setOverride, openedByCurrentShortcut } = useDisclosureOverride({ defaultOpen: autoOpen, shortcutToggle })
   const [full, setFull] = useState(false)
+  const [reading, setReading] = useState(false)
+  const [openDetails, setOpenDetails] = useState(0)
+  const registerOpenDetail = useCallback(() => {
+    setOpenDetails((count) => count + 1)
+    return () => setOpenDetails((count) => count - 1)
+  }, [])
+  const { open, toggle, openedByCurrentShortcut } = useDisclosureOverride({
+    defaultOpen: autoOpen || full || reading || openDetails > 0,
+    shortcutToggle,
+  })
   // Keep the live list structure after settlement so an inspected row stays mounted.
   const [hasLiveList, setHasLiveList] = useState(autoOpen)
   if (autoOpen && !hasLiveList) setHasLiveList(true)
@@ -372,11 +391,13 @@ export const StepGroup = memo(function StepGroup({
   const disclosureLabel = singleThinking ? t(open ? 'conv.thinking.collapseThinking' : 'conv.thinking.expandThinking') : title
   const summary = desc.stepSummary
   const durationMs = (summary.modelDurationMs ?? 0) + (summary.toolWallDurationMs ?? summary.toolDurationMs ?? 0)
-  const inspect = () => {
-    setOverride(true)
-    onInspect?.()
-  }
-  const scroll = useStepGroupScroll({ enabled: open && !full, live: autoOpen || active, steps, onInspect: inspect })
+  const scroll = useStepGroupScroll({
+    enabled: open && !full,
+    live: autoOpen || active,
+    steps,
+    onInspect: () => onInspect?.(),
+    onReadingChange: setReading,
+  })
   const inspectRow = scroll.inspect
 
   // Keep manual choices for repeated historical calls when their details unmount.
@@ -431,10 +452,10 @@ export const StepGroup = memo(function StepGroup({
         {open ? (
           <div className="trace-group-steps" ref={scroll.contentRef}>
             {singleThinking ? <ThinkingBody text={singleThinking.text} active={singleThinking.active === true} conversationId={conversationId} label={title} /> : nodes.map((node) => node.kind === 'thinking'
-              ? <ThinkingRow key={node.key} text={node.thinking.text} active={node.thinking.active} conversationId={conversationId} defaultOpen={openedByCurrentShortcut} shortcutToggle={shortcutToggle} onInspect={inspectRow} />
+              ? <ThinkingRow key={node.key} text={node.thinking.text} active={node.thinking.active} conversationId={conversationId} defaultOpen={openedByCurrentShortcut} shortcutToggle={shortcutToggle} onInspect={inspectRow} registerOpenDetail={registerOpenDetail} />
               : node.kind === 'tool-run'
-                ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} onInspect={inspectRow} bounded={!full} />
-                : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} defaultOpen={false} onInspect={inspectRow} bounded={!full} />)}
+                ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} onInspect={inspectRow} registerOpenDetail={registerOpenDetail} bounded={!full} />
+                : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} defaultOpen={false} onInspect={inspectRow} registerOpenDetail={registerOpenDetail} bounded={!full} />)}
           </div>
         ) : null}
       </div>
@@ -454,6 +475,7 @@ export function ThinkingRow({
   defaultOpen = false,
   shortcutToggle,
   onInspect,
+  registerOpenDetail,
 }: {
   text: string
   conversationId?: number
@@ -461,10 +483,12 @@ export function ThinkingRow({
   defaultOpen?: boolean
   shortcutToggle?: ProcessShortcutCommand
   onInspect?: () => void
+  registerOpenDetail?: () => () => void
 }) {
   const bodyId = useId()
   const { t } = useWebLocale()
-  const { open, toggle } = useDisclosureOverride({ defaultOpen: active || defaultOpen, shortcutToggle })
+  const { open, toggle, override } = useDisclosureOverride({ defaultOpen: active || defaultOpen, shortcutToggle })
+  useOpenDetailRegistration(override === true, registerOpenDetail)
   const label = active ? t('conv.thinking.activeLabel') : t('conv.thinking.label')
   const toggleLabel = t(open ? 'conv.thinking.collapseThinking' : 'conv.thinking.expandThinking')
 
