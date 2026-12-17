@@ -2593,7 +2593,10 @@ describe('builtin:terminal client frontend', () => {
     const container = document.createElement('div'); document.body.appendChild(container)
     const realMgr = new xm.XtermManager({ leaseId: 'term-real-reconnect-anchor', fontSize: 14, active: true, onScrollbackStateChange: (s) => scrollbackEvents.push(s) })
     const makeLines = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => `entry #${a + i} checksum_${(a + i) * 17}\r\n`).join('')
-    const writeFlush = (text: string) => { realMgr.writeBinary(new TextEncoder().encode(text)); return new Promise<void>((r) => realMgr.instance.write('', () => r())) }
+    // xterm drains its write buffer on 0ms timers (12ms time slices), so a fixed sleep races the hydration anchor under event-loop starvation;
+    // an empty `write('', cb)` resolves only after every earlier chunk — including completeHydration's own — has been parsed.
+    const drainWrites = () => new Promise<void>((r) => realMgr.instance.write('', () => r()))
+    const writeFlush = async (text: string) => { realMgr.writeBinary(new TextEncoder().encode(text)); await drainWrites() }
     const reset = (seq: number, extra: { alternateOn?: boolean; cursorY?: number } = {}) => realMgr.applyReset(makeResetFrame({ seq, cursorY: 23, ...extra }))
     try {
       realMgr.instance.resize(80, 24)
@@ -2604,28 +2607,28 @@ describe('builtin:terminal client frontend', () => {
       scrollbackEvents.length = 0
       reset(50); assert.deepEqual(scrollbackEvents, [])
       realMgr.writeBinary(new TextEncoder().encode(makeLines(1, 360) + '\x1b[0m\x1b[?25h\x1b[24;1H')); realMgr.completeHydration()
-      await new Promise((r) => setTimeout(r, 60))
+      await drainWrites()
       const buf1 = realMgr.instance.buffer.active
       assert.ok(buf1.getLine(buf1.viewportY)?.translateToString(true) === expectedTopLine && buf1.viewportY === 80 && buf1.baseY > 300)
       assert.ok(scrollbackEvents.some((e) => e.scrolledUp && e.newLines >= 60))
       scrollbackEvents.length = 0; reset(60); reset(61)
       realMgr.writeBinary(new TextEncoder().encode(makeLines(31, 410) + '\x1b[0m\x1b[?25h\x1b[24;1H')); realMgr.completeHydration()
-      await new Promise((r) => setTimeout(r, 60))
+      await drainWrites()
       const buf2 = realMgr.instance.buffer.active
       assert.ok(buf2.getLine(buf2.viewportY)?.translateToString(true) === expectedTopLine && buf2.viewportY === 50)
       scrollbackEvents.length = 0; reset(70, { cursorY: 0 })
       realMgr.writeBinary(new TextEncoder().encode('prompt$ \x1b[0m\x1b[?25h\x1b[1;9H')); realMgr.completeHydration()
-      await new Promise((r) => setTimeout(r, 60))
+      await drainWrites()
       assert.equal(realMgr.instance.buffer.active.baseY, 0)
       assert.deepEqual(scrollbackEvents.at(-1), { scrolledUp: false, newLines: 0 })
       await writeFlush(makeLines(1, 200)); realMgr.instance.scrollToLine(40); scrollbackEvents.length = 0
       reset(80, { alternateOn: true, cursorY: 0 }); realMgr.completeHydration()
-      await new Promise((r) => setTimeout(r, 60))
+      await drainWrites()
       assert.deepEqual(scrollbackEvents.at(-1), { scrolledUp: false, newLines: 0 })
-      reset(85); await writeFlush(makeLines(1, 200)); realMgr.completeHydration(); await new Promise((r) => setTimeout(r, 20))
+      reset(85); await writeFlush(makeLines(1, 200)); realMgr.completeHydration(); await drainWrites()
       realMgr.instance.scrollToLine(40); reset(90); realMgr.scrollToBottom()
       realMgr.writeBinary(new TextEncoder().encode(makeLines(1, 240) + '\x1b[0m\x1b[?25h\x1b[24;1H')); realMgr.completeHydration()
-      await new Promise((r) => setTimeout(r, 60))
+      await drainWrites()
       assert.equal(realMgr.instance.buffer.active.viewportY, realMgr.instance.buffer.active.baseY)
     } finally { realMgr.dispose(); container.remove() }
   })
