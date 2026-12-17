@@ -105,13 +105,19 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
 
   const ciYml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8')
   for (const snippet of [
-    'schedule:', 'workflow_dispatch:', 'pnpm build && pnpm test:isolated',
-    "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
-    "VITEST_USE_DIST: '1'",
+    'workflow_dispatch:', "VITEST_USE_DIST: '1'",
     'pnpm test:integration:run --use-dist --shard=1/3',
     'pnpm test:integration:run --use-dist --shard=2/3',
     'pnpm test:integration:run --use-dist --shard=3/3',
   ]) assert.ok(ciYml.includes(snippet), `ci.yml missing: ${snippet}`)
+  // The isolation comparison channel lives in its own workflow so per-push CI runs never list a skipped job.
+  assert.ok(!ciYml.includes('test:isolated') && !ciYml.includes('schedule:'), 'ci.yml must not carry the isolation job or a schedule trigger')
+
+  const isolationYml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'isolation.yml'), 'utf8')
+  for (const snippet of [
+    'cron:', 'branches: [main]', 'workflow_dispatch:', 'pnpm build && pnpm test:isolated',
+    'cancel-in-progress: false', 'timeout-minutes: 45', "VITEST_USE_DIST: '1'",
+  ]) assert.ok(isolationYml.includes(snippet), `isolation.yml missing: ${snippet}`)
 
   const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
   for (const badArgs of [
