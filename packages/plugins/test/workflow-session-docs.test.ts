@@ -451,7 +451,8 @@ function legacyShardBudget(runs: WorkflowRunSummary[], maxBytes: number): { runs
 
 test('分片字节预算、节点/进度瘦身、线性序列化复杂度与 DSL timelineCap/actionCap 上限', async () => {
   const giant = makeFatRun(0, 'running', MAX_HEADER_NODES + 80, MAX_HEADER_PROGRESS + 60)
-  const slimmed = slimProjectedRun(giant)
+  const slimmed = slimProjectedRun({ ...giant, args: { heavy: giant.result }, liveOutput: 'x'.repeat(100000), argsRedacted: true })
+  assert.deepEqual([slimmed.result, slimmed.args, slimmed.liveOutput, slimmed.argsRedacted], [undefined, undefined, undefined, undefined])
   assert.ok((slimmed.nodes?.length ?? 0) <= MAX_HEADER_NODES)
   assert.ok((slimmed.progress?.length ?? 0) <= MAX_HEADER_PROGRESS)
   assert.ok((slimmed.nodes?.[0]?.prompt?.length ?? 0) <= 256)

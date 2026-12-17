@@ -3,9 +3,10 @@
  * key fingerprints, and scoped prefix JournalReplay.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
 import { appendFile, open, type FileHandle } from 'node:fs/promises'
 import { errorMessageOf } from '@helmx/protocol'
+import { checkJsonBudget, encodeBoundedJson, MAX_JOURNAL_BYTES, MAX_JOURNAL_LINE_BYTES, MAX_JOURNAL_ROWS, WorkflowBudgetError } from '../budgets.js'
 import { canonicalJsonStringify, hasValidScopeIdentity, omitUndefined, redactPlainValue } from './boundary.js'
 import type {
   JournalAgentExecution,
@@ -125,6 +126,11 @@ function isValidJournalEntry(value: unknown): value is WorkflowJournalEntry {
 
 export interface JournalReadResult {
   entries: WorkflowJournalEntry[]
+  bytes: number
+  rows: number
+  historyBytes?: number
+  historyRows?: number
+  historyFiles?: number
   actionUncertain: boolean
   ioErrors: number
   failedActions: number
@@ -151,53 +157,94 @@ function classifyLine(line: string): { kind: 'entry'; entry: WorkflowJournalEntr
   return { kind: 'uncertain' }
 }
 
-export function readJournal(path: string): JournalReadResult {
-  let raw: string
-  try {
-    raw = readFileSync(path, 'utf-8')
-  } catch (error) {
-    const err = error as NodeJS.ErrnoException
-    if (err.code === 'ENOENT') return { entries: [], actionUncertain: false, ioErrors: 0, failedActions: 0, missing: true }
-    return {
-      entries: [], actionUncertain: true, ioErrors: 0, failedActions: 0,
-      readFailed: { code: err.code ?? 'EIO', message: err.message },
+// JSON.stringify previously compared duplicate sequences in property order, ignoring whitespace.
+function equalJournalJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(left) !== Array.isArray(right)) return false
+  const lhs = left as Record<string, unknown>
+  const rhs = right as Record<string, unknown>
+  const keys = Object.keys(lhs)
+  const otherKeys = Object.keys(rhs)
+  return keys.length === otherKeys.length && keys.every((key, index) => key === otherKeys[index] && equalJournalJson(lhs[key], rhs[key]))
+}
+
+export function readJournal(path: string, maxBytes = MAX_JOURNAL_BYTES, maxRows = MAX_JOURNAL_ROWS): JournalReadResult {
+  const empty = { entries: [], bytes: 0, rows: 0, actionUncertain: false, ioErrors: 0, failedActions: 0 }
+  const bySeq = new Map<number, WorkflowJournalEntry>()
+  const startedByKey = new Map<string, boolean>()
+  const finishedActions = new Set<string>()
+  let bytes = 0
+  let rows = 0
+  let ioErrors = 0
+  let corruptUncertain = false
+  let failedActions = 0
+  let fd: number | undefined
+  const sizeError = (reason: string): never => { throw new WorkflowBudgetError(`journal ${path}: ${reason}`) }
+  const acceptLine = (parts: Buffer[], size: number): void => {
+    const line = (parts.length === 1 ? parts[0]! : Buffer.concat(parts, size)).toString('utf8')
+    if (line.trim() === '') return
+    if (++rows > maxRows) sizeError(`exceeds ${MAX_JOURNAL_ROWS} rows across replay history`)
+    const verdict = classifyLine(line)
+    if (verdict.kind !== 'entry') {
+      ioErrors++
+      if (verdict.kind === 'uncertain') corruptUncertain = true
+      return
+    }
+    const { entry } = verdict
+    checkJsonBudget(entry, MAX_JOURNAL_LINE_BYTES * 2, () => sizeError('row exceeds maximum JSON depth or size'))
+    const previous = bySeq.get(entry.seq)
+    if (previous === undefined) bySeq.set(entry.seq, entry)
+    else if (!equalJournalJson(previous, entry)) { corruptUncertain = true; ioErrors++ }
+    if (entry.type === 'action_started') startedByKey.set(actionIntentKey(entry), entry.idempotent === true)
+    else if (entry.type === 'action') {
+      finishedActions.add(actionIntentKey(entry))
+      if (!entry.ok && entry.idempotent !== true) failedActions++
     }
   }
 
-  const entries: WorkflowJournalEntry[] = []
-  let ioErrors = 0
-  let corruptUncertain = false
-  for (const line of raw.split('\n')) {
-    if (line.trim() === '') continue
-    const verdict = classifyLine(line)
-    if (verdict.kind === 'entry') entries.push(verdict.entry)
-    else { ioErrors++; if (verdict.kind === 'uncertain') corruptUncertain = true }
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) return { ...empty, actionUncertain: true, readFailed: { code: 'EISDIR', message: `${path} is not a regular file` } }
+    if (stat.size > maxBytes) sizeError(`exceeds ${MAX_JOURNAL_BYTES} bytes across replay history`)
+    let parts: Buffer[] = []
+    let lineBytes = 0
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(64 * 1024)
+      const length = readSync(fd, chunk, 0, Math.min(chunk.length, maxBytes - bytes + 1), null)
+      if (length === 0) break
+      bytes += length
+      if (bytes > maxBytes) sizeError(`exceeds ${MAX_JOURNAL_BYTES} bytes across replay history`)
+      let start = 0
+      while (start < length) {
+        const newline = chunk.subarray(start, length).indexOf(0x0a)
+        const end = newline === -1 ? length : start + newline
+        lineBytes += end - start
+        if (lineBytes > MAX_JOURNAL_LINE_BYTES) sizeError(`row exceeds ${MAX_JOURNAL_LINE_BYTES} bytes`)
+        parts.push(chunk.subarray(start, end))
+        if (newline !== -1) {
+          acceptLine(parts, lineBytes)
+          parts = []
+          lineBytes = 0
+        }
+        start = end + 1
+      }
+    }
+    if (lineBytes > 0) acceptLine(parts, lineBytes)
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException
+    if (err.code === 'ENOENT') return { ...empty, missing: true }
+    return { ...empty, actionUncertain: true, readFailed: { code: err.code ?? 'EIO', message: err.message } }
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 
-  const startedByKey = new Map<string, Extract<WorkflowJournalEntry, { type: 'action_started' }>>()
-  const bySeq = new Map<number, string>()
-  let failedActions = 0
-  for (const entry of entries) {
-    if (entry.type === 'action_started') startedByKey.set(actionIntentKey(entry), entry)
-    else if (entry.type === 'action' && !entry.ok && entry.idempotent !== true) failedActions++
-    const serialized = JSON.stringify(entry)
-    const previous = bySeq.get(entry.seq)
-    if (previous !== undefined && previous !== serialized) { corruptUncertain = true; ioErrors++ }
-    bySeq.set(entry.seq, serialized)
+  for (const key of finishedActions) startedByKey.delete(key)
+  const dangling = [...startedByKey.values()].includes(false)
+  return {
+    entries: [...bySeq.values()].sort((a, b) => a.seq - b.seq), bytes, rows,
+    actionUncertain: dangling || corruptUncertain || failedActions > 0, ioErrors, failedActions,
   }
-  for (const entry of entries) {
-    if (entry.type === 'action') startedByKey.delete(actionIntentKey(entry))
-  }
-  const dangling = [...startedByKey.values()].some((started) => started.idempotent !== true)
-
-  entries.sort((a, b) => a.seq - b.seq)
-  const deduped: WorkflowJournalEntry[] = []
-  let lastSeq = -1
-  for (const entry of entries) {
-    if (entry.seq !== lastSeq) { lastSeq = entry.seq; deduped.push(entry) }
-  }
-
-  return { entries: deduped, actionUncertain: dangling || corruptUncertain || failedActions > 0, ioErrors, failedActions }
 }
 
 export const journalExists = (path: string): boolean => existsSync(path)
@@ -232,16 +279,23 @@ export class JournalWriteError extends Error {
 
 export class JournalWriter {
   private seq = 0
+  private bytes = 0
+  private pendingRows = 0
+  private rows: number
+  private readonly maxBytes: number
+  private readonly maxRows: number
   private handle?: FileHandle
   private poisoned = false
   private closed = false
-  private needsTailNewlineCheck: boolean
+  private needsTailNewlineCheck = true
   private writeChain: Promise<void> = Promise.resolve()
   agentIoErrors = 0
 
-  constructor(private readonly path: string, private readonly fsyncActions = true, initialSeq = 0) {
+  constructor(private readonly path: string, private readonly fsyncActions = true, initialSeq = 0, limits?: { initialRows?: number; maxBytes?: number; maxRows?: number }) {
+    this.rows = limits?.initialRows ?? 0
+    this.maxBytes = limits?.maxBytes ?? MAX_JOURNAL_BYTES
+    this.maxRows = limits?.maxRows ?? MAX_JOURNAL_ROWS
     if (Number.isInteger(initialSeq) && initialSeq > 0) this.seq = initialSeq
-    this.needsTailNewlineCheck = this.seq > 0
   }
 
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -253,8 +307,10 @@ export class JournalWriter {
   private async ensureHandle(): Promise<FileHandle | undefined> {
     if (this.closed) return undefined
     if (this.handle !== undefined) return this.handle
+    let fh: FileHandle | undefined
     try {
-      const fh = await open(this.path, 'a+')
+      fh = await open(this.path, 'a+')
+      this.bytes = (await fh.stat()).size
       if (this.needsTailNewlineCheck) {
         this.needsTailNewlineCheck = false
         try {
@@ -262,19 +318,25 @@ export class JournalWriter {
           if (st.size > 0) {
             const tail = Buffer.alloc(1)
             await fh.read(tail, 0, 1, st.size - 1)
-            if (tail[0] !== 0x0a) await appendFile(fh, '\n', 'utf-8')
+            if (tail[0] !== 0x0a && this.bytes < this.maxBytes) {
+              await appendFile(fh, '\n', 'utf-8')
+              this.bytes++
+            }
           }
         } catch { /* Best-effort tail newline repair */ }
       }
       this.handle = fh
       return fh
     } catch {
+      await fh?.close().catch(() => {})
       return undefined
     }
   }
 
   /** Serialized append: guarantees `"type"` first key, enforces poisoned guard, prevents interleaving. */
-  append(entry: JournalWriteInput): Promise<number> {
+  async append(entry: JournalWriteInput): Promise<number> {
+    if (this.pendingRows >= 256) throw new WorkflowBudgetError(`journal ${this.path}: too many pending writes`)
+    this.pendingRows++
     return this.enqueue(async () => {
       if (this.poisoned) throw new JournalWriteError(`workflow journal is poisoned (${this.path}); refusing further writes`)
       const isActionLine = entry.type === 'action_started' || entry.type === 'action'
@@ -287,12 +349,20 @@ export class JournalWriter {
         this.agentIoErrors++
         return this.seq
       }
-      const seq = entry.seq ?? this.seq++
+      const seq = entry.seq ?? this.seq
       // Place `type`, `v`, `seq` first so IDEMPOTENT_LINE_PREFIX reliably classifies truncated lines.
       const { type, seq: _ignoredSeq, ...rest } = entry
       const full = { type, v: 1 as const, seq, ...rest } as WorkflowJournalEntry
+      const line = `${encodeBoundedJson(full, MAX_JOURNAL_LINE_BYTES, 'journal row')}\n`
+      const bytes = Buffer.byteLength(line)
+      if (this.bytes + bytes > this.maxBytes || this.rows >= this.maxRows) {
+        throw new WorkflowBudgetError(`journal ${this.path}: cumulative budget exhausted (${this.maxBytes} bytes, ${this.maxRows} rows)`)
+      }
+      if (entry.seq === undefined) this.seq++
+      this.bytes += bytes
+      this.rows++
       try {
-        await appendFile(handle, `${JSON.stringify(full)}\n`, 'utf-8')
+        await appendFile(handle, line, 'utf-8')
         if (isActionLine && this.fsyncActions) await handle.sync()
       } catch (error) {
         if (isActionLine) {
@@ -302,7 +372,7 @@ export class JournalWriter {
         this.agentIoErrors++
       }
       return seq
-    })
+    }).finally(() => { this.pendingRows-- })
   }
 
   get isPoisoned(): boolean {

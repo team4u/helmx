@@ -14,6 +14,7 @@ import {
   type WorkflowRunResult,
   type WorkflowRuntimeEvent,
 } from '../dsl/index.js'
+import { MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS } from '../budgets.js'
 import { runTargetNodeScript, type RunNodeScriptOutput } from './node-script-runner.js'
 import { applyTerminalResumability, classifyRunFailureCode } from './recovery.js'
 import { parseDslNodeIndex, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
@@ -65,14 +66,19 @@ export class DslRunDriver {
     detail: RunDetail,
     script: string,
     journal: JournalReadResult,
+    releaseAdmission: () => void,
     inheritedEntries?: ReadonlySet<WorkflowJournalEntry>,
   ): Promise<void> {
     const parentId = header.conversationId ?? header.carrierConversationId
     const parent = parentId !== undefined ? this.core.deps.host.getConversation(parentId) : undefined
     const ownEntries = inheritedEntries === undefined ? journal.entries : journal.entries.filter((i) => !inheritedEntries.has(i))
     const initialSeq = ownEntries.reduce((max, item) => Math.max(max, item.seq + 1), 0)
-    const writer = new JournalWriter(header.journalPath, true, initialSeq)
-    const run = this.core.createActiveRun(header, detail, writer)
+    const writer = new JournalWriter(header.journalPath, true, initialSeq, {
+      initialRows: journal.rows,
+      maxBytes: MAX_JOURNAL_BYTES - ((journal.historyBytes ?? journal.bytes) - journal.bytes),
+      maxRows: MAX_JOURNAL_ROWS - ((journal.historyRows ?? journal.rows) - journal.rows),
+    })
+    const run = this.core.createActiveRun(header, detail, releaseAdmission, writer)
     if (detail.progress) run.timeline = [...detail.progress]
     for (const id of header.childConversationIds ?? []) run.childConversations.add(id)
     this.core.active.set(header.id, run)
@@ -281,6 +287,7 @@ export class DslRunDriver {
         failure = error
       } finally {
         runEnded = true
+        opts.onReattachHorizon?.()
       }
       await this.settleWorkflow(run, writer, opts.resumeJournalIoErrors, result, failure)
     })()

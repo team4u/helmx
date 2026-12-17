@@ -3,6 +3,7 @@
  */
 import { createContext, Script } from 'node:vm'
 import { ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf } from '@helmx/protocol'
+import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES, MAX_WORKFLOW_PHASES } from '../budgets.js'
 import { assertBoundarySafe, compileWorkflowObjectSchema, omitUndefined } from './boundary.js'
 import type { MetaExtraction, WorkflowMeta, WorkflowPhaseMeta, WorkflowRuntimeKind } from './types.js'
 
@@ -176,6 +177,7 @@ function scanObjectLiteral(source: string, open: number): { end: number; sawInte
 function assertPhases(value: unknown): WorkflowPhaseMeta[] | undefined {
   if (value === undefined) return undefined
   if (!Array.isArray(value)) fail('`meta.phases` must be an array of { title, detail?, model? } objects.')
+  if (value.length > MAX_WORKFLOW_PHASES) fail(`\`meta.phases\` exceeds ${MAX_WORKFLOW_PHASES} entries.`)
   return value.map((entry, index) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       fail(`\`meta.phases[${index}]\` must be an object with a \`title\`.`)
@@ -205,7 +207,7 @@ export function extractMeta(source: string): MetaExtraction {
     const rawValue = new Script(`(() => { ${DETERMINISM_PRELUDE} return (${source.slice(open, close)}); })()`, {
       filename: 'workflow-meta.js',
     }).runInContext(ctx, { timeout: META_EVAL_TIMEOUT_MS })
-    value = JSON.parse(JSON.stringify(rawValue))
+    value = JSON.parse(encodeBoundedJson(rawValue, MAX_WORKER_MESSAGE_BYTES, 'workflow meta')!)
     assertBoundarySafe(value, 'meta')
   } catch (error) {
     const detail = errorMessageOf(error)

@@ -156,3 +156,16 @@ describe('workflow node runtime, durable sleep, and throwing action', () => {
     assert.deepEqual([ab.status, ab.resumable, ab.nonResumableCode], ['aborted', false, 'missing_execution_handle'])
   })
 })
+
+it('目标节点原生脚本过大的返回值以运行预算错误结算', async (t) => {
+  const dir = useTempDir(t, 'helmx-workflow-native-result-budget-')
+  const service = new WorkflowService({ dataDir: dir, host: makeNodeHost(dir) })
+  t.onTestFinished(() => service.close())
+  const run = await service.run({ cwd: dir, script: `export const meta = { name: "native-budget", runtime: "node", description: "t" }
+export default function ({ log }) { log("before oversized result"); return '中'.repeat(1024 * 1024) }` })
+  await service.wait(run.id)
+  const summary = service.getRun(run.id)
+  assert.equal(summary.status, 'failed')
+  assert.equal(summary.errorCode, 'workflow_budget_exceeded')
+  assert.match(summary.liveOutput ?? '', /before oversized result/)
+})

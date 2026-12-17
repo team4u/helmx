@@ -152,8 +152,11 @@ export type RunHeader = SubagentRunHeader | DslWorkflowRunHeader
 /** Heavy per-run detail stored lazily on disk (`runs/<runId>.detail.json`). */
 export interface RunDetail {
   id: string
+  error?: string
   result?: unknown
   liveOutput?: string
+  description?: string
+  phases?: WorkflowPhaseMeta[]
   script?: string
   args?: unknown
   /** True when `args` contained registered secrets replaced with `[REDACTED]` during persistence. */
@@ -187,6 +190,7 @@ export interface ActiveRun {
   header: RunHeader
   detail: RunDetail
   done: Promise<void>
+  releaseAdmission(): void
   writer?: JournalWriter
   carrierConversationId?: number
   carrierCreatePromise?: Promise<number>
@@ -194,6 +198,7 @@ export interface ActiveRun {
   timeline: WorkflowProgressEntry[]
   pendingAborts: Set<Promise<void>>
   pendingExecs: Set<Promise<unknown>>
+  pendingWork: Set<Promise<unknown>>
   childConversations: Set<number>
   lastPersistAt: number
   lastEventAt: number

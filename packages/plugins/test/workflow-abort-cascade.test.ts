@@ -52,8 +52,8 @@ function makeHost(convs: Array<[number, number?]>): CascadeHost {
       if (!plan.resolveOnlyOnAbort) fire()
       return new Promise<unknown>((resolve, reject) => {
         releaseCurrentSpawn = resolve
-        if (plan.rejectOnAbort && req.signal) {
-          const onAbort = () => { fire(); reject(new HelmxError('aborted', '子代理执行被取消', 409)) }
+        if (plan.rejectOnAbort !== false && req.signal) {
+          const onAbort = () => { if (plan.resolveOnlyOnAbort) fire(); reject(new HelmxError('aborted', '子代理执行被取消', 409)) }
           if (req.signal.aborted) onAbort()
           else req.signal.addEventListener('abort', onAbort, { once: true })
         }

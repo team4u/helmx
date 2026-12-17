@@ -9,6 +9,8 @@ import {
   type AgentWithMetaResult, type WorkerAgentCallPayload, type WorkflowHost, type WorkflowSpawnRequest,
 } from '../src/workflow/dsl/index.js'
 
+import type { WorkerMessage } from '../src/workflow/dsl/types.js'
+
 const META = 'export const meta = { name: "worker-test", description: "test" }\n'
 
 type WorkflowRef = { name?: string; script?: string; scriptPath?: string; skill?: { skillId: string; path: string } }
@@ -36,9 +38,10 @@ function runWorkerRaw(
       Object.assign(outcome, final)
       void worker.terminate().then(() => resolve(outcome), () => resolve(outcome))
     }
-    worker.on('message', (msg: any) => {
+    worker.on('message', (frame: string) => {
+      const msg = JSON.parse(frame) as WorkerMessage
       if (msg.type === 'progress') return
-      if (msg.type === 'complete') return finish({ status: 'complete', value: msg.resultJson === undefined ? undefined : JSON.parse(msg.resultJson) })
+      if (msg.type === 'complete') return finish({ status: 'complete', value: msg.value })
       if (msg.type === 'error') return finish({ status: 'error', error: String(msg.message) })
       if (msg.type !== 'call') return
       if (msg.method === 'agent') {
@@ -46,7 +49,7 @@ function runWorkerRaw(
         return worker.postMessage({ type: 'response', callId: msg.callId, ok: true, value: `ok:${String(msg.payload.prompt)}` })
       }
       if (msg.method === 'workflow') {
-        const ref = msg.payload?.ref as WorkflowRef
+        const ref = msg.payload.ref
         outcome.workflowRefs.push(ref)
         const loaded = opts.onWorkflow ? opts.onWorkflow(ref) : (ref?.name !== undefined && opts.workflows?.[ref.name] !== undefined ? { name: ref.name, body: opts.workflows[ref.name]! } : undefined)
         return worker.postMessage(loaded ? { type: 'response', callId: msg.callId, ok: true, value: loaded } : { type: 'response', callId: msg.callId, ok: false, error: 'missing workflow ref' })
@@ -192,4 +195,26 @@ describe('single-source host option validation, schema parsing & redaction', () 
     assert.deepEqual(res.nodes.map((n) => n.error), ['agent boom [REDACTED]', 'prepare failed [REDACTED]', 'invoke failed [REDACTED]'])
     assert.equal(JSON.stringify(res).includes('TOP_SECRET_KEY') || JSON.stringify(journalEntries).includes('TOP_SECRET_KEY'), false)
   })
+})
+
+it('worker 的进度、阶段、消息与结果超限会终止运行，即使脚本捕获异常', async () => {
+  let calls = 0
+  const host: WorkflowHost = {
+    spawnAgent: async () => ({ ok: true, text: 'unused' }),
+    abortAgent: () => {},
+    invokeAction: async () => { calls++; return { pluginId: 'test', actionId: 'budget', result: null } },
+  }
+  const prefix = 'export const meta = { name: "worker-budget", description: "t" }\n'
+  for (const body of [
+    `try { while (true) log('message'); } catch {} return 1`,
+    `try { for (let i = 0; i <= 512; i++) phase('step-' + i); } catch {} return 1`,
+    `try { await action('test.budget', { huge: '中'.repeat(1024 * 1024) }); } catch {} return 1`,
+    `return '中'.repeat(1024 * 1024)`,
+    `const retained = []; while (true) retained.push(new Array(16384).fill(123))`,
+  ]) {
+    const result = await runWorkflow({ script: prefix + body, host })
+    assert.equal(result.status, 'failed')
+    assert.match(result.error ?? '', /workflow_budget_exceeded/)
+  }
+  assert.equal(calls, 0)
 })

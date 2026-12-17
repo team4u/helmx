@@ -2,7 +2,7 @@
  * runs/recovery.ts — Failure classification, single authoritative resumability evaluator,
  * two-phase safe StartupRecovery (prepare -> init -> reconcile), and settlement outbox flushing.
  */
-import { HelmxError, errorMessageOf } from '@helmx/protocol'
+import { HelmxError, compareCodeUnit, errorMessageOf } from '@helmx/protocol'
 import { isWorkflowNonResumableCode, type WorkflowNodeState, type WorkflowSkillRef } from '../../contracts.js'
 import {
   journalCoordKey,
@@ -13,6 +13,7 @@ import {
   type JournalReadResult,
   type WorkflowJournalEntry,
 } from '../dsl/index.js'
+import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_PROCESS_RUNS, tryReserveRun } from '../budgets.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
 import { childIdsOfHeader, compactObj } from './run-repository.js'
@@ -98,8 +99,10 @@ function resolvePersistedScript(
 function inspectJournalHealth(
   runId: string,
   journalPath: string,
+  maxBytes: number,
+  maxRows: number,
 ): { ok: true; journal: JournalReadResult } | { ok: false; code: string; reason: string; journal: JournalReadResult } {
-  const journal = readJournal(journalPath)
+  const journal = readJournal(journalPath, maxBytes, maxRows)
   if (journal.missing === true) {
     return {
       ok: false,
@@ -186,40 +189,43 @@ function mergeInheritedJournalEntries(
 function resolveMergedWorkflowJournal(
   header: DslWorkflowRunHeader,
   ctx: ResumabilityContext,
-  visited = new Set<string>([header.id]),
 ):
   | { ok: true; journal: JournalReadResult; inheritedEntries: ReadonlySet<WorkflowJournalEntry> }
   | { ok: false; code: string; reason: string; journal: JournalReadResult } {
-  const health = inspectJournalHealth(header.id, header.journalPath)
-  if (!health.ok) return health
-  if (header.replayedFrom === undefined || header.status === 'completed' || ctx.getHeader === undefined) {
-    return { ok: true, journal: health.journal, inheritedEntries: new Set() }
+  const chain: JournalReadResult[] = []
+  const visited = new Set<string>()
+  let historyBytes = 0
+  let historyRows = 0
+  let current = header
+  for (;;) {
+    const health = inspectJournalHealth(current.id, current.journalPath, MAX_JOURNAL_BYTES - historyBytes, MAX_JOURNAL_ROWS - historyRows)
+    if (!health.ok) return health
+    chain.push(health.journal)
+    historyBytes += health.journal.bytes
+    historyRows += health.journal.rows
+    visited.add(current.id)
+    if (current.replayedFrom === undefined || current.status === 'completed' || ctx.getHeader === undefined) break
+    const reject = (reason: string) => ({ ok: false as const, code: 'journal_read_failed', reason: `[journal_read_failed] 工作流 ${header.id} ${reason}`, journal: health.journal })
+    if (visited.has(current.replayedFrom)) return reject(`的 replayedFrom 链存在循环（${current.replayedFrom}）`)
+    if (chain.length >= MAX_JOURNAL_ANCESTORS) return reject(`的回放链超过 ${MAX_JOURNAL_ANCESTORS} 份账本`)
+    const prior = ctx.getHeader(current.replayedFrom)
+    if (prior === undefined || prior.kind !== 'workflow') return reject(`的前驱运行 ${current.replayedFrom} 不存在或类型不匹配，无法安全合成前序账本`)
+    current = prior
   }
-  if (visited.has(header.replayedFrom)) {
-    return {
-      ok: false,
-      code: 'journal_read_failed',
-      reason: `[journal_read_failed] 工作流 ${header.id} 的 replayedFrom 链存在循环（${header.replayedFrom}）`,
-      journal: health.journal,
+
+  let inheritedEntries: ReadonlySet<WorkflowJournalEntry> = new Set()
+  let entries: WorkflowJournalEntry[] = []
+  let ioErrors = 0
+  while (chain.length > 0) {
+    const journal = chain.pop()!
+    ioErrors += journal.ioErrors
+    if (entries.length === 0) entries = journal.entries
+    else ({ entries, inheritedEntries } = mergeInheritedJournalEntries(journal.entries, entries))
+    if (chain.length === 0) {
+      return { ok: true, journal: { ...journal, entries, ioErrors, historyBytes, historyRows, historyFiles: visited.size }, inheritedEntries }
     }
   }
-  const prior = ctx.getHeader(header.replayedFrom)
-  if (prior === undefined || prior.kind !== 'workflow') {
-    return {
-      ok: false,
-      code: 'journal_read_failed',
-      reason: `[journal_read_failed] 工作流 ${header.id} 的前驱运行 ${header.replayedFrom} 不存在或类型不匹配，无法安全合成前序账本`,
-      journal: health.journal,
-    }
-  }
-  const priorResolved = resolveMergedWorkflowJournal(prior, ctx, new Set([...visited, prior.id]))
-  if (!priorResolved.ok) return priorResolved
-  const merged = mergeInheritedJournalEntries(health.journal.entries, priorResolved.journal.entries)
-  return {
-    ok: true,
-    journal: { ...health.journal, entries: merged.entries, ioErrors: health.journal.ioErrors + priorResolved.journal.ioErrors },
-    inheritedEntries: merged.inheritedEntries,
-  }
+  throw new Error('Workflow journal chain must have a current journal')
 }
 
 function workflowResumableVerdict(
@@ -346,28 +352,29 @@ export function applyTerminalResumability(header: RunHeader, detail: RunDetail, 
 
 type RecoveryPlanItem =
   | { kind: 'cleanup_only'; header: RunHeader; childIds: number[] }
-  | { kind: 'fail_and_abort'; header: RunHeader; detail: RunDetail; code: string; reason: string; childIds: number[] }
-  | { kind: 'reattach_subagent'; header: SubagentRunHeader; detail: RunDetail }
-  | {
-      kind: 'reattach_workflow'
-      header: DslWorkflowRunHeader
-      detail: RunDetail
-      script: string
-      journal: JournalReadResult
-      inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
-    }
+  | { kind: 'fail_and_abort'; header: RunHeader; code: string; reason: string; childIds: number[]; unreadableDetail?: true }
+  | { kind: 'reattach'; header: RunHeader; releaseAdmission: () => void }
+
+type RecoverySource =
+  | { kind: 'subagent'; header: SubagentRunHeader; detail: RunDetail }
+  | { kind: 'workflow'; header: DslWorkflowRunHeader; detail: RunDetail; script: string; journal: JournalReadResult; inheritedEntries?: ReadonlySet<WorkflowJournalEntry> }
+
+const isUnreadableDetail = (error: HelmxError): boolean =>
+  error.code === 'workflow_detail_too_large' || error.code === 'workflow_record_corrupt'
 
 const isIgnorableAbortError = (error: unknown): boolean =>
   error instanceof HelmxError && (error.code === 'not_found' || error.code === 'ownership_conflict')
 
 export class StartupRecoveryCoordinator {
   private recoveryPrepared = false
+  private preparePromise?: Promise<void>
+  private readonly recoveryNodeIds = new Set<string>()
   private recovered = false
   private initPromise?: Promise<void>
   private plannedItems: RecoveryPlanItem[] = []
   private readonly preparedChildIds = new Set<number>()
   private readonly pendingSettlementChildIds = new Set<number>()
-  private pendingOutboxNotifies: Array<() => Promise<void>> = []
+  private pendingOutboxNotifies: RunHeader[] = []
 
   constructor(
     private readonly core: RunCoordinatorCore,
@@ -378,98 +385,135 @@ export class StartupRecoveryCoordinator {
 
   async prepareRecovery(): Promise<void> {
     if (this.recoveryPrepared) return
+    if (this.preparePromise !== undefined) return this.preparePromise
+    const prepare = this.planRecovery()
+    this.preparePromise = prepare
+    try { await prepare } finally { this.preparePromise = undefined }
+  }
+
+  async discardPreparedRecovery(): Promise<void> {
+    await this.preparePromise?.catch(() => {})
+    if (this.initPromise !== undefined) return
+    for (const item of this.plannedItems) if (item.kind === 'reattach') item.releaseAdmission()
+    this.plannedItems = []
+    this.recoveryNodeIds.clear()
+    this.recoveryPrepared = false
+  }
+
+  private readRecoverySource(header: RunHeader): RecoverySource {
+    const { repo } = this.core.deps
+    const detail = repo.loadDetail(header)
+    const verdict = inspectRunResumability(header, detail, this.core.resumabilityContext(), { mode: 'startup_in_place' })
+    if (!verdict.resumable) throw new HelmxError(verdict.code, verdict.reason, 409)
+    if (header.kind === 'subagent') return { kind: 'subagent', header, detail }
+    if (verdict.kind === 'workflow' && verdict.script !== undefined) {
+      return { kind: 'workflow', header, detail, script: verdict.script, journal: verdict.journal, inheritedEntries: verdict.inheritedEntries }
+    }
+    throw new HelmxError('missing_script_source', 'run interrupted by process restart（未持久化脚本源，无法原位续跑）', 409)
+  }
+
+  private async planRecovery(): Promise<void> {
+    this.core.assertNotClosed()
+    this.recoveryNodeIds.clear()
     const { host, repo } = this.core.deps
     const autoRecover = this.core.isAutoRecoverOnRestart()
     const plan: RecoveryPlanItem[] = []
     const abortChildIds = new Set<number>()
-    const addFail = (header: RunHeader, detail: RunDetail, code: string, reason: string, childIds: number[]): void => {
+    const addFail = (header: RunHeader, code: string, reason: string, childIds: number[], unreadableDetail?: true): void => {
       for (const id of childIds) abortChildIds.add(id)
-      plan.push({ kind: 'fail_and_abort', header, detail, code, reason, childIds })
+      plan.push(compactObj({ kind: 'fail_and_abort' as const, header, code, reason, childIds, unreadableDetail }))
     }
 
-    for (const header of repo.listHeaders()) {
-      if (header.phase === 'settled') continue
-      const childIds = childIdsOfHeader(header)
-      if (header.phase === 'cleanup_pending') {
-        for (const id of childIds) abortChildIds.add(id)
-        plan.push({ kind: 'cleanup_only', header, childIds })
-        continue
-      }
-      const detail = repo.loadDetail(header)
-      if (!autoRecover) {
-        const subExec = header.kind === 'subagent' ? (header.execution ?? detail.subagentMeta?.execution) : undefined
-        const reason =
-          header.kind === 'subagent'
+    // Prefer older interrupted runs, with an ID tie-breaker independent of KV order.
+    const candidates = repo.listHeaders().filter((header) => header.phase !== 'settled')
+      .sort((a, b) => a.createdAt - b.createdAt || compareCodeUnit(a.id, b.id))
+    const reservations = new Set<() => void>()
+    try {
+      for (const header of candidates) {
+        const childIds = childIdsOfHeader(header)
+        if (header.phase === 'cleanup_pending') {
+          for (const id of childIds) abortChildIds.add(id)
+          plan.push({ kind: 'cleanup_only', header, childIds })
+          continue
+        }
+        if (!autoRecover) {
+          const subExec = header.kind === 'subagent' ? header.execution : undefined
+          const reason = header.kind === 'subagent'
             ? subExec?.conversationId === undefined && subExec?.executionId !== undefined
               ? `subagent run interrupted by process restart（可凭 executionId ${subExec.executionId} 通过 resume 或 resumeFromRunId 续接）`
               : 'subagent run interrupted by process restart（可凭 conversationId 通过 resume 续接）'
-            : `run interrupted by process restart（账本完好，可经 resumeFromRunId 恢复）：${header.error ?? ''}`.trim()
-        addFail(header, detail, 'interrupted', reason, childIds)
-        continue
-      }
-
-      const verdict = inspectRunResumability(header, detail, this.core.resumabilityContext(), { mode: 'startup_in_place' })
-      if (!verdict.resumable) {
-        addFail(header, detail, verdict.code, verdict.reason, childIds)
-        continue
-      }
-
-      const parentCheckId = header.kind === 'subagent' ? header.conversationId : (header.conversationId ?? header.carrierConversationId)
-      if (parentCheckId !== undefined) {
+            : `run interrupted by process restart（可检查账本并尝试 resumeFromRunId）：${header.error ?? ''}`.trim()
+          addFail(header, 'interrupted', reason, childIds)
+          continue
+        }
+        const releaseAdmission = tryReserveRun()
+        if (releaseAdmission === undefined) {
+          addFail(header, 'workflow_recovery_capacity', `重启恢复超出进程运行上限（${MAX_PROCESS_RUNS}）；运行已中断，请检查记录后显式续跑`, childIds)
+          continue
+        }
+        reservations.add(releaseAdmission)
+        let source: RecoverySource
         try {
-          host.getConversation(parentCheckId)
+          source = this.readRecoverySource(header)
         } catch (error) {
-          const code = error instanceof HelmxError && error.code !== '' ? error.code : 'parent_conversation_unavailable'
-          addFail(
-            header,
-            detail,
-            code,
-            `${header.kind === 'subagent' ? 'subagent' : '工作流'} 所属${header.conversationId === undefined ? '载体' : '父'}会话 ${parentCheckId} 不可用，无法恢复：${errorMessageOf(error)}`,
-            childIds,
-          )
+          releaseAdmission()
+          reservations.delete(releaseAdmission)
+          if (!(error instanceof HelmxError)) throw error
+          addFail(header, error.code, error.message, childIds, isUnreadableDetail(error) ? true : undefined)
           continue
         }
-      }
-
-      if (header.kind === 'subagent') {
-        plan.push({ kind: 'reattach_subagent', header, detail })
-      } else if (verdict.kind === 'workflow' && verdict.script !== undefined) {
-        plan.push(
-          compactObj({
-            kind: 'reattach_workflow' as const,
-            header,
-            detail,
-            script: verdict.script,
-            journal: verdict.journal,
-            inheritedEntries: verdict.inheritedEntries,
-          }),
-        )
-      } else {
-        addFail(header, detail, 'missing_script_source', 'run interrupted by process restart（未持久化脚本源，无法原位续跑）', childIds)
-      }
-    }
-
-    for (const id of abortChildIds) {
-      try {
-        await host.abortConversationGuarded(id)
-      } catch (error) {
-        if (isIgnorableAbortError(error)) {
-          process.stderr.write(`workflow prepareRecovery: skip conversation ${id} (${(error as HelmxError).code})\n`)
-          continue
+        const parentCheckId = header.kind === 'subagent' ? header.conversationId : (header.conversationId ?? header.carrierConversationId)
+        if (parentCheckId !== undefined) {
+          try {
+            host.getConversation(parentCheckId)
+          } catch (error) {
+            const code = error instanceof HelmxError && error.code !== '' ? error.code : 'parent_conversation_unavailable'
+            releaseAdmission()
+            reservations.delete(releaseAdmission)
+            addFail(
+              header,
+              code,
+              `${header.kind === 'subagent' ? 'subagent' : '工作流'} 所属${header.conversationId === undefined ? '载体' : '父'}会话 ${parentCheckId} 不可用，无法恢复：${errorMessageOf(error)}`,
+              childIds,
+            )
+            continue
+          }
         }
-        throw error
+
+        this.collectSourceNodeIds(source)
+        plan.push({ kind: 'reattach', header, releaseAdmission })
       }
+
+      for (const id of abortChildIds) {
+        try {
+          await host.abortConversationGuarded(id)
+        } catch (error) {
+          if (isIgnorableAbortError(error)) {
+            process.stderr.write(`workflow prepareRecovery: skip conversation ${id} (${(error as HelmxError).code})\n`)
+            continue
+          }
+          throw error
+        }
+      }
+    } catch (error) {
+      for (const release of reservations) release()
+      throw error
     }
+
     for (const id of abortChildIds) this.preparedChildIds.add(id)
     this.plannedItems = plan
     this.recoveryPrepared = true
   }
 
   collectRecoveryNodeIds(): Set<string> {
+    return new Set(this.recoveryNodeIds)
+  }
+
+  private collectSourceNodeIds(source: RecoverySource): void {
     const { host } = this.core.deps
-    const nodeIds = new Set<string>()
+    const { header, detail } = source
     const addRemote = (nodeId: string | undefined): void => {
-      if (typeof nodeId === 'string' && nodeId !== '' && nodeId !== 'local') nodeIds.add(nodeId)
+      if (nodeId && nodeId !== 'local') this.recoveryNodeIds.add(nodeId)
     }
     const addConvNode = (conversationId: number | undefined): void => {
       if (conversationId === undefined) return
@@ -480,35 +524,30 @@ export class StartupRecoveryCoordinator {
         throw err
       }
     }
-    for (const item of this.plannedItems) {
-      if (item.kind !== 'reattach_subagent' && item.kind !== 'reattach_workflow') continue
-      const { header, detail } = item
-      addConvNode(header.conversationId)
-      if (header.kind === 'workflow') {
-        addConvNode(header.carrierConversationId)
-        addRemote(header.nodeId)
-      } else {
-        addRemote(header.execution?.nodeId)
-        addRemote(detail.subagentMeta?.execution?.nodeId)
-        addRemote(detail.subagentSpec?.nodeId)
-        addConvNode(detail.subagentMeta?.execution?.conversationId)
-      }
-      for (const childId of childIdsOfHeader(header)) addConvNode(childId)
-      for (const node of header.nodes ?? []) addRemote(node.nodeId)
-      for (const node of detail.nodes ?? []) {
-        addRemote(node.nodeId)
-        addConvNode(node.conversationId)
-      }
-      if (item.kind === 'reattach_workflow') {
-        for (const entry of item.journal.entries) {
-          if (entry.type === 'agent_started') {
-            addRemote(entry.execution.nodeId)
-            addConvNode(entry.execution.conversationId)
-          }
+    addConvNode(header.conversationId)
+    if (header.kind === 'workflow') {
+      addConvNode(header.carrierConversationId)
+      addRemote(header.nodeId)
+    } else {
+      addRemote(header.execution?.nodeId)
+      addRemote(detail.subagentMeta?.execution?.nodeId)
+      addRemote(detail.subagentSpec?.nodeId)
+      addConvNode(detail.subagentMeta?.execution?.conversationId)
+    }
+    for (const childId of childIdsOfHeader(header)) addConvNode(childId)
+    for (const node of header.nodes ?? []) addRemote(node.nodeId)
+    for (const node of detail.nodes ?? []) {
+      addRemote(node.nodeId)
+      addConvNode(node.conversationId)
+    }
+    if (source.kind === 'workflow') {
+      for (const entry of source.journal.entries) {
+        if (entry.type === 'agent_started') {
+          addRemote(entry.execution.nodeId)
+          addConvNode(entry.execution.conversationId)
         }
       }
     }
-    return nodeIds
   }
 
   async init(): Promise<void> {
@@ -516,27 +555,48 @@ export class StartupRecoveryCoordinator {
     if (this.initPromise !== undefined) return this.initPromise
     this.initPromise = (async () => {
       const { repo, redact } = this.core.deps
-      const maybeQueueOutbox = (header: RunHeader, loadDetail: () => RunDetail): void => {
+      const maybeQueueOutbox = (header: RunHeader): void => {
         if (header.conversationId !== undefined && header.notifyParentOnSettle === true && header.notifiedAt === undefined) {
-          this.queueOutboxNotify(header, loadDetail())
+          this.pendingOutboxNotifies.push(header)
         }
       }
+      const startedRecovery = new Set<string>()
       try {
         await this.prepareRecovery()
+        this.core.assertNotClosed()
         const reattachHorizons: Promise<void>[] = []
         let changed = false
 
         for (const header of repo.listHeaders()) {
-          if (header.phase === 'settled') maybeQueueOutbox(header, () => repo.loadDetail(header))
+          if (header.phase === 'settled') maybeQueueOutbox(header)
         }
 
-        for (const item of this.plannedItems) {
+        for (const planned of this.plannedItems) {
+          this.core.assertNotClosed()
+          let item = planned
+          let source: RecoverySource | undefined
+          if (planned.kind === 'reattach') {
+            try { source = this.readRecoverySource(planned.header) }
+            catch (error) {
+              if (!(error instanceof HelmxError)) throw error
+              planned.releaseAdmission()
+              startedRecovery.add(planned.header.id)
+              item = {
+                kind: 'fail_and_abort', header: planned.header, code: error.code, reason: error.message,
+                childIds: childIdsOfHeader(planned.header), unreadableDetail: isUnreadableDetail(error) ? true : undefined,
+              }
+              for (const id of item.childIds) {
+                try { await this.core.deps.host.abortConversationGuarded(id) }
+                catch (abortError) { if (!isIgnorableAbortError(abortError)) throw abortError }
+              }
+            }
+          }
           if (item.kind === 'cleanup_only') {
             for (const id of item.childIds) this.pendingSettlementChildIds.add(id)
             item.header.phase = 'settled'
             item.header.updatedAt = Date.now()
             repo.saveHeader(item.header)
-            maybeQueueOutbox(item.header, () => repo.loadDetail(item.header))
+            maybeQueueOutbox(item.header)
             changed = true
             continue
           }
@@ -553,12 +613,20 @@ export class StartupRecoveryCoordinator {
             const settle = (nodes: WorkflowNodeState[] | undefined) =>
               nodes !== undefined ? settleInflightNodes(nodes, { status: 'failed', settledAt: now, error: item.header.error }) : undefined
             item.header.nodes = settle(item.header.nodes)
-            item.detail.nodes = settle(item.detail.nodes)
-            applyTerminalResumability(item.header, item.detail, this.core.resumabilityContext())
-            await repo.saveDetail(item.detail)
+            try {
+              if (item.unreadableDetail) throw new HelmxError(item.code, item.reason, 413)
+              const detail = repo.loadDetail(item.header)
+              await repo.saveDetail({ ...detail, error: item.header.error, nodes: settle(detail.nodes) })
+              applyTerminalResumability(item.header, detail, this.core.resumabilityContext())
+            } catch (error) {
+              if (!(error instanceof HelmxError) || (!isUnreadableDetail(error) && error.code !== 'workflow_budget_exceeded')) throw error
+              item.header.resumable = false
+              item.header.errorCode = error.code
+              item.header.error = redact(error.message)
+            }
             repo.saveHeader(item.header)
             changed = true
-            maybeQueueOutbox(item.header, () => item.detail)
+            maybeQueueOutbox(item.header)
             this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(item.header) })
             continue
           }
@@ -571,15 +639,17 @@ export class StartupRecoveryCoordinator {
           repo.saveHeader(item.header)
           changed = true
 
-          const horizon =
-            item.kind === 'reattach_subagent'
-              ? this.subagentDriver.reattachSubagentRun(item.header, item.detail)
-              : this.dslDriver.reattachWorkflowRun(item.header, item.detail, item.script, item.journal, item.inheritedEntries)
+          if (source === undefined) throw new Error('Prepared workflow recovery has no source')
+          const horizon = source.kind === 'subagent'
+            ? this.subagentDriver.reattachSubagentRun(source.header, source.detail, item.releaseAdmission)
+            : this.dslDriver.reattachWorkflowRun(source.header, source.detail, source.script, source.journal, item.releaseAdmission, source.inheritedEntries)
+          startedRecovery.add(item.header.id)
           if (horizon !== undefined) reattachHorizons.push(horizon)
         }
 
         if (changed) await repo.flush()
         this.plannedItems = []
+        this.recoveryNodeIds.clear()
         if (reattachHorizons.length > 0) await Promise.allSettled(reattachHorizons)
         this.recovered = true
 
@@ -590,7 +660,11 @@ export class StartupRecoveryCoordinator {
         }
       } catch (error) {
         this.recoveryPrepared = false
+        for (const item of this.plannedItems) {
+          if ('releaseAdmission' in item && !startedRecovery.has(item.header.id)) item.releaseAdmission()
+        }
         this.plannedItems = []
+        this.recoveryNodeIds.clear()
         this.pendingOutboxNotifies = []
         repo.invalidate()
         throw error
@@ -622,41 +696,38 @@ export class StartupRecoveryCoordinator {
   async awaitPreparedChildrenSettled(): Promise<void> {
     const { host, redact } = this.core.deps
     const ids = new Set<number>([...this.preparedChildIds, ...this.pendingSettlementChildIds])
-    if (ids.size === 0) return
-    await Promise.all(
-      [...ids].map(async (id) => {
-        try {
-          await host.abortConversationGuarded(id)
-          this.preparedChildIds.delete(id)
-          this.pendingSettlementChildIds.delete(id)
-        } catch (error) {
-          if (isIgnorableAbortError(error)) {
-            this.preparedChildIds.delete(id)
-            this.pendingSettlementChildIds.delete(id)
-            return
-          }
+    for (const id of ids) {
+      try {
+        await host.abortConversationGuarded(id)
+      } catch (error) {
+        if (!isIgnorableAbortError(error)) {
           writeRedactedStderr(redact, `workflow reconcile: guarded abort conversation ${id} failed`, error)
+          continue
         }
-      }),
-    )
+      }
+      this.preparedChildIds.delete(id)
+      this.pendingSettlementChildIds.delete(id)
+    }
   }
 
-  private queueOutboxNotify(header: RunHeader, detail: RunDetail): void {
-    const parentConversationId = header.conversationId
-    if (parentConversationId === undefined) return
+  private async notifyOutbox(header: RunHeader): Promise<void> {
     const { host, repo } = this.core.deps
-    this.pendingOutboxNotifies.push(async () => {
-      if (host.onBackgroundAgentSettled === undefined) return
-      const summary = repo.fullSummaryOf(header, detail)
-      const exec = header.kind === 'subagent' ? (header.execution ?? detail.subagentMeta?.execution) : undefined
-      const info =
-        header.kind === 'subagent'
-          ? compactObj({ parentConversationId, agentType: header.agentType, execution: exec })
-          : { parentConversationId }
-      await host.onBackgroundAgentSettled(summary, info)
-      header.notifiedAt = Date.now()
-      repo.saveHeader(header)
-    })
+    const parentConversationId = header.conversationId
+    if (parentConversationId === undefined || host.onBackgroundAgentSettled === undefined) return
+    let detail: RunDetail
+    try {
+      detail = repo.loadDetail(header)
+    } catch (error) {
+      if (!(error instanceof HelmxError) || !isUnreadableDetail(error)) throw error
+      writeRedactedStderr(this.core.deps.redact, `workflow ${header.id}: outbox detail unavailable`, error)
+      detail = { id: header.id }
+    }
+    const summary = repo.fullSummaryOf(header, detail)
+    const exec = header.kind === 'subagent' ? (detail.subagentMeta?.execution ?? header.execution) : undefined
+    const info = header.kind === 'subagent' ? compactObj({ parentConversationId, agentType: header.agentType, execution: exec }) : { parentConversationId }
+    await host.onBackgroundAgentSettled(summary, info)
+    header.notifiedAt = Date.now()
+    repo.saveHeader(header)
   }
 
   private async flushOutboxNotifies(): Promise<void> {
@@ -664,9 +735,9 @@ export class StartupRecoveryCoordinator {
     const notifies = this.pendingOutboxNotifies
     this.pendingOutboxNotifies = []
     if (notifies.length === 0) return
-    for (const fn of notifies) {
+    for (const header of notifies) {
       try {
-        await fn()
+        await this.notifyOutbox(header)
       } catch (error) {
         writeRedactedStderr(redact, 'workflow outbox notify failed', error)
       }
