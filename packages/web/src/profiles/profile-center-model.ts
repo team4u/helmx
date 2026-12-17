@@ -1,5 +1,5 @@
 import type {
-  ConversationSummary, CoreRpcInput, HostModelsSlice, PluginSummary,
+  CoreRpcInput, HostModelsSlice, PluginSummary,
   Profile, ProfileStarterPrompt, PromptModelScope,
 } from '@helmx/protocol/browser'
 import {
@@ -25,12 +25,6 @@ export interface StarterDraft {
 }
 export interface EffectiveProfileModelInfo { model?: string; thinkingLevel?: string; source: 'bound' | 'global' | 'unset' }
 export interface ProfileLocationInfo { nodeId: string; isRemoteNode: boolean; isPinnedNode: boolean; cwd?: string }
-export interface ProfileActivitySummary {
-  conversationCount: number; workingCount: number; blockedCount: number; errorCount: number
-  managingPluginDisabled: boolean
-  stateKind: 'working' | 'blocked' | 'error' | 'plugin-disabled' | 'active' | 'idle'
-  stateLabel: string
-}
 export interface ProfileSaveInput {
   id: string; name?: string; model?: string; thinkingLevel?: string; nodeId?: string; cwd?: string
   restrictToCwd?: boolean; system?: string; skills?: string[]; starters?: StarterDraft[]
@@ -112,31 +106,12 @@ export function formatProfileLocation(profile: Profile): ProfileLocationInfo {
   return { nodeId, isRemoteNode: isPinnedNode && nodeId !== 'local', isPinnedNode, cwd: profile.cwd?.trim() || undefined }
 }
 
-export function summarizeProfileActivity(
-  profile: Profile,
-  conversations: ConversationSummary[] = [],
-  plugins: PluginSummary[] = [],
-  t: WebMessageTranslator,
-): ProfileActivitySummary {
-  let conversationCount = 0, workingCount = 0, blockedCount = 0, errorCount = 0
-  for (const conv of conversations) {
-    if (conv.profileId !== profile.id) continue
-    conversationCount++
-    if (conv.status === 'working') workingCount++
-    else if (conv.status === 'blocked') blockedCount++
-    else if (conv.status === 'error') errorCount++
-  }
-  const managingPlugin = profile.managedByPlugin && !isValidCoreOwnerId(profile.managedByPlugin)
-    ? plugins.find((p) => p.id === profile.managedByPlugin) : undefined
-  const managingPluginDisabled = Boolean(managingPlugin && !isPluginSummaryActive(managingPlugin))
-  const base = { conversationCount, workingCount, blockedCount, errorCount, managingPluginDisabled }
-
-  if (managingPluginDisabled) return { ...base, stateKind: 'plugin-disabled', stateLabel: t('profiles.activity.pluginDisabled') }
-  if (workingCount > 0) return { ...base, stateKind: 'working', stateLabel: workingCount > 1 ? t('profiles.activity.runningCount', { count: workingCount }) : t('status.running') }
-  if (blockedCount > 0) return { ...base, stateKind: 'blocked', stateLabel: blockedCount > 1 ? t('profiles.activity.pendingApprovalCount', { count: blockedCount }) : t('profiles.activity.pendingApproval') }
-  if (errorCount > 0) return { ...base, stateKind: 'error', stateLabel: errorCount > 1 ? t('profiles.activity.errors', { count: errorCount }) : t('profiles.activity.hasErrors') }
-  if (conversationCount > 0) return { ...base, stateKind: 'active', stateLabel: t('profiles.activity.conversations', { count: conversationCount }) }
-  return { ...base, stateKind: 'idle', stateLabel: t('profiles.activity.standingBy') }
+/** 角色由非内核插件托管且该插件未启用时，禁止从角色卡发起对话（core:* 托管者不受插件开关影响）。 */
+export function isProfileManagingPluginDisabled(profile: Profile, plugins: ReadonlyArray<PluginSummary> = []): boolean {
+  const ownerId = profile.managedByPlugin
+  if (!ownerId || isValidCoreOwnerId(ownerId)) return false
+  const managingPlugin = plugins.find((p) => p.id === ownerId)
+  return Boolean(managingPlugin && !isPluginSummaryActive(managingPlugin))
 }
 
 export const profilesApi = {

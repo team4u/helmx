@@ -20,7 +20,7 @@ export interface ProfileFormState {
   selectedSkillIds: string[]; starters: StarterFormItem[]; source: Profile | null
 }
 export interface ProfileFieldValidation { idError?: string; cwdWarning?: string; nodeWarning?: string }
-export type ProfileDrawerSectionId = 'identity' | 'guardrail' | 'activity' | 'system' | 'starters' | 'skills'
+export type ProfileDrawerSectionId = 'identity' | 'guardrail' | 'system' | 'starters' | 'skills'
 export interface ProfileOverrideSummary { effectiveDisplay: string; sourceLabel: string; resolvedTierTarget?: string; layers: OverrideChainLayer[] }
 
 let nextStarterKey = 1
@@ -119,12 +119,11 @@ export function validateProfileFieldHints(input: {
 
 export function matchProfileDrawerSections(query: string, t: WebMessageTranslator): Record<ProfileDrawerSectionId, boolean> {
   const needle = query.trim()
-  if (!needle) return { identity: true, guardrail: true, activity: true, system: true, starters: true, skills: true }
+  if (!needle) return { identity: true, guardrail: true, system: true, starters: true, skills: true }
   const m = (fields: ReadonlyArray<string>) => matchesNormalizedQuery(needle, fields)
   return {
     identity: m([t('profiles.drawer.field.id'), t('profiles.drawer.field.name'), t('profiles.drawer.field.defaultModel'), t('profiles.drawer.field.defaultNode'), t('common.workingDirectory'), 'id', 'name', 'model', 'node', 'cwd', '模型', '节点', '目录']),
     guardrail: m([t('profiles.drawer.field.restrictToCwd'), t('profiles.drawer.advancedTitle'), 'restrict', 'cwd', 'guardrail', '高级', '限定', '工作目录']),
-    activity: m([t('profiles.drawer.activity.title'), 'activity', 'conversation', '运行', '会话']),
     system: m([t('profiles.drawer.system.title'), 'system', 'prompt', 'SYSTEM.md', '提示词', '指令']),
     starters: m([t('profiles.drawer.starters.title'), 'starter', 'template', '引导词', '模板']),
     skills: m([t('profiles.drawer.skills.title'), 'skill', 'allowlist', '技能', '白名单']),
