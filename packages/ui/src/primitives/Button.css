@@ -11,6 +11,9 @@
 }
 .btn > svg, .btn-icon > svg, .btn-icon-sm > svg, .btn-icon-xs > svg { flex-shrink: 0; }
 .btn-label, .btn > .pane-action-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; line-height: 1.35; }
+/* 图标旁文字光学居中：align-items 只居中行盒，ascent≫descent 的字体（如 Windows Segoe UI）小写主体会偏低 ~0.16em；
+   把行盒裁到 cap-height→基线再居中。不支持 text-box 的引擎维持现状；height:auto 的 .btn-inline 靠行盒撑高，不裁。 */
+.btn:not(.btn-inline) > .btn-label, .btn:not(.btn-inline) > .pane-action-label { text-box-trim: trim-both; text-box-edge: cap alphabetic; }
 .btn:active:not(:disabled) { background: var(--bg-hover); transform: scale(0.98); }
 .btn:disabled { opacity: 0.48; cursor: not-allowed; }
 

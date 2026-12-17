@@ -14,6 +14,8 @@
 .agent-standby-body .composer-textarea { min-height: 76px; padding: 16px 18px 8px; font-size: 16px; }
 .agent-standby-body .composer-toolbar { padding: 0 10px 10px; }
 .agent-standby-intro-name, .agent-standby-env-bar .agent-standby-env-hint, .agent-standby-error-text, .agent-standby-profile-trigger-label, .agent-standby-profile-item-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+/* 角色名与机器人图标光学居中，规则同 @helmx/ui Button.css 的 .btn-label（裁到 cap-height→基线） */
+.agent-standby-intro-name, .agent-standby-profile-trigger-label, .agent-standby-profile-item-label { text-box-trim: trim-both; text-box-edge: cap alphabetic; }
 .agent-standby-error, .agent-standby-anchored { margin: 0 12px 6px; display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .agent-standby-error { justify-content: space-between; }
 .agent-standby-anchored-text { flex: 1; min-width: 0; }
