@@ -136,7 +136,7 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
     const subId = Number(queued.submissionId)
     const hasQueued = () => env.kernel.events.currentSnapshot().conversationLives?.find((l) => l.conversationId === conv.id)?.queuedInputs?.some((q) => q.submissionId === queued.submissionId) ?? false
     assert.equal(hasQueued(), true)
-    assert.deepEqual(await env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: subId }), { status: 'withdrawn' })
+    assert.deepEqual(await env.kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: subId }), { status: 'withdrawn', input: { text: 'queue up in input' } })
     assert.equal(hasQueued(), false)
 
     releaseFirst()
@@ -198,7 +198,7 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
     await waitFor(() => hasLiveWork(wConv.id), { timeoutMs: 10_000 })
     const q = await env.kernel.conversations.submitInput(wConv.id, 'queued', { whenBusy: 'followUp' })
     const ok = await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: Number(q.submissionId) })
-    assert.deepEqual([ok.status, ok.body], [200, { status: 'withdrawn' }])
+    assert.deepEqual([ok.status, ok.body], [200, { status: 'withdrawn', input: { text: 'queued' } }])
     for (const [path, body, status] of [
       [`/api/conversations/${wConv.id}/withdraw`, { submissionId: 0 }, 400],
       [`/api/conversations/${wConv.id}/withdraw`, { submissionId: 1, bogus: 1 }, 400],
