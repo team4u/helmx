@@ -93,7 +93,7 @@ Do not combine `resume` with a new `agentType`, `model`, `isolation`, `nodeId`, 
 
 ### `agent.withMeta(prompt, options?)` and `goal(spec)`
 
-These return execution metadata separately from the business output:
+These return execution metadata separately from the business output.
 
 ```js
 const result = await agent.withMeta("Run the focused check.", {
@@ -101,20 +101,32 @@ const result = await agent.withMeta("Run the focused check.", {
   gate: "pnpm test:unit",
 })
 if (!result.ok) throw new Error(result.error ?? "agent failed")
-return { output: result.output, execution: result.execution, gate: result.gate }
+return result
 ```
+
+Return the result directly or spread it into a summary to preserve omitted optional fields. When selecting fields, omit any whose value is `undefined`. Use `?? null` when the consumer requires a fixed set of keys and accepts `null`.
 
 `goal({ objective, ...options })` uses the objective as the prompt and supports bounded in-place retries (`maxAttempts` defaults to 3). When `schema` is set on `agent.withMeta` or `goal`, `result.output` is the parsed, validated JSON value (not a raw string). A failed goal is not a successful partial result.
 
 ### `parallel(thunks)`
 
-Runs thunks concurrently and returns results in input order. A failed branch becomes `null`; inspect the result before reporting completion.
+Runs thunks concurrently and returns results in input order. A branch that throws a recoverable error becomes `null`. A failed `agent.withMeta()` call can return a result with `ok: false`. Check both when all branches must succeed.
 
 ```js
-const results = await parallel([
-  () => agent("Review the API boundary", { label: "api" }),
-  () => agent("Review the persistence boundary", { label: "storage" }),
-])
+const reviews = [
+  { label: "api", prompt: "Review the API boundary." },
+  { label: "storage", prompt: "Review the persistence boundary." },
+]
+const results = await parallel(reviews.map(({ label, prompt }) => async () => {
+  const result = await agent.withMeta(prompt, { label })
+  return { label, ...result }
+}))
+
+for (const [index, result] of results.entries()) {
+  if (result === null) throw new Error(`Branch ${reviews[index].label} failed to return a result`)
+  if (!result.ok) throw new Error(`${result.label}: ${result.error ?? "agent failed"}`)
+}
+return results
 ```
 
 ### `pipeline(items, ...stages)`
@@ -163,7 +175,8 @@ When the target script declares `runtime: "node"`, `options` supports `{ nodeId?
 ## Determinism and boundaries
 
 - Do not use `Date.now()`, `Math.random()`, argument-less `new Date()`, `eval`, or `Function` constructors. Pass timestamps through `args` or add them after the workflow returns.
-- Script values, action inputs/outputs, agent prompts/results, and final results must be JSON-serializable: no cycles, symbols, functions, BigInt, sparse arrays, non-finite numbers, or class instances.
+- Values crossing the VM boundary must satisfy the strict JSON contract. The boundary rejects cycles, symbols, functions, BigInt, sparse arrays, non-finite numbers, and class instances.
+- A workflow may return `undefined` at the root to indicate no result. The boundary rejects `undefined` in object properties and array elements.
 - Every agent/action/workflow call must be awaited or returned. Unsettled calls at script completion are fatal.
 - A gate failure, timeout, invalid schema, unavailable runtime, or uncertain side effect is an explicit failure. Never convert it into a successful summary.
 
