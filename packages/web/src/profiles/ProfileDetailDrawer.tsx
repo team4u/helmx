@@ -2,23 +2,19 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { PROFILE_DETAIL_SECTION_SLOT } from '@helmx/protocol/browser'
 import { DirectoryInput, PluginSlot, useHostModels } from '@helmx/plugin-client'
 import {
-  Badge, Button, Card, Checkbox, DetailDrawer, EmptyState, Field, HelperText, HelmxIcon,
-  Input, List, ListRow, MonoId, SearchBox, Select, Stack, StatusLight, Switch, formatTime,
+  Badge, Button, Card, Checkbox, DetailDrawer, EmptyState, Field, HelperText,
+  Input, MonoId, SearchBox, Select, Stack, Switch,
 } from '@helmx/ui'
 import { CenterModelPicker, CollapsibleSettingsGroup, OverrideChainStrip, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useEscClearInput, useOptionalModelDefaults } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { summarizeSingleLine } from '../lib/format.js'
-import { useConversationBackgroundSlice, useConversations, useNodes, usePlugins, useProfilesSlice, useSkills, useStoreActions } from '../lib/store-context.js'
-import { hasConversationStatusLight } from '../shell/background-activity-model.js'
-import { conversationStatusLabel } from '../shell/conversation-status-model.js'
+import { useConversations, useNodes, useProfilesSlice, useSkills } from '../lib/store-context.js'
 import { filterSkills } from '../skills/skill-center-model.js'
-import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { ResourceEditorDialogs } from '../ui/ResourceEditorDialogs.js'
 import { ResourceEditorFooter } from '../ui/ResourceEditorFooter.js'
 import { useResourceEditor } from '../ui/use-resource-editor.js'
 import { PROFILE_SKILL_SEARCH_THRESHOLD, isSystemProfile, profileIdValid, profilesApi, type Profile } from './profile-center-model.js'
-import { buildProfileActivityView, buildProfileOverviewTarget } from './profile-detail/profile-activity-model.js'
 import {
   buildProfileNodeSelectOptions, buildProfileOverrideSummary, createInitialForm,
   isProfileFormDirty, matchProfileDrawerSections, mergeHydratedDetailPreservingEdits,
@@ -31,53 +27,6 @@ import { ProfileSystemPromptCard } from './profile-detail/ProfileSystemPromptCar
 export interface ProfileDetailDrawerProps {
   profile: Profile | null; isNew?: boolean; open: boolean; onClose: () => void
   inline?: boolean; onSaved?: (saved: Profile) => void; onDeleted?: (id: string) => void
-}
-
-function ProfileActivitySection({ profileId }: { profileId: string }): React.JSX.Element | null {
-  const effectiveId = profileId.trim()
-  const conversations = useConversations()
-  const plugins = usePlugins()
-  const { profiles } = useProfilesSlice()
-  const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
-  const { openTarget } = useStoreActions()
-  const { t } = useWebLocale()
-  const activity = useMemo(() => buildProfileActivityView({ profileId: effectiveId, conversations, background: backgroundSnapshot.byConversation, profiles, plugins, t }), [effectiveId, conversations, backgroundSnapshot.byConversation, profiles, plugins, t])
-  if (!effectiveId) return null
-
-  return (
-    <Card variant="subtle" data-profile-activity={effectiveId} title={t('profiles.drawer.activity.title')}
-      actions={<Button variant="secondary" size="xs" icon="external-link" onClick={() => openTarget(buildProfileOverviewTarget(effectiveId))}>{t('profiles.drawer.activity.viewAll')}</Button>}>
-      <Stack direction="vertical" gap="sm">
-        <Stack direction="horizontal" gap="xs" align="center" wrap>
-          <Badge tone={activity.needsAttentionCount > 0 ? 'warn' : 'neutral'} className="tabular-nums">{t('profiles.drawer.activity.needsAttentionCount', { count: activity.needsAttentionCount })}</Badge>
-          <Badge tone={activity.workingCount > 0 ? 'accent' : 'neutral'} className="tabular-nums">{t('profiles.drawer.activity.workingCount', { count: activity.workingCount })}</Badge>
-          <Badge tone="neutral" className="tabular-nums">{t('profiles.drawer.activity.totalCount', { count: activity.totalCount })}</Badge>
-        </Stack>
-        {activity.recentCards.length === 0 ? <HelperText>{t('profiles.drawer.activity.empty')}</HelperText> : (
-          <List density="compact" label={t('profiles.drawer.activity.recentListAria')}>
-            {activity.recentCards.map((card) => {
-              const background = card.backgroundActive ? { active: true, summary: card.backgroundSummary } : undefined
-              const timestamp = formatTime(card.root.updatedAt || card.root.createdAt)
-              return (
-                <ListRow
-                  key={card.root.id} data-profile-activity-conv-id={card.root.id}
-                  tone={card.hasError ? 'danger' : card.hasWaiting ? 'warn' : 'default'}
-                  leading={<HelmxIcon name={card.automated ? 'bot' : 'message-square'} size={13} className="text-muted" />}
-                  title={<span className="truncate">{card.root.title || `#${card.root.id}`}</span>}
-                  meta={<><span className="mono text-subtle">#{card.root.id}</span><Badge tone="neutral">{t(card.automated ? 'profiles.drawer.activity.automated' : 'profiles.drawer.activity.human')}</Badge>{timestamp && <span className="mono text-subtle tabular-nums">{timestamp}</span>}</>}
-                  description={card.summaryText || undefined}
-                  status={hasConversationStatusLight({ conv: card.representative, background, showDone: true })
-                    ? <ConversationStatusLight conv={card.representative} background={background} showDone />
-                    : <StatusLight tone="idle" label={conversationStatusLabel(card.representative.status, t)} />}
-                  onSelect={() => openTarget({ kind: 'conversation', conversationId: card.targetConversationId })}
-                />
-              )
-            })}
-          </List>
-        )}
-      </Stack>
-    </Card>
-  )
 }
 
 export function ProfileDetailDrawer({
@@ -189,7 +138,6 @@ export function ProfileDetailDrawer({
         </CollapsibleSettingsGroup>
       )}
 
-      {!isNew && form.id.trim() !== '' && matchedSections.activity && <ProfileActivitySection profileId={form.id.trim()} />}
       {matchedSections.system && <ProfileSystemPromptCard system={form.system} disabled={editor.busy} onSystemChange={(text) => patch({ system: text, systemEdited: true })} onSave={submitProfile} />}
       <PluginSlot ownerPluginId="builtin:profile" name={PROFILE_DETAIL_SECTION_SLOT} slotProps={{ profileId: form.id.trim(), isNew, disabled: editor.busy }} />
       {matchedSections.starters && <ProfileStartersCard starters={form.starters} disabled={editor.busy} onStartersChange={(starters) => patch({ starters })} onAdd={() => setForm((p) => ({ ...p, starters: [...p.starters, newStarterItem()] }))} />}

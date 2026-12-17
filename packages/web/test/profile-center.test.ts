@@ -11,17 +11,14 @@ import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 import { mountWithTestStore } from './helpers/center-harness.js'
 import {
   buildProfileCategoryCounts, buildProfileCategoryTabs, filterProfiles, formatProfileLocation,
-  formatShortModelName, isSystemProfile, profileIdValid, resolveEffectiveProfileModel,
-  resolveProfileModel, summarizeProfileActivity,
+  formatShortModelName, isProfileManagingPluginDisabled, isSystemProfile, profileIdValid,
+  resolveEffectiveProfileModel, resolveProfileModel,
 } from '../src/profiles/profile-center-model.js'
 import { ProfileCard } from '../src/profiles/ProfileCard.js'
 import { ProfileDetailDrawer } from '../src/profiles/ProfileDetailDrawer.js'
 import { ProfileCenter } from '../src/profiles/ProfileCenter.js'
 import { TemplateDetailDrawer } from '../src/profiles/TemplateDetailDrawer.js'
 import { buildTemplateSavePayload, filterTemplates, templateIdValid, validateTemplateForm } from '../src/profiles/template-form-model.js'
-import { buildProfileActivityView, buildProfileOverviewTarget } from '../src/profiles/profile-detail/profile-activity-model.js'
-import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
-import { formatLocationHash } from '../src/lib/url-hash-model.js'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -79,7 +76,7 @@ const assertMatches = (text: string, patterns: ReadonlyArray<string | RegExp>) =
 
 // 1. Pure model unit tests
 
-test('profile-center-model: system detection, tabs, model resolution, filtering, counts, IDs, tiers, location, and activity', () => {
+test('profile-center-model: system detection, tabs, model resolution, filtering, counts, IDs, tiers, location, and managing-plugin gate', () => {
   assert.deepEqual(
     [
       isSystemProfile(mockProfiles[0]), isSystemProfile(mockProfiles[1]), isSystemProfile(mockProfiles[4]),
@@ -137,37 +134,11 @@ test('profile-center-model: system detection, tabs, model resolution, filtering,
   assert.deepEqual(formatProfileLocation({ id: 'x', nodeId: 'local' }), { nodeId: 'local', isRemoteNode: false, isPinnedNode: true, cwd: undefined })
   assert.deepEqual(formatProfileLocation({ id: 'x' }), { nodeId: 'local', isRemoteNode: false, isPinnedNode: false, cwd: undefined })
 
-  const working = summarizeProfileActivity({ id: 'coder', name: 'Coder' }, [makeConv(1, { title: 'Task 1', profileId: 'coder', cwd: '/tmp', model: 'm', status: 'working', completionSeq: 0 })], [], enT)
-  assert.deepEqual([working.conversationCount, working.stateKind, working.stateLabel], [1, 'working', 'Running'])
-  const disabled = summarizeProfileActivity({ id: 'herdr-worker', managedByPlugin: 'builtin:herdr' }, [], [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: false })], enT)
-  assert.deepEqual([disabled.managingPluginDisabled, disabled.stateKind, disabled.stateLabel], [true, 'plugin-disabled', 'Plugin disabled'])
-  const failedPlugin = summarizeProfileActivity({ id: 'herdr-worker', managedByPlugin: 'builtin:herdr' }, [], [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: true, status: 'failed', error: { code: 'plugin_dependency_not_enabled', message: 'dep off', stage: 'enable' } })], enT)
-  assert.deepEqual([failedPlugin.managingPluginDisabled, failedPlugin.stateKind], [true, 'plugin-disabled'])
-  const coreAssistant = summarizeProfileActivity({ id: 'assistant', name: 'Personal Assistant', managedByPlugin: 'core:profiles' }, [], [], enT)
-  assert.ok(!coreAssistant.managingPluginDisabled && coreAssistant.stateKind !== 'plugin-disabled')
-})
-
-test('profile-activity-model: honest live counts, priority ordering, limit & overview hash target', () => {
-  const conversations: ConversationSummary[] = [
-    makeConv(1, { title: 'Old done', status: 'done', updatedAt: 100 }),
-    makeConv(2, { title: 'Running task', status: 'working', doing: 'Running tests', updatedAt: 200 }),
-    makeConv(3, { title: 'Blocked task', status: 'blocked', pendingAskCount: 1, updatedAt: 150 }),
-    makeConv(4, { title: 'Automated cron run', ownedBy: 'helmx', status: 'error', lastError: 'boom', updatedAt: 120 }),
-    makeConv(5, { title: 'Newest done', status: 'done', updatedAt: 500 }),
-    makeConv(6, { title: 'Recent idle', status: 'idle', updatedAt: 400 }),
-    makeConv(7, { title: 'Mid done', status: 'done', updatedAt: 300 }),
-    makeConv(8, { title: 'Child of #2', parentConversationId: 2, status: 'done', updatedAt: 999 }),
-    makeConv(9, { title: 'Archived', tags: [ARCHIVED_TAG], status: 'done', updatedAt: 950 }),
-    makeConv(10, { title: 'Other profile', profileId: 'custom-worker', status: 'working', updatedAt: 999 }),
-  ]
-  const view = buildProfileActivityView({ profileId: 'code-reviewer', conversations, background: new Map(), profiles: mockProfiles, plugins: [], t: enT })
-  assert.deepEqual([view.needsAttentionCount, view.workingCount, view.totalCount, view.recentCards.length], [2, 1, 7, 5])
-  assert.deepEqual(view.recentCards.map((c) => c.root.id), [3, 4, 2, 5, 6])
-  assert.deepEqual([view.recentCards[1]!.automated, view.recentCards[0]!.automated], [true, false])
-
-  const target = buildProfileOverviewTarget('code-reviewer')
-  assert.deepEqual(target, { kind: 'overview', params: { profile: 'code-reviewer', source: 'all' } })
-  assert.equal(formatLocationHash({ primaryTarget: target, rightFrame: null, activeModal: null }), '#/overview?sp.profile=code-reviewer&sp.source=all')
+  assert.equal(isProfileManagingPluginDisabled({ id: 'coder', name: 'Coder' }, [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: false })]), false)
+  assert.equal(isProfileManagingPluginDisabled({ id: 'herdr-worker', managedByPlugin: 'builtin:herdr' }, [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: false })]), true)
+  assert.equal(isProfileManagingPluginDisabled({ id: 'herdr-worker', managedByPlugin: 'builtin:herdr' }, [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: true, status: 'failed', error: { code: 'plugin_dependency_not_enabled', message: 'dep off', stage: 'enable' } })]), true)
+  assert.equal(isProfileManagingPluginDisabled({ id: 'herdr-worker', managedByPlugin: 'builtin:herdr' }, []), false)
+  assert.equal(isProfileManagingPluginDisabled({ id: 'assistant', name: 'Personal Assistant', managedByPlugin: 'core:profiles' }, [makePlugin({ id: 'builtin:superagent', name: 'SuperAgent', enabled: false })]), false)
 })
 
 // 2. ProfileCard SSR & interactive tests
@@ -176,9 +147,8 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
   const sysHtml = renderCardHtml(e(ProfileCard, { profile: mockProfiles[0], selected: true, onSelect: () => {} }))
   assertMatches(sysHtml, [
     /class="[^"]*helmx-select-card[^"]*is-selected[^"]*"/, 'SuperAgent 中枢', 'superagent', '系统全局总控与中枢协调路由',
-    'claude-3-7-sonnet', '2 skills', '系统', /helmx-select-card-status[\s\S]*?helmx-status-light/, /helmx-card-footer[\s\S]*btn-xs/,
+    'claude-3-7-sonnet', '2 skills', '系统', /helmx-card-footer[\s\S]*btn-xs/,
   ])
-  assert.ok(!sysHtml.split('helmx-select-card-status')[0]!.includes('helmx-status-light'))
   assert.doesNotMatch(sysHtml, /helmx-card-footer[\s\S]*btn-sm/)
   assert.doesNotMatch(sysHtml, EMOJI_RE)
 
@@ -206,7 +176,6 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
   const remoteProfile: Profile = { id: 'remote-dev', name: '远程研发助手', description: '在 GPU 节点运行', nodeId: 'gpu-node-1', cwd: '/data/workspace/helmx', skills: ['helmx-cli'] }
   const mounted = await mountWithTestStore(
     e(ProfileCard, { profile: remoteProfile, defaultModelInfo: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high' }, onSelect: () => { selectCalls++ } }),
-    { conversations: [makeConv(11, { title: '调试任务', profileId: 'remote-dev', cwd: '/data/workspace/helmx', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', status: 'blocked', completionSeq: 0, unread: true, pendingAskCount: 1 })] },
   )
   try {
     const { container: host, store } = mounted
@@ -214,7 +183,7 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
     assert.equal(modelLabel?.textContent, 'claude-3-7-sonnet')
     assert.equal(host.querySelector('.profile-card-pills .profile-card-pill-suffix')?.textContent, '· high')
     assert.equal(modelLabel?.closest('.badge')?.getAttribute('title'), 'Inherits global default model: anthropic/claude-3-7-sonnet (thinking level: high)')
-    assertMatches(host.textContent ?? '', ['Global default', 'gpu-node-1 · /data/workspace/helmx', 'Pending approval', 'Linked to 1 conversations'])
+    assertMatches(host.textContent ?? '', ['Global default', 'gpu-node-1 · /data/workspace/helmx'])
     assert.equal(host.querySelectorAll('[style]').length, 0)
     assert.doesNotMatch(host.innerHTML, EMOJI_RE)
 
@@ -232,6 +201,19 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
   } finally {
     localStorage.removeItem('helmx:locale')
     await mounted.unmount()
+  }
+
+  const gated = await mountWithTestStore(
+    e(ProfileCard, { profile: { id: 'herdr-worker', name: 'Herdr Worker', managedByPlugin: 'builtin:herdr' }, onSelect: () => {} }),
+    { locale: 'en', plugins: [makePlugin({ id: 'builtin:herdr', name: 'Herdr', enabled: false })] },
+  )
+  try {
+    const chatButton = buttonByText(gated.container, 'Conversation')!
+    assert.equal(chatButton.disabled, true)
+    assert.equal(chatButton.getAttribute('title'), 'The owning managed plugin is disabled; cannot start a new conversation')
+  } finally {
+    localStorage.removeItem('helmx:locale')
+    await gated.unmount()
   }
 })
 
@@ -255,7 +237,7 @@ test('ProfileDetailDrawer: SSR edit/system/new, ModelPickerControl, node binding
 
   const newHtml = renderHtml(drawerEl({ profile: null, isNew: true }), baseStore)
   assertMatches(newHtml, ['New agent profile', 'Letters, digits and hyphens'])
-  assert.doesNotMatch(newHtml, /Delete profile|data-profile-activity/)
+  assert.doesNotMatch(newHtml, /Delete profile/)
   assert.doesNotMatch(newHtml, EMOJI_RE)
 
   const boundModelHtml = renderHtml(drawerEl({ profile: { ...mockProfiles[3], model: 'claude-3-7-sonnet', defaultModel: 'claude-3-7-sonnet', thinkingLevel: 'xhigh' } }), baseStore)
@@ -304,7 +286,7 @@ test('ProfileCenter & TemplateDetailDrawer: SSR en/empty/zh-CN, dual tabs, templ
   assert.doesNotMatch(emptyCenter, EMOJI_RE)
 
   const zhCenter = renderHtml(e(ProfileCenter, { isSplit: false, inlineDrawer: true }), { locale: 'zh-CN', profiles: mockProfiles, models: mockModels, skills: mockSkills, primaryTarget: { kind: 'profiles' } })
-  assertMatches(zhCenter, ['智能体角色中心', '新建角色', '搜索角色名称、ID、模型、标签或技能…', 'aria-label="角色分类筛选"', '全部', '自定义', '绑定模型：claude-3-7-sonnet', '技能配置：2 个技能', '暂无关联会话', '个技能', '对话'])
+  assertMatches(zhCenter, ['智能体角色中心', '新建角色', '搜索角色名称、ID、模型、标签或技能…', 'aria-label="角色分类筛选"', '全部', '自定义', '绑定模型：claude-3-7-sonnet', '技能配置：2 个技能', '个技能', '对话'])
   assert.doesNotMatch(zhCenter, /Agent Profile Center|New profile/)
   assert.doesNotMatch(zhCenter, EMOJI_RE)
 
@@ -391,36 +373,20 @@ test('ProfileDetailDrawer: per-model thinking default, SSE refresh preservation,
   )
 })
 
-test('ProfileDetailDrawer: Activity section navigation & zh-CN switch, override chain, settings search, and duplicate ID guard', async () => {
+test('ProfileDetailDrawer: zh-CN switch, override chain, settings search, and duplicate ID guard', async () => {
   localStorage.clear()
-  const conversations: ConversationSummary[] = [
-    makeConv(21, { title: 'Review PR #42', status: 'blocked', pendingAskCount: 1, updatedAt: 300 }),
-    makeConv(22, { title: 'Nightly audit', ownedBy: 'helmx', status: 'working', doing: 'Scanning', updatedAt: 400 }),
-    makeConv(23, { title: 'Completed check', status: 'done', updatedAt: 200 }),
-  ]
 
   const mounted = await mountWithTestStore(drawerEl({}), {
     locale: 'en', profiles: [...mockProfiles, { id: 'existing-id', name: 'Existing' }],
-    models: mockModels, skills: mockSkills, conversations,
+    models: mockModels, skills: mockSkills,
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-offline', kind: 'byom', online: false }],
     modelDefaults: { defaultModel: 'openai/gpt-4o', defaultThinkingLevel: 'medium' },
     primaryTarget: { kind: 'profiles', profileId: 'code-reviewer' },
   })
   const { container: host, store } = mounted
   try {
-    const section = host.querySelector('[data-profile-activity="code-reviewer"]')!
-    assert.ok(section !== null)
-    assertMatches(section.textContent ?? '', ['Activity', 'Needs attention 1', 'Working 1', 'Total 3', 'Review PR #42', 'Nightly audit', 'Automated', 'Human'])
-    assert.doesNotMatch(section.textContent ?? '', EMOJI_RE)
-
-    await actClick(section.querySelector<HTMLButtonElement>('[data-profile-activity-conv-id="21"] .helmx-list-row-trigger')!)
-    assert.deepEqual(store.getSnapshot().primaryTarget, { kind: 'conversation', conversationId: 21 })
-
-    await actClick(buttonByText(section, 'View all in Overview')!)
-    assert.deepEqual(store.getSnapshot().primaryTarget, { kind: 'overview', params: { profile: 'code-reviewer', source: 'all' } })
-
     await act(async () => { store.setLocale('zh-CN') })
-    assertMatches(host.textContent ?? '', ['近期运行', '在总览中查看全部', '需处理 1', '运行中 1', '总会话 3', '继承调用方节点（默认本机）'])
+    assertMatches(host.textContent ?? '', ['继承调用方节点（默认本机）'])
     assert.doesNotMatch(host.textContent ?? '', EMOJI_RE)
 
     // Direction 9: override chain, relative cwd & offline node hints, toggleable settings search, duplicate ID guard

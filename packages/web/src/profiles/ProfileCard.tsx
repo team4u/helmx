@@ -1,12 +1,12 @@
 import React from 'react'
-import { Badge, Button, HelmxIcon, SelectCard, Stack, StatusLight, type StatusLightTone } from '@helmx/ui'
+import { Badge, Button, HelmxIcon, SelectCard, Stack } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useOptionalConversations, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
+import { useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import {
-  formatProfileLocation, formatShortModelName, isSystemProfile,
-  resolveEffectiveProfileModel, summarizeProfileActivity, type Profile,
+  formatProfileLocation, formatShortModelName, isProfileManagingPluginDisabled, isSystemProfile,
+  resolveEffectiveProfileModel, type Profile,
 } from './profile-center-model.js'
 
 export interface ProfileCardProps {
@@ -14,19 +14,14 @@ export interface ProfileCardProps {
   defaultModelInfo?: { defaultModel: string; defaultThinkingLevel: string } | null; onStartChat?: () => void
 }
 
-const ACTIVITY_LIGHT_TONE: Record<'working' | 'blocked' | 'error' | 'plugin-disabled' | 'active' | 'idle', StatusLightTone> = {
-  working: 'working', blocked: 'blocked', error: 'failed', 'plugin-disabled': 'idle', active: 'working', idle: 'idle',
-}
-
 export function ProfileCard({ profile, selected = false, onSelect, defaultModelInfo, onStartChat }: ProfileCardProps): React.JSX.Element {
-  const storeConversations = useOptionalConversations()
   const storePlugins = useOptionalPlugins()
   const actions = useOptionalStoreActions()
   const { t } = useWebLocale()
   const isSystem = isSystemProfile(profile)
   const effectiveModel = resolveEffectiveProfileModel(profile, defaultModelInfo, useHostModels())
   const location = formatProfileLocation(profile)
-  const activity = summarizeProfileActivity(profile, storeConversations ?? [], storePlugins ?? [], t)
+  const chatDisabled = isProfileManagingPluginDisabled(profile, storePlugins ?? [])
   const displayName = profile.name || profile.id
   const skillsLabel = profile.skills === undefined ? t('profiles.card.allSkills') : t('profiles.card.skillsCount', { count: profile.skills.length })
   const shortModelName = formatShortModelName(effectiveModel.model)
@@ -43,27 +38,23 @@ export function ProfileCard({ profile, selected = false, onSelect, defaultModelI
       data-profile-id={profile.id} selected={selected} onSelect={onSelect}
       title={<span title={displayName}>{displayName}</span>}
       badges={isSystem ? <Badge tone="neutral" mono icon="lock" title={t('profiles.card.systemPillTitle')}>{t('profiles.card.systemPill')}</Badge> : undefined}
-      status={<StatusLight tone={ACTIVITY_LIGHT_TONE[activity.stateKind]} label={activity.stateLabel} className="tabular-nums" />}
       subtitle={<span className="mono break-word">{profile.id}</span>}
       description={<span title={profile.description || undefined}>{profile.description || t('common.noDescription')}</span>}
       footer={
-        <>
-          <span className="text-subtle tabular-nums truncate">
-            {activity.conversationCount > 0 ? t('profiles.card.linkedConversations', { count: activity.conversationCount }) : t('profiles.card.noLinkedConversations')}
-          </span>
+        <Stack direction="horizontal" gap="xs" align="center" justify="end" className="w-full">
           <Button
-            size="xs" icon="message-square" className="shrink-0" disabled={activity.managingPluginDisabled}
-            title={activity.managingPluginDisabled ? t('profiles.card.chatDisabledTitle') : t('profiles.card.startConversationTitle', { name: displayName })}
+            size="xs" icon="message-square" className="shrink-0" disabled={chatDisabled}
+            title={chatDisabled ? t('profiles.card.chatDisabledTitle') : t('profiles.card.startConversationTitle', { name: displayName })}
             onClick={(event) => {
               event.stopPropagation()
-              if (activity.managingPluginDisabled) return
+              if (chatDisabled) return
               if (onStartChat) { onStartChat(); return }
               openStandbyWithFocus({ panel: 'primary', profileId: profile.id }, () => actions?.openTarget({ kind: 'agent', profileId: profile.id }))
             }}
           >
             {t('profiles.card.conversationAction')}
           </Button>
-        </>
+        </Stack>
       }
     >
       <Stack direction="vertical" gap="xs">
