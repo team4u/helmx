@@ -36,6 +36,7 @@ import {
   assertSpawnRequestTitle,
   isSpawnConversationInTurn,
   normalizeSpawnTitle,
+  resolveSpawnResumeId,
   runNativeSpawn,
   type NativeSpawnDeps,
   type RegisterChildConversationOptions,
@@ -73,9 +74,41 @@ interface RuntimeAgentSpawnDeps {
   updateConversation(id: number, patch: ConversationPatch): Promise<ConversationSummary>
 }
 
+export const MAX_NATIVE_SPAWN_ALIASES = 1024
+
+/** Alias lookups are process-local. The conversation ID remains valid after eviction or restart. */
+export class NativeSpawnAliases {
+  private readonly entries = new Map<string, { parentId: number; childId: number }>()
+
+  forParent(parentId: number): NativeSpawnDeps['agentSessions'] {
+    return {
+      get: (alias) => {
+        const key = `${parentId}:${alias}`
+        const entry = this.entries.get(key)
+        if (entry === undefined) return undefined
+        this.entries.delete(key)
+        this.entries.set(key, entry)
+        return entry.childId
+      },
+      set: (alias, childId) => {
+        const key = `${parentId}:${alias}`
+        this.entries.delete(key)
+        this.entries.set(key, { parentId, childId })
+        if (this.entries.size > MAX_NATIVE_SPAWN_ALIASES) this.entries.delete(this.entries.keys().next().value!)
+      },
+    }
+  }
+
+  deleteConversation(id: number): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.parentId === id || entry.childId === id) this.entries.delete(key)
+    }
+  }
+}
+
 export class RuntimeAgentSpawn {
   readonly activeSpawnExecutions = new Map<string, AgentExecutionInfo>()
-  readonly agentSessions = new Map<string, number>()
+  private readonly agentSessions = new NativeSpawnAliases()
   readonly structuredOutputSessions = new Map<number, StructuredOutputSession>()
 
   constructor(private readonly deps: RuntimeAgentSpawnDeps) {}
@@ -91,7 +124,7 @@ export class RuntimeAgentSpawn {
     const token = randomUUID()
     try {
       if (request.resume !== undefined) {
-        const resumeId = /^\d+$/.test(request.resume) ? Number(request.resume) : this.agentSessions.get(request.resume)
+        const resumeId = resolveSpawnResumeId(this.agentSessions.forParent(request.parentConversationId), request.resume)
         if (resumeId !== undefined) this.reserveExistingChildExecution(token, resumeId, request.parentConversationId, undefined, 'resume')
       } else if (request.reattach !== undefined) {
         this.reserveExistingChildExecution(token, request.reattach.conversationId, request.parentConversationId, request.reattach.effectiveCwd, 'reattach')
@@ -162,9 +195,7 @@ export class RuntimeAgentSpawn {
   }
 
   deleteConversationSessions(conversationId: number): void {
-    for (const [sessionId, convId] of [...this.agentSessions.entries()]) {
-      if (convId === conversationId) this.agentSessions.delete(sessionId)
-    }
+    this.agentSessions.deleteConversation(conversationId)
     this.structuredOutputSessions.delete(conversationId)
   }
 
@@ -301,7 +332,7 @@ export class RuntimeAgentSpawn {
       ...this.deps.toolDeps,
       harness,
       tracker,
-      agentSessions: this.agentSessions,
+      agentSessions: this.agentSessions.forParent(finalRequest.parentConversationId),
       structuredOutputSessions: this.structuredOutputSessions,
       getLastAssistantText: (id) => tracker.getLastAssistantText(id),
       resolveModel: () => resolveDefaultModelRef(models.defaultModel, (ref) => models.resolveModelRef(ref)),

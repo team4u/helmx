@@ -9,13 +9,15 @@ import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
+import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError, type ConversationLive } from '@helmx/protocol'
+import { MAX_INPUT_BYTES, MAX_INPUT_ENTRY_BYTES, MAX_QUEUED_INPUT_BYTES, MAX_QUEUED_INPUTS, submitDurableInput } from '../src/runtime/conversation-service/input-rewind.js'
 import { ConversationTracker } from '../src/runtime/conversations.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
-import { assertRejectsCode, makeFauxModels, useTempDir, waitFor } from './helpers.js'
+import { assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
 import { findLive, holdNextTurn, makeConvMeta, registerHoldTool } from './helpers/conv-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
@@ -102,6 +104,64 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await conv.waitForIdle(BACKGROUND_CONTEXT)
     await waitFor(() => (lives.at(-1)?.queuedInputs ?? []).every((q) => q.id !== 'q-st' && q.id !== 'q-fu'), 5_000)
     assert.equal((lives.at(-1)?.queuedInputs ?? []).some((q) => q.id === 'q-st' || q.id === 'q-fu'), false)
+  })
+
+  it('counts raw SDK inputs and admits only one concurrent input into the last queue slot', async (t) => {
+    const k = await openTestRuntime(t, { prefix: 'helmx-queue-count-' })
+    const turn = holdNextTurn(k, t)
+    const { id } = await k.conversations.createConversation({ title: 'queue budget' })
+    await k.conversations.submitInput(id, 'running')
+    await turn.started
+    const harness = (k as unknown as { harness: Harness }).harness
+    const conversation = (await harness.conversation(id as never, BACKGROUND_CONTEXT))!
+    const send = (requestId: string, whenBusy: 'steer' | 'followUp') => submitDurableInput({
+      harness, conversation, conversationId: id, whenBusy, content: requestId,
+      input: { id: requestId, text: requestId, origin: 'agent', createdAt: 1 },
+    })
+    for (let n = 0; n < MAX_QUEUED_INPUTS - 2; n++) await send(`queued-${n}`, 'followUp')
+    const raw = conversation.submit({ type: 'input', content: 'direct SDK item', whenBusy: 'steer' }, BACKGROUND_CONTEXT)
+    const results = await Promise.allSettled([send('first', 'steer'), send('second', 'followUp')])
+    assert.equal((await (await raw).status(BACKGROUND_CONTEXT)).status, 'queued')
+    const accepted = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+    assert.equal(accepted.length, 1)
+    const rejection = results.find((result) => result.status === 'rejected')
+    assert.ok(rejection?.reason instanceof HelmxError && rejection.reason.code === 'conversation_queue_full' && rejection.reason.status === 429)
+    assert.equal((rejection.reason.details as { queuedCount?: number })?.queuedCount, MAX_QUEUED_INPUTS)
+    const acceptedId = (await accepted[0]!.submission.status(BACKGROUND_CONTEXT)).requestId!
+    assert.equal((await send(acceptedId, 'steer')).submissionId, accepted[0]!.submissionId)
+    assert.equal(await accepted[0]!.submission.abort(BACKGROUND_CONTEXT), 'aborted')
+    await send('after-withdrawal', 'steer')
+    await k.conversations.abortConversation(id)
+  })
+
+  it('enforces UTF-8 message limits and counts expanded content against the shared byte budget', async (t) => {
+    const { models, faux } = makeFauxModels()
+    const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, BACKGROUND_CONTEXT)
+    const started = deferred<void>()
+    const release = deferred<void>()
+    t.onTestFinished(async () => { release.resolve(); await harness.close(BACKGROUND_CONTEXT) })
+    faux.setResponses([async () => { started.resolve(); await release.promise; return fauxAssistantMessage('done') }])
+    const conversation = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
+    const conversationId = Number(conversation.id)
+    const send = (requestId: string, content: string, text = 'visible input') => submitDurableInput({
+      harness, conversation, conversationId, whenBusy: 'followUp', content,
+      input: { id: requestId, text, origin: 'human', createdAt: 1 },
+    })
+    await assertRejectsCode(() => send('visible-over-limit', 'small', '字'.repeat(Math.ceil(MAX_INPUT_ENTRY_BYTES / 3))), 'conversation_input_too_large', 413)
+    await assertRejectsCode(() => send('expanded-over-limit', 'x'.repeat(MAX_INPUT_BYTES)), 'conversation_input_too_large', 413)
+    await send('running', 'first input')
+    await started.promise
+    const half = 'a'.repeat(MAX_QUEUED_INPUT_BYTES / 2)
+    const queued = await send('large-queued', half)
+    assert.equal((await queued.submission.status(BACKGROUND_CONTEXT)).status, 'queued')
+    await assertRejectsCode(() => send('too-many-bytes', half), 'conversation_queue_full', 429)
+    assert.deepEqual((await harness.inspect(BACKGROUND_CONTEXT)).submissions.map((sub) => sub.requestId), ['running', 'large-queued'])
+    await queued.submission.abort(BACKGROUND_CONTEXT)
+    const retry = await send('too-many-bytes', half)
+    assert.equal((await retry.submission.status(BACKGROUND_CONTEXT)).status, 'queued')
+    await retry.submission.abort(BACKGROUND_CONTEXT)
+    release.resolve()
+    await conversation.waitForIdle(BACKGROUND_CONTEXT)
   })
 
   it('snapshot preserves queuedInputs, default whenBusy=steer, explicit followUp queues, reject 409, idle omits live', async (t) => {

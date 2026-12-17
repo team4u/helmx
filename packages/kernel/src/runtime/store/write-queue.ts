@@ -6,7 +6,9 @@
  * - First persistence error is latched and reported explicitly (via `onError` or redacted diagnostic channel);
  * - `flushPublic()` drains the FIFO tail chain and throws `HelmxError('store_flush_failed')` on any unsettled failure;
  * - Subsequent writes fail closed once in failed or closed state (never faking enqueue success);
- * - `close()` awaits full drain of in-flight writes and returns the first persistence error without swallowing it.
+ * - `close()` seals admission, drains accepted writes, and returns the first persistence error.
+ * Repositories update their synchronous mirrors before enqueueing. Backpressure must precede those updates and any
+ * associated SDK commit. Refusing or dropping work here would leave mirrors, FTS, or tombstones inconsistent.
  */
 
 import { HelmxError } from '@helmx/protocol'
@@ -105,8 +107,8 @@ export class SqliteMirrorQueue {
 
   /** Await full completion of in-flight flushes before exit; returns the first persistence error (honest reporting, never swallowed). */
   async close(): Promise<unknown> {
-    await this.tail
     this.closed = true
+    await this.tail
     return this.firstError
   }
 

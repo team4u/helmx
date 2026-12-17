@@ -5,7 +5,7 @@
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
-import type { ConversationView, EntryRecord, Harness, Observation, Observer } from '@earendil-works/pi-durable'
+import type { ConversationView, EntryRecord, Harness, Observer } from '@earendil-works/pi-durable'
 import {
   HelmxError, isHubActivityBusy, type ConversationEntry, type ConversationForkSource, type ConversationInput,
   type ConversationLive, type ConversationStatus, type ConversationSummary, type HubActivityCounts,
@@ -19,13 +19,13 @@ import {
 } from './conversation-mirror.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
 import {
-  collectWindowWatermarks, detectCompactionTransitions, extractHelmxInputMetas, findLatestAssistantEntry,
+  collectWindowWatermarks, detectCompactionTransitions, endsAssistantHistory, extractHelmxInputMetas,
   isReportableRunFailure, lastErrorOf, latestVisibleEntryIdOf, loadRunInputEntriesFromSdk,
-  loadTurnInputsSince, statusNow, summaryKeyOf,
+  loadTurnInputsSince, readLatestAssistantText, statusNow, summaryKeyOf,
 } from './conversation-tracker-helpers.js'
 import { emitDiagnostic, type KernelDiagnosticInput, type KernelDiagnosticSink } from './diagnostics.js'
-import { toConversationEntry, type EntryRecordLike, type ObservedLiveGeneration } from './entries.js'
-import { getSdkConversation, observeSdkConversation, scanSdkEntries } from './sdk-ids.js'
+import { assistantTextOfEntry, toConversationEntry, type EntryRecordLike, type ObservedLiveGeneration } from './entries.js'
+import { appendedSdkEntries, asConversationId, asEntryId, getSdkConversation, observeSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
 import { summaryOf, type ConvMeta, type HelmxStore } from './store.js'
 import {
   clearLiveTimer, emitLiveThrottled, flushLiveFinal, listLiveViews, noteCompactionFailure,
@@ -62,6 +62,7 @@ export interface TrackerCoreOptions {
   readonly forkSourceOf?: (conversationId: number) => ConversationForkSource | undefined
   readonly activeGenerationOf?: (conversationId: number) => ObservedLiveGeneration | undefined
   readonly onStopObserving?: (conversationId: number) => void
+  readonly onSettleInflight?: (run: Promise<void>) => void
   readonly onDiagnostic?: KernelDiagnosticSink
 }
 
@@ -195,21 +196,63 @@ export class ConversationTracker {
   }
 
   async observe(id: number): Promise<void> {
-    if (this.mirrors.get(id)?.detach !== undefined) return
+    if (this.isClosing) return
+    const mirror = this.mirrorOf(id)
+    if (mirror.attaching !== undefined) return mirror.attaching
+    if (mirror.detach !== undefined) return
+    const generation = Symbol('conversation observation')
+    mirror.observeGeneration = generation
+    const attaching = this.attach(id, mirror, generation)
+    mirror.attaching = attaching
+    try {
+      await attaching
+    } finally {
+      if (mirror.attaching === attaching) mirror.attaching = undefined
+    }
+  }
+
+  private async attach(id: number, mirror: ConversationMirror, generation: symbol): Promise<void> {
+    // SDK advances can precede the attachment promise or arrive during initial run recovery.
+    let pending: Array<{ view: ConversationView; appended: readonly EntryRecord[] }> | undefined = []
+    let ended = false
+    const isCurrent = () => this.mirrors.get(id) === mirror && mirror.observeGeneration === generation
     const observer: Observer<ConversationView> = {
-      advance: (call) => { if (call.kind === 'value') this.adopt(id, call.value) },
+      advance: (call) => {
+        if (call.kind !== 'value' || !isCurrent()) return
+        const appended = appendedSdkEntries(call.ops)
+        if (pending !== undefined) pending.push({ view: call.value, appended })
+        else this.adopt(id, call.value, appended)
+      },
       end: () => {
-        const m = this.mirrors.get(id)
-        if (m) m.detach = undefined
+        ended = true
+        if (!isCurrent()) return
+        mirror.detach = undefined
         clearLiveTimer(this.liveHost, id)
       },
     }
-    const observation: Observation<ConversationView> = await observeSdkConversation(this.o.harness, id, observer, BACKGROUND_CONTEXT)
-    const mirror = this.mirrorOf(id)
-    mirror.detach = () => observation.detach()
-    const generation = Symbol('conversation observation')
-    mirror.observeGeneration = generation
-    await this.adoptInitial(id, observation.value, generation)
+    // Store the release function itself. Capturing the Observation would pin the initial snapshot.
+    let release: (() => void) | undefined
+    try {
+      const { detach, value } = await observeSdkConversation(this.o.harness, id, observer, BACKGROUND_CONTEXT)
+      release = detach
+      if (!isCurrent()) { detach(); return }
+      if (!ended) mirror.detach = detach
+      await this.adoptInitial(id, value, generation)
+      for (const { view, appended } of pending) {
+        if (!isCurrent()) break
+        this.adopt(id, view, appended)
+      }
+    } catch (error) {
+      release?.()
+      if (isCurrent()) {
+        mirror.detach = undefined
+        mirror.observeGeneration = undefined
+        clearLiveTimer(this.liveHost, id)
+      }
+      throw error
+    } finally {
+      pending = undefined
+    }
   }
 
   close(): void {
@@ -248,14 +291,12 @@ export class ConversationTracker {
     const watermarks = collectWindowWatermarks(view.entries, mirror.lastEmittedEntry, mirror.lastSeenEntryId)
     mirror.lastEmittedEntry = watermarks.watermark
     mirror.lastSeenEntryId = watermarks.seenEntryId
-    const latestAssistant = findLatestAssistantEntry(view.entries)
-    if (latestAssistant !== undefined && Number.isFinite(latestAssistant.entryId)) {
-      mirror.lastIndexedAssistantEntryId = latestAssistant.entryId
-      mirror.lastAssistant ??= latestAssistant
-    }
+    const tail = view.entries.at(-1)
+    mirror.lastAssistantEntryId = tail !== undefined && assistantTextOfEntry(tail) !== '' ? Number(tail.id)
+      : view.before === undefined || (tail !== undefined && endsAssistantHistory(tail)) ? 0 : undefined
     if (watermarks.usageWatermark >= 0) this.usage.advanceWatermarkTo(id, watermarks.usageWatermark)
     let initialLastEntryId = latestVisibleEntryIdOf(view.entries)
-    this.advanceLastEntryId(id, initialLastEntryId)
+    this.advanceLastEntryId(id, initialLastEntryId, this.o.store.getConv(id)?.lastEntryId ?? 0)
     const inboxItems = (view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined)?.items ?? []
     mirror.inbox = inboxItems
     this.adoptInputsFromInbox(id, inboxItems)
@@ -320,45 +361,56 @@ export class ConversationTracker {
     }
   }
 
-  private adopt(id: number, view: ConversationView): void {
+  private adopt(id: number, view: ConversationView, appended: readonly EntryRecord[]): void {
     const mirror = this.mirrorOf(id)
     const live = view.docs['pi.live'] as LiveStateShape | undefined
     const prev = mirror.live
     mirror.live = live ?? {}
     noteCompactionFailure(this.liveHost, this.notifiedCompactionFailures, id, live)
-    this.usage.noteBoundary(id, view, prev, live)
+    this.usage.noteBoundary(id, { ...view, entries: appended }, prev, live)
 
-    const latestAssistant = findLatestAssistantEntry(view.entries)
-    if (latestAssistant !== undefined && mirror.lastIndexedAssistantEntryId !== latestAssistant.entryId) {
-      if (Number.isFinite(latestAssistant.entryId)) mirror.lastIndexedAssistantEntryId = latestAssistant.entryId
-      this.o.events.onAssistantText(id, latestAssistant.entryId, latestAssistant.text)
+    let assistant: { entryId: number; text: string } | undefined
+    for (const raw of appended) {
+      const entryId = Number(raw.id)
+      if (!Number.isSafeInteger(entryId) || entryId <= mirror.lastEmittedEntry) continue
+      if (endsAssistantHistory(raw)) {
+        mirror.lastAssistantEntryId = 0
+        assistant = undefined
+      }
+      const text = assistantTextOfEntry(raw)
+      if (text === '') continue
+      mirror.lastAssistantEntryId = entryId
+      assistant = { entryId, text }
+      this.o.events.onAssistantText(id, entryId, text)
     }
     if (prev?.run !== undefined || live?.run !== undefined) {
       const liveFirst = prev?.run === undefined && live?.run?.first !== undefined && Number.isFinite(Number(live.run.first))
         ? Number(live.run.first)
         : undefined
-      this.adoptInputsFromEntries(id, view.entries, liveFirst !== undefined ? Math.max(mirror.runFirstEntry ?? 0, liveFirst) : mirror.runFirstEntry)
+      this.adoptInputsFromEntries(id, appended, liveFirst !== undefined ? Math.max(mirror.runFirstEntry ?? 0, liveFirst) : mirror.runFirstEntry)
     }
-    const prevSteers = new Set<number>((mirror.inbox ?? []).filter((i) => i.mode === 'steer').map((i) => i.id))
+    const previousInbox = mirror.inbox
+    const prevSteers = new Set<number>((previousInbox ?? []).filter((i) => i.mode === 'steer').map((i) => i.id))
     const inboxItems = (view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined)?.items ?? []
     const hasNewSteer = inboxItems.some((item) => item.mode === 'steer' && !prevSteers.has(item.id))
     mirror.inbox = inboxItems
     this.adoptInputsFromInbox(id, inboxItems)
-    this.emitNewEntries(id, view.entries)
+    this.emitNewEntries(id, appended)
 
-    const compaction = detectCompactionTransitions(view.entries, prev, live, mirror.lastSeenEntryId)
+    const compaction = detectCompactionTransitions(appended, prev, live, mirror.lastSeenEntryId)
     mirror.lastSeenEntryId = compaction.nextSeenEntryId
     if (compaction.finishedCompactionsToReconcile.length > 0) {
       void reconcileFinishedCompactions(this.liveHost, id, mirror.observeGeneration, compaction.finishedCompactionsToReconcile)
     }
 
     const prevLast = this.lastEntryIds.get(id) ?? this.o.store.getConv(id)?.lastEntryId ?? 0
-    const lastEntryAdvanced = this.advanceLastEntryId(id, latestVisibleEntryIdOf(view.entries), prevLast)
+    const lastEntryAdvanced = this.advanceLastEntryId(id, latestVisibleEntryIdOf(appended), prevLast)
 
     const prevRun = prev?.run
     const runContinued = prevRun !== undefined && isContinuedRun(prevRun, live?.run)
-    const settledInAdopt = this.settleEndedRun(id, mirror, view, prevRun, live, runContinued)
+    const settledInAdopt = this.settleEndedRun(id, mirror, view, prevRun, live, runContinued, assistant)
     if (live?.run) this.advanceLiveRun(id, mirror, live.run, runContinued)
+    else if (!settledInAdopt && previousInbox !== inboxItems) this.clearQueuedTracking(id)
 
     emitLiveThrottled(this.liveHost, id, live)
     this.emitRunSummary(id)
@@ -371,13 +423,12 @@ export class ConversationTracker {
 
   private emitNewEntries(id: number, entries: ReadonlyArray<EntryRecordLike>): void {
     const sink = this.o.events.onEntryCommitted
-    if (!sink) return
     const mirror = this.mirrors.get(id)
     let watermark = mirror?.lastEmittedEntry ?? 0
     for (const raw of entries) {
       const numeric = Number(raw.id)
       if (!Number.isFinite(numeric) || numeric <= watermark) continue
-      sink(id, toConversationEntry(raw))
+      sink?.(id, toConversationEntry(raw))
       watermark = numeric
     }
     if (mirror && watermark > mirror.lastEmittedEntry) mirror.lastEmittedEntry = watermark
@@ -560,6 +611,7 @@ export class ConversationTracker {
   private settleEndedRun(
     id: number, mirror: ConversationMirror, view: ConversationView,
     prevRun: LiveStateShape['run'] | undefined, live: LiveStateShape | undefined, runContinued: boolean,
+    assistant: { entryId: number; text: string } | undefined,
   ): boolean {
     if (prevRun === undefined || (live?.run && live.run.taskId === prevRun.taskId) || runContinued) return false
     const runKey = `${id}:${prevRun.taskId}`
@@ -575,15 +627,24 @@ export class ConversationTracker {
       } else {
         for (const subId of prevRun.inputs) this.markConsumed(id, subId)
         const consumed = this.takeConsumed(id)
-        const candidate = mirror.lastAssistant ?? findLatestAssistantEntry(view.entries)
-        const hasExplicitFirst = prevRun.first !== undefined && Number.isFinite(Number(prevRun.first))
-        const matchesRun = candidate !== undefined &&
-          (hasExplicitFirst ? candidate.entryId >= Number(prevRun.first) : mirror.runFirstEntry === undefined || candidate.entryId >= mirror.runFirstEntry)
-        this.emitSettled(id, 'completed', consumed, undefined, matchesRun && candidate.text.trim() !== '' ? candidate.text : undefined)
+        const first = Number(prevRun.first ?? mirror.runFirstEntry ?? 1)
+        const tail = Number(view.entries.at(-1)?.id ?? view.before ?? 0)
+        const nextFirst = live?.run?.first
+        const last = nextFirst === undefined ? tail : Math.min(tail, Number(nextFirst) - 1)
+        const candidateId = mirror.lastAssistantEntryId
+        let answer: string | (() => Promise<string | undefined>) | undefined
+        if (first <= last && (candidateId === undefined || candidateId >= first)) {
+          const candidate = candidateId !== undefined && candidateId <= last ? candidateId : undefined
+          const observed = view.entries.at(-1)
+          if (assistant !== undefined && assistant.entryId === candidate) answer = assistant.text
+          else if (candidate !== undefined && observed !== undefined && Number(observed.id) === candidate) answer = assistantTextOfEntry(observed)
+          else answer = () => this.readSettledAssistant(id, candidate, { minEntryId: first, maxEntryId: last })
+        }
+        this.emitSettled(id, 'completed', consumed, undefined, answer)
       }
     }
     mirror.consumedInputs = undefined
-    if (!live?.run && live?.runFailure?.reason === 'aborted') this.clearQueuedTracking(id)
+    if (!live?.run) this.clearQueuedTracking(id)
     if (!live?.run) {
       const tail = view.entries.length ? Number(view.entries[view.entries.length - 1]?.id) : undefined
       if (tail !== undefined && Number.isFinite(tail) && (mirror.runFirstEntry === undefined || tail + 1 > mirror.runFirstEntry)) {
@@ -617,9 +678,8 @@ export class ConversationTracker {
 
   private emitSettled(
     conversationId: number, outcome: TurnOutcome, inputs: ConversationInput[],
-    error: string | undefined, assistantText?: string,
+    error: string | undefined, assistantText?: string | (() => Promise<string | undefined>),
   ): void {
-    const generation = this.mirrors.get(conversationId)?.observeGeneration
     const m = this.mirrorOf(conversationId)
     if (m.settledInflight === 0) m.settledError = undefined
     m.settledInflight += 1
@@ -646,11 +706,26 @@ export class ConversationTracker {
         this.publishSummary(conversationId, settledSummary)
         this.usage.schedule(conversationId, { publishWhenReady: settledSummary.contextUsage === undefined })
       }
-      const payload: TurnSettledPayload = {
-        conversation: this.summaryOf(conversationId, outcome), inputs, outcome,
-        ...(assistantText !== undefined ? { assistantText } : {}), error, settledAt,
+      const payload: TurnSettledPayload = { conversation: this.summaryOf(conversationId, outcome), inputs, outcome, error, settledAt }
+      const dispatch = (text: string | undefined) => this.o.events.onTurnSettled(
+        text !== undefined && text.trim() !== '' ? { ...payload, assistantText: text } : payload, inputs,
+      )
+      if (typeof assistantText === 'function' || m.pendingSettlementDispatch !== undefined) {
+        // Admit the historical read before shutdown seals the SDK line, independently of earlier hook dispatches.
+        const answer = typeof assistantText === 'function' ? Promise.resolve().then(assistantText) : Promise.resolve(assistantText)
+        let delivery: Promise<void> | void
+        const dispatchStarted = Promise.allSettled([m.pendingSettlementDispatch, answer]).then(([, result]) => {
+          if (result.status === 'rejected') throw result.reason
+          if (this.mirrors.get(conversationId) === m) delivery = dispatch(result.value)
+        })
+        // Preserve settlement order while an answer is loaded. Hooks can run across turns.
+        const barrier = dispatchStarted.then(() => undefined, () => undefined)
+        m.pendingSettlementDispatch = barrier
+        void barrier.then(() => { if (m.pendingSettlementDispatch === barrier) m.pendingSettlementDispatch = undefined })
+        completion = dispatchStarted.then(() => delivery)
+      } else {
+        completion = dispatch(assistantText)
       }
-      completion = this.o.events.onTurnSettled(payload, inputs)
     } catch (err) {
       this.endSettled(conversationId)
       throw err
@@ -658,11 +733,12 @@ export class ConversationTracker {
     if (completion === undefined) {
       this.endSettled(conversationId)
     } else {
+      this.o.onSettleInflight?.(completion)
       void completion.then(
-        () => { if (this.mirrors.get(conversationId)?.observeGeneration === generation) this.endSettled(conversationId) },
+        () => { if (this.mirrors.get(conversationId) === m) this.endSettled(conversationId) },
         (err: unknown) => {
           const mirror = this.mirrors.get(conversationId)
-          if (!mirror || mirror.observeGeneration !== generation) return
+          if (mirror !== m) return
           mirror.settledError = err
           this.endSettled(conversationId)
         },
@@ -824,19 +900,22 @@ export class ConversationTracker {
     this.publishSummary(conversationId, this.summaryOf(conversationId, count))
   }
 
-  recordAssistantText(conversationId: number, entryId: number, text: string): void {
-    const mirror = this.mirrorOf(conversationId)
-    if (mirror.lastAssistant?.entryId !== entryId) mirror.lastAssistant = { entryId, text }
+  private readSettledAssistant(id: number, entryId: number | undefined, bounds: { minEntryId: number; maxEntryId: number }): Promise<string | undefined> {
+    // Use one read-only SDK transaction so close drains the entire read after admission.
+    return this.o.harness.commit(async (tx) => {
+      if (entryId !== undefined) return assistantTextOfEntry(await tx.entry(asEntryId(entryId))) || undefined
+      return readLatestAssistantText((query, limit, cursor) => tx.scanEntries({ ...query, conversationId: asConversationId(id) }, limit, cursor), bounds)
+    }, BACKGROUND_CONTEXT)
   }
 
-  getLastAssistantText(conversationId: number): string | undefined { return this.mirrors.get(conversationId)?.lastAssistant?.text }
-
-  invalidateLastAssistantWithin(conversationId: number, from: number, through: number): void {
-    const mirror = this.mirrors.get(conversationId)
-    if (!mirror) return
-    if (mirror.lastAssistant && mirror.lastAssistant.entryId >= from && mirror.lastAssistant.entryId <= through) mirror.lastAssistant = undefined
-    if (mirror.lastIndexedAssistantEntryId !== undefined && mirror.lastIndexedAssistantEntryId >= from && mirror.lastIndexedAssistantEntryId <= through) {
-      mirror.lastIndexedAssistantEntryId = undefined
-    }
+  async getLastAssistantText(conversationId: number): Promise<string | undefined> {
+    const entryId = this.mirrors.get(conversationId)?.lastAssistantEntryId
+    if (entryId === 0 || this.o.store.getConv(conversationId) === undefined) return undefined
+    const conversation = await getSdkConversation(this.o.harness, conversationId, BACKGROUND_CONTEXT)
+    if (conversation === undefined) return undefined
+    const text = entryId !== undefined
+      ? assistantTextOfEntry((await readSdkEntryPage(conversation, entryId)).items[0]) || undefined
+      : await readLatestAssistantText((query, limit, cursor) => conversation.entries(query, limit, cursor, BACKGROUND_CONTEXT))
+    return this.o.store.getConv(conversationId) === undefined ? undefined : text
   }
 }

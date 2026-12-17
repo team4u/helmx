@@ -10,16 +10,18 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { Harness, createRegistry } from '@earendil-works/pi-durable'
-import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxSnapshot, HelmxTransientLiveFrame } from '@helmx/protocol'
+import { GenerationTask, Harness, createRegistry, defineExtension, hook } from '@earendil-works/pi-durable'
+import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxSnapshot, HelmxTransientLiveFrame, TurnSettledPayload } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
 import { deriveConversationLive, toConversationEntry } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore, summaryOf } from '../src/runtime/store.js'
-import { makeFauxModels, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { deferred, makeFauxModels, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { makeConvMeta } from './helpers/conv-fixture.js'
+import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { MAX_PUBLIC_ENTRY_BYTES } from '../src/runtime/entry-projection.js'
 
 describe('toConversationEntry & deriveConversationLive', () => {
   it('toConversationEntry preserves valid fields and rejects non-JSON or invalid id/kind explicitly', () => {
@@ -213,6 +215,53 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     return { ...sdk, entries, lives, summaries }
   }
 
+  it('observes the full commit in order with a one-entry observer window', async (t) => {
+    const { tracker, createConv, entries } = await openCollected(t)
+    const { conv, id } = await createConv(true)
+    await Promise.all([tracker.observe(id), tracker.observe(id)])
+    const ids = await conv.commit(async (tx) => {
+      const appended = []
+      for (let i = 0; i < 25; i++) appended.push((await tx.appendEntry(conv.id, { kind: 'helmx.note', data: { i } })).id)
+      return appended
+    }, BACKGROUND_CONTEXT)
+    assert.deepEqual(entries.map(({ entry }) => entry.id), ids.map(String))
+    assert.equal(tracker.summaryOf(id).lastEntryId, Number(ids.at(-1)))
+  })
+
+  it('loads an evicted large assistant entry for settlement, detail and FTS', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-timeline-large-' })
+    const reachedAfterRun = deferred<void>()
+    const releaseAfterRun = deferred<void>()
+    t.onTestFinished(() => releaseAfterRun.resolve())
+    kernel.registry.install(defineExtension({
+      name: 'test-held-after-run',
+      hooks: [hook(GenerationTask, { afterRun: async () => { reachedAfterRun.resolve(); await releaseAfterRun.promise; return { tasks: [] } } })],
+    }))
+    const text = '多字节'.repeat(12_000) + '\nunique_search_tail'
+    kernel.__faux.setResponses([fauxAssistantMessage(text)])
+    const projected = deferred<ConversationEntry>()
+    const settled = deferred<string | undefined>()
+    t.onTestFinished(kernel.events.subscribe(({ event }) => {
+      if (event.type === 'conversation.entry' && 'entry' in event && event.entry.kind === 'pi.assistant') projected.resolve(event.entry)
+      if (event.type === 'turn.settled') settled.resolve((event.payload as TurnSettledPayload).assistantText)
+    }))
+    await kernel.conversations.submitInput(1, 'large answer')
+    await reachedAfterRun.promise
+    const wireEntry = await projected.promise
+    assert.ok(Buffer.byteLength(JSON.stringify(wireEntry)) <= MAX_PUBLIC_ENTRY_BYTES)
+    assert.equal((wireEntry.data as { truncated?: boolean })?.truncated, true)
+    const harness = (kernel as unknown as { harness: Harness }).harness
+    const sdkConv = (await harness.conversation(1 as never, BACKGROUND_CONTEXT))!
+    await sdkConv.submit({ type: 'write', entry: { kind: 'helmx.note', data: { text: 'displaces the assistant entry' } } }, BACKGROUND_CONTEXT)
+    releaseAfterRun.resolve()
+    await kernel.conversations.waitForIdle(1)
+    assert.equal(await settled.promise, text)
+    assert.equal(await kernel.conversations.getLastAssistantText(1), text)
+    const raw = await kernel.conversations.getConversationEntry(1, Number(wireEntry.id))
+    assert.equal((raw.model?.[0] as { content: Array<{ text: string }> }).content[0]?.text, text)
+    assert.ok((await kernel.conversations.search('unique_search_tail')).hits.some((hit) => String(hit.entryId) === wireEntry.id))
+  })
+
   it('full faux path: initial observe skips history; new entries emit once in id order; live flushes on settle', async (t) => {
     const { tracker, createConv, entries, lives, faux } = await openCollected(t)
     const { conv, id } = await createConv()
@@ -353,14 +402,11 @@ describe('ConversationTracker real SDK timeline and live events', () => {
 
   it('deduplicates onAssistantText by entryId across snapshots, skips history on adoptInitial, and resets on rewind invalidation', async (t) => {
     const indexed: Array<{ id: number; entryId: number; text: string }> = []
-    let trackerRef!: ConversationTracker
     const sdk = await openSdkHarness(allocTempDir(t, 'helmx-timeline-fts-'), {
       onAssistantText: (cid, entryId, text) => {
-        trackerRef.recordAssistantText(cid, entryId, text)
         indexed.push({ id: cid, entryId, text })
       },
     })
-    trackerRef = sdk.tracker
     t.onTestFinished(() => sdk.close())
 
     const { conv, id } = await sdk.createConv(true)
@@ -371,7 +417,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
 
     await sdk.tracker.observe(id)
     assert.equal(indexed.length, 0)
-    assert.equal(sdk.tracker.getLastAssistantText(id), 'historical answer from turn 1')
+    assert.equal(await sdk.tracker.getLastAssistantText(id), 'historical answer from turn 1')
 
     // Turn 2 multi-chunk streaming + extra writes: onAssistantText fires once per committed entryId.
     sdk.faux.setResponses([fauxAssistantMessage('turn 2 streaming answer ' + 'word '.repeat(200))])
@@ -386,7 +432,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.equal(indexed.length, 1)
     assert.equal(new Set(indexed.map((i) => i.entryId)).size, 1)
     const entryId = indexed[0]!.entryId
-    sdk.tracker.invalidateLastAssistantWithin(id, entryId, entryId)
-    assert.equal(sdk.tracker.getLastAssistantText(id), undefined)
+    await conv.submit({ type: 'write', entry: { kind: 'helmx.rewind', data: { fromEntryId: entryId, throughEntryId: entryId } } }, BACKGROUND_CONTEXT)
+    assert.equal(await sdk.tracker.getLastAssistantText(id), undefined)
   })
 })

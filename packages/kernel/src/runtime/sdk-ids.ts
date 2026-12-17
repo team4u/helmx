@@ -45,7 +45,17 @@ export const abortSdkSubmission = (
 
 export const observeSdkConversation = (
   harness: Pick<Harness, 'observeConversation'>, id: number, observer: Observer<ConversationView>, ctx: Context = BACKGROUND_CONTEXT,
-): Promise<Observation<ConversationView>> => harness.observeConversation(asConversationId(id), observer, ctx)
+): Promise<Observation<ConversationView>> => harness.observeConversation(asConversationId(id), observer, ctx, { min: 1, max: 1 })
+
+// The insert op carries the entire append even when the same revision trims the window.
+export function appendedSdkEntries(ops: Extract<Parameters<Observer<ConversationView>['advance']>[0], { kind: 'value' }>['ops']): readonly EntryRecord[] {
+  for (const op of ops) {
+    if (op[0] === 'p' && op[1].length === 1 && op[1][0] === 'entries' && op[3] === 0) {
+      return op[4] as unknown as readonly EntryRecord[]
+    }
+  }
+  return []
+}
 
 export function readSdkEntryPage(
   conversation: Pick<Conversation, 'entries'>, entryId: number, ctx: Context = BACKGROUND_CONTEXT,

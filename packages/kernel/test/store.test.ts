@@ -524,6 +524,15 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assert.throws(() => q.enqueue(async () => {}), isCode('store_flush_failed'))
       assert.equal(await q.close(), boom); assert.throws(() => q.assertWritable(), isCode('store_closed'))
 
+      const closing = new SqliteMirrorQueue(db.db)
+      const closeGate = deferred()
+      closing.enqueue(async () => { await closeGate.promise; order.push('drained') })
+      const closed = closing.close()
+      assert.throws(() => closing.enqueue(async () => {}), isCode('store_closed'))
+      closeGate.resolve()
+      await closed
+      assert.equal(order.at(-1), 'drained')
+
       assert.equal(parseStoredAskSpec('spec', askJson('a1', 1, { title: 'Approve' }), { id: 'a1', conversationId: 1, status: 'pending' }).id, 'a1')
       const loc = askJson('a2', 1, {
         title: { en: 'Approve', 'zh-CN': '审批' }, description: { en: 'D', 'zh-CN': '描' },
