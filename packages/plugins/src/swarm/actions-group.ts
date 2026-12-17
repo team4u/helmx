@@ -513,26 +513,34 @@ export function createGroupHandlers(
     })
   }
 
-  const listGroups = (input: ListGroupsInput = {}): { groups: ListGroupSummary[] } => {
+  const listGroups = (input: ListGroupsInput = {}): { groups: ListGroupSummary[]; nextAfterGroupId?: string } => {
     if (input.status !== undefined && input.status !== 'active' && input.status !== 'closed') {
       throw new HelmxError('validation_error', `status 必须是 'active' 或 'closed'（收到：${String(input.status)}）`, 400, { status: input.status })
     }
     if (input.coordinatorConversationId !== undefined && !isPosIntId(input.coordinatorConversationId)) {
       throw new HelmxError('validation_error', `coordinatorConversationId 必须是正整数（收到：${String(input.coordinatorConversationId)}）`, 400, { coordinatorConversationId: input.coordinatorConversationId })
     }
+    const limit = input.limit ?? 50
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new HelmxError('validation_error', 'limit 必须是 1..200 整数', 400, {})
     const summaries: ListGroupSummary[] = []
-    for (const g of groups.listGroups()) {
+    let bytes = 1024
+    for (const g of groups.listGroups(input.afterGroupId)) {
       if (input.status !== undefined && g.status !== input.status) continue
       if (input.coordinatorConversationId !== undefined && g.coordinatorConversationId !== input.coordinatorConversationId) continue
       const activeMembers = g.status === 'active' ? g.members.filter((m) => m.lifecycle === 'active') : []
-      summaries.push({
+      const summary: ListGroupSummary = {
         groupId: g.id, title: g.title, ...(g.objective !== undefined ? { objective: g.objective } : {}),
         status: g.status, coordinatorConversationId: g.coordinatorConversationId, headSeq: g.headSeq,
-        memberCount: g.members.length, activeMemberCount: activeMembers.length,
+        memberCount: g.members.length + (g.archivedMemberCount ?? 0), activeMemberCount: activeMembers.length,
         activeWorkingMembers: activeMembers.filter((m) => isWorkerBusy(coordinator, m, undefined, g.id)).map((m) => m.name),
         retainedWorktreeCount: g.retainedWorktrees?.length ?? 0,
         createdAt: g.createdAt, ...(g.closedAt !== undefined ? { closedAt: g.closedAt } : {}),
-      })
+      }
+      const size = Buffer.byteLength(JSON.stringify(summary)) + 1
+      if (summaries.length > 0 && (summaries.length === limit || bytes + size > 256 * 1024)) {
+        return { groups: summaries, nextAfterGroupId: summaries.at(-1)!.groupId }
+      }
+      summaries.push(summary); bytes += size
     }
     return { groups: summaries }
   }

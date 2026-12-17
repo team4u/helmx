@@ -1,3 +1,4 @@
+import type { ScanPosts } from '../../src/swarm/board-storage.js'
 /** `builtin:swarm` 纯内存单测与 DOM 客户端单测共享基座。 */
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -163,6 +164,13 @@ export function makeFakeSwarmCtx(opts: FakeSwarmCtxOptions = {}) {
   return { fakeCtx: fakeCtx as never, rawCtx: fakeCtx, boardViewDoc }
 }
 
+export const scanFixturePosts = (posts: BoardPost[]): ScanPosts => (groupId, options = {}) => {
+  const result = posts.filter((p) => p.groupId === groupId && p.seq > (options.sinceSeq ?? 0) && p.seq < (options.beforeSeq ?? Infinity) &&
+    (options.from === undefined || p.from === options.from) && (options.kind === undefined || p.kind === options.kind) &&
+    (options.seqs === undefined || options.seqs.includes(p.seq)) && (options.target === undefined || p.resolvedTargets.includes(options.target)))
+  return options.descending ? result.reverse() : result
+}
+
 export function makeFakeGroupCoordinator(
   group: CollabGroupRecord,
   convs: Map<number, Record<string, unknown>>,
@@ -193,7 +201,11 @@ export function makeFakeGroupCoordinator(
       listGroups: () => [group],
       findActiveGroupByCoordinator: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
       findLatestGroupForConversation: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
-      getPosts: () => posts, hasInflightWakeup: () => false, awaitInflightWakeup: async () => {},
+      prepareBoardRead: async () => {}, scanPosts: scanFixturePosts(posts), findPostByKey: (_id: string, key: string) => posts.find((p) => p.idempotencyKey === key),
+      findMember: (g: CollabGroupRecord, target: string | number) => g.members.find((m) => m.name === target || m.conversationId === target),
+      findWorkerMember: (id: number) => { const member = group.members.find((m) => m.conversationId === id); return member ? { group, member } : undefined },
+      admitPost: async <T>(_id: string, _bytes: number, fn: () => Promise<T>): Promise<T> => fn(),
+      hasInflightWakeup: () => false, awaitInflightWakeup: async () => {},
       addMemberWithBrief: opts.addMemberWithBrief ?? (async (_gid: string, member: GroupMemberState) => { group.members.push(member); return { post: { seq: 1 } } }),
       mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) => fn(group, posts).result,
       ...(opts.appendPost ? { appendPost: opts.appendPost } : {}),
@@ -218,7 +230,7 @@ export function makeFakeHealingPair(
   const updateMember = async (_id: string, name: string, fn: (m: GroupMemberState) => void) => { const t = group.members.find((m) => m.name === name); if (t) fn(t) }
   const dispatcher = createWakeDispatcher({
     ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
-    getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts, updateGroupMeta, updateMember,
+    getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,
     reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
     resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
     getBusyActiveMemberNames: () => new Set<string>(),
@@ -227,7 +239,7 @@ export function makeFakeHealingPair(
   const healing = createMemberHealing({
     ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
     store: {
-      getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts, updateGroupMeta, updateMember,
+      getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,
       appendPost: async (_id, draft) => {
         const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
         posts.push(p)

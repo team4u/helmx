@@ -37,13 +37,16 @@ export function evaluateSilentExit(group: CollabGroupRecord, member: GroupMember
 export type StallRootCauseKind = 'unwoken_output' | 'unanswered_wakeup' | 'idle_without_done'
 export interface StallDiagnosis { cause: StallRootCauseKind; refSeq?: number; targetMember?: string; body: string }
 
-export function diagnoseStallRootCause(group: CollabGroupRecord, posts: readonly BoardPost[]): StallDiagnosis {
+export function diagnoseStallRootCause(group: CollabGroupRecord, posts: Iterable<BoardPost>): StallDiagnosis {
   const activeMembers = group.members.filter((m) => m.lifecycle === 'active')
   const activeByName = new Map(activeMembers.map((m) => [m.name, m]))
-  const lastWakeSeq = posts.reduce((max, p) => (p.wake && p.kind !== 'stall' ? Math.max(max, p.seq) : max), 0)
-
-  for (let i = posts.length - 1; i >= 0; i -= 1) {
-    const post = posts[i]!
+  let sawWake = false
+  const latestWakeByMember = new Map<string, BoardPost>()
+  for (const post of posts) {
+    if (post.wake && post.kind !== 'stall') {
+      sawWake = true
+      for (const name of post.resolvedTargets) if (activeByName.has(name) && !latestWakeByMember.has(name)) latestWakeByMember.set(name, post)
+    }
     if (post.wake || post.from === 'system' || isStandbyBriefPost(post)) continue
     const unreadTarget = post.resolvedTargets.find((t) => {
       const m = activeByName.get(t)
@@ -55,7 +58,7 @@ export function diagnoseStallRootCause(group: CollabGroupRecord, posts: readonly
         body: `Group stalled: post #${post.seq} from @${post.from} was recorded with wake=false, leaving @${unreadTarget} unwoken.`,
       }
     }
-    if (post.seq > lastWakeSeq) {
+    if (!sawWake) {
       const targetHint = post.to.find((t) => t !== 'coordinator')
       return {
         cause: 'unwoken_output', refSeq: post.seq,
@@ -66,17 +69,12 @@ export function diagnoseStallRootCause(group: CollabGroupRecord, posts: readonly
   }
 
   for (const member of activeMembers) {
-    const lastPostSeq = member.lastPostSeq ?? 0
-    for (let i = posts.length - 1; i >= 0; i -= 1) {
-      const post = posts[i]!
-      if (!post.wake || post.kind === 'stall' || !post.resolvedTargets.includes(member.name)) continue
-      if (post.seq <= member.readCursorSeq && lastPostSeq < post.seq) {
-        return {
-          cause: 'unanswered_wakeup', refSeq: post.seq, targetMember: member.name,
-          body: `Group stalled: @${member.name} read wakeup #${post.seq} (${post.kind}) without publishing a follow-up swarm_board_post.`,
-        }
+    const post = latestWakeByMember.get(member.name)
+    if (post && post.seq <= member.readCursorSeq && (member.lastPostSeq ?? 0) < post.seq) {
+      return {
+        cause: 'unanswered_wakeup', refSeq: post.seq, targetMember: member.name,
+        body: `Group stalled: @${member.name} read wakeup #${post.seq} (${post.kind}) without publishing a follow-up swarm_board_post.`,
       }
-      break
     }
   }
 
@@ -95,7 +93,7 @@ export interface MemberRuntimeSnapshot {
 }
 
 export interface QuiescenceCheckInput {
-  group: CollabGroupRecord; posts: readonly BoardPost[]; hasInflightDeliveries: boolean
+  group: CollabGroupRecord; posts: () => Iterable<BoardPost>; hasInflightDeliveries: boolean
   coordinatorState: { exists: boolean; liveState: MemberLiveState }; memberSnapshots: readonly MemberRuntimeSnapshot[]
 }
 
@@ -125,22 +123,26 @@ export function evaluateGroupQuiescence(
 
   if (
     !coordinatorState.exists || coordinatorState.liveState === 'working' || coordinatorState.liveState === 'blocked' ||
-    group.coordinatorPendingSeq > group.coordinatorNotifiedSeq || !posts.some((p) => p.wake && p.kind !== 'stall')
+    group.coordinatorPendingSeq > group.coordinatorNotifiedSeq
   ) return { shouldEmitStall: false }
 
-  let latestPost: BoardPost | undefined
-  for (let i = posts.length - 1; i >= 0; i -= 1) if (!isStandbyBriefPost(posts[i]!)) { latestPost = posts[i]; break }
-  if (
-    latestPost === undefined || latestPost.kind === 'blocker' || latestPost.kind === 'stall' ||
-    (latestPost.kind === 'done' && group.coordinatorPendingSeq >= latestPost.seq)
-  ) return { shouldEmitStall: false }
+  let latestPost: BoardPost | undefined, sawWake = false
+  for (const post of posts()) {
+    if (!latestPost && !isStandbyBriefPost(post)) {
+      latestPost = post
+      if (post.kind === 'blocker' || post.kind === 'stall' || (post.kind === 'done' && group.coordinatorPendingSeq >= post.seq)) return { shouldEmitStall: false }
+    }
+    if (post.wake && post.kind !== 'stall') sawWake = true
+    if (latestPost && sawWake) break
+  }
+  if (!latestPost || !sawWake) return { shouldEmitStall: false }
 
   const activeSnaps = activeMembers.map((m) => snapByName.get(m.name)!)
   if (group.lastStallWatermark === computeStallWatermark(group.headSeq, activeSnaps)) return { shouldEmitStall: false }
 
   return {
     shouldEmitStall: true,
-    diagnosis: diagnoseStallRootCause(group, posts),
+    diagnosis: diagnoseStallRootCause(group, posts()),
     nextWatermarkAfterPost: computeStallWatermark(group.headSeq + 1, activeSnaps),
   }
 }

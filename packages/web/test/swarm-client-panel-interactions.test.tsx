@@ -39,7 +39,7 @@ describe('swarm-client-panel-interactions', () => {
   afterAll(() => { h?.dispose() })
 
   test('SwarmWorkbenchPanel：实时 board-state 编排卡（成员行开抽屉、自然 kind、worktree 事实、按需 board_read），Worker 会话同视图', async () => {
-    h.stubBoard(boardViewFixture())
+    h.stubBoard(boardViewFixture({ group: makeBoardGroup({ headSeq: 2 }) }))
     await mountPanel(async ({ host, spy }) => {
       expectMatches(host.textContent ?? '', [/协同审改组/, /零回归完成鉴权改造/, /In progress/, /Handoff/, /helmx\/author/, /#2/])
       assert.ok(host.querySelector('.sw-panel-fallback-note') === null && host.querySelector('.sw-panel-members .helmx-exec-card') !== null)
@@ -239,7 +239,7 @@ describe('swarm-client-panel-interactions', () => {
           const inp = input as { seqs?: number[] }
           if (!Array.isArray(inp.seqs)) return { groupId: 'grp-live', headSeq: 20, posts: initialInlinePosts }
           if (failNextRead) { failNextRead = false; throw new Error('temporary read failure') }
-          return { posts: [makeBoardPost(2, { from: 'coordinator', to: ['all'], resolvedTargets: ['author', 'verifier'], kind: 'brief', body: longEarlyBody, createdAt: T0 + 2000 })] }
+          return { groupId: 'grp-live', headSeq: 20, posts: [makeBoardPost(2, { from: 'coordinator', to: ['all'], resolvedTargets: ['author', 'verifier'], kind: 'brief', body: longEarlyBody, createdAt: T0 + 2000 })] }
         },
       },
     })
@@ -260,21 +260,17 @@ describe('swarm-client-panel-interactions', () => {
       assert.ok(host.querySelector('.sw-panel-post-highlighted[data-post-seq="12"]') !== null)
       assert.ok(host.querySelector('.sw-panel-load-earlier') !== null)
       await clickSel(host, '.sw-panel-load-earlier', true)
-      assert.deepEqual(spy.actionCalls.at(-1)?.input, { groupId: 'grp-long', sinceSeq: 0, limit: 15 })
+      assert.deepEqual(spy.actionCalls.at(-1)?.input, { groupId: 'grp-long', beforeSeq: 21, limit: 200 })
       assert.ok(host.querySelector('.sw-panel-load-earlier') === null && host.querySelector('.sw-panel-post[data-post-seq="1"]') !== null)
     }, {
       ctx: {
         locale: 'zh-CN',
         callAction: async (actionId, input) => {
           if (actionId !== 'board_read') return {}
-          const inp = input as { seqs?: number[]; sinceSeq?: number; limit?: number }
-          if (Array.isArray(inp.seqs)) return { posts: inp.seqs.map((s) => stubPost(s, `Early exact post #${s}`)) }
-          if (typeof inp.sinceSeq === 'number') {
-            // Simulate partial window (returning 5 posts from #16..#20 on first backfill, then #1..#15 on loadEarlier)
-            if (inp.sinceSeq === 0 && inp.limit === 20) return { posts: Array.from({ length: 5 }, (_, i) => stubPost(16 + i)) }
-            return { posts: Array.from({ length: inp.limit ?? 15 }, (_, i) => stubPost(inp.sinceSeq! + 1 + i)) }
-          }
-          return { posts: initialLongPosts }
+          const inp = input as { seqs?: number[]; beforeSeq?: number }
+          const posts = Array.isArray(inp.seqs) ? inp.seqs.map((s) => stubPost(s, `Early exact post #${s}`))
+            : inp.beforeSeq !== undefined ? Array.from({ length: inp.beforeSeq - 1 }, (_, i) => stubPost(i + 1)) : initialLongPosts
+          return { groupId: 'grp-long', headSeq: 30, posts }
         },
       },
     })
@@ -566,4 +562,28 @@ describe('swarm-client-panel-interactions', () => {
       assert.match(host.textContent ?? '', /Approved #3 incremental/)
     })
   })
+
+  test('serializes overlapping head updates and continues a byte-limited forward page from the returned cursor', async () => {
+    const posts = Array.from({ length: 5 }, (_, i) => makeBoardPost(i + 1, { body: `Forward item ${i + 1}` }))
+    const boardAt = (headSeq: number) => boardViewFixture({ group: makeBoardGroup({ headSeq }), posts: posts.slice(0, headSeq) })
+    h.stubBoard(boardAt(2))
+    const firstForward = deferred<{ groupId: string; headSeq: number; posts: unknown[]; nextSinceSeq: number }>()
+    await mountPanel(async ({ host, spy }) => {
+      await act(async () => { h.stubBoard(boardAt(4)) })
+      await act(async () => { h.stubBoard(boardAt(5)) })
+      assert.deepEqual(actionPairs(spy), [
+        { actionId: 'board_read', input: { groupId: 'grp-live', limit: 20 } },
+        { actionId: 'board_read', input: { groupId: 'grp-live', sinceSeq: 2, limit: 2 } },
+      ])
+      await act(async () => { firstForward.resolve({ groupId: 'grp-live', headSeq: 5, posts: [posts[2]], nextSinceSeq: 3 }) })
+      assert.deepEqual(actionPairs(spy).at(-1)?.input, { groupId: 'grp-live', sinceSeq: 3, limit: 2 })
+      assert.deepEqual(Array.from(host.querySelectorAll('.sw-panel-post')).map((row) => row.getAttribute('data-post-seq')), ['1', '2', '3', '4', '5'])
+    }, { ctx: { callAction: async (action, raw) => {
+      if (action !== 'board_read') return {}
+      const { sinceSeq } = raw as { sinceSeq?: number }
+      if (sinceSeq === 2) return firstForward.promise
+      return { groupId: 'grp-live', headSeq: sinceSeq === undefined ? 2 : 5, posts: sinceSeq === undefined ? posts.slice(0, 2) : posts.slice(3) }
+    } } })
+  })
+
 })

@@ -79,7 +79,7 @@ export const updateGroupInputSchema = s.object({
 export const boardPostInputSchema = s.object({
   groupId: s.optional(groupIdSchema),
   to: s.array(s.string({ minLength: 1, maxLength: 64 }), {
-    minItems: 1,
+    minItems: 1, maxItems: 200,
     description: "Targets: 'coordinator', 'all' (coordinator/human only), or '<memberName>' (when wake is true, every listed target is woken—never include 'coordinator' or bystanders as a CC on a peer handoff)",
   }),
   kind: s.enum(['brief', 'handoff', 'review', 'comment', 'blocker', 'done'] as const, {
@@ -89,24 +89,27 @@ export const boardPostInputSchema = s.object({
   wake: s.optional(s.boolean({
     description: 'Trigger a follow-up turn for target sessions (defaults to false for comment, true otherwise; busy recipients receive coalesced wakeups on settle; non-done wake posts to coordinator flush immediately even while the sender keeps working, and done posts to coordinator flush as soon as that sender settles without waiting for other workers)',
   })),
-  refs: s.optional(s.array(posInt())),
+  refs: s.optional(s.array(posInt(), { maxItems: 200 })),
 })
 
 export const boardReadInputSchema = s.object({
   groupId: s.optional(groupIdSchema),
   sinceSeq: s.optional(nonNegInt()),
-  seqs: s.optional(s.array(posInt())),
-  q: s.optional(s.string({ minLength: 1, description: 'Optional case-insensitive whitespace-tokenized AND filter matching body, from, kind, or targets' })),
+  beforeSeq: s.optional(posInt('Exclusive backward cursor; mutually exclusive with sinceSeq')),
+  seqs: s.optional(s.array(posInt(), { maxItems: 200 })),
+  postOffset: s.optional(nonNegInt()),
+  q: s.optional(s.string({ minLength: 1, maxLength: 1024, description: 'Optional case-insensitive whitespace-tokenized AND filter matching body, from, kind, or targets' })),
   from: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Optional exact sender filter (e.g. coordinator, human, or member name)' })),
   kind: s.optional(s.enum(BOARD_POST_KINDS, { description: 'Optional post kind filter (brief, handoff, review, comment, blocker, done, stall)' })),
   limit: s.optional(s.integer({ minimum: 1, maximum: 200 })),
 })
 
-export const boardStatusInputSchema = s.object({ groupId: s.optional(groupIdSchema) })
+export const boardStatusInputSchema = s.object({ groupId: s.optional(groupIdSchema), archivedBefore: s.optional(posInt()) })
 
 export const listGroupsInputSchema = s.object({
   status: s.optional(s.enum(['active', 'closed'] as const, { description: 'Optional status filter: active or closed' })),
   coordinatorConversationId: s.optional(posInt('Optional coordinator conversation ID filter')),
+  afterGroupId: s.optional(groupIdSchema), limit: s.optional(s.integer({ minimum: 1, maximum: 200 })),
 })
 
 export const switchModelInputSchema = s.object({
@@ -153,7 +156,7 @@ const groupViewInfoSchema = s.object({
 
 const boardMemberViewSchema = s.extend(memberStateSchema, {
   liveState: s.enum(MEMBER_LIVE_STATES), model: s.optional(s.string()), thinkingLevel: s.optional(s.string()),
-  doing: s.optional(s.nullable(s.string())), runStartedAt: s.optional(nonNegNum()), pendingAskSince: s.optional(nonNegNum()),
+  doing: s.optional(s.nullable(s.string())), pausedWakeupCount: s.optional(posInt()), runStartedAt: s.optional(nonNegNum()), pendingAskSince: s.optional(nonNegNum()),
 })
 
 const workerCapacityProps = { activeWorkerCount: nonNegInt(), maxWorkersPerGroup: posInt(), remainingWorkerSlots: nonNegInt() }
@@ -166,9 +169,15 @@ export const dispatchWorkerOutputSchema = s.object({
 })
 
 export const boardPostOutputSchema = s.object({ post: boardPostSchema })
-export const boardReadOutputSchema = s.object({ groupId: s.string(), headSeq: s.number(), posts: s.array(boardPostSchema) })
+export const boardReadOutputSchema = s.object({
+  groupId: s.string(), headSeq: s.number(), posts: s.array(boardPostSchema),
+  nextSinceSeq: s.optional(posInt()), nextBeforeSeq: s.optional(posInt()),
+  excerptedSeqs: s.optional(s.array(posInt())),
+  postChunk: s.optional(s.object({ seq: posInt(), text: s.string(), nextOffset: s.optional(posInt()) })),
+})
 
 export const boardStatusOutputSchema = s.object({
+  archivedMemberCount: s.optional(nonNegInt()), nextArchivedBefore: s.optional(posInt()),
   group: groupViewInfoSchema,
   headline: s.object({
     kind: s.enum(['normal', 'stall', 'blocker', 'unmerged', 'closed'] as const),
@@ -214,7 +223,7 @@ const listGroupSummarySchema = s.object({
   createdAt: nonNegNum(), closedAt: s.optional(nonNegNum()),
 })
 
-export const listGroupsOutputSchema = s.object({ groups: s.array(listGroupSummarySchema) })
+export const listGroupsOutputSchema = s.object({ groups: s.array(listGroupSummarySchema), nextAfterGroupId: s.optional(groupIdSchema) })
 
 export const completerOutputSchema = s.object({
   items: s.array(s.object({

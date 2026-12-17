@@ -14,6 +14,7 @@ import { synthesizeBoardState } from './board-router.js'
 export interface ProjectionPorts {
   readonly getCoordinator: () => SwarmCoordinator; readonly isStopping: () => boolean
   readonly getAllGroups: () => CollabGroupRecord[]; readonly getPosts: (groupId: string) => readonly BoardPost[] | undefined
+  readonly getArchivedMembers?: (group: CollabGroupRecord) => { members: GroupMemberState[]; next?: number }
   readonly resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
 }
 
@@ -52,8 +53,9 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
     const posts = group !== undefined ? ports.getPosts(group.id) : undefined
     if (group === undefined || posts === undefined) { clearCoordinatorSlot(coordId, coord, coordConv !== undefined); return }
 
+    const archive = ports.getArchivedMembers?.(group)
     const { state, digest, badge } = synthesizeBoardState({
-      group, posts, maxWorkersPerGroup: coord.getConfig().maxWorkersPerGroup, resolveMemberLive: ports.resolveMemberLive,
+      group, posts, archivedMembers: archive?.members, nextArchivedBefore: archive?.next, maxWorkersPerGroup: coord.getConfig().maxWorkersPerGroup, resolveMemberLive: ports.resolveMemberLive,
     })
 
     if (coordConv !== undefined && !group.coordinatorDetached) {

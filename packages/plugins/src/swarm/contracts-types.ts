@@ -52,16 +52,18 @@ export type BoardStateMember = GroupMemberState & {
   latestActivity?: BoardMemberActivitySummary
   worktree?: WorktreeHandoffSnapshot
 }
-export type BoardViewMember = BoardStateMember & MemberLiveSnapshot
+export type BoardViewMember = BoardStateMember & MemberLiveSnapshot & { pausedWakeupCount?: number }
 export type BoardGroupSummaryView = CollabGroupSummary & { objective?: string; retainedWorktrees?: RetainedWorktreeInfo[]; closeSummary?: string; maxWorkersPerGroup?: number }
 export interface BoardStateDoc {
   group: BoardGroupSummaryView
   headline: BoardViewHeadline
   members: BoardStateMember[]
   activeWorkingMembers: string[]
+  archivedMemberCount?: number
+  nextArchivedBefore?: number
   frontline?: BoardFrontlineSummary
 }
 export interface BoardViewDoc {
   group: BoardGroupSummaryView
-  headline: BoardViewHeadline; members: BoardViewMember[]; posts: BoardPost[]; activeWorkingMembers: string[]
+  headline: BoardViewHeadline; members: BoardViewMember[]; posts: BoardPost[]; activeWorkingMembers: string[]; archivedMemberCount?: number; nextArchivedBefore?: number
 }

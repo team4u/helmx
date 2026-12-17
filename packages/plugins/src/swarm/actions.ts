@@ -14,7 +14,6 @@ import {
 } from './actions-group.js'
 import { createWorkerHandlers, type DispatchInput, type InspectWorkerResult } from './actions-worker.js'
 import { createBoardHandlers } from './actions-board.js'
-import { countPausedUnreadWakeups } from './board-router.js'
 
 export {
   checkCoordinatorEligibility, ensureCoordinatorGroup, getInflightGroupCreation,
@@ -41,11 +40,12 @@ function formatBoardStatusSummary(view: BoardViewDoc): string {
     const activeCount = view.members.filter((m) => m.lifecycle === 'active').length
     const cap = view.group.maxWorkersPerGroup !== undefined ? `active ${activeCount}/${view.group.maxWorkersPerGroup}, total ${view.members.length}` : `${view.members.length}`
     lines.push(`Members (${cap}): ${view.members.map((m) => {
-      const paused = m.lifecycle === 'active' && m.liveState === 'idle' ? countPausedUnreadWakeups(m, view.posts, view.group.headSeq) : 0
+      const paused = m.pausedWakeupCount ?? 0
       const stateText = isMemberStandby(m) ? 'standby' : m.liveState
       return `@${m.name} (${memberDisplayRef(m)}, ${m.lifecycle}, ${stateText}${m.model !== undefined ? `, model=${m.model}${m.thinkingLevel !== undefined ? `(${m.thinkingLevel})` : ''}` : ''}, cursor=${m.readCursorSeq}/${m.pendingWakeupSeq}${paused > 0 ? `, pausedWakeups=${paused}` : ''}${m.worktreeId !== undefined ? `, worktree=${m.worktreeId}` : ''})`
     }).join('; ')}`)
   }
+  if (view.nextArchivedBefore !== undefined) lines.push(`Continue archived members with archivedBefore=${view.nextArchivedBefore}`)
   if (view.group.retainedWorktrees?.length) {
     lines.push(`Retained worktrees: ${view.group.retainedWorktrees.map((w) => `@${w.memberName}:${w.branch} (+${w.commitsAhead}, ${w.nodeId !== 'local' ? `node=${w.nodeId}, ` : ''}${w.path})`).join('; ')}`)
   }
@@ -144,10 +144,15 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   registerTool({
     id: 'board_read', cli: ['board-read', 'Read posts from the swarm collaboration board'],
-    description: 'Read swarm collaboration board posts by sinceSeq, exact seqs, or optional q / from / kind filters.',
+    description: 'Read bounded pages of board posts. Use sinceSeq for forward reads, beforeSeq for older pages, and seqs for exact references. Preserve filters when following the returned cursor.',
     idempotent: true, scope: HISTORY_PARTICIPANT_SCOPE, inputSchema: Schemas.boardReadInputSchema, outputSchema: Schemas.boardReadOutputSchema,
     handler: (input, c) => boardRead(input, c.conversationId, readCallerPrincipal(c)),
-    formatOutput: (_i, r) => r.posts.length === 0 ? `No matching board posts in ${r.groupId} (headSeq=${r.headSeq}).` : `Board ${r.groupId} (headSeq=${r.headSeq}, returned=${r.posts.length}):\n${r.posts.map(formatBoardPostLine).join('\n')}`,
+    formatOutput: (_i, r) => r.postChunk ? [r.postChunk.text, ...(r.postChunk.nextOffset !== undefined ? [`Continue with postOffset=${r.postChunk.nextOffset}`] : [])].join('\n') : [
+      `Board ${r.groupId} (headSeq=${r.headSeq}, returned=${r.posts.length})`,
+      ...(r.nextSinceSeq !== undefined ? [`Continue with sinceSeq=${r.nextSinceSeq}`] : []),
+      ...(r.nextBeforeSeq !== undefined ? [`Continue with beforeSeq=${r.nextBeforeSeq}`] : []),
+      ...r.posts.map(formatBoardPostLine),
+    ].join('\n'),
     projectPresentationMeta: (_i, r) => ({ groupId: r.groupId, seq: r.headSeq, postCount: r.posts.length }),
   })
 
