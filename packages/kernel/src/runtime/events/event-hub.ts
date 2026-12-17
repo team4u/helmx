@@ -8,6 +8,7 @@ import {
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
 import { assembleHelmxEvent, validateAndRedactConversationLive, validateConversationStreamEvent, validateConversationTurnContextEvent } from '../event-validation.js'
 import { bufferedDelivery } from './buffered-delivery.js'
+import { boundLiveView } from './live-view.js'
 import { snapshotFrames } from './snapshot-frames.js'
 import { eventStreamFrameBytes, serializeEventFrame, type EventResumeCredentials, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
 
@@ -94,11 +95,11 @@ export class EventHub {
   }
 
   publishTransientLive(live: ConversationLive): MaybePromise<void> | undefined {
-    const validated = validateAndRedactConversationLive(live, (t) => this.redact(t))
-    const { conversationId: id, text, thinking, tools, generation, queuedInputs } = validated
+    const view = this.publicLive(live)
+    const { conversationId: id, text, thinking, tools, generation, queuedInputs } = view
     const rev = (this.liveRevs.get(id) ?? 0) + 1
     this.liveRevs.set(id, rev)
-    const stamped = { ...validated, rev }
+    const stamped = { ...view, rev }
     const base = this.latestLives.get(id)
     const bytes = this.transientStreamSenders.size
       ? base?.rev === undefined
@@ -116,11 +117,11 @@ export class EventHub {
         try { send(bytes) } catch (err) { this.report('events.transient_stream', 'Transient live stream sender failed while handling conversation.live', err, id) }
       }
     }
-    const frame = { live: validated }
+    const frame = { live: view }
     for (const listen of [...this.transientListeners]) {
       try { listen(frame) } catch (err) { this.report('events.transient_listener', 'Transient live listener failed while handling conversation.live', err, id) }
     }
-    return this.hostDispatcher?.({ type: 'conversation.live', live: validated })
+    return this.hostDispatcher?.({ type: 'conversation.live', live: view })
   }
 
   subscribeTransientLive(listener: (frame: HelmxTransientLiveFrame) => void): () => void {
@@ -161,14 +162,21 @@ export class EventHub {
     return afterSeq >= beforeRing && this.ring.every((e, i) => e.seq === beforeRing + i + 1)
   }
 
+  private publicLive(live: ConversationLive): ConversationLive {
+    const redact = (text: string) => this.redact(text)
+    return boundLiveView(validateAndRedactConversationLive(boundLiveView(live, redact), redact), redact)
+  }
+
   private sampleSnapshot(): HelmxSnapshot {
     const snap = this.options.snapshot()
     const result = { ...snap }
-    if (this.deltaIds.size) {
+    if (snap.conversationLives !== undefined || this.deltaIds.size > 0) {
       const missing = new Set(this.deltaIds)
-      result.conversationLives = (result.conversationLives ?? []).map((item) => {
+      result.conversationLives = (snap.conversationLives ?? []).map((item) => {
         missing.delete(item.conversationId)
-        return this.deltaIds.has(item.conversationId) ? this.latestLives.get(item.conversationId)! : item
+        return this.deltaIds.has(item.conversationId)
+          ? this.latestLives.get(item.conversationId)!
+          : this.publicLive(item)
       })
       for (const id of missing) result.conversationLives.push(this.latestLives.get(id)!)
     }
@@ -191,9 +199,9 @@ export class EventHub {
     const push: Subscriber = (frame, bytes) => stream.push(frame.seq, { frame, bytes })
     const stream = bufferedDelivery<{ frame: HelmxEventFrame; bytes: EventStreamFrame }>(
       ({ frame, bytes }) => send(frame, bytes),
-      () => {
+      (error) => {
         this.subscribers.delete(push); this.streamClosers.delete(stream.close)
-        this.transientStreamSenders.delete(transient); sink?.close()
+        this.transientStreamSenders.delete(transient); sink?.close(error)
       },
       (err, { frame: { event } }) => this.report('events.stream_consumer', `Event stream consumer failed while handling ${event.type}`, err, conversationOf(event)),
       () => { if (sink) this.transientStreamSenders.add(transient) },

@@ -614,14 +614,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     withdrawingRef.current = true
     try {
       const res = await conversationsApi.withdraw(targetId, queued.submissionId)
-      const baseTarget: EditRequestTarget = {
-        text: queued.text,
-        ...(queued.attachments?.length ? { attachments: queued.attachments } : {}),
-        ...(queued.references?.length ? { references: queued.references } : {}),
-      }
+      const baseTarget: EditRequestTarget = res.input ?? queued
       const wAtts = attachmentsOfEditTarget(baseTarget)
       const wRefs = referencesOfEditTarget(baseTarget)
-      const summary = formatRecoverableDraftSummary(queued.text, wAtts, 'withdrawn', t, wRefs)
+      const summary = formatRecoverableDraftSummary(baseTarget.text, wAtts, 'withdrawn', t, wRefs)
       const activeAndMounted = isActiveMountedConv(targetId)
       const sameConv = isActiveConv(targetId)
       const live = liveDraftRef.current
@@ -633,7 +629,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
           publishHiddenDirty()
         }
         if (!activeAndMounted || modified) {
-          setRecoverableDraft({ conversationId: targetId, text: queued.text, ...(isExecuted ? { entryId: res.entryId } : {}), attachments: wAtts, ...(wRefs.length > 0 ? { references: wRefs } : {}), kind: 'withdrawn' })
+          setRecoverableDraft({ conversationId: targetId, text: baseTarget.text, ...(isExecuted ? { entryId: res.entryId } : {}), attachments: wAtts, ...(wRefs.length > 0 ? { references: wRefs } : {}), kind: 'withdrawn' })
           if (isExecuted) {
             const baseBody = t('composer.send.enteredExecutionBody')
             pushNotice({ type: 'notification', level: 'warning', title: t('composer.send.enteredExecutionTitle'), body: summary ? (activeAndMounted ? `${baseBody}\n${summary}` : summary) : baseBody, target: { kind: 'conversation', conversationId: targetId } })
@@ -641,8 +637,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
             pushNotice({
               type: 'notification', level: 'info', title: t('composer.send.withdrawnTitle'),
               body: wAtts.length > 0 || wRefs.length > 0 || !activeAndMounted
-                ? (activeAndMounted ? t('composer.send.withdrawnBodyWithSummary', { summary: summary || queued.text }) : summary || queued.text)
-                : t('composer.send.withdrawnBody', { text: queued.text }),
+                ? (activeAndMounted ? t('composer.send.withdrawnBodyWithSummary', { summary: summary || baseTarget.text }) : summary || baseTarget.text)
+                : t('composer.send.withdrawnBody', { text: baseTarget.text }),
               target: { kind: 'conversation', conversationId: targetId },
             })
           }

@@ -68,6 +68,8 @@ export async function writeWebResponse(webResponse: Response, res: http.ServerRe
     headers[name] = name === 'set-cookie' ? [...((headers[name] as string[] | undefined) ?? []), value] : value
   })
   res.writeHead(webResponse.status, webResponse.statusText || undefined, headers)
+  const media = webResponse.headers.get('content-type')?.split(';')[0]
+  if (media === 'text/event-stream' || media === 'application/x-ndjson') res.flushHeaders()
   const nodeStream = webResponse.body !== null
     ? Readable.fromWeb(webResponse.body as Parameters<typeof Readable.fromWeb>[0])
     : undefined

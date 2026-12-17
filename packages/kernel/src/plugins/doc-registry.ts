@@ -118,7 +118,7 @@ export class PluginDocRegistry {
     const capture = (): (() => unknown) => {
       if (durable && this.store.getJson) {
         const json = this.store.getJson(key)
-        return json === undefined ? () => fallback : () => JSON.parse(json)
+        return json === undefined ? () => structuredClone(fallback) : () => JSON.parse(json)
       }
       const value = durable ? read() : current
       return () => (durable ? value : structuredClone(value))

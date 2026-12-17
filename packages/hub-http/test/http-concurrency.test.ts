@@ -6,13 +6,15 @@
  * 4) Artifact upload TOCTOU (service-layer conversation existence re-check).
  */
 import assert from 'node:assert/strict'
-import { test, beforeAll, afterAll } from 'vitest'
+import { test, beforeAll, afterAll, vi } from 'vitest'
 import { join } from 'node:path'
 import { stat, writeFile } from 'node:fs/promises'
 import { HelmxError, type PluginSummary, type NodeForwardEvent, type NodeForwardSession } from '@helmx/protocol'
 import { ArtifactService, InMemoryArtifactRepository, PluginHost } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
 import { handleApi, type CoreRoutesTarget } from '../src/index.js'
+import { ndjsonStreamResponse } from '../src/ndjson-stream.js'
+import { createStreamAdmission } from '../src/sse.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { hostBackendStub, MemoryDocStore } from '@helmx/kernel/testing'
 import { deferred, sleep as delay } from '@helmx/test-kit'
@@ -138,6 +140,31 @@ test('NDJSON forwarding monitor stream: pre-aborted preflight 409, idempotent le
   await reader3.cancel()
   await delay(20)
   assert.deepEqual(f3.lease, { acquisitions: 1, releases: 1 })
+})
+
+test('completed NDJSON retains admission until its unread output drains or times out', async () => {
+  vi.useFakeTimers()
+  try {
+    const request = new Request('http://hub/stream')
+    const options = { maxPendingBytes: 2048, keepaliveMs: 0, stallMs: 20, admit: createStreamAdmission(1) }
+    const open = () => ndjsonStreamResponse(request, options, (write, signal, finish) => {
+      write({ type: 'stdout', text: 'x'.repeat(512) })
+      finish()
+      assert.equal(signal.aborted, true)
+    })
+    const unread = open()
+    assert.throws(open, isHelmxErr('stream_capacity_exceeded', 429))
+    await vi.advanceTimersByTimeAsync(20)
+    await assert.rejects(unread.text(), /stopped reading/)
+
+    const draining = open()
+    assert.throws(open, isHelmxErr('stream_capacity_exceeded', 429))
+    const frame = JSON.parse(await draining.text())
+    assert.equal(frame.text, 'x'.repeat(512))
+    await open().body!.cancel()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('Profile DELETE & Artifact upload TOCTOU: service-layer re-checks close concurrent race windows', async (t) => {

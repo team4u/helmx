@@ -125,10 +125,10 @@ export class SessionDocEventHub {
     sink: EventStreamSink, targets: SessionDocTarget[],
     snapshot: (target: SessionDocTarget) => SessionDocSnapshot, multi: boolean,
   ): EventStreamHandle {
-    const stream = bufferedDelivery<EventStreamFrame>((frame) => sink.send(frame), () => {
+    const stream = bufferedDelivery<EventStreamFrame>((frame) => sink.send(frame), (error) => {
       this.streams.delete(stream.close)
       for (const unsubscribe of subscriptions) unsubscribe()
-      sink.close()
+      sink.close(error)
     }, undefined, undefined, eventStreamFrameBytes)
     // All targets must be subscribed before any snapshot provider can publish or close a stream.
     const subscriptions = targets.map((target, index) => {

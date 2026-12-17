@@ -3,7 +3,7 @@ import { MAX_PENDING_EVENTS } from './constants.js'
 /** Subscribe before sampling. Each multiplexed target has its own snapshot watermark. */
 export function bufferedDelivery<T>(
   send: (value: T) => boolean,
-  dispose: () => void,
+  dispose: (error?: unknown) => void,
   onError?: (error: unknown, value: T) => void,
   onLive?: () => void,
   size?: (value: T) => number,
@@ -14,12 +14,12 @@ export function bufferedDelivery<T>(
   let pending: Array<{ seq: number; value: T; target: number; bytes: number }> | undefined = []
   let pendingBytes = 0
 
-  function close(): void {
+  function close(error?: unknown): void {
     if (closed) return
     closed = true
     pending = undefined
     pendingBytes = 0
-    dispose()
+    dispose(error)
   }
 
   /** A sink that rejects or throws ends its own stream; its peers are never affected. */
@@ -59,12 +59,12 @@ export function bufferedDelivery<T>(
     try {
       return snapshot()
     } catch (error) {
-      close()
+      close(error)
       throw error
     }
   }
   function* sampleFrames<R>(frames: Iterable<R>): Generator<R> {
-    try { yield* frames } catch (error) { close(); throw error }
+    try { yield* frames } catch (error) { close(error); throw error }
   }
   return { push, goLive, close, sample, sampleFrames }
 }

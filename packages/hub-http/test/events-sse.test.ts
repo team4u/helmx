@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'vitest'
-import { createEventSnapshotAssembler, HelmxError, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSnapshot } from '@helmx/protocol'
+import { createEventSnapshotAssembler, HelmxError, type ConversationLive, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { EventHub, type SnapshotProvider } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
 import { createHubHandler, type SseTransportOptions } from '../src/index.js'
@@ -135,7 +135,7 @@ test('wire protocol: SSE headers, snapshot/delta frames, abort/cancel/close tear
   assert.equal(hub.subscriberCount, 1)
   ctrl2.abort()
   assert.equal(hub.subscriberCount, 0)
-  assert.match(await readToDone(aborted), /event: snapshot/)
+  assert.equal(await readToDone(aborted), '')
 
   const s1 = await openStream(makeHandler(hub))
   await waitFor(() => s1.frames().length >= 1, 's1 snap')
@@ -222,9 +222,7 @@ test('resume credentials: malformed 400, ring replay + live ordering, large pull
   const { reader: ovReader } = await rawOpen(makeHandler(ovHub, { keepaliveMs: 0, maxPendingBytes: 4096 }), '/api/events?afterSeq=0&bootId=b1', c3.signal)
   publishNotes(ovHub, 30, { bodyLength: 900, startTitle: 21 })
   await waitFor(() => ovHub.subscriberCount === 0, 'eviction', 5000)
-  const ovText = await readToDone(ovReader)
-  assert.match(ovText, /event: resumed/)
-  assert.equal(ovText.includes('n21'), false)
+  assert.equal(await readToDone(ovReader), '')
   c3.abort()
 })
 
@@ -236,8 +234,7 @@ test('backpressure, re-entrant snapshot overflow, idle heartbeat lifecycle, and 
   assert.match(new TextDecoder().decode((await reader.read()).value), /event: snapshot/)
   for (let i = 0; i < 64 && hub.subscriberCount > 0; i++) hub.publish('notification', { level: 'info', title: `n${i}`, body: 'x'.repeat(64) })
   assert.equal(hub.subscriberCount, 0)
-  const drained = await readToDone(reader)
-  assert.match(drained, /event: notification\ndata: \{"seq":1,/)
+  assert.equal(await readToDone(reader), '')
   hub.publish('notification', { level: 'info', title: 'after close' })
   assert.equal((await reader.read()).done, true)
   c1.abort()
@@ -281,9 +278,9 @@ test('backpressure, re-entrant snapshot overflow, idle heartbeat lifecycle, and 
   assert.equal((await preRes.body!.getReader().read()).done, true)
 
   const c3 = new AbortController()
-  const { reader: capped } = await rawOpen(makeHandler(hbHub, { keepaliveMs: 5, maxPendingBytes: 320 }), '/api/events', c3.signal)
+  const { reader: capped } = await rawOpen(makeHandler(hbHub, { keepaliveMs: 5, stallMs: 20, maxPendingBytes: 320 }), '/api/events', c3.signal)
   await waitFor(() => hbHub.subscriberCount === 0, 'hb eviction', 3000)
-  await readToDone(capped); c3.abort()
+  await assert.rejects(capped.read(), /stopped reading/); c3.abort()
 
   const silent = await openStream(makeHandler(hbHub, { keepaliveMs: 0 }))
   await waitFor(() => silent.frames().length >= 1, 'silent snap')
@@ -356,4 +353,44 @@ test('stalled streams release their admission and subscriptions without new even
   assert.equal(resumed.status, 200)
   await resumed.body!.cancel()
   assert.equal(hub.subscriberCount, 0)
+})
+
+
+test('oversized live input queues preserve snapshots, resume, and other conversations', async () => {
+  const { hub, snapshotValue } = makeHub({ bootId: 'live-budget' })
+  const text = 'a'.repeat(900 * 1024)
+  const live: ConversationLive = {
+    conversationId: 39, text: '', tools: [], updatedAt: 1,
+    queuedInputs: Array.from({ length: 5 }, (_, i) => ({ id: `input-${i}`, submissionId: `${i + 1}`, text, mode: 'followUp', origin: 'human', createdAt: 1 })),
+  }
+  snapshotValue.conversationLives = [live]
+  const handler = makeHandler(hub, { keepaliveMs: 0 })
+  const decoder = new TextDecoder()
+  const wire = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+    const { value } = await readWithDeadline(reader)
+    assert.ok(value)
+    assert.ok(value.byteLength < 512 * 1024)
+    return parseSse(decoder.decode(value))[0]!
+  }
+  const { reader } = await rawOpen(handler)
+  const first = await wire(reader)
+  assert.equal(first.event, 'snapshot')
+  const assertQueue = (view: ConversationLive | undefined) => {
+    assert.deepEqual(view?.queuedInputs?.map((input) => input.submissionId), ['1', '2', '3', '4', '5'])
+    assert.ok(view?.queuedInputs?.every((input) => input.text.endsWith('…')))
+  }
+  assertQueue((first.data as HelmxSnapshot).conversationLives?.[0])
+  hub.publishTransientLive(live)
+  const update = await wire(reader)
+  assert.equal(update.event, 'conversation.live')
+  assertQueue((update.data as { live: ConversationLive }).live)
+  hub.publishTransientLive({ ...live, conversationId: 40, queuedInputs: undefined, text: 'still live' })
+  assert.equal((await wire(reader)).event, 'conversation.live')
+  await reader.cancel()
+
+  const { reader: resumed } = await rawOpen(handler, '/api/events?afterSeq=0&bootId=live-budget')
+  const frame = await wire(resumed)
+  assert.equal(frame.event, 'resumed')
+  assertQueue((frame.data as HelmxResumedFrame).conversationLives?.find((item) => item.conversationId === 39))
+  await resumed.cancel()
 })

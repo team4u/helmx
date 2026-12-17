@@ -213,14 +213,18 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     const conv = await k.conversations.createConversation({ title: 'discard-kept' })
     const s1 = k.conversations.submitInput(conv.id, 'initial turn').catch(() => {})
     await turn.started
-    const q1 = await k.conversations.submitInput(conv.id, 'kept one', { whenBusy: 'steer' })
+    const original = '大草稿'.repeat(5000)
+    const q1 = await k.conversations.submitInput(conv.id, original, { whenBusy: 'steer' })
     const q2 = await k.conversations.submitInput(conv.id, 'kept two', { whenBusy: 'followUp' })
     await waitQueued(k, conv.id, 2)
     await k.conversations.abortConversation(conv.id)
     await k.conversations.waitForIdle(conv.id)
     await s1
 
-    assert.equal((await k.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q1.submissionId) })).status, 'withdrawn')
+    assert.ok((findLive(k, conv.id)?.queuedInputs?.[0]?.text.length ?? 0) < original.length)
+    const withdrawn = await k.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(q1.submissionId) })
+    assert.equal(withdrawn.status, 'withdrawn')
+    assert.equal(withdrawn.input?.text, original)
     await waitQueued(k, conv.id, 1)
     assert.equal(findLive(k, conv.id)!.queuedInputs![0]!.text, 'kept two')
     const { mirror } = mirrorOf(k, conv.id)

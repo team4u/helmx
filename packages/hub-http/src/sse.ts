@@ -60,44 +60,44 @@ export interface SseStreamControllerOptions extends SseTransportOptions {
 }
 
 export class SseStreamController implements EventStreamSink {
-  // Node links the signal to its upstream abort through the Request wrapper.
-  private request: Request | undefined
   private readonly signal: AbortSignal
+  private readonly options: Omit<SseStreamControllerOptions, 'request'>
   private controller: ReadableStreamDefaultController<Uint8Array> | undefined
   private initial: Iterator<EventStreamFrame> | undefined
   private nextInitial: EventStreamFrame | undefined
-  private pending = new Set<PendingEntry>()
-  private pendingCoalesce = new Map<string, PendingEntry>()
+  private readonly pending = new Set<PendingEntry>()
+  private readonly pendingCoalesce = new Map<string, PendingEntry>()
   private pendingCost = 0
-  private writtenCost = 0
-  private consumedCost = 0
+  private waiting = false
   private lastProgressAt = Date.now()
-  private stalledSince: number | undefined
   private timer: ReturnType<typeof setInterval> | undefined
   private isClosed = false
   private readonly onAbort = () => this.close()
 
-  private readonly options: Omit<SseStreamControllerOptions, 'request'>
-
   constructor({ request, ...options }: SseStreamControllerOptions) {
-    this.request = request
     this.signal = request.signal
     this.options = options
   }
 
   get closed(): boolean { return this.isClosed }
-  get flushing(): boolean { return this.nextInitial !== undefined || this.pending.size > 0 }
-  private get unreadCost(): number { return Math.max(0, -(this.controller?.desiredSize ?? 0)) }
+  private get hasUnread(): boolean { return this.nextInitial !== undefined || this.pending.size > 0 }
 
   send(frame: EventStreamFrame): boolean {
     if (this.isClosed || !canFit(frame, this.options.maxPendingBytes)) return false
-    const chunk = encodeSseFrame(frame)
-    const { coalesceKey } = frame
-    if (!this.flushing && (coalesceKey === undefined || this.unreadCost === 0)) return this.write(chunk)
+    return this.write(encodeSseFrame(frame), frame.coalesceKey)
+  }
 
+  private write(chunk: Uint8Array, coalesceKey?: string): boolean {
+    if (this.isClosed) return false
+    if (this.waiting) {
+      this.waiting = false
+      this.controller!.enqueue(chunk)
+      return true
+    }
     const existing = coalesceKey === undefined ? undefined : this.pendingCoalesce.get(coalesceKey)
     const nextCost = this.pendingCost + frameCost(chunk) - (existing ? frameCost(existing.chunk) : 0)
-    if (this.unreadCost + nextCost > this.options.maxPendingBytes) return false
+    if (nextCost > this.options.maxPendingBytes) return false
+    if (!this.hasUnread) this.lastProgressAt = Date.now()
     if (existing) existing.chunk = chunk
     else {
       const entry = { chunk, coalesceKey }
@@ -108,21 +108,16 @@ export class SseStreamController implements EventStreamSink {
     return true
   }
 
-  write(chunk: Uint8Array): boolean {
-    if (this.isClosed || !this.controller || this.unreadCost + frameCost(chunk) > this.options.maxPendingBytes) return false
-    this.controller.enqueue(chunk)
-    this.writtenCost += frameCost(chunk)
-    return true
-  }
-
   stage(iterator: Iterator<EventStreamFrame>, first: EventStreamFrame): void {
     this.initial = iterator
     this.nextInitial = first
+    this.lastProgressAt = Date.now()
   }
 
   close(error?: unknown): void {
     if (this.isClosed) return
     this.isClosed = true
+    const initial = this.initial
     this.initial = undefined
     this.nextInitial = undefined
     this.pending.clear()
@@ -131,21 +126,21 @@ export class SseStreamController implements EventStreamSink {
     if (this.timer !== undefined) clearInterval(this.timer)
     this.timer = undefined
     this.signal.removeEventListener('abort', this.onAbort)
-    this.request = undefined
-    try { this.options.onClose() } finally {
-      const controller = this.controller
-      this.controller = undefined
-      try {
-        if (error === undefined) controller?.close()
-        else controller?.error(error)
-      } catch { /* Already closed or cancelled. */ }
+    try { initial?.return?.() } finally {
+      try { this.options.onClose() } finally {
+        const controller = this.controller
+        this.controller = undefined
+        try {
+          if (error === undefined) controller?.close()
+          else controller?.error(error)
+        } catch { /* Already closed or cancelled. */ }
+      }
     }
   }
 
   private pull(): void {
     if (this.isClosed || !this.controller) return
     this.lastProgressAt = Date.now()
-    this.stalledSince = undefined
     try {
       const frame = this.nextInitial
       if (frame !== undefined) {
@@ -153,14 +148,14 @@ export class SseStreamController implements EventStreamSink {
           this.close(new HelmxError('event_frame_too_large', 'An SSE initial frame exceeds the configured frame budget', 413))
           return
         }
+        this.controller.enqueue(encodeSseFrame(frame))
         const next = this.initial!.next()
         this.nextInitial = next.done ? undefined : next.value
         if (next.done) this.initial = undefined
-        this.controller.enqueue(encodeSseFrame(frame))
         return
       }
       const entry = this.pending.values().next().value
-      if (entry === undefined) return
+      if (entry === undefined) { this.waiting = true; return }
       this.pending.delete(entry)
       if (entry.coalesceKey !== undefined) this.pendingCoalesce.delete(entry.coalesceKey)
       this.pendingCost -= frameCost(entry.chunk)
@@ -175,18 +170,9 @@ export class SseStreamController implements EventStreamSink {
     let heartbeatAt = Date.now()
     this.timer = setInterval(() => {
       const now = Date.now()
-      const unreadCost = this.unreadCost
-      const consumedCost = this.writtenCost - unreadCost
-      if (consumedCost > this.consumedCost) {
-        this.lastProgressAt = now
-        this.stalledSince = undefined
-      }
-      this.consumedCost = consumedCost
-      if (this.flushing || unreadCost > 0) {
-        this.stalledSince ??= Math.max(this.lastProgressAt, now - interval)
-        if (now - this.stalledSince >= stallMs) { this.close(new Error('SSE consumer stopped reading')); return }
-      } else this.stalledSince = undefined
-      if (!this.flushing && keepaliveMs > 0 && now - heartbeatAt >= keepaliveMs) {
+      if (this.hasUnread) {
+        if (now - this.lastProgressAt >= stallMs) this.close(new Error('SSE consumer stopped reading'))
+      } else if (keepaliveMs > 0 && now - heartbeatAt >= keepaliveMs) {
         heartbeatAt = now
         if (!this.write(keepalive)) this.close()
       }
@@ -208,12 +194,12 @@ export class SseStreamController implements EventStreamSink {
       },
       pull: () => this.pull(),
       cancel: () => this.close(),
-    }, { highWaterMark: 0, size: frameCost })
+    }, { highWaterMark: 0 })
     return new Response(stream, { headers })
   }
 }
 
-function* initialAfterFirst(handshake: Iterator<EventStreamFrame>, replay: readonly EventStreamFrame[]): Generator<EventStreamFrame> {
+function* initialAfterFirst(handshake: Iterator<EventStreamFrame>, replay: readonly EventStreamFrame[]): Generator<EventStreamFrame, void> {
   let current = handshake.next()
   while (!current.done) { yield current.value; current = handshake.next() }
   yield* replay
@@ -247,12 +233,9 @@ export function eventStreamResponse(
       throw new HelmxError('event_frame_too_large', 'The first SSE frame exceeds the configured frame budget', 413)
     }
     const rest = initialAfterFirst(iterator, replay)
-    const next = rest.next()
-    return stream.toResponse(() => {
-      if (first !== undefined && !stream.write(encodeSseFrame(first))) { stream.close(); return }
-      if (!next.done) stream.stage(rest, next.value)
-      goLive()
-    })
+    const initial = first === undefined ? rest.next().value : first
+    if (initial !== undefined) stream.stage(rest, initial)
+    return stream.toResponse(() => { goLive() })
   } catch (error) {
     stream.close()
     throw error

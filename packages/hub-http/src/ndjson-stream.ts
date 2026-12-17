@@ -2,81 +2,103 @@ import { DEFAULT_STREAM_STALL_MS, type SseTransportOptions } from './sse.js'
 
 const encoder = new TextEncoder()
 const overflow = encoder.encode('{"type":"error","error":{"code":"stream_backpressure","message":"Stream output exceeded the unread byte budget"}}\n')
-const frameCost = (chunk: Uint8Array): number => Math.max(128, chunk.byteLength)
+const frameCost = (bytes: number): number => Math.max(128, bytes)
 
 type NdjsonWriter = (frame: unknown) => void
-
 type NdjsonProducer = (write: NdjsonWriter, signal: AbortSignal, finish: () => void) => void | (() => void) | Promise<void>
 
-/** Push-only producers must stop at the unread-byte limit. A stalled response also releases its producer. */
+/** Close the producer and the response separately: queued output still holds its admission until drained. */
 export function ndjsonStreamResponse(request: Request, options: SseTransportOptions, produce: NdjsonProducer): Response {
   const release = options.admit?.()
-  const controller = new AbortController()
-  const signal = controller.signal
+  const producer = new AbortController()
+  const pending = new Set<Uint8Array>()
+  const stallMs = options.stallMs ?? DEFAULT_STREAM_STALL_MS
   let writer: ReadableStreamDefaultController<Uint8Array> | undefined
   let dispose: (() => void) | undefined
-  let stalled: ReturnType<typeof setInterval> | undefined
-  let writtenCost = 0
-  let consumedCost = 0
-  let lastProgressAt = Date.now()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let unreadCost = 0
+  let waiting = false
+  let ended = false
   let closed = false
-  const finish = (reason?: unknown) => {
+
+  const stopProducer = (reason?: unknown) => {
+    if (ended) return
+    ended = true
+    producer.abort(reason)
+    const cleanup = dispose
+    dispose = undefined
+    cleanup?.()
+  }
+  const close = (reason?: unknown) => {
     if (closed) return
     closed = true
-    if (stalled) clearInterval(stalled)
+    if (timer !== undefined) clearTimeout(timer)
     request.signal.removeEventListener('abort', onAbort)
-    controller.abort(reason)
-    try { dispose?.() } finally {
-      dispose = undefined
+    pending.clear()
+    try { stopProducer(reason) } finally {
       release?.()
       const output = writer
       writer = undefined
-      try { output?.close() } catch { /* The reader may have cancelled. */ }
+      try {
+        if (reason === undefined) output?.close()
+        else output?.error(reason)
+      } catch { /* The caller may already have cancelled. */ }
     }
   }
-  const onAbort = () => finish(request.signal.reason)
-  const readsStalled = () => {
-    const unreadCost = options.maxPendingBytes - (writer?.desiredSize ?? options.maxPendingBytes)
-    const consumed = writtenCost - unreadCost
-    const now = Date.now()
-    if (unreadCost === 0 || consumed > consumedCost) lastProgressAt = now
-    consumedCost = consumed
-    if (unreadCost > 0 && now - lastProgressAt >= stallMs) {
-      writer?.error(new Error('HTTP stream consumer stopped reading'))
-      finish()
-    }
+  const onAbort = () => close(request.signal.reason)
+  const finish = () => {
+    try { stopProducer() } finally { if (pending.size === 0) close() }
   }
-  const stallMs = options.stallMs ?? DEFAULT_STREAM_STALL_MS
-  const write: NdjsonWriter = (frame) => {
-    if (closed || !writer) return
-    const json = `${JSON.stringify(frame)}\n`
-    const bytes = Buffer.byteLength(json)
-    if (Math.max(128, bytes) > (writer.desiredSize ?? 0) - frameCost(overflow)) {
-      if ((writer.desiredSize ?? 0) >= frameCost(overflow)) writer.enqueue(overflow)
-      else writer.error(new Error('Stream output exceeded the unread byte budget'))
-      finish()
+  const armStall = () => {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    if (pending.size === 0) return
+    timer = setTimeout(() => close(new Error('HTTP stream consumer stopped reading')), stallMs)
+    timer.unref?.()
+  }
+  const queue = (chunk: Uint8Array) => {
+    if (waiting) {
+      waiting = false
+      writer?.enqueue(chunk)
       return
     }
-    if (writer.desiredSize === options.maxPendingBytes) lastProgressAt = Date.now()
-    writer.enqueue(encoder.encode(json))
-    writtenCost += Math.max(128, bytes)
+    pending.add(chunk)
+    unreadCost += frameCost(chunk.byteLength)
+    if (timer === undefined) armStall()
   }
+  const write: NdjsonWriter = (frame) => {
+    if (ended || closed) return
+    const json = `${JSON.stringify(frame)}\n`
+    const bytes = Buffer.byteLength(json)
+    const reserved = frameCost(overflow.byteLength)
+    if (unreadCost + frameCost(bytes) + reserved <= options.maxPendingBytes) queue(encoder.encode(json))
+    else if (unreadCost + reserved <= options.maxPendingBytes) { queue(overflow); finish() }
+    else close(new Error('Stream output exceeded the unread byte budget'))
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     start(output) {
       writer = output
-      if (request.signal.aborted) { finish(); return }
+      if (request.signal.aborted) { close(); return }
       request.signal.addEventListener('abort', onAbort, { once: true })
-      stalled = setInterval(readsStalled, stallMs)
-      stalled.unref?.()
       try {
-        const result = produce(write, signal, finish)
+        const result = produce(write, producer.signal, finish)
         if (typeof result === 'function') {
-          if (closed) result()
+          if (ended) result()
           else dispose = result
-        } else if (result !== undefined) void result.then(() => finish(), (error) => { writer?.error(error); finish(error) })
-      } catch (error) { output.error(error); finish(error) }
+        } else if (result !== undefined) void result.then(finish, close).catch(close)
+      } catch (error) { close(error) }
     },
-    cancel(reason) { finish(reason) },
-  }, { highWaterMark: options.maxPendingBytes, size: frameCost })
+    pull(output) {
+      const chunk = pending.values().next().value
+      if (!chunk) { waiting = true; return }
+      pending.delete(chunk)
+      unreadCost -= frameCost(chunk.byteLength)
+      output.enqueue(chunk)
+      if (ended && pending.size === 0) close()
+      else armStall()
+    },
+    cancel() { close() },
+  }, { highWaterMark: 0 })
   return new Response(stream, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' } })
 }

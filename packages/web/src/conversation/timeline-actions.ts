@@ -52,10 +52,11 @@ export function useTimelineEntryActions(
     }
   })
 
-  const withdrawQueuedForEdit = useStableCallback(async (subId: string, target: EditRequestTarget): Promise<void> => {
+  const withdrawQueuedForEdit = useStableCallback(async (subId: string, preview: EditRequestTarget): Promise<void> => {
     const cid = conversation.id
     try {
       const res = await conversationsApi.withdraw(cid, subId)
+      const target = res.input ?? preview
       const isActive = mountedRef.current && activeConversationIdRef.current === cid
       const attachments = attachmentsOfEditTarget(target)
       const references = target.references !== undefined && target.references.length > 0 ? [...target.references] : undefined

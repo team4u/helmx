@@ -24,7 +24,7 @@ export interface EventStreamFrame {
  */
 export interface EventStreamSink {
   send(frame: EventStreamFrame): boolean
-  close(): void
+  close(error?: unknown): void
 }
 
 /** Short-disconnect resume credentials (`?afterSeq` + `?bootId`); the transport validates their shape, the hub decides eligibility. */
