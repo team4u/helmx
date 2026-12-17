@@ -135,7 +135,8 @@ export function buildXtermTheme(mode: 'light' | 'dark', atlasBucket?: string | n
 }
 
 export function resolveTerminalFontFamily(): string {
-  const fb = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Cascadia Mono", monospace'
+  // 无 DOM 时才用的兜底，须与 @helmx/ui tokens.css 的 --font-mono 保持一致（含中文字体，避免落到新宋体）
+  const fb = 'ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Cascadia Mono", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace'
   if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.getComputedStyle !== 'function') return fb
   return window.getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || fb
 }

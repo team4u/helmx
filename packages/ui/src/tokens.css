@@ -287,7 +287,10 @@
   /* 西文优先 + 平台原生 hinting 字体优先：避免 Windows 被无 ClearType hinting 的 Noto Sans SC 抢占，
      且在 macOS/Windows 命中后再落到 system-ui 供 Android/Linux 遵循系统字体配置 */
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, "Noto Sans SC", "Noto Sans CJK SC", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Cascadia Mono", monospace;
+  /* 等宽栈里的中文必须显式落到平台黑体：若漏到通用 monospace，中文 Windows 会命中默认的「新宋体」(NSimSun)，
+     细横画在 11px 等小字号下只能轮廓渲染，发虚难读，且随机器的浏览器默认等宽字体 / ClearType / 缩放而时好时坏；
+     汉字字形本身即 1em 全宽，不破坏等宽对齐 */
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Cascadia Mono", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
   --font: var(--font-sans);
   --code: var(--font-mono);
 
