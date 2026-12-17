@@ -234,13 +234,14 @@ describe('mobile-bottom-nav', () => {
     })
     const host = harness.getHost()!
     const newTrigger = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
-    const menuSelector = '.mobile-bottom-nav-menu'
+    const menuSelector = '.mobile-bottom-nav-create-menu'
     const draft = 'Unsent conversation draft'
     await typeComposerText(await waitForComposerEditor(host), draft)
     await act(async () => newTrigger().focus())
     await actKey(newTrigger(), 'Enter')
     await waitForCondition(() => host.querySelector(menuSelector) !== null)
     const menu = host.querySelector<HTMLElement>(menuSelector)!
+    assert.equal(menu.dataset.columns, '2')
     assert.deepEqual([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent), ['New conversation', 'New note'])
     assert.equal(window.location.hash, '#/c/1')
     await actKey(menu, 'Escape')
@@ -260,9 +261,24 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => document.activeElement === standby && host.querySelector(menuSelector) === null)
 
     await openNavMenu(newTrigger(), host)
+    let seq = 2
+    for (const [count, columns] of [[3, '3'], [4, '2'], [5, '3'], [9, '3'], [10, '3']] as const) {
+      const commands = Array.from({ length: count - 1 }, (_, index) => ({
+        pluginId: 'notes', surface: 'commandPalette',
+        spec: { id: `create-${index}`, title: `Create ${index}`, create: true, target: `screen:notes/index?create=${index}` },
+      }))
+      const event = { type: 'plugin.changed', plugin: notes, ui: [...screenNavPair('notes', 'index', 'notes', { en: 'Notes', 'zh-CN': '笔记' }), ...commands] }
+      await act(async () => {
+        harness.getSendEvent()!(encoder.encode(`event: plugin.changed\ndata: ${JSON.stringify({ seq: seq++, event })}\n\n`))
+      })
+      const items = () => host.querySelectorAll(`${menuSelector} [role="menuitem"]`)
+      await waitForCondition(() => items().length === count)
+      assert.equal(host.querySelector<HTMLElement>(menuSelector)?.dataset.columns, columns)
+      assert.equal(items()[0]?.textContent, 'New conversation')
+    }
     await act(async () => {
       const event = { type: 'plugin.changed', plugin: { ...notes, enabled: false, status: 'disabled' }, ui: [] }
-      harness.getSendEvent()!(encoder.encode(`event: plugin.changed\ndata: ${JSON.stringify({ seq: 2, event })}\n\n`))
+      harness.getSendEvent()!(encoder.encode(`event: plugin.changed\ndata: ${JSON.stringify({ seq, event })}\n\n`))
     })
     await waitForCondition(() => host.querySelector(menuSelector) === null && !newTrigger().hasAttribute('aria-haspopup'))
     await actClick(host.querySelector<HTMLElement>('[data-testid="mobile-nav-chats"]')!)

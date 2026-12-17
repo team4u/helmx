@@ -10,6 +10,7 @@ import {
   HelmxIcon,
   STATUS_LIGHT_PRIORITY,
   StatusLight,
+  useArrowItemNavigation,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
@@ -76,7 +77,10 @@ export function MobileBottomNav({
 
   const [menu, setMenu] = useState<'new' | 'apps' | 'settings' | 'preferences' | null>(null)
   const createEntries = useMemo(() => buildMobileCreateEntries(groupedUi, locale), [groupedUi, locale])
-  const hasCreateMenu = createEntries.length > 0
+  const createActionCount = 1 + createEntries.length
+  const hasCreateMenu = createActionCount > 1
+  const createMenuColumns = createActionCount === 2 || createActionCount === 4 ? 2 : 3
+  const createMenuNav = useArrowItemNavigation({ itemSelector: '[role="menuitem"]', orientation: 'grid' })
   const createSelected = useRef(false)
   const settingsRef = useRef<HTMLButtonElement>(null)
   const pendingAction = useRef<'preferences' | 'shortcuts' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
@@ -170,7 +174,9 @@ export function MobileBottomNav({
           <DropdownMenuTrigger asChild>{newButton}</DropdownMenuTrigger>
           <DropdownMenuPortal container={portalContainer ?? undefined}>
             <DropdownMenuContent
-              className="pane-more-popover mobile-bottom-nav-menu"
+              className="pane-more-popover mobile-bottom-nav-menu mobile-bottom-nav-create-menu"
+              data-columns={createMenuColumns}
+              onKeyDown={createMenuNav.onKeyDown}
               side="top"
               align="center"
               sideOffset={8}
@@ -181,12 +187,12 @@ export function MobileBottomNav({
                 if (createSelected.current && document.activeElement !== document.body) event.preventDefault()
               }}
             >
-              <DropdownMenuItem icon="message-square" onSelect={() => {
+              <DropdownMenuItem icon={<HelmxIcon name="message-square" size={24} />} onSelect={() => {
                 createSelected.current = true
                 handleNewClick()
               }}>{t('modals.palette.cmd.newConversation')}</DropdownMenuItem>
               {createEntries.map(({ key, label, icon, target }) => (
-                <DropdownMenuItem key={key} icon={icon} onSelect={() => {
+                <DropdownMenuItem key={key} icon={<HelmxIcon name={icon} size={24} />} onSelect={() => {
                   createSelected.current = true
                   openTarget(target)
                 }}>{label}</DropdownMenuItem>
