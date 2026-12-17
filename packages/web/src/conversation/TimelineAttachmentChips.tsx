@@ -1,6 +1,7 @@
 /** Attachment image thumbnail and non-image chip rendering for timeline rows. */
+import { useState } from 'react'
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
-import { HelmxIcon } from '@helmx/ui'
+import { Button, HelmxIcon, LoadingState } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi } from '../lib/api.js'
 import { formatBytes } from '../lib/format.js'
@@ -9,15 +10,27 @@ import { LazyMount } from '../ui/LazyMount.js'
 import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 
 function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentRef; conversationId: number }) {
-  const { url, error: failed } = useKeepAliveBlobUrl(att.id, (signal) => artifactsApi.fetchBlob(att.id, true, signal))
+  const [attempt, setAttempt] = useState(0)
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
-  if (failed !== null || url === null) {
+  const { url, loading, error } = useKeepAliveBlobUrl(`${att.id}:${attempt}`, async (signal) => {
+    const blob = await artifactsApi.fetchBlob(att.id, true, signal)
+    if (blob.size === 0) throw new Error(t('conv.attachment.imageEmpty'))
+    return blob
+  })
+  if (loading) return <LoadingState label={att.name} className="timeline-attachment-image-status" />
+  if (error !== null || url === null || url === failedUrl) {
+    const label = error === null ? t('conv.attachment.imageUnavailable') : t('conv.attachment.imageFailed', { reason: error })
     return (
-      <span className="attachment-chip" title={failed !== null ? t('conv.attachment.imageFailed', { reason: failed }) : att.name}>
-        <HelmxIcon name={failed !== null ? 'alert-triangle' : 'loader'} size={11} />
-        <span className="attachment-chip-name">{att.name}</span>
-      </span>
+      <div className="timeline-attachment-image-status">
+        <span className="timeline-attachment-image-error" role="status" title={label}>
+          <HelmxIcon name="alert-triangle" size={12} /> {t('conv.attachment.imageUnavailable')}
+        </span>
+        <Button size="xs" variant="inline" onClick={() => setAttempt((current) => current + 1)}>
+          {t('common.retry')}
+        </Button>
+      </div>
     )
   }
   return (
@@ -27,7 +40,7 @@ function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentR
       title={t('conv.attachment.clickToEnlarge', { name: att.name })}
       onClick={() => openArtifactPreview({ artifactId: att.id, conversationId })}
     >
-      <img src={url} alt={att.name} loading="lazy" />
+      <img src={url} alt={att.name} onError={() => setFailedUrl(url)} />
     </button>
   )
 }
@@ -36,22 +49,18 @@ export function AttachmentChips({ attachments, conversationId }: { attachments: 
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
   return (
-    <span className="msg-attachments-wrap">
+    <div className="msg-attachments-wrap">
       {attachments.map((att) =>
         att.mimeType.startsWith('image/') ? (
-          <LazyMount
-            key={att.id}
-            inline
-            scrollRootSelector=".timeline-scroll"
-            fallback={
-              <span className="attachment-chip" title={att.name}>
-                <HelmxIcon name="file-text" size={11} />
-                <span className="attachment-chip-name">{att.name}</span>
-              </span>
-            }
-          >
-            <AttachmentImage att={att} conversationId={conversationId} />
-          </LazyMount>
+          <div className="timeline-attachment-image" key={att.id}>
+            <LazyMount
+              inline
+              scrollRootSelector=".timeline-scroll"
+              fallback={<HelmxIcon name="image" size={16} aria-label={att.name} />}
+            >
+              <AttachmentImage att={att} conversationId={conversationId} />
+            </LazyMount>
+          </div>
         ) : (
           <button
             key={att.id}
@@ -66,6 +75,6 @@ export function AttachmentChips({ attachments, conversationId }: { attachments: 
           </button>
         ),
       )}
-    </span>
+    </div>
   )
 }

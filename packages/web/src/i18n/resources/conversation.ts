@@ -9,6 +9,8 @@ export const conversationMessages = defineMessages({
   'conv.context.resetDone': ['Context reset', '上下文已重置'],
 
   'conv.attachment.imageFailed': ['Image failed to load: {reason}', '图片加载失败：{reason}'],
+  'conv.attachment.imageUnavailable': ['Image unavailable', '图片无法显示'],
+  'conv.attachment.imageEmpty': ['The image file is empty', '图片文件为空'],
   'conv.attachment.clickToEnlarge': ['Click to enlarge: {name}', '点击放大：{name}'],
   'conv.attachment.previewName': ['Preview {name}', '预览 {name}'],
   'conv.attachment.clickToPreview': ['Click to preview: {label}', '点击预览：{label}'],
@@ -42,6 +44,7 @@ export const conversationMessages = defineMessages({
   'conv.human.sentAt': ['Sent at {time}', '发送于 {time}'],
   'conv.human.editingBadge': ['Editing…', '正在编辑…'],
   'conv.human.expandLongMessage': ['Show full message', '展开完整消息'],
+  'conv.human.loadFullMessageFailed': ['Could not load the full message', '无法加载完整消息'],
   'conv.human.viewSkill': ['View skill: /skill:{skillId}', '查看技能：/skill:{skillId}'],
   'conv.divider.handoffSummary': ['Handoff summary', '交接摘要'],
   'conv.divider.compactionSummary': ['Compaction summary', '精简摘要'],

@@ -228,6 +228,30 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.equal(tracker.summaryOf(id).lastEntryId, Number(ids.at(-1)))
   })
 
+  it('publishes and loads attachment-only inputs by reference while preserving the model image', async (t) => {
+    const kernel = await openTestRuntime(t)
+    const bytes = Buffer.alloc(415_890, 0xa1)
+    bytes.set([0xff, 0xd8, 0xff])
+    const { id, name, mimeType, size } = await kernel.artifacts.writeUploaded(1, { name: 'shot.jpg', bytes })
+    const committed = deferred<ConversationEntry>()
+    t.onTestFinished(kernel.events.subscribe(({ event }) => {
+      if (event.type === 'conversation.entry' && 'entry' in event && event.entry.kind === 'helmx.input') committed.resolve(event.entry)
+    }))
+    kernel.__faux.setResponses([fauxAssistantMessage('received')])
+    await kernel.conversations.submitInput(1, '', { attachments: [id] })
+    await kernel.conversations.waitForIdle(1)
+
+    const live = await committed.promise
+    const history = (await kernel.conversations.getConversationDetail(1)).entries.find(entry => entry.id === live.id)
+    assert.deepEqual(live, history)
+    const liveModel = (live.model?.[0] as { content: Array<Record<string, unknown>> }).content
+    assert.deepEqual(liveModel.map(block => block['type']), ['text'])
+    assert.deepEqual((live.data as { attachments: unknown }).attachments, [{ id, name, mimeType, size }])
+    const original = await kernel.conversations.getConversationEntry(1, Number(live.id))
+    const content = (original.model?.[0] as { content: Array<Record<string, unknown>> }).content
+    assert.deepEqual(content.find(block => block['type'] === 'image'), { type: 'image', mimeType, data: bytes.toString('base64') })
+  })
+
   it('loads an evicted assistant entry without advancing the settlement watermark to the next turn', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-timeline-large-' })
     const reachedAfterRun = deferred<void>()

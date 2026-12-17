@@ -8,8 +8,10 @@ import { test } from 'vitest'
 import type { ConversationEntry } from '@helmx/protocol'
 import {
   ARTIFACT_SPILL_PREVIEW_EXEMPT_MAX_CHARS,
+  MAX_PUBLIC_ENTRY_BYTES,
   projectCompactDetailEntry,
   projectDetailEntry,
+  projectPublicEntry,
   stripEntrySignatures,
   TOOL_RESULT_HEAD_CHARS,
   TOOL_RESULT_TAIL_CHARS,
@@ -146,6 +148,40 @@ test('projectCompactDetailEntry strips thinking/details/long bodies while keepin
   assert.deepEqual(toolRes, tSnap)
   assert.ok(!('details' in tMsg) && tMsg['durationMs'] === 812 && tMsg['timestamp'] === 1700000002000 && tMsg['toolName'] === 'bash' && tMsg['truncated'] === true)
   assert.ok(textOf(tMsg).includes(marker) && textOf(tMsg).length < 500)
+})
+
+test('public input keeps attachment and context references within the timeline budget', () => {
+  const attachments = [{ id: 'art-1', name: 'shot.jpg', mimeType: 'image/jpeg', size: 415_890 }]
+  const references = [{ provider: 'builtin:mentions', id: 'path:a.ts', target: 'path:a.ts', label: 'a.ts' }]
+  const data = { id: 'in-1', text: '', origin: 'human', attachments, references }
+  const entry: ConversationEntry = {
+    id: '11', kind: 'helmx.input', data,
+    model: [{ role: 'user', content: [{ type: 'text', text: '[Attached Files]' }, { type: 'image', mimeType: 'image/jpeg', data: 'A'.repeat(554_520) }] }],
+  }
+  for (const view of ['full', 'compact'] as const) {
+    assert.deepEqual(projectPublicEntry(entry, view), {
+      id: '11', kind: 'helmx.input', data,
+      model: [{ role: 'user', content: [{ type: 'text', text: '[Attached Files]' }] }],
+    })
+  }
+  assert.equal((entry.model![0] as { content: Array<{ data: string }> }).content[1]!.data.length, 554_520)
+
+  const text = '字'.repeat(MAX_PUBLIC_ENTRY_BYTES)
+  const long = projectPublicEntry({ ...entry, data: { ...data, text, meta: { long: text } } })!
+  assert.ok(Buffer.byteLength(JSON.stringify(long)) <= MAX_PUBLIC_ENTRY_BYTES)
+  const preview = long.data as Record<string, unknown>
+  assert.equal(preview['truncated'], true)
+  assert.equal(preview['text'], `${text.slice(0, 400)}…`)
+  assert.deepEqual(preview['attachments'], attachments)
+  assert.deepEqual(preview['references'], references)
+
+  const tooMany = Array.from({ length: 300 }, (_, i) => ({ ...attachments[0]!, id: `art-${i}`, name: '图'.repeat(75) }))
+  const overflow = projectPublicEntry({ ...entry, data: { ...data, attachments: tooMany } })!
+  assert.ok(Buffer.byteLength(JSON.stringify(overflow)) <= MAX_PUBLIC_ENTRY_BYTES)
+  const overflowData = overflow.data as Record<string, unknown>
+  assert.equal(overflowData['truncated'], true)
+  assert.equal(overflowData['attachments'], undefined)
+  assert.deepEqual(overflowData['references'], references)
 })
 
 test('pageVisibleEntries hides pi.system inside paging loop so limit counts visible entries', async () => {

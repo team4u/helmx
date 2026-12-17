@@ -171,10 +171,53 @@ export function projectCompactDetailEntry(entry: ConversationEntry): Conversatio
 
 export const MAX_PUBLIC_ENTRY_BYTES = 64 * 1024
 
+const entryBytes = (entry: ConversationEntry): number => Buffer.byteLength(JSON.stringify(entry))
+
+function stripUserImages(message: unknown): unknown {
+  if (!isObj(message) || message['role'] !== 'user' || !Array.isArray(message['content']) || !message['content'].some(isImageBlock)) return message
+  return { ...message, content: message['content'].filter(block => !isImageBlock(block)) }
+}
+
+function projectPublicInput(entry: ConversationEntry, view: 'full' | 'compact'): ConversationEntry {
+  // Attachments are already addressable by artifact ID in the input record.
+  const visible = mapModel(entry, stripUserImages)
+  const projected = (view === 'compact' ? projectCompactDetailEntry(visible) : projectDetailEntry(visible))!
+  const totalBytes = entryBytes(projected)
+  if (totalBytes <= MAX_PUBLIC_ENTRY_BYTES) return projected
+
+  const { model: _model, ...input } = projected
+  if (entryBytes(input) <= MAX_PUBLIC_ENTRY_BYTES) return input
+  const { data, ...identity } = view === 'compact' ? input : projectCompactDetailEntry(input)!
+  const source = isObj(data) ? data : {}
+  const truncation = { truncated: true, totalBytes }
+  const compactPreview = { ...identity, data: { ...source, ...truncation } }
+  if (entryBytes(compactPreview) <= MAX_PUBLIC_ENTRY_BYTES) return compactPreview
+
+  // Metadata may be large as well. Keep references within the wire budget in display order.
+  const { id, text, origin, createdAt, whenBusy } = source
+  const fields: Record<string, unknown> = {
+    id: typeof id === 'string' && id.length <= 128 ? id : undefined,
+    text: typeof text === 'string' ? text : '',
+    origin: origin === 'agent' || origin === 'trigger' ? origin : 'human',
+    createdAt: typeof createdAt === 'number' ? createdAt : undefined,
+    whenBusy: whenBusy === 'steer' || whenBusy === 'followUp' || whenBusy === 'reject' ? whenBusy : undefined,
+    ...truncation,
+  }
+  const preview = { ...identity, data: fields }
+  for (const key of ['attachments', 'references', 'channel']) {
+    if (source[key] === undefined) continue
+    fields[key] = source[key]
+    if (entryBytes(preview) > MAX_PUBLIC_ENTRY_BYTES) delete fields[key]
+  }
+  return preview
+}
+
 export function projectPublicEntry(entry: ConversationEntry, view: 'full' | 'compact' = 'full'): ConversationEntry | undefined {
+  if (entry.kind === 'helmx.input' && isObj(entry.data) && typeof entry.data['text'] === 'string') return projectPublicInput(entry, view)
+
   const projected = view === 'compact' ? projectCompactDetailEntry(entry) : projectDetailEntry(entry)
   if (projected === undefined) return undefined
-  const totalBytes = Buffer.byteLength(JSON.stringify(projected))
+  const totalBytes = entryBytes(projected)
   if (totalBytes <= MAX_PUBLIC_ENTRY_BYTES) return projected
 
   const compact = view === 'compact' ? projected : projectCompactDetailEntry(entry)!
@@ -183,21 +226,9 @@ export function projectPublicEntry(entry: ConversationEntry, view: 'full' | 'com
   const paginationFields = entry.kind === 'helmx.rewind'
     ? { fromEntryId: source['fromEntryId'], throughEntryId: source['throughEntryId'] }
     : {}
-  const previewData = entry.kind === 'helmx.input'
-    ? { id: source['id'], text: source['text'], origin: source['origin'], createdAt: source['createdAt'], whenBusy: source['whenBusy'] }
-    : paginationFields
   const { id, kind, taskId, createdAt, model } = compact
   const identity = { id, kind, ...(taskId !== undefined ? { taskId } : {}), ...(createdAt !== undefined ? { createdAt } : {}) }
-  const preview = { ...identity, ...(model !== undefined ? { model } : {}), data: { ...previewData, ...truncation } }
-  if (Buffer.byteLength(JSON.stringify(preview)) <= MAX_PUBLIC_ENTRY_BYTES) return preview
-  if (entry.kind === 'helmx.input') {
-    // Preserve the edit target even when expanded model content accounts for the overflow.
-    const input = {
-      id: typeof source['id'] === 'string' && source['id'].length <= 128 ? source['id'] : undefined,
-      text: typeof source['text'] === 'string' ? source['text'] : '', origin: source['origin'],
-      createdAt: source['createdAt'], whenBusy: source['whenBusy'], ...truncation,
-    }
-    return { ...identity, data: input }
-  }
-  return { ...identity, data: { ...paginationFields, ...truncation } }
+  const data = { ...paginationFields, ...truncation }
+  const preview = { ...identity, ...(model !== undefined ? { model } : {}), data }
+  return entryBytes(preview) <= MAX_PUBLIC_ENTRY_BYTES ? preview : { ...identity, data }
 }

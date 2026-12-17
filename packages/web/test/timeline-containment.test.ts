@@ -14,7 +14,7 @@ import type { OutlineAnchor } from '../src/conversation/outline-model.js'
 import { LazyMount } from '../src/ui/LazyMount.js'
 import { buildTimelineItems, type AssistantTurn, type DividerItem, type HumanInputItem, type PluginCardItem, type ToolTrace } from '../src/conversation/timeline-model.js'
 import { ConversationTimeline, type OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
-import { flushMacrotask, makeRect, mountDomRoot, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, flushMacrotask, makeRect, mountDomRoot, waitForCondition, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -106,7 +106,7 @@ describe('timeline-containment', () => {
       estimateContainmentBucket(turn('6', '短')), estimateContainmentBucket(turn('7', 'x'.repeat(6000))),
       estimateContainmentBucket(turn('8', '', [{ kind: 'tool', key: 't1', tool: tool('t1') }, { kind: 'step-group', key: 'g', stepCount: 1, steps: [{ kind: 'tool', tool: tool('t2') }] }])),
       estimateContainmentBucket(card),
-    ], ['xs', 'sm', 'sm', 'md', 'lg', 'sm', 'sm', 'lg', 'sm', 'md'])
+    ], ['xs', 'sm', 'sm', 'md', 'lg', 'md', 'sm', 'lg', 'sm', 'md'])
 
     assert.deepEqual((['xs', 'sm', 'md', 'lg'] as const).map(containmentClassName), ['tl-cv-xs', 'tl-cv-sm', 'tl-cv-md', 'tl-cv-lg'])
     assert.equal(resolveContainmentClass(turn('1', '正'), { releasedEntryIds: noRelease }, false), '')
@@ -232,6 +232,29 @@ describe('timeline-containment', () => {
     })
   })
 
+  test('loads the complete input and its omitted attachments only when expanded', async () => {
+    const preview = { id: 'in-1', text: '预览…', origin: 'human', truncated: true }
+    const entry = makeUserEntry(preview.text, { id: '1', data: preview })
+    const text = '完整消息正文'
+    const { truncated: _truncated, ...data } = preview
+    const fullEntry = makeUserEntry(text, { id: '1', data: {
+      ...data, text, attachments: [{ id: 'art-1', name: 'details.txt', mimeType: 'text/plain', size: 120 }],
+    } })
+    const fetched: string[] = []
+    await withFetchStub(async (input) => {
+      fetched.push(String(input))
+      return Response.json(fullEntry)
+    }, async () => {
+      const { host } = await renderTimeline({ entries: [entry] })
+      assert.equal(fetched.length, 0)
+      const expand = [...host.querySelectorAll('.msg-human-pill button')].find(button => button.textContent === 'Show full message')
+      await actClick(expand)
+      await waitForCondition(() => host.querySelector('.msg-human-pill')?.textContent === text)
+      assert.equal(host.querySelector('.msg-attachments-wrap .attachment-chip-name')?.textContent, 'details.txt')
+      assert.deepEqual(fetched.map(url => new URL(url, 'http://localhost').pathname), ['/api/conversations/10/entries/1'])
+    })
+  })
+
   test('LazyMount 与时间线远视口内联媒体/附件图/代码块延迟加载', async () => {
     await withFakeIO(undefined, async () => {
       const ssr = renderToString(e(LazyMount, { fallback: e('span', { className: 'lazy-ph' }, 'w'), children: e('span', { className: 'lazy-real' }, 'm') }))
@@ -258,7 +281,13 @@ describe('timeline-containment', () => {
       })
 
       const fetched: string[] = []
-      await withFetchStub(async (input) => { fetched.push(String(input)); return new Response(new Blob(['img'], { type: 'image/png' }), { status: 200, headers: { 'content-type': 'image/png' } }) }, async () => {
+      await withFetchStub(async (input) => {
+        const url = String(input)
+        const firstAttachmentRequest = url.includes('att-img-1') && !fetched.includes(url)
+        fetched.push(url)
+        if (firstAttachmentRequest) return new Response('Temporarily unavailable', { status: 503 })
+        return new Response(new Blob(['img'], { type: 'image/png' }), { headers: { 'content-type': 'image/png' } })
+      }, async () => {
         const { host } = await renderTimeline({
           entries: [
             makeUserEntry('看图', { id: '1', createdAt: 1000, data: { id: 'in-1', text: '看图', origin: 'human', attachments: [{ id: 'att-img-1', name: 'shot.png', mimeType: 'image/png', size: 120 }] } }),
@@ -267,8 +296,13 @@ describe('timeline-containment', () => {
         })
         assert.ok(fetched.length === 0 && !host.querySelector('.attachment-image-thumb') && host.querySelector('.lazy-mount') && host.querySelector('.lazy-mount-inline'))
         for (const io of FakeIO.instances) { const list = [...io.targets].map((target) => ({ target, isIntersecting: true })); if (list.length > 0) await act(async () => io.deliver(list)) }
-        await flushMacrotask(20)
+        await waitForCondition(() => host.querySelector('.timeline-attachment-image button') !== null)
         assert.ok(fetched.some((u) => u.includes('att-img-1')) && fetched.some((u) => u.includes('art-inline-1')) && host.querySelector('.code-block-wrap') && !(host.querySelector('.msg-ai-body')?.innerHTML ?? '').includes('lazy-mount'))
+        const retry = host.querySelector('.timeline-attachment-image button')!
+        assert.equal(retry.textContent, 'Retry')
+        await actClick(retry)
+        await waitForCondition(() => host.querySelector('.timeline-attachment-image img[alt="shot.png"]') !== null)
+        assert.equal(fetched.filter((url) => url.includes('att-img-1')).length, 2)
       })
     })
   })

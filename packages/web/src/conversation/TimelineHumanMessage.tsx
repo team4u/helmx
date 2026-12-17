@@ -1,8 +1,10 @@
 /** Human / queued / external-origin input pill row for ConversationTimeline. */
 import { memo, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { parseLeadingSkillInvocations, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
-import { CopyButton, DropdownMenuItem, DropdownMenuLabel, HelmxIcon, IconButton, useContextMenuTrigger } from '@helmx/ui'
+import { Button, CopyButton, DropdownMenuItem, DropdownMenuLabel, HelmxIcon, IconButton, useContextMenuTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { conversationsApi } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import { useOptionalGroupedUi, useOptionalPlugins, useOptionalSkills, usePluginCatalogReady, useStoreActions } from '../lib/store-context.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
@@ -14,7 +16,7 @@ import { MarkdownView } from './MarkdownView.js'
 import { useOpenWorkspaceFile } from './preview-modal/workspace-file-opener.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineAuxRows.js'
-import { queuedAgentTextCollapse, shouldClampSettledHumanText, type EditRequestTarget, type HumanInputItem } from './timeline-model.js'
+import { parseHelmxInputData, queuedAgentTextCollapse, shouldClampSettledHumanText, type EditRequestTarget, type HumanInputItem } from './timeline-model.js'
 
 const queuedSubmissionId = (entryId: string): string => (entryId.startsWith('queued:') ? entryId.slice('queued:'.length) : entryId)
 
@@ -45,7 +47,7 @@ export interface TimelineHumanMessageProps {
 }
 
 export const TimelineHumanMessage = memo(function TimelineHumanMessage({
-  item,
+  item: preview,
   conversation,
   isEditing = false,
   isHighlighted = false,
@@ -65,7 +67,12 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const forkingRef = useRef(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
+  const [loadingFullMessage, setLoadingFullMessage] = useState(false)
+  const [fullMessage, setFullMessage] = useState<{ entryId: string; data: NonNullable<ReturnType<typeof parseHelmxInputData>> }>()
   const copyWithNotice = useMessageCopyNotice()
+  const item = preview.truncated && fullMessage?.entryId === preview.entryId
+    ? { ...preview, ...fullMessage.data, truncated: false }
+    : preview
 
   const channelMeta = item.origin === 'human' ? item.channel : undefined
   const channelPlugin = channelMeta ? plugins?.find((p) => p.id === channelMeta.pluginId) : undefined
@@ -83,7 +90,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const hasBodyText = displayBodyText.trim() !== ''
   const hasText = item.text.trim() !== ''
   const hasAttachments = Boolean(item.attachments?.length)
-  const showPill = hasText || references.length > 0 || !hasAttachments
+  const showPill = hasText || references.length > 0 || !hasAttachments || item.truncated === true
 
   const [longOpen, setLongOpen] = useState(false)
   const queuedCollapse = item.queuedMode !== undefined && item.origin !== 'human' ? queuedAgentTextCollapse(item.text) : undefined
@@ -93,6 +100,21 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const clampBodyId = useId()
   useEffect(() => { if (isHighlighted || isEditing) setClampExpanded(true) }, [isHighlighted, isEditing])
   const isClamped = canClampSettled && !clampExpanded && !isHighlighted && !isEditing
+
+  const loadFullMessage = async () => {
+    setLoadingFullMessage(true)
+    try {
+      const entry = await conversationsApi.getEntry(conversation.id, item.entryId)
+      const data = entry.id === item.entryId && entry.kind === 'helmx.input' ? parseHelmxInputData(entry.data) : undefined
+      if (data === undefined) throw new Error(`Invalid input entry #${item.entryId}`)
+      setFullMessage({ entryId: item.entryId, data })
+      setClampExpanded(true)
+    } catch (error) {
+      pushNotice({ type: 'notification', level: 'error', title: t('conv.human.loadFullMessageFailed'), body: errorText(error) })
+    } finally {
+      setLoadingFullMessage(false)
+    }
+  }
 
   const isQueued = item.queuedMode !== undefined
   const canEdit = item.origin === 'human' || isQueued
@@ -208,7 +230,11 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
             </div>
           ) : null}
           {bodyContent}
-          {queuedCollapse?.collapsed ? (
+          {item.truncated ? (
+            <Button size="xs" variant="inline" pending={loadingFullMessage} onClick={() => void loadFullMessage()}>
+              {t('conv.human.expandLongMessage')}
+            </Button>
+          ) : queuedCollapse?.collapsed ? (
             <button type="button" className="msg-human-collapse-btn" aria-expanded={longOpen} aria-controls={collapseBodyId} onClick={() => setLongOpen((c) => !c)}>
               <HelmxIcon name={longOpen ? 'chevron-up' : 'chevron-down'} size={11} />
               <span>{longOpen ? t('common.collapse') : t('conv.human.expandFullText', { count: item.text.length })}</span>
