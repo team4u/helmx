@@ -2090,11 +2090,9 @@ test('board_post reserves sampling capacity before worktree inspection across gr
   await runtime.stopAndClear()
 })
 
-
 test('a committed close stays readable when the catalog write fails and is repaired on list', async (t) => {
   const dir = useTempDir(t, 'helmx-swarm-catalog-repair-')
   const { runtime } = makeMockCollabRuntime(dir)
-  t.onTestFinished(() => runtime.stopAndClear())
   const group = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Close with catalog failure' })
   const catalog = new DatabaseSync(join(dir, 'group-catalog.sqlite'))
   try {
@@ -2109,4 +2107,15 @@ test('a committed close stays readable when the catalog write fails and is repai
   } finally {
     catalog.close()
   }
+})
+
+test('test harness: a runtime from makeMockCollabRuntime is stopped before its temp dir is removed', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-harness-lifecycle-')
+  let stopped = false
+  // `onTestFinished` 逆序执行：本断言晚于夹具的 stopAndClear、早于 useTempDir 的目录移除。
+  t.onTestFinished(() => assert.equal(stopped, true))
+  const { runtime } = makeMockCollabRuntime(dir)
+  await runtime.createGroup({ coordinatorConversationId: 1, title: 'Lifecycle' })
+  const stop = runtime.stopAndClear.bind(runtime)
+  runtime.stopAndClear = async () => { stopped = true; await stop() }
 })

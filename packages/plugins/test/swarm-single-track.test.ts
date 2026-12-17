@@ -23,13 +23,12 @@ import { createBoardHandlers } from '../src/swarm/actions-board.js'
 import { activeSwarmGroupWorkerSection, formatWorkerWakeupEnvelope } from '../src/swarm/board-router.js'
 import { evaluateSilentExit } from '../src/swarm/board-stall.js'
 import { BOARD_STATE_DOC_NAME, COORDINATOR_TAG, WORKER_TAG, resolveSwarmConfig, type SwarmCoordinator } from '../src/swarm/contracts.js'
-import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
 import { parseBoardView } from '../src/swarm/client/board-model.ts'
 import { buildSwarmPanelModel } from '../src/swarm/client/model-panel.ts'
 import { buildSwarmTraySummary } from '../src/swarm/client/model-tray.ts'
 import { resolveSwarmToolClickTarget, resolveSwarmToolFacts } from '../src/swarm/client/model-tool-view.ts'
 import {
-  makeFakeSwarmCtx, makeGroup, makeMember, makeSwarmClientCtx, makeSwarmClientHostPort,
+  createTestCollabRuntime, makeFakeSwarmCtx, makeGroup, makeMember, makeSwarmClientCtx, makeSwarmClientHostPort,
   mountSwarmPluginDefinition, setupSwarmClientRuntime,
 } from './helpers/swarm-unit-harness.js'
 
@@ -139,7 +138,7 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
   })
   const fakeCtx = Object.assign(rawCtx, { getConfig: () => ({}) }) as unknown as HelmxPluginContext
   let coordRef!: SwarmCoordinator
-  const groups = createCollabGroupRuntime(fakeCtx, () => coordRef)
+  const groups = createTestCollabRuntime(fakeCtx, () => coordRef)
   coordRef = {
     isActive: () => true, isShutdown: () => false, getConfig: () => resolveSwarmConfig({}),
     getDocs: () => ({

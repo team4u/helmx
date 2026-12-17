@@ -5,15 +5,30 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { getCurrentTest } from 'vitest/suite'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext, type PluginClientContext as PluginClientContextType } from '@helmx/protocol'
 import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
 import { createCollabGroupRuntime } from '../../src/swarm/group-store.js'
+import type { CollabGroupRuntime, SwarmCoordinator } from '../../src/swarm/contracts.js'
 import { createWakeDispatcher } from '../../src/swarm/wake-dispatcher.js'
 import { createMemberHealing } from '../../src/swarm/member-healing.js'
 import {
   SWARM_PLUGIN_ID, SWARM_SKILL_ID, createSwarmPlugin, resolveSwarmConfig,
   type BoardPost, type CollabGroupRecord, type GroupMemberState,
 } from '../../src/swarm.js'
+
+/**
+ * 协作组运行时持有 `board-index.sqlite` / `group-catalog.sqlite` 句柄，Windows 不删打开中的文件：
+ * 忘记 `stopAndClear()` 的运行时会让 `useTempDir` 清理在重试 ≈11s 后以 EPERM 失败（POSIX 无感）。
+ * 因此测试用运行时一律绑定到当前用例，在临时目录移除之前关闭（`onTestFinished` 逆序执行，晚于 `useTempDir` 注册）。
+ */
+export function createTestCollabRuntime(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
+  const runtime = createCollabGroupRuntime(ctx, getCoordinator)
+  const current = getCurrentTest()
+  if (!current) throw new Error('createTestCollabRuntime 必须在运行中的用例内调用，以便把 SQLite 句柄绑定到用例生命周期')
+  current.context.onTestFinished(() => runtime.stopAndClear())
+  return runtime
+}
 
 export const assertThrowsCode = (fn: () => unknown, code: string, status?: number): void =>
   assert.throws(fn, (err: unknown) => err instanceof HelmxError && err.code === code && (status === undefined || err.status === status))
@@ -272,7 +287,7 @@ export function makeMockCollabRuntime(
     readConversationOrUndefined: reader, readMemberRuntime: (member: GroupMemberState) => reader(member.conversationId),
   } as never
   const fakeCtx = rawCtx as unknown as HelmxPluginContext
-  return { runtime: createCollabGroupRuntime(fakeCtx, () => fakeCoordinator), fakeCtx }
+  return { runtime: createTestCollabRuntime(fakeCtx, () => fakeCoordinator), fakeCtx }
 }
 
 export function mountSwarmPluginDefinition(
