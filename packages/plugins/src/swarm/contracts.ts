@@ -1,3 +1,4 @@
+import type { ScanPosts } from './board-storage.js'
 import {
   HelmxError, isJsonObject, s, validateOrThrow,
   type ConversationScope, type ConversationStatus, type ConversationSummary, type HelmxPluginContext,
@@ -64,7 +65,7 @@ export const DEFAULT_SWARM_CONFIG: SwarmConfig = {
 export interface SwarmConfig { maxWorkersPerGroup: number; boardPreviewLimit: number; maxPeerHopsWithoutCoordinator: number }
 export interface CollabGroupRecord {
   id: string; title: string; objective?: string; coordinatorConversationId: number; createKey?: string
-  status: CollabGroupStatus; members: GroupMemberState[]; headSeq: number
+  status: CollabGroupStatus; members: GroupMemberState[]; headSeq: number; archivedMemberCount?: number
   coordinatorNotifiedSeq: number; coordinatorPendingSeq: number
   inflightReport?: InflightReportIntent; reportRecovery?: UnansweredRecoveryState
   lastReportHadActiveWorkers?: boolean; lastStallWatermark?: string
@@ -105,7 +106,10 @@ export interface CollabGroupRuntime {
   stopAndClear(): Promise<void>
   liveTaskLabels(): string[]
   inUseItems(): Array<{ kind: string; id: string; label: string }>
-  listGroups(): CollabGroupRecord[]
+  activeGroups(): Iterable<CollabGroupRecord>
+  listGroups(afterId?: string): Iterable<CollabGroupRecord>
+  findMember(group: CollabGroupRecord, target: string | number): GroupMemberState | undefined
+  admitPost<T>(groupId: string, bytes: number, fn: () => Promise<T>): Promise<T>
   getGroup(groupId: string): CollabGroupRecord | undefined
   findActiveGroupByCoordinator(conversationId: number): CollabGroupRecord | undefined
   findGroupByParticipant(conversationId: number):
@@ -114,9 +118,10 @@ export interface CollabGroupRuntime {
     | undefined
   findWorkerMember(conversationId: number): { group: CollabGroupRecord; member: GroupMemberState } | undefined
   findLatestGroupForConversation(conversationId: number): CollabGroupRecord | undefined
-  getPosts(groupId: string): readonly BoardPost[]
-  ensurePostsLoaded(groupId: string): Promise<readonly BoardPost[]>
-  buildBoardView(groupId: string, posts?: readonly BoardPost[]): BoardViewDoc
+  prepareBoardRead(group: CollabGroupRecord): Promise<void>
+  scanPosts: ScanPosts
+  findPostByKey(groupId: string, key: string): BoardPost | undefined
+  buildBoardView(groupId: string, archivedBefore?: number): BoardViewDoc
   syncProjections(): void
   syncCoordinatorProjection(coordinatorConversationId: number): void
   onConversationUpsert(conversationId: number): void
@@ -132,7 +137,7 @@ export interface CollabGroupRuntime {
   appendPost(groupId: string, draft: AppendPostDraft): Promise<BoardPost>
   mutateGroup<T>(
     groupId: string,
-    fn: (group: CollabGroupRecord, posts: readonly BoardPost[]) => MaybePromise<{ group: CollabGroupRecord; result: T }>,
+    fn: (group: CollabGroupRecord) => MaybePromise<{ group: CollabGroupRecord; result: T }>,
   ): Promise<T>
   onMemberTurnSettled(input: MemberTurnSettledInput): Promise<void>
   onCoordinatorTurnSettled(conversationId: number): Promise<void>
@@ -226,7 +231,7 @@ const collabGroupRecordSchema = s.object({
   id: s.string({ minLength: 1, maxLength: 64, pattern: GROUP_ID_PATTERN }),
   title: nonEmptyStr(), objective: s.optional(s.string()), coordinatorConversationId: posInt(),
   createKey: s.optional(nonEmptyStr()), status: s.enum(['active', 'closed'] as const),
-  members: s.array(memberStateSchema), headSeq: nonNegInt(),
+  members: s.array(memberStateSchema), headSeq: nonNegInt(), archivedMemberCount: s.optional(nonNegInt()),
   coordinatorNotifiedSeq: nonNegInt(), coordinatorPendingSeq: nonNegInt(),
   inflightReport: s.optional(inflightReportSchema), reportRecovery: s.optional(unansweredRecoverySchema),
   lastReportHadActiveWorkers: s.optional(s.boolean()), lastStallWatermark: s.optional(s.string()),

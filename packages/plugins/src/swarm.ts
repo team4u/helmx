@@ -1,3 +1,4 @@
+import { createSwarmAdmission } from './swarm/admission.js'
 /**
  * builtin:swarm — on-demand single-board multi-agent peer collaboration plugin.
  */
@@ -45,6 +46,7 @@ export function createSwarmPlugin(): PluginDefinition {
     definePlugin(ctx) {
       let active = false, shutdown = false
       const dispatchQueue = createKeyedQueue()
+      const admitDispatch = createSwarmAdmission({ count: 128, bytes: 1024 * 1024, groupCount: 24, groupBytes: 128 * 1024 })
       const liveTasks = new Map<string, number>()
       const settlingWorkers = new Map<MemberRuntimeKey, number>()
       const settledCompletionSeq = new Map<MemberRuntimeKey, number>()
@@ -148,7 +150,7 @@ export function createSwarmPlugin(): PluginDefinition {
       const coordinator: SwarmCoordinator = {
         isActive: () => active, isShutdown: () => shutdown, getConfig, getDocs: () => docs,
         readIndex, writeIndex, readConversationOrUndefined, readMemberRuntime, reportError,
-        enqueueDispatch: dispatchQueue.enqueue, track, noteTurnSettled, waitForWorkerSettled,
+        enqueueDispatch: (key, task) => admitDispatch(key, 4096, () => dispatchQueue.enqueue(key, task)), track, noteTurnSettled, waitForWorkerSettled,
         groups: groupsRuntime, settlingWorkers,
       }
       coordinatorRef = coordinator
@@ -240,7 +242,7 @@ export function createSwarmPlugin(): PluginDefinition {
           const labels = [...liveTasks.keys(), ...groupsRuntime.liveTaskLabels()]
           if (!active) return labels
           const seenKeys = new Set<string>()
-          for (const g of groupsRuntime.listGroups()) {
+          for (const g of groupsRuntime.activeGroups()) {
             if (g.status !== 'active') continue
             for (const m of g.members) {
               if (m.lifecycle !== 'active') continue

@@ -111,7 +111,7 @@ export interface SwarmBoardPostsSectionProps {
   locale: HelmxLocale; conversationId: number; effectiveBoard: BoardViewDoc; model: SwarmPanelModel
   historyExpanded: boolean; highlightedSeq: number | undefined; jumpBackStack: number[]
   peekState: PostPeekState | undefined; peekPost: BoardPost | undefined; peekAnchorRef: MutableRefObject<HTMLElement | null>
-  peekLoading: boolean; peekError: string | undefined; hasEarlier: boolean; loadingEarlier: boolean
+  peekLoading: boolean; peekError: string | undefined; hasEarlier: boolean; loadingEarlier: boolean; onShowLatest?: () => void
   readLoading: boolean; readError: string | undefined; resolvePostConversationId: (post: { from: string }) => number
   onToggleHistory: () => void; onJumpBack: () => void; onDismissJumpBack: () => void; onLoadEarlier: () => void; onRetryRead: () => void
   onOpenPeek: (originSeq: number, targetSeq: number, anchorEl: HTMLElement) => void
@@ -123,7 +123,7 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
   const {
     locale, conversationId, effectiveBoard, model, historyExpanded, highlightedSeq, jumpBackStack,
     peekState, peekPost, peekAnchorRef, peekLoading, peekError, hasEarlier, loadingEarlier, readLoading, readError,
-    resolvePostConversationId, onToggleHistory, onJumpBack, onDismissJumpBack, onLoadEarlier, onRetryRead,
+    resolvePostConversationId, onToggleHistory, onJumpBack, onDismissJumpBack, onLoadEarlier, onShowLatest, onRetryRead,
     onOpenPeek, onPushPeekRef, onPopPeekRef, onLocateFromPeek, onRetryPeek, onClosePeek,
   } = props
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
@@ -145,6 +145,7 @@ export function SwarmBoardPostsSection(props: SwarmBoardPostsSectionProps): Reac
           <IconButton variant="ghost" size="xs" icon="x" className="sw-panel-jump-back-clear" label={t(C.JUMP_BACK_DISMISS)} onClick={onDismissJumpBack} />
         </div>
       ) : null}
+      {onShowLatest ? <Button variant="ghost" size="xs" icon="arrow-down" onClick={onShowLatest}>{t(C.PANEL_SHOW_LATEST)}</Button> : null}
       {hasEarlier ? (
         <Button variant="ghost" size="xs" icon="chevron-up" className="sw-panel-load-earlier" disabled={loadingEarlier || readLoading} onClick={onLoadEarlier}>
           {t(loadingEarlier ? C.PANEL_LOADING_EARLIER : C.PANEL_LOAD_EARLIER)}

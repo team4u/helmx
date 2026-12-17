@@ -38,6 +38,8 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
     switcherNode = (
       <div className="sw-panel-switcher flex-row min-w-0">
         <Select size="sm" prefixIcon="layers" className="w-full" popoverClassName="helmx-select-popover-wide" aria-label={t(C.PANEL_GROUP_SWITCH_ARIA)} value={s.resolvedGroupId ?? ''} options={selectOptions} onChange={(ev) => s.selectGroup(ev.target.value)} />
+        {s.groupsFallback.loadOlder ? <Button size="sm" variant="ghost" onClick={s.groupsFallback.loadOlder}>{t(C.PANEL_OLDER_GROUPS)}</Button> : null}
+        {s.groupsFallback.showLatest ? <Button size="sm" variant="ghost" onClick={s.groupsFallback.showLatest}>{t(C.PANEL_SHOW_LATEST)}</Button> : null}
       </div>
     )
   }
@@ -84,6 +86,13 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
       {headlineText ? <p className={`sw-panel-headline sw-panel-headline-${model.headlineTone} break-word`}>{headlineText}</p> : null}
       {model.objective !== undefined ? <div className="sw-panel-objective flex-col"><span className="sw-panel-kv-key text-xs">{t(C.PANEL_OBJECTIVE)}</span><p className="sw-panel-objective-text break-word">{model.objective}</p></div> : null}
       <SwarmMembersSection locale={s.locale} effectiveBoard={effectiveBoard} model={model} nowMs={s.nowMs} onOpenConversation={s.ctx.openConversationDrawer} />
+      {effectiveBoard.nextArchivedBefore !== undefined || s.archivedBefore !== undefined ? (
+        <Stack direction="horizontal" gap="xs">
+          {effectiveBoard.nextArchivedBefore !== undefined ? <Button size="xs" variant="ghost" pending={s.archivePage.loading} onClick={() => s.showArchive(effectiveBoard.nextArchivedBefore)}>{t(C.PANEL_OLDER_MEMBERS)}</Button> : null}
+          {s.archivedBefore !== undefined ? <Button size="xs" variant="ghost" onClick={() => s.showArchive()}>{t(C.PANEL_SHOW_LATEST)}</Button> : null}
+        </Stack>
+      ) : null}
+      {s.archivePage.error ? <Callout tone="err" title={s.archivePage.error}><Button size="xs" onClick={s.archivePage.reload}>{t(C.PANEL_RETRY)}</Button></Callout> : null}
       {model.retainedWorktrees?.length ? <SwarmRetainedWorktreesSection locale={s.locale} items={model.retainedWorktrees} coordinatorConversationId={effectiveBoard.group.coordinatorConversationId} /> : null}
       <SwarmBoardPostsSection
         locale={s.locale} conversationId={currentConvId} effectiveBoard={effectiveBoard} model={model}
@@ -92,7 +101,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
         peekLoading={s.peekReadState.loading} peekError={s.peekReadState.error}
         hasEarlier={s.readState.hasEarlier} loadingEarlier={s.readState.loadingEarlier} readLoading={s.readState.loading} readError={s.readState.error}
         resolvePostConversationId={resolvePostConversationId} onToggleHistory={() => s.setHistoryExpanded((v) => !v)}
-        onJumpBack={s.handleJumpBack} onDismissJumpBack={() => s.setJumpBackStack([])} onLoadEarlier={s.readState.loadEarlier}
+        onJumpBack={s.handleJumpBack} onDismissJumpBack={() => s.setJumpBackStack([])} onLoadEarlier={s.readState.loadEarlier} onShowLatest={s.readState.showLatest}
         onRetryRead={s.readState.retry} onOpenPeek={s.handleOpenPeek} onPushPeekRef={s.pushPeekRef} onPopPeekRef={s.popPeekRef}
         onLocateFromPeek={s.handleLocateFromPeek} onRetryPeek={s.peekReadState.retry} onClosePeek={() => s.setPeekState(undefined)}
       />

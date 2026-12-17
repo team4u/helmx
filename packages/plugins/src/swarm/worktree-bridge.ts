@@ -3,6 +3,7 @@
  */
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import { WORKTREE_PLUGIN_ID, type WorktreeInspectResult } from '../contracts.js'
+import { truncateUtf8 } from './board-router.js'
 import type { GroupMemberState, RetainedWorktreeInfo, UncleanedWorktreeInfo, WorktreeHandoffSnapshot } from './contracts.js'
 
 export { WORKTREE_PLUGIN_ID }
@@ -20,7 +21,7 @@ export const isUsageUnverifiableWorktreeError = (err: unknown): boolean =>
 export function extractChangedFilesPreview(inspected: WorktreeInspectResult, maxItems = 20): string[] {
   const seen = new Set<string>(), out: string[] = []
   for (const file of inspected.files) {
-    const clean = file.path.trim()
+    const clean = truncateUtf8(file.path.trim(), 512)
     if (clean && !seen.has(clean)) { seen.add(clean); out.push(clean); if (out.length >= maxItems) break }
   }
   return out

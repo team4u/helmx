@@ -214,3 +214,7 @@ export const timingTooltipCurrentTurn = (d: string, l: HelmxLocale = DEFAULT_HEL
 export const timingTooltipCumulativeRun = (d: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Cumulative runtime: ${d}`, `累计运行：${d}`)
 export const timingTooltipTurns = (n: number, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Completed turns: ${n}`, `已完成轮次：${n}`)
 export const timingTooltipJoinedAt = (ts: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Joined: ${ts}`, `加入时间：${ts}`)
+
+export const PANEL_SHOW_LATEST: LocalizedText = { en: 'Back to latest', 'zh-CN': '回到最新' }
+export const PANEL_OLDER_GROUPS: LocalizedText = { en: 'Older groups', 'zh-CN': '更早编组' }
+export const PANEL_OLDER_MEMBERS: LocalizedText = { en: 'Older archived members', 'zh-CN': '更早归档成员' }

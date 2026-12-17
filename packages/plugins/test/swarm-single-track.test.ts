@@ -301,7 +301,7 @@ test('swarm-single-track: rejects legacy agentType, authorizes scoped MCP tokens
   const group = h.groups.getGroup(groupId)!
   const member = group.members[0]!
   const workerSec = activeSwarmGroupWorkerSection(groupId, 'builder', 'readwrite', 'inherit')
-  const wakeupXml = formatWorkerWakeupEnvelope({ group, member, posts: h.groups.getPosts(groupId), fromSeq: 1, toSeq: 1 })
+  const wakeupXml = formatWorkerWakeupEnvelope({ group, member, posts: Array.from(h.groups.scanPosts(groupId)), fromSeq: 1, toSeq: 1 })
   const nudge = evaluateSilentExit(group, { ...member, lastPostSeq: undefined, lastWakeTaskSeq: 1, pendingWakeupSeq: 1, readCursorSeq: 1 }, 'Forgot to post')
   assert.equal(nudge.kind, 'nudge')
   assert.equal(wakeupXml.includes('<active_swarm_group'), false)

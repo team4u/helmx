@@ -106,7 +106,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
     return parsed && (targetGroupId === undefined || parsed.group.id === targetGroupId) ? parsed : undefined
   }, [rawBoard, targetGroupId])
   const liveBoard = useMemo<BoardViewDoc | undefined>(() => (
-    liveBoardState ? { group: liveBoardState.group, headline: liveBoardState.headline, members: liveBoardState.members, activeWorkingMembers: liveBoardState.activeWorkingMembers, posts: [] } : undefined
+    liveBoardState ? { ...liveBoardState, posts: [] } : undefined
   ), [liveBoardState])
 
   const needsFallback = (targetGroupId !== undefined || hasArchivedTag) && liveBoard === undefined
@@ -118,23 +118,35 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const isFallbackData = !liveBoard && Boolean(board)
   const resolvedGroupId = targetGroupId ?? board?.group.id
 
+  const [archiveSelection, setArchiveSelection] = useState<{ groupId?: string; conversationId?: number; before?: number }>({})
+  const archivedBefore = archiveSelection.groupId === resolvedGroupId && archiveSelection.conversationId === conversationId ? archiveSelection.before : undefined
+  const archivePage = useSwarmBoardStatusFallback(resolvedGroupId, { conversationId, enabled: archivedBefore !== undefined, archivedBefore })
+  const archive = archivedBefore !== undefined && archivePage.view?.group.id === resolvedGroupId ? archivePage.view : undefined
+  const boardWithArchive = useMemo(() => board && archive ? { ...board,
+    members: [...board.members.filter((member) => member.lifecycle === 'active'), ...archive.members.filter((member) => member.lifecycle === 'archived')],
+    nextArchivedBefore: archive.nextArchivedBefore,
+  } : board, [board, archive])
+
   const readState = useSwarmBoardPosts(resolvedGroupId, {
     conversationId, headSeq: board?.group.headSeq, live: Boolean(liveBoard), historyExpanded,
     ...(matchedFallbackView && !liveBoard ? { seedPosts: matchedFallbackView.posts } : {}),
   })
-  const boardWithHistory = useMemo(() => (board && readState.posts.length > 0 ? mergeBoardViewWithRead(board, readState.posts) : board), [board, readState.posts])
+  const boardWithHistory = useMemo(() => (boardWithArchive ? { ...boardWithArchive, posts: [...readState.posts] } : undefined), [boardWithArchive, readState.posts])
+  const focusNeedsExact = highlightedSeq !== undefined && boardWithHistory !== undefined && highlightedSeq <= boardWithHistory.group.headSeq && !boardWithHistory.posts.some((p) => p.seq === highlightedSeq)
+  const focusRead = useSwarmBoardPeekPost(resolvedGroupId, highlightedSeq, { conversationId, enabled: focusNeedsExact })
+  const focusedBoard = useMemo(() => (boardWithHistory && focusRead.posts.length > 0 ? mergeBoardViewWithRead(boardWithHistory, focusRead.posts) : boardWithHistory), [boardWithHistory, focusRead.posts])
 
   const peekTargetSeq = peekState ? currentPeekSeq(peekState) : undefined
-  const peekNeedsExact = peekTargetSeq !== undefined && boardWithHistory !== undefined && peekTargetSeq <= boardWithHistory.group.headSeq && !boardWithHistory.posts.some((p) => p.seq === peekTargetSeq)
+  const peekNeedsExact = peekTargetSeq !== undefined && focusedBoard !== undefined && peekTargetSeq <= focusedBoard.group.headSeq && !focusedBoard.posts.some((p) => p.seq === peekTargetSeq)
   const peekReadState = useSwarmBoardPeekPost(resolvedGroupId, peekTargetSeq, { conversationId, enabled: peekNeedsExact })
-  const effectiveBoard = useMemo(() => (boardWithHistory && peekReadState.posts.length > 0 ? mergeBoardViewWithRead(boardWithHistory, peekReadState.posts) : boardWithHistory), [boardWithHistory, peekReadState.posts])
+  const effectiveBoard = focusedBoard
 
   const groupOptions = useMemo(() => isCoordinatorConv ? mergeSwarmGroupOptions({
     indexGroups: indexCoordinatorGroups, fallbackGroups: groupsFallback.groups, activeBoardGroup: effectiveBoard?.group,
     ...(selectedGroupId !== undefined ? { placeholderGroupId: selectedGroupId } : {}),
     ...(conversationId !== undefined ? { coordinatorConversationId: conversationId } : {}),
   }) : [], [isCoordinatorConv, indexCoordinatorGroups, groupsFallback.groups, effectiveBoard?.group, selectedGroupId, conversationId])
-  const showGroupSwitcher = isCoordinatorConv && (groupOptions.length > 1 || (selectedGroupId !== undefined && selectedGroupId !== link?.groupId))
+  const showGroupSwitcher = isCoordinatorConv && (groupsFallback.loadOlder || groupsFallback.showLatest || groupOptions.length > 1 || (selectedGroupId !== undefined && selectedGroupId !== link?.groupId))
 
   const model = useMemo(() => (effectiveBoard ? buildSwarmPanelModel(effectiveBoard, conversations, { recentLimit: historyExpanded ? null : SWARM_RECENT_LIMIT_COLLAPSED }) : undefined), [effectiveBoard, conversations, historyExpanded])
 
@@ -143,7 +155,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
     if (!nextGroupId || nextGroupId === resolvedGroupId) return
     const nextSelected = link?.groupId === nextGroupId ? undefined : nextGroupId
     setWorkbenchState({ ...(nextSelected !== undefined ? { selectedGroupId: nextSelected } : {}), historyExpanded: false })
-    setHighlightedSeq(undefined); resetOverlays()
+    setHighlightedSeq(undefined); setArchiveSelection({}); resetOverlays()
   }
 
   useEffect(() => {
@@ -225,12 +237,14 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const handleOpenPeek = (originSeq: number, targetSeq: number, anchorEl: HTMLElement): void => { peekAnchorRef.current = anchorEl; setPeekState(openPostPeek(originSeq, targetSeq)) }
   const handleLocateFromPeek = (targetSeq: number): void => { if (peekState) setJumpBackStack((prev) => pushJumpBack(prev, peekState.originSeq, targetSeq)); setPeekState(undefined); scrollAndHighlightPost(targetSeq) }
   const handleJumpBack = (): void => { const { targetSeq, nextStack } = popJumpBack(jumpBackStack); setJumpBackStack(nextStack); if (targetSeq !== undefined) scrollAndHighlightPost(targetSeq) }
-  const peekPost = peekTargetSeq !== undefined ? effectiveBoard?.posts.find((p) => p.seq === peekTargetSeq) : undefined
+  const peekPost = peekTargetSeq !== undefined ? (effectiveBoard?.posts.find((p) => p.seq === peekTargetSeq) ?? peekReadState.posts[0]) : undefined
 
   return {
     ctx, locale, conversationId, panelRef, peekAnchorRef, link, targetGroupId, resolvedGroupId,
-    groupOptions, showGroupSwitcher, selectGroup, hasArchivedTag, loading, loadError, isFallbackData,
+    groupOptions, showGroupSwitcher, selectGroup, groupsFallback, hasArchivedTag, loading, loadError, isFallbackData,
     fallback, readState, peekReadState, effectiveBoard, model, nowMs, groupTiming, memberConvByName,
+    archivePage, archivedBefore,
+    showArchive: (before?: number) => setArchiveSelection({ groupId: resolvedGroupId, conversationId, before }),
     historyExpanded, setHistoryExpanded, highlightedSeq, peekState, setPeekState, peekPost,
     jumpBackStack, setJumpBackStack, busyAction, closeDialogOpen, closeKeepWorktree, setCloseKeepWorktree,
     closeAbortRunning, setCloseAbortRunning, closeError, openCloseDialog, dismissCloseDialog, confirmCloseGroup,

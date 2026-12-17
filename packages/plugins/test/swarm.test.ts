@@ -8,7 +8,7 @@ import { assertRejectsCode, deferred, waitFor } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
   assertThrowsCode, makeFakeGroupCoordinator, makeFakeHealingPair, makeFakeSwarmCtx,
-  makeGroup, makeMember, makeMockCollabRuntime, makeMockConvSummary, makePost, writeGroupFixture,
+  makeGroup, makeMember, makeMockCollabRuntime, makeMockConvSummary, makePost, scanFixturePosts, writeGroupFixture,
 } from './helpers/swarm-unit-harness.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_SCOPE, COORDINATOR_TAG, MAX_RECEIPT_POSTS,
@@ -16,7 +16,7 @@ import {
   activeSwarmGroupCoordinatorSection, activeSwarmGroupWorkerSection,
   assertBoardPost, assertCollabGroupRecord, assertGroupId, assertIndexDoc, assertMemberName,
   buildReceiptPostSnapshots, createSwarmPlugin, diagnoseStallRootCause, evaluateGroupQuiescence,
-  evaluateSilentExit, findIdleCatchupAnchorPost, isMemberStandby, resolveBoardTargets,
+  evaluateSilentExit, findIdleCatchupAnchorPost as findIdleAnchor, isMemberStandby, resolveBoardTargets,
   resolveDefaultWake, resolveSwarmConfig, shouldFlushCoordinatorReport, synthesizeBoardView,
   type BoardPost, type BoardReceiptPost, type CollabGroupRecord, type GroupMemberState,
 } from '../src/swarm.js'
@@ -39,10 +39,14 @@ import {
 import { extractSwarmPresentationMeta, resolveSwarmToolClickTarget, resolveSwarmToolFacts } from '../src/swarm/client/model-tool-view.ts'
 import {
   MAX_BOARD_VIEW_DOC_BYTES, MAX_BOARD_VIEW_POST_BODY_CHARS,
-  formatCoordinatorReportEnvelope, formatWorkerWakeupEnvelope, selectPostsForMemberWakeup,
+  formatCoordinatorReportEnvelope, formatWorkerWakeupEnvelope, summarizeDelivery,
 } from '../src/swarm/board-router.js'
-import { classifyInflightIntent, classifyMemberDetailOutcome, inspectBoardWalLines } from '../src/swarm/recovery.js'
+import { classifyInflightIntent, classifyMemberDetailOutcome } from '../src/swarm/recovery.js'
+import { createBoardStorage, MAX_BOARD_PAGE_BYTES } from '../src/swarm/board-storage.js'
 import { assertWorkerNodeId, lastAssistantText } from '../src/entry-text.js'
+
+const findIdleCatchupAnchorPost = (group: CollabGroupRecord, posts: BoardPost[]) => findIdleAnchor(group, posts.toReversed(),
+  (name, seq) => posts.some((p) => p.from === name && p.seq >= seq && p.kind !== 'comment'))
 
 function captureSwarmActions(coord: Parameters<typeof registerSwarmActions>[1]) {
   const actions = new Map<string, { id: string; exposeAsTool?: { formatOutput?: (i: unknown, o: unknown) => string } }>()
@@ -224,15 +228,15 @@ test('swarm-unit4: At-Most-Once Silent-Exit Nudge and 6-condition 0-Token [stall
     ],
   })
   const posts1 = [p1, makePost(2, { from: 'author', to: ['verifier'], resolvedTargets: ['verifier'], wake: false, kind: 'comment', body: 'Ready for look' })]
-  const d1 = diagnoseStallRootCause(g1, posts1)
+  const d1 = diagnoseStallRootCause(g1, posts1.toReversed())
   assert.deepEqual([d1.cause, d1.refSeq], ['unwoken_output', 2])
   assert.match(d1.body, /#2/)
   const snaps = [
     { name: 'author', liveState: 'idle' as const, completionSeq: 3, isSettling: false },
     { name: 'verifier', liveState: 'idle' as const, completionSeq: 1, isSettling: false },
   ]
-  assert.equal(evaluateGroupQuiescence({ group: g1, posts: posts1, hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' }, memberSnapshots: snaps }).shouldEmitStall, true)
-  assert.equal(evaluateGroupQuiescence({ group: { ...g1, lastStallWatermark: '2|author:3,verifier:1' }, posts: posts1, hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' }, memberSnapshots: snaps }).shouldEmitStall, false)
+  assert.equal(evaluateGroupQuiescence({ group: g1, posts: () => posts1.toReversed(), hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' }, memberSnapshots: snaps }).shouldEmitStall, true)
+  assert.equal(evaluateGroupQuiescence({ group: { ...g1, lastStallWatermark: '2|author:3,verifier:1' }, posts: () => posts1.toReversed(), hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' }, memberSnapshots: snaps }).shouldEmitStall, false)
 
   // 2) unanswered_wakeup
   const g2 = makeGroup({
@@ -242,7 +246,7 @@ test('swarm-unit4: At-Most-Once Silent-Exit Nudge and 6-condition 0-Token [stall
       makeMember({ name: 'verifier', conversationId: 12, readCursorSeq: 2, pendingWakeupSeq: 2 }),
     ],
   })
-  const d2 = diagnoseStallRootCause(g2, [p1, makePost(2, { from: 'author', to: ['verifier'], resolvedTargets: ['verifier'], wake: true, kind: 'handoff' })])
+  const d2 = diagnoseStallRootCause(g2, [makePost(2, { from: 'author', to: ['verifier'], resolvedTargets: ['verifier'], wake: true, kind: 'handoff' }), p1])
   assert.deepEqual([d2.cause, d2.targetMember, d2.refSeq], ['unanswered_wakeup', 'verifier', 2])
   assert.match(d2.body, /@verifier/)
   assert.match(d2.body, /#2/)
@@ -302,7 +306,7 @@ test('swarm-unit6: board noise isolation, XML escape, schema from removal, skill
     makePost(4, { from: 'coordinator', to: ['beta'], resolvedTargets: ['beta'], wake: true, kind: 'brief', body: 'BETA_TASK' }),
     makePost(5, { from: 'alpha', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'comment', body: 'PRIVATE_ALPHA_NOTE_TO_COORD' }),
   ]
-  assert.deepEqual(selectPostsForMemberWakeup(group.members[1]!, posts, 1, 5).map((p) => p.seq), [2, 4])
+  assert.deepEqual(summarizeDelivery(posts, (p) => p.from !== group.members[1]!.name && p.resolvedTargets.includes(group.members[1]!.name)).posts.map((p) => p.seq), [2, 4])
 
   const props = schemaProps(boardPostInputSchema)
   assert.equal('from' in props, false)
@@ -329,7 +333,7 @@ test('swarm-unit6: board noise isolation, XML escape, schema from removal, skill
   assert.equal(
     evaluateGroupQuiescence({
       group: stallGroup,
-      posts: [makePost(2, { kind: 'brief', to: ['alpha'], resolvedTargets: ['alpha'] })],
+      posts: () => [makePost(2, { kind: 'brief', to: ['alpha'], resolvedTargets: ['alpha'] })],
       hasInflightDeliveries: false,
       coordinatorState: { exists: true, liveState: 'idle' },
       memberSnapshots: [{ name: 'alpha', completionSeq: 5, lastWakeCompletionSeq: 5, liveState: 'idle', isSettling: false }],
@@ -339,28 +343,30 @@ test('swarm-unit6: board noise isolation, XML escape, schema from removal, skill
   assertThrowsCode(() => assertCollabGroupRecord({ ...stallGroup, members: [{ ...stallMember, lastWakeCompletionSeq: -1 }] }), 'swarm_doc_corrupt')
 })
 
-test('swarm-unit7: inspectBoardWalLines trims single uncommitted tail or truncated JSON, while rejecting multi-line or prefix corruption', () => {
-  const p1 = JSON.stringify(makePost(1))
-  const p2 = JSON.stringify(makePost(2, { from: 'author', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'done' }))
-  const p3 = JSON.stringify(makePost(3, { body: 'uncommitted seq 3' }))
-
-  for (const [raw, headSeq, trimmed, len] of [
-    [`${p1}\n${p2}\n`, 2, false, 2],
-    ['', 0, false, 0],
-    [`${p1}\n${p2}\n${p3}\n`, 2, true, 2],
-    [`${p1}\n{"seq":2,"groupId":"grp_test_1"`, 1, true, 1],
-  ] as const) {
-    const res = inspectBoardWalLines(raw, 'grp_test_1', headSeq)
-    assert.deepEqual([res.trimmed, res.posts.length], [trimmed, len])
-  }
-  for (const [raw, headSeq] of [
-    [`${p1}\n${p2}\n${p3}\n`, 1],
-    [`${p1}\n${JSON.stringify(makePost(99))}\n`, 1],
-    [`${p1}\n`, 2],
-    [`{broken\n${p2}\n`, 2],
-  ] as const) {
-    assertThrowsCode(() => inspectBoardWalLines(raw, 'grp_test_1', headSeq), 'swarm_doc_corrupt')
-  }
+test('swarm-unit7: streaming WAL recovery trims one tail and rejects committed gaps or malformed records', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-wal-')
+  const path = join(dir, 'board.jsonl'), storage = createBoardStorage(join(dir, 'index.sqlite'))
+  try {
+    const groupId = 'grp_test_1'
+    const p1 = JSON.stringify(makePost(1, { body: '汉🙂'.repeat(12_000) }))
+    const p2 = JSON.stringify(makePost(2))
+    const p3 = JSON.stringify(makePost(3))
+    for (const [raw, head, expected] of [
+      [`${p1}\n${p2}\n`, 2, `${p1}\n${p2}\n`],
+      ['', 0, ''],
+      [`${p1}\n${p2}\n${p3}\n`, 2, `${p1}\n${p2}\n`],
+      [`${p1}\n{"seq":2`, 1, `${p1}\n`],
+    ] as const) {
+      writeFileSync(path, raw)
+      await storage.recover(groupId, head, path, () => {})
+      assert.equal(readFileSync(path, 'utf8'), expected)
+      assert.deepEqual(Array.from(storage.scan(groupId, head)).map((p) => p.seq), Array.from({ length: head }, (_, i) => i + 1))
+    }
+    for (const [raw, head] of [[`${p1}\n${p2}\n${p3}\n`, 1], [`${p1}\n${JSON.stringify(makePost(99))}\n`, 1], [`${p1}\n`, 2], [`{broken\n${p2}\n`, 2]] as const) {
+      writeFileSync(path, raw)
+      await assertRejectsCode(() => storage.recover(groupId, head, path, () => {}), 'swarm_doc_corrupt')
+    }
+  } finally { storage.close() }
 })
 
 test('swarm-unit8: recovery metadata validation, authoritative classifyInflightIntent, and classifyMemberDetailOutcome', async () => {
@@ -472,7 +478,7 @@ test('swarm-unit9: orthogonal coordinator flush gating, done sender-settle wait,
   })
   const checkQuiesce = (group: CollabGroupRecord, posts: BoardPost[]) =>
     evaluateGroupQuiescence({
-      group, posts, hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' },
+      group, posts: () => posts.toReversed(), hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' },
       memberSnapshots: [{ name: 'fast', liveState: 'idle', completionSeq: 2, isSettling: false }],
     }).shouldEmitStall
   assert.equal(checkQuiesce(unwokenDoneGroup, [briefFast, postFromFast({ kind: 'done', wake: false })]), true)
@@ -836,7 +842,7 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   assert.deepEqual(closed.retainedWorktrees.map((w) => [w.memberName, w.nodeId]).sort(), [['remote_a', 'remote-a'], ['remote_b', 'remote-b']])
 })
 
-test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, board.jsonl truncate rollback, <2MiB budget, projection decoupling, and postsByGroup eviction', async (t) => {
+test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, board.jsonl truncate rollback, <2MiB budget, projection decoupling, and paged history', async (t) => {
   assert.equal(schemaProps(boardPostInputSchema)['body']!['maxLength'], MAX_BOARD_POST_BODY_CHARS)
 
   const hugePosts = Array.from({ length: 500 }, (_, i) =>
@@ -917,7 +923,7 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   closeGate.resolve()
   await closingPromise
   await assertRejectsCode(() => racingPost, 'swarm_group_closed', 409)
-  assert.equal((await store.ensurePostsLoaded(created.id)).length, 2)
+  assert.equal(Array.from(store.scanPosts(created.id)).length, 2)
 })
 
 test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll back WAL/holds, post-commit release failure keeps committed state, with clean restart', async (t) => {
@@ -976,7 +982,7 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
   faults.manage = 'acquire'
   await assert.rejects(() => store.addMemberWithBrief(id, newMember('buddy', 202, 'dk-buddy'), 'buddy brief'), /simulated manageConversation refusal #202/)
   assertDisk(id, 1, 1)
-  assert.deepEqual([store.getGroup(id)?.members.length, store.getPosts(id).length, managed.has(202)], [1, 1, false])
+  assert.deepEqual([store.getGroup(id)?.members.length, Array.from(store.scanPosts(id)).length, managed.has(202)], [1, 1, false])
   faults.manage = 'none'
   await store.addMemberWithBrief(id, newMember('buddy', 202, 'dk-buddy'), 'buddy brief')
   await store.addMemberWithBrief(id, newMember('buddy', 202, 'dk-buddy'), 'buddy brief')
@@ -1008,22 +1014,22 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
     draft.updatedAt = 3000
     return { group: draft, result: undefined }
   })
-  assert.equal(store.getGroup(id)?.members.find((m) => m.name === 'carol')?.lifecycle, 'archived')
-  assert.equal(readDisk(id).meta.members.find((m) => m.name === 'carol')?.lifecycle, 'archived')
+  assert.equal(store.findMember(store.getGroup(id)!, 'carol')?.lifecycle, 'archived')
+  assert.equal(readDisk(id).meta.archivedMemberCount, 1)
   assert.ok(reported.some((e) => e.title.includes('#203')))
   assert.equal((await store.appendPost(id, comment('still-committing', 'ik-2'))).seq, 5)
-  assertDisk(id, 5, 3)
+  assertDisk(id, 5, 2)
   faults.manage = 'none'
 
   // D) Unreadable conv defers hold, then blocks side effects until repaired on next commit
   hiddenConvs.add(204)
   await store.addMemberWithBrief(id, newMember('dave', 204, 'dk-dave'), 'dave brief')
-  assertDisk(id, 6, 4)
+  assertDisk(id, 6, 3)
   assert.equal(managed.has(204), false)
   hiddenConvs.clear()
   faults.manage = 'acquire'
   await assert.rejects(() => store.appendPost(id, comment('blocked', 'ik-3')), /simulated manageConversation refusal #204/)
-  assertDisk(id, 6, 4)
+  assertDisk(id, 6, 3)
   faults.manage = 'none'
   await store.updateGroup(id, { title: 'Commit Boundary (repaired)' })
   assert.ok(managed.has(204))
@@ -1034,9 +1040,9 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
   try {
     const restarted = makeRuntime()
     await restarted.loadAllFromDisk()
-    assert.deepEqual([restarted.getGroup(id)?.headSeq, restarted.getPosts(id).length], [6, 6])
-    assert.equal(restarted.getGroup(id)?.members.map((m) => m.lifecycle).join(','), 'active,active,archived,active')
-    assertDisk(id, 6, 4)
+    assert.deepEqual([restarted.getGroup(id)?.headSeq, Array.from(restarted.scanPosts(id)).length], [6, 6])
+    assert.equal(restarted.getGroup(id)?.members.map((m) => m.lifecycle).join(','), 'active,active,active')
+    assertDisk(id, 6, 3)
   } finally {
     console.error = origErr
   }
@@ -1160,12 +1166,12 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
   assert.deepEqual([wkM('w2').readCursorSeq, wkM('w2').wakeupRecovery?.exhausted, submittedWorkers.filter((w) => w.id === 32).length], [0, true, 0])
   assert.deepEqual([wkM('w3').silentExitNudgeSeq, wkM('w3').nudgeRecovery], [3, undefined])
   assert.deepEqual([wkM('w4').lastWakeTaskSeq, submittedWorkers.filter((w) => w.id === 34).length], [undefined, 0])
-  const wkPosts = rtC.getPosts('grp_wk')
+  const wkPosts = Array.from(rtC.scanPosts('grp_wk'))
   assert.ok(wkPosts.some((p) => p.kind === 'blocker' && p.body.includes('@w2') && p.body.includes('unanswered')))
   assert.ok(wkPosts.some((p) => p.kind === 'blocker' && p.body.includes('@w4') && p.body.includes('unanswered')))
   const blockersBefore = wkPosts.filter((p) => p.kind === 'blocker').length
   await rtC.reconcileRecoveredGroups()
-  assert.equal(rtC.getPosts('grp_wk').filter((p) => p.kind === 'blocker').length, blockersBefore)
+  assert.equal(Array.from(rtC.scanPosts('grp_wk')).filter((p) => p.kind === 'blocker').length, blockersBefore)
   await rtC.stopAndClear()
 
   // Case C: Strict 3-phase boot ordering
@@ -1291,8 +1297,8 @@ test('swarm-unit18: concurrent createGroup serializes per coordinatorConversatio
   gate2.resolve()
   const [g1, g2] = await Promise.all([idemp1, idemp2])
   assert.equal(g1.id, g2.id)
-  assert.equal(runtime.listGroups().filter((g) => g.coordinatorConversationId === 50).length, 1)
-  assert.equal(runtime.listGroups().filter((g) => g.coordinatorConversationId === 51).length, 1)
+  assert.equal(Array.from(runtime.listGroups()).filter((g) => g.coordinatorConversationId === 50).length, 1)
+  assert.equal(Array.from(runtime.listGroups()).filter((g) => g.coordinatorConversationId === 51).length, 1)
 })
 
 test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, resolveNonDefaultWakeBadge & receipt meta parsers', () => {
@@ -1614,7 +1620,9 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq, restore swept 
   posts.push(w2Passive)
   group.headSeq = w2Passive.seq
   const actions = captureSwarmActions(fakeCoordinator)
-  const formattedStatus = actions.get('board_status')!.exposeAsTool!.formatOutput!({}, synthesizeBoardView({ group, posts, previewLimit: 50, resolveMemberLive: liveOf }).view)
+  const { view } = synthesizeBoardView({ group, posts, previewLimit: 50, resolveMemberLive: liveOf })
+  view.members.find((m) => m.name === 'w2')!.pausedWakeupCount = 1
+  const formattedStatus = actions.get('board_status')!.exposeAsTool!.formatOutput!({}, view)
   assert.match(formattedStatus, /@w2 \([^)]*pausedWakeups=1/)
   assert.doesNotMatch(formattedStatus, /@w1 \([^)]*pausedWakeups=/)
 
@@ -1713,7 +1721,7 @@ test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes 
   const gid = 'grp_standby_u26'
   const standbyBrief = makePost(1, { groupId: gid, to: ['verifier'], resolvedTargets: ['verifier'], wake: false, kind: 'brief', body: 'Wait for @author handoff.', createdAt: now })
   const standbyGroup = makeGroup({ id: gid, title: 'Standby Squad', coordinatorConversationId: 1, members: [standby], headSeq: 1, createdAt: now, updatedAt: now })
-  assert.equal(evaluateGroupQuiescence({ group: standbyGroup, posts: [standbyBrief], hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' }, memberSnapshots: [{ name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false }] }).shouldEmitStall, false)
+  assert.equal(evaluateGroupQuiescence({ group: standbyGroup, posts: () => [standbyBrief], hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' }, memberSnapshots: [{ name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false }] }).shouldEmitStall, false)
 
   const authorBrief = makePost(2, { groupId: gid, to: ['author'], resolvedTargets: ['author'], wake: true, kind: 'brief', body: 'Implement export fix.', createdAt: now })
   const authorDone = makePost(3, { groupId: gid, from: 'author', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'done', refs: [2], body: 'Implemented export fix.', createdAt: now })
@@ -1721,13 +1729,13 @@ test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes 
   const mixedGroup: CollabGroupRecord = { ...standbyGroup, members: [standby, activeAuthor, archived], headSeq: 4, coordinatorPendingSeq: 3, coordinatorNotifiedSeq: 3 }
   const mixedPosts = [standbyBrief, authorBrief, authorDone, trailingStandby]
   assert.equal(evaluateGroupQuiescence({
-    group: mixedGroup, posts: mixedPosts, hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' },
+    group: mixedGroup, posts: () => mixedPosts.toReversed(), hasInflightDeliveries: false, coordinatorState: { exists: true, liveState: 'idle' },
     memberSnapshots: [{ name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false }, { name: 'author', liveState: 'idle', completionSeq: 1, isSettling: false }],
   }).shouldEmitStall, false)
   assert.equal(findIdleCatchupAnchorPost(mixedGroup, mixedPosts)?.seq, 3)
 
   const workerPassive = makePost(3, { groupId: gid, from: 'author', to: ['verifier'], resolvedTargets: ['verifier'], wake: false, kind: 'comment', refs: [2], body: 'Forgot to wake.', createdAt: now })
-  const passiveDiag = diagnoseStallRootCause({ ...mixedGroup, headSeq: 3 }, [standbyBrief, authorBrief, workerPassive])
+  const passiveDiag = diagnoseStallRootCause({ ...mixedGroup, headSeq: 3 }, [workerPassive, authorBrief, standbyBrief])
   assert.deepEqual([passiveDiag.cause, passiveDiag.refSeq], ['unwoken_output', 3])
 
   const authorWakeup = formatWorkerWakeupEnvelope({ group: mixedGroup, member: activeAuthor, posts: [authorBrief], fromSeq: 2, toSeq: 2 })
@@ -1762,7 +1770,7 @@ test('swarm board_read filters posts by q, from, and kind before applying sinceS
   ]
   const handlers = createBoardHandlers(
     { host: { redact: (t: string) => t } } as never,
-    { groups: { getGroup: (id: string) => (id === group.id ? group : undefined), findGroupByParticipant: () => group, ensurePostsLoaded: async () => posts } } as never,
+    { groups: { getGroup: (id: string) => (id === group.id ? group : undefined), findGroupByParticipant: () => group, scanPosts: scanFixturePosts(posts), prepareBoardRead: async () => {}, findMember: (g: CollabGroupRecord, id: number) => g.members.find((m) => m.conversationId === id) } } as never,
   )
   assert.deepEqual((await handlers.boardRead({ groupId: group.id, kind: 'blocker' }, 10)).posts.map((p) => p.seq), [3])
   assert.deepEqual((await handlers.boardRead({ groupId: group.id, from: 'verifier', q: 'login callback' }, 10)).posts.map((p) => p.seq), [4])
@@ -1861,7 +1869,7 @@ test('swarm wake-dispatcher & boot recovery: authoritative pi_submissions latch 
 
 test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly recovery-dependent remote nodes without acquiring holds or double-reading disk', async (t) => {
   const dir = useTempDir(t, 'helmx-swarm-recovery-nodes-')
-  writeGroupFixture(dir, makeGroup({ id: 'grp_closed_remote', status: 'closed', coordinatorConversationId: 100, coordinatorPendingSeq: 2, headSeq: 2, members: [makeMember({ name: 'w_closed', conversationId: 101, nodeId: 'node-closed', pendingWakeupSeq: 2, readCursorSeq: 0 })] }))
+  writeGroupFixture(dir, makeGroup({ id: 'grp_closed_remote', status: 'closed', coordinatorConversationId: 100, coordinatorPendingSeq: 2, headSeq: 2, members: [makeMember({ name: 'w_closed', conversationId: 101, nodeId: 'node-closed', pendingWakeupSeq: 2, readCursorSeq: 0 })] }), [makePost(1, { groupId: 'grp_closed_remote' }), makePost(2, { groupId: 'grp_closed_remote' })])
   writeGroupFixture(dir, makeGroup({
     id: 'grp_idle_settled', coordinatorConversationId: 200, coordinatorPendingSeq: 2, coordinatorNotifiedSeq: 2, headSeq: 2,
     members: [
@@ -1923,4 +1931,160 @@ test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly re
   assert.ok(managedIds.includes(201) && managedIds.includes(301))
   await runtime.stopAndClear()
   assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
+})
+
+test('large persisted unread ranges deliver bounded wake and report receipts, with exact history and stable cursors', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-large-board-')
+  const id = 'grp_large_board', head = 220
+  const body = '界<&!'.repeat(4096)
+  const posts = Array.from({ length: head }, (_, i) => makePost(i + 1, {
+    groupId: id, from: i === 0 ? 'coordinator' : 'author',
+    kind: i === 0 ? 'brief' : i === head - 1 ? 'handoff' : 'comment',
+    to: i === head - 1 ? ['verifier', 'coordinator'] : ['verifier'],
+    resolvedTargets: i === head - 1 ? ['verifier', 'coordinator'] : ['verifier'],
+    body: i === 0 ? 'Initial standby brief with acceptance criteria.' : `${i} ${body}`,
+    wake: i === 1 || i === head - 1, ...(i === 1 ? { idempotencyKey: 'older-replay' } : {}),
+  }))
+  const archived = Array.from({ length: 55 }, (_, i) => makeMember({ name: `archived_${i}`, conversationId: 100 + i, lifecycle: 'archived', archivedAt: 2_000 + i }))
+  writeGroupFixture(dir, makeGroup({ id, headSeq: head, coordinatorPendingSeq: head,
+    members: [makeMember({ name: 'verifier', conversationId: 11, briefPostSeq: 1, pendingWakeupSeq: head, lastWakeTaskSeq: head }), ...archived],
+  }), posts)
+  const deliveries: Array<{ text: string; opts: { requestId: string; meta: { postCount: number; posts: BoardReceiptPost[]; truncatedPostsCount: number } } }> = []
+  const record = async (_id: number, text: string, opts: (typeof deliveries)[number]['opts']) => { deliveries.push({ text, opts }) }
+  const { runtime, fakeCtx } = makeMockCollabRuntime(dir, { host: { submitInputGuarded: record, deliverAgentReport: record } })
+  await runtime.loadAllFromDisk()
+  await runtime.reconcileRecoveredGroups()
+  assert.deepEqual(deliveries.map((d) => d.opts.requestId), [`swarm-wakeup:${id}:verifier:1-220`, `swarm-report:${id}:1-220`])
+  assert.match(deliveries[0]!.text, /Initial standby brief with acceptance criteria/)
+  for (const [i, delivery] of deliveries.entries()) {
+    assert.ok(Buffer.byteLength(delivery.text) <= 48 * 1024)
+    assert.ok(Buffer.byteLength(JSON.stringify(delivery.opts.meta.posts)) <= 24 * 1024)
+    assert.equal(delivery.opts.meta.postCount, head - i)
+    assert.equal(delivery.opts.meta.truncatedPostsCount, head - i - delivery.opts.meta.posts.length)
+    assert.match(delivery.text, /#220.*\[handoff\]/)
+    assert.match(delivery.text, /seqs for full posts/)
+  }
+  const committed = runtime.getGroup(id)!
+  assert.deepEqual([committed.members[0]?.readCursorSeq, committed.coordinatorNotifiedSeq, committed.archivedMemberCount], [head, head, 55])
+  assert.equal(runtime.findPostByKey(id, 'older-replay')?.seq, 2)
+  assert.equal(runtime.findWorkerMember(100)?.member.name, 'archived_0')
+  const handlers = createBoardHandlers(fakeCtx, { groups: runtime } as never)
+  const history = []
+  let beforeSeq: number | undefined
+  do {
+    const page = await handlers.boardRead({ groupId: id, beforeSeq, limit: 200 }, 100)
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= MAX_BOARD_PAGE_BYTES)
+    history.unshift(...page.posts)
+    beforeSeq = page.nextBeforeSeq
+  } while (beforeSeq !== undefined)
+  assert.deepEqual(history, posts)
+  const wanted = posts.map((p) => p.seq).slice(0, 200)
+  const exact: number[] = []
+  let sinceSeq: number | undefined
+  do {
+    const page = await handlers.boardRead({ groupId: id, seqs: wanted, sinceSeq, q: '<&!', limit: 200 }, 100)
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= MAX_BOARD_PAGE_BYTES)
+    exact.push(...page.posts.map((p) => p.seq))
+    sinceSeq = page.nextSinceSeq
+  } while (sinceSeq !== undefined)
+  assert.deepEqual(exact, wanted.slice(1))
+  const archivedNames: string[] = []
+  let archivedBefore: number | undefined
+  do {
+    const view = await handlers.boardStatus({ groupId: id, archivedBefore }, 100)
+    const page = view.members.filter((m) => m.lifecycle === 'archived')
+    assert.ok(page.length <= 20)
+    archivedNames.push(...page.map((m) => m.name))
+    archivedBefore = view.nextArchivedBefore
+  } while (archivedBefore !== undefined)
+  assert.deepEqual(archivedNames, archived.toReversed().map((m) => m.name))
+  await runtime.mutateGroup(id, (draft) => {
+    draft.members[0]!.readCursorSeq = 1; draft.members[0]!.pendingWakeupSeq = 1
+    return { group: draft, result: undefined }
+  })
+  const paused = await handlers.boardStatus({ groupId: id }, 100)
+  assert.equal(paused.members.find((m) => m.name === 'verifier')?.pausedWakeupCount, 2)
+  assert.ok(!paused.posts.some((p) => p.seq === 2))
+  await runtime.stopAndClear()
+})
+
+test('group write admission rejects queued bytes and releases capacity after a blocked write', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-admission-')
+  const gate = deferred<void>()
+  const { runtime } = makeMockCollabRuntime(dir)
+  await runtime.loadAllFromDisk()
+  const group = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Pending writes' })
+  const mutation = runtime.mutateGroup(group.id, async (draft) => { await gate.promise; return { group: draft, result: undefined } })
+  const comment = (i: number) => runtime.appendPost(group.id, {
+    from: 'coordinator', kind: 'comment', to: ['coordinator'], resolvedTargets: [], wake: false, refs: [],
+    body: 'a'.repeat(96 * 1024), idempotencyKey: `admission-${i}`,
+  })
+  const writes = Array.from({ length: 5 }, (_, i) => comment(i))
+  try { await assertRejectsCode(() => comment(6), 'swarm_overloaded', 429) }
+  finally { gate.resolve(); await mutation; await Promise.all(writes) }
+  assert.equal((await comment(6)).seq, 6)
+  await runtime.stopAndClear()
+})
+
+test('startup streams a large inline archive and retains oversized historical post access without inflating pages', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-old-archive-')
+  const id = 'grp_large_archive'
+  const members = Array.from({ length: 220 }, (_, i) => makeMember({ name: `past_${i}`, conversationId: 100 + i,
+    lifecycle: 'archived', archivedAt: 2000 + i, cwd: `/repo/${'x'.repeat(2500)}/["${i}"]`,
+  }))
+  const giant = makePost(1, { groupId: id, body: '旧帖🙂<&'.repeat(30_000) })
+  writeGroupFixture(dir, makeGroup({ id, status: 'closed', headSeq: 2, members }), [giant, makePost(2, { groupId: id })])
+  const { runtime, fakeCtx } = makeMockCollabRuntime(dir)
+  await runtime.loadAllFromDisk()
+  const group = runtime.getGroup(id)!
+  assert.deepEqual([group.members.length, group.archivedMemberCount, runtime.findMember(group, 'past_0')?.cwd], [0, 220, members[0]?.cwd])
+  const handlers = createBoardHandlers(fakeCtx, { groups: runtime } as never)
+  const page = await handlers.boardRead({ groupId: id, limit: 2 }, 100)
+  assert.deepEqual(page.posts.map((p) => p.seq), [1, 2])
+  assert.deepEqual(page.excerptedSeqs, [1])
+  let reconstructed = '', offset: number | undefined = 0
+  while (offset !== undefined) {
+    const result = await handlers.boardRead({ groupId: id, seqs: [1], postOffset: offset }, 100)
+    assert.ok(result.postChunk && Buffer.byteLength(JSON.stringify(result)) < MAX_BOARD_PAGE_BYTES)
+    reconstructed += result.postChunk.text
+    offset = result.postChunk.nextOffset
+  }
+  assert.deepEqual(JSON.parse(reconstructed), giant)
+  await runtime.stopAndClear()
+  await runtime.loadAllFromDisk()
+  assert.equal(runtime.findWorkerMember(319)?.member.name, 'past_219')
+  await runtime.stopAndClear()
+})
+
+test('board_post reserves sampling capacity before worktree inspection across groups', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-sample-admission-')
+  const gate = deferred<void>()
+  let inspections = 0
+  const { runtime, fakeCtx } = makeMockCollabRuntime(dir, { host: {
+    invokeAction: async () => {
+      inspections += 1
+      await gate.promise
+      return { files: [], summary: { dirtyFileCount: 0, additions: 0, deletions: 0 } }
+    },
+  } })
+  await runtime.loadAllFromDisk()
+  const groups = Array.from({ length: 35 }, (_, i) => makeGroup({ id: `grp_sample_${i}`, coordinatorConversationId: 200 + i,
+    members: [makeMember({ name: 'sampler', conversationId: 100 + i, worktreeId: `local:/worktree/${i}` })],
+  }))
+  const handlers = createBoardHandlers(fakeCtx as never, {
+    groups: { ...runtime, findGroupByParticipant: (id: number) => {
+      const group = groups[id - 100]
+      return group ? { group, role: 'worker', member: group.members[0] } : undefined
+    }, appendPost: async (_id: string, draft: Partial<BoardPost>) => makePost(1, draft) },
+  } as never)
+  const post = (conversationId: number) => handlers.boardPost({ to: ['coordinator'], kind: 'handoff', body: 'handoff', wake: false }, conversationId)
+  const admitted = Array.from({ length: 33 }, (_, i) => post(100 + i))
+  try {
+    assert.equal(inspections, 33)
+    await assertRejectsCode(() => post(133), 'swarm_overloaded', 429)
+    assert.equal(inspections, 33)
+  } finally { gate.resolve(); await Promise.all(admitted) }
+  await post(133)
+  assert.equal(inspections, 34)
+  await runtime.stopAndClear()
 })

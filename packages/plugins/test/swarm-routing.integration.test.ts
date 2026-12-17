@@ -11,11 +11,12 @@
  */
 import { afterAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 
+import { createHubHandler } from '@helmx/hub-http'
 import type { KernelRuntime } from '@helmx/kernel'
 import { actionToolResult } from '@helmx/kernel/testing'
 import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
@@ -671,7 +672,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     // 3) 续催回合再次哑巴退场 -> 兜底 system [blocker]
     convs.set(workerConvId, { status: 'idle', completionSeq: 2 })
     await fireWorkerTurnSettled(2, 'Second turn after nudge: still forgot to call board_post.')
-    const blocker = runtime.getPosts(groupId).find((p) => p.from === 'system' && p.kind === 'blocker')
+    const blocker = Array.from(runtime.scanPosts(groupId)).find((p) => p.from === 'system' && p.kind === 'blocker')
     assert.ok(blocker && blocker.body.includes('@mute') && blocker.body.includes('task #1'))
     assert.deepEqual([memberNow().silentExitNudgeSeq, memberNow().lastWakeTaskSeq, errors], [undefined, undefined, []])
   })
@@ -955,4 +956,61 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     assert.doesNotMatch(coordReports[0]!, /@verifier \(standby\)/)
     await env.closeGroup({ groupId }, coordId)
   })
+
+  test('global SSE stays open through wakeup and report from 220 large board posts', async (t) => {
+    const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-sse-'), gitTemplate)
+    t.onTestFinished(() => env.close())
+    const { kernel } = env.app
+    const { coordId, groupId } = await createSwarmSquad(kernel, env.repoDir, 'SSE coordinator', 'Large board')
+    const worker = await env.dispatchWorker({ groupId, name: 'verifier', prompt: 'Preserve this initial brief.', wake: false }, coordId)
+    await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
+    const head = 220
+    const body = '界<&!'.repeat(4096)
+    for (let seq = 2; seq <= head; seq += 1) {
+      const to = seq === head ? ['verifier', 'coordinator'] : ['verifier']
+      const post: BoardPost = { seq, groupId, from: 'author', to, resolvedTargets: to, refs: [], body, createdAt: Date.now(),
+        kind: seq === head ? 'handoff' : 'comment', wake: seq === head }
+      appendFileSync(groupFile(env.dataDir, groupId, 'board.jsonl'), `${JSON.stringify(post)}\n`)
+    }
+    mutateGroupMeta(env.dataDir, groupId, (meta) => {
+      meta.headSeq = head; meta.coordinatorPendingSeq = head
+      const member = meta.members[0]!
+      member.pendingWakeupSeq = head; member.lastWakeTaskSeq = head
+    })
+    setSwarmRoleResponses(env.faux, {
+      verifier: [fauxBoardPost(['coordinator'], 'done', 'Large board verified.'), fauxAssistantMessage('Worker settled.')],
+      coordinator: [fauxAssistantMessage('Coordinator settled.')],
+    })
+    const { token } = await kernel.auth.setup('swarm-sse-test-passphrase')
+    const abort = new AbortController()
+    const res = await createHubHandler(kernel)(new Request('http://127.0.0.1:3202/api/events', {
+      headers: { authorization: `Bearer ${token}` }, signal: abort.signal,
+    }))
+    assert.equal(res.status, 200)
+    const reader = res.body!.getReader(), decoder = new TextDecoder()
+    try {
+      assert.match(decoder.decode((await reader.read()).value), /event: snapshot/)
+      await kernel.plugins.enable(SWARM_PLUGIN_ID)
+      await waitSwarmIdle(kernel, coordId, worker.workerConversationId)
+      await kernel.conversations.updateConversation(coordId, { title: 'Swarm SSE still connected' })
+      let sawWakeup = false, sawReport = false
+      for (;;) {
+        const frame = await reader.read()
+        assert.ok(!frame.done, 'global SSE closed before the post-delivery conversation update')
+        const text = decoder.decode(frame.value)
+        if (text.includes('conversation.entry') && text.includes(`swarm-wakeup:${groupId}:verifier:1-220`)) {
+          assert.match(text, /Preserve this initial brief/)
+          assert.ok(frame.value.byteLength < 256 * 1024)
+          sawWakeup = true
+        }
+        if (text.includes('conversation.entry') && text.includes(`swarm-report:${groupId}:1-`)) {
+          assert.ok(frame.value.byteLength < 256 * 1024)
+          sawReport = true
+        }
+        if (text.includes('conversation.upsert') && text.includes('Swarm SSE still connected')) break
+      }
+      assert.deepEqual([sawWakeup, sawReport], [true, true])
+    } finally { abort.abort(); await reader.cancel() }
+  })
+
 })

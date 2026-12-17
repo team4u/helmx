@@ -475,7 +475,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await env.closeGroup({ groupId: rGroupId }, restrictedCoord.id)
     })
 
-    test('swarm-int6: archive_worker and close_group solidify member runDurationMs and turnCount into meta.json and preserve history after conversation deletion', async () => {
+    test('swarm-int6: archive_worker and close_group persist archived member timing and preserve history after conversation deletion', async () => {
       const env = getEnv()
       const { kernel } = env.app
       const coord = await env.createCoord('Timing Coord')
@@ -497,18 +497,21 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.ok(typeof liveBeta.runDurationMs === 'number' && (liveBeta.turnCount ?? 0) >= 1)
 
       const metaPath = join(env.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId, 'meta.json')
-      type GroupMeta = { status: string; closedAt?: number; members: Array<{ name: string; lifecycle: string; runDurationMs?: number; turnCount?: number }> }
+      type GroupMeta = { status: string; closedAt?: number; archivedMemberCount?: number; members: Array<{ name: string; lifecycle: string; runDurationMs?: number; turnCount?: number }> }
       const readMeta = async () => JSON.parse(await readFile(metaPath, 'utf8')) as GroupMeta
 
       await env.archiveWorker({ groupId, name: 'alpha' }, coord.id)
-      const metaAlpha = (await readMeta()).members.find((m) => m.name === 'alpha')!
+      const afterArchive = await readMeta()
+      assert.deepEqual([afterArchive.archivedMemberCount, afterArchive.members.map((m) => m.name)], [1, ['beta']])
+      const metaAlpha = (await env.boardStatus(groupId)).members.find((m) => m.name === 'alpha')!
       assert.deepEqual({ lifecycle: metaAlpha.lifecycle, runDurationMs: metaAlpha.runDurationMs, turnCount: metaAlpha.turnCount }, { lifecycle: 'archived', runDurationMs: liveAlpha.runDurationMs, turnCount: liveAlpha.turnCount })
 
       await env.closeGroup({ groupId, summary: 'all timing solidified' }, coord.id)
       const metaAfterClose = await readMeta()
       assert.equal(metaAfterClose.status, 'closed')
       assert.equal(typeof metaAfterClose.closedAt, 'number')
-      const metaBeta = metaAfterClose.members.find((m) => m.name === 'beta')!
+      assert.deepEqual([metaAfterClose.archivedMemberCount, metaAfterClose.members], [2, []])
+      const metaBeta = (await env.boardStatus(groupId)).members.find((m) => m.name === 'beta')!
       assert.deepEqual({ lifecycle: metaBeta.lifecycle, runDurationMs: metaBeta.runDurationMs, turnCount: metaBeta.turnCount }, { lifecycle: 'archived', runDurationMs: liveBeta.runDurationMs, turnCount: liveBeta.turnCount })
 
       await kernel.conversations.deleteConversation(dispAlpha.workerConversationId)
