@@ -11,13 +11,12 @@ import {
   hubLifecycleLockPath,
   hubLogPath,
   isStrictSemver,
-  killProcessTree,
+  killChildProcessTree,
   readCurrentRelease,
   readLaunchConfig,
   resolveEffectiveLaunchConfig,
   spawnDetachedHubRelease,
   stopHubViaControlChannel,
-  waitForPidExit,
   withCrossProcessFileLock,
   writeHubPidRecord,
 } from '@helmx/env-io';
@@ -137,8 +136,14 @@ async function main() {
               ...(spawned.startTime !== null ? { startTime: spawned.startTime } : {}),
             });
           } catch (error) {
-            killProcessTree(spawned.pid);
-            await waitForPidExit(spawned.pid, 5_000).catch(() => undefined);
+            // Confirm the kill through the process handle, not the pid: Windows recycles a dead pid
+            // immediately, so a pid poll could report an unrelated process (or miss the exit) here.
+            const exited = await killChildProcessTree(spawned.child, 5_000);
+            const unconfirmed = `still alive 5000ms after its kill was issued (it may still hold port ${config.port})`;
+            log(exited
+              ? `writeHubPidRecord failed for ${version}; killed spawned hub pid ${spawned.pid} (exit confirmed) before rollback`
+              : `writeHubPidRecord failed for ${version}; spawned hub pid ${spawned.pid} is ${unconfirmed}; rolling back anyway`);
+            if (!exited && error instanceof Error) error.message += `; spawned hub pid ${spawned.pid} could not be confirmed dead before rollback (${unconfirmed})`;
             throw error;
           }
           return spawned;

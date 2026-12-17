@@ -21,7 +21,13 @@ import { freePort, makeTestTempDir } from './helpers/artifact-harness.js';
 
 const HANDOFF_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/update-handoff.mjs');
 
-function trackPid(t: TestContext, pid: number | undefined): void {
+/**
+ * Kill a hub process at test end by pid. Only for processes expected to still be running then
+ * (a `hub.pid` written by a successful handoff): Windows recycles a dead process's pid at once, so
+ * a pid whose process already exited may already belong to an unrelated process and killing it
+ * would take that innocent process down.
+ */
+function trackRunningHubPid(t: TestContext, pid: number | undefined): void {
   t.onTestFinished(() => {
     if (pid !== undefined && pid > 0) try { killProcessTree(pid); } catch { /* already exited */ }
   });
@@ -30,7 +36,7 @@ function trackPid(t: TestContext, pid: number | undefined): void {
 async function takePidRecord(t: TestContext, root: string) {
   const pidRecord = await readHubPidRecord(root);
   assert.ok(pidRecord !== null, 'hub.pid must be written');
-  trackPid(t, pidRecord.pid);
+  trackRunningHubPid(t, pidRecord.pid);
   return pidRecord;
 }
 
@@ -67,14 +73,16 @@ async function setupAndRunHandoff(
   await opts.beforeRun?.(root);
 
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60_000);'], { stdio: 'ignore' });
-  trackPid(t, child.pid);
   assert.ok(child.pid !== undefined);
+  // Handle-based kill: exact even once the child has exited (its pid may already be recycled).
+  const killStandaloneChild = () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); };
+  t.onTestFinished(killStandaloneChild);
   const instanceId = 'a'.repeat(32);
   const endpoint = controlEndpoint(dataDir, instanceId, HUB_CONTROL_PRODUCT);
   const server = createControlServer({
     endpoint, instanceId,
     onStatus: () => ({ pid: child.pid!, state: 'serving', version: '1.0.0' }),
-    onStop: async () => { try { process.kill(child.pid!, 'SIGTERM'); } catch { /* already dead */ } },
+    onStop: async () => { killStandaloneChild(); },
   });
   await server.listening;
   t.onTestFinished(() => server.close());
@@ -157,6 +165,9 @@ test('update-handoff: clearBlockedRelease failure after startup does not roll ba
   assert.deepEqual(await readCurrentRelease(fail.root), fail.previousRecord);
   const targetPid = Number((await fsp.readFile(spawnedTargetPidFile, 'utf8')).trim());
   assert.ok(Number.isInteger(targetPid) && targetPid > 0);
-  trackPid(t, targetPid);
-  assert.equal(isProcessAlive(targetPid), false);
+  // The handoff itself must confirm the kill (through the process handle) before rolling back.
+  assert.match(fail.result.stderr, new RegExp(`killed spawned hub pid ${targetPid} \\(exit confirmed\\) before rollback`));
+  // On Windows the rollback restart may already own the recycled pid, so a bare pid proves nothing there
+  // (and must never be killed by pid here); elsewhere pids are not recycled within a test run.
+  if (process.platform !== 'win32') assert.equal(isProcessAlive(targetPid), false);
 });
