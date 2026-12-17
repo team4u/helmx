@@ -1,9 +1,11 @@
 /**
  * Bounded conversation detail/artifact cache retention, LRU access tracking,
- * artifact/loadError mutators, and idle/excess eviction backed by Zustand state.
+ * artifact/loadError mutators, idle/excess eviction backed by Zustand state, and
+ * latest-page rebases for entry windows that outgrew their budget behind an un-trimmable head.
  */
 import type { ArtifactMetadata, ConversationDetail } from '@helmx/protocol/browser'
 import { DEFAULT_CONVERSATION_WINDOW_LIMIT } from '../../conversation/conversation-window-model.js'
+import { readEntryWindow } from '../../conversation/entry-window-model.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { evictConversationDetails } from '../live-state.js'
@@ -14,6 +16,9 @@ import { applyUpdater, shallowEqualObj } from './zustand-state.js'
 
 export type WindowStageKind = 'primary' | 'right'
 
+/** A failed latest-page rebase is retried on the next live change, at most this often. */
+const OVERFLOW_REBASE_RETRY_MS = 5_000
+
 export class StoreCacheRetentionController {
   private readonly store: HelmxExternalStore
   private pruningCaches = false
@@ -21,6 +26,7 @@ export class StoreCacheRetentionController {
   private readonly pendingIdlePruneIds = new Set<number>()
   private idlePruneScheduled = false
   private readonly detailAccessOrder = new Set<number>()
+  private readonly overflowRetryAt = new Map<number, number>()
 
   constructor(store: HelmxExternalStore) {
     this.store = store
@@ -30,12 +36,14 @@ export class StoreCacheRetentionController {
     for (const lease of this.windowStages.values()) lease.ids.clear()
     this.pendingIdlePruneIds.clear()
     this.detailAccessOrder.clear()
+    this.overflowRetryAt.clear()
   }
 
   dispose(): void {
     this.windowStages.clear()
     this.pendingIdlePruneIds.clear()
     this.detailAccessOrder.clear()
+    this.overflowRetryAt.clear()
   }
 
   attachWindowStage(token: symbol, kind: WindowStageKind = 'primary'): void {
@@ -95,9 +103,26 @@ export class StoreCacheRetentionController {
 
   onLiveDetailsChanged(prev: Record<number, ConversationDetail>, next: Record<number, ConversationDetail>): void {
     if (next === prev) return
-    for (const k of Object.keys(prev)) { const id = Number(k); if (!Object.hasOwn(next, id)) this.detailAccessOrder.delete(id) }
+    for (const k of Object.keys(prev)) { const id = Number(k); if (!Object.hasOwn(next, id)) { this.detailAccessOrder.delete(id); this.overflowRetryAt.delete(id) } }
     for (const k of Object.keys(next)) { const id = Number(k); if (!Object.hasOwn(prev, id)) this.touchDetailAccessOrder(id) }
+    this.rebaseOverflowedEntryWindows(next)
     if (!this.pruningCaches && !this.hasPrimaryWindowStage()) this.pruneUnstagedExcessDetails()
+  }
+
+  /**
+   * A live-growing window whose head is the latest page cannot trim itself; re-fetch the latest
+   * page so the merge rebases onto it (dropped history stays reachable through its `nextCursor`).
+   */
+  private rebaseOverflowedEntryWindows(details: Record<number, ConversationDetail>): void {
+    if (this.store.isDisposed()) return
+    const now = Date.now()
+    for (const [k, detail] of Object.entries(details)) {
+      if (!readEntryWindow(detail).overflow) continue
+      const id = Number(k)
+      if ((this.overflowRetryAt.get(id) ?? 0) > now) continue
+      this.overflowRetryAt.set(id, now + OVERFLOW_REBASE_RETRY_MS)
+      void this.store.requestActions.loadConversationDetail(id, true, { silent: true })
+    }
   }
 
   onNavCommitted(info: { primaryChanged: boolean; nextPrimaryTarget: NavSlice['primaryTarget']; removedSecondaryIds: ReadonlyArray<number> }): void {

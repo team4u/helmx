@@ -18,7 +18,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { insertAtCaret, matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../lib/commands-model.js'
-import { useOptionalLocale, useStoreActions } from '../lib/store-context.js'
+import { useHelmxExternalStore, useOptionalLocale, useStoreActions } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
   ENV_BLOCKER_CLEAR,
@@ -58,6 +58,7 @@ import {
   type PersistedSessionDraft,
 } from './conversation-stores.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
+import { isConversationTailTrimmed } from './entry-window-model.js'
 import { dispatchPluginSlashCommand } from './plugin-command-exec.js'
 import { presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { updateTemplateSessionValue, type TemplateSessionState } from './template-slots-model.js'
@@ -101,7 +102,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     envConfigurable, working, dirtyKey, dirtySink, commandRegistry, onApplyNextTurnOverride, onClearTemplatePreset,
   } = input
   const conversationId = conversation.id
-  const { invokePluginAction, pushNotice } = useStoreActions()
+  const { invokePluginAction, pushNotice, loadConversationDetail } = useStoreActions()
+  const externalStore = useHelmxExternalStore()
   const { t: localeT } = useWebLocale()
   const t = tOverride ?? localeT
   const locale = useOptionalLocale() ?? DEFAULT_HELMX_LOCALE
@@ -133,6 +135,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const liveDraftRef = useRef<ComposerDraftVersion>(draftVersionOf('', null, [], []))
   const dirtySinkRef = useRef(dirtySink); dirtySinkRef.current = dirtySink
   const activeConvIdRef = useRef(conversationId)
+  // A submitted input lands at the live end; a window trimmed by deep paging must reload the latest page to show it.
+  const revealSubmittedInput = useStableCallback((targetId: number): void => {
+    if (isConversationTailTrimmed(externalStore?.getConversationDetail(targetId))) void loadConversationDetail(targetId, true, { silent: true })
+  })
   const workingRef = useRef(working); workingRef.current = working
   const pendingAskCountRef = useRef(conversation.pendingAskCount); pendingAskCountRef.current = conversation.pendingAskCount
   const nextTurnOverrideRef = useRef(input.nextTurnOverride); nextTurnOverrideRef.current = input.nextTurnOverride
@@ -703,6 +709,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
         ...(frozenRefs.length > 0 ? { references: frozenRefs } : {}),
       })
       onSubmittedInputRef.current?.(payload, frozenRefs)
+      revealSubmittedInput(targetId)
       clearSavedSessionDraft(targetId)
       if (isActiveConv(targetId)) {
         if (stagedOneTurn) onConsumeNextTurnOverrideRef.current?.(stagedOneTurn)
@@ -738,7 +745,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (isActiveConv(targetId)) { setSending(false); publishHiddenDirty() }
       onSendingChange?.(false)
     }
-  }, [attachments, editingEntryId, working, runSlashCommand, syncLiveDraft, onSendingChange, pushNotice, conversationId, envBlocker, executePluginCommand, isActiveConv, isActiveMountedConv, slashPluginCommands, publishHiddenDirty, setReferences, setTemplateSession, clearSavedSessionDraft, t])
+  }, [attachments, editingEntryId, working, runSlashCommand, syncLiveDraft, onSendingChange, pushNotice, conversationId, envBlocker, executePluginCommand, isActiveConv, isActiveMountedConv, slashPluginCommands, publishHiddenDirty, setReferences, setTemplateSession, clearSavedSessionDraft, revealSubmittedInput, t])
 
   autoSendTriggerRef.current = (overrideModel) => { void send('followUp', false, overrideModel) }
 
@@ -753,6 +760,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     sendingRef.current = true; setSending(true); onSendingChange?.(true)
     try {
       await conversationsApi.submitInput(targetId, { text: payload, origin: 'human', ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
+      revealSubmittedInput(targetId)
     } catch (err) {
       if (isActiveMountedConv(targetId)) notifyErrorFor(targetId, t('composer.send.sendFailed'), err)
       throw err
@@ -761,7 +769,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (isActiveConv(targetId)) { setSending(false); publishHiddenDirty() }
       onSendingChange?.(false)
     }
-  }, [working, onSendingChange, notifyErrorFor, pushNotice, conversationId, envBlocker, isActiveConv, isActiveMountedConv, publishHiddenDirty, t])
+  }, [working, onSendingChange, notifyErrorFor, pushNotice, conversationId, envBlocker, isActiveConv, isActiveMountedConv, publishHiddenDirty, revealSubmittedInput, t])
 
   const dirtySnapshot = useMemo<ComposerDirtySnapshot>(
     () => ({

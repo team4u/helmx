@@ -3,8 +3,10 @@ import type { ConversationEntry, ConversationForkSource, ConversationLive, Conve
 import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { errorText } from '../lib/error-text.js'
 import { useConversationDetail, useGroupedUi, useHighlightedEntryForConversation, useLoadError, useStoreActions } from '../lib/store-context.js'
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
+import { isConversationTailTrimmed } from './entry-window-model.js'
 import { ContextDivider, ForkContextBoundary, PluginCard, QueuedIdleNotice, TimelineLiveWaitingRow, TurnErrorNotice } from './TimelineAuxRows.js'
 import { TimelineHumanMessage } from './TimelineHumanMessage.js'
 import { StarterPromptList } from './StarterPromptList.js'
@@ -92,9 +94,10 @@ export function ConversationTimeline({
   const highlightedEntry = useHighlightedEntryForConversation(conversation.id)
   const conversationDetail = useConversationDetail(conversation.id)
   const historyError = useLoadError(`history:${conversation.id}`)
-  const { loadEarlierEntries: fetchEarlierEntries } = useStoreActions()
+  const { loadEarlierEntries: fetchEarlierEntries, loadConversationDetail, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const entryActions = useTimelineEntryActions(conversation, onRequestEdit)
+  const [jumpingLatest, setJumpingLatest] = useState(false)
   const [processToggle, setProcessToggle] = useState<{ turnKey: string; command: ProcessShortcutCommand } | null>(null)
   const [uncontrolledFork, setUncontrolledFork] = useState(() => ({ conversationId: conversation.id, collapsed: defaultForkContextCollapsed(conversation) }))
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -112,15 +115,18 @@ export function ConversationTimeline({
     else setUncontrolledFork({ conversationId: conversation.id, collapsed: next })
   }, [conversation.id, onForkContextCollapsedChange])
 
-  const isWorking = conversation.status === 'working'
-  const isCompacting = conversation.contextUsage?.compacting === true
+  // Deep paging may have trimmed the live end: the window is history, so live-tail affordances stay off until "Jump to latest".
+  const tailTrimmed = isConversationTailTrimmed(conversationDetail)
+  const shownLive = tailTrimmed ? undefined : live
+  const isWorking = !tailTrimmed && conversation.status === 'working'
+  const isCompacting = !tailTrimmed && conversation.contextUsage?.compacting === true
   const { settled: fbSettledExt, live: fbLiveExt } = useExternalTurnTraces({
     enabled: timelineItems === undefined,
     conversationId: conversation.id,
     detailEntries,
     modelRefs: [conversation.model, conversation.effectiveModelRef, conversation.modelOverride, conversationDetail?.model, conversationDetail?.effectiveModelRef, conversationDetail?.modelOverride],
-    liveActive: timelineItems === undefined && (isWorking || live !== undefined),
-    liveTaskId: live?.generation?.taskId,
+    liveActive: timelineItems === undefined && (isWorking || shownLive !== undefined),
+    liveTaskId: shownLive?.generation?.taskId,
   })
   const fbPrefix = useMemo(
     () => (timelineItems !== undefined ? null : buildSettledTimelinePrefix(detailEntries, { timelineRenderers: groupedUi.timelineRenderers, toolViews: groupedUi.toolViews, ...(fbSettledExt ? { externalTraces: { settled: fbSettledExt } } : {}) })),
@@ -129,7 +135,7 @@ export function ConversationTimeline({
   const items = useMemo(() => {
     if (timelineItems !== undefined) return timelineItems
     const tail = buildLiveTimelineTail(fbPrefix!, {
-      ...(live !== undefined ? { live } : {}),
+      ...(shownLive !== undefined ? { live: shownLive } : {}),
       working: isWorking,
       compacting: isCompacting,
       timelineRenderers: groupedUi.timelineRenderers,
@@ -137,7 +143,7 @@ export function ConversationTimeline({
       ...(fbSettledExt || fbLiveExt !== null ? { externalTraces: { ...(fbSettledExt ? { settled: fbSettledExt } : {}), ...(fbLiveExt !== null ? { live: fbLiveExt } : {}) } } : {}),
     })
     return mergeTimelinePrefixAndTail(fbPrefix!, tail)
-  }, [timelineItems, fbPrefix, live, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews, fbSettledExt, fbLiveExt])
+  }, [timelineItems, fbPrefix, shownLive, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews, fbSettledExt, fbLiveExt])
 
   const forkPartition = useMemo(() => partitionForkTimelineItems(items, forkedFrom ?? conversation.forkedFrom ?? conversationDetail?.forkedFrom), [items, forkedFrom, conversation.forkedFrom, conversationDetail?.forkedFrom])
   const effectiveForkCollapsed = forkContextCollapsed ?? (uncontrolledFork.conversationId === conversation.id ? uncontrolledFork.collapsed : defaultForkContextCollapsed(conversation))
@@ -152,15 +158,17 @@ export function ConversationTimeline({
 
   const modelBoundaries = useMemo(() => buildAssistantModelBoundaries(items), [items])
   const modelTagTurnKeys = useMemo(() => selectModelTagTurnKeys(items), [items])
-  const lastAssistantKey = useMemo(() => findLastKey(items, (i) => i.kind === 'assistant'), [items])
+  // Without the live end no rendered turn is the latest one, so latest-turn affordances (regenerate, retry) stay off.
+  const lastAssistantKey = useMemo(() => (tailTrimmed ? undefined : findLastKey(items, (i) => i.kind === 'assistant')), [items, tailTrimmed])
   const lastHumanKey = useMemo(() => findLastKey(items, (i) => i.kind === 'human' && i.origin === 'human'), [items])
   const trailingAssistantKey = useMemo(() => {
+    if (tailTrimmed) return undefined
     for (let i = items.length - 1; i >= 0; i--) {
       if (isQueuedTimelineItem(items[i]!)) continue
       return items[i]!.kind === 'assistant' ? items[i]!.key : undefined
     }
     return undefined
-  }, [items])
+  }, [items, tailTrimmed])
   const latestProcessTurnKey = useMemo(() => findLatestProcessTurnKey(visibleItems), [visibleItems])
   latestProcessTurnKeyRef.current = latestProcessTurnKey
 
@@ -170,7 +178,7 @@ export function ConversationTimeline({
       ? last.segments.map((s) => (s.kind === 'step-group' ? `g:${s.stepCount}:${s.active ? 1 : 0}` : s.kind === 'tool' ? `t:${s.tool.key}:${s.tool.status}` : `x:${s.text.length}`)).join(',')
       : ''
   }, [items])
-  const contentFingerprint = `${conversation.status}:${isCompacting ? 1 : 0}:${live?.updatedAt ?? 0}:${live?.thinking?.length ?? 0}:${live?.text.length ?? 0}:${live?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
+  const contentFingerprint = `${conversation.status}:${isCompacting ? 1 : 0}:${shownLive?.updatedAt ?? 0}:${shownLive?.thinking?.length ?? 0}:${shownLive?.text.length ?? 0}:${shownLive?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
   const detailsReady = conversationDetail !== undefined
   const anchorSignature = useMemo(() => visibleItems.map(timelineAnchorId).join('\n'), [visibleItems])
   const clearProcessToggle = useCallback(() => setProcessToggle(null), [])
@@ -255,8 +263,24 @@ export function ConversationTimeline({
     if (Math.abs(delta) > 0.5) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
   }, [conversation.id, isForkFolded, scroll.scrollRef])
 
-  const latestRetryTarget = useMemo(() => lastEditableHumanInput(detailEntries, forkPartition.anchorEntryId !== undefined ? { afterEntryId: forkPartition.anchorEntryId } : undefined), [detailEntries, forkPartition.anchorEntryId])
+  const latestRetryTarget = useMemo(
+    () => (tailTrimmed ? undefined : lastEditableHumanInput(detailEntries, forkPartition.anchorEntryId !== undefined ? { afterEntryId: forkPartition.anchorEntryId } : undefined)),
+    [tailTrimmed, detailEntries, forkPartition.anchorEntryId],
+  )
   const regenerateLatestTurn = useCallback(() => (latestRetryTarget ? entryActions.regenerateTurn(latestRetryTarget) : Promise.resolve()), [entryActions.regenerateTurn, latestRetryTarget])
+
+  const jumpToLatest = useCallback((): void => {
+    if (jumpingLatest) return
+    setJumpingLatest(true)
+    scroll.scrollToBottomAndFollow()
+    void loadConversationDetail(conversation.id, true, { silent: true }).then(
+      () => setJumpingLatest(false),
+      (err: unknown) => {
+        setJumpingLatest(false)
+        pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.actionFailedTitle', { title: t('conv.timeline.jumpToLatest') }), body: errorText(err), target: { kind: 'conversation', conversationId: conversation.id } })
+      },
+    )
+  }, [conversation.id, jumpingLatest, loadConversationDetail, pushNotice, scroll.scrollToBottomAndFollow, t])
 
   const loading = !detailsReady
   const hasOlderCursor = Boolean(conversationDetail?.nextCursor)
@@ -344,8 +368,17 @@ export function ConversationTimeline({
                 {forkPartition.branchItems.map(renderItem)}
               </>
             ) : items.map(renderItem)}
-            {(isWorking && !hasLiveTurn) || (sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
-            {conversation.status === 'error' ? (
+            {(isWorking && !hasLiveTurn) || (!tailTrimmed && sendingPending && !isWorking) ? <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} /> : null}
+            {tailTrimmed ? (
+              <div className="context-divider" data-timeline-newer-gap="true">
+                <span className="context-divider-label">
+                  <HelmxIcon name="arrow-down" size={11} />
+                  <span>{t('conv.timeline.newerNotLoaded')}</span>
+                </span>
+                <Button variant="inline" size="xs" pending={jumpingLatest} onClick={jumpToLatest}>{t('conv.timeline.jumpToLatest')}</Button>
+              </div>
+            ) : null}
+            {conversation.status === 'error' && !tailTrimmed ? (
               <div ref={scroll.errorNoticeRef} className="timeline-error-notice-wrap">
                 <TurnErrorNotice conversation={conversation} editTarget={latestRetryTarget} onRequestEdit={onRequestEdit} onContinueTurn={entryActions.continueTurn} onClearTurnError={entryActions.clearTurnError} />
               </div>
