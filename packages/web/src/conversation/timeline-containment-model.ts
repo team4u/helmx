@@ -37,8 +37,9 @@ export function estimateContainmentBucket(item: TimelineItem, options?: Containm
     : resolveCharsPerLine(options?.containerWidthPx)
   if (item.kind === 'human') {
     const lines = Math.max(1, Math.ceil(item.text.length / cpl))
-    const attachmentHeight = item.attachments?.reduce((height, attachment) =>
-      height + (attachment.mimeType?.startsWith('image/') ? 140 : ATTACHMENT_PX), 0) ?? 0
+    const imageCount = item.attachments?.filter(attachment => attachment.mimeType?.startsWith('image/')).length ?? 0
+    const fileCount = (item.attachments?.length ?? 0) - imageCount
+    const attachmentHeight = fileCount * ATTACHMENT_PX + imageCount * (imageCount === 1 ? 240 : 140)
     return bucketByHeight(lines * LINE_HEIGHT_PX + attachmentHeight + HUMAN_CHROME_PX)
   }
   let chars = 0, rows = 0

@@ -290,18 +290,27 @@ describe('timeline-containment', () => {
       }, async () => {
         const { host } = await renderTimeline({
           entries: [
-            makeUserEntry('看图', { id: '1', createdAt: 1000, data: { id: 'in-1', text: '看图', origin: 'human', attachments: [{ id: 'att-img-1', name: 'shot.png', mimeType: 'image/png', size: 120 }] } }),
+            makeUserEntry('', { id: '1', createdAt: 1000, data: { id: 'in-1', text: '', origin: 'human', attachments: [
+              { id: 'att-img-1', name: 'shot.png', mimeType: 'image/png', size: 120 },
+              { id: 'att-img-2', name: 'landscape.png', mimeType: 'image/png', size: 240 },
+            ] } }),
             aEntry('2', '正文\n\n![内联图](artifact:art-inline-1)\n\n```ts\nconst x = 1\n```'),
           ],
         })
-        assert.ok(fetched.length === 0 && !host.querySelector('.attachment-image-thumb') && host.querySelector('.lazy-mount') && host.querySelector('.lazy-mount-inline'))
+        const images = host.querySelector('.msg-attachments-wrap')!
+        const footer = images.nextElementSibling
+        assert.ok(footer !== null && footer.matches('.msg-human-footer'))
+        assert.equal(footer.querySelectorAll('.msg-time-meta').length, 1)
+        assert.equal(images.querySelectorAll('.lazy-mount-inline').length, 2)
+        assert.ok(fetched.length === 0 && !host.querySelector('.attachment-image-thumb') && host.querySelector('.lazy-mount'))
         for (const io of FakeIO.instances) { const list = [...io.targets].map((target) => ({ target, isIntersecting: true })); if (list.length > 0) await act(async () => io.deliver(list)) }
-        await waitForCondition(() => host.querySelector('.timeline-attachment-image button') !== null)
+        await waitForCondition(() => images.querySelector('.timeline-attachment-image-status button') !== null)
         assert.ok(fetched.some((u) => u.includes('att-img-1')) && fetched.some((u) => u.includes('art-inline-1')) && host.querySelector('.code-block-wrap') && !(host.querySelector('.msg-ai-body')?.innerHTML ?? '').includes('lazy-mount'))
-        const retry = host.querySelector('.timeline-attachment-image button')!
+        const retry = images.querySelector('.timeline-attachment-image-status button')!
         assert.equal(retry.textContent, 'Retry')
         await actClick(retry)
-        await waitForCondition(() => host.querySelector('.timeline-attachment-image img[alt="shot.png"]') !== null)
+        await waitForCondition(() => images.querySelectorAll('img').length === 2)
+        assert.deepEqual([...images.querySelectorAll('img')].map(image => image.alt), ['shot.png', 'landscape.png'])
         assert.equal(fetched.filter((url) => url.includes('att-img-1')).length, 2)
       })
     })

@@ -22,11 +22,16 @@
 .timeline-scroll-bottom-dot { position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 999px; background: var(--accent); box-shadow: 0 0 0 2px var(--bg-elevated); }
 .timeline-scroll-bottom-btn--pill .timeline-scroll-bottom-dot { position: static; flex-shrink: 0; box-shadow: none; }
 .msg-human-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; position: relative; min-width: 0; }
-.msg-attachments-wrap { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 100%; min-width: 0; }
-.timeline-attachment-image { display: grid; place-items: center; inline-size: 200px; max-inline-size: 100%; block-size: 140px; border-radius: var(--radius-sm); background: var(--bg-subtle); color: var(--fg-muted); }
-.timeline-attachment-image .attachment-image-thumb { display: grid; inline-size: 100%; block-size: 100%; place-items: center; }
-.timeline-attachment-image .attachment-image-thumb img { inline-size: 100%; block-size: 100%; object-fit: contain; }
-.timeline-attachment-image-status { display: grid; justify-items: center; gap: 4px; min-inline-size: 0; max-inline-size: 100%; padding: 8px; overflow-wrap: anywhere; font-size: var(--control-font-xs); }
+.msg-attachments-wrap { --attachment-gap: 6px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: var(--attachment-gap); inline-size: 100%; min-inline-size: 0; }
+.timeline-attachment-image { max-inline-size: min(320px, 100%); min-inline-size: 0; color: var(--fg-muted); }
+.msg-attachments-wrap:has(> .timeline-attachment-image ~ .timeline-attachment-image) > .timeline-attachment-image {
+  --attachment-image-max-height: 140px;
+  max-inline-size: min(200px, calc((100% - var(--attachment-gap)) / 2));
+}
+.timeline-attachment-image .attachment-image-thumb { display: block; max-inline-size: 100%; border: 0; background: transparent; }
+.timeline-attachment-image .attachment-image-thumb img { max-inline-size: 100%; max-block-size: var(--attachment-image-max-height, 240px); border-radius: var(--radius-sm); object-fit: contain; }
+.timeline-attachment-image-placeholder { display: flex; align-items: center; min-block-size: var(--control-h-sm); }
+.timeline-attachment-image-status { min-inline-size: 0; min-block-size: var(--control-h-sm); overflow-wrap: anywhere; font-size: var(--control-font-xs); }
 .timeline-attachment-image-error { display: inline-flex; align-items: center; gap: 4px; }
 .msg-origin-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg-muted); user-select: none; }
 /* Long-press / right-click surfaces are message chrome only (`data-msg-menu-surface`); prose keeps native selection. */

@@ -55,6 +55,7 @@ export function AttachmentChips({ attachments, conversationId }: { attachments: 
           <div className="timeline-attachment-image" key={att.id}>
             <LazyMount
               inline
+              className="timeline-attachment-image-placeholder"
               scrollRootSelector=".timeline-scroll"
               fallback={<HelmxIcon name="image" size={16} aria-label={att.name} />}
             >
