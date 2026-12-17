@@ -14,6 +14,9 @@ import { emptyCounts } from './helpers/hub-test-env.js'
 
 const IDLE: HubActivityCounts = emptyCounts()
 const parseFile = async (file: string) => JSON.parse(await fsp.readFile(file, 'utf8')) as HubActivityFile
+/** 心跳文件在写入失败到下一次重写之间合法地不存在（fail-closed），轮询时把 ENOENT 视为「尚未刷新」。 */
+const parseFileIfPresent = async (file: string): Promise<HubActivityFile | undefined> =>
+  parseFile(file).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return undefined; throw error })
 
 describe('activity heartbeat writer', () => {
   test('hubActivityFilePath places heartbeat at data dir root', () => {
@@ -31,7 +34,8 @@ describe('activity heartbeat writer', () => {
     assert.deepEqual([first.schema, first.pid, first.ppid, first.port, first.counts], [1, process.pid, process.ppid, 3202, IDLE])
     assert.ok(first.updatedAt <= Date.now() + 1_000 && (process.platform !== 'linux' || (typeof first.startTime === 'number' && first.startTime > 0)))
     counts1 = { ...IDLE, activeConversations: 1 }
-    await waitFor(async () => (await parseFile(file1)).counts.activeConversations === 1, { timeoutMs: 5_000 })
+    // Windows 杀毒或索引器会让周期性 rename 覆盖已有文件瞬时 EPERM，写入器按设计移除旧心跳并在下一拍重写；只断言刷新最终可见。
+    await waitFor(async () => (await parseFileIfPresent(file1))?.counts.activeConversations === 1, { timeoutMs: 5_000 })
     await h1.stop()
     await assert.rejects(fsp.readFile(file1))
     await h1.stop()
