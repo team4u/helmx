@@ -173,7 +173,6 @@ test('Sidebar 工作集截断、在场保底、搜索透传、归档入口与单
 test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中与非模态菜单', async () => {
   const store = makeTestStore({
     locale: 'zh-CN', profiles: DEFAULT_PROFILES,
-    conversationLives: { 20: { conversationId: 20, text: '', thinking: '执行类型检查', tools: [], updatedAt: 8001 } },
     primaryTarget: { kind: 'conversation', conversationId: 20 }, rightTarget: { kind: 'conversation', conversationId: 11 }, focusedPanel: 'primary',
     conversations: [
       conv({ id: 10, title: '审批主任务', status: 'idle', createdAt: 9000 }),
@@ -192,7 +191,7 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
 
   const runningItem = findRow('远程重构中')
   assert.ok(runningItem.className.includes('nav-item-active') && runningItem.className.includes('nav-item-focused') && runningItem.querySelector('.nav-pane-tag') === null)
-  assert.ok(runningItem.textContent!.includes('编码专员') && runningItem.textContent!.includes('@gpu-1') && runningItem.textContent!.includes('执行类型检查'))
+  assert.ok(runningItem.textContent!.includes('编码专员') && runningItem.textContent!.includes('@gpu-1') && runningItem.textContent!.includes('执行类型检查') === false && runningItem.querySelector('.sidebar-overview-meta-time') !== null)
 
   const waitingRoot = findRow('审批主任务')
   const descRows = [...document.body.querySelectorAll('.sidebar-overview-descendant')]

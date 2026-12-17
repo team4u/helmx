@@ -50,7 +50,7 @@ const mountedCleanups: Array<() => Promise<void> | void> = []
 describe('helmx-store-rerender-isolation', () => {
   afterEach(async () => { while (mountedCleanups.length > 0) await mountedCleanups.pop()?.() })
 
-  test('conversation.live 只更新同一会话的时间线和侧栏动态，静态面板与其他分屏不重渲染', async () => {
+  test('conversation.live 只更新同一会话的时间线，侧栏、静态面板与其他分屏不重渲染', async () => {
     window.history.replaceState(null, '', '#/c/1')
     let sseStream: ControlledEventStream | undefined
     let resolvedEventsCount = 0
@@ -126,24 +126,19 @@ describe('helmx-store-rerender-isolation', () => {
         await waitForCondition(() => resolvedEventsCount > 0 && sseStream !== undefined && conv1DetailLoaded && conv2Ready)
         await act(async () => { await new Promise((r) => setTimeout(r, 40)) })
 
-        const activity = host.querySelector('.sidebar-overview-meta-summary')!
-        const timer = host.querySelector('.helmx-working-set-row-meta-trailing .sidebar-overview-meta-time')
-        assert.ok(timer && activity.querySelector('.msg-live-label')?.textContent === 'Generating')
+        const sidebarTimer = host.querySelector('.helmx-working-set-row-meta-trailing .sidebar-overview-meta-time')
+        assert.ok(sidebarTimer && host.querySelector('.sidebar-overview-meta-summary') === null)
         await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: '', thinking: 'Review the change', tools: [], updatedAt: 990 })) })
-        await waitForCondition(() => activity.querySelector('.conv-activity-text')?.textContent === 'Review the change')
         await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: '', tools: [{ callId: 'check', toolName: 'bash', input: { command: 'pnpm typecheck' }, status: 'running' }], updatedAt: 991 })) })
-        await waitForCondition(() => activity.querySelector('.conv-activity-text')?.textContent === 'pnpm typecheck')
-        assert.ok(host.querySelector('.helmx-working-set-row-meta-trailing .sidebar-overview-meta-time') === timer)
 
         resetCounts()
         for (let i = 1; i <= 10; i++) {
           await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: `streaming token #${i}`, tools: [], updatedAt: 1000 + i })) })
         }
         await waitForCondition(() => probe1Text === 'streaming token #10' && sdk1Text === 'streaming token #10')
-        assert.equal(host.querySelector('.sidebar-overview-meta-summary .conv-activity-text')?.textContent, 'streaming token #10')
         assert.ok(host.textContent?.includes('streaming token #10') && sdk1Text === 'streaming token #10' && sdkLocale === 'en')
-        for (const k of ['pane1', 'sidebar', 'hookProbe1', 'sdkProbe1']) assert.ok((counts[k] ?? 0) >= 1, k)
-        for (const k of ['modelCenter', 'skillCenter', 'pluginCenter', 'profileCenter', 'nodeCenter', 'commandPalette', 'timeline2', 'hookProbe2']) {
+        for (const k of ['pane1', 'hookProbe1', 'sdkProbe1']) assert.ok((counts[k] ?? 0) >= 1, k)
+        for (const k of ['sidebar', 'modelCenter', 'skillCenter', 'pluginCenter', 'profileCenter', 'nodeCenter', 'commandPalette', 'timeline2', 'hookProbe2']) {
           assert.equal(counts[k], 0, k)
         }
 
