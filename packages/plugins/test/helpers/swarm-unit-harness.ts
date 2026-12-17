@@ -271,7 +271,8 @@ export function makeMockCollabRuntime(
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(), track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: reader, readMemberRuntime: (member: GroupMemberState) => reader(member.conversationId),
   } as never
-  return { runtime: createCollabGroupRuntime(rawCtx as never, () => fakeCoordinator), fakeCtx: rawCtx }
+  const fakeCtx = rawCtx as unknown as HelmxPluginContext
+  return { runtime: createCollabGroupRuntime(fakeCtx, () => fakeCoordinator), fakeCtx }
 }
 
 export function mountSwarmPluginDefinition(

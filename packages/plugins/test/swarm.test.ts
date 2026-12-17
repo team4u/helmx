@@ -954,7 +954,7 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
 
   const readDisk = (id: string) => {
     const dir = join(dataDir, 'groups', id)
-    const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')) as { headSeq: number; members: Array<{ name: string; lifecycle: string }> }
+    const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')) as Pick<CollabGroupRecord, 'headSeq' | 'members' | 'archivedMemberCount'>
     const raw = existsSync(join(dir, 'board.jsonl')) ? readFileSync(join(dir, 'board.jsonl'), 'utf8') : ''
     return { meta, lines: raw === '' ? [] : raw.replace(/\n$/, '').split('\n') }
   }

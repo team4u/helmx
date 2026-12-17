@@ -231,12 +231,12 @@ test('backpressure, re-entrant snapshot overflow, idle heartbeat lifecycle, and 
   const { hub } = makeHub()
   const c1 = new AbortController()
   const { reader } = await rawOpen(makeHandler(hub, { maxPendingBytes: 1024 }), '/api/events', c1.signal)
-  assert.match(new TextDecoder().decode((await reader.read()).value), /event: snapshot/)
+  assert.match(new TextDecoder().decode((await readWithDeadline(reader)).value), /event: snapshot/)
   for (let i = 0; i < 64 && hub.subscriberCount > 0; i++) hub.publish('notification', { level: 'info', title: `n${i}`, body: 'x'.repeat(64) })
   assert.equal(hub.subscriberCount, 0)
-  assert.equal(await readToDone(reader), '')
+  assert.equal((await readWithDeadline(reader)).done, true, 'overflow closes the reader')
   hub.publish('notification', { level: 'info', title: 'after close' })
-  assert.equal((await reader.read()).done, true)
+  assert.equal((await readWithDeadline(reader)).done, true)
   c1.abort()
 
   const steady = await openStream(makeHandler(hub, { maxPendingBytes: 16 * 1024 }))
@@ -256,7 +256,7 @@ test('backpressure, re-entrant snapshot overflow, idle heartbeat lifecycle, and 
       return { seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }
     },
   })
-  assert.equal(await readToDone((await rawOpen(makeHandler(reHub))).reader), '')
+  assert.equal((await readWithDeadline((await rawOpen(makeHandler(reHub))).reader)).done, true, 're-entrant overflow closes before opening')
   assert.equal(reHub.subscriberCount, 0)
 
   // Heartbeat delivery, abort/cancel/pre-abort cleanup, byte-cap eviction, and keepaliveMs=0 silence
@@ -264,23 +264,23 @@ test('backpressure, re-entrant snapshot overflow, idle heartbeat lifecycle, and 
   const dec = new TextDecoder()
   const c2 = new AbortController()
   const { reader: hbReader } = await rawOpen(makeHandler(hbHub, { keepaliveMs: 20 }), '/api/events', c2.signal)
-  assert.match(dec.decode((await hbReader.read()).value ?? new Uint8Array()), /event: snapshot/)
+  assert.match(dec.decode((await readWithDeadline(hbReader)).value ?? new Uint8Array()), /event: snapshot/)
   assert.equal(dec.decode((await readWithDeadline(hbReader)).value ?? new Uint8Array()), ': keepalive\n\n')
   assert.equal(hbHub.seq, 0)
   hbHub.publish('notification', { level: 'info', title: 'post-hb' })
   assert.match(dec.decode((await readWithDeadline(hbReader)).value ?? new Uint8Array()), /event: notification/)
-  c2.abort(); await readToDone(hbReader)
+  c2.abort(); assert.equal((await readWithDeadline(hbReader)).done, true)
   assert.equal(hbHub.subscriberCount, 0)
 
   const pre = new AbortController(); pre.abort()
   const preRes = await makeHandler(hbHub, { keepaliveMs: 10 })(new Request('http://127.0.0.1:3202/api/events', { headers: { authorization: `Bearer ${token}` }, signal: pre.signal }))
   assert.equal(hbHub.subscriberCount, 0)
-  assert.equal((await preRes.body!.getReader().read()).done, true)
+  assert.equal((await readWithDeadline(preRes.body!.getReader())).done, true)
 
   const c3 = new AbortController()
   const { reader: capped } = await rawOpen(makeHandler(hbHub, { keepaliveMs: 5, stallMs: 20, maxPendingBytes: 320 }), '/api/events', c3.signal)
   await waitFor(() => hbHub.subscriberCount === 0, 'hb eviction', 3000)
-  await assert.rejects(capped.read(), /stopped reading/); c3.abort()
+  await assert.rejects(readWithDeadline(capped), /stopped reading/); c3.abort()
 
   const silent = await openStream(makeHandler(hbHub, { keepaliveMs: 0 }))
   await waitFor(() => silent.frames().length >= 1, 'silent snap')

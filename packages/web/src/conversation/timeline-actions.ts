@@ -8,6 +8,7 @@ import { isNarrowViewportForSplit } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { attachmentsOfEditTarget } from './composer-model.js'
 import { formatRecoverableDraftSummary, setRecoverableDraft } from './conversation-stores.js'
+import { loadFullEditTarget } from './history-edit.js'
 import type { EditRequestTarget } from './timeline-model.js'
 
 export interface TimelineEntryActions {
@@ -138,8 +139,9 @@ export function useTimelineEntryActions(
     }
   })
 
-  const regenerateTurn = useStableCallback(async (target: EditRequestTarget): Promise<void> => {
+  const regenerateTurn = useStableCallback(async (preview: EditRequestTarget): Promise<void> => {
     try {
+      const target = preview.truncated ? await loadFullEditTarget(conversation.id, preview) : preview
       const attachmentIds = target.attachments?.map((a) => a.id).filter(Boolean)
       const references = target.references !== undefined && target.references.length > 0 ? target.references : undefined
       await conversationsApi.submitInput(conversation.id, {

@@ -27,7 +27,7 @@ import { useWorkbenchTabs } from './workbench-hooks.js'
 import { resolveActiveWorkbenchTab } from './workbench-model.js'
 
 interface PanePrefill {
-  text: string; entryId?: number; attachments?: ConversationAttachmentRef[]; tick: number
+  text: string; entryId?: number; truncated?: true; attachments?: ConversationAttachmentRef[]; tick: number
   onlyIfEmpty?: boolean; activateTemplate?: boolean; autoSend?: boolean
   model?: string; thinkingLevel?: string; modelScope?: 'nextTurn' | 'session'
 }

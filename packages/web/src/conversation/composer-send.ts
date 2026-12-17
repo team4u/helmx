@@ -57,6 +57,7 @@ import {
   type ComposerDirtySnapshot,
   type PersistedSessionDraft,
 } from './conversation-stores.js'
+import { loadFullEditTarget } from './history-edit.js'
 import type { ConversationDirtySink } from './conversation-window-model.js'
 import { dispatchPluginSlashCommand } from './plugin-command-exec.js'
 import { presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset } from './prompt-templates-model.js'
@@ -69,7 +70,7 @@ export interface UploadFileTask {
 }
 
 export interface ComposerPrefill {
-  text: string; entryId?: number; attachments?: ConversationAttachmentRef[]; references?: ContextReference[]
+  text: string; entryId?: number; truncated?: true; attachments?: ConversationAttachmentRef[]; references?: ContextReference[]
   tick: number; onlyIfEmpty?: boolean; activateTemplate?: boolean; autoSend?: boolean
   model?: string; thinkingLevel?: string; modelScope?: PromptModelScope
 }
@@ -299,10 +300,29 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const applyStarter = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => applyPromptKind('starter', prompt, preset, options), [applyPromptKind])
   const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => applyPromptKind('slash', prompt, preset, options), [applyPromptKind])
 
+  const historyEditRequest = useRef(0)
+  const applyHistoryEdit = useCallback((target: EditRequestTarget) => {
+    const request = ++historyEditRequest.current
+    const apply = (full: EditRequestTarget) => {
+      replaceFullDraft(full.text, full.entryId ?? null, attachmentsOfEditTarget(full), referencesOfEditTarget(full))
+      focusEndNextFrame()
+    }
+    if (!target.truncated) { apply(target); return }
+    const draft = liveDraftRef.current
+    void loadFullEditTarget(conversationId, target).then((full) => {
+      if (historyEditRequest.current === request && isActiveMountedConv(conversationId) && liveDraftRef.current === draft && !sendingRef.current) apply(full)
+    }).catch((error: unknown) => {
+      if (historyEditRequest.current !== request || !isActiveMountedConv(conversationId)) return
+      pushNotice({ type: 'notification', level: 'error', title: t('conv.human.cannotEditTitle'), body: error instanceof Error ? error.message : String(error), target: { kind: 'conversation', conversationId } })
+    })
+  }, [conversationId, isActiveMountedConv, focusEndNextFrame, pushNotice, replaceFullDraft, t])
+
   useEffect(() => {
     if (!prefill || prefill === lastPrefillRef.current || prefill.tick === lastPrefillTickRef.current) return
     lastPrefillRef.current = prefill
     lastPrefillTickRef.current = prefill.tick
+    if (prefill.truncated) { applyHistoryEdit(prefill); return }
+    historyEditRequest.current++
     if (prefill.activateTemplate && prefill.onlyIfEmpty) {
       applyStarter(prefill.text, presetOfTemplate(prefill), { onlyIfEmpty: true, ...(prefill.autoSend ? { autoSend: true } : {}) })
       return
@@ -321,7 +341,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     replaceFullDraft(prefill.text, isHistoricalEdit(target) ? prefill.entryId! : null, attachmentsOfEditTarget(target), referencesOfEditTarget(target))
     focusComposerInput(textareaRef, 'end')
-  }, [prefill, applyStarter, replaceFullDraft, warnBlocked, textareaRef])
+  }, [prefill, applyHistoryEdit, applyStarter, replaceFullDraft, warnBlocked, textareaRef])
 
   const cancelEdit = useCallback(() => {
     draftPersistence.clearSavedDraft(sessionScopeKey)
@@ -419,11 +439,6 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     if (next.length === referencesRef.current.length) return
     setReferences(next); syncLiveReferences(next)
   }, [setReferences, syncLiveReferences])
-
-  const applyHistoryEdit = useCallback((target: EditRequestTarget) => {
-    replaceFullDraft(target.text, target.entryId ?? null, attachmentsOfEditTarget(target), referencesOfEditTarget(target))
-    focusEndNextFrame()
-  }, [focusEndNextFrame, replaceFullDraft])
 
   const applyHistoryRecall = useCallback(
     (recalledText: string, recalledReferences?: ReadonlyArray<ContextReference>, mode: 'replace' | 'append' = 'replace') => {

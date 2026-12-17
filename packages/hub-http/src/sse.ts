@@ -117,7 +117,6 @@ export class SseStreamController implements EventStreamSink {
   close(error?: unknown): void {
     if (this.isClosed) return
     this.isClosed = true
-    const initial = this.initial
     this.initial = undefined
     this.nextInitial = undefined
     this.pending.clear()
@@ -126,15 +125,13 @@ export class SseStreamController implements EventStreamSink {
     if (this.timer !== undefined) clearInterval(this.timer)
     this.timer = undefined
     this.signal.removeEventListener('abort', this.onAbort)
-    try { initial?.return?.() } finally {
-      try { this.options.onClose() } finally {
-        const controller = this.controller
-        this.controller = undefined
-        try {
-          if (error === undefined) controller?.close()
-          else controller?.error(error)
-        } catch { /* Already closed or cancelled. */ }
-      }
+    try { this.options.onClose() } finally {
+      const controller = this.controller
+      this.controller = undefined
+      try {
+        if (error === undefined) controller?.close()
+        else controller?.error(error)
+      } catch { /* Already closed or cancelled. */ }
     }
   }
 

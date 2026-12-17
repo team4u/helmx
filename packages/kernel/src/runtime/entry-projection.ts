@@ -190,5 +190,14 @@ export function projectPublicEntry(entry: ConversationEntry, view: 'full' | 'com
   const identity = { id, kind, ...(taskId !== undefined ? { taskId } : {}), ...(createdAt !== undefined ? { createdAt } : {}) }
   const preview = { ...identity, ...(model !== undefined ? { model } : {}), data: { ...previewData, ...truncation } }
   if (Buffer.byteLength(JSON.stringify(preview)) <= MAX_PUBLIC_ENTRY_BYTES) return preview
+  if (entry.kind === 'helmx.input') {
+    // Preserve the edit target even when expanded model content accounts for the overflow.
+    const input = {
+      id: typeof source['id'] === 'string' && source['id'].length <= 128 ? source['id'] : undefined,
+      text: typeof source['text'] === 'string' ? source['text'] : '', origin: source['origin'],
+      createdAt: source['createdAt'], whenBusy: source['whenBusy'], ...truncation,
+    }
+    return { ...identity, data: input }
+  }
   return { ...identity, data: { ...paginationFields, ...truncation } }
 }

@@ -6,7 +6,7 @@ import {
   type HelmxTransientLiveFrame, type MaybePromise,
 } from '@helmx/protocol'
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
-import { assembleHelmxEvent, validateAndRedactConversationLive, validateConversationStreamEvent, validateConversationTurnContextEvent } from '../event-validation.js'
+import { assembleHelmxEvent, validateAndRedactConversationLive, validateConversationLive, validateConversationStreamEvent, validateConversationTurnContextEvent } from '../event-validation.js'
 import { bufferedDelivery } from './buffered-delivery.js'
 import { boundLiveView } from './live-view.js'
 import { snapshotFrames } from './snapshot-frames.js'
@@ -164,7 +164,7 @@ export class EventHub {
 
   private publicLive(live: ConversationLive): ConversationLive {
     const redact = (text: string) => this.redact(text)
-    return boundLiveView(validateAndRedactConversationLive(boundLiveView(live, redact), redact), redact)
+    return boundLiveView(validateAndRedactConversationLive(boundLiveView(validateConversationLive(live), redact), redact), redact)
   }
 
   private sampleSnapshot(): HelmxSnapshot {

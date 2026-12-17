@@ -154,6 +154,37 @@ test('nextTurnOverride: idle/helmx/history-edit consume on success; failure/busy
   } finally { api.restore(); h.unmount() }
 })
 
+test('editing a history preview loads the original draft and preserves newer typing', async () => {
+  const original = conversationsApi.getEntry
+  const full = '完整历史消息'.repeat(200)
+  const attachment = { id: 'history-art', name: 'source.md', mimeType: 'text/markdown', size: 64 }
+  const h = await mount({ conversation: conv(1), prefill: null })
+  try {
+    let gate = deferred<void>()
+    conversationsApi.getEntry = async (id, entryId) => {
+      assert.equal(id, 1)
+      await gate.promise
+      return { id: String(entryId), kind: 'helmx.input', data: { text: full, origin: 'human', attachments: [attachment] } }
+    }
+    await h.rerender({ prefill: { text: '预览…', entryId: 7, truncated: true, tick: 1 } })
+    assert.equal(h.api().text, '')
+    await act(async () => gate.resolve())
+    assert.equal(h.api().text, full)
+    assert.equal(h.api().editingEntryId, 7)
+    assert.equal(h.api().attachments[0]?.artifactId, attachment.id)
+
+    gate = deferred<void>()
+    act(() => h.api().applyHistoryEdit({ text: '另一条预览…', entryId: 8, truncated: true }))
+    act(() => h.api().setDraftState('编辑中的草稿'))
+    await act(async () => gate.resolve())
+    assert.equal(h.api().text, '编辑中的草稿')
+    assert.equal(h.api().editingEntryId, 7)
+  } finally {
+    conversationsApi.getEntry = original
+    h.unmount()
+  }
+})
+
 test('P0-2/P0-3/P1-4: recoverableDraft on fail/switch/unmount, withdrawQueuedInput & timeline recovery, /clear /compact concurrency', async () => {
   let gate = deferred<void>()
   const opts: { submitGate?: Promise<void> } = { submitGate: gate.promise }
