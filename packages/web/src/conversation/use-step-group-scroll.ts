@@ -5,11 +5,12 @@ import type { FoldableStep } from './timeline-model.js'
 const BOTTOM_TOLERANCE = 8
 const distanceFromBottom = (element: HTMLElement) => element.scrollHeight - element.scrollTop - element.clientHeight
 
-export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
+export function useStepGroupScroll({ enabled, live, steps, onInspect, onReadingChange }: {
   enabled: boolean
   live: boolean
   steps: readonly FoldableStep[]
   onInspect: () => void
+  onReadingChange: (reading: boolean) => void
 }) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -29,6 +30,7 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
     following.current = true
     scrollToEnd()
     viewportRef.current?.focus({ preventScroll: true })
+    onReadingChange(false)
     setShowLatest(false)
   }
   const inspect = () => {
@@ -36,7 +38,7 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
     onInspect()
   }
   const onWheel = (event: WheelEvent<HTMLDivElement>) => {
-    if (enabled && event.deltaY < 0 && following.current && event.currentTarget.scrollHeight > event.currentTarget.clientHeight) inspect()
+    if (enabled && event.deltaY < 0 && event.currentTarget.scrollTop > 0) following.current = false
   }
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     if (!enabled) return
@@ -44,11 +46,13 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
     const top = element.scrollTop
     const moved = top - lastTop.current
     lastTop.current = top
-    if (moved < 0 && distanceFromBottom(element) > BOTTOM_TOLERANCE && following.current) {
-      inspect()
-    } else if (moved > 0 && distanceFromBottom(element) <= BOTTOM_TOLERANCE) {
-      following.current = true
+    if (distanceFromBottom(element) <= BOTTOM_TOLERANCE) {
+      if (moved > 0) following.current = true
+      onReadingChange(false)
       setShowLatest(false)
+    } else if (moved < 0) {
+      inspect()
+      onReadingChange(true)
     }
   }
 
@@ -61,7 +65,10 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
     if (!enabled || !viewport) return
     if (live && following.current) scrollToEnd()
     else if (!following.current) {
-      if (entering) viewport.scrollTop = lastTop.current
+      if (entering) {
+        viewport.scrollTop = lastTop.current
+        lastTop.current = viewport.scrollTop
+      }
       const changed = previous.length !== steps.length || steps.some((step, index) => {
         const old = previous[index]
         return step.kind === 'thinking'
@@ -78,12 +85,15 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect }: {
     if (!enabled || !viewport || !content || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       if (live && following.current) scrollToEnd()
-      if (distanceFromBottom(viewport) <= BOTTOM_TOLERANCE) setShowLatest(false)
+      if (distanceFromBottom(viewport) <= BOTTOM_TOLERANCE) {
+        onReadingChange(false)
+        setShowLatest(false)
+      }
     })
     observer.observe(viewport)
     observer.observe(content)
     return () => observer.disconnect()
-  }, [enabled, live, scrollToEnd])
+  }, [enabled, live, scrollToEnd, onReadingChange])
 
   return { viewportRef, contentRef, onScroll, onWheel, inspect, followLatest, showLatest }
 }

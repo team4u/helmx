@@ -173,6 +173,72 @@ test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状�
   })
 })
 
+test.each([
+  { action: 'wheel', staysOpen: false },
+  { action: 'bottom', staysOpen: false },
+  { action: 'latest', staysOpen: false },
+  { action: 'reading', staysOpen: true },
+  { action: 'close-output', staysOpen: false },
+  { action: 'keep-output', staysOpen: true },
+] as const)('执行分组结算按当前阅读状态收起 ($action)', async ({ action, staysOpen }) => {
+  const working = makeConv({ status: 'working' })
+  const entries: ConversationEntry[] = [
+    makeUserEntry('检查步骤', { id: '1' }),
+    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'bash', arguments: { command: 'echo ok' } }] }] },
+  ]
+  const liveTree = (updatedAt: number) => renderTimelineTree(working, entries, { live: {
+    conversationId: 1, text: '', updatedAt,
+    tools: [{ callId: 'call', toolName: 'bash', status: 'running', result: `output ${updatedAt}` }],
+  } })
+  await withMountedRoot(liveTree(1), async ({ host, rerender }) => {
+    const group = host.querySelector<HTMLButtonElement>('[data-process-toggle="root"]')!
+    const viewport = host.querySelector<HTMLDivElement>('.trace-process-body')!
+    const tool = viewport.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    let top = 0
+    let height = 500
+    const clientHeight = 200
+    Object.defineProperties(viewport, {
+      clientHeight: { value: clientHeight }, scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - clientHeight) } },
+    })
+    const scrollTo = (nextTop: number) => act(async () => {
+      viewport.scrollTop = nextTop
+      viewport.dispatchEvent(new Event('scroll'))
+    })
+    await rerender(liveTree(2))
+    assert.equal(top, 300)
+
+    if (action === 'wheel') {
+      await act(async () => { viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true })) })
+    } else if (action === 'close-output') {
+      await actClick(tool)
+      await actClick(tool)
+    } else {
+      if (action === 'keep-output') await actClick(tool)
+      await scrollTo(80)
+      height = 600
+      await rerender(liveTree(3))
+      assert.equal(top, 80)
+      if (action === 'bottom') await scrollTo(400)
+      if (action === 'latest' || action === 'keep-output') {
+        await actClick(host.querySelector('.trace-process-latest button'))
+        assert.equal(top, 400)
+      }
+    }
+
+    const result: ConversationEntry = { id: '3', kind: 'pi.tool-result', model: [{
+      role: 'toolResult', toolCallId: 'call', toolName: 'bash', content: [{ type: 'text', text: 'ok' }],
+    }] }
+    await rerender(renderTimelineTree({ ...working, status: 'idle' }, [...entries, result]))
+    assert.equal(group.getAttribute('aria-expanded'), String(staysOpen))
+    if (action === 'keep-output') {
+      assert.match(viewport.querySelector('pre')?.textContent ?? '', /ok/)
+      await actClick(tool)
+      assert.equal(group.getAttribute('aria-expanded'), 'false')
+    }
+  })
+})
+
 test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起点）与 HIG 按钮尺码对齐', async () => {
   const { observeServerEpoch, resetServerClock } = await import('../src/lib/server-clock.js')
   const now = Date.now()
