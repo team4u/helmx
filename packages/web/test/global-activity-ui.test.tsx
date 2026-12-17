@@ -284,7 +284,7 @@ describe('global-activity-ui', () => {
     assert.ok(sw.querySelector('h2.helmx-tab-switcher-title.sr-only')?.textContent === 'Open tabs' && sw.querySelector('.helmx-tab-switcher-count.sr-only')?.textContent === '1')
     const trigger = mustQuery<HTMLButtonElement>(sw, '.helmx-tab-switcher-leading [data-testid="workspace-activity-trigger"]')
     assert.ok(sw.querySelector('.helmx-tab-switcher-leading')!.childElementCount === 1 && trigger.getAttribute('data-activity-count') === '2' && trigger.getAttribute('data-status-tone') === 'blocked' && trigger.querySelector('.workspace-activity-status') !== null)
-    assert.deepEqual([...sw.querySelectorAll('.helmx-tab-switcher-header-actions button')].map((b) => b.getAttribute('aria-label')), ['Close'])
+    assert.deepEqual([...sw.querySelectorAll('.helmx-mobile-sheet-header-actions button')].map((b) => b.getAttribute('aria-label')), ['Close'])
 
     // 点击活动入口：抽屉先收起，再打开命令面板「活动」Scope，焦点落在面板输入框
     await actClick(trigger); await flushMacrotask(0)

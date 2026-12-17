@@ -388,7 +388,7 @@ test('horizontal swipe primitives are exported in UI_SHARED_EXPORTS and TabSwitc
       )
     }
     await withMountedRoot(<ModeHarness />, async ({ host, rerender }) => {
-      const body = q(host, '.helmx-tab-switcher-body')!
+      const body = q(host, '.helmx-mobile-sheet-body')!
       assert.ok(q(host, '[data-testid="activity-body"]') === null)
       await actRender(() => swipeTouch(body, [[280, 260], [258, 261], [200, 262]], 100))
       const actBody = q(host, '[data-testid="activity-body"]')!
