@@ -25,6 +25,7 @@ export const shellMessages = defineMessages({
   'shell.mobileNav.conversationsAria': ['Conversations', '会话列表'],
   'shell.mobileNav.tabs': ['Tabs', '标签页'],
   'shell.mobileNav.new': ['New', '新建'],
+  'shell.mobileNav.createConversation': ['Conversation', '会话'],
   'shell.mobileNav.newAria': ['New topic', '新建话题'],
   'shell.mobileNav.apps': ['Apps', '应用'],
   'shell.mobileNav.settings': ['Settings', '设置'],

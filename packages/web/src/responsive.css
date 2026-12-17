@@ -121,39 +121,8 @@
     .mobile-bottom-nav-tabs-frame.is-overflow { min-width: 24px; padding: 0 2px; font-size: 10px; letter-spacing: -0.04em; }
     .mobile-bottom-nav-tabs .mobile-bottom-nav-icon { width: auto; min-width: 26px; }
     .mobile-bottom-nav-menu-count { font-size: 11px; color: var(--fg-muted); }
-    .helmx-dropdown-content.pane-more-popover.mobile-bottom-nav-menu { width: min(var(--mobile-nav-menu-width, 248px), calc(100vw - 16px)); min-width: min(196px, calc(100vw - 16px)); max-width: calc(100vw - 16px); max-height: min( var(--mobile-nav-menu-height, 65dvh), calc(100dvh - var(--mobile-bottom-nav-h, 42px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)), var(--radix-dropdown-menu-content-available-height, 65dvh) ); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+    .helmx-dropdown-content.pane-more-popover.mobile-bottom-nav-menu { width: min(248px, calc(100vw - 16px)); min-width: min(196px, calc(100vw - 16px)); max-width: calc(100vw - 16px); max-height: min( 65dvh, calc(100dvh - var(--mobile-bottom-nav-h, 42px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)), var(--radix-dropdown-menu-content-available-height, 65dvh) ); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
     .mobile-bottom-nav-menu .helmx-dropdown-item { min-height: 36px; }
-    .helmx-dropdown-content.pane-more-popover.mobile-bottom-nav-create-menu {
-      --create-item-height: 44px;
-      --create-grid-gap: 2px;
-      --menu-padding: 4px;
-      --mobile-nav-menu-width: 232px;
-      --mobile-nav-menu-height: min(65dvh, calc(3 * var(--create-item-height) + 2 * var(--create-grid-gap) + 2 * var(--menu-padding) + 2px));
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      grid-auto-rows: var(--create-item-height);
-      gap: var(--create-grid-gap);
-      padding: var(--menu-padding);
-    }
-    .helmx-dropdown-content.pane-more-popover.mobile-bottom-nav-create-menu[data-columns='3'] {
-      --mobile-nav-menu-width: 320px;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-    .mobile-bottom-nav-create-menu .helmx-dropdown-item {
-      justify-content: center;
-      gap: 4px;
-      padding: 4px 2px;
-      font-size: var(--control-font-sm);
-    }
-    .mobile-bottom-nav-create-menu .helmx-dropdown-item-body { flex: 0 1 auto; }
-    .mobile-bottom-nav-create-menu .helmx-dropdown-item-label {
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      overflow: hidden;
-      overflow-wrap: anywhere;
-      white-space: normal;
-    }
     .helmx-shell.has-mobile-bottom-nav .composer-shell { padding-bottom: 4px; }
   }
   @media (max-width: 680px) {

@@ -64,6 +64,7 @@ export {
   type ImeComposingEventLike, type DialogFocusReturnOptions, type DialogFocusReturnHandlers,
 } from './primitives/primitive-helpers.js'
 export { ModalDialog, type ModalDialogProps, type ModalDialogSize } from './primitives/ModalDialog.js'
+export { MobileActionSheet, type MobileActionSheetProps, type MobileActionSheetItem } from './primitives/MobileActionSheet.js'
 export {
   DEFAULT_MODAL_DOCK_RATIO, MIN_MODAL_DOCK_RATIO, MAX_MODAL_DOCK_RATIO, MODAL_DOCK_RATIO_STEP,
   clampModalDockRatio, stepModalDockRatio, formatModalDockWidthCss, extractModalWindowTitleText,

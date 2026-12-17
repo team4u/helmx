@@ -67,6 +67,7 @@ const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
   {
     id: 'create-note',
     title: { en: 'New Note', 'zh-CN': '新建笔记' },
+    createLabel: { en: 'Note', 'zh-CN': '笔记' },
     description: { en: 'Create a new Markdown note in the Vault and open it for editing.', 'zh-CN': '在笔记库中新建一篇 Markdown 笔记并立即进入编辑模式。' },
     icon: 'notebook-pen', create: true, target: `${NOTES_SCREEN_TARGET}?create=1`, keywords: ['note', 'notes', 'new', 'create', 'write', 'draft', '笔记', '新建', '新建笔记', '写作'],
   },
