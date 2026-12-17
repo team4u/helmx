@@ -21,7 +21,7 @@ import {
 } from './http-utils.js'
 import { assertProcessAuth, isScopedProcessToken } from './process-auth.js'
 import { handleApi, verifyBearerToken, type CoreRoutesTarget } from './routes.js'
-import { createStreamAdmission, type SseTransportOptions } from './sse.js'
+import { createStreamAdmission, DEFAULT_MAX_ACTIVE_STREAMS, type SseTransportOptions } from './sse.js'
 
 export interface ProductRouteContext {
   readonly authKind: 'user' | 'process'
@@ -61,7 +61,7 @@ export function createHubHandler(
       ? (kernelOrOptions as HubHandlerOptions)
       : { kernel: kernelOrOptions as KernelHttpTarget }
   const { kernel, staticServe, productRoutes } = options
-  const sse = { admit: createStreamAdmission(64), ...options.sse }
+  const sse = { admit: createStreamAdmission(DEFAULT_MAX_ACTIVE_STREAMS), ...options.sse }
   const redactor = kernel.stash ? makeJsonRedactor((text) => kernel.stash!.redact(text)) : undefined
   const redactText = (text: string) => (kernel.stash ? kernel.stash.redact(text) : text)
 

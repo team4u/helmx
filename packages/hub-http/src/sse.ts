@@ -5,6 +5,7 @@ import { HelmxError } from '@helmx/protocol'
 export const DEFAULT_MAX_PENDING_BYTES = 4 * 1024 * 1024
 export const DEFAULT_KEEPALIVE_MS = 15_000
 export const DEFAULT_STREAM_STALL_MS = 30_000
+export const DEFAULT_MAX_ACTIVE_STREAMS = 64
 const MIN_FRAME_COST = 128
 
 export interface SseTransportOptions {
@@ -68,6 +69,8 @@ export class SseStreamController implements EventStreamSink {
   private pending = new Set<PendingEntry>()
   private pendingCoalesce = new Map<string, PendingEntry>()
   private pendingCost = 0
+  private writtenCost = 0
+  private consumedCost = 0
   private lastProgressAt = Date.now()
   private stalledSince: number | undefined
   private timer: ReturnType<typeof setInterval> | undefined
@@ -108,6 +111,7 @@ export class SseStreamController implements EventStreamSink {
   write(chunk: Uint8Array): boolean {
     if (this.isClosed || !this.controller || this.unreadCost + frameCost(chunk) > this.options.maxPendingBytes) return false
     this.controller.enqueue(chunk)
+    this.writtenCost += frameCost(chunk)
     return true
   }
 
@@ -171,7 +175,14 @@ export class SseStreamController implements EventStreamSink {
     let heartbeatAt = Date.now()
     this.timer = setInterval(() => {
       const now = Date.now()
-      if (this.flushing || this.unreadCost > 0) {
+      const unreadCost = this.unreadCost
+      const consumedCost = this.writtenCost - unreadCost
+      if (consumedCost > this.consumedCost) {
+        this.lastProgressAt = now
+        this.stalledSince = undefined
+      }
+      this.consumedCost = consumedCost
+      if (this.flushing || unreadCost > 0) {
         this.stalledSince ??= Math.max(this.lastProgressAt, now - interval)
         if (now - this.stalledSince >= stallMs) { this.close(new Error('SSE consumer stopped reading')); return }
       } else this.stalledSince = undefined

@@ -10,8 +10,8 @@ import { HelmxError } from '@helmx/protocol'
 import { formatUrlHost, type HubListenInfo } from '@helmx/kernel'
 import type { NodeControlPort, NodeGatewayHandle } from '@helmx/envfabric'
 import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } from './hub.js'
-import { describeError } from './http-utils.js'
-import { DEFAULT_STREAM_STALL_MS, type SseTransportOptions } from './sse.js'
+import { describeError, errorToResponse } from './http-utils.js'
+import { createStreamAdmission, DEFAULT_MAX_ACTIVE_STREAMS, DEFAULT_STREAM_STALL_MS, type SseTransportOptions } from './sse.js'
 import { createStaticServe } from './static.js'
 import { attachPluginChannelGateway, type PluginChannelGatewayHandle } from './ws-plugin-gateway.js'
 
@@ -130,6 +130,8 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
   const port = options.port ?? 3202
   const hostname = options.hostname ?? '127.0.0.1'
   const inflight = new Set<AbortController>()
+  // A producer can finish while the socket still holds unread output. Count those responses until the socket drains.
+  const admitStreamingResponse = createStreamAdmission(DEFAULT_MAX_ACTIVE_STREAMS)
   let ingressClosing = false
   let ingressClosedPromise: Promise<void> | undefined
   let closedPromise: Promise<void> | undefined
@@ -148,8 +150,17 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
       const controller = new AbortController()
       inflight.add(controller)
       res.on('close', () => controller.abort())
+      let releaseResponse: (() => void) | undefined
       try {
-        await writeWebResponse(await handler(toWebRequest(req, controller.signal)), res, options.sse?.stallMs)
+        let response = await handler(toWebRequest(req, controller.signal))
+        const media = response.headers.get('content-type')?.split(';')[0]
+        if (media === 'text/event-stream' || media === 'application/x-ndjson') {
+          try { releaseResponse = admitStreamingResponse() } catch (error) {
+            void response.body?.cancel().catch(() => {})
+            response = errorToResponse(undefined, (text) => kernel.stash?.redact(text) ?? text, error)
+          }
+        }
+        await writeWebResponse(response, res, options.sse?.stallMs)
       } catch (error) {
         logError('node adapter error', error)
         if (res.headersSent) res.destroy()
@@ -158,6 +169,7 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
           res.end(JSON.stringify({ error: { code: 'internal_error', message: 'internal server error' } }))
         }
       } finally {
+        releaseResponse?.()
         inflight.delete(controller)
       }
     })()
