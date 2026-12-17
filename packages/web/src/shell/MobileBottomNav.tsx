@@ -187,12 +187,12 @@ export function MobileBottomNav({
                 if (createSelected.current && document.activeElement !== document.body) event.preventDefault()
               }}
             >
-              <DropdownMenuItem icon={<HelmxIcon name="message-square" size={24} />} onSelect={() => {
+              <DropdownMenuItem icon="message-square" onSelect={() => {
                 createSelected.current = true
                 handleNewClick()
               }}>{t('modals.palette.cmd.newConversation')}</DropdownMenuItem>
               {createEntries.map(({ key, label, icon, target }) => (
-                <DropdownMenuItem key={key} icon={<HelmxIcon name={icon} size={24} />} onSelect={() => {
+                <DropdownMenuItem key={key} icon={icon} onSelect={() => {
                   createSelected.current = true
                   openTarget(target)
                 }}>{label}</DropdownMenuItem>
