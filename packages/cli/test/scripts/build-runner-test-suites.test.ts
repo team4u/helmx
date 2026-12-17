@@ -115,9 +115,11 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
 
   const isolationYml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'isolation.yml'), 'utf8')
   for (const snippet of [
-    'cron:', 'branches: [main]', 'workflow_dispatch:', 'pnpm build && pnpm test:isolated',
+    'cron:', 'workflow_dispatch:', 'pnpm build && pnpm test:isolated',
     'cancel-in-progress: false', 'timeout-minutes: 45', "VITEST_USE_DIST: '1'",
   ]) assert.ok(isolationYml.includes(snippet), `isolation.yml missing: ${snippet}`)
+  // Schedule-driven only (~11 min per run): a push trigger would fire it on every merge to main.
+  assert.ok(!isolationYml.includes('push:'), 'isolation.yml must not be push-triggered')
 
   const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
   for (const badArgs of [

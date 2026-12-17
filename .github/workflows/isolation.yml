@@ -6,15 +6,13 @@ name: Full process isolation
 # per-PR gate: the matrix in ci.yml stays the gate.
 on:
   schedule:
-    # Daily at 18:37 UTC (02:37 Asia/Shanghai). An off-the-hour minute avoids GitHub's congested
-    # top-of-hour cron window; scheduled runs may still be delayed by minutes to hours.
-    - cron: '37 18 * * *'
-  push:
-    branches: [main]
+    # Every 3 hours at :37 UTC (8 runs/day, ~11 min each). Off-the-hour minute avoids GitHub's
+    # congested top-of-hour cron window; scheduled runs may still be delayed by minutes to hours.
+    - cron: '37 */3 * * *'
   workflow_dispatch:
 
-# Queue instead of cancelling: a newer push waits for the in-flight ~11 minute run to finish
-# rather than discarding it (GitHub itself keeps at most one pending run per group).
+# Queue instead of cancelling: a delayed schedule overlapping the in-flight run waits for it to
+# finish rather than discarding it (GitHub itself keeps at most one pending run per group).
 concurrency:
   group: full-process-isolation
   cancel-in-progress: false
