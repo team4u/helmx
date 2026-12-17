@@ -228,22 +228,33 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.equal(tracker.summaryOf(id).lastEntryId, Number(ids.at(-1)))
   })
 
-  it('loads an evicted large assistant entry for settlement, detail and FTS', async (t) => {
+  it('loads an evicted assistant entry without advancing the settlement watermark to the next turn', async (t) => {
     const kernel = await openTestRuntime(t, { prefix: 'helmx-timeline-large-' })
     const reachedAfterRun = deferred<void>()
     const releaseAfterRun = deferred<void>()
-    t.onTestFinished(() => releaseAfterRun.resolve())
+    const loadingAnswer = deferred<void>()
+    const releaseAnswer = deferred<void>()
+    t.onTestFinished(() => { releaseAfterRun.resolve(); releaseAnswer.resolve() })
+    const tracker = (kernel as unknown as {
+      tracker: { readSettledAssistant(...args: unknown[]): Promise<string | undefined> }
+    }).tracker
+    const readAnswer = tracker.readSettledAssistant.bind(tracker)
+    tracker.readSettledAssistant = async (...args) => {
+      loadingAnswer.resolve()
+      await releaseAnswer.promise
+      return readAnswer(...args)
+    }
     kernel.registry.install(defineExtension({
       name: 'test-held-after-run',
       hooks: [hook(GenerationTask, { afterRun: async () => { reachedAfterRun.resolve(); await releaseAfterRun.promise; return { tasks: [] } } })],
     }))
     const text = '多字节'.repeat(12_000) + '\nunique_search_tail'
-    kernel.__faux.setResponses([fauxAssistantMessage(text)])
+    kernel.__faux.setResponses([fauxAssistantMessage(text), fauxAssistantMessage('next answer')])
     const projected = deferred<ConversationEntry>()
-    const settled = deferred<string | undefined>()
+    const settled: TurnSettledPayload[] = []
     t.onTestFinished(kernel.events.subscribe(({ event }) => {
       if (event.type === 'conversation.entry' && 'entry' in event && event.entry.kind === 'pi.assistant') projected.resolve(event.entry)
-      if (event.type === 'turn.settled') settled.resolve((event.payload as TurnSettledPayload).assistantText)
+      if (event.type === 'turn.settled') settled.push(event.payload as TurnSettledPayload)
     }))
     await kernel.conversations.submitInput(1, 'large answer')
     await reachedAfterRun.promise
@@ -254,9 +265,15 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     const sdkConv = (await harness.conversation(1 as never, BACKGROUND_CONTEXT))!
     await sdkConv.submit({ type: 'write', entry: { kind: 'helmx.note', data: { text: 'displaces the assistant entry' } } }, BACKGROUND_CONTEXT)
     releaseAfterRun.resolve()
-    await kernel.conversations.waitForIdle(1)
-    assert.equal(await settled.promise, text)
+    await loadingAnswer.promise
     assert.equal(await kernel.conversations.getLastAssistantText(1), text)
+    await sdkConv.submit({ type: 'input', content: 'next prompt' }, BACKGROUND_CONTEXT)
+    await sdkConv.waitForIdle(BACKGROUND_CONTEXT)
+    await waitFor(() => kernel.conversations.getConversation(1).completionSeq === 2, 5_000)
+    assert.equal(settled.length, 0)
+    releaseAnswer.resolve()
+    await kernel.conversations.waitForIdle(1)
+    assert.deepEqual(settled.map((event) => [event.conversation.completionSeq, event.assistantText]), [[1, text], [2, 'next answer']])
     const raw = await kernel.conversations.getConversationEntry(1, Number(wireEntry.id))
     assert.equal((raw.model?.[0] as { content: Array<{ text: string }> }).content[0]?.text, text)
     assert.ok((await kernel.conversations.search('unique_search_tail')).hits.some((hit) => String(hit.entryId) === wireEntry.id))

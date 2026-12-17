@@ -91,7 +91,6 @@ export class DslRunDriver {
       script,
       args: detail.args,
       replayEntries: journal.entries,
-      ...(inheritedEntries !== undefined && inheritedEntries.size > 0 ? { inheritedEntries } : {}),
       inPlaceResume: true,
       retryFailedCalls: false,
       resumeJournalIoErrors: journal.ioErrors > 0 ? [`journal ${header.id} has ${journal.ioErrors} corrupt/unreadable line(s)`] : undefined,
@@ -151,7 +150,6 @@ export class DslRunDriver {
       script: string
       args?: unknown
       replayEntries: readonly WorkflowJournalEntry[]
-      inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
       inPlaceResume: boolean
       retryFailedCalls: boolean
       resumeJournalIoErrors?: string[]
@@ -274,7 +272,7 @@ export class DslRunDriver {
             onEvent,
             journal: compactObj({
               entries: opts.replayEntries.length > 0 ? opts.replayEntries : undefined,
-              inheritedEntries: opts.inheritedEntries !== undefined && opts.inheritedEntries.size > 0 ? opts.inheritedEntries : undefined,
+              copyReplayResults: false,
               inPlaceResume: opts.inPlaceResume,
               retryFailedCalls: opts.retryFailedCalls,
               append: async (entry: Parameters<typeof redactJournalEntry>[0]) => {

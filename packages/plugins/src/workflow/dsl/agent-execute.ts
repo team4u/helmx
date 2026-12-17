@@ -275,7 +275,7 @@ class AgentCallRunner {
       applyReplayedMeta(node, failed)
       Object.assign(node, { attempt: this.attempt, status: 'failed' as const, cached: true, error: redactedError })
       run.replayedCount++
-      if (run.shouldPersistReplay(failed)) {
+      if (run.shouldPersistReplay()) {
         const { type: _t, v: _v, seq: _s, scopePath: _sp, scopeCallIndex: _sc, ...rest } = failed
         await this.recordAttempt({ ...rest, error: redactedError, index: this.attemptIndex })
       }
@@ -337,7 +337,7 @@ class AgentCallRunner {
         : undefined
     this.recordCompleted(nativeResumeRef !== undefined ? { resumeRef: nativeResumeRef } : { replayed: true })
     run.emitNode(cfg.index, node)
-    if (run.shouldPersistReplay(entry)) {
+    if (run.shouldPersistReplay()) {
       await this.recordAttempt(omitUndefined({
         index: this.attemptIndex, key: entry.key, ok: true, text: replayedText,
         resumed: entry.resumed === true ? (true as const) : undefined,

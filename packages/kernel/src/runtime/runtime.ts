@@ -542,17 +542,19 @@ export class KernelRuntime {
   resolveTurnRequest(signal?: AbortSignal): TurnRequestContext | undefined { return this.svc.hookBridge.resolveTurnRequest(signal) }
 
   private async dispatchTurnSettled(payload: TurnSettledPayload, consumed: ConversationInput[]): Promise<void> {
-    const convId = payload.conversation.id
-    if (this.conversations.hasAutoResetRuntimeModel(convId)) {
+    const { id: convId, completionSeq } = payload.conversation
+    if (this.safeSummary(convId)?.completionSeq === completionSeq && this.conversations.hasAutoResetRuntimeModel(convId)) {
       try {
         await this.conversations.resetRuntimeModelOnRunEnd(convId)
       } catch (error) {
         this.emitDiagnostic({ level: 'warn', source: 'runtime.turn_settled', message: `failed to reset transient runtime model at turn settlement (conversation ${convId})`, error, conversationId: convId })
       }
     }
+    const current = this.safeSummary(convId)
     const turnEvent: TurnSettledPayload = {
       ...payload,
-      conversation: this.safeSummary(convId) ?? payload.conversation,
+      // An on-demand history read can outlive a subsequent turn. Its hook owns the captured watermark.
+      conversation: current?.completionSeq === completionSeq && current.stateChangeSeq === payload.conversation.stateChangeSeq ? current : payload.conversation,
       inputs: consumed,
       ...(payload.assistantText !== undefined ? { assistantText: this.stash.redact(payload.assistantText) } : {}),
     }

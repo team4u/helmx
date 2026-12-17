@@ -637,17 +637,24 @@ export class RunRepository {
     shouldPurge: (header: RunHeader) => boolean,
   ): Promise<string[]> {
     this.ensureHydrated()
-    const victims: RunHeader[] = []
+    const victims = new Set<string>()
     for (const header of this.headers.values()) {
       if (excludeRunIds.has(header.id) || header.status === 'running' || header.phase !== 'settled') continue
-      if (shouldPurge(header)) victims.push(header)
+      if (shouldPurge(header)) victims.add(header.id)
     }
-    if (victims.length === 0) return []
+    if (victims.size === 0) return []
+    // A surviving run may read settled results from its predecessors on its next replay.
+    for (const header of this.headers.values()) {
+      if (header.kind !== 'workflow' || victims.has(header.id)) continue
+      let prior = header.replayedFrom
+      while (prior !== undefined && victims.delete(prior)) prior = this.headers.get(prior)?.replayedFrom
+    }
+    if (victims.size === 0) return []
 
     const purgedIds: string[] = []
     const unlinkTasks: Promise<void>[] = []
-    for (const header of victims) {
-      const runId = header.id
+    for (const runId of victims) {
+      const header = this.headers.get(runId)!
       purgedIds.push(runId)
       this.kv.delete(runId)
       this.headers.delete(runId)

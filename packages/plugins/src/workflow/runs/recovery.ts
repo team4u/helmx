@@ -204,7 +204,7 @@ function resolveMergedWorkflowJournal(
     historyBytes += health.journal.bytes
     historyRows += health.journal.rows
     visited.add(current.id)
-    if (current.replayedFrom === undefined || current.status === 'completed' || ctx.getHeader === undefined) break
+    if (current.replayedFrom === undefined || ctx.getHeader === undefined) break
     const reject = (reason: string) => ({ ok: false as const, code: 'journal_read_failed', reason: `[journal_read_failed] 工作流 ${header.id} ${reason}`, journal: health.journal })
     if (visited.has(current.replayedFrom)) return reject(`的 replayedFrom 链存在循环（${current.replayedFrom}）`)
     if (chain.length >= MAX_JOURNAL_ANCESTORS) return reject(`的回放链超过 ${MAX_JOURNAL_ANCESTORS} 份账本`)

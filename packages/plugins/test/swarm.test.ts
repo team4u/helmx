@@ -1,6 +1,7 @@
 /** `builtin:swarm` 协同黑板纯函数、插件定义、存储提交边界与自愈恢复单测（Unit 档）。 */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow, type ConversationSummary } from '@helmx/protocol'
@@ -2087,4 +2088,25 @@ test('board_post reserves sampling capacity before worktree inspection across gr
   await post(133)
   assert.equal(inspections, 34)
   await runtime.stopAndClear()
+})
+
+
+test('a committed close stays readable when the catalog write fails and is repaired on list', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-catalog-repair-')
+  const { runtime } = makeMockCollabRuntime(dir)
+  t.onTestFinished(() => runtime.stopAndClear())
+  const group = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Close with catalog failure' })
+  const catalog = new DatabaseSync(join(dir, 'group-catalog.sqlite'))
+  try {
+    catalog.exec(`CREATE TRIGGER reject_close BEFORE INSERT ON groups WHEN NEW.status = 'closed'
+      BEGIN SELECT RAISE(FAIL, 'test catalog write failure'); END`)
+    await runtime.mutateGroup(group.id, (draft) => ({ group: { ...draft, status: 'closed', closedAt: Date.now() }, result: undefined }))
+    assert.equal(runtime.getGroup(group.id)?.status, 'closed')
+    assertThrowsCode(() => [...runtime.listGroups()], 'swarm_catalog_unavailable', 503)
+    catalog.exec('DROP TRIGGER reject_close')
+    assert.deepEqual([...runtime.listGroups()].map((item) => [item.id, item.status]), [[group.id, 'closed']])
+    assert.equal(runtime.getGroup(group.id)?.status, 'closed')
+  } finally {
+    catalog.close()
+  }
 })

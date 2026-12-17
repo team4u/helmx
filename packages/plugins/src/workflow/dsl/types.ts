@@ -205,7 +205,7 @@ export interface RunWorkflowOptions {
   onEvent?: (event: WorkflowRuntimeEvent) => void
   journal?: {
     entries?: readonly WorkflowJournalEntry[]
-    inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
+    copyReplayResults?: boolean
     inPlaceResume?: boolean
     retryFailedCalls?: boolean
     append?: (entry: JournalWriteInput) => Promise<void> | void

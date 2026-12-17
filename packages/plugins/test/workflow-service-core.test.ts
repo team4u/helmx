@@ -677,6 +677,42 @@ test('A4-1：零字节崩溃只读合并 replayedFrom 无重复坐标；显式�
   assert.deepEqual([tailCalls, dSpawned.filter((s) => s.startsWith('recover:'))], [2, ['recover:step2-new']])
 })
 
+test('repeated resume reuses large results without rewriting the ancestor ledger', async (t) => {
+  const dir = createTempDir(t, 'helmx-wf-replay-budget-')
+  const kv = createMemoryKvStore<RunHeader>()
+  let loads = 0
+  let attempts = 0
+  const service = new WorkflowService({
+    dataDir: dir, kv,
+    host: makeWorkflowServiceHost({
+      getConversation: (id) => makeParent(id, dir),
+      listActions: () => ['load', 'finish'].map((id) => ({ pluginId: 'test', id, description: id, idempotent: true, inputSchema: {}, outputSchema: {} })),
+      prepareAction: () => ({ idempotent: true }),
+      invokeAction: async (_pluginId, id) => {
+        if (id === 'load') { loads++; return 'x'.repeat(1_600_000) }
+        if (++attempts < 3) throw new Error('temporary failure')
+        return 'done'
+      },
+    }),
+  })
+  t.onTestFinished(() => service.close())
+  const script = `${META('replay-budget')}
+    for (let i = 0; i < 4; i++) await action('load', { i })
+    return await action('finish', {})
+  `
+  const first = await service.run({ script, conversationId: 1 })
+  await service.wait(first.id)
+  assert.equal(service.getRun(first.id).status, 'failed')
+  const second = await service.run({ resumeFromRunId: first.id })
+  await service.wait(second.id)
+  assert.equal(service.getRun(second.id).status, 'failed')
+  const journal = kv.get(second.id)
+  assert.ok(journal?.kind === 'workflow' && statSync(journal.journalPath).size < 4096)
+  const third = await service.run({ resumeFromRunId: second.id })
+  assert.equal(await service.wait(third.id), 'done')
+  assert.deepEqual([loads, attempts], [4, 3])
+})
+
 test('A4-2：缺失 journal 拒绝盲重跑；幂等 action 双次重启恢复不抛重复坐标', async (t) => {
   // 1) ENOENT 缺失账本拒绝 resumeFromRunId 与 startup_in_place
   const dir = createTempDir(t, 'helmx-wf-a4-2-'), kv = createMemoryKvStore<RunHeader>()

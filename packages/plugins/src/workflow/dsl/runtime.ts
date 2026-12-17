@@ -92,7 +92,6 @@ export class WorkflowRunState {
   readonly redactText: (text: string) => string
   readonly semaphore: Semaphore
   readonly replay: JournalReplay
-  readonly inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
   readonly inPlaceResume: boolean
   readonly retryFailedCalls: boolean
   readonly appendJournal: NonNullable<RunWorkflowOptions['journal']>['append']
@@ -139,7 +138,6 @@ export class WorkflowRunState {
     this.timelineCap = Math.max(1, options.timelineCap ?? WORKFLOW_TIMELINE_CAP)
     this.semaphore = new Semaphore(options.concurrency ?? defaultWorkflowConcurrency())
     this.inPlaceResume = options.journal?.inPlaceResume === true
-    this.inheritedEntries = options.journal?.inheritedEntries
     this.retryFailedCalls = options.journal?.retryFailedCalls === true
     this.appendJournal = options.journal?.append
     this.replay = new JournalReplay(options.journal?.entries ?? [])
@@ -156,7 +154,7 @@ export class WorkflowRunState {
 
   isSuspended = (): boolean => this.options.isSuspended?.() === true
   nextCallIndex = (): number => this.callIndex++
-  shouldPersistReplay = (entry: WorkflowJournalEntry): boolean => !this.inPlaceResume || this.inheritedEntries?.has(entry) === true
+  shouldPersistReplay = (): boolean => this.options.journal?.copyReplayResults ?? !this.inPlaceResume
 
   fireReattachHorizon(): void {
     if (this.horizonFired) return
@@ -329,7 +327,7 @@ export class WorkflowRunState {
     if (replayed.conflictError !== undefined) { this.respondError(callId, replayed.conflictError, true); return }
     if (replayed.hit && replayed.entry?.type === 'action') {
       const entry = replayed.entry
-      if (this.shouldPersistReplay(entry)) {
+      if (this.shouldPersistReplay()) {
         try {
           await this.recordAction(scope, {
             type: 'action', index, key, ok: true, result: redactPlainValue(entry.result, this.redactText),
@@ -495,7 +493,7 @@ export class WorkflowRunState {
       const replayed = this.replay.match(scope, key, 'sleep')
       if (replayed.conflictError !== undefined) { this.respondError(callId, replayed.conflictError, true); return }
       if (replayed.hit && replayed.entry?.type === 'sleep') {
-        if (this.shouldPersistReplay(replayed.entry)) await this.recordBestEffort({ type: 'sleep', ...scope, index, key, ok: true, durationMs: opts.ms })
+        if (this.shouldPersistReplay()) await this.recordBestEffort({ type: 'sleep', ...scope, index, key, ok: true, durationMs: opts.ms })
         this.replayedCount++
         const at = Date.now()
         Object.assign(node, { status: 'done' as const, cached: true, startedAt: at, settledAt: at, durationMs: 0 })

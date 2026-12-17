@@ -177,11 +177,21 @@ function buildAppendPostTransition(
 export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
   const groupsRootDir = (): string => join(ctx.dataDir, 'groups')
   const groupsById = new Map<string, CollabGroupRecord>()
+  const pendingCatalog = new Map<string, CollabGroupRecord>()
   let board: ReturnType<typeof createBoardStorage> | undefined
   let catalog: ReturnType<typeof createGroupCatalog> | undefined
   const boardStore = () => board ??= createBoardStorage(join(ctx.dataDir, 'board-index.sqlite'))
   const groupCatalog = () => catalog ??= createGroupCatalog(join(ctx.dataDir, 'group-catalog.sqlite'))
-  const getGroup = (id: string) => groupsById.get(id) ?? groupCatalog().getClosed(id)
+  const getGroup = (id: string) => pendingCatalog.get(id) ?? groupsById.get(id) ?? groupCatalog().getClosed(id)
+  const repairCatalog = (): void => {
+    for (const [id, saved] of pendingCatalog) {
+      try { groupCatalog().put(saved) }
+      catch (error) {
+        throw swarmError('swarm_catalog_unavailable', `协作组 '${id}' 的目录索引暂时无法更新：${errorMessageOf(error)}`, 503, { groupId: id })
+      }
+      pendingCatalog.delete(id)
+    }
+  }
   const findMember = (group: CollabGroupRecord, target: string | number) =>
     group.members.find((m) => (typeof target === 'string' ? m.name : m.conversationId) === target) ?? groupCatalog().findMember(group, target)
   const scanPosts: ScanPosts = (id, scan) => boardStore().scan(id, getGroup(id)?.headSeq ?? 0, scan)
@@ -206,6 +216,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   const runGroupLocked = <T>(groupId: string, fn: () => Promise<T>, bytes?: number): Promise<T> =>
     (bytes === undefined ? admitControlWrite : admitGroupWrite)(groupId, bytes ?? 1024, () => groupQueue.enqueue(groupId, async () => {
       if (stopping) throw swarmError('swarm_stopping', 'Swarm 正在停止', 409)
+      repairCatalog()
       await mkdir(groupDirOf(groupId), { recursive: true })
       return ctx.host.withFileLock(metaPathOf(groupId), fn)
     }))
@@ -242,7 +253,11 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     }
     if (saved.status === 'active') groupsById.set(saved.id, saved)
     else groupsById.delete(saved.id)
-    try { groupCatalog().put(saved) } catch (err) { logDiagnostic(`更新协作组 '${saved.id}' 目录失败：${errorMessageOf(err)}`) }
+    try { groupCatalog().put(saved) } catch (err) {
+      // meta.json has committed. Keep the authoritative record readable while the derived index is repaired.
+      pendingCatalog.set(saved.id, saved)
+      logDiagnostic(`更新协作组 '${saved.id}' 目录失败：${errorMessageOf(err)}`)
+    }
     return { ...saved, members: clean.members }
   }
 
@@ -423,7 +438,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
 
   const resetRuntimeMaps = (): void => {
     hydratedFromDisk = false; workerHolds.releaseAll(); groupQueue.clear(); coordCreateQueue.clear()
-    groupsById.clear(); pendingRollbacks.clear(); projections.reset()
+    groupsById.clear(); pendingCatalog.clear(); pendingRollbacks.clear(); projections.reset()
     board?.close(); board = undefined; catalog?.close(); catalog = undefined
   }
 
@@ -552,6 +567,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     inUseItems: () => [...groupsById.values()].filter((g) => g.status === 'active').map((g) => ({ kind: 'swarm_group', id: g.id, label: `Active swarm collaboration group "${g.title}" (${g.id})` })),
     activeGroups: () => groupsById.values(),
     *listGroups(afterId) {
+      repairCatalog()
       const after = afterId === undefined ? undefined : getGroup(assertGroupId(afterId))
       if (afterId !== undefined && !after) throw groupNotFoundError(afterId)
       for (const id of groupCatalog().ids(after)) { const group = getGroup(id); if (group) yield group }
