@@ -234,8 +234,8 @@ describe('mobile-bottom-nav', () => {
     })
     const host = harness.getHost()!
     const newTrigger = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!
-    const sheet = () => host.querySelector<HTMLElement>('.helmx-mobile-action-sheet[role="dialog"]')
-    const actions = () => [...(sheet()?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+    const sheet = () => host.querySelector<HTMLElement>('.helmx-mobile-sheet[role="dialog"]:has(.helmx-mobile-action-sheet-items)')
+    const actions = () => [...(sheet()?.querySelectorAll<HTMLButtonElement>('button.helmx-mobile-action-sheet-item') ?? [])]
     const openSheet = async () => {
       await actClick(newTrigger())
       await waitForCondition(() => sheet() !== null)
@@ -250,11 +250,16 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => sheet() === null && document.activeElement === newTrigger())
 
     await openSheet()
-    const backdrop = host.querySelector<HTMLElement>('.helmx-mobile-action-sheet-backdrop')!
+    const backdrop = host.querySelector<HTMLElement>('.helmx-mobile-sheet-backdrop')!
     await flushMacrotask()
     await pointerDown(backdrop)
     await actClick(backdrop)
     await waitForCondition(() => sheet() === null && document.activeElement === newTrigger())
+
+    await openSheet()
+    await actClick(sheet()!.querySelector('button[aria-label="Close"]'))
+    await waitForCondition(() => sheet() === null && document.activeElement === newTrigger())
+    assert.equal(window.location.hash, '#/c/1')
 
     await openSheet()
     await actClick(actions()[1]!)

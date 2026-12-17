@@ -20,7 +20,7 @@ test('TabSwitcherDialog SSR: modes >= 2 renders sr-only DialogTitle, SegmentedCo
       labels={{ modesAriaLabel: 'Switch tabs or activity' }} items={makeTabs(4)} activeKey="tab-1" onActivate={noop}
       customBody={<div className="test-activity-panel">Activity items</div>} />,
   )
-  const heading = mustQuery(host, '.helmx-tab-switcher-heading')
+  const heading = mustQuery(host, '.helmx-mobile-sheet-heading')
   assert.equal(mustQuery(heading, 'h2.sr-only').textContent, 'Workspace Switcher')
   assert.ok(!heading.querySelector('.helmx-tab-switcher-title') && !heading.querySelector('.helmx-tab-switcher-count'))
 
@@ -35,7 +35,7 @@ test('TabSwitcherDialog SSR: modes >= 2 renders sr-only DialogTitle, SegmentedCo
   const light = mustQuery<HTMLElement>(actTr!, '.helmx-status-light')
   assert.deepEqual([light.getAttribute('data-tone'), light.getAttribute('aria-hidden'), light.getAttribute('title'), light.classList.contains('helmx-status-light-sm'), actTr!.querySelector('.helmx-sr-only')], ['blocked', 'true', 'Needs attention', true, null])
   assert.ok(!host.querySelector('.helmx-tab-switcher-search') && !host.querySelector('.helmx-tab-switcher-list'))
-  assert.equal(host.querySelector('.helmx-tab-switcher-body .test-activity-panel')?.textContent, 'Activity items')
+  assert.equal(host.querySelector('.helmx-mobile-sheet-body .test-activity-panel')?.textContent, 'Activity items')
 })
 
 test('TabSwitcherDialog SSR: leadingActions + hideTitle shows only the leading node while title/count stay sr-only for a11y', () => {
@@ -46,14 +46,14 @@ test('TabSwitcherDialog SSR: leadingActions + hideTitle shows only the leading n
   }
 
   const host = render({ leadingActions: <button type="button" data-testid="lead">Lead</button>, hideTitle: true })
-  const heading = mustQuery(host, '.helmx-tab-switcher-heading')
+  const heading = mustQuery(host, '.helmx-mobile-sheet-heading')
   const [lead, title, count] = [...heading.children]
   assert.ok(lead?.classList.contains('helmx-tab-switcher-leading') && title?.tagName === 'H2' && title.classList.contains('helmx-tab-switcher-title') && title.classList.contains('sr-only') && count?.classList.contains('helmx-tab-switcher-count') && count.classList.contains('sr-only'))
   assert.equal(mustQuery(lead!, '[data-testid="lead"]').textContent, 'Lead')
   assert.deepEqual([title!.textContent, count!.textContent], ['Open tabs', '2'])
 
   const plain = render({})
-  const plainHeading = mustQuery(plain, '.helmx-tab-switcher-heading')
+  const plainHeading = mustQuery(plain, '.helmx-mobile-sheet-heading')
   assert.ok(plainHeading.querySelector('.helmx-tab-switcher-leading') === null && plainHeading.querySelector('h2.helmx-modal-title.helmx-tab-switcher-title:not(.sr-only)') !== null && plainHeading.querySelector('.helmx-tab-switcher-count:not(.sr-only)')?.textContent === '2')
 })
 

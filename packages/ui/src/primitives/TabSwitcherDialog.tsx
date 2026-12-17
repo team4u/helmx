@@ -15,8 +15,9 @@ import { joinClass } from '../join-class.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { Button, IconButton } from './Button.js'
-import { Dialog, DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogTitle } from './Dialog.js'
+import { Dialog, DialogTitle } from './Dialog.js'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from './DropdownMenu.js'
+import { MobileSheet } from './MobileSheet.js'
 import { EmptyState } from './FeedbackPrimitives.js'
 import { SearchBox } from './SearchBox.js'
 import { StatusLight } from './StatusLight.js'
@@ -364,145 +365,142 @@ export function TabSwitcherDialog({
 
   return (
     <Dialog open={open} inline={inline} onOpenChange={onOpenChange}>
-      <DialogPortal inline={inline} container={portalContainer ?? undefined}>
-        <DialogOverlay className="helmx-modal-backdrop helmx-tab-switcher-backdrop">
-          <DialogContent
-            ref={assignContentRef} tabIndex={-1} aria-describedby={undefined}
-            className={joinClass('helmx-modal', 'helmx-tab-switcher', className)}
-            onKeyDown={handleContentKeyDown}
-            onOpenAutoFocus={(event) => {
-              event.preventDefault()
-              if (showSearch && !isMobileOrCoarseViewport() && searchInputRef.current) searchInputRef.current.focus({ preventScroll: true })
-              else contentRef.current?.focus({ preventScroll: true })
-            }}
-            onCloseAutoFocus={onCloseAutoFocus}
-            onEscapeKeyDown={(event) => {
-              if (showSearch && query !== '' && typeof document !== 'undefined' && document.activeElement === searchInputRef.current) {
-                event.preventDefault()
-                setQuery('')
-              }
-            }}
-          >
-            <div className="helmx-tab-switcher-header">
-              <div className="helmx-tab-switcher-heading">
-                {hasRenderable(leadingActions) && <span className="helmx-tab-switcher-leading">{leadingActions}</span>}
-                {hasModes ? (
-                  <>
-                    <DialogTitle className="sr-only">{resolvedTitle}</DialogTitle>
-                    <SegmentedControl
-                      size="sm" value={resolvedActiveMode} defaultValue={activeMode === undefined ? modes![0]?.id : undefined}
-                      onValueChange={onModeChange}
-                      aria-label={labels?.modesAriaLabel ?? (typeof resolvedTitle === 'string' && resolvedTitle.trim() ? resolvedTitle : t(uiCopy.openTabs))}
-                      className="helmx-tab-switcher-modes" items={modeItems}
-                    />
-                  </>
-                ) : (
-                  <>
-                    <DialogTitle className={joinClass('helmx-tab-switcher-title', hideTitle ? 'sr-only' : 'helmx-modal-title')}>{resolvedTitle}</DialogTitle>
-                    <span className={joinClass('helmx-tab-switcher-count', 'tabular-nums', hideTitle ? 'sr-only' : undefined)}>{labels?.openTabsCount ? labels.openTabsCount(items.length) : String(items.length)}</span>
-                  </>
-                )}
-              </div>
-              <div className="helmx-tab-switcher-header-actions">
-                {hasRenderable(headerActions) && headerActions}
-                {hasRenderableMenuItems(menuItems) && (
-                  <DropdownMenu open={open && menuOpen} onOpenChange={setMenuOpen}>
-                    <DropdownMenuTrigger asChild>
-                      <IconButton icon="more-horizontal" size="sm" variant="ghost" label={labels?.moreActions ?? t(uiCopy.tabActions)} className="helmx-tab-switcher-more-btn" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent portalled inline={inline} align="end" sideOffset={4} className="helmx-tab-switcher-menu">{menuItems}</DropdownMenuContent>
-                  </DropdownMenu>
-                )}
-                <DialogClose asChild><IconButton icon="x" size="sm" variant="ghost" label={closeLabel} /></DialogClose>
-              </div>
-            </div>
-
-            {showSearch && (
-              <div className="helmx-tab-switcher-search">
-                <SearchBox
-                  value={query} onChange={setQuery} surface="frameless" size="md" clearOnEscape={false}
-                  inputRole="combobox" ariaAutocomplete="list" ariaExpanded={open} ariaControls={listboxId} ariaActiveDescendant={activeOptionId}
-                  inputRef={searchInputRef} placeholder={resolvedSearchPlaceholder} ariaLabel={labels?.searchAriaLabel ?? resolvedSearchPlaceholder}
-                  onCleared={() => { if (!isMobileOrCoarseViewport()) searchInputRef.current?.focus({ preventScroll: true }) }}
+      <MobileSheet
+        inline={inline}
+        portalContainer={portalContainer}
+        ref={assignContentRef}
+        className={joinClass('helmx-tab-switcher', className)}
+        closeLabel={closeLabel}
+        bodyId={hasCustomBody ? undefined : listboxId}
+        onKeyDown={handleContentKeyDown}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          if (showSearch && !isMobileOrCoarseViewport() && searchInputRef.current) searchInputRef.current.focus({ preventScroll: true })
+          else contentRef.current?.focus({ preventScroll: true })
+        }}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onEscapeKeyDown={(event) => {
+          if (showSearch && query !== '' && typeof document !== 'undefined' && document.activeElement === searchInputRef.current) {
+            event.preventDefault()
+            setQuery('')
+          }
+        }}
+        heading={
+          <>
+            {hasRenderable(leadingActions) && <span className="helmx-tab-switcher-leading">{leadingActions}</span>}
+            {hasModes ? (
+              <>
+                <DialogTitle className="sr-only">{resolvedTitle}</DialogTitle>
+                <SegmentedControl
+                  size="sm" value={resolvedActiveMode} defaultValue={activeMode === undefined ? modes![0]?.id : undefined}
+                  onValueChange={onModeChange}
+                  aria-label={labels?.modesAriaLabel ?? (typeof resolvedTitle === 'string' && resolvedTitle.trim() ? resolvedTitle : t(uiCopy.openTabs))}
+                  className="helmx-tab-switcher-modes" items={modeItems}
                 />
+              </>
+            ) : (
+              <>
+                <DialogTitle className={joinClass('helmx-tab-switcher-title', hideTitle ? 'sr-only' : 'helmx-modal-title')}>{resolvedTitle}</DialogTitle>
+                <span className={joinClass('helmx-tab-switcher-count', 'tabular-nums', hideTitle ? 'sr-only' : undefined)}>{labels?.openTabsCount ? labels.openTabsCount(items.length) : String(items.length)}</span>
+              </>
+            )}
+          </>
+        }
+        headerActions={
+          <>
+            {hasRenderable(headerActions) && headerActions}
+            {hasRenderableMenuItems(menuItems) && (
+              <DropdownMenu open={open && menuOpen} onOpenChange={setMenuOpen}>
+                <DropdownMenuTrigger asChild>
+                  <IconButton icon="more-horizontal" size="sm" variant="ghost" label={labels?.moreActions ?? t(uiCopy.tabActions)} className="helmx-tab-switcher-more-btn" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent portalled inline={inline} align="end" sideOffset={4} className="helmx-tab-switcher-menu">{menuItems}</DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </>
+        }
+        beforeBody={showSearch && (
+          <div className="helmx-tab-switcher-search">
+            <SearchBox
+              value={query} onChange={setQuery} surface="frameless" size="md" clearOnEscape={false}
+              inputRole="combobox" ariaAutocomplete="list" ariaExpanded={open} ariaControls={listboxId} ariaActiveDescendant={activeOptionId}
+              inputRef={searchInputRef} placeholder={resolvedSearchPlaceholder} ariaLabel={labels?.searchAriaLabel ?? resolvedSearchPlaceholder}
+              onCleared={() => { if (!isMobileOrCoarseViewport()) searchInputRef.current?.focus({ preventScroll: true }) }}
+            />
+          </div>
+        )}
+      >
+        {hasCustomBody ? customBody : entries.length === 0 && filteredExtraSections.length === 0 ? (
+          <EmptyState compact title={totalCount === 0 ? (emptyText ?? labels?.emptyText ?? t(uiCopy.noOpenTabs)) : (labels?.noResultsText ?? t(uiCopy.noMatchingTabs))} />
+        ) : (
+          <>
+            {entries.length > 0 && isGrouped && (
+              <div className="helmx-tab-switcher-groups">
+                {groupedSections.map((section) => {
+                  const showDirectory = Boolean(section.group.onOpenDirectory && section.group.directoryLabel?.trim())
+                  const showCloseGroup = !normalizedQuery && section.group.onCloseGroup !== undefined && section.closableCount >= 2
+                  return (
+                    <div key={section.group.id} className="helmx-tab-switcher-group" data-group-id={section.group.id}>
+                      <div className="helmx-tab-switcher-group-header">
+                        <span className="helmx-tab-switcher-group-heading">
+                          {section.group.icon !== undefined && (
+                            <span className="helmx-tab-switcher-group-icon" aria-hidden="true"><HelmxIcon name={section.group.icon} size={12} /></span>
+                          )}
+                          <span className="helmx-tab-switcher-group-label">{section.group.label}</span>
+                          <span className="helmx-tab-switcher-group-count tabular-nums">{section.entries.length}</span>
+                        </span>
+                        {(showDirectory || showCloseGroup) && (
+                          <span className="helmx-tab-switcher-group-actions">
+                            {showDirectory && (
+                              <Button variant="ghost" size="xs" className="helmx-tab-switcher-group-dir-btn" onClick={() => { section.group.onOpenDirectory?.(); onOpenChange(false) }}>
+                                {section.group.directoryLabel}
+                              </Button>
+                            )}
+                            {showCloseGroup && (
+                              <IconButton icon="x" size="xs" variant="ghost" label={`${closeGroupLabel} ${section.group.label}`} className="helmx-tab-switcher-group-close" onClick={() => section.group.onCloseGroup?.()} />
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      <div role="list" className="helmx-tab-switcher-list">
+                        {section.entries.map(({ item, subtitle }, localIdx) => renderTabRow(item, subtitle, section.startIndex + localIdx))}
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
             )}
 
-            <div id={hasCustomBody ? undefined : listboxId} className="helmx-tab-switcher-body">
-              {hasCustomBody ? customBody : entries.length === 0 && filteredExtraSections.length === 0 ? (
-                <EmptyState compact title={totalCount === 0 ? (emptyText ?? labels?.emptyText ?? t(uiCopy.noOpenTabs)) : (labels?.noResultsText ?? t(uiCopy.noMatchingTabs))} />
-              ) : (
-                <>
-                  {entries.length > 0 && isGrouped && (
-                    <div className="helmx-tab-switcher-groups">
-                      {groupedSections.map((section) => {
-                        const showDirectory = Boolean(section.group.onOpenDirectory && section.group.directoryLabel?.trim())
-                        const showCloseGroup = !normalizedQuery && section.group.onCloseGroup !== undefined && section.closableCount >= 2
-                        return (
-                          <div key={section.group.id} className="helmx-tab-switcher-group" data-group-id={section.group.id}>
-                            <div className="helmx-tab-switcher-group-header">
-                              <span className="helmx-tab-switcher-group-heading">
-                                {section.group.icon !== undefined && (
-                                  <span className="helmx-tab-switcher-group-icon" aria-hidden="true"><HelmxIcon name={section.group.icon} size={12} /></span>
-                                )}
-                                <span className="helmx-tab-switcher-group-label">{section.group.label}</span>
-                                <span className="helmx-tab-switcher-group-count tabular-nums">{section.entries.length}</span>
-                              </span>
-                              {(showDirectory || showCloseGroup) && (
-                                <span className="helmx-tab-switcher-group-actions">
-                                  {showDirectory && (
-                                    <Button variant="ghost" size="xs" className="helmx-tab-switcher-group-dir-btn" onClick={() => { section.group.onOpenDirectory?.(); onOpenChange(false) }}>
-                                      {section.group.directoryLabel}
-                                    </Button>
-                                  )}
-                                  {showCloseGroup && (
-                                    <IconButton icon="x" size="xs" variant="ghost" label={`${closeGroupLabel} ${section.group.label}`} className="helmx-tab-switcher-group-close" onClick={() => section.group.onCloseGroup?.()} />
-                                  )}
-                                </span>
-                              )}
-                            </div>
-                            <div role="list" className="helmx-tab-switcher-list">
-                              {section.entries.map(({ item, subtitle }, localIdx) => renderTabRow(item, subtitle, section.startIndex + localIdx))}
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
+            {entries.length > 0 && !isGrouped && (
+              <div role="list" className="helmx-tab-switcher-list">
+                {entries.map(({ item, subtitle }, index) => renderTabRow(item, subtitle, index))}
+              </div>
+            )}
 
-                  {entries.length > 0 && !isGrouped && (
-                    <div role="list" className="helmx-tab-switcher-list">
-                      {entries.map(({ item, subtitle }, index) => renderTabRow(item, subtitle, index))}
-                    </div>
-                  )}
-
-                  {filteredExtraSections.map((section, sectionIdx) => (
-                    <div key={`${sectionIdx}:${section.label}`} className="helmx-tab-switcher-section">
-                      <div className="helmx-tab-switcher-section-label">{section.label}</div>
-                      <div role="list" className="helmx-tab-switcher-list">
-                        {section.items.map((item, itemIdx) => {
-                          const flatIndex = section.startIndex + itemIdx
-                          const isHighlighted = flatIndex === listNav.activeIndex
-                          return (
-                            <div
-                              key={item.key} id={getOptionId(flatIndex)} ref={listNav.getItemRef(flatIndex)} role="listitem"
-                              className={joinClass('helmx-tab-switcher-row', isHighlighted ? 'is-highlighted' : undefined)}
-                              data-section-item-key={item.key} data-highlighted={isHighlighted ? 'true' : undefined}
-                              onMouseEnter={(e) => listNav.hoverIndex(flatIndex, e)}
-                            >
-                              <SwitcherRowButton icon={item.icon} label={item.label} title={item.title} subtitle={item.subtitle} trailing={item.trailing} onClick={() => { section.onSelect(item.key); onOpenChange(false) }} />
-                            </div>
-                          )
-                        })}
+            {filteredExtraSections.map((section, sectionIdx) => (
+              <div key={`${sectionIdx}:${section.label}`} className="helmx-tab-switcher-section">
+                <div className="helmx-tab-switcher-section-label">{section.label}</div>
+                <div role="list" className="helmx-tab-switcher-list">
+                  {section.items.map((item, itemIdx) => {
+                    const flatIndex = section.startIndex + itemIdx
+                    const isHighlighted = flatIndex === listNav.activeIndex
+                    return (
+                      <div
+                        key={item.key} id={getOptionId(flatIndex)} ref={listNav.getItemRef(flatIndex)} role="listitem"
+                        className={joinClass('helmx-tab-switcher-row', isHighlighted ? 'is-highlighted' : undefined)}
+                        data-section-item-key={item.key} data-highlighted={isHighlighted ? 'true' : undefined}
+                        onMouseEnter={(e) => listNav.hoverIndex(flatIndex, e)}
+                      >
+                        <SwitcherRowButton icon={item.icon} label={item.label} title={item.title} subtitle={item.subtitle} trailing={item.trailing} onClick={() => { section.onSelect(item.key); onOpenChange(false) }} />
                       </div>
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
-          </DialogContent>
-        </DialogOverlay>
-      </DialogPortal>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+      </MobileSheet>
     </Dialog>
   )
 }
