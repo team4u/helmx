@@ -6,29 +6,24 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import { Button, DockTray, DockTrayRow, formatStopwatchMs } from '@helmx/ui'
-import { useConversation, useConversations, usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
-import type { WorkflowRunSummary } from '../../contracts-types.js'
-import { COPY, statusLabel, traceOpenChildLabel, traceOpenWorkbenchRunLabel, trayAwaitingElapsed, trayCountLabel } from './copy.js'
+import { ConversationActivityLine, useConversations, usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
+import { COPY, STATUS_COPY, statusLabel, traceOpenChildLabel, traceOpenWorkbenchRunLabel, trayAwaitingElapsed, trayCountLabel } from './copy.js'
 import { ProgressBadge } from './ExecutionPrimitives.js'
 import { useT, useWorkflowRunsDoc } from './hooks.js'
-import { buildActiveTraySummary, executionLightStatus, resolveLiveSnippet, type ActiveTrayItem, type ActiveTraySummary } from './models.js'
+import { buildActiveTraySummary, executionLightStatus, type ActiveTrayItem, type ActiveTraySummary } from './models.js'
 
-function ActiveTrayLiveLine({ conversationId, runId, runs, fallback, inline }: {
-  conversationId: number | undefined; runId?: string; runs: ReadonlyArray<WorkflowRunSummary>; fallback?: string; inline?: boolean
-}): ReactNode {
-  const locale = usePluginLocale()
-  const conv = useConversation(conversationId, { includeDetail: false })
-  const pendingAsk = conv.pendingAsks[0]
-  const bgRun = runId !== undefined ? runs.find((r) => r.id === runId) : undefined
-  const isBlocked = pendingAsk !== undefined || (conv.summary?.pendingAskCount ?? 0) > 0 || conv.summary?.status === 'blocked'
-  const snippet = conversationId !== undefined && (conv.summary || conv.live || pendingAsk || bgRun || conv.loadError)
-    ? resolveLiveSnippet({ status: isBlocked ? 'blocked' : 'working', summary: conv.summary, live: conv.live, pendingAsk, run: bgRun, loadError: conv.loadError }, locale)
-    : undefined
-  const text = snippet ? (snippet.tag ? `${snippet.tag}: ${snippet.text}` : snippet.text) : fallback
-  return text?.trim() ? <span className={inline ? 'dock-tray-frontline' : 'dock-tray-row-live'} title={text}>{text}</span> : null
+function ActiveTrayLiveLine({ item, inline = false }: { item: ActiveTrayItem; inline?: boolean }): ReactNode {
+  const { t } = useT()
+  const conversationId = item.activityConversationId ?? item.conversationId
+  const className = inline ? 'dock-tray-frontline' : 'dock-tray-row-live'
+  if (conversationId === undefined) {
+    const status = item.isBlocked ? 'blocked' : 'working'
+    return <span className={className}>{t(STATUS_COPY[status])}</span>
+  }
+  return <ConversationActivityLine conversationId={conversationId} status={item.isBlocked ? 'blocked' : 'working'} className={className} />
 }
 
-function ActiveTrayInner({ conversationId, summary, runs }: { conversationId: number; summary: ActiveTraySummary; runs: ReadonlyArray<WorkflowRunSummary> }): ReactNode {
+function ActiveTrayInner({ conversationId, summary }: { conversationId: number; summary: ActiveTraySummary }): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
   const [expanded, setExpanded] = useState(false)
   const prevConvId = useRef(conversationId)
@@ -57,7 +52,7 @@ function ActiveTrayInner({ conversationId, summary, runs }: { conversationId: nu
         title={item.title}
         badge={item.progress ? <ProgressBadge done={item.progress.done} total={item.progress.total} className="dock-tray-badge tabular-nums" /> : undefined}
         elapsed={waiting && itemElapsed ? <span className="dock-tray-elapsed dock-tray-elapsed-warn tabular-nums">{itemElapsed}</span> : itemElapsed}
-        live={<ActiveTrayLiveLine conversationId={item.activityConversationId ?? item.conversationId} runId={item.runId} runs={runs} fallback={item.doing} />}
+        live={<ActiveTrayLiveLine item={item} />}
         onOpen={item.conversationId !== undefined ? () => ctx.openConversationDrawer(item.conversationId!) : item.runId !== undefined ? () => ctx.openWorkbench('tasks', { runId: item.runId }) : undefined}
         openAriaLabel={
           item.conversationId !== undefined ? `${item.title} — ${traceOpenChildLabel(item.conversationId, locale)}`
@@ -79,7 +74,7 @@ function ActiveTrayInner({ conversationId, summary, runs }: { conversationId: nu
       statusLabel={statusLabel(trayStatus, locale)}
       badge={singleItem?.progress ? <ProgressBadge done={singleItem.progress.done} total={singleItem.progress.total} className="dock-tray-badge tabular-nums" /> : undefined}
       count={expanded || !singleItem ? countText : singleItem.title}
-      frontline={headline ? <ActiveTrayLiveLine conversationId={headline.activityConversationId ?? headline.conversationId} runId={headline.runId} runs={runs} fallback={headline.doing} inline /> : undefined}
+      frontline={headline ? <ActiveTrayLiveLine item={headline} inline /> : undefined}
       elapsed={elapsedOf(hasBlocked, summary.earliestPendingAskSince, summary.earliestStartedAt).text}
       barAction={
         <Button variant="secondary" size="xs" icon="workflow" className="dock-tray-workbench dock-tray-workbench-btn" title={t(COPY.trayWorkbench)} aria-label={t(COPY.trayWorkbench)} onClick={() => ctx.openWorkbench('tasks')}>
@@ -98,5 +93,5 @@ export function WorkflowActiveTray(props: Partial<ComposerScopeProps>): ReactNod
   const { runs } = useWorkflowRunsDoc(conversationId)
   const conversations = useConversations()
   const summary = useMemo(() => (conversationId === undefined ? undefined : buildActiveTraySummary({ rootConversationId: conversationId, conversations, runs }, locale)), [conversationId, conversations, runs, locale])
-  return conversationId === undefined || !summary || summary.items.length === 0 ? null : <ActiveTrayInner conversationId={conversationId} summary={summary} runs={runs} />
+  return conversationId === undefined || !summary || summary.items.length === 0 ? null : <ActiveTrayInner conversationId={conversationId} summary={summary} />
 }

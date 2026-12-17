@@ -448,7 +448,7 @@ export function resolveConversationBoardLink(conversationId: number | undefined,
   return cg ? { groupId: cg.id, coordinatorConversationId: cg.coordinatorConversationId, count: cg.activeWorkerCount, tone: cg.status === 'active' ? 'accent' : 'neutral' } : undefined
 }
 
-export const isMemberInFlight = (m: BoardMemberView): boolean => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')
+export const isMemberInFlight = (m: Pick<BoardMemberView, 'lifecycle' | 'liveState'>): boolean => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')
 export const isMemberStandby = (m: Pick<BoardMemberView, 'lifecycle' | 'liveState' | 'briefPostSeq' | 'lastWakeTaskSeq' | 'pendingWakeupSeq' | 'readCursorSeq' | 'turnCount'>): boolean =>
   m.lifecycle === 'active' && m.liveState === 'idle' && m.briefPostSeq !== undefined && m.readCursorSeq < m.briefPostSeq && m.lastWakeTaskSeq === undefined && m.pendingWakeupSeq <= m.readCursorSeq && (m.turnCount ?? 0) === 0
 

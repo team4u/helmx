@@ -5,7 +5,7 @@
  */
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import { Badge, Callout, ExecutionCard, HelmxIcon, IconButton, KvGrid, LoadingState, ModelBadge, formatCompactTimestamp, formatDurationMs } from '@helmx/ui'
-import { MarkdownView, useConversation, usePluginContext } from '@helmx/plugin-client'
+import { ConversationActivityLine, MarkdownView, useConversation, usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY, attemptBadge, nonResumableReasonLabel, resumeInitiatedNotice, traceOpenChildLabel, worktreeBadgeTitle } from './copy.js'
 import { ElapsedClock } from './ElapsedClock.js'
@@ -13,7 +13,7 @@ import { AbortRunFooter, DetailBlock, ExternalExecutionSlot, MarkdownOrCode, Ret
 import { launchExistingWorkflowRun, useInspectedRun, useT, useWorkflowAction } from './hooks.js'
 import {
   NODE_TO_TOOL_STATUS, canResumeSubagentRun, formatNodeStats, isActiveExecutionStatus, managedSpawnBranchShortId,
-  resolveLiveSnippet, resolveNodeElapsedMs, resolveNodeModelSpec, resolveNodeTitle, statusFromConversation,
+  resolveNodeStatusSnippet, resolveNodeElapsedMs, resolveNodeModelSpec, resolveNodeTitle, statusFromConversation,
   statusFromRunNode, toSyntheticWorkflowNode, type ExecutionNode, type ExecutionStatus,
 } from './models.js'
 import { asPlainRecord, stringifyPretty } from './parsers.js'
@@ -42,7 +42,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
   const { node, run, parentConversationId, childrenNodes = [], standalone = false, depth = 0, inspectedNode, inspectLoading, inspectError, onRequestInspect, onRetryInspect, open, onToggleOpen } = props
 
   const convId = node.conversationId, isAction = node.kind !== 'agent'
-  const conv = useConversation(convId, { includeDetail: false }), summary = conv.summary, pendingAsk = conv.pendingAsks[0]
+  const conv = useConversation(convId, { includeDetail: false, includeLive: false }), summary = conv.summary, pendingAsk = conv.pendingAsks[0]
   const isControlled = standalone && onToggleOpen !== undefined
   const [localOpen, setLocalOpen] = useState(false)
   const bodyId = useId()
@@ -74,7 +74,9 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
 
   const actionCtl = useWorkflowAction((id) => (id === 'abort' ? COPY.abort : COPY.resume))
   const resolvedTitle = useMemo(() => resolveNodeTitle({ kind: isAction ? 'action' : 'agent', conversationId: convId, summary, run: standalone ? run : undefined, runNode: node }, locale), [isAction, convId, summary, standalone, run, node, locale])
-  const snippet = useMemo(() => resolveLiveSnippet({ status, summary, live: status === 'working' ? conv.live : undefined, pendingAsk, run: standalone ? run : undefined, runNode: node, loadError: conv.loadError }, locale), [status, summary, conv.live, conv.loadError, pendingAsk, standalone, run, node, locale])
+  const activity = !isAction && convId !== undefined && (status === 'working' || status === 'blocked')
+    ? <ConversationActivityLine conversationId={convId} status={status} /> : undefined
+  const snippet = activity ? undefined : resolveNodeStatusSnippet({ status, run: standalone ? run : undefined, runNode: node, loadError: conv.loadError }, locale)
   const stats = useMemo(() => formatNodeStats(eff), [eff])
   const modelSpec = useMemo(() => resolveNodeModelSpec(eff, summary), [eff, summary])
   const nonResumableCode = standalone && run?.resumedByRunId === undefined && run?.resumable === false ? run.nonResumableCode : undefined
@@ -142,11 +144,11 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
           {stats.length > 0 ? <span className="wf-node-stats tabular-nums">{stats.join(' · ')}</span> : null}
         </>
       ) : undefined}
-      live={showLive ? (
+      live={activity ?? (showLive ? (
         <span title={snippet.tag ? `${snippet.tag}: ${snippet.text}` : snippet.text}>
           {snippet.tag ? <span className="wf-node-subline-tag">{`${snippet.tag}: `}</span> : null}<span>{snippet.text}</span>
         </span>
-      ) : undefined}
+      ) : undefined)}
       liveError={showLive && snippet?.isError === true}
     >
       {bodyOpen && hasExpandable ? (

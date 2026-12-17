@@ -173,12 +173,13 @@ test('Sidebar 工作集截断、在场保底、搜索透传、归档入口与单
 test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中与非模态菜单', async () => {
   const store = makeTestStore({
     locale: 'zh-CN', profiles: DEFAULT_PROFILES,
+    conversationLives: { 20: { conversationId: 20, text: '', thinking: '执行类型检查', tools: [], updatedAt: 8001 } },
     primaryTarget: { kind: 'conversation', conversationId: 20 }, rightTarget: { kind: 'conversation', conversationId: 11 }, focusedPanel: 'primary',
     conversations: [
       conv({ id: 10, title: '审批主任务', status: 'idle', createdAt: 9000 }),
       conv({ id: 11, parentConversationId: 10, title: '待审批子代理', status: 'blocked', pendingAskCount: 1, pendingAskSince: Date.now() - 12_000, createdAt: 9200 }),
       conv({ id: 12, parentConversationId: 10, title: '已完成调研', status: 'idle', createdAt: 9100 }),
-      conv({ id: 20, title: '远程重构中', profileId: 'coder', nodeId: 'gpu-1', status: 'working', doing: '执行类型检查', runStartedAt: Date.now() - 35_000, createdAt: 8000 }),
+      conv({ id: 20, title: '远程重构中', profileId: 'coder', nodeId: 'gpu-1', status: 'working', doing: 'thinking...', runStartedAt: Date.now() - 35_000, createdAt: 8000 }),
       conv({ id: 30, title: '未读汇报', status: 'done', unread: true, runDurationMs: 95_000, createdAt: 7000 }),
       conv({ id: 40, title: '历史安静话题', profileId: 'coder', status: 'idle', runDurationMs: 120_000, createdAt: 6000 }),
       conv({ id: 41, parentConversationId: 40, title: '安静历史子会话', profileId: 'coder', status: 'idle', createdAt: 6100 }),

@@ -15,7 +15,7 @@ export interface SwarmPanelMemberRow {
   access: BoardMemberView['access']; liveState: BoardMemberView['liveState']; lifecycle: BoardMemberView['lifecycle']; standby: boolean
   model?: string; thinkingLevel?: string; worktreeId?: string
   latestActivity: BoardMemberActivitySummary | undefined; worktree: WorktreeHandoffSnapshot | undefined
-  doing?: string; createdAt: number; archivedAt?: number
+  createdAt: number; archivedAt?: number
   runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number; turnCount?: number
 }
 
@@ -40,7 +40,6 @@ export function buildSwarmPanelModel(
   const rows: SwarmPanelMemberRow[] = sortBoardMembersForDisplay(view.members).map((member) => {
     const summary = summaryById.get(member.conversationId)
     const isSettled = view.group.status === 'closed' || member.lifecycle === 'archived'
-    const doing = summary?.doing?.trim() || (typeof member.doing === 'string' ? member.doing.trim() : '') || undefined
     const model = member.model?.trim() || summary?.model?.trim() || undefined
     const trimmedThinking = (member.thinkingLevel !== undefined ? member.thinkingLevel : !isSettled ? summary?.thinkingLevel : undefined)?.trim()
     const thinkingLevel = trimmedThinking && trimmedThinking !== 'off' ? trimmedThinking : undefined
@@ -53,7 +52,7 @@ export function buildSwarmPanelModel(
       ...(member.worktreeId !== undefined ? { worktreeId: member.worktreeId } : {}),
       latestActivity: member.latestActivity ?? resolveMemberActivitySummary(view.posts, member.name),
       worktree: member.worktree ?? (member.worktreeId !== undefined ? resolveMemberWorktree(view.posts, member) : undefined),
-      ...(doing !== undefined ? { doing } : {}), createdAt: member.createdAt,
+      createdAt: member.createdAt,
       ...(member.archivedAt !== undefined ? { archivedAt: member.archivedAt } : {}),
       ...timingFields,
     }

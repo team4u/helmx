@@ -243,6 +243,14 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     })
     assert.equal(activeSubs.size, 0)
 
+    const { ConversationActivityLine } = await import('../src/conversation/ConversationActivityLine.js')
+    await withStoreRoot(store, e('button', null, e(ConversationActivityLine, { conversationId: 42, status: 'working' })), ({ container }) => {
+      assert.equal(container.querySelector('.conv-activity-label')?.textContent, 'edit')
+      assert.equal(container.querySelectorAll('button').length, 1)
+      assert.equal(container.querySelector('.conv-activity-line')?.textContent?.includes('bash'), false)
+    })
+    assert.equal(activeSubs.size, 0)
+
     // Idle standalone ConversationTimeline subscribes archiveDoc only & renders native StepGroup in SSR
     const idleConv = makeSummary(42, { status: 'idle', model: 'ext-driver/worker/m1', effectiveModelRef: 'tier/coding' })
     await withStoreRoot(store, e(ConversationTimeline, { conversation: idleConv, detailEntries: detail.entries.slice(0, 2), onRequestEdit: () => {} }), async () => {

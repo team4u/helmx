@@ -311,7 +311,7 @@ describe('workspace-tabs-model (pure controller)', () => {
       [makeConv(1, { status: 'idle' }), false, bgIndex, undefined, enT, { statusTone: 'background', statusLabel: 'Idle · background task: 2 running' }],
       [makeConv(1, { status: 'done', unread: true }), false, bgIndex, undefined, enT, { statusTone: 'background', statusLabel: 'Completed · background task: 2 running' }],
       [makeConv(1, { status: 'idle' }), true, bgIndex, undefined, enT, { statusTone: 'background', statusLabel: 'Idle · background task: 2 running' }],
-      [makeConv(1, { status: 'working', doing: 'Coding' }), false, bgIndex, undefined, enT, { statusTone: 'working', statusLabel: 'Running: Coding' }],
+      [makeConv(1, { status: 'working', doing: 'Coding' }), false, bgIndex, undefined, enT, { statusTone: 'working', statusLabel: 'Running' }],
       [makeConv(1, { status: 'blocked' }), false, bgIndex, undefined, enT, { statusTone: 'blocked', statusLabel: 'Awaiting confirmation' }],
       [makeConv(1, { status: 'error', lastError: 'boom' }), false, bgIndex, undefined, enT, { statusTone: 'failed', statusLabel: 'Error: boom' }],
       [makeConv(2, { status: 'idle', contextUsage: { tokens: 1000, compacting: true } }), true, undefined, undefined, enT, { statusTone: 'background', statusLabel: 'Idle · background task: Compacting context' }],

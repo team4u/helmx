@@ -367,6 +367,7 @@ export function makeSwarmClientHostPort(opts: { convs: ConversationSummary[]; in
       ensurePluginDoc: async () => undefined, loadConversationDetail: async () => undefined,
       getSessionDocState: (key: { pluginId: string; docName: string; conversationId: number }) =>
         cachedSessionDocs.get(`${key.pluginId}/${key.docName}/${key.conversationId}`) ?? EMPTY_SESSION_STATE,
+      conversationActivityLine: () => null,
       markdown: { view: () => null, codeBlock: () => null },
     },
     (prop) => (prop.startsWith('subscribe') ? noopSub : prop.startsWith('get') ? noopGet : undefined),

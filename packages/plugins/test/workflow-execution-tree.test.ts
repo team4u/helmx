@@ -107,7 +107,7 @@ test('resolveNodeTitle 与 buildActiveTraySummary 进度/审批/稳定排序/兜
   const blocked = m.buildActiveTraySummary({ rootConversationId: 1, conversations: [summary(1, 'working'), summary(21, 'working', 1, { doing: 'pnpm build' }), summary(31, 'blocked', 21, { pendingAskCount: 1, pendingAskSince: 5_000 })], runs: [subRun('wf_21', 1, 21, 'running'), subRun('wf_31', 21, 31, 'running')] })
   assert.deepEqual([blocked.blockedCount, blocked.items[0]!.isBlocked, blocked.items[0]!.activityConversationId, blocked.earliestPendingAskSince], [1, true, 31, 5_000])
   const settled = m.buildActiveTraySummary({ rootConversationId: 1, conversations: [summary(1, 'idle'), summary(11, 'done', 1, { doing: '旧收尾文案' }), summary(21, 'working', 11, { doing: 'bash: pnpm build' })], runs: [subRun('wf_11', 1, 11, 'completed'), subRun('wf_21', 11, 21, 'running')] })
-  assert.deepEqual([settled.items[0]!.doing, settled.items[0]!.activityConversationId], [undefined, 21])
+  assert.equal(settled.items[0]!.activityConversationId, 21)
 
   const rootConv = summary(1, 'working')
   const [c11, c12, c13] = [summary(11, 'working', 1, { title: 'A', updatedAt: 1_000, createdAt: 100 }), summary(12, 'working', 1, { title: 'B', updatedAt: 9_000, createdAt: 200 }), summary(13, 'blocked', 1, { title: 'C', updatedAt: 5_000, createdAt: 300, pendingAskCount: 1, pendingAskSince: 4_000 })]

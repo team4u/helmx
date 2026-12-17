@@ -7,8 +7,8 @@ import {
   Badge, Button, Callout, Checkbox, ExecutionCard, HelmxIcon, IconButton, ModalDialog, ModelBadge,
   Stack, StatusLight, Tooltip, resolveLocalizedText, type LocalizedText, type StatusLightTone,
 } from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
-import { extractPostRefs, postKindBadgeTone, shouldCollapsePostBody, type BoardPost, type BoardViewDoc } from './board-model.ts'
+import { ConversationActivityLine, PluginSlot } from '@helmx/plugin-client'
+import { extractPostRefs, isMemberInFlight, postKindBadgeTone, shouldCollapsePostBody, type BoardPost, type BoardViewDoc } from './board-model.ts'
 import type { SwarmPanelModel } from './model-panel.ts'
 import { resolvePanelMemberTimingView, resolvePostTimeDisplay } from './model-timing.ts'
 import type { PostPeekState } from './model-post-nav.ts'
@@ -43,7 +43,9 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
             const activityText = row.latestActivity
               ? `${t(row.latestActivity.direction === 'received' ? C.PANEL_ACTIVITY_RECEIVED : C.PANEL_ACTIVITY_AUTHORED)} · ${C.postKindLabel(row.latestActivity.kind, locale)}: ${row.latestActivity.digest}` : undefined
             const timing = resolvePanelMemberTimingView(row, effectiveBoard.group.status, nowMs, locale)
-            const liveText = row.doing ?? activityText
+            const activity = isMemberInFlight(row)
+              ? <ConversationActivityLine conversationId={row.conversationId} status={row.liveState === 'blocked' ? 'blocked' : 'working'} />
+              : activityText !== undefined ? <span title={activityText}>{activityText}</span> : undefined
             return (
               <ExecutionCard
                 key={row.name} className="sw-panel-member-item"
@@ -70,7 +72,7 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
                     ) : null}
                   </>
                 ) : undefined}
-                live={liveText !== undefined ? <span title={liveText}>{liveText}</span> : undefined}
+                live={activity}
               />
             )
           })}

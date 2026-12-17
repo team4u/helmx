@@ -19,6 +19,24 @@ import type {
 import { flushMacrotask } from './dom-harness.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './plugin-namespace.js'
 
+export async function loadTestActivityLine() {
+  const [{ ConversationActivityLineView }, { buildTimelineItems }, { selectConversationActivity }] = await Promise.all([
+    import('../../src/conversation/ConversationActivityLine.js'),
+    import('../../src/conversation/timeline-model.js'),
+    import('../../src/conversation/tool-execution-model.js'),
+  ])
+  return function TestActivityLine({ conversationId, status, className }: HelmxPluginClient.ConversationActivityLineProps) {
+    const { detail, live, pendingAsks } = HelmxPluginClient.useConversation(conversationId, { includeDetail: false })
+    const locale = HelmxPluginClient.usePluginLocale()
+    const turn = buildTimelineItems(detail?.entries ?? [], { live, working: true }).findLast((item) => item.kind === 'assistant')
+    const ask = pendingAsks[0]
+    const activity = status === 'blocked' || ask !== undefined
+      ? { kind: 'blocked' as const, text: ask ? resolveLocalizedText(ask.title, locale) : undefined }
+      : selectConversationActivity(turn?.kind === 'assistant' ? turn : undefined, live)
+    return React.createElement(ConversationActivityLineView, { activity, className })
+  }
+}
+
 export interface BuiltinClientStubOptions {
   /** docName → doc 值（usePluginDoc 按 docName 路由返回）。 */
   docs?: Record<string, unknown>
@@ -259,6 +277,7 @@ export function createBuiltinHostHarness(options: {
     notify: (message, tone) => { logs.notices.push({ message, tone }) },
     loadConversationDetail: () => undefined,
     slots: { collectItems: () => [], renderItem: () => null },
+    conversationActivityLine: () => null,
     markdown: {
       view: ({ text }: { text: string }) => e('div', null, text),
       codeBlock: ({ code }: { code: string }) => e('pre', null, code),

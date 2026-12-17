@@ -1,3 +1,4 @@
+import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import {
   memo,
   useCallback,
@@ -511,10 +512,11 @@ const SidebarWorkingSetTreeItem = memo(function SidebarWorkingSetTreeItem({
       leadingParts.push(<span key="attention-err" className="sidebar-overview-meta-err" title={errLabel}>{errLabel}</span>)
     }
   } else if (card.bucket === 'running') {
-    const honestSummary = card.summaryText || (card.root.status === 'working' ? t('shell.status.working') : '')
-    statusSummaryText = honestSummary || t('shell.status.working')
-    if (honestSummary && (card.root.status === 'working' || card.backgroundActive || descendantSlice.visible.length === 0)) {
-      trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={honestSummary}>{honestSummary}</span>)
+    statusSummaryText = card.summaryText || t('shell.status.working')
+    if (card.root.status === 'working') {
+      trailingParts.push(<ConversationActivityLine key="summary" conversationId={card.root.id} status="working" className="sidebar-overview-meta-summary" />)
+    } else if (card.summaryText && (card.backgroundActive || descendantSlice.visible.length === 0)) {
+      trailingParts.push(<span key="summary" className="sidebar-overview-meta-summary" title={card.summaryText}>{card.summaryText}</span>)
     }
     if (runningSince !== undefined) {
       runningNode = (

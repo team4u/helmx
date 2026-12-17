@@ -9,7 +9,7 @@ import {
   serializeSchemaFormValuesToJson, toSchemaFieldSpec, validateAndBuildSchemaFormPayload,
   type HydrateSchemaFormResult, type SchemaFieldDraftValue, type SchemaFormFieldSpec,
 } from '@helmx/plugin-client'
-import type { AskSpec, ConversationLive, ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
+import type { ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY, STATUS_COPY, fallbackConversationTitle, traceResumeFallbackLabel, type ExecutionStatusKey } from './copy.js'
 import { aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, type BuildExecutionTreeInput } from './execution-tree.js'
@@ -372,35 +372,16 @@ export function collectPendingAskConversations(run: Pick<WorkflowRunSummary, 'ca
   return [...ids].map((id) => byId.get(id)).filter((c): c is ConversationSummary => c !== undefined && c.pendingAskCount > 0).sort((a, b) => a.id - b.id)
 }
 
-// 5. Live one-line activity snippet
-export interface LiveSnippet { tag?: string; text: string; isError?: boolean }
-function formatLiveToolCall(tool: ConversationLive['tools'][number], cwd: string | undefined): string {
-  const input = asPlainRecord(tool.input), cmd = input ? inputString(input, 'command') : undefined
-  if (cmd) return `${tool.toolName}: ${firstLineOf(cmd, 80)}`
-  const rawPath = input ? (inputString(input, 'path') ?? inputString(input, 'file_path') ?? inputString(input, 'Path')) : undefined
-  if (!rawPath) return tool.toolName
-  const normCwd = cwd?.replace(/\\/g, '/').replace(/\/+$/, '') ?? '', normPath = rawPath.replace(/\\/g, '/')
-  return `${tool.toolName}: ${firstLineOf(normCwd && normPath.startsWith(`${normCwd}/`) ? normPath.slice(normCwd.length + 1) : rawPath, 80)}`
-}
-
-export function resolveLiveSnippet(
-  input: { status: ExecutionStatus; summary?: ConversationSummary; live?: ConversationLive; pendingAsk?: AskSpec; run?: WorkflowRunSummary; runNode?: WorkflowNodeState; loadError?: string },
+// 5. Workflow node status and output
+export interface NodeStatusSnippet { tag?: string; text: string; isError?: boolean }
+export function resolveNodeStatusSnippet(
+  input: { status: ExecutionStatus; run?: WorkflowRunSummary; runNode?: WorkflowNodeState; loadError?: string },
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): LiveSnippet | undefined {
+): NodeStatusSnippet | undefined {
   const t = (text: LocalizedText) => resolveLocalizedText(text, locale)
   if (input.loadError) return { tag: t(COPY.tagError), text: firstLineOf(input.loadError, 100), isError: true }
-  if (input.pendingAsk) return { tag: t(COPY.tagApproval), text: firstLineOf(resolveLocalizedText(input.pendingAsk.title, locale) || t(STATUS_COPY.blocked), 100) }
-  if (input.status === 'working') {
-    if (input.live) {
-      const running = (input.live.tools ?? []).filter((x) => x.status === 'running')
-      if (running[0]) return { tag: t(COPY.tagTool), text: `${formatLiveToolCall(running[0], input.summary?.cwd)}${running.length > 1 ? ` +${running.length - 1}` : ''}` }
-      const liveText = input.live.text ? extractCleanPreviewLine(input.live.text, 100) : ''
-      if (liveText) return { tag: t(COPY.tagOutput), text: liveText }
-      if (input.live.thinking?.trim()) return { tag: t(COPY.tagThinking), text: extractCleanPreviewLine(input.live.thinking, 100) || t(COPY.snippetThinking) }
-    }
-    const doing = input.summary?.doing?.trim()
-    return { text: doing ? firstLineOf(doing, 100) : (input.runNode?.phaseTitle || t(COPY.snippetStarting)) }
-  }
+  if (input.status === 'working') return { text: input.runNode?.phaseTitle || t(STATUS_COPY.working) }
+  if (input.status === 'blocked') return { text: t(STATUS_COPY.blocked) }
   if (input.status === 'aborted') {
     const reason = input.runNode?.error?.trim() || (input.run?.status === 'aborted' ? input.run.error?.trim() : '')
     return { text: reason ? firstLineOf(reason, 100) : t(COPY.snippetAborted), isError: false }
@@ -420,7 +401,7 @@ export function resolveLiveSnippet(
 export interface ActiveTrayItem {
   key: string; kind: ExecutionNodeKind; title: string; isFallbackTitle: boolean; status: ExecutionStatus; isWorking: boolean; isBlocked: boolean
   conversationId?: number; activityConversationId?: number; runId?: string; progress?: { done: number; total: number }
-  doing?: string; startedAt?: number; pendingAskSince?: number; canAbort: boolean
+  startedAt?: number; pendingAskSince?: number; canAbort: boolean
 }
 export interface ActiveTraySummary { items: ActiveTrayItem[]; activeCount: number; runningCount: number; blockedCount: number; earliestStartedAt?: number; earliestPendingAskSince?: number }
 
@@ -486,13 +467,12 @@ export function buildActiveTraySummary(input: BuildExecutionTreeInput, locale: H
     const activityConversationId = isBlocked
       ? deepestMatchingConvId(node, (n) => n.status === 'blocked', true) ?? deepestActive ?? node.conversationId
       : node.conversationId !== undefined && selfActive ? node.conversationId : deepestActive ?? node.conversationId
-    const doing = selfActive ? node.summary?.doing?.trim() || undefined : undefined
     return {
       key: node.key, kind: node.kind, title, isFallbackTitle: resolvedTitle.isFallback,
       status: isBlocked ? 'blocked' : isWorking ? 'working' : node.aggregated.status, isWorking, isBlocked,
       ...(node.conversationId !== undefined ? { conversationId: node.conversationId } : {}),
       ...(activityConversationId !== undefined ? { activityConversationId } : {}),
-      ...(node.run ? { runId: node.run.id } : {}), ...(progress ? { progress } : {}), ...(doing ? { doing } : {}),
+      ...(node.run ? { runId: node.run.id } : {}), ...(progress ? { progress } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}), ...(pendingAskSince !== undefined ? { pendingAskSince } : {}),
       canAbort: node.run?.status === 'running',
     }

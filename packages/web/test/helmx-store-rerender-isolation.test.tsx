@@ -50,7 +50,7 @@ const mountedCleanups: Array<() => Promise<void> | void> = []
 describe('helmx-store-rerender-isolation', () => {
   afterEach(async () => { while (mountedCleanups.length > 0) await mountedCleanups.pop()?.() })
 
-  test('conversation.live 流式增量只重渲染订阅对应会话的子树，不级联重渲染静态面板、Sidebar 与其他分屏会话', async () => {
+  test('conversation.live 只更新同一会话的时间线和侧栏动态，静态面板与其他分屏不重渲染', async () => {
     window.history.replaceState(null, '', '#/c/1')
     let sseStream: ControlledEventStream | undefined
     let resolvedEventsCount = 0
@@ -131,9 +131,10 @@ describe('helmx-store-rerender-isolation', () => {
           await act(async () => { sseStream!.send(liveSse({ conversationId: 1, text: `streaming token #${i}`, tools: [], updatedAt: 1000 + i })) })
         }
         await waitForCondition(() => probe1Text === 'streaming token #10' && sdk1Text === 'streaming token #10')
+        assert.equal(host.querySelector('.sidebar-overview-meta-summary .conv-activity-text')?.textContent, 'streaming token #10')
         assert.ok(host.textContent?.includes('streaming token #10') && sdk1Text === 'streaming token #10' && sdkLocale === 'en')
-        for (const k of ['pane1', 'hookProbe1', 'sdkProbe1']) assert.ok((counts[k] ?? 0) >= 1, k)
-        for (const k of ['sidebar', 'modelCenter', 'skillCenter', 'pluginCenter', 'profileCenter', 'nodeCenter', 'commandPalette', 'timeline2', 'hookProbe2']) {
+        for (const k of ['pane1', 'sidebar', 'hookProbe1', 'sdkProbe1']) assert.ok((counts[k] ?? 0) >= 1, k)
+        for (const k of ['modelCenter', 'skillCenter', 'pluginCenter', 'profileCenter', 'nodeCenter', 'commandPalette', 'timeline2', 'hookProbe2']) {
           assert.equal(counts[k], 0, k)
         }
 

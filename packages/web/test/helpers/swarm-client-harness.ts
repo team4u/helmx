@@ -5,6 +5,7 @@ import type { Root } from 'react-dom/client'
 import type { AskSpec, ConversationSummary, PluginClientContext as PluginClientContextType, TimelineRendererProps, ToolViewProps } from '@helmx/protocol'
 import type { CodeBlockViewProps, MarkdownViewProps, PluginClientHostPort, PluginSessionDocKey } from '@helmx/plugin-client'
 import { createProxyMock } from '@helmx/test-kit'
+import { loadTestActivityLine } from './builtin-clients.js'
 import { actClick, actKey, flushMacrotask, resetHappyDom } from './dom-harness.js'
 import { makeConversation, makeSpyHost, type SpyHostOverrides, type SpyPluginClientContext } from './fixtures.js'
 
@@ -153,6 +154,7 @@ export async function createSwarmDomHarness() {
   mountSharedPluginNamespaces({ realHooks: true })
   const rawModule = await importBuiltinClientModule('builtin:swarm', 'index.tsx')
   const components = rawModule as unknown as SwarmClientComponents
+  const conversationActivityLine = await loadTestActivityLine()
 
   let docs: Record<string, unknown> = {}
   let sessionStates: Record<string, { value: unknown; hasValue: boolean; deleted: boolean; connected: boolean }> = {}
@@ -235,6 +237,7 @@ export async function createSwarmDomHarness() {
         getSessionDocState: (k: PluginSessionDocKey) => sessionStates[`${k.pluginId}/${k.docName}/${k.conversationId}`] ?? EMPTY_SESSION_DOC,
         loadConversationDetail: noopAsync,
         getServerNow: opts.serverNowMs !== undefined ? () => opts.serverNowMs! : undefined,
+        conversationActivityLine,
         markdown: {
           view: ({ text, className, onLinkClick, conversationId }: MarkdownViewProps) =>
             e('div', { className: className ? `msg-ai-body ${className}` : 'msg-ai-body', ...(conversationId !== undefined ? { 'data-md-conv-id': String(conversationId) } : {}) }, e(MarkdownText, { text, onLinkClick })),

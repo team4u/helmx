@@ -162,10 +162,10 @@ test('standing priority, tooltips, resolveConversationStatusLight, and subtree b
 
   // Tooltips
   const tooltipCases: Array<[Parameters<typeof backgroundAwareStatusTooltip>[0], string]> = [
-    [{ status: 'idle', backgroundActive: false, t: enT }, conversationStatusTooltip('idle', undefined, undefined, enT)],
+    [{ status: 'idle', backgroundActive: false, t: enT }, conversationStatusTooltip('idle', undefined, enT)],
     [{ status: 'idle', backgroundActive: true, backgroundSummary: '2 Running', t: enT }, 'Idle · background task: 2 Running'],
     [{ status: 'done', backgroundActive: true, backgroundSummary: '', t: enT }, 'Completed · background task running'],
-    [{ status: 'working', doing: '正在思考方案', backgroundActive: true, backgroundSummary: '2 Running', t: enT }, 'Running: 正在思考方案'],
+    [{ status: 'working', backgroundActive: true, backgroundSummary: '2 Running', t: enT }, 'Running'],
     [{ status: 'blocked', backgroundActive: true, backgroundSummary: '2 Running', t: enT }, 'Awaiting confirmation'],
     [{ status: 'error', lastError: 'model_error: x', backgroundActive: true, t: enT }, 'Error: model_error: x'],
     [{ status: 'error', lastError: 'model_error: x', backgroundActive: false, t: enT }, 'Error: model_error: x'],

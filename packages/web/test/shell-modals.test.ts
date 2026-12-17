@@ -251,9 +251,8 @@ test('extractSidebarViews、partitionSidebarUi、LocalizedText、状态文案/�
 
   for (const [status, expected] of [['working', 'Running'], ['blocked', 'Awaiting confirmation'], ['done', 'Completed'], ['idle', 'Idle'], ['error', 'Error']] as const) {
     assert.equal(conversationStatusLabel(status, enT), expected)
-    assert.equal(conversationStatusTooltip(status, undefined, undefined, enT), expected)
+    assert.equal(conversationStatusTooltip(status, undefined, enT), expected)
   }
-  assert.equal(conversationStatusTooltip('working', '正在分析代码', undefined, enT), 'Running: 正在分析代码')
 
   const pConvs = [
     conv({ id: 2, title: 'SuperAgent 中枢', profileId: 'superagent' }),
@@ -351,7 +350,7 @@ test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Ra
     }),
   }, e(Sidebar)))
   assert.ok(!dotHtml.includes('status-dot-idle'))
-  for (const s of ['class="status-dot status-dot-working"', 'title="Running: 正在思考方案"', 'aria-label="Running: 正在思考方案"', 'role="status"', 'class="status-dot status-dot-blocked"', 'title="Awaiting confirmation"', 'class="status-dot status-dot-error"', 'title="Error"', 'class="status-dot status-dot-done"', 'title="Completed"', 'title="Running: 重构中"']) {
+  for (const s of ['class="status-dot status-dot-working"', 'title="Running"', 'aria-label="Running"', 'role="status"', 'class="status-dot status-dot-blocked"', 'title="Awaiting confirmation"', 'class="status-dot status-dot-error"', 'title="Error"', 'class="status-dot status-dot-done"', 'title="Completed"']) {
     assert.ok(dotHtml.includes(s), `missing ${s}`)
   }
 

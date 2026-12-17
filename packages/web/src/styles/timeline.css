@@ -76,6 +76,12 @@
 }
 .msg-live-indicator { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--fg-muted); line-height: 1.4; user-select: none; }
 .msg-live-indicator-warn { color: var(--warn); }
+.conv-activity-line { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 6px; white-space: nowrap; vertical-align: middle; }
+.conv-activity-line > :is(.helmx-timeline-row-icon, .msg-live-indicator) { display: inline-flex; flex: none; }
+.conv-activity-line .conv-activity-text { flex: 0 1 auto; }
+.conv-activity-line .conv-activity-label, .conv-activity-line .conv-activity-text { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
+.conv-activity-line .conv-activity-label:has(+ .conv-activity-text) { flex-shrink: 0; max-width: 60%; }
+.conv-activity-line .conv-activity-error { color: var(--err); opacity: 1; }
 .msg-live-waiting { padding: 4px 0; color: var(--fg-muted); }
 .msg-live-meta { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .msg-live-label, .msg-live-elapsed { font-size: 12px; color: var(--fg-muted); }

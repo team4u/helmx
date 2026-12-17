@@ -1,3 +1,4 @@
+import { ConversationActivityLine } from '../conversation/ConversationActivityLine.js'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
@@ -145,7 +146,9 @@ const OverviewCardView = memo(function OverviewCardView({
     const tip = [cAt && t('shell.overview.createdAt', { time: cAt }), uAt && t('shell.overview.updatedAt', { time: uAt })].filter(Boolean).join('\n')
     leadingParts.push(<span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>{t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}</span>)
   }
-  const trailingSummary = !needsAttention && card.summaryText ? <span key="summary" className="overview-card-sub-summary" title={card.summaryText}>{card.summaryText}</span> : null
+  const trailingSummary = needsAttention ? null : card.root.status === 'working' ? (
+    <ConversationActivityLine conversationId={card.root.id} status="working" className="overview-card-sub-summary" />
+  ) : card.summaryText ? <span className="overview-card-sub-summary" title={card.summaryText}>{card.summaryText}</span> : null
   const liveTimerNode = waitingSince !== undefined || runningSince !== undefined ? (
     <OverviewLiveDurationReadout waitingSince={waitingSince} runningSince={runningSince} priorRunDurationMs={card.root.runDurationMs} leadingSeparator={leadingParts.length > 0} trailingSeparator={trailingSummary !== null} />
   ) : null

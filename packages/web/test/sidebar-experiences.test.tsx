@@ -104,7 +104,7 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     const container = await renderList(store)
     assert.equal(container.querySelector<HTMLElement>('.sidebar-overview-section')?.dataset.groupKey, 'pinned')
     const pinnedRow = findRowByTitle(container, '后台构建')
-    assert.ok(pinnedRow.classList.contains('sidebar-overview-item-pinned') && pinnedRow.querySelector('.sidebar-pin-indicator') !== null && pinnedRow.textContent?.includes('运行中'))
+    assert.ok(pinnedRow.classList.contains('sidebar-overview-item-pinned') && pinnedRow.querySelector('.sidebar-pin-indicator') !== null && pinnedRow.querySelector('.conv-activity-line [role=status]')?.textContent === '生成中')
 
     // 空闲且无补充信息的会话单行：标题行内直接带更新时间，不再有第二行元信息
     const dupRow = findRowByTitle(container, '个人助理')
@@ -309,9 +309,10 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
 test('idle rows are single-line; role label only when ambiguous; remote node kept on attention rows; local node hidden in hover preview', async () => {
   const single = makeTestStore({
     locale: 'zh-CN', profiles: [{ id: 'assistant', name: '个人助理' }], primaryTarget: { kind: 'profile' },
+    conversationLives: { 2: { conversationId: 2, text: '', thinking: '处理中', tools: [], updatedAt: 6001 } },
     conversations: [
       conv({ id: 1, title: '唯一的安静会话', status: 'idle', updatedAt: 5000 }),
-      conv({ id: 2, title: '唯一角色在跑', status: 'working', doing: '处理中', updatedAt: 6000 }),
+      conv({ id: 2, title: '唯一角色在跑', status: 'working', doing: 'thinking...', updatedAt: 6000 }),
       conv({ id: 3, title: '未读完的会话', status: 'done', unread: true, updatedAt: 7000 }),
     ],
   } as never)

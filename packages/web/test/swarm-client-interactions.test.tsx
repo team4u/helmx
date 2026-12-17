@@ -241,7 +241,15 @@ describe('swarm-client-interactions', () => {
     await mountTray(async ({ host }) => {
       assert.match(host.textContent ?? '', /pnpm test:unit/)
       await clickSel(host, '.sw-tray-bar-toggle')
-      assert.match(host.querySelector('.sw-tray-row-live')?.textContent ?? '', /bash: pnpm test:unit/)
+      const line = host.querySelector('.sw-tray-row-live')!
+      assert.equal(line.querySelector('.conv-activity-label')?.textContent, 'bash')
+      assert.equal(line.querySelector('.conv-activity-text')?.textContent, 'pnpm test:unit')
+    })
+
+    await h.withMount(e(h.components.SwarmWorkbenchPanel, { conversation: coordConv() }), ({ host }) => {
+      const live = [...host.querySelectorAll('.sw-panel-member-item .conv-activity-line')]
+        .find((line) => line.querySelector('.conv-activity-label')?.textContent === 'bash')
+      assert.equal(live?.querySelector('.conv-activity-text')?.textContent, 'pnpm test:unit')
     })
 
     const evictedBoard = boardViewFixture({ group: makeBoardGroup({ id: 'grp-evicted', status: 'closed' }) })
@@ -264,7 +272,7 @@ describe('swarm-client-interactions', () => {
 
     h.stubBoard(boardViewFixture())
     await mountTray(async ({ host, spy }) => {
-      expectMatches(host.textContent ?? '', [/1 working/, /1\/2 delivered/, /handoff/i])
+      expectMatches(host.textContent ?? '', [/1 working/, /1\/2 delivered/, /Generating/])
       const toggle = host.querySelector<HTMLButtonElement>('.sw-tray-bar-toggle')!
       assert.equal(toggle.getAttribute('aria-expanded'), 'false')
       await actClick(toggle)
@@ -321,7 +329,7 @@ describe('swarm-client-interactions', () => {
       members: [...members].reverse(), posts: [], activeWorkingMembers: members.map((m) => m['name']),
     }))
     await mountTray(async ({ host, spy }) => {
-      assert.match(host.querySelector('.sw-tray-frontline')?.textContent ?? '', /Awaiting approval: handling slice 5/)
+      assert.match(host.querySelector('.sw-tray-frontline')?.textContent ?? '', /Waiting for approval/)
       await clickSel(host, '.sw-tray-bar-toggle')
       const rows = [...host.querySelectorAll<HTMLElement>('.sw-tray-row')]
       assert.deepEqual([rows.length, host.querySelectorAll('.dock-tray-row-id').length], [12, 0])

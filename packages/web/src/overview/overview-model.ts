@@ -311,7 +311,8 @@ function overviewCardMatchesQuery(card: OverviewCard, query: string): boolean {
     card.profileLabel.toLowerCase().includes(needle) ||
     overviewNodeKey(card.root).toLowerCase().includes(needle) ||
     overviewProjectKey(card.root).toLowerCase().includes(needle) ||
-    card.summaryText.toLowerCase().includes(needle)
+    card.summaryText.toLowerCase().includes(needle) ||
+    (card.root.status === 'working' && card.root.doing?.toLowerCase().includes(needle) === true)
   ) return true
   const idNeedle = needle.startsWith('#') ? needle.slice(1) : needle
   if (/^\d+$/.test(idNeedle)) {

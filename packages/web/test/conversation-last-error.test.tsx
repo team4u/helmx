@@ -69,14 +69,14 @@ test('timeline SSR：最新已完成助手回复展示重新生成；运行中�
 })
 
 test('conversationStatusTooltip：error 附带 lastError 诊断摘要，非 error 与空白不拼接', () => {
-  const cases: Array<[ConversationSummary['status'], string | undefined, string | undefined, string]> = [
-    ['error', undefined, undefined, 'Error'],
-    ['error', undefined, 'model_error: provider 503', 'Error: model_error: provider 503'],
-    ['idle', undefined, 'model_error: x', 'Idle'],
-    ['working', 'bash: running', 'model_error: x', 'Running: bash: running'],
-    ['error', undefined, '   ', 'Error'],
+  const cases: Array<[ConversationSummary['status'], string | undefined, string]> = [
+    ['error', undefined, 'Error'],
+    ['error', 'model_error: provider 503', 'Error: model_error: provider 503'],
+    ['idle', 'model_error: x', 'Idle'],
+    ['working', 'model_error: x', 'Running'],
+    ['error', '   ', 'Error'],
   ]
-  for (const [status, doing, lastError, expected] of cases) {
-    assert.equal(conversationStatusTooltip(status, doing, lastError, enT), expected)
+  for (const [status, lastError, expected] of cases) {
+    assert.equal(conversationStatusTooltip(status, lastError, enT), expected)
   }
 })
