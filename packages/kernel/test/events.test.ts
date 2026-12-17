@@ -245,7 +245,7 @@ describe('EventHub redaction, shapes, and strict payload validation', () => {
     snapshotValue.conversations = [{ ...summary(1, 'x'), createdAt: new Date(0) as unknown as number }]
     assert.throws(() => hub.currentSnapshot(), /non-JSON objects/)
     const badSink = new RecordingEventSink()
-    assert.throws(() => hub.openStream(badSink), /non-JSON objects/)
+    assert.throws(() => [...hub.openStream(badSink).handshake], /non-JSON objects/)
     assert.equal(hub.subscriberCount, 0); assert.equal(badSink.closed, true)
 
     // Contiguous seq & cyclic rejection
@@ -446,8 +446,8 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
 
     h.close()
     const rSink = new RecordingEventSink(); const res = hub.openStream(rSink, { afterSeq: 10, bootId: hub.bootId })
-    assert.deepEqual(res.handshake.map((f) => f.name), ['resumed']); assert.deepEqual(res.replay.map((f) => f.name), ['conversation.entry'])
-    assert.ok(startStream(res, rSink)); assert.deepEqual((rSink.frames[1]!.data as any).event.entry.data, { preview: 'short [REDACTED]' })
+    assert.deepEqual(res.replay.map((f) => f.name), ['conversation.entry'])
+    assert.ok(startStream(res, rSink)); assert.equal(rSink.frames[0]?.name, 'resumed'); assert.deepEqual((rSink.frames[1]!.data as any).event.entry.data, { preview: 'short [REDACTED]' })
     res.close(); hub.close()
   })
 

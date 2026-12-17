@@ -5,10 +5,11 @@
  */
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'vitest'
-import { HelmxError, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSnapshot } from '@helmx/protocol'
+import { createEventSnapshotAssembler, HelmxError, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { EventHub, type SnapshotProvider } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
-import { createHubHandler } from '../src/index.js'
+import { createHubHandler, type SseTransportOptions } from '../src/index.js'
+import { createStreamAdmission } from '../src/sse.js'
 import { makeConversationSummary, waitFor as waitForCondition } from '@helmx/test-kit'
 import { makeTempDir, cleanupDir } from '@helmx/test-kit/node'
 import { createHttpTestKernel, parseSseBlocks as parseSse, readStreamToDone as readToDone } from './helpers/mock-kernel.js'
@@ -61,7 +62,7 @@ async function readWithDeadline(reader: ReadableStreamDefaultReader<Uint8Array>,
   }
 }
 
-function makeHandler(hub: EventHub, sse?: { keepaliveMs?: number; maxPendingBytes?: number }) {
+function makeHandler(hub: EventHub, sse?: Partial<SseTransportOptions>) {
   return createHubHandler({
     kernel: createHttpTestKernel({ dataDir, auth: { verifyToken: async (t: string) => t === token }, events: hub }),
     ...(sse !== undefined ? { sse } : {}),
@@ -303,4 +304,56 @@ test('backpressure, re-entrant snapshot overflow, idle heartbeat lifecycle, and 
   })
   const delta = liveStream.frames().find((f) => f.event === 'conversation.live.delta')!.data as { delta: { baseRev: number; rev: number } }
   assert.deepEqual([delta.delta.baseRev, delta.delta.rev, liveHub.seq], [1, 2, 0])
+})
+
+
+test('large snapshots stream within frame budgets and complete before live events', async () => {
+  const { hub, snapshotValue } = makeHub({ bootId: 'large-snapshot' })
+  snapshotValue.pluginDocs = Array.from({ length: 5 }, (_, index) => ({
+    pluginId: 'p:large', name: `doc-${index}`, value: String(index).repeat(1024 * 1024),
+  }))
+  let largeValuesRedacted = 0
+  hub.redactFn = (value) => { if (value.length >= 1024 * 1024) largeValuesRedacted++; return value }
+  const { reader } = await rawOpen(makeHandler(hub, { keepaliveMs: 0 }))
+  // Opening the connection may read ahead one part. Further docs must be serialized only on pull.
+  assert.ok(largeValuesRedacted < snapshotValue.pluginDocs.length)
+  publishNotes(hub, 1)
+  const assemble = createEventSnapshotAssembler()
+  const names: string[] = []
+  const decoder = new TextDecoder()
+  let snapshot: HelmxSnapshot | undefined
+  for (;;) {
+    const { value, done } = await readWithDeadline(reader)
+    assert.ok(!done && value)
+    assert.ok(value.byteLength < 4 * 1024 * 1024)
+    const [wire] = parseSse(decoder.decode(value))
+    assert.ok(wire)
+    names.push(wire.event)
+    const frame = assemble(wire.event, wire.data)
+    if (frame?.event === 'snapshot') snapshot = frame.payload as HelmxSnapshot
+    if (frame?.event === 'notification') break
+  }
+  assert.equal(names[0], 'snapshot')
+  assert.deepEqual(names.slice(-2), ['snapshot.end', 'notification'])
+  assert.equal(snapshot?.seq, 0)
+  assert.deepEqual(snapshot?.pluginDocs, snapshotValue.pluginDocs)
+  await reader.cancel()
+  assert.equal(hub.subscriberCount, 0)
+})
+
+test('stalled streams release their admission and subscriptions without new events', async () => {
+  const { hub } = makeHub()
+  const handler = makeHandler(hub, { keepaliveMs: 0, stallMs: 20, admit: createStreamAdmission(1) })
+  const request = () => new Request('http://localhost/api/events', { headers: { authorization: `Bearer ${token}` } })
+  const slow = await handler(request())
+  assert.equal(hub.subscriberCount, 1)
+  const rejected = await handler(request())
+  assert.equal(rejected.status, 429)
+  assert.equal(((await rejected.json()) as { error: { code: string } }).error.code, 'stream_capacity_exceeded')
+  await waitFor(() => hub.subscriberCount === 0, 'stalled snapshot released')
+  await assert.rejects(slow.body!.getReader().read(), /stopped reading/)
+  const resumed = await handler(request())
+  assert.equal(resumed.status, 200)
+  await resumed.body!.cancel()
+  assert.equal(hub.subscriberCount, 0)
 })

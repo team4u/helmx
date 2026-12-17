@@ -79,8 +79,9 @@ test('EventHub.openStream wire-frame baseline: snapshot handshake, live delta, r
   const live = createRecordingSink()
   const liveH = env.kernel.events.openStream(live.sink)
   try {
-    assert.deepEqual([liveH.handshake.length, liveH.replay.length], [1, 0])
-    const snap = decodeFrame(liveH.handshake[0]!)
+    const handshake = [...liveH.handshake]
+    assert.deepEqual([handshake.length, liveH.replay.length], [1, 0])
+    const snap = decodeFrame(handshake[0]!)
     const bootId = snap.payload.bootId as string
     const startSeq = snap.payload.seq as number
     assert.ok(snap.name === 'snapshot' && typeof bootId === 'string' && bootId.length > 0 && Number.isInteger(startSeq) && startSeq >= 0 && Array.isArray(snap.payload.conversations))
@@ -95,8 +96,9 @@ test('EventHub.openStream wire-frame baseline: snapshot handshake, live delta, r
     const res = createRecordingSink()
     const resH = env.kernel.events.openStream(res.sink, { afterSeq: startSeq, bootId })
     try {
-      const resumed = decodeFrame(resH.handshake[0]!)
-      assert.deepEqual([resH.handshake.length, resumed.name, resumed.payload.bootId, resumed.payload.seq, resumed.payload.headSeq], [1, 'resumed', bootId, startSeq, p2.frame.seq])
+      const handshake = [...resH.handshake]
+      const resumed = decodeFrame(handshake[0]!)
+      assert.deepEqual([handshake.length, resumed.name, resumed.payload.bootId, resumed.payload.seq, resumed.payload.headSeq], [1, 'resumed', bootId, startSeq, p2.frame.seq])
       assert.ok(Array.isArray(resumed.payload.conversationLives) && typeof resumed.payload.serverTime === 'number')
       assert.deepEqual(resH.replay.map(decodeFrame).map((f) => [f.name, f.payload.seq]), [['baseline.probe', p1.frame.seq], ['baseline.probe', p2.frame.seq]])
       assert.equal(resH.goLive(), true)
@@ -108,8 +110,9 @@ test('EventHub.openStream wire-frame baseline: snapshot handshake, live delta, r
     for (const resume of [{ afterSeq: startSeq, bootId: `${bootId}-stale-epoch` }, { afterSeq: p2.frame.seq + 999, bootId }]) {
       const h = env.kernel.events.openStream(createRecordingSink().sink, resume)
       try {
-        const f = decodeFrame(h.handshake[0]!)
-        assert.deepEqual([h.handshake.length, h.replay.length, f.name, f.payload.bootId], [1, 0, 'snapshot', bootId])
+        const handshake = [...h.handshake]
+        const f = decodeFrame(handshake[0]!)
+        assert.deepEqual([handshake.length, h.replay.length, f.name, f.payload.bootId], [1, 0, 'snapshot', bootId])
         assert.ok(typeof f.payload.seq === 'number' && f.payload.seq >= p2.frame.seq)
       } finally { h.close() }
     }

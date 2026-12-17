@@ -36,7 +36,7 @@ export interface EventResumeCredentials {
 /** One open event stream: the kernel subscribed and sampled synchronously before returning, so no frame in between is lost or duplicated. */
 export interface EventStreamHandle {
   /** Frames to write first, in order: the `snapshot` handshake (one per multiplexed session-doc target) or `resumed` (ring replay follows). */
-  readonly handshake: readonly EventStreamFrame[]
+  readonly handshake: Iterable<EventStreamFrame>
   /** Ring replay frames (`seq > afterSeq`) for the transport to drain at consumer pace before live frames; empty unless resumed. */
   readonly replay: readonly EventStreamFrame[]
   /**

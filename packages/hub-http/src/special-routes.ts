@@ -49,6 +49,7 @@ import {
 } from './http-utils.js'
 import { assertProcessRequestAuth } from './process-auth.js'
 import { eventStreamResponse } from './sse.js'
+import { ndjsonStreamResponse } from './ndjson-stream.js'
 
 const ARTIFACT_JSON_UPLOAD_VALIDATOR = compileValidator(
   s.object({ name: s.string({ minLength: 1 }), contentBase64: s.string(), mimeType: s.optional(s.string()) }),
@@ -196,34 +197,14 @@ export function getNodeForwardEvents(
   const session = kernel.nodeForward.get(forwardId)
   if (!session) return errorResponse(undefined, 404, 'not_found', 'forwarding session not found or already stopped')
 
-  const encoder = new TextEncoder()
-  const teardown = { run: (): void => undefined }
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      let finished = false
-      let releaseLease: (() => void) | undefined, offEvents: (() => void) | undefined, offStopped: (() => void) | undefined
-      const finish = () => {
-        if (finished) return
-        finished = true
-        releaseLease?.(); releaseLease = undefined
-        offEvents?.(); offEvents = undefined
-        offStopped?.(); offStopped = undefined
-        try { controller.close() } catch { /* closed */ }
-      }
-      const send = (ev: unknown) => {
-        if (finished) return
-        try { controller.enqueue(encoder.encode(`${JSON.stringify(ev)}\n`)) } catch { finish() }
-      }
-      teardown.run = finish
-      offStopped = kernel.nodeForward.onStopped(forwardId, finish)
-      releaseLease = kernel.nodeForward.acquireLease(forwardId)
-      offEvents = kernel.nodeForward.onEvent(forwardId, send)
-      send({ type: 'started', listenHost: session.listenHost, listenPort: session.listenPort })
-      ctx.request.signal.addEventListener('abort', finish, { once: true })
-    },
-    cancel() { teardown.run() },
+  return ndjsonStreamResponse(ctx.request, ctx.sse, (write, _signal, finish) => {
+    const offStopped = kernel.nodeForward.onStopped(forwardId, finish)
+    const releaseLease = kernel.nodeForward.acquireLease(forwardId)
+    const offEvents = kernel.nodeForward.onEvent(forwardId, write)
+    const cleanup = () => { offEvents(); offStopped(); releaseLease() }
+    write({ type: 'started', listenHost: session.listenHost, listenPort: session.listenPort })
+    return cleanup
   })
-  return new Response(stream, { status: 200, headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' } })
 }
 
 export async function handleEnvExecDomain(
@@ -250,36 +231,28 @@ export async function handleEnvExecDomain(
   if (body.stream !== true) return jsonOk(redactor, await kernel.nodes.execEnv(req, undefined, ctx.request.signal))
 
   const redact = (t: string) => (kernel.stash ? kernel.stash.redact(t) : t)
-  const encoder = new TextEncoder()
   const outR = createStreamingTextRedactor(kernel.stash)
   const errR = createStreamingTextRedactor(kernel.stash)
-  const streamAbort = new AbortController()
-  const signal = AbortSignal.any([ctx.request.signal, streamAbort.signal])
-  const readableStream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      void (async () => {
-        const write = (payload: EnvExecStreamFrame) => {
-          try { controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`)) } catch { streamAbort.abort() }
-        }
-        try {
-          const result = await kernel.nodes.execEnv(req, (c) => {
-            const safe = (c.stream === 'stderr' ? errR : outR).push(c.text)
-            if (safe) write({ type: 'output', stream: c.stream, text: safe })
-          }, signal)
-          for (const [s, tail] of [['stdout', outR.flush()], ['stderr', errR.flush()]] as const) {
-            if (tail) write({ type: 'output', stream: s, text: tail })
-          }
-          write({ type: 'exit', ok: result.ok, exitCode: result.exitCode, timedOut: result.timedOut })
-        } catch (err) {
-          write(err instanceof HelmxError
-            ? { type: 'error', error: { code: err.code, message: redact(err.message), ...(err.details !== undefined ? { details: redactJsonValue(err.details, redact) } : {}) } }
-            : { type: 'error', error: { code: 'internal_error', message: redact(err instanceof Error ? err.message : String(err)) } })
-        } finally { try { controller.close() } catch { /* closed */ } }
-      })()
-    },
-    cancel() { streamAbort.abort() },
+  return ndjsonStreamResponse(ctx.request, ctx.sse, async (write, signal) => {
+    const send = (frame: EnvExecStreamFrame) => write(frame)
+    try {
+      const result = await kernel.nodes.execEnv(req, (c) => {
+        if (signal.aborted) return
+        const safe = (c.stream === 'stderr' ? errR : outR).push(c.text)
+        if (safe) send({ type: 'output', stream: c.stream, text: safe })
+      }, signal)
+      if (signal.aborted) return
+      for (const [stream, tail] of [['stdout', outR.flush()], ['stderr', errR.flush()]] as const) {
+        if (tail) send({ type: 'output', stream, text: tail })
+      }
+      send({ type: 'exit', ok: result.ok, exitCode: result.exitCode, timedOut: result.timedOut })
+    } catch (err) {
+      if (signal.aborted) return
+      send(err instanceof HelmxError
+        ? { type: 'error', error: { code: err.code, message: redact(err.message), ...(err.details !== undefined ? { details: redactJsonValue(err.details, redact) } : {}) } }
+        : { type: 'error', error: { code: 'internal_error', message: redact(err instanceof Error ? err.message : String(err)) } })
+    }
   })
-  return new Response(readableStream, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-cache' } })
 }
 
 export interface SessionDocRoutesTarget {
@@ -298,7 +271,7 @@ const docSnapshot = (
   name: string,
   conversationId: number,
 ): SessionDocSnapshot => {
-  const doc = plugins.getPublicSessionDoc(pluginId, name, conversationId)
+  const doc = plugins.getPublicSessionDoc(pluginId, name, conversationId, { snapshot: true })
   return { seq: port.seq, doc }
 }
 

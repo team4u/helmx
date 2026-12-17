@@ -4,6 +4,7 @@
  */
 import { useEffect } from 'react'
 import {
+  createEventSnapshotAssembler,
   parseUiPreferencesOrNull,
   type ArtifactMetadata,
   type ConversationLive,
@@ -470,6 +471,7 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
       }
       const ctx: FrameHandlerContext = { store, unreadSync: syncFacade, streamState, announceLive, resetRetry: () => { retry = 0 } }
 
+      const assembleSnapshot = createEventSnapshotAssembler()
       try {
         await readResilientSseStream({
           url: buildSseEventsUrl(cursor),
@@ -492,14 +494,16 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
           batchPush: (run) => store.runInBatch(run),
           onMessage: (message) => {
             try {
-              const payload: unknown = JSON.parse(message.data)
-              if (message.event === 'snapshot') handleSnapshotFrame(payload, ctx)
-              else if (message.event === 'resumed') handleResumedFrame(payload, ctx)
-              else if (message.event === 'conversation.live') {
+              const frame = assembleSnapshot(message.event, JSON.parse(message.data))
+              if (!frame) return
+              const { event, payload } = frame
+              if (event === 'snapshot') handleSnapshotFrame(payload, ctx)
+              else if (event === 'resumed') handleResumedFrame(payload, ctx)
+              else if (event === 'conversation.live') {
                 if (streamState.mode === null) throw new Error('Live connection missing the initial snapshot')
                 store.updateLive((s) => applyTransientLiveFrame(s, payload as HelmxTransientLiveFrame))
                 observeLiveFrameClocks([(payload as HelmxTransientLiveFrame).live])
-              } else if (message.event === 'conversation.live.delta') {
+              } else if (event === 'conversation.live.delta') {
                 if (streamState.mode === null) throw new Error('Live connection missing the initial snapshot')
                 const f = payload as HelmxTransientLiveDeltaFrame
                 store.updateLive((s) => applyTransientLiveDeltaFrame(s, f))

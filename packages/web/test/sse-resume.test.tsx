@@ -153,6 +153,23 @@ describe('sse-resume', () => {
     try { return await fn(h) } finally { await h.close() }
   }
 
+  test('applies a split snapshot only after its final frame', async () => {
+    await withSseHarness(undefined, async (h) => {
+      const { stream } = await h.queueStream().connected()
+      await actDo(() => {
+        stream.send(snapFrame({ seq: 3, more: true, conversations: [conv(1, 'First')] }))
+        stream.send('event: snapshot.part\ndata: ' + JSON.stringify({ seq: 3, conversations: [conv(2, 'Second')] }) + '\n\n')
+      })
+      assert.equal(h.observed.sseConnected, false)
+      assert.equal(h.observed.conversations, 0)
+      stream.send('event: snapshot.end\ndata: {"seq":3}\n\n')
+      await h.waitFor((o) => o.sseConnected)
+      assert.equal(h.observed.conversations, 2)
+      stream.send(eventFrame(4, { type: 'conversation.upsert', conversation: conv(3, 'Live') }))
+      await h.waitFor((o) => o.conversations === 3)
+    })
+  })
+
   test('disconnect resume: dual-credential handshake, replay frame-by-frame, live at headSeq, delayed conversationLives (P1-1), no detail GETs', async () => {
     await withSseHarness(undefined, async (h) => {
       const first = await h.openSnapshot({ bootId: 'b1', seq: 3, conversations: [conv(1, 'Round 1')] })

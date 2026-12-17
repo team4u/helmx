@@ -430,11 +430,11 @@ export class SseParser {
   push(chunk: string): void {
     if (!chunk) return
     this.buffer += chunk
-    if (this.buffer.length + this.dataBytes > 4 * 1024 * 1024) throw new Error('Live events exceeded the client receive limit')
     let cursor = 0
     let idx = this.buffer.indexOf('\n', this.scanFrom)
     while (idx >= 0) {
       const end = idx > cursor && this.buffer.charCodeAt(idx - 1) === 13 ? idx - 1 : idx
+      if (end - cursor + this.dataBytes > 4 * 1024 * 1024) throw new Error('Live events exceeded the client receive limit')
       const line = this.buffer.slice(cursor, end)
       cursor = idx + 1
       if (line === '') {
@@ -445,11 +445,12 @@ export class SseParser {
         const name = colon < 0 ? line : line.slice(0, colon)
         const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '')
         if (name === 'event') this.eventName = value
-        else if (name === 'data') { this.data.push(value); this.dataBytes += value.length }
+        else if (name === 'data') { this.data.push(value); this.dataBytes += Math.max(16, value.length + 1) }
       }
       idx = this.buffer.indexOf('\n', cursor)
     }
     if (cursor > 0) this.buffer = this.buffer.slice(cursor)
+    if (this.buffer.length + this.dataBytes > 4 * 1024 * 1024) throw new Error('Live events exceeded the client receive limit')
     this.scanFrom = this.buffer.length
   }
 }

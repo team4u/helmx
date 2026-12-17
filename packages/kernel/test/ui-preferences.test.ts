@@ -84,8 +84,9 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
     const frames: Array<{ name: string; payload: Record<string, unknown> }> = []
     const stream = rt.events.openStream({ send: (f) => { frames.push(decodeFrame(f)); return true }, close() {} })
     t.onTestFinished(() => stream.close())
-    assert.equal(stream.handshake.length, 1)
-    const initialSnap = decodeFrame(stream.handshake[0]!)
+    const handshake = [...stream.handshake]
+    assert.equal(handshake.length, 1)
+    const initialSnap = decodeFrame(handshake[0]!)
     assert.equal(initialSnap.name, 'snapshot')
     assert.deepEqual(initialSnap.payload['uiPreferences'], DEFAULT_PREFS)
     stream.goLive()
@@ -103,7 +104,7 @@ describe('UiPreferencesStore, HTTP /api/preferences/ui, core:preferences actions
 
     const stream2 = rt.events.openStream({ send: () => true, close() {} })
     t.onTestFinished(() => stream2.close())
-    assert.deepEqual(decodeFrame(stream2.handshake[0]!).payload['uiPreferences'], updated)
+    assert.deepEqual(decodeFrame([...stream2.handshake][0]!).payload['uiPreferences'], updated)
 
     assert.deepEqual(await rt.plugins.invokeAction('core:preferences', 'ui_get', {}, { conversationId: 0 }), updated)
     assert.deepEqual(await rt.plugins.invokeAction('core:preferences', 'ui_update', DEFAULT_PREFS, { conversationId: 0 }), DEFAULT_PREFS)

@@ -11,7 +11,7 @@ import { formatUrlHost, type HubListenInfo } from '@helmx/kernel'
 import type { NodeControlPort, NodeGatewayHandle } from '@helmx/envfabric'
 import { createHubHandler, type KernelHttpTarget, type ProductRouteHandler } from './hub.js'
 import { describeError } from './http-utils.js'
-import type { SseTransportOptions } from './sse.js'
+import { DEFAULT_STREAM_STALL_MS, type SseTransportOptions } from './sse.js'
 import { createStaticServe } from './static.js'
 import { attachPluginChannelGateway, type PluginChannelGatewayHandle } from './ws-plugin-gateway.js'
 
@@ -62,7 +62,7 @@ function toWebRequest(req: http.IncomingMessage, signal?: AbortSignal): Request 
   })
 }
 
-export async function writeWebResponse(webResponse: Response, res: http.ServerResponse): Promise<void> {
+export async function writeWebResponse(webResponse: Response, res: http.ServerResponse, stallMs = DEFAULT_STREAM_STALL_MS): Promise<void> {
   const headers: Record<string, string | string[]> = {}
   webResponse.headers.forEach((value, name) => {
     headers[name] = name === 'set-cookie' ? [...((headers[name] as string[] | undefined) ?? []), value] : value
@@ -74,7 +74,17 @@ export async function writeWebResponse(webResponse: Response, res: http.ServerRe
 
   await new Promise<void>((resolve, reject) => {
     let settled = false
+    let stalled: ReturnType<typeof setTimeout> | undefined
+    const onDrain = () => { if (stalled !== undefined) clearTimeout(stalled); stalled = undefined }
+    const onPause = () => {
+      if (!res.writableNeedDrain || stalled !== undefined) return
+      stalled = setTimeout(() => res.destroy(), stallMs)
+      stalled.unref?.()
+    }
     const cleanup = () => {
+      onDrain()
+      nodeStream?.off('pause', onPause)
+      res.off('drain', onDrain)
       nodeStream?.off('error', onError)
       res.off('error', onError)
       res.off('finish', onFinish)
@@ -84,6 +94,8 @@ export async function writeWebResponse(webResponse: Response, res: http.ServerRe
     const onClose = () => { if (!settled) { settled = true; cleanup(); nodeStream?.destroy(); resolve() } }
     const onError = (err: unknown) => { if (!settled) { settled = true; cleanup(); nodeStream?.destroy(); reject(err) } }
     nodeStream?.on('error', onError)
+    nodeStream?.on('pause', onPause)
+    res.on('drain', onDrain)
     res.on('error', onError)
     res.on('finish', onFinish)
     res.on('close', onClose)
@@ -137,11 +149,14 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
       inflight.add(controller)
       res.on('close', () => controller.abort())
       try {
-        await writeWebResponse(await handler(toWebRequest(req, controller.signal)), res)
+        await writeWebResponse(await handler(toWebRequest(req, controller.signal)), res, options.sse?.stallMs)
       } catch (error) {
         logError('node adapter error', error)
-        if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
-        if (!res.writableEnded) res.end(JSON.stringify({ error: { code: 'internal_error', message: 'internal server error' } }))
+        if (res.headersSent) res.destroy()
+        else if (!res.writableEnded) {
+          res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: { code: 'internal_error', message: 'internal server error' } }))
+        }
       } finally {
         inflight.delete(controller)
       }

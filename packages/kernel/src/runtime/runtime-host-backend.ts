@@ -181,6 +181,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
 export function createGlobalDocumentStore(store: HelmxStore): {
   get<T>(key: string, initial: T): T
   set<T>(key: string, value: T): void
+  getJson(key: string): string | undefined
   setJson(key: string, valueJson: string): void
   deletePlugin(pluginId: string): void
   flush(): Promise<void>
@@ -191,6 +192,7 @@ export function createGlobalDocumentStore(store: HelmxStore): {
       return raw === undefined ? initial : (JSON.parse(raw) as T)
     },
     set: <T>(key: string, value: T): void => { store.putPluginDoc('__global', key, JSON.stringify(value), { prevalidated: true }) },
+    getJson: (key) => store.getPluginDoc('__global', key),
     setJson: (key: string, valueJson: string): void => { store.putPluginDoc('__global', key, valueJson, { prevalidated: true }) },
     deletePlugin: (pluginId: string): void => { store.deleteGlobalPluginDocs(pluginId) },
     flush: () => store.flushPublic(),

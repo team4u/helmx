@@ -345,7 +345,7 @@ export async function handleApi(request: Request, kernel: CoreRoutesTarget, reda
   const processScope = options?.processScope
   const ctx: RouteContext = {
     request, method: request.method, segments: segments.map(decodeSegment), url, authKind,
-    sse: { maxPendingBytes: options?.sse?.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES, keepaliveMs: options?.sse?.keepaliveMs ?? DEFAULT_KEEPALIVE_MS },
+    sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS, ...options?.sse },
     ...(processScope !== undefined ? { processScope } : {}),
     assertProcessAuth: (policy, action) => assertProcessAuth({ authKind, processScope }, kernel, policy, action),
   }

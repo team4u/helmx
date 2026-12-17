@@ -4,6 +4,7 @@ import type { Profile, PromptTemplate } from './assets.js'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from './conversation.js'
 import type { NodeInfo } from './env-rpc.js'
 import { HelmxError } from './error.js'
+import { isPlainObject } from './utils.js'
 import type { ConversationLiveDelta } from './live-delta.js'
 import type { LocalizedText } from './locale.js'
 import type { PluginSummary, PublicPluginDoc, PublicPluginSessionDoc } from './plugin-dto.js'
@@ -25,6 +26,47 @@ export interface HelmxSnapshot {
   nodes?: NodeInfo[]
   serverTime?: number
   uiPreferences?: UiPreferences
+}
+
+export const EVENT_SNAPSHOT_LISTS = [
+  'conversations', 'pendingAsks', 'plugins', 'ui', 'pluginDocs', 'conversationLives', 'nodes',
+] as const
+
+/** Assemble a logical snapshot before applying or persisting its sequence watermark. */
+export function createEventSnapshotAssembler(): (event: string, payload: unknown) => { event: string; payload: unknown } | undefined {
+  let pending: { event: string; payload: Record<string, unknown> } | undefined
+  return (event, payload) => {
+    if (event === 'snapshot.part' || event === 'snapshot.end') {
+      if (!pending || !isPlainObject(payload) || payload['seq'] !== pending.payload['seq']) {
+        throw new Error('Unexpected SSE snapshot continuation')
+      }
+      if (event === 'snapshot.end') {
+        const complete = pending
+        pending = undefined
+        return complete
+      }
+      for (const key of EVENT_SNAPSHOT_LISTS) {
+        const items = payload[key]
+        if (items === undefined) continue
+        if (!Array.isArray(items) || (pending.event === 'resumed' && key !== 'conversationLives')) {
+          throw new Error('Invalid SSE snapshot continuation')
+        }
+        const target = pending.payload[key]
+        if (Array.isArray(target)) {
+          for (const item of items) target.push(item)
+        } else if (target === undefined) pending.payload[key] = items
+        else throw new Error('Invalid SSE snapshot list')
+      }
+      return undefined
+    }
+    if (pending) throw new Error('SSE snapshot ended before its final frame')
+    if ((event === 'snapshot' || event === 'resumed') && isPlainObject(payload) && payload['more'] === true) {
+      const { more: _, ...header } = payload
+      pending = { event, payload: header }
+      return undefined
+    }
+    return { event, payload }
+  }
 }
 
 export type HelmxEventType =

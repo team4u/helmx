@@ -972,6 +972,34 @@ test('POST /api/env/exec stream=true: isolates stdout/stderr redactors & preserv
   assert.equal(f2.at(-1)?.type, 'exit')
 })
 
+test('POST /api/env/exec stops a producer whose output fills the unread queue', async () => {
+  const base = makeKernel()
+  let produced = 0
+  let aborted = false
+  const handler = createHubHandler({
+    kernel: {
+      ...base,
+      nodes: {
+        ...base.nodes,
+        execEnv: async (_req: unknown, output: (chunk: { stream: 'stdout'; text: string }) => void, signal: AbortSignal) => {
+          for (; produced < 32 && !signal.aborted; produced++) output({ stream: 'stdout', text: 'x'.repeat(1024) })
+          aborted = signal.aborted
+          return { ok: false, exitCode: null, timedOut: false, output: '' }
+        },
+      },
+    } as unknown as KernelHttpTarget,
+    sse: { maxPendingBytes: 4096 },
+  })
+  const res = await handler(new Request('http://localhost/api/env/exec', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ command: 'test', stream: true }),
+  }))
+  const body = await res.text()
+  assert.ok(aborted && produced < 32)
+  assert.ok(Buffer.byteLength(body) <= 4096)
+  assert.deepEqual(JSON.parse(body.trim().split('\n').at(-1)!).error.code, 'stream_backpressure')
+})
+
 test('startHub: real HTTP/SSE/action/setHubUrl, error log redaction, and closeIngress 503 sealing', async () => {
   // 1. Real listener: HTTP, encoded pluginId action, SSE listener cleanup, setHubUrl
   setHubUrlCalls.length = 0

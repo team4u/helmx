@@ -15,6 +15,7 @@ import { assertValidId, jsonClone } from './shared.js'
 export interface PluginDocStore {
   get<T>(key: string, initial: T): T
   set<T>(key: string, value: T): void
+  getJson?(key: string): string | undefined
   setJson?(key: string, valueJson: string): void
   deletePlugin(pluginId: string): void
   flush(): Promise<void>
@@ -41,8 +42,8 @@ export const PLUGIN_DOC_MAX_JSON_BYTES = 2 * 1024 * 1024
 const identity = (text: string) => text
 
 type Registration = { isPublic: boolean; durable: boolean } & (
-  | { kind: 'doc'; read(): unknown; reset(): void }
-  | { kind: 'sessionDoc'; read(id: number, store?: PluginSessionDocStore): unknown; transient?: Map<number, unknown> }
+  | { kind: 'doc'; read(): unknown; capture(): () => unknown; reset(): void }
+  | { kind: 'sessionDoc'; read(id: number, store?: PluginSessionDocStore): unknown; capture(id: number, store?: PluginSessionDocStore): () => unknown; transient?: Map<number, unknown> }
 )
 
 function assertSessionDocId(conversationId: number): void {
@@ -114,6 +115,14 @@ export class PluginDocRegistry {
     const key = `${pluginId}:${name}`
     let current = fallback
     const read = () => (durable ? jsonClone(this.store.get(key, fallback)) : structuredClone(current))
+    const capture = (): (() => unknown) => {
+      if (durable && this.store.getJson) {
+        const json = this.store.getJson(key)
+        return json === undefined ? () => fallback : () => JSON.parse(json)
+      }
+      const value = durable ? read() : current
+      return () => (durable ? value : structuredClone(value))
+    }
     const write = (next: T) => {
       const { value, json } = encode(next)
       if (!durable) current = value
@@ -122,7 +131,7 @@ export class PluginDocRegistry {
       if (isPublic) this.emitDocUpdated(pluginId, name, durable ? value : structuredClone(value))
     }
     const get = () => { assertUsable(); return read() }
-    docs.set(name, { kind: 'doc', isPublic, durable, read, reset: () => { current = fallback } })
+    docs.set(name, { kind: 'doc', isPublic, durable, read, capture, reset: () => { current = fallback } })
     return {
       get,
       set: (next) => { assertUsable(); write(next) },
@@ -144,8 +153,16 @@ export class PluginDocRegistry {
     const { docs, isPublic, durable, fallback, encode, sessionStore: store, emitSessionDocUpdated: emit } = this.prepare(pluginId, name, 'sessionDoc', initial, opts)
     const transient = durable ? undefined : new Map<number, T>()
     const guard = (id: number) => { assertUsable(); assertSessionDocId(id); this.checkConversation(id) }
+    const capture = (id: number, source = store): (() => T) => {
+      if (transient) {
+        const value = transient.has(id) ? transient.get(id)! : fallback
+        return () => structuredClone(value)
+      }
+      const raw = source!.get(pluginId, name, id)
+      return raw === undefined ? () => structuredClone(fallback) : () => JSON.parse(raw)
+    }
     const read = (id: number, source = store): T => {
-      if (transient) return structuredClone(transient.has(id) ? transient.get(id)! : fallback)
+      if (transient) return capture(id, source)()
       const raw = source!.get(pluginId, name, id)
       return raw === undefined ? structuredClone(fallback) : JSON.parse(raw)
     }
@@ -161,7 +178,7 @@ export class PluginDocRegistry {
       publish(conversationId, value)
     }
     const get = (id: number) => { guard(id); return read(id) }
-    docs.set(name, { kind: 'sessionDoc', isPublic, durable, read, transient })
+    docs.set(name, { kind: 'sessionDoc', isPublic, durable, read, capture, transient })
     return {
       get,
       set: (id, next) => { guard(id); write(id, next) },
@@ -194,7 +211,7 @@ export class PluginDocRegistry {
     return { pluginId, name, value: doc.read() }
   }
 
-  getPublicSessionDoc(pluginId: string, name: string, conversationId: number, isPluginActive: boolean): PublicPluginSessionDoc {
+  getPublicSessionDoc(pluginId: string, name: string, conversationId: number, isPluginActive: boolean, snapshot = false): PublicPluginSessionDoc {
     assertSessionDocId(conversationId)
     const doc = isPluginActive && this.publicDoc(pluginId, name)
     const details = { pluginId, name, conversationId }
@@ -205,13 +222,22 @@ export class PluginDocRegistry {
     if (doc.durable && !sessionStore) throw new HelmxError('session_doc_store_unavailable', `Plugin ${pluginId} durable sessionDoc ${name} is missing durable backing store (sessionStore missing)`, 501, details)
     if (doc.durable) check(conversationId)
     else this.checkConversation(conversationId)
+    if (snapshot) {
+      // Sample the value synchronously and defer parsing or cloning until the stream pulls this document.
+      const read = doc.capture(conversationId, sessionStore)
+      return { ...details, get value() { return read() } }
+    }
     return { ...details, value: doc.read(conversationId, sessionStore) }
   }
 
   listPublicDocs(activePluginIds: Iterable<string>): PublicPluginDoc[] {
     const out: PublicPluginDoc[] = []
     for (const pluginId of activePluginIds) {
-      for (const [name, doc] of this.docs.get(pluginId) ?? []) if (doc.isPublic && doc.kind === 'doc') out.push({ pluginId, name, value: doc.read() })
+      for (const [name, doc] of this.docs.get(pluginId) ?? []) {
+        if (!doc.isPublic || doc.kind !== 'doc') continue
+        const read = doc.capture()
+        out.push({ pluginId, name, get value() { return read() } })
+      }
     }
     return out
   }

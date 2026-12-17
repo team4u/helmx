@@ -8,6 +8,7 @@ import {
 import type { KernelDiagnosticEmitter } from '../diagnostics.js'
 import { assembleHelmxEvent, validateAndRedactConversationLive, validateConversationStreamEvent, validateConversationTurnContextEvent } from '../event-validation.js'
 import { bufferedDelivery } from './buffered-delivery.js'
+import { snapshotFrames } from './snapshot-frames.js'
 import { eventStreamFrameBytes, serializeEventFrame, type EventResumeCredentials, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
 
 export type SnapshotProvider = () => Omit<HelmxSnapshot, 'bootId'>
@@ -160,9 +161,9 @@ export class EventHub {
     return afterSeq >= beforeRing && this.ring.every((e, i) => e.seq === beforeRing + i + 1)
   }
 
-  currentSnapshot(): HelmxSnapshot {
+  private sampleSnapshot(): HelmxSnapshot {
     const snap = this.options.snapshot()
-    const result = redactJsonValue(snap, (t) => this.redact(t), { stripUndefined: 'object-proto-only' }) as HelmxSnapshot
+    const result = { ...snap }
     if (this.deltaIds.size) {
       const missing = new Set(this.deltaIds)
       result.conversationLives = (result.conversationLives ?? []).map((item) => {
@@ -172,6 +173,10 @@ export class EventHub {
       for (const id of missing) result.conversationLives.push(this.latestLives.get(id)!)
     }
     return { ...result, seq: Math.max(snap.seq, this.seq), bootId: this.bootId, serverTime: Date.now() }
+  }
+
+  currentSnapshot(): HelmxSnapshot {
+    return redactJsonValue(this.sampleSnapshot(), (text) => this.redact(text), { stripUndefined: 'object-proto-only' }) as HelmxSnapshot
   }
 
   subscribe(listener: (frame: HelmxEventFrame) => void): () => void {
@@ -192,6 +197,7 @@ export class EventHub {
       },
       (err, { frame: { event } }) => this.report('events.stream_consumer', `Event stream consumer failed while handling ${event.type}`, err, conversationOf(event)),
       () => { if (sink) this.transientStreamSenders.add(transient) },
+      ({ bytes }) => eventStreamFrameBytes(bytes),
     )
     this.subscribers.add(push); this.streamClosers.add(stream.close)
     return stream
@@ -212,8 +218,9 @@ export class EventHub {
     const stream = this.buffered((_, bytes) => sink.send(bytes), sink)
     return stream.sample(() => {
       if (!resume || !this.canResume(resume)) {
-        const snap = this.currentSnapshot()
-        return { handshake: [serializeEventFrame('snapshot', snap)], replay: [], goLive: () => stream.goLive([snap.seq]), close: stream.close }
+        const snap = this.sampleSnapshot()
+        const seq = snap.seq
+        return { handshake: stream.sampleFrames(snapshotFrames('snapshot', snap, (text) => this.redact(text))), replay: [], goLive: () => stream.goLive([seq]), close: stream.close }
       }
       const headSeq = this.seq
       const resumed: HelmxResumedFrame = {
@@ -221,7 +228,7 @@ export class EventHub {
         conversationLives: [...this.latestLives.values()], serverTime: Date.now(),
       }
       return {
-        handshake: [serializeEventFrame('resumed', resumed)],
+        handshake: stream.sampleFrames(snapshotFrames('resumed', resumed, (text) => this.redact(text))),
         replay: this.ring.filter((item) => item.seq > resume.afterSeq).map((item) => item.frame),
         goLive: () => stream.goLive([headSeq]),
         close: stream.close,

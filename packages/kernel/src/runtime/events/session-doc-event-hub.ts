@@ -5,7 +5,7 @@ import {
 } from '@helmx/protocol'
 import { assertSessionDocUpdateShape } from '../event-validation.js'
 import { bufferedDelivery } from './buffered-delivery.js'
-import { serializeEventFrame, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
+import { eventStreamFrameBytes, serializeEventFrame, type EventStreamFrame, type EventStreamHandle, type EventStreamSink } from './event-stream-port.js'
 
 export interface SessionDocSnapshot extends PluginSessionDocSnapshot {}
 export interface SessionDocTarget extends SessionDocSubscription {}
@@ -129,7 +129,7 @@ export class SessionDocEventHub {
       this.streams.delete(stream.close)
       for (const unsubscribe of subscriptions) unsubscribe()
       sink.close()
-    })
+    }, undefined, undefined, eventStreamFrameBytes)
     // All targets must be subscribed before any snapshot provider can publish or close a stream.
     const subscriptions = targets.map((target, index) => {
       const targetKey = keyOf(target)
@@ -140,11 +140,17 @@ export class SessionDocEventHub {
     })
     this.streams.set(stream.close, targets)
     const watermarks: number[] = []
-    const handshake = stream.sample(() => targets.map((target) => {
+    const samples = stream.sample(() => targets.map((target) => {
       const snap = snapshot(target)
       watermarks.push(snap.seq)
-      return multi ? multiplex(target, snap.seq, snap.doc, 'snapshot') : serializeEventFrame('snapshot', snap)
+      return { target, snap }
     }))
-    return { handshake, replay: [], goLive: () => stream.goLive(watermarks), close: stream.close }
+    function* handshake(): Generator<EventStreamFrame> {
+      while (samples.length > 0) {
+        const { target, snap } = samples.shift()!
+        yield multi ? multiplex(target, snap.seq, snap.doc, 'snapshot') : serializeEventFrame('snapshot', snap)
+      }
+    }
+    return { handshake: stream.sampleFrames(handshake()), replay: [], goLive: () => stream.goLive(watermarks), close: stream.close }
   }
 }
