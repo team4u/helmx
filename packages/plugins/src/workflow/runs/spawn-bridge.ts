@@ -24,6 +24,7 @@ import {
   type MaybePromise,
   type NotificationEvent,
 } from '@helmx/protocol'
+import { encodeBoundedJson, MAX_WORKER_MESSAGE_BYTES } from '../budgets.js'
 import { withWorkflowSpawnMeta, type WorkflowRunSummary } from '../../contracts.js'
 import type {
   WorkflowHost,
@@ -228,6 +229,7 @@ export async function invokeEngineAction(
     } finally {
       run.pendingExecs.delete(execPromise)
     }
+    encodeBoundedJson(res.output, MAX_WORKER_MESSAGE_BYTES, 'env.exec output')
     const redactedOutput = redact(res.output)
     const succeeded = res.ok && res.exitCode === 0 && !res.timedOut
     if (!succeeded && parsed.allowFailure !== true) {
@@ -241,12 +243,12 @@ export async function invokeEngineAction(
     }
     return { pluginId: 'env', actionId: 'exec', result: { ok: succeeded, exitCode: res.exitCode, output: redactedOutput, timedOut: res.timedOut } }
   }
-  const result = await host.invokeAction(
+  const result = await trackRunWork(run, host.invokeAction(
     resolved.pluginId,
     resolved.actionId,
     input,
     compactObj({ conversationId: run.conversationId, signal: context.signal }),
-  )
+  ))
   return { pluginId: resolved.pluginId, actionId: resolved.actionId, result }
 }
 
@@ -409,6 +411,12 @@ export function createWorkflowEngineHost(deps: {
   })
 }
 
+export async function trackRunWork<T>(run: ActiveRun, task: Promise<T>): Promise<T> {
+  run.pendingWork.add(task)
+  try { return await task }
+  finally { run.pendingWork.delete(task) }
+}
+
 export function abortChildConversation(
   host: WorkflowServiceHost,
   run: ActiveRun,
@@ -504,7 +512,7 @@ export function buildEngineHost(
     }
     const timeoutMessage = (cause?: unknown): string =>
       `[agent_timeout] 子代理 ${request.label} 回合超过 ${timeoutMs}ms 上限；已请求取消` +
-      (cause === undefined ? '' : `\n${deps.redact(errorMessageOf(cause))}`)
+      (cause === undefined ? '' : `\n${deps.redact(errorMessageOf(cause).slice(0, 8192))}`)
 
     const freshTitle =
       isFresh && typeof request.label === 'string'
@@ -532,6 +540,7 @@ export function buildEngineHost(
       reattach: request.reattach,
       resume: resumeRef,
       onResolved: (raw: unknown) => {
+        encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'workflow agent execution info')
         const info = sanitizeAgentExecutionInfo(raw, { agentId: nativeAgentId })
         executionInfo = info
         if (info.conversationId !== undefined) {
@@ -547,6 +556,7 @@ export function buildEngineHost(
       onGateResult:
         request.gate !== undefined
           ? (raw: unknown) => {
+              encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'workflow agent gate result')
               gateResult = sanitizeAgentGateResult(raw, { agentId: nativeAgentId })
               request.onGateResult?.(gateResult)
             }
@@ -558,13 +568,14 @@ export function buildEngineHost(
       compactObj({ executionInfo, model: resolvedModel, thinkingLevel: resolvedThinkingLevel, gate: gateResult })
 
     try {
-      const raw = await deps.host.spawnAgent(proto)
+      const raw = await trackRunWork(run, deps.host.spawnAgent(proto))
       refreshResolvedModel()
       if (timedOut) {
         if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
         return { ok: false, error: timeoutMessage(), timedOut: true, ...retainedSnapshot() }
       }
-      const text = typeof raw === 'string' ? raw : JSON.stringify(raw)
+      const encoded = encodeBoundedJson(raw, MAX_WORKER_MESSAGE_BYTES, 'workflow agent result')
+      const text = typeof raw === 'string' ? raw : encoded
       if (request.gate !== undefined && gateResult === undefined && executionInfo?.executionId !== undefined) {
         throw agentGateResultMissingError({ agentId: nativeAgentId, executionId: executionInfo.executionId, command: request.gate })
       }
@@ -577,7 +588,7 @@ export function buildEngineHost(
         if (timeoutAborts.size > 0) await Promise.allSettled([...timeoutAborts])
         return { ok: false, error: timeoutMessage(error), timedOut: true, ...retained }
       }
-      return { ok: false, error: error instanceof HelmxError ? `[${error.code}] ${error.message}` : errorMessageOf(error), ...retained }
+      return { ok: false, error: error instanceof HelmxError ? `[${error.code}] ${error.message.slice(0, 8192)}` : errorMessageOf(error).slice(0, 8192), ...retained }
     } finally {
       if (timeoutTimer !== undefined) {
         clearTimeout(timeoutTimer)
@@ -614,7 +625,7 @@ export function buildEngineHost(
     invokeAction: (actionId, input, context) => invokeEngineAction(deps.host, deps.redact, run, actionId, input, context),
     runNodeScript: async (req) => {
       const wfHeader = run.header.kind === 'workflow' ? run.header : undefined
-      return runTargetNodeScript(
+      return trackRunWork(run, runTargetNodeScript(
         compactObj({
           name: req.name,
           script: req.script,
@@ -627,8 +638,8 @@ export function buildEngineHost(
           redact: deps.redact,
           onOutput: req.onOutput,
         }),
-      )
+      ))
     },
-    loadWorkflow: (ref) => deps.loadWorkflowRef(ref),
+    loadWorkflow: (ref) => trackRunWork(run, Promise.resolve(deps.loadWorkflowRef(ref))),
   })
 }

@@ -42,8 +42,9 @@ import {
   WORKFLOW_ITEM_CAP,
   WORKFLOW_NESTED_CAP,
   WORKFLOW_TIMELINE_CAP,
-  type WorkflowJournalEntry,
+  type JournalReadResult,
 } from '../dsl/index.js'
+import { encodeBoundedJson, MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_WORKER_MESSAGE_BYTES, reserveRun, WorkflowBudgetError } from '../budgets.js'
 import { isAncestorOrSelf } from '../lineage.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
@@ -320,7 +321,7 @@ export class RunCoordinatorCore {
     }
   }
 
-  createActiveRun(header: RunHeader, detail: RunDetail, writer?: JournalWriter): ActiveRun {
+  createActiveRun(header: RunHeader, detail: RunDetail, releaseAdmission: () => void, writer?: JournalWriter): ActiveRun {
     let resolveDone: () => void = () => {}
     const done = new Promise<void>((r) => {
       resolveDone = r
@@ -333,12 +334,14 @@ export class RunCoordinatorCore {
       abort: new AbortController(),
       header,
       detail,
+      releaseAdmission,
       done,
       writer,
       nodesByIndex: new Map<number, WorkflowNodeState>(),
       timeline: [],
       pendingAborts: new Set<Promise<void>>(),
       pendingExecs: new Set<Promise<unknown>>(),
+      pendingWork: new Set<Promise<unknown>>(),
       childConversations: new Set<number>(),
       lastPersistAt: now,
       lastEventAt: now,
@@ -352,28 +355,32 @@ export class RunCoordinatorCore {
     this.settling.delete(run.runId)
     const resolver = this.doneResolvers.get(run.runId)
     this.doneResolvers.delete(run.runId)
+    if (run.pendingWork.size === 0) run.releaseAdmission()
+    else void Promise.allSettled([...run.pendingWork]).then(run.releaseAdmission)
     resolver?.()
   }
 
   async registerAndPersistActiveRun(
     header: RunHeader,
     detail: RunDetail,
+    releaseAdmission: () => void,
     options?: { writer?: JournalWriter; initialNode?: WorkflowNodeState; onRollback?: (headerSaved: boolean) => Promise<void> | void },
   ): Promise<ActiveRun> {
-    const run = this.createActiveRun(header, detail, options?.writer)
+    const run = this.createActiveRun(header, detail, releaseAdmission, options?.writer)
     if (options?.initialNode !== undefined) run.nodesByIndex.set(0, options.initialNode)
     this.active.set(run.runId, run)
     let headerSaved = false
     try {
       await this.deps.repo.saveDetail(detail)
-      headerSaved = true
       this.deps.repo.saveHeader(header)
+      headerSaved = true
       await this.deps.repo.flush()
       return run
     } catch (error) {
-      await options?.onRollback?.(headerSaved)
-      this.active.delete(run.runId)
-      this.resolveActiveDone(run)
+      try { await options?.onRollback?.(headerSaved) } finally {
+        this.active.delete(run.runId)
+        this.resolveActiveDone(run)
+      }
       throw error
     }
   }
@@ -432,7 +439,9 @@ export class RunCoordinatorCore {
       }
     }
     if (outcome.value !== undefined) {
-      recordCompletedResult(header, detail, outcome.redactValue === true ? redactJsonValue(outcome.value, this.deps.redact) : outcome.value)
+      const result = outcome.redactValue === true ? redactJsonValue(outcome.value, this.deps.redact) : outcome.value
+      encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, 'workflow settlement result')
+      recordCompletedResult(header, detail, result)
     }
     return false
   }
@@ -471,17 +480,36 @@ export class RunCoordinatorCore {
       const now = Date.now()
       run.header.updatedAt = now
       if (!isSuspending && run.header.status !== 'running' && run.header.settledAt === undefined) run.header.settledAt = now
+      run.detail.error = run.header.error
       run.summary = this.deps.repo.fullSummaryOf(run.header, run.detail)
       try {
         await this.deps.repo.saveDetail(run.detail)
         this.deps.repo.saveHeader(run.header)
         await this.deps.repo.flush()
       } catch (persistError) {
+        if (persistError instanceof WorkflowBudgetError) throw persistError
         writeRedactedStderr(this.deps.redact, `workflow ${run.runId}: terminal persist failed`, persistError)
         run.settleError ??= persistError
       }
     } catch (error) {
-      run.settleError ??= error
+      if (error instanceof WorkflowBudgetError) {
+        isSuspending = false
+        delete run.detail.result
+        delete run.header.hasResult
+        delete run.header.resultPreview
+        this.applyHeaderStatusTransition(run.header, run.detail, { kind: 'terminated', status: 'failed', errorCode: error.code, error: error.message })
+        run.header.settledAt ??= Date.now()
+        run.header.updatedAt = run.header.settledAt
+        run.header.resumable = false
+        if (run.childConversations.size > 0) run.header.childConversationIds = [...run.childConversations]
+        run.summary = this.deps.repo.summaryOfHeader(run.header)
+        try {
+          this.deps.repo.saveHeader(run.header)
+          await this.deps.repo.flush()
+        } catch (persistError) {
+          run.settleError ??= persistError
+        }
+      } else run.settleError ??= error
     } finally {
       if (run.writer !== undefined) await run.writer.close().catch(() => {})
       run.abort.abort()
@@ -518,9 +546,11 @@ export class RunCoordinatorCore {
         const writeStderr = this.deps.writeStderr ?? ((chunk: string) => { process.stderr.write(chunk) })
         writeStderr(`workflow ${run.runId}: ${diag}\n`)
         run.header.error = run.header.error ? `${run.header.error}\n${diag}` : diag
+        run.detail.error = run.header.error
         run.summary = this.deps.repo.fullSummaryOf(run.header, run.detail)
         try {
           this.deps.repo.saveHeader(run.header)
+          await this.deps.repo.saveDetail(run.detail)
           await this.deps.repo.flush()
         } catch { /* best-effort diagnostic persistence */ }
         run.settleError ??= settledError
@@ -699,11 +729,13 @@ export class WorkflowService {
 
   async suspend(): Promise<void> {
     await this.core.drainActiveRuns('suspend')
+    await this.recovery.discardPreparedRecovery()
     await this.presets.flush()
   }
 
   async close(): Promise<void> {
     await this.core.drainActiveRuns('close')
+    await this.recovery.discardPreparedRecovery()
     await this.presets.flush()
   }
 
@@ -1045,7 +1077,21 @@ export class WorkflowService {
   ): Promise<WorkflowRunSummary> {
     this.core.assertNotClosed()
     await this.init()
+    const release = reserveRun()
+    let transferred = false
+    try {
+      return await this.launchWorkflow(request, context, () => { transferred = true; return release })
+    } finally {
+      if (!transferred) release()
+    }
+  }
 
+  private async launchWorkflow(
+    request: WorkflowRunRequest,
+    context: { parentToolCallId?: string; notifyParentOnSettle?: boolean } | undefined,
+    transferAdmission: () => () => void,
+  ): Promise<WorkflowRunSummary> {
+    encodeBoundedJson(request, 2 * MAX_WORKER_MESSAGE_BYTES, 'workflow request')
     const parentToolCallId = typeof context?.parentToolCallId === 'string' && context.parentToolCallId !== '' ? context.parentToolCallId : undefined
     if (request.label !== undefined && (typeof request.label !== 'string' || request.label.trim() === '')) {
       throw new HelmxError('validation_error', 'label 必须为非空字符串', 400, { label: request.label })
@@ -1126,7 +1172,7 @@ export class WorkflowService {
           explicitLabel,
           notifyParentOnSettle: context?.notifyParentOnSettle,
           hasSources: explicitSources.length > 0,
-        })
+        }, transferAdmission)
       }
     }
 
@@ -1208,7 +1254,7 @@ export class WorkflowService {
     let scriptPath: string | undefined
     let savedName: string | undefined
     let skillSource: WorkflowSkillRef | undefined
-    let replayEntries: readonly WorkflowJournalEntry[] = []
+    let replayJournal: JournalReadResult | undefined
     let resumeJournalIoErrors: string[] | undefined
 
     if (resolvedPreset !== undefined) {
@@ -1275,7 +1321,12 @@ export class WorkflowService {
         if (explicitSources.length === 0 && verdict.script !== undefined) {
           ({ script, scriptPath, savedName, skillSource } = verdict)
         }
-        replayEntries = verdict.journal.entries
+        replayJournal = verdict.journal
+        if ((replayJournal.historyFiles ?? 1) >= MAX_JOURNAL_ANCESTORS ||
+            (replayJournal.historyBytes ?? replayJournal.bytes) >= MAX_JOURNAL_BYTES ||
+            (replayJournal.historyRows ?? replayJournal.rows) >= MAX_JOURNAL_ROWS) {
+          throw new HelmxError('journal_read_failed', `运行 ${replayHeader.id} 的回放链已用完账本预算，无法追加续跑记录`, 409, { runId: replayHeader.id })
+        }
         if (verdict.journal.ioErrors > 0) {
           resumeJournalIoErrors = [`journal ${replayHeader.id} has ${verdict.journal.ioErrors} corrupt/unreadable line(s)`]
         }
@@ -1300,6 +1351,7 @@ export class WorkflowService {
       args = rerunDetail?.args ?? replayDetail?.args
     }
 
+    encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
     const meta = this.library.peekMeta(script)
     const isNodeRuntime = meta?.runtime === 'node'
     if (isNodeRuntime) {
@@ -1323,6 +1375,7 @@ export class WorkflowService {
       args = checked.args
     }
 
+    encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
     const runId = newRunId()
     const createdAt = Date.now()
     const journalPath = this.repo.journalPathFor(runId)
@@ -1363,6 +1416,8 @@ export class WorkflowService {
     const detail: RunDetail = compactObj({
       id: runId,
       script: savedName === undefined ? script : undefined,
+      description: header.description,
+      phases: header.phases,
       args: redactedArgs,
       argsRedacted: argsRedacted ? true : undefined,
     })
@@ -1373,7 +1428,7 @@ export class WorkflowService {
       if (conversationId !== undefined) this.cancellation.assertNotCancelling(conversationId)
       if (carrierConversationId !== undefined) this.cancellation.assertNotCancelling(carrierConversationId)
       if (isNodeRuntime) {
-        const run = await this.core.registerAndPersistActiveRun(header, detail)
+        const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission())
         this.dslDriver.driveNodeScriptRun(
           run,
           parent,
@@ -1385,8 +1440,11 @@ export class WorkflowService {
       mkdirSync(this.repo.runsDir(), { recursive: true })
       const journalFd = openSync(journalPath, 'wx')
       try { fsyncSync(journalFd) } finally { closeSync(journalFd) }
-      const writer = new JournalWriter(journalPath)
-      const run = await this.core.registerAndPersistActiveRun(header, detail, {
+      const writer = new JournalWriter(journalPath, true, 0, replayJournal === undefined ? undefined : {
+        maxBytes: MAX_JOURNAL_BYTES - (replayJournal.historyBytes ?? replayJournal.bytes),
+        maxRows: MAX_JOURNAL_ROWS - (replayJournal.historyRows ?? replayJournal.rows),
+      })
+      const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission(), {
         writer,
         onRollback: async (headerSaved) => {
           await writer.close().catch(() => {})
@@ -1401,7 +1459,7 @@ export class WorkflowService {
       this.dslDriver.driveWorkflowRun(run, parent, writer, {
         script,
         args,
-        replayEntries,
+        replayEntries: replayJournal?.entries ?? [],
         inPlaceResume: false,
         retryFailedCalls: replayHeader?.status === 'failed',
         resumeJournalIoErrors,

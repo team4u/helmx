@@ -11,13 +11,15 @@ import {
   targetPathShape,
 } from '@helmx/protocol'
 import { readFileBounded } from '@helmx/env-io'
+import { checkJsonBudget, encodeBoundedJson, MAX_RUN_NODES_BYTES, MAX_WORKER_MESSAGE_BYTES, WorkflowBudgetError } from '../budgets.js'
 import { assertBoundarySafe, redactPlainValue } from '../dsl/index.js'
 import { compactObj } from './run-repository.js'
 import type { WorkflowServiceHost } from './types.js'
 
 export const DEFAULT_NODE_SCRIPT_TIMEOUT_MS = 600_000
 export const MAX_LIVE_OUTPUT_CHARS = 65_536
-const MAX_RESULT_JSON_BYTES = 4 * 1024 * 1024
+const MAX_RESULT_JSON_BYTES = MAX_WORKER_MESSAGE_BYTES
+const MAX_SCRIPT_OUTPUT_BYTES = MAX_RUN_NODES_BYTES
 const STREAM_THROTTLE_MS = 250
 
 export interface RunNodeScriptInput {
@@ -75,6 +77,16 @@ import { pathToFileURL } from 'node:url';
 const [scriptPath, inputPath, resultPath] = process.argv.slice(2);
 const MAX_CAPTURE_CHARS = 512 * 1024;
 const ac = new AbortController();
+let emittedBytes = 0;
+let outputBudgetError;
+function countOutput(text) {
+  if (outputBudgetError) return false;
+  emittedBytes += Buffer.byteLength(text);
+  if (emittedBytes <= ${MAX_SCRIPT_OUTPUT_BYTES}) return true;
+  outputBudgetError = Object.assign(new Error('Node script output exceeds ${MAX_SCRIPT_OUTPUT_BYTES} bytes'), { code: 'workflow_budget_exceeded' });
+  ac.abort(outputBudgetError);
+  return false;
+}
 const triggerAbort = (reason) => { if (!ac.signal.aborted) ac.abort(new Error(reason)); };
 process.on('SIGTERM', () => triggerAbort('Script aborted (SIGTERM)'));
 process.on('SIGINT', () => triggerAbort('Script aborted (SIGINT)'));
@@ -134,12 +146,14 @@ function runSpawn({ command, args, shell, windowsVerbatimArguments, displayCmd, 
 
     child.stdout?.on('data', (buf) => {
       const text = buf.toString('utf8');
+      if (!countOutput(text)) return;
       stdout = appendBounded(stdout, text);
       output = appendBounded(output, text);
       if (!quiet) process.stdout.write(text);
     });
     child.stderr?.on('data', (buf) => {
       const text = buf.toString('utf8');
+      if (!countOutput(text)) return;
       stderr = appendBounded(stderr, text);
       output = appendBounded(output, text);
       if (!quiet) process.stderr.write(text);
@@ -218,8 +232,13 @@ async function poll(fn, opts) {
   }
 }
 
-const log = (...items) => { process.stdout.write(format(...items) + '\\n'); };
+const log = (...items) => {
+  const text = format(...items) + '\\n';
+  if (!countOutput(text)) throw outputBudgetError;
+  process.stdout.write(text);
+};
 const writeOutcome = (payload) => writeFile(resultPath, JSON.stringify(payload), 'utf8');
+const resultTooLarge = () => Object.assign(new Error('Node script result exceeds ${MAX_RESULT_JSON_BYTES} bytes or maximum JSON depth'), { code: 'node_script_result_too_large' });
 
 try {
   const parsedInput = JSON.parse(await readFile(inputPath, 'utf8'));
@@ -228,19 +247,28 @@ try {
     throw new Error('Node runtime script must export a default function: export default async function (ctx) { ... }');
   }
   const value = await mod.default({ args: parsedInput.args, cwd: process.cwd(), platform: process.platform, signal: ac.signal, log, exec, sh, poll });
+  if (outputBudgetError) throw outputBudgetError;
   if (value === undefined) {
     await writeOutcome({ hasResult: false });
   } else {
     let encoded;
-    try { encoded = JSON.stringify({ hasResult: true, result: value }); }
-    catch (serErr) { throw new Error('Script return value must be JSON-serializable: ' + (serErr instanceof Error ? serErr.message : String(serErr))); }
+    try {
+      (${checkJsonBudget.toString()})(value, ${MAX_RESULT_JSON_BYTES}, () => { throw resultTooLarge(); });
+      encoded = JSON.stringify({ hasResult: true, result: value });
+    } catch (serErr) {
+      if (serErr?.code === 'node_script_result_too_large') throw serErr;
+      throw new Error('Script return value must be JSON-serializable: ' + (serErr instanceof Error ? serErr.message : String(serErr)));
+    }
     if (encoded === undefined) await writeOutcome({ hasResult: false });
-    else await writeFile(resultPath, encoded, 'utf8');
+    else {
+      if (Buffer.byteLength(encoded) > ${MAX_RESULT_JSON_BYTES}) throw resultTooLarge();
+      await writeFile(resultPath, encoded, 'utf8');
+    }
   }
 } catch (err) {
-  const message = err instanceof Error ? (err.message || err.name) : String(err);
-  try { await writeOutcome({ hasError: true, error: message }); } catch {}
-  process.stderr.write((err instanceof Error && err.stack ? err.stack : message) + '\\n');
+  const message = (err instanceof Error ? (err.message || err.name) : String(err)).slice(0, 8192);
+  try { await writeOutcome({ hasError: true, error: message, code: outputBudgetError?.code ?? err?.code }); } catch {}
+  process.stderr.write(message + '\\n');
   process.exitCode = 1;
 }
 `
@@ -256,7 +284,9 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
 
   const effectiveTimeoutMs = Math.min(Math.max(1_000, timeoutMs ?? DEFAULT_NODE_SCRIPT_TIMEOUT_MS), ENV_EXEC_MAX_TIMEOUT_MS)
   const env = host.executionEnv(nodeId, cwd ?? (nodeId === 'local' ? process.cwd() : '.'))
-  const execCtx = signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
+  const outputAbort = new AbortController()
+  const execSignal = signal === undefined ? outputAbort.signal : AbortSignal.any([signal, outputAbort.signal])
+  const execCtx = withAbortSignal(execSignal, BACKGROUND_CONTEXT)
 
   const tempDirRes = await env.createTempDir('helmx-ns-', execCtx)
   if (!tempDirRes.ok) {
@@ -271,6 +301,7 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
   ) as [string, string, string, string]
 
   let rawTail = ''
+  let outputBytes = 0
   let lastEmitAt = 0
   let pendingEmitTimer: ReturnType<typeof setTimeout> | undefined
   const flushOutput = (): void => {
@@ -284,7 +315,13 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
     }
   }
   const scheduleOutput = (chunk: string): void => {
+    if (outputAbort.signal.aborted) return
+    outputBytes += Buffer.byteLength(chunk)
     rawTail = appendBoundedTail(rawTail, chunk)
+    if (outputBytes > MAX_SCRIPT_OUTPUT_BYTES) {
+      outputAbort.abort(new WorkflowBudgetError(`node script output exceeds ${MAX_SCRIPT_OUTPUT_BYTES} bytes`))
+      return
+    }
     if (onOutput === undefined) return
     const elapsed = Date.now() - lastEmitAt
     if (elapsed >= STREAM_THROTTLE_MS) flushOutput()
@@ -315,6 +352,7 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
       execCtx,
     )
     flushOutput()
+    if (outputAbort.signal.aborted) throw outputAbort.signal.reason
 
     if (!execRes.ok) {
       const code = execRes.error.code as string
@@ -334,7 +372,7 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
     }
 
     const combinedOutput = redact(rawTail)
-    let parsedOutcome: { hasResult?: boolean; result?: unknown; hasError?: boolean; error?: string } | undefined
+    let parsedOutcome: { hasResult?: boolean; result?: unknown; hasError?: boolean; error?: string; code?: string } | undefined
     const readRes = await readFileBounded(env, resultPath, {
       maxBytes: MAX_RESULT_JSON_BYTES,
       withinDir: tempDir,
@@ -347,9 +385,13 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
         throw new HelmxError('node_script_invalid_result', `节点脚本 "${name}" 返回的结果文件不是合法 JSON：${errorMessageOf(err)}`, 502, { nodeId })
       }
     } else if (readRes.kind === 'refused' && readRes.failure.stage === 'size_exceeded') {
-      throw new HelmxError('node_script_result_too_large', `节点脚本 "${name}" 返回的结果超过 ${MAX_RESULT_JSON_BYTES} 字节上限`, 413, { nodeId })
+      throw new WorkflowBudgetError(`node script result exceeds ${MAX_RESULT_JSON_BYTES} bytes`)
     }
 
+    if (parsedOutcome?.code === 'workflow_budget_exceeded') throw new WorkflowBudgetError(`node script output exceeds ${MAX_SCRIPT_OUTPUT_BYTES} bytes`)
+    if (parsedOutcome?.code === 'node_script_result_too_large') {
+      throw new WorkflowBudgetError(`node script result exceeds ${MAX_RESULT_JSON_BYTES} bytes or maximum JSON depth`)
+    }
     if (execRes.value.exitCode !== 0 || parsedOutcome?.hasError === true) {
       const errDetail =
         parsedOutcome?.error !== undefined && parsedOutcome.error !== ''
@@ -362,6 +404,7 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
     }
 
     const rawResult = parsedOutcome?.hasResult === true ? parsedOutcome.result : undefined
+    encodeBoundedJson(rawResult, MAX_RESULT_JSON_BYTES, 'node script result')
     if (rawResult !== undefined) assertBoundarySafe(rawResult, `node script '${name}' result`, true)
     const safeResult =
       rawResult === undefined
@@ -370,6 +413,7 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
           ? redact(rawResult)
           : redactPlainValue(redactJsonValue(rawResult, redact), redact)
 
+    encodeBoundedJson(safeResult, MAX_RESULT_JSON_BYTES, 'redacted node script result')
     return compactObj({ result: safeResult, output: combinedOutput, nodeId, effectiveCwd: cwd })
   } finally {
     if (pendingEmitTimer !== undefined) {

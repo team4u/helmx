@@ -1,13 +1,14 @@
 /**
  * runs/run-repository.ts — Single persistence truth for workflow & background subagent runs:
- * compact `RunHeader` rows in `ctx.kv('runs')` + lazy `RunDetail` JSON on disk with 128-entry LRU.
+ * compact `RunHeader` rows in `ctx.kv('runs')` + lazy `RunDetail` JSON on disk with a byte-bounded LRU.
  */
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
 import * as fsPromises from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   compareCodeUnit,
+  type AgentExecutionInfo,
   errorMessageOf,
   HelmxError,
   isAbsoluteTargetPath,
@@ -20,13 +21,15 @@ import {
 } from '@helmx/protocol'
 import {
   isWorkflowNonResumableCode,
+  extractWorktreeExecutionMeta,
+  worktreeExecutionMeta,
   type WorkflowNodeState,
   type WorkflowPresetLastRun,
   type WorkflowProgressEntry,
   type WorkflowRunStatus,
   type WorkflowRunSummary,
 } from '../../contracts.js'
-import { listAllKvEntries } from '../../shared-helpers.js'
+import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
 import type { DslWorkflowRunHeader, RunDetail, RunHeader, RunPhase } from './types.js'
 
 export const REDACTED_VALUE_MARKER = '[REDACTED]'
@@ -41,6 +44,8 @@ const MAX_HEADER_OUTPUT_PREVIEW_CHARS = 160
 const MAX_DETAIL_TEXT_CHARS = 1024
 const RESULT_PREVIEW_MAX_CHARS = 200
 const DETAIL_LRU_CAP = 128
+const MAX_HEADER_NODES_BYTES = 32 * 1024
+const MAX_HEADER_PHASES = 32
 
 export type WorkflowKvStore<T = RunHeader> = PluginKvHandle<T>
 export type AnyWorkflowKvStore = PluginKvHandle<RunHeader> | PluginKvHandle<unknown>
@@ -89,9 +94,10 @@ function cleanInlinePreviewText(text: string): string {
 
 export function formatResultPreview(result: unknown, maxChars = RESULT_PREVIEW_MAX_CHARS): string {
   if (typeof result !== 'string') {
-    return truncateText(JSON.stringify(result) ?? String(result), maxChars)
+    try { return truncateText(encodeBoundedJson(result, MAX_DETAIL_BYTES, 'result preview') ?? String(result), maxChars) }
+    catch { return '' }
   }
-  const stripped = result.replace(/<structured_output_contract>[\s\S]*?<\/structured_output_contract>/gi, '').trim()
+  const stripped = result.slice(0, 16_384).replace(/<structured_output_contract>[\s\S]*?<\/structured_output_contract>/gi, '').trim()
   if (stripped === '') return ''
   let inFence = false
   let firstHeadingLine: string | undefined
@@ -133,6 +139,9 @@ function boundNodeTexts(node: WorkflowNodeState, maxPrompt: number, maxText: num
 /** Slim node for compact RunHeader / sessionDoc storage. */
 export function slimNodeForHeader(node: WorkflowNodeState, redact?: (text: string) => string): WorkflowNodeState {
   const { schema: _s, output, streamOutput: _so, ...rest } = node
+  for (const key of ['label', 'agentType', 'model', 'thinkingLevel', 'phaseTitle', 'gateCommand'] as const) {
+    if (rest[key] !== undefined) rest[key] = truncateText(rest[key], MAX_HEADER_TEXT_CHARS)
+  }
   const clean: WorkflowNodeState = redact
     ? (redactJsonValue(rest, redact) as WorkflowNodeState)
     : compactObj({
@@ -171,6 +180,51 @@ export function slimProgressForHeader(
   if (progress === undefined || progress.length === 0) return undefined
   const applyRedact = redact ?? ((t: string) => t)
   return progress.slice(-MAX_HEADER_PROGRESS).map((entry) => redactProgressEntry(entry, applyRedact, MAX_HEADER_PROMPT_CHARS))
+}
+
+export function slimNodesForHeader(nodes: WorkflowNodeState[] | undefined, redact?: (text: string) => string): WorkflowNodeState[] | undefined {
+  if (nodes === undefined || nodes.length === 0) return undefined
+  let bytes = 0
+  const slimmed: WorkflowNodeState[] = []
+  for (const node of nodes.slice(0, MAX_HEADER_NODES)) {
+    const slim = slimNodeForHeader(node, redact)
+    bytes += Buffer.byteLength(JSON.stringify(slim))
+    if (bytes > MAX_HEADER_NODES_BYTES) break
+    slimmed.push(slim)
+  }
+  return slimmed.length > 0 ? slimmed : undefined
+}
+
+export function slimPhases(phases: DslWorkflowRunHeader['phases']): DslWorkflowRunHeader['phases'] {
+  return phases?.slice(0, MAX_HEADER_PHASES).map(({ title, detail, model }) => compactObj({
+    title: truncateText(title, MAX_HEADER_PROMPT_CHARS),
+    detail: detail === undefined ? undefined : truncateText(detail, MAX_HEADER_PROMPT_CHARS),
+    model: model === undefined ? undefined : truncateText(model, MAX_HEADER_PROMPT_CHARS),
+  }))
+}
+
+function slimExecution(execution: AgentExecutionInfo | undefined): AgentExecutionInfo | undefined {
+  if (execution === undefined) return undefined
+  const { meta: _meta, ...handle } = execution
+  const worktree = extractWorktreeExecutionMeta(execution).worktree
+  return worktree === undefined ? handle : { ...handle, meta: worktreeExecutionMeta({ worktree }) }
+}
+
+function compactHeader(header: RunHeader, redact?: (text: string) => string): RunHeader {
+  const preview = (text: string | undefined) => text === undefined ? undefined : truncateText(text, MAX_HEADER_TEXT_CHARS)
+  const childIds = childIdsOfHeader(header)
+  const base = {
+    name: truncateText(header.name, MAX_HEADER_TEXT_CHARS),
+    error: preview(header.error),
+    resultPreview: preview(header.resultPreview),
+    journalIoErrors: header.journalIoErrors?.slice(-8).map((error) => truncateText(error, MAX_HEADER_TEXT_CHARS)),
+    childConversationIds: childIds.length > 0 ? childIds : undefined,
+    nodes: slimNodesForHeader(header.nodes, redact),
+    progress: slimProgressForHeader(header.progress, redact),
+  }
+  return header.kind === 'workflow'
+    ? compactObj({ ...header, ...base, description: preview(header.description), phases: slimPhases(header.phases), presetName: preview(header.presetName) })
+    : compactObj({ ...header, ...base, execution: slimExecution(header.execution) })
 }
 
 /** Redact & bound node for RunDetail persistence (single-pass redaction; preserves prompt/schema/output). */
@@ -337,7 +391,8 @@ export class RunRepository {
   private hydrated = false
   private readonly headers = new Map<string, RunHeader>()
   private readonly takenOverBy = new Map<string, string>()
-  private readonly detailLru = new Map<string, RunDetail>()
+  private readonly detailLru = new Map<string, { detail: RunDetail; bytes: number }>()
+  private detailCacheBytes = 0
   private readonly detailWriteChains = new Map<string, Promise<void>>()
 
   constructor(options: RunRepositoryOptions) {
@@ -369,19 +424,26 @@ export class RunRepository {
     if (this.hydrated) return
     this.headers.clear()
     this.takenOverBy.clear()
-    let entries: Array<{ key: string; value: unknown }>
     try {
-      entries = listAllKvEntries(this.kv as PluginKvHandle<unknown>)
+      const seenCursors = new Set<string>()
+      let cursor: string | undefined
+      for (;;) {
+        const page: PluginKvListResult<unknown> = this.kv.list({ limit: 32, ...(cursor !== undefined ? { cursor } : {}) })
+        for (const item of page.items) {
+          const header = compactHeader(validateHeader(item.key, item.value))
+          this.headers.set(header.id, header)
+          if (header.replayedFrom !== undefined) this.takenOverBy.set(header.replayedFrom, header.id)
+        }
+        const next = page.nextCursor
+        if (!next || seenCursors.has(next)) break
+        seenCursors.add(next)
+        cursor = next
+      }
     } catch (error) {
       if (error instanceof HelmxError) throw error
       throw new HelmxError('workflow_index_corrupt', `failed to list workflow runs from KV store: ${errorMessageOf(error)}`, 500, {
         cause: errorMessageOf(error),
       })
-    }
-    for (const item of entries) {
-      const header = validateHeader(item.key, item.value)
-      this.headers.set(header.id, header)
-      if (header.replayedFrom !== undefined) this.takenOverBy.set(header.replayedFrom, header.id)
     }
     this.hydrated = true
   }
@@ -422,14 +484,7 @@ export class RunRepository {
 
   saveHeader(header: RunHeader): void {
     this.ensureHydrated()
-    const compact: RunHeader = compactObj({
-      ...header,
-      nodes:
-        header.nodes !== undefined && header.nodes.length > 0
-          ? header.nodes.slice(0, MAX_HEADER_NODES).map((n) => slimNodeForHeader(n, this.redact))
-          : undefined,
-      progress: slimProgressForHeader(header.progress, this.redact),
-    })
+    const compact = compactHeader(header, this.redact)
     this.kv.set(compact.id, compact)
     this.headers.set(compact.id, compact)
     if (compact.replayedFrom !== undefined) {
@@ -450,8 +505,11 @@ export class RunRepository {
       detail.argsRedacted === true || (detail.args !== undefined && JSON.stringify(redactedArgs) !== JSON.stringify(detail.args))
     const sanitized: RunDetail = compactObj({
       id: detail.id,
+      error: detail.error !== undefined ? this.redact(detail.error) : undefined,
       result: detail.result !== undefined ? redactJsonValue(detail.result, this.redact) : undefined,
       liveOutput: detail.liveOutput !== undefined ? this.redact(detail.liveOutput) : undefined,
+      description: detail.description,
+      phases: detail.phases,
       script: detail.script !== undefined ? this.redact(detail.script) : undefined,
       args: redactedArgs,
       argsRedacted: argsRedacted ? true : undefined,
@@ -462,8 +520,8 @@ export class RunRepository {
       subagentMeta:
         detail.subagentMeta !== undefined ? (redactJsonValue(detail.subagentMeta, this.redact) as RunDetail['subagentMeta']) : undefined,
     })
-    const payload = JSON.stringify(sanitized)
-    this.cacheDetail(sanitized)
+    const payload = encodeBoundedJson(sanitized, MAX_DETAIL_BYTES, 'workflow detail')!
+    this.cacheDetail(sanitized, Buffer.byteLength(payload))
 
     const prev = this.detailWriteChains.get(detail.id) ?? Promise.resolve()
     const runWrite = () => this.writeDetailFileAtomic(dir, target, detail.id, payload, sanitized)
@@ -495,7 +553,7 @@ export class RunRepository {
       }
       await fsPromises.rename(tmp, target)
     } catch (error) {
-      if (this.detailLru.get(runId) === cachedSnapshot) this.detailLru.delete(runId)
+      if (this.detailLru.get(runId)?.detail === cachedSnapshot) this.evictDetail(runId)
       await fsPromises.unlink(tmp).catch(() => {})
       if (error instanceof HelmxError) throw error
       const err = error as NodeJS.ErrnoException
@@ -511,25 +569,41 @@ export class RunRepository {
     if (cached !== undefined) {
       this.detailLru.delete(header.id)
       this.detailLru.set(header.id, cached)
-      return cached
+      return cached.detail
     }
     const path = this.detailPathFor(header.id)
     const fail: (message: string) => never = (message) => {
       throw new HelmxError('workflow_record_corrupt', message, 500, { runId: header.id, path })
     }
-    let raw: string
-    try {
-      raw = readFileSync(path, 'utf-8')
-    } catch (error) {
-      const err = error as NodeJS.ErrnoException
-      if (err.code === 'ENOENT') return { id: header.id }
-      fail(`failed to read workflow detail ${path}: ${err.message}`)
+    const tooLarge = (): never => {
+      throw new HelmxError('workflow_detail_too_large', `workflow detail ${path} exceeds its read budget (${MAX_DETAIL_BYTES} bytes, depth 64)`, 413, { runId: header.id, path })
     }
+    let fd: number | undefined
+    let bytes: number
     let parsed: unknown
     try {
-      parsed = JSON.parse(raw)
+      fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+      const stat = fstatSync(fd)
+      if (!stat.isFile()) fail(`workflow detail ${path} is not a regular file`)
+      if (stat.size > MAX_DETAIL_BYTES) tooLarge()
+      const buffer = Buffer.allocUnsafe(stat.size + 1)
+      bytes = 0
+      while (bytes < buffer.length) {
+        const count = readSync(fd, buffer, bytes, buffer.length - bytes, null)
+        if (count === 0) break
+        bytes += count
+      }
+      if (bytes > MAX_DETAIL_BYTES) tooLarge()
+      if (bytes !== stat.size) fail(`workflow detail ${path} changed during read`)
+      parsed = JSON.parse(buffer.toString('utf8', 0, bytes))
+      checkJsonBudget(parsed, MAX_DETAIL_BYTES * 2, tooLarge)
     } catch (error) {
-      fail(`workflow detail ${path} is invalid JSON: ${errorMessageOf(error)}`)
+      if (error instanceof HelmxError) throw error
+      const err = error as NodeJS.ErrnoException
+      if (err.code === 'ENOENT') return { id: header.id }
+      return fail(`failed to read workflow detail ${path}: ${err.message}`)
+    } finally {
+      if (fd !== undefined) closeSync(fd)
     }
     if (!isPlainObject(parsed) || parsed['id'] !== header.id) {
       fail(`workflow detail ${path} has corrupted shape or id mismatch`)
@@ -538,16 +612,23 @@ export class RunRepository {
     if (detail.subagentSpec?.nodeId !== undefined && !isValidNodeId(detail.subagentSpec.nodeId)) {
       fail(`workflow detail ${path} has invalid subagentSpec.nodeId`)
     }
-    this.cacheDetail(detail)
+    this.cacheDetail(detail, bytes)
     return detail
   }
 
-  private cacheDetail(detail: RunDetail): void {
-    this.detailLru.delete(detail.id)
-    this.detailLru.set(detail.id, detail)
-    if (this.detailLru.size > DETAIL_LRU_CAP) {
-      const oldest = this.detailLru.keys().next().value
-      if (oldest !== undefined) this.detailLru.delete(oldest)
+  private evictDetail(runId: string): void {
+    const previous = this.detailLru.get(runId)
+    if (previous === undefined) return
+    this.detailLru.delete(runId)
+    this.detailCacheBytes -= previous.bytes
+  }
+
+  private cacheDetail(detail: RunDetail, bytes: number): void {
+    this.evictDetail(detail.id)
+    this.detailLru.set(detail.id, { detail, bytes })
+    this.detailCacheBytes += bytes
+    while (this.detailLru.size > DETAIL_LRU_CAP || this.detailCacheBytes > MAX_DETAIL_CACHE_BYTES) {
+      this.evictDetail(this.detailLru.keys().next().value!)
     }
   }
 
@@ -570,7 +651,7 @@ export class RunRepository {
       purgedIds.push(runId)
       this.kv.delete(runId)
       this.headers.delete(runId)
-      this.detailLru.delete(runId)
+      this.evictDetail(runId)
       this.takenOverBy.delete(runId)
       if (header.replayedFrom !== undefined && this.takenOverBy.get(header.replayedFrom) === runId) {
         this.takenOverBy.delete(header.replayedFrom)
@@ -650,7 +731,10 @@ export class RunRepository {
     const argsRedacted = detail.argsRedacted === true || containsRedactedMarker(detail.args)
     return compactObj({
       ...base,
+      error: detail.error !== undefined && (detail.error === base.error || truncateText(detail.error, MAX_HEADER_TEXT_CHARS) === base.error) ? detail.error : base.error,
       result: detail.result,
+      description: detail.description ?? base.description,
+      phases: detail.phases ?? base.phases,
       liveOutput: detail.liveOutput,
       args: detail.args,
       argsRedacted: argsRedacted ? true : undefined,

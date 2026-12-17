@@ -14,8 +14,8 @@ import type { WorkflowRunSessionDocState, WorkflowRunSummary, WorkflowRunsSignal
 import {
   compactObj,
   formatResultPreview,
-  MAX_HEADER_NODES,
-  slimNodeForHeader,
+  slimNodesForHeader,
+  slimPhases,
   slimProgressForHeader,
   truncateText,
 } from './runs/run-repository.js'
@@ -72,17 +72,21 @@ function firstLinePreview(raw: string | undefined, maxChars = ACTIVITY_SUBTITLE_
 }
 
 export function slimProjectedRun(run: WorkflowRunSummary): WorkflowRunSummary {
-  const { result, nodes, progress, ...rest } = run
+  const { result, nodes, progress, liveOutput: _output, args: _args, argsRedacted: _argsRedacted, ...rest } = run
   const hasResult = result !== undefined || run.hasResult === true
-  const preview = result !== undefined ? formatResultPreview(result) : run.resultPreview
+  const preview = run.resultPreview ?? (result !== undefined ? formatResultPreview(result) : undefined)
   const slimProgress = slimProgressForHeader(progress)
   return compactObj({
     ...rest,
+    name: truncateText(rest.name, DESCRIPTION_PREVIEW_MAX_CHARS),
+    presetName: rest.presetName === undefined ? undefined : truncateText(rest.presetName, DESCRIPTION_PREVIEW_MAX_CHARS),
+    journalIoErrors: rest.journalIoErrors?.slice(-8).map((error) => truncateText(error, ERROR_PREVIEW_MAX_CHARS)),
+    phases: slimPhases(rest.phases),
     description: rest.description !== undefined ? truncateText(rest.description, DESCRIPTION_PREVIEW_MAX_CHARS) : undefined,
     error: rest.error !== undefined ? truncateText(rest.error, ERROR_PREVIEW_MAX_CHARS) : undefined,
     hasResult,
-    resultPreview: hasResult && preview !== undefined && preview !== '' ? preview : undefined,
-    nodes: nodes !== undefined ? nodes.slice(0, MAX_HEADER_NODES).map((n) => slimNodeForHeader(n)) : undefined,
+    resultPreview: hasResult && preview !== undefined && preview !== '' ? truncateText(preview, DESCRIPTION_PREVIEW_MAX_CHARS) : undefined,
+    nodes: slimNodesForHeader(nodes),
     progress: slimProgress !== undefined && slimProgress.length > 0 ? slimProgress : undefined,
   })
 }
@@ -199,6 +203,7 @@ export function createRunsProjection(deps: {
 
   let stopping = false
   let hydrated = false
+  const standaloneChildren = new Map<string, number[]>()
   const runsById = new Map<string, WorkflowRunSummary>()
   const directRunsByConv = new Map<number, Set<string>>()
   const parentByConv = new Map<number, number | undefined>()
@@ -261,13 +266,13 @@ export function createRunsProjection(deps: {
     const blockedStandalone: WorkflowRunSummary[] = []
     const workingStandalone: WorkflowRunSummary[] = []
     if (standaloneRuns.length > 0) {
-      const ownerIds = new Set(standaloneRuns.flatMap(standaloneRunConversationIds))
+      const ownerIds = new Set(standaloneRuns.flatMap((run) => standaloneChildren.get(run.id) ?? []))
       const awaitingIds = new Set<number>()
       for (const c of deps.listConversations()) {
         if (ownerIds.has(c.id) && (c.pendingAskCount > 0 || c.status === 'blocked')) awaitingIds.add(c.id)
       }
       for (const run of standaloneRuns) {
-        if (standaloneRunConversationIds(run).some((id) => awaitingIds.has(id))) {
+        if ((standaloneChildren.get(run.id) ?? []).some((id) => awaitingIds.has(id))) {
           counts.standaloneBlockedCount++
           blockedStandalone.push(run)
         } else {
@@ -361,6 +366,7 @@ export function createRunsProjection(deps: {
     const existing = runsById.get(runId)
     if (existing === undefined) return
     runsById.delete(runId)
+    standaloneChildren.delete(runId)
     if (existing.conversationId !== undefined) removeDirectRun(existing.conversationId, runId)
   }
 
@@ -368,7 +374,9 @@ export function createRunsProjection(deps: {
     const prev = runsById.get(run.id)
     const prevConvId = prev !== undefined && prev.conversationId !== run.conversationId ? prev.conversationId : undefined
     if (prevConvId !== undefined) removeDirectRun(prevConvId, run.id)
-    runsById.set(run.id, run)
+    runsById.set(run.id, slimProjectedRun(run))
+    if (run.status === 'running' && run.conversationId === undefined) standaloneChildren.set(run.id, standaloneRunConversationIds(run))
+    else standaloneChildren.delete(run.id)
     if (run.conversationId !== undefined) {
       let set = directRunsByConv.get(run.conversationId)
       if (set === undefined) directRunsByConv.set(run.conversationId, (set = new Set()))
@@ -379,6 +387,7 @@ export function createRunsProjection(deps: {
 
   function hydrateFromListRuns(): void {
     runsById.clear()
+    standaloneChildren.clear()
     directRunsByConv.clear()
     for (const run of deps.listRuns()) indexRun(run)
     for (const runId of [...unreadStandaloneRunIds]) {
@@ -439,7 +448,7 @@ export function createRunsProjection(deps: {
   }
 
   function writeRunsShard(convId: number): void {
-    const slimmed = selectProjectedRuns(collectSubtreeRuns(convId)).map(slimProjectedRun)
+    const slimmed = selectProjectedRuns(collectSubtreeRuns(convId))
     const { runs: projectedRuns, json } = enforceRunsShardByteBudget(slimmed)
     const digest = `${json.length}:${createHash('sha256').update(json, 'utf8').digest('hex')}`
     if (writtenRunsDigestByConv.get(convId) === digest) return

@@ -158,7 +158,9 @@ describe('后台 workflow run 通知与恢复', () => {
     const host = makeHost()
     const kv = createMemoryKvStore<RunHeader>()
     const spawned = deferred<void>()
-    host.spawnAgent = async (req) => { req.onResolved?.({ conversationId: 42 }); spawned.resolve(); await new Promise<never>(() => {}) }
+    host.spawnAgent = async (req) => { req.onResolved?.({ conversationId: 42 }); spawned.resolve(); await new Promise<never>((_, reject) => {
+      req.signal?.addEventListener('abort', () => reject(new Error('spawn aborted')), { once: true })
+    }) }
     const service = new WorkflowService({ dataDir, host, kv })
     const started = await service.run({ conversationId: 1, script: AGENT_SCRIPT }, { notifyParentOnSettle: true })
     assert.equal(started.status, 'running')
