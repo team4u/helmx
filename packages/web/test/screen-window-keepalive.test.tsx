@@ -346,12 +346,15 @@ describe('screen-window-keepalive', () => {
 
   test('explicit replaceTarget on the same screen rebinds ScreenWindowFrame in-place without unmounting DOM or losing editor focus', async () => {
     let mountCount = 0
+    let guardCalls = 0
     seedNotes(() => {
       const path = useScreenParams()?.params.path ?? ''
       const [instanceId] = useState(() => ++mountCount)
       const [draft, setDraft] = useState('unsaved body draft')
+      const renamed = path === 'topics/renamed.md'
+      const vetoClose = React.useCallback(() => { guardCalls += 1; return false }, [])
       return (
-        <Screen title={path} tabTitle={`Doc ${path}`}>
+        <Screen title={path} tabTitle={renamed ? 'Renamed Note Title' : '未命名'} tabDirty={!renamed} onBeforeTabClose={renamed ? vetoClose : undefined}>
           <div data-instance-id={String(instanceId)} data-note-path={path}>
             <textarea className="live-body-editor" value={draft} onChange={(e) => setDraft(e.target.value)} />
           </div>
@@ -363,11 +366,13 @@ describe('screen-window-keepalive', () => {
     const host = await mount(<HostStoreProviders value={store}><ScreenStageHarness withTabBar /></HostStoreProviders>)
     const oldKey = noteKey('topics/old.md')
     const newKey = noteKey('topics/renamed.md')
+    const tabState = (k: string) => store.getWorkspaceTabs().strip.tabs.find((t) => t.key === k)
 
     const oldFrame = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${oldKey}"]`)!
     const editor = oldFrame.querySelector<HTMLTextAreaElement>('textarea.live-body-editor')!
     editor.focus()
     assert.ok(document.activeElement === editor && mountCount === 1)
+    assert.ok(tabState(oldKey)?.label === '未命名' && tabState(oldKey)?.dirty === true)
 
     await act(async () => {
       store.actions.openTarget(noteTarget('topics/renamed.md'), {
@@ -386,11 +391,50 @@ describe('screen-window-keepalive', () => {
     assert.equal(reboundFrame.querySelector('[data-note-path]')?.getAttribute('data-note-path'), 'topics/renamed.md')
     assert.equal(host.querySelectorAll('.screen-window-frame').length, 1)
 
+    // The in-place rebind must adopt the screen's freshly published title / clean state / close guard,
+    // never replay the stale "未命名 + dirty" snapshot captured under the previous key.
+    const renamedTab = tabState(newKey)
+    assert.ok(renamedTab !== undefined && renamedTab.label === 'Renamed Note Title' && renamedTab.dirty !== true)
+    assert.ok(store.getWorkspaceTabs().persistedLabels[newKey] === 'Renamed Note Title')
+    assert.ok(tabState(oldKey) === undefined && host.querySelector(`.helmx-tab-strip-item[data-tab-key="${oldKey}"]`) === null)
+    assert.ok(host.querySelector(`.helmx-tab-strip-item[data-tab-key="${newKey}"]`)?.textContent?.includes('Renamed Note Title') === true)
+
+    await act(async () => store.actions.closeWorkspaceTab(newKey))
+    await flushMacrotask(0)
+    assert.ok(guardCalls === 1 && store.getWorkspaceTabs().strip.activeKey === newKey && host.querySelectorAll('.screen-window-frame').length === 1)
+
     // Opening a brand-new tab at the old path later must allocate a distinct frameId without key collision.
     await openNote(store, 'topics/old.md')
     assert.equal(host.querySelectorAll('.screen-window-frame').length, 2)
     assert.equal(mountCount, 2)
     const freshOldFrame = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${oldKey}"]`)!
     assert.ok(freshOldFrame !== reboundFrame)
+  })
+
+  test('StrictMode effect replay keeps the current binding tab metadata and close guard, and a hidden frame late publish never leaks to another key', async () => {
+    let guardCalls = 0
+    seedNotes(() => {
+      const path = useScreenParams()?.params.path ?? ''
+      const vetoClose = React.useCallback(() => { guardCalls += 1; return false }, [])
+      return <Screen title={path} tabTitle={`Strict ${path}`} tabDirty={path === 'a.md'} onBeforeTabClose={path === 'a.md' ? vetoClose : undefined}><div data-strict-note={path}>{path}</div></Screen>
+    }, 'notes-strict-binding-hash-1')
+
+    const store = makeNotesStore({ primaryTarget: noteTarget('a.md') })
+    const host = await mount(<HostStoreProviders value={store}><React.StrictMode><ScreenStageHarness /></React.StrictMode></HostStoreProviders>)
+    const [keyA, keyB] = [noteKey('a.md'), noteKey('b.md')]
+    const tabState = (k: string) => store.getWorkspaceTabs().strip.tabs.find((t) => t.key === k)
+    assert.ok(host.querySelector('.screen-window-frame') !== null)
+
+    // Development-only cleanup -> setup replay of the same key must restore what the first pass released.
+    assert.ok(tabState(keyA)?.label === 'Strict a.md' && tabState(keyA)?.dirty === true)
+    await act(async () => store.actions.closeWorkspaceTab(keyA))
+    await flushMacrotask(0)
+    assert.ok(guardCalls === 1 && store.getWorkspaceTabs().strip.activeKey === keyA)
+
+    await openNote(store, 'b.md')
+    assert.ok(tabState(keyA)?.label === 'Strict a.md' && tabState(keyA)?.dirty === true && tabState(keyB)?.label === 'Strict b.md' && tabState(keyB)?.dirty !== true)
+    await act(async () => store.actions.activateWorkspaceTab(keyA))
+    await flushMacrotask(0)
+    assert.ok(store.getWorkspaceTabs().strip.activeKey === keyA && tabState(keyB)?.label === 'Strict b.md' && tabState(keyB)?.dirty !== true)
   })
 })
