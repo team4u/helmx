@@ -161,62 +161,6 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
   return blocks
 }
 
-export interface FoldedToolPreview {
-  readonly tools: readonly ToolTrace[]
-  readonly runningCount: number
-}
-
-const FOLDED_TOOL_LIMIT = 3
-
-function knownStart(tool: ToolTrace): number {
-  const start = tool.startedAt
-  return start !== undefined && Number.isFinite(start) && start > 0 ? start : Number.POSITIVE_INFINITY
-}
-
-export function summarizeFoldedToolPreview(segments: ReadonlyArray<AssistantSegment>): FoldedToolPreview {
-  const tools = segments.flatMap((segment) => segment.kind === 'step-group'
-    ? segment.steps.flatMap((step) => step.kind === 'tool' ? [step.tool] : []) : [])
-  const running = tools.filter((tool) => tool.status === 'running' && !isToolFailed(tool))
-  const runningCount = running.length
-  if (runningCount > FOLDED_TOOL_LIMIT) running.sort((a, b) => knownStart(a) - knownStart(b))
-  const selected = new Set(running.slice(0, FOLDED_TOOL_LIMIT))
-  for (let index = tools.length - 1; index >= 0 && selected.size < FOLDED_TOOL_LIMIT; index--) {
-    const tool = tools[index]!
-    if (tool.status === 'done' || isToolFailed(tool)) selected.add(tool)
-  }
-  return { tools: tools.filter((tool) => selected.has(tool)), runningCount }
-}
-
-export function placeFoldedToolRows(
-  segments: readonly AssistantSegment[],
-  liveGroupKey: string | undefined,
-  liveTools: readonly ToolTrace[],
-  inspected: ReadonlyMap<string, string>,
-  expandedGroups: ReadonlySet<string>,
-): ReadonlyMap<string, readonly ToolTrace[]> {
-  const rows = new Map<string, ToolTrace[]>()
-  if (!inspected.size && !liveTools.length) return rows
-  const liveKeys = new Set(liveTools.map((tool) => tool.key))
-  const groups = segments.filter((segment) => segment.kind === 'step-group')
-  const groupKeys = new Set(groups.map((group) => group.key))
-  for (const group of groups) {
-    for (const step of group.steps) {
-      if (step.kind !== 'tool') continue
-      const { tool } = step
-      const pinnedTo = inspected.get(tool.key)
-      const host = pinnedTo !== undefined
-        ? expandedGroups.has(group.key) ? undefined
-          : groupKeys.has(pinnedTo) && !expandedGroups.has(pinnedTo) ? pinnedTo : group.key
-        : liveKeys.has(tool.key) ? liveGroupKey : undefined
-      if (host === undefined) continue
-      const groupRows = rows.get(host)
-      if (groupRows) groupRows.push(tool)
-      else rows.set(host, [tool])
-    }
-  }
-  return rows
-}
-
 export interface StepGroupDescription {
   readonly title: string
   readonly stepSummary: StepGroupSummary

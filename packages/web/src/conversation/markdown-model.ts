@@ -183,20 +183,6 @@ const parseMarkdownAst = (source: string): MarkdownAstNode => {
   return p.runSync(p.parse(source)) as unknown as MarkdownAstNode
 }
 
-export function extractMarkdownTailText(source: string): string {
-  const blocks: string[] = []
-  const visit = (node: MarkdownAstNode): void => {
-    if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'tableCell') {
-      const text = extractMdastHeadingText(node)
-      if (text) blocks.push(text)
-      return
-    }
-    for (const child of node.children ?? []) visit(child)
-  }
-  visit(parseMarkdownAst(source))
-  return Array.from(blocks.join(' ')).slice(-240).join('').trimStart()
-}
-
 export function extractAstHeadingsUpToH3(source: string): ReadonlyArray<AstHeadingInfo> {
   if (source === '') return []
   const cached = astHeadingCache.get(source)
