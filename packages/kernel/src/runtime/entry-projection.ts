@@ -168,3 +168,27 @@ export function projectCompactDetailEntry(entry: ConversationEntry): Conversatio
   if (stripped.kind === 'pi.tool-result') return mapModel(stripped, projectCompactToolResultMessage)
   return stripped
 }
+
+export const MAX_PUBLIC_ENTRY_BYTES = 64 * 1024
+
+export function projectPublicEntry(entry: ConversationEntry, view: 'full' | 'compact' = 'full'): ConversationEntry | undefined {
+  const projected = view === 'compact' ? projectCompactDetailEntry(entry) : projectDetailEntry(entry)
+  if (projected === undefined) return undefined
+  const totalBytes = Buffer.byteLength(JSON.stringify(projected))
+  if (totalBytes <= MAX_PUBLIC_ENTRY_BYTES) return projected
+
+  const compact = view === 'compact' ? projected : projectCompactDetailEntry(entry)!
+  const source = isObj(compact.data) ? compact.data : {}
+  const truncation = { truncated: true, totalBytes }
+  const paginationFields = entry.kind === 'helmx.rewind'
+    ? { fromEntryId: source['fromEntryId'], throughEntryId: source['throughEntryId'] }
+    : {}
+  const previewData = entry.kind === 'helmx.input'
+    ? { id: source['id'], text: source['text'], origin: source['origin'], createdAt: source['createdAt'], whenBusy: source['whenBusy'] }
+    : paginationFields
+  const { id, kind, taskId, createdAt, model } = compact
+  const identity = { id, kind, ...(taskId !== undefined ? { taskId } : {}), ...(createdAt !== undefined ? { createdAt } : {}) }
+  const preview = { ...identity, ...(model !== undefined ? { model } : {}), data: { ...previewData, ...truncation } }
+  if (Buffer.byteLength(JSON.stringify(preview)) <= MAX_PUBLIC_ENTRY_BYTES) return preview
+  return { ...identity, data: { ...paginationFields, ...truncation } }
+}

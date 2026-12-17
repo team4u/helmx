@@ -11,7 +11,7 @@ import {
 import type { SecretStash } from '../services/index.js'
 import { grepConversationEntries } from './conversation-grep.js'
 import { assistantTextOfModel, entryModelText, toConversationEntry } from './entries.js'
-import { projectCompactDetailEntry, projectDetailEntry, stripEntrySignatures } from './entry-projection.js'
+import { projectPublicEntry, stripEntrySignatures } from './entry-projection.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
 import { pageVisibleEntries, pageVisibleTurns } from './conversation-pagination.js'
 import { getSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
@@ -94,10 +94,9 @@ export class ConversationDetailService {
       this.putRewindCache(id, summary.stateChangeSeq, summary.lastEntryId!, [...rewindCuts])
     }
 
-    const project = view === 'compact' ? projectCompactDetailEntry : projectDetailEntry
     const entries: ConversationEntry[] = []
     for (const raw of collected.reverse()) {
-      const projected = project(toConversationEntry(raw as { id: number; kind: string }))
+      const projected = projectPublicEntry(toConversationEntry(raw), view)
       if (projected !== undefined) entries.push(projected)
     }
 

@@ -2,12 +2,12 @@
  * Pure snapshot-adoption, compaction-detection, and summary helpers extracted from `conversations.ts`.
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { EntryRecord, Harness } from '@earendil-works/pi-durable'
+import type { Cursor, EntryQuery, EntryRecord, Harness, Page } from '@earendil-works/pi-durable'
 import type { ConversationInput, ConversationStatus, ConversationSummary, TurnOutcome } from '@helmx/protocol'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
 import { inputFromMeta, type HelmxInputMeta, type LiveStateShape } from './conversation-mirror.js'
 import { assistantTextOfEntry, type EntryRecordLike } from './entries.js'
-import { asConversationId, getSdkConversation, getSdkSubmission, readSdkEntryPage, scanSdkEntriesSince } from './sdk-ids.js'
+import { asConversationId, asEntryId, getSdkConversation, getSdkSubmission, readSdkEntryPage, scanSdkEntriesSince } from './sdk-ids.js'
 import type { ConvMeta } from './store.js'
 
 export const statusNow = (meta: ConvMeta, outcome: TurnOutcome): ConversationStatus =>
@@ -43,16 +43,26 @@ export function latestVisibleEntryIdOf(entries: ReadonlyArray<EntryRecordLike>):
   return latest
 }
 
-export function findLatestAssistantEntry(entries: ReadonlyArray<EntryRecord>): { entryId: number; text: string } | undefined {
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i]
-    if (!entry) continue
-    if (entry.kind === 'helmx.rewind' || entry.kind === 'pi.reset') break
-    if (entry.kind === 'pi.assistant') {
-      const text = assistantTextOfEntry(entry)
-      if (text !== '') return { entryId: Number(entry.id), text }
-    }
+export const endsAssistantHistory = (entry: EntryRecord): boolean => entry.kind === 'helmx.rewind' || entry.kind === 'pi.reset'
+
+export async function readLatestAssistantText(
+  scan: (query: Omit<EntryQuery, 'conversationId'>, limit: number, cursor: Cursor | undefined) => Promise<Page<EntryRecord, Cursor>>,
+  bounds?: { minEntryId: number; maxEntryId: number },
+): Promise<string | undefined> {
+  const query = {
+    order: 'descending' as const,
+    ...(bounds !== undefined ? { minEntryId: asEntryId(bounds.minEntryId), maxEntryId: asEntryId(bounds.maxEntryId) } : {}),
   }
+  let cursor: Cursor | undefined
+  do {
+    const page = await scan(query, 8, cursor)
+    for (const entry of page.items) {
+      if (endsAssistantHistory(entry)) return undefined
+      const text = assistantTextOfEntry(entry)
+      if (text !== '') return text
+    }
+    cursor = page.next
+  } while (cursor !== undefined)
   return undefined
 }
 
@@ -115,7 +125,7 @@ export async function loadTurnInputsSince(
     for (const raw of page.items) {
       if (raw.kind === 'pi.reset') { rawEntries.length = 0; continue }
       if (raw.kind === 'helmx.rewind') { const cut = rewindIntervalOf(raw); if (cut !== undefined) rewindCuts.push(cut); continue }
-      rawEntries.push(raw)
+      if (raw.kind === 'helmx.input') rawEntries.push(raw)
     }
     if (page.next === undefined) break
     cursor = page.next
