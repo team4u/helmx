@@ -79,7 +79,7 @@ export function StandardCodeBlock({
       <div ref={headerRef} className="code-block-header">
         <div className="code-block-header-info">
           <span className="code-block-lang">{language === '' ? 'text' : language}</span>
-          {foldInfo.offerCollapse ? <span className="code-block-line-meta mono tabular-nums">{t('conv.codeblock.linesCount', { count: foldInfo.lineCount })}</span> : null}
+          {foldInfo.offerCollapse ? <span className="code-block-line-meta mono tabular-nums">{t('common.linesCount', { count: foldInfo.lineCount })}</span> : null}
           {changeLink !== null && conversationId !== undefined ? (
             <>
               <button type="button" className="code-block-change-link" aria-busy={isOpeningChange || undefined} title={t('conv.codeblock.openChangedFile', { path: changeLink.path })} onClick={openChangedFile}>

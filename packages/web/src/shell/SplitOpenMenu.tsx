@@ -150,7 +150,7 @@ export function SplitOpenMenu({
         <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
           {showWb && (
             <>
-              <DropdownMenuLabel>{t('conv.rightStage.workbenchLabel')}</DropdownMenuLabel>
+              <DropdownMenuLabel>{t('common.workbench')}</DropdownMenuLabel>
               {workbenchTabs.map((p) => (
                 <DropdownMenuItem
                   key={`wb:${p.id}`}
@@ -167,7 +167,7 @@ export function SplitOpenMenu({
           {showWb && showViews && <DropdownMenuSeparator />}
           {showViews && (
             <>
-              <DropdownMenuLabel>{t('shell.split.viewsSection')}</DropdownMenuLabel>
+              <DropdownMenuLabel>{t('common.views')}</DropdownMenuLabel>
               {viewItems.map((e) => (
                 <DropdownMenuItem
                   key={`view:${e.screenKey}`}

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
-import { Badge, Button, HelmxIcon, IconButton, StatusLight, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone } from '@helmx/ui'
+import { Badge, Button, IconButton, StatusLight, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -63,10 +63,10 @@ function buildStepTimingTooltip(
   const effTool = s.toolWallDurationMs ?? s.toolDurationMs
   const overlap = s.toolWallDurationMs !== undefined && s.toolDurationMs !== undefined && s.toolDurationMs > s.toolWallDurationMs
   const details = [
-    s.modelDurationMs !== undefined ? t('conv.thinking.modelTime', { duration: formatDurationMs(s.modelDurationMs) }) : undefined,
+    s.modelDurationMs !== undefined ? t('conv.turn.modelDuration', { duration: formatDurationMs(s.modelDurationMs) }) : undefined,
     overlap
       ? t('conv.thinking.toolsWallWithCumulative', { wall: formatDurationMs(s.toolWallDurationMs), cumulative: formatDurationMs(s.toolDurationMs) })
-      : effTool !== undefined ? t('conv.thinking.toolsTime', { duration: formatDurationMs(effTool) }) : undefined,
+      : effTool !== undefined ? t('conv.turn.toolsWallDuration', { duration: formatDurationMs(effTool) }) : undefined,
     s.toolWallDurationMs === undefined && s.toolDurationMs !== undefined ? t('conv.thinking.totalTimeTitle') : undefined,
   ].filter(Boolean).join('\n')
   return details && shortcutHint ? `${details}\n${shortcutHint}` : details || shortcutHint
@@ -131,7 +131,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
   const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
   const elapsed = renderToolElapsed(tool)
   // 失败只在左侧红叉表达：不出失败徽标，摘要与耗时保持中性，展开体仍承载完整诊断。
-  const settledStatus = tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('conv.tool.statusCompleted') : undefined
+  const settledStatus = tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
   const stats = useMemo(() => toolRowStats(tool, t), [tool, t])
   const toolViewSpec = toolView?.spec as ToolViewSpec | undefined
   const replaceRow = toolViewSpec?.replaceRow === true
@@ -158,7 +158,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
           icon={isRunning ? 'loader' : askFailed ? 'x' : askMeta?.outcome === 'answered' ? 'check' : 'message-circle'}
           spinning={isRunning}
           error={askFailed}
-          errorLabel={askFailed ? t('conv.tool.statusFailed') : undefined}
+          errorLabel={askFailed ? t('status.failed') : undefined}
           summary={formatAskUserInlineSummary(askMeta, toolSummaryText(tool.toolName, tool.input))}
           disclosure={{ ...disclosure, label: title }}
           status={
@@ -191,7 +191,7 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, defaultOp
         <>
           <TimelineRow
             {...line}
-            errorLabel={rowFailed ? t('conv.tool.statusFailed') : undefined}
+            errorLabel={rowFailed ? t('status.failed') : undefined}
             disclosure={disclosure}
             status={
               !rowFailed && stats ? (
@@ -299,7 +299,7 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
   const settledDone = tools.filter((tool) => tool.status === 'done' && !tool.isError && !(tool.callId && activeToolCallIds?.has(tool.callId))).length
   const allSettledDone = !hasActive && settledDone >= tools.length && tools.length > 0
   const effectiveMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
-  const lightLabel = hasActive ? t('conv.exec.runningOnlyCount', { running: runningCount }) : t('conv.tool.statusCompleted')
+  const lightLabel = hasActive ? t('conv.exec.runningOnlyCount', { running: runningCount }) : t('status.completed')
 
   return (
     <div ref={rootRef} className="trace-group trace-subtask-batch">
@@ -322,31 +322,6 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
     </div>
   )
 })
-
-interface TurnLiveProgress {
-  awaitingApproval: boolean
-  elapsedMs?: number
-}
-
-export function TurnLiveIndicator({ progress }: { progress: TurnLiveProgress }) {
-  const { t } = useWebLocale()
-  const { awaitingApproval, elapsedMs } = progress
-  const label = awaitingApproval ? t('conv.turn.awaitingApproval') : t('conv.turn.generatingShort')
-  return (
-    <span className={`msg-origin-tag msg-live-indicator${awaitingApproval ? ' msg-live-indicator-warn' : ''}`} data-msg-menu-surface="true">
-      {awaitingApproval ? <HelmxIcon name="clock" size={11} aria-hidden="true" /> : <span className="msg-live-dots" aria-hidden="true"><span /><span /><span /></span>}
-      <span className="msg-live-meta">
-        <span className="msg-live-label truncate" role="status" title={label}>{label}</span>
-        {elapsedMs !== undefined ? (
-          <>
-            <span className="msg-live-sep" aria-hidden="true">{' · '}</span>
-            <span className="msg-live-elapsed mono tabular-nums">{formatStopwatchMs(elapsedMs)}</span>
-          </>
-        ) : null}
-      </span>
-    </span>
-  )
-}
 
 export const StepGroup = memo(function StepGroup({
   steps,
@@ -486,7 +461,7 @@ export function ThinkingRow({
   const { t } = useWebLocale()
   const { open, toggle, override } = useDisclosureOverride({ defaultOpen: active || defaultOpen, shortcutToggle })
   useOpenDetailRegistration(override === true, registerOpenDetail)
-  const label = active ? t('conv.thinking.activeLabel') : t('conv.thinking.label')
+  const label = active ? t('status.thinking') : t('conv.thinking.label')
   const toggleLabel = t(open ? 'conv.thinking.collapseThinking' : 'conv.thinking.expandThinking')
 
   return (

@@ -13,7 +13,8 @@ import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
 import { useTouchContextMenu } from './use-touch-context-menu.js'
 import { MarkdownView } from './MarkdownView.js'
-import { StepGroup, SubtaskBatchGroup, TraceRow, TurnLiveIndicator } from './TimelineRows.js'
+import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
+import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
@@ -141,7 +142,7 @@ function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: read
               {hasDiffStats ? (
                 <span className="turn-touched-file-stats mono tabular-nums"><DiffCounts added={file.addedLines} removed={file.removedLines} /></span>
               ) : file.kind === 'write' && file.lineCount !== undefined ? (
-                <span className="turn-touched-file-stats mono tabular-nums">{t('conv.stats.linesCount', { count: file.lineCount })}</span>
+                <span className="turn-touched-file-stats mono tabular-nums">{t('common.linesCount', { count: file.lineCount })}</span>
               ) : null}
             </button>
           )
@@ -292,12 +293,8 @@ function AssistantTurnContent({
   const modelFull = turn.model ? assistantModelFullLabel(turn.model, t) : ''
   const modelShort = turn.model ? assistantModelShortLabel(turn.model) : ''
   const showModelTag = !isGenerating && modelShort !== '' && modelTagVisible
-  const liveProgress = useMemo(() => {
-    if (liveTrackActive && isBlocked) return { awaitingApproval: true, elapsedMs: liveTiming?.waitingMs }
-    if (turn.live) return { awaitingApproval: false, elapsedMs: liveTiming?.currentRunMs }
-    return undefined
-  }, [liveTrackActive, isBlocked, turn.live, liveTiming?.waitingMs, liveTiming?.currentRunMs])
-  const hasLiveProgress = liveProgress !== undefined
+  const liveStatus = liveTrackActive && isBlocked ? 'awaitingApproval' : turn.live ? 'generating' : undefined
+  const hasLiveProgress = liveStatus !== undefined
   const liveGroup = useMemo(() => hasLiveProgress
     ? renderBlocks.findLast((block) => block.kind === 'step-group' && block.segment.active)
       ?? renderBlocks.findLast((block) => block.kind === 'step-group')
@@ -306,7 +303,7 @@ function AssistantTurnContent({
   const historyMenuActive = showHoverBar && !isLatestTurn
 
   const metaPopoverItems: Array<{ key: string; value: string }> = []
-  if (modelShort !== '') metaPopoverItems.push({ key: t('conv.turn.metaModel'), value: modelFull })
+  if (modelShort !== '') metaPopoverItems.push({ key: t('common.model'), value: modelFull })
   if (fullTimestamp) metaPopoverItems.push({ key: t('conv.turn.metaCompletedAt'), value: fullTimestamp })
   if (durationText) metaPopoverItems.push({ key: t('conv.turn.metaDuration'), value: durationText })
   if (showBreakdown && hasModelMs) metaPopoverItems.push({ key: t('conv.turn.metaModelTime'), value: formatDurationMs(turn.modelDurationMs) })
@@ -427,7 +424,7 @@ function AssistantTurnContent({
             ) : null}
           </div>
         ) : null}
-        {liveProgress ? <TurnLiveIndicator progress={liveProgress} /> : null}
+        {liveStatus ? <TurnLiveIndicator status={liveStatus} elapsedMs={liveStatus === 'awaitingApproval' ? liveTiming?.waitingMs : liveTiming?.currentRunMs} /> : null}
       </div>
     </TurnTouchedFilesContext.Provider>
   )

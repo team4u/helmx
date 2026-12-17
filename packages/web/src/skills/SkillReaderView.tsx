@@ -96,7 +96,7 @@ function SkillFilePicker({ skillId, files, activePath, activeFile, inline = fals
         onEscapeKeyDown={(e) => e.stopPropagation()}
       >
         <div className="skill-file-picker-search shrink-0">
-          <SearchBox size="sm" surface="subtle" clearOnEscape={false} inputRef={searchInputRef} value={query} onChange={setQuery} onCleared={() => searchInputRef.current?.focus({ preventScroll: true })} placeholder={t('skills.reader.searchFilesPlaceholder')} ariaLabel={t('skills.reader.searchFilesLabel')} clearLabel={t('skills.center.clearSearch')} inputRole="combobox" ariaAutocomplete="list" ariaControls={listId} ariaExpanded={open} ariaActiveDescendant={nav.activeIndex >= 0 ? `${listId}-opt-${nav.activeIndex}` : undefined} />
+          <SearchBox size="sm" surface="subtle" clearOnEscape={false} inputRef={searchInputRef} value={query} onChange={setQuery} onCleared={() => searchInputRef.current?.focus({ preventScroll: true })} placeholder={t('skills.reader.searchFilesPlaceholder')} ariaLabel={t('skills.reader.searchFilesLabel')} clearLabel={t('common.clearSearch')} inputRole="combobox" ariaAutocomplete="list" ariaControls={listId} ariaExpanded={open} ariaActiveDescendant={nav.activeIndex >= 0 ? `${listId}-opt-${nav.activeIndex}` : undefined} />
         </div>
         <PopoverHeader divider title={t('skills.reader.filesHeader')} trailing={<span className="skill-file-picker-count text-xs tabular-nums">{trimmedQuery !== '' ? `${grouped.flatItems.length}/${files.length}` : String(files.length)}</span>} />
         <div id={listId} role="listbox" aria-label={t('skills.drawer.chooseFile')} className="skill-file-picker-list flex-col gap-1">
@@ -180,16 +180,16 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, r
           <>
             {loading && <LoadingState className="skill-reader-loading" label={t('common.loading')} />}
             <Badge tone="neutral" className="tabular-nums skill-reader-index" title={t('skills.drawer.fileIndexTitle', { index: activeIndex + 1, total: files.length })}>{`${activeIndex + 1}/${files.length}`}</Badge>
-            <span className="skill-reader-lines text-xs tabular-nums" title={t('skills.drawer.linesTitle', { file: activeDisplayPath })}>{lineCount > 0 ? t('skills.drawer.linesCount', { count: lineCount }) : '--'}</span>
+            <span className="skill-reader-lines text-xs tabular-nums" title={t('skills.drawer.linesTitle', { file: activeDisplayPath })}>{lineCount > 0 ? t('common.linesCount', { count: lineCount }) : '--'}</span>
           </>
         }
         actions={
           <>
             {isMarkdown && (
               <CenterTabSwitch className="skill-reader-mode" iconSize={12} ariaLabel={t('skills.drawer.readingMode')} value={viewMode} onChange={(next) => setViewMode(next === 'source' ? 'source' : 'rich')}
-                items={[{ value: 'rich', icon: 'eye', label: t('skills.drawer.richMode'), title: t('skills.drawer.richTitle') }, { value: 'source', icon: 'code', label: t('skills.drawer.sourceMode'), title: t('skills.drawer.sourceTitle') }]} />
+                items={[{ value: 'rich', icon: 'eye', label: t('common.richText'), title: t('skills.drawer.richTitle') }, { value: 'source', icon: 'code', label: t('common.sourceCode'), title: t('skills.drawer.sourceTitle') }]} />
             )}
-            <CopyButton text={content} label={t('skills.drawer.copy')} responsiveLabel className="btn btn-ghost btn-sm skill-reader-copy" />
+            <CopyButton text={content} label={t('common.copy')} responsiveLabel className="btn btn-ghost btn-sm skill-reader-copy" />
           </>
         }
       />

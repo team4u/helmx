@@ -3,7 +3,7 @@ import type { ConversationActivityLineProps } from '@helmx/plugin-client'
 import { HelmxIcon, resolveLocalizedText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useConversationSummary, useHelmxSelector, useLoadError } from '../lib/store-context.js'
-import { TurnLiveIndicator } from './TimelineRows.js'
+import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { useConversationPaneTimeline } from './conversation-pane/pane-hooks.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import { selectConversationActivity, toolLinePresentation, type ConversationActivity } from './tool-execution-model.js'
@@ -44,17 +44,18 @@ export function ConversationActivityLineView({ activity, className, diagnostic }
     title = line.title
     label = <>
       <span className={line.error ? 'helmx-timeline-row-icon conv-activity-error' : 'helmx-timeline-row-icon'} aria-hidden="true"><HelmxIcon name={line.icon} size={12} className={line.spinning ? 'spin-slow' : undefined} /></span>
-      {line.error ? <span className="helmx-sr-only">{t('conv.tool.statusFailed')}</span> : null}
+      {line.error ? <span className="helmx-sr-only">{t('status.failed')}</span> : null}
       <span className="conv-activity-label helmx-timeline-row-title">{title}</span>
     </>
     text = line.summary
   } else if (activity.kind === 'thinking') {
-    title = t('conv.thinking.activeLabel')
+    title = t('status.thinking')
     label = <><span className="helmx-timeline-row-icon" aria-hidden="true"><HelmxIcon name="loader" size={12} className="spin-slow" /></span><span className="conv-activity-label helmx-timeline-row-title">{title}</span></>
     text = trailingLine(activity.text)
   } else {
-    label = <TurnLiveIndicator progress={{ awaitingApproval: activity.kind === 'blocked' }} />
-    title = t(activity.kind === 'blocked' ? 'conv.turn.awaitingApproval' : 'conv.turn.generatingShort')
+    const status = activity.kind === 'blocked' ? 'awaitingApproval' : 'generating'
+    label = <TurnLiveIndicator status={status} />
+    title = t(`status.${status}`)
     text = trailingLine(activity.text)
   }
   return (

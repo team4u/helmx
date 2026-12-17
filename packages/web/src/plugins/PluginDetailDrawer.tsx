@@ -74,7 +74,7 @@ export function PluginDetailDrawer({
       }}
       titleExtra={
         <>
-          {versionLabel && <Badge tone="neutral" mono title={t('plugins.card.versionTitle', { version: versionLabel })}>{versionLabel}</Badge>}
+          {versionLabel && <Badge tone="neutral" mono title={t('common.version', { version: versionLabel })}>{versionLabel}</Badge>}
           {plugin?.dependencies && plugin.dependencies.length > 0 && (
             <Badge tone="neutral" icon="network" title={t('plugins.drawer.dependenciesTitle', { deps: plugin.dependencies.join(t('plugins.desc.listSeparator')) })}>
               {t('plugins.drawer.dependenciesCount', { count: plugin.dependencies.length })}
@@ -115,8 +115,8 @@ export function PluginDetailDrawer({
               <Stack direction="horizontal" gap="sm" align="center" className="plugin-drawer-status-wrap">
                 <span className="text-subtle">{t('plugins.drawer.currentStatus')}</span>
                 {isPluginFailed(plugin) ? <Badge tone="err" icon="alert-circle" title={t('plugins.drawer.errorBadgeTitle')}>{t('plugins.status.error')}</Badge>
-                  : isPluginSummaryActive(plugin) ? <Badge tone="ok" icon="check">{t('common.enabled')}</Badge>
-                  : <Badge tone="neutral">{t('common.disabled')}</Badge>}
+                  : isPluginSummaryActive(plugin) ? <Badge tone="ok" icon="check">{t('status.enabled')}</Badge>
+                  : <Badge tone="neutral">{t('status.disabled')}</Badge>}
                 {/* Model-provider plugins keep their status / quota surfaces in the Models provider drawer; link there instead of duplicating them. */}
                 {providerLinks.map((provider) => (
                   <Button key={provider.id} variant="inline" size="xs" icon="arrow-up-right" className="plugin-drawer-provider-link"
@@ -130,7 +130,7 @@ export function PluginDetailDrawer({
                 {primaryScreen && actions && (
                   <>
                     <Button size="sm" icon="play" title={pluginScreens.length > 1 ? t('plugins.drawer.openMainViewMultiTitle', { screenId: primaryScreen.screenId, count: pluginScreens.length }) : t('plugins.drawer.openMainViewTitle')}
-                      onClick={() => actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId })}>{t('plugins.openView')}</Button>
+                      onClick={() => actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId })}>{t('common.openView')}</Button>
                     <Button size="sm" icon="columns" className="split-toggle-btn plugin-drawer-split-btn" title={t('plugins.drawer.openSplitTitle')}
                       onClick={() => actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId }, { split: true })}>{t('plugins.drawer.openSplit')}</Button>
                   </>

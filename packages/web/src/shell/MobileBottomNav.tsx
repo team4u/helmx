@@ -222,7 +222,7 @@ export function MobileBottomNav({
 
       <DropdownMenu open={menu === 'settings'} onOpenChange={(open) => { if (open) pendingAction.current = null; setMenu(open ? 'settings' : null) }}>
         <DropdownMenuTrigger asChild>
-          <button type="button" ref={settingsRef} className={`mobile-bottom-nav-btn${activeTab === 'settings' || menu === 'settings' || menu === 'preferences' ? ' active' : ''}`} aria-label={t('shell.mobileNav.settingsAria')} title={t('shell.mobileNav.settings')} data-testid="mobile-nav-settings">
+          <button type="button" ref={settingsRef} className={`mobile-bottom-nav-btn${activeTab === 'settings' || menu === 'settings' || menu === 'preferences' ? ' active' : ''}`} aria-label={t('shell.mobileNav.settingsAria')} title={t('common.settings')} data-testid="mobile-nav-settings">
             <span className="mobile-bottom-nav-icon"><HelmxIcon name="settings" size={20} /></span>
           </button>
         </DropdownMenuTrigger>

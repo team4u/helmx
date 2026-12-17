@@ -123,7 +123,7 @@ function RightStageTabBar({
   )
 
   const labels = useMemo<TabStripLabels>(() => ({
-    pin: t('shell.tabs.pin'), close: t('shell.tabs.close'), closeOthers: t('shell.tabs.closeOthers'),
+    pin: t('shell.tabs.pin'), close: t('common.close'), closeOthers: t('shell.tabs.closeOthers'),
     closeToRight: t('shell.tabs.closeToRight'), closeAll: t('shell.tabs.closeAll'), allTabs: t('shell.tabs.allTabs'),
     tabActions: t('shell.tabs.tabActions'),
     openTabsCount: (count: number) => (count === 1 ? t('shell.tabs.openTabsOne') : t('shell.tabs.openTabsCount', { count })),
@@ -443,7 +443,7 @@ export function RightStageShell({
     const sections: TabSwitcherSection[] = []
     if (workbenchScopeConvId !== undefined && unopenedWorkbenchTabsForNav.length > 0) {
       sections.push({
-        label: t('conv.rightStage.workbenchLabel'),
+        label: t('common.workbench'),
         items: unopenedWorkbenchTabsForNav.map((p) => ({
           key: p.id, label: p.label, icon: resolveRightWorkbenchPanelIcon(p.id, groupedUi),
           trailing: p.count > 0 ? <Badge tone={p.tone}>{p.count}</Badge> : undefined,
@@ -458,7 +458,7 @@ export function RightStageShell({
     if (unopenedViews.length > 0) {
       const targetByKey = new Map(unopenedViews.map((e) => [e.screenKey, e.target] as const))
       sections.push({
-        label: t('shell.split.viewsSection'),
+        label: t('common.views'),
         items: unopenedViews.map((e) => ({ key: `view:${e.screenKey}`, label: e.label, icon: e.icon as HelmxIconName })),
         onSelect: (key) => {
           const target = targetByKey.get(key.startsWith('view:') ? key.slice('view:'.length) : key)
@@ -631,8 +631,8 @@ export function RightStageShell({
         </>
       )}
       labels={{
-        title: t('conv.rightStage.tabStripAria'), close: t('shell.tabs.close'),
-        moreActions: t('shell.tabs.tabActions'), closeTab: t('shell.tabs.close'),
+        title: t('conv.rightStage.tabStripAria'), close: t('common.close'),
+        moreActions: t('shell.tabs.tabActions'), closeTab: t('common.close'),
         pin: t('shell.tabs.pin'), closeGroup: t('shell.tabs.closeGroup'),
         searchPlaceholder: t('shell.tabs.searchPlaceholder'), emptyText: t('shell.tabs.emptyTabs'),
         noResultsText: t('shell.tabs.noMatchingTabs'),

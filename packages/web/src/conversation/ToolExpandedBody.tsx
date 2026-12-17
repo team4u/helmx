@@ -47,7 +47,7 @@ const ASK_OUTCOME_META: Record<AskUserToolOutcome, { tone: BadgeTone; labelKey: 
   answered: { tone: 'ok', labelKey: 'conv.ask.outcomeAnswered' },
   cancelled: { tone: 'neutral', labelKey: 'conv.ask.outcomeCancelled' },
   superseded: { tone: 'neutral', labelKey: 'conv.ask.outcomeSuperseded' },
-  error: { tone: 'err', labelKey: 'conv.ask.outcomeError' },
+  error: { tone: 'err', labelKey: 'status.failed' },
 }
 
 function FoldToggleButton({ expanded, label, className, onToggle }: { expanded: boolean; label: string; className?: string; onToggle: () => void }) {
@@ -413,16 +413,16 @@ function BashToolBody({ tool, resultFetch, bounded }: ToolBodyProps): ReactNode 
         </div>
       ) : null}
       {!slice ? (
-        tool.status === 'running' ? <span className="trace-tool-note">{t('conv.bash.executing')}</span>
-          : (tool.status === 'done' && !tool.isError) || (data.exitCode !== undefined && data.exitCode !== null) ? <span className="trace-tool-note">{t('conv.bash.noOutput')}</span> : null
+        tool.status === 'running' ? <span className="trace-tool-note">{t('conv.tool.executing')}</span>
+          : (tool.status === 'done' && !tool.isError) || (data.exitCode !== undefined && data.exitCode !== null) ? <span className="trace-tool-note">{t('conv.tool.noOutput')}</span> : null
       ) : (
         <>
           <div className="trace-code-head">
             <div className="trace-section-label">
-              {t(tool.status === 'running' ? 'conv.bash.outputExecuting' : 'conv.bash.output')}
+              {t(tool.status === 'running' ? 'conv.bash.outputExecuting' : 'conv.tool.output')}
               {slice.hiddenLines > 0 && !expanded ? <span className="trace-tool-note">{` · ${t('conv.bash.lastOfLines', { shown: slice.totalLines - slice.hiddenLines, total: slice.totalLines })}`}</span> : null}
             </div>
-            {tool.status !== 'running' ? <ResultCopyGate text={data.output!} label={t('conv.bash.copyOutput')} tool={tool} resultFetch={resultFetch} /> : null}
+            {tool.status !== 'running' ? <ResultCopyGate text={data.output!} label={t('conv.tool.copyOutput')} tool={tool} resultFetch={resultFetch} /> : null}
           </div>
           <pre
             ref={outputRef}
@@ -458,13 +458,13 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
       {slice ? (
         <>
           <div className="trace-code-head">
-            <span className="trace-section-label">{t('conv.generic.output')}</span>
-            <ResultCopyGate text={tool.resultText!} label={t('conv.generic.copyOutput')} tool={tool} resultFetch={resultFetch} />
+            <span className="trace-section-label">{t('conv.tool.output')}</span>
+            <ResultCopyGate text={tool.resultText!} label={t('conv.tool.copyOutput')} tool={tool} resultFetch={resultFetch} />
           </div>
           <pre tabIndex={0} className={failed ? 'code-block-pre trace-error-pre' : 'code-block-pre'}>{expanded ? tool.resultText : slice.visible}</pre>
           <OutputFoldOrTruncFooter tool={tool} resultFetch={resultFetch} slice={slice} expanded={expanded} hiddenDirection="below" onToggle={() => setExpanded((v) => !v)} />
         </>
-      ) : <span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.generic.executing' : 'conv.generic.noOutput')}</span>}
+      ) : <span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.tool.executing' : 'conv.tool.noOutput')}</span>}
       <RawToolData tool={tool} resultFetch={resultFetch} />
     </>
   )

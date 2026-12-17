@@ -20,7 +20,7 @@ export function ResourceEditorDialogs<TDraft>({
         open={editor.showDeleteConfirm}
         onOpenChange={(next) => { if (!next) editor.cancelDelete() }}
         title={deleteTitle} description={deleteDescription}
-        confirmText={editor.deleting ? t('ui.editor.deleting') : t('ui.editor.deleteConfirm.confirm')}
+        confirmText={editor.deleting ? t('ui.editor.deleting') : t('common.confirmDeletion')}
         cancelText={t('common.cancel')} danger pending={editor.deleting} inline={inline}
         onConfirm={() => void editor.confirmDelete()}
       />

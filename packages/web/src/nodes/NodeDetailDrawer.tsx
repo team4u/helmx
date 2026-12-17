@@ -151,8 +151,8 @@ export function NodeDetailDrawer({
       open={open} inline={inline} onClose={() => { if (!busy.del) onClose() }} title={displayName} titleClassName="break-word"
       titleExtra={
         <>
-          {!isNew && <Badge tone={isOnline ? 'ok' : 'neutral'} icon={isOnline ? 'check' : 'circle'}>{t(isOnline ? 'common.online' : 'common.offline')}</Badge>}
-          {isLocal && <Badge tone="neutral">{t('nodes.local')}</Badge>}
+          {!isNew && <Badge tone={isOnline ? 'ok' : 'neutral'} icon={isOnline ? 'check' : 'circle'}>{t(isOnline ? 'status.online' : 'status.offline')}</Badge>}
+          {isLocal && <Badge tone="neutral">{t('common.localMachine')}</Badge>}
           {versionTag && <Badge tone="neutral" mono>{versionTag}</Badge>}
         </>
       }
@@ -217,7 +217,7 @@ export function NodeDetailDrawer({
                 <KvGrid items={toKv([
                   [t('nodes.drawer.os'), node.os || node.platform || '--'], [t('nodes.drawer.arch'), node.arch || '--'],
                   [t('nodes.drawer.version'), node.version || '--'], [t('nodes.drawer.hostname'), node.hostname || '--'],
-                  [t('nodes.drawer.cwd'), node.cwd || '--'], [t('nodes.drawer.channel'), node.hubUrl || (isLocal ? t('nodes.drawer.localIpc') : '--')],
+                  [t('common.workingDirectory'), node.cwd || '--'], [t('nodes.drawer.channel'), node.hubUrl || (isLocal ? t('nodes.drawer.localIpc') : '--')],
                   [t('nodes.drawer.uptime'), formatUptime(health?.uptimeSec ?? node.uptimeSec)],
                 ])} />
               </Card>
@@ -271,7 +271,7 @@ export function NodeDetailDrawer({
                       ))}
                       {resolvedEndpoints.more.length > 0 && (
                         <Button variant="secondary" size="sm" icon={view.showMoreEndpoints ? 'chevron-up' : 'chevron-down'} aria-expanded={view.showMoreEndpoints} onClick={() => setView((p) => ({ ...p, showMoreEndpoints: !p.showMoreEndpoints }))}>
-                          {view.showMoreEndpoints ? t('nodes.drawer.lessEndpoints') : t('nodes.drawer.moreEndpoints', { count: resolvedEndpoints.more.length })}
+                          {view.showMoreEndpoints ? t('common.collapse') : t('nodes.drawer.moreEndpoints', { count: resolvedEndpoints.more.length })}
                         </Button>
                       )}
                       <ToggleChip size="sm" icon="edit" selected={view.customMode} onClick={() => setView((p) => ({ ...p, customMode: !p.customMode, ...(!p.customMode && !p.customHubUrl ? { customHubUrl: activeEndpointUrl } : {}) }))}>
@@ -302,7 +302,7 @@ export function NodeDetailDrawer({
           {!isNew && (
             <Card variant="subtle" title={<SectionTitle icon="wrench" label={t('nodes.drawer.toolsSection')} />}>
               <Stack direction="vertical" gap="xs">
-                {tools.length > 8 && <SearchBox size="sm" surface="subtle" value={toolQuery} onChange={setToolQuery} placeholder={t('nodes.drawer.searchToolsPlaceholder')} ariaLabel={t('nodes.drawer.searchToolsPlaceholder')} clearLabel={t('profiles.center.clearSearch')} />}
+                {tools.length > 8 && <SearchBox size="sm" surface="subtle" value={toolQuery} onChange={setToolQuery} placeholder={t('nodes.drawer.searchToolsPlaceholder')} ariaLabel={t('nodes.drawer.searchToolsPlaceholder')} clearLabel={t('common.clearSearch')} />}
                 <Stack direction="horizontal" gap="xs" align="center" wrap>
                   {filteredTools.length > 0
                     ? filteredTools.map((tool) => <Badge key={tool} tone="neutral" mono icon="terminal" title={t('nodes.drawer.toolTitle', { tool })}>{tool}</Badge>)

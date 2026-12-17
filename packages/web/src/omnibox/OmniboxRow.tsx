@@ -134,7 +134,7 @@ export function OmniboxRow({
           <form className="omnibox-rename-form" onSubmit={(e) => { void submitRename(e) }} onClick={(e) => e.stopPropagation()}>
             <Input
               ref={renameInputRef} size="sm" className="omnibox-rename-input"
-              aria-label={t('modals.omnibox.action.rename')} placeholder={t('modals.omnibox.action.renamePlaceholder')}
+              aria-label={t('common.rename')} placeholder={t('modals.omnibox.action.renamePlaceholder')}
               value={renameDraft} disabled={renameSubmitting}
               onChange={(e) => setRenameDraft(e.target.value)} onKeyDown={handleRenameKeyDown}
             />
@@ -183,7 +183,7 @@ export function OmniboxRow({
             icon="x" size="xs" variant="ghost" className="omnibox-close-tab-btn"
             data-omnibox-close-tab={item.workspaceTabKey}
             label={t('modals.omnibox.closeTabAria', { label: item.title })}
-            title={`${t('shell.tabs.close')} (${formatShortcutDisplay('Alt+W')})`}
+            title={`${t('common.close')} (${formatShortcutDisplay('Alt+W')})`}
             onClick={(e) => { e.stopPropagation(); if (item.workspaceTabKey !== undefined) onCloseTab?.(item.workspaceTabKey) }}
           />
         )}
@@ -205,9 +205,9 @@ export function OmniboxRow({
                 {canCopyPath && <DropdownMenuItem icon="copy" onSelect={() => onCopyText?.(fileCopyPath)}>{t('modals.omnibox.action.copyPath')}</DropdownMenuItem>}
                 {(canRename || canArchive || canCloseTab) && <DropdownMenuSeparator className="popover-separator" />}
                 {dismissAction !== null && <DropdownMenuItem icon="check" shortcut={formatShortcutDisplay('Alt+M')} onSelect={() => onDismissIndicator?.(item)}>{t(dismissAction.labelKey)}</DropdownMenuItem>}
-                {canRename && <DropdownMenuItem icon="edit" shortcut={formatShortcutDisplay('Alt+R')} onSelect={() => onStartRename?.(item)}>{t('modals.omnibox.action.rename')}</DropdownMenuItem>}
+                {canRename && <DropdownMenuItem icon="edit" shortcut={formatShortcutDisplay('Alt+R')} onSelect={() => onStartRename?.(item)}>{t('common.rename')}</DropdownMenuItem>}
                 {canArchive && <DropdownMenuItem icon={archived ? 'rotate-ccw' : 'archive'} onSelect={() => onToggleArchive?.(item)}>{t(archived ? 'modals.omnibox.action.restore' : 'modals.omnibox.action.archive')}</DropdownMenuItem>}
-                {canCloseTab && <DropdownMenuItem icon="x" shortcut={formatShortcutDisplay('Alt+W')} onSelect={() => onCloseTab?.(item.workspaceTabKey!)}>{t('shell.tabs.close')}</DropdownMenuItem>}
+                {canCloseTab && <DropdownMenuItem icon="x" shortcut={formatShortcutDisplay('Alt+W')} onSelect={() => onCloseTab?.(item.workspaceTabKey!)}>{t('common.close')}</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenuPortal>
           </DropdownMenu>

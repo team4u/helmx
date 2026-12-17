@@ -1,5 +1,5 @@
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import { createLocaleTranslatorCache, createMessageTranslator, type MessageTranslator } from './messages.js'
+import { createLocaleTranslatorCache, createMessageTranslator, type MessageEntry, type MessageTranslator } from './messages.js'
 import { commonMessages } from './resources/common.js'
 import { composerMessages } from './resources/composer.js'
 import { conversationMessages } from './resources/conversation.js'
@@ -10,23 +10,28 @@ import { pluginsMessages } from './resources/plugins.js'
 import { profilesMessages } from './resources/profiles.js'
 import { shellMessages } from './resources/shell.js'
 import { skillsMessages } from './resources/skills.js'
+import { statusMessages } from './resources/status.js'
 import { uiMessages } from './resources/ui.js'
 
-export const webMessages = {
-  ...commonMessages,
-  ...conversationMessages,
-  ...composerMessages,
-  ...shellMessages,
-  ...uiMessages,
-  ...modelsMessages,
-  ...nodesMessages,
-  ...pluginsMessages,
-  ...profilesMessages,
-  ...skillsMessages,
-  ...modalsMessages,
+export const webMessageDomains = {
+  common: commonMessages,
+  status: statusMessages,
+  conversation: conversationMessages,
+  composer: composerMessages,
+  shell: shellMessages,
+  ui: uiMessages,
+  models: modelsMessages,
+  nodes: nodesMessages,
+  plugins: pluginsMessages,
+  profiles: profilesMessages,
+  skills: skillsMessages,
+  modals: modalsMessages,
 }
 
-export type WebMessageKey = keyof typeof webMessages
+type WebMessageDomains = typeof webMessageDomains
+export type WebMessageKey = { [Domain in keyof WebMessageDomains]: keyof WebMessageDomains[Domain] }[keyof WebMessageDomains]
+export const webMessages = Object.assign({}, ...Object.values(webMessageDomains)) as Readonly<Record<WebMessageKey, MessageEntry>>
+
 export type WebMessageTranslator = MessageTranslator<typeof webMessages>
 
 const translators = createLocaleTranslatorCache((locale) => createMessageTranslator(locale, webMessages))

@@ -31,13 +31,13 @@ export function buildSkillNodeOptions(nodes: ReadonlyArray<NodeInfo>, selectedNo
   const options: Array<SelectOption<string>> = [
     { value: HUB_SKILL_NODE_ID, label: t('skills.scope.hub'), icon: 'monitor', meta: t('skills.scope.hubMeta') },
     ...nodes.filter((n) => n.id !== HUB_SKILL_NODE_ID && n.online).map((n) => ({
-      value: n.id, label: n.id, icon: 'network' as const, meta: formatOnlineNodeMeta(n, t('common.online')),
+      value: n.id, label: n.id, icon: 'network' as const, meta: formatOnlineNodeMeta(n, t('status.online')),
     })),
   ]
   if (selectedNodeId && selectedNodeId !== HUB_SKILL_NODE_ID && !options.some((o) => o.value === selectedNodeId)) {
     const matched = nodes.find((n) => n.id === selectedNodeId)
     options.push(matched
-      ? { value: matched.id, label: matched.id, icon: 'network', meta: formatOnlineNodeMeta(matched, t('common.offline')) }
+      ? { value: matched.id, label: matched.id, icon: 'network', meta: formatOnlineNodeMeta(matched, t('status.offline')) }
       : { value: selectedNodeId, label: selectedNodeId, icon: 'alert-circle', meta: t('skills.scope.nodeUnavailableMeta') })
   }
   return options

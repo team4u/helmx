@@ -180,7 +180,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const effectiveSpillExpanded = filter === 'spill' || searchQuery.trim() !== '' || spillExpanded
   const hasSearchNoMatch = artifacts.length > 0 && organized.deliverables.length === 0 && organized.spills.length === 0 && (searchQuery.trim() !== '' || filter !== 'all')
 
-  const deliverablesAria = t('conv.workbench.registeredSectionAria')
+  const deliverablesAria = t('conv.workbench.deliverablesTitle')
   const relatedTitle = parentArtifacts.length > 0 && subtaskGroups.length === 0 && parentConversationId !== undefined ? t('conv.workbench.parentArtifactsTitle', { id: parentConversationId }) : t('conv.workbench.subtaskArtifactsTitle')
   const relatedGroups = [
     ...(parentArtifacts.length > 0 && parentConversationId !== undefined
@@ -195,9 +195,9 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
         <div className="workbench-artifacts-controls">
           <Tabs variant="pills" size="sm" value={filter} onValueChange={(next) => setFilter(next as WorkbenchArtifactFilter)}>
             <TabsList aria-label={t('conv.workbench.artifactsTab')}>
-              <TabsTrigger value="all"><span>{t('conv.workbench.filterAll')}</span><TabCount>{organized.counts.all}</TabCount></TabsTrigger>
-              {organized.counts.registered > 0 ? <TabsTrigger value="registered"><span>{t('conv.workbench.filterDeliverables')}</span><TabCount>{organized.counts.registered}</TabCount></TabsTrigger> : null}
-              {organized.counts.upload > 0 ? <TabsTrigger value="upload"><span>{t('conv.workbench.filterUploads')}</span><TabCount>{organized.counts.upload}</TabCount></TabsTrigger> : null}
+              <TabsTrigger value="all"><span>{t('common.all')}</span><TabCount>{organized.counts.all}</TabCount></TabsTrigger>
+              {organized.counts.registered > 0 ? <TabsTrigger value="registered"><span>{t('conv.workbench.deliverablesTitle')}</span><TabCount>{organized.counts.registered}</TabCount></TabsTrigger> : null}
+              {organized.counts.upload > 0 ? <TabsTrigger value="upload"><span>{t('conv.workbench.uploadsTitle')}</span><TabCount>{organized.counts.upload}</TabCount></TabsTrigger> : null}
               {organized.counts.spill > 0 ? <TabsTrigger value="spill"><span>{t('conv.workbench.filterSpills')}</span><TabCount>{organized.counts.spill}</TabCount></TabsTrigger> : null}
             </TabsList>
           </Tabs>

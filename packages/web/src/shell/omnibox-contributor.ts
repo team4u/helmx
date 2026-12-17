@@ -132,8 +132,8 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
     }),
     ...(reopenableWorkspaceTab != null && reopenLastClosedWorkspaceTab
       ? [omniboxCommandItem({
-          id: 'builtin:reopen-closed-tab', title: t('modals.palette.cmd.reopenClosedTab'), subtitle: reopenableWorkspaceTab.label, icon: 'rotate-ccw',
-          search: { primary: [t('modals.palette.cmd.reopenClosedTab'), 'Reopen closed tab', '重新打开关闭的标签页'], aliases: ['reopen', 'undo', 'closed', 'tab', 'restore', '标签页', '恢复', '关闭', '撤销'] },
+          id: 'builtin:reopen-closed-tab', title: t('shell.tabs.reopenClosed'), subtitle: reopenableWorkspaceTab.label, icon: 'rotate-ccw',
+          search: { primary: [t('shell.tabs.reopenClosed'), 'Reopen closed tab', '重新打开关闭的标签页'], aliases: ['reopen', 'undo', 'closed', 'tab', 'restore', '标签页', '恢复', '关闭', '撤销'] },
           intent: { type: 'run', run: () => reopenLastClosedWorkspaceTab() },
         })]
       : []),

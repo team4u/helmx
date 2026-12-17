@@ -127,7 +127,7 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
     <div className="model-defaults-panel flex-col gap-2" data-search-anchor="models:defaults">
       {isSearching && !(sec.override || sec.defaultModel || sec.compaction || sec.perModel) ? (
         <EmptyState compact icon="search" title={t('models.defaults.searchEmptyTitle')} hint={t('models.defaults.searchEmptyHint')}
-          action={onResetSearch ? <Button size="sm" icon="rotate-ccw" onClick={onResetSearch}>{t('models.resetFilters')}</Button> : undefined} />
+          action={onResetSearch ? <Button size="sm" icon="rotate-ccw" onClick={onResetSearch}>{t('common.resetFilters')}</Button> : undefined} />
       ) : (
         <Card variant="subtle" title={<SectionTitle icon="sliders" size={14} label={t('models.defaults.section')} />} subtitle={t('models.defaults.inheritanceHelp')}>
           <Stack direction="vertical" gap="md">
@@ -188,9 +188,9 @@ export function GlobalDefaultsPanel({ defaultModelInfo, onSaved, searchQuery = '
 
           <Stack direction="horizontal" gap="sm" align="center" className="model-defaults-form-actions">
             <Button variant="primary" icon="check" pending={saving} onClick={handleSave}>{t(saving ? 'models.saving' : 'models.defaults.save')}</Button>
-            <Button variant="ghost" onClick={() => { setDraft(toDraft(defaultModelInfo)); setSaveError(null) }} disabled={saving}>{t('models.defaults.reset')}</Button>
+            <Button variant="ghost" onClick={() => { setDraft(toDraft(defaultModelInfo)); setSaveError(null) }} disabled={saving}>{t('common.reset')}</Button>
           </Stack>
-          {saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(saveError, t)} onRetry={handleSave} retryLabel={t('models.retryAction')} retryDisabled={saving}>{saveError}</StatusCallout>}
+          {saveError && <StatusCallout tone="err" remediation={resolveModelErrorRemediation(saveError, t)} onRetry={handleSave} retryLabel={t('common.retry')} retryDisabled={saving}>{saveError}</StatusCallout>}
         </Card>
       )}
     </div>

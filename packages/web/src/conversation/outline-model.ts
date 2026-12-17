@@ -42,7 +42,7 @@ export type OutlineFilterMode = 'dialogue' | 'questions' | 'all'
 export interface FilterOutlineOptions { query?: string; mode?: OutlineFilterMode }
 
 const ASSISTANT_STATUS_KEY: Record<OutlineAssistantStatus, WebMessageKey> = {
-  generating: 'conv.outline.assistantGenerating',
+  generating: 'status.generating',
   failed: 'conv.turnFailed.label',
   'no-content': 'conv.outline.assistantNoContent',
 }
@@ -250,7 +250,7 @@ export function buildConversationOutline(
       lastHumanKey = undefined
       nodes.push({
         kind: 'divider', key: `outline:divider:${d.key}`, entryId: d.entryId, divider: d.divider,
-        label: t(d.divider === 'reset' ? 'conv.divider.reset' : d.pending === true ? 'conv.divider.compacting' : 'conv.divider.compacted'),
+        label: t(d.divider === 'reset' ? 'conv.context.resetDone' : d.pending === true ? 'conv.divider.compacting' : 'conv.divider.compacted'),
       })
     }
   }

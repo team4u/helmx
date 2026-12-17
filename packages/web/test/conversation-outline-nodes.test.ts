@@ -111,7 +111,7 @@ test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要
 
   // 无正文无卡片诚实状态摘要（live / settled / failed）
   const liveA = buildConversationOutline(buildTimelineItems([hEntry('1', '等等')], { working: true, live: { conversationId: 10, text: '', thinking: '思考中…', tools: [], updatedAt: 1 } }), undefined, enT).find((n) => n.kind === 'assistant') as OutlineAssistantNode
-  assert.deepEqual([liveA.status, liveA.label, liveA.live], ['generating', 'Generating…', true])
+  assert.deepEqual([liveA.status, liveA.label, liveA.live], ['generating', 'Generating', true])
 
   const failedAs = buildConversationOutline(
     buildTimelineItems([hEntry('1', '一'), tCall('2', 'c1', 'bash', { command: 'ls' }), tRes('3', 'c1', 'bash'), hEntry('4', '二'), tCall('5', 'c2', 'bash', { command: 'pwd' }), tRes('6', 'c2', 'bash')]),

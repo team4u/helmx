@@ -3,10 +3,10 @@ import type { OmniboxGroupKey, OmniboxScope } from './types.js'
 
 const GROUP_LABEL_KEYS: Record<OmniboxGroupKey, WebMessageKey> = {
   'top-hit': 'modals.omnibox.group.topHit',
-  'activity-needs': 'modals.omnibox.group.activityNeeds',
-  'activity-done': 'modals.omnibox.group.activityDone',
-  'activity-running': 'modals.omnibox.group.activityRunning',
-  'open-tabs': 'modals.omnibox.group.openTabs',
+  'activity-needs': 'status.needsAttention',
+  'activity-done': 'shell.activity.bucketDone',
+  'activity-running': 'shell.activity.bucketRunning',
+  'open-tabs': 'shell.tabs.openTabs',
   'closed-tabs': 'modals.omnibox.group.closedTabs',
   'surface-context': 'modals.omnibox.group.surfaceContext',
   context: 'modals.omnibox.group.context',
@@ -21,9 +21,9 @@ const GROUP_LABEL_KEYS: Record<OmniboxGroupKey, WebMessageKey> = {
 }
 
 const SCOPE_LABEL_KEYS: Record<OmniboxScope, WebMessageKey> = {
-  all: 'modals.omnibox.scope.all',
+  all: 'common.all',
   activity: 'modals.omnibox.scope.activity',
-  tabs: 'modals.omnibox.scope.tabs',
+  tabs: 'common.tabs',
   conversations: 'modals.omnibox.scope.conversations',
   pages: 'modals.omnibox.scope.pages',
   commands: 'modals.omnibox.scope.commands',

@@ -102,8 +102,8 @@ export function CoreCapabilityDetailDrawer({
                   title={<span className="mono break-word">{t('plugins.core.actionDetailTitle', { id: `${owner.id}.${selectedAction.id}` })}</span>}
                   actions={
                     <Stack direction="horizontal" gap="xs" align="center">
-                      <CopyButton text={`${owner.id}.${selectedAction.id}`} label={t('plugins.core.copyActionId')} />
-                      {onSelectAction && <Button variant="ghost" size="xs" onClick={() => onSelectAction(undefined)}>{t('plugins.core.closeActionDetail')}</Button>}
+                      <CopyButton text={`${owner.id}.${selectedAction.id}`} label={t('common.copy')} />
+                      {onSelectAction && <Button variant="ghost" size="xs" onClick={() => onSelectAction(undefined)}>{t('common.collapse')}</Button>}
                     </Stack>
                   }
                 >

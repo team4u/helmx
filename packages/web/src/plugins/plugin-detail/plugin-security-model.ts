@@ -104,7 +104,7 @@ export function evaluatePluginReadinessChecks(input: {
     })
   } else {
     const active = isPluginSummaryActive(plugin)
-    checks.push({ id: 'runtime-status', label: t('plugins.check.runtimeStatus'), tone: active ? 'ok' : 'warn', detail: t(active ? 'common.enabled' : 'plugins.check.runtimeDisabled') })
+    checks.push({ id: 'runtime-status', label: t('plugins.check.runtimeStatus'), tone: active ? 'ok' : 'warn', detail: t(active ? 'status.enabled' : 'plugins.check.runtimeDisabled') })
   }
 
   const deps = analyzePluginDependencies(plugin, allPlugins, locale)

@@ -16,7 +16,7 @@ export const hasConversationRowActions = (options: {
   (options.enableDelete === true && isConversationDeletable(options.conversation))
 
 export const conversationItemTitle = (conv: Pick<ConversationSummary, 'id' | 'title'>, t: WebMessageTranslator): string =>
-  conv.title || t('shell.conversationFallback', { id: conv.id })
+  conv.title || t('conv.labelWithId', { id: conv.id })
 
 export const conversationRemoteNodeId = (conv: Pick<ConversationSummary, 'nodeId'>): string | null =>
   conv.nodeId !== undefined && conv.nodeId !== 'local' ? conv.nodeId : null

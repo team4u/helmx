@@ -83,14 +83,14 @@
 .conv-activity-line .conv-activity-label, .conv-activity-line .conv-activity-text { min-width: 0; overflow-x: clip; text-overflow: ellipsis; }
 .conv-activity-line .conv-activity-label:has(+ .conv-activity-text) { flex-shrink: 0; max-width: 60%; }
 .conv-activity-line .conv-activity-error { color: var(--err); opacity: 1; }
-.msg-live-waiting { padding: 4px 0; color: var(--fg-muted); }
+.msg-live-waiting .msg-live-indicator { padding-block: 4px; }
 .msg-live-meta { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .msg-live-label, .msg-live-elapsed { font-size: 12px; color: var(--fg-muted); }
 .msg-live-sep { color: var(--fg-subtle); }
 .msg-live-indicator-warn .msg-live-label, .msg-live-indicator-warn .msg-live-elapsed { color: inherit; }
 .msg-live-indicator-warn .msg-live-sep { color: color-mix(in srgb, var(--warn) 70%, transparent); }
 .msg-live-dots { display: inline-flex; align-items: center; gap: 3px; height: 14px; }
-.msg-live-dots > span, .msg-live-dots > i { display: inline-block; width: 4px; height: 4px; border-radius: 999px; background: currentColor; animation: helmxDotPulse 1.2s ease-in-out infinite; }
+.msg-live-dots > span { display: inline-block; width: 4px; height: 4px; border-radius: 999px; background: currentColor; animation: helmxDotPulse 1.2s ease-in-out infinite; }
 .msg-live-dots > :nth-child(1) { animation-delay: 0s; }
 .msg-live-dots > :nth-child(2) { animation-delay: 0.16s; }
 .msg-live-dots > :nth-child(3) { animation-delay: 0.32s; }

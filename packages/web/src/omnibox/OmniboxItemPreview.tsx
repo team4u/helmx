@@ -135,7 +135,7 @@ export function OmniboxItemPreview({
               <span className="mono omnibox-preview-path" title={fileIntent.path}>{fileIntent.path}</span>
               {onCopyText && <IconButton icon="copy" size="xs" variant="ghost" label={t('modals.omnibox.action.copyPath')} title={t('modals.omnibox.action.copyPath')} onClick={() => onCopyText(fileIntent.path)} />}
             </div>
-            {effFile.status === 'loading' && <LoadingState label={t('modals.omnibox.previewLoading')} iconSize={13} />}
+            {effFile.status === 'loading' && <LoadingState label={t('common.loadingPreview')} iconSize={13} />}
             {effFile.status === 'error' && <EmptyState compact title={t('modals.omnibox.previewLoadFailed', { error: effFile.message })} />}
             {effFile.status === 'binary' && <EmptyState compact title={t('modals.omnibox.previewBinaryOrLarge', { size: formatPreviewByteSize(effFile.size) })} />}
             {effFile.status === 'ready' && (
@@ -175,7 +175,7 @@ export function OmniboxItemPreview({
                 {snippetSegments.map((seg, i) => seg.highlighted ? <mark key={i} className="palette-highlight">{seg.text}</mark> : <Fragment key={i}>{seg.text}</Fragment>)}
               </div>
             )}
-            {effConv.status === 'loading' && <LoadingState label={t('modals.omnibox.previewLoading')} iconSize={13} />}
+            {effConv.status === 'loading' && <LoadingState label={t('common.loadingPreview')} iconSize={13} />}
             {effConv.status === 'error' && <EmptyState compact title={t('modals.omnibox.previewLoadFailed', { error: effConv.message })} />}
             {effConv.status === 'ready' && effConv.turns.length > 0 && (
               <div className="omnibox-preview-turns">
@@ -229,9 +229,9 @@ export function OmniboxItemPreview({
           </Button>
         )}
         {item.secondaryAction && <Button type="button" variant="secondary" size="sm" onClick={() => onExecute(item, { secondary: true })}>{item.secondaryAction.label}</Button>}
-        {canRename && <Button type="button" variant="ghost" size="sm" onClick={() => onStartRename(item)}>{t('modals.omnibox.action.rename')}</Button>}
+        {canRename && <Button type="button" variant="ghost" size="sm" onClick={() => onStartRename(item)}>{t('common.rename')}</Button>}
         {canArchive && <Button type="button" variant="ghost" size="sm" onClick={() => onToggleArchive(item)}>{t(archived ? 'modals.omnibox.action.restore' : 'modals.omnibox.action.archive')}</Button>}
-        {canCloseTab && <Button type="button" variant="ghost" size="sm" onClick={() => onCloseTab(item.workspaceTabKey!)}>{t('shell.tabs.close')}</Button>}
+        {canCloseTab && <Button type="button" variant="ghost" size="sm" onClick={() => onCloseTab(item.workspaceTabKey!)}>{t('common.close')}</Button>}
       </div>
     </aside>
   )

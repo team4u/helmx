@@ -31,7 +31,7 @@ export function ComposerEnvFields({
 
   const dirCopy = useMemo(() => resolveDirectoryPickerCopy(locale), [locale])
   const browseTarget = useMemo(() => resolveBrowseNodeTarget(nodeId, hostPort?.getNodes !== undefined ? hostNodes : nodes, { hasListDirs: true }), [nodeId, hostPort, hostNodes, nodes])
-  const browseTitle = useMemo(() => resolveBrowseNodeTooltip(browseTarget, dirCopy, t('composer.env.browseCwdAria')), [browseTarget, dirCopy, t])
+  const browseTitle = useMemo(() => resolveBrowseNodeTooltip(browseTarget, dirCopy, t('common.browseWorkingDirectory')), [browseTarget, dirCopy, t])
   const nodeOptions = useMemo(() => buildNodeSelectOptions({ nodes, selectedNodeId: nodeId, t, unknownNodeLabel: (id) => t('composer.env.nodeUnknownOption', { nodeId: id }) }), [nodes, nodeId, t])
 
   return (
@@ -42,7 +42,7 @@ export function ComposerEnvFields({
       <span className="composer-env-item composer-env-cwd-wrap">
         <HelmxIcon name="folder" size={12} className="composer-env-cwd-icon" />
         <Input mono className="composer-env-cwd-input" aria-label={cwdAriaLabel} invalid={cwdInvalid} value={cwd} disabled={disabled} placeholder={cwdPlaceholder} onChange={(e) => onCwdChange(e.target.value)} onKeyDown={onCwdKeyDown} />
-        <IconButton size="sm" variant="secondary" icon="folder-open" className="composer-env-cwd-browse" label={t('composer.env.browseCwdAria')} title={browseTitle} disabled={disabled || !browseTarget.canBrowse} onClick={() => setPickerOpen(true)} />
+        <IconButton size="sm" variant="secondary" icon="folder-open" className="composer-env-cwd-browse" label={t('common.browseWorkingDirectory')} title={browseTitle} disabled={disabled || !browseTarget.canBrowse} onClick={() => setPickerOpen(true)} />
       </span>
       <DirectoryPickerModal open={pickerOpen} nodeId={nodeId} initialPath={cwd} locale={locale} listDirs={hostPort?.listNodeDirs ?? nodesApi.listDirs} onClose={() => setPickerOpen(false)} onSelect={(dir) => { setPickerOpen(false); onCwdChange(dir) }} />
     </>

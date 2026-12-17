@@ -122,7 +122,7 @@ export function matchProfileDrawerSections(query: string, t: WebMessageTranslato
   if (!needle) return { identity: true, guardrail: true, activity: true, system: true, starters: true, skills: true }
   const m = (fields: ReadonlyArray<string>) => matchesNormalizedQuery(needle, fields)
   return {
-    identity: m([t('profiles.drawer.field.id'), t('profiles.drawer.field.name'), t('profiles.drawer.field.defaultModel'), t('profiles.drawer.field.defaultNode'), t('profiles.drawer.field.cwd'), 'id', 'name', 'model', 'node', 'cwd', '模型', '节点', '目录']),
+    identity: m([t('profiles.drawer.field.id'), t('profiles.drawer.field.name'), t('profiles.drawer.field.defaultModel'), t('profiles.drawer.field.defaultNode'), t('common.workingDirectory'), 'id', 'name', 'model', 'node', 'cwd', '模型', '节点', '目录']),
     guardrail: m([t('profiles.drawer.field.restrictToCwd'), t('profiles.drawer.advancedTitle'), 'restrict', 'cwd', 'guardrail', '高级', '限定', '工作目录']),
     activity: m([t('profiles.drawer.activity.title'), 'activity', 'conversation', '运行', '会话']),
     system: m([t('profiles.drawer.system.title'), 'system', 'prompt', 'SYSTEM.md', '提示词', '指令']),

@@ -26,12 +26,12 @@ export function NodeCard({ node, selected = false, onSelect }: NodeCardProps): R
       title={<span title={displayName}>{displayName}</span>}
       badges={isLocal || version || autoUpgradeBadge ? (
         <>
-          {isLocal && <Badge tone="neutral" title={t('nodes.localTitle')}>{t('nodes.local')}</Badge>}
-          {version && <Badge tone="neutral" mono title={t('nodes.versionTitle', { version })}>{version}</Badge>}
+          {isLocal && <Badge tone="neutral" title={t('nodes.localTitle')}>{t('common.localMachine')}</Badge>}
+          {version && <Badge tone="neutral" mono title={t('common.version', { version })}>{version}</Badge>}
           {autoUpgradeBadge && <Badge tone={autoUpgradeBadge.tone} title={autoUpgradeBadge.title}>{autoUpgradeBadge.label}</Badge>}
         </>
       ) : undefined}
-      status={<StatusLight tone={isOnline ? 'done' : 'idle'} label={t(isOnline ? 'common.online' : 'common.offline')} />}
+      status={<StatusLight tone={isOnline ? 'done' : 'idle'} label={t(isOnline ? 'status.online' : 'status.offline')} />}
       subtitle={<span className="mono break-word" title={node.id}>{node.id}</span>}
       footer={hasRuntimeMeta ? (
         <>

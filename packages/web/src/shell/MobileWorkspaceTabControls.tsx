@@ -237,10 +237,10 @@ export function MobileWorkspaceTabControls({
 
   const switcherLabels = useMemo<TabSwitcherDialogLabels>(
     () => ({
-      title: t('shell.tabs.switcherTitle'),
-      close: t('shell.tabs.close'),
+      title: t('shell.tabs.openTabs'),
+      close: t('common.close'),
       moreActions: t('shell.tabs.tabActions'),
-      closeTab: t('shell.tabs.close'),
+      closeTab: t('common.close'),
       closeGroup: t('shell.tabs.closeGroup'),
       pin: t('shell.tabs.pin'),
       searchPlaceholder: t('shell.tabs.searchPlaceholder'),
@@ -296,7 +296,7 @@ export function MobileWorkspaceTabControls({
         <TabSwitcherDialog
           open={switcherOpen}
           onOpenChange={setSwitcherOpen}
-          title={t('shell.tabs.switcherTitle')}
+          title={t('shell.tabs.openTabs')}
           items={tabs}
           activeKey={activeKey}
           onActivate={actions.activateWorkspaceTab}

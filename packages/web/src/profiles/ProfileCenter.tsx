@@ -91,7 +91,7 @@ export function ProfileCenter({ isSplit = false, inlineDrawer = false }: Profile
         title={t(templateQuery ? 'profiles.templates.emptySearchTitle' : 'profiles.templates.emptyTitle')}
         hint={t(templateQuery ? 'profiles.templates.emptySearchHint' : 'profiles.templates.emptyHint')}
         action={templateQuery
-          ? <Button size="sm" icon="rotate-ccw" onClick={() => setTemplateQuery('')}>{t('profiles.center.resetFilters')}</Button>
+          ? <Button size="sm" icon="rotate-ccw" onClick={() => setTemplateQuery('')}>{t('common.resetFilters')}</Button>
           : <Button variant="primary" size="sm" icon="plus" disabled={templatesAtLimit(templates)} onClick={templateNav.openCreate}>{t('profiles.templates.newTemplate')}</Button>}
       />
     )
@@ -118,14 +118,14 @@ export function ProfileCenter({ isSplit = false, inlineDrawer = false }: Profile
       onSearchChange={isTemplatesTab ? setTemplateQuery : filters.setQuery}
       searchPlaceholder={t(isTemplatesTab ? 'profiles.templates.searchPlaceholder' : 'profiles.center.searchPlaceholder')}
       searchAriaLabel={t(isTemplatesTab ? 'profiles.templates.searchLabel' : 'profiles.center.searchLabel')}
-      clearSearchLabel={t('profiles.center.clearSearch')}
+      clearSearchLabel={t('common.clearSearch')}
       activeCategory={isTemplatesTab ? undefined : filters.activeTab}
       onCategoryChange={isTemplatesTab ? undefined : filters.setActiveTab}
       categories={isTemplatesTab ? undefined : filters.pills}
       customBody={templatesBody} items={filteredProfiles} getItemKey={(p) => p.id}
       renderItem={(p) => <ProfileCard profile={p} selected={nav.selectedId === p.id} defaultModelInfo={effectiveDefaultModelInfo} onSelect={() => nav.select(p.id)} />}
       emptyTitle={t('profiles.center.emptyTitle')} emptyHint={t('profiles.center.emptyHint')}
-      canResetFilters={filters.canReset} resetFiltersLabel={t('profiles.center.resetFilters')} onResetFilters={filters.reset}
+      canResetFilters={filters.canReset} resetFiltersLabel={t('common.resetFilters')} onResetFilters={filters.reset}
       overlays={
         <>
           <ProfileDetailDrawer

@@ -16,7 +16,7 @@ export interface NodeCenterProps { isSplit?: boolean; inlineDrawer?: boolean }
 
 const CATEGORY_TABS: ReadonlyArray<NodeCategoryTab> = ['all', 'local', 'remote', 'online', 'offline']
 const CATEGORY_LABEL_KEYS: Readonly<Record<NodeCategoryTab, WebMessageKey>> = {
-  all: 'common.all', local: 'nodes.local', remote: 'nodes.remote', online: 'common.online', offline: 'common.offline',
+  all: 'common.all', local: 'common.localMachine', remote: 'nodes.remote', online: 'status.online', offline: 'status.offline',
 }
 const parseNodeCategoryTab = createCategoryTabParser(CATEGORY_TABS)
 
@@ -41,7 +41,7 @@ export function NodeCenter({ isSplit = false, inlineDrawer = false }: NodeCenter
     <ResourceCenter
       dataView="node-center" className={isSplit ? 'node-center is-split' : 'node-center'} icon="cpu" title={t('nodes.title')}
       toolbarLabel={t('nodes.filterAria')} searchPlaceholder={t('nodes.searchPlaceholder')} searchAriaLabel={t('nodes.searchAria')}
-      clearSearchLabel={t('nodes.searchClear')} resetFiltersLabel={t('nodes.resetFilters')}
+      clearSearchLabel={t('common.clearSearch')} resetFiltersLabel={t('common.resetFilters')}
       emptyTitle={t('nodes.emptyTitle')} emptyHint={t('nodes.emptyHint')}
       {...filters.resourceProps}
       actions={<ToolbarAction variant="primary" icon="plus" onClick={nav.openCreate} title={t('nodes.connectTitle')} label={t('nodes.connect')} />}

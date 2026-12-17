@@ -418,7 +418,7 @@ function WorkspaceMediaGate({ conversationId, fileRef, alt, title }: {
   const { openFilePreview } = useStoreActions()
   const defer = useContext(DeferWorkspaceMediaContext)
   const { t } = useWebLocale()
-  const label = alt || title || fileRef.path.split('/').pop() || t('conv.attachment.workspaceFileFallback')
+  const label = alt || title || fileRef.path.split('/').pop() || t('common.file')
   const fallback = <AttachmentChipSpan label={label} />
   if (defer) return fallback
   return (
@@ -616,7 +616,7 @@ export const MarkdownView = memo(function MarkdownView({
       img: ({ src, alt, title }) => {
         const artifactId = parseArtifactUrl(src)
         if (artifactId !== null) {
-          const label = alt || title || t('conv.attachment.fallbackLabel')
+          const label = alt || title || t('conv.workbench.artifactsTab')
           return (
             <LazyMount inline scrollRootSelector=".timeline-scroll" fallback={<AttachmentChipSpan label={label} />}>
               <KeepAliveInlineMedia cacheKey={artifactId} fetchBlob={(s) => artifactsApi.fetchBlob(artifactId, true, s)} label={label} onOpenPreview={() => openArtifact(artifactId)} />

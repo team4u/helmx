@@ -566,7 +566,7 @@ export function buildWorkspaceTabItem(
   if (key.startsWith('c/')) {
     const id = parsePositiveConversationId(key.slice(2)) ?? 0
     const conv = catalog.conversations.find((c) => c.id === id)
-    const fallback = catalog.t('shell.conversationFallback', { id })
+    const fallback = catalog.t('conv.labelWithId', { id })
     const label = conv ? conv.title.trim() || fallback : persistedLabel?.trim() || fallback
     const status = resolveConversationTabStatus(conv, isActive, catalog.background, catalog.conversations, catalog.t)
     return {
@@ -1414,7 +1414,7 @@ export function resolveWorkspaceTabGroup(
     return { id: 'conversations', label: catalog.t('shell.tabs.groupConversations'), icon: 'message-square' }
   }
   if (key.startsWith('settings:')) {
-    return { id: 'settings', label: catalog.t('shell.tabs.groupSettings'), icon: 'settings' }
+    return { id: 'settings', label: catalog.t('common.settings'), icon: 'settings' }
   }
   if (key.startsWith('screen:')) {
     const parsed = parseScreenTabKey(key)
@@ -1428,7 +1428,7 @@ export function resolveWorkspaceTabGroup(
       }
     }
   }
-  return { id: 'views', label: catalog.t('shell.tabs.groupViews'), icon: 'layout-grid' }
+  return { id: 'views', label: catalog.t('common.views'), icon: 'layout-grid' }
 }
 
 export function buildWorkspaceTabGroups(

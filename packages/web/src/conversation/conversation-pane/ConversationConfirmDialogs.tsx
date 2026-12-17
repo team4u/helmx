@@ -20,11 +20,11 @@ export function ConversationConfirmDialogs({
       <ConfirmDialog
         open={confirmAction === 'reset'} onOpenChange={(open) => { if (!open) close() }}
         title={t('conv.pane.resetConfirmTitle', { id: conversationId })} description={t('conv.pane.resetConfirmDesc')}
-        confirmText={t('conv.pane.resetConfirmAction')} danger onConfirm={() => { close(); onConfirmReset() }} onCancel={close}
+        confirmText={t('conv.context.reset')} danger onConfirm={() => { close(); onConfirmReset() }} onCancel={close}
       />
       <ConfirmDialog
         open={confirmAction === 'delete'} onOpenChange={(open) => { if (!open) close() }}
-        title={t('conv.pane.deleteConfirmTitle', { id: conversationId })} description={t('conv.pane.deleteConfirmDesc')}
+        title={t('conv.pane.deleteConfirmTitle', { id: conversationId })} description={t('common.irreversibleAction')}
         confirmText={t('conv.pane.deleteConversation')} danger onConfirm={() => { close(); onConfirmDelete() }} onCancel={close}
       >
         {confirmAction === 'delete' ? <DeleteImpactSummary mode="single" targetIds={[conversationId]} /> : null}

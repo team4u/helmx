@@ -23,11 +23,11 @@ export const isSkillVisible = (skill: SkillSummary, enabledPluginIds: ReadonlySe
   isSkillOwnerActive(skill.managedByPlugin, enabledPluginIds)
 
 const STATUS_LABEL_KEYS = {
-  working: 'shell.status.working',
-  blocked: 'shell.status.blocked',
-  done: 'shell.status.done',
-  idle: 'shell.status.idle',
-  error: 'shell.status.error',
+  working: 'status.running',
+  blocked: 'status.awaitingConfirmation',
+  done: 'status.completed',
+  idle: 'status.idle',
+  error: 'status.error',
 } as const
 
 export const conversationStatusLabel = (status: ConversationSummary['status'], t: WebMessageTranslator): string =>

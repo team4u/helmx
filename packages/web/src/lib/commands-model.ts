@@ -124,8 +124,8 @@ export function buildSlashMenuItems(
 ): SlashMenuItem[] {
   const builtin: SlashMenuItem[] = [
     { id: '/new', label: '/new', hint: t('composer.command.newHint'), apply: '/new' },
-    { id: '/clear', label: '/clear', hint: t('composer.command.clearHint'), apply: '/clear' },
-    { id: '/compact', label: '/compact', hint: t('composer.command.compactHint'), apply: '/compact' },
+    { id: '/clear', label: '/clear', hint: t('conv.context.reset'), apply: '/clear' },
+    { id: '/compact', label: '/compact', hint: t('conv.context.compact'), apply: '/compact' },
   ]
   const skills: SlashMenuItem[] = visibleSkills.map((s) => ({
     id: `/${SKILL_SLASH_PREFIX}${s.id}`, label: `/${SKILL_SLASH_PREFIX}${s.id}`,

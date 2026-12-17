@@ -39,7 +39,7 @@ export function ConversationPaneActions({
   const archivePending = actionPending === 'archive' || actionPending === 'restore-archive'
   const showWorkbench = !isSplit
   const workbenchPanels = describeWorkbenchPanels(workbench.tabs)
-  const workbenchLabel = workbenchPanels === '' ? t('conv.pane.workbench') : t('conv.pane.workbenchWithPanels', { panels: workbenchPanels })
+  const workbenchLabel = workbenchPanels === '' ? t('common.workbench') : t('conv.pane.workbenchWithPanels', { panels: workbenchPanels })
   const workbenchTitle = `${t('conv.pane.workbenchTitle', { shortcut: formatModShortcut('J') })}${workbenchPanels === '' ? '' : ` · ${workbenchPanels}`}`
   const showOutlineEntry = showOutline && timelineHasItems
 
@@ -61,7 +61,7 @@ export function ConversationPaneActions({
           className="conv-workbench-btn"
           aria-label={workbenchLabel} title={workbenchTitle} aria-pressed={workbench.active} onClick={onOpenWorkbench}
         >
-          <span className="pane-action-label">{t('conv.pane.workbench')}</span>
+          <span className="pane-action-label">{t('common.workbench')}</span>
         </Button>
       ) : null}
       {isSplit && onPromoteToPrimary !== undefined ? (
@@ -89,7 +89,7 @@ export function ConversationPaneActions({
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('conv.pane.renameConversation')}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem className="popover-item" disabled={actionPending !== null || isCompacting} onSelect={() => void runAction('compact', () => conversationsApi.compact(conversation.id), t('conv.pane.compactionSubmitted'))}>
+              <DropdownMenuItem className="popover-item" disabled={actionPending !== null || isCompacting} onSelect={() => void runAction('compact', () => conversationsApi.compact(conversation.id), t('conv.context.compactionSubmitted'))}>
                 <span className="pane-more-item-label">
                   <HelmxIcon name={compactPending ? 'loader' : 'archive'} size={13} className={compactPending ? 'spin-slow' : undefined} />
                   {isCompacting ? t('conv.divider.compacting') : t('conv.pane.compactContext')}

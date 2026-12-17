@@ -16,7 +16,7 @@ function buildNodesPageItems({ nodes, t }: OmniboxDomainBuildContext): OmniboxIt
       return omniboxPageItem({
         id: `node:${node.id}`, surface: 'nodes', title: node.id, breadcrumb: [crumb],
         ...(subtitle ? { subtitle } : {}), icon: node.kind === 'local' ? 'laptop' : 'server',
-        statusBadge: { label: t(node.online ? 'modals.omnibox.status.online' : 'modals.omnibox.status.offline'), tone: node.online ? 'ok' : 'neutral' },
+        statusBadge: { label: t(node.online ? 'status.online' : 'status.offline'), tone: node.online ? 'ok' : 'neutral' },
         affinity: { entityId: node.id },
         search: {
           primary: [node.id, node.hostname], breadcrumb: [crumb, 'Nodes', 'Compute Nodes', '节点', '计算节点'],
