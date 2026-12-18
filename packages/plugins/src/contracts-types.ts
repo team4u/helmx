@@ -4,6 +4,8 @@
  * of server-only SDK/TypeBox declarations).
  */
 import type { AgentGateResult, ScreenActivityItem, SidebarBadgeTone } from '@helmx/protocol/browser'
+import type { WorkflowDateRule } from './workflow/client/date-rule-contract.js'
+export { WORKFLOW_DATE_RULE_PRESETS, type WorkflowDateRule } from './workflow/client/date-rule-contract.js'
 export * from './git-diff/git-diff-types.js'
 
 export const CHANGES_PLUGIN_ID = 'builtin:changes' as const
@@ -223,17 +225,6 @@ export interface WorkflowPresetLastRun {
   settledAt?: number
   resultPreview?: string
   error?: string
-}
-
-export const WORKFLOW_DATE_RULE_PRESETS = ['today', 'yesterday', 'thisWeek', 'lastWeek', 'thisMonth', 'lastMonth', 'lastNDays'] as const
-
-/** 用同一个 IANA 时区的日历日期填充两个参数字段。 */
-export interface WorkflowDateRule {
-  preset: typeof WORKFLOW_DATE_RULE_PRESETS[number]
-  timezone: string
-  start: string
-  end: string
-  days?: number
 }
 
 /** 服务端持久化的工作流运行预设（存在 `ctx.kv('presets')`，桌面与手机双端同步）。 */

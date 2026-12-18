@@ -279,7 +279,7 @@ export function useWorkflowTargetOptions(selectedNodeId?: string) {
 export interface WorkflowArgsStateResult {
   fields: ReadonlyArray<ArgsFormFieldSpec>; supported: boolean; mode: 'form' | 'json'; jsonDraft: string
   formValues: Record<string, ArgsFormValue>; touched: Record<string, boolean>; fieldErrors: Record<string, string>; error: string | undefined
-  setError: (error: string | undefined) => void; applyServerError: (message: string, error: unknown) => void; onModeChange: (next: 'form' | 'json') => void
+  setError: (error: string | undefined) => void; applyServerError: (message: string, error: unknown) => void; onModeChange: (next: 'form' | 'json', omitPaths?: readonly string[]) => void
   onJsonDraftChange: (next: string) => void; onFieldChange: (key: string, value: ArgsFormValue | undefined) => void
   reset: (schema: Record<string, unknown> | undefined, initialArgs?: Record<string, unknown>) => void
   mergeDefaults: (schema: Record<string, unknown> | undefined) => void
@@ -307,6 +307,11 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
   const [state, setState] = useState(() => hydrateArgsInit(schema, initialArgs))
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | undefined>(undefined)
+
+  const setFormError = useCallback((message: string | undefined) => {
+    setFieldErrors({})
+    setError(message)
+  }, [])
 
   const applyServerError = useCallback((message: string, cause: unknown) => {
     setFieldErrors(schemaFormErrorsFrom(cause))
@@ -336,11 +341,11 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
       return !changed && nextMode === prev.mode ? prev : { ...prev, mode: nextMode, formValues: merged }
     })
   }, [])
-  const onModeChange = useCallback((next: 'form' | 'json') => {
+  const onModeChange = useCallback((next: 'form' | 'json', omitPaths?: readonly string[]) => {
     setError(undefined)
     setFieldErrors({})
     if (next === 'json' && state.mode === 'form') {
-      const result = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true)
+      const result = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true, omitPaths)
       if (!result.ok) {
         setFieldErrors(result.fieldErrors)
         setError(t(COPY.libArgsCannotSwitchToJson))
@@ -349,7 +354,7 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
       return setState((p) => ({ ...p, mode: 'json', jsonDraft: Object.keys(result.args).length === 0 ? '' : JSON.stringify(result.args, null, 2) }))
     }
     if (next === 'form' && state.mode === 'json') {
-      const current = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true)
+      const current = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true, omitPaths)
       if (current.ok && (Object.keys(current.args).length > 0 ? JSON.stringify(current.args, null, 2) : '') === state.jsonDraft) {
         setState((previous) => ({ ...previous, mode: 'form' }))
         return
@@ -409,5 +414,5 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
     return { ok: true, args: parsed.args }
   }, [extracted.fields, extracted.supported, locale, state.formValues, state.jsonDraft, state.mode, state.touched])
 
-  return { fields: extracted.fields, supported: extracted.supported, mode: state.mode, jsonDraft: state.jsonDraft, formValues: state.formValues, touched: state.touched, fieldErrors, error, setError, applyServerError, onModeChange, onJsonDraftChange, onFieldChange, reset, mergeDefaults, resolveArgs }
+  return { fields: extracted.fields, supported: extracted.supported, mode: state.mode, jsonDraft: state.jsonDraft, formValues: state.formValues, touched: state.touched, fieldErrors, error, setError: setFormError, applyServerError, onModeChange, onJsonDraftChange, onFieldChange, reset, mergeDefaults, resolveArgs }
 }

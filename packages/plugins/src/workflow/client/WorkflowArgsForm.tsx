@@ -3,19 +3,28 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useMemo, type ReactNode } from 'react'
-import { Callout, Field, SegmentedControl, Select, Textarea } from '@helmx/ui'
+import { Callout, Field, SegmentedControl, Select, Textarea, resolveLocalizedText } from '@helmx/ui'
 import { DirectoryInput, SchemaForm, usePluginContext } from '@helmx/plugin-client'
 import { COPY } from './copy.js'
+import { dateRuleDraftPointers, dateRulePointer, type WorkflowDateRuleDraft } from './date-rule-model.js'
+import type { ArgsFormFieldSpec } from './models.js'
 import { useT, useWorkflowTargetOptions, type WorkflowArgsStateResult } from './hooks.js'
+import { WorkflowDateRulesEditor } from './WorkflowDateRules.js'
 
 export type ArgsInputMode = 'form' | 'json'
 export type RunTargetMode = 'standalone' | 'conversation'
-export interface WorkflowArgsFormProps { state: WorkflowArgsStateResult; inline?: boolean; browseNodeId?: string }
+export interface WorkflowArgsFormProps {
+  state: WorkflowArgsStateResult; inline?: boolean; browseNodeId?: string
+  governedDateFields?: ReadonlySet<string>
+}
 
-export function WorkflowArgsForm({ state, inline, browseNodeId }: WorkflowArgsFormProps): ReactNode {
+export function WorkflowArgsForm({ state, inline, browseNodeId, governedDateFields }: WorkflowArgsFormProps): ReactNode {
   const { fields, mode, onModeChange, jsonDraft, onJsonDraftChange, formValues, touched, onFieldChange, fieldErrors, error } = state
   const ctx = usePluginContext(), { locale, t } = useT()
-  const formCopy = useMemo(() => ({ unsetLabel: t(COPY.libArgsEnumUnset) }), [locale])
+  const formCopy = useMemo(() => ({ unsetLabel: resolveLocalizedText(COPY.libArgsEnumUnset, locale) }), [locale])
+  const presentField = governedDateFields?.size ? (_field: ArgsFormFieldSpec, path: readonly string[]) => ({
+    hidden: governedDateFields.has(dateRulePointer(path)),
+  }) : undefined
   const hasFields = fields.length > 0, effectiveMode: ArgsInputMode = hasFields ? mode : 'json'
 
   return (
@@ -25,7 +34,7 @@ export function WorkflowArgsForm({ state, inline, browseNodeId }: WorkflowArgsFo
         {hasFields ? (
           <SegmentedControl
             size="sm" aria-label={t(COPY.libArgsSection)} value={effectiveMode}
-            onValueChange={(next) => onModeChange(next === 'json' ? 'json' : 'form')}
+            onValueChange={(next) => onModeChange(next === 'json' ? 'json' : 'form', governedDateFields ? [...governedDateFields] : undefined)}
             items={[{ value: 'form', label: t(COPY.libArgsModeForm) }, { value: 'json', label: t(COPY.libArgsModeJson) }]}
           />
         ) : null}
@@ -34,7 +43,7 @@ export function WorkflowArgsForm({ state, inline, browseNodeId }: WorkflowArgsFo
         <SchemaForm
           className="wf-args-form-fields flex-col gap-2" fields={fields} values={formValues} touched={touched} onFieldChange={onFieldChange}
           fieldErrors={fieldErrors} size="md" inline={inline} browseNodeId={browseNodeId} locale={locale} copy={formCopy}
-          onNotice={(message, tone) => ctx.notify(message, tone)}
+          presentField={presentField} onNotice={(message, tone) => ctx.notify(message, tone)}
         />
       ) : (
         <div className="wf-args-json-wrap flex-col gap-1">
@@ -75,11 +84,14 @@ export function WorkflowTargetFields({ nodeId, onNodeIdChange, profileId, onProf
 export interface WorkflowLaunchFormProps extends WorkflowTargetFieldsProps {
   argsState: WorkflowArgsStateResult; browseNodeId?: string; mode?: RunTargetMode; onModeChange?: (mode: RunTargetMode) => void
   conversationId?: string; onConversationIdChange?: (id: string) => void; conversationOptions?: ReadonlyArray<{ value: string; label: string }>; sectioned?: boolean
+  /** 相对日期规则草稿；两者同时提供时才渲染规则编辑器。 */
+  dateRules?: ReadonlyArray<WorkflowDateRuleDraft>; onDateRulesChange?: (next: WorkflowDateRuleDraft[]) => void
 }
 
 export function WorkflowLaunchForm(props: WorkflowLaunchFormProps): ReactNode {
   const { t } = useT()
-  const { argsState, browseNodeId, mode = 'standalone', onModeChange, conversationId = '', onConversationIdChange, conversationOptions = [], sectioned = false, ...targetProps } = props
+  const { argsState, browseNodeId, mode = 'standalone', onModeChange, conversationId = '', onConversationIdChange, conversationOptions = [], sectioned = false, dateRules, onDateRulesChange, ...targetProps } = props
+  const governedDateFields = useMemo(() => dateRuleDraftPointers(dateRules ?? []), [dateRules])
   const targetBlock = mode === 'standalone' ? <WorkflowTargetFields {...targetProps} /> : (
     <Field label={t(COPY.libRunSelectAria)}>
       <Select
@@ -103,8 +115,19 @@ export function WorkflowLaunchForm(props: WorkflowLaunchFormProps): ReactNode {
       {targetBlock}
     </>
   ) : targetBlock
-  const argsBlock = <WorkflowArgsForm state={argsState} inline={targetProps.inline} browseNodeId={browseNodeId ?? (targetProps.nodeId || 'local')} />
+  const argsBlock = (
+    <WorkflowArgsForm state={argsState} inline={targetProps.inline} browseNodeId={browseNodeId ?? (targetProps.nodeId || 'local')} governedDateFields={governedDateFields} />
+  )
+  const dateRulesBlock = dateRules !== undefined && onDateRulesChange !== undefined
+    ? <WorkflowDateRulesEditor fields={argsState.fields} drafts={dateRules} onChange={(next) => { argsState.setError(undefined); onDateRulesChange(next) }} size={targetProps.selectSize ?? 'md'} inline={targetProps.inline} />
+    : null
   return sectioned
-    ? <><div className="wf-drawer-section flex-col gap-2">{modeAndTarget}</div><div className="wf-drawer-section flex-col gap-2">{argsBlock}</div></>
-    : <>{modeAndTarget}{argsBlock}</>
+    ? (
+      <>
+        <div className="wf-drawer-section flex-col gap-2">{modeAndTarget}</div>
+        <div className="wf-drawer-section flex-col gap-2">{argsBlock}</div>
+        {dateRulesBlock ? <div className="wf-drawer-section flex-col gap-2">{dateRulesBlock}</div> : null}
+      </>
+    )
+    : <>{modeAndTarget}{argsBlock}{dateRulesBlock}</>
 }

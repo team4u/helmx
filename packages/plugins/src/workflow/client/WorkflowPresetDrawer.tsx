@@ -8,16 +8,21 @@ import {
   Stack, Switch, TabCount, Tabs, TabsContent, TabsList, TabsTrigger, isImeComposingEvent,
 } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
-import type { WorkflowPresetView, WorkflowRunSummary } from '../../contracts-types.js'
+import type { WorkflowDateRule, WorkflowPresetView, WorkflowRunSummary } from '../../contracts-types.js'
 import { WorkflowLaunchForm } from './WorkflowArgsForm.js'
 import { WorkflowRunListSection } from './WorkflowRunDetail.js'
-import { COPY, presetDeleteConfirmDesc, presetDeletedNotice, presetSavedNotice } from './copy.js'
+import { COPY, dateRuleIssueMessage, presetDeleteConfirmDesc, presetDeletedNotice, presetSavedNotice } from './copy.js'
+import {
+  buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers, pruneDateRuleDrafts, toDateRuleDrafts,
+  type WorkflowDateRuleDraft,
+} from './date-rule-model.js'
+import { extractSchemaFormFields } from './models.js'
 import { PROFILE_DEFAULT_OPTION, buildTargetPayload, useConversationsById, useT, useWorkflowAction, useWorkflowArgsState, useWorkflowRunsQuery, useWorkflowRunsSignal } from './hooks.js'
 import { parseWorkflowPresetSaveResult, type SavedWorkflowView } from './parsers.js'
 
 export interface PresetDraftSeed {
   name?: string; description?: string; workflowName?: string; nodeId?: string; cwd?: string; profileId?: string
-  args?: Record<string, unknown>; confirmBeforeRun?: boolean; pinned?: boolean
+  args?: Record<string, unknown>; dateRules?: WorkflowDateRule[]; confirmBeforeRun?: boolean; pinned?: boolean
 }
 export interface WorkflowPresetDrawerProps {
   preset?: WorkflowPresetView; initialDraft?: PresetDraftSeed; savedWorkflows: ReadonlyArray<SavedWorkflowView>; inline?: boolean
@@ -33,6 +38,7 @@ const buildPresetDraft = (preset: WorkflowPresetView | undefined, seed: PresetDr
   targetProfileId: preset?.profileId ?? seed?.profileId ?? PROFILE_DEFAULT_OPTION,
   confirmBeforeRun: preset?.confirmBeforeRun ?? seed?.confirmBeforeRun ?? false,
   pinned: preset?.pinned ?? seed?.pinned ?? false,
+  dateRules: toDateRuleDrafts(preset?.dateRules ?? seed?.dateRules),
 })
 
 function SwitchField({ label, hint, checked, onChange, rowClass }: { label: string; hint: string; checked: boolean; onChange: (v: boolean) => void; rowClass?: string }): ReactNode {
@@ -64,7 +70,7 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
     argsState.reset(savedWorkflows.find((w) => w.name === next.workflowName)?.inputSchema, preset?.args ?? initialDraft?.args)
   }, [resetIdentity])
 
-  const saveCtl = useWorkflowAction(() => COPY.save), deleteCtl = useWorkflowAction(() => COPY.delete)
+  const saveCtl = useWorkflowAction(() => COPY.save, false), deleteCtl = useWorkflowAction(() => COPY.delete)
   const presetRunsQuery = useWorkflowRunsQuery({ presetId: preset?.id, limit: 50, enabled: !isCreate && drawerTab === 'runs', refreshKey: signal?.rev ?? 0 })
 
   const workflowOptions = useMemo(() => {
@@ -75,17 +81,23 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
     return opts
   }, [savedWorkflows, draft.workflowName, locale])
 
+  const governedDateFields = useMemo(() => dateRuleDraftPointers(draft.dateRules), [draft.dateRules])
+  const dateFields = useMemo(() => collectWorkflowDateFields(argsState.fields), [argsState.fields])
+
   const handleSave = useCallback(() => {
     const trimmedName = draft.name.trim()
     if (!trimmedName) return argsState.setError(t(COPY.presetsNameRequired))
     if (!draft.workflowName.trim()) return argsState.setError(t(COPY.presetsWorkflowRequired))
-    const resolved = argsState.resolveArgs({ objectOnly: true })
+    const built = buildWorkflowDateRules(draft.dateRules, dateFields)
+    if (!built.ok) return argsState.setError(dateRuleIssueMessage(built.reason, built.index + 1, locale))
+    const resolved = argsState.resolveArgs({ objectOnly: true, omitPaths: [...governedDateFields] })
     if (!resolved.ok) return
     const desc = draft.description.trim()
     void saveCtl.run('preset_save', {
       name: trimmedName, workflowName: draft.workflowName.trim(), confirmBeforeRun: draft.confirmBeforeRun, pinned: draft.pinned,
       ...(preset ? { id: preset.id, overwrite: true } : {}), ...(desc ? { description: desc } : {}),
       ...buildTargetPayload({ nodeId: draft.targetNodeId, cwd: draft.targetCwd, profileId: draft.targetProfileId, args: resolved.args }),
+      ...(built.rules.length > 0 ? { dateRules: built.rules } : {}),
     }, {
       onSuccess: (raw) => {
         const parsed = parseWorkflowPresetSaveResult(raw)
@@ -93,8 +105,9 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
         ctx.notify(presetSavedNotice(parsed.preset.name, parsed.created, locale))
         onSaved(parsed.preset)
       },
+      onError: argsState.applyServerError,
     })
-  }, [draft, argsState, preset, saveCtl, ctx, locale, onSaved])
+  }, [draft, argsState, preset, saveCtl, ctx, locale, onSaved, governedDateFields, dateFields])
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!isImeComposingEvent(e) && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter' && drawerTab === 'config') {
@@ -117,7 +130,11 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
           <Select
             size="md" inline={inline} searchable={workflowOptions.length >= 5} value={draft.workflowName} options={workflowOptions}
             placeholder={t(COPY.presetsFieldWorkflowPlaceholder)}
-            onChange={(e) => { patchDraft({ workflowName: e.target.value }); argsState.reset(savedWorkflows.find((w) => w.name === e.target.value)?.inputSchema, undefined) }}
+            onChange={(e) => {
+              const nextSchema = savedWorkflows.find((w) => w.name === e.target.value)?.inputSchema
+              patchDraft({ workflowName: e.target.value, dateRules: pruneDateRuleDrafts(draft.dateRules, collectWorkflowDateFields(extractSchemaFormFields(nextSchema).fields)) })
+              argsState.reset(nextSchema, undefined)
+            }}
           />
         </Field>
         <WorkflowLaunchForm
@@ -125,11 +142,11 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
           profileId={draft.targetProfileId} onProfileIdChange={(targetProfileId) => patchDraft({ targetProfileId })}
           cwd={draft.targetCwd} onCwdChange={(targetCwd) => patchDraft({ targetCwd })}
           showUnknownNode resetKey={resetIdentity} selectSize="md" inline={inline} argsState={argsState}
+          dateRules={draft.dateRules} onDateRulesChange={(dateRules: WorkflowDateRuleDraft[]) => patchDraft({ dateRules })}
         />
         <SwitchField label={t(COPY.presetsFieldConfirm)} hint={t(COPY.presetsFieldConfirmHint)} checked={draft.confirmBeforeRun} onChange={(confirmBeforeRun) => patchDraft({ confirmBeforeRun })} />
         <SwitchField label={t(COPY.presetsFieldPinned)} hint={t(COPY.presetsFieldPinnedHint)} checked={draft.pinned} onChange={(pinned) => patchDraft({ pinned })} rowClass="wf-preset-confirm-row" />
       </Stack>
-      {saveCtl.error ? <Callout tone="err">{saveCtl.error}</Callout> : null}
       {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
     </div>
   )

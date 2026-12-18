@@ -16,11 +16,15 @@ import { WorkflowPresetDrawer, type PresetDraftSeed } from './WorkflowPresetDraw
 import { RetryableErrorCallout, WorkflowRunListSection } from './WorkflowRunDetail.js'
 import { WorkflowRunDrawer } from './WorkflowRunDrawer.js'
 import {
-  COPY, SPIN_CLASS, libDeleteConfirmDesc, libDeletedNotice, libDetailInvalid, libImportEmptyFile,
+  COPY, SPIN_CLASS, dateRuleIssueMessage, libDeleteConfirmDesc, libDeletedNotice, libDetailInvalid, libImportEmptyFile,
   libImportInvalidResponse, libImportOverwriteDesc, libImportReadFailed, libImportSavedNotice, libImportTooLarge,
   libMetadataErrorText, libNoMatch, libPhasesSummary, libPickConversationFirst, libRunStarted, libRunsNoMatch,
   libRunsResumeFailedStandaloneLabel, libRunsSubtitle, libSchemaFieldsBadge, libSubtitle, presetRunConfirmDesc, statusLabel,
 } from './copy.js'
+import {
+  buildWorkflowDateRules, collectWorkflowDateFields, dateRuleDraftPointers,
+  type WorkflowDateRuleDraft,
+} from './date-rule-model.js'
 import {
   buildTargetPayload, useAsyncRequest, useConversationsById, useLatestRef, useResumeFailedRuns, useT,
   useWorkflowAction, useWorkflowArgsState, useWorkflowLibrary, useWorkflowPresets, useWorkflowRunsQuery, useWorkflowRunsSignal,
@@ -74,6 +78,8 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
   const [draft, setDraft] = useState(() => seedDraft(initialRunSeed?.workflowName === item.name ? initialRunSeed : undefined))
   const patchDraft = (patch: Partial<typeof draft>) => setDraft((p) => ({ ...p, ...patch }))
   const [confirmOpen, setConfirmOpen] = useState(false)
+  // 改参重跑与历史回填不带规则：日期已物化进 args，需要时在此重新选择。
+  const [dateRules, setDateRules] = useState<WorkflowDateRuleDraft[]>([])
 
   const detailReq = useAsyncRequest<SavedWorkflowDetailView>(async () => {
     const parsed = parseWorkflowDetail(await ctx.callAction('get', { name: item.name }))
@@ -83,12 +89,12 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
   const detail = detailReq.data
   const argsState = useWorkflowArgsState(detail?.inputSchema ?? item.inputSchema)
   const { conversations, conversationsById } = useConversationsById(), signal = useWorkflowRunsSignal()
-  const runCtl = useWorkflowAction(() => COPY.run), deleteCtl = useWorkflowAction(() => COPY.delete, false)
+  const runCtl = useWorkflowAction(() => COPY.run, false), deleteCtl = useWorkflowAction(() => COPY.delete, false)
   const itemSchemaRef = useLatestRef(item.inputSchema), seedRef = useLatestRef(initialRunSeed), clearDelErrRef = useLatestRef(deleteCtl.clearError)
 
   const applySeed = useCallback((seed: WorkflowRunSeed | undefined, schema: Record<string, unknown> | undefined) => {
     const matched = seed?.workflowName === item.name ? seed : undefined
-    setDrawerTab('run'); setDraft(seedDraft(matched)); argsState.reset(schema, matched?.args)
+    setDrawerTab('run'); setDraft(seedDraft(matched)); argsState.reset(schema, matched?.args); setDateRules([])
   }, [item.name, argsState.reset])
 
   useEffect(() => { setConfirmOpen(false); clearDelErrRef.current(); applySeed(seedRef.current, itemSchemaRef.current) }, [item.name, applySeed, clearDelErrRef, seedRef, itemSchemaRef])
@@ -100,21 +106,40 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
   const editRequestText = useMemo(() => buildWorkflowEditRequest(item.name, { description: detail?.description }, locale), [item.name, detail?.description, locale])
   const effectiveBrowseNodeId = draft.mode === 'standalone' ? draft.nodeId || 'local' : (draft.conversationId ? conversationsById.get(Number(draft.conversationId))?.nodeId : undefined) || 'local'
 
+  const governedDateFields = useMemo(() => dateRuleDraftPointers(dateRules), [dateRules])
+  const dateFields = useMemo(() => collectWorkflowDateFields(argsState.fields), [argsState.fields])
+  const buildDateRules = () => {
+    const built = buildWorkflowDateRules(dateRules, dateFields)
+    if (built.ok) return built.rules
+    argsState.setError(dateRuleIssueMessage(built.reason, built.index + 1, locale))
+    return undefined
+  }
+
   const handleRun = () => {
     if (draft.mode === 'conversation' && !draft.conversationId) return argsState.setError(libPickConversationFirst(locale))
-    const resolved = argsState.resolveArgs()
+    const rules = buildDateRules()
+    if (rules === undefined) return
+    const resolved = argsState.resolveArgs({ omitPaths: [...governedDateFields] })
     if (!resolved.ok) return
+    const dateRulePayload = rules.length > 0 ? { dateRules: rules } : {}
     const payload: Record<string, unknown> = draft.mode === 'conversation'
-      ? { name: item.name, conversationId: Number(draft.conversationId), ...(resolved.args !== undefined ? { args: resolved.args } : {}) }
-      : { name: item.name, ...buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }) }
+      ? { name: item.name, conversationId: Number(draft.conversationId), ...(resolved.args !== undefined ? { args: resolved.args } : {}), ...dateRulePayload }
+      : { name: item.name, ...buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }), ...dateRulePayload }
     void runCtl.run('run', payload, {
       onSuccess: (raw) => { if (draft.mode === 'conversation') ctx.notify(libRunStarted(item.name, draft.conversationId, locale)); onRunStarted(parseWorkflowRunResult(raw)) },
+      onError: argsState.applyServerError,
     })
   }
   const handleSaveAsPreset = () => {
-    const resolved = argsState.resolveArgs({ objectOnly: true })
+    const rules = buildDateRules()
+    if (rules === undefined) return
+    const resolved = argsState.resolveArgs({ objectOnly: true, omitPaths: [...governedDateFields] })
     if (!resolved.ok) return
-    onSaveAsPreset({ name: item.name, workflowName: item.name, ...(buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }) as Partial<PresetDraftSeed>) })
+    onSaveAsPreset({
+      name: item.name, workflowName: item.name,
+      ...(buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }) as Partial<PresetDraftSeed>),
+      ...(rules.length > 0 ? { dateRules: rules } : {}),
+    })
   }
 
   const phases = detail?.phases ?? item.phases, whenToUse = detail?.whenToUse ?? item.whenToUse
@@ -170,6 +195,7 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
             profileId={draft.profileId} onProfileIdChange={(profileId) => patchDraft({ profileId })}
             cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
             resetKey={item.name} selectSize="sm" inline={inline} argsState={argsState} browseNodeId={effectiveBrowseNodeId}
+            dateRules={dateRules} onDateRulesChange={setDateRules}
           />
           <div className="wf-lib-run-actions">
             {draft.mode === 'standalone' && item.metadataError === undefined ? (

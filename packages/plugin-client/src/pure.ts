@@ -26,4 +26,4 @@ export type {
   TemplateSlotSegment, TemplateSlotSpec, TemplateSlotTokenInput, TemplateTextSegment,
 } from './ui/template-slot-composer-model.js'
 
-export { schemaFormErrorsFrom } from '@helmx/protocol/browser'
+export { isSchemaTimezoneValue, readSchemaValuePath, schemaFormErrorsFrom, schemaValuePath } from '@helmx/protocol/browser'

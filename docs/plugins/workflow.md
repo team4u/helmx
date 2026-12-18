@@ -137,6 +137,8 @@ sequenceDiagram
 
 ### 相对日期规则
 
+在「工作流库」打开启动或快捷预设抽屉，在「日期范围规则」里选择起止字段、日期范围和时区。表单会从手填参数中隐藏规则负责的日期字段。移除规则后可继续编辑手填日期。JSON 模式下，显式填写规则负责的日期会在服务端返回冲突错误。
+
 用 `preset_save` 保存相对日期规则，用 `run` 或 `run_graph` 为单次新运行传入规则。CLI 使用 `--date-rules` 传 JSON 数组。下面的报表预设要求 `report` 在 `meta.inputSchema` 中声明 `startDate` 和 `endDate` 为日期字符串。字段路径与时区规则见 [DSL 指南](../workflows/dsl-guide.md#启动时解析相对日期)。
 
 ```bash

@@ -139,4 +139,4 @@ export type { PluginSlotProps } from './plugin-slot.js'
 export { PluginScope } from './ui/PluginScope.js'
 export type { PluginScopeProps } from './ui/PluginScope.js'
 
-export { schemaFormErrorsFrom } from '@helmx/protocol/browser'
+export { isSchemaTimezoneValue, readSchemaValuePath, schemaFormErrorsFrom, schemaValuePath } from '@helmx/protocol/browser'
