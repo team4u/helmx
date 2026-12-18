@@ -365,7 +365,7 @@ export const findToolView = (toolName: string, toolViews: ReadonlyArray<Qualifie
 export function toolSummaryText(toolName: string, input: unknown): string {
   let raw = ''
   if (toolName === 'ask_user' && isStringRecord(input)) {
-    raw = nonEmptyString(input.title)?.trim() ?? (Array.isArray(input.questions) && isStringRecord(input.questions[0]) ? nonEmptyString(input.questions[0].question)?.trim() ?? '' : '')
+    raw = Array.isArray(input.questions) && isStringRecord(input.questions[0]) ? nonEmptyString(input.questions[0].question)?.trim() ?? '' : ''
   }
   if (raw === '' && typeof input === 'string') raw = input
   else if (raw === '' && isStringRecord(input)) {

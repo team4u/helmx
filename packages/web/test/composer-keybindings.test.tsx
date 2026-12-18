@@ -196,7 +196,7 @@ describe('composer-keybindings', () => {
       }))
     })
     await typeComposerText(ta, ''); await actKey(ta, 'ArrowUp'); await flushAct(1)
-    assert.deepEqual(withdrawCalls, [{ id: 7, subId: 22 }, { id: 7, subId: '23' }])
+    assert.deepEqual(withdrawCalls, [{ id: 7, subId: 22 }, { id: 7, subId: 23 }])
     assert.equal(readComposerText(ta), 'agent 后台指令')
 
     // No recallable queued input -> history edit fallback + Esc layering

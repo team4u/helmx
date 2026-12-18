@@ -22,6 +22,7 @@ import { assertMatches, openOfflineCli } from './helpers/cli-harness.js'
 
 const NODE_UPGRADE_SPEC = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.upgrade')!
 const SEND_SPEC = CONVERSATION_CORE_OPERATIONS.find((op) => op.key === 'conversations.send')!
+const REWRITE_SPEC = CONVERSATION_CORE_OPERATIONS.find((op) => op.key === 'conversations.rewrite')!
 const FORK_SPEC = CONVERSATION_CORE_OPERATIONS.find((op) => op.key === 'conversations.fork')!
 const PLUGIN_CONFIG_SET_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.config_set')!
 
@@ -44,8 +45,8 @@ const isTableConflict = (expected: RegExp) => (err: unknown) =>
 
 test('schemaFlag & schemaFlagsWithHelp: protocol types/required preservation and conflict rejection', () => {
   assert.deepEqual(schemaFlag(NODE_UPGRADE_SPEC, 'version', { help: 'cli help' }), { name: 'version', type: 'string', required: false, help: 'cli help' })
-  assert.deepEqual(schemaFlag(SEND_SPEC, 'meta', { required: true }), { name: 'meta', type: 'json', required: true })
-  assert.deepEqual(schemaFlag(SEND_SPEC, 'replace-from', { help: 'entry id' }), { name: 'replace-from', type: 'number', required: false, help: 'entry id' })
+  assert.deepEqual(schemaFlag(SEND_SPEC, 'meta', { required: true }), { name: 'meta', type: 'json', required: true, help: 'Input metadata for plugin hooks. Omit for ordinary messages.' })
+  assert.deepEqual(schemaFlag(REWRITE_SPEC, 'entry-id', { help: 'entry id' }), { name: 'entry-id', type: 'number', required: true, help: 'entry id' })
 
   const derivedThinking = schemaFlagsForOperation(SEND_SPEC).find((f) => f.name === 'thinking')!
   assert.equal(derivedThinking.help, `(${['', ...MODEL_THINKING_LEVELS].join('|')})`)
@@ -64,9 +65,9 @@ test('schemaFlag & schemaFlagsWithHelp: protocol types/required preservation and
   assert.throws(() => schemaFlag(DEMO_SPEC, 'nope'), isTableConflict(/demo\.run.*--nope/))
 
   // schemaFlagsWithHelp preserves schema order & unlisted flags, rejects stale names
-  const [derivedEntryId, derivedTitle] = schemaFlagsForOperation(FORK_SPEC)
+  const [derivedEntryId, derivedTitle, derivedOwnership] = schemaFlagsForOperation(FORK_SPEC)
   const forkFlags = schemaFlagsWithHelp(FORK_SPEC, { title: 'cli title help' })
-  assert.deepEqual(forkFlags, [derivedEntryId, { ...derivedTitle, help: 'cli title help' }])
+  assert.deepEqual(forkFlags, [derivedEntryId, { ...derivedTitle, help: 'cli title help' }, derivedOwnership])
   assert.deepEqual(schemaFlagsWithHelp(DEMO_SPEC, { mode: 'cli mode', retries: 'cli retries' }), [
     { name: 'mode', type: 'string', required: true, help: 'cli mode' },
     { name: 'retries', type: 'number', required: false, help: 'cli retries' },
@@ -78,7 +79,7 @@ test('composite commands expose protocol-derived flag types, offline --help, des
   const byPath = new Map(coreCommands().map((cmd) => [cmd.path.join(' '), cmd] as const))
   const expectedOptional: Readonly<Record<string, Readonly<Record<string, FlagType>>>> = {
     'nodes upgrade': { version: 'string', registry: 'string', force: 'boolean' },
-    send: { model: 'string', thinking: 'string', meta: 'json', 'replace-from': 'number', wait: 'boolean' },
+    send: { model: 'string', thinking: 'string', meta: 'json', wait: 'boolean' },
     'conversations continue': { wait: 'boolean' },
     'conversations reset': { handoff: 'string' },
     'conversations compact': { instructions: 'string' },
@@ -129,8 +130,6 @@ test('composite commands expose protocol-derived flag types, offline --help, des
 
   // Migrated table-driven commands preserve descriptions & flag order
   assert.equal(byPath.get('conversations entry')?.description, 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)')
-  assert.equal(byPath.get('conversations grep')?.description, 'Grep within a single conversation across user/assistant/tool/thinking entries (GET /api/conversations/:id/grep)')
-  assert.deepEqual((byPath.get('conversations grep')?.flags ?? []).map((f) => `${f.name}:${f.type}`), ['current:boolean', 'regex:boolean', 'ignore-case:boolean', 'scope:string', 'after-reset-only:boolean', 'limit:string', 'cursor:string'])
   assert.equal(byPath.get('search')?.description, 'Full-text search across conversations (GET /api/search?q=; supports --conversation, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)')
   assert.deepEqual((byPath.get('search')?.flags ?? []).map((f) => f.name), ['conversation', 'profile', 'owned-by', 'top-level', 'tag', 'updated-after', 'updated-before', 'limit', 'offset', 'max-per-conversation'])
   assert.equal(byPath.get('omnibox search')?.description, 'Unified context-aware Omnibox search across conversation messages and active plugin search providers (GET /api/omnibox/search?q=)')

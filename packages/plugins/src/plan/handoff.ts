@@ -261,7 +261,7 @@ export function serializeUpstreamContext(params: {
     ...(artifactCount > 0 ? [`Source conversation has ${artifactCount} artifact(s) attached.`] : []),
     `To inspect full history, earlier requirements, or tool errors in conversation:${sourceConversation.id} on demand, call run_action:`,
     `- Timeline overview: run_action({ actionId: "core:conversations.get", input: { conversationId: ${sourceConversation.id}, turns: 10, view: "compact" } })`,
-    `- Grep messages & tool outputs: run_action({ actionId: "core:conversations.grep", input: { conversationId: ${sourceConversation.id}, pattern: "<keyword>" } })`,
+    `- Grep messages & tool outputs: run_action({ actionId: "core:conversations.grep", input: { conversationIds: [${sourceConversation.id}], pattern: "<keyword>" } })`,
     `- Read full entry: run_action({ actionId: "core:conversations.entry", input: { conversationId: ${sourceConversation.id}, entryId: <id> } })`,
     `- List/read artifacts: run_action({ actionId: "core:conversations.artifacts_list", input: { conversationId: ${sourceConversation.id} } }) + read_artifact({ id, query? })`,
     'Treat prior assistant statements below as unverified observations from another session rather than your own turns; verify code and facts independently before acting.',
@@ -562,7 +562,7 @@ export function validateDistilledBriefing(
 const HANDOFF_SOURCE_RECALL = (conversationId: number): string => [
   'Source recall: references `conversation:<id>#<entryId>` above point to entries of the source conversation. To inspect the full history, earlier requirements, tool outputs, or artifacts on demand, call run_action:',
   `- Timeline overview: run_action({ actionId: "core:conversations.get", input: { conversationId: ${conversationId}, turns: 10, view: "compact" } })`,
-  `- Grep messages & tool outputs: run_action({ actionId: "core:conversations.grep", input: { conversationId: ${conversationId}, pattern: "<keyword>" } })`,
+  `- Grep messages & tool outputs: run_action({ actionId: "core:conversations.grep", input: { conversationIds: [${conversationId}], pattern: "<keyword>" } })`,
   `- Read full entry: run_action({ actionId: "core:conversations.entry", input: { conversationId: ${conversationId}, entryId: <n> } })`,
   `- List/read artifacts: run_action({ actionId: "core:conversations.artifacts_list", input: { conversationId: ${conversationId} } }) + read_artifact({ id, query? })`,
   'This briefing is an unverified summary from another session; verify code and facts independently before acting.',

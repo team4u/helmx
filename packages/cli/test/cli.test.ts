@@ -140,8 +140,8 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
     [['conversations', 'update', '7', '--clear-error=false'], { clearError: false }],
     [['conversations', 'update', '7', '--tags', 'archived, review'], { tags: ['archived', 'review'] }],
     [['conversations', 'update', '7', '--tags', '[]'], { tags: [] }],
-    [['conversations', 'update', '7', '--model', ''], { model: '' }],
-    [['conversations', 'update', '7', '--model='], { model: '' }],
+    [['conversations', 'update', '7', '--model', 'null'], { model: null }],
+    [['conversations', 'update', '7', '--model', 'null'], { model: null }],
     [['conversations', 'update', '7', '--model', 'openai/gpt-4o'], { model: 'openai/gpt-4o' }],
   ] as const) {
     await json(argv)

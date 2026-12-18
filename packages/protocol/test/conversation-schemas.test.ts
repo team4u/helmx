@@ -194,7 +194,7 @@ describe('shared core-input-rules (@helmx/protocol/browser)', () => {
       validateConversationRuntimeModelInput({ model: ' openai/gpt-4.1 ', thinkingLevel: 'high', resetOnRunEnd: true }, fail),
       { model: 'openai/gpt-4.1', thinkingLevel: 'high', resetOnRunEnd: true },
     )
-    for (const [bad, re] of [[{ clear: true, model: 'openai/gpt-4.1' }, /cannot be combined/], [{ clear: false }, /only accepts true/], [{}, /required/]] as const) {
+    for (const [bad, re] of [[{ model: null, thinkingLevel: 'high' }, /cannot be combined/], [{ model: null, resetOnRunEnd: false }, /cannot be combined/], [{}, /required/]] as const) {
       assert.throws(() => validateConversationRuntimeModelInput(bad, fail), re)
     }
 

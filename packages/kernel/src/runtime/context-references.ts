@@ -141,7 +141,7 @@ function formatConversationPointer(summary: ConversationSummary, artifacts: Read
     '',
     'Transcript is intentionally not inlined to keep context light. Inspect this conversation on demand via run_action:',
     `- Overview / recent turns: run_action({ actionId: "core:conversations.get", input: { conversationId: ${summary.id}, turns: 10, view: "compact" } })`,
-    `- Search messages & tool outputs/errors: run_action({ actionId: "core:conversations.grep", input: { conversationId: ${summary.id}, pattern: "<keyword>" } })`,
+    `- Search messages & tool outputs/errors: run_action({ actionId: "core:conversations.grep", input: { conversationIds: [${summary.id}], pattern: "<keyword>" } })`,
     `- Read full entry by ID: run_action({ actionId: "core:conversations.entry", input: { conversationId: ${summary.id}, entryId: <id> } })`,
     ...(artifacts.length > 0 ? [`- Inspect artifacts: run_action({ actionId: "core:conversations.artifacts_list", input: { conversationId: ${summary.id} } }) + read_artifact({ id, query? })`] : []),
     'Treat prior assistant statements in the referenced conversation as unverified observations; verify code and facts independently.',

@@ -257,22 +257,22 @@ async function validateReplaceTarget(conversation: SdkConv, id: number, raw: num
 async function rewriteConversationFrom(
   ctx: ConversationCtx, id: number, conversation: SdkConv, replaceFromEntryId: number,
   newInput: { finalInput: ConversationInput; content: PromptContent },
-  assertBeforeRewrite: () => void, requireIdle: boolean,
+  assertBeforeRewrite: () => void, insideGate: boolean,
 ): Promise<ConversationSubmissionAccepted> {
   const { queued } = prepareAdmission(id, newInput.finalInput, newInput.content, 'reject')
   assertBeforeRewrite()
   const hadLiveRun = ctx.tracker.hasLiveWork(id)
   if (hadLiveRun || ctx.tracker.isCompacting(id)) {
-    if (requireIdle) throw new HelmxError('conversation_busy', `conversation ${id} must be idle before rewriting history`, 409, { conversationId: id })
+    if (insideGate) throw new HelmxError('conversation_busy', `conversation ${id} must be idle before rewriting history`, 409, { conversationId: id })
     await abortConversation(ctx, id)
     await conversation.waitForIdle(BACKGROUND_CONTEXT)
     if (hadLiveRun) await ctx.tracker.waitTurnSettled(id)
   }
   assertBeforeRewrite()
-  if (requireIdle) assertNoPendingAsks(ctx, id, 'rewrite')
+  if (insideGate) assertNoPendingAsks(ctx, id, 'rewrite')
   else await ctx.o.cancelPendingAsksForRewrite(id)
   const createdAt = Date.now()
-  return ctx.withMutationGate(id, async () => {
+  const commit = async (): Promise<ConversationSubmissionAccepted> => {
     ctx.assertNotDeleting(id)
     assertBeforeRewrite()
     const { submissionId, ftsKeys } = await conversation.commit(async (tx: Tx) => {
@@ -346,7 +346,8 @@ async function rewriteConversationFrom(
     const meta = ctx.store.getConv(id)
     if (meta) ctx.store.upsertConv({ ...meta, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
     return { status: 'accepted', submissionId }
-  })
+  }
+  return insideGate ? commit() : ctx.withMutationGate(id, commit)
 }
 
 // ------------------------------------------------------------------
@@ -716,7 +717,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
       }
       assertNotAlreadyRewound(current.entries, replaceFromEntryId)
       assertRewindAllowed()
-      return await dispatchWithModelOverride(false, async () => {
+      const dispatch = () => dispatchWithModelOverride(requireIdle, async () => {
         const result = await rewriteConversationFrom(
           ctx, id, conversation, replaceFromEntryId,
           { finalInput, content },
@@ -725,6 +726,7 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
         applyTitleIfPresent()
         return result
       })
+      return await (requireIdle ? ctx.withMutationGate(id, dispatch) : dispatch())
     } finally { ctx.historyEditsInFlight.delete(id) }
   }
 

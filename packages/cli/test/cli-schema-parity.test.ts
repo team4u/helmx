@@ -92,6 +92,7 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   conversationInit: { command: ['conversations', 'create'], aliases: { nodeId: 'node' } },
   conversationPatch: { command: ['conversations', 'update'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' } },
   conversationRuntimeModel: { command: ['conversations', 'runtime-model'], aliases: { thinkingLevel: 'thinking' } },
+  conversationGrep: { command: ['conversations', 'grep'], positionals: { conversationIds: '[id...]' } },
   conversationRewrite: { command: ['conversations', 'rewrite'], aliases: { attachments: 'attach', thinkingLevel: 'thinking' } },
   conversationInput: { command: ['send'], aliases: { attachments: 'attach', thinkingLevel: 'thinking' }, positionals: { text: '[text]' } },
   askAnswer: { command: ['asks', 'answer'] },

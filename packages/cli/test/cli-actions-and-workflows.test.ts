@@ -125,18 +125,12 @@ test('core commands survive shadowing dynamic manifests; conflicts only fail dyn
   await fail(['asks', 'bogus'], 'command_conflict')
 })
 
-test('conversations entry / grep / get / list and send --meta / --wait', async (t) => {
-  const grepHitBody = { conversationId: 7, scannedEntries: 12, hits: [{ entryId: 15, role: 'tool', toolName: 'bash', matchCount: 2, snippets: ['...needle here...'] }], hasMore: true, nextCursor: 'cur-2' }
-  const grepEmptyBody = { conversationId: 9, scannedEntries: 4, hits: [], hasMore: false }
+test('conversations entry / get / list and send --meta / --wait', async (t) => {
   const sendWaitResult = { conversationId: 7, submissionId: 'sub-9', text: 'answer body', entry: { id: 'e1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer body' }] }] } }
   let failWait = false
   const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
     'GET /api/conversations/7/entries/42': () => ({ body: { id: '42', kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'full text' }] }] } }),
     'GET /api/conversations/9/entries/42': () => ({ body: { id: '42', kind: 'pi.assistant' } }),
-    'GET /api/conversations/7/grep?pattern=needle&regex=true&ignoreCase=false&scope=tool&afterResetOnly=true&limit=5&cursor=cur-1': () => ({ body: grepHitBody }),
-    'GET /api/conversations/7/grep?pattern=needle&limit=1': () => ({ body: grepHitBody }),
-    'GET /api/conversations/7/grep?pattern=needle&limit=101': () => ({ status: 400, body: { error: { code: 'validation_error', message: 'limit must be <= 100' } } }),
-    'GET /api/conversations/9/grep?pattern=missing': () => ({ body: grepEmptyBody }),
     'GET /api/conversations/7': () => ({ body: { id: 7, title: 'x', entries: [], nextCursor: '{"a":1}' } }),
     'GET /api/conversations/7?limit=10': () => ({ body: { id: 7, entries: [] } }),
     'GET /api/conversations/7?turns=5': () => ({ body: { id: 7, entries: [] } }),
@@ -177,33 +171,6 @@ test('conversations entry / grep / get / list and send --meta / --wait', async (
   for (const [argv, code, extraEnv] of entryErrors) await fail(argv, code, extraEnv ? { extraEnv } : undefined)
   const { err: fileErr } = await fail(['conversations', 'file'], 'missing_positional')
   assert.equal(fileErr.message, 'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)')
-
-  // grep
-  assertMatches((await ok(['conversations', 'grep', '7', 'needle', '--regex', '--ignore-case=false', '--scope', 'tool', '--after-reset-only', '--limit', '5', '--cursor', 'cur-1'])).out, [
-    'entry:15 [tool:bash] (2)', '  ...needle here...', 'more: --cursor cur-2',
-  ])
-  await json(['conversations', 'grep', '7', 'needle', '--limit', '01'])
-  assert.equal(lastHit()?.path, '/api/conversations/7/grep?pattern=needle&limit=1')
-  await fail(['conversations', 'grep', '7', 'needle', '--limit', '101'], 'validation_error')
-  assert.equal(lastHit()?.path, '/api/conversations/7/grep?pattern=needle&limit=101')
-  assert.equal((await ok(['conversations', 'grep', '--current', 'missing'], cur9)).out, '(no matches in #9; scanned 4 entries)\n')
-  assert.deepEqual(await json(['conversations', 'grep', '--current', 'missing'], cur9), grepEmptyBody)
-
-  const hitsBeforeBadGrep = hub.hits.length
-  const grepErrors: Array<[string[], string, Record<string, string>?]> = [
-    [['conversations', 'grep'], 'missing_positional'],
-    [['conversations', 'grep', '--current'], 'missing_positional', { HELMX_CONVERSATION_ID: '9' }],
-    [['conversations', 'grep', 'needle'], 'missing_conversation_target'],
-    [['conversations', 'grep', '--current', 'needle'], 'current_conversation_missing'],
-    [['conversations', 'grep', '--current', '7', 'needle'], 'conflicting_flags', { HELMX_CONVERSATION_ID: '9' }],
-    [['conversations', 'grep', '7', 'needle', '--limit', '0'], 'invalid_id'],
-    [['conversations', 'grep', '7', 'needle', '--limit', '1.0'], 'invalid_id'],
-    [['conversations', 'grep', '7', 'needle', '--limit', 'abc'], 'invalid_id'],
-    [['conversations', 'grep', '7', 'needle', 'extra'], 'unexpected_positional'],
-    [['conversations', 'grep', '7', 'needle', '--limit', '0', 'extra'], 'unexpected_positional'],
-  ]
-  for (const [argv, code, extraEnv] of grepErrors) await fail(argv, code, extraEnv ? { extraEnv } : undefined)
-  assert.equal(hub.hits.length, hitsBeforeBadGrep)
 
   // get
   for (const [argv, expectedPath, opts] of [

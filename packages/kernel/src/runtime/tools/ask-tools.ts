@@ -47,8 +47,7 @@ const SKIPPED = '(skipped)'
 const CUSTOM_SUFFIX = ' (custom)'
 
 type AskQuestionType = 'single_select' | 'multi_select' | 'text' | 'confirm'
-/** `value` is the option's identity in the AskDoc and equals `label`: the human types free text, so a text equal to a label *is* that choice. */
-interface NormalizedOption { value: string; label: string; description?: string; recommended?: boolean }
+interface NormalizedOption { label: string; description?: string; recommended?: boolean }
 interface NormalizedQuestion {
   /** Internal answer key (`q1`…`q4`); never supplied by the model. */
   id: string
@@ -84,7 +83,7 @@ const askUserParameters = obj({
           { minItems: LIMITS.minOptions, maxItems: LIMITS.maxOptions, description: 'Choices for single_select/multi_select' },
         ),
       ),
-      allowCustom: opt(bool({ description: 'Also accept a free-form answer besides the options (default true)' })),
+      allowCustom: opt(bool({ description: 'Also accept a free-form answer besides the options (choice questions only, default true)' })),
       required: opt(bool({ description: 'Whether an answer is required (default true)' })),
     }),
     { minItems: 1, maxItems: LIMITS.maxQuestions, description: 'Structured questions' },
@@ -102,7 +101,7 @@ function questionRef(index: number, question: string): string {
 }
 
 function formatChoiceAnswer(options: readonly NormalizedOption[] | undefined, rawVal: string, redact: (text: string) => string): string {
-  const match = options?.find((o) => o.value === rawVal)
+  const match = options?.find((o) => o.label === rawVal)
   return match !== undefined ? match.label : `${redact(rawVal)}${CUSTOM_SUFFIX}`
 }
 
@@ -142,6 +141,9 @@ function normalizeQuestion(rawQ: RawAskQuestion, index: number, seenQuestions: S
     }
     const allowCustom = rawQ?.allowCustom ?? true
     const labels = new Set<string>()
+    if (rawQ.options.filter((option) => option.recommended === true).length > 1) {
+      throw new AskInputError(`${ref} allows at most one recommended option.`)
+    }
     const options: NormalizedOption[] = rawQ.options.map((rawOpt, optIndex) => {
       const label = redact(typeof rawOpt?.label === 'string' ? rawOpt.label.trim() : '').trim()
       if (label.length === 0 || label.length > LIMITS.optLabel) {
@@ -151,7 +153,6 @@ function normalizeQuestion(rawQ: RawAskQuestion, index: number, seenQuestions: S
       labels.add(label)
       const description = redactOptText(redact, rawOpt?.description, LIMITS.optDesc, `${ref} option "${label}" description`)
       return {
-        value: label,
         label,
         ...(description !== undefined ? { description } : {}),
         ...(rawOpt.recommended === true ? { recommended: true } : {}),
@@ -181,7 +182,7 @@ function toAskFields(questions: readonly NormalizedQuestion[]): AskFieldSpec[] {
         type: 'choice',
         multiple: q.type === 'multi_select',
         allowCustom: q.allowCustom === true,
-        options: q.options!.map((o): AskFieldOption => ({ ...o })),
+        options: q.options!.map((o): AskFieldOption => ({ ...o, value: o.label })),
       }
     }
     return { ...base, type: q.type }

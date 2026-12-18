@@ -43,7 +43,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       'Full-text FTS5 search across conversation titles and message bodies (supports optional conversationId, profileId, ownedBy, topLevelOnly, tag, updatedAfter, updatedBefore, limit, offset, maxPerConversation; scoped searches use a per-conversation cap only when supplied; returns { hits, hasMore })',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationSearchQuery),
     cli: { command: ['search'], positional: reqPos('q', 'query'), flagAliases: { conversationId: 'conversation', profileId: 'profile', topLevelOnly: 'top-level' } },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.list', {
     description:
@@ -57,7 +57,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
         'List conversations (top-level human conversations by default; --owned-by helmx lists automated sessions, --all includes everything, --parent filters direct children; supports --q, --node, --cwd, --sort, --limit, --offset)',
       flagAliases: { profileId: 'profile', parentConversationId: 'parent', topLevelOnly: 'top-level', nodeId: 'node' },
     },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.get', {
     description:
@@ -74,14 +74,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
     ),
     http: { ...CONV_PATH, methodNotAllowed: true },
     cli: { command: ['conversations', 'get'], positional: CONV_POS },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.entry', {
     description: 'Read a single untruncated timeline entry from a conversation',
     inputSchema: s.object({ conversationId: POS_INT, entryId: POS_INT }),
     http: { pathValidators: { id: 'positiveInt', entryId: 'positiveInt' } },
     cli: { command: ['conversations', 'entry'], positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'entryId', required: true, label: 'entryId' }] },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.create', {
     description: 'Create a new conversation (defaults to ownedBy="human" unless explicitly specified)',
@@ -156,14 +156,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
     cli: { command: ['conversations', 'promote'], positional: CONV_POS },
   }),
   defineCoreOp('conversations.abort', {
-    description: 'Abort the currently running turn of another conversation (self-abort forbidden)',
+    description: 'Request that the target conversation stop its active work. Returns an acknowledgement. Self-abort is forbidden.',
     inputSchema: convMutationInput(),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: CONV_PATH,
     cli: { command: ['abort'], positional: CONV_POS },
   }),
   defineCoreOp('conversations.reset', {
-    description: 'Reset context of another conversation with optional handoff text (self-reset forbidden)',
+    description: 'Clear the active model context, preserve the conversation history, and optionally supply handoff text. Self-reset is forbidden.',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationReset),
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH },
@@ -205,14 +205,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: CONV_PATH,
     cli: { command: ['artifacts', 'list'], positional: CONV_POS },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.grep', {
     description:
       'Find visible messages and individual tool calls or results in 1–20 conversations. Provide literal pattern or a role/tool filter. Thinking requires an explicit role. Scans newest first within each conversation. Reuse the query with nextCursor to continue.',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationGrep),
     cli: { command: ['conversations', 'grep'], positional: optPos('conversationIds', 'id...') },
-    action: { idempotent: true },
+    action: { idempotent: true, readOnly: true },
   }),
 ] as const satisfies readonly CoreOperationSpec[]
 

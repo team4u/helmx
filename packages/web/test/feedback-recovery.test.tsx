@@ -293,7 +293,7 @@ test('ConversationPaneError, diagnoseTurnError & TurnErrorNotice, conversationsA
     return reqs.length === 3 ? jsonOk({ error: { code: 'state_seq_conflict', message: 'stale seq' } }, 409) : jsonOk({ status: 'accepted', submissionId: reqs.length }, 202)
   }, async () => {
     assert.deepEqual(await conversationsApi.continue(12, { wait: true, expectedStateSeq: 9 }), { status: 'accepted', submissionId: 1 })
-    assert.deepEqual(await conversationsApi.continue(12), { submissionId: 2 })
+    assert.deepEqual(await conversationsApi.continue(12), { status: 'accepted', submissionId: 2 })
     await assert.rejects(() => conversationsApi.continue(12, { expectedStateSeq: 4 }), (err: unknown) => err instanceof ApiClientError && err.status === 409 && err.code === 'state_seq_conflict')
   })
   assert.deepEqual(reqs, [
