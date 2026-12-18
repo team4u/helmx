@@ -21,6 +21,7 @@ export type SchemaFieldSpec =
   | { kind: 'node'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'profile'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'conversation'; allowUnset?: boolean; unsetLabel?: string }
+  | { kind: 'timezone'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'directory'; nodeId?: string }
   | { kind: 'file'; nodeId?: string }
   | { kind: 'text'; secret?: boolean; mono?: boolean; multiline?: boolean; maxLength?: number; inputType?: 'date' | 'date-time' | 'time' | 'month' | 'url' | 'email' }
@@ -34,6 +35,15 @@ const SCHEMA_FIELD_COPY_ENTRIES = {
   nodeOffline: ['{node} (offline)', '{node}（离线）'],
   referenceNotFound: ['{value} (not found)', '{value}（不存在）'],
 } as const
+
+export function isSchemaTimezoneValue(value: string): boolean {
+  // Intl can also accept fixed offsets, which belong to the time format instead.
+  if (!/^[a-z][a-z0-9_+/-]*$/i.test(value)) return false
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value })
+    return true
+  } catch { return false }
+}
 
 export type SchemaFieldControlCopy = ScopedCopyStrings<typeof SCHEMA_FIELD_COPY_ENTRIES> & {
   modelPicker: ModelPickerControlCopy

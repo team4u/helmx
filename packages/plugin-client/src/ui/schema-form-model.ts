@@ -2,10 +2,11 @@
  * Pure JSON Schema form extraction, initial-value hydration, validation, and JSON round-trip helpers.
  * Zero React/DOM/Radix dependencies; safe for `@helmx/plugin-client/pure`.
  */
-import { DEFAULT_HELMX_LOCALE, parseNonEmptyLocalizedText, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/protocol/browser'
+import { DEFAULT_HELMX_LOCALE, isSchemaDateRangeReversed, isSchemaTemporalValue, parseNonEmptyLocalizedText, resolveLocalizedText, type HelmxLocale, type LocalizedText, type SchemaDateRangeWidget } from '@helmx/protocol/browser'
 import { asPlainRecord, dFiniteNumber, dNonNegInt, dOptionalTrimmedString, formatErrorMessage } from '../internal/decode.js'
 import { createScopedCopy, formatCopyTemplate, type ScopedCopyStrings } from '../internal/scoped-copy.js'
-import type { SchemaFieldDraftValue, SchemaFieldSpec } from './schema-field-model.js'
+import { isSchemaTimezoneValue, type SchemaFieldDraftValue, type SchemaFieldSpec } from './schema-field-model.js'
+import { schemaFormRangeEndpoints } from './schema-form-range.js'
 
 export type SchemaFormFieldKind =
   | 'string' | 'number' | 'integer' | 'boolean' | 'enum' | 'multi-enum'
@@ -34,7 +35,7 @@ export interface SchemaFormFieldSpec {
   maxLength?: number
   pattern?: RegExp
   uniqueItems?: boolean
-  widget?: 'textarea' | 'json' | 'duration' | 'month' | 'date-range' | 'tags'
+  widget?: 'textarea' | 'json' | 'duration' | 'month' | 'tags' | 'timezone' | SchemaDateRangeWidget
   unit?: 'ms' | 's' | 'min' | 'h'
   placeholder?: string
   collapsed?: boolean
@@ -59,7 +60,10 @@ export const schemaFormPath = (parent: string, key: string | number): string =>
 export const isSchemaFormKey = (key: string): boolean => key !== '' && !FORBIDDEN_FIELD_KEYS.has(key)
 const errorKey = (parent: string, key: string): string => parent === '' && !key.startsWith('/') ? key : schemaFormPath(parent, key)
 export function schemaFormFieldError(errors: Readonly<Record<string, string | undefined>> | undefined, parent: string, key: string): string | undefined {
-  return errors?.[errorKey(parent, key)]
+  if (errors === undefined) return undefined
+  const path = errorKey(parent, key)
+  return (Object.hasOwn(errors, path) ? errors[path] : undefined) ??
+    (parent === '' ? errors[schemaFormPath(parent, key)] : undefined)
 }
 
 export interface ExtractedSchemaForm { supported: boolean; fields: SchemaFormFieldSpec[]; issue?: 'unsupported_field_tree' }
@@ -75,6 +79,11 @@ const SCHEMA_FORM_COPY_ENTRIES = {
   entryKey: ['Key', '键'],
   entryValue: ['Value', '值'],
   timezone: ['Time offset', '时区偏移'],
+  advancedParameters: ['Advanced parameters', '高级参数'],
+  containsErrors: ['Contains errors', '有校验错误'],
+  rangeStart: ['Start', '开始'],
+  rangeEnd: ['End', '结束'],
+  rangeReversed: ['End must be on or after start', '结束不能早于开始'],
   fieldInvalidKey: ['Enter a unique, valid key', '请填写有效且不重复的键'],
   fieldInvalidString: ['{label} does not match the required format', '“{label}” 的格式不符合要求'],
   fieldInvalidLength: ['{label} does not match the required length', '“{label}” 的长度不符合要求'],
@@ -187,7 +196,7 @@ export function toSchemaFieldSpec(field: SchemaFormFieldSpec, unsetLabel?: strin
     case 'directory':
     case 'file': return { kind: field.kind, ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}) }
     case 'json': return { kind: 'text', multiline: true, mono: true }
-    case 'string': return {
+    case 'string': return field.widget === 'timezone' ? { kind: 'timezone', allowUnset, ...unsetOpt } : {
       kind: 'text', multiline: field.widget === 'textarea', secret: field.secret, maxLength: field.maxLength,
       inputType: field.widget === 'month' ? 'month'
         : field.format === 'date' || field.format === 'date-time' || field.format === 'time' ? field.format
@@ -199,6 +208,7 @@ export function toSchemaFieldSpec(field: SchemaFormFieldSpec, unsetLabel?: strin
 
 export function resolveSchemaFieldPlaceholder(field: SchemaFormFieldSpec, unsetLabel: string, jsonPlaceholder = 'JSON'): string | undefined {
   if (field.placeholder !== undefined) return field.placeholder
+  if (field.widget === 'timezone') return undefined
   if (field.kind === 'boolean' || field.kind === 'multi-enum' || field.kind === 'model') return undefined
   if (field.kind === 'enum' || field.kind === 'node' || field.kind === 'profile') return allowsUnsetChoice(field) ? unsetLabel : undefined
   if (field.hasDefault) {
@@ -252,7 +262,8 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
       format: dOptionalTrimmedString(prop['format']), pattern, uniqueItems: prop['uniqueItems'] === true,
       fields: kind === 'object' ? fieldsFor(prop, depth + 1) : undefined,
       item: itemSchema === undefined ? undefined : extract(itemSchema, '', true, depth + 1),
-      widget: !secret && (widget === 'textarea' || widget === 'json' || widget === 'duration' || widget === 'month' || widget === 'date-range' || widget === 'tags') ? widget : undefined,
+      widget: !secret && (widget === 'textarea' || widget === 'json' || widget === 'duration' || widget === 'month' || widget === 'tags' ||
+        widget === 'timezone' || widget === 'date-range' || widget === 'time-range' || widget === 'date-time-range') ? widget : undefined,
       unit: unit === 'ms' || unit === 's' || unit === 'min' || unit === 'h' ? unit : undefined,
       placeholder: placeholder === undefined ? undefined : resolveLocalizedText(placeholder, options.locale ?? DEFAULT_HELMX_LOCALE),
       collapsed: metadata?.['collapsed'] === true, nodeRef: dOptionalTrimmedString(metadata?.['nodeRef']), secret,
@@ -418,12 +429,13 @@ function validateField(
     }
     default: {
       const strVal = typeof raw === 'string' ? raw : ''
-      if (strVal === '' && (field.secret || !(isTouched || field.hasDefault && field.defaultValue === ''))) return field.required ? reqErr() : {}
+      const timezone = field.kind === 'string' && field.widget === 'timezone'
+      if (strVal === '' && (timezone || field.secret || !(isTouched || field.hasDefault && field.defaultValue === ''))) return field.required ? reqErr() : {}
       const length = [...strVal].length
       if ((field.minLength !== undefined && length < field.minLength) || (field.maxLength !== undefined && length > field.maxLength)) {
         return { error: formatCopyTemplate(copy.fieldInvalidLength, { label: field.label }) }
       }
-      if (!validStringFormat(strVal, field.format) || field.pattern?.test(strVal) === false) {
+      if ((timezone && !isSchemaTimezoneValue(strVal)) || !validStringFormat(strVal, field.format) || field.pattern?.test(strVal) === false) {
         return { error: formatCopyTemplate(copy.fieldInvalidString, { label: field.label }) }
       }
       return { hasValue: true, value: strVal }
@@ -432,13 +444,7 @@ function validateField(
 }
 
 function validStringFormat(value: string, format: string | undefined): boolean {
-  if (format === 'date' || format === 'date-time') {
-    const date = value.slice(0, 10)
-    const parsed = new Date(`${date}T00:00:00Z`)
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) return false
-    return format === 'date' ? value.length === 10 : /^[Tt]/.test(value.slice(10)) && validStringFormat(value.slice(11), 'time')
-  }
-  if (format === 'time') return /^(?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60)(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)
+  if (format === 'date' || format === 'date-time' || format === 'time') return isSchemaTemporalValue(format, value)
   if (format === 'uri' || format === 'url') {
     try { new URL(value); return !/\s/.test(value) } catch { return false }
   }
@@ -486,7 +492,16 @@ export function validateAndBuildSchemaFormPayload(
     }
     if (field.kind === 'object') {
       if (!isStructuredDraft(raw) || raw.kind !== 'object') return missing()
-      return compileRecord(field.fields ?? [], raw.values, raw.touched, path)
+      const record = compileRecord(field.fields ?? [], raw.values, raw.touched, path)
+      const endpoints = schemaFormRangeEndpoints(field)
+      if (endpoints !== undefined) {
+        const startPath = schemaFormPath(path, 'start')
+        const endPath = schemaFormPath(path, 'end')
+        if (!Object.hasOwn(fieldErrors, startPath) && !Object.hasOwn(fieldErrors, endPath) && isSchemaDateRangeReversed(
+          field.widget, record['start'] ?? endpoints.start.defaultValue, record['end'] ?? endpoints.end.defaultValue,
+        )) putError(endPath, copy.rangeReversed)
+      }
+      return record
     }
     if (field.kind === 'array' || field.kind === 'dictionary') {
       if (!isStructuredDraft(raw) || raw.kind !== field.kind || field.item === undefined) return missing()

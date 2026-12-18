@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import type { HostModelsSlice, HostNodesSlice, HostProfilesSlice } from '@helmx/protocol'
 import { createReactivePort } from '@helmx/test-kit'
 import {
@@ -11,7 +11,7 @@ import {
 } from '../src/index.js'
 import { buildResourceSelectOptions } from '../src/ui/schema-field-model.js'
 import {
-  STABLE_NODES, actClick, actRender, actType, e, makeDirListing, makeStubHostPort, mustQuery,
+  STABLE_NODES, actClick, actKey, actRender, actType, e, makeDirListing, makeStubHostPort, mustQuery,
   resetHappyDom, waitForCondition, withHost, withMountedRoot,
 } from './helpers/dom-harness.js'
 
@@ -164,4 +164,43 @@ test('SchemaFieldControl: kind="directory" & kind="file" browse remote node and 
     await actClick(host.querySelector('.helmx-list-row-actions button'))
     assert.equal(fileVal, '/srv/work/secret.key')
   })
+})
+
+test('timezone field searches IANA options and falls back to UTC and the saved identifier', async () => {
+  const spec = { kind: 'timezone', allowUnset: true } as const
+  const widget = (value: string, onChange: (next: SchemaFieldDraftValue) => void) => e(SchemaFieldControl, {
+    spec, value, onChange, ariaLabel: 'Time zone', inline: true, locale: 'en',
+  })
+  const catalog = vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue([
+    'UTC', 'America/New_York', 'Asia/Shanghai', 'Asia/Tokyo', 'Europe/Paris',
+  ])
+  const changes: SchemaFieldDraftValue[] = []
+  const collect = (value: SchemaFieldDraftValue) => { changes.push(value) }
+  try {
+    await withMountedRoot(widget('America/New_York', collect), async ({ host }) => {
+      await actClick(mustQuery(host, 'button[aria-label="Time zone"]'))
+      const search = mustQuery<HTMLInputElement>(host, '.helmx-select-search input')
+      await actType(search, 'tokyo')
+      assert.deepEqual([...host.querySelectorAll('[role="option"]')].map((option) => option.textContent), ['Asia/Tokyo'])
+      await actKey(search, 'ArrowDown')
+      await actKey(search, 'Enter')
+      assert.deepEqual(changes, ['Asia/Tokyo'])
+    })
+  } finally {
+    catalog.mockRestore()
+  }
+  vi.stubGlobal('Intl', Object.create(Intl, { supportedValuesOf: { value: undefined } }))
+  try {
+    await withMountedRoot(widget('US/Eastern', collect), async ({ host }) => {
+      const trigger = mustQuery(host, 'button[aria-label="Time zone"]')
+      assert.equal(trigger.textContent, 'US/Eastern')
+      await actClick(trigger)
+      const options = [...host.querySelectorAll('[role="option"]')]
+      assert.deepEqual(options.map((option) => option.textContent), ['Not set', 'US/Eastern', 'UTC'])
+      await actClick(options[0])
+      assert.deepEqual(changes, ['Asia/Tokyo', ''])
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
