@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import type { HelmxLocale } from '@helmx/protocol/browser'
+import { schemaFormErrorsFrom, type HelmxLocale } from '@helmx/protocol/browser'
 import {
   buildSchemaFormInitialState, extractSchemaFormFields, SchemaForm,
   type SchemaFieldControlCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec,
@@ -50,7 +50,7 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
   const [writing, setWriting] = useState(false)
   const writingRef = useRef(false)
   const [savePending, setSavePending] = useState(false)
-  const [requestError, setRequestError] = useState<{ message: string; retry: () => void } | null>(null)
+  const [requestError, setRequestError] = useState<{ message: string; retry: () => void; fields: Record<string, string> } | null>(null)
   const [submitAttempted, setSubmitAttempted] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [revealedAnchor, setRevealedAnchor] = useState<typeof focusRequest>(null)
@@ -84,7 +84,8 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
 
   const validation = useMemo(() => buildPluginConfigPatch(fields, values, baseline, config, locale, t), [fields, values, baseline, config, locale, t])
   const hasChanges = validation.firstError !== undefined || Object.keys(validation.payload).length > 0
-  const fieldErrors = submitAttempted ? validation.fieldErrors : undefined
+  const fieldErrors = requestError?.fields ?? (submitAttempted ? validation.fieldErrors : undefined)
+  const configTouched = useMemo(() => Object.fromEntries(Object.keys(config.values).map((key) => [key, true])), [config.values])
   const isSearching = searchQuery.trim() !== ''
 
   const describedFields = useMemo(() => {
@@ -129,7 +130,9 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
       setSubmitAttempted(false)
       await onSaved()
     } catch (err) {
-      setRequestError({ message: errorText(err), retry: reset === undefined ? () => saveRef.current() : () => void writePatch(payload, reset) })
+      const fields = schemaFormErrorsFrom(err)
+      if (Object.keys(fields).length > 0) setSearchQuery('')
+      setRequestError({ message: errorText(err), fields, retry: reset === undefined ? () => saveRef.current() : () => void writePatch(payload, reset) })
     } finally {
       writingRef.current = false
       setWriting(false)
@@ -167,9 +170,9 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
   const renderSchema = (specs: readonly SchemaFormFieldSpec[]) => (
     <SchemaForm
       key={`${isSearching}/${revealedAnchor?.seq ?? ''}`}
-      fields={specs} values={values} fieldErrors={fieldErrors} disabled={writing} inline={inline}
+      fields={specs} values={values} touched={configTouched} fieldErrors={fieldErrors} disabled={writing} inline={inline}
       browseNodeId="local" locale={locale} fieldCopy={fieldCopy} copy={{ unsetLabel: t('plugins.config.unsetOption') }} onNotice={onNotice}
-      onFieldChange={(key: string, value: SchemaFormDraftValue | undefined) => setValues((prev) => updatePluginConfigDraft(prev, [key], value))}
+      onFieldChange={(key: string, value: SchemaFormDraftValue | undefined) => { setRequestError(null); setValues((prev) => updatePluginConfigDraft(prev, [key], value)) }}
       presentField={(field, path) => {
         if (findField(fields, path) === undefined) return {}
         const ownMatch = !isSearching || matchesPluginConfigSearch(searchQuery, field, path)

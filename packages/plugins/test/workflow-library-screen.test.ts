@@ -347,6 +347,28 @@ test('Runs 页签筛选与批量恢复；统一排序、StatusLight 槽位、Run
   }, { initialTicks: 1 })
 })
 
+test('工作流启动表单保留 JSON 中显式传入的 false，并显示对应条件字段', async () => {
+  const schema = {
+    type: 'object', properties: { auto: { type: 'boolean' }, label: { type: 'string', title: '手动标签' } },
+    if: { properties: { auto: { const: false } }, required: ['auto'] },
+    // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
+    then: { required: ['label'] }, else: { properties: { label: false } },
+  }
+  await mountLibrary({ locale: 'zh-CN', onAction: singleWorkflowActions('branch', '条件表单', schema, 'wf_branch') }, { wf: 'branch' }, async ({ h, ui }) => {
+    const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
+    assert.ok(drawer.querySelector('input[aria-label="手动标签"]') === null)
+    await actClick(buttonByText(drawer, 'JSON'))
+    await actSetValue(drawer.querySelector<HTMLTextAreaElement>('.wf-lib-args-input')!, '{"auto":false}')
+    await actClick(buttonByText(drawer, '表单'))
+    const label = drawer.querySelector<HTMLInputElement>('input[aria-label="手动标签"]')!
+    assert.ok(label)
+    await actSetValue(label, '手动执行')
+    await actClick(submitRunButton(drawer))
+    await flushAct()
+    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { name: 'branch', args: { auto: false, label: '手动执行' } })
+  })
+})
+
 test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput 与 format=file 跨节点浏览', async () => {
   await mountLibrary({
     models: { models: [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }] },

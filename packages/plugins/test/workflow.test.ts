@@ -9,7 +9,7 @@ import { assertRejectsCode, cleanupDir, createTempDir, makeConversationSummary, 
 import { makeFakeWorkflowHost as makeFakeHost, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalReplay, JournalWriter, WorkflowMetaError, actionJournalKey, agentJournalKey, canRunWithoutArgs, extractMeta,
-  mergeWorkflowArgs, normalizeWorkflowArgs, readJournal, runWorkflow, validateWorkflowInputArgs,
+  inactiveWorkflowArgumentPaths, mergeWorkflowArgs, normalizeWorkflowArgs, readJournal, runWorkflow, validateWorkflowInputArgs,
   type JournalWriteInput, type WorkflowHost, type WorkflowJournalEntry,
 } from '../src/workflow/dsl/index.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
@@ -31,6 +31,30 @@ let journalRoot = '', journalSeq = 0
 beforeAll(async () => { journalRoot = await makeTempDir('wf-journal-') })
 afterAll(async () => { if (journalRoot) await cleanupDir(journalRoot) })
 const tmpJournalPath = (name: string) => join(journalRoot, `${++journalSeq}-${name}`)
+
+it('Workflow conditions remove inherited incompatible values and preserve explicit conflicts for validation', () => {
+  const schema = { type: 'object', properties: {
+    options: { type: 'object', properties: {
+      mode: { type: 'string', enum: ['auto', 'manual'], default: 'auto' }, start: { type: 'string', format: 'date', default: '2026-03-01' },
+      end: { type: 'string', format: 'date' },
+    // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
+    }, if: { required: ['mode'], properties: { mode: { const: 'manual' } } }, then: { required: ['start', 'end'] },
+    else: { properties: { start: false, end: false } } },
+  } }
+  const base = { options: { mode: 'manual', start: '2026-02-01', end: '2026-02-05' } }
+  const merged = mergeWorkflowArgs(base, { options: { mode: 'auto' } }, schema)
+  assert.deepEqual(merged, { ok: true, args: { options: { mode: 'auto' } } })
+  assert.deepEqual(validateWorkflowInputArgs(schema, { options: {} }), { ok: true, args: { options: { mode: 'auto' } } })
+  assert.deepEqual([...inactiveWorkflowArgumentPaths(schema, { options: {} })], ['/options/start', '/options/end'])
+  const explicit = mergeWorkflowArgs(base, { options: { mode: 'auto', start: '2026-02-02' } }, schema)
+  assert.ok(explicit.ok)
+  const conflict = validateWorkflowInputArgs(schema, explicit.args)
+  assert.ok(!conflict.ok)
+  assert.deepEqual(conflict.errors?.map((issue) => issue.instancePath), ['/options/start'])
+  const missing = validateWorkflowInputArgs(schema, { options: { mode: 'manual' } })
+  assert.ok(!missing.ok)
+  assert.deepEqual(missing.errors?.map((issue) => issue.instancePath), ['/options/end'])
+})
 
 // --- Determinism & Meta ---
 

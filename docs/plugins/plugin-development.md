@@ -683,6 +683,8 @@ ctx.service({
 - `ctx.configSchema` 接受以 `additionalProperties: false` 闭合的 JSON Schema 根对象。可用 `s.object(...)` 声明固定字段，以 `s.optional(...)` 标记可省略的属性。支持字符串、数字、整数、布尔、数组、固定对象以及值为标量的字典。使用标准关键字声明 `enum`、`pattern`、数值范围和 `required`。
 - `x-helmx.title`、`description` 和 `placeholder` 可用字符串或 `LocalizedText`。`widget`、`unit`、`nodeRef` 和 `collapsed` 用于表单展示。字符串可用标准 `date`、`date-time`、`time`、`uri` 格式，也可用 `model`、`node`、`profile`、`directory`、`file` 调用宿主选择器。月份可用 `pattern` 限制 `YYYY-MM`。整数可用 `format: 'conversation'` 提供会话选择提示。
 - 固定对象按字段逐层补丁。用 `null` 重置字段或整个对象组，数组和字典整值替换。缺省的固定对象仅在配置了该组或声明了显式对象 `default` 时存在。宿主在落盘前校验合并后的生效值，`ctx.getConfig()` 读取该生效值。
+- 条件必填使用标准 `if` / `then` / `else`。`if` 用同一对象内的布尔字段或枚举字段和 `const` 匹配，并将该字段列入 `if.required`。`then` 和 `else` 可声明各自的 `required`。插件配置保留已保存的可选值，分支切换无需重新填写。
+- `x-helmx` 只接受受支持的控件与展示提示。`date-range`、`time-range` 和 `date-time-range` 用于包含 `start`、`end` 且两端格式一致的对象。日期仍以原有 JSON 字符串保存。
 - `x-helmx: { secret: true }` 只可声明在顶层字符串字段，且该字段不能有默认值。配置密钥保存到 `credentials.json`。管理端读取掩码和配置来源，公开配置及清单不携带密钥值。动态凭据可通过 `ctx.host.secrets.get`、`set`、`delete` 管理，并用 `addRedaction` 注册需额外脱敏的值。
 
 下列命令读取 `release-notifier` 的配置，将 `delivery` 的两个叶子写入同一个补丁，再重置 `timeoutMs`。`--set` 和 `--unset` 用于顶层叶子。

@@ -5,13 +5,13 @@
  */
 import {
   HelmxError, assertPluginConfigData, compileValidator, formatValidationIssues, isJsonObject, isPlainObject,
-  ownValue, pluginConfigMetadata, pluginConfigProperties, resolvePluginConfig, type JsonSchema,
+  ownValue, pluginConfigMetadata, pluginConfigProperties, resolvePluginConfig, schemaFormInputIssues, type JsonSchema,
 } from '@helmx/protocol'
 import type { ConfigStorePort, PluginSecretStore } from '../platform-ports.js'
 import type { PluginConfigStore } from '../plugins/index.js'
 
-const invalid = (pluginId: string, message: string): HelmxError =>
-  new HelmxError('validation_error', `Plugin '${pluginId}' config validation failed: ${message}`, 400, { pluginId })
+const invalid = (pluginId: string, message: string, errors?: unknown): HelmxError =>
+  new HelmxError('validation_error', `Plugin '${pluginId}' config validation failed: ${message}`, 400, { pluginId, ...(errors !== undefined ? { errors } : {}) })
 
 const corrupt = (field: string, detail: string): HelmxError =>
   new HelmxError('config_corrupt', `config.json field '${field}' has invalid structure (${detail}); write rejected`, 500)
@@ -132,7 +132,9 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
         const effective = resolvePluginConfig(schema, joinBuckets(schema, next, nextSecrets))
         assertPluginConfigData(effective, fail)
         const validator = compileValidator(schema)
-        if (!validator.check(effective)) fail(formatValidationIssues(validator.errors(effective)))
+        const formIssues = schemaFormInputIssues(schema, effective)
+        const errors = formIssues.length > 0 ? formIssues : validator.check(effective) ? [] : validator.errors(effective)
+        if (errors.length > 0) throw invalid(pluginId, formatValidationIssues(errors), errors)
         return next
       }
 

@@ -1,3 +1,4 @@
+import type { SchemaFormUnit, SchemaFormWidget } from './schema-form-contract.js'
 /** Foundational plugin contract types shared by `plugin-manifest.ts` and `plugin-dto.ts`. */
 import type { ConversationScope } from './conversation.js'
 import type { ExecutionText, LocalizedText } from './locale.js'
@@ -51,12 +52,11 @@ export interface PluginConfigMetadata {
   title?: LocalizedText
   description?: LocalizedText
   secret?: true
-  widget?: string
-  unit?: string
+  widget?: SchemaFormWidget
+  unit?: SchemaFormUnit
   placeholder?: LocalizedText
   collapsed?: boolean
   nodeRef?: string
-  [hint: string]: unknown
 }
 
 export type PluginStatus = 'active' | 'disabled' | 'failed'

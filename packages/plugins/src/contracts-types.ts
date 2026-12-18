@@ -4,6 +4,8 @@
  * of server-only SDK/TypeBox declarations).
  */
 import type { AgentGateResult, ScreenActivityItem, SidebarBadgeTone } from '@helmx/protocol/browser'
+import type { WorkflowDateRule } from './workflow/date-rule-contract.js'
+export { WORKFLOW_DATE_RULE_PRESETS, type WorkflowDateRule } from './workflow/date-rule-contract.js'
 export * from './git-diff/git-diff-types.js'
 
 export const CHANGES_PLUGIN_ID = 'builtin:changes' as const
@@ -235,6 +237,7 @@ export interface WorkflowPreset {
   cwd?: string
   profileId?: string
   args?: Record<string, unknown>
+  dateRules?: WorkflowDateRule[]
   confirmBeforeRun?: boolean
   pinned?: boolean
   createdAt: number

@@ -190,6 +190,8 @@ export interface RunWorkflowOptions {
   runId?: string
   script: string
   args?: unknown
+  /** The service already normalized args and applied any launch-time defaults. */
+  argsPrepared?: boolean
   host: WorkflowHost
   signal?: AbortSignal
   isSuspended?: () => boolean

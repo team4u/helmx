@@ -21,6 +21,7 @@ export type SchemaFieldSpec =
   | { kind: 'node'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'profile'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'conversation'; allowUnset?: boolean; unsetLabel?: string }
+  | { kind: 'timezone'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'directory'; nodeId?: string }
   | { kind: 'file'; nodeId?: string }
   | { kind: 'text'; secret?: boolean; mono?: boolean; multiline?: boolean; maxLength?: number; inputType?: 'date' | 'date-time' | 'time' | 'month' | 'url' | 'email' }

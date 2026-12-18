@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { resolveLocalizedText, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
   useConversations, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
-  usePluginLocale, usePluginSessionDocState,
+  schemaFormErrorsFrom, usePluginLocale, usePluginSessionDocState,
 } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
@@ -278,12 +278,12 @@ export function useWorkflowTargetOptions(selectedNodeId?: string) {
 
 export interface WorkflowArgsStateResult {
   fields: ReadonlyArray<ArgsFormFieldSpec>; supported: boolean; mode: 'form' | 'json'; jsonDraft: string
-  formValues: Record<string, ArgsFormValue>; fieldErrors: Record<string, string>; error: string | undefined
-  setError: (error: string | undefined) => void; onModeChange: (next: 'form' | 'json') => void
+  formValues: Record<string, ArgsFormValue>; touched: Record<string, boolean>; fieldErrors: Record<string, string>; error: string | undefined
+  setError: (error: string | undefined) => void; applyServerError: (message: string, error: unknown) => void; onModeChange: (next: 'form' | 'json', omitPaths?: readonly string[]) => void
   onJsonDraftChange: (next: string) => void; onFieldChange: (key: string, value: ArgsFormValue | undefined) => void
   reset: (schema: Record<string, unknown> | undefined, initialArgs?: Record<string, unknown>) => void
   mergeDefaults: (schema: Record<string, unknown> | undefined) => void
-  resolveArgs: (opts?: { objectOnly?: boolean }) => { ok: true; args: unknown } | { ok: false }
+  resolveArgs: (opts?: { objectOnly?: boolean; omitPaths?: readonly string[] }) => { ok: true; args: unknown } | { ok: false }
 }
 
 function hydrateArgsInit(schema: Record<string, unknown> | undefined, initialArgs?: Record<string, unknown>) {
@@ -308,6 +308,16 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | undefined>(undefined)
 
+  const setFormError = useCallback((message: string | undefined) => {
+    setFieldErrors({})
+    setError(message)
+  }, [])
+
+  const applyServerError = useCallback((message: string, cause: unknown) => {
+    setFieldErrors(schemaFormErrorsFrom(cause))
+    setError(message)
+  }, [])
+
   const reset = useCallback((nextSchema: Record<string, unknown> | undefined, nextArgs?: Record<string, unknown>) => {
     setState(hydrateArgsInit(nextSchema, nextArgs))
     setFieldErrors({})
@@ -331,11 +341,11 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
       return !changed && nextMode === prev.mode ? prev : { ...prev, mode: nextMode, formValues: merged }
     })
   }, [])
-  const onModeChange = useCallback((next: 'form' | 'json') => {
+  const onModeChange = useCallback((next: 'form' | 'json', omitPaths?: readonly string[]) => {
     setError(undefined)
     setFieldErrors({})
     if (next === 'json' && state.mode === 'form') {
-      const result = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true)
+      const result = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true, omitPaths)
       if (!result.ok) {
         setFieldErrors(result.fieldErrors)
         setError(t(COPY.libArgsCannotSwitchToJson))
@@ -344,6 +354,11 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
       return setState((p) => ({ ...p, mode: 'json', jsonDraft: Object.keys(result.args).length === 0 ? '' : JSON.stringify(result.args, null, 2) }))
     }
     if (next === 'form' && state.mode === 'json') {
+      const current = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true, omitPaths)
+      if (current.ok && (Object.keys(current.args).length > 0 ? JSON.stringify(current.args, null, 2) : '') === state.jsonDraft) {
+        setState((previous) => ({ ...previous, mode: 'form' }))
+        return
+      }
       const h = hydrateFormValuesFromJson(extracted.fields, state.jsonDraft)
       if (!h.ok) return setError(formHydrateError(h.reason, h.detail, locale))
       return setState((p) => ({ ...p, mode: 'form', formValues: h.values, touched: h.touched }))
@@ -367,9 +382,9 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
     })
     setError(undefined)
   }, [])
-  const resolveArgs = useCallback((opts?: { objectOnly?: boolean }): { ok: true; args: unknown } | { ok: false } => {
+  const resolveArgs = useCallback((opts?: { objectOnly?: boolean; omitPaths?: readonly string[] }): { ok: true; args: unknown } | { ok: false } => {
     if (extracted.supported && state.mode === 'form') {
-      const compiled = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale)
+      const compiled = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, false, opts?.omitPaths)
       if (!compiled.ok) {
         setFieldErrors(compiled.fieldErrors)
         setError(compiled.summary)
@@ -399,5 +414,5 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
     return { ok: true, args: parsed.args }
   }, [extracted.fields, extracted.supported, locale, state.formValues, state.jsonDraft, state.mode, state.touched])
 
-  return { fields: extracted.fields, supported: extracted.supported, mode: state.mode, jsonDraft: state.jsonDraft, formValues: state.formValues, fieldErrors, error, setError, onModeChange, onJsonDraftChange, onFieldChange, reset, mergeDefaults, resolveArgs }
+  return { fields: extracted.fields, supported: extracted.supported, mode: state.mode, jsonDraft: state.jsonDraft, formValues: state.formValues, touched: state.touched, fieldErrors, error, setError: setFormError, applyServerError, onModeChange, onJsonDraftChange, onFieldChange, reset, mergeDefaults, resolveArgs }
 }

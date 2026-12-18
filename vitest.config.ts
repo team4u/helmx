@@ -49,6 +49,7 @@ const DOM_PLUGINS_TS_FILES = [
   'packages/plugins/test/workflow-client-store.test.ts',
   'packages/plugins/test/workflow-execution-tree.test.ts',
   'packages/plugins/test/workflow-library-screen.test.ts',
+  'packages/plugins/test/workflow-date-rules-client.test.ts',
   'packages/plugins/test/workflow-run-card.test.ts',
   'packages/plugins/test/workflow-subagent-link.test.ts',
   'packages/plugins/test/workflow-three-zone.test.ts',

@@ -4,6 +4,7 @@
  */
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import type { WorkflowNonResumableCode } from '../../contracts-types.js'
+import type { DateRuleDraftIssue, WorkflowDateRulePreset } from './date-rule-model.js'
 
 const L = (en: string, zhCN: string): LocalizedText => ({ en, 'zh-CN': zhCN })
 const loc = (l: HelmxLocale, en: string, zhCN: string): string => (l === 'zh-CN' ? zhCN : en)
@@ -168,6 +169,17 @@ export const COPY = {
   libArgsModeJson: L('JSON', 'JSON'),
   libArgsNoSchemaHint: L('Enter arguments as JSON. The workflow validates them when it starts.', '用 JSON 输入参数。工作流会在启动时校验。'),
   libArgsCannotSwitchToJson: L('Correct the highlighted values before switching to JSON. Your draft is kept.', '请先更正标出的字段再切换到 JSON。草稿已保留。'),
+  dateRulesSection: L('Date range rules', '日期范围规则'),
+  dateRulesAdd: L('Add rule', '添加规则'),
+  dateRuleRange: L('Date range', '日期范围'),
+  dateRuleDays: L('Days', '天数'),
+  dateRuleDaysSuffix: L('days', '天'),
+  dateRuleStart: L('Start date field', '开始日期字段'),
+  dateRuleEnd: L('End date field', '结束日期字段'),
+  dateRulePickField: L('Select a date field…', '选择日期字段…'),
+  dateRuleTimezone: L('Time zone', '时区'),
+  dateRuleRemove: L('Remove date rule', '移除日期规则'),
+  dateRuleMissing: L('[missing]', '[已失效]'),
   libArgsEnumUnset: L('(unset)', '（不指定）'),
   libRunsAllModes: L('All', '全部'),
   libRunsStatusAll: L('All statuses', '全部状态'),
@@ -230,6 +242,24 @@ export const COPY = {
   runDrawerNotFound: L('Workflow run not found or still loading.', '未找到该运行记录或仍在加载。'),
   runDrawerPhases: L('Execution steps', '执行步骤'),
 } as const
+
+export const DATE_RULE_PRESET_COPY: Record<WorkflowDateRulePreset, LocalizedText> = {
+  today: L('Today', '今天'),
+  yesterday: L('Yesterday', '昨天'),
+  thisWeek: L('This week', '本周'),
+  lastWeek: L('Last week', '上周'),
+  thisMonth: L('This month', '本月'),
+  lastMonth: L('Last month', '上月'),
+  lastNDays: L('Last N days', '最近 N 天'),
+}
+export function dateRuleIssueMessage(reason: DateRuleDraftIssue, index: number, l: HelmxLocale = D): string {
+  switch (reason) {
+    case 'missing_endpoint': return loc(l, `Select the start and end date fields for date rule ${index}.`, `请为第 ${index} 条日期规则选择开始与结束日期字段。`)
+    case 'duplicate_endpoint': return loc(l, `Date rule ${index}: select two date fields that are not already in use.`, `请为第 ${index} 条日期规则选择两个未被占用的日期字段。`)
+    case 'invalid_timezone': return loc(l, `Select a valid time zone for date rule ${index}.`, `请为第 ${index} 条日期规则选择有效时区。`)
+    case 'invalid_days': return loc(l, `Date rule ${index}: days must be a positive integer.`, `第 ${index} 条日期规则的天数必须是正整数。`)
+  }
+}
 
 export const fallbackConversationTitle = (id: number, l: HelmxLocale = D) => loc(l, `Subagent #${id}`, `子代理 #${id}`)
 export const traceOpenChildLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open subagent conversation #${id}`, `打开子会话 #${id}`)

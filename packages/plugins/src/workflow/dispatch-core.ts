@@ -15,12 +15,13 @@ import {
 import {
   DEFAULT_MAX_SUBAGENT_DEPTH,
   HARD_MAX_SUBAGENT_DEPTH,
+  WORKFLOW_DATE_RULES_SCHEMA,
   extractWorktreeExecutionMeta,
   withWorkflowSpawnMeta,
   type WorkflowRunSummary,
 } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
-import { canonicalJsonStringify, EFFORT_LEVELS, normalizeWorkflowArgs } from './dsl/index.js'
+import { canonicalJsonStringify, EFFORT_LEVELS } from './dsl/index.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, deriveSubagentNameFromPrompt, type RunHeader, type WorkflowService } from './runs/index.js'
 import { compactObj } from './runs/run-repository.js'
 
@@ -329,6 +330,7 @@ export const workflowToolInputSchema = s.object({
   skill: s.optional(WORKFLOW_SKILL_SOURCE_SCHEMA),
   label: s.optional(s.string({ description: 'Display label override' })),
   args: s.optional(s.unknown({ description: 'JSON input passed as args' })),
+  dateRules: s.optional(WORKFLOW_DATE_RULES_SCHEMA),
   resumeFromRunId: s.optional(s.string({ description: 'Existing runId to replay from checkpoint' })),
   background: s.optional(s.boolean({ description: BACKGROUND_PARAM_DESC })),
 })
@@ -681,7 +683,8 @@ export async function executeWorkflowGraphDispatch(
       name: args['name'] !== undefined ? String(args['name']) : undefined,
       skill: args['skill'] as Parameters<WorkflowService['run']>[0]['skill'],
       label: args['label'] !== undefined ? (args['label'] as string).trim() : undefined,
-      args: args['args'] !== undefined ? normalizeWorkflowArgs(args['args']) : undefined,
+      args: args['args'],
+      dateRules: args['dateRules'] as Parameters<WorkflowService['run']>[0]['dateRules'],
       resumeFromRunId: args['resumeFromRunId'] !== undefined ? String(args['resumeFromRunId']) : undefined,
       conversationId: execCtx.conversationId,
     }),

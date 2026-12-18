@@ -99,7 +99,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const formBody = (
     <form className="flex-col gap-3" onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); submitForm() }} onKeyDown={handleFormKeyDown} noValidate>
       <SchemaForm
-        fields={extracted.fields} values={draft.values} onFieldChange={handleFieldChange} fieldErrors={draft.fieldErrors}
+        fields={extracted.fields} values={draft.values} touched={draft.touched} onFieldChange={handleFieldChange} fieldErrors={draft.fieldErrors}
         disabled={pending || readOnly} maxRows={SPEC_LIMITS.maxSchemaFields} size="sm" browseNodeId={browseNodeId} locale={ctx.locale} onNotice={ctx.notify}
       />
       {draft.summaryError !== undefined ? <Callout tone="err">{draft.summaryError}</Callout> : null}

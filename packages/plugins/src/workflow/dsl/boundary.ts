@@ -5,9 +5,9 @@
 import { availableParallelism } from 'node:os'
 import { Script } from 'node:vm'
 import {
-  agentTypeSyntaxError, assertJsonSafe, assertSchemaCompilable, definePlainJsonProperty,
-  ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf, FORBIDDEN_JSON_KEY_SET, isPlainObject, isValidNodeId, NODE_ID_PATTERN,
-  validateOrThrow, type JsonSchema,
+  activeSchemaFieldBranch, agentTypeSyntaxError, assertJsonSafe, assertSchemaCompilable, compileValidator, definePlainJsonProperty,
+  ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf, formatValidationIssues, FORBIDDEN_JSON_KEY_SET, isPlainObject, isValidNodeId, NODE_ID_PATTERN,
+  readSchemaFieldCondition, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, validateOrThrow, type JsonSchema, type SchemaFormInputIssue,
 } from '@helmx/protocol'
 import { HARD_MAX_SUBAGENT_DEPTH } from '../../contracts.js'
 import { extractMeta, hasDefaultExport } from './meta.js'
@@ -79,8 +79,9 @@ function applyObjectSchemaDefaults(
   try {
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(value)) definePlainJsonProperty(out, k, v)
+    const forbidden = inactiveFields(schemaNode, out)
     for (const [key, rawProp] of Object.entries(properties)) {
-      if (!isPlainObject(rawProp)) continue
+      if (!isPlainObject(rawProp) || forbidden?.has(key)) continue
       if (Object.hasOwn(out, key) && out[key] !== undefined) {
         const completed = completeNestedDefaults(rawProp, out[key], visited)
         if (completed !== out[key]) definePlainJsonProperty(out, key, completed)
@@ -120,6 +121,8 @@ function validateSchemaPropertyDefaults(
       try { candidate = assertJsonSafe(rawProp['default'], { path: `${propPath}.default` }) }
       catch (error) { return `${propPath}.default is not JSON-safe: ${errorMessageOf(error)}` }
       candidate = completeNestedDefaults(rawProp, candidate, new Set())
+      const formIssue = schemaFormInputIssues(rawProp, candidate)[0]
+      if (formIssue) return `${propPath}.default${formIssue.instancePath} ${formIssue.message}`
       const subSchema: Record<string, unknown> = { ...rawProp }
       if (rootDefs !== undefined && !Object.hasOwn(subSchema, '$defs')) subSchema['$defs'] = rootDefs
       if (rootDefinitions !== undefined && !Object.hasOwn(subSchema, 'definitions')) subSchema['definitions'] = rootDefinitions
@@ -129,6 +132,32 @@ function validateSchemaPropertyDefaults(
     return undefined
   } finally {
     visited.delete(schemaNode)
+  }
+}
+
+function workflowFormMetadataIssue(schema: JsonSchema, path: string): string | undefined {
+  const issue = schemaFormMetadataIssue(schema)
+  if (issue) return `${path} ${issue}`
+  for (const key of ['properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas']) {
+    const fields = schema[key]
+    if (!isPlainObject(fields)) continue
+    for (const [name, child] of Object.entries(fields)) {
+      if (isPlainObject(child)) {
+        const invalid = workflowFormMetadataIssue(child, schemaValuePath(schemaValuePath(path, key), name))
+        if (invalid) return invalid
+      }
+    }
+  }
+  for (const key of ['items', 'additionalProperties', 'contains', 'not', 'if', 'then', 'else', 'oneOf', 'anyOf', 'allOf', 'prefixItems']) {
+    const subset = schema[key]
+    const children = Array.isArray(subset) ? subset : [subset]
+    for (const [index, child] of children.entries()) {
+      if (isPlainObject(child)) {
+        const location = schemaValuePath(path, key)
+        const invalid = workflowFormMetadataIssue(child, Array.isArray(subset) ? schemaValuePath(location, index) : location)
+        if (invalid) return invalid
+      }
+    }
   }
 }
 
@@ -154,6 +183,10 @@ export function compileWorkflowObjectSchema(schema: unknown, label = 'schema'): 
   }
   try { assertSchemaCompilable(root as JsonSchema) }
   catch (error) { return { ok: false, message: `${label} is not a schema this runtime can validate: ${errorMessageOf(error)}` } }
+  if (label.includes('meta.inputSchema')) {
+    const metadata = workflowFormMetadataIssue(root, label)
+    if (metadata) return { ok: false, message: metadata }
+  }
   const defaultError = validateSchemaPropertyDefaults(root, root, label)
   if (defaultError !== undefined) return { ok: false, message: defaultError }
   return {
@@ -172,15 +205,20 @@ export function validateWorkflowInputArgs(
   schema: Record<string, unknown>,
   args: unknown,
   options?: ValidateWorkflowInputArgsOptions,
-): { ok: true; args: unknown } | { ok: false; message: string } {
+): { ok: true; args: unknown } | { ok: false; message: string; errors?: SchemaFormInputIssue[] } {
   const compiled = compileWorkflowObjectSchema(schema, 'meta.inputSchema')
   if (!compiled.ok) return compiled
   const raw = args === undefined ? {} : args
   const candidate = options?.applyDefaults !== false && isPlainObject(raw) ? applyObjectSchemaDefaults(schema, raw) : raw
-  const verdict = compiled.compiled.check(candidate)
-  return verdict === true
-    ? { ok: true, args: candidate }
-    : { ok: false, message: `workflow args do not match meta.inputSchema: ${verdict}` }
+  const errors = schemaFormInputIssues(schema, candidate)
+  if (errors.length > 0) return {
+    ok: false, errors,
+    message: `workflow args do not match meta.inputSchema: ${errors.slice(0, 5).map(({ instancePath, message }) => `${instancePath} ${message}`).join(', ')}`,
+  }
+  const validator = compileValidator(schema)
+  if (validator.check(candidate)) return { ok: true, args: candidate }
+  const validation = validator.errors(candidate)
+  return { ok: false, message: `workflow args do not match meta.inputSchema: ${formatValidationIssues(validation)}`, errors: validation.map(({ instancePath, message }) => ({ instancePath: instancePath ?? '', message: message ?? 'is invalid' })) }
 }
 
 /**
@@ -208,21 +246,53 @@ export function mergeWorkflowArgs(
   } catch (error) {
     return { ok: false, message: errorMessageOf(error) }
   }
-  return { ok: true, args: mergePlainObjects(base, override, schema?.['properties']) }
+  return { ok: true, args: mergePlainObjects(base, override, schema) }
+}
+
+function inactiveFields(schema: JsonSchema, value: Record<string, unknown>): ReadonlySet<string> | undefined {
+  const condition = readSchemaFieldCondition(schema)
+  if (!condition) return undefined
+  const props = schema['properties'] as Record<string, JsonSchema>
+  const selector = Object.hasOwn(value, condition.field) ? value[condition.field] : props[condition.field]?.['default']
+  return activeSchemaFieldBranch(condition, selector).forbidden
+}
+
+export function inactiveWorkflowArgumentPaths(schema: JsonSchema | undefined, value: unknown): Set<string> {
+  const result = new Set<string>()
+  if (!schema || !isPlainObject(value)) return result
+  function visit(node: JsonSchema, data: Record<string, unknown>, path: string): void {
+    const forbidden = inactiveFields(node, data)
+    const properties = node['properties']
+    if (!isPlainObject(properties)) return
+    for (const [key, child] of Object.entries(properties)) {
+      const childPath = schemaValuePath(path, key)
+      if (forbidden?.has(key)) result.add(childPath)
+      else if (isPlainObject(child) && isPlainObject(child['properties'])) {
+        const next = Object.hasOwn(data, key) ? data[key] : child['default']
+        visit(child, isPlainObject(next) ? next : {}, childPath)
+      }
+    }
+  }
+  visit(schema, value, '')
+  return result
 }
 
 function mergePlainObjects(
   base: Record<string, unknown>,
   override: Record<string, unknown>,
-  properties: unknown,
+  schema: JsonSchema | undefined,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(base)) definePlainJsonProperty(out, key, value)
+  const properties = schema?.['properties']
   for (const [key, overrideValue] of Object.entries(override)) {
-    const sub = properties !== undefined && isPlainObject(properties) ? properties[key] : undefined
+    const sub = isPlainObject(properties) && Object.hasOwn(properties, key) ? properties[key] : undefined
     const baseValue = Object.hasOwn(out, key) ? out[key] : undefined
     const recurse = isPlainObject(sub) && isPlainObject(sub['properties']) && isPlainObject(baseValue) && isPlainObject(overrideValue)
-    definePlainJsonProperty(out, key, recurse ? mergePlainObjects(baseValue, overrideValue, sub['properties']) : overrideValue)
+    definePlainJsonProperty(out, key, recurse ? mergePlainObjects(baseValue, overrideValue, sub) : overrideValue)
+  }
+  if (schema) {
+    for (const key of inactiveFields(schema, out) ?? []) if (!Object.hasOwn(override, key)) delete out[key]
   }
   return out
 }

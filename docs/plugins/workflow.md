@@ -14,7 +14,7 @@
 
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动提供 `workflow_steer` 与 `workflow_switch_model`。
 - **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）通过共享 `<ExecutionCard>` + `<ModelBadge>` 汇总本会话及后代发起的执行树、模型与有效思考强度（`thinkingLevel`）及运行结果（面板头不重复面板名，只留真实数字徽章与「工作流库」/ 批量恢复动作；运行卡默认折叠，失败或中止的运行在卡头直接露出原因，展开后由详情错误提示承接；详情只在运行自身状态与子树有效状态不同时才显示「状态」行）；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度与跳转详情（为防移动端误触，卡片头与托盘行不放中止按钮；原生子代理在详情会话抽屉内停止，多步工作流与外部运行时在展开详情底部或运行抽屉底部经二次确认中止）。
-- **全屏「工作流库」**：从左侧一级侧边栏「工作流库」独立快捷入口（`quickEntry: true`，`order: 21`，位于终端下方、不在「视图」列表中重复展示；`screen:builtin:workflow/library`，带独立在途任务 `standaloneRunningCount` 与状态指示灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」列表（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与行内结果/错误摘要、一键运行与可选高危二次确认）；全站所有独立工作流入口（`⌘K` 全局搜索原地 `Alt+Enter` 运行且保留 `confirmBeforeRun` 确认、快捷预设与无必填参定义行尾一键运行、定义抽屉填参后提交运行）统一走**免抽屉通知模式**：启动时由服务端单真源推送带「查看」深链（`?run=<id>`）与稳定 `tag` 的启动通知（`browser: false` 不打扰系统通知，定义抽屉提交后自动关闭，全局搜索不离开当前页面），进入等待审批或完成/失败/中止时以同 `tag` 原位更新为带 `resultPreview`/错误摘要的通知（页面前台非盯屏弹 Toast、后台静默通知开启时同步弹系统通知，已打开该运行抽屉时自动抑制页面内重复 Toast）；运行记录行亦直接透出结果/错误摘要，右侧 `WorkflowRunDrawer` 专注承接长文结果、实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume、全新重跑（`rerunFromRunId`）、断点重放（`resumeFromRunId`）与「带结果进对话」。
+- **全屏「工作流库」**：从左侧一级侧边栏「工作流库」独立快捷入口（`quickEntry: true`，`order: 21`，位于终端下方、不在「视图」列表中重复展示；`screen:builtin:workflow/library`，带独立在途任务 `standaloneRunningCount` 与状态指示灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」列表（双端同步 `nodeId`/`cwd`/`profileId`/`args`/`dateRules`、按 `presetId` 隔离的最近状态灯与行内结果/错误摘要、一键运行与可选高危二次确认）；全站所有独立工作流入口（`⌘K` 全局搜索原地 `Alt+Enter` 运行且保留 `confirmBeforeRun` 确认、快捷预设与无必填参定义行尾一键运行、定义抽屉填参后提交运行）统一走**免抽屉通知模式**：启动时由服务端单真源推送带「查看」深链（`?run=<id>`）与稳定 `tag` 的启动通知（`browser: false` 不打扰系统通知，定义抽屉提交后自动关闭，全局搜索不离开当前页面），进入等待审批或完成/失败/中止时以同 `tag` 原位更新为带 `resultPreview`/错误摘要的通知（页面前台非盯屏弹 Toast、后台静默通知开启时同步弹系统通知，已打开该运行抽屉时自动抑制页面内重复 Toast）；运行记录行亦直接透出结果/错误摘要，右侧 `WorkflowRunDrawer` 专注承接长文结果、实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume、全新重跑（`rerunFromRunId`）、断点重放（`resumeFromRunId`）与「带结果进对话」。
 
 ### CLI 速用示例
 
@@ -51,7 +51,7 @@ helmx workflows resume-failed --standalone
   - 支持 `agentType`（Profile ID 或插件外部运行时 `<namespace>:<kind>`，不得填 `tier/<id>` 或具体模型）、`model` / `effort`（支持 `tier/<id>` 或 `provider/model`）、`nodeId`（显式 `'local'` 切回 Hub 本机，远端节点需兼容 `cwd`，与 `resume` 互斥）、`cwd`、`fork`（从父会话上下文分叉，与 `resume` 互斥）、`isolation: 'worktree'`（经 `agent_spawn` 交 [`builtin:worktree`](worktree.md) 分配）、`schema`、`gate`（退出码非 0 判失败）、`attachments`（产物 ID 数组）、`maxSubagentDepth` 及 `resume`（凭 `runId`、`execution.conversationId` 或 `executionId` 续接已结束子代理；对仍运行中的子代理或工作流调用 `resume` 会被显式拒绝，仅在 `notifyParentOnSettle === true` 时如实说明将自动结算汇报，并按归属/运行时能力按需引导 `workflow_steer`）。
   - **并发相同调用防护（`InflightSubagentRegistry`）**：同一父会话内若已存在语义完全相同的在途 `subagent` 调用或活跃后台子代理运行（`subagentCallSignature` 覆盖 `prompt`、`label`、`agentType`、`nodeId`、`cwd`、`isolation`、`fork`、`resume`、`model`、`effort`、`gate`、`maxSubagentDepth`、`schema`、`attachments`，排除 `callId`、`requestId`、`agentId` 与 `background`），第二次调用立即被拒绝（`duplicate_subagent_call`）。需要并行多份副本时，传入不同的 `label` 即可区分。
 - **`SubagentWorkflow`（确定性 JS DSL 编排）**：
-  - 每次必须且仅提供四选一互斥脚本来源：`script`（内联）、`scriptPath`（按会话节点与 `cwd` 经 EnvFabric 跨节点读取，远端离线报 `409 node_offline` 绝不回退本机磁盘）、`name`（已保存工作流）或 `skill`（`{ skillId, path }`，经宿主 Skill 端口按 `Profile.skills` 白名单、插件启停与 `Hub > ~/.agents/skills > node/workspace` 优先级直接读取，Agent 无需复读脚本源码），或仅传 `resumeFromRunId` 续跑；可选 `label` 与 JSON `args`（按脚本 `meta.inputSchema` 校验）。从 `skill` 启动的 run 展示名优先取 `meta.name` 其次 `skillId/path`，并将源码快照落入 `RunDetail` 与 `skillSource` 元信息以完整支持断点续跑与重启恢复。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
+  - 每次必须且仅提供四选一互斥脚本来源：`script`（内联）、`scriptPath`（按会话节点与 `cwd` 经 EnvFabric 跨节点读取，远端离线报 `409 node_offline` 绝不回退本机磁盘）、`name`（已保存工作流）或 `skill`（`{ skillId, path }`，经宿主 Skill 端口按 `Profile.skills` 白名单、插件启停与 `Hub > ~/.agents/skills > node/workspace` 优先级直接读取，Agent 无需复读脚本源码），或传 `resumeFromRunId` 续跑；可选 `label` 与 JSON `args`（按脚本 `meta.inputSchema` 校验），新启动支持 `dateRules`。从 `skill` 启动的 run 展示名优先取 `meta.name` 其次 `skillId/path`，并将源码快照落入 `RunDetail` 与 `skillSource` 元信息以完整支持断点续跑与重启恢复。在独立 Worker 线程与受限 `node:vm` 上下文内运行。
 - **后台策略与汇报投递（`deliverAgentReport`）**：
   - 默认策略严格按**当前会话归属**判定：`human` 会话缺省后台运行，完成后经 `ctx.host.deliverAgentReport` 自动把结果推回父会话（普通忙态用 `whenBusy: 'steer'`；若父会话在 `working` 且持有临时切模 `runtimeModelOverride: true`，改用 `whenBusy: 'followUp'` 排队送达以免打断临时模型回合；若父会话在级联取消边界内则跳过，已删除则发 `notification`）；`helmx` 自动化会话缺省同步等待，显式传 `background: true` 一律拒绝（`background_not_allowed`）。
   - **派工后按需结束回合，禁止阻塞等待**：策略单一来源集中在 `packages/plugins/src/dispatch-guidelines.ts`——每回合注入 `prompt.tools.guidelines` 的 `BACKGROUND_DELEGATION_GUIDELINE` 定义后台行为规则（可继续独立工作；当后续推进依赖后台结果时简告用户并结束回合，由宿主自动投递结果并唤醒空闲会话；禁止通过轮询或阻塞把当前回合挂住），后台 `running` 句柄附带的 `BACKGROUND_STARTED_INSTRUCTION` 仅简洁重申当前状态与下一步动作；工具/参数描述与运行中拒绝消息各自聚焦用途、约束与诚实的通知语义，不在多个位置重复拷贝长段机制说明。
@@ -122,7 +122,7 @@ sequenceDiagram
 | `save` | `helmx workflows save [file]` | 保存脚本为跨会话资产（`script` / 跨节点 `scriptPath` / `skill: { skillId, path }` 三选一互斥；位置参数支持读本地文件，亦支持 `--script-path` / `--skill` / `--node-id` / `--cwd`；缺省名取 `meta.name`；默认拒覆盖，需 `--overwrite`；保存前语法预检） |
 | `delete` | `helmx workflows delete <name>` | 删除已保存定义文件（不影响历史运行记录） |
 | `preset_list` | `helmx workflows presets` | 列出服务端持久化的快捷预设，O(1) 聚合按 `presetId` 隔离的 `lastRun` 与实时健康状态（`idempotent: true`） |
-| `preset_save` | `helmx workflows preset-save` | 新建或更新（`--overwrite`）快捷预设（自动生成稳定 ID 或显式 `--id`；`args` 保存时按 `meta.inputSchema` 连同 `default` 补全一起校验，但按原样持久化、不固化 `default`；支持 `--from-run-id` 从历史运行克隆靶点与未脱敏参数，禁止持久化明文机密、`[REDACTED]` 或原型污染键） |
+| `preset_save` | `helmx workflows preset-save` | 新建或更新（`--overwrite`）快捷预设（自动生成稳定 ID 或显式 `--id`；`args` 保存时按 `meta.inputSchema` 连同 `default` 补全一起校验，但按原样持久化、不固化 `default`；可保存 `--date-rules`；支持 `--from-run-id` 从历史运行克隆靶点与未脱敏的实际参数，禁止持久化明文机密、`[REDACTED]` 或原型污染键） |
 | `preset_delete` | `helmx workflows preset-delete <id>` | 删除快捷预设（不影响原工作流定义与历史运行记录） |
 | `run` | `helmx workflows run [nameOrFile]` | 启动运行（`name` / `script` / 跨节点 `scriptPath` / `skill` / `--preset <id>` / `--rerun-from-run-id <runId>` / `--resume-from-run-id <runId>` 互斥；`--preset` 继承预设靶点与参数，`--args` 作为本次输入按 `meta.inputSchema.properties` 合并（仅显式声明且自带 `properties` 的对象递归合并，数组 / 未声明键 / `null` 整体替换，合并后再统一补全 `default` 并校验；原型污染键与非 JSON 值带字段路径 `400` 拒绝），远端节点离线 0ms 报 `409 node_offline`；`--rerun-from-run-id` 发起全新重跑且拦截已脱敏参数 `409 redacted_args_cannot_replay`；默认无会话独立运行，支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、`--args-file <path\|->`、`--wait --result-only`） |
 | `runs` | `helmx workflows runs` | 列出运行记录，支持 `--conversation-id <n>` / `--current`、`--standalone`、`--saved-name <name>`、`--preset-id <id>`、`--status <status>`、`--q <keywords>`（匹配 `id`、`name`、`savedName`、预设、`error` 与 `status`）与 `--limit <n>` / `--offset <n>` 分页，返回 `{ runs, hasMore }`（`hasMore` 仅在传 `limit` 时可能为 `true`；`idempotent: true`） |
@@ -134,6 +134,23 @@ sequenceDiagram
 | `mark_read` | `helmx workflows mark-read [<runId> \| --all]` | 将单个或全部未读终态独立运行标为已读（`idempotent: true`；`WorkflowRunDrawer` 打开未读条目时自动调用并跨端同步清除） |
 
 `run`、`runs` 与 `resume_failed` 对 `conversationId` 与调用上下文 / `standalone` / 靶点（`nodeId`/`cwd`/`profileId`）冲突均报 `400 validation_error`；`resume_failed` 同时要求范围参数三选一互斥。
+
+### 相对日期规则
+
+在「工作流库」打开启动或快捷预设抽屉，在「日期范围规则」里选择起止字段、日期范围和时区。表单会从手填参数中隐藏规则负责的日期字段。移除规则后可继续编辑手填日期。JSON 模式下，显式填写规则负责的日期会在服务端返回冲突错误。
+
+用 `preset_save` 保存相对日期规则，用 `run` 或 `run_graph` 为单次新运行传入规则。CLI 使用 `--date-rules` 传 JSON 数组。下面的报表预设要求 `report` 在 `meta.inputSchema` 中声明 `startDate` 和 `endDate` 为日期字符串。字段路径与时区规则见 [DSL 指南](../workflows/dsl-guide.md#启动时解析相对日期)。
+
+```bash
+helmx workflows preset-save --id weekly-report --name '上周报表' --workflow-name report \
+  --date-rules '[{"preset":"lastWeek","timezone":"Asia/Shanghai","start":"/startDate","end":"/endDate"}]'
+helmx workflows run --preset weekly-report --wait
+```
+
+- 保存和健康检查使用同一套规则与参数校验。预设保存显式 `args` 和 `dateRules`，日期在每次新启动时计算。`fromRunId` 从历史运行克隆实际参数。
+- 本次省略 `dateRules` 时继承预设规则。要手动覆盖一条继承规则，必须在本次 `args` 中同时给出两个端点。只给出一个端点会返回 `400 validation_error`。
+- 本次提供 `dateRules` 时整组替换预设规则。传 `[]` 清空本次规则。本次 `args` 里若出现新规则的端点会返回 `400 validation_error`。新规则会覆盖预设在这些端点保存的固定值。
+- 查看运行详情可读取实际 `args`。重跑、断点续跑和进程重启恢复复用该快照，跳过默认值补全。重跑或断点续跑时可显式提交替换参数，服务端按当前 Schema 补全和校验。
 
 ### 独立运行与懒载体会话模型
 
