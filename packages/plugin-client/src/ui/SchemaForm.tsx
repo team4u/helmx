@@ -13,6 +13,7 @@ import {
   MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, schemaFormPath, toSchemaFieldSpec,
   type SchemaFormCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec, type SchemaFormRow,
 } from './schema-form-model.js'
+import { schemaFormRangeEndpoints } from './schema-form-range.js'
 
 export interface SchemaFormProps {
   id?: string
@@ -35,15 +36,28 @@ export interface SchemaFormProps {
 }
 
 function focusFirstInvalidControl(container: HTMLElement | null): void {
-  const firstInvalid = container?.querySelector<HTMLElement>('[aria-invalid="true"]:not([disabled]), [data-invalid="true"]:not([disabled])')
-  if (firstInvalid == null) return
-  firstInvalid.focus()
-  firstInvalid.scrollIntoView?.({ block: 'nearest' })
+  const candidates = container?.querySelectorAll<HTMLElement>('[aria-invalid="true"], [data-invalid="true"], [data-schema-form-error]') ?? []
+  for (const candidate of candidates) {
+    if (candidate.closest(':disabled, [aria-disabled="true"], [hidden], [inert], [aria-hidden="true"]') !== null) continue
+    candidate.focus({ preventScroll: true })
+    if (candidate.ownerDocument.activeElement !== candidate) continue
+    candidate.scrollIntoView?.({ block: 'nearest' })
+    return
+  }
 }
 
-function SchemaFormGroup({ title, actions, collapsed, invalid, children }: { title: ReactNode; actions?: ReactNode; collapsed?: boolean; invalid?: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(!collapsed)
-  return <ScreenSection collapsible open={open || invalid === true} onOpenChange={setOpen} title={title} titleExtra={actions} rule>{children}</ScreenSection>
+function SchemaFormGroup({ title, actions, collapsed, errorKeys, submitFocusTick, containsErrors, children }: {
+  title: ReactNode; actions?: ReactNode; collapsed?: boolean; errorKeys: readonly string[]
+  submitFocusTick: number; containsErrors: string; children: ReactNode
+}) {
+  const [disclosure, setDisclosure] = useState({ open: !collapsed || errorKeys.length > 0, errorKeys, submitFocusTick })
+  if (disclosure.submitFocusTick !== submitFocusTick || disclosure.errorKeys.length !== errorKeys.length ||
+      errorKeys.some((path, index) => path !== disclosure.errorKeys[index])) {
+    const reveal = errorKeys.length > 0 && (disclosure.submitFocusTick !== submitFocusTick || errorKeys.some((path) => !disclosure.errorKeys.includes(path)))
+    setDisclosure({ open: disclosure.open || reveal, errorKeys, submitFocusTick })
+  }
+  return <ScreenSection collapsible open={disclosure.open} onOpenChange={(open) => setDisclosure({ ...disclosure, open })}
+    title={title} titleExtra={actions} count={!disclosure.open && errorKeys.length > 0 ? containsErrors : undefined} rule>{children}</ScreenSection>
 }
 
 function valueAt(values: SchemaFormProps['values'], fields: SchemaFormProps['fields'], path: readonly string[]): SchemaFormDraftValue | undefined {
@@ -95,17 +109,16 @@ export function SchemaForm({
 
   const stackRef = useRef<HTMLDivElement | null>(null)
   const [submitFocusTick, setSubmitFocusTick] = useState(0)
-  const hasAnyError = Object.values(fieldErrors ?? {}).some((message) => typeof message === 'string' && message.trim() !== '')
-  const hadErrorsRef = useRef(hasAnyError)
-  const lastHandledTickRef = useRef(0)
+  const renderedErrors: string[] = []
+  const lastFocus = useRef({ errorKeys: new Set<string>(), submitFocusTick: 0 })
 
   useEffect(() => {
-    const submitTriggered = submitFocusTick !== lastHandledTickRef.current
-    const enteredErrorState = !hadErrorsRef.current && hasAnyError
-    lastHandledTickRef.current = submitFocusTick
-    hadErrorsRef.current = hasAnyError
-    if (hasAnyError && (submitTriggered || enteredErrorState)) focusFirstInvalidControl(stackRef.current)
-  }, [hasAnyError, fieldErrors, submitFocusTick])
+    if (disabled) return
+    const reveal = renderedErrors.length > 0 && (submitFocusTick !== lastFocus.current.submitFocusTick ||
+      renderedErrors.some((path) => !lastFocus.current.errorKeys.has(path)))
+    lastFocus.current = { errorKeys: new Set(renderedErrors), submitFocusTick }
+    if (reveal) focusFirstInvalidControl(stackRef.current)
+  }, [disabled, renderedErrors, submitFocusTick])
 
   const triggerSubmit = (): void => {
     if (disabled || onSubmit === undefined) return
@@ -114,14 +127,17 @@ export function SchemaForm({
   }
 
   const rowTotal = countRows(values)
-  const renderField = (field: SchemaFormFieldSpec, path: readonly string[], parent: string, value: SchemaFormDraftValue | undefined, change: (next: SchemaFormDraftValue | undefined) => void, row = false): ReactNode => {
+  const renderField = (field: SchemaFormFieldSpec, path: readonly string[], parent: string, value: SchemaFormDraftValue | undefined, change: (next: SchemaFormDraftValue | undefined) => void, row = false, labelFallback?: string): ReactNode => {
     const pointer = schemaFormPath(parent, field.key)
     const presentation = row ? undefined : presentField?.(field, path)
     if (presentation?.hidden) return null
-    const error = presentation?.error ?? (row ? fieldErrors?.[parent] : schemaFormFieldError(fieldErrors, parent, field.key))
+    const message = presentation?.error ?? (row ? fieldErrors?.[parent] : schemaFormFieldError(fieldErrors, parent, field.key))
+    const error = message?.trim() ? message : undefined
     const fieldPath = row ? parent : pointer
-    const invalidGroup = error !== undefined || Object.keys(fieldErrors ?? {}).some((key) => key.startsWith(`${fieldPath}/`))
-    const label = presentation?.label ?? field.label
+    const firstError = renderedErrors.length
+    if (error !== undefined) renderedErrors.push(JSON.stringify([fieldPath, error]))
+    const defaultLabel = labelFallback !== undefined && field.label === field.key ? labelFallback : field.label
+    const label = presentation?.label ?? defaultLabel
     const initializing = field.kind === 'object' || field.kind === 'array' || field.kind === 'dictionary'
     if (initializing) {
       const isPresent = isStructuredDraft(value)
@@ -135,16 +151,19 @@ export function SchemaForm({
         {hasRemove && <IconButton size="xs" icon="x" disabled={disabled} label={`${formCopy.remove} ${field.label}`} onClick={() => change(undefined)} />}
       </span>
       if (!isStructuredDraft(draft)) return null
-      return <SchemaFormGroup key={fieldPath} title={label} actions={actions} collapsed={field.collapsed} invalid={invalidGroup}>
+      const range = schemaFormRangeEndpoints(field)
+      const contents = showContents && (draft.kind === 'object' ? renderFields(field.fields ?? [], path, fieldPath, draft.values, (key, next) => {
+        const values = { ...draft.values }
+        if (next === undefined) delete values[key]
+        else values[key] = next
+        change({ ...draft, values, touched: { ...draft.touched, [key]: true } })
+      }, range) : renderRows(field, draft, path, fieldPath, change))
+      return <SchemaFormGroup key={fieldPath} title={label} actions={actions} collapsed={field.collapsed}
+        errorKeys={renderedErrors.slice(firstError)} submitFocusTick={submitFocusTick} containsErrors={formCopy.containsErrors}>
         <Stack gap="sm">
           {field.description && <HelperText>{field.description}</HelperText>}
-          {error && <ErrorText>{error}</ErrorText>}
-          {showContents && (draft.kind === 'object' ? (field.fields ?? []).map((child) => renderField(child, [...path, child.key], fieldPath, draft.values[child.key], (next) => {
-            const values = { ...draft.values }
-            if (next === undefined) delete values[child.key]
-            else values[child.key] = next
-            change({ ...draft, values, touched: { ...draft.touched, [child.key]: true } })
-          })) : renderRows(field, draft, path, fieldPath, change))}
+          {error && <ErrorText tabIndex={-1} data-schema-form-error>{error}</ErrorText>}
+          {contents}
         </Stack>
       </SchemaFormGroup>
     }
@@ -154,10 +173,10 @@ export function SchemaForm({
     const control = <SchemaFieldControl
       spec={toSchemaFieldSpec(field, formCopy.unsetLabel, node)} id={presentation?.id}
       value={isStructuredDraft(value) ? undefined : value} onChange={(next) => {
-        const clear = next === '' && (field.widget === 'month' || ['model', 'node', 'profile', 'conversation'].includes(field.kind) || ['date', 'date-time', 'time', 'uri', 'email'].includes(field.format ?? ''))
+        const clear = next === '' && (field.widget === 'month' || field.widget === 'timezone' || ['model', 'node', 'profile', 'conversation'].includes(field.kind) || ['date', 'date-time', 'time', 'uri', 'email'].includes(field.format ?? ''))
         change(clear ? undefined : next)
       }}
-      ariaLabel={field.label} placeholder={resolveSchemaFieldPlaceholder(field, formCopy.unsetLabel, formCopy.jsonPlaceholder)}
+      ariaLabel={defaultLabel} placeholder={resolveSchemaFieldPlaceholder(field, formCopy.unsetLabel, formCopy.jsonPlaceholder)}
       size={size} invalid={error !== undefined} disabled={disabled} inline={inline}
       browseNodeId={node} browseDisabledReason={browseDisabledReason} locale={locale} copy={fieldCopy} onNotice={onNotice}
     />
@@ -208,10 +227,35 @@ export function SchemaForm({
     </Stack>
   }
 
+  const renderFields = (
+    specs: SchemaFormProps['fields'], path: readonly string[], parent: string, drafts: SchemaFormProps['values'],
+    change: SchemaFormProps['onFieldChange'], range?: ReturnType<typeof schemaFormRangeEndpoints>,
+  ): ReactNode => {
+    const render = (field: SchemaFormFieldSpec, labelFallback?: string) =>
+      renderField(field, [...path, field.key], parent, drafts[field.key], (next) => change(field.key, next), false, labelFallback)
+    const start = range === undefined ? null : render(range.start, formCopy.rangeStart)
+    const end = range === undefined ? null : render(range.end, formCopy.rangeEnd)
+    const regular: ReactNode[] = []
+    const advanced: SchemaFormFieldSpec[] = []
+    for (const field of specs) {
+      if (field === range?.start || field === range?.end) continue
+      if (field.collapsed && field.kind !== 'object' && field.kind !== 'array' && field.kind !== 'dictionary') advanced.push(field)
+      else regular.push(render(field))
+    }
+    const firstAdvancedError = renderedErrors.length
+    const advancedFields = advanced.map((field) => render(field)).filter((node) => node !== null)
+    return <>
+      {(start !== null || end !== null) && <Stack className="helmx-field-pair" direction="horizontal" gap="sm" align="start" wrap>{start}{end}</Stack>}
+      {regular}
+      {advancedFields.length > 0 && <SchemaFormGroup title={formCopy.advancedParameters} collapsed errorKeys={renderedErrors.slice(firstAdvancedError)}
+        submitFocusTick={submitFocusTick} containsErrors={formCopy.containsErrors}><Stack gap="sm">{advancedFields}</Stack></SchemaFormGroup>}
+    </>
+  }
+
   const content = (
     <Stack ref={stackRef} gap="md" className={className}>
       {rowTotal > maxRows ? <ErrorText>{formCopy.fieldMaxItemsMany.replace('{label}', formCopy.jsonPlaceholder).replace('{maxItems}', String(maxRows))}</ErrorText>
-        : fields.map((field) => renderField(field, [field.key], '', values[field.key], (next) => onFieldChange(field.key, next)))}
+        : renderFields(fields, [], '', values, onFieldChange)}
     </Stack>
   )
 
@@ -221,7 +265,7 @@ export function SchemaForm({
         id={id} noValidate
         onSubmit={(event) => { event.preventDefault(); triggerSubmit() }}
         onKeyDown={(event) => {
-          if (disabled || event.nativeEvent?.isComposing === true || event.keyCode === 229) return
+          if (event.defaultPrevented || disabled || event.nativeEvent?.isComposing === true || event.keyCode === 229) return
           if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
             event.preventDefault(); event.stopPropagation(); triggerSubmit()
           }

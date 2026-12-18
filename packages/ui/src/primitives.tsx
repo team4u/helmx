@@ -394,6 +394,7 @@ export function ScreenSection({
 }: ScreenSectionProps): ReactNode {
   const generatedId = useId()
   const resolvedHeadingId = headingId ?? generatedId
+  const contentId = `${generatedId}-content`
   const isControlled = open !== undefined
   const shouldPersist = collapsible && !isControlled && persistKey !== undefined && persistKey.length > 0
   const [localOpen, setLocalOpen] = useState(defaultOpen)
@@ -433,6 +434,7 @@ export function ScreenSection({
             id={resolvedHeadingId}
             className={joinClass('screen-section-toggle', toggleClassName)}
             aria-expanded={isOpen}
+            aria-controls={contentId}
             onClick={() => {
               const next = !isOpen
               if (!isControlled) (shouldPersist ? setPersistedOpen : setLocalOpen)(next)
@@ -444,7 +446,7 @@ export function ScreenSection({
           </button>
           {trailing}
         </div>
-        {isOpen && children}
+        <div id={contentId} className="screen-section-content" hidden={!isOpen}>{isOpen && children}</div>
       </section>
     )
   }
