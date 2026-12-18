@@ -14,6 +14,7 @@ import { test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createHelmx } from '../../hub/src/app.js'
 import { PLAN_PLUGIN_ID } from '../src/plan.js'
 import {
@@ -62,6 +63,7 @@ async function openStepsIntegrationEnv(): Promise<StepsIntegrationEnv> {
   if (app.kernel.plugins.get(TITLE_PLUGIN_ID)?.enabled) {
     await app.kernel.plugins.setConfig(TITLE_PLUGIN_ID, { autoTitle: false })
   }
+  await disableMemoryDreamSchedule(app.kernel)
   return {
     dataDir,
     faux,

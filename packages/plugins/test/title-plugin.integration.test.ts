@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createHelmx } from '../../hub/src/app.js'
 import { TIERS_PLUGIN_ID } from '../src/tiers/contracts.js'
 import {
@@ -45,6 +46,7 @@ async function openTitleIntegrationEnv(): Promise<IntegrationEnv> {
     model: 'faux/faux-1',
     providers: [faux.provider],
   })
+  await disableMemoryDreamSchedule(app.kernel)
   return {
     dataDir,
     faux,

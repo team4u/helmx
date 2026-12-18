@@ -14,6 +14,7 @@ import { KernelRuntime, type EnvFabricFactory } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError } from '@helmx/protocol'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { isForcedKillExit, type CleanupRegistrar } from '@helmx/test-kit/node'
 import { createHelmx } from '../../../hub/src/app.js'
 import { createMentionsPlugin } from '../../src/mentions.js'
@@ -135,6 +136,7 @@ export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promis
     const app = await createHelmx({ ...common, autoStart })
     installFastLocalPathUsage(app.kernel)
     if (app.kernel.plugins.get('builtin:title')?.enabled) await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
+    await disableMemoryDreamSchedule(app.kernel)
     return { kernel: app.kernel, fabric: fabricOf(), close: () => app.close() }
   }
   const kernel = await KernelRuntime.open({ ...common, platform: createPlatform, autoResume: false })

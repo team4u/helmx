@@ -14,6 +14,7 @@ import { HelmxError, PROFILE_DETAIL_SECTION_SLOT, type ConversationSummary, type
 import { createHelmx } from '../../hub/src/app.js'
 import { createHubHandler } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createDeliveryDispatch } from '../src/triggers/delivery.js'
 import { createTriggersPlugin } from '../src/triggers.js'
 import {
@@ -40,6 +41,7 @@ beforeAll(async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-triggers-'))
   const faux = makeFauxProvider()
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
+  await disableMemoryDreamSchedule(app.kernel)
   faux.setResponses([])
   env = { dataDir, faux, app, handler: createHubHandler(app.kernel) }
 })

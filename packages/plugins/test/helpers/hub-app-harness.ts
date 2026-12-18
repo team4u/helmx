@@ -2,6 +2,7 @@
  * 集成测试用全量 `createHelmx` 启动辅助（独立于 `plugin-test-env.ts`，避免纯单测加载 `@helmx/hub`）。
  */
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createHelmx } from '../../../hub/src/app.js'
 import {
   createTempDir,
@@ -43,6 +44,7 @@ export async function openHelmxApp(options: OpenHelmxAppOptions = {}) {
     ...(options.autoStart !== undefined ? { autoStart: options.autoStart } : {}),
     ...options.extra,
   })
+  await disableMemoryDreamSchedule(app.kernel)
   let closed = false
   const close = async () => {
     if (closed) return

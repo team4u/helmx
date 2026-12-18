@@ -6,6 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { createHubHandler } from '@helmx/hub-http'
 import { COMPOSER_STATUS_SLOT, HelmxError, type PluginSummary } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
 import { createHelmx } from '../../hub/src/app.js'
 import { TOKEN_SPEED_DOC, TOKEN_SPEED_PLUGIN_ID, type TokenSpeedStatus } from '../src/token-speed/contracts.js'
@@ -20,6 +21,7 @@ async function makeEnv(tokensPerSecond = 360): Promise<Env> {
   const dataDir = await makeTempDir('helmx-token-speed-it-')
   const faux = makeFauxProvider({ tokensPerSecond })
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
+  await disableMemoryDreamSchedule(app.kernel)
   return { dataDir, faux, app, close: async () => { await app.close().catch(() => {}); await cleanupDir(dataDir) } }
 }
 
