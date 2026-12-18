@@ -297,8 +297,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       },
       createHarness({ locale: 'en' }),
       async ({ root }) => {
-        await clickTestId(root, 'terminal-keybar-kb-kb-yes-enter'); assert.deepEqual(sent, ['y'])
-        await actFlush(60); assert.deepEqual(sent.splice(0), ['y', '\r'])
+        // 步间 40ms 延迟走真实计时器，慢机器上 act 自身可能超过 40ms，因此不断言“仅发出 y”的瞬时态，只断言宏跑完的终态
+        await clickTestId(root, 'terminal-keybar-kb-kb-yes-enter', 60); assert.deepEqual(sent.splice(0), ['y', '\r'])
         await clickTestId(root, 'terminal-keybar-select-btn'); assert.equal(selectOpened, 1)
         for (const [ariaLabel, svgClass, expectedSeq] of [
           ['Enter', 'lucide-corner-down-left', '\r'], ['Backspace', 'lucide-delete', '\x7f'],
