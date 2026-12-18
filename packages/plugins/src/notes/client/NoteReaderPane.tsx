@@ -93,15 +93,19 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     const scroller = readerBodyRef.current
     if (editing || !isActiveTab || !scroller || activeNote === undefined) return
     let timer: ReturnType<typeof setTimeout> | undefined
-    let changed = false
+    let pendingPosition: NoteViewportSnapshot | null = null
     const persist = (): void => {
-      if (!changed) return
-      changed = false
-      const position = captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true })
+      if (!pendingPosition) return
+      const position = scroller.isConnected && scroller.clientHeight > 0
+        ? captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true })
+        : pendingPosition
+      pendingPosition = null
       if (position) setReadingPosition(position)
     }
     const handleScroll = (): void => {
-      changed = true
+      const scrollTop = scroller.scrollTop
+      const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      pendingPosition = { sourceMode: 'read', scrollTop, scrollRatio: maxScrollTop > 0 ? scrollTop / maxScrollTop : 0, contentHeight: scroller.scrollHeight, block: null }
       clearTimeout(timer)
       timer = setTimeout(persist, 200)
     }
@@ -109,7 +113,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     return () => {
       scroller.removeEventListener('scroll', handleScroll)
       clearTimeout(timer)
-      if (scroller.isConnected && scroller.clientHeight > 0) persist()
+      persist()
     }
   }, [editing, isActiveTab, activeNote?.path, setReadingPosition])
   const onReaderBodyRefRef = useRef(onReaderBodyRef)

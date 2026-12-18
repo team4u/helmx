@@ -367,7 +367,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const searchAnchors = useMemo(() => {
     const anchors = new Map<string, { anchor: string; revision?: string }>()
-    for (const hit of remoteHits as ReadonlyArray<{ path: string; line?: number; endLine?: number; revision?: string }>) {
+    for (const hit of remoteHits) {
       const anchor = noteLineAnchor(hit.line, hit.endLine)
       if (anchor) anchors.set(hit.path, { anchor, revision: validateNoteRevision(hit.revision) })
     }

@@ -101,7 +101,7 @@ describe('notes-hub-widgets', () => {
     const opened: Array<{ vault: string; path: string }> = []
     await withMountedRoot(e(mods.NoteBacklinksSection, {
       locale: 'zh-CN', currentVaultId: 'default', vaultLabels: { default: '默认', work: '工作库' },
-      backlinks: [{ vault: 'default', path: 'topics/index.md', title: '索引页', excerpt: '引用了当前设计说明' }, { vault: 'work', path: 'specs/api.md', title: 'API 规范' }],
+      backlinks: [{ vault: 'default', path: 'topics/index.md', title: '索引页', line: 3, excerpt: '引用了当前设计说明' }, { vault: 'work', path: 'specs/api.md', title: 'API 规范', line: 8, excerpt: '' }],
       onOpenNote: (vault: string, path: string) => opened.push({ vault, path }),
     }), async ({ host }) => {
       const toggle = host.querySelector<HTMLButtonElement>('.notes-backlinks-toggle')!
@@ -221,7 +221,7 @@ describe('notes-hub-widgets', () => {
   test('All hub widgets render safely via SSR renderToString with zero Emoji', () => {
     const html = renderToString(e(UiLocaleProvider, { locale: 'en' }, e(PluginClientContext.Provider, { value: makeSpyHost({ pluginId: 'builtin:notes', locale: 'en' }) }, e(React.Fragment, null,
       e(mods.NoteOutlinePopover, { headings: [{ id: 'a', level: 2, text: 'Alpha', line: 1 }, { id: 'b', level: 3, text: 'Beta', line: 5 }], locale: 'en' }),
-      e(mods.NoteBacklinksSection, { locale: 'en', backlinks: [{ vault: 'default', path: 'a.md', title: 'Alpha Note' }], onOpenNote: noop }),
+      e(mods.NoteBacklinksSection, { locale: 'en', backlinks: [{ vault: 'default', path: 'a.md', title: 'Alpha Note', line: 1, excerpt: '' }], onOpenNote: noop }),
       e(mods.NoteLinkCompleter, { open: true, query: 'alpha', items: [{ vault: 'default', path: 'a.md', title: 'Alpha Note' }], loading: false, locale: 'en', onPick: noop, onClose: noop }),
       e(mods.PreviewSaveToNotesButton, { source: { kind: 'artifact', artifactId: 'art-ssr', conversationId: 1 }, name: 'doc.md', mime: 'text/markdown', markdown: true, loaded: true, surface: 'modal' }),
     ))))
