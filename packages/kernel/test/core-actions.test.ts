@@ -825,6 +825,23 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const priorInputId = Number(detail.entries.find((entry) => entry.kind === 'helmx.input')!.id)
     const rewrite = { conversationId: target.id, entryId: priorInputId, text: 'replacement' }
     await postErr(k, 'conversations', 'rewrite', { ...rewrite, expectedStateSeq: target.stateChangeSeq }, 409, 'state_seq_conflict')
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    t.onTestFinished(() => release.resolve())
+    await k.plugins.register({ id: 'test:rewrite-cas', definePlugin(ctx) {
+      ctx.hook.onInput(async ({ input }) => {
+        if (input.text !== 'stale rewrite') return
+        entered.resolve()
+        await release.promise
+      })
+    } })
+    const stale = postErr(k, 'conversations', 'rewrite', {
+      ...rewrite, text: 'stale rewrite', expectedStateSeq: k.conversations.getConversation(target.id).stateChangeSeq,
+    }, 409, 'state_seq_conflict')
+    await entered.promise
+    try { await k.conversations.updateConversation(target.id, { title: 'changed while editing' }) }
+    finally { release.resolve() }
+    await stale
     assert.equal((await k.conversations.getConversationEntry(target.id, priorInputId)).kind, 'helmx.input')
     assert.equal((await postOk(k, 'conversations', 'rewrite', {
       ...rewrite, expectedStateSeq: k.conversations.getConversation(target.id).stateChangeSeq, wait: true,

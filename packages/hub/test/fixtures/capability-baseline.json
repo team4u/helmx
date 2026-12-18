@@ -22,6 +22,7 @@
     "conversations list",
     "conversations promote",
     "conversations reset",
+    "conversations rewrite",
     "conversations runtime-model",
     "conversations update",
     "conversations watch",
@@ -175,7 +176,8 @@
         "conversationId:opt"
       ],
       "inputFields": [
-        "conversationId"
+        "conversationId",
+        "expectedStateSeq"
       ]
     },
     {
@@ -212,6 +214,7 @@
       ],
       "inputFields": [
         "conversationId",
+        "expectedStateSeq",
         "instructions"
       ]
     },
@@ -227,6 +230,7 @@
       ],
       "inputFields": [
         "conversationId",
+        "expectedStateSeq",
         "wait"
       ]
     },
@@ -240,6 +244,7 @@
         "cwd",
         "model",
         "nodeId",
+        "ownedBy",
         "parentConversationId",
         "profileId",
         "tags",
@@ -253,7 +258,8 @@
       "cliCommand": "conversations delete",
       "cliPositionals": [],
       "inputFields": [
-        "conversationId"
+        "conversationId",
+        "expectedStateSeq"
       ]
     },
     {
@@ -281,6 +287,7 @@
       "inputFields": [
         "conversationId",
         "entryId",
+        "ownedBy",
         "title"
       ]
     },
@@ -307,30 +314,23 @@
     },
     {
       "key": "conversations.grep",
-      "http": "GET /api/conversations/:id/grep",
-      "queryParams": [
-        "afterResetOnly",
-        "cursor",
-        "ignoreCase",
-        "limit",
-        "pattern",
-        "regex",
-        "scope"
-      ],
+      "http": "POST /api/conversations/grep",
+      "queryParams": [],
       "cliCommand": "conversations grep",
       "cliPositionals": [
-        "conversationId:opt",
-        "pattern:req"
+        "conversationIds:opt"
       ],
       "inputFields": [
         "afterResetOnly",
-        "conversationId",
+        "conversationIds",
         "cursor",
-        "ignoreCase",
+        "isError",
         "limit",
         "pattern",
-        "regex",
-        "scope"
+        "roles",
+        "toolCallId",
+        "toolName",
+        "toolPhase"
       ]
     },
     {
@@ -379,6 +379,7 @@
       ],
       "inputFields": [
         "conversationId",
+        "expectedStateSeq",
         "submissionId"
       ]
     },
@@ -392,7 +393,33 @@
       ],
       "inputFields": [
         "conversationId",
+        "expectedStateSeq",
         "handoff"
+      ]
+    },
+    {
+      "key": "conversations.rewrite",
+      "http": "POST /api/conversations/:id/rewrite",
+      "queryParams": [
+        "wait"
+      ],
+      "cliCommand": "conversations rewrite",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "attachments",
+        "conversationId",
+        "entryId",
+        "expectedStateSeq",
+        "meta",
+        "model",
+        "modelScope",
+        "references",
+        "text",
+        "thinkingLevel",
+        "wait",
+        "whenPendingAsk"
       ]
     },
     {
@@ -404,8 +431,8 @@
         "conversationId:opt"
       ],
       "inputFields": [
-        "clear",
         "conversationId",
+        "expectedStateSeq",
         "model",
         "resetOnRunEnd",
         "thinkingLevel"
@@ -459,12 +486,11 @@
       "inputFields": [
         "attachments",
         "conversationId",
+        "expectedStateSeq",
         "meta",
         "model",
         "modelScope",
-        "origin",
         "references",
-        "replaceFromEntryId",
         "text",
         "thinkingLevel",
         "wait",
@@ -484,6 +510,7 @@
         "clearError",
         "conversationId",
         "cwd",
+        "expectedStateSeq",
         "model",
         "nodeId",
         "pinned",
@@ -504,6 +531,7 @@
       ],
       "inputFields": [
         "conversationId",
+        "expectedStateSeq",
         "submissionId"
       ]
     },
@@ -2878,13 +2906,15 @@
       "visibility": "public",
       "inputFields": [
         "afterResetOnly",
-        "conversationId",
+        "conversationIds",
         "cursor",
-        "ignoreCase",
+        "isError",
         "limit",
         "pattern",
-        "regex",
-        "scope"
+        "roles",
+        "toolCallId",
+        "toolName",
+        "toolPhase"
       ]
     },
     {
@@ -2925,10 +2955,27 @@
       ]
     },
     {
+      "qualifiedId": "core:conversations:rewrite",
+      "visibility": "public",
+      "inputFields": [
+        "attachments",
+        "conversationId",
+        "entryId",
+        "expectedStateSeq",
+        "meta",
+        "model",
+        "modelScope",
+        "references",
+        "text",
+        "thinkingLevel",
+        "wait",
+        "whenPendingAsk"
+      ]
+    },
+    {
       "qualifiedId": "core:conversations:runtime_model",
       "visibility": "public",
       "inputFields": [
-        "clear",
         "conversationId",
         "expectedStateSeq",
         "model",
@@ -2963,9 +3010,7 @@
         "meta",
         "model",
         "modelScope",
-        "origin",
         "references",
-        "replaceFromEntryId",
         "text",
         "thinkingLevel",
         "wait",
