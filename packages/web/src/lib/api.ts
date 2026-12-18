@@ -8,6 +8,7 @@ import {
   type ConversationEntry,
   type ConversationInit,
   type ConversationPatch,
+  type ConversationQueuedInput,
   type CoreRpcClient,
   type CoreRpcInvokeActionOptions,
   type CoreRpcInput,
@@ -163,6 +164,9 @@ export const conversationsApi = {
     coreRpc.call('conversations.withdraw', { conversationId: id, submissionId }),
   promote: (id: number, submissionId: number) =>
     coreRpc.call('conversations.promote', { conversationId: id, submissionId }),
+  /** 读取仍在队列中的完整输入；已出队返回 null（改读落地条目）。 */
+  getQueuedInput: (id: number, submissionId: number, opts?: { signal?: AbortSignal }): Promise<ConversationQueuedInput | null> =>
+    coreRpc.call('conversations.queued_input', { conversationId: id, submissionId }, sigOpt(opts?.signal)),
   async uploadArtifact(id: number, file: File): Promise<ArtifactMetadata> {
     const res = await coreRpc.requestRaw('POST', `/api/conversations/${id}/artifacts`, {
       headers: {

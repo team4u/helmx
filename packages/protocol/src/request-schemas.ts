@@ -149,6 +149,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationCompact: TB.strictObj({ instructions: TB.optStr }),
   conversationFork: TB.strictObj({ entryId: TB.optPosInt, title: TB.optNonEmpty, ownedBy: TB.opt(OwnershipSchema) }),
   conversationWithdraw: TB.strictObj({ submissionId: TB.safePosInt }),
+  conversationQueuedInput: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationPromote: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationBulkDelete: TB.strictObj({ ids: TB.arr(TB.safePosInt, { minItems: 1, maxItems: 1000 }) }),
   conversationGrep: TB.strictObj({

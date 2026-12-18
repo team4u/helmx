@@ -27,6 +27,8 @@ export const conversationMessages = defineMessages({
   'conv.queued.steer': ['Steer · injected at the next step boundary', '插话 · 当前步骤结束后发送'],
   'conv.queued.followUp': ['Queued · sent after the current turn ends', '排队 · 当前回合结束后发送'],
   'conv.queued.paused': ['Queued · paused until next send', '已保留在队列 · 待继续发送'],
+  'conv.queued.previewOnly': ['Preview · loading full message', '预览 · 正在读取完整消息'],
+  'conv.human.loadingFullMessage': ['Loading the full message', '正在读取完整消息'],
   'conv.queued.idleNotice': ['Paused with {count} queued message(s). Send a new message to include them, or send now.', '已暂停，还有 {count} 条排队消息。发新消息会一并带入，也可直接发送。'],
   'conv.queued.continueNow': ['Send queued', '立即发送'],
   'conv.queued.continueTitle': ['Send the queued messages now', '立即发送队列中的消息'],

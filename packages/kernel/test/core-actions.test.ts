@@ -722,7 +722,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     const manifests = k.plugins.listActions().filter((m) => m.pluginId === 'core:conversations')
     assert.deepEqual(manifests.map((m) => m.id), [
-      'search', 'list', 'get', 'entry', 'create', 'update', 'runtime_model', 'send', 'rewrite',
+      'search', 'list', 'get', 'entry', 'queued_input', 'create', 'update', 'runtime_model', 'send', 'rewrite',
       'continue', 'withdraw', 'promote', 'abort', 'reset', 'compact', 'fork',
       'delete', 'bulk_delete', 'artifacts_list', 'grep',
     ])
@@ -757,6 +757,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       ['continue', ['conversations', 'continue'], subOut, ['conversationId'], { wait: { type: 'boolean' } }],
       ['withdraw', ['conversations', 'withdraw'], objOut, ['conversationId', 'submissionId'], undefined, { submissionId: 1 }],
       ['promote', ['conversations', 'promote'], objOut, ['conversationId', 'submissionId'], undefined, { submissionId: 1 }],
+      ['queued_input', ['conversations', 'queued-input'], objOut, ['conversationId', 'submissionId'], undefined, { submissionId: 1 }],
       ['abort', ['abort'], okOut, ['conversationId']],
       ['reset', ['conversations', 'reset'], objOut, ['conversationId']],
       ['compact', ['conversations', 'compact'], objOut, ['conversationId']],

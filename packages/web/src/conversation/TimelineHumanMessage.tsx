@@ -16,6 +16,7 @@ import { MarkdownView } from './MarkdownView.js'
 import { useOpenWorkspaceFile } from './preview-modal/workspace-file-opener.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineAuxRows.js'
+import { useQueuedInputFull } from './use-queued-input-full.js'
 import { parseHelmxInputData, queuedAgentTextCollapse, shouldClampSettledHumanText, type EditRequestTarget, type HumanInputItem } from './timeline-model.js'
 
 function SkillInvocationChip({ skillId, conversationId }: { skillId: string; conversationId: number }): ReactNode {
@@ -31,6 +32,8 @@ function SkillInvocationChip({ skillId, conversationId }: { skillId: string; con
     </button>
   )
 }
+
+const isQueuedItem = (item: HumanInputItem): boolean => item.queuedMode !== undefined && item.queuedSubmissionId !== undefined
 
 export interface TimelineHumanMessageProps {
   item: HumanInputItem
@@ -68,9 +71,18 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const [loadingFullMessage, setLoadingFullMessage] = useState(false)
   const [fullMessage, setFullMessage] = useState<{ entryId: number; data: NonNullable<ReturnType<typeof parseHelmxInputData>> }>()
   const copyWithNotice = useMessageCopyNotice()
-  const item = preview.truncated && fullMessage && fullMessage.entryId === preview.entryId
-    ? { ...preview, ...fullMessage.data, truncated: false }
-    : preview
+  const settledFull = preview.truncated && fullMessage && fullMessage.entryId === preview.entryId
+    ? { ...preview, ...fullMessage.data, truncated: false as const }
+    : undefined
+  const queuedFull = useQueuedInputFull(conversation.id, preview.queuedSubmissionId, isQueuedItem(preview), preview.queuedTruncated)
+  const queuedResolved = queuedFull.full !== undefined ? { ...preview, text: queuedFull.full.text, truncated: false as const, queuedTruncated: undefined,
+    ...(queuedFull.full.attachments !== undefined ? { attachments: queuedFull.full.attachments } : {}),
+    ...(queuedFull.full.references !== undefined ? { references: queuedFull.full.references } : {}),
+    ...(queuedFull.full.channel !== undefined ? { channel: queuedFull.full.channel } : {}),
+    ...(queuedFull.full.meta !== undefined ? { meta: queuedFull.full.meta } : {}) } : undefined
+  const item = settledFull ?? queuedResolved ?? preview
+  // 超限排队项在完整内容就绪前只展示预览，复制/编辑/撤回一律禁用，避免把残缺文本当成全文。
+  const queuedPreviewPending = isQueuedItem(preview) && preview.queuedTruncated === true && queuedResolved === undefined
 
   const channelMeta = item.origin === 'human' ? item.channel : undefined
   const channelPlugin = channelMeta ? plugins?.find((p) => p.id === channelMeta.pluginId) : undefined
@@ -116,7 +128,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   }
 
   const isQueued = item.queuedMode !== undefined
-  const canEdit = item.origin === 'human' || isQueued
+  const canEdit = (item.origin === 'human' || isQueued) && !queuedPreviewPending
   const queuedSubmissionId = item.queuedSubmissionId
   const canDiscardQueued = isQueued && queuedSubmissionId !== undefined && onDiscardQueued !== undefined
 
@@ -252,8 +264,14 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       <div className="msg-human-footer" data-msg-menu-surface="true">
         {isQueued ? (
           <span className="msg-hover-bar">
-            {hasText ? <CopyButton text={item.text} className="btn btn-ghost btn-icon-xs" /> : null}
-            <IconButton icon={<HelmxIcon name="edit" size={12} />} variant="ghost" size="xs" pending={withdrawing} disabled={discarding} label={t('conv.human.withdrawQueueAndEdit')} onClick={() => void editRequest()} />
+            {queuedPreviewPending ? (
+              <span className="msg-origin-tag" role="status" title={queuedFull.error ?? t('conv.human.loadingFullMessage')}>
+                <HelmxIcon name={queuedFull.error ? 'x' : 'loader'} size={11} className={queuedFull.error ? undefined : 'spin-slow'} />
+                {queuedFull.error ? t('conv.human.loadFullMessageFailed') : t('conv.queued.previewOnly')}
+              </span>
+            ) : null}
+            {hasText && !queuedPreviewPending ? <CopyButton text={item.text} className="btn btn-ghost btn-icon-xs" /> : null}
+            <IconButton icon={<HelmxIcon name="edit" size={12} />} variant="ghost" size="xs" pending={withdrawing} disabled={discarding || queuedPreviewPending} label={t('conv.human.withdrawQueueAndEdit')} onClick={() => void editRequest()} />
             {canDiscardQueued ? <IconButton icon={<HelmxIcon name="x" size={12} />} variant="ghost" size="xs" pending={discarding} disabled={withdrawing} label={t('conv.human.discardQueued')} onClick={() => { setDiscarding(true); void onDiscardQueued(queuedSubmissionId).finally(() => setDiscarding(false)) }} /> : null}
           </span>
         ) : (

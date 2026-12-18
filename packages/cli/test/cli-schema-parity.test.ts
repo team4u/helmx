@@ -101,6 +101,7 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   conversationFork: { command: ['conversations', 'fork'] },
   conversationWithdraw: { command: ['conversations', 'withdraw'] },
   conversationPromote: { command: ['conversations', 'promote'] },
+  conversationQueuedInput: { command: ['conversations', 'queued-input'] },
   conversationBulkDelete: { command: ['conversations', 'delete'], positionals: { ids: '[id...]' } },
   conversationSearchQuery: { command: ['search'], aliases: { conversationId: 'conversation', profileId: 'profile', topLevelOnly: 'top-level' }, positionals: { q: '<query>' } },
   omniboxSearchQuery: { command: ['omnibox', 'search'], aliases: OMNIBOX_ALIASES, positionals: { q: '<query>' } },

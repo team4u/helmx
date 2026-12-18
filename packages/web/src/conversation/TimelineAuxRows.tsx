@@ -14,7 +14,9 @@ import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
+import { isStringRecord } from './timeline-model.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
+import { useQueuedInputFull } from './use-queued-input-full.js'
 import { assistantModelFullLabel, type DividerItem, type EditRequestTarget, type PluginCardItem, type TurnFailureSegment } from './timeline-model.js'
 import { diagnoseTurnError } from './turn-error-recovery-model.js'
 
@@ -147,18 +149,34 @@ export function PluginCard({
   const { t } = useWebLocale()
   const isQueued = item.queuedMode !== undefined
   const subId = item.queuedSubmissionId
+  const queuedFull = useQueuedInputFull(conversationId, subId, isQueued && subId !== undefined, item.queuedTruncated)
+  // 超限预览只带 renderer 标识：就绪后用完整输入重建 entry.data（含完整 meta），插件组件零改动。
+  const entry = queuedFull.full !== undefined
+    ? { ...item.entry, data: { ...(isStringRecord(item.entry.data) ? item.entry.data : {}), text: queuedFull.full.text, ...(queuedFull.full.meta !== undefined ? { meta: queuedFull.full.meta } : {}) } }
+    : item.entry
+  const previewPending = isQueued && item.queuedTruncated === true && queuedFull.full === undefined
   return (
     <div className={`plugin-card timeline-plugin-card${isQueued ? ' timeline-plugin-card-queued' : ''}`}>
       {item.queuedMode !== undefined && subId !== undefined && conversation !== undefined ? (
         <TimelineQueuedHead mode={item.queuedMode} submissionId={subId} conversation={conversation} onPromoteQueued={onPromoteQueued} />
       ) : null}
-      <PluginUiView
-        pluginId={item.renderer.pluginId}
-        spec={item.renderer.spec}
-        conversationId={conversationId}
-        label={t('conv.timeline.cardsLabel')}
-        slotProps={{ entry: item.entry, ...(item.entries !== undefined ? { entries: item.entries } : {}), conversationId }}
-      />
+      {previewPending ? (
+        <div className="msg-queued-head" role="status">
+          <span className="msg-origin-tag">
+            <HelmxIcon name={queuedFull.error ? 'x' : 'loader'} size={11} className={queuedFull.error ? undefined : 'spin-slow'} />
+            {queuedFull.error ? t('conv.human.loadFullMessageFailed') : t('conv.queued.previewOnly')}
+          </span>
+        </div>
+      ) : null}
+      {previewPending && queuedFull.error !== undefined ? null : (
+        <PluginUiView
+          pluginId={item.renderer.pluginId}
+          spec={item.renderer.spec}
+          conversationId={conversationId}
+          label={t('conv.timeline.cardsLabel')}
+          slotProps={{ entry, ...(item.entries !== undefined ? { entries: item.entries } : {}), conversationId }}
+        />
+      )}
     </div>
   )
 }

@@ -3,6 +3,7 @@
  * and out-of-band single-shot text completion.
  */
 import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
+import { copyJson } from '@earendil-works/chord/json'
 import { InboxDoc } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import {
@@ -13,6 +14,7 @@ import {
   type ConversationAttachmentRef,
   type ConversationInputResult,
   type ConversationPromoteQueuedResponse,
+  type ConversationQueuedInput,
   type ConversationSubmissionInfo,
   type ConversationWithdrawResponse,
   type GuardedMutationExpectation,
@@ -195,6 +197,51 @@ export async function getConversationSubmission(
   }
   const record = await ctx.harness.commit((tx) => tx.submissionByRequest(asConversationId(id), requestId), BACKGROUND_CONTEXT)
   return record ? { id: record.id, requestId: record.requestId ?? requestId, status: record.status } : undefined
+}
+
+/**
+ * Read one still-queued input by submission ID (untruncated). Returns `undefined` once the submission has left
+ * the queue; callers then fall back to the placed entry instead of overwriting it with a stale snapshot.
+ */
+export async function readQueuedInput(
+  ctx: ConversationCtx,
+  id: number,
+  submissionId: number,
+): Promise<ConversationQueuedInput | undefined> {
+  if (!Number.isSafeInteger(submissionId) || submissionId <= 0) {
+    throw new HelmxError('validation_error', `submissionId must be a positive safe integer (received ${String(submissionId)})`, 400, {
+      conversationId: id,
+      submissionId,
+    })
+  }
+  requireConv(ctx.store, id)
+  if (!(await getSdkConversation(ctx.harness, id, BACKGROUND_CONTEXT))) {
+    throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+  }
+  const sub = await getSdkSubmission(ctx.harness, submissionId, BACKGROUND_CONTEXT)
+  const rec = sub ? await sub.status(BACKGROUND_CONTEXT) : undefined
+  if (rec === undefined) {
+    throw new HelmxError('not_found', `submission ${submissionId} does not exist in conversation ${id}`, 404, { conversationId: id, submissionId })
+  }
+  if (!isSdkInputSubmissionFor(rec, id, submissionId)) {
+    throw new HelmxError('not_found', `submission ${submissionId} does not belong to conversation ${id}`, 404, { conversationId: id, submissionId })
+  }
+  if (rec.status !== 'queued') return undefined
+  // Copy inside the transaction: the document overlay settles once the commit returns.
+  const item = await ctx.harness.commit(async (tx) => {
+    const inbox = await tx.doc(InboxDoc, asConversationId(id))
+    const found = inbox.items.find((it) => it.id === submissionId)
+    return found === undefined ? undefined : (copyJson({ mode: found.mode, entry: found.entry }, { omitUndefinedProperties: true }) as unknown as { mode: string; entry?: { kind?: string; data?: unknown } })
+  }, BACKGROUND_CONTEXT)
+  if (item === undefined || (item.mode !== 'steer' && item.mode !== 'followUp')) return undefined
+  const d = isPlainObject(item.entry?.data) ? item.entry.data : undefined
+  if (d === undefined || typeof d['text'] !== 'string') return undefined
+  const redact = (text: string) => ctx.stash.redact(text)
+  const { whenBusy: _whenBusy, ...rest } = d
+  const input = redactJsonValue({ ...rest, origin: d['origin'] === 'agent' || d['origin'] === 'trigger' ? d['origin'] : 'human' }, redact, {
+    stripUndefined: 'object-proto-only',
+  }) as unknown as ConversationQueuedInput['input']
+  return { conversationId: id, submissionId, input, mode: item.mode }
 }
 
 export async function waitForInput(

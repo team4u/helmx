@@ -106,6 +106,42 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     assert.equal((lives.at(-1)?.queuedInputs ?? []).some((q) => q.id === 'q-st' || q.id === 'q-fu'), false)
   })
 
+  it('readQueuedInput returns the untruncated queued input, null once it leaves the queue, and 404 for foreign submissions', async (t) => {
+    const k = await openTestRuntime(t, { prefix: 'helmx-queued-read-' })
+    const turn = holdNextTurn(k, t)
+    const conv = await k.conversations.createConversation({ title: 'read queued' })
+    await k.conversations.submitInput(conv.id, 'first turn question')
+    await turn.started
+    const original = '大草稿'.repeat(5000)
+    const meta = { renderer: 'ext:custom-report', seq: 7, nested: { ok: true } }
+    const admission = await k.conversations.submitInput(conv.id, original, { whenBusy: 'steer', meta })
+    assert.equal(admission.status, 'accepted')
+    if (admission.status !== 'accepted') return
+    await waitQueued(k, conv.id, 1)
+
+    // 实时预览被裁剪且显式标记；完整读取不受传输预算影响，元数据原样返回。
+    const preview = findLive(k, conv.id)!.queuedInputs![0]!
+    assert.ok(preview.truncated === true && preview.text.length < original.length)
+    const queued = await k.conversations.readQueuedInput(conv.id, admission.submissionId)
+    assert.ok(queued !== undefined)
+    assert.deepEqual([queued!.conversationId, queued!.submissionId, queued!.mode], [conv.id, admission.submissionId, 'steer'])
+    assert.equal(queued!.input.text, original)
+    assert.deepEqual(queued!.input.meta, meta)
+    assert.equal(queued!.input.origin, 'human')
+    assert.equal('whenBusy' in queued!.input, false)
+
+    const other = await k.conversations.createConversation({ title: 'other conversation' })
+    await assertRejectsCode(() => k.conversations.readQueuedInput(other.id, admission.submissionId), 'not_found', 404)
+    await assertRejectsCode(() => k.conversations.readQueuedInput(conv.id, 0), 'validation_error', 400)
+
+    // 消费后离开队列：返回 undefined，调用方改读落地条目，排队快照绝不覆盖历史。
+    turn.resolve('first turn answer')
+    k.__faux.appendResponses([fauxAssistantMessage('steer consumed')])
+    await k.conversations.waitForIdle(conv.id)
+    await waitFor(() => (findLive(k, conv.id)?.queuedInputs?.length ?? 0) === 0, 5_000)
+    assert.equal(await k.conversations.readQueuedInput(conv.id, admission.submissionId), undefined)
+  })
+
   it('counts raw SDK inputs and admits only one concurrent input into the last queue slot', async (t) => {
     const k = await openTestRuntime(t, { prefix: 'helmx-queue-count-' })
     const turn = holdNextTurn(k, t)

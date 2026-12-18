@@ -29,6 +29,7 @@ import {
   type ConversationPatch,
   type ConversationPromoteQueuedResponse,
   type ConversationSearchResponse,
+  type ConversationQueuedInput,
   type ConversationSubmissionInfo,
   type ConversationSummary,
   type ConversationWithdrawResponse,
@@ -48,6 +49,7 @@ import {
   buildAttachmentContent,
   completeConversationText,
   getConversationSubmission,
+  readQueuedInput,
   isArtifactAuthorized,
   isArtifactReadable,
   promoteQueuedInput,
@@ -266,6 +268,10 @@ export class ConversationService {
   async getConversationSubmission(id: number, requestId: string): Promise<ConversationSubmissionInfo | undefined> {
     this.ctx.assertOpen()
     return getConversationSubmission(this.ctx, id, requestId)
+  }
+  async readQueuedInput(id: number, submissionId: number): Promise<ConversationQueuedInput | undefined> {
+    this.ctx.assertOpen()
+    return readQueuedInput(this.ctx, id, submissionId)
   }
   collectRewindIntervals(conversation: NonNullable<Awaited<ReturnType<Harness['conversation']>>>): Promise<RewindInterval[]> {
     return collectRewindIntervals(conversation)

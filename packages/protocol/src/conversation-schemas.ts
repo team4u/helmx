@@ -2,7 +2,7 @@
 import { Type, type Static } from 'typebox'
 import type { ConversationAttachmentRef } from './artifact.js'
 import { MAX_CONTEXT_REFERENCES_PER_INPUT, type ContextReference } from './context-reference.js'
-import { CONVERSATION_STATUSES, type ConversationDetail, type ConversationEntry, type ConversationInput, type ConversationListPage, type ConversationSummary } from './conversation.js'
+import { CONVERSATION_STATUSES, type ConversationDetail, type ConversationEntry, type ConversationInput, type ConversationListPage, type ConversationQueuedInput, type ConversationSummary } from './conversation.js'
 import { TB, type AssertExact } from './typebox-primitives.js'
 
 const BoundedNonWhitespace = Type.String({ pattern: /\S/.source, maxLength: 256 })
@@ -94,10 +94,18 @@ const summary = TB.strictObj(CONVERSATION_DTO_SCHEMAS.summary.properties)
 const detail = TB.strictObj({ ...summary.properties, entries: TB.arr(entry), nextCursor: TB.optNonEmpty })
 const listPage = TB.strictObj({ conversations: TB.arr(summary), nextCursor: TB.optNonEmpty })
 
+const queuedInput = TB.strictObj({
+  conversationId: TB.safePosInt,
+  submissionId: TB.safePosInt,
+  input: CONVERSATION_DTO_SCHEMAS.input,
+  mode: TB.en(['steer', 'followUp'] as const),
+})
+
 export const CONVERSATION_READ_OUTPUT_SCHEMAS = Object.freeze({
   list: listPage,
   get: TB.union([summary, detail]),
   entry,
+  queuedInput,
 })
 
 type _DtoLocks = [
@@ -108,6 +116,7 @@ type _DtoLocks = [
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.contextReference>, ContextReference>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.input>, ConversationInput>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.summary>, ConversationSummary>,
+  AssertExact<Static<typeof queuedInput>, ConversationQueuedInput>,
 ]
-const _assertDtoLocks: _DtoLocks = [true, true, true, true, true, true, true]
+const _assertDtoLocks: _DtoLocks = [true, true, true, true, true, true, true, true]
 void _assertDtoLocks

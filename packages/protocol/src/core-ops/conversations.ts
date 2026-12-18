@@ -90,6 +90,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
     cli: { command: ['conversations', 'entry'], positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'entryId', required: true, label: 'entryId' }] },
     action: { idempotent: true, readOnly: true },
   }),
+  defineCoreOp('conversations.queued_input', {
+    description:
+      'Read one still-queued input (steer or followUp) by submissionId with its full untruncated text and metadata. Returns null once the submission has left the queue; read the placed entry by entryId instead.',
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationQueuedInput),
+    outputSchema: { anyOf: [cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.queuedInput), { type: 'null' }] },
+    cli: { command: ['conversations', 'queued-input'], positional: CONV_POS },
+    action: { idempotent: true, readOnly: true },
+  }),
   defineCoreOp('conversations.create', {
     description: 'Create a new conversation (defaults to ownedBy="human" unless explicitly specified)',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationInit),

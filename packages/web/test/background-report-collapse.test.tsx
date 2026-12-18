@@ -16,7 +16,7 @@ import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
 import { conversationsApi } from '../src/lib/api.js'
 import { findVisibleComposerEditor, readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
-import { actClick, buttonByText, flushAct, mustQuery, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, buttonByText, flushAct, mustQuery, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { readHostStyles } from './helpers/host-styles.js'
@@ -54,13 +54,13 @@ async function withStubbedQueueApi<T>(fn: (calls: { promotes: Array<{ id: number
 
 async function withTimeline(
   opts: { conversation?: ConversationSummary; live?: ConversationLive; entries?: ConversationEntry[]; storeOpts?: TestStoreOverrides; onRequestEdit?: (t: unknown) => void },
-  fn: (ctx: MountedDomRoot & { store: ReturnType<typeof makeTestStore>; renderConv: (c: ConversationSummary) => Promise<void> }) => Promise<void>,
+  fn: (ctx: MountedDomRoot & { store: ReturnType<typeof makeTestStore>; renderConv: (c: ConversationSummary, live?: ConversationLive | null) => Promise<void> }) => Promise<void>,
 ) {
   const entries = opts.entries ?? []
   const conversation = opts.conversation ?? makeConv({ status: opts.live ? 'working' : 'idle' })
   const store = makeTestStore({ conversations: [conversation], conversationDetails: { [conversation.id]: { ...conversation, entries } }, ...opts.storeOpts })
-  const makeEl = (c: ConversationSummary) => e(ConversationTimeline, { conversation: c, detailEntries: entries, ...(opts.live ? { live: opts.live } : {}), onRequestEdit: opts.onRequestEdit ?? (() => {}) })
-  await withStoreRoot(store, makeEl(conversation), async (m) => { await flushAct(); await fn({ ...m, store, renderConv: (c) => m.rerender(makeEl(c)) }) })
+  const makeEl = (c: ConversationSummary, l?: ConversationLive | null) => e(ConversationTimeline, { conversation: c, detailEntries: entries, ...((l === undefined ? opts.live : l) ? { live: l === undefined ? opts.live! : l! } : {}), onRequestEdit: opts.onRequestEdit ?? (() => {}) })
+  await withStoreRoot(store, makeEl(conversation), async (m) => { await flushAct(); await fn({ ...m, store, renderConv: (c, l) => m.rerender(makeEl(c, l)) }) })
 }
 
 test('宿主派发、queuedAgentTextCollapse 与 coalesceAdjacent 纯模型契约', () => {
@@ -71,6 +71,18 @@ test('宿主派发、queuedAgentTextCollapse 与 coalesceAdjacent 纯模型契�
     { id: 52, kind: 'helmx.input', data: { text: '普通输入', origin: 'human' } },
   ], { timelineRenderers: renderers })
   assert.ok(dispatched[0]!.kind === 'plugin-card' && dispatched[0]!.renderer.pluginId === 'sample:report' && dispatched[0]!.entryId === 51 && dispatched[1]!.kind === 'human')
+
+  const truncItems = buildTimelineItems([], {
+    timelineRenderers: renderers,
+    live: { conversationId: 1, text: '', tools: [], updatedAt: 1, queuedInputs: [
+      { id: 'big-card', submissionId: 91, text: 'x'.repeat(1025), mode: 'steer', origin: 'agent', createdAt: 5, truncated: true, meta: { renderer: 'sample:report-card' } },
+      { id: 'big-human', submissionId: 92, text: 'y'.repeat(1025), mode: 'followUp', origin: 'human', createdAt: 6, truncated: true },
+      { id: 'small', submissionId: 93, text: 'small', mode: 'steer', origin: 'human', createdAt: 7 },
+    ] },
+  })
+  assert.ok(truncItems[0]!.kind === 'plugin-card' && truncItems[0]!.queuedTruncated === true && truncItems[0]!.queuedSubmissionId === 91)
+  assert.ok(truncItems[1]!.kind === 'human' && truncItems[1]!.queuedTruncated === true && truncItems[1]!.queuedSubmissionId === 92)
+  assert.ok(truncItems[2]!.kind === 'human' && truncItems[2]!.queuedTruncated === undefined)
 
   assert.ok(!queuedAgentTextCollapse('短文本').collapsed && !queuedAgentTextCollapse('a'.repeat(600)).collapsed)
   const long = queuedAgentTextCollapse(`引导语\n${'a'.repeat(700)}`)
@@ -205,6 +217,45 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
       assert.equal(host.querySelectorAll('button.msg-queued-promote-btn').length, 0)
     })
   })
+})
+
+test('超限排队预览按 submissionId 读取完整内容后再渲染卡片与消息；非超限零请求；迟到响应不覆盖已落地条目', async () => {
+  const rendererUi = [makeRendererUi('ext:reports', 'full-report-card', 'ext:full-report', 'FullReportCard', { kinds: ['helmx.input'] })]
+  seedCard('FullReportCard', 'full-report-card')
+  const reportsPlugin = makePlugin({ id: 'ext:reports', name: 'Reports', version: '0.1.0', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
+  const calls: Array<{ id: number; submissionId: number }> = []
+  const orig = conversationsApi.getQueuedInput
+  conversationsApi.getQueuedInput = (async (id, submissionId) => {
+    calls.push({ id, submissionId })
+    if (submissionId === 91) return { conversationId: id, submissionId, mode: 'steer', input: { id: 'big-card', text: '完整卡片正文', origin: 'agent', createdAt: 5, meta: { renderer: 'ext:full-report', title: '完整卡片标题' } } }
+    if (submissionId === 92) return { conversationId: id, submissionId, mode: 'followUp', input: { id: 'big-human', text: '完整人类长文', origin: 'human', createdAt: 6, references: [{ provider: 'files', id: 'f1', label: 'notes.md' }] } }
+    return null
+  }) as typeof conversationsApi.getQueuedInput
+  try {
+    const baseConv = makeConv({ status: 'working' })
+    const live = { conversationId: 1, text: '', tools: [], updatedAt: 9, queuedInputs: [
+      { id: 'big-card', submissionId: 91, text: 'x'.repeat(1025), mode: 'steer' as const, origin: 'agent' as const, createdAt: 5, truncated: true as const, meta: { renderer: 'ext:full-report' } },
+      { id: 'big-human', submissionId: 92, text: 'y'.repeat(1025), mode: 'followUp' as const, origin: 'human' as const, createdAt: 6, truncated: true as const },
+      { id: 'small', submissionId: 93, text: 'small', mode: 'steer' as const, origin: 'human' as const, createdAt: 7 },
+    ] }
+    await withTimeline({ conversation: baseConv, live, storeOpts: { uiContributions: rendererUi, plugins: [reportsPlugin] } }, async ({ host, renderConv }) => {
+      await waitForCondition(() => host.querySelector('[data-testid="full-report-card"]')?.textContent === '完整卡片标题')
+      // 完整就绪前只显示预览态；就绪后卡片拿到完整 meta 与正文，人类消息拿到完整正文与引用
+      assert.match(host.textContent ?? '', /完整人类长文/)
+      assert.match(host.textContent ?? '', /notes\.md/)
+      assert.doesNotMatch(host.textContent ?? '', /yyyyyyyy/)
+      assert.ok(host.querySelectorAll('[data-testid="full-report-card"]').length === 1)
+      // 仅两条超限项各请求一次；非超限 'small' 零请求
+      assert.deepEqual(calls.map((c) => c.submissionId).sort(), [91, 92])
+      // 同一提交重渲染不重复请求（缓存）
+      await renderConv({ ...baseConv, status: 'working' })
+      assert.equal(calls.length, 2)
+      // 排队项离开时间线后以落地条目为准：迟到/再次读取不得把排队快照写回历史
+      await renderConv({ ...baseConv, status: 'idle' }, null)
+      assert.equal(host.querySelectorAll('[data-testid="full-report-card"]').length, 0)
+      assert.equal(calls.length, 2)
+    })
+  } finally { conversationsApi.getQueuedInput = orig }
 })
 
 test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时间线唯一排队表达', async () => {

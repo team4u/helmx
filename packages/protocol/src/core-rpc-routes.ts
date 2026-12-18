@@ -22,6 +22,7 @@ import type {
   ConversationDetailOptions,
   ConversationEntry,
   ConversationInit,
+  ConversationQueuedInput,
   ConversationListPage,
   ConversationListQuery,
   ConversationPatch,
@@ -137,6 +138,7 @@ export const CORE_HTTP_ROUTES = {
   }),
   'conversations.get': get('/api/conversations/:id', { pathParams: CONV_P, queryParams: ['limit', 'turns', 'cursor', 'view'] as const }),
   'conversations.entry': get('/api/conversations/:id/entries/:entryId', { pathParams: { id: 'conversationId', entryId: 'entryId' } as const }),
+  'conversations.queued_input': get('/api/conversations/:id/queued-input/:submissionId', { pathValidators: { id: 'positiveInt', submissionId: 'positiveInt' }, pathParams: { id: 'conversationId', submissionId: 'submissionId' } as const }),
   'conversations.grep': post('/api/conversations/grep', { bodyMode: 'required' }),
   'conversations.create': post('/api/conversations', { bodyMode: 'required' }),
   'conversations.update': patch('/api/conversations/:id', { pathParams: CONV_P, bodyMode: 'required' }),
@@ -278,6 +280,7 @@ export interface CoreRpcContract {
   'conversations.list': Rpc<ConversationListQuery, ConversationListPage>
   'conversations.get': Rpc<ConvIdInput & (ConversationDetailOptions | { view: 'summary' }), ConversationSummary | ConversationDetail>
   'conversations.entry': Rpc<ConvIdInput & { entryId: number }, ConversationEntry>
+  'conversations.queued_input': Rpc<ConvIdInput & { submissionId: number }, ConversationQueuedInput | null>
   'conversations.grep': Rpc<ConversationGrepOptions, ConversationGrepResponse>
   'conversations.create': Rpc<ConversationInit, ConversationSummary>
   'conversations.update': Rpc<ConvIdInput & ConversationPatch & OptionalCasSeq, ConversationSummary>

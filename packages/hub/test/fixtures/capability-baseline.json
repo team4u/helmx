@@ -21,6 +21,7 @@
     "conversations grep",
     "conversations list",
     "conversations promote",
+    "conversations queued-input",
     "conversations reset",
     "conversations rewrite",
     "conversations runtime-model",
@@ -372,6 +373,20 @@
       "http": "POST /api/conversations/:id/promote",
       "queryParams": [],
       "cliCommand": "conversations promote",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq",
+        "submissionId"
+      ]
+    },
+    {
+      "key": "conversations.queued_input",
+      "http": "GET /api/conversations/:id/queued-input/:submissionId",
+      "queryParams": [],
+      "cliCommand": "conversations queued-input",
       "cliPositionals": [
         "conversationId:opt"
       ],
@@ -2935,6 +2950,15 @@
     },
     {
       "qualifiedId": "core:conversations:promote",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq",
+        "submissionId"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:queued_input",
       "visibility": "public",
       "inputFields": [
         "conversationId",

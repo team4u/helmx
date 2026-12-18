@@ -117,6 +117,8 @@ export interface HumanInputItem {
   inputId?: string
   queuedMode?: 'steer' | 'followUp'
   queuedSubmissionId?: number
+  /** 实时预览被传输预算裁剪：须按 submissionId 读取完整输入后再展示/复制/编辑。 */
+  queuedTruncated?: true
   fallback: boolean
   createdAt?: number
 }
@@ -139,6 +141,7 @@ export interface PluginCardItem {
   queuedMode?: 'steer' | 'followUp'
   origin?: InputOrigin
   queuedSubmissionId?: number
+  queuedTruncated?: true
 }
 export type TimelineItem = HumanInputItem | DividerItem | PluginCardItem | AssistantTurn
 export interface EditRequestTarget {
@@ -1464,11 +1467,11 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
         const synthetic: TimelineRendererProps['entry'] = { kind: 'helmx.input', data: { id: q.id, text: q.text, origin, whenBusy: q.mode, ...shared }, ...(createdAt !== undefined ? { createdAt } : {}) }
         const renderer = matchSortedTimelineRenderer(synthetic, sortedRenderers)
         if (renderer) {
-          tailItems.push({ kind: 'plugin-card', key: `card:id:${q.id}`, entry: synthetic, renderer, queuedMode: q.mode, origin, queuedSubmissionId: q.submissionId })
+          tailItems.push({ kind: 'plugin-card', key: `card:id:${q.id}`, entry: synthetic, renderer, queuedMode: q.mode, origin, queuedSubmissionId: q.submissionId, ...(q.truncated === true ? { queuedTruncated: true } : {}) })
           continue
         }
       }
-      tailItems.push({ kind: 'human', key: `human:id:${q.id}`, queuedSubmissionId: q.submissionId, inputId: q.id, text: q.text, origin, ...shared, fallback: false, queuedMode: q.mode })
+      tailItems.push({ kind: 'human', key: `human:id:${q.id}`, queuedSubmissionId: q.submissionId, inputId: q.id, text: q.text, origin, ...shared, fallback: false, queuedMode: q.mode, ...(q.truncated === true ? { queuedTruncated: true } : {}) })
     }
   }
   if (liftedIds.size > 0) liftedPrefixEntryIdsByTail.set(tailItems, liftedIds)

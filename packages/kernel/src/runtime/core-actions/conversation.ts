@@ -30,6 +30,7 @@ export type ConversationCommandsDeps = {
     | 'getConversation'
     | 'getConversationDetail'
     | 'getConversationEntry'
+    | 'readQueuedInput'
     | 'grepConversation'
     | 'createConversation'
     | 'updateConversation'
@@ -123,6 +124,8 @@ export function createConversationCommands(
     },
 
     'conversations.entry': (input) => conversations.getConversationEntry(input.conversationId as number, input.entryId as number),
+
+    'conversations.queued_input': async (input) => (await conversations.readQueuedInput(input.conversationId as number, input.submissionId as number)) ?? null,
 
     'conversations.grep': (input, caller) => conversations.grepConversation(input as unknown as ConversationGrepOptions, caller.signal),
 

@@ -152,6 +152,13 @@ function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
       async submitInput(id: number, text: string, opts?: Record<string, unknown>) { requireConv(id); submitted.push({ id, text, opts }); return { status: 'accepted', submissionId: 10 } },
       async withdrawQueuedInput(id: number, opts: { submissionId: number }) { requireConv(id); withdrawn.push({ id, submissionId: opts.submissionId }); return { status: 'withdrawn' } },
       async promoteQueuedInput(id: number, opts: { submissionId: number }) { requireConv(id); promoted.push({ id, submissionId: opts.submissionId }); return { status: 'promoted' } },
+      async readQueuedInput(id: number, submissionId: number) {
+        requireConv(id)
+        if (submissionId === 404) throw new HelmxError('not_found', 'nope', 404)
+        return submissionId === 42
+          ? { conversationId: id, submissionId, mode: 'steer', input: { id: 'q-42', text: 'x'.repeat(9000), origin: 'human', createdAt: 1, meta: { renderer: 'ext:queued-report' } } }
+          : undefined
+      },
       async waitForInput(id: number, submissionId: number) {
         waitForInputCalls.push({ id, submissionId })
         if (waitForInputError) throw waitForInputError
@@ -530,6 +537,17 @@ test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search f
   assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=1`, { body: { text: 'x' } })).body.error.code, 'input_unanswered')
   waitForInputError = undefined
   waitForInputResult = undefined
+
+  // Queued input read: full untruncated text, null once dequeued, 404 for foreign submissions
+  const queuedFull = await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/42`)
+  assert.equal(queuedFull.status, 200)
+  assert.deepEqual([queuedFull.body.submissionId, queuedFull.body.mode, queuedFull.body.input.text.length, queuedFull.body.input.meta], [42, 'steer', 9000, { renderer: 'ext:queued-report' }])
+  assert.deepEqual((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/43`)).body, null)
+  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/404`)).status, 404)
+  for (const bad of ['0', '-1', 'abc', '1.5', '999999999999999999999999']) assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/${bad}`)).status, 400)
+  assert.equal((await call(handler, 'GET', '/api/conversations/999/queued-input/42')).status, 404)
+  assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/queued-input/42/extra`)).status, 404)
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/queued-input/42`, { body: {} })).status, 404)
 
   // Queue withdraw/promote + abort
   for (const [path, expected, log] of [[`/api/conversations/${ROOT_ID}/withdraw`, 'withdrawn', withdrawn], [`/api/conversations/${ROOT_ID}/promote`, 'promoted', promoted]] as const) {

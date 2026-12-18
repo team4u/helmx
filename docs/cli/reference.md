@@ -97,6 +97,7 @@
 | `helmx conversations continue [id]` | `--current`、`--wait`。在不回退历史、不新增用户消息的前提下继续执行处于空闲状态（`idle`）的会话（传 `--wait` 等待本轮回复文本；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations withdraw [id]` | `--current`、`--submission-id <n>`（必填）。撤回尚在队列中未执行的提交 |
 | `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）。将排队中的 `followUp` 提交就地提升为 `steer`，使其在下一工具步骤边界立即注入 |
+| `helmx conversations queued-input [id]` | `--current`、`--submission-id <n>`（必填）。读取一条仍在队列中的输入的完整未截断正文与元数据（实时预览超限时会裁剪）；提交已离开队列时输出提示，改用 `conversations entry` 读取已落地条目 |
 | `helmx conversations watch <id>` | `--timeout <ms>`（超时以退出码 `124` 退出）、`--quiet`。监听指定会话直至 `done` / `idle` / `error` 终态（**不支持 `--current`**，防止死锁） |
 
 ### 对话提交、中止与搜索

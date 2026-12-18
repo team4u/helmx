@@ -155,11 +155,12 @@ const formatConversationList = formatTableHuman<ConversationSummary>(() => {
 const CONVERSATIONS_CONFIG = {
   description: {
     'conversations.entry': 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
+    'conversations.queued_input': 'Read one still-queued input with full untruncated text and metadata (GET /api/conversations/:id/queued-input/:submissionId; null once it left the queue)',
   },
   currentTarget: new Set<ConversationDomainOp['key']>([
     'conversations.get', 'conversations.update', 'conversations.runtime_model', 'conversations.withdraw',
     'conversations.promote', 'conversations.abort', 'conversations.reset', 'conversations.compact',
-    'conversations.fork', 'conversations.continue', 'conversations.rewrite',
+    'conversations.fork', 'conversations.continue', 'conversations.rewrite', 'conversations.queued_input',
   ]),
   extraFlags: {
     'conversations.entry': [CURRENT_CONVERSATION_FLAG],
@@ -227,6 +228,7 @@ const CONVERSATIONS_CONFIG = {
     }),
     'conversations.withdraw': validateSubmissionId,
     'conversations.promote': validateSubmissionId,
+    'conversations.queued_input': validateSubmissionId,
     'conversations.fork': (input: Record<string, unknown>) => {
       const entryId = input['entryId']
       if (entryId !== undefined && (typeof entryId !== 'number' || !Number.isSafeInteger(entryId) || entryId <= 0)) {
@@ -303,6 +305,11 @@ const CONVERSATIONS_CONFIG = {
     'conversations.send': printTurnWaitOrSubmissionResult,
     'conversations.rewrite': printTurnWaitOrSubmissionResult,
     'conversations.continue': printTurnWaitOrSubmissionResult,
+    'conversations.queued_input': (ctx: CommandContext, result: unknown) => {
+      const queued = result as { conversationId: number; submissionId: number; mode: 'steer' | 'followUp'; input: { text: string; origin?: string; createdAt?: number } } | null
+      if (queued === null) { ctx.io.out('(submission is no longer queued; read the placed entry by entryId)\n'); return }
+      ctx.io.out(`#${queued.conversationId} submission:${queued.submissionId} mode:${queued.mode} origin:${queued.input.origin ?? 'human'}\n${queued.input.text}\n`)
+    },
     'conversations.grep': (ctx: CommandContext, result: unknown) => {
       const res = result as ConversationGrepResponse
       if (res.hits.length === 0) ctx.io.out(`(no matches on this page; scanned ${res.scannedEntries} entries)\n`)

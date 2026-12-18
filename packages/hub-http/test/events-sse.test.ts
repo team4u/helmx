@@ -361,7 +361,7 @@ test('oversized live input queues preserve snapshots, resume, and other conversa
   const text = 'a'.repeat(900 * 1024)
   const live: ConversationLive = {
     conversationId: 39, text: '', tools: [], updatedAt: 1,
-    queuedInputs: Array.from({ length: 5 }, (_, i) => ({ id: `input-${i}`, submissionId: i + 1, text, mode: 'followUp', origin: 'human', createdAt: 1 })),
+    queuedInputs: Array.from({ length: 5 }, (_, i) => ({ id: `input-${i}`, submissionId: i + 1, text, mode: 'followUp', origin: 'human', createdAt: 1, ...(i === 0 ? { meta: { renderer: 'ext:queued-report', title: 'dropped in preview' } } : {}) })),
   }
   snapshotValue.conversationLives = [live]
   const handler = makeHandler(hub, { keepaliveMs: 0 })
@@ -377,7 +377,10 @@ test('oversized live input queues preserve snapshots, resume, and other conversa
   assert.equal(first.event, 'snapshot')
   const assertQueue = (view: ConversationLive | undefined) => {
     assert.deepEqual(view?.queuedInputs?.map((input) => input.submissionId), [1, 2, 3, 4, 5])
-    assert.ok(view?.queuedInputs?.every((input) => input.text.endsWith('…')))
+    // 超限预览必须显式标记截断，并保留卡片识别所需的 renderer；其余业务字段不进入全局推送。
+    assert.ok(view?.queuedInputs?.every((input) => input.text.endsWith('…') && input.truncated === true))
+    assert.deepEqual(view?.queuedInputs?.[0]?.meta, { renderer: 'ext:queued-report' })
+    assert.equal(view?.queuedInputs?.[1]?.meta, undefined)
   }
   assertQueue((first.data as HelmxSnapshot).conversationLives?.[0])
   hub.publishTransientLive(live)
