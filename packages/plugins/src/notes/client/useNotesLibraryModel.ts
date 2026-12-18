@@ -133,7 +133,7 @@ export interface NotesLibraryModel {
   setDraftContent: (tabKey: string, value: string) => void; setDraftTitle: (tabKey: string, value: string) => void
   setEditorComposing: (tabKey: string, composing: boolean) => void
   commitTitleRename: (tabKey: string, options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null }) => Promise<string | null>
-  saveEdit: (tabKey: string) => Promise<void>; overwriteSave: (tabKey: string, comparedSha256?: string) => Promise<void>
+  saveEdit: (tabKey: string) => Promise<void>; overwriteSave: (tabKey: string, comparedSha256: string) => Promise<void>
   reloadNote: (tabKey: string) => void; requestReloadNote: (tabKey: string) => void
   confirmPendingReload: () => void; cancelPendingReload: () => void
   copyNoteContent: (tabKey: string) => Promise<boolean>; copyNotePath: (notePath: string) => Promise<void>

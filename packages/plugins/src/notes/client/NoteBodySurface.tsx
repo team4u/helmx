@@ -54,7 +54,7 @@ export interface NoteBodySurfaceProps {
   onDraftChange: (value: string) => void
   onComposingChange?: (composing: boolean) => void
   onSave: () => void
-  onOverwriteSave?: (comparedSha256?: string) => void
+  onOverwriteSave?: (comparedSha256: string) => void
   onCompleteEdit?: () => void
   onRetryRead: () => void
   onCloseTab?: () => void
@@ -143,9 +143,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
               <Stack direction="horizontal" gap="xs" wrap>
                 <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onReloadFromDisk}>{t(NOTES_COPY.reloadFromDisk)}</Button>
                 {readNotePreview ? <Button variant="secondary" size="xs" icon="git-compare" onClick={() => setCompareOpen(true)}>{t(NOTES_COPY.compareDraft)}</Button> : null}
-                {onOverwriteSave !== undefined ? (
-                  <Button variant="secondary" size="xs" icon="save" disabled={saving} onClick={() => onOverwriteSave()}>{t(NOTES_COPY.overwriteSave)}</Button>
-                ) : null}
               </Stack>
             </Stack>
           </Callout>

@@ -513,7 +513,9 @@ describe('notes-client-editor', () => {
       await actClick(buttonByText(stageHost, 'Reload latest')); assert.ok((stageHost.textContent ?? '').includes('Discard unsaved changes?'))
       await actClick(buttonByText(stageHost, 'Keep editing')); assert.equal(getWysiwygBody(stageHost), '中文已上屏草稿')
 
-      await actClick(buttonByText(stageHost, 'Overwrite with my changes'))
+      await actClick(buttonByText(stageHost, 'Compare changes'))
+      await waitForCondition(() => document.body.querySelector('[role="dialog"]')?.textContent?.includes('Updated during committed IME') === true)
+      await actClick(buttonByText(document.body.querySelector('[role="dialog"]')!, 'Overwrite with my changes'))
       await waitForCondition(() => !(stageHost.textContent ?? '').includes('Modified on disk'))
       assert.ok(harness.logs.actions.filter((a) => a.actionId === 'save').at(-1)?.input['expectedSha256'] === 'sha-ai-ime-commit' && mem.noteStore[notePath]!.content === '中文已上屏草稿')
 

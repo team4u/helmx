@@ -69,7 +69,6 @@ export interface NoteTabSession {
   saving: boolean
   completing: boolean
   saveConflict: boolean
-  conflictRemoteSha256: string | undefined
   previousDiskContent?: string
   saveError: string | undefined
   lastSavedAt: number | undefined

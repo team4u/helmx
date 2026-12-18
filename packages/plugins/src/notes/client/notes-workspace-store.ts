@@ -229,7 +229,7 @@ const cleanSessionFields = (note?: NoteReadResult, editing = false, focus: 'titl
   loading: false, error: undefined, editing,
   draftContent: note?.content ?? '', draftTitle: editing ? note?.title : undefined,
   renamingTitle: false, titleError: undefined, saving: false, completing: false,
-  saveConflict: false, conflictRemoteSha256: undefined, saveError: undefined,
+  saveConflict: false, saveError: undefined,
   lastSavedAt: undefined, initialEditFocus: focus,
 })
 
@@ -946,7 +946,7 @@ export class NotesWorkspaceStore {
             const expectedSha256 = overwriteRevision ?? targetNote.sha256
             overwriteRevision = undefined
 
-            this.patchSession(tabKey, (s) => ({ ...s, saving: true, saveConflict: false, conflictRemoteSha256: undefined, saveError: undefined }))
+            this.patchSession(tabKey, (s) => ({ ...s, saving: true, saveConflict: false, saveError: undefined }))
             this.selfSavesInFlight += 1
             try {
               const res = (await this.host.ctx.callAction('save', {
@@ -970,14 +970,14 @@ export class NotesWorkspaceStore {
               this.patchSession(tabKey, (s) => ({
                 ...s, note: updatedNote, previousDiskContent: undefined,
                 draftContent: s.editing && s.draftContent !== snapshotContent ? s.draftContent : savedContent,
-                saving: false, saveConflict: false, conflictRemoteSha256: undefined, saveError: undefined, lastSavedAt: Date.now(),
+                saving: false, saveConflict: false, saveError: undefined, lastSavedAt: Date.now(),
               }))
               this.updateTabState((prev) => updateTabMeta(prev, tabKey, { dirty: stillDirty || hasPendingTitleRename(after), label: nextTitle }))
               if (!stillDirty || !after.editing) return true
             } catch (err) {
               const conflict = isConflictError(err)
               this.patchSession(tabKey, (s) => ({
-                ...s, saving: false, saveConflict: conflict, conflictRemoteSha256: undefined,
+                ...s, saving: false, saveConflict: conflict,
                 saveError: conflict ? undefined : notesActionFailed(err, this.host.locale),
               }))
               return false
@@ -1021,7 +1021,7 @@ export class NotesWorkspaceStore {
       if (this.composingPaths.has(tabKey)) { this.pendingRemoteNote.set(tabKey, { res, baseSha256 }); return s }
       if (isNoteSessionDirty(s) || this.autoSaveTimers.has(tabKey)) {
         this.clearAutoSaveTimer(tabKey)
-        return { ...s, loading: false, saveConflict: true, conflictRemoteSha256: res.sha256, saveError: undefined }
+        return { ...s, loading: false, saveConflict: true, saveError: undefined }
       }
       this.pendingRemoteNote.delete(tabKey)
       synced = true
@@ -1470,21 +1470,10 @@ export class NotesWorkspaceStore {
     if (hasPendingTitleRename(this.state.sessionsByPath[tabKey])) await this.commitTitleRename(tabKey, { keepEditing: true, nextFocus: null })
   }
 
-  overwriteSave = async (tabKey: string, comparedSha256?: string): Promise<void> => {
+  overwriteSave = async (tabKey: string, comparedSha256: string): Promise<void> => {
     const session = this.state.sessionsByPath[tabKey]
-    if (!session?.note || !session.editing || !session.saveConflict) return
-    let expected = comparedSha256 ?? session.conflictRemoteSha256
-    if (expected === undefined) {
-      try {
-        const disk = await this.readNotePreview({ vaultId: session.vaultId, relPath: session.path })
-        if (this.state.sessionsByPath[tabKey] !== session) return
-        expected = disk.sha256
-      } catch (err) {
-        this.host.ctx.notify(notesActionFailed(err, this.host.locale), 'error')
-        return
-      }
-    }
-    if (expected === undefined || !(await this.flushSave(tabKey, { overwriteSha256: expected }))) return
+    if (!session?.editing || !session.saveConflict || !comparedSha256) return
+    if (!(await this.flushSave(tabKey, { overwriteSha256: comparedSha256 }))) return
     if (hasPendingTitleRename(this.state.sessionsByPath[tabKey])) await this.commitTitleRename(tabKey, { keepEditing: true, nextFocus: null })
   }
 

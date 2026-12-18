@@ -62,7 +62,7 @@ export interface NoteReaderPaneProps {
   onDraftChange: (value: string) => void
   onComposingChange?: (composing: boolean) => void
   onSaveEdit: () => void
-  onOverwriteSave?: (comparedSha256?: string) => void
+  onOverwriteSave?: (comparedSha256: string) => void
   onCompleteEdit?: () => void
   onRetryRead: () => void
   onCloseTab?: () => void
