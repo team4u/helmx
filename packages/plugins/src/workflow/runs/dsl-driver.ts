@@ -262,6 +262,7 @@ export class DslRunDriver {
             runId: run.runId,
             script: opts.script,
             args: opts.args,
+            argsPrepared: true,
             host: engineHost,
             signal: run.abort.signal,
             isSuspended: () => this.core.isRunSuspending(run),

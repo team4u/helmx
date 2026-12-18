@@ -695,13 +695,14 @@ export class WorkflowRunState {
 }
 
 export async function runWorkflow(options: RunWorkflowOptions): Promise<WorkflowRunResult> {
-  let normalizedArgs = normalizeWorkflowArgs(options.args)
+  const argsPrepared = options.argsPrepared === true || options.journal?.inPlaceResume === true
+  let normalizedArgs = argsPrepared ? options.args : normalizeWorkflowArgs(options.args)
   encodeBoundedJson(normalizedArgs, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
   assertBoundarySafe(normalizedArgs, 'args', true)
   const { meta, body } = validateScript(options.script)
   if (meta.inputSchema !== undefined) {
     const checked = validateWorkflowInputArgs(meta.inputSchema, normalizedArgs, {
-      applyDefaults: options.journal?.inPlaceResume !== true,
+      applyDefaults: !argsPrepared,
     })
     if (!checked.ok) throw new WorkflowRuntimeError(checked.message)
     normalizedArgs = checked.args
