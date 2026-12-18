@@ -1,10 +1,12 @@
 /**
- * Integration tests for kernel built-in `ask_user` tool: field types, redaction, presentationMeta,
- * scope isolation, human-input supersede, `whenPendingAsk=reject`, CAS preservation, abort, and orphan sweep.
+ * Integration tests for kernel built-in `ask_user` tool: model schema (question-only, closed), field types, label-identified
+ * options vs custom text, redaction, presentationMeta, scope isolation, human-input supersede, `whenPendingAsk=reject`,
+ * CAS preservation, abort, and orphan sweep.
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { compile } from '@earendil-works/pi-schema'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import {
   ASK_USER_TOOL_META_SCHEMA,
@@ -26,6 +28,7 @@ import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
 
 const askToolMsg = (args: Record<string, unknown>) =>
   fauxAssistantMessage([fauxToolCall(ASK_USER_TOOL_NAME, args as never)], { stopReason: 'toolUse' })
+const resultText = (res: { output?: unknown }): string => (res.output as Array<{ text: string }> | undefined)?.[0]?.text ?? ''
 
 describe('ask_user kernel tool lifecycle and scoping', () => {
   it('supports single_select, multi_select, text, confirm, redaction, presentationMeta, and prompt', async (t) => {
@@ -42,18 +45,11 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
         capturedSections.push(...systemSectionsOf(context.messages))
         assert.ok(getCurrentTools(context.messages).some((tool) => tool.name === ASK_USER_TOOL_NAME))
         return askToolMsg({
-          title: 'Project Setup',
           questions: [
-            {
-              id: 'framework', question: 'Which framework?', type: 'single_select',
-              options: [{ value: 'react', label: 'React', recommended: true }, { value: 'vue', label: 'Vue' }],
-            },
-            {
-              id: 'features', question: 'Which features?', type: 'multi_select',
-              options: [{ value: 'auth', label: 'Auth' }, { value: 'db', label: 'Database' }],
-            },
-            { id: 'notes', question: 'Any extra context?', type: 'text', multiline: true, placeholder: 'Enter notes...' },
-            { id: 'proceed', question: 'Continue now?', type: 'confirm', confirmLabel: 'Start', rejectLabel: 'Hold' },
+            { question: 'Which framework?', options: [{ label: 'React', recommended: true }, { label: 'Vue', description: 'Progressive framework' }] },
+            { question: 'Which features?', type: 'multi_select', options: [{ label: 'Auth' }, { label: 'Database' }] },
+            { question: 'Any extra context?' },
+            { question: 'Continue now?', type: 'confirm' },
           ],
         })
       },
@@ -69,25 +65,33 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     const ask = runtime.asks.listAsks('pending')[0]!
     assert.equal(ask.kind, 'question')
     assert.equal(ask.ownerPluginId, ASK_USER_OWNER_ID)
-    assert.equal(ask.fields.length, 4)
-    assert.equal(ask.fields[0]?.type, 'choice')
+    // Identifiers are generated internally: `q1`…`q4` for fields and the label for each option.
+    assert.deepEqual(ask.fields.map((f) => [f.name, f.type, f.label]), [
+      ['q1', 'choice', 'Which framework?'],
+      ['q2', 'choice', 'Which features?'],
+      ['q3', 'text', 'Any extra context?'],
+      ['q4', 'confirm', 'Continue now?'],
+    ])
     assert.equal(ask.fields[0]?.allowCustom, true)
-    assert.equal(ask.fields[0]?.options?.[0]?.recommended, true)
+    assert.deepEqual(ask.fields[0]?.options, [
+      { value: 'React', label: 'React', recommended: true },
+      { value: 'Vue', label: 'Vue', description: 'Progressive framework' },
+    ])
     assert.equal(ask.fields[1]?.multiple, true)
-    assert.equal(ask.fields[2]?.multiline, true)
-    assert.equal(ask.fields[3]?.confirmLabel, 'Start')
+    assert.equal(ask.fields[3]?.confirmLabel, undefined)
     assert.equal(runtime.conversations.getConversation(1).status, 'blocked')
     assert.ok(capturedSections.some((s) => s.id === 'prompt.tools.ask_user'))
 
     await runtime.asks.answerAsk(
       ask.id,
-      { framework: 'svelte', features: ['auth', 'telemetry-MY_SECRET_TOKEN'], notes: 'Use token MY_SECRET_TOKEN', proceed: 'true' },
+      { q1: 'Svelte', q2: ['Auth', 'telemetry-MY_SECRET_TOKEN'], q3: 'Use token MY_SECRET_TOKEN', q4: 'true' },
       ask.expectedStateSeq,
     )
     await runtime.conversations.waitForIdle(1)
 
-    for (const expected of ['svelte (custom)', 'auth (Auth), telemetry-[REDACTED] (custom)', 'Use token [REDACTED]', 'Start']) {
-      assert.ok(secondTurnMessagesText.includes(expected))
+    // The model sees question and option copy only; free text outside the options is marked `(custom)`.
+    for (const expected of ['- Which framework?: Svelte (custom)', '- Which features?: Auth, telemetry-[REDACTED] (custom)', '- Any extra context?: Use token [REDACTED]', '- Continue now?: Yes']) {
+      assert.ok(secondTurnMessagesText.includes(expected), expected)
     }
     assert.equal(secondTurnMessagesText.includes('MY_SECRET_TOKEN'), false)
 
@@ -99,8 +103,18 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       { schema: ASK_USER_TOOL_META_SCHEMA },
     ) as { title: string; questionCount: number; outcome: string; items?: Array<{ id: string; question: string; answer: string }> }
     assert.deepEqual(
-      { title: meta.title, questionCount: meta.questionCount, outcome: meta.outcome, count: meta.items?.length, a0: meta.items?.[0]?.answer, a2: meta.items?.[2]?.answer },
-      { title: 'Project Setup', questionCount: 4, outcome: 'answered', count: 4, a0: 'svelte (custom)', a2: 'Use token [REDACTED]' },
+      { title: meta.title, questionCount: meta.questionCount, outcome: meta.outcome, items: meta.items?.map((i) => [i.id, i.question, i.answer]) },
+      {
+        title: 'Clarifying Questions',
+        questionCount: 4,
+        outcome: 'answered',
+        items: [
+          ['q1', 'Which framework?', 'Svelte (custom)'],
+          ['q2', 'Which features?', 'Auth, telemetry-[REDACTED] (custom)'],
+          ['q3', 'Any extra context?', 'Use token [REDACTED]'],
+          ['q4', 'Continue now?', 'Yes'],
+        ],
+      },
     )
 
     const resolved = events.find(
@@ -110,11 +124,49 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.ok(resolved)
     assert.equal(resolved.status, 'answered')
     assert.deepEqual(resolved.answers, {
-      framework: 'svelte',
-      features: ['auth', 'telemetry-[REDACTED]'],
-      notes: 'Use token [REDACTED]',
-      proceed: 'true',
+      q1: 'Svelte',
+      q2: ['Auth', 'telemetry-[REDACTED]'],
+      q3: 'Use token [REDACTED]',
+      q4: 'true',
     })
+  })
+
+  it('treats text equal to an option label as that choice and other text as custom; allowCustom=false rejects off-list answers', async (t) => {
+    const runtime = await openTestRuntime(t, { prefix: 'helmx-ask-custom-' })
+    const cacheQuestion = { question: 'Which cache?', options: [{ label: 'Redis' }, { label: 'Memory' }] }
+    const results: string[] = []
+    runtime.__faux.setResponses([
+      () => askToolMsg({ questions: [cacheQuestion] }),
+      (context) => { results.push(JSON.stringify(context.messages)); return fauxAssistantMessage('ok 1') },
+      () => askToolMsg({ questions: [cacheQuestion, { question: 'Which extras?', type: 'multi_select', options: [{ label: 'AOF' }, { label: 'Cluster' }] }] }),
+      (context) => { results.push(JSON.stringify(context.messages)); return fauxAssistantMessage('ok 2') },
+      () => askToolMsg({ questions: [{ ...cacheQuestion, allowCustom: false }] }),
+      (context) => { results.push(JSON.stringify(context.messages)); return fauxAssistantMessage('ok 3') },
+    ])
+
+    await runtime.conversations.submitInput(1, 'Pick cache')
+    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
+    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { q1: 'Redis' })
+    await runtime.conversations.waitForIdle(1)
+    assert.ok(results[0]!.includes('User answers:\\n- Which cache?: Redis"'), results[0])
+    assert.equal(results[0]!.includes('Redis (custom)'), false)
+
+    await runtime.conversations.submitInput(1, 'Pick cache and extras')
+    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
+    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { q1: 'SQLite', q2: ['AOF', 'Replica'] })
+    await runtime.conversations.waitForIdle(1)
+    assert.ok(results[1]!.includes('User answers:\\n- Which cache?: SQLite (custom)\\n- Which extras?: AOF, Replica (custom)"'), results[1])
+
+    // Without allowCustom the AskService refuses answers that are not labels, so no opaque identifier can leak through.
+    await runtime.conversations.submitInput(1, 'Pick cache strictly')
+    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
+    const strictAsk = runtime.asks.listAsks('pending')[0]!
+    assert.equal(strictAsk.fields[0]?.allowCustom, false)
+    await assertRejectsCode(() => runtime.asks.answerAsk(strictAsk.id, { q1: 'SQLite' }), 'validation_error')
+    assert.equal(runtime.asks.getAsk(strictAsk.id)?.status, 'pending')
+    await runtime.asks.answerAsk(strictAsk.id, { q1: 'Memory' })
+    await runtime.conversations.waitForIdle(1)
+    assert.ok(results[2]!.includes('User answers:\\n- Which cache?: Memory"'), results[2])
   })
 
   it('strips ask_user and its prompt section from subagents and helmx-owned conversations', async (t) => {
@@ -141,7 +193,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
 
     let toolResultStr = ''
     runtime.__faux.setResponses([
-      () => askToolMsg({ questions: [{ id: 'q', question: 'Should fail?', type: 'text' }] }),
+      () => askToolMsg({ questions: [{ question: 'Should fail?', type: 'text' }] }),
       (context) => { toolResultStr = JSON.stringify(context.messages); return fauxAssistantMessage('handled rejection') },
     ])
     await runtime.conversations.submitInput(child.id, 'force call', { origin: 'agent' })
@@ -154,9 +206,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     const runtime = await openTestRuntime(t, { prefix: 'helmx-ask-supersede-' })
     let resumedMessages = ''
     runtime.__faux.setResponses([
-      () => askToolMsg({
-        questions: [{ id: 'cache', question: 'Which cache?', options: [{ value: 'redis', label: 'Redis' }, { value: 'mem', label: 'Memory' }] }],
-      }),
+      () => askToolMsg({ questions: [{ question: 'Which cache?', options: [{ label: 'Redis' }, { label: 'Memory' }] }] }),
       (context) => { resumedMessages = JSON.stringify(context.messages); return fauxAssistantMessage('Understood, using SQLite directly.') },
     ])
 
@@ -182,7 +232,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
 
     let cancelledMessages = ''
     runtime.__faux.setResponses([
-      () => askToolMsg({ questions: [{ id: 'del', question: 'Delete data?', type: 'confirm' }] }),
+      () => askToolMsg({ questions: [{ question: 'Delete data?', type: 'confirm' }] }),
       (context) => { cancelledMessages = JSON.stringify(context.messages); return fauxAssistantMessage('Cancelled.') },
     ])
     await runtime.conversations.submitInput(1, 'Maybe delete data')
@@ -197,7 +247,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     const runtime = await openTestRuntime(t, { prefix: 'helmx-ask-reject-' })
     runtime.__faux.setResponses([
       () => fauxAssistantMessage('First turn done.'),
-      () => askToolMsg({ questions: [{ id: 'q1', question: 'Proceed?', type: 'confirm' }] }),
+      () => askToolMsg({ questions: [{ question: 'Proceed?', type: 'confirm' }] }),
       () => fauxAssistantMessage('Second turn finished.'),
     ])
     await runtime.conversations.submitInput(1, 'Initial message', { whenPendingAsk: 'reject' })
@@ -272,7 +322,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       () => fauxAssistantMessage(
         [
           fauxToolCall('read', { path: 'missing-or-noop' }),
-          fauxToolCall(ASK_USER_TOOL_NAME, { questions: [{ id: 'choice', question: 'Continue?', type: 'confirm' }] }),
+          fauxToolCall(ASK_USER_TOOL_NAME, { questions: [{ question: 'Continue?', type: 'confirm' }] }),
         ],
         { stopReason: 'toolUse' },
       ),
@@ -296,7 +346,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.equal(runtime.conversations.getConversation(1).stateChangeSeq, seqWhileBlocked)
     assert.equal(runtime.conversations.getConversation(1).unread, false)
     assert.equal(runtime.conversations.getConversation(1).pinned, true)
-    assert.equal((await runtime.asks.answerAsk(ask.id, { choice: 'true' }, ask.expectedStateSeq)).status, 'answered')
+    assert.equal((await runtime.asks.answerAsk(ask.id, { q1: 'true' }, ask.expectedStateSeq)).status, 'answered')
     await runtime.conversations.waitForIdle(1)
 
     // Mid-run doing transition while AskDoc pending refreshes doing without advancing stateChangeSeq.
@@ -329,7 +379,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     const dir = useTempDir(t, 'helmx-ask-abort-')
     const r1 = await openRuntime(dir)
     try {
-      r1.__faux.setResponses([() => askToolMsg({ questions: [{ id: 'q', question: 'Confirm?' }] })])
+      r1.__faux.setResponses([() => askToolMsg({ questions: [{ question: 'Confirm?' }] })])
       await r1.conversations.submitInput(1, 'Ask me something')
       await waitFor(() => r1.asks.listAsks('pending').length === 1)
       const cancelledId = r1.asks.listAsks('pending')[0]!.id
@@ -355,10 +405,38 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.notEqual(r2.conversations.getConversation(1).status, 'blocked')
   })
 
-  it('rejects secret-bearing question id without echoing and redacts options[].value before checks', async (t) => {
-    const rootDir = useTempDir(t, 'helmx-ask-secret-')
+  it('model schema is closed: question-only shape is accepted and removed fields (id/value/title/confirmLabel/multiline/placeholder) are rejected', async (t) => {
+    const rootDir = useTempDir(t, 'helmx-ask-schema-')
+    const tool = createAskUserTool({
+      redact: (text) => text,
+      getConversation: (id) => makeConversationSummary({ id, cwd: rootDir }),
+      asks: { createAsk: async () => ({ id: 'x', status: 'cancelled', answers: {} }), cancelAsk: async () => ({} as never) },
+    })
+    const schema = compile(tool.parameters)
+    for (const ok of [
+      { questions: [{ question: 'Proceed?' }] },
+      { questions: [{ question: 'Proceed?', type: 'confirm' }] },
+      { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B', description: 'b', recommended: true }], allowCustom: false, required: false }] },
+    ]) {
+      assert.equal(schema.check(ok), true, JSON.stringify(ok))
+    }
+    for (const bad of [
+      { title: 'Project Setup', questions: [{ question: 'Proceed?' }] },
+      { questions: [{ id: 'q1', question: 'Proceed?' }] },
+      { questions: [{ question: 'Which?', options: [{ value: 'a', label: 'A' }, { label: 'B' }] }] },
+      { questions: [{ question: 'Proceed?', type: 'confirm', confirmLabel: 'Go', rejectLabel: 'Stop' }] },
+      { questions: [{ question: 'Notes?', multiline: true, placeholder: 'Hint' }] },
+      { questions: [{ question: 'Which?', options: [{ label: 'Only one' }] }] },
+      { questions: [] },
+    ]) {
+      assert.equal(schema.check(bad), false, JSON.stringify(bad))
+    }
+  })
+
+  it('semantic errors beyond JSON Schema point at the offending question and never submit an AskDoc', async (t) => {
+    const rootDir = useTempDir(t, 'helmx-ask-semantics-')
     const stash = new SecretStash()
-    for (const secret of ['sk_id_top_secret', 'sk_opt_a', 'sk_opt_b']) stash.addRedaction(secret)
+    for (const secret of ['sk_opt_a', 'sk_opt_b']) stash.addRedaction(secret)
     let createdSpecs = 0
     const tool = createAskUserTool({
       redact: (text) => stash.redact(text),
@@ -368,20 +446,69 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
         cancelAsk: async () => ({} as never),
       },
     })
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ questions: [{ question: '   ' }] }, /^Question 1 prompt must be 1-300 characters\.$/],
+      [{ questions: [{ question: 'Which?', options: [{ label: 'Only one' }] }] }, /^Question 1 \("Which\?"\) \(single_select\) must provide 2-8 options\.$/],
+      [{ questions: [{ question: 'Which?', options: [{ label: 'Same' }, { label: 'Same' }] }] }, /^Question 1 \("Which\?"\) has duplicate option label "Same"\.$/],
+      [{ questions: [{ question: 'Which?', options: [{ label: 'sk_opt_a' }, { label: 'sk_opt_b' }] }] }, /^Question 1 \("Which\?"\) has duplicate option label "\[REDACTED\]"\.$/],
+      [{ questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: '   ' }] }] }, /^Question 1 \("Which\?"\) option 2 label must be 1-120 characters\.$/],
+      [{ questions: [{ question: 'Notes?', type: 'text', options: [{ label: 'A' }, { label: 'B' }] }] }, /^Question 1 \("Notes\?"\) \(text\) cannot specify options/],
+      [{ questions: [{ question: 'Notes?', allowCustom: true }] }, /^Question 1 \("Notes\?"\) \(text\) cannot specify allowCustom/],
+      [{ questions: [{ question: 'Proceed?', type: 'confirm', allowCustom: true }] }, /^Question 1 \("Proceed\?"\) \(confirm\) cannot specify options or allowCustom\.$/],
+      [{ questions: [{ question: 'Twice?' }, { question: 'Twice?' }] }, /^Question 2 \("Twice\?"\) duplicates an earlier question\.$/],
+      [{ questions: [{ question: 'x'.repeat(301) }] }, /^Question 1 prompt must be 1-300 characters\.$/],
+      [{ questions: [{ question: 'q', options: [{ label: 'A', description: 'd'.repeat(201) }, { label: 'B' }] }] }, /^Question 1 \("q"\) option "A" description exceeds 200 characters\.$/],
+    ]
+    for (const [args, expected] of cases) {
+      const res = await tool.execute(args as never, { conversationId: 1 } as never, {} as never)
+      assert.equal(res.isError, true, JSON.stringify(args))
+      const text = resultText(res)
+      assert.match(text, expected)
+      assert.equal(text.includes('sk_opt_a') || text.includes('sk_opt_b'), false)
+    }
+    assert.equal(createdSpecs, 0)
+  })
 
-    const badIdRes = await tool.execute({ questions: [{ id: 'sk_id_top_secret', question: 'Confirm?' }] }, { conversationId: 1 } as never, {} as never)
-    assert.equal(badIdRes.isError, true)
-    assert.equal((badIdRes.output as Array<{ text: string }>)[0]!.text.includes('sk_id_top_secret'), false)
-
-    const dupOptRes = await tool.execute(
-      { questions: [{ id: 'env_pick', question: 'Pick env', type: 'single_select', options: [{ value: 'sk_opt_a', label: 'A' }, { value: 'sk_opt_b', label: 'B' }] }] },
+  it('reports optional blank answers as skipped and keeps long answers bounded in presentationMeta', async (t) => {
+    const rootDir = useTempDir(t, 'helmx-ask-skip-')
+    const longText = 'x'.repeat(1500)
+    const tool = createAskUserTool({
+      redact: (text) => text,
+      getConversation: (id) => makeConversationSummary({ id, cwd: rootDir }),
+      asks: {
+        createAsk: async () => ({
+          id: 'ask-skip', status: 'answered',
+          answers: { q1: '', q2: [], q3: ['A', longText], q4: 'false' },
+        }),
+        cancelAsk: async () => ({} as never),
+      },
+    })
+    const res = await tool.execute(
+      {
+        questions: [
+          { question: 'Notes?', required: false },
+          { question: 'Extras?', type: 'multi_select', options: [{ label: 'A' }, { label: 'B' }], required: false },
+          { question: 'Which?', type: 'multi_select', options: [{ label: 'A' }, { label: 'B' }] },
+          { question: 'Proceed?', type: 'confirm', required: false },
+        ],
+      },
       { conversationId: 1 } as never,
       {} as never,
     )
-    assert.equal(dupOptRes.isError, true)
-    const dupMsg = (dupOptRes.output as Array<{ text: string }>)[0]!.text
-    assert.ok(dupMsg.includes('duplicate option value "[REDACTED]"'), dupMsg)
-    assert.equal(dupMsg.includes('sk_opt_a') || dupMsg.includes('sk_opt_b'), false)
-    assert.equal(createdSpecs, 0)
+    assert.equal(res.isError, undefined)
+    assert.equal(
+      resultText(res),
+      ['User answers:', '- Notes?: (skipped)', '- Extras?: (skipped)', `- Which?: A, ${longText} (custom)`, '- Proceed?: No'].join('\n'),
+    )
+    const meta = res.details as { outcome: string; items: Array<{ id: string; answer: string }> }
+    assert.equal(meta.outcome, 'answered')
+    // Text output stays complete; only the presentationMeta item is clamped to 1000 chars with an ellipsis.
+    assert.deepEqual(meta.items.map((i) => [i.id, i.answer]), [
+      ['q1', '(skipped)'],
+      ['q2', '(skipped)'],
+      ['q3', `A, ${'x'.repeat(996)}…`],
+      ['q4', 'No'],
+    ])
+    assertBoundedPresentationMeta(res.details, { schema: ASK_USER_TOOL_META_SCHEMA })
   })
 })

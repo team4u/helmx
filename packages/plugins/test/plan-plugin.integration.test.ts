@@ -468,21 +468,20 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
   let sawClarify = ''
   sharedEnv.faux.setResponses([
     () => fauxToolMsg('ask_user', {
-      title: 'Storage Strategy',
       questions: [
-        { id: 'store', question: 'Layer?', options: [{ value: 'sqlite', label: 'SQLite', recommended: true }, { value: 'kv', label: 'KV' }] },
-        { id: 'notes', question: 'Constraints?', type: 'text', required: false },
+        { question: 'Layer?', options: [{ label: 'SQLite', recommended: true }, { label: 'KV' }] },
+        { question: 'Constraints?', type: 'text', required: false },
       ],
     }),
     (ctx) => { sawClarify = JSON.stringify(ctx.messages); return fauxAssistantMessage('Targeting SQLite.') },
   ])
   await kernel.conversations.submitInput(pid, 'ask storage strategy')
-  const clarifyAsk = await waitAndAnswerPendingAsk(kernel, { store: 'sqlite', notes: 'Use WAL mode' }, pid)
+  const clarifyAsk = await waitAndAnswerPendingAsk(kernel, { q1: 'SQLite', q2: 'Use WAL mode' }, pid)
   assert.equal(clarifyAsk.kind, 'question')
   assert.equal(clarifyAsk.fields[0]?.allowCustom, true)
   assert.equal(readPlanSession(kernel, pid).awaitingApproval, false)
   await kernel.conversations.waitForIdle(pid)
-  assert.match(sawClarify, /sqlite \(SQLite\)/)
+  assert.match(sawClarify, /- Layer\?: SQLite\\n/)
   assert.match(sawClarify, /Use WAL mode/)
 
   // T10: idempotent plan_save + anchored previousDraft + update_draft CAS -> approve

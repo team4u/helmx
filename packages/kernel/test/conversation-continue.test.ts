@@ -296,7 +296,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     // 5. Pending AskDoc -> ask_pending
     const askConv = await convs.createConversation({ title: 'Ask Conv' })
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall(ASK_USER_TOOL_NAME, { questions: [{ id: 'confirm', question: 'Continue?', type: 'confirm' }] })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxToolCall(ASK_USER_TOOL_NAME, { questions: [{ question: 'Continue?', type: 'confirm' }] })], { stopReason: 'toolUse' }),
       fauxAssistantMessage('after ask'),
     ])
     await convs.submitInput(askConv.id, 'trigger ask')
@@ -304,7 +304,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     const pendingAsk = kernel.asks.listAsks('pending').find((a) => a.conversationId === askConv.id)!
     await assertRejectsCode(() => convs.continueConversation(askConv.id), 'ask_pending', 409)
     assert.equal(kernel.asks.getAsk(pendingAsk.id)?.status, 'pending')
-    await kernel.asks.answerAsk(pendingAsk.id, { confirm: 'true' })
+    await kernel.asks.answerAsk(pendingAsk.id, { q1: 'true' })
     await convs.waitForIdle(askConv.id)
 
     // 6. Disabled model -> model_disabled, then succeeds once re-enabled
