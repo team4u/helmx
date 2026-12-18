@@ -1,7 +1,7 @@
 /**
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
-import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationDetailOptions, type ConversationGrepOptions, type ConversationInputAdmission, type ConversationListQuery, type ConversationOwnership, type MaybePromise } from '@helmx/protocol'
+import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationDetailOptions, type ConversationGrepOptions, type ConversationInputAdmission, type ConversationListQuery, type MaybePromise } from '@helmx/protocol'
 import {
   parseConversationCompactBody,
   parseConversationForkBody,

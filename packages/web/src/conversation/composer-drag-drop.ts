@@ -1,5 +1,5 @@
 /** Drag-and-drop DataTransfer MIME contracts, parsers, and artifact lineage authorization. */
-import { parseNavigationTarget, type ArtifactMetadata, type ContextReference, type ConversationSummary, type PublicArtifactMetadata } from '@helmx/protocol/browser'
+import { parseNavigationTarget, type ContextReference, type ConversationSummary, type PublicArtifactMetadata } from '@helmx/protocol/browser'
 import type { PendingAttachment } from './composer-model.js'
 import { normalizeContextReference } from './context-references.js'
 

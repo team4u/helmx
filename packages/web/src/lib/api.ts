@@ -71,14 +71,6 @@ function compact<T extends Record<string, unknown>>(obj: T): Partial<T> {
   return out as Partial<T>
 }
 
-function parsePositiveSafeIntParam(fieldName: string, rawInput: string | number): number {
-  const numeric = typeof rawInput === 'number' ? rawInput : /^[0-9]+$/.test(String(rawInput)) ? Number(rawInput) : NaN
-  if (!Number.isInteger(numeric) || !Number.isSafeInteger(numeric) || numeric <= 0) {
-    throw new CoreRpcError('validation_error', `${fieldName} must be a safe positive integer (got ${String(rawInput)})`, 400, { [fieldName]: rawInput })
-  }
-  return numeric
-}
-
 function requireEntryId(entryId: number): number {
   if (!Number.isSafeInteger(entryId) || entryId <= 0) {
     throw new CoreRpcError('validation_error', `entryId must be a positive safe integer (got ${String(entryId)})`, 400, { entryId })
