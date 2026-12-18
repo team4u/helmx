@@ -543,7 +543,7 @@ describe('notes-client-interactions', () => {
   test('NoteStreamView header SearchBox syncs with sidebar, supplements deep-body FTS5 hits with snippets without reordering, and powers cross-folder rescue', async () => {
     const mem = createNotesMemoryActions({
       onAction: (id, input) => id !== 'search' ? undefined : String(input['query'] ?? '').toLowerCase() === 'deepsecretphrase'
-        ? { hits: [{ vault: 'default', nodeId: 'local', path: 'topics/linked.md', target: 'screen:builtin:notes/library?path=topics%2Flinked.md', title: 'Linked Guide', tags: ['guide'], excerpt: 'Arrived via relative Markdown link.', snippet: '...paragraph 30 mentions deepsecretphrase in full detail...', modifiedAt: MODIFIED_LINKED_MS, score: 95 }], hasMore: false }
+        ? { hits: [{ vault: 'default', nodeId: 'local', path: 'topics/linked.md', target: 'screen:builtin:notes/library?path=topics%2Flinked.md', title: 'Linked Guide', tags: ['guide'], excerpt: 'Arrived via relative Markdown link.', snippet: '...paragraph 30 mentions deepsecretphrase in full detail...', modifiedAt: MODIFIED_LINKED_MS, score: 95, line: 30, endLine: 31, revision: 'f'.repeat(64) }], hasMore: false }
         : { hits: [], hasMore: false },
     })
     await withNotesMounted({ locale: 'en', hostedSidebar: true, onAction: mem.onAction }, { folder: 'inbox/2026-04' }, async ({ stageHost, sidebarSlot, getParams }) => {
@@ -556,6 +556,8 @@ describe('notes-client-interactions', () => {
       assert.ok(getParams()['folder'] === undefined && stageHost.querySelectorAll('.notes-card').length === 1)
       const matched = stageHost.querySelector<HTMLElement>('.notes-card')!
       assert.ok((matched.querySelector('.notes-card-title')?.textContent ?? '').includes('Linked Guide') && matched.querySelector('.notes-card-excerpt')?.textContent === '...paragraph 30 mentions deepsecretphrase in full detail...')
+      await clickAndSettle(findCardMain(stageHost, 'Linked Guide'))
+      assert.deepEqual([getParams()['path'], getParams()['anchor'], getParams()['revision']], ['topics/linked.md', 'L30-L31', 'f'.repeat(64)])
     })
   })
 })
