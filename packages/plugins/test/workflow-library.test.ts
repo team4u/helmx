@@ -274,6 +274,35 @@ describe('WorkflowService.save：scriptPath（本地与远端节点）、skill �
 })
 
 describe('WorkflowService.get / delete / list', () => {
+  it('canRunWithoutArgs 与无参启动同源：metadataError 恒 false、无 inputSchema 恒 true、根级 dependentRequired/minProperties 阻止一键运行，list/get/save 一致投影', async (t) => {
+    const { dataDir, service } = openSvc(t, 'can-run-without-args')
+    const workflows = join(dataDir, 'workflows')
+    mkdirSync(workflows, { recursive: true })
+    writeFileSync(join(workflows, 'no-schema.js'), 'export const meta = { name: "no-schema", description: "d" }\nreturn 1', 'utf8')
+    writeFileSync(join(workflows, 'broken.js'), 'export const meta = { name: "broken", description: "d", inputSchema: { type: "string" } }\nreturn 1', 'utf8')
+    writeFileSync(join(workflows, 'dep-required.js'), 'export const meta = { name: "dep-required", description: "d", inputSchema: { type: "object", dependentRequired: { mode: ["tag"] }, properties: { mode: { type: "string", default: "fast" }, tag: { type: "string" } } } }\nreturn args', 'utf8')
+    const listed = service.list().sort((a, b) => a.name.localeCompare(b.name))
+    assert.deepEqual(
+      listed.map((w) => [w.name, w.canRunWithoutArgs, w.metadataError !== undefined]),
+      [['broken', false, true], ['dep-required', false, false], ['no-schema', true, false]],
+    )
+    assert.equal(service.get('no-schema').canRunWithoutArgs, true)
+    assert.equal(service.get('broken').canRunWithoutArgs, false)
+
+    const saved = await service.save({ script: 'export const meta = { name: "min-props", description: "d", inputSchema: { type: "object", minProperties: 1, properties: { mode: { type: "string" } } } }\nreturn args' })
+    assert.deepEqual([saved.workflow.name, saved.workflow.canRunWithoutArgs], ['min-props', false])
+
+    // 投影与实际无参启动一致
+    const okRun = await service.run({ name: 'no-schema' })
+    await service.wait(okRun.id)
+    assert.equal(service.getRun(okRun.id).status, 'completed')
+    for (const name of ['dep-required', 'min-props']) await assertRejectsCode(() => service.run({ name }), 'validation_error', 400, /do not match meta\.inputSchema/)
+    // metadataError 条目仍可发起运行（读取时不拦截），但脚本校验失败不会完成，与 canRunWithoutArgs=false 一致
+    const brokenRun = await service.run({ name: 'broken' })
+    await service.wait(brokenRun.id)
+    assert.equal(service.getRun(brokenRun.id).status, 'failed')
+  })
+
   it('get 返回只读源码与元数据、delete 拒绝目录与越界符号链接、list 携带真实文件事实', async (t) => {
     const { dataDir, service } = openSvc(t, 'get-delete-list')
     const workflows = join(dataDir, 'workflows')

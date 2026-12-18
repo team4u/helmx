@@ -3,18 +3,58 @@
  * (non-secret fields -> `config.json` `plugins.<id>`, secrets -> `credentials.json` `pluginSecrets`,
  * enablement -> `config.json` `pluginEnabled`).
  */
-import { HelmxError, isJsonObject, validatePluginConfigFieldValue, type PluginConfigFieldSchema } from '@helmx/protocol'
+import {
+  HelmxError, assertPluginConfigData, compileValidator, formatValidationIssues, isJsonObject, isPlainObject,
+  ownValue, pluginConfigMetadata, pluginConfigProperties, resolvePluginConfig, type JsonSchema,
+} from '@helmx/protocol'
 import type { ConfigStorePort, PluginSecretStore } from '../platform-ports.js'
 import type { PluginConfigStore } from '../plugins/index.js'
-
-const cloneBucket = (bucket: Record<string, unknown>): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(bucket).map(([k, v]) => [k, Array.isArray(v) ? [...v] : v]))
 
 const invalid = (pluginId: string, message: string): HelmxError =>
   new HelmxError('validation_error', `Plugin '${pluginId}' config validation failed: ${message}`, 400, { pluginId })
 
 const corrupt = (field: string, detail: string): HelmxError =>
   new HelmxError('config_corrupt', `config.json field '${field}' has invalid structure (${detail}); write rejected`, 500)
+
+function joinBuckets(schema: JsonSchema, plain: Record<string, unknown>, secrets: Record<string, string>): Record<string, unknown> {
+  const joined: Record<string, unknown> = {}
+  for (const [key, field] of Object.entries(pluginConfigProperties(schema) ?? {})) {
+    const bucket = pluginConfigMetadata(field)?.secret === true ? secrets : plain
+    if (Object.hasOwn(bucket, key)) joined[key] = bucket[key]
+  }
+  return joined
+}
+
+function patchObject(
+  schema: JsonSchema,
+  stored: Record<string, unknown>,
+  patch: Record<string, unknown>,
+  path: string,
+  fail: (reason: string) => never,
+): Record<string, unknown> {
+  const properties = pluginConfigProperties(schema) ?? {}
+  const next = { ...stored }
+  for (const [key, value] of Object.entries(patch)) {
+    const fieldPath = `${path}/${key}`
+    if (!Object.hasOwn(properties, key)) fail(`unknown config field '${fieldPath}'`)
+    const field = properties[key]!
+    if (value === null) {
+      delete next[key]
+    } else if (pluginConfigProperties(field)) {
+      if (!isPlainObject(value)) return fail(`field '${fieldPath}' must be an object patch`)
+      const previous = ownValue(stored, key)
+      const merged = patchObject(field, isPlainObject(previous) ? previous : {}, value, fieldPath, fail)
+      if (Object.keys(merged).length > 0 || Object.keys(value).length === 0 || (isPlainObject(previous) && Object.keys(previous).length === 0)) {
+        next[key] = merged
+      } else {
+        delete next[key]
+      }
+    } else {
+      next[key] = structuredClone(value)
+    }
+  }
+  return next
+}
 
 export class HelmxPluginConfigStore implements PluginConfigStore {
   private readonly configService: ConfigStorePort
@@ -42,7 +82,11 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
     const plugins = cfg['plugins']
     if (plugins !== undefined) {
       if (!isJsonObject(plugins)) throw new HelmxError('config_corrupt', 'config.json field "plugins" has invalid structure (expected object)', 500)
-      for (const [id, value] of Object.entries(plugins)) if (isJsonObject(value)) this.mirror.plain.set(id, cloneBucket(value))
+      for (const [id, value] of Object.entries(plugins)) {
+        if (!isPlainObject(value)) throw corrupt('plugins', `expected an object for '${id}'`)
+        assertPluginConfigData(value, (reason) => { throw corrupt(`plugins.${id}`, reason) })
+        this.mirror.plain.set(id, structuredClone(value))
+      }
     }
     const pluginEnabled = cfg['pluginEnabled']
     if (pluginEnabled !== undefined) {
@@ -57,80 +101,72 @@ export class HelmxPluginConfigStore implements PluginConfigStore {
     for (const [id, secrets] of Object.entries(await this.secrets.listPluginSecrets())) this.mirror.secrets.set(id, { ...secrets })
   }
 
-  get(pluginId: string): Record<string, unknown> {
-    const plain = this.mirror.plain.get(pluginId)
-    return { ...(plain !== undefined ? cloneBucket(plain) : {}), ...(this.mirror.secrets.get(pluginId) ?? {}) }
+  get(pluginId: string, schema?: JsonSchema): Record<string, unknown> {
+    const plain = this.mirror.plain.get(pluginId) ?? {}
+    const secrets = this.mirror.secrets.get(pluginId) ?? {}
+    return structuredClone(schema ? joinBuckets(schema, plain, secrets) : { ...plain, ...secrets })
   }
 
-  set(pluginId: string, value: Record<string, unknown>, schema: Record<string, PluginConfigFieldSchema>): Promise<void> {
-    return this.enqueue(() => this.apply(pluginId, value, schema))
-  }
-
-  private async apply(pluginId: string, value: Record<string, unknown>, schema: Record<string, PluginConfigFieldSchema>): Promise<void> {
-    if (!isJsonObject(value)) throw invalid(pluginId, 'config value must be an object')
-    const nextPlain = cloneBucket(this.mirror.plain.get(pluginId) ?? {})
-    const nextSecrets: Record<string, string> = { ...(this.mirror.secrets.get(pluginId) ?? {}) }
-    const writePlain: Record<string, unknown> = {}
-    const removePlain: string[] = []
-    const removeSecrets: string[] = []
-
-    for (const [key, fieldValue] of Object.entries(value)) {
-      const field = schema[key]
-      if (field === undefined) throw invalid(pluginId, `unknown config field '${key}' (not declared in configSchema)`)
-      if (fieldValue === null) {
-        if (field.secret === true) { delete nextSecrets[key]; removeSecrets.push(key) }
-        else { delete nextPlain[key]; removePlain.push(key) }
-        continue
+  set(pluginId: string, value: Record<string, unknown>, schema: JsonSchema): Promise<void> {
+    const fail = (message: string): never => { throw invalid(pluginId, message) }
+    return this.enqueue(async () => {
+      if (!isPlainObject(value)) fail('config value must be an object')
+      assertPluginConfigData(value, fail)
+      const properties = pluginConfigProperties(schema) ?? {}
+      const plainPatch = { ...value }
+      const secretPatch = new Map<string, string | null>()
+      const nextSecrets = { ...(this.mirror.secrets.get(pluginId) ?? {}) }
+      for (const [key, field] of Object.entries(properties)) {
+        if (pluginConfigMetadata(field)?.secret !== true || !Object.hasOwn(value, key)) continue
+        const secret = value[key]
+        if (secret !== null && (typeof secret !== 'string' || secret.length === 0)) return fail(`field '${key}' must be a non-empty string`)
+        delete plainPatch[key]
+        secretPatch.set(key, secret)
+        if (secret === null) delete nextSecrets[key]
+        else nextSecrets[key] = secret
       }
-      const reason = validatePluginConfigFieldValue(field, fieldValue)
-      if (reason !== undefined) throw invalid(pluginId, `field '${key}' ${reason}`)
-      if (field.secret === true) {
-        nextSecrets[key] = fieldValue as string
+
+      const apply = (plain: Record<string, unknown>): Record<string, unknown> => {
+        const next = patchObject(schema, plain, plainPatch, '', fail)
+        for (const key of secretPatch.keys()) delete next[key]
+        const effective = resolvePluginConfig(schema, joinBuckets(schema, next, nextSecrets))
+        assertPluginConfigData(effective, fail)
+        const validator = compileValidator(schema)
+        if (!validator.check(effective)) fail(formatValidationIssues(validator.errors(effective)))
+        return next
+      }
+
+      if (Object.keys(plainPatch).length > 0) {
+        const committed = await this.configService.updateBy((current) => {
+          const plugins = current['plugins']
+          if (plugins !== undefined && !isPlainObject(plugins)) throw corrupt('plugins', `expected object, got ${typeof plugins}`)
+          const merged = { ...(isPlainObject(plugins) ? plugins : {}) }
+          const stored = ownValue(merged, pluginId)
+          const next = apply(isPlainObject(stored) ? stored : {})
+          if (Object.keys(next).length === 0) delete merged[pluginId]
+          else merged[pluginId] = next
+          return { ...current, plugins: merged }
+        })
+        const bucket = ownValue(committed['plugins'], pluginId)
+        if (isPlainObject(bucket)) this.mirror.plain.set(pluginId, bucket)
+        else this.mirror.plain.delete(pluginId)
       } else {
-        const cloned = Array.isArray(fieldValue) ? [...(fieldValue as string[])] : fieldValue
-        nextPlain[key] = cloned
-        writePlain[key] = cloned
+        apply(this.mirror.plain.get(pluginId) ?? {})
       }
-    }
 
-    for (const [key, field] of Object.entries(schema)) {
-      if (field.required !== true || field.default !== undefined) continue
-      const stored = field.secret === true ? nextSecrets[key] : nextPlain[key]
-      const empty = field.secret === true
-        ? typeof stored !== 'string' || stored.length === 0
-        : field.type === 'string[]'
-          ? !Array.isArray(stored) || stored.length === 0
-          : stored === undefined || stored === null || stored === ''
-      if (empty) throw invalid(pluginId, `missing required field '${key}'`)
-    }
-
-    if (Object.keys(writePlain).length > 0 || removePlain.length > 0) {
-      const committed = await this.configService.updateBy((current) => {
-        const plugins = current['plugins']
-        if (plugins !== undefined && !isJsonObject(plugins)) throw corrupt('plugins', `expected object, got ${typeof plugins}`)
-        const merged = isJsonObject(plugins) ? plugins : {}
-        const bucket = { ...(isJsonObject(merged[pluginId]) ? (merged[pluginId] as Record<string, unknown>) : {}), ...writePlain }
-        for (const key of removePlain) delete bucket[key]
-        if (Object.keys(bucket).length === 0) delete merged[pluginId]
-        else merged[pluginId] = bucket
-        return { ...current, plugins: merged }
-      })
-      const committedBucket = (committed['plugins'] as Record<string, unknown> | undefined)?.[pluginId]
-      if (isJsonObject(committedBucket)) this.mirror.plain.set(pluginId, cloneBucket(committedBucket))
-      else this.mirror.plain.delete(pluginId)
-    }
-    for (const [key, secret] of Object.entries(value)) {
-      if (secret !== null && schema[key]?.secret === true && typeof secret === 'string') {
-        await this.secrets.setPluginSecret(pluginId, key, secret)
-        this.mirror.secrets.set(pluginId, { ...(this.mirror.secrets.get(pluginId) ?? {}), [key]: secret })
+      for (const [key, secret] of secretPatch) {
+        const committed = { ...(this.mirror.secrets.get(pluginId) ?? {}) }
+        if (secret === null) {
+          await this.secrets.deletePluginSecret(pluginId, key)
+          delete committed[key]
+        } else {
+          await this.secrets.setPluginSecret(pluginId, key, secret)
+          committed[key] = secret
+        }
+        if (Object.keys(committed).length === 0) this.mirror.secrets.delete(pluginId)
+        else this.mirror.secrets.set(pluginId, committed)
       }
-    }
-    for (const key of removeSecrets) {
-      await this.secrets.deletePluginSecret(pluginId, key)
-      const { [key]: _removed, ...rest } = this.mirror.secrets.get(pluginId) ?? {}
-      if (Object.keys(rest).length === 0) this.mirror.secrets.delete(pluginId)
-      else this.mirror.secrets.set(pluginId, rest)
-    }
+    })
   }
 
   getEnabled(pluginId: string): boolean | undefined { return this.mirror.enabled.get(pluginId) }

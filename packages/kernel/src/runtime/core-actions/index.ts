@@ -280,7 +280,7 @@ export function registerCoreActions(runtime: CoreActionsRuntimeHost, pluginHost:
       return requirePluginManagement(runtime).doctor(target)
     },
     'plugins.config_set': async (input) => {
-      await pluginHost.setConfig(input.id as string, { ...(input.values as Record<string, unknown>) })
+      await pluginHost.setConfig(input.id as string, input.values as Record<string, unknown>)
       return { ok: true }
     },
     'plugins.enable': async (input) => {

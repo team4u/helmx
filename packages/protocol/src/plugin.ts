@@ -2,6 +2,7 @@
 import type { Provider } from '@earendil-works/pi-ai'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { Duplex } from 'node:stream'
+import type { TSchema } from 'typebox'
 import type { ArtifactMetadata } from './artifact.js'
 import type { AskAnswers, AskCreateSpec, AskResult, AskSpec, AskStatus } from './ask.js'
 import type {
@@ -61,7 +62,6 @@ import type {
   MaybePromise,
   PluginActionCliSpec,
   PluginActionVisibility,
-  PluginConfigFieldSchema,
   PluginDocOptions,
   PluginDoctorReport,
   PluginHumanChannelInfo,
@@ -613,7 +613,7 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   readonly pluginId: string
   readonly dataDir: string
   getConfig(): TConfig
-  configSchema(schema: Record<string, PluginConfigFieldSchema>): void
+  configSchema(schema: JsonSchema | TSchema): void
   hook: PluginHookRegistry
   action<TIn, TOut>(spec: PluginActionSpec<TIn, TOut>): void
   tool<TIn>(spec: PluginToolSpec<TIn>): void

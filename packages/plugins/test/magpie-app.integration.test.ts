@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { pluginConfigProperties, pluginConfigMetadata } from '@helmx/protocol'
 import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -100,7 +101,8 @@ test('Magpie 默认启用：启动即注册 provider、actions 与 commandPalett
   assert.equal(ui.some((item) => item.surface === 'settings.panel'), false)
   assert.ok(ui.some((item) => item.surface === 'plugin.slot'))
   assert.ok(ui.some((item) => item.surface === 'commandPalette'))
-  assert.equal(kernel.plugins.getConfigSchema(plugin.id).apiKey?.secret, true)
+  const apiKeySchema = pluginConfigProperties(kernel.plugins.getConfigSchema(plugin.id))?.apiKey
+  assert.equal(apiKeySchema && pluginConfigMetadata(apiKeySchema)?.secret, true)
 })
 
 test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→缓存重启→停用→重启用；密钥不出站', async (t) => {

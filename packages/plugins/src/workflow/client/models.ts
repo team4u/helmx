@@ -7,7 +7,7 @@ import { DEFAULT_HELMX_LOCALE, resolveConversationTiming, resolveLocalizedText, 
 import {
   allowsUnsetChoice, buildSchemaFormInitialState, extractSchemaFormFields, hydrateSchemaFormValuesFromJson,
   serializeSchemaFormValuesToJson, toSchemaFieldSpec, validateAndBuildSchemaFormPayload,
-  type HydrateSchemaFormResult, type SchemaFieldDraftValue, type SchemaFormFieldSpec,
+  type HydrateSchemaFormResult, type SchemaFormDraftValue, type SchemaFormFieldSpec,
 } from '@helmx/plugin-client'
 import type { ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
@@ -481,7 +481,7 @@ export function buildActiveTraySummary(input: BuildExecutionTreeInput, locale: H
 }
 
 // 7. JSON Schema args form adapter (thin delegation to @helmx/plugin-client)
-export type ArgsFormValue = SchemaFieldDraftValue
+export type ArgsFormValue = SchemaFormDraftValue
 export type ArgsFormFieldSpec = SchemaFormFieldSpec
 export type HydrateFormArgsResult = HydrateSchemaFormResult
 export type CompileFormArgsResult = { ok: true; args: Record<string, unknown> } | { ok: false; fieldErrors: Record<string, string>; summary: string }
@@ -489,7 +489,7 @@ export { allowsUnsetChoice, extractSchemaFormFields, toSchemaFieldSpec }
 export const buildInitialFormState = buildSchemaFormInitialState
 export const serializeFormValuesToJson = serializeSchemaFormValuesToJson
 export const hydrateFormValuesFromJson = hydrateSchemaFormValuesFromJson
-export function compileFormValuesToArgs(fields: ReadonlyArray<ArgsFormFieldSpec>, values: Readonly<Record<string, ArgsFormValue>>, touched: Readonly<Record<string, boolean>>, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): CompileFormArgsResult {
-  const result = validateAndBuildSchemaFormPayload(fields, values, locale, { touched })
+export function compileFormValuesToArgs(fields: ReadonlyArray<ArgsFormFieldSpec>, values: Readonly<Record<string, ArgsFormValue>>, touched: Readonly<Record<string, boolean>>, locale: HelmxLocale = DEFAULT_HELMX_LOCALE, partial = false): CompileFormArgsResult {
+  const result = validateAndBuildSchemaFormPayload(fields, values, locale, { touched, partial, omitDefaults: true })
   return result.ok ? { ok: true, args: result.payload } : result
 }

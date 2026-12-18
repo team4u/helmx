@@ -117,14 +117,14 @@ sequenceDiagram
 
 | 动作 ID | CLI 命令 | 说明 |
 | :--- | :--- | :--- |
-| `list` | `helmx workflows list` | 列出已保存定义（携带 `updatedAt` / `size`；元数据非法条目保留并附 `metadataError`，`idempotent: true`） |
+| `list` | `helmx workflows list` | 列出已保存定义（携带 `updatedAt` / `size` 与服务端投影的 `canRunWithoutArgs`：按与无参启动相同的「`{}` 补全 `default` 后校验」判定，未声明 `inputSchema` 恒 `true`、`metadataError` 条目恒 `false`，工作流库一键运行与全局搜索直跑只消费该字段；元数据非法条目保留并附 `metadataError`，`idempotent: true`） |
 | `get` | `helmx workflows get <name>` | 读取完整定义源码与元数据（只读，`idempotent: true`） |
 | `save` | `helmx workflows save [file]` | 保存脚本为跨会话资产（`script` / 跨节点 `scriptPath` / `skill: { skillId, path }` 三选一互斥；位置参数支持读本地文件，亦支持 `--script-path` / `--skill` / `--node-id` / `--cwd`；缺省名取 `meta.name`；默认拒覆盖，需 `--overwrite`；保存前语法预检） |
 | `delete` | `helmx workflows delete <name>` | 删除已保存定义文件（不影响历史运行记录） |
 | `preset_list` | `helmx workflows presets` | 列出服务端持久化的快捷预设，O(1) 聚合按 `presetId` 隔离的 `lastRun` 与实时健康状态（`idempotent: true`） |
-| `preset_save` | `helmx workflows preset-save` | 新建或更新（`--overwrite`）快捷预设（自动生成稳定 ID 或显式 `--id`；支持 `--from-run-id` 从历史运行克隆靶点与未脱敏参数，禁止持久化明文机密或 `[REDACTED]`） |
+| `preset_save` | `helmx workflows preset-save` | 新建或更新（`--overwrite`）快捷预设（自动生成稳定 ID 或显式 `--id`；`args` 保存时按 `meta.inputSchema` 连同 `default` 补全一起校验，但按原样持久化、不固化 `default`；支持 `--from-run-id` 从历史运行克隆靶点与未脱敏参数，禁止持久化明文机密、`[REDACTED]` 或原型污染键） |
 | `preset_delete` | `helmx workflows preset-delete <id>` | 删除快捷预设（不影响原工作流定义与历史运行记录） |
-| `run` | `helmx workflows run [nameOrFile]` | 启动运行（`name` / `script` / 跨节点 `scriptPath` / `skill` / `--preset <id>` / `--rerun-from-run-id <runId>` / `--resume-from-run-id <runId>` 互斥；`--preset` 继承预设靶点与参数并支持 `--args` 浅合并覆盖，远端节点离线 0ms 报 `409 node_offline`；`--rerun-from-run-id` 发起全新重跑且拦截已脱敏参数 `409 redacted_args_cannot_replay`；默认无会话独立运行，支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、`--args-file <path\|->`、`--wait --result-only`） |
+| `run` | `helmx workflows run [nameOrFile]` | 启动运行（`name` / `script` / 跨节点 `scriptPath` / `skill` / `--preset <id>` / `--rerun-from-run-id <runId>` / `--resume-from-run-id <runId>` 互斥；`--preset` 继承预设靶点与参数，`--args` 作为本次输入按 `meta.inputSchema.properties` 合并（仅显式声明且自带 `properties` 的对象递归合并，数组 / 未声明键 / `null` 整体替换，合并后再统一补全 `default` 并校验；原型污染键与非 JSON 值带字段路径 `400` 拒绝），远端节点离线 0ms 报 `409 node_offline`；`--rerun-from-run-id` 发起全新重跑且拦截已脱敏参数 `409 redacted_args_cannot_replay`；默认无会话独立运行，支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、`--args-file <path\|->`、`--wait --result-only`） |
 | `runs` | `helmx workflows runs` | 列出运行记录，支持 `--conversation-id <n>` / `--current`、`--standalone`、`--saved-name <name>`、`--preset-id <id>`、`--status <status>`、`--q <keywords>`（匹配 `id`、`name`、`savedName`、预设、`error` 与 `status`）与 `--limit <n>` / `--offset <n>` 分页，返回 `{ runs, hasMore }`（`hasMore` 仅在传 `limit` 时可能为 `true`；`idempotent: true`） |
 | `inspect` | `helmx workflows inspect <runId>` | 查询单个运行详情（节点状态、进度时间线与已脱敏 `args`/`argsRedacted`，`idempotent: true`） |
 | `abort` | `helmx workflows abort <runId>` | 中止运行中的工作流或后台子代理 |

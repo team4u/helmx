@@ -86,6 +86,11 @@ export interface SavedWorkflowSummary {
   whenToUse?: string
   phases?: Array<{ title: string; detail?: string; model?: string }>
   inputSchema?: JsonSchema
+  /**
+   * 是否可无参一键运行：服务端按与实际启动完全相同的路径判定（省略 `args` 视为 `{}`，按 `inputSchema` 补全 `default`
+   * 后严格校验）；未声明 `inputSchema` 恒为 true，`metadataError` 条目恒为 false。list / get / save 结果均投影该字段。
+   */
+  canRunWithoutArgs?: boolean
 }
 
 /** builtin:workflow/get 动作返回的完整定义（只读源码 + 元数据 + 文件事实）。 */
@@ -139,7 +144,7 @@ export interface WorkflowRunRequest {
   rerunFromRunId?: string
   /** 可选展示名（显式覆盖脚本 meta.name / preset.name / scriptPath 基名）。 */
   label?: string
-  /** 原样传给脚本 args，不限于对象（配合 preset 使用时与预设对象参数浅合并覆盖）。 */
+  /** 原样传给脚本 args，不限于对象（配合 preset 时与预设对象参数合并：仅 `inputSchema.properties` 显式声明且自带 `properties` 的对象递归合并，数组、未声明键与 `null` 整体替换；resumeFromRunId / rerunFromRunId 不合并，沿用运行快照）。 */
   args?: unknown
   resumeFromRunId?: string
   /** 目标会话；省略时作为无会话独立运行（standalone），与 nodeId/cwd/profileId 互斥。 */

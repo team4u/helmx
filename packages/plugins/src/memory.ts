@@ -169,13 +169,16 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
     version: '0.1.0',
     ...resolvePluginClientAssets(MEMORY_PLUGIN_ID, 'memory', 'memory_plugin_client_missing'),
     definePlugin(ctx) {
-      ctx.configSchema({
-        dreamModel: {
-          type: 'string', format: 'model', default: '',
-          label: { en: 'Dream model', 'zh-CN': 'Dream 整理模型' },
-          description: { en: 'Optional model used for memory Dream consolidation (leave default to follow the conversation/Profile model).', 'zh-CN': '记忆 Dream 整理使用的模型（留空则沿用会话/Profile 生效模型）。' },
-        },
-      })
+      ctx.configSchema(s.object({
+        dreamModel: s.optional(s.string({
+          format: 'model',
+          default: '',
+          'x-helmx': {
+            title: { en: 'Dream model', 'zh-CN': 'Dream 整理模型' },
+            description: { en: 'Optional model used for memory Dream consolidation (leave default to follow the conversation/Profile model).', 'zh-CN': '记忆 Dream 整理使用的模型（留空则沿用会话/Profile 生效模型）。' },
+          },
+        })),
+      }))
       const { profiles } = ctx.host
       const store = new MemoryStore(ctx.host)
       const stateDoc = ctx.doc<MemoryPluginDoc>('state', { disabledProfiles: [], initializedProfiles: [] })

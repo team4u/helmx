@@ -1,7 +1,7 @@
 /**
  * 内置插件显示元数据 LocalizedText 契约测试：
  * - 定义层（PluginDefinition.name/description）、UI 扩展点（label/title/
- *   description）与 configSchema（label/description）必须声明为
+ *   description）与 configSchema（x-helmx.title/description）必须声明为
  *   `{ en, 'zh-CN' }` 双语资源且各语文案非空（本地化铺开的登记不变量）；
  * - 注册期执行文案（action/tool 的 description、promptSnippet/
  *   promptGuidelines、cli.description 与 input/outputSchema 内全部
@@ -12,7 +12,7 @@
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { parseNonEmptyLocalizedText, type LocalizedText, type PluginDefinition } from '@helmx/protocol'
+import { parseNonEmptyLocalizedText, pluginConfigMetadata, pluginConfigProperties, type JsonSchema, type LocalizedText, type PluginDefinition } from '@helmx/protocol'
 
 import { createMentionsPlugin } from '../src/mentions.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
@@ -182,16 +182,16 @@ test('显示元数据：全部内置插件 name/description 与 UI/configSchema 
         if (spec[field] !== undefined) assertFullyLocalized(`${where}.${field}`, spec[field])
       }
     }
-    for (const schema of configSchema) {
-      for (const [key, field] of Object.entries(schema)) {
-        assert.ok(field && typeof field === 'object', `${definition.id} config.${key} 必须是对象`)
-        const record = field as Record<string, unknown>
-        assertFullyLocalized(`${definition.id} config.${key}.label`, record['label'])
-        if (record['description'] !== undefined) {
-          assertFullyLocalized(`${definition.id} config.${key}.description`, record['description'])
-        }
+    const assertConfigCopy = (schema: JsonSchema, prefix: string): void => {
+      for (const [key, field] of Object.entries(pluginConfigProperties(schema) ?? {})) {
+        const path = `${prefix}.${key}`
+        const meta = pluginConfigMetadata(field)
+        assertFullyLocalized(`${path}.title`, meta?.title)
+        if (meta?.description !== undefined) assertFullyLocalized(`${path}.description`, meta.description)
+        assertConfigCopy(field, path)
       }
     }
+    for (const schema of configSchema) assertConfigCopy(schema, `${definition.id} config`)
   }
 })
 

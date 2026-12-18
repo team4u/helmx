@@ -7,7 +7,8 @@ import { test } from 'vitest'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
-  type PluginConfigFieldSchema,
+  s,
+  pluginConfigProperties,
   type PluginDefinition,
 } from '@helmx/protocol'
 import { PluginHost, validatePluginInput } from '../src/plugins/index.js'
@@ -191,12 +192,14 @@ test('LocalizedText validation on plugin definitions and ctx.configSchema fields
       }
     }
   }
-  for (const copyField of ['label', 'description'] as const) {
+  for (const copyField of ['title', 'description'] as const) {
     for (const value of badCopy) {
       await rejectsCode(
         () => host.register({
           id: `p:cfg-copy-${copyField}`,
-          definePlugin: (ctx) => { ctx.configSchema({ token: { type: 'string', [copyField]: value } as unknown as PluginConfigFieldSchema }) },
+          definePlugin: (ctx) => {
+            ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { [copyField]: value } } } })
+          },
         }),
         'invalid_config_schema',
         undefined,
@@ -215,46 +218,30 @@ test('LocalizedText validation on plugin definitions and ctx.configSchema fields
   assert.deepEqual([byId('copy-demo-ext').name, byId('copy-demo-ext').description], ['Plain', { en: 'desc', 'zh-CN': '描述' }])
   assert.deepEqual([byId('copy-demo-min').name, byId('copy-demo-min').description], ['copy-demo-min', undefined])
 
-  // Valid configSchema formats + invalid field schema matrix
   await host.register({
     id: 'p:cfg-copy-ok',
     definePlugin: (ctx) => {
-      ctx.configSchema({
-        token: { type: 'string', label: { en: 'Token', 'zh-CN': '令牌' }, description: 'API token' },
-        model: { type: 'string', format: 'model', default: '', label: { en: 'Model', 'zh-CN': '模型' } },
-        node: { type: 'string', format: 'node', default: 'local', label: { en: 'Node', 'zh-CN': '节点' } },
-        profile: { type: 'string', format: 'profile', default: '', label: { en: 'Profile', 'zh-CN': 'Profile' } },
-      })
+      ctx.configSchema(s.object({
+        token: s.optional(s.string({ 'x-helmx': { title: { en: 'Token', 'zh-CN': '令牌' }, description: 'API token' } })),
+        model: s.string({ format: 'model', default: '' }),
+        node: s.string({ format: 'node', default: 'local' }),
+        profile: s.string({ format: 'profile', default: '' }),
+      }))
     },
   })
-  const schemaOk = host.getConfigSchema('p:cfg-copy-ok')
-  assert.deepEqual(schemaOk.token, { type: 'string', label: { en: 'Token', 'zh-CN': '令牌' }, description: 'API token' })
-  assert.deepEqual([schemaOk.model?.format, schemaOk.node?.format, schemaOk.profile?.format], ['model', 'node', 'profile'])
+  const fields = pluginConfigProperties(host.getConfigSchema('p:cfg-copy-ok'))!
+  assert.deepEqual(fields.token, { type: 'string', 'x-helmx': { title: { en: 'Token', 'zh-CN': '令牌' }, description: 'API token' } })
+  assert.deepEqual([fields.model?.['format'], fields.node?.['format'], fields.profile?.['format']], ['model', 'node', 'profile'])
 
-  const badFields: unknown[] = [
-    { type: 'number', format: 'model' }, { type: 'number', format: 'node' }, { type: 'string', format: 'unknown' },
-    { type: 'string', format: 'model', enum: ['m1'] }, { type: 'boolean', enum: ['true'] }, { type: 'string', secret: true, enum: ['s1'] },
-    { type: 'string[]', secret: true }, { type: 'string', enum: [] }, { type: 'string', enum: ['a', 'a'] },
-    { type: 'string', enum: ['a', 'b'], default: 'c' }, { type: 'string[]', enum: ['a', 'b'], default: ['a', 'c'] },
-    { type: 'string[]', default: 'not-array' }, { type: 'number', enum: [1, 2], integer: true, default: 3 },
-  ]
-  for (const [i, badField] of badFields.entries()) {
-    await rejectsCode(
-      () => host.register({ id: `p:cfg-bad-${i}`, definePlugin: (ctx) => { ctx.configSchema({ target: badField as PluginConfigFieldSchema }) } }),
-      'invalid_config_schema',
-    )
-  }
-
-  // Enum & string[] clone defaults safely and project into manifest.configFields
   await host.register({
     id: 'p:cfg-enum-arr',
     definePlugin: (ctx) => {
-      ctx.configSchema({
-        mode: { type: 'string', enum: ['fast', 'balanced'], default: 'fast' },
-        retries: { type: 'number', enum: [1, 2, 4], integer: true, minimum: 1, maximum: 4, default: 2 },
-        tags: { type: 'string[]', default: ['alpha'] },
-        channels: { type: 'string[]', enum: ['cron', 'webhook', 'manual'], default: ['cron'] },
-      })
+      ctx.configSchema(s.object({
+        mode: s.optional(s.enum(['fast', 'balanced'], { default: 'fast' })),
+        retries: s.optional({ ...s.integer({ minimum: 1, maximum: 4, default: 2 }), enum: [1, 2, 4] }),
+        tags: s.optional(s.array(s.string(), { default: ['alpha'] })),
+        channels: s.optional(s.array(s.enum(['cron', 'webhook', 'manual']), { default: ['cron'] })),
+      }))
     },
   })
   const cfg = host.getConfig('p:cfg-enum-arr')
@@ -262,10 +249,10 @@ test('LocalizedText validation on plugin definitions and ctx.configSchema fields
   ;(cfg['tags'] as string[]).push('mutated')
   assert.deepEqual(host.getConfig('p:cfg-enum-arr')['tags'], ['alpha'])
   assert.deepEqual(host.getManifest('p:cfg-enum-arr').configFields, [
-    { key: 'channels', type: 'string[]', secret: false, required: false, enum: ['cron', 'webhook', 'manual'], default: ['cron'] },
-    { key: 'mode', type: 'string', secret: false, required: false, enum: ['fast', 'balanced'], default: 'fast' },
-    { key: 'retries', type: 'number', secret: false, required: false, enum: [1, 2, 4], default: 2, minimum: 1, maximum: 4, integer: true },
-    { key: 'tags', type: 'string[]', secret: false, required: false, default: ['alpha'] },
+    { key: 'channels', path: ['channels'], type: 'array', secret: false, required: false, enum: ['cron', 'webhook', 'manual'], default: ['cron'] },
+    { key: 'mode', path: ['mode'], type: 'string', secret: false, required: false, enum: ['fast', 'balanced'], default: 'fast' },
+    { key: 'retries', path: ['retries'], type: 'integer', secret: false, required: false, enum: [1, 2, 4], default: 2, minimum: 1, maximum: 4 },
+    { key: 'tags', path: ['tags'], type: 'array', secret: false, required: false, default: ['alpha'] },
   ])
 })
 

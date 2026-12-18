@@ -255,7 +255,9 @@ Supported mount points: {{HOOK_NAMES}}. Each hook's \`continue\` / \`transform\`
 ### \`ctx.doc\` & \`ctx.configSchema\`
 
 - \`ctx.doc(name, initial, { public: true, durable? })\` exposes global plugin state (included in global SSE first frame; full updates broadcast; pass \`durable: false\` for in-memory transient state cleared on disable/restart). Frontend subscribes via \`usePluginDoc(name)\`. Call \`await doc.flush()\` after mutations you report as persisted.
-- \`ctx.configSchema\` secrets (\`secret: true\`) live in credential storage and stay out of public docs and \`PluginSummary.publicConfig\`. \`ctx.getConfig()\` merges defaults with persisted overrides and stays guarded across \`defining\`, active, and \`stopWindow\` (throws \`409 plugin_context_closed\` after teardown/epoch advance). Numeric fields support \`minimum\`/\`maximum\`/\`integer\`; \`string\`/\`string[]\`/\`number\` fields support closed \`enum\`; \`string\` fields with \`format: 'model' | 'node' | 'profile' | 'directory' | 'file'\` render standard host pickers while storing plain string IDs/paths (\`'directory'\` and \`'file'\` browse the Hub \`'local'\` node).
+- Declare config as a closed JSON Schema object with \`ctx.configSchema(s.object({ ... }))\`. Use \`s.optional(...)\` for optional properties, \`s.integer(...)\` for integers, and \`x-helmx\` for localized display text and widget hints.
+- Declare \`x-helmx: { secret: true }\` on a top-level string without a default. That field lives in credential storage and is masked on config reads and omitted from \`PluginSummary.publicConfig\`.
+- \`ctx.getConfig()\` resolves defaults and stored values. Fixed objects accept recursive patches. Send \`null\` to reset a leaf, or replace an array or a scalar-valued dictionary as a whole. Use \`format: 'model' | 'node' | 'profile' | 'directory' | 'file'\` on string fields for host pickers.
 
 ### \`ctx.sessionDoc\`
 

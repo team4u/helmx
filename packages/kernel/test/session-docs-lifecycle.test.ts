@@ -148,7 +148,7 @@ test('dedicated & multiplexed SSE: failed-while-enabled dependent closes matchin
   await app.kernel.plugins.register({
     id: 'p:dep', dependencies: ['p:base'],
     definePlugin: (ctx) => {
-      ctx.configSchema({ refreshMs: { type: 'number', default: 1_000 } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { refreshMs: { type: 'number', default: 1_000 } } })
       depMetrics = ctx.sessionDoc('metrics', { n: 0 }, { public: true })
     },
   })

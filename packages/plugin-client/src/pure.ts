@@ -11,7 +11,7 @@ export {
 } from './ui/schema-form-model.js'
 export type {
   ExtractedSchemaForm, HydrateSchemaFormErrorReason, HydrateSchemaFormResult, SchemaFormCopy,
-  SchemaFormEnumOption, SchemaFormFieldKind, SchemaFormFieldSpec, ValidateSchemaFormOptions, ValidateSchemaFormResult,
+  ExtractSchemaFormOptions, SchemaFormDraftValue, SchemaFormValues, SchemaFormEnumOption, SchemaFormFieldKind, SchemaFormFieldSpec, ValidateSchemaFormOptions, ValidateSchemaFormResult,
 } from './ui/schema-form-model.js'
 export {
   DEFAULT_TEMPLATE_SLOT_COMPOSER_COPY, TEMPLATE_SLOT_FORMATS, ZH_CN_TEMPLATE_SLOT_COMPOSER_COPY,

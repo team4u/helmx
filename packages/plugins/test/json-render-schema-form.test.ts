@@ -195,8 +195,8 @@ test('SchemaForm: validation blocks invalid submit, highlights errors, and dispa
 
   const retriesInput = container.querySelector('input[type="number"]') as HTMLInputElement
   assert.equal(retriesInput.value, '2')
-  const textInputs = [...container.querySelectorAll('input[type="text"]')] as HTMLInputElement[]
-  const [tagInput, metaInput] = [textInputs[0]!, textInputs.at(-1)!]
+  const tagInput = container.querySelector<HTMLInputElement>('input[aria-label="Release Tag"]')!
+  const metaInput = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Extra JSON"]')!
   React.act(() => { setReactInputValue(retriesInput, '9'); setReactInputValue(metaInput, '{not-json}') })
 
   const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement
@@ -269,6 +269,28 @@ test('SchemaForm: missing schema is caught by the shared contract; malformed sch
   })))
   React.act(() => (container.querySelector('button[type="submit"]') as HTMLButtonElement).click())
   assert.deepEqual(resolveSpecAction(dispatched[0]!.rawAction, dispatched[0]!.scope), { kind: 'action', pluginId: 'my-plugin', actionId: 'run', input: { payload: { name: 'alpha' }, name: 'alpha' } })
+})
+
+test('SchemaForm applies the same limits to inline and bound schemas and refuses mismatched initial values', (t) => {
+  const { container, root } = mountRoot(t)
+  const dynamic = normalizeSpec({ component: 'SchemaForm', schema: '{$docs.schema}', initialValues: '{$docs.values}', action: { type: 'state:set', key: 'output', value: '{$form}' } })
+  const render = (schema: Record<string, unknown>, values?: Record<string, unknown>) => {
+    React.act(() => root.render(React.createElement(SpecNodeList, { nodes: [dynamic.root!], ctx: makeCtx({ scope: { $docs: { schema, values } } }) })))
+  }
+  const secret = { type: 'object', properties: { extra: { type: 'object', 'x-helmx': { widget: 'json' }, anyOf: [{ properties: { token: { type: 'string', writeOnly: true } } }] } } }
+  assert.equal(normalizeSpec({ component: 'SchemaForm', schema: secret }).degraded, true)
+  render(secret)
+  assert.match(container.textContent ?? '', /declares a secret field/)
+  assert.ok(container.querySelector('button[type="submit"]') === null)
+
+  const rows = { type: 'array', items: { type: 'object', properties: { name: { type: 'string' } } } }
+  render({ type: 'object', properties: { first: rows, second: rows } }, {
+    first: Array.from({ length: 32 }, () => ({ name: 'a' })), second: Array.from({ length: 33 }, () => ({ name: 'b' })),
+  })
+  assert.match(container.textContent ?? '', /initial values.*row limit/)
+  assert.ok(container.querySelector('button[type="submit"]') === null)
+  render({ type: 'object', properties: { settings: rows.items } }, { settings: { name: 'keep', extra: 'do not discard' } })
+  assert.match(container.textContent ?? '', /initial values do not match/)
 })
 
 test('JsonRenderCodeBlock: end-to-end SchemaForm submission, embedded chrome fallback & readOnlyPreview guard', async (t) => {

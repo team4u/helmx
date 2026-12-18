@@ -2,12 +2,11 @@ import {
   HelmxError,
   KNOWN_PLUGIN_UI_SURFACES,
   UI_SURFACES,
-  validatePluginConfigFieldSchema,
+  normalizePluginConfigSchema,
   type HelmxPluginContext,
   type HookHandler,
   type HookName,
   type HookOptions,
-  type PluginConfigFieldSchema,
   type PluginProviderOptions,
   type PluginServiceSpec,
   type UiSurfaceMethodName,
@@ -20,7 +19,7 @@ import type { UiRegistry } from './ui-registry.js';
 import type { PluginDocRegistry } from './doc-registry.js';
 import type { PluginKvRegistry } from './kv-registry.js';
 import type { PluginChannelRegistry } from './channel-registry.js';
-import { assertValidId, idempotentRelease, jsonClone } from './shared.js';
+import { assertValidId, idempotentRelease } from './shared.js';
 import { assertValidProviderShape, isPluginStateActive, normalizePluginProviderOptions, resolveEffectiveConfig } from './plugin-lifecycle.js';
 import { wrapHostApi, type HostApiDependencies } from './host-api.js';
 import { createHumanChannelHandle, normalizeHumanChannelSpec } from './human-channel.js';
@@ -44,7 +43,6 @@ interface CreatePluginContextOptions {
   isRegisteredState: (state: PluginState) => boolean;
 }
 
-const UNSAFE_CONFIG_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 const PLUGIN_ID_PATTERN = /^[A-Za-z0-9:_-]+$/;
 const SERVICE_FN_FIELDS: ReadonlyArray<readonly [keyof PluginServiceSpec, string]> = [
   ['liveTasks', 'a function returning a string array'],
@@ -53,21 +51,6 @@ const SERVICE_FN_FIELDS: ReadonlyArray<readonly [keyof PluginServiceSpec, string
   ['nodeBusyReason', 'a function'],
   ['recoveryNodeIds', 'a function'],
 ];
-
-function assertValidConfigSchema(pluginId: string, schema: Record<string, PluginConfigFieldSchema>): void {
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
-    throw new HelmxError('invalid_config_schema', `plugin ${pluginId} configSchema must be object`, 400, { pluginId });
-  }
-  for (const [key, field] of Object.entries(schema)) {
-    if (key.length === 0 || UNSAFE_CONFIG_KEYS.has(key)) {
-      throw new HelmxError('invalid_config_schema', `Plugin ${pluginId} config field key ${JSON.stringify(key)} is invalid`, 400, { pluginId, field: key });
-    }
-    const reason = validatePluginConfigFieldSchema(field, { allowSecretDefault: true, requireBooleanFlags: false });
-    if (reason !== undefined) {
-      throw new HelmxError('invalid_config_schema', `Plugin ${pluginId} config field ${key} ${reason}`, 400, { pluginId, field: key });
-    }
-  }
-}
 
 function normalizeServiceReconcileAfter(pluginId: string, serviceId: string, targets: readonly string[] | undefined): string[] | undefined {
   if (targets === undefined) return undefined;
@@ -131,12 +114,11 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
   return {
     pluginId,
     dataDir: state.dataDir,
-    getConfig: () => { assertConfigUsable(); return resolveEffectiveConfig(state.configSchema, configStore ? configStore.get(pluginId) : {}) as never; },
+    getConfig: () => { assertConfigUsable(); return resolveEffectiveConfig(state.configSchema, configStore ? configStore.get(pluginId, state.configSchema ?? undefined) : {}) as never; },
     configSchema: (schema) => {
       assertOpen('declare configSchema');
       if (state.configSchema) throw new HelmxError('duplicate_config_schema', `Plugin ${pluginId} declared duplicate configSchema`, 409);
-      assertValidConfigSchema(pluginId, schema);
-      state.configSchema = jsonClone(schema);
+      state.configSchema = normalizePluginConfigSchema(pluginId, schema);
     },
     hook: {
       onInput: (fn, o) => addHook('input', fn, o),

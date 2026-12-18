@@ -3,6 +3,7 @@
  */
 import { test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
+import { pluginConfigProperties } from '@helmx/protocol'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError, type ConversationSummary, type ModelCatalog, type PluginDocHandle, type TurnSettledPayload } from '@helmx/protocol'
@@ -675,8 +676,8 @@ test('dream 调度与配置：首启推进、暂停/恢复/校验、liveTasks �
   }
 
   // dreamModel config schema & passthrough
-  const schema = h.host.getConfigSchema('builtin:memory')
-  assert.deepEqual({ type: schema.dreamModel?.type, format: schema.dreamModel?.format }, { type: 'string', format: 'model' })
+  const field = pluginConfigProperties(h.host.getConfigSchema('builtin:memory'))?.dreamModel
+  assert.deepEqual({ type: field?.type, format: field?.format }, { type: 'string', format: 'model' })
   assert.equal(h.backend.completeTextCalls[0]!.model, undefined)
 
   const dreamCfg = new Map<string, Record<string, unknown>>([['builtin:memory', { dreamModel: 'openai/gpt-5-mini' }]])

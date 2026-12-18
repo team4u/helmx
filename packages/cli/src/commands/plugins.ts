@@ -266,11 +266,11 @@ export function pluginsCommands(): CommandSpec[] {
     },
     customHandlers: {
       'plugins config': {
-        description: 'View or update plugin config (GET/PUT; --set key=value and --unset key are repeatable)',
+        description: 'View or patch plugin config (GET/PUT)',
         flags: [
-          { name: 'input', type: 'json', required: false, help: 'full values JSON object (can be combined with --set; --set overrides matching keys)' },
-          { name: 'set', type: 'string', repeated: true, help: 'set a single key=value (repeatable)' },
-          { name: 'unset', type: 'string', repeated: true, help: 'reset a config key to its default (repeatable)' },
+          { name: 'input', type: 'json', required: false, help: 'nested JSON patch (null resets a leaf, arrays and dictionaries replace the whole value)' },
+          { name: 'set', type: 'string', repeated: true, help: 'set a top-level scalar key=value (repeatable, overrides --input)' },
+          { name: 'unset', type: 'string', repeated: true, help: 'reset a top-level leaf to its default (repeatable, overrides --input)' },
         ],
         positional: '<id>',
         run: runPluginsConfig,

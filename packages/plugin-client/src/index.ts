@@ -91,7 +91,7 @@ export {
 } from './ui/schema-form-model.js'
 export type {
   ExtractedSchemaForm, HydrateSchemaFormErrorReason, HydrateSchemaFormResult, SchemaFormCopy,
-  SchemaFormEnumOption, SchemaFormFieldKind, SchemaFormFieldSpec, ValidateSchemaFormOptions, ValidateSchemaFormResult,
+  ExtractSchemaFormOptions, SchemaFormDraftValue, SchemaFormValues, SchemaFormEnumOption, SchemaFormFieldKind, SchemaFormFieldSpec, ValidateSchemaFormOptions, ValidateSchemaFormResult,
 } from './ui/schema-form-model.js'
 
 export { TemplateSlotComposer } from './ui/TemplateSlotComposer.js'
