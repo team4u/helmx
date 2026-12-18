@@ -46,6 +46,7 @@ import {
   type JournalReadResult,
 } from '../dsl/index.js'
 import { encodeBoundedJson, MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_WORKER_MESSAGE_BYTES, reserveRun, WorkflowBudgetError } from '../budgets.js'
+import { materializeWorkflowDateRules } from '../date-rules.js'
 import { isAncestorOrSelf } from '../lineage.js'
 import { DslRunDriver } from './dsl-driver.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
@@ -839,6 +840,7 @@ export class WorkflowService {
         cwd,
         profileId,
         args,
+        dateRules: request.dateRules,
         confirmBeforeRun: request.confirmBeforeRun,
         pinned: request.pinned,
         overwrite: request.overwrite,
@@ -1107,6 +1109,9 @@ export class WorkflowService {
       { emptyMessage: `profileId 必须为非空字符串（收到 ${String(request.profileId)}）`, emptyDetails: { profileId: request.profileId } },
     )
 
+    if (request.dateRules !== undefined && (request.rerunFromRunId !== undefined || request.resumeFromRunId !== undefined)) {
+      throw new HelmxError('validation_error', 'dateRules 仅用于新启动，不能与 rerunFromRunId 或 resumeFromRunId 同时指定', 400)
+    }
     const explicitSources = [request.name, request.script, request.scriptPath, request.skill].filter((v) => v !== undefined)
     const specialModes = (['resumeFromRunId', 'rerunFromRunId', 'preset'] as const).filter((k) => request[k] !== undefined)
     if (specialModes.length > 1) {
@@ -1339,27 +1344,29 @@ export class WorkflowService {
     }
 
     const meta = this.library.peekMeta(script)
-    let args: unknown
+    const priorDetail = rerunDetail ?? replayDetail
+    const reuseArgs = priorDetail !== undefined && request.args === undefined
+    const explicitArgs = normalizeWorkflowArgs(request.args)
+    let args = reuseArgs ? priorDetail.args : explicitArgs
     if (resolvedPreset !== undefined) {
-      if (request.args !== undefined) {
-        const overrideArgs = normalizeWorkflowArgs(request.args)
-        if (resolvedPreset.args === undefined || !isPlainObject(overrideArgs)) {
-          args = overrideArgs
-        } else {
-          // 本次输入与预设参数按 inputSchema 递归合并（数组 / 未声明键 / null 整体替换），合并后再统一补 default 并校验。
-          const merged = mergeWorkflowArgs(resolvedPreset.args, overrideArgs, meta?.inputSchema)
-          if (!merged.ok) throw new HelmxError('validation_error', `预设 "${resolvedPreset.id}" 参数与本次 args 合并失败：${merged.message}`, 400, { presetId: resolvedPreset.id })
-          args = merged.args
-        }
-      } else {
+      if (request.args === undefined) {
         args = resolvedPreset.args
+      } else if (resolvedPreset.args !== undefined && isPlainObject(explicitArgs)) {
+        // Merge only declared object fields, while arrays, undeclared fields and null replace wholesale.
+        const merged = mergeWorkflowArgs(resolvedPreset.args, explicitArgs, meta?.inputSchema)
+        if (!merged.ok) throw new HelmxError('validation_error', `预设 "${resolvedPreset.id}" 参数与本次 args 合并失败：${merged.message}`, 400, { presetId: resolvedPreset.id })
+        args = merged.args
       }
-    } else if (request.args !== undefined) {
-      args = normalizeWorkflowArgs(request.args)
-    } else {
-      // rerun / resume 沿用原运行的参数快照，不与任何预设或本次输入合并。
-      args = rerunDetail?.args ?? replayDetail?.args
     }
+    const createdAt = Date.now()
+    args = materializeWorkflowDateRules({
+      dateRules: request.dateRules === undefined ? resolvedPreset?.dateRules : request.dateRules,
+      inherited: request.dateRules === undefined,
+      schema: meta?.inputSchema,
+      args,
+      explicitArgs,
+      now: createdAt,
+    })
 
     encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
     const isNodeRuntime = meta?.runtime === 'node'
@@ -1379,14 +1386,13 @@ export class WorkflowService {
       }
     }
     if (meta?.inputSchema !== undefined) {
-      const checked = validateWorkflowInputArgs(meta.inputSchema, args)
-      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name })
+      const checked = validateWorkflowInputArgs(meta.inputSchema, args, { applyDefaults: !reuseArgs })
+      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name, errors: checked.errors })
       args = checked.args
     }
 
     encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
     const runId = newRunId()
-    const createdAt = Date.now()
     const journalPath = this.repo.journalPathFor(runId)
     const scriptBase = scriptPath !== undefined ? deriveScriptPathLabel(scriptPath) : undefined
     const skillDisplayName = skillSource !== undefined ? `${skillSource.skillId}/${skillSource.path}` : undefined

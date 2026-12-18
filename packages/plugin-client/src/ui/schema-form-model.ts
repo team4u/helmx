@@ -2,10 +2,11 @@
  * Pure JSON Schema form extraction, initial-value hydration, validation, and JSON round-trip helpers.
  * Zero React/DOM/Radix dependencies; safe for `@helmx/plugin-client/pure`.
  */
-import { DEFAULT_HELMX_LOCALE, parseNonEmptyLocalizedText, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/protocol/browser'
+import { activeSchemaFieldBranch, DEFAULT_HELMX_LOCALE, isSchemaDateRangeReversed, isSchemaTemporalValue, isSchemaTimezoneValue, parseNonEmptyLocalizedText, readSchemaFieldCondition, resolveLocalizedText, schemaFormMetadataIssue, schemaValuePath, type HelmxLocale, type LocalizedText, type SchemaDateRangeWidget, type SchemaFieldCondition } from '@helmx/protocol/browser'
 import { asPlainRecord, dFiniteNumber, dNonNegInt, dOptionalTrimmedString, formatErrorMessage } from '../internal/decode.js'
 import { createScopedCopy, formatCopyTemplate, type ScopedCopyStrings } from '../internal/scoped-copy.js'
 import type { SchemaFieldDraftValue, SchemaFieldSpec } from './schema-field-model.js'
+import { schemaFormRangeEndpoints } from './schema-form-range.js'
 
 export type SchemaFormFieldKind =
   | 'string' | 'number' | 'integer' | 'boolean' | 'enum' | 'multi-enum'
@@ -34,12 +35,13 @@ export interface SchemaFormFieldSpec {
   maxLength?: number
   pattern?: RegExp
   uniqueItems?: boolean
-  widget?: 'textarea' | 'json' | 'duration' | 'month' | 'date-range' | 'tags'
+  widget?: 'textarea' | 'json' | 'duration' | 'month' | 'tags' | 'timezone' | SchemaDateRangeWidget
   unit?: 'ms' | 's' | 'min' | 'h'
   placeholder?: string
   collapsed?: boolean
   nodeRef?: string
   secret?: boolean
+  condition?: { rule: SchemaFieldCondition; selector: Pick<SchemaFormFieldSpec, 'kind' | 'options' | 'defaultValue' | 'hasDefault' | 'required'> }
 }
 
 export interface SchemaFormObjectDraft { kind: 'object'; values: SchemaFormValues; touched: Record<string, boolean> }
@@ -54,15 +56,17 @@ export interface ExtractSchemaFormOptions {
   allowSecrets?: boolean
 }
 
-export const schemaFormPath = (parent: string, key: string | number): string =>
-  `${parent}/${String(key).replaceAll('~', '~0').replaceAll('/', '~1')}`
+export const schemaFormPath = schemaValuePath
 export const isSchemaFormKey = (key: string): boolean => key !== '' && !FORBIDDEN_FIELD_KEYS.has(key)
 const errorKey = (parent: string, key: string): string => parent === '' && !key.startsWith('/') ? key : schemaFormPath(parent, key)
 export function schemaFormFieldError(errors: Readonly<Record<string, string | undefined>> | undefined, parent: string, key: string): string | undefined {
-  return errors?.[errorKey(parent, key)]
+  if (errors === undefined) return undefined
+  const path = errorKey(parent, key)
+  return (Object.hasOwn(errors, path) ? errors[path] : undefined) ??
+    (parent === '' ? errors[schemaFormPath(parent, key)] : undefined)
 }
 
-export interface ExtractedSchemaForm { supported: boolean; fields: SchemaFormFieldSpec[]; issue?: 'unsupported_field_tree' }
+export interface ExtractedSchemaForm { supported: boolean; fields: SchemaFormFieldSpec[]; issue?: 'unsupported_field_tree' | 'unsupported_condition' | 'invalid_metadata' }
 export const SCHEMA_FORM_ENUM_UNSET_VALUE = '__unset__'
 
 const SCHEMA_FORM_COPY_ENTRIES = {
@@ -75,6 +79,11 @@ const SCHEMA_FORM_COPY_ENTRIES = {
   entryKey: ['Key', '键'],
   entryValue: ['Value', '值'],
   timezone: ['Time offset', '时区偏移'],
+  advancedParameters: ['Advanced parameters', '高级参数'],
+  containsErrors: ['Contains errors', '有校验错误'],
+  rangeStart: ['Start', '开始'],
+  rangeEnd: ['End', '结束'],
+  rangeReversed: ['End must be on or after start', '结束不能早于开始'],
   fieldInvalidKey: ['Enter a unique, valid key', '请填写有效且不重复的键'],
   fieldInvalidString: ['{label} does not match the required format', '“{label}” 的格式不符合要求'],
   fieldInvalidLength: ['{label} does not match the required length', '“{label}” 的长度不符合要求'],
@@ -133,7 +142,7 @@ function classifyFieldKind(propSchema: Record<string, unknown>, locale?: HelmxLo
     if (options.every((option) => option !== undefined) && new Set(options.map((option) => option.raw)).size === options.length) return { kind: 'enum', options }
     return { kind: 'json' }
   }
-  if (['$ref', 'anyOf', 'allOf', 'if', 'not'].some((key) => has(propSchema, key))) return { kind: 'json' }
+  if (['$ref', 'anyOf', 'allOf', 'not'].some((key) => has(propSchema, key)) || has(propSchema, 'if') && !readSchemaFieldCondition(propSchema)) return { kind: 'json' }
   const typeVal = propSchema['type']
   if (typeVal === 'array') {
     const items = asPlainRecord(propSchema['items'])
@@ -187,7 +196,7 @@ export function toSchemaFieldSpec(field: SchemaFormFieldSpec, unsetLabel?: strin
     case 'directory':
     case 'file': return { kind: field.kind, ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}) }
     case 'json': return { kind: 'text', multiline: true, mono: true }
-    case 'string': return {
+    case 'string': return field.widget === 'timezone' ? { kind: 'timezone', allowUnset, ...unsetOpt } : {
       kind: 'text', multiline: field.widget === 'textarea', secret: field.secret, maxLength: field.maxLength,
       inputType: field.widget === 'month' ? 'month'
         : field.format === 'date' || field.format === 'date-time' || field.format === 'time' ? field.format
@@ -199,6 +208,7 @@ export function toSchemaFieldSpec(field: SchemaFormFieldSpec, unsetLabel?: strin
 
 export function resolveSchemaFieldPlaceholder(field: SchemaFormFieldSpec, unsetLabel: string, jsonPlaceholder = 'JSON'): string | undefined {
   if (field.placeholder !== undefined) return field.placeholder
+  if (field.widget === 'timezone') return undefined
   if (field.kind === 'boolean' || field.kind === 'multi-enum' || field.kind === 'model') return undefined
   if (field.kind === 'enum' || field.kind === 'node' || field.kind === 'profile') return allowsUnsetChoice(field) ? unsetLabel : undefined
   if (field.hasDefault) {
@@ -217,23 +227,31 @@ function localizedMeta(schema: Record<string, unknown>, key: 'title' | 'descript
 
 export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaFormOptions = {}): ExtractedSchemaForm {
   let budget = options.maxFields ?? 256
-  let exceeded = false
+  let issue: ExtractedSchemaForm['issue']
   const fieldsFor = (record: Record<string, unknown>, depth: number): SchemaFormFieldSpec[] => {
     const properties = asPlainRecord(record['properties'])
     if (properties === undefined) return []
+    const rule = readSchemaFieldCondition(record)
+    if (!rule && ['if', 'then', 'else'].some((key) => has(record, key))) { issue = 'unsupported_condition'; return [] }
     const required = Array.isArray(record['required']) ? new Set(record['required']) : new Set()
-    return Object.entries(properties).flatMap(([key, raw]) => {
+    const fields = Object.entries(properties).flatMap(([key, raw]) => {
       const prop = asPlainRecord(raw)
-      if (!isSchemaFormKey(key) || prop === undefined || exceeded) return []
+      if (!isSchemaFormKey(key) || prop === undefined || issue !== undefined) return []
       const field = extract(prop, key, required.has(key), depth)
       return field === undefined ? [] : [field]
     })
+    if (!rule) return fields
+    const selector = fields.find((field) => field.key === rule.field)
+    if (selector?.kind !== 'enum' && selector?.kind !== 'boolean') { issue = 'unsupported_condition'; return [] }
+    return fields.map((field) => rule.matched.required.has(field.key) || rule.matched.forbidden.has(field.key) || rule.otherwise.required.has(field.key) || rule.otherwise.forbidden.has(field.key)
+      ? { ...field, condition: { rule, selector } } : field)
   }
   const extract = (prop: Record<string, unknown>, key: string, required: boolean, depth: number): SchemaFormFieldSpec | undefined => {
-    if (--budget < 0 || depth > (options.maxDepth ?? 8)) { exceeded = true; return undefined }
+    if (--budget < 0 || depth > (options.maxDepth ?? 8)) { issue = 'unsupported_field_tree'; return undefined }
+    if (schemaFormMetadataIssue(prop) !== undefined) { issue = 'invalid_metadata'; return undefined }
     const metadata = asPlainRecord(prop['x-helmx'])
     const secret = metadata?.['secret'] === true || prop['writeOnly'] === true
-    if (secret && (!options.allowSecrets || depth !== 1 || prop['type'] !== 'string')) { exceeded = true; return undefined }
+    if (secret && (!options.allowSecrets || depth !== 1 || prop['type'] !== 'string')) { issue = 'unsupported_field_tree'; return undefined }
     const widget = metadata?.['widget']
     const unit = metadata?.['unit']
     const placeholder = parseNonEmptyLocalizedText(metadata?.['placeholder'])
@@ -252,15 +270,18 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
       format: dOptionalTrimmedString(prop['format']), pattern, uniqueItems: prop['uniqueItems'] === true,
       fields: kind === 'object' ? fieldsFor(prop, depth + 1) : undefined,
       item: itemSchema === undefined ? undefined : extract(itemSchema, '', true, depth + 1),
-      widget: !secret && (widget === 'textarea' || widget === 'json' || widget === 'duration' || widget === 'month' || widget === 'date-range' || widget === 'tags') ? widget : undefined,
+      widget: !secret && (widget === 'textarea' || widget === 'json' || widget === 'duration' || widget === 'month' || widget === 'tags' ||
+        widget === 'timezone' || widget === 'date-range' || widget === 'time-range' || widget === 'date-time-range') ? widget : undefined,
       unit: unit === 'ms' || unit === 's' || unit === 'min' || unit === 'h' ? unit : undefined,
       placeholder: placeholder === undefined ? undefined : resolveLocalizedText(placeholder, options.locale ?? DEFAULT_HELMX_LOCALE),
       collapsed: metadata?.['collapsed'] === true, nodeRef: dOptionalTrimmedString(metadata?.['nodeRef']), secret,
     }
   }
   const root = asPlainRecord(schema)
-  const fields = root?.['type'] === 'object' ? fieldsFor(root, 1) : []
-  return exceeded ? { supported: false, fields: [], issue: 'unsupported_field_tree' } : { supported: fields.length > 0, fields }
+  if (root?.['type'] !== 'object') return { supported: false, fields: [] }
+  if (schemaFormMetadataIssue(root) !== undefined) return { supported: false, fields: [], issue: 'invalid_metadata' }
+  const fields = fieldsFor(root, 1)
+  return issue ? { supported: false, fields: [], issue } : { supported: fields.length > 0, fields }
 }
 
 export const isStructuredDraft = (draft: SchemaFormDraftValue | undefined): draft is SchemaFormObjectDraft | SchemaFormCollectionDraft =>
@@ -351,12 +372,23 @@ export const buildSchemaFormInitialValues = (
   fields: ReadonlyArray<SchemaFormFieldSpec>, initialValues?: unknown,
 ): SchemaFormValues => buildSchemaFormInitialState(fields, initialValues).values
 
+export function schemaFormFieldState(field: SchemaFormFieldSpec, values: Readonly<Record<string, SchemaFormDraftValue | undefined>>, touched?: Readonly<Record<string, boolean>>): { required: boolean; hidden: boolean } {
+  if (!field.condition) return { required: field.required, hidden: false }
+  const { rule, selector } = field.condition
+  const draft = values[rule.field]
+  const raw = selector.kind === 'enum' ? selector.options?.find((choice) => choice.value === draft)?.raw
+    : typeof draft === 'boolean' && (draft || selector.required || selector.hasDefault || touched?.[rule.field] === true) ? draft : undefined
+  const branch = activeSchemaFieldBranch(rule, raw)
+  return { required: field.required || branch.required.has(field.key), hidden: branch.forbidden.has(field.key) }
+}
+
 export interface ValidateSchemaFormOptions {
   touched?: Readonly<Record<string, boolean>>
   copy?: Partial<SchemaFormCopy>
   omitDefaults?: boolean
   partial?: boolean
   maxRows?: number
+  omitPaths?: readonly string[]
 }
 export type ValidateSchemaFormResult =
   | { ok: true; payload: Record<string, unknown> }
@@ -418,12 +450,13 @@ function validateField(
     }
     default: {
       const strVal = typeof raw === 'string' ? raw : ''
-      if (strVal === '' && (field.secret || !(isTouched || field.hasDefault && field.defaultValue === ''))) return field.required ? reqErr() : {}
+      const timezone = field.kind === 'string' && field.widget === 'timezone'
+      if (strVal === '' && (timezone || field.secret || !(isTouched || field.hasDefault && field.defaultValue === ''))) return field.required ? reqErr() : {}
       const length = [...strVal].length
       if ((field.minLength !== undefined && length < field.minLength) || (field.maxLength !== undefined && length > field.maxLength)) {
         return { error: formatCopyTemplate(copy.fieldInvalidLength, { label: field.label }) }
       }
-      if (!validStringFormat(strVal, field.format) || field.pattern?.test(strVal) === false) {
+      if ((timezone && !isSchemaTimezoneValue(strVal)) || !validStringFormat(strVal, field.format) || field.pattern?.test(strVal) === false) {
         return { error: formatCopyTemplate(copy.fieldInvalidString, { label: field.label }) }
       }
       return { hasValue: true, value: strVal }
@@ -432,13 +465,7 @@ function validateField(
 }
 
 function validStringFormat(value: string, format: string | undefined): boolean {
-  if (format === 'date' || format === 'date-time') {
-    const date = value.slice(0, 10)
-    const parsed = new Date(`${date}T00:00:00Z`)
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) return false
-    return format === 'date' ? value.length === 10 : /^[Tt]/.test(value.slice(10)) && validStringFormat(value.slice(11), 'time')
-  }
-  if (format === 'time') return /^(?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60)(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)
+  if (format === 'date' || format === 'date-time' || format === 'time') return isSchemaTemporalValue(format, value)
   if (format === 'uri' || format === 'url') {
     try { new URL(value); return !/\s/.test(value) } catch { return false }
   }
@@ -455,12 +482,17 @@ export function validateAndBuildSchemaFormPayload(
   const copy = mergeSchemaFormCopy(resolveSchemaFormCopy(locale), options.copy)
   const fieldErrors: Record<string, string> = {}
   const maxRows = options.maxRows ?? MAX_SCHEMA_FORM_ROWS
+  const omitted = new Set(options.omitPaths)
   let remainingRows = maxRows
   const putError = (path: string, message: string): void => { fieldErrors[path] = message }
   const compileRecord = (specs: ReadonlyArray<SchemaFormFieldSpec>, values: Readonly<Record<string, SchemaFormDraftValue | undefined>>, touched: Readonly<Record<string, boolean>> | undefined, parent: string): Record<string, unknown> => {
     const out: Record<string, unknown> = {}
     for (const field of specs) {
-      const result = compileField(field, values[field.key], touched?.[field.key] === true, errorKey(parent, field.key), schemaFormPath(parent, field.key))
+      const path = schemaFormPath(parent, field.key)
+      const state = schemaFormFieldState(field, values, touched)
+      if (state.hidden || omitted.has(path)) continue
+      const spec = state.required !== field.required ? { ...field, required: state.required } : field
+      const result = compileField(spec, values[field.key], touched?.[field.key] === true, errorKey(parent, field.key), path)
       if (result !== undefined) out[field.key] = result
     }
     return out
@@ -485,8 +517,21 @@ export function validateAndBuildSchemaFormPayload(
       return true
     }
     if (field.kind === 'object') {
-      if (!isStructuredDraft(raw) || raw.kind !== 'object') return missing()
-      return compileRecord(field.fields ?? [], raw.values, raw.touched, path)
+      if (!isStructuredDraft(raw) || raw.kind !== 'object') {
+        if ([...omitted].some((pointer) => pointer.startsWith(`${path}/`))) return undefined
+        return missing()
+      }
+      const record = compileRecord(field.fields ?? [], raw.values, raw.touched, path)
+      const endpoints = schemaFormRangeEndpoints(field)
+      if (endpoints !== undefined && ['start', 'end'].every((key) => !omitted.has(schemaFormPath(path, key))) &&
+        ![endpoints.start, endpoints.end].some((endpoint) => schemaFormFieldState(endpoint, raw.values, raw.touched).hidden)) {
+        const startPath = schemaFormPath(path, 'start')
+        const endPath = schemaFormPath(path, 'end')
+        if (!Object.hasOwn(fieldErrors, startPath) && !Object.hasOwn(fieldErrors, endPath) && isSchemaDateRangeReversed(
+          field.widget, record['start'] ?? endpoints.start.defaultValue, record['end'] ?? endpoints.end.defaultValue,
+        )) putError(endPath, copy.rangeReversed)
+      }
+      return record
     }
     if (field.kind === 'array' || field.kind === 'dictionary') {
       if (!isStructuredDraft(raw) || raw.kind !== field.kind || field.item === undefined) return missing()
@@ -496,10 +541,10 @@ export function validateAndBuildSchemaFormPayload(
       const dictionary: Record<string, unknown> = {}
       const seen = new Set<string>()
       for (const [index, row] of raw.rows.entries()) {
-        const rowPath = schemaFormPath(path, index)
         const name = row.name ?? ''
-        if (raw.kind === 'dictionary' && (!isSchemaFormKey(name) || seen.has(name))) { putError(rowPath, copy.fieldInvalidKey); continue }
+        if (raw.kind === 'dictionary' && (!isSchemaFormKey(name) || seen.has(name))) { putError(schemaFormPath(path, index), copy.fieldInvalidKey); continue }
         seen.add(name)
+        const rowPath = schemaFormPath(path, raw.kind === 'dictionary' ? name : index)
         const rowValue = compileField({ ...field.item, label: raw.kind === 'dictionary' ? name : `${field.label} ${index + 1}` }, row.value, true, rowPath, rowPath)
         if (rowValue === undefined) {
           if (options.partial) putError(rowPath, formatCopyTemplate(copy.fieldRequired, { label: field.label }))
