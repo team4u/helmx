@@ -149,14 +149,16 @@ describe('timeline-initial-bottom', () => {
     assert.deepEqual(m2.writes, [1200])
     m2.setHeight(2200); raf.flush(4); assert.deepEqual(m2.writes, [1200, 1400])
 
-    // 3. 布局收缩 clamp 不取消初始跟底 + 收敛后 idle 保护
+    // 3. 初始校准在布局收缩后继续跟随，收敛后由 ResizeObserver 跟随。
     const sc3 = await renderTimeline()
     const m3 = setupClampedScroll(sc3, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     raf.flush(4); assert.deepEqual(m3.writes, [1200])
     m3.setHeight(1800); raf.flush(3); assert.equal(m3.top(), 1000)
     m3.setHeight(2000); raf.flush(4); assert.deepEqual(m3.writes, [1200, 1200])
-    raf.flush(60); m3.setHeight(3000); raf.flush(20); innerRO().trigger()
+    raf.flush(60); m3.setHeight(3000); raf.flush(20)
     assert.deepEqual(m3.writes, [1200, 1200])
+    innerRO().trigger()
+    assert.deepEqual(m3.writes, [1200, 1200, 2200])
 
     // 4. 连续增高 8 次封顶
     const sc4 = await renderTimeline()

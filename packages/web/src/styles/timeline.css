@@ -2,6 +2,7 @@
 .timeline-container:has(> .timeline-scroll:focus-visible)::before { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: var(--border-focus); pointer-events: none; z-index: var(--z-sticky); }
 .timeline-container::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 14px; pointer-events: none; background: linear-gradient(to top, var(--bg), transparent); z-index: var(--z-sticky); }
 .timeline-scroll { --timeline-top-padding: var(--reading-pad-y, 20px); flex: 1; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overflow-anchor: auto; padding: var(--timeline-top-padding) max(var(--conversation-gutter), env(safe-area-inset-right)) 28px max(var(--conversation-gutter), env(safe-area-inset-left)); display: flex; flex-direction: column; gap: var(--reading-turn-gap, 14px); }
+.timeline-scroll[data-following-bottom] { overflow-anchor: none; }
 .timeline-scroll:focus-visible { outline: none; box-shadow: none; }
 .timeline-center-slot, .timeline-inner { width: 100%; min-width: 0; max-width: var(--conversation-max-width); margin: 0 auto; display: flex; flex-direction: column; gap: var(--reading-inner-gap, 10px); }
 .timeline-load-older-btn { align-self: center; width: fit-content; }

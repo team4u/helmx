@@ -132,7 +132,7 @@ describe('timeline-scroll', () => {
     m1.setHeight(2300); innerRO().trigger(); assert.equal(m1.top(), 1500)
     assert.ok(innerRO().targets.has(sc1)); m1.setClientHeight(500); innerRO().trigger(); assert.equal(m1.top(), 1800)
     await rerenderTimeline({ conv: makeConv(10, { status: 'idle' }), entries: [...base, aEntry('3', '完')] })
-    m1.setClientHeight(800); m1.setClientHeight(500); innerRO().trigger(); assert.equal(m1.top(), 1500)
+    m1.setClientHeight(800); m1.setClientHeight(500); innerRO().trigger(); assert.equal(m1.top(), 1800)
 
     const sc2 = await renderTimeline(workConv, base), m2 = setupClampedScroll(sc2, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     exhaustInitial(raf); sc2.dispatchEvent(wheelUp()); m2.setTopSilent(1150); sc2.dispatchEvent(new Event('scroll'))
@@ -173,6 +173,40 @@ describe('timeline-scroll', () => {
       await rerenderTimeline({ conv: makeConv(11), entries: [...four.map((x) => ({ ...x })), makeUserEntry('触发', { id: '6', data: { id: 'in-trig-6', text: '触发', origin: 'trigger' } })] })
       assert.equal(mB.top(), 620)
     })
+  })
+
+  test('布局收缩与流式回复交错时仍然跟随，用户上翻后保持阅读位置', async () => {
+    const raf = installManualRaf()
+    const conv = makeConv(10, { status: 'working' })
+    const entries = [hEntry('1', '问'), aEntry('2', '答')]
+    const scroller = await renderTimeline(conv, entries)
+    const geometry = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
+    await act(async () => exhaustInitial(raf))
+    assert.equal(geometry.top(), 1200)
+
+    // A browser can clamp the scroll position during a shrink and deliver the scroll event after the next layout grows.
+    await act(async () => {
+      geometry.setHeight(2200)
+      geometry.setTopSilent(900)
+      scroller.dispatchEvent(new Event('scroll'))
+      innerRO().trigger()
+    })
+    assert.equal(geometry.top(), 1400)
+
+    await act(async () => {
+      // A touch or scrollbar scroll can move up without a wheel or key event.
+      geometry.setTopSilent(1000)
+      scroller.dispatchEvent(new Event('scroll'))
+      geometry.setHeight(2500)
+      innerRO().trigger()
+    })
+    assert.equal(geometry.top(), 1000)
+
+    await rerenderTimeline({ conv, entries: [...entries, hEntry('3', '继续')] })
+    assert.equal(geometry.top(), 1700)
+    await rerenderTimeline({ conv: makeConv(10), entries: [...entries, hEntry('3', '继续'), aEntry('4', '完成')] })
+    await act(async () => { geometry.setHeight(2700); innerRO().trigger() })
+    assert.equal(geometry.top(), 1900)
   })
 
   test('分页重挂载 bottom 补偿、在途合批未读计数、SSE 尾部生长保 top 与同 key 头部插入保 bottom', async () => {
@@ -221,6 +255,26 @@ describe('timeline-scroll', () => {
       mA.setHeight(2400); grown = true
       await rerenderTimeline({ conv: makeConv(13, { status: 'working' }), entries: [...initA, aEntry('3', '二段')] })
       assert.ok(mounted!.host.querySelector('[data-turn-tail-id="3"]') === turnA && mA.top() === 500)
+    })
+
+    const newInput = hEntry('12', '继续')
+    const pSent = await mountLivePaginated(makeConv(15), cur, [...older, ...cur, newInput], undefined)
+    const sentAnchor = pSent.host.querySelector<HTMLElement>('[data-entry-id="11"]')!
+    pSent.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
+    sentAnchor.getBoundingClientRect = () => makeRect({ top: 520 - pSent.mock.top(), height: 220 })
+    await withElementFromPoint(sentAnchor, async () => {
+      await act(async () => {
+        exhaustInitial(raf)
+        pSent.scroller.dispatchEvent(wheelUp())
+        pSent.mock.setTopSilent(400)
+        pSent.scroller.dispatchEvent(new Event('scroll'))
+      })
+      await actClick(pSent.host.querySelector<HTMLButtonElement>('.timeline-load-older-btn')!)
+      await act(async () => { pSent.mock.setHeight(1900); pSent.setEntries([...cur, newInput]) })
+      assert.equal(pSent.mock.top(), 1100)
+      await act(async () => { pSent.mock.setHeight(2500); pSent.resolveOlder() })
+      await act(async () => raf.flush(2))
+      assert.equal(pSent.mock.top(), 1700)
     })
 
     const p3 = await mountLivePaginated(makeConv(14, { lastEntryId: 21 }), tail, [aEntry('11', '早 A'), ...tail], 'even-older')
