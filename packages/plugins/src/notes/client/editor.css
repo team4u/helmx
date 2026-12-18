@@ -1,23 +1,42 @@
 /**
  * Notes-specific domain slot & frameless paper styles wrapping `@helmx/ui` `<MarkdownEditor variant="document" />` (flat CSS only).
+ * Typography follows the host reading tokens so Reading and Editing modes share one measure.
  */
-.notes-wysiwyg-root { flex: 1 1 auto; min-height: 320px; min-width: 0; }
+.notes-wysiwyg-root {
+  /* Horizontal room the floating block toolbar needs next to the title (12 icon buttons + separators). */
+  --notes-editor-toolbar-width: 340px;
+  --notes-editor-toolbar-height: 30px;
+  flex: 1 1 auto; min-height: 320px; min-width: 0;
+}
 .notes-wysiwyg-root.is-drag-over .helmx-md-surface,
 .notes-wysiwyg-root.is-drag-over .helmx-md-source-textarea {
   border-color: var(--accent); outline: 1.5px dashed var(--accent); border-radius: var(--radius-sm);
   background: var(--accent-bg, var(--bg-subtle)); box-shadow: none;
 }
-.notes-wysiwyg-root .helmx-md-toolbar {
-  min-height: 32px; margin-inline: calc(-1 * var(--notes-paper-gutter, 0px));
-  padding: 0 var(--notes-paper-gutter, 0px) 8px; border: none; border-bottom: 1px solid var(--border);
-  border-radius: 0; background: var(--bg);
+
+/* ---- Persistent block toolbar: floats beside the title instead of pushing the first paragraph down ---- */
+/* The slot is a zero-height sticky rail; the toolbar overlays it, so the paper keeps the Reading-mode rhythm. */
+.notes-wysiwyg-root .helmx-md-toolbar-slot {
+  display: block; position: sticky; top: 0; z-index: var(--z-sticky); height: 0; margin-bottom: -10px;
 }
+.notes-wysiwyg-root .helmx-md-toolbar-slot .helmx-md-toolbar {
+  position: absolute; top: 2px; right: 0; min-height: 28px; padding: 3px 6px;
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--pop-bg); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-md);
+}
+.notes-wysiwyg-title-input { padding-right: var(--notes-editor-toolbar-width); }
+/* Title first, then contextual bars, then the body: the sticky toolbar never covers them at rest. */
+.notes-wysiwyg-root .helmx-md-header-slot { order: 1; }
+.notes-wysiwyg-root .helmx-md-table-bar, .notes-wysiwyg-root .helmx-md-find-bar { order: 2; }
+.notes-wysiwyg-root > :is(.helmx-md-surface-anchor, .helmx-md-below-slot, .helmx-md-footer-slot, [data-helmx-selection-bar]) { order: 3; }
 .notes-wysiwyg-root .helmx-md-table-bar, .notes-wysiwyg-root .helmx-md-find-bar {
-  top: 32px; margin-inline: calc(-1 * var(--notes-paper-gutter, 0px)); padding-inline: var(--notes-paper-gutter, 0px);
+  top: var(--notes-editor-toolbar-height); margin-inline: calc(-1 * var(--notes-paper-gutter, 0px)); padding-inline: var(--notes-paper-gutter, 0px);
   border: none; border-bottom: 1px solid var(--border); border-radius: 0; background: var(--bg-subtle);
 }
 .notes-wysiwyg-root .helmx-md-table-bar { padding-block: 4px; }
 .notes-wysiwyg-root .helmx-md-find-bar { padding-block: 6px; }
+
 .notes-wysiwyg-root .helmx-md-surface {
   min-height: 260px; border: none; border-radius: 0; background: transparent;
   box-shadow: none; transition: background-color var(--dur-fast) ease;
@@ -25,7 +44,7 @@
 .notes-wysiwyg-root .helmx-md-surface:focus-within { border-color: transparent; box-shadow: none; }
 .notes-wysiwyg-root .helmx-md-loading { padding: 20px 0; }
 .notes-wysiwyg-root .helmx-md-host { min-height: 240px; padding: 4px 0 24px; }
-.notes-wysiwyg-root .helmx-md-prosemirror { font-size: 14.5px; line-height: 1.75; }
+.notes-wysiwyg-root .helmx-md-prosemirror { font-size: var(--reading-font-size, 14.5px); line-height: var(--reading-line-height, 1.75); }
 .notes-wysiwyg-root .helmx-md-source-textarea { min-height: 300px; width: 100%; }
 
 .notes-wysiwyg-header { gap: 8px; padding-top: 4px; }
@@ -44,6 +63,19 @@
 .notes-wysiwyg-status { gap: 6px; font-size: 11.5px; }
 .notes-wysiwyg-uploading { color: var(--accent); font-weight: 500; }
 
+/* Narrow panes: no room beside the title, so the toolbar docks across the top over its own reserved strip. */
+@container (max-width: 760px) {
+  .notes-wysiwyg-root { padding-top: var(--notes-editor-toolbar-height); }
+  .notes-wysiwyg-root .helmx-md-toolbar-slot .helmx-md-toolbar {
+    top: calc(-1 * var(--notes-editor-toolbar-height)); left: calc(-1 * var(--notes-paper-gutter, 0px)); right: calc(-1 * var(--notes-paper-gutter, 0px));
+    border-radius: 0; border-left: none; border-right: none; background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none;
+  }
+  .notes-wysiwyg-title-input { padding-right: 0; }
+}
 @container (max-width: 680px) {
   .notes-wysiwyg-title-input, .notes-wysiwyg-root .helmx-md-prosemirror > h1:first-child { font-size: 20px; }
+}
+/* Touch pointers get 28px toolbar buttons (see MarkdownEditor.css); keep the reserved strip in sync. */
+@media (pointer: coarse) {
+  .notes-wysiwyg-root { --notes-editor-toolbar-height: 36px; }
 }

@@ -150,7 +150,7 @@ export { Input, Textarea, type InputProps, type InputSize, type TextareaProps } 
 export {
   MarkdownEditor,
   type MarkdownEditorHandle, type MarkdownEditorKeyContext, type MarkdownEditorMode,
-  type MarkdownEditorProps, type MarkdownEditorVariant,
+  type MarkdownEditorProps, type MarkdownEditorToolbarLayout, type MarkdownEditorVariant,
 } from './primitives/MarkdownEditor.js'
 export { MarkdownFrontmatterCard, type MarkdownFrontmatterCardProps } from './primitives/MarkdownFrontmatterCard.js'
 export {
@@ -206,7 +206,7 @@ export {
 } from './primitives/PaneToolbar.js'
 export {
   SelectionAskBar,
-  type SelectionAskBarProps, type SelectionAskBarPlacement, type SelectionAnchorRect,
+  type SelectionAskAction, type SelectionAskBarProps, type SelectionAskBarPlacement, type SelectionAnchorRect,
 } from './primitives/SelectionAskBar.js'
 export {
   useSelectionAsk,

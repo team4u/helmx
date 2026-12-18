@@ -13,7 +13,7 @@ import {
   clickAndSettle, clickMenuItemByText, createDeferred, createDomWysiwygLoader, createHarness,
   createNotesMemoryActions, dispatchNotesCommand, e, findCardMain, findSidebarFile, findTabTrigger, makeNoteFixture,
   expandSidebarDir, makePngResponse, makeVault, noteLineMeta, openDropdownMenu, setWysiwygBody, settle,
-  setupNotesTestSuite, waitForCondition, waitForProseMirror, withBlobUrlMock, withMockClipboard,
+  setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock, withMockClipboard,
   withNotesMounted,
 } from './helpers/notes-client-harness.js'
 
@@ -119,7 +119,7 @@ describe('notes-client-multidoc', () => {
     await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader(c1), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, unmount, harness }) => {
       assert.equal(await getBeforeTabClose()!(), true)
       await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
       assert.equal(harness.logs.tabMetaUpdates.at(-1)?.dirty, true)
       let allowed = false; await act(async () => { allowed = await getBeforeTabClose()!() })
       assert.ok(allowed && stageHost.querySelector('[role="alertdialog"]') === null && harness.logs.actions.filter((a) => a.actionId === 'save').length === 1)
@@ -129,7 +129,7 @@ describe('notes-client-multidoc', () => {
     const c2 = { mounts: 0, destroys: 0 }; fail409 = true
     await withNotesMounted({ locale: 'en', multiDocHosted: true, autoSaveDelayMs: 60_000, editorLoader: createDomWysiwygLoader(c2), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
       await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
       let allowed = true; await act(async () => { allowed = await getBeforeTabClose()!() })
       assert.ok(!allowed && stageHost.querySelector('[role="alertdialog"]') !== null)
       await actClick(buttonByText(stageHost, 'Keep editing')); assert.equal(harness.logs.closeTabCalls.length, 0)
@@ -245,7 +245,7 @@ describe('notes-client-multidoc', () => {
       await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null)
       assert.equal(await getBeforeTabClose()!(), true)
       await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
       await waitForCondition(() => harness.logs.tabMetaUpdates.at(-1)?.dirty === true)
       let allowed = true; await act(async () => { allowed = await getBeforeTabClose()!() })
       assert.equal(allowed, false)
@@ -263,11 +263,11 @@ describe('notes-client-multidoc', () => {
       const overviewBtn = findSidebarFile(sidebarSlot!, 'Vault Overview'); assert.equal(harness.logs.pinCount, 0)
       await act(async () => overviewBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); assert.equal(harness.logs.pinCount, 1)
       await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost); assert.deepEqual([c.mounts, c.destroys], [1, 0])
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]')); assert.equal(saveCalls, 0)
+      await toggleBoldViaSelectionBar(stageHost); assert.equal(saveCalls, 0)
       await setActive(false); await waitForCondition(() => saveCalls === 1); assert.equal(c.destroys, 0)
       await setActive(true); assert.deepEqual([c.mounts, c.destroys], [1, 0]); assert.ok(stageHost.querySelector('.helmx-md-host .ProseMirror') !== null)
 
-      failSave = true; await actClick(stageHost.querySelector('button[aria-label="Bold"]')); await setActive(false); await waitForCondition(() => saveCalls === 2)
+      failSave = true; await toggleBoldViaSelectionBar(stageHost); await setActive(false); await waitForCondition(() => saveCalls === 2)
       let allowed = true; await act(async () => { allowed = await getBeforeTabClose()!() }); assert.equal(allowed, false)
       await setActive(true); assert.ok(stageHost.querySelector('[role="alertdialog"]') !== null)
       await actClick(buttonByText(stageHost, 'Discard changes')); assert.equal(c.destroys, 1); assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }])

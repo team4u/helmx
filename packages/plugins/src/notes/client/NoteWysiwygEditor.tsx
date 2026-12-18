@@ -1,6 +1,7 @@
 /**
  * Thin Notes domain wrapper around `@helmx/ui` `<MarkdownEditor variant="document" allowSourceMode={false} />`
- * for `builtin:notes`. Fast Refresh compliant: exports only React components and TS types.
+ * for `builtin:notes`: slim block toolbar plus the shared selection bar (inline formatting + Ask AI).
+ * Fast Refresh compliant: exports only React components and TS types.
  */
 import './editor.css'
 import {
@@ -8,7 +9,7 @@ import {
   type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode,
 } from 'react'
 import {
-  MarkdownEditor, SelectionAskBar, UiLocaleProvider, resolveLocalizedText, useSelectionAsk,
+  MarkdownEditor, UiLocaleProvider, resolveLocalizedText,
   type MarkdownEditorCursorContext, type MarkdownEditorHandle, type MarkdownEditorLoader,
   type MarkdownEditorResolvedImage,
 } from '@helmx/ui'
@@ -52,6 +53,8 @@ export interface NoteWysiwygEditorProps {
   onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
   onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   loader?: MarkdownEditorLoader
+  /** Shown inside the editor while Milkdown hydrates so the paper keeps its body during read -> edit switches. */
+  loadingContent?: ReactNode
 }
 
 const DOUBLE_BRACKET_TRIGGER_RE = /\[\[([^\[\]\n]*)$/
@@ -79,21 +82,6 @@ function getCaretViewportRect(container: HTMLElement | null): NoteLinkCompleterA
   return box && (box.top !== 0 || box.left !== 0)
     ? { top: box.top + 56, left: box.left + 24, bottom: box.top + 76, right: box.left + 25, width: 1, height: 20 }
     : null
-}
-
-function collapseEditorSelection(container: HTMLElement | null): void {
-  const doc = container?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)
-  const sel = doc?.getSelection?.() ?? (typeof window !== 'undefined' ? window.getSelection?.() : null)
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
-  const range = sel.getRangeAt(0)
-  if (container !== null && !container.contains(range.startContainer) && !container.contains(range.endContainer)) return
-  try {
-    if (typeof sel.collapseToEnd === 'function') sel.collapseToEnd()
-    else sel.collapse(range.endContainer, range.endOffset)
-    if (!sel.isCollapsed) sel.removeAllRanges()
-  } catch {
-    try { sel.removeAllRanges() } catch { /* ignore */ }
-  }
 }
 
 function focusAtEnd(el: HTMLTextAreaElement): void {
@@ -131,7 +119,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const {
     vaultId = NOTES_DEFAULT_VAULT_ID, notePath, sessionKey, noteTitle, draftTitle, titleError,
     renamingTitle = false, originalContent, draftContent, completing = false, isActiveTab = true,
-    reloadSeq = 0, onAskSelection, onLinkClick, resolveImageSrc, onUploadAsset, loader,
+    reloadSeq = 0, onAskSelection, onLinkClick, resolveImageSrc, onUploadAsset, loader, loadingContent,
   } = props
 
   const locale = usePluginLocale()
@@ -149,7 +137,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const linkTriggerInfoRef = useRef<{ query: string; textBeforeLength: number } | null>(null)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const editorSurfaceRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MarkdownEditorHandle | null>(null)
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
   const didAutoFocusRef = useRef(false)
@@ -162,31 +149,8 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const latestRef = useRef({ props, vaultId, draftContent, linkOpen: linkState.open })
   latestRef.current = { props, vaultId, draftContent, linkOpen: linkState.open }
 
-  const extractEditorSelection = useCallback(
-    (container: HTMLElement, selection: Selection, range: Range): { text: string; data: string } | null => {
-      const prose = container.querySelector<HTMLElement>('.helmx-md-prosemirror')
-      if (!prose || !prose.contains(range.startContainer) || !prose.contains(range.endContainer)) return null
-      const startEl = range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement
-      const endEl = range.endContainer.nodeType === 1 ? (range.endContainer as Element) : range.endContainer.parentElement
-      if (
-        Boolean(startEl?.closest('.helmx-md-codeblock-header, .helmx-md-code-preview')) ||
-        Boolean(endEl?.closest('.helmx-md-codeblock-header, .helmx-md-code-preview'))
-      ) {
-        return null
-      }
-      const text = selection.toString().trim()
-      return text !== '' ? { text, data: text } : null
-    },
-    [],
-  )
-
-  const selectionAskEnabled = isActiveTab && onAskSelection !== undefined && !completing && !linkState.open
-  const selectionAsk = useSelectionAsk({
-    containerRef: editorSurfaceRef,
-    enabled: selectionAskEnabled,
-    extract: extractEditorSelection,
-  })
-  useEffect(() => { selectionAsk.clear(false) }, [reloadSeq, selectionAsk.clear])
+  // Shared selection bar (inline formatting + Ask AI) lives inside `@helmx/ui`; it yields to the `[[` completer and AI completion.
+  const selectionBarEnabled = isActiveTab && !completing && !linkState.open
 
   const assignEditorRef = useCallback((handle: MarkdownEditorHandle | null): void => {
     editorRef.current = handle
@@ -291,6 +255,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const handleCursorContextChange = useCallback(
     (cursorCtx: MarkdownEditorCursorContext): void => {
+      if (composingRef.current) return
       const searchFn = latestRef.current.props.onSearchNotes
       const match = searchFn !== undefined && !cursorCtx.inStructuredBlock
         ? DOUBLE_BRACKET_TRIGGER_RE.exec(cursorCtx.textBeforeCursor)
@@ -392,7 +357,14 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const setComposing = useCallback((value: boolean): void => {
     composingRef.current = value
     latestRef.current.props.onComposingChange?.(value)
-  }, [])
+    if (value) return
+    // The closing IME transaction may land before compositionend; re-run the `[[` trigger once more.
+    queueMicrotask(() => {
+      if (composingRef.current) return
+      const ctx = editorRef.current?.getCursorContext()
+      if (ctx !== undefined) handleCursorContextChange(ctx)
+    })
+  }, [handleCursorContextChange])
 
   const handleContainerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {
@@ -492,51 +464,31 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
       >
-        <div ref={editorSurfaceRef} className="flex-col flex-1 min-w-0" {...selectionAsk.containerProps}>
-          <MarkdownEditor
-            ref={assignEditorRef} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
-            value={draftContent} placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)} onChange={handleEditorChange}
-            headerSlot={headerSlot}
-            belowEditorSlot={editableAttachmentsSection ?? undefined}
-            footerSlot={
-              uploading ? (
-                <div className="notes-wysiwyg-status flex-row shrink-0">
-                  <span className="notes-wysiwyg-uploading font-medium">{t(NOTES_EDITOR_COPY.uploadingAttachment)}</span>
-                </div>
-              ) : undefined
-            }
-            onSave={triggerSaveShortcut}
-            onEditorKeyDown={handleEditorKeyDown}
-            onCursorContextChange={handleCursorContextChange}
-            onLinkClick={onLinkClick !== undefined ? handleEditorLinkClick : undefined}
-            resolveImageSrc={resolveImageSrc}
-            onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
-            uploading={uploading}
-            onReady={handleMarkdownEditorReady}
-            onModeChange={handleMarkdownEditorModeChange}
-            loader={loader}
-          />
-        </div>
-        {onAskSelection !== undefined ? (
-          <SelectionAskBar
-            open={selectionAsk.open}
-            selectionText={selectionAsk.text}
-            placement={selectionAsk.placement}
-            anchorRect={selectionAsk.anchorRect}
-            locale={locale}
-            askTitle={resolveLocalizedText(NOTES_COPY.askAi, locale)}
-            active={selectionAskEnabled}
-            onAskSelection={(selected) => {
-              selectionAsk.clear(false)
-              collapseEditorSelection(editorSurfaceRef.current)
-              onAskSelection(selected)
-            }}
-            onDismiss={() => {
-              selectionAsk.clear(false)
-              collapseEditorSelection(editorSurfaceRef.current)
-            }}
-          />
-        ) : null}
+        <MarkdownEditor
+          ref={assignEditorRef} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
+          toolbarLayout="blocks" enableSelectionBar={selectionBarEnabled} loadingContent={loadingContent}
+          onAskSelection={onAskSelection} askSelectionTitle={onAskSelection !== undefined ? resolveLocalizedText(NOTES_COPY.askAi, locale) : undefined}
+          value={draftContent} placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)} onChange={handleEditorChange}
+          headerSlot={headerSlot}
+          belowEditorSlot={editableAttachmentsSection ?? undefined}
+          footerSlot={
+            uploading ? (
+              <div className="notes-wysiwyg-status flex-row shrink-0">
+                <span className="notes-wysiwyg-uploading font-medium">{t(NOTES_EDITOR_COPY.uploadingAttachment)}</span>
+              </div>
+            ) : undefined
+          }
+          onSave={triggerSaveShortcut}
+          onEditorKeyDown={handleEditorKeyDown}
+          onCursorContextChange={handleCursorContextChange}
+          onLinkClick={onLinkClick !== undefined ? handleEditorLinkClick : undefined}
+          resolveImageSrc={resolveImageSrc}
+          onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
+          uploading={uploading}
+          onReady={handleMarkdownEditorReady}
+          onModeChange={handleMarkdownEditorModeChange}
+          loader={loader}
+        />
         <NoteLinkCompleter
           open={linkState.open} query={linkState.query} items={linkState.items} loading={linkState.loading}
           locale={locale} currentVaultId={vaultId} anchorRect={linkState.anchorRect} inputRef={containerRef}
