@@ -356,7 +356,7 @@ test('工作流启动表单保留 JSON 中显式传入的 false，并显示对�
   }
   await mountLibrary({ locale: 'zh-CN', onAction: singleWorkflowActions('branch', '条件表单', schema, 'wf_branch') }, { wf: 'branch' }, async ({ h, ui }) => {
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
-    assert.equal(drawer.querySelector('input[aria-label="手动标签"]'), null)
+    assert.ok(drawer.querySelector('input[aria-label="手动标签"]') === null)
     await actClick(buttonByText(drawer, 'JSON'))
     await actSetValue(drawer.querySelector<HTMLTextAreaElement>('.wf-lib-args-input')!, '{"auto":false}')
     await actClick(buttonByText(drawer, '表单'))
