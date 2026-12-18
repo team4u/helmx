@@ -34,6 +34,7 @@ import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
   GitDiffSummary,
+  WorkflowDateRule,
   WorkflowPresetView,
   WorkflowRunSummary,
   WorkflowSkillRef,
@@ -42,14 +43,16 @@ import type {
 } from './contracts-types.js'
 
 export * from './git-diff/git-diff-types.js'
-import type { WorkflowRuntimeKind } from './contracts-types.js'
+import { WORKFLOW_DATE_RULE_PRESETS, type WorkflowRuntimeKind } from './contracts-types.js'
 export {
   CHANGES_PANEL_ID,
   CHANGES_PLUGIN_ID,
   CHANGES_SCREEN_ID,
+  WORKFLOW_DATE_RULE_PRESETS,
   WORKFLOW_NON_RESUMABLE_CODES,
   WORKFLOW_RUNS_SIGNAL_DOC,
   isWorkflowNonResumableCode,
+  type WorkflowDateRule,
   type WorkflowNodeState,
   type WorkflowNodeStatus,
   type WorkflowNonResumableCode,
@@ -131,6 +134,16 @@ export interface WorkflowDeleteResult {
   path: string
 }
 
+const DATE_FIELD_POINTER = s.string({ pattern: /^(?:\/(?:[^~/]|~[01])*)+$/, description: 'JSON Pointer to a declared string field with format: date' })
+
+export const WORKFLOW_DATE_RULES_SCHEMA = s.array(s.object({
+  preset: s.enum(WORKFLOW_DATE_RULE_PRESETS),
+  timezone: s.string({ minLength: 1, description: 'IANA time zone, e.g. Asia/Shanghai or UTC' }),
+  start: DATE_FIELD_POINTER,
+  end: DATE_FIELD_POINTER,
+  days: s.optional(s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Required for lastNDays, including today. Omit for other presets' })),
+}), { description: 'Relative date ranges to materialize at launch. When supplied with a saved preset, replaces its entire date rule list (including an empty list)' })
+
 /** 工作流引擎运行请求（经 builtin:workflow 动作或内核编排调用）。 */
 export interface WorkflowRunRequest {
   /** 已保存工作流的名称。name、script、scriptPath、skill、preset、rerunFromRunId 与 resumeFromRunId 互斥。 */
@@ -144,8 +157,10 @@ export interface WorkflowRunRequest {
   rerunFromRunId?: string
   /** 可选展示名（显式覆盖脚本 meta.name / preset.name / scriptPath 基名）。 */
   label?: string
-  /** 原样传给脚本 args，不限于对象（配合 preset 时与预设对象参数合并：仅 `inputSchema.properties` 显式声明且自带 `properties` 的对象递归合并，数组、未声明键与 `null` 整体替换；resumeFromRunId / rerunFromRunId 不合并，沿用运行快照）。 */
+  /** 原样传给脚本 args，不限于对象（配合 preset 时与预设对象参数合并：仅 `inputSchema.properties` 显式声明且自带 `properties` 的对象递归合并，数组、未声明键与 `null` 整体替换；resumeFromRunId / rerunFromRunId 未显式传入 args 时沿用快照，显式传入时整体替换）。 */
   args?: unknown
+  /** 启动时物化的日期规则。省略时继承预设，显式传入时整组替换。重跑和续跑禁止传入。 */
+  dateRules?: WorkflowDateRule[]
   resumeFromRunId?: string
   /** 目标会话；省略时作为无会话独立运行（standalone），与 nodeId/cwd/profileId 互斥。 */
   conversationId?: number
@@ -167,6 +182,7 @@ export interface WorkflowPresetSaveRequest {
   cwd?: string
   profileId?: string
   args?: Record<string, unknown>
+  dateRules?: WorkflowDateRule[]
   confirmBeforeRun?: boolean
   pinned?: boolean
   overwrite?: boolean

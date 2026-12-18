@@ -19,7 +19,8 @@ import {
   writeSync,
 } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { HelmxError, isPlainObject, isValidNodeId, redactJsonValue } from '@helmx/protocol'
+import { HelmxError, isPlainObject, isValidNodeId, redactJsonValue, validateOrThrow } from '@helmx/protocol'
+import { WORKFLOW_DATE_RULES_SCHEMA } from '../../contracts.js'
 import type {
   SavedWorkflowDetail,
   SavedWorkflowSummary,
@@ -28,11 +29,13 @@ import type {
   WorkflowPresetDeleteResult,
   WorkflowPresetHealth,
   WorkflowPresetLastRun,
+  WorkflowPresetSaveRequest,
   WorkflowPresetSaveResult,
   WorkflowPresetView,
   WorkflowSaveResult,
 } from '../../contracts.js'
 import { listAllKvEntries } from '../../shared-helpers.js'
+import { materializeWorkflowDateRules } from '../date-rules.js'
 import {
   assertBoundarySafe,
   canRunWithoutArgs,
@@ -319,19 +322,7 @@ export interface PresetStoreOptions {
   hasProfile?: (profileId: string) => boolean | Promise<boolean>
 }
 
-export interface SavePresetPayload {
-  id?: string
-  name: string
-  description?: string
-  workflowName: string
-  nodeId?: string
-  cwd?: string
-  profileId?: string
-  args?: Record<string, unknown>
-  confirmBeforeRun?: boolean
-  pinned?: boolean
-  overwrite?: boolean
-}
+export type SavePresetPayload = Omit<WorkflowPresetSaveRequest, 'fromRunId' | 'workflowName'> & { workflowName: string }
 
 function validatePersistedPreset(key: string, value: unknown): WorkflowPreset {
   const fail = (detail: string): never => {
@@ -349,6 +340,9 @@ function validatePersistedPreset(key: string, value: unknown): WorkflowPreset {
     if (rec[field] !== undefined && !nonEmpty(rec[field])) fail(`${field} invalid`)
   }
   if (rec['args'] !== undefined && !isPlainObject(rec['args'])) fail('args must be a plain object')
+  if (rec['dateRules'] !== undefined) {
+    validateOrThrow(WORKFLOW_DATE_RULES_SCHEMA, rec['dateRules'], `workflow preset ${key} dateRules invalid`, 'workflow_preset_corrupt', 500, { presetId: key })
+  }
   for (const field of ['confirmBeforeRun', 'pinned']) {
     if (rec[field] !== undefined && typeof rec[field] !== 'boolean') fail(`${field} invalid`)
   }
@@ -358,16 +352,31 @@ function validatePersistedPreset(key: string, value: unknown): WorkflowPreset {
   return rec as unknown as WorkflowPreset
 }
 
+function validatePresetArgs(
+  preset: Pick<WorkflowPreset, 'args' | 'dateRules'>,
+  workflow: SavedWorkflowSummary,
+  now: number,
+): void {
+  const schema = workflow.inputSchema
+  const args = materializeWorkflowDateRules({ schema, args: preset.args, explicitArgs: preset.args, dateRules: preset.dateRules, now })
+  if (schema !== undefined) {
+    const checked = validateWorkflowInputArgs(schema, args)
+    if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflowName: workflow.name })
+  }
+}
+
 export function evaluatePresetHealth(
   preset: WorkflowPreset,
   workflowsByName: ReadonlyMap<string, SavedWorkflowSummary>,
+  now = Date.now(),
 ): WorkflowPresetHealth {
   const workflow = workflowsByName.get(preset.workflowName)
   if (workflow === undefined) return { status: 'missing_workflow', message: `关联工作流 "${preset.workflowName}" 不存在或已被删除` }
   if (workflow.metadataError !== undefined) return { status: 'metadata_error', message: `关联工作流元数据异常：${workflow.metadataError}` }
-  if (workflow.inputSchema !== undefined) {
-    const checked = validateWorkflowInputArgs(workflow.inputSchema, preset.args)
-    if (!checked.ok) return { status: 'invalid_args', message: checked.message }
+  try { validatePresetArgs(preset, workflow, now) }
+  catch (error) {
+    if (!(error instanceof HelmxError) || error.code !== 'validation_error') throw error
+    return { status: 'invalid_args', message: error.message }
   }
   return { status: 'ok' }
 }
@@ -410,12 +419,12 @@ export class PresetStore {
 
   private toView(
     preset: WorkflowPreset,
-    workflowsByName: ReadonlyMap<string, SavedWorkflowSummary>,
+    health: WorkflowPresetHealth,
     latestByPresetId?: ReadonlyMap<string, WorkflowPresetLastRun>,
   ): WorkflowPresetView {
     return compactObj({
       ...preset,
-      health: evaluatePresetHealth(preset, workflowsByName),
+      health,
       lastRun: latestByPresetId?.get(preset.id),
     })
   }
@@ -427,10 +436,11 @@ export class PresetStore {
   list(latestByPresetId?: ReadonlyMap<string, WorkflowPresetLastRun>): WorkflowPresetView[] {
     this.ensureHydrated()
     const workflowsByName = this.workflowsMap()
+    const now = Date.now()
     const activityAt = (p: WorkflowPreset): number => Math.max(latestByPresetId?.get(p.id)?.createdAt ?? 0, p.updatedAt)
     return [...this.presets.values()]
       .sort((a, b) => (b.pinned === true ? 1 : 0) - (a.pinned === true ? 1 : 0) || activityAt(b) - activityAt(a) || a.id.localeCompare(b.id))
-      .map((preset) => this.toView(preset, workflowsByName, latestByPresetId))
+      .map((preset) => this.toView(preset, evaluatePresetHealth(preset, workflowsByName, now), latestByPresetId))
   }
 
   getRaw(id: string): WorkflowPreset {
@@ -441,7 +451,8 @@ export class PresetStore {
   }
 
   get(id: string, latestByPresetId?: ReadonlyMap<string, WorkflowPresetLastRun>): WorkflowPresetView {
-    return this.toView(this.getRaw(id), this.workflowsMap(), latestByPresetId)
+    const preset = this.getRaw(id)
+    return this.toView(preset, evaluatePresetHealth(preset, this.workflowsMap()), latestByPresetId)
   }
 
   async save(
@@ -524,14 +535,9 @@ export class PresetStore {
       if (Object.keys(cloned).length > 0) normalizedArgs = cloned
     }
 
-    if (workflowSummary.inputSchema !== undefined) {
-      // 与启动同源校验（含 default 补全后再校验），但只持久化调用方显式传入的 args，不把 default 固化进预设：
-      // 预设保存后定义新增/调整 default 仍能在启动时生效。
-      const checked = validateWorkflowInputArgs(workflowSummary.inputSchema, normalizedArgs)
-      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflowName })
-    }
-
     const now = Date.now()
+    // Validate the effective launch args while keeping the stored preset relative.
+    validatePresetArgs({ args: normalizedArgs, dateRules: payload.dateRules }, workflowSummary, now)
     const record: WorkflowPreset = compactObj({
       id,
       name: this.redact(trimmedName),
@@ -541,6 +547,7 @@ export class PresetStore {
       cwd,
       profileId,
       args: normalizedArgs,
+      dateRules: payload.dateRules?.map((rule) => ({ ...rule })),
       confirmBeforeRun: payload.confirmBeforeRun === true ? true : undefined,
       pinned: payload.pinned === true ? true : undefined,
       createdAt: existing?.createdAt ?? now,
@@ -552,7 +559,7 @@ export class PresetStore {
     await this.kv.flush()
     return {
       created: existing === undefined,
-      preset: this.toView(record, new Map([[workflowSummary.name, workflowSummary]]), latestByPresetId),
+      preset: this.toView(record, { status: 'ok' }, latestByPresetId),
     }
   }
 

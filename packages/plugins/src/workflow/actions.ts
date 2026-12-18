@@ -10,7 +10,7 @@ import {
   type Infer,
   type PluginActionCliPositionalSpec,
 } from '@helmx/protocol'
-import type { WorkflowRunSummary } from '../contracts.js'
+import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
 import {
   InflightSubagentRegistry,
@@ -97,6 +97,7 @@ const RUN_ACTION_INPUT_SCHEMA = s.object({
   rerunFromRunId: s.optional(s.string({ minLength: 1, description: 'Existing DSL workflow runId to launch a fresh re-run from (copies source, target, and unredacted args without reusing prior ledger)' })),
   label: s.optional(s.string({ minLength: 1, description: 'Optional display label for this run (overrides meta.name / preset.name / skillId/path / scriptPath basename)' })),
   args: s.optional(s.unknown({ description: 'Arbitrary JSON args passed to the script (merged onto preset args when preset is specified: nested objects declared in meta.inputSchema merge recursively; arrays, undeclared keys, and null replace wholesale)' })),
+  dateRules: s.optional(WORKFLOW_DATE_RULES_SCHEMA),
   resumeFromRunId: s.optional(s.string({ description: 'Existing runId to resume either a DSL workflow run from its last checkpoint or a failed/aborted background subagent run' })),
   conversationId: s.optional(s.integer({ minimum: 1, description: 'Target conversation (omit for standalone run; CLI uses --current; mutually exclusive with nodeId/cwd/profileId)' })),
   nodeId: s.optional(s.string({ description: 'Target node ID for standalone runs (defaults to local; mutually exclusive with conversationId)' })),
@@ -114,6 +115,7 @@ const PRESET_SAVE_INPUT_SCHEMA = s.object({
   cwd: s.optional(s.string({ minLength: 1, description: 'Absolute working directory on target node' })),
   profileId: s.optional(s.string({ minLength: 1, description: 'Optional profile ID for agent nodes' })),
   args: s.optional(s.anyObject({ description: 'Default JSON object arguments passed to the workflow (validated against meta.inputSchema with defaults applied, but stored exactly as given; defaults are applied at launch)' })),
+  dateRules: s.optional(WORKFLOW_DATE_RULES_SCHEMA),
   confirmBeforeRun: s.optional(s.boolean({ description: 'Require explicit confirmation dialog before launching in Web UI' })),
   pinned: s.optional(s.boolean({ description: 'Pin this preset to the top of Quick Presets and Omnibox suggestions' })),
   overwrite: s.optional(s.boolean({ description: 'Allow updating an existing preset with the same ID' })),

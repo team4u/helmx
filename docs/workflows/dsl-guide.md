@@ -49,14 +49,32 @@ return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
    - `timeoutMs`（可选，整数 `1_000 .. 1_800_000`，仅 `runtime: 'node'`）：目标节点脚本超时上限（缺省 `600_000` ms）。
    - `whenToUse`（可选，字符串）：面向模型与操作者的选用指引。
    - `phases`（可选，`Array<{ title: string; detail?: string; model?: string }>`）：声明预期阶段列表，驱动时间线进度面板渲染。
-   - `inputSchema`（可选，纯字面量 JSON Schema 对象）：须声明 `type: 'object'` 且序列化体积不超过 `64 KiB`（保存与运行前预编译校验，同时校验各属性 `default` 自身合法性，含 `items.properties` 内的嵌套 `default`）。声明后，`workflows.run` 入口及嵌套 `workflow()` 会对传入的 `args` 执行统一默认值补全与严格校验：若省略 `args` 则按 `{}` 处理；对象中缺失或为 `undefined` 的属性按声明的 `default` 深拷贝补全（仅对调用方已传入或自身声明 `default` 的嵌套对象递归；已传入数组中的对象元素同样按 `items.properties` 逐个补全；绝不凭空实例化可选子对象或新增数组元素；进程重启 `inPlaceResume` 保留已入账 `args` 不二次覆盖）。`workflows.list` / `get` / `save` 返回的 `canRunWithoutArgs` 按此同一路径判定（空参数补全 `default` 后能否通过校验；未声明 `inputSchema` 恒为 `true`，`metadataError` 条目恒为 `false`），工作流库一键运行与 `⌘K` 全局搜索直跑均只消费该投影，不在前端重算。工作流库抽屉会据此渲染结构化表单：`boolean`（开关）、`enum`（单选下拉）、`array(items: string + enum)`（多选下拉）、`array(items: string)`（多行列表）、`number`/`integer`（带 `minimum`/`maximum`）、以及 `string` + `format: 'model' | 'node' | 'profile' | 'directory' | 'file'`（宿主模型 / 节点 / Profile / 按当前目标节点浏览目录或文件的选择器）。
+   - `inputSchema`（可选，纯字面量 JSON Schema 对象）：须声明 `type: 'object'` 且序列化体积不超过 `64 KiB`（保存与运行前预编译校验，同时校验各属性 `default` 自身合法性，含 `items.properties` 内的嵌套 `default`）。声明后，`workflows.run` 入口及嵌套 `workflow()` 会对传入的 `args` 执行统一默认值补全与严格校验：若省略 `args` 则按 `{}` 处理；对象中缺失或为 `undefined` 的属性按声明的 `default` 深拷贝补全（仅对调用方已传入或自身声明 `default` 的嵌套对象递归；已传入数组中的对象元素同样按 `items.properties` 逐个补全；绝不凭空实例化可选子对象或新增数组元素）。`workflows.list` / `get` / `save` 返回的 `canRunWithoutArgs` 按此同一路径判定（空参数补全 `default` 后能否通过校验；未声明 `inputSchema` 恒为 `true`，`metadataError` 条目恒为 `false`），工作流库一键运行与 `⌘K` 全局搜索直跑均只消费该投影，不在前端重算。工作流库抽屉会据此渲染结构化表单：`boolean`（开关）、`enum`（单选下拉）、`array(items: string + enum)`（多选下拉）、`array(items: string)`（多行列表）、`number`/`integer`（带 `minimum`/`maximum`）、以及 `string` + `format: 'model' | 'node' | 'profile' | 'directory' | 'file'`（宿主模型 / 节点 / Profile / 按当前目标节点浏览目录或文件的选择器）。
 
 ### 参数 `args` 传入与边界检查
 
 - `args` 可在运行发起时传任意可 JSON 序列化的值（如 CLI `--args '{"task":"..."}'`、`--args-file path/to/args.json`、`--args-file -` 从管道 stdin 读取，或嵌套 `workflow(ref, args)` 传参）。
 - 启动前由 `normalizeWorkflowArgs` 处理（若声明 `meta.inputSchema` 则同步完成 `default` 补全与校验）；进入沙盒后通过 `sandbox.args` 以纯对象形式注入。
-- 以 `preset` 启动且同时传入 `args` 时，本次输入与预设保存的参数按 `meta.inputSchema.properties` 合并：仅显式声明且自带 `properties` 的对象属性递归合并（只改嵌套对象的个别字段即可），数组、未声明键、无 `properties` 的对象与 `null`（Schema 合法值，非「缺省」）整体替换；合并结果再统一补全 `default` 并校验。`resumeFromRunId` / `rerunFromRunId` 不参与合并，沿用原运行的参数快照。
+- 以 `preset` 启动且同时传入 `args` 时，本次输入与预设保存的参数按 `meta.inputSchema.properties` 合并：仅显式声明且自带 `properties` 的对象属性递归合并（只改嵌套对象的个别字段即可），数组、未声明键、无 `properties` 的对象与 `null`（Schema 合法值，非「缺省」）整体替换；合并结果再统一补全 `default` 并校验。`resumeFromRunId`、`rerunFromRunId` 和进程重启恢复沿用已保存的参数快照，校验时跳过默认值补全。显式向 `resumeFromRunId` 或 `rerunFromRunId` 传入 `args` 会整体替换快照，按当前 Schema 补全默认值并校验。
 - 严格禁止传入不可 JSON 序列化值（如函数、`Symbol`、`BigInt`、`NaN`、`Infinity`、循环引用、带自定义原型的对象，或 `__proto__` / `constructor` / `prototype` 原型污染键）；仅根级 `args` 在未声明 `meta.inputSchema` 时允许为 `undefined`。
+
+### 启动时解析相对日期
+
+在 `meta.inputSchema` 的 `properties` 中把日期端点声明为 `{ type: 'string', format: 'date' }`。`dateRules` 的 `start` 和 `end` 使用 JSON Pointer，可指向根对象字段（如 `/startDate`）或固定嵌套对象字段（如 `/range/endDate`）。字段名中的 `~` 和 `/` 分别写成 `~0` 和 `~1`。规则只沿显式声明的对象属性定位，数组元素和动态字典键不可作为端点。整组规则的端点必须各不相同。
+
+```json
+{
+  "dateRules": [
+    { "preset": "lastNDays", "days": 7, "timezone": "Asia/Shanghai", "start": "/startDate", "end": "/endDate" }
+  ]
+}
+```
+
+- `today` 和 `yesterday` 分别填入时区内的当天和前一天，两个端点取同一天。
+- `thisWeek` 和 `lastWeek` 取完整的周一至周日。`thisMonth` 和 `lastMonth` 取完整的自然月。起止日期都包含在区间内。
+- `lastNDays` 需要正整数 `days`，天数包含今天。其余规则省略 `days`。每条规则都要提供 IANA 时区名，例如 `Asia/Shanghai`、`America/New_York` 或 `UTC`。
+
+每次新启动使用同一个服务端时间点解析所有规则，合并预设与本次输入后填入 `YYYY-MM-DD`，再补全默认值、校验和保存实际 `args`。DSL 和节点脚本直接读取参数。嵌套 `workflow()` 可接收父脚本传入的具体日期。重跑和续跑拒绝 `dateRules`，并按上方规则处理参数快照或显式替换。参见[快捷预设与单次覆盖](../plugins/workflow.md#相对日期规则)。
 
 ---
 
