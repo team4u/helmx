@@ -93,13 +93,14 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
     if (!active || !rendered || (lastJump.current?.anchor === anchor && lastJump.current.request === anchorRequest && lastJump.current.revision === revision)) return
     const regionsNow = readFoldRegions(rendered)
     lastJump.current = { anchor, request: anchorRequest, revision }
-    const target = revision && revision !== note.sha256 ? undefined : findNoteDocumentTarget(rendered, anchor)
+    const range = parseNoteLineAnchor(anchor)
+    const valid = (!revision || revision === note.sha256) && (!range || range.endLine <= note.totalLines)
+    const target = valid ? findNoteDocumentTarget(rendered, anchor) : undefined
     setMissingAnchor(!target)
     if (!target) return
     const nextFolded = folded.filter((key) => !regionsNow.some((region) => region.key === key && region.contents.some((child) => child.contains(target))))
     if (nextFolded.length !== folded.length) { applyFolds(regionsNow, new Set(nextFolded)); setFolded(nextFolded) }
     const highlighted = [target]
-    const range = parseNoteLineAnchor(anchor)
     if (range && range.endLine > range.line) {
       for (const block of rendered.querySelectorAll<HTMLElement>(SOURCE_BLOCK_SELECTOR)) {
         if (Number(block.dataset['mdStartLine']) <= range.line || Number(block.dataset['mdStartLine']) > range.endLine || Number(block.dataset['mdEndLine']) > range.endLine) continue
@@ -112,7 +113,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
     recordNoteAnchorCaret(target)
     clearTimeout(highlightTimer.current)
     highlightTimer.current = setTimeout(() => { for (const el of highlighted) el.removeAttribute('data-note-jump-target') }, 2100)
-  }, [active, anchor, revision, anchorRequest, rendered, note.content, note.sha256, folded, setFolded])
+  }, [active, anchor, revision, anchorRequest, rendered, note.content, note.sha256, note.totalLines, folded, setFolded])
 
   useEffect(() => () => { clearTimeout(highlightTimer.current) }, [])
 
@@ -139,7 +140,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
     touchLink.current = null
     if (touch && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       const target = previewTarget(link)
-      if (target) { event.preventDefault(); setPreview({ link, target, mobile: true }); return }
+      if (target) { event.preventDefault(); clearPreviewTimer(); setPreview({ link, target, mobile: true }); return }
     }
     closePreview()
     onLinkClick(href, event)
@@ -152,10 +153,10 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
       {missingAnchor ? <Callout tone="warn">{t(NOTES_COPY.noAnchor)}</Callout> : null}
       <div ref={setRendered}
         onPointerOver={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !link.contains(event.relatedTarget as Node | null)) hoverLink(link) }}
-        onPointerOut={(event) => { const link = anchorElement(event.target); if (link && !link.contains(event.relatedTarget as Node | null)) scheduleClose() }}
+        onPointerOut={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !link.contains(event.relatedTarget as Node | null)) scheduleClose() }}
         onPointerDown={(event) => { touchLink.current = event.pointerType === 'touch' ? anchorElement(event.target) : null }}
-        onFocus={(event) => { const link = anchorElement(event.target); if (link && link.matches(':focus-visible')) hoverLink(link) }}
-        onBlur={(event) => { if (anchorElement(event.target)) scheduleClose() }}>
+        onFocus={(event) => { const link = anchorElement(event.target); if (link && !touchLink.current && link.matches(':focus-visible')) hoverLink(link) }}
+        onBlur={(event) => { if (!preview?.mobile && anchorElement(event.target)) scheduleClose() }}>
         {note.content.trim() === '' ? <EmptyState compact title={t(NOTES_COPY.emptyBody)} /> : (
           <MarkdownView text={note.content} sourcePositions className="notes-markdown-body" onLinkClick={clickLink} resolveImage={resolveImage} />
         )}

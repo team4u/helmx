@@ -215,9 +215,10 @@
 .notes-reader-folder-crumb, .notes-reader-folder-seg { display: inline-flex; align-items: center; gap: 2px; }
 .notes-reader-folder-crumb { color: var(--fg-secondary); }
 .notes-reader-wrap { gap: 18px; }
+.notes-reader-paper:has(.notes-reader-wrap) { gap: 12px; }
 .notes-editor-wrap { gap: 10px; min-height: 100%; }
 
-.notes-markdown-body { font-size: var(--reading-font-size); line-height: var(--reading-line-height); }
+.notes-markdown-body { font-size: var(--reading-font-size); line-height: var(--reading-line-height); text-wrap: wrap; }
 .notes-markdown-body a.attachment-chip.helmx-target-link {
   display: inline; padding: 0; background: transparent; border: none; border-radius: 0; font-size: inherit;
   color: var(--prose-link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--prose-link) 38%, transparent);
