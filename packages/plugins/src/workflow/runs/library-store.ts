@@ -361,7 +361,7 @@ function validatePresetArgs(
   const args = materializeWorkflowDateRules({ schema, args: preset.args, explicitArgs: preset.args, dateRules: preset.dateRules, now })
   if (schema !== undefined) {
     const checked = validateWorkflowInputArgs(schema, args)
-    if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflowName: workflow.name })
+    if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflowName: workflow.name, errors: checked.errors })
   }
 }
 

@@ -150,7 +150,7 @@ test('invalid rule definitions fail before execution', async (t) => {
     [[{ ...today, timezone: 'PST' }], /IANA time zone/],
     [[{ ...today, end: '/rows/0/date' }], /fixed object property/],
     [[{ ...today, end: '/root~2key' }], /Invalid workflow dateRules/],
-    [[{ ...today, end: '/__proto__/date' }], /fixed object property/],
+    [[{ ...today, end: '/__proto__/date' }], /valid JSON Pointer/],
     [[{ ...today, end: '/tag' }], /format "date"/],
     [[{ ...today, end: '/start' }], /used more than once/],
     [[today, { ...today, end: '/extraEnd' }], /used more than once/],

@@ -1,8 +1,8 @@
 import {
-  FORBIDDEN_JSON_KEY_SET, HelmxError, definePlainJsonProperty, errorMessageOf, isPlainObject, parseOrThrow,
+  HelmxError, definePlainJsonProperty, errorMessageOf, isPlainObject, parseOrThrow, readSchemaValuePath,
 } from '@helmx/protocol'
 import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowDateRule } from '../contracts.js'
-import { assertBoundarySafe } from './dsl/boundary.js'
+import { assertBoundarySafe, inactiveWorkflowArgumentPaths } from './dsl/boundary.js'
 
 const DAY_MS = 86_400_000
 
@@ -15,16 +15,17 @@ const TZDB_UNQUALIFIED_NAMES = new Set([
   'UTC', 'WET', 'W-SU', 'ZULU',
 ])
 
-function invalid(message: string): never {
-  throw new HelmxError('validation_error', message, 400)
+function invalid(message: string, fields: readonly string[] = []): never {
+  throw new HelmxError('validation_error', message, 400, fields.length > 0 ? { errors: fields.map((instancePath) => ({ instancePath, message })) } : undefined)
 }
 
 function dateFieldPath(schema: Record<string, unknown> | undefined, pointer: string): string[] {
-  const path = pointer.slice(1).split('/').map((key) => key.replaceAll('~1', '/').replaceAll('~0', '~'))
+  const path = readSchemaValuePath(pointer)
+  if (!path) invalid(`dateRules endpoint ${JSON.stringify(pointer)} must be a valid JSON Pointer`)
   let node = schema
   for (const key of path) {
     const properties = node?.['properties']
-    if (FORBIDDEN_JSON_KEY_SET.has(key) || node?.['type'] !== 'object' || !isPlainObject(properties) || !Object.hasOwn(properties, key)) {
+    if (node?.['type'] !== 'object' || !isPlainObject(properties) || !Object.hasOwn(properties, key)) {
       invalid(`dateRules endpoint ${JSON.stringify(pointer)} must identify a fixed object property declared in meta.inputSchema`)
     }
     const property = properties[key]
@@ -111,6 +112,7 @@ export function materializeWorkflowDateRules(options: {
   try { assertBoundarySafe(args, 'args') }
   catch (error) { invalid(errorMessageOf(error)) }
   const result = { ...args }
+  const inactive = inactiveWorkflowArgumentPaths(schema, result)
   const endpoints = new Set<string>()
   for (const rule of rules) {
     if ((rule.preset === 'lastNDays') !== (rule.days !== undefined)) {
@@ -123,12 +125,17 @@ export function materializeWorkflowDateRules(options: {
       if (endpoints.has(pointer)) invalid(`dateRules endpoint ${JSON.stringify(pointer)} is used more than once`)
       endpoints.add(pointer)
     }
+    const excluded = [rule.start, rule.end].filter((pointer) => [...inactive].some((path) => pointer === path || pointer.startsWith(`${path}/`)))
+    if (excluded.length > 0) {
+      if (inherited) continue
+      invalid('dateRules select fields unavailable for the selected option', excluded)
+    }
     const hasStart = hasField(explicitArgs, startPath)
     const hasEnd = hasField(explicitArgs, endPath)
     if (hasStart || hasEnd) {
       if (inherited && hasStart && hasEnd) continue
       const fields = `${JSON.stringify(rule.start)} and ${JSON.stringify(rule.end)}`
-      invalid(inherited ? `Override both inherited dateRules endpoints ${fields} together` : `Explicit args conflict with dateRules endpoints ${fields}`)
+      invalid(inherited ? `Override both inherited dateRules endpoints ${fields} together` : `Explicit args conflict with dateRules endpoints ${fields}`, [rule.start, rule.end])
     }
     const [start, end] = dateRange(rule, formatter, now)
     writeDate(result, startPath, rule.start, isoDate(start))

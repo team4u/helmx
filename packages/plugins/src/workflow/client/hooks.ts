@@ -8,9 +8,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { resolveLocalizedText, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
   useConversations, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
-  usePluginLocale, usePluginSessionDocState,
+  schemaFormErrorsFrom, usePluginLocale, usePluginSessionDocState,
 } from '@helmx/plugin-client'
-import { schemaFormErrorsFrom, type ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
 import { COPY, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeAllSkipped, workbenchResumeInvalidResult, workbenchResumeStarted } from './copy.js'
 import {

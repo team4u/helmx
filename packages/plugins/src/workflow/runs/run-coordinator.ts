@@ -1387,7 +1387,7 @@ export class WorkflowService {
     }
     if (meta?.inputSchema !== undefined) {
       const checked = validateWorkflowInputArgs(meta.inputSchema, args, { applyDefaults: !reuseArgs })
-      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name })
+      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name, errors: checked.errors })
       args = checked.args
     }
 
