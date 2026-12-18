@@ -37,6 +37,9 @@ import {
   matchesSearchQuery,
   normalizeClientVaultId,
   normalizeFolderParam,
+  noteLineAnchor,
+  validateNoteAnchor,
+  validateNoteRevision,
   parseNoteTabKey,
   parsePersistedExpandedNoteDirs,
   parsePersistedNoteSearchQuery,
@@ -48,6 +51,8 @@ import {
   type CreateFolderResult,
   type DeleteFolderResult,
   type NoteRenameResult,
+  type NoteLinkTarget,
+  type NoteReadResult,
   type NoteSummary,
   type NoteTabSession,
   type NoteTreeNode,
@@ -92,6 +97,7 @@ export interface NotesLibraryModel {
   folder: string; query: string; selectedPath: string; activeTabKey: string
   tabItems: ReadonlyArray<TabStripItem>; keptAliveNotePaths: ReadonlyArray<string>
   sessionsByPath: Readonly<Record<string, NoteTabSession>>; activeSession: NoteTabSession | undefined
+  anchor?: string; revision?: string; anchorRequest: number
   activeIsDirty: boolean; hasAnyDirtyTab: boolean
   initialLoading: boolean; refreshing: boolean; indexError: string | undefined; index: NotesIndexResult | undefined
   totalNoteCount: number; scopedNoteCount: number; filteredNotes: NoteSummary[]
@@ -109,11 +115,13 @@ export interface NotesLibraryModel {
   setQuery: (query: string) => void; resetFilters: () => void; rescueSearchInAllNotes: () => void
   toggleDir: (dirPath: string) => void; selectAllNotes: () => void; showListView: () => void; selectFolder: (dirPath: string) => void
   selectNote: (notePath: string) => void; openNotePinned: (notePath: string) => void
+  openSearchResult: (notePath: string) => void
   activateTabByKey: (key: string) => void; pinTabByKey: (key: string) => void; reorderTabByKey: (fromKey: string, toIndex: number) => void
   requestCloseTab: (key: string) => void; requestCloseOtherTabs: (keepKey: string) => void
   requestCloseTabsToRight: (pivotKey: string) => void; requestCloseAllTabs: () => void
   confirmPendingClose: () => void; cancelPendingClose: () => void; handleBeforeHostTabClose: () => Promise<boolean>
-  refresh: () => void; openAssistant: () => void; openNoteTarget: (vaultId: string, relPath: string) => void
+  refresh: () => void; openAssistant: () => void; openNoteTarget: (vaultId: string, relPath: string, anchor?: string, revision?: string) => void
+  readNotePreview: (target: NoteLinkTarget) => Promise<NoteReadResult>
   askAiForNote: (tabKey: string) => void
   askAiForSelection: (tabKey: string, selectionText: string, options?: CompleteEditOptions) => Promise<void>
   searchNotesForLink: (query: string) => Promise<NoteLinkCompleterItem[]>
@@ -125,7 +133,7 @@ export interface NotesLibraryModel {
   setDraftContent: (tabKey: string, value: string) => void; setDraftTitle: (tabKey: string, value: string) => void
   setEditorComposing: (tabKey: string, composing: boolean) => void
   commitTitleRename: (tabKey: string, options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null }) => Promise<string | null>
-  saveEdit: (tabKey: string) => Promise<void>; overwriteSave: (tabKey: string) => Promise<void>
+  saveEdit: (tabKey: string) => Promise<void>; overwriteSave: (tabKey: string, comparedSha256?: string) => Promise<void>
   reloadNote: (tabKey: string) => void; requestReloadNote: (tabKey: string) => void
   confirmPendingReload: () => void; cancelPendingReload: () => void
   copyNoteContent: (tabKey: string) => Promise<boolean>; copyNotePath: (notePath: string) => Promise<void>
@@ -162,6 +170,8 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const params = screenScope?.params ?? props.params ?? localParams
   const setParamsFn = screenScope?.setParams ?? props.setParams
   const isSplit = screenScope?.isSplit ?? props.isSplit ?? false
+  const anchor = validateNoteAnchor(params['anchor'])
+  const revision = validateNoteRevision(params['revision'])
 
   const updateParams = useCallback(
     (patch: Record<string, string | undefined>, options?: { push?: boolean }): void => {
@@ -238,7 +248,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   const hostBridge: NotesWorkspaceHostBridge = {
     ctx, locale, multiDocHosted, isSplit, hostTabActive, pinHostTab, closeHostTab, conversations,
-    activeVaultId, folder, selectedPath, metaRev, sourcesKey, vaults, index, allNotes, summaryByPath,
+    activeVaultId, folder, selectedPath, anchor, revision, metaRev, sourcesKey, vaults, index, allNotes, summaryByPath,
     activeVaultOffline, query, persistedExpandedDirs, writeExpandedDirs, setPersistedVaultId,
     clearPersistedVaultId, setQueryPersisted, clearQueryPersisted, updateParams,
     autoSaveDelayMs: Math.max(0, props.autoSaveDelayMs ?? NOTES_AUTOSAVE_DELAY_MS),
@@ -355,6 +365,19 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     return merged
   }, [localFilteredNotes, remoteHits, trimmedQuery, folder, summaryByPath])
 
+  const searchAnchors = useMemo(() => {
+    const anchors = new Map<string, { anchor: string; revision?: string }>()
+    for (const hit of remoteHits as ReadonlyArray<{ path: string; line?: number; endLine?: number; revision?: string }>) {
+      const anchor = noteLineAnchor(hit.line, hit.endLine)
+      if (anchor) anchors.set(hit.path, { anchor, revision: validateNoteRevision(hit.revision) })
+    }
+    return anchors
+  }, [remoteHits])
+  const openSearchResult = useCallback((path: string): void => {
+    const anchor = searchAnchors.get(path)
+    if (anchor) store.openNoteTarget(activeVaultId, path, anchor.anchor, anchor.revision)
+    else store.openNotePinned(path)
+  }, [activeVaultId, searchAnchors, store])
   const searchSnippetsByPath = useMemo<Readonly<Record<string, string>>>(() => {
     if (!trimmedQuery || remoteHits.length === 0) return {}
     const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean)
@@ -408,7 +431,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     locale, isSplit, multiDocHosted, hostTabActive, vaults, vaultLabels,
     activeVaultId, activeVaultNodeId, activeVaultOffline, folder, query,
     selectedPath: activeTabKey ? parseNoteTabKey(activeTabKey).relPath : '',
-    activeTabKey, tabItems: state.tabState.tabs, keptAliveNotePaths,
+    activeTabKey, anchor, revision, anchorRequest: state.anchorRequest, tabItems: state.tabState.tabs, keptAliveNotePaths,
     sessionsByPath: state.sessionsByPath, activeSession,
     activeIsDirty: isNoteSessionDirty(activeSession), hasAnyDirtyTab,
     initialLoading: cachedEntry === undefined, refreshing: state.refreshing, indexError: cachedEntry?.error, index,
@@ -422,13 +445,13 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     setVaultAutoCommit: store.setVaultAutoCommit, removeVault: store.removeVault,
     setQuery: store.setQuery, resetFilters: store.resetFilters, rescueSearchInAllNotes: store.rescueSearchInAllNotes,
     toggleDir: store.toggleDir, selectAllNotes: store.selectAllNotes, showListView: store.showListView, selectFolder: store.selectFolder,
-    selectNote: store.selectNote, openNotePinned: store.openNotePinned,
+    selectNote: store.selectNote, openNotePinned: store.openNotePinned, openSearchResult,
     activateTabByKey: store.activateTabByKey, pinTabByKey: store.pinTabByKey, reorderTabByKey: store.reorderTabByKey,
     requestCloseTab: store.requestCloseTab, requestCloseOtherTabs: store.requestCloseOtherTabs,
     requestCloseTabsToRight: store.requestCloseTabsToRight, requestCloseAllTabs: store.requestCloseAllTabs,
     confirmPendingClose: store.confirmPendingClose, cancelPendingClose: store.cancelPendingClose,
     handleBeforeHostTabClose: store.handleBeforeHostTabClose, refresh: store.refresh,
-    openAssistant: store.openAssistant, openNoteTarget: store.openNoteTarget,
+    openAssistant: store.openAssistant, openNoteTarget: store.openNoteTarget, readNotePreview: store.readNotePreview,
     askAiForNote: store.askAiForNote, askAiForSelection: store.askAiForSelection,
     searchNotesForLink: store.searchNotesForLink,
     historyDrawer, createNote: store.createNote, startEdit: store.startEdit, completeEdit: store.completeEdit,

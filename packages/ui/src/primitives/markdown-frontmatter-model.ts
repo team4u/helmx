@@ -15,6 +15,7 @@ export interface ExtractedMarkdownFrontmatter {
   hasBom: boolean
   lineEnding: '\r\n' | '\n'
   closeFenceLine: number
+  bodyLineOffset: number
 }
 
 export interface ComposeMarkdownWithFrontmatterOptions {
@@ -203,11 +204,12 @@ export function extractMarkdownFrontmatter(text: string): ExtractedMarkdownFront
   const fields = parseYamlFieldsStrict(rawYamlLines)
   if (fields === null) return null
 
-  const rest = lines.slice(closeFenceLine + 1)
-  while (rest.length > 0 && rest[0]!.trim() === '') rest.shift()
+  let bodyLineOffset = closeFenceLine + 1
+  while (bodyLineOffset < lines.length && lines[bodyLineOffset]!.trim() === '') bodyLineOffset += 1
   return {
     fields,
-    body: rest.join('\n'),
+    body: lines.slice(bodyLineOffset).join('\n'),
+    bodyLineOffset,
     rawYaml: rawYamlLines.join('\n'),
     closeFence: lines[closeFenceLine]!.trim() === '...' ? '...' : '---',
     hasBom,

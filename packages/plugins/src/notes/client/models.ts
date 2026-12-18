@@ -70,6 +70,7 @@ export interface NoteTabSession {
   completing: boolean
   saveConflict: boolean
   conflictRemoteSha256: string | undefined
+  previousDiskContent?: string
   saveError: string | undefined
   lastSavedAt: number | undefined
   reloadSeq: number
@@ -189,8 +190,34 @@ export function parseNoteTabKey(tabKey: string): { vaultId: string; relPath: str
 export const formatClientNoteRefId = (vaultId: string, relPath: string): string =>
   vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultId}:${relPath}`
 
-export const buildClientNoteDeepLinkTarget = (relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID): string =>
-  `${SCREEN_BASE}?${vaultId === NOTES_DEFAULT_VAULT_ID ? '' : `vault=${encodeURIComponent(vaultId)}&`}path=${encodeURIComponent(relPath)}`
+export interface NoteLinkTarget {
+  vaultId: string
+  relPath: string
+  anchor?: string
+  revision?: string
+}
+
+export const buildClientNoteDeepLinkTarget = (relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID, anchor?: string, revision?: string): string =>
+  `${SCREEN_BASE}?${vaultId === NOTES_DEFAULT_VAULT_ID ? '' : `vault=${encodeURIComponent(vaultId)}&`}path=${encodeURIComponent(relPath)}${anchor ? `&anchor=${encodeURIComponent(anchor)}${revision ? `&revision=${encodeURIComponent(revision)}` : ''}` : ''}`
+
+export const validateNoteAnchor = (anchor: string | undefined): string | undefined =>
+  anchor && anchor.length <= 512 && !/[\u0000-\u001f\u007f]/.test(anchor) ? anchor : undefined
+
+export const validateNoteRevision = (revision: string | undefined): string | undefined =>
+  revision && /^[a-f0-9]{64}$/.test(revision) ? revision : undefined
+
+export function noteLineAnchor(line: number | undefined, endLine?: number): string | undefined {
+  if (line === undefined || !Number.isSafeInteger(line) || line < 1) return undefined
+  return endLine !== undefined && Number.isSafeInteger(endLine) && endLine > line ? `L${line}-L${endLine}` : `L${line}`
+}
+
+export function parseNoteLineAnchor(anchor: string): { line: number; endLine: number } | null {
+  const match = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(anchor)
+  if (!match) return null
+  const line = Number(match[1])
+  const endLine = match[2] === undefined ? line : Number(match[2])
+  return Number.isSafeInteger(line) && Number.isSafeInteger(endLine) && endLine >= line ? { line, endLine } : null
+}
 
 export function buildClientNotesListTarget(vaultId: string = NOTES_DEFAULT_VAULT_ID, options?: { folder?: string }): string {
   const parts: string[] = []
@@ -324,18 +351,34 @@ export function resolveRelativeNotePath(currentNotePath: string, rawHref: string
   return finalPath && /\.md$/i.test(finalPath) ? finalPath : null
 }
 
-export function parseNotesDeepLinkHref(rawHref: string): { vaultId: string; relPath: string } | null {
+export function parseNotesDeepLinkHref(rawHref: string): NoteLinkTarget | null {
   const trimmed = rawHref.trim()
   const prefix = `${SCREEN_BASE}?`
   if (!trimmed.startsWith(prefix)) return null
   try {
-    const params = new URLSearchParams(trimmed.slice(prefix.length))
+    const params = new URLSearchParams(trimmed.slice(prefix.length).split('#', 1)[0])
     const rawPath = params.get('path')?.trim() ?? ''
     if (!rawPath || !/\.md$/i.test(rawPath) || rawPath.includes('\\') || rawPath.includes('..')) return null
-    return { vaultId: normalizeClientVaultId(params.get('vault') ?? undefined), relPath: rawPath }
+    const anchor = validateNoteAnchor(params.get('anchor') ?? undefined) ?? decodeNoteLinkFragment(trimmed)
+    const revision = validateNoteRevision(params.get('revision') ?? undefined)
+    return { vaultId: normalizeClientVaultId(params.get('vault') ?? undefined), relPath: rawPath, ...(anchor ? { anchor } : {}), ...(revision ? { revision } : {}) }
   } catch {
     return null
   }
+}
+
+function decodeNoteLinkFragment(href: string): string | undefined {
+  const hashIndex = href.indexOf('#')
+  if (hashIndex < 0) return undefined
+  try { return validateNoteAnchor(decodeURIComponent(href.slice(hashIndex + 1))) } catch { return undefined }
+}
+
+export function resolveNoteLink(current: NoteLinkTarget, href: string): NoteLinkTarget | null {
+  const deepLink = parseNotesDeepLinkHref(href)
+  if (deepLink) return deepLink
+  const anchor = decodeNoteLinkFragment(href)
+  const relPath = href.startsWith('#') && anchor ? current.relPath : resolveRelativeNotePath(current.relPath, href)
+  return relPath ? { vaultId: current.vaultId, relPath, ...(anchor ? { anchor } : {}) } : null
 }
 
 export function buildClientNoteMarkdownLink(

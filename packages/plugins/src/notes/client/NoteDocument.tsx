@@ -1,0 +1,186 @@
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { Callout, EmptyState, IconButton, useIsomorphicLayoutEffect, usePersistedState } from '@helmx/ui'
+import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import { parseNoteLineAnchor, resolveNoteLink, type NoteLinkTarget, type NoteReadResult } from './models.ts'
+import { DOCUMENT_HEADING_SELECTOR, findNoteDocumentTarget, SOURCE_BLOCK_SELECTOR } from './note-document-position.ts'
+import { NoteInternalLinkPreview, type NotePreviewRequest } from './NoteInternalLinkPreview.tsx'
+import { recordNoteAnchorCaret } from './viewport-anchor.ts'
+import { NOTES_COPY } from './copy.ts'
+
+interface FoldRegion { key: string; control: HTMLElement; contents: HTMLElement[]; heading?: string }
+const EMPTY_FOLDS: readonly string[] = []
+
+function readFoldRegions(root: HTMLElement): FoldRegion[] {
+  const regions: FoldRegion[] = []
+  for (const heading of root.querySelectorAll<HTMLElement>(DOCUMENT_HEADING_SELECTOR)) {
+    const contents: HTMLElement[] = []
+    for (let el = heading.nextElementSibling; el instanceof HTMLElement; el = el.nextElementSibling) {
+      if (el.matches(DOCUMENT_HEADING_SELECTOR) && el.tagName <= heading.tagName) break
+      contents.push(el)
+    }
+    regions.push({ key: `h:${heading.id}`, control: heading, contents, heading: heading.id })
+  }
+  for (const item of root.querySelectorAll<HTMLElement>('li[data-md-start-line]')) {
+    const sublists = [...item.querySelectorAll<HTMLElement>(':scope > ul, :scope > ol')]
+    if (sublists.length > 0) regions.push({ key: `li:${item.dataset['mdStartLine']}:${item.firstChild?.textContent?.trim().slice(0, 48) ?? ''}`, control: item, contents: sublists })
+  }
+  return regions
+}
+
+function applyFolds(regions: FoldRegion[], folded: ReadonlySet<string>): void {
+  const all = new Set<HTMLElement>()
+  const hidden = new Set<HTMLElement>()
+  for (const region of regions) {
+    for (const el of region.contents) {
+      all.add(el)
+      if (folded.has(region.key)) hidden.add(el)
+    }
+  }
+  for (const el of all) el.toggleAttribute('data-note-folded', hidden.has(el))
+}
+
+function anchorElement(target: EventTarget | null): HTMLAnchorElement | null {
+  return target instanceof Element ? target.closest('a[href]:not([data-footnote-ref]):not([data-footnote-backref])') : null
+}
+
+export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRequest, rootRef, onLinkClick, resolveImage, onCopySection, onOpenNoteTarget, readNotePreview, portalContainer }: {
+  note: NoteReadResult
+  vaultId: string
+  active: boolean
+  anchor?: string
+  revision?: string
+  anchorRequest?: number
+  rootRef: RefObject<HTMLDivElement | null>
+  onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']>
+  resolveImage?: MarkdownViewProps['resolveImage']
+  onCopySection?: (anchor: string) => void
+  onOpenNoteTarget?: (vault: string, path: string, anchor?: string, revision?: string) => void
+  readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
+  portalContainer?: HTMLElement | null
+}): ReactNode {
+  const t = usePluginTranslator()
+  const [rendered, setRendered] = useState<HTMLDivElement | null>(null)
+  const [regions, setRegions] = useState<FoldRegion[]>([])
+  const [folded, setFolded] = usePersistedState<readonly string[]>('folded', EMPTY_FOLDS, {
+    tier: 'local', scopeKey: `note:${vaultId}:${note.path}`,
+    parse: (value) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(-200) : undefined,
+  })
+  const [missingAnchor, setMissingAnchor] = useState(false)
+  const [preview, setPreview] = useState<NotePreviewRequest | null>(null)
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const touchLink = useRef<HTMLAnchorElement | null>(null)
+  const lastJump = useRef<{ anchor: string; request?: number; revision?: string } | null>(null)
+  const clearPreviewTimer = useCallback(() => { clearTimeout(previewTimer.current); previewTimer.current = undefined }, [])
+  const closePreview = useCallback(() => { clearPreviewTimer(); setPreview(null) }, [clearPreviewTimer])
+  const scheduleClose = useCallback(() => {
+    clearPreviewTimer()
+    previewTimer.current = setTimeout(closePreview, 180)
+  }, [clearPreviewTimer, closePreview])
+
+  useIsomorphicLayoutEffect(() => {
+    if (!rendered) return
+    const next = readFoldRegions(rendered)
+    setRegions(next)
+    return () => { applyFolds(next, new Set()) }
+  }, [rendered, note.content])
+
+  useIsomorphicLayoutEffect(() => { applyFolds(regions, new Set(folded)) }, [regions, folded])
+
+  useIsomorphicLayoutEffect(() => {
+    if (!anchor) { lastJump.current = null; setMissingAnchor(false); return }
+    if (!active || !rendered || (lastJump.current?.anchor === anchor && lastJump.current.request === anchorRequest && lastJump.current.revision === revision)) return
+    const regionsNow = readFoldRegions(rendered)
+    lastJump.current = { anchor, request: anchorRequest, revision }
+    const target = revision && revision !== note.sha256 ? undefined : findNoteDocumentTarget(rendered, anchor)
+    setMissingAnchor(!target)
+    if (!target) return
+    const nextFolded = folded.filter((key) => !regionsNow.some((region) => region.key === key && region.contents.some((child) => child.contains(target))))
+    if (nextFolded.length !== folded.length) { applyFolds(regionsNow, new Set(nextFolded)); setFolded(nextFolded) }
+    const highlighted = [target]
+    const range = parseNoteLineAnchor(anchor)
+    if (range && range.endLine > range.line) {
+      for (const block of rendered.querySelectorAll<HTMLElement>(SOURCE_BLOCK_SELECTOR)) {
+        if (Number(block.dataset['mdStartLine']) <= range.line || Number(block.dataset['mdStartLine']) > range.endLine || Number(block.dataset['mdEndLine']) > range.endLine) continue
+        if (!highlighted.some((element) => element.contains(block) || block.contains(element))) highlighted.push(block)
+      }
+    }
+    rendered.querySelectorAll('[data-note-jump-target]').forEach((el) => el.removeAttribute('data-note-jump-target'))
+    for (const el of highlighted) el.setAttribute('data-note-jump-target', '')
+    target.scrollIntoView?.({ block: 'start' })
+    recordNoteAnchorCaret(target)
+    clearTimeout(highlightTimer.current)
+    highlightTimer.current = setTimeout(() => { for (const el of highlighted) el.removeAttribute('data-note-jump-target') }, 2100)
+  }, [active, anchor, revision, anchorRequest, rendered, note.content, note.sha256, folded, setFolded])
+
+  useEffect(() => () => { clearTimeout(highlightTimer.current) }, [])
+
+  useEffect(() => {
+    if (!active) closePreview()
+    return clearPreviewTimer
+  }, [active, note.path, clearPreviewTimer, closePreview])
+
+  const previewTarget = (link: HTMLAnchorElement): NoteLinkTarget | null => {
+    if (!readNotePreview || !onOpenNoteTarget) return null
+    const target = resolveNoteLink({ vaultId, relPath: note.path }, link.dataset['helmxLinkTarget'] ?? link.getAttribute('href') ?? '')
+    return target && (target.vaultId !== vaultId || target.relPath !== note.path) ? target : null
+  }
+  const hoverLink = (link: HTMLAnchorElement): void => {
+    const target = previewTarget(link)
+    if (!target) return
+    clearPreviewTimer()
+    if (preview?.link === link) return
+    previewTimer.current = setTimeout(() => setPreview({ link, target, mobile: false }), 340)
+  }
+  const clickLink: NonNullable<MarkdownViewProps['onLinkClick']> = (href, event) => {
+    const link = event.currentTarget
+    const touch = touchLink.current === link
+    touchLink.current = null
+    if (touch && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      const target = previewTarget(link)
+      if (target) { event.preventDefault(); setPreview({ link, target, mobile: true }); return }
+    }
+    closePreview()
+    onLinkClick(href, event)
+  }
+  const openPreviewed = (target: NoteLinkTarget): void => onOpenNoteTarget?.(target.vaultId, target.relPath, target.anchor, target.revision)
+  const skipFoldPointer = (event: MouseEvent): void => event.preventDefault()
+
+  return (
+    <>
+      {missingAnchor ? <Callout tone="warn">{t(NOTES_COPY.noAnchor)}</Callout> : null}
+      <div ref={setRendered}
+        onPointerOver={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !link.contains(event.relatedTarget as Node | null)) hoverLink(link) }}
+        onPointerOut={(event) => { const link = anchorElement(event.target); if (link && !link.contains(event.relatedTarget as Node | null)) scheduleClose() }}
+        onPointerDown={(event) => { touchLink.current = event.pointerType === 'touch' ? anchorElement(event.target) : null }}
+        onFocus={(event) => { const link = anchorElement(event.target); if (link && link.matches(':focus-visible')) hoverLink(link) }}
+        onBlur={(event) => { if (anchorElement(event.target)) scheduleClose() }}>
+        {note.content.trim() === '' ? <EmptyState compact title={t(NOTES_COPY.emptyBody)} /> : (
+          <MarkdownView text={note.content} sourcePositions className="notes-markdown-body" onLinkClick={clickLink} resolveImage={resolveImage} />
+        )}
+      </div>
+      {regions.map((region) => {
+        const isFolded = folded.includes(region.key)
+        return createPortal(
+          <span className="notes-document-controls" data-note-block-controls="" contentEditable={false}>
+            {region.contents.length > 0 ? (
+              <IconButton size="xs" icon={isFolded ? 'chevron-right' : 'chevron-down'} label={t(isFolded ? NOTES_COPY.expandSection : NOTES_COPY.collapseSection)}
+                aria-expanded={!isFolded} onMouseDown={skipFoldPointer}
+                onClick={() => setFolded((prev) => prev.includes(region.key) ? prev.filter((key) => key !== region.key) : [...prev, region.key].slice(-200))} />
+            ) : null}
+            {region.heading && onCopySection ? (
+              <IconButton size="xs" icon="link-2" label={t(NOTES_COPY.copySectionLink)} onMouseDown={skipFoldPointer}
+                onClick={() => { if (region.heading) onCopySection(region.heading) }} />
+            ) : null}
+          </span>,
+          region.control, region.key,
+        )
+      })}
+      {preview && readNotePreview ? (
+        <NoteInternalLinkPreview request={preview} read={readNotePreview} onOpen={openPreviewed} onClose={closePreview}
+          onEnter={clearPreviewTimer} onLeave={scheduleClose} portalContainer={portalContainer ?? rootRef.current} />
+      ) : null}
+    </>
+  )
+}

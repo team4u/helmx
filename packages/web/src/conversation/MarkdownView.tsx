@@ -22,7 +22,7 @@ import { useConversationVisibility } from './conversation-visibility-context.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import {
   allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, extractTableMarkdownSource, isFencedCodeBlockClosed, isGithubAlertType,
-  remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs,
+  rehypeMarkdownSourcePositions, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs,
   splitStreamingMarkdownBlocks, type BlockHeadingStats, type GithubAlertType, type MarkdownNodePosition,
 } from './markdown-model.js'
 import { useKeepAliveBlobUrl, useOpenWorkspaceFile } from './preview-blob-hooks.js'
@@ -52,6 +52,14 @@ const MarkdownSourceContext = createContext('')
 /** 所属助手输出已中断：经 Context 传递而非 components 依赖，避免流式→中断切换时重建 `pre` 组件导致子树重挂载。 */
 const InterruptedContext = createContext(false)
 const InsideMarkdownLinkContext = createContext(false)
+
+function markdownSourceLineProps(props: object) {
+  const values = props as Record<string, unknown>
+  return {
+    'data-md-start-line': values['data-md-start-line'] as string | number | undefined,
+    'data-md-end-line': values['data-md-end-line'] as string | number | undefined,
+  }
+}
 
 function buildRemarkPlugins(breaks: boolean, headingOffset?: number, slugSeed = ''): Options['remarkPlugins'] {
   if (headingOffset === undefined && slugSeed === '') return breaks ? wholeDocBreaksPlugins : wholeDocPlugins
@@ -488,6 +496,7 @@ function HelmxTargetLink({ target, rawHref, onLinkClickRef, children }: {
   return (
     <a
       href={hashHref}
+      data-helmx-link-target={rawHref}
       className="attachment-chip helmx-target-link"
       title={title}
       onClick={(event) => {
@@ -521,7 +530,7 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 })
 
 export const MarkdownView = memo(function MarkdownView({
-  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
+  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, sourcePositions, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
   const { openArtifactPreview } = useStoreActions()
   const openFile = useOpenWorkspaceFile()
@@ -546,20 +555,27 @@ export const MarkdownView = memo(function MarkdownView({
     }
 
     return {
-      pre: (props) => <MarkdownCodeBlockPre {...props} conversationId={conversationId} />,
+      pre: (props) => {
+        const code = <MarkdownCodeBlockPre {...props} conversationId={conversationId} />
+        return sourcePositions ? <div {...markdownSourceLineProps(props)}>{code}</div> : code
+      },
       blockquote: ({ children, ...rest }) => {
         const rawAlert = (rest as Record<string, unknown>)['data-alert']
-        if (!isGithubAlertType(rawAlert)) return <blockquote>{children}</blockquote>
+        const positions = markdownSourceLineProps(rest)
+        if (!isGithubAlertType(rawAlert)) return <blockquote {...positions}>{children}</blockquote>
         const meta = GITHUB_ALERT_META[rawAlert]
         const hasBody = Children.toArray(children).some((c) => typeof c !== 'string' || c.trim() !== '')
         return (
-          <div className={`md-alert md-alert--${rawAlert}`} data-alert={rawAlert} role="note">
+          <div className={`md-alert md-alert--${rawAlert}`} data-alert={rawAlert} role="note" {...positions}>
             <div className="md-alert-title"><HelmxIcon name={meta.icon} size={16} /><span>{t(meta.labelKey)}</span></div>
             <div className="md-alert-body">{hasBody ? children : null}</div>
           </div>
         )
       },
-      table: ({ node, children }) => <MarkdownTableWrap node={node} conversationId={conversationId}>{children}</MarkdownTableWrap>,
+      table: ({ node, children, ...rest }) => {
+        const table = <MarkdownTableWrap node={node} conversationId={conversationId}>{children}</MarkdownTableWrap>
+        return sourcePositions ? <div {...markdownSourceLineProps(rest)}>{table}</div> : table
+      },
       a: ({ href, children, id, className: cls, ...rest }) => {
         const extra = rest as Record<string, unknown>
         const desc = resolveInlineLinkDescriptor(href, wsCtx)
@@ -651,7 +667,7 @@ export const MarkdownView = memo(function MarkdownView({
         return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
-  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFile, t, hasResolveImage])
+  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFile, t, hasResolveImage, sourcePositions])
 
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
@@ -673,7 +689,10 @@ export const MarkdownView = memo(function MarkdownView({
         ) : null}
         {bodyText !== '' || frontmatter === null ? (
           <MarkdownSourceContext.Provider value={bodyText}>
-            <Markdown remarkPlugins={breaks === true ? wholeDocBreaksPlugins : wholeDocPlugins} urlTransform={passthroughMarkdownUrl} components={components}>
+            <Markdown
+              remarkPlugins={breaks === true ? wholeDocBreaksPlugins : wholeDocPlugins}
+              rehypePlugins={sourcePositions ? [[rehypeMarkdownSourcePositions, { lineOffset: frontmatter?.bodyLineOffset ?? 0 }]] : undefined}
+              urlTransform={passthroughMarkdownUrl} components={components}>
               {bodyText}
             </Markdown>
           </MarkdownSourceContext.Provider>

@@ -425,7 +425,7 @@ describe('notes-client-multidoc', () => {
             label: 'MultiDoc Ask Final (L3)',
             hint: 'topics/MultiDoc Ask Final.md#L3',
             icon: 'file-text',
-            target: 'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md',
+            target: 'screen:builtin:notes/library?path=topics%2FMultiDoc%20Ask%20Final.md&anchor=L3',
           }],
         },
       })

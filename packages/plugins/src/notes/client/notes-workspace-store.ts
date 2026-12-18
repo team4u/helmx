@@ -46,14 +46,15 @@ import {
   normalizeClientVaultId,
   normalizeFolderParam,
   parseNoteTabKey,
-  parseNotesDeepLinkHref,
-  resolveRelativeNotePath,
+  resolveNoteLink,
+  validateNoteRevision,
   vaultActionParam,
   type CreateFolderResult,
   type DeleteFolderResult,
   type NoteDeleteResult,
   type NoteHistoryEntry,
   type NoteHistoryResult,
+  type NoteLinkTarget,
   type NoteReadResult,
   type NoteRenameResult,
   type NoteRevisionResult,
@@ -168,6 +169,7 @@ export interface NotesWorkspaceState {
   pendingDeleteAssets: PendingDeleteAssetsState
   deleteOrphanAssetsChecked: boolean
   historyState: HistoryState
+  anchorRequest: number
   remoteSearchState: { key: string; hits: NoteSearchHit[] } | null
 }
 
@@ -183,6 +185,8 @@ export interface NotesWorkspaceHostBridge {
   activeVaultId: string
   folder: string
   selectedPath: string
+  anchor?: string
+  revision?: string
   metaRev: number
   sourcesKey: string
   vaults: NotesVaultInfo[]
@@ -362,6 +366,7 @@ export class NotesWorkspaceStore {
       pendingDeleteAssets: EMPTY_DELETE_ASSETS,
       deleteOrphanAssetsChecked: true,
       historyState: INITIAL_HISTORY,
+      anchorRequest: 0,
       remoteSearchState: null,
     }
   }
@@ -421,15 +426,15 @@ export class NotesWorkspaceStore {
     if (next !== this.state.tabState) this.setState({ tabState: next })
   }
 
-  private syncUrlPath(nextPath: string, options?: { push?: boolean }): void {
+  private syncUrlPath(nextPath: string, options?: { push?: boolean; anchor?: string; revision?: string }): void {
     this.lastSyncedPath = nextPath
-    this.host.updateParams({ path: nextPath || undefined }, options)
+    this.host.updateParams({ path: nextPath || undefined, anchor: options?.anchor, revision: options?.revision }, options)
   }
 
-  private applyTabStateAndSyncUrl(next: TabStripState, options?: { push?: boolean }): void {
+  private applyTabStateAndSyncUrl(next: TabStripState, options?: { push?: boolean; anchor?: string; revision?: string }): void {
     this.setState({ tabState: next })
     const nextPath = next.activeKey ? parseNoteTabKey(next.activeKey).relPath : ''
-    if (nextPath !== this.lastSyncedPath) this.syncUrlPath(nextPath, options)
+    if (nextPath !== this.lastSyncedPath || options?.anchor) this.syncUrlPath(nextPath, options)
   }
 
   private hasOpenTabAcrossVaults(tabKey: string): boolean {
@@ -707,7 +712,7 @@ export class NotesWorkspaceStore {
       return
     }
     this.lastSyncedPath = ''
-    this.host.updateParams({ vault: normalized === NOTES_DEFAULT_VAULT_ID ? undefined : normalized, folder: undefined, path: undefined })
+    this.host.updateParams({ vault: normalized === NOTES_DEFAULT_VAULT_ID ? undefined : normalized, folder: undefined, path: undefined, anchor: undefined, revision: undefined })
   }
 
   addVault = async (spec: { nodeId?: string; path: string; label?: string; autoCommit?: boolean }): Promise<NotesVaultInfo> => {
@@ -791,7 +796,7 @@ export class NotesWorkspaceStore {
     }
     this.deactivateActiveTabForList()
     if (!this.host.folder && !this.host.selectedPath) return
-    this.host.updateParams({ folder: undefined, path: undefined })
+    this.host.updateParams({ folder: undefined, path: undefined, anchor: undefined, revision: undefined })
   }
 
   selectFolder = (dirPath: string): void => {
@@ -805,13 +810,13 @@ export class NotesWorkspaceStore {
     }
     this.deactivateActiveTabForList()
     if (norm === this.host.folder && !this.host.selectedPath) return
-    this.host.updateParams({ folder: norm, path: undefined })
+    this.host.updateParams({ folder: norm, path: undefined, anchor: undefined, revision: undefined })
   }
 
   rescueSearchInAllNotes = (): void => {
     this.flushEditingTabIfDirty(this.state.tabState.activeKey, '')
     this.deactivateActiveTabForList()
-    this.host.updateParams({ folder: undefined, path: undefined })
+    this.host.updateParams({ folder: undefined, path: undefined, anchor: undefined, revision: undefined })
   }
 
   refresh = (): void => {
@@ -898,9 +903,9 @@ export class NotesWorkspaceStore {
   }
 
   // --- Editor Autosave, Live Sync, Rename, Complete, Reload ---
-  flushSave = async (tabKey: string, opts?: { forceOverwrite?: boolean; allowDuringRename?: boolean }): Promise<boolean> => {
+  flushSave = async (tabKey: string, opts?: { overwriteSha256?: string; allowDuringRename?: boolean }): Promise<boolean> => {
     this.clearAutoSaveTimer(tabKey)
-    let forceOverwriteNext = opts?.forceOverwrite === true
+    let overwriteSha256 = opts?.overwriteSha256
     const allowDuringRename = opts?.allowDuringRename === true
     while (true) {
       if (!allowDuringRename) {
@@ -916,30 +921,30 @@ export class NotesWorkspaceStore {
       if (inFlight) {
         const ok = await inFlight
         if (!this.mounted || !ok) return false
-        if (!forceOverwriteNext && !isNoteContentDirty(this.state.sessionsByPath[tabKey])) return true
+        if (overwriteSha256 === undefined && !isNoteContentDirty(this.state.sessionsByPath[tabKey])) return true
         continue
       }
       const cur = this.state.sessionsByPath[tabKey]
       if (!cur?.note || !cur.editing) return false
-      if (!isNoteContentDirty(cur) && !(forceOverwriteNext && cur.saveConflict)) return true
-      const useForce = forceOverwriteNext
-      forceOverwriteNext = false
+      if (!isNoteContentDirty(cur) && !(overwriteSha256 !== undefined && cur.saveConflict)) return true
+      const expectedOverwriteSha256 = overwriteSha256
+      overwriteSha256 = undefined
 
       const runPromise = (async (): Promise<boolean> => {
         try {
-          let overwriteAttempt = useForce
+          let overwriteRevision = expectedOverwriteSha256
           while (true) {
             this.clearAutoSaveTimer(tabKey)
             if (!allowDuringRename && (this.renamingRpcKeys.has(tabKey) || this.renameInFlight.has(tabKey))) return true
             const latest = this.state.sessionsByPath[tabKey]
             if (!latest?.note || !latest.editing) return false
-            if (!isNoteContentDirty(latest) && !(overwriteAttempt && latest.saveConflict)) return true
+            if (!isNoteContentDirty(latest) && !(overwriteRevision !== undefined && latest.saveConflict)) return true
 
             const targetNote = latest.note
             const snapshotContent = latest.draftContent
             const startReloadSeq = latest.reloadSeq
-            const expectedSha256 = overwriteAttempt ? latest.conflictRemoteSha256 : targetNote.sha256
-            overwriteAttempt = false
+            const expectedSha256 = overwriteRevision ?? targetNote.sha256
+            overwriteRevision = undefined
 
             this.patchSession(tabKey, (s) => ({ ...s, saving: true, saveConflict: false, conflictRemoteSha256: undefined, saveError: undefined }))
             this.selfSavesInFlight += 1
@@ -963,7 +968,7 @@ export class NotesWorkspaceStore {
                 title: nextTitle, sha256: res.sha256, modifiedAt: res.modifiedAt, size: res.size,
               }
               this.patchSession(tabKey, (s) => ({
-                ...s, note: updatedNote,
+                ...s, note: updatedNote, previousDiskContent: undefined,
                 draftContent: s.editing && s.draftContent !== snapshotContent ? s.draftContent : savedContent,
                 saving: false, saveConflict: false, conflictRemoteSha256: undefined, saveError: undefined, lastSavedAt: Date.now(),
               }))
@@ -1020,7 +1025,7 @@ export class NotesWorkspaceStore {
       }
       this.pendingRemoteNote.delete(tabKey)
       synced = true
-      return { ...s, note: res, ...cleanSessionFields(res, true, s.initialEditFocus), reloadSeq: s.reloadSeq + 1 }
+      return { ...s, note: res, ...cleanSessionFields(res, true, s.initialEditFocus), reloadSeq: s.reloadSeq + 1, previousDiskContent: s.note?.content }
     })
     if (synced) {
       const { relPath } = parseNoteTabKey(tabKey)
@@ -1070,7 +1075,8 @@ export class NotesWorkspaceStore {
         if (s.editing && !opts.forceResetDraft) return s
         if (enterInitialEdit) return { ...s, note: res, ...cleanSessionFields(res, true, 'title') }
         if (opts.forceResetDraft) return { ...s, note: res, ...cleanSessionFields(res, s.editing, s.initialEditFocus), reloadSeq: s.reloadSeq + 1 }
-        return { ...s, note: res, loading: false, error: undefined }
+        const externalContent = opts.silent && s.note?.sha256 !== res.sha256 && s.note?.content !== res.content ? s.note?.content : undefined
+        return { ...s, note: res, loading: false, error: undefined, ...(externalContent !== undefined ? { previousDiskContent: externalContent } : {}) }
       })
       if (enterInitialEdit) this.host.pinHostTab?.()
       this.updateTabState((prev) =>
@@ -1464,8 +1470,21 @@ export class NotesWorkspaceStore {
     if (hasPendingTitleRename(this.state.sessionsByPath[tabKey])) await this.commitTitleRename(tabKey, { keepEditing: true, nextFocus: null })
   }
 
-  overwriteSave = async (tabKey: string): Promise<void> => {
-    if (!(await this.flushSave(tabKey, { forceOverwrite: true }))) return
+  overwriteSave = async (tabKey: string, comparedSha256?: string): Promise<void> => {
+    const session = this.state.sessionsByPath[tabKey]
+    if (!session?.note || !session.editing || !session.saveConflict) return
+    let expected = comparedSha256 ?? session.conflictRemoteSha256
+    if (expected === undefined) {
+      try {
+        const disk = await this.readNotePreview({ vaultId: session.vaultId, relPath: session.path })
+        if (this.state.sessionsByPath[tabKey] !== session) return
+        expected = disk.sha256
+      } catch (err) {
+        this.host.ctx.notify(notesActionFailed(err, this.host.locale), 'error')
+        return
+      }
+    }
+    if (expected === undefined || !(await this.flushSave(tabKey, { overwriteSha256: expected }))) return
     if (hasPendingTitleRename(this.state.sessionsByPath[tabKey])) await this.commitTitleRename(tabKey, { keepEditing: true, nextFocus: null })
   }
 
@@ -1496,7 +1515,7 @@ export class NotesWorkspaceStore {
   cancelPendingReload = (): void => this.setState({ pendingReloadTabKey: null })
 
   // --- Tab Lifecycle, Close Guard & Note Deletion ---
-  private openNoteInternal(notePath: string, mode: 'preview' | 'pinned', options?: { push?: boolean }): void {
+  private openNoteInternal(notePath: string, mode: 'preview' | 'pinned', options?: { push?: boolean; anchor?: string; revision?: string }): void {
     if (!notePath) return
     const targetVaultId = this.host.activeVaultId
     const tabKey = makeNoteTabKey(targetVaultId, notePath)
@@ -1504,12 +1523,17 @@ export class NotesWorkspaceStore {
     this.flushEditingTabIfDirty(prev.activeKey, tabKey)
     this.expandDirAndAncestors(getParentFolder(notePath))
     if (this.hostDocumentTabs) {
-      if (tabKey === prev.activeKey) { if (mode === 'pinned') this.host.pinHostTab?.(); return }
-      this.openHostDocument(buildClientNoteDeepLinkTarget(notePath, targetVaultId), { tabMode: mode, history: 'push' })
+      if (tabKey === prev.activeKey) {
+        if (mode === 'pinned') this.host.pinHostTab?.()
+        if (options?.anchor) this.jumpInActiveNote(options.anchor, options.revision)
+        return
+      }
+      this.openHostDocument(buildClientNoteDeepLinkTarget(notePath, targetVaultId, options?.anchor, options?.revision), { tabMode: mode, history: 'push' })
       return
     }
     const next = openTab(prev, { key: tabKey, label: this.resolveNoteLabel(tabKey), icon: 'file-text', title: notePath }, { mode })
-    this.applyTabStateAndSyncUrl(next, (options?.push ?? !prev.activeKey) ? { push: true } : undefined)
+    this.applyTabStateAndSyncUrl(next, { push: options?.push ?? !prev.activeKey, anchor: options?.anchor, revision: options?.revision })
+    if (tabKey === prev.activeKey && options?.anchor) this.setState({ anchorRequest: this.state.anchorRequest + 1 })
     const existing = this.state.sessionsByPath[tabKey]
     if (!existing || (existing.note === undefined && !existing.loading)) void this.fetchNote(tabKey)
   }
@@ -1531,27 +1555,36 @@ export class NotesWorkspaceStore {
   pinTabByKey = (key: string): void => this.updateTabState((prev) => pinTab(prev, key))
   reorderTabByKey = (fromKey: string, toIndex: number): void => this.updateTabState((prev) => reorderTab(prev, fromKey, toIndex))
 
-  openNoteTarget = (targetVaultId: string, targetPath: string): void => {
+  private jumpInActiveNote(anchor: string, revision?: string): void {
+    this.host.updateParams({ anchor, revision }, { push: anchor !== this.host.anchor || revision !== this.host.revision })
+    this.setState({ anchorRequest: this.state.anchorRequest + 1 })
+  }
+
+  openNoteTarget = (targetVaultId: string, targetPath: string, anchor?: string, revision?: string): void => {
+    if (targetVaultId === this.host.activeVaultId) { this.openNoteInternal(targetPath, 'pinned', { push: true, anchor, revision }); return }
+    const nextTabKey = makeNoteTabKey(targetVaultId, targetPath)
+    this.flushEditingTabIfDirty(this.state.tabState.activeKey, nextTabKey)
     if (this.hostDocumentTabs) {
-      const nextTabKey = makeNoteTabKey(targetVaultId, targetPath)
-      this.flushEditingTabIfDirty(this.state.tabState.activeKey, nextTabKey)
-      if (nextTabKey === this.state.tabState.activeKey) { this.host.pinHostTab?.(); return }
-      this.openHostDocument(buildClientNoteDeepLinkTarget(targetPath, targetVaultId), { tabMode: 'pinned', history: 'push' })
+      this.openHostDocument(buildClientNoteDeepLinkTarget(targetPath, targetVaultId, anchor, revision), { tabMode: 'pinned', history: 'push' })
       return
     }
-    if (targetVaultId === this.host.activeVaultId) { this.openNoteInternal(targetPath, 'pinned', { push: true }); return }
-    this.flushEditingTabIfDirty(this.state.tabState.activeKey)
-    this.host.updateParams({ vault: targetVaultId === NOTES_DEFAULT_VAULT_ID ? undefined : targetVaultId, folder: undefined, path: targetPath }, { push: true })
+    this.host.updateParams({ vault: targetVaultId === NOTES_DEFAULT_VAULT_ID ? undefined : targetVaultId, folder: undefined, path: targetPath, anchor, revision }, { push: true })
+  }
+
+  readNotePreview = async (target: NoteLinkTarget): Promise<NoteReadResult> => {
+    return await this.host.ctx.callAction('read', { ...vaultActionParam(target.vaultId), path: target.relPath }) as NoteReadResult
   }
 
   handleMarkdownLinkClick = (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>): void => {
     const convMatch = /^conversation:([1-9]\d*)$/.exec(href.trim())
     if (convMatch) { event.preventDefault(); this.host.ctx.openSplitScreen(`conversation:${convMatch[1]}`); return }
     const cur = parseNoteTabKey(tabKey)
-    const deepLink = parseNotesDeepLinkHref(href)
-    if (deepLink) { event.preventDefault(); if (deepLink.vaultId !== cur.vaultId || deepLink.relPath !== cur.relPath) this.openNoteTarget(deepLink.vaultId, deepLink.relPath); return }
-    const resolvedNote = resolveRelativeNotePath(cur.relPath, href)
-    if (resolvedNote) { event.preventDefault(); if (resolvedNote !== cur.relPath) this.openNoteTarget(cur.vaultId, resolvedNote); return }
+    const noteLink = resolveNoteLink(cur, href)
+    if (noteLink && !(href.startsWith('#') && (event.currentTarget.hasAttribute('data-footnote-ref') || event.currentTarget.hasAttribute('data-footnote-backref')))) {
+      event.preventDefault()
+      this.openNoteTarget(noteLink.vaultId, noteLink.relPath, noteLink.anchor, noteLink.revision)
+      return
+    }
     const resolvedAsset = resolveRelativeAssetPath(cur.relPath, href, { allowAnyVaultFolder: cur.vaultId !== NOTES_DEFAULT_VAULT_ID })
     if (resolvedAsset) { event.preventDefault(); void this.downloadAsset(resolvedAsset, undefined, cur.vaultId) }
   }
@@ -2038,7 +2071,7 @@ export class NotesWorkspaceStore {
     this.host.ctx.notify(resolveLocalizedText(ok ? NOTES_COPY.pathCopied : NOTES_COPY.copyPathFailed, this.host.locale), ok ? 'info' : 'error')
   }
 
-  private buildNoteContextRef(vaultId: string, relPath: string, title: string | undefined, suffix?: string): ContextReference {
+  private buildNoteContextRef(vaultId: string, relPath: string, title: string | undefined, suffix?: string, revision?: string): ContextReference {
     const label = (title ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 256) || getNoteBasenameTitle(relPath)
     const vaultLabel = this.host.vaults.find((v) => v.id === vaultId)?.label ?? vaultId
     const baseRefId = formatClientNoteRefId(vaultId, relPath)
@@ -2049,7 +2082,7 @@ export class NotesWorkspaceStore {
       label: suffix ? `${label} (${suffix.slice(1)})` : label,
       hint: suffix ? `${baseHint}${suffix}` : baseHint,
       icon: 'file-text',
-      target: buildClientNoteDeepLinkTarget(relPath, vaultId),
+      target: buildClientNoteDeepLinkTarget(relPath, vaultId, suffix?.slice(1), validateNoteRevision(revision)),
     }
   }
 
@@ -2076,7 +2109,7 @@ export class NotesWorkspaceStore {
       const suffix = located.startLine === located.endLine ? `#L${located.startLine}` : `#L${located.startLine}-L${located.endLine}`
       this.host.ctx.openAgentStandby(NOTES_CLIENT_PROFILE_ID, {
         split: true,
-        references: [this.buildNoteContextRef(vaultId, relPath, note.title, suffix)],
+        references: [this.buildNoteContextRef(vaultId, relPath, note.title, suffix, note.sha256)],
       })
       return
     }

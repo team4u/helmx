@@ -3,18 +3,18 @@
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react'
-import { HelmxIcon, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
+import { HelmxIcon, usePersistedState, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
-  NOTES_DEFAULT_VAULT_ID, formatModifiedTimestamp, formatNoteShortTimestamp, getParentFolder,
+  NOTES_DEFAULT_VAULT_ID, type NoteLinkTarget, formatModifiedTimestamp, formatNoteShortTimestamp, getParentFolder,
   splitFolderSegments, type NoteReadResult,
 } from './models.ts'
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { NOTES_COPY } from './copy.ts'
-import { computeEditorFocusTarget, restoreNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
+import { captureNoteViewportSnapshot, computeEditorFocusTarget, parseStoredNoteViewport, recordNoteReadingCaret, resolveNoteEditorSelection, restoreNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -23,6 +23,9 @@ export interface NoteReaderPaneProps {
   vaultId?: string
   vaultLabels?: Readonly<Record<string, string>>
   notePath: string
+  anchor?: string
+  revision?: string
+  anchorRequest?: number
   sessionKey?: string
   mountId?: string
   activeNote: NoteReadResult | undefined
@@ -38,6 +41,9 @@ export interface NoteReaderPaneProps {
   saving: boolean
   completing?: boolean
   saveConflict: boolean
+  previousDiskContent?: string
+  showExternalChanges?: boolean
+  onCloseExternalChanges?: () => void
   saveError: string | undefined
   reloadSeq?: number
   initialFocus?: 'title' | 'body' | null
@@ -47,14 +53,16 @@ export interface NoteReaderPaneProps {
   consumePendingViewportSnapshot?: () => NoteViewportSnapshot | null
   onSelectFolder: (dirPath: string) => void
   onAskSelection?: (selectionText: string) => void
-  onOpenNoteTarget?: (vaultId: string, relPath: string) => void
+  onOpenNoteTarget?: (vaultId: string, relPath: string, anchor?: string, revision?: string) => void
+  readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
+  onCopySection?: (anchor: string) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onTitleDraftChange?: (nextTitle: string) => void
   onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
   onDraftChange: (value: string) => void
   onComposingChange?: (composing: boolean) => void
   onSaveEdit: () => void
-  onOverwriteSave?: () => void
+  onOverwriteSave?: (comparedSha256?: string) => void
   onCompleteEdit?: () => void
   onRetryRead: () => void
   onCloseTab?: () => void
@@ -71,11 +79,39 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
   const {
     locale, vaultId = NOTES_DEFAULT_VAULT_ID, notePath, sessionKey, activeNote, editing,
     initialFocus = null, onReaderBodyRef, consumePendingViewportSnapshot, onSelectFolder,
-    noteLoading, noteError, onSaveEdit, ...restBodyProps
+    noteLoading, noteError, onSaveEdit, anchor, isActiveTab = true, ...restBodyProps
   } = props
   const t = usePluginTranslator()
   const readerBodyRef = useRef<HTMLDivElement | null>(null)
   const paperRef = useRef<HTMLDivElement | null>(null)
+  const [readingPosition, setReadingPosition] = usePersistedState<NoteViewportSnapshot | null>('reading-position', null, {
+    tier: 'local', scopeKey: `note:${vaultId}:${notePath}`, parse: parseStoredNoteViewport,
+  })
+  const readingPositionRef = useRef(readingPosition)
+  readingPositionRef.current = readingPosition
+  useEffect(() => {
+    const scroller = readerBodyRef.current
+    if (editing || !isActiveTab || !scroller || activeNote === undefined) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let changed = false
+    const persist = (): void => {
+      if (!changed) return
+      changed = false
+      const position = captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true })
+      if (position) setReadingPosition(position)
+    }
+    const handleScroll = (): void => {
+      changed = true
+      clearTimeout(timer)
+      timer = setTimeout(persist, 200)
+    }
+    scroller.addEventListener('scroll', handleScroll, { passive: true })
+    return () => {
+      scroller.removeEventListener('scroll', handleScroll)
+      clearTimeout(timer)
+      if (scroller.isConnected && scroller.clientHeight > 0) persist()
+    }
+  }, [editing, isActiveTab, activeNote?.path, setReadingPosition])
   const onReaderBodyRefRef = useRef(onReaderBodyRef)
   onReaderBodyRefRef.current = onReaderBodyRef
   const consumeSnapshotRef = useRef(consumePendingViewportSnapshot)
@@ -98,6 +134,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
   const prevEditingRef = useRef(editing)
   const prevTabIdentityRef = useRef(sessionKey ?? notePath)
   const restoredInitialReadRef = useRef(false)
+  const lastEditSnapshot = useRef<NoteViewportSnapshot | null>(null)
 
   const restoreReadViewport = useCallback(
     (exitSnapshot: NoteViewportSnapshot): void => {
@@ -142,6 +179,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
       prevTabIdentityRef.current = tabIdentity
       prevEditingRef.current = editing
       restoredInitialReadRef.current = false
+      lastEditSnapshot.current = null
       activeEnterSnapshotRef.current = null
       bodyReadyHandledForCycleRef.current = false
       cancelPendingReadRestoreRaf()
@@ -150,10 +188,11 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     }
     const wasEditing = prevEditingRef.current
     if (wasEditing === editing) {
-      if (!editing && !restoredInitialReadRef.current && activeNote !== undefined) {
+      if (!editing && isActiveTab && !restoredInitialReadRef.current && activeNote !== undefined) {
         restoredInitialReadRef.current = true
         const initialSnap = consumeSnapshotRef.current?.() ?? null
         if (initialSnap !== null && initialSnap.sourceMode === 'edit') restoreReadViewport(initialSnap)
+        else if (!anchor && readingPositionRef.current) restoreReadViewport(readingPositionRef.current)
       }
       return
     }
@@ -177,8 +216,8 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
     bodyReadyHandledForCycleRef.current = false
     releaseHeightLock()
     const exitSnapshot = consumeSnapshotRef.current?.() ?? null
-    if (exitSnapshot !== null) restoreReadViewport(exitSnapshot)
-  }, [activeNote, editing, initialFocus, notePath, sessionKey, cancelPendingReadRestoreRaf, releaseHeightLock, restoreReadViewport])
+    if (exitSnapshot !== null) { lastEditSnapshot.current = exitSnapshot; restoreReadViewport(exitSnapshot) }
+  }, [activeNote, anchor, editing, initialFocus, isActiveTab, notePath, sessionKey, cancelPendingReadRestoreRaf, releaseHeightLock, restoreReadViewport])
 
   useEffect(() => () => { cancelPendingReadRestoreRaf(); releaseHeightLock() }, [cancelPendingReadRestoreRaf, releaseHeightLock])
 
@@ -189,6 +228,14 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
       releaseHeightLock()
       if (snapshot === null) { editor.focus('start'); return }
       const restored = restoreNoteViewportSnapshot(readerBodyRef.current, 'edit', snapshot)
+      const scroller = readerBodyRef.current
+      const previous = lastEditSnapshot.current
+      // Reuse an earlier caret only when the reader is still in the same place.
+      const selection = snapshot.selection ?? (previous && Math.abs(previous.scrollTop - snapshot.scrollTop) < 24 ? previous.selection : undefined)
+      if (selection && scroller) {
+        const range = resolveNoteEditorSelection(scroller, selection)
+        if (range && (editor as MarkdownEditorHandle & { selectDomRange?: (value: Range) => boolean }).selectDomRange?.(range)) return
+      }
       const focusTarget = computeEditorFocusTarget(restored, snapshot)
       if (focusTarget !== null && editor.focusAtPoint(focusTarget.point, { avoidCodeBlockPreview: focusTarget.avoidCodeBlockPreview })) {
         return
@@ -205,33 +252,14 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
 
   return (
     <div className="notes-reader-surface flex-col flex-1">
-      <div ref={assignReaderBodyRef} className="notes-reader-body flex-1">
+      <div ref={assignReaderBodyRef} className="notes-reader-body flex-1"
+        onPointerUp={(event) => { if (!editing) recordNoteReadingCaret(event.currentTarget, event.nativeEvent) }}>
         <div ref={paperRef} className="notes-reader-paper flex-col w-full min-w-0">
           {!editing ? (
             <header className="notes-doc-header flex-col gap-2 min-w-0">
               <h1 className="notes-doc-title w-full min-w-0 break-word" title={activeNote?.title ?? notePath}>
                 {activeNote?.title ?? notePath}
               </h1>
-              {parentSegments.length > 0 || shortModifiedTs !== '' ? (
-                <div className="notes-reader-meta flex-row flex-wrap min-w-0 text-muted">
-                  {parentSegments.length > 0 ? (
-                    <nav className="notes-reader-folder-crumb min-w-0" aria-label={t(NOTES_COPY.noteParentFolderLabel)}>
-                      <HelmxIcon name="folder" size={12} />
-                      {parentSegments.map((seg, idx) => (
-                        <span key={seg.path} className="notes-reader-folder-seg">
-                          {idx > 0 ? <span className="notes-breadcrumb-sep" aria-hidden="true">/</span> : null}
-                          <button type="button" className="notes-breadcrumb-btn" onClick={() => onSelectFolder(seg.path)}>
-                            {seg.label}
-                          </button>
-                        </span>
-                      ))}
-                    </nav>
-                  ) : null}
-                  {shortModifiedTs !== '' ? (
-                    <span className="notes-reader-time nowrap shrink-0 tabular-nums" title={timeTitle || undefined}>{shortModifiedTs}</span>
-                  ) : null}
-                </div>
-              ) : null}
             </header>
           ) : null}
 
@@ -245,10 +273,32 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
             loading={noteLoading}
             error={noteError}
             editing={editing}
+            isActiveTab={isActiveTab}
+            anchor={anchor}
             initialFocus={initialFocus}
             onSave={onSaveEdit}
             onBodyEditorReady={handleBodyEditorReady}
           />
+          {!editing && (parentSegments.length > 0 || shortModifiedTs !== '') ? (
+            <div className="notes-reader-meta flex-row flex-wrap min-w-0 text-muted">
+              {parentSegments.length > 0 ? (
+                <nav className="notes-reader-folder-crumb min-w-0" aria-label={t(NOTES_COPY.noteParentFolderLabel)}>
+                  <HelmxIcon name="folder" size={12} />
+                  {parentSegments.map((seg, idx) => (
+                    <span key={seg.path} className="notes-reader-folder-seg">
+                      {idx > 0 ? <span className="notes-breadcrumb-sep" aria-hidden="true">/</span> : null}
+                      <button type="button" className="notes-breadcrumb-btn" onClick={() => onSelectFolder(seg.path)}>
+                        {seg.label}
+                      </button>
+                    </span>
+                  ))}
+                </nav>
+              ) : null}
+              {shortModifiedTs !== '' ? (
+                <span className="notes-reader-time nowrap shrink-0 tabular-nums" title={timeTitle || undefined}>{shortModifiedTs}</span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

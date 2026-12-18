@@ -62,7 +62,7 @@ describe('notes-outline-jump', () => {
 
   test('matches rendered prose headings without DOM ids (inline formatting, entities, images) and ignores raw-record decoys & popover self-items', async () => {
     const headings = mods.extractMarkdownHeadings('# Document Title\n## ***Architecture Overview***\n### ``cache `key` `` Strategy\n#### Alpha &amp; Beta\n## ![icon](badge.png) Visual Section')
-    assert.deepEqual(headings.map((h) => h.text), ['Architecture Overview', 'cache `key` Strategy', 'Alpha &amp; Beta', 'icon Visual Section'])
+    assert.deepEqual(headings.map((h) => h.text), ['Document Title', 'Architecture Overview', 'cache `key` Strategy', 'Alpha & Beta', 'icon Visual Section'])
 
     const readerBody = Object.assign(document.createElement('div'), { className: 'notes-reader-body' })
     const proseHost = Object.assign(document.createElement('div'), { className: 'notes-reader-prose-host' })
@@ -72,6 +72,7 @@ describe('notes-outline-jump', () => {
     rawRecord.appendChild(spy(Object.assign(document.createElement('h2'), { textContent: 'Architecture Overview' })))
     const domImgH2 = document.createElement('h2'); domImgH2.append(Object.assign(document.createElement('img'), { alt: 'icon' }), document.createTextNode(' Visual Section'))
     const expected = [
+      Object.assign(document.createElement('h1'), { textContent: 'Document Title' }),
       Object.assign(document.createElement('h2'), { innerHTML: '<strong><em>Architecture Overview</em></strong>' }),
       Object.assign(document.createElement('h3'), { innerHTML: '<code>cache `key`</code> Strategy' }),
       Object.assign(document.createElement('h4'), { textContent: 'Alpha & Beta' }), domImgH2,
@@ -81,7 +82,7 @@ describe('notes-outline-jump', () => {
       await withMountedRoot(e(mods.NoteOutlinePopover, { headings, locale: 'zh-CN', containerRef: { current: readerBody }, portalContainer: document.body }), async ({ host }) => {
         for (let i = 0; i < expected.length; i += 1) {
           await actClick(getTrigger(host))
-          const opts = getOptions(); assert.equal(opts.length, 4)
+          const opts = getOptions(); assert.equal(opts.length, expected.length)
           await actClick(opts[i]); assert.ok(scrolled.length === i + 1 && scrolled[i] === expected[i])
         }
       })
@@ -106,7 +107,7 @@ describe('notes-outline-jump', () => {
 
   test('disambiguates duplicate heading texts across identical and mixed levels', async () => {
     const headings = mods.extractMarkdownHeadings('## Summary\n## Summary\n### Summary\n## Summary')
-    assert.deepEqual(headings.map((h) => [h.id, h.level]), [['summary', 2], ['summary-2', 2], ['summary-3', 3], ['summary-4', 2]])
+    assert.deepEqual(headings.map((h) => [h.id, h.level]), [['summary', 2], ['summary-1', 2], ['summary-2', 3], ['summary-3', 2]])
     const container = document.createElement('div'); const prose = Object.assign(document.createElement('div'), { className: 'notes-reader-prose-host' })
     const hits: HTMLElement[] = []
     const els = (['h2', 'h2', 'h3', 'h2'] as const).map((tag) => {

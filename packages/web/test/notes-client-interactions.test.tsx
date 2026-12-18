@@ -240,6 +240,35 @@ describe('notes-client-interactions', () => {
     })
   })
 
+  test('conflict comparison keeps the draft and uses the reviewed disk revision when overwriting', async () => {
+    const path = 'topics/overview.md'
+    let diskRevision = 'sha-remote-1'
+    const mem = createNotesMemoryActions({
+      beforeSave: (input, notes) => {
+        if (input['expectedSha256'] === diskRevision) return
+        const content = 'Updated by another writer.'
+        notes[path] = { ...notes[path]!, content, sha256: diskRevision, ...noteLineMeta(content) }
+        throw Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
+      },
+    })
+    await withNotesMounted({ locale: 'en', autoSaveDelayMs: 60_000, onAction: mem.onAction }, { path }, async ({ stageHost, harness }) => {
+      const pm = await enterEdit(stageHost)
+      await setWysiwygBody(stageHost, 'My draft stays here.')
+      await actKey(pm, 's', { ctrlKey: true })
+      await waitForCondition(() => buttonByText(stageHost, 'Compare changes') !== null)
+      await actClick(buttonByText(stageHost, 'Compare changes'))
+      await waitForCondition(() => document.body.querySelector('[role="dialog"]')?.textContent?.includes('Updated by another writer.') === true)
+      const dialog = document.body.querySelector('[role="dialog"]')!
+      diskRevision = 'sha-remote-2'
+      await actClick(buttonByText(dialog, 'Overwrite with my changes'))
+      await waitForCondition(() => harness.logs.actions.filter((entry) => entry.actionId === 'save').length === 2)
+      const attempted = harness.logs.actions.filter((entry) => entry.actionId === 'save').at(-1)
+      assert.equal(attempted?.input['expectedSha256'], 'sha-remote-1')
+      assert.ok(getWysiwygBody(stageHost).includes('My draft stays here.'))
+      assert.equal(mem.noteStore[path]?.sha256, 'sha-remote-2')
+    })
+  })
+
   test('Client Attachments: reading resolveImage + strict assets/ boundary + non-.md download interception + Attachments strip + WYSIWYG toolbar/paste/drop upload + error handling + unmount revoke', async () => {
     const clickedDownloads: Array<{ href: string; download: string }> = []
     const origAnchorClick = window.HTMLAnchorElement.prototype.click

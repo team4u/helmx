@@ -3,6 +3,7 @@
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useState, type ReactNode } from 'react'
+import { noteLineAnchor } from './models.ts'
 import { Badge, HelmxIcon, resolveLocalizedText } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 
@@ -11,6 +12,10 @@ export interface NoteBacklinkItem {
   path: string
   title: string
   excerpt?: string
+  heading?: string
+  line?: number
+  endLine?: number
+  revision?: string
 }
 
 export interface NoteBacklinksSectionProps {
@@ -19,7 +24,7 @@ export interface NoteBacklinksSectionProps {
   vaultLabels?: Readonly<Record<string, string>>
   currentVaultId?: string
   defaultOpen?: boolean
-  onOpenNote: (vault: string, path: string) => void
+  onOpenNote: (vault: string, path: string, anchor?: string, revision?: string) => void
   className?: string
 }
 
@@ -42,16 +47,16 @@ export function NoteBacklinksSection({
       </button>
       {expanded ? (
         <div className="notes-backlinks-list" role="list">
-          {backlinks.map((item) => {
+          {backlinks.map((item, index) => {
             const isCrossVault = currentVaultId !== undefined ? item.vault !== currentVaultId : item.vault !== 'default'
             return (
-              <div key={`${item.vault}:${item.path}`} role="listitem" className="notes-backlink-item">
-                <button type="button" className="notes-backlink-row flex-col w-full" onClick={() => onOpenNote(item.vault, item.path)}>
+              <div key={`${item.vault}:${item.path}:${item.line ?? 0}:${index}`} role="listitem" className="notes-backlink-item">
+                <button type="button" className="notes-backlink-row flex-col w-full" onClick={() => onOpenNote(item.vault, item.path, noteLineAnchor(item.line, item.endLine), item.revision)}>
                   <span className="notes-backlink-row-head flex-row min-w-0">
                     <span className="notes-backlink-title truncate">{item.title || item.path}</span>
                     {isCrossVault ? <Badge tone="neutral">{vaultLabels?.[item.vault] ?? item.vault}</Badge> : null}
                   </span>
-                  <span className="notes-backlink-path mono truncate text-muted">{item.path}</span>
+                  <span className="notes-backlink-path mono truncate text-muted">{item.heading ? `${item.path} · ${item.heading}` : item.path}</span>
                   {item.excerpt !== undefined && item.excerpt.trim() !== '' ? (
                     <span className="notes-backlink-excerpt line-clamp-2">{item.excerpt}</span>
                   ) : null}
