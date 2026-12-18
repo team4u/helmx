@@ -1,4 +1,4 @@
-import { normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
+import { CONVERSATION_ENTRY_QUERY_KEY, normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
 import {
   isOpeningCenterDrawer, isSameRightStageFrame, isSkillsScopeChanged, isValidRightTabToken,
   normalizeRightStageFrame, normalizeWorkbenchTab, shouldPushRightStageFrameHistory,
@@ -103,6 +103,27 @@ const applyScreenParams = (
   params: Record<string, string> | undefined,
 ): ResolvedTarget => (params ? { ...t, params } : t)
 
+type ConversationAnchored = { kind: 'conversation'; conversationId: number; entryId?: number }
+
+/**
+ * Conversation entry anchor (`?entry=<id>`): it belongs to the live location hash so a deep link is shareable and
+ * survives refresh, but never to tab identity tokens (`formatResolvedTargetToken`), so re-activating a tab never
+ * replays a consumed highlight. Exactly one well-formed positive integer is honoured; a malformed or duplicated
+ * anchor is dropped and the hash is corrected on the next sync.
+ */
+const parseConversationEntryParam = (params: URLSearchParams): number | undefined => {
+  const raw = params.getAll(CONVERSATION_ENTRY_QUERY_KEY)
+  return raw.length === 1 ? (parsePositiveInt(raw[0]!) ?? undefined) : undefined
+}
+
+const formatConversationEntryParam = (t: { kind: string; entryId?: number }): Array<[string, string]> =>
+  t.entryId !== undefined && Number.isSafeInteger(t.entryId) && t.entryId > 0 ? [[CONVERSATION_ENTRY_QUERY_KEY, String(t.entryId)]] : []
+
+const withConversationEntry = (t: ConversationAnchored, entryId: number | undefined): ConversationAnchored =>
+  entryId === undefined ? { kind: 'conversation', conversationId: t.conversationId } : { kind: 'conversation', conversationId: t.conversationId, entryId }
+
+const conversationEntryAnchor = (t: ResolvedTarget | null): number | undefined => (t?.kind === 'conversation' ? t.entryId : undefined)
+
 function parseTargetToken(raw: string, screenPrefix: string): ResolvedTarget | null {
   const q = raw.indexOf('?')
   const target = parseTargetValue(q === -1 ? raw : raw.slice(0, q))
@@ -114,6 +135,7 @@ function parseTargetToken(raw: string, screenPrefix: string): ResolvedTarget | n
   return target
 }
 
+/** Tab identity token (WorkspaceScene): never carries the conversation entry anchor. */
 export function formatResolvedTargetToken(target: ResolvedTarget): string {
   const base = formatTargetValue(target)
   const q = [...formatTargetEnvParams(target), ...formatScreenParams(target, PRIMARY_SCREEN_PARAM_PREFIX)]
@@ -124,7 +146,10 @@ export const parseResolvedTargetToken = (raw: string): ResolvedTarget | null =>
   raw ? parseTargetToken(raw, PRIMARY_SCREEN_PARAM_PREFIX) : null
 
 export function formatRightFrameToken(frame: RightStageFrame, opts?: { includeScreenParams?: boolean }): string {
-  if (frame.kind === 'conversation') return `c/${frame.conversationId}`
+  if (frame.kind === 'conversation') {
+    const entry = formatConversationEntryParam(frame)
+    return entry.length === 0 ? `c/${frame.conversationId}` : `c/${frame.conversationId}?${new URLSearchParams(entry).toString()}`
+  }
   if (frame.kind === 'workbench') {
     const tab = normalizeWorkbenchTab(frame.tab)
     const base = frame.conversationId !== undefined ? `wb@${frame.conversationId}/${tab}` : `wb/${tab}`
@@ -147,8 +172,11 @@ export function formatRightFrameToken(frame: RightStageFrame, opts?: { includeSc
 
 export function parseRightFrameToken(raw: string): RightStageFrame | null {
   if (raw.startsWith('c/')) {
-    const id = parsePositiveInt(raw.slice(2))
-    return id !== null ? { kind: 'conversation', conversationId: id } : null
+    const q = raw.indexOf('?')
+    const id = parsePositiveInt(q === -1 ? raw.slice(2) : raw.slice(2, q))
+    if (id === null) return null
+    const entryId = q === -1 ? undefined : parseConversationEntryParam(new URLSearchParams(raw.slice(q + 1)))
+    return withConversationEntry({ kind: 'conversation', conversationId: id }, entryId)
   }
   if (raw.startsWith('wb@') || raw.startsWith('wb/')) {
     const q = raw.indexOf('?')
@@ -221,6 +249,7 @@ export function parseLocationHash(rawHash: string): WorkspaceLocationState {
   if (primary.kind === 'agent') primary = applyTargetEnv(primary, extractEnv(params, true))
   else if (primary.kind === 'skills') primary = applyTargetEnv(primary, extractEnv(params, false))
   else if (primary.kind === 'screen' || primary.kind === 'overview') primary = applyScreenParams(primary, extractScreenParams(params, PRIMARY_SCREEN_PARAM_PREFIX))
+  else if (primary.kind === 'conversation') primary = withConversationEntry(primary, parseConversationEntryParam(params))
 
   const ssp = extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX)
   let rightFrame: RightStageFrame | null = null
@@ -241,6 +270,7 @@ const normalizeModal = (m: ActiveModal): PersistedModal | null =>
 export function formatLocationHash(state: WorkspaceLocationState): string {
   const query: Array<[string, string]> = [
     ...formatTargetEnvParams(state.primaryTarget),
+    ...formatConversationEntryParam(state.primaryTarget),
     ...formatScreenParams(state.primaryTarget, PRIMARY_SCREEN_PARAM_PREFIX),
   ]
   if (state.rightFrame) {
@@ -272,6 +302,8 @@ function isSamePersistedModal(a: PersistedModal, b: PersistedModal): boolean {
 
 export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocationState): boolean {
   if (!isSameResolvedTarget(a.primaryTarget, b.primaryTarget)) return false
+  // Same conversation with a different entry anchor is a different location (hash must sync and highlight must re-apply).
+  if (conversationEntryAnchor(a.primaryTarget) !== conversationEntryAnchor(b.primaryTarget)) return false
   if ((a.rightFrame === null) !== (b.rightFrame === null)) return false
   if (a.rightFrame && b.rightFrame && !isSameRightStageFrame(a.rightFrame, b.rightFrame)) return false
   const ma = normalizeModal(a.activeModal)

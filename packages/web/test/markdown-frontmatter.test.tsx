@@ -41,10 +41,10 @@ describe('markdown-frontmatter', () => {
     ])
 
     assert.deepEqual(extractMarkdownFrontmatter('---\nname: demo\n...\n正文'), {
-      fields: [{ key: 'name', kind: 'scalar', value: 'demo' }], body: '正文', rawYaml: 'name: demo', closeFence: '...', hasBom: false, lineEnding: '\n', closeFenceLine: 2,
+      fields: [{ key: 'name', kind: 'scalar', value: 'demo' }], body: '正文', rawYaml: 'name: demo', closeFence: '...', hasBom: false, lineEnding: '\n', closeFenceLine: 2, bodyLineOffset: 3,
     })
     assert.deepEqual(extractMarkdownFrontmatter('---\n   \n---\n# 标题'), {
-      fields: [], body: '# 标题', rawYaml: '   ', closeFence: '---', hasBom: false, lineEnding: '\n', closeFenceLine: 2,
+      fields: [], body: '# 标题', rawYaml: '   ', closeFence: '---', hasBom: false, lineEnding: '\n', closeFenceLine: 2, bodyLineOffset: 3,
     })
     assert.equal(composeMarkdownWithFrontmatter({ rawYaml: 'title: Demo\ntags: [a, b]', body: 'Hello world' }), '---\ntitle: Demo\ntags: [a, b]\n---\n\nHello world')
     assert.equal(composeMarkdownWithFrontmatter({ rawYaml: '   \n', body: 'Pure body' }), 'Pure body')

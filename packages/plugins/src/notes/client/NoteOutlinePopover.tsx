@@ -19,7 +19,7 @@ export interface NoteOutlinePopoverProps {
   locale: HelmxLocale
   minHeadings?: number
   containerRef?: RefObject<HTMLElement | null>
-  onSelectHeading?: (heading: MarkdownHeadingItem) => void
+  onSelectHeading?: (heading: MarkdownHeadingItem) => boolean | void
   align?: 'start' | 'center' | 'end'
   portalContainer?: HTMLElement | null
   className?: string
@@ -36,7 +36,7 @@ const OUTLINE_COPY = {
   scrollToTopTitle: { en: 'Scroll to top', 'zh-CN': '回到顶部' },
 } as const satisfies Record<string, LocalizedText>
 
-const HEADING_SELECTOR = 'h2, h3, h4'
+const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6'
 const SCROLL_TOP_PADDING_PX = 12
 const ACTIVE_HEADING_THRESHOLD_PX = 64
 
@@ -49,52 +49,47 @@ const getProseSearchRoot = (container: HTMLElement | null): ParentNode =>
         container)
     : document
 
-function matchSameLevelByKey(
-  heading: MarkdownHeadingItem, headings: readonly MarkdownHeadingItem[],
-  sameLevelDom: readonly HTMLElement[], keyOf: (text: string) => string,
-): HTMLElement | null {
-  const targetKey = keyOf(heading.text)
-  let occBefore = 0
-  for (const item of headings) {
-    if (item.id === heading.id) break
-    if (item.level === heading.level && keyOf(item.text) === targetKey) occBefore += 1
+function findHeadingElements(headings: readonly MarkdownHeadingItem[], container: HTMLElement | null): Map<string, HTMLElement> {
+  const matches = new Map<string, HTMLElement>()
+  if (typeof document === 'undefined') return matches
+  const root = getProseSearchRoot(container)
+  const byId = new Map<string, HTMLElement>()
+  const byLevel = new Map<number, HTMLElement[]>()
+  const byLabel = new Map<string, HTMLElement[]>()
+  const levels = new Map<number, number>()
+  const positionByLevel = new Map<number, number>()
+  const seenLabels = new Map<string, number>()
+  const labelKey = (level: number, text: string) => `${level}:${slugifyHeadingText(text)}`
+  const group = <K,>(map: Map<K, HTMLElement[]>, key: K, element: HTMLElement): void => {
+    const items = map.get(key)
+    if (items) items.push(element)
+    else map.set(key, [element])
   }
-  let seen = 0
-  for (const el of sameLevelDom) {
-    if (keyOf(el.textContent ?? '') !== targetKey) continue
-    if (seen === occBefore) return el
-    seen += 1
+  for (const heading of headings) levels.set(heading.level, (levels.get(heading.level) ?? 0) + 1)
+  for (const element of root.querySelectorAll<HTMLElement>(HEADING_SELECTOR)) {
+    if (isExcludedHeadingNode(element)) continue
+    const level = Number(element.tagName.slice(1))
+    const id = element.id || element.dataset['headingId']
+    if (id && !byId.has(id)) byId.set(id, element)
+    group(byLevel, level, element)
+    group(byLabel, labelKey(level, normalizeDomHeadingText(element.textContent ?? '')), element)
   }
-  return null
+  for (const heading of headings) {
+    const key = labelKey(heading.level, heading.text)
+    const seen = seenLabels.get(key) ?? 0
+    const levelIndex = positionByLevel.get(heading.level) ?? 0
+    const sameLevel = byLevel.get(heading.level)
+    const matched = byId.get(heading.id) ?? byLabel.get(key)?.[seen]
+      ?? (sameLevel?.length === levels.get(heading.level) ? sameLevel?.[levelIndex] : undefined)
+    if (matched) matches.set(heading.id, matched)
+    positionByLevel.set(heading.level, levelIndex + 1)
+    seenLabels.set(key, seen + 1)
+  }
+  return matches
 }
 
-function findHeadingElement(
-  heading: MarkdownHeadingItem, headings: readonly MarkdownHeadingItem[], container: HTMLElement | null,
-): HTMLElement | null {
-  if (typeof document === 'undefined') return null
-  const root = getProseSearchRoot(container)
-  const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-    ? CSS.escape(heading.id)
-    : heading.id.replace(/["\\]/g, '\\$&')
-
-  for (const el of root.querySelectorAll<HTMLElement>(
-    `[id="${escapedId}"], h2[data-heading-id="${escapedId}"], h3[data-heading-id="${escapedId}"], h4[data-heading-id="${escapedId}"]`,
-  )) {
-    if (!isExcludedHeadingNode(el)) return el
-  }
-
-  const proseHeadings = Array.from(root.querySelectorAll<HTMLElement>(HEADING_SELECTOR)).filter((el) => !isExcludedHeadingNode(el))
-  const sameLevelDom = proseHeadings.filter((el) => el.tagName === `H${heading.level}`)
-  const matched =
-    matchSameLevelByKey(heading, headings, sameLevelDom, normalizeDomHeadingText) ??
-    matchSameLevelByKey(heading, headings, sameLevelDom, slugifyHeadingText)
-  if (matched !== null) return matched
-
-  const sameLevelItems = headings.filter((item) => item.level === heading.level)
-  const levelIndex = sameLevelItems.findIndex((item) => item.id === heading.id)
-  if (levelIndex >= 0 && sameLevelDom.length === sameLevelItems.length) return sameLevelDom[levelIndex] ?? null
-  const overallIndex = headings.findIndex((item) => item.id === heading.id)
-  return overallIndex >= 0 && proseHeadings.length === headings.length ? (proseHeadings[overallIndex] ?? null) : null
+function findHeadingElement(heading: MarkdownHeadingItem, headings: readonly MarkdownHeadingItem[], container: HTMLElement | null): HTMLElement | null {
+  return findHeadingElements(headings, container).get(heading.id) ?? null
 }
 
 const isDocumentScroller = (el: HTMLElement): boolean =>
@@ -165,16 +160,15 @@ function resolveActiveHeadingFromDom(
   headings: readonly MarkdownHeadingItem[], container: HTMLElement | null, mode: 'on-scroll' | 'on-open',
 ): string | null {
   if (typeof document === 'undefined' || headings.length === 0) return null
+  const elements = findHeadingElements(headings, container)
+  const first = elements.values().next().value as HTMLElement | undefined
+  const scroller = first ? findScrollableAncestor(first.parentElement, container) : null
+  const scrollerTop = scroller !== null && !isDocumentScroller(scroller)
+    ? scroller.getBoundingClientRect().top
+    : (container?.getBoundingClientRect().top ?? 0)
   const matched: Array<{ id: string; top: number }> = []
-  let scroller: HTMLElement | null = null
-  for (const heading of headings) {
-    const el = findHeadingElement(heading, headings, container)
-    if (el === null) continue
-    scroller ??= findScrollableAncestor(el.parentElement, container)
-    const scrollerTop = scroller !== null && !isDocumentScroller(scroller)
-      ? scroller.getBoundingClientRect().top
-      : (container?.getBoundingClientRect().top ?? 0)
-    matched.push({ id: heading.id, top: el.getBoundingClientRect().top - scrollerTop })
+  for (const [id, element] of elements) {
+    if (!element.closest('[data-note-folded]')) matched.push({ id, top: element.getBoundingClientRect().top - scrollerTop })
   }
   if (matched.length === 0) return null
   const tops = matched.map((m) => m.top)
@@ -303,8 +297,8 @@ export function NoteOutlinePopover({
   }
 
   const handleSelect = (heading: MarkdownHeadingItem): void => {
-    onSelectHeading?.(heading)
-    runJumpAndClose(heading.id, (skip) => scrollHeadingIntoView(heading, headingsRef.current, containerRef?.current ?? null, skip))
+    const handled = onSelectHeading?.(heading) === true
+    runJumpAndClose(heading.id, (skip) => handled || scrollHeadingIntoView(heading, headingsRef.current, containerRef?.current ?? null, skip))
   }
   const handleScrollToTop = (): void => {
     runJumpAndClose(null, (skip) => scrollContainerToTop(headingsRef.current, containerRef?.current ?? null, skip))

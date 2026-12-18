@@ -55,12 +55,13 @@ describe('notes-hub-widgets', () => {
   })
   beforeEach(() => resetHappyDom())
 
-  test('extractMarkdownHeadings ignores fenced code blocks and non-H2..H4 headings with deterministic slugs', () => {
-    const md = '# Top Level H1 Ignored\n## 架构 **设计**\n```markdown\n## Ignored Inside Backtick Fence\n### Also Ignored\n```\n~~~\n## Ignored Inside Tilde Fence\n~~~\n### `API` [Contract](spec.md)\n#### Deep Detail\n##### H5 Ignored\n## 架构 设计\n## 架构 设计'
+  test('extractMarkdownHeadings uses renderer slugs for all heading levels and skips fenced code blocks', () => {
+    const md = '# Document heading\n## 架构 **设计**\n```markdown\n## Ignored Inside Backtick Fence\n### Also Ignored\n```\n~~~\n## Ignored Inside Tilde Fence\n~~~\n### `API` [Contract](spec.md)\n#### Deep Detail\n##### Deep heading\n## 架构 设计\n## 架构 设计'
     assert.deepEqual(mods.extractMarkdownHeadings(md), [
+      { id: 'document-heading', level: 1, text: 'Document heading', line: 1 },
       { id: '架构-设计', level: 2, text: '架构 设计', line: 2 }, { id: 'api-contract', level: 3, text: 'API Contract', line: 10 },
-      { id: 'deep-detail', level: 4, text: 'Deep Detail', line: 11 }, { id: '架构-设计-2', level: 2, text: '架构 设计', line: 13 },
-      { id: '架构-设计-3', level: 2, text: '架构 设计', line: 14 },
+      { id: 'deep-detail', level: 4, text: 'Deep Detail', line: 11 }, { id: 'deep-heading', level: 5, text: 'Deep heading', line: 12 },
+      { id: '架构-设计-1', level: 2, text: '架构 设计', line: 13 }, { id: '架构-设计-2', level: 2, text: '架构 设计', line: 14 },
     ])
   })
 
@@ -83,7 +84,7 @@ describe('notes-hub-widgets', () => {
     scrollBox.appendChild(targetH3); document.body.appendChild(scrollBox)
     const selected: HeadingItem[] = []
     try {
-      await withMountedRoot(e(mods.NoteOutlinePopover, { headings, activeHeadingId: 'overview', locale: 'zh-CN', containerRef: { current: scrollBox }, portalContainer: document.body, onSelectHeading: (i: HeadingItem) => selected.push(i) }), async ({ host }) => {
+      await withMountedRoot(e(mods.NoteOutlinePopover, { headings, activeHeadingId: 'overview', locale: 'zh-CN', containerRef: { current: scrollBox }, portalContainer: document.body, onSelectHeading: (i: HeadingItem) => { selected.push(i) } }), async ({ host }) => {
         const trigger = host.querySelector<HTMLButtonElement>('[data-notes-outline-trigger="true"]')!
         assert.ok(trigger.textContent === '大纲' && trigger.getAttribute('aria-label') === '文档大纲' && !EMOJI_RE.test(host.textContent ?? ''))
         await actClick(trigger)
@@ -100,7 +101,7 @@ describe('notes-hub-widgets', () => {
     const opened: Array<{ vault: string; path: string }> = []
     await withMountedRoot(e(mods.NoteBacklinksSection, {
       locale: 'zh-CN', currentVaultId: 'default', vaultLabels: { default: '默认', work: '工作库' },
-      backlinks: [{ vault: 'default', path: 'topics/index.md', title: '索引页', excerpt: '引用了当前设计说明' }, { vault: 'work', path: 'specs/api.md', title: 'API 规范' }],
+      backlinks: [{ vault: 'default', path: 'topics/index.md', title: '索引页', line: 3, excerpt: '引用了当前设计说明' }, { vault: 'work', path: 'specs/api.md', title: 'API 规范', line: 8, excerpt: '' }],
       onOpenNote: (vault: string, path: string) => opened.push({ vault, path }),
     }), async ({ host }) => {
       const toggle = host.querySelector<HTMLButtonElement>('.notes-backlinks-toggle')!
@@ -220,7 +221,7 @@ describe('notes-hub-widgets', () => {
   test('All hub widgets render safely via SSR renderToString with zero Emoji', () => {
     const html = renderToString(e(UiLocaleProvider, { locale: 'en' }, e(PluginClientContext.Provider, { value: makeSpyHost({ pluginId: 'builtin:notes', locale: 'en' }) }, e(React.Fragment, null,
       e(mods.NoteOutlinePopover, { headings: [{ id: 'a', level: 2, text: 'Alpha', line: 1 }, { id: 'b', level: 3, text: 'Beta', line: 5 }], locale: 'en' }),
-      e(mods.NoteBacklinksSection, { locale: 'en', backlinks: [{ vault: 'default', path: 'a.md', title: 'Alpha Note' }], onOpenNote: noop }),
+      e(mods.NoteBacklinksSection, { locale: 'en', backlinks: [{ vault: 'default', path: 'a.md', title: 'Alpha Note', line: 1, excerpt: '' }], onOpenNote: noop }),
       e(mods.NoteLinkCompleter, { open: true, query: 'alpha', items: [{ vault: 'default', path: 'a.md', title: 'Alpha Note' }], loading: false, locale: 'en', onPick: noop, onClose: noop }),
       e(mods.PreviewSaveToNotesButton, { source: { kind: 'artifact', artifactId: 'art-ssr', conversationId: 1 }, name: 'doc.md', mime: 'text/markdown', markdown: true, loaded: true, surface: 'modal' }),
     ))))

@@ -73,6 +73,21 @@ describe('MarkdownView declarative navigation target links', () => {
     })
   })
 
+  test('document source positions use original Markdown lines and heading IDs, including duplicate and setext headings', async () => {
+    const text = '---\nowner: notes\n---\n\n复核\n====\n\n## 复核\n\n- 父项目\n  - 子项目\n\n```sh\necho hello\n```'
+    await withStoreRoot(makeTestStore(), e(MarkdownView, { text, sourcePositions: true }), ({ host }) => {
+      const span = (selector: string) => {
+        const block = host.querySelector<HTMLElement>(selector)
+        return [block?.getAttribute('data-md-start-line'), block?.getAttribute('data-md-end-line')]
+      }
+      assert.deepEqual(span('h1#复核'), ['5', '6'])
+      assert.deepEqual(span('h2#复核-1'), ['8', '8'])
+      assert.deepEqual(span('li:has(ul)'), ['10', '11'])
+      assert.deepEqual(span('li li'), ['11', '11'])
+      assert.deepEqual(span('[data-md-start-line="13"]'), ['13', '15'])
+    })
+  })
+
   test('catalog gating (loading/disabled/failed/active), conversation/agent/profile targets & unsafe protocol rejection', async () => {
     await withStoreRoot(
       makeTestStore({ plugins: [makePlugin({ id: 'builtin:notes', name: 'Notes', enabled: false })], uiContributions: [] }),

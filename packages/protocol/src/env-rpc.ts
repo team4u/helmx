@@ -383,6 +383,7 @@ export interface NodePipeExitPayload {
 }
 
 type PathCwd = { path: string; cwd?: string }
+export type FileCasResult = { written: true } | { written: false; actualSha256: string | null }
 type WriteInput = { path: string; content: string; encoding?: 'utf8' | 'base64'; cwd?: string }
 type ReaderId = { readerId: string }
 type Rpc<T> = Promise<RpcResult<T>>
@@ -395,6 +396,7 @@ export interface NodeEnvRpcFunctions {
   envReadTextLines(input: PathCwd & { maxLines?: number }): Rpc<string[]>
   envReadBinaryFile(input: PathCwd): Rpc<{ base64: string }>
   envWriteFile(input: WriteInput): Rpc<null>
+  envWriteFileCas(input: WriteInput & { expectedSha256: string }): Rpc<FileCasResult>
   envAppendFile(input: WriteInput): Rpc<null>
   envFlushFile(input: PathCwd): Rpc<null>
   envFlushDir(input: PathCwd): Rpc<null>

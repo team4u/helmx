@@ -1,44 +1,10 @@
 /** MarkdownView heading indexing, remark plugins, and streaming block splitting (zero React deps). */
-import { unified } from 'unified'
-import remarkParse from 'remark-parse'
-import remarkGfm from 'remark-gfm'
+import { allocateHeadingSlug, extractMdastHeadingText, parseMarkdownAst, slugifyMarkdownHeading, type MarkdownAstNode } from '@helmx/plugin-client/pure'
 
-type MarkdownAstNode = {
-  type?: string; depth?: number; value?: string; url?: string; alt?: string
-  children?: MarkdownAstNode[]; position?: { start?: { line?: number } }; data?: { hProperties?: Record<string, unknown> }
-}
+export { allocateHeadingSlug, extractMdastHeadingText, slugifyMarkdownHeading }
 
 export interface AstHeadingInfo { level: 1 | 2 | 3; text: string; line: number; headingIndex: number }
 export interface BlockHeadingStats { h1ToH3Count: number; baseSlugs: string[] }
-
-export function extractMdastHeadingText(node: MarkdownAstNode): string {
-  const parts: string[] = []
-  const collect = (cur: MarkdownAstNode): void => {
-    if (typeof cur.value === 'string' && (cur.type === 'text' || cur.type === 'inlineCode')) { parts.push(cur.value); return }
-    if (cur.type === 'image' && typeof cur.alt === 'string') { parts.push(cur.alt); return }
-    if (cur.type === 'break') { parts.push(' '); return }
-    for (const child of cur.children ?? []) collect(child)
-  }
-  collect(node)
-  return parts.join('').replace(/\s+/g, ' ').trim()
-}
-
-export const slugifyMarkdownHeading = (text: string): string =>
-  text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]+/gu, '').replace(/\s/g, '-')
-
-export function allocateHeadingSlug(base: string, occurrences: Map<string, number>): string {
-  let candidate = base
-  if (occurrences.has(base)) {
-    let suffix = occurrences.get(base)!
-    candidate = `${base}-${suffix}`
-    while (occurrences.has(candidate)) candidate = `${base}-${++suffix}`
-    occurrences.set(base, suffix + 1)
-  } else {
-    occurrences.set(base, 1)
-  }
-  if (!occurrences.has(candidate)) occurrences.set(candidate, 1)
-  return candidate
-}
 
 export function encodeHeadingSlugSeed(occurrences: ReadonlyMap<string, number>, blockBaseSlugs: readonly string[]): string {
   if (occurrences.size === 0 || blockBaseSlugs.length === 0) return ''
@@ -140,6 +106,32 @@ export function remarkGithubAlerts() {
   }
 }
 
+type PositionedHtmlNode = {
+  type?: string
+  tagName?: string
+  children?: PositionedHtmlNode[]
+  position?: { start?: { line?: number }; end?: { line?: number; column?: number } }
+  properties?: Record<string, unknown>
+}
+
+const sourceBlockTags = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'blockquote', 'pre', 'table', 'tr', 'hr'])
+
+export function rehypeMarkdownSourcePositions({ lineOffset = 0 }: { lineOffset?: number } = {}) {
+  return (tree: unknown): void => {
+    const visit = (node: PositionedHtmlNode): void => {
+      const startLine = node.position?.start?.line
+      const end = node.position?.end
+      if (node.tagName && sourceBlockTags.has(node.tagName) && startLine !== undefined && end?.line !== undefined) {
+        node.properties ??= {}
+        node.properties['dataMdStartLine'] = lineOffset + startLine
+        node.properties['dataMdEndLine'] = lineOffset + Math.max(startLine, end.line - Number(end.column === 1))
+      }
+      for (const child of node.children ?? []) visit(child)
+    }
+    visit(tree as PositionedHtmlNode)
+  }
+}
+
 export interface HeadingIndicesOptions { offset?: number }
 export function remarkHeadingIndices(options?: HeadingIndicesOptions) {
   const offset = options?.offset ?? 0
@@ -175,13 +167,7 @@ export function remarkHeadingSlugs(options?: HeadingSlugsOptions) {
   }
 }
 
-let astProcessor: ReturnType<typeof createAstProcessor> | null = null
 const astHeadingCache = new Map<string, ReadonlyArray<AstHeadingInfo>>()
-const createAstProcessor = () => unified().use(remarkParse).use(remarkGfm)
-const parseMarkdownAst = (source: string): MarkdownAstNode => {
-  const p = (astProcessor ??= createAstProcessor())
-  return p.runSync(p.parse(source)) as unknown as MarkdownAstNode
-}
 
 export function extractAstHeadingsUpToH3(source: string): ReadonlyArray<AstHeadingInfo> {
   if (source === '') return []

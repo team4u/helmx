@@ -45,6 +45,7 @@ import {
   isSameResolvedTarget,
   parseScreenTargetQuery,
   resolveTargetString,
+  withoutConversationEntryAnchor,
   type GroupedUiSpecs,
   type QualifiedUiSpec,
   type ResolvedTarget,
@@ -256,10 +257,11 @@ export function pruneClosedEntryRight(
 export function resolveLockedRightStageForTarget(
   stage: RightStageState,
   target: ResolvedTarget,
+  screens?: WorkspaceTabsCatalog['groupedUi']['screens'],
 ): { kind: 'keep' } | { kind: 'switch'; stage: RightStageState } | { kind: 'all-duplicate' } {
   const active = activeRightStageFrame(stage)
-  if (!active || !isDuplicateOfPrimaryTarget(active, target)) return { kind: 'keep' }
-  const fallback = stage.tabs.find((f) => !isDuplicateOfPrimaryTarget(f, target))
+  if (!active || !isDuplicateOfPrimaryTarget(active, target, screens)) return { kind: 'keep' }
+  const fallback = stage.tabs.find((f) => !isDuplicateOfPrimaryTarget(f, target, screens))
   return fallback ? { kind: 'switch', stage: activateRightStageTab(stage, rightStageFrameKey(fallback)) } : { kind: 'all-duplicate' }
 }
 
@@ -1133,7 +1135,8 @@ export function syncWorkspacePrimaryTarget(
     }
   }
 
-  const nextTargets: Record<string, ResolvedTarget> = { ...state.targetByKey, [key]: target }
+  // Tab identity never stores a conversation entry anchor: re-activating the tab must not replay a consumed highlight.
+  const nextTargets: Record<string, ResolvedTarget> = { ...state.targetByKey, [key]: withoutConversationEntryAnchor(target) }
   let nextSuppressed = baseSuppressed
   if (replacedKey && replacedKey !== key) {
     delete nextTargets[replacedKey]

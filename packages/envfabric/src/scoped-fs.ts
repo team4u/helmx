@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto'
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
-import type { BinaryReader, ExecutionEnv, FileError, FileInfo } from '@earendil-works/pi-durable/env'
+import type { BinaryReader, ExecutionEnv, FileError, FileInfo, Result } from '@earendil-works/pi-durable/env'
 import { applyTextEdits, checkEditSnapshot, extractEditOperations, FILE_REVISION_RE, skipLeadingUtf8Continuation, sniffBinaryMime, type KeyedAsyncMutex, type NormalizedTextEditOperation, type TextEditError } from '@helmx/env-io'
 import { computeTextEditDiff, SCOPED_EDIT_DIFF_MAX_BYTES } from '@helmx/env-io/text-edit-diff'
 import {
@@ -16,6 +16,7 @@ import {
   targetPlatformOf,
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
+  type FileCasResult,
   type ScopedFsBinaryStreamResult,
   type ScopedFsCreateDirOptions,
   type ScopedFsCreateExclusiveOptions,
@@ -68,10 +69,14 @@ export interface TargetLockHostDeps {
   nodePlatformOf(nodeId: string): string | undefined
 }
 
+type ScopedFileEnv = ExecutionEnv & {
+  writeFileCas?(path: string, content: string, expectedSha256: string, context: Context): Promise<Result<FileCasResult, FileError>>
+}
+
 export interface ScopedFsHostDeps {
   isOnline(nodeId: string): boolean
   nodePlatformOf(nodeId: string): string | undefined
-  envFor(nodeId: string, cwd: string): ExecutionEnv
+  envFor(nodeId: string, cwd: string): ScopedFileEnv
   scanTree(nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal): Promise<EnvScanTreeResult>
   withTargetLock: TargetLockFn
 }
@@ -231,7 +236,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     if (nodeId !== 'local' && !deps.isOnline(nodeId)) throw new HelmxError('node_offline', `node ${nodeId} is offline`, 409, { nodeId })
   }
 
-  type ResolvedRoot = { canonRoot: string; shape: 'posix' | 'win32'; env: ExecutionEnv; ctx: Context }
+  type ResolvedRoot = { canonRoot: string; shape: 'posix' | 'win32'; env: ScopedFileEnv; ctx: Context }
 
   const resolveRoot = async (signal?: AbortSignal): Promise<ResolvedRoot> => {
     assertOnline(signal)
@@ -302,8 +307,30 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
   const commitFileWrite = async (r: ResolvedRoot, absPath: string, normRel: string, data: string | Uint8Array, size: number): Promise<ScopedFsWriteResult> => {
     const writeRes = await r.env.writeFile(absPath, data, r.ctx)
     if (!writeRes.ok) throw mapFsError(writeRes.error, nodeId, normRel)
+    return readWriteResult(r, absPath, data, size)
+  }
+
+  const readWriteResult = async (r: ResolvedRoot, absPath: string, data: string | Uint8Array, size: number): Promise<ScopedFsWriteResult> => {
     const afterInfo = await r.env.fileInfo(absPath, r.ctx)
     return { size, mtimeMs: afterInfo.ok ? afterInfo.value.mtimeMs : Date.now(), sha256: sha256Digest(data) }
+  }
+
+  const createWriteConflict = (normRel: string, expectedSha256: string, reason: string, actualSha256: string | null) => new HelmxError(
+    'conflict', `CAS mismatch for '${normRel}': ${reason}`, 409, { nodeId, path: normRel, expectedSha256, actualSha256 },
+  )
+
+  const commitGuardedText = async (r: ResolvedRoot, path: string, normRel: string, content: string, size: number, expectedSha256: string): Promise<ScopedFsWriteResult> => {
+    if (r.env.writeFileCas === undefined) {
+      throw new HelmxError('not_supported', 'execution environment does not support conditional file writes', 501, { nodeId, path: normRel })
+    }
+    const written = await r.env.writeFileCas(path, content, expectedSha256, r.ctx)
+    if (!written.ok) throw mapFsError(written.error, nodeId, normRel)
+    if (!written.value.written) {
+      const { actualSha256 } = written.value
+      const reason = actualSha256 === null ? 'file disappeared before write' : 'file was modified concurrently'
+      throw createWriteConflict(normRel, expectedSha256, reason, actualSha256)
+    }
+    return readWriteResult(r, path, content, size)
   }
 
   const resolveExistingContained = async (
@@ -489,10 +516,10 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       // The queue serializes Helmx writers. Recheck a versioned request against outside writers too.
       if (revision !== undefined) validate(await read())
       const writePath = revision === undefined ? absPath : current.canonicalPath
-      return {
-        canonicalPath: current.canonicalPath, content: nextContent,
-        ...(await commitFileWrite(r, writePath, r.normRel, nextContent, nextByteSize)), changed: true,
-      }
+      const written = opts?.expectedSha256 === undefined
+        ? await commitFileWrite(r, writePath, r.normRel, nextContent, nextByteSize)
+        : await commitGuardedText(r, writePath, r.normRel, nextContent, nextByteSize, opts.expectedSha256)
+      return { ...written, canonicalPath: current.canonicalPath, content: nextContent, changed: true }
     })
   }
 
@@ -560,22 +587,15 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       assertValidMaxBytes(opts?.maxBytes, nodeId)
       const byteSize = Buffer.byteLength(content, 'utf8')
       assertWithinMaxBytes(byteSize, normRel, opts?.maxBytes, 'content for')
+      const expectedSha256 = opts?.expectedSha256
+      if (expectedSha256 !== undefined && (typeof expectedSha256 !== 'string' || !FILE_REVISION_RE.test(expectedSha256))) {
+        throw new HelmxError('validation_error', 'expectedSha256 must be 64 lowercase hexadecimal characters', 400, { nodeId, path: normRel })
+      }
       return withScopedTarget(normRel, { signal: opts?.signal, lock: 'target' }, async (r) => {
         const { absPath, existingInfo } = await prepareWriteTarget(r, normRel, opts?.mkdirParents === true)
-        if (opts?.expectedSha256 !== undefined) {
-          if (existingInfo === undefined) {
-            throw new HelmxError('conflict', `CAS mismatch for '${normRel}': expected existing file with sha256 ${opts.expectedSha256}, but file does not exist`, 409, { nodeId, path: normRel, expectedSha256: opts.expectedSha256, actualSha256: null })
-          }
-          const currentRes = typeof r.env.readBinaryFile === 'function' ? await r.env.readBinaryFile(absPath, r.ctx) : await r.env.readTextFile(absPath, r.ctx)
-          if (!currentRes.ok) {
-            if (currentRes.error.code === 'not_found') {
-              throw new HelmxError('conflict', `CAS mismatch for '${normRel}': file disappeared before write`, 409, { nodeId, path: normRel, expectedSha256: opts.expectedSha256, actualSha256: null })
-            }
-            throw mapFsError(currentRes.error, nodeId, normRel)
-          }
-          assertExpectedSha256(normRel, opts.expectedSha256, sha256Digest(currentRes.value))
-        }
-        return commitFileWrite(r, absPath, normRel, content, byteSize)
+        if (expectedSha256 === undefined) return commitFileWrite(r, absPath, normRel, content, byteSize)
+        if (existingInfo === undefined) throw createWriteConflict(normRel, expectedSha256, 'file does not exist', null)
+        return commitGuardedText(r, absPath, normRel, content, byteSize, expectedSha256)
       })
     },
 

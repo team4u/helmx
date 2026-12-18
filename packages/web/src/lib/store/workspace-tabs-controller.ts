@@ -77,7 +77,7 @@ import {
   type RightStageTabMode,
 } from '../right-stage-model.js'
 import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
-import { isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type ResolvedTarget } from '../types.js'
+import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type ResolvedTarget } from '../types.js'
 import {
   hydrateTabRightMemoryFromScene,
   hydrateWorkspaceTabsFromScene,
@@ -99,8 +99,8 @@ export interface PrimaryOpenIntent {
   readonly mode?: 'preview' | 'pinned'
   readonly replaceTarget?: ResolvedTarget
   readonly focus?: boolean
-  readonly highlightedEntry?: NavSlice['highlightedEntry']
   readonly promotedRightFrameKey?: string
+  /** External URL application: `rightFrame` may carry a conversation entry anchor (`?right=c/<id>?entry=<id>`) to highlight. */
   readonly external?: { readonly rightFrame: RightStageFrame | null; readonly activeModal: ActiveModal }
   readonly placement?: RememberedTabRightStage
   readonly rightLocked?: boolean
@@ -294,10 +294,14 @@ export class StoreWorkspaceTabsController {
     this.sceneDirty = true
   }
 
+  private primaryFrameExclusion() {
+    return { screens: this.store.getGroupedUi().screens, protectedKeys: getRightStageDirtyKeys() }
+  }
+
   private takeRememberedRightStage(tabKey: string, target: ResolvedTarget): RememberedTabRightStage {
     const remembered = this.tabs.rightMemory.get(tabKey)
     this.tabs.rightMemory.delete(tabKey)
-    return restoreRememberedRightStage(remembered, target, isInlineRightStageViewport()) ?? EMPTY_PLACEMENT
+    return restoreRememberedRightStage(remembered, target, isInlineRightStageViewport(), this.primaryFrameExclusion()) ?? EMPTY_PLACEMENT
   }
 
   pruneConversationFromRightStages = (conversationId: number): void => {
@@ -380,6 +384,9 @@ export class StoreWorkspaceTabsController {
     const incomingTabKey = this.tabKeyOf(target)
     const sameSlot = outgoingTabKey === incomingTabKey
     const primaryChanged = !isSameResolvedTarget(prevPrimary, target)
+    // Applying a location (open, tab activate, external URL) re-applies its conversation entry anchors once;
+    // `nav.highlightedEntry` then decays on its own (matched -> 5s, missing -> notice) while the hash keeps `?entry=`.
+    const highlightedEntry = conversationEntryHighlight(target) ?? conversationEntryHighlight(intent.external?.rightFrame ?? null)
     const state = this.getState()
     const pruned = isWorkspaceTargetPruned(target, catalog)
 
@@ -449,7 +456,7 @@ export class StoreWorkspaceTabsController {
         ...focusSnapshotPatch,
         ...(intent.rightLocked !== undefined ? { rightLocked: intent.rightLocked } : {}),
         ...(intent.focus !== false ? { focusedPanel: 'primary' as const } : {}),
-        ...(intent.highlightedEntry !== undefined ? { highlightedEntry: intent.highlightedEntry } : {}),
+        ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
         ...(primaryChanged && intent.external === undefined ? { workbenchParams: null } : {}),
         ...(intent.external !== undefined ? { activeModal: intent.external.activeModal } : {}),
       })
@@ -467,6 +474,7 @@ export class StoreWorkspaceTabsController {
     const outgoingKey = this.tabKeyOf(nav.primaryTarget)
     const incomingKey = this.tabKeyOf(target)
     const outgoingLive = this.resolvePreFocusRightStageEntry(nav, this.liveRightStageEntry(nav))
+    const exclusion = this.primaryFrameExclusion()
 
     if (intent.promotedRightFrameKey !== undefined) {
       this.lockedAutoCollapsed = false
@@ -483,8 +491,8 @@ export class StoreWorkspaceTabsController {
       if (!sameSlot && !nav.rightLocked) this.rememberTabRightStage(outgoingKey, outgoingLive)
       const base = sameSlot || nav.rightLocked ? nav.rightStage : (this.tabs.rightMemory.get(incomingKey)?.stage ?? EMPTY_RIGHT_STAGE)
       if (!nav.rightLocked) this.tabs.rightMemory.delete(incomingKey)
-      const baseStage = nav.rightLocked ? base : excludePrimaryTargetFrame(base, target)
-      if (!rightFrame || isDuplicateOfPrimaryTarget(rightFrame, target)) {
+      const baseStage = nav.rightLocked ? base : excludePrimaryTargetFrame(base, target, exclusion)
+      if (!rightFrame || isDuplicateOfPrimaryTarget(rightFrame, target, exclusion.screens)) {
         return baseStage.tabs.length > 0 ? { stage: baseStage, collapsed: true, maximized: false } : EMPTY_PLACEMENT
       }
       const mode: RightStageTabMode = baseStage.previewKey === rightStageFrameKey(rightFrame) ? 'preview' : 'pinned'
@@ -492,7 +500,7 @@ export class StoreWorkspaceTabsController {
     }
 
     if (nav.rightLocked && nav.rightStage.tabs.length > 0) {
-      const res = resolveLockedRightStageForTarget(nav.rightStage, target)
+      const res = resolveLockedRightStageForTarget(nav.rightStage, target, exclusion.screens)
       if (res.kind === 'keep') {
         if (!this.lockedAutoCollapsed) return null
         this.lockedAutoCollapsed = false
@@ -506,11 +514,11 @@ export class StoreWorkspaceTabsController {
     this.lockedAutoCollapsed = false
     if (sameSlot) {
       if (!primaryChanged || nav.rightStage.tabs.length === 0) return null
-      const deduped = excludePrimaryTargetFrame(nav.rightStage, target)
+      const deduped = excludePrimaryTargetFrame(nav.rightStage, target, exclusion)
       return isSameRightStageState(nav.rightStage, deduped) ? null : rightStagePlacementAfterDroppingFrames(nav, deduped)
     }
     if (replaceTabKey === outgoingKey) {
-      const migrated = excludePrimaryTargetFrame(nav.rightStage, target)
+      const migrated = excludePrimaryTargetFrame(nav.rightStage, target, exclusion)
       this.tabs.rightMemory.delete(outgoingKey)
       return migrated.tabs.length > 0 ? rightStagePlacementAfterDroppingFrames(nav, migrated) : EMPTY_PLACEMENT
     }
@@ -1119,7 +1127,7 @@ export class StoreWorkspaceTabsController {
     const isActive = targetKey === state.strip.activeKey
     if (isActive && state.strip.tabs.length <= 1) return
     const moved = isActive ? nav.primaryTarget : resolveWorkspaceTabTarget(state, targetKey)
-    if (!moved || (!isActive && isDuplicateOfPrimaryTarget(moved, nav.primaryTarget))) return
+    if (!moved || (!isActive && isDuplicateOfPrimaryTarget(moved, nav.primaryTarget, this.store.getGroupedUi().screens))) return
     const nextTabs = detachWorkspaceTab(state, targetKey, this.buildCatalog(), this.tabs.dynamicMeta)
     let fallback: ResolvedTarget | null = null
     if (isActive) {
@@ -1132,7 +1140,7 @@ export class StoreWorkspaceTabsController {
       let baseStage = nav.rightStage
       if (isActive) {
         this.lockedAutoCollapsed = false
-        baseStage = nav.rightLocked ? nav.rightStage : excludePrimaryTargetFrame(this.takeRememberedRightStage(nextTabs.strip.activeKey, fallback!).stage, fallback!)
+        baseStage = nav.rightLocked ? nav.rightStage : excludePrimaryTargetFrame(this.takeRememberedRightStage(nextTabs.strip.activeKey, fallback!).stage, fallback!, this.primaryFrameExclusion())
       }
       if (nextTabs !== state) this.setWorkspaceTabs(nextTabs)
       const movedFrame = annotateRightStageFrame(moved, this.buildCatalog().groupedUi.screens)
@@ -1168,7 +1176,7 @@ export class StoreWorkspaceTabsController {
     const frame = nav.rightStage.tabs.find((item) => rightStageFrameKey(item) === frameKey)
     if (!frame || !canPromoteRightFrame(frame)) return
     const incomingPrimary = rightStageFrameAsResolvedTarget(frame)
-    if (!incomingPrimary || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget)) return
+    if (!incomingPrimary || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget, this.store.getGroupedUi().screens)) return
     const outgoingPrimary = nav.primaryTarget
     const outgoingKey = state.strip.activeKey !== '' ? state.strip.activeKey : this.tabKeyOf(outgoingPrimary)
     const nextTabs = replaceWorkspaceTab(state, outgoingKey, incomingPrimary, this.buildCatalog(), {
@@ -1202,7 +1210,7 @@ export class StoreWorkspaceTabsController {
     if (!frame || !canPromoteRightFrame(frame)) return
     const frameKey = rightStageFrameKey(frame)
     const incomingPrimary = rightStageFrameAsResolvedTarget(frame)
-    if (!incomingPrimary || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget)) return
+    if (!incomingPrimary || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget, this.store.getGroupedUi().screens)) return
     if (getRightStageDirtyKeys().includes(frameKey)) { this.notifyDirtyRightFrameBlocked(); return }
     const outgoingKey = state.strip.activeKey !== '' ? state.strip.activeKey : this.tabKeyOf(nav.primaryTarget)
     if (this.tabs.closeGuards.has(outgoingKey)) {

@@ -367,7 +367,7 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
 
   const cap = await h.invoke<CaptureConversationResult>('capture_conversation', { conversationId: conv.id, hint: 'Redis latency notes' })
   const capRead = await h.invoke<NoteReadResult>('read', { path: cap.path })
-  assert.ok(!capRead.content.startsWith('---') && capRead.content.includes(`> 来源：[对话 #${conv.id}](conversation:${conv.id})`))
+  assert.ok(!capRead.content.startsWith('---') && capRead.content.includes(`> 来源：[对话 #${conv.id}](conversation:${conv.id}?entry=${convSum.lastEntryId})`))
 
   assert.equal((await h.invoke<InitGitResult>('init_git', { vault: 'work-docs' })).initialized, true)
   const wRead = await h.invoke<NoteReadResult>('read', { vault: 'work-docs', path: 'README.md' })
@@ -395,6 +395,71 @@ test('multi-vault, restrictToCwd, complete_notes, Phase 2 Knowledge Hub (FTS5/ba
   t.onTestFinished(() => nmKernel.close())
   await nmKernel.plugins.register(createNotesPlugin()); await nmKernel.start()
   await assertRejectsCode(() => nmKernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'capture_conversation', { conversationId: sc.id }), 'model_not_configured', 409)
+})
+
+test('search hits carry raw hit lines with anchor/revision targets, backlinks keep every reference occurrence across renames, and @note#section completes ATX sections', async (t) => {
+  const h = await openNotesTestVault(t, {
+    prefix: 'helmx-notes-locate-',
+    files: {
+      'topics/core.md': '\n\n# Core\n\nRedis 定位段落。\n\n## 缓存\n\n- 缓存条目一\n',
+      'topics/guide.md': '# Guide\n\n参见 [核心](./core.md)。\n\n## 细节\n\n再次引用 [core](./core.md#缓存) 与 `code`。\n',
+    },
+  })
+  const readSha = async (p: string) => (await h.invoke<NoteReadResult>('read', { path: p })).sha256
+  const coreSha = await readSha('topics/core.md')
+  const guideSha = await readSha('topics/guide.md')
+
+  // Search: the hit line is the raw file line of the first matching term (leading blank lines counted), and the target
+  // carries the anchor plus the indexed revision; a title/path-only hit has no anchor but still carries the revision.
+  const hits = (await h.invoke<SearchNotesResult>('search', { query: '定位段落' })).hits
+  assert.deepEqual(hits.map((x) => [x.path, x.line, x.endLine, x.revision, x.target]), [[
+    'topics/core.md', 5, undefined, coreSha, `screen:builtin:notes/library?path=topics%2Fcore.md&anchor=L5&revision=${coreSha}`,
+  ]])
+  const titleOnly = (await h.invoke<SearchNotesResult>('search', { query: 'guide.md' })).hits.find((x) => x.path === 'topics/guide.md')!
+  assert.ok(titleOnly.line === undefined && titleOnly.endLine === undefined && titleOnly.revision === guideSha && titleOnly.target === `screen:builtin:notes/library?path=topics%2Fguide.md&revision=${guideSha}`)
+  const searchProvider = h.kernel.plugins.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
+  const omnibox = await searchProvider.search({ query: '定位段落', limit: 10 }, new AbortController().signal)
+  assert.deepEqual(omnibox.map((i) => i.target), [`screen:builtin:notes/library?path=topics%2Fcore.md&anchor=L5&revision=${coreSha}`])
+
+  // Backlinks: one item per reference occurrence with the actual Markdown source, raw line range and owning heading.
+  const backlinksOf = async (p: string) => (await h.invoke<NoteReadResult>('read', { path: p })).backlinks ?? []
+  assert.deepEqual(await backlinksOf('topics/core.md'), [
+    { vault: 'default', path: 'topics/guide.md', title: 'guide', line: 3, excerpt: '参见 [核心](./core.md)。', heading: 'Guide', revision: guideSha },
+    { vault: 'default', path: 'topics/guide.md', title: 'guide', line: 7, excerpt: '再次引用 [core](./core.md#缓存) 与 `code`。', heading: '细节', revision: guideSha },
+  ])
+  // Renaming the referencing note keeps the occurrences under the new path; moving the target re-points the rewritten links.
+  assert.equal((await h.invoke<NoteRenameResult>('rename', { path: 'topics/guide.md', title: 'guide-v2' })).updatedLinks.length, 0)
+  assert.deepEqual((await backlinksOf('topics/core.md')).map((b) => [b.path, b.line, b.heading]), [['topics/guide-v2.md', 3, 'Guide'], ['topics/guide-v2.md', 7, '细节']])
+  const moved = await h.invoke<NoteRenameResult>('rename', { path: 'topics/core.md', newPath: 'topics/arch/core.md' })
+  assert.deepEqual(moved.updatedLinks, ['topics/guide-v2.md'])
+  assert.deepEqual(await backlinksOf('topics/arch/core.md'), [
+    { vault: 'default', path: 'topics/guide-v2.md', title: 'guide-v2', line: 3, excerpt: '参见 [核心](arch/core.md)。', heading: 'Guide', revision: await readSha('topics/guide-v2.md') },
+    { vault: 'default', path: 'topics/guide-v2.md', title: 'guide-v2', line: 7, excerpt: '再次引用 [core](arch/core.md#缓存) 与 `code`。', heading: '细节', revision: await readSha('topics/guide-v2.md') },
+  ])
+  await assertRejectsCode(() => h.invoke('read', { path: 'topics/core.md' }), 'not_found', 404)
+
+  // @note#section: sections of the best matching note, filtered by the suffix, as #Lx-Ly references whose target has the anchor and the read revision.
+  const archSha = await readSha('topics/arch/core.md')
+  const items = (query: string) => h.invoke<{ items: ComposerCompletionItem[] }>('complete_notes', { query })
+  assert.deepEqual((await items('core#')).items.map((i) => [i.label, i.id, i.reference?.label, i.reference?.target]), [
+    ['Core', 'topics/arch/core.md#L3-L9', 'core#Core', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L3-L9&revision=${archSha}`],
+    ['缓存', 'topics/arch/core.md#L7-L9', 'core#缓存', `screen:builtin:notes/library?path=topics%2Farch%2Fcore.md&anchor=L7-L9&revision=${archSha}`],
+  ])
+  assert.deepEqual((await items('core#缓')).items.map((i) => i.reference?.hint), ['topics/arch/core.md#L7-L9'])
+  assert.deepEqual([(await items('core#zzz')).items.length, (await items('#')).items.length, (await items('no-such-note#')).items.length], [0, 0, 0])
+  assert.equal((await items('guide-v2#')).items[0]?.id, 'topics/guide-v2.md#L1-L7')
+  // Deleting the referencing note drops its occurrences immediately.
+  await h.invoke('delete', { path: 'topics/guide-v2.md' })
+  assert.deepEqual(await backlinksOf('topics/arch/core.md'), [])
+  const sectionConv = await h.kernel.conversations.createConversation({ profileId: 'assistant', title: 'section ref' })
+  const resolver = h.kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
+  const reference = (await items('core#缓')).items[0]?.reference
+  assert.ok(reference)
+  const resolveSection = () => resolver.resolve({ reference, conversation: h.kernel.conversations.getConversation(sectionConv.id)!, maxBytes: 4_096 })
+  const section = await resolveSection()
+  assert.ok(section.content === '## 缓存\n\n- 缓存条目一' && section.totalBytes === Buffer.byteLength(section.content, 'utf8'))
+  await h.invoke('save', { path: 'topics/arch/core.md', content: '## 新内容\n\n其他内容', expectedSha256: archSha })
+  await assert.rejects(resolveSection, (error: unknown) => error instanceof HelmxError && error.code === 'notes_stale_reference')
 })
 
 test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sync, non-blocking boot) and agent parity', async (t) => {
@@ -812,7 +877,9 @@ test('capture evidence (real kernel): tool-result anchors are cited, rewound and
   }])
   const cap = await h.invoke<CaptureConversationResult>('capture_conversation', { conversationId: conv.id, hint: 'verification' })
   const read = await h.invoke<NoteReadResult>('read', { path: cap.path })
-  assert.ok(cap.title === 'Evidence note' && read.content.includes(`验证证据：entry ${toolResultId}（echo verified）`) && !read.content.includes('999999') && !read.content.includes('invented'))
+  const rewrittenAnswer = (await h.kernel.conversations.getConversationDetail(conv.id, { limit: 100 })).entries.find((e) => e.kind === 'pi.assistant' && JSON.stringify(e.model).includes('REWRITTEN_ANSWER_KEPT'))
+  assert.ok(rewrittenAnswer !== undefined)
+  assert.ok(cap.title === 'Evidence note' && read.content.includes(`> 来源：[对话 #${conv.id}](conversation:${conv.id}?entry=${rewrittenAnswer.id})`) && read.content.includes(`验证证据：[entry ${toolResultId}](conversation:${conv.id}?entry=${toolResultId})（echo verified）`) && !read.content.includes('999999') && !read.content.includes('invented'))
   assert.ok(distillPrompt.includes(`[Turn 1 - Tool bash (ok) | entry ${toolResultId}]\nbash {"command":"echo VERIFY_OK_123"}\n→ VERIFY_OK_123`))
   assert.ok(distillPrompt.includes(`Only these entry ids may be cited as verification evidence: ${toolResultId}.`) && distillPrompt.includes('Focus Hint (prioritize this semantic focus): verification'))
   for (const gone of ['REWOUND_CLAIM_MUST_NOT_LEAK', 'first draft question', 'MongoDB']) assert.equal(distillPrompt.includes(gone), false, `${gone} must not reach the distiller`)

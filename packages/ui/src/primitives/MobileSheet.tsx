@@ -5,7 +5,7 @@ import { useUiTranslator } from '../ui-locale-context.js'
 import { IconButton } from './Button.js'
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, type DialogContentProps } from './Dialog.js'
 
-interface MobileSheetProps extends DialogContentProps {
+export interface MobileSheetProps extends DialogContentProps {
   inline?: boolean
   portalContainer?: HTMLElement | null
   heading: ReactNode

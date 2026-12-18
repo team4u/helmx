@@ -8,10 +8,11 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
+import { clearRightStageTabDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
 import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
+import { annotateRightStageFrame, rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/right-stage-model.js'
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
@@ -1215,6 +1216,31 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       await actDo(() => ringStore.updateLive((s) => ({ ...s, conversations: [{ ...conv1, contextUsage: { tokens: 2500, compacting: true } }, conv2] })))
       assert.equal(host.querySelector('[data-tab-key="c/1"] .helmx-status-light-background')?.getAttribute('title'), 'Idle · background task: Compacting context')
     })
+  })
+
+  test('document locations reuse the primary tab and never prune a pre-existing dirty split draft', () => {
+    const pluginId = 'builtin:notes'
+    const ui = makeMultiDocUi(pluginId, 'library', 'Notes', { keyParams: ['vault', 'path'], requiredKeyParams: ['path'] })
+    const target = screenT(pluginId, 'library', { path: 'a.md' })
+    const anchored = screenT(pluginId, 'library', { path: 'a.md', anchor: 'detail' })
+    const uiState = { uiContributions: ui, plugins: [mkPlugin(pluginId)] }
+    const store = makeTestStore({ ...uiState, primaryTarget: target })
+    store.actions.openTarget(anchored, { split: true })
+    assert.equal(store.getSnapshot().rightStage.tabs.length, 0)
+    assert.deepEqual(store.getPrimaryTarget(), anchored)
+
+    const frame = annotateRightStageFrame(anchored, groupUiContributions(ui).screens)
+    const key = rightStageFrameKey(frame)
+    const legacyStore = makeTestStore({ ...uiState, primaryTarget: target, rightStage: { tabs: [frame], activeKey: key, mru: [key] } })
+    setRightStageTabDirty(key, true)
+    try {
+      legacyStore.actions.setScreenParams({ anchor: 'detail' })
+      assert.deepEqual(legacyStore.getPrimaryTarget(), anchored)
+      assert.equal(legacyStore.getSnapshot().rightStage.tabs.length, 1)
+      assert.equal(rightStageFrameKey(legacyStore.getSnapshot().rightStage.tabs[0]!), key)
+    } finally {
+      clearRightStageTabDirty(key)
+    }
   })
 
   test('multi-doc screen workspaceTabs: keys, cold-boot rekey, hostPort, Activity Rail MRU, and base-directory replacement', async () => {

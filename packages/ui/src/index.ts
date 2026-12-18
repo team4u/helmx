@@ -64,6 +64,7 @@ export {
   type ImeComposingEventLike, type DialogFocusReturnOptions, type DialogFocusReturnHandlers,
 } from './primitives/primitive-helpers.js'
 export { ModalDialog, type ModalDialogProps, type ModalDialogSize } from './primitives/ModalDialog.js'
+export { MobileSheet, type MobileSheetProps } from './primitives/MobileSheet.js'
 export { MobileActionSheet, type MobileActionSheetProps, type MobileActionSheetItem } from './primitives/MobileActionSheet.js'
 export {
   DEFAULT_MODAL_DOCK_RATIO, MIN_MODAL_DOCK_RATIO, MAX_MODAL_DOCK_RATIO, MODAL_DOCK_RATIO_STEP,
@@ -150,7 +151,7 @@ export { Input, Textarea, type InputProps, type InputSize, type TextareaProps } 
 export {
   MarkdownEditor,
   type MarkdownEditorHandle, type MarkdownEditorKeyContext, type MarkdownEditorMode,
-  type MarkdownEditorProps, type MarkdownEditorVariant,
+  type MarkdownEditorProps, type MarkdownEditorToolbarLayout, type MarkdownEditorVariant,
 } from './primitives/MarkdownEditor.js'
 export { MarkdownFrontmatterCard, type MarkdownFrontmatterCardProps } from './primitives/MarkdownFrontmatterCard.js'
 export {
@@ -206,7 +207,7 @@ export {
 } from './primitives/PaneToolbar.js'
 export {
   SelectionAskBar,
-  type SelectionAskBarProps, type SelectionAskBarPlacement, type SelectionAnchorRect,
+  type SelectionAskAction, type SelectionAskBarProps, type SelectionAskBarPlacement, type SelectionAnchorRect,
 } from './primitives/SelectionAskBar.js'
 export {
   useSelectionAsk,

@@ -38,6 +38,7 @@ import {
   restoreRememberedRightStage,
   rightStageFrameKey,
   setRememberedTabRightStage,
+  withoutRightStageEntryAnchors,
   type RememberedTabRightStage,
   type RightStageFrame,
   type RightStageState,
@@ -148,7 +149,7 @@ function jsonUtf8Bytes(value: unknown): number {
 
 export function serializeTabRightStage(entry: RememberedTabRightStage | undefined): PersistedTabRightStage | undefined {
   if (!entry) return undefined
-  const n = normalizeRightStageState(entry.stage)
+  const n = normalizeRightStageState(withoutRightStageEntryAnchors(entry.stage))
   if (n.tabs.length === 0) return undefined
   const collapsed = entry.collapsed === true
   return {
@@ -400,7 +401,7 @@ export function resolveHomeLandingFromScene(
   if (hydratedLocked) {
     const prunedLocked = pruneRightStageFrames(hydratedLocked.stage, (f) => isRightStageFramePruned(f, catalog))
     if (prunedLocked.tabs.length > 0) {
-      const res = resolveLockedRightStageForTarget(prunedLocked, target)
+      const res = resolveLockedRightStageForTarget(prunedLocked, target, catalog.groupedUi.screens)
       const collapsed = res.kind === 'all-duplicate' || !options.inlineDesktop ? true : hydratedLocked.collapsed
       return {
         tabKey: activeTab.key, target,

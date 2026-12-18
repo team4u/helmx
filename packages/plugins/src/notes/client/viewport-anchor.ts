@@ -16,6 +16,18 @@ export interface NoteViewportSnapshot {
   readonly scrollRatio: number
   readonly contentHeight: number
   readonly block: NoteViewportBlockAnchor | null
+  readonly selection?: NoteViewportSelection
+}
+interface NoteSelectionPoint {
+  readonly tag: string
+  readonly textKey: string
+  readonly occurrence: number
+  readonly textOffset: number
+}
+interface NoteViewportSelection {
+  readonly start: NoteSelectionPoint
+  readonly end: NoteSelectionPoint
+  readonly text: string
 }
 export interface NoteViewportRestoreResult {
   readonly matchedBlockEl: HTMLElement | null
@@ -33,7 +45,8 @@ interface CollectedProseBlock {
 }
 
 const PROSE_BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, li, pre, table'
-const EXCLUDED_ANCESTOR_SELECTOR = '.md-frontmatter-card, .helmx-md-frontmatter, .helmx-md-codeblock-header, .notes-attachments-strip, .notes-backlinks, .notes-outline-popover'
+const lastReadingCaret = new WeakMap<HTMLElement, Range>()
+const EXCLUDED_ANCESTOR_SELECTOR = '.md-frontmatter-card, .helmx-md-frontmatter, .helmx-md-codeblock-header, .notes-attachments-strip, .notes-backlinks, .notes-outline-popover, [data-note-block-controls]'
 const TOP_EPS_PX = 4
 const VISIBLE_MARGIN_PX = 4
 const FOCUS_PROBE_PAD_PX = 12
@@ -61,8 +74,9 @@ const resolveProseRoot = (scroller: HTMLElement, mode: 'read' | 'edit'): HTMLEle
 export function getEditingToolbarHeight(scroller: HTMLElement): number {
   const toolbar = scroller.querySelector<HTMLElement>('.helmx-md-toolbar')
   if (!toolbar) return 0
-  const h = toolbar.getBoundingClientRect().height
-  return h > 0 ? h : Math.max(0, toolbar.offsetHeight)
+  const bounds = toolbar.getBoundingClientRect()
+  const top = scroller.getBoundingClientRect().top
+  return bounds.top <= top + 4 ? Math.max(0, bounds.bottom - top) : 0
 }
 
 function collectProseBlocks(proseRoot: HTMLElement | null): CollectedProseBlock[] {
@@ -114,7 +128,110 @@ function findMatchingBlock(blocks: readonly CollectedProseBlock[], anchor: NoteV
   return anchor.totalBlocks > 0 && blocks.length === anchor.totalBlocks ? (blocks[anchor.blockIndex] ?? null) : null
 }
 
-export function captureNoteViewportSnapshot(scroller: HTMLElement | null, sourceMode: 'read' | 'edit'): NoteViewportSnapshot | null {
+const textNodes = (element: HTMLElement): Text[] => {
+  const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = (node as Text).parentElement
+      return parent && !parent.closest(EXCLUDED_ANCESTOR_SELECTOR) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+    },
+  })
+  const nodes: Text[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
+  return nodes
+}
+
+function selectionPoint(blocks: readonly CollectedProseBlock[], node: Node, offset: number): NoteSelectionPoint | null {
+  const block = blocks.reduce<CollectedProseBlock | undefined>((nearest, candidate) =>
+    candidate.el.contains(node) && (!nearest || nearest.el.contains(candidate.el)) ? candidate : nearest, undefined)
+  if (!block?.textKey) return null
+  let textOffset = 0
+  for (const text of textNodes(block.el)) {
+    if (text === node) return { tag: block.tag, textKey: block.textKey, occurrence: block.occurrence, textOffset: textOffset + offset }
+    if (node.nodeType !== 3) {
+      const range = block.el.ownerDocument.createRange()
+      range.setStart(node, offset)
+      if (range.comparePoint(text, 0) === 0) return { tag: block.tag, textKey: block.textKey, occurrence: block.occurrence, textOffset }
+    }
+    textOffset += text.length
+  }
+  return node.nodeType !== 3 ? { tag: block.tag, textKey: block.textKey, occurrence: block.occurrence, textOffset } : null
+}
+
+export function recordNoteReadingCaret(scroller: HTMLElement, event: PointerEvent): void {
+  if (event.button !== 0 || !(event.target instanceof Element)) return
+  const prose = resolveProseRoot(scroller, 'read')
+  if (!prose?.contains(event.target) || event.target.closest('a, button, input, [data-note-block-controls]')) return
+  const doc = scroller.ownerDocument
+  const selection = doc.getSelection()
+  if (selection && !selection.isCollapsed) { lastReadingCaret.delete(scroller); return }
+  const position = doc.caretPositionFromPoint?.(event.clientX, event.clientY)
+  const range = position ? doc.createRange() : doc.caretRangeFromPoint?.(event.clientX, event.clientY)
+  if (position && range) range.setStart(position.offsetNode, position.offset)
+  if (range && prose.contains(range.startContainer)) lastReadingCaret.set(scroller, range)
+}
+
+export function recordNoteAnchorCaret(element: HTMLElement): void {
+  const scroller = element.closest<HTMLElement>('.notes-reader-body')
+  const text = textNodes(element)[0]
+  if (!scroller || !text) return
+  const range = element.ownerDocument.createRange()
+  range.setStart(text, 0)
+  range.collapse(true)
+  lastReadingCaret.set(scroller, range)
+}
+
+function captureNoteSelection(scroller: HTMLElement, sourceMode: 'read' | 'edit', blocks: readonly CollectedProseBlock[]): NoteViewportSelection | undefined {
+  const selection = scroller.ownerDocument.getSelection()
+  const live = selection?.rangeCount && (sourceMode === 'edit' || !selection.isCollapsed) ? selection.getRangeAt(0) : null
+  const range = live ?? (sourceMode === 'read' ? lastReadingCaret.get(scroller) : null)
+  if (!range || !scroller.contains(range.startContainer) || !scroller.contains(range.endContainer)) return undefined
+  if (!live && scroller.clientHeight > 0) {
+    const caret = range.getBoundingClientRect?.()
+    const viewport = scroller.getBoundingClientRect()
+    if (caret && caret.height > 0 && (caret.bottom < viewport.top || caret.top > viewport.bottom)) {
+      lastReadingCaret.delete(scroller)
+      return undefined
+    }
+  }
+  const start = selectionPoint(blocks, range.startContainer, range.startOffset)
+  const end = selectionPoint(blocks, range.endContainer, range.endOffset)
+  const text = range.toString()
+  return start && end && text.length <= 16_000 ? { start, end, text } : undefined
+}
+
+export function resolveNoteEditorSelection(scroller: HTMLElement, selection: NoteViewportSelection): Range | null {
+  const blocks = collectProseBlocks(resolveProseRoot(scroller, 'edit'))
+  const point = (input: NoteSelectionPoint): { node: Text; offset: number } | undefined => {
+    const block = blocks.find((item) => item.tag === input.tag && item.textKey === input.textKey && item.occurrence === input.occurrence)
+    if (!block) return undefined
+    let offset = input.textOffset
+    for (const node of textNodes(block.el)) {
+      if (offset <= node.length) return { node, offset }
+      offset -= node.length
+    }
+    return undefined
+  }
+  const start = point(selection.start)
+  const end = point(selection.end)
+  if (!start || !end) return null
+  const range = scroller.ownerDocument.createRange()
+  range.setStart(start.node, start.offset)
+  range.setEnd(end.node, end.offset)
+  return range.toString() === selection.text ? range : null
+}
+
+export function parseStoredNoteViewport(raw: unknown): NoteViewportSnapshot | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const value = raw as Partial<NoteViewportSnapshot>
+  const finite = (item: unknown): item is number => typeof item === 'number' && Number.isFinite(item)
+  if (value.sourceMode !== 'read' || !finite(value.scrollTop) || !finite(value.scrollRatio) || !finite(value.contentHeight)) return undefined
+  const b = value.block
+  const block = b && typeof b === 'object' && typeof b.tag === 'string' && typeof b.textKey === 'string'
+    && finite(b.occurrence) && finite(b.blockIndex) && finite(b.totalBlocks) && finite(b.offsetFromVisibleTop) ? b : null
+  return { sourceMode: 'read', scrollTop: value.scrollTop, scrollRatio: value.scrollRatio, contentHeight: value.contentHeight, block }
+}
+
+export function captureNoteViewportSnapshot(scroller: HTMLElement | null, sourceMode: 'read' | 'edit', options?: { viewportOnly: boolean }): NoteViewportSnapshot | null {
   if (!scroller) return null
   const scrollTop = Math.max(0, scroller.scrollTop)
   const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
@@ -139,7 +256,8 @@ export function captureNoteViewportSnapshot(scroller: HTMLElement | null, source
       }
     }
   }
-  return { sourceMode, scrollTop, scrollRatio, contentHeight, block }
+  const selection = options?.viewportOnly ? undefined : captureNoteSelection(scroller, sourceMode, blocks)
+  return { sourceMode, scrollTop, scrollRatio, contentHeight, block, selection }
 }
 
 export function restoreNoteViewportSnapshot(scroller: HTMLElement | null, targetMode: 'read' | 'edit', snapshot: NoteViewportSnapshot): NoteViewportRestoreResult {

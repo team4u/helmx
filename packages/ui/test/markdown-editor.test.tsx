@@ -12,10 +12,11 @@ import {
 import { extractCodeHighlightSpans } from '../src/primitives/markdown-editor/code-highlight.js'
 import { extractSlashCommandQuery, filterMarkdownSlashCommands, hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/config.js'
 import { extractFindSeedFromSelection, findLiteralRangesInText, isFindShortcut, isPlainPasteShortcut, isReplaceShortcut, replaceAllInPlainText } from '../src/primitives/markdown-editor/find-replace.js'
+import { applyInlineMarkToSource, applyLinkToSource, resolveEditorKeyIntent } from '../src/primitives/markdown-editor/keymap.js'
 import { hasSemanticRichHtml, isSingleHttpUrl, looksLikeMarkdownText, postProcessSerializedMarkdown } from '../src/primitives/markdown-editor/round-trip.js'
 import {
   actClick, actKey, actMouse, actRender, actType, assertExcludesAll, assertIncludesAll,
-  buttonByText, resetHappyDom, waitForCondition, withMountedRoot,
+  buttonByText, resetHappyDom, settle, waitForCondition, withMountedRoot,
 } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
@@ -28,7 +29,7 @@ const preloadLoader = () => createMarkdownEditorLoader(() => preloadMarkdownEdit
 const actAsync = (fn: () => void) => actRender(async () => { fn(); await Promise.resolve() })
 const countHtmlAtoms = (m: HTMLElement) => qa(m, '[data-type="html"]').length
 
-interface ProbeOpts { promptSafe?: boolean; hardBreakStyle?: MarkdownHardBreakStyle; hasCodeBlockPreview?: (lang: string) => boolean }
+interface ProbeOpts { documentShortcuts?: boolean; promptSafe?: boolean; hardBreakStyle?: MarkdownHardBreakStyle; hasCodeBlockPreview?: (lang: string) => boolean }
 
 async function withWysiwygRuntime<T>(markdown: string, options: ProbeOpts, probe: (ed: MarkdownWysiwygEditorInstance, m: HTMLElement) => T | Promise<T>): Promise<T> {
   const runtime = await preloadMarkdownEditorRuntime()
@@ -885,6 +886,211 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
       dispatchPaste(pm, mdSample)
       assert.ok(q(pm, 'h1') === null && q(pm, 'ul') === null && pm.textContent?.includes('# Heading') && pm.textContent?.includes('- bullet'))
+    })
+  })
+})
+
+describe('MarkdownEditor shared keymap, selectDomRange, incremental serialization, selection bar & blocks toolbar', () => {
+  const key = (key: string, init: KeyboardEventInit = {}) => resolveEditorKeyIntent({ key, code: `Key${key.toUpperCase()}`, metaKey: false, ctrlKey: false, ...init })
+
+  test('resolveEditorKeyIntent is the single shortcut truth for save/find/replace/paste/link and the Milkdown inline-mark keys', () => {
+    assert.deepEqual([
+      key('s', { ctrlKey: true }), key('s', { ctrlKey: true, shiftKey: true }), key('f', { ctrlKey: true }), key('h', { ctrlKey: true }), key('f', { ctrlKey: true, altKey: true }),
+      key('v', { ctrlKey: true, shiftKey: true }), key('k', { ctrlKey: true, shiftKey: true }), key('k', { ctrlKey: true }),
+      key('b', { ctrlKey: true }), key('i', { ctrlKey: true }), key('e', { ctrlKey: true }), key('x', { ctrlKey: true, altKey: true }), key('x', { ctrlKey: true }),
+      key('b'), key('b', { ctrlKey: true, altKey: true }), key('Process', { ctrlKey: true, code: 'KeyB' }), key('s', { ctrlKey: true, altKey: true }),
+    ], ['save', null, 'find', 'replace', null, 'plain-paste', 'link', null, 'bold', 'italic', 'inlineCode', 'strike', null, null, null, 'bold', null])
+    assert.deepEqual([
+      applyInlineMarkToSource('Hello brave world', 6, 11, 'bold'), applyInlineMarkToSource('Hello **brave** world', 8, 13, 'bold'), applyInlineMarkToSource('Hello **brave** world', 6, 15, 'bold'),
+      applyInlineMarkToSource('a*b* c', 2, 3, 'italic'), applyInlineMarkToSource('x', 1, 1, 'bold'), applyInlineMarkToSource('x* y', 2, 2, 'bold'), applyLinkToSource('see here now', 4, 8),
+    ], [
+      { next: 'Hello **brave** world', from: 8, to: 13 }, { next: 'Hello brave world', from: 6, to: 11 }, { next: 'Hello brave world', from: 6, to: 11 },
+      { next: 'ab c', from: 1, to: 2 }, { next: 'x****', from: 3, to: 3 }, { next: 'x*____ y', from: 4, to: 4 }, { next: 'see [here]() now', from: 11, to: 11 },
+    ])
+  })
+
+  test('Source mode shares the inline-mark keymap (Mod+B/I/E, Mod+Alt+X, Mod+Shift+K) with caret restoration and IME guard', () =>
+    withStatefulEditor('Hello brave world', { variant: 'field', defaultMode: 'source' }, async ({ host, getVal }) => {
+      const ta = q<HTMLTextAreaElement>(host, 'textarea.helmx-md-source-textarea')!
+      ta.focus(); ta.setSelectionRange(6, 11)
+      await actKey(ta, 'b', { code: 'KeyB', ctrlKey: true }); assert.deepEqual([getVal(), ta.selectionStart, ta.selectionEnd], ['Hello **brave** world', 8, 13])
+      await actKey(ta, 'b', { code: 'KeyB', ctrlKey: true }); assert.deepEqual([getVal(), ta.selectionStart, ta.selectionEnd], ['Hello brave world', 6, 11])
+      await actKey(ta, 'i', { code: 'KeyI', ctrlKey: true }); assert.equal(getVal(), 'Hello *brave* world')
+      await actKey(ta, 'x', { code: 'KeyX', ctrlKey: true, altKey: true }); assert.equal(getVal(), 'Hello *~~brave~~* world')
+      await actKey(ta, 'e', { code: 'KeyE', ctrlKey: true }); assert.equal(getVal(), 'Hello *~~`brave`~~* world')
+      await actKey(ta, 'k', { code: 'KeyK', ctrlKey: true, shiftKey: true })
+      assert.deepEqual([getVal(), ta.selectionStart, ta.selectionEnd, ta.value.slice(ta.selectionStart - 1, ta.selectionStart + 1)], ['Hello *~~`[brave]()`~~* world', 18, 18, '()'])
+      await actKey(ta, 'b', { code: 'KeyB', ctrlKey: true, isComposing: true }); assert.equal(getVal(), 'Hello *~~`[brave]()`~~* world')
+    }, '.helmx-md-source-textarea'))
+
+  test('selectDomRange maps a live DOM Range onto a ProseMirror TextSelection, refocuses, snaps block boundaries and rejects foreign ranges', () =>
+    withWysiwygRuntime('First paragraph alpha.\n\nSecond paragraph beta.\n\n```mermaid\ngraph TD\n  A --> B\n```', {}, (inst, container) => {
+      const pm = q(container, '.helmx-md-prosemirror')!
+      const [firstP, secondP] = qa(pm, 'p') as [HTMLElement, HTMLElement]
+      const r = document.createRange(); r.setStart(firstP.firstChild!, 6); r.setEnd(firstP.firstChild!, 15)
+      assert.equal(inst.selectDomRange(r), true)
+      const ctx = inst.getCursorContext()
+      assert.ok(ctx.hasTextSelection === true && ctx.textBeforeCursor.endsWith('First ') && ctx.textAfterCursor?.startsWith(' alpha.') && inst.getSelectedText() === 'paragraph')
+      assert.ok(document.activeElement === pm)
+      const cross = document.createRange(); cross.setStart(firstP.firstChild!, 0); cross.setEnd(secondP.firstChild!, 7)
+      assert.ok(inst.selectDomRange(cross) && inst.getSelectedText() === 'First paragraph alpha.\nSecond ' && inst.getCursorContext().hasTextSelection === true)
+      const boundary = document.createRange(); boundary.setStart(pm, 0); boundary.setEnd(pm, 0)
+      assert.ok(inst.selectDomRange(boundary) && inst.getCursorContext().hasSelection !== true && inst.getCursorContext().isAtDocStart === true)
+      const foreign = document.createRange(); foreign.setStart(document.body, 0); foreign.setEnd(document.body, 0)
+      assert.equal(inst.selectDomRange(foreign), false)
+      inst.destroy()
+      assert.equal(inst.selectDomRange(r), false)
+    }))
+
+  test('per-keystroke serialization only re-stringifies the edited block while matching whole-document output', () => {
+    const blocks = Array.from({ length: 60 }, (_, i) => i % 5 === 0 ? `## Heading ${i}` : i % 5 === 1 ? `- item ${i}a\n- [ ] task ${i}b` : i % 5 === 2 ? `> [!NOTE]\n> Alert ${i} body` : i % 5 === 3 ? `\`\`\`ts\nconst v${i} = ${i}\n\`\`\`` : `Paragraph ${i} with **bold** text.`)
+    const md = blocks.join('\n\n')
+    return withWysiwygRuntime(md, {}, (inst) => {
+      const initial = inst.getMarkdown()
+      assert.ok(initial.endsWith('Paragraph 59 with **bold** text.') && initial.includes('## Heading 0') && initial.includes('- [ ] task 1b') && initial.includes('> [!NOTE]\n> Alert 2 body') && initial.includes('```ts\nconst v3 = 3\n```'))
+      inst.focus('start'); inst.insertText('EDITED ')
+      assert.equal(inst.getMarkdown(), initial.replace('## Heading 0', '## EDITED Heading 0'))
+      inst.undo(); assert.equal(inst.getMarkdown(), initial)
+      inst.focus('end'); inst.insertText(' tail')
+      assert.equal(inst.getMarkdown(), initial.replace('Paragraph 59 with **bold** text.', 'Paragraph 59 with **bold** text. tail'))
+      inst.focus('start'); inst.insertCodeBlock('python')
+      const withCode = inst.getMarkdown()
+      assert.ok(withCode.startsWith('```python\nHeading 0\n```') && withCode.endsWith('Paragraph 59 with **bold** text. tail'))
+      inst.undo(); assert.equal(inst.getMarkdown(), initial.replace('Paragraph 59 with **bold** text.', 'Paragraph 59 with **bold** text. tail'))
+    })
+  })
+
+  test('moving list items preserves the nested subtree and selection in a single undo step', () =>
+    withWysiwygRuntime('- first\n  - child\n- second\n\nLater text.', { documentShortcuts: true }, async (inst, container) => {
+      const pm = q(container, '.helmx-md-prosemirror')!
+      const item = qa(pm, 'li > p').find((element) => element.textContent === 'first')!
+      const text = item.firstChild!
+      const range = document.createRange()
+      range.setStart(text, 0)
+      range.setEnd(text, 5)
+      assert.ok(inst.selectDomRange(range))
+      await actKey(pm, 'ArrowDown', { altKey: true })
+      assert.equal(inst.getMarkdown(), '- second\n- first\n  - child\n\nLater text.')
+      assert.equal(inst.getSelectedText(), 'first')
+      inst.undo()
+      assert.equal(inst.getMarkdown(), '- first\n  - child\n- second\n\nLater text.')
+    }))
+
+  test('the incremental serializer keeps adjacent lists distinct across edits and reparse', () =>
+    withWysiwygRuntime('- first\n\n+ second\n\nTail', {}, (inst) => {
+      inst.focus('end'); inst.insertText(' changed')
+      const updated = inst.getMarkdown()
+      assert.match(updated, /- first\n\n[*+] second\n\nTail changed$/)
+    }))
+
+  test('enableSelectionBar: inline formatting actions follow "Ask AI", toggle marks on the live selection, link opens the selection-anchored popover, Esc dismisses', async () => {
+    const asked: string[] = []
+    await withStatefulEditor('Hello brave world.', { variant: 'document', enableSelectionBar: true, onAskSelection: (t) => asked.push(t), loader: preloadLoader() }, async ({ host, ref, getVal, focus }) => {
+      await focus('start')
+      const pm = q(host, '.helmx-md-prosemirror')!
+      const selectBrave = async () => {
+        // Marks split text nodes, so locate the live text node that still carries "brave".
+        const texts: Text[] = []
+        const walk = document.createTreeWalker(q(pm, 'p')!, NodeFilter.SHOW_TEXT)
+        for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) if ((n.textContent ?? '').includes('brave')) texts.push(n as Text)
+        const text = texts[0]!
+        const start = (text.textContent ?? '').indexOf('brave')
+        const range = document.createRange(); range.setStart(text, start); range.setEnd(text, start + 5)
+        await actAsync(() => { assert.equal(ref.current!.selectDomRange(range), true); document.dispatchEvent(new Event('selectionchange')) })
+        await waitQ(host, '[data-helmx-selection-bar="true"]')
+        return q<HTMLElement>(host, '[data-helmx-selection-bar="true"]')!
+      }
+      const bar = await selectBrave()
+      assert.deepEqual(qa<HTMLButtonElement>(bar, 'button').map((b) => b.getAttribute('data-selection-action') ?? b.textContent?.trim()), ['Ask AI', 'bold', 'italic', 'strike', 'inline-code', 'link'])
+      assert.ok(bar.getAttribute('role') === 'toolbar' && qa<HTMLButtonElement>(bar, 'button').filter((b) => b.tabIndex === 0).length === 1 && bar.querySelector('.helmx-selection-ask-button') !== null)
+      const boldBtn = q<HTMLButtonElement>(bar, '[data-selection-action="bold"]')!
+      const pd = new Event('pointerdown', { bubbles: true, cancelable: true })
+      React.act(() => { boldBtn.dispatchEvent(pd) })
+      assert.ok(pd.defaultPrevented && document.activeElement === pm)
+      await actClick(boldBtn)
+      assert.equal(getVal(), 'Hello **brave** world.')
+      assert.equal(q(bar, '[data-selection-action="bold"]')?.getAttribute('aria-pressed'), 'true')
+      await actClick(q<HTMLButtonElement>(bar, '[data-selection-action="italic"]')); assert.equal(getVal(), 'Hello ***brave*** world.')
+      await actClick(qa<HTMLButtonElement>(bar, 'button')[0]!)
+      assert.deepEqual([asked, ref.current!.getCursorContext().hasSelection, q(host, '[data-helmx-selection-bar="true"]')], [['brave'], false, null])
+      // Esc: first press dismisses the bar and collapses the selection without leaving the editor
+      await selectBrave(); await actKey(pm, 'Escape'); await waitNoQ(host, '[data-helmx-selection-bar="true"]')
+      assert.ok(document.activeElement === pm && ref.current!.getCursorContext().hasSelection !== true)
+      // Link action opens the same link form anchored to the selection and applies to it
+      await selectBrave(); await actClick(q<HTMLButtonElement>(host, '[data-selection-action="link"]')); await waitQ(host, '.helmx-md-link-popover')
+      assert.ok(q(host, '.helmx-md-link-popover') !== null && q(host, '[data-helmx-selection-bar="true"]') === null)
+      await actType(q<HTMLInputElement>(host, '.helmx-md-link-popover input'), './x.md'); await actClick(buttonByText(host, /^Apply$/)); await waitNoQ(host, '.helmx-md-link-popover')
+      assert.equal(getVal(), 'Hello ***[brave](./x.md)*** world.')
+    })
+
+    // Read-only surfaces (no DOM focus) expose "Ask AI" only; a read-only editor without an ask target shows no bar.
+    for (const [withAsk, expected] of [[true, ['Ask AI']], [false, null]] as const) {
+      await withStatefulEditor('Hello brave world.', { variant: 'document', enableSelectionBar: true, readOnly: true, ...(withAsk ? { onAskSelection: () => {} } : {}), loader: preloadLoader() }, async ({ host, ref }) => {
+        const text = q(q(host, '.helmx-md-prosemirror')!, 'p')!.firstChild!
+        const range = document.createRange(); range.setStart(text, 6); range.setEnd(text, 11)
+        await actAsync(() => { window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange')) })
+        await settle()
+        if (expected === null) assert.ok(q(host, '[data-helmx-selection-bar="true"]') === null)
+        else {
+          await waitQ(host, '[data-helmx-selection-bar="true"]')
+          assert.deepEqual(qa(q(host, '[data-helmx-selection-bar="true"]')!, 'button').map((b) => b.textContent?.trim()), expected)
+        }
+        // Source mode never exposes the DOM-range bridge
+        await actRender(() => ref.current!.setMode('source'))
+        assert.equal(ref.current!.selectDomRange(range), false)
+      })
+    }
+  })
+
+  test('toolbarLayout="blocks" keeps block-level tools only and routes Mod+Shift+K to a selection-anchored link popover', () =>
+    withStatefulEditor('Hello brave world.', { variant: 'document', toolbarLayout: 'blocks', enableSelectionBar: true, loader: preloadLoader() }, async ({ host, ref, getVal, focus }) => {
+      const labels = qa(host, '.helmx-md-toolbar button').map((b) => b.getAttribute('aria-label'))
+      for (const l of ['Bold', 'Italic', 'Strikethrough', 'Inline code', 'Link']) assert.ok(!labels.includes(l), `toolbar still exposes ${l}`)
+      for (const l of ['Heading 1', 'Heading 2', 'Heading 3', 'Code block', 'Bullet list', 'Ordered list', 'Task list', 'Blockquote', 'Horizontal rule', 'Insert table', 'Undo', 'Redo']) assert.ok(labels.includes(l), `missing ${l}`)
+      assert.ok(q(host, '.helmx-md-toolbar-slot .helmx-md-toolbar') === q(host, '.helmx-md-toolbar') && q(host, 'button[aria-label="Bold"]') === null)
+      await focus('start')
+      const pm = q(host, '.helmx-md-prosemirror')!, text = q(pm, 'p')!.firstChild!
+      const range = document.createRange(); range.setStart(text, 6); range.setEnd(text, 11)
+      await actAsync(() => { ref.current!.selectDomRange(range); document.dispatchEvent(new Event('selectionchange')) })
+      await waitQ(host, '[data-helmx-selection-bar="true"]')
+      await actKey(pm, 'K', { code: 'KeyK', ctrlKey: true, shiftKey: true }); await waitQ(host, '.helmx-md-link-popover')
+      assert.ok(q(host, '[data-helmx-selection-bar="true"]') === null)
+      await actType(q<HTMLInputElement>(host, '.helmx-md-link-popover input'), './x.md'); await actClick(buttonByText(host, /^Apply$/)); await waitNoQ(host, '.helmx-md-link-popover')
+      assert.equal(getVal(), 'Hello [brave](./x.md) world.')
+      assert.ok(document.activeElement === pm)
+    }))
+
+  test('loadingContent replaces the default spinner while the runtime hydrates and clears once ready', async () => {
+    let resolveLoader!: (r: MarkdownEditorRuntime) => void
+    const deferred = createMarkdownEditorLoader(() => new Promise<MarkdownEditorRuntime>((r) => { resolveLoader = r }))
+    function Harness() {
+      const [val, setVal] = React.useState('Kept body')
+      return <MarkdownEditor variant="document" value={val} onChange={setVal} loader={deferred} loadingContent={<div className="test-loading-keep">Kept body</div>} />
+    }
+    const realRuntime = await preloadMarkdownEditorRuntime()
+    await withMountedRoot(<Harness />, async ({ host }) => {
+      const loading = q(host, '.helmx-md-loading')!
+      assert.ok(loading !== null && q(loading, '.test-loading-keep') !== null && q(loading, '.helmx-loading-state') === null && q(loading, '.helmx-md-prosemirror') === null)
+      await actAsync(() => resolveLoader(realRuntime))
+      await waitForCondition(() => q(host, '.helmx-md-prosemirror') !== null && q(host, '.helmx-md-loading') === null)
+      assert.ok(q(host, '.test-loading-keep') === null && q(host, '.helmx-md-prosemirror')?.textContent?.includes('Kept body'))
+    })
+  })
+
+  test('IME composition never pops the slash menu or {{ quick-pick; compositionend re-syncs the triggers', async () => {
+    await withStatefulEditor('', { variant: 'field', enableTemplateSlotInserter: true, loader: preloadLoader() }, async ({ host, pm, ins }) => {
+      await actRender(() => { pm.dispatchEvent(new Event('compositionstart', { bubbles: true })) })
+      await ins('Deploy {{'); assert.ok(q(host, '.helmx-md-quickpick') === null)
+      await actRender(() => { pm.dispatchEvent(new Event('compositionend', { bubbles: true })) })
+      await waitQ(host, '.helmx-md-quickpick')
+      await actKey(pm, 'Escape'); await waitNoQ(host, '.helmx-md-quickpick')
+    })
+    await withStatefulEditor('', { variant: 'document', loader: preloadLoader() }, async ({ host, pm, ins }) => {
+      await actRender(() => { pm.dispatchEvent(new Event('compositionstart', { bubbles: true })) })
+      await ins('/warn'); assert.ok(q(host, '[data-md-slash-menu="true"]') === null)
+      await actRender(() => { pm.dispatchEvent(new Event('compositionend', { bubbles: true })) })
+      await waitQ(host, '[data-md-slash-menu="true"]')
+      await actKey(pm, 'Enter'); await waitNoQ(host, '[data-md-slash-menu="true"]')
     })
   })
 })

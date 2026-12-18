@@ -119,6 +119,7 @@ export interface MarkdownWysiwygEditorOptions extends MarkdownControlAttributes 
   container: HTMLElement
   initialMarkdown: string
   editable?: boolean
+  documentShortcuts?: boolean
   placeholder?: string
   promptSafe?: boolean
   hardBreakStyle?: MarkdownHardBreakStyle
@@ -211,6 +212,8 @@ export interface MarkdownWysiwygEditorInstance {
   focus: (pos?: 'start' | 'end') => void
   focusTrailingParagraph: () => boolean
   focusAtPoint: (point: MarkdownEditorFocusPoint, options?: MarkdownEditorFocusPointOptions) => boolean
+  /** Map a DOM `Range` inside the live editor DOM to a ProseMirror text selection and refocus without scrolling. */
+  selectDomRange: (range: Range) => boolean
   getActiveState: () => MarkdownEditorActiveState
   getMarkdown: () => string
   destroy: () => void

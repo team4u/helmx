@@ -28,6 +28,9 @@ export const NOTES_GREP_DEFAULT_MATCHES = 30 as const
 export const NOTES_GREP_MAX_LINE_CHARS = 500 as const
 export const NOTES_GREP_MAX_OUTPUT_BYTES = 32 * 1024
 export const NOTES_EDIT_MAX_BATCH_EDITS = 50 as const
+/** Derived-index bound: note-link occurrences kept per note for backlinks (a note with more links keeps the first 500). */
+export const NOTES_MAX_LINK_OCCURRENCES_PER_NOTE = 500 as const
+export const NOTES_BACKLINK_EXCERPT_MAX_CHARS = 240 as const
 
 export interface NotesPluginConfig { vaultDir?: string }
 export interface NotesMetaDoc { rev: number }
@@ -52,7 +55,7 @@ const VAULT_NODE_PATH_OUT = s.object({
   path: s.string({ description: 'Vault-relative POSIX path' }),
 })
 const VAULT_TARGET_OUT = s.extend(VAULT_NODE_PATH_OUT, {
-  target: s.string({ description: 'Declarative deep-link navigation target to open this note directly' }),
+  target: s.string({ description: 'Declarative deep-link navigation target to open this note directly (search hits append &anchor=L<start>[-L<end>] and &revision=<sha256> to open at the matching line)' }),
 })
 const FILE_STAT_PROPS = {
   modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
@@ -121,7 +124,7 @@ export const REMOVE_VAULT_OUTPUT_SCHEMA = s.object({
 })
 
 export const COMPLETE_NOTES_INPUT_SCHEMA = s.object({
-  query: s.optional(s.string({ description: 'Optional filter text matching note title, path, or body across all available vaults' })),
+  query: s.optional(s.string({ description: 'Optional filter text matching note title, path, or body across all available vaults; "<note query>#<section filter>" lists the sections (ATX headings) of the best matching note filtered by the suffix' })),
   conversationId: s.optional(s.number({ description: 'Optional calling conversation ID passed by composer completion' })),
   profileId: s.optional(s.string({ minLength: 1, description: 'Optional calling profile ID passed by standby composer completion' })),
   limit: s.optional(s.integer({ minimum: 1, maximum: 50, description: 'Optional maximum number of completion items to return (defaults to 50)' })),
@@ -137,11 +140,11 @@ export const COMPLETE_NOTES_OUTPUT_SCHEMA = s.object({
       icon: s.string({ description: 'Display icon name' }),
       reference: s.object({
         provider: s.string({ description: 'Context reference provider plugin ID' }),
-        id: s.string({ description: 'Canonical note reference ID' }),
-        label: s.string({ description: 'Note display title' }),
-        hint: s.optional(s.string({ description: 'Note path hint' })),
+        id: s.string({ description: 'Canonical note reference ID (path or vaultId:path), with a #L<start> or #L<start>-L<end> suffix for a section' }),
+        label: s.string({ description: 'Note display title ("<title>#<section>" for a section)' }),
+        hint: s.optional(s.string({ description: 'Note path hint (with the line range for a section)' })),
         icon: s.optional(s.string({ description: 'Display icon name' })),
-        target: s.optional(s.string({ description: 'Deep-link screen target to open the note' })),
+        target: s.optional(s.string({ description: 'Deep-link screen target to open the note (with &anchor=L<start>[-L<end>] and &revision=<sha256> for a section)' })),
       }),
     }),
     { description: 'Matching notes across all available vaults formatted for composer @ completion' },
@@ -174,7 +177,11 @@ export const NOTE_BACKLINK_SCHEMA = s.object({
   vault: s.string({ description: 'Source Vault ID of the referencing note' }),
   path: s.string({ description: 'Vault-relative POSIX path of the referencing note' }),
   title: s.string({ description: 'Display title of the referencing note' }),
-  excerpt: s.optional(s.string({ description: 'Optional plain-text excerpt of the referencing note' })),
+  line: s.integer({ minimum: 1, description: '1-based Markdown source line of the referencing link inside the referencing note (one backlink item per reference occurrence)' }),
+  endLine: s.optional(s.integer({ minimum: 1, description: 'Inclusive 1-based ending line when the link Markdown spans multiple lines' })),
+  excerpt: s.string({ description: 'Actual Markdown source around the referencing link (the whole line when short, otherwise a 240-character window centered on the link)' }),
+  heading: s.optional(s.string({ description: 'Nearest ATX heading above or on the referencing line, when the referencing note has one' })),
+  revision: s.optional(s.string({ description: 'SHA-256 of the referencing note content the occurrence was indexed from' })),
 })
 
 export const READ_OUTPUT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
@@ -373,6 +380,9 @@ export const SEARCH_NOTE_HIT_SCHEMA = s.extend(VAULT_TARGET_OUT, {
   title: s.string({ description: 'Resolved display title of the matching note' }),
   excerpt: s.string({ description: 'Plain-text note excerpt' }),
   snippet: s.string({ description: 'Plain-text snippet centered around the first matching term' }),
+  line: s.optional(s.integer({ minimum: 1, description: '1-based Markdown source line of the first matching term in the note body (raw file line; use it instead of the snippet to locate the hit); absent when only the title or path matched' })),
+  endLine: s.optional(s.integer({ minimum: 1, description: 'Inclusive 1-based ending line when the matched text spans multiple Markdown lines' })),
+  revision: s.optional(s.string({ description: 'SHA-256 of the indexed note content; also carried on target as revision so a stale anchor is detectable before opening' })),
   modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
   score: s.number({ description: 'Deterministic relevance ranking score' }),
 })

@@ -13,7 +13,7 @@ import {
   createNotesMemoryActions, dispatchNotesCommand, enterEdit, findCardMain, findTabItem,
   findTabTrigger, flushAct, flushMacrotask, getWysiwygBody, makeNoteFixture, makePngResponse,
   makeRect, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn, setWysiwygBody,
-  settle, setupNotesTestSuite, waitForCondition, waitForProseMirror, withBlobUrlMock,
+  actViaSelectionBar, settle, setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock,
   withMockClipboard, withNotesMounted,
   type FocusCallRecord, type NotesHarness, type NotesHarnessOptions, type NotesMounted,
 } from './helpers/notes-client-harness.js'
@@ -43,7 +43,7 @@ describe('notes-client-editor', () => {
       for (const label of ['Heading 1', 'Heading 2', 'Heading 3', 'Blockquote', 'Code block', 'Insert table', 'Horizontal rule']) assert.ok(stageHost.querySelector(`button[aria-label="${label}"]`) !== null)
       assert.ok((pm.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
       await actClick(stageHost.querySelector('button[aria-label="Heading 2"]'))
       assert.equal(stageHost.querySelector('button[aria-label="Heading 2"]')?.getAttribute('aria-pressed'), 'true')
 
@@ -81,7 +81,7 @@ describe('notes-client-editor', () => {
 
     await mountNote('topics/plain.md', { onAction: mem.onAction }, async ({ stageHost, getParams, harness }) => {
       await enterEdit(stageHost); assert.equal(queryTitleInput(stageHost).value, 'plain')
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]')); await clickAndSettle(buttonByText(stageHost, 'Done'))
+      await toggleBoldViaSelectionBar(stageHost); await clickAndSettle(buttonByText(stageHost, 'Done'))
       assert.equal(String(harness.logs.actions.find((a) => a.actionId === 'save')!.input['content'] ?? '').startsWith('---'), false)
 
       await act(async () => stageHost.querySelector('h1.notes-doc-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); await flushAct(2)
@@ -233,7 +233,7 @@ describe('notes-client-editor', () => {
       await act(async () => { const r = document.createRange(); r.selectNodeContents(anchor.firstChild!); const s = window.getSelection()!; s.removeAllRanges(); s.addRange(r); document.dispatchEvent(new Event('selectionchange')) })
       assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
       await act(async () => dispatchNotesCommand('ask-ai-note'))
-      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/overview.md#L3', 'Vault Overview (L3)', 'topics/overview.md#L3', 'screen:builtin:notes/library?path=topics%2Foverview.md'))
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/overview.md#L3', 'Vault Overview (L3)', 'topics/overview.md#L3', 'screen:builtin:notes/library?path=topics%2Foverview.md&anchor=L3'))
       assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
 
       await act(async () => dispatchNotesCommand('edit-note'))
@@ -311,7 +311,7 @@ describe('notes-client-editor', () => {
       await waitForCondition(() => saves().length === 1); await flushAct(1)
       assert.ok(c.mounts === 1 && c.destroys === 0 && !titleInput.disabled && (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'))
 
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]')); await waitForCondition(() => saves().length === 2); await flushAct(1); assert.ok(pm.isConnected)
+      await toggleBoldViaSelectionBar(stageHost); await waitForCondition(() => saves().length === 2); await flushAct(1); assert.ok(pm.isConnected)
       await actClick(stageHost.querySelector('button[aria-label="Undo"]')); await waitForCondition(() => saves().length === 3); await flushAct(1)
 
       const gate = createDeferred<void>(); saveGate = gate
@@ -352,7 +352,9 @@ describe('notes-client-editor', () => {
 
     await mountNote('inbox/2026-04/20260412-1030-idea.md', { onAction: mem.onAction }, async ({ stageHost }) => {
       const pm = await enterEdit(stageHost)
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
+      // The selection bar stays open after formatting (chained marks); Esc dismisses it before the exit-edit Esc below.
+      await actKey(pm, 'Escape'); await settle(); assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
       await actKey(pm, 'Enter', { ctrlKey: true }); await actKey(pm, 'Enter', { metaKey: true }); await settle()
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null && mem.getSaveSeq() === 0)
       await actKey(pm, 'Escape')
@@ -392,7 +394,8 @@ describe('notes-client-editor', () => {
         const pm = await enterEdit(stageHost)
         assert.equal(buttonByText(stageHost, 'Done').getAttribute('title'), 'Save and return to reading (Esc)')
 
-        await clickAndSettle(stageHost.querySelector('button[aria-label="Link"]'))
+        await actViaSelectionBar(stageHost, 'link'); await settle()
+        assert.ok(stageHost.querySelector('.helmx-md-link-popover') !== null && stageHost.querySelector('button[aria-label="Link"]') === null)
         await actKey(stageHost.querySelector<HTMLButtonElement>('.helmx-md-link-popover button')!, 'Escape'); await settle()
         assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null)
         if (stageHost.querySelector('.helmx-md-link-popover')) { await actKey(stageHost.querySelector('.helmx-md-link-popover input'), 'Escape'); await flushAct(1) }
@@ -513,7 +516,9 @@ describe('notes-client-editor', () => {
       await actClick(buttonByText(stageHost, 'Reload latest')); assert.ok((stageHost.textContent ?? '').includes('Discard unsaved changes?'))
       await actClick(buttonByText(stageHost, 'Keep editing')); assert.equal(getWysiwygBody(stageHost), '中文已上屏草稿')
 
-      await actClick(buttonByText(stageHost, 'Overwrite with my changes'))
+      await actClick(buttonByText(stageHost, 'Compare changes'))
+      await waitForCondition(() => document.body.querySelector('[role="dialog"]')?.textContent?.includes('Updated during committed IME') === true)
+      await actClick(buttonByText(document.body.querySelector('[role="dialog"]')!, 'Overwrite with my changes'))
       await waitForCondition(() => !(stageHost.textContent ?? '').includes('Modified on disk'))
       assert.ok(harness.logs.actions.filter((a) => a.actionId === 'save').at(-1)?.input['expectedSha256'] === 'sha-ai-ime-commit' && mem.noteStore[notePath]!.content === '中文已上屏草稿')
 
@@ -687,7 +692,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Renamed Overview.md')
       assert.equal(readerBody.scrollTop, 640)
       assert.deepEqual(harness.logs.standbyCalls, [
-        makeStandbyCall('topics/Renamed Overview.md#L5', 'Renamed Overview (L5)', 'topics/Renamed Overview.md#L5', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md'),
+        makeStandbyCall('topics/Renamed Overview.md#L5', 'Renamed Overview (L5)', 'topics/Renamed Overview.md#L5', 'screen:builtin:notes/library?path=topics%2FRenamed%20Overview.md&anchor=L5'),
       ])
 
       // Duplicate text cannot be uniquely located -> falls back to excerpt quote (no auto-send)
@@ -827,7 +832,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Final Ask Target.md')
       assert.equal(mem.noteStore['topics/Final Ask Target.md']?.content, '# Final Ask Target\n\nFreshly typed selected line.')
       assert.deepEqual(harness.logs.standbyCalls, [
-        makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md'),
+        makeStandbyCall('topics/Final Ask Target.md#L3', 'Final Ask Target (L3)', 'topics/Final Ask Target.md#L3', 'screen:builtin:notes/library?path=topics%2FFinal%20Ask%20Target.md&anchor=L3'),
       ])
 
       // Case 3: Body and title edits made during the handoff save are committed before it opens the assistant.
@@ -855,7 +860,7 @@ describe('notes-client-editor', () => {
       assert.equal(getParams()['path'], 'topics/Latest Title.md')
       assert.equal(mem.noteStore['topics/Latest Title.md']?.content, '# Final Ask Target\n\nVersion one during save.\n\nVersion two typed mid-save.')
       assert.equal(harness.logs.standbyCalls.length, 2)
-      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Latest Title.md#L3', 'Latest Title (L3)', 'topics/Latest Title.md#L3', 'screen:builtin:notes/library?path=topics%2FLatest%20Title.md'))
+      assert.deepEqual(harness.logs.standbyCalls[1], makeStandbyCall('topics/Latest Title.md#L3', 'Latest Title (L3)', 'topics/Latest Title.md#L3', 'screen:builtin:notes/library?path=topics%2FLatest%20Title.md&anchor=L3'))
     })
   })
 
@@ -907,7 +912,7 @@ describe('notes-client-editor', () => {
         await clickAndSettle(stageHost.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button'))
         await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
         assert.deepEqual(harness.logs.standbyCalls, [
-          makeStandbyCall('work:specs/Cache Spec.md#L5', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md'),
+          makeStandbyCall('work:specs/Cache Spec.md#L5', 'Cache Spec (L5)', 'Work Docs · specs/Cache Spec.md#L5', 'screen:builtin:notes/library?vault=work&path=specs%2FCache%20Spec.md&anchor=L5'),
         ])
       },
     )

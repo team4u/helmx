@@ -4,7 +4,7 @@
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { BinaryReader, DirReader, FileError, Result as SdkResult, TextLineReader } from '@earendil-works/pi-durable/env';
-import { createNodePathUsageIo, scanLocalDirectoryTree, scanPathUsage, validateScanTreeOptions } from '@helmx/env-io';
+import { FILE_REVISION_RE, createNodePathUsageIo, scanLocalDirectoryTree, scanPathUsage, validateScanTreeOptions } from '@helmx/env-io';
 import type { EnvScanTreeResult, NodeEnvRpcFunctions, NodePathUsage, RpcResult, RpcTextLine } from '@helmx/protocol';
 import { invalidInput, isRecord, rpcFail } from './env-rpc-shared.js';
 import type { ReaderHandle, ReaderRegistry } from './env-rpc-readers.js';
@@ -47,7 +47,7 @@ export type FileAndReaderRpcMethods = Required<
   Pick<
     NodeEnvRpcFunctions,
     | 'envAbsolutePath' | 'envJoinPath' | 'envReadTextFile' | 'envReadTextLines' | 'envReadBinaryFile'
-    | 'envWriteFile' | 'envAppendFile' | 'envFlushFile' | 'envFlushDir' | 'envTruncateFile' | 'envRenameFile'
+    | 'envWriteFile' | 'envWriteFileCas' | 'envAppendFile' | 'envFlushFile' | 'envFlushDir' | 'envTruncateFile' | 'envRenameFile'
     | 'envFileInfo' | 'envListDir' | 'envListFiles' | 'envScanTree' | 'envCanonicalPath' | 'envExists'
     | 'envPathUsage' | 'envCreateDir' | 'envRemove' | 'envCreateTempDir' | 'envCreateTempFile'
     | 'envOpenTextLineReader' | 'envTextReaderRead' | 'envTextReaderClose'
@@ -130,6 +130,13 @@ export function createFileRpcMethods({ envFor, readers, pathUsage }: FileRpcDeps
     async envWriteFile({ path: target, content, encoding, cwd }) {
       const decoded = decodeTransferPayload(content, encoding);
       return decoded.ok ? unwrap(envFor(cwd).writeFile(target, decoded.value)) : decoded;
+    },
+    async envWriteFileCas({ path: target, content, encoding, expectedSha256, cwd }) {
+      if (typeof expectedSha256 !== 'string' || !FILE_REVISION_RE.test(expectedSha256)) {
+        return invalidInput('expectedSha256 must be 64 lowercase hexadecimal characters');
+      }
+      const decoded = decodeTransferPayload(content, encoding);
+      return decoded.ok ? unwrap(envFor(cwd).writeFileCas(target, decoded.value, expectedSha256)) : decoded;
     },
     async envAppendFile({ path: target, content, encoding, cwd }) {
       const decoded = decodeTransferPayload(content, encoding);

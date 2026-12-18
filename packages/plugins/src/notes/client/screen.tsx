@@ -4,15 +4,15 @@
  */
 import './styles.css'
 import './hub-widgets.css'
-import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
-  Button, Callout, Checkbox, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem,
+  Button, Callout, Checkbox, ConfirmDialog, copyToClipboard, DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, IconButton, Kbd,
   KeepAliveBoundary, LoadingState, Popover, PopoverContent, PopoverPortal, PopoverTrigger, Screen,
   PopoverAnchor, Stack, TabStrip, formatShortcutDisplay, useScreenSidebarHosted, useScreenTabHost,
   type MarkdownEditorHandle, type TabStripItem, type TabStripLabels,
 } from '@helmx/ui'
-import { usePluginCommand, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import { formatNavigationTargetHash, usePluginCommand, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import { NotesSidebar } from './NotesSidebar.tsx'
 import { NoteStreamView } from './NoteStreamView.tsx'
 import { NoteReaderPane } from './NoteReaderPane.tsx'
@@ -48,6 +48,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   // the document title there (the host states this explicitly); wider split hosts hand the title
   // area over to the screen instead.
   const { hosted: screenHosted, mergedNavigation: mergedHostNavigation } = useScreenTabHost()
+  const [externalChangesTab, setExternalChangesTab] = useState<string | null>(null)
   const [foldersPopoverOpen, setFoldersPopoverOpen] = useState(false)
   const [vaultDrawerMode, setVaultDrawerMode] = useState<VaultDrawerMode>(null)
   const [folderDialogMode, setFolderDialogMode] = useState<FolderDialogMode | null>(null)
@@ -231,10 +232,16 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const activeContentForDerived =
     activeNoteTabKey === '' ? undefined : docEditing ? activeSession?.draftContent : activeNote?.content
-  const activeHeadings = useMemo(
-    () => (activeContentForDerived === undefined ? [] : extractMarkdownHeadings(activeContentForDerived)),
-    [activeContentForDerived],
-  )
+  const [editingOutline, setEditingOutline] = useState<{ key: string; text: string | undefined } | null>(null)
+  useEffect(() => {
+    if (!docEditing) return
+    const timer = setTimeout(() => setEditingOutline({ key: activeNoteTabKey, text: activeContentForDerived }), 180)
+    return () => clearTimeout(timer)
+  }, [docEditing, activeNoteTabKey, activeContentForDerived])
+  const outlineContent = docEditing
+    ? (editingOutline?.key === activeNoteTabKey ? editingOutline.text : activeNote?.content)
+    : activeContentForDerived
+  const activeHeadings = useMemo(() => outlineContent === undefined ? [] : extractMarkdownHeadings(outlineContent), [outlineContent])
   const hasActiveNote = activeNoteTabKey !== '' && activeNote !== undefined
 
   usePluginCommand(
@@ -374,6 +381,9 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           <DropdownMenuItem icon="folder" disabled={!hasNote} onSelect={run(() => setMoveNoteTarget({ path: notePath, title: noteTitle }))}>
             {t(NOTES_COPY.moveNote)}
           </DropdownMenuItem>
+          {model.sessionsByPath[tabKey]?.previousDiskContent !== undefined && !isEditing ? (
+            <DropdownMenuItem icon="git-compare" onSelect={run(() => setExternalChangesTab(tabKey))}>{t(NOTES_COPY.externalChanges)}</DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem icon="refresh-cw" onSelect={run(() => model.requestReloadNote(tabKey))}>
             {t(NOTES_COPY.reloadNote)}
           </DropdownMenuItem>
@@ -403,7 +413,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         </>
       )
     },
-    [model.creating, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.requestReloadNote, model.createNote, model.openAssistant, model.selectAllNotes, model.requestDelete, openFindForTab, t],
+    [model.creating, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.requestReloadNote, model.createNote, model.openAssistant, model.selectAllNotes, model.requestDelete, model.sessionsByPath, openFindForTab, t],
   )
 
   const renderTabMenuItems = useCallback(
@@ -451,6 +461,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           containerRef={activeReaderContainerRef}
           portalContainer={portalContainer}
           align="end"
+          onSelectHeading={!docEditing ? (heading) => {
+            const { vaultId, relPath } = parseNoteTabKey(activeNoteTabKey)
+            model.openNoteTarget(vaultId, relPath, heading.id)
+            return true
+          } : undefined}
         />
       ) : null}
       {docEditing ? (
@@ -482,6 +497,14 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     </>
   )
 
+  const copySectionLink = (vaultId: string, path: string, anchor: string): void => {
+    const target = formatNavigationTargetHash(buildClientNoteDeepLinkTarget(path, vaultId, anchor))
+    if (target) {
+      const url = new URL(target, window.location.href)
+      void copyToClipboard(url.href).then((ok) => ctx.notify(t(ok ? NOTES_COPY.copySectionLinkDone : NOTES_COPY.copyContentFailed), ok ? 'info' : 'error'))
+    }
+  }
+
   const renderNoteReaderPane = (tabKey: string, isActiveTab: boolean): ReactNode => {
     const session = model.sessionsByPath[tabKey]
     const parsedTab = parseNoteTabKey(tabKey)
@@ -492,10 +515,15 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         notePath={session?.path ?? parsedTab.relPath} sessionKey={tabKey} mountId={session?.mountId ?? tabKey}
         activeNote={session?.note} noteLoading={session?.loading ?? false} noteError={session?.error}
         editing={session?.editing ?? false} isActiveTab={isActiveTab}
+        anchor={tabKey === activeNoteTabKey ? model.anchor : undefined}
+        revision={tabKey === activeNoteTabKey ? model.revision : undefined}
+        anchorRequest={tabKey === activeNoteTabKey ? model.anchorRequest : undefined}
         draftContent={session?.draftContent ?? ''} draftTitle={session?.draftTitle}
         titleError={session?.titleError} renamingTitle={session?.renamingTitle === true}
         isDirty={isNoteSessionDirty(session)} saving={session?.saving === true} completing={session?.completing === true}
         saveConflict={session?.saveConflict ?? false} saveError={session?.saveError}
+        previousDiskContent={session?.previousDiskContent} showExternalChanges={tabKey === externalChangesTab && isActiveTab}
+        onCloseExternalChanges={() => setExternalChangesTab(null)}
         reloadSeq={session?.reloadSeq ?? 0} initialFocus={session?.initialEditFocus ?? null}
         portalContainer={portalContainer}
         onReaderBodyRef={(el) => setReaderBodyElement(tabKey, el)}
@@ -504,13 +532,15 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onSelectFolder={model.selectFolder}
         onAskSelection={(selectedText) => askAiForSelectionWithViewport(tabKey, selectedText)}
         onOpenNoteTarget={model.openNoteTarget}
+        readNotePreview={model.readNotePreview}
+        onCopySection={(anchor) => copySectionLink(tabVaultId, parsedTab.relPath, anchor)}
         onSearchNotes={model.searchNotesForLink}
         onTitleDraftChange={(nextTitle) => model.setDraftTitle(tabKey, nextTitle)}
         onCommitTitleRename={(opts) => model.commitTitleRename(tabKey, opts)}
         onDraftChange={(value) => model.setDraftContent(tabKey, value)}
         onComposingChange={(composing) => model.setEditorComposing(tabKey, composing)}
         onSaveEdit={() => void model.saveEdit(tabKey)}
-        onOverwriteSave={() => void model.overwriteSave(tabKey)}
+        onOverwriteSave={(sha) => void model.overwriteSave(tabKey, sha)}
         onCompleteEdit={() => completeEditWithViewport(tabKey)}
         onRetryRead={() => model.reloadNote(tabKey)}
         onCloseTab={() => model.requestCloseTab(tabKey)}
@@ -530,7 +560,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     notes: model.filteredNotes, query: model.query, searchSnippetsByPath: model.searchSnippetsByPath,
     globalSearchMatchCount: model.globalSearchMatchCount, creating: model.creating, portalContainer,
     onQueryChange: model.setQuery, onSelectFolder: model.selectFolder, onSelectAllNotes: model.selectAllNotes,
-    onOpenNotePinned: model.openNotePinned, onResetFilters: model.resetFilters,
+    onOpenNotePinned: model.openSearchResult, onResetFilters: model.resetFilters,
     onRescueSearchInAllNotes: model.rescueSearchInAllNotes, onCreateNote: () => void model.createNote(),
     onOpenAssistant: model.openAssistant,
     onRequestRenameNote: (notePath: string, title: string) => setRenameNoteTarget({ path: notePath, title }),
@@ -637,7 +667,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       </KeepAliveBoundary>
       {model.keptAliveNotePaths.map((tabKey) => (
         <KeepAliveBoundary key={model.sessionsByPath[tabKey]?.mountId ?? tabKey} active={tabKey === activeNoteTabKey}>
-          {renderNoteReaderPane(tabKey, tabKey === activeNoteTabKey)}
+          {renderNoteReaderPane(tabKey, model.hostTabActive && tabKey === activeNoteTabKey)}
         </KeepAliveBoundary>
       ))}
     </div>

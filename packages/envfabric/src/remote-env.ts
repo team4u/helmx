@@ -21,7 +21,7 @@ import {
   type TextLineReader,
   type WatchTarget,
 } from '@earendil-works/pi-durable/env'
-import { HelmxError, type EnvExecOutputEvent, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
+import { HelmxError, type EnvExecOutputEvent, type FileCasResult, type NodeEnvRpcFunctions, type RpcEnvError, type RpcResult } from '@helmx/protocol'
 import { ExecOutputHub } from './exec-output.js'
 
 export interface NodeRpcResolver {
@@ -264,6 +264,10 @@ export class RemoteExecutionEnv implements ExecutionEnv {
 
   writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {
     return this.#write(path, content, false, context)
+  }
+
+  writeFileCas(path: string, content: string, expectedSha256: string, context: Context): Promise<Result<FileCasResult, FileError>> {
+    return this.#call((rpc) => rpc.envWriteFileCas({ path, content, expectedSha256, cwd: this.cwd }), context, path)
   }
 
   appendFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {

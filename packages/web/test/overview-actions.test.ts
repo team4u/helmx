@@ -257,7 +257,8 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
       const jump = card.querySelector<HTMLButtonElement>('.overview-error-jump-btn')!
       assert.ok(jump.textContent?.includes('#12'))
       await actClick(jump)
-      assert.deepEqual([errStore.getNavSlice().primaryTarget, errStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 12 }, { conversationId: 12, entryId: 55 }])
+      // The jump's highlightEntryId also lands on the live target as the shareable `#/c/12?entry=55` anchor.
+      assert.deepEqual([errStore.getNavSlice().primaryTarget, errStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 12, entryId: 55 }, { conversationId: 12, entryId: 55 }])
     })
 
     patches.length = 0
@@ -269,7 +270,7 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
       assert.deepEqual(patches.sort((a, b) => a.id - b.id), [{ id: 10, body: { unread: false, expectedStateSeq: 4 } }, { id: 11, body: { unread: false, expectedStateSeq: 7 } }])
       assert.ok(unreadStore.getNotices().some((n) => n.title === 'Marked as read'))
       await actClick(cardById(container, 10)!.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')!)
-      assert.deepEqual([unreadStore.getNavSlice().primaryTarget, unreadStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 10 }, { conversationId: 10, entryId: 108 }])
+      assert.deepEqual([unreadStore.getNavSlice().primaryTarget, unreadStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 10, entryId: 108 }, { conversationId: 10, entryId: 108 }])
     })
 
     patches.length = 0

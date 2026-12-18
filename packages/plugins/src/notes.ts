@@ -12,6 +12,7 @@ import {
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
   PREVIEW_TOOLBAR_SLOT,
+  parseNavigationTarget,
   type CommandSpec,
   type ComposerCompletionItem,
   type ConversationEntry,
@@ -37,7 +38,7 @@ import * as V from './notes/vault.js'
 import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
 import { importVaultNoteWithFs, readImportNoteSource } from './notes/import-note.js'
-import { extractRawMarkdownHeadings, formatRemainingSectionsOutline, truncateLinesToUtf8Budget } from './notes/markdown-headings.js'
+import { buildMarkdownSections, extractRawMarkdownHeadings, formatRemainingSectionsOutline, truncateLinesToUtf8Budget } from './notes/markdown-headings.js'
 import { DEFAULT_AUTO_COMMIT_DEBOUNCE_MS, createVaultAutoCommit } from './notes/auto-commit.js'
 import { bootstrapNotesProfile, createVaultRegistry, type ResolvedVaultTarget } from './notes/vault-registry.js'
 
@@ -539,7 +540,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             await indexSync.syncAllVaults(context.signal)
             backlinks = indexSync.get().getBacklinks(target.id, note.path).map((item) => ({
               vault: item.vault, path: item.path, title: compactOneLine(redact(item.title)) ?? redact(item.path),
-              ...(item.excerpt !== undefined ? { excerpt: redact(item.excerpt) } : {}),
+              line: item.line, excerpt: redact(item.excerpt),
+              ...(item.endLine !== undefined ? { endLine: item.endLine } : {}),
+              ...(item.heading !== undefined ? { heading: compactOneLine(redact(item.heading)) } : {}),
+              ...(item.revision !== undefined ? { revision: item.revision } : {}),
             }))
           } catch {}
           return { vault: target.id, nodeId: target.nodeId, ...note, target: Src.buildNoteDeepLinkTarget(note.path, target.id), backlinks }
@@ -716,7 +720,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               maxTokens: Cap.CAPTURE_MAX_TOKENS, signal: context.signal,
             })
             const distilled = Cap.parseCaptureModelOutput(redact(rawCompletion), { allowedEntryIds: new Set(prepared.evidenceEntryIds) })
-            const fullContent = Cap.buildCapturedNoteMarkdown({ title: distilled.title, conversationId, summaryBody: distilled.summaryBody, evidence: distilled.evidence })
+            const fullContent = Cap.buildCapturedNoteMarkdown({
+              title: distilled.title, conversationId, summaryBody: distilled.summaryBody, evidence: distilled.evidence,
+              ...(prepared.lastEntryId !== undefined ? { lastEntryId: prepared.lastEntryId } : {}),
+            })
             if (target.isDefault) await registry.ensureDefaultVaultSubdirsIfOnline(target.nodeId, target.vaultDir, context.signal)
             const created = await V.writeUniqueMarkdownNoteWithFs(target.fs, {
               folder: target.isDefault ? Cap.formatDefaultInboxFolder(new Date()) : '',
@@ -872,7 +879,24 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           if (query && redact(query) !== query) return { items: [] }
           const online = await syncOnlineVaults(context.signal)
           if (!online) return { items: [] }
-          return { items: indexSync.get().search({ query, vaultIds: online.onlineVaultIds, limit }).map((h) => Idx.toCompletionItemFromHit(h, online.vaultMap, redact)) }
+          const hashIdx = query.lastIndexOf('#')
+          if (hashIdx === -1) {
+            return { items: indexSync.get().search({ query, vaultIds: online.onlineVaultIds, limit }).map((h) => Idx.toCompletionItemFromHit(h, online.vaultMap, redact)) }
+          }
+          // `<note>#<section>`: the best matching note only (one bounded read), sections filtered by the suffix text.
+          const noteQuery = query.slice(0, hashIdx).trim()
+          const sectionQuery = query.slice(hashIdx + 1).trim().toLowerCase()
+          if (!noteQuery) return { items: [] }
+          const hit = indexSync.get().search({ query: noteQuery, vaultIds: online.onlineVaultIds, limit: 1 })[0]
+          if (!hit || context.signal?.aborted) return { items: [] }
+          const target = await registry.resolveVaultTarget(hit.vault)
+          const note = await V.readVaultNoteWithFs(target.fs, hit.path, { signal: context.signal }).catch((err: unknown) => {
+            if (err instanceof HelmxError && err.code === 'not_found') return null
+            throw err
+          })
+          if (note === null) return { items: [] }
+          const sections = buildMarkdownSections(note.content).filter((s) => s.text.toLowerCase().includes(sectionQuery))
+          return { items: Idx.toSectionCompletionItems(hit, sections, online.vaultMap, redact, limit, note.sha256) }
         },
       })
 
@@ -882,6 +906,14 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           const { vaultId, relPath, lineRange } = Src.parseNoteReferenceIdWithLines(reference.id)
           const target = await registry.resolveVaultTarget(vaultId)
           const note = await V.readVaultNoteWithFs(target.fs, relPath, { signal })
+          const link = lineRange ? parseNavigationTarget(reference.target) : null
+          if (link?.kind === 'screen' && link.pluginId === C.NOTES_PLUGIN_ID && link.screenId === 'library'
+            && link.params?.['path'] === relPath && (link.params['vault'] ?? C.NOTES_DEFAULT_VAULT_ID) === vaultId) {
+            const reviewedRevision = link.params['revision']
+            if (reviewedRevision && /^[a-f0-9]{64}$/.test(reviewedRevision) && reviewedRevision !== note.sha256) {
+              throw new HelmxError('notes_stale_reference', 'The note changed after this section was referenced. Select the section again to attach its current contents.', 409, { vault: vaultId, path: relPath })
+            }
+          }
           const rawLines = V.splitNoteLines(note.content)
           const totalLines = rawLines.length
           const readCmdOf = (offset: number) => JSON.stringify({ vault: vaultId, path: relPath, offset, limit: 200 })

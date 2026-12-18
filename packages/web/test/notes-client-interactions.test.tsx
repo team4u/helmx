@@ -17,7 +17,7 @@ import {
   findSidebarFile, findTabItem, findTabTrigger, flushAct, flushMacrotask, formatExpectedLocalMinute,
   formatExpectedShortDate, getNotesComponents, getWysiwygBody, makeNoteFixture, makeNotesConv,
   makeNotesIndex, makePngResponse, makeUploadResponse, makeVault, mockMatchMedia, noteLineMeta,
-  openDropdownMenu, queryTabMenuBtn, setWysiwygBody, settle, setupNotesTestSuite, uploadFileInput,
+  openDropdownMenu, queryTabMenuBtn, setWysiwygBody, settle, setupNotesTestSuite, toggleBoldViaSelectionBar, uploadFileInput,
   waitForCondition, withBlobUrlMock, withMockClipboard, withNotesMounted,
 } from './helpers/notes-client-harness.js'
 
@@ -117,7 +117,7 @@ describe('notes-client-interactions', () => {
 
       await enterEdit(stageHost)
       assert.ok(c.mounts === 1 && !findTabItem(stageHost, 'Vault Overview').classList.contains('is-preview'))
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
       assert.ok(findTabItem(stageHost, 'Vault Overview').classList.contains('is-dirty') && (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Unsaved') && !buttonByText(stageHost, 'Done').disabled)
 
       const unloadEv = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(unloadEv); assert.equal(unloadEv.defaultPrevented, true)
@@ -147,7 +147,7 @@ describe('notes-client-interactions', () => {
     const prunedIndex = { ...structuredClone(SAMPLE_INDEX), notes: SAMPLE_INDEX.notes.filter((n) => n.path !== 'topics/overview.md') }
     let dirtyPrune = false
     await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: (id, input) => id === 'index' ? structuredClone(dirtyPrune ? prunedIndex : SAMPLE_INDEX) : id === 'read' ? structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')]) : {} }, { path: 'topics/overview.md' }, async ({ stageHost, rerender }) => {
-      await enterEdit(stageHost); await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await enterEdit(stageHost); await toggleBoldViaSelectionBar(stageHost)
       dirtyPrune = true; setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [] }); await rerender()
       assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 1)
     })
@@ -237,6 +237,35 @@ describe('notes-client-interactions', () => {
       assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
       await clickAndSettle([...stageHost.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete').at(-1))
       assert.ok(harness.logs.actions.filter((a) => a.actionId === 'delete').length === 1 && getParams()['path'] === 'topics/linked.md')
+    })
+  })
+
+  test('conflict comparison keeps the draft and uses the reviewed disk revision when overwriting', async () => {
+    const path = 'topics/overview.md'
+    let diskRevision = 'sha-remote-1'
+    const mem = createNotesMemoryActions({
+      beforeSave: (input, notes) => {
+        if (input['expectedSha256'] === diskRevision) return
+        const content = 'Updated by another writer.'
+        notes[path] = { ...notes[path]!, content, sha256: diskRevision, ...noteLineMeta(content) }
+        throw Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
+      },
+    })
+    await withNotesMounted({ locale: 'en', autoSaveDelayMs: 60_000, onAction: mem.onAction }, { path }, async ({ stageHost, harness }) => {
+      const pm = await enterEdit(stageHost)
+      await setWysiwygBody(stageHost, 'My draft stays here.')
+      await actKey(pm, 's', { ctrlKey: true })
+      await waitForCondition(() => buttonByText(stageHost, 'Compare changes') !== null)
+      await actClick(buttonByText(stageHost, 'Compare changes'))
+      await waitForCondition(() => document.body.querySelector('[role="dialog"]')?.textContent?.includes('Updated by another writer.') === true)
+      const dialog = document.body.querySelector('[role="dialog"]')!
+      diskRevision = 'sha-remote-2'
+      await actClick(buttonByText(dialog, 'Overwrite with my changes'))
+      await waitForCondition(() => harness.logs.actions.filter((entry) => entry.actionId === 'save').length === 2)
+      const attempted = harness.logs.actions.filter((entry) => entry.actionId === 'save').at(-1)
+      assert.equal(attempted?.input['expectedSha256'], 'sha-remote-1')
+      assert.ok(getWysiwygBody(stageHost).includes('My draft stays here.'))
+      assert.equal(mem.noteStore[path]?.sha256, 'sha-remote-2')
     })
   })
 
@@ -514,7 +543,7 @@ describe('notes-client-interactions', () => {
   test('NoteStreamView header SearchBox syncs with sidebar, supplements deep-body FTS5 hits with snippets without reordering, and powers cross-folder rescue', async () => {
     const mem = createNotesMemoryActions({
       onAction: (id, input) => id !== 'search' ? undefined : String(input['query'] ?? '').toLowerCase() === 'deepsecretphrase'
-        ? { hits: [{ vault: 'default', nodeId: 'local', path: 'topics/linked.md', target: 'screen:builtin:notes/library?path=topics%2Flinked.md', title: 'Linked Guide', tags: ['guide'], excerpt: 'Arrived via relative Markdown link.', snippet: '...paragraph 30 mentions deepsecretphrase in full detail...', modifiedAt: MODIFIED_LINKED_MS, score: 95 }], hasMore: false }
+        ? { hits: [{ vault: 'default', nodeId: 'local', path: 'topics/linked.md', target: 'screen:builtin:notes/library?path=topics%2Flinked.md', title: 'Linked Guide', tags: ['guide'], excerpt: 'Arrived via relative Markdown link.', snippet: '...paragraph 30 mentions deepsecretphrase in full detail...', modifiedAt: MODIFIED_LINKED_MS, score: 95, line: 30, endLine: 31, revision: 'f'.repeat(64) }], hasMore: false }
         : { hits: [], hasMore: false },
     })
     await withNotesMounted({ locale: 'en', hostedSidebar: true, onAction: mem.onAction }, { folder: 'inbox/2026-04' }, async ({ stageHost, sidebarSlot, getParams }) => {
@@ -527,6 +556,8 @@ describe('notes-client-interactions', () => {
       assert.ok(getParams()['folder'] === undefined && stageHost.querySelectorAll('.notes-card').length === 1)
       const matched = stageHost.querySelector<HTMLElement>('.notes-card')!
       assert.ok((matched.querySelector('.notes-card-title')?.textContent ?? '').includes('Linked Guide') && matched.querySelector('.notes-card-excerpt')?.textContent === '...paragraph 30 mentions deepsecretphrase in full detail...')
+      await clickAndSettle(findCardMain(stageHost, 'Linked Guide'))
+      assert.deepEqual([getParams()['path'], getParams()['anchor'], getParams()['revision']], ['topics/linked.md', 'L30-L31', 'f'.repeat(64)])
     })
   })
 })

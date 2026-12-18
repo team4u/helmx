@@ -24,6 +24,8 @@ export interface MarkdownViewProps {
   breaks?: boolean
   workspaceBaseDir?: string
   className?: string
+  /** Attach Markdown source line ranges to rendered document blocks. */
+  sourcePositions?: boolean
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   resolveImage?: (src: string, signal: AbortSignal) => Promise<{ url: string; mime?: string; dispose?: () => void } | null>
   frontmatterTitle?: ReactNode

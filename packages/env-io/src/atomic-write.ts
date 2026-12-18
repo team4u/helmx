@@ -5,7 +5,8 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import type { FileCasResult } from '@helmx/protocol'
 import { classifyFileIoError, type DirScanResult } from './dir-scan.js'
 
 export const RENAME_BUSY_TOTAL_MS = 1_500
@@ -27,6 +28,10 @@ export interface AtomicWriteOptions {
   signal?: AbortSignal
   beforeRename?: () => void
   retry?: RenameRetryOptions
+}
+
+type AsyncAtomicWriteOptions = Omit<AtomicWriteOptions, 'beforeRename'> & {
+  beforeRename?: (target: string) => void | Promise<void>
 }
 
 export interface SwapDirectoryOptions {
@@ -128,9 +133,12 @@ export async function renameAtomically(
   tmp: string,
   targetPath: string,
   retry?: RenameRetryOptions,
-  beforeRename?: () => void,
+  beforeRename?: () => void | Promise<void>,
 ): Promise<void> {
-  await retryTransientFs(() => fsp.rename(tmp, targetPath), { ...retry, beforeAttempt: beforeRename })
+  await retryTransientFs(async () => {
+    await beforeRename?.()
+    await fsp.rename(tmp, targetPath)
+  }, retry)
 }
 
 const makeErrnoError = (code: string, message: string, path?: string): NodeJS.ErrnoException =>
@@ -203,7 +211,7 @@ function resolveAtomicTargetSync(targetPath: string, followSymlinks: boolean): s
   }
 }
 
-function modeFromStat(resolvedTarget: string, st: fs.Stats | undefined, opts?: AtomicWriteOptions) {
+function modeFromStat(resolvedTarget: string, st: fs.Stats | undefined, opts?: Pick<AtomicWriteOptions, 'mode'>) {
   if (opts?.mode !== 'preserve') {
     return { openMode: typeof opts?.mode === 'number' ? opts.mode : 0o600, forceChmod: true }
   }
@@ -214,7 +222,7 @@ function modeFromStat(resolvedTarget: string, st: fs.Stats | undefined, opts?: A
   return { openMode: st.mode & 0o7777, forceChmod: true }
 }
 
-async function resolveAtomicMode(resolvedTarget: string, opts?: AtomicWriteOptions) {
+async function resolveAtomicMode(resolvedTarget: string, opts?: Pick<AtomicWriteOptions, 'mode'>) {
   if (opts?.mode !== 'preserve') return modeFromStat(resolvedTarget, undefined, opts)
   try {
     return modeFromStat(resolvedTarget, await fsp.stat(resolvedTarget), opts)
@@ -224,7 +232,7 @@ async function resolveAtomicMode(resolvedTarget: string, opts?: AtomicWriteOptio
   }
 }
 
-function resolveAtomicModeSync(resolvedTarget: string, opts?: AtomicWriteOptions) {
+function resolveAtomicModeSync(resolvedTarget: string, opts?: Pick<AtomicWriteOptions, 'mode'>) {
   if (opts?.mode !== 'preserve') return modeFromStat(resolvedTarget, undefined, opts)
   try {
     return modeFromStat(resolvedTarget, fs.statSync(resolvedTarget), opts)
@@ -238,7 +246,7 @@ function resolveAtomicModeSync(resolvedTarget: string, opts?: AtomicWriteOptions
 export async function atomicWriteFile(
   targetPath: string,
   data: string | Uint8Array,
-  opts?: AtomicWriteOptions,
+  opts?: AsyncAtomicWriteOptions,
 ): Promise<void> {
   if (opts?.signal?.aborted) throw makeAbortError()
   const resolvedTarget = await resolveAtomicTarget(targetPath, opts?.followSymlinks === true)
@@ -258,7 +266,11 @@ export async function atomicWriteFile(
       closed = true
     }
     if (opts?.signal?.aborted) throw makeAbortError()
-    await renameAtomically(tmp, resolvedTarget, opts?.retry, opts?.beforeRename)
+    await renameAtomically(tmp, resolvedTarget, opts?.retry, async () => {
+      if (opts?.signal?.aborted) throw makeAbortError()
+      await opts?.beforeRename?.(resolvedTarget)
+      if (opts?.signal?.aborted) throw makeAbortError()
+    })
   } catch (err) {
     if (!closed) await handle.close().catch(() => {})
     await fsp.rm(tmp, { force: true }).catch(() => {})
@@ -340,6 +352,50 @@ export async function writeHostFileAtomically(
   content: string | Uint8Array,
   options?: WriteHostFileOptions,
 ): Promise<DirScanResult<void>> {
+  return writeHostFile(targetPath, content, options)
+}
+
+class FileCasMismatch extends Error {
+  constructor(readonly actualSha256: string | null) { super('File revision changed before replacement') }
+}
+
+/** Verify the on-disk revision after staging the replacement and before each rename attempt. */
+export async function writeHostFileCas(
+  targetPath: string,
+  content: string | Uint8Array,
+  expectedSha256: string,
+  options?: WriteHostFileOptions,
+): Promise<DirScanResult<FileCasResult>> {
+  const result = await writeHostFile(targetPath, content, options, async (resolvedPath) => {
+    const hash = createHash('sha256')
+    try {
+      const handle = await fsp.open(resolvedPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0))
+      try {
+        if (!(await handle.stat()).isFile()) throw makeErrnoError('EINVAL', 'target is not a regular file', resolvedPath)
+        for await (const chunk of handle.createReadStream({ autoClose: false, signal: options?.signal })) hash.update(chunk)
+      } finally {
+        await handle.close()
+      }
+    } catch (error) {
+      if (isEnoent(error)) throw new FileCasMismatch(null)
+      throw error
+    }
+    const actualSha256 = hash.digest('hex')
+    if (actualSha256 !== expectedSha256) throw new FileCasMismatch(actualSha256)
+  })
+  if (result.ok) return { ok: true, value: { written: true } }
+  if (result.error.cause instanceof FileCasMismatch) {
+    return { ok: true, value: { written: false, actualSha256: result.error.cause.actualSha256 } }
+  }
+  return result
+}
+
+async function writeHostFile(
+  targetPath: string,
+  content: string | Uint8Array,
+  options?: WriteHostFileOptions,
+  beforeRename?: AsyncAtomicWriteOptions['beforeRename'],
+): Promise<DirScanResult<void>> {
   const signal = options?.signal
   if (signal?.aborted) {
     return { ok: false, error: { code: 'aborted', message: options?.abortedMessage ?? 'aborted', path: targetPath } }
@@ -348,6 +404,7 @@ export async function writeHostFileAtomically(
     await atomicWriteFile(targetPath, content, {
       mode: 'preserve',
       followSymlinks: true,
+      beforeRename,
       ...(signal === undefined ? {} : { signal }),
     })
     return { ok: true, value: undefined }

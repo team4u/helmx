@@ -301,7 +301,7 @@ describe('notes-client-vault-attachments', () => {
       onAction: (id, input) => {
         if (id === 'vaults') return { vaults: [makeVault('default', 'Default Vault', '/vaults/default')] }
         if (id === 'index') return structuredClone(hubIndex)
-        if (id === 'read' && input['path'] === 'topics/overview.md') return { ...makeNoteFixture('topics/overview.md', 'Architecture Spec', noteContent, { modifiedAt: 1_710_000_000_000, sha256: 'sha-current-v2' }), backlinks: [{ vault: 'default', path: 'topics/linked.md', title: 'Linked Reference', excerpt: 'Mentions Architecture Spec.' }] }
+        if (id === 'read' && input['path'] === 'topics/overview.md') return { ...makeNoteFixture('topics/overview.md', 'Architecture Spec', noteContent, { modifiedAt: 1_710_000_000_000, sha256: 'sha-current-v2' }), backlinks: [{ vault: 'default', path: 'topics/linked.md', title: 'Linked Reference', line: 5, excerpt: 'Mentions Architecture Spec.' }] }
         if (id === 'history') return { gitAvailable: true, canInitGit: false, autoCommit: true, isOwnRepo: true, entries: [{ rev: 'aaaaaaa111111111111111111111111111111111', shortRev: 'aaaaaaa', date: '2026-12-04T10:00:00Z', timestamp: 1_710_000_000_000, author: 'Tester', subject: 'Initial architecture spec' }] }
         if (id === 'revision') return { rev: String(input['rev'] ?? ''), path: String(input['path'] ?? ''), content: 'Old historical version.\n' }
         if (id === 'save') { saveCalls.push(structuredClone(input)); const c = String(input['content'] ?? ''); return { path: String(input['path'] ?? ''), content: c, sha256: 'sha-restored-v3', modifiedAt: Date.now(), size: c.length } }
@@ -384,7 +384,7 @@ describe('notes-client-vault-attachments', () => {
       const [alphaSurface, betaSurface] = ['Alpha Doc', 'Beta Doc'].map((t) => surfaces.find((s) => (s.querySelector('h1.notes-doc-title')?.textContent ?? '') === t)!)
 
       const scrolled: HTMLElement[] = []
-      const addH2 = (s: HTMLElement, text: string) => { const h2 = Object.assign(document.createElement('h2'), { textContent: text }); h2.scrollIntoView = (() => void scrolled.push(h2)) as typeof h2.scrollIntoView; s.querySelector('.notes-reader-prose-host')!.appendChild(h2); return h2 }
+      const addH2 = (s: HTMLElement, text: string) => { const h2 = Object.assign(document.createElement('h2'), { textContent: text, id: text.toLowerCase().replaceAll(' ', '-') }); h2.scrollIntoView = (() => void scrolled.push(h2)) as typeof h2.scrollIntoView; s.querySelector('.notes-markdown-body')!.appendChild(h2); return h2 }
       const alphaH2 = addH2(alphaSurface!, 'Shared Section'); addH2(alphaSurface!, 'Alpha Deep')
       const betaH2 = addH2(betaSurface!, 'Shared Section'); addH2(betaSurface!, 'Beta Deep')
       const clickOutlineShared = async (doc: string) => {

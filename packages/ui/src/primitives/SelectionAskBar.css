@@ -6,6 +6,10 @@
   border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow-md);
 }
 .helmx-selection-ask-bar--floating { top: var(--helmx-sel-top, 8px); left: var(--helmx-sel-left, 8px); }
+/* Inline actions (formatting, link) follow the "Ask AI" button as 28px ghost icons; never shrink or wrap. */
+.helmx-selection-ask-bar--actions { gap: 2px; }
+.helmx-selection-ask-action { flex-shrink: 0; }
+.helmx-selection-ask-button { flex-shrink: 0; }
 .helmx-selection-ask-bar--touch-floating {
   top: var(--helmx-sel-top, 8px); left: var(--helmx-sel-left, 8px);
   max-width: calc(100vw - 24px);
