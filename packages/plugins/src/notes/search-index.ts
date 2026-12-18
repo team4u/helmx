@@ -27,7 +27,7 @@ import {
   type NotesVaultInfo,
   type SearchNoteHit,
 } from './contracts.js'
-import { buildMarkdownSections, type MarkdownSection } from './markdown-headings.js'
+import type { MarkdownSection } from './markdown-headings.js'
 import { extractNoteLinkOccurrences, type NoteLinkOccurrence } from './link-occurrences.js'
 import { normalizeNoteSourceText, parseNoteMarkdown } from './note-markdown.js'
 import { countLineBreaks } from './text-primitives.js'
