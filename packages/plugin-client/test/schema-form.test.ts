@@ -273,6 +273,28 @@ test('structured SchemaForm opens invalid groups and edits a dictionary and date
   })
 })
 
+test('schema form maps dictionary errors to escaped keys and ignores an inactive range endpoint', async () => {
+  const schema = {
+    type: 'object', properties: {
+      env: STRUCTURED_SCHEMA.properties.env,
+      range: { type: 'object', 'x-helmx': { widget: 'date-range' }, properties: {
+        enabled: { type: 'boolean' }, start: { type: 'string', format: 'date' },
+        end: { type: 'string', format: 'date', default: '2026-01-01' },
+      }, if: { properties: { enabled: { const: true } }, required: ['enabled'] }, else: { properties: { end: false } } },
+    },
+  }
+  const { fields } = SDK.extractSchemaFormFields(schema)
+  const initial = SDK.hydrateSchemaFormValuesFromJson(fields, '{"env":{"A/B":"bad"},"range":{"enabled":false,"start":"2026-03-01"}}')
+  assert.ok(initial.ok)
+  assert.deepEqual(SDK.validateAndBuildSchemaFormPayload(fields, initial.values, 'en', { omitDefaults: true, touched: initial.touched }), {
+    ok: true, payload: { env: { 'A/B': 'bad' }, range: { enabled: false, start: '2026-03-01' } },
+  })
+  await withMountedRoot(e(SDK.SchemaForm, { fields, values: initial.values, touched: initial.touched, onFieldChange: () => {}, locale: 'en', fieldErrors: { '/env/A~1B': 'Invalid value' } }), async ({ host }) => {
+    assert.equal(mustQuery<HTMLInputElement>(host, 'input[aria-label="Value"]').getAttribute('aria-invalid'), 'true')
+    assert.ok(host.textContent?.includes('Invalid value'))
+  })
+})
+
 test('required group resolves the browse node from the defaults visible in the same group', async () => {
   const fields = SDK.extractSchemaFormFields({ type: 'object', required: ['target'], properties: {
     target: { type: 'object', required: ['node'], properties: {

@@ -10,22 +10,25 @@ function invalid(message: string, fields: readonly string[] = []): never {
   throw new HelmxError('validation_error', message, 400, fields.length > 0 ? { errors: fields.map((instancePath) => ({ instancePath, message })) } : undefined)
 }
 
-function dateFieldPath(schema: Record<string, unknown> | undefined, pointer: string): string[] {
+type DateFieldPath = ReadonlyArray<{ key: string; defaultValue: unknown }>
+
+function dateFieldPath(schema: Record<string, unknown> | undefined, pointer: string): DateFieldPath {
   const path = readSchemaValuePath(pointer)
   if (!path) invalid(`dateRules endpoint ${JSON.stringify(pointer)} must be a valid JSON Pointer`)
   let node = schema
-  for (const key of path) {
+  const steps = path.map((key) => {
     const properties = node?.['properties']
     if (node?.['type'] !== 'object' || !isPlainObject(properties) || !Object.hasOwn(properties, key)) {
       invalid(`dateRules endpoint ${JSON.stringify(pointer)} must identify a fixed object property declared in meta.inputSchema`)
     }
     const property = properties[key]
     node = isPlainObject(property) ? property : undefined
-  }
+    return { key, defaultValue: node?.['default'] }
+  })
   if (node?.['type'] !== 'string' || node['format'] !== 'date') {
     invalid(`dateRules endpoint ${JSON.stringify(pointer)} must have type "string" and format "date" in meta.inputSchema`)
   }
-  return path
+  return steps
 }
 
 function dateFormatter(timezone: string): Intl.DateTimeFormat {
@@ -65,18 +68,18 @@ function isoDate(ms: number): string {
   return date.toISOString().slice(0, 10)
 }
 
-function hasField(value: unknown, path: string[]): boolean {
-  for (const key of path) {
+function hasField(value: unknown, path: DateFieldPath): boolean {
+  for (const { key } of path) {
     if (!isPlainObject(value) || !Object.hasOwn(value, key)) return false
     value = value[key]
   }
   return true
 }
 
-function writeDate(args: Record<string, unknown>, path: string[], pointer: string, value: string): void {
+function writeDate(args: Record<string, unknown>, path: DateFieldPath, pointer: string, value: string): void {
   let object = args
-  for (const key of path.slice(0, -1)) {
-    const existing = Object.hasOwn(object, key) ? object[key] : undefined
+  for (const { key, defaultValue } of path.slice(0, -1)) {
+    const existing = Object.hasOwn(object, key) ? object[key] : defaultValue
     if (existing !== undefined && !isPlainObject(existing)) {
       invalid(`dateRules endpoint ${JSON.stringify(pointer)} cannot be filled through a non-object argument`)
     }
@@ -84,7 +87,7 @@ function writeDate(args: Record<string, unknown>, path: string[], pointer: strin
     definePlainJsonProperty(object, key, nested)
     object = nested
   }
-  definePlainJsonProperty(object, path.at(-1)!, value)
+  definePlainJsonProperty(object, path.at(-1)!.key, value)
 }
 
 export function materializeWorkflowDateRules(options: {

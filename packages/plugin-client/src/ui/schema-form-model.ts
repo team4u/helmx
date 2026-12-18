@@ -231,6 +231,8 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
   const fieldsFor = (record: Record<string, unknown>, depth: number): SchemaFormFieldSpec[] => {
     const properties = asPlainRecord(record['properties'])
     if (properties === undefined) return []
+    const rule = readSchemaFieldCondition(record)
+    if (!rule && ['if', 'then', 'else'].some((key) => has(record, key))) { issue = 'unsupported_condition'; return [] }
     const required = Array.isArray(record['required']) ? new Set(record['required']) : new Set()
     const fields = Object.entries(properties).flatMap(([key, raw]) => {
       const prop = asPlainRecord(raw)
@@ -238,10 +240,9 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
       const field = extract(prop, key, required.has(key), depth)
       return field === undefined ? [] : [field]
     })
-    const rule = readSchemaFieldCondition(record)
     if (!rule) return fields
     const selector = fields.find((field) => field.key === rule.field)
-    if (selector?.kind !== 'enum' && selector?.kind !== 'boolean') return fields
+    if (selector?.kind !== 'enum' && selector?.kind !== 'boolean') { issue = 'unsupported_condition'; return [] }
     return fields.map((field) => rule.matched.required.has(field.key) || rule.matched.forbidden.has(field.key) || rule.otherwise.required.has(field.key) || rule.otherwise.forbidden.has(field.key)
       ? { ...field, condition: { rule, selector } } : field)
   }
@@ -279,7 +280,6 @@ export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaF
   const root = asPlainRecord(schema)
   if (root?.['type'] !== 'object') return { supported: false, fields: [] }
   if (schemaFormMetadataIssue(root) !== undefined) return { supported: false, fields: [], issue: 'invalid_metadata' }
-  if (['if', 'then', 'else'].some((key) => has(root, key)) && !readSchemaFieldCondition(root)) return { supported: false, fields: [], issue: 'unsupported_condition' }
   const fields = fieldsFor(root, 1)
   return issue ? { supported: false, fields: [], issue } : { supported: fields.length > 0, fields }
 }
@@ -523,7 +523,8 @@ export function validateAndBuildSchemaFormPayload(
       }
       const record = compileRecord(field.fields ?? [], raw.values, raw.touched, path)
       const endpoints = schemaFormRangeEndpoints(field)
-      if (endpoints !== undefined && !omitted.has(schemaFormPath(path, 'start')) && !omitted.has(schemaFormPath(path, 'end'))) {
+      if (endpoints !== undefined && ['start', 'end'].every((key) => !omitted.has(schemaFormPath(path, key))) &&
+        ![endpoints.start, endpoints.end].some((endpoint) => schemaFormFieldState(endpoint, raw.values, raw.touched).hidden)) {
         const startPath = schemaFormPath(path, 'start')
         const endPath = schemaFormPath(path, 'end')
         if (!Object.hasOwn(fieldErrors, startPath) && !Object.hasOwn(fieldErrors, endPath) && isSchemaDateRangeReversed(
@@ -540,10 +541,10 @@ export function validateAndBuildSchemaFormPayload(
       const dictionary: Record<string, unknown> = {}
       const seen = new Set<string>()
       for (const [index, row] of raw.rows.entries()) {
-        const rowPath = schemaFormPath(path, index)
         const name = row.name ?? ''
-        if (raw.kind === 'dictionary' && (!isSchemaFormKey(name) || seen.has(name))) { putError(rowPath, copy.fieldInvalidKey); continue }
+        if (raw.kind === 'dictionary' && (!isSchemaFormKey(name) || seen.has(name))) { putError(schemaFormPath(path, index), copy.fieldInvalidKey); continue }
         seen.add(name)
+        const rowPath = schemaFormPath(path, raw.kind === 'dictionary' ? name : index)
         const rowValue = compileField({ ...field.item, label: raw.kind === 'dictionary' ? name : `${field.label} ${index + 1}` }, row.value, true, rowPath, rowPath)
         if (rowValue === undefined) {
           if (options.partial) putError(rowPath, formatCopyTemplate(copy.fieldRequired, { label: field.label }))

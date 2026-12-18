@@ -68,6 +68,17 @@ test.each([
   })
 })
 
+test('materializing a date through a default object preserves its other properties', async (t) => {
+  mockClock(t, '2024-12-31T12:00:00Z')
+  const service = new WorkflowService({ dataDir: createTempDir(t, 'helmx-wf-date-object-default-'), host: makeWorkflowServiceHost() })
+  t.onTestFinished(() => service.close())
+  const schema = { ...rangeSchema, properties: { ...rangeSchema.properties, range: { ...rangeSchema.properties.range,
+    default: { 'to/~': '2000-01-01', note: 'default note' },
+  } } }
+  const run = await service.run({ script: workflowScript(schema), dateRules: [today] })
+  assert.deepEqual(await service.wait(run.id), { ...effectiveArgs(firstDay), range: { 'to/~': firstDay, note: 'default note' } })
+})
+
 test('preset saves unexpanded rules, projects them from KV and validates health against the current schema', async (t) => {
   mockClock(t, '2024-12-31T12:00:00Z')
   const dataDir = createTempDir(t, 'helmx-wf-date-preset-')

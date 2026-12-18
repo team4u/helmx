@@ -401,3 +401,23 @@ test('schema form metadata and conditional plugin config reject unsupported decl
     { type: 'string', format: 'directory', 'x-helmx': { nodeRef: '/target/~3node' } },
   ]) assert.throws(() => normalizePluginConfigSchema('test:metadata', { type: 'object', additionalProperties: false, properties: { field } }), { code: 'invalid_config_schema' })
 })
+
+
+test('schema form semantic errors follow local references and retain data paths', () => {
+  const schema = {
+    type: 'object',
+    $defs: {
+      zone: { type: 'string', 'x-helmx': { widget: 'timezone' } },
+      range: { type: 'object', 'x-helmx': { widget: 'date-range' }, properties: {
+        start: { type: 'string', format: 'date' }, end: { type: 'string', format: 'date' },
+      } },
+    },
+    properties: { zones: { type: 'object', additionalProperties: { $ref: '#/$defs/zone' } }, dates: { $ref: '#/$defs/range' }, direct: { $ref: '#/properties/direct' } },
+  }
+  assert.deepEqual(browserExports.schemaFormInputIssues(schema, {
+    zones: { 'Office/West': 'Mars/Olympus' }, dates: { start: '2026-09-06', end: '2026-09-01' }, direct: '',
+  }), [
+    { instancePath: '/zones/Office~1West', message: 'must be a valid IANA time zone' },
+    { instancePath: '/dates/end', message: 'must be on or after start' },
+  ])
+})

@@ -118,13 +118,37 @@ export function readSchemaValuePath(pointer: string): string[] | undefined {
   return parts.every((key) => key !== '' && !FORBIDDEN_JSON_KEY_SET.has(key)) ? parts : undefined
 }
 
+function resolveLocalSchemaReference(root: JsonSchema, ref: string): JsonSchema | undefined {
+  if (ref === '#') return root
+  if (!ref.startsWith('#/')) return undefined
+  let pointer: string
+  try { pointer = decodeURIComponent(ref.slice(1)) } catch { return undefined }
+  const parts = readSchemaValuePath(pointer)
+  if (!parts) return undefined
+  let node: unknown = root
+  for (const part of parts) {
+    if (!(isPlainObject(node) || Array.isArray(node)) || !Object.hasOwn(node, part)) return undefined
+    node = (node as Record<string, unknown>)[part]
+  }
+  return isPlainObject(node) ? node : undefined
+}
+
 export interface SchemaFormInputIssue { instancePath: string; message: string }
 
 /** Checks the form semantics that need exact field paths at the service boundary. */
 export function schemaFormInputIssues(schema: JsonSchema, value: unknown): SchemaFormInputIssue[] {
   const issues: SchemaFormInputIssue[] = []
-  function visit(node: JsonSchema, data: unknown, path: string): void {
-    if (issues.length >= 64) return
+  function visit(node: JsonSchema, data: unknown, path: string, references?: Set<JsonSchema>): void {
+    if (issues.length >= 64 || references?.has(node)) return
+    const ref = node['$ref']
+    if (typeof ref === 'string') {
+      const target = resolveLocalSchemaReference(schema, ref)
+      if (target) {
+        const resolved = references ?? new Set<JsonSchema>()
+        resolved.add(node)
+        visit(target, data, path, resolved)
+      }
+    }
     const condition = readSchemaFieldCondition(node)
     if (condition && isPlainObject(data)) {
       const branch = activeSchemaFieldBranch(condition, Object.hasOwn(data, condition.field) ? data[condition.field] : undefined)

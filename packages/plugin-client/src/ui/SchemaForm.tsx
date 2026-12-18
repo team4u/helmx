@@ -10,7 +10,7 @@ import { useResolvedCopy } from '../internal/hooks.js'
 import { SchemaFieldControl } from './SchemaFieldControl.js'
 import { SCHEMA_FIELD_COPY, type SchemaFieldControlCopyOverride } from './schema-field-model.js'
 import {
-  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, schemaFormFieldState, schemaFormPath, toSchemaFieldSpec,
+  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, isSchemaFormKey, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, schemaFormFieldState, schemaFormPath, toSchemaFieldSpec,
   type SchemaFormCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec, type SchemaFormRow,
 } from './schema-form-model.js'
 import { schemaFormRangeEndpoints } from './schema-form-range.js'
@@ -203,16 +203,21 @@ export function SchemaForm({
       ordered[next] = rows[index]!
       changeRows(ordered)
     }
+    const seenKeys = new Set<string>()
     return <Stack gap="sm">
       {rows.map((entry, index) => {
         const name = entry.name ?? ''
         const rowTitle = draft.kind === 'dictionary' ? formCopy.entryValue : `${field.label} ${index + 1}`
-        const rowPath = schemaFormPath(pointer, index)
+        const dictionary = draft.kind === 'dictionary'
+        const validName = dictionary && isSchemaFormKey(name) && !seenKeys.has(name)
+        if (validName) seenKeys.add(name)
+        const rowPath = schemaFormPath(pointer, validName ? name : index)
+        const keyError = dictionary && !validName ? fieldErrors?.[rowPath] : undefined
         const update = (next: SchemaFormRow) => changeRows(rows.map((candidate) => candidate.id === entry.id ? next : candidate))
         return <Stack key={entry.id} gap="xs">
           <div className="flex-row-sm">
-            {draft.kind === 'dictionary' && <Input size={size} value={name} disabled={disabled} placeholder={formCopy.entryKey} aria-label={`${formCopy.entryKey} ${index + 1}`}
-              onChange={(event) => update({ ...entry, name: event.target.value })} />}
+            {dictionary && <Input size={size} value={name} disabled={disabled} invalid={keyError !== undefined}
+              placeholder={formCopy.entryKey} aria-label={`${formCopy.entryKey} ${index + 1}`} onChange={(event) => update({ ...entry, name: event.target.value })} />}
             {draft.kind === 'array' && rows.length > 1 && <>
               <IconButton size="xs" icon="arrow-up" label={`${formCopy.moveUp} ${rowTitle}`} disabled={disabled || index === 0} onClick={() => moveRow(index, index - 1)} />
               <IconButton size="xs" icon="arrow-down" label={`${formCopy.moveDown} ${rowTitle}`} disabled={disabled || index === rows.length - 1} onClick={() => moveRow(index, index + 1)} />
