@@ -46,7 +46,7 @@ export const NOTES_COPY = {
   delete: { en: 'Delete', 'zh-CN': '删除' },
   updatedAtLabel: { en: 'Updated', 'zh-CN': '更新于' },
   saveConflictTitle: { en: 'Modified on disk', 'zh-CN': '文件已在磁盘上更新' },
-  saveConflictBody: { en: 'This note changed on disk. Reload the latest version to discard local edits, or overwrite it with your current changes.', 'zh-CN': '该笔记已在磁盘上发生变更。你可以重新加载最新版本（放弃本地未保存草稿），或以当前内容覆盖保存。' },
+  saveConflictBody: { en: 'The file changed after you started editing. Compare the versions to review the change before saving your draft, or reload the latest version.', 'zh-CN': '编辑期间文件发生了变化。你可以先对照两个版本再保存草稿，也可以重新加载最新版本。' },
   reloadFromDisk: { en: 'Reload latest', 'zh-CN': '重新加载' },
   discardReloadBody: { en: 'Reloading from disk will discard your unsaved edits in this note.', 'zh-CN': '重新加载磁盘最新版本将放弃当前笔记中未保存的修改。' },
   confirmDeleteTitle: { en: 'Delete note?', 'zh-CN': '确认删除笔记？' },
