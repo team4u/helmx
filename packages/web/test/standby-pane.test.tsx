@@ -371,7 +371,7 @@ describe('standby-pane UX', () => {
       await act(async () => { updateStandbyDraft(splitKey, { references: [overviewRef] }) })
       await actClick(sendBtn)
       await waitForCondition(() => openCalls.length === 1)
-      assert.deepEqual(submitted[0], { text: '', origin: 'human', references: [overviewRef] })
+      assert.deepEqual(submitted[0], { text: '', references: [overviewRef] })
       assert.deepEqual(openCalls[0], { target: { kind: 'conversation', conversationId: 99 }, opts: { history: 'replace', tabMode: 'pinned', split: true, replaceTarget: { kind: 'agent', profileId: 'assistant' } } })
     } finally { conversationsApi.create = origCreate; conversationsApi.submitInput = origSubmit }
     cleanup()

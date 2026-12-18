@@ -84,7 +84,7 @@ describe('prompt template autoSend', () => {
         await openPlusAndClick(host, 'Quick Review', true)
         await waitForCondition(() => submits.length === 1)
         assert.deepEqual(submits[0], {
-          id: 42, body: { text: 'Run a quick review of recent changes.', origin: 'human', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max', modelScope: 'session' },
+          id: 42, body: { text: 'Run a quick review of recent changes.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max', modelScope: 'session' },
         })
         assert.equal(readComposerText(ed()), '')
 
@@ -123,7 +123,7 @@ describe('prompt template autoSend', () => {
         act(() => setComposerText(ed(), '/triage'))
         await pickSlash('Triage Now', true)
         await waitForCondition(() => submits.length === 3)
-        assert.deepEqual(submits[2]!.body, { text: 'Triage all open issues.', origin: 'human', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'medium', modelScope: 'nextTurn' })
+        assert.deepEqual(submits[2]!.body, { text: 'Triage all open issues.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'medium', modelScope: 'nextTurn' })
         assert.equal(readComposerText(ed()), '')
 
         act(() => setComposerText(ed(), 'Prefix /triage'))
@@ -165,7 +165,7 @@ describe('prompt template autoSend', () => {
         assert.equal(creates.length, 1)
         assert.deepEqual(submits[0], {
           id: 901,
-          body: { text: 'Say hello right now.', origin: 'human', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high', references: [{ provider: 'workspace', id: 'README.md', label: 'README.md' }] },
+          body: { text: 'Say hello right now.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'high', references: [{ provider: 'workspace', id: 'README.md', label: 'README.md' }] },
         })
       })
 

@@ -903,7 +903,6 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
     profileId: 'reviewer', ownedBy: 'human', parent: undefined, cwd: '/repo/review', model: 'tier/strong',
   })
   assert.ok(h.updateCalls.some((u) => u.id === convB.id && u.patch.thinkingLevel === 'high'))
-  assert.equal(h.sentInputs[0]!.origin, 'agent')
   assert.ok(h.sentInputs[0]!.text.includes('conversation:1') && h.sentInputs[0]!.text.includes('plan-v1.md') && h.sentInputs[0]!.text.includes('[REDACTED]') && !h.sentInputs[0]!.text.includes('SECRET_TOKEN'))
   assert.equal(h.readSessionDoc(1).approved?.handoffConversationId, convB.id)
   assert.equal(resOk.presentationMeta?.['handoffConversationId'], convB.id)
@@ -1118,7 +1117,6 @@ test('handoff: a confirmed draft is sent verbatim to the prepared environment; d
   })
   assert.deepEqual({ profileId: res.profileId, nodeId: res.nodeId, cwd: res.cwd, src: res.sourceConversationId }, { profileId: 'reviewer', nodeId: 'local', cwd: '/repo/review', src: 1 })
   assert.equal(h.sentInputs.at(-1)!.text, edited)
-  assert.equal(h.sentInputs.at(-1)!.origin, 'agent')
   assert.equal(h.createdConversations.at(-1)!.conversation.title, 'Handoff: Verify the cache fix')
   assert.equal(h.createdConversations.at(-1)!.init.model, 'tier/strong')
   assert.ok(h.updateCalls.some((u) => u.id === res.conversationId && u.patch.thinkingLevel === 'high'))

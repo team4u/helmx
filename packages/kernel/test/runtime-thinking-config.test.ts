@@ -92,7 +92,7 @@ it('conversation override isolation, Profile save/switch inheritance, and model-
   await convs.updateConversation(noModel.id, { thinkingLevel: 'max' })
   await models.setDefaultModel(undefined, '')
   await chk(noModel.id, 'max', 'max')
-  await convs.updateConversation(noModel.id, { thinkingLevel: '' })
+  await convs.updateConversation(noModel.id, { thinkingLevel: null })
   await chk(noModel.id, '')
 
   // Conversation override stays isolated and falls back to Profile -> global -> '' when cleared.
@@ -104,7 +104,7 @@ it('conversation override isolation, Profile save/switch inheritance, and model-
   await models.setDefaultModel(undefined, 'high')
   await saveAndAlign('expert', { thinkingLevel: 'minimal' })
   await chk(conv.id, 'max', 'max')
-  await convs.updateConversation(conv.id, { thinkingLevel: '' })
+  await convs.updateConversation(conv.id, { thinkingLevel: null })
   await chk(conv.id, 'minimal')
   await saveAndAlign('expert')
   await chk(conv.id, 'high')
@@ -124,7 +124,7 @@ it('conversation override isolation, Profile save/switch inheritance, and model-
   await convs.updateConversation(conv2.id, { thinkingLevel: 'off', model: 'faux/faux-2' })
   await convs.updateConversation(conv2.id, { profileId: 'expert' })
   await chk(conv2.id, 'off', 'off')
-  await convs.updateConversation(conv2.id, { profileId: 'assistant', thinkingLevel: '', model: '' })
+  await convs.updateConversation(conv2.id, { profileId: 'assistant', thinkingLevel: null, model: null })
   await chk(conv2.id, 'low')
   assert.equal((await sdkAgent(kernel, conv2.id)).model?.modelId, 'faux-1')
 })
@@ -150,13 +150,13 @@ it('restarts recompute root/regular inheritance and preserve modelOverride & thi
   const updM = await convs.updateConversation(inherited.id, { model: 'faux/faux-2' })
   assert.deepEqual([updM.model, updM.modelOverride], ['faux/faux-2', 'faux/faux-2'])
   assert.ok(upserts.frames.some((c) => c.id === inherited.id && c.modelOverride === 'faux/faux-2'))
-  const clrM = await convs.updateConversation(inherited.id, { model: '' })
+  const clrM = await convs.updateConversation(inherited.id, { model: null })
   assert.deepEqual([clrM.model, clrM.modelOverride], ['faux/faux-1', undefined])
 
   await convs.updateConversation(1, { thinkingLevel: 'max' })
   await convs.updateConversation(overridden.id, { thinkingLevel: 'off' })
   await convs.updateConversation(cleared.id, { thinkingLevel: 'high' })
-  await convs.updateConversation(cleared.id, { thinkingLevel: '' })
+  await convs.updateConversation(cleared.id, { thinkingLevel: null })
   await kernel.close()
 
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ model: 'faux/faux-2', thinkingLevel: 'medium' }))
@@ -169,7 +169,7 @@ it('restarts recompute root/regular inheritance and preserve modelOverride & thi
       [r1.conversations.getConversation(inherited.id).modelOverride, r1.conversations.getConversation(profInh.id).modelOverride, r1.conversations.getConversation(explicitModel.id).modelOverride],
       [undefined, undefined, 'faux/faux-2'],
     )
-    await r1.conversations.updateConversation(1, { thinkingLevel: '' })
+    await r1.conversations.updateConversation(1, { thinkingLevel: null })
     await r1.services.profiles.save({ id: 'assistant', name: 'assist', thinkingLevel: 'high' })
   } finally {
     await r1.close()
@@ -196,7 +196,7 @@ it('fork preserves thinking override, concurrent updates serialize, and spawn/re
   const forked = await convs.forkConversation(conv.id, { entryId: Number(entry.id) })
   await models.setDefaultModel(undefined, 'medium')
   await chk(forked.id, 'max', 'max')
-  await convs.updateConversation(forked.id, { thinkingLevel: '' })
+  await convs.updateConversation(forked.id, { thinkingLevel: null })
   await chk(forked.id, 'medium')
   await chk(conv.id, 'max', 'max')
 
@@ -227,7 +227,7 @@ it('fork preserves thinking override, concurrent updates serialize, and spawn/re
   await kernel.agentSpawn.spawnAgent({ parentConversationId: 1, resume: String(effortChild), prompt: 'continue' })
   await chk(effortChild, 'off', 'off')
   assert.equal(kernel.__faux.state.callCount, 6)
-  await convs.updateConversation(effortChild, { thinkingLevel: '' })
+  await convs.updateConversation(effortChild, { thinkingLevel: null })
   await chk(effortChild, 'medium')
 })
 
@@ -244,7 +244,7 @@ it('per-model defaults: precedence, persistence, atomic validation, slashed star
 
   await convs.updateConversation(conv.id, { thinkingLevel: 'max' })
   await chk(conv.id, 'max', 'max')
-  await convs.updateConversation(conv.id, { thinkingLevel: '' })
+  await convs.updateConversation(conv.id, { thinkingLevel: null })
   await chk(conv.id, 'high')
 
   await models.setModelThinkingDefault('faux/faux-1', '')

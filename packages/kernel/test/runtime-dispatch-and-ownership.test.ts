@@ -140,7 +140,7 @@ describe('model resolution chain, inheritance & profile boundary', () => {
     const explicit = await k.conversations.createConversation({ model: 'faux/faux-1' })
     assert.equal(explicit.model, 'faux/faux-1')
     assert.equal((await k.conversations.updateConversation(explicit.id, { profileId: 'worker-a' })).model, 'faux/faux-1')
-    assert.equal((await k.conversations.updateConversation(explicit.id, { model: '' })).model, 'faux/faux-1')
+    assert.equal((await k.conversations.updateConversation(explicit.id, { model: null })).model, 'faux/faux-1')
     writeProfile(dir, 'worker-b', { name: 'B', model: 'faux/faux-1' })
     assert.equal((await k.conversations.updateConversation(explicit.id, { profileId: 'worker-b' })).model, 'faux/faux-1')
 
@@ -166,7 +166,7 @@ describe('model resolution chain, inheritance & profile boundary', () => {
     const r2 = await openTestRuntime(t, { dir: rDir })
     assert.equal(r2.conversations.getConversation(inh.id).model, 'faux/faux-1')
     assert.equal(r2.conversations.getConversation(ovr.id).model, 'faux/faux-1')
-    await r2.conversations.updateConversation(ovr.id, { model: '' })
+    await r2.conversations.updateConversation(ovr.id, { model: null })
     await r2.close()
     const r3 = await openTestRuntime(t, { dir: rDir })
     assert.equal(r3.conversations.getConversation(ovr.id).model, 'faux/faux-1')

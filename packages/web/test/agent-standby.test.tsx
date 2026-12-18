@@ -79,7 +79,7 @@ describe('agent-standby', () => {
       assert.deepEqual(state.createCalls, [{ profileId: 'assistant' }])
       await act(async () => { state.createGate!.resolve() })
       await waitForCondition(() => window.location.hash === '#/c/9' && document.body.textContent?.includes('会话 9') === true)
-      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic', origin: 'human' } }])
+      assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic' } }])
       assert.ok(replaces.at(-1) === '#/c/9' && findVisibleComposerEditor(document, MAIN_SEL) === null)
     } finally { history.replaceState = origReplace }
     resetStandbyHarness(false)
@@ -249,7 +249,7 @@ describe('agent-standby', () => {
     assert.deepEqual([state.createCalls[0], state.patchCalls, state.submitCalls[0]?.body], [
       { profileId: 'assistant', model: 'faux/glm-4.6' },
       [{ id: 9, body: { thinkingLevel: 'low' } }],
-      { text: '单轮模型首发', origin: 'human', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
+      { text: '单轮模型首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' },
     ])
   })
 })

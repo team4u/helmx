@@ -330,6 +330,6 @@ describe('agent-standby-commands', () => {
     await sendEnter(input); await settle()
     assert.ok(readInputText(input) === '/plan 帮我设计方案 ' && /@coder · 编码专员/.test(q('.composer-file-ref-chip')?.textContent ?? '') && state.createCalls.length === 0)
     await sendEnter(input); await waitForCondition(() => state.submitCalls.length === 1)
-    assert.deepEqual(state.submitCalls[0]!.body, { text: '/plan 帮我设计方案', origin: 'human', references: [coderRef] })
+    assert.deepEqual(state.submitCalls[0]!.body, { text: '/plan 帮我设计方案', references: [coderRef] })
   })
 })

@@ -64,7 +64,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     )
   })
 
-  test('fires onUnauthorized on 401 and supports invokeAction, requestRaw, and all 82 routes', async () => {
+  test('fires onUnauthorized on 401 and supports invokeAction, requestRaw, and all 83 routes', async () => {
     const unauthorized: Array<{ path: string; snapshot: unknown }> = []
     const authMock = makeMockFetch(() => ({
       status: 401,
@@ -97,7 +97,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
 
     const rawRes = await rpc.requestRaw('GET', '/api/raw')
     assert.deepEqual(new Uint8Array(await rawRes.arrayBuffer()), new Uint8Array([1, 2, 3]))
-    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 82)
+    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 83)
   })
 
   test('buildCoreHttpRequestTarget: shares path/query/body construction, controlBodyFields, and custom error mapper', () => {

@@ -726,7 +726,7 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
   let artifactSeq = 0
 
   const createdConversations: Array<{ init: ConversationInit; conversation: ConversationSummary }> = []
-  const sentInputs: Array<{ conversationId: number; text: string; origin?: string }> = []
+  const sentInputs: Array<{ conversationId: number; text: string }> = []
   const deletedConversations: number[] = []
   const resolveSpawnTargetCalls: Array<{ parentConversationId: number; profileId?: string; fork?: boolean }> = []
   const createdAsks: AskCreateSpec[] = []
@@ -742,7 +742,7 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
     runtimeModel?: (id: number, target: RuntimeModelTarget) => Promise<ConversationSummary>
     createConversation?: (init: ConversationInit) => Promise<ConversationSummary>
     createArtifact?: (conversationId: number, input: { name: string; bytes: Uint8Array; mimeType?: string }) => Promise<ArtifactMetadata>
-    send?: (input: { conversationId: number; text: string; origin?: string }) => Promise<{ submissionId: string }>
+    send?: (input: { conversationId: number; text: string }) => Promise<{ status: 'accepted'; submissionId: number }>
   } = {}
 
   const base = hostBackendStub()
@@ -893,14 +893,14 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
     host.registerCoreAction('core:conversations', {
       id: 'send', description: 'Mock send input', visibility: 'public', exposeToPrompt: false,
       cli: { command: ['send'] },
-      inputSchema: { type: 'object', properties: { conversationId: { type: 'integer', minimum: 1 }, text: { type: 'string' }, origin: { type: 'string' } }, required: ['conversationId', 'text'] },
-      outputSchema: { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'] },
+      inputSchema: { type: 'object', properties: { conversationId: { type: 'integer', minimum: 1 }, text: { type: 'string' } }, required: ['conversationId', 'text'] },
+      outputSchema: { type: 'object', properties: { status: { const: 'accepted' }, submissionId: { type: 'integer' } }, required: ['status', 'submissionId'] },
       async handler(raw) {
-        const input = raw as { conversationId: number; text: string; origin?: string }
+        const input = raw as { conversationId: number; text: string }
         if (hooks.send) return hooks.send(input)
         if (!conversations.has(input.conversationId)) throw new HelmxError('not_found', `Conversation ${input.conversationId} not found`, 404)
-        sentInputs.push({ conversationId: input.conversationId, text: input.text, ...(input.origin !== undefined ? { origin: input.origin } : {}) })
-        return { submissionId: `sub-${sentInputs.length}` }
+        sentInputs.push({ conversationId: input.conversationId, text: input.text })
+        return { status: 'accepted', submissionId: sentInputs.length }
       },
     })
     host.registerCoreAction('core:conversations', {

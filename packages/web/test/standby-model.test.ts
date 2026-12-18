@@ -145,7 +145,7 @@ describe('standby-model', () => {
     assert.equal(await run(key, 'assistant', makeDeps(ovLog)), 'sent')
     assert.deepEqual(ovLog.creates, [{ profileId: 'assistant', model: 'faux/glm-4.6' }])
     assert.deepEqual(ovLog.patches, [{ id: 9, thinkingLevel: 'low' }])
-    assert.deepEqual(ovLog.submits, [{ id: 9, payload: { text: '单轮覆盖首发', origin: 'human', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' } as DepLog['submits'][number]['payload'] }])
+    assert.deepEqual(ovLog.submits, [{ id: 9, payload: { text: '单轮覆盖首发', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' } as DepLog['submits'][number]['payload'] }])
   })
 
   test('failure recovery, retry reuse, thinkingLevelSynced, preflight block, and epoch voiding', async () => {

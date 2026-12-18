@@ -238,13 +238,14 @@ describe('conversation-window-keepalive', () => {
     await requestEdit()
     await act(async () => setComposerText(paneTextarea(ep), ''))
     await openConv(2); await openConv(1); assert.equal(readComposerText(paneTextarea(ep)), '')
+    await actClick(ep.querySelector<HTMLButtonElement>('.composer-edit-cancel')!)
 
     const s1 = deferred<void>(), s2 = deferred<void>()
     let attempt = 0
     const baseFetch = globalThis.fetch
     globalThis.fetch = (async (input, init) => {
       if (String(input) === '/api/conversations/1/input' && init?.method === 'POST') {
-        if (++attempt === 1) { await s1.promise; return jsonOk({}) }
+        if (++attempt === 1) { await s1.promise; return jsonOk({ status: 'accepted', submissionId: 10 }) }
         await s2.promise
       }
       return baseFetch(input, init)

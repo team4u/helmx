@@ -155,7 +155,7 @@ test('secret hygiene, help overhaul, structured human diagnostics, and C9 behavi
   // C9 behavioral fixes: ask --node, positional + --current conflict, nodes health summary column
   const c9 = await openMockHubCli(t, {
     'POST /api/conversations': () => ({ status: 201, body: { id: 12, title: 't', profileId: 'default', tags: [] } }),
-    'POST /api/conversations/12/input?wait=1': () => ({ body: { conversationId: 12, submissionId: 's1', text: 'ok', entry: { id: 'e1', kind: 'pi.assistant' } } }),
+    'POST /api/conversations/12/input?wait=1': () => ({ body: { status: 'completed', conversationId: 12, submissionId: 1, entryId: 2, text: 'ok' } }),
     'GET /api/nodes': () => ({
       body: [{
         id: 'gpu-1', kind: 'byom', online: true, version: '0.2.0', hostname: 'gpu-box', platform: 'linux',

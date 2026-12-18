@@ -88,7 +88,7 @@ describe('Profile.model, assistant precedence, and validation', () => {
     assert.equal(conv.model, 'faux/faux-2')
     await sendAndAssertModel(kernel, conv.id, 'profile model answer', 'faux', 'faux-2')
     assert.equal((await kernel.conversations.updateConversation(conv.id, { model: 'faux/faux-1' })).model, 'faux/faux-1')
-    assert.equal((await kernel.conversations.updateConversation(conv.id, { model: '' })).model, 'faux/faux-2')
+    assert.equal((await kernel.conversations.updateConversation(conv.id, { model: null })).model, 'faux/faux-2')
     assert.equal((await kernel.conversations.createConversation({ profileId: 'empty' })).model, 'faux/faux-1')
   })
 
