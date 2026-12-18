@@ -12,13 +12,9 @@
 .plugin-diagnostic-title { font-weight: 600; font-size: 12.5px; }
 .plugin-diagnostic-message { line-height: 1.45; }
 .plugin-inuse-list { margin: 0; padding-left: 16px; }
-.helmx-field-horizontal.plugin-config-row { grid-template-columns: minmax(140px, 176px) minmax(0, 1fr); }
-@media (max-width: 680px) { .helmx-field-horizontal.plugin-config-row { grid-template-columns: minmax(0, 1fr); } }
 .plugin-config-field-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; line-height: 1.4; }
 .plugin-config-field-name { min-width: 0; overflow-wrap: anywhere; }
 .plugin-config-source-tag { flex-shrink: 0; white-space: nowrap; }
-.plugin-config-field-value .input, .plugin-config-field-value .textarea, .plugin-config-field-value .helmx-select, .plugin-config-field-value .helmx-model-picker-field { flex: 1; min-width: 0; }
-.plugin-config-field-value .btn-xs { flex-shrink: 0; }
 .plugin-drawer-capabilities { gap: 10px; }
 .plugin-capability-group { gap: 6px; }
 .plugin-capability-group-header { gap: 5px; color: var(--fg-muted); }

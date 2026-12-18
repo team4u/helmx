@@ -7,7 +7,6 @@ import type { PluginSummary } from '@helmx/protocol'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMicrotasks, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { deferred, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
 import { ApiClientError, coreRpc, nodesApi, pluginsApi, type PluginConfigResponse } from '../src/lib/api.js'
-import { buildResetFieldPayload, canResetConfigField } from '../src/modals/plugin-config-form-model.js'
 import { filterPlugins } from '../src/plugins/plugin-center-model.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/store.js'
@@ -30,7 +29,9 @@ const renderDrawerHtml = (props: DrawerProps = {}, store?: ReturnType<typeof mak
   renderToString(store ? e(HostStoreProviders, { value: store }, drawerEl(props)) : drawerEl(props))
 const renderFormHtml = (props: ComponentProps<typeof PluginConfigForm>): string => renderToString(e(PluginConfigForm, props))
 const assertMatches = (text: string, patterns: ReadonlyArray<RegExp>): void => { for (const re of patterns) assert.match(text, re) }
-const emptyConfig = async (): Promise<PluginConfigResponse> => ({ values: {}, schema: {} })
+const configSchema = (properties: Record<string, unknown>, required: string[] = []): PluginConfigResponse['schema'] =>
+  ({ type: 'object', properties, required, additionalProperties: false })
+const emptyConfig = async (): Promise<PluginConfigResponse> => ({ values: {}, schema: configSchema({}) })
 
 async function withApiStubs<T>(
   stubs: { getConfig?: typeof pluginsApi.getConfig; setConfig?: typeof pluginsApi.setConfig; listDirs?: typeof nodesApi.listDirs; rpcCall?: typeof coreRpc.call },
@@ -175,7 +176,7 @@ test('PluginDetailDrawer & PluginConfigForm：动态加载/保存、configGenera
   // 动态加载与保存 + secret 留空
   let savedPayload: Record<string, unknown> | null = null
   await withApiStubs({
-    getConfig: async () => ({ values: { timeout: 30, debug: true, apiKey: '******' }, schema: { timeout: { type: 'number', label: '超时时间（秒）', description: '执行总超时设置' }, debug: { type: 'boolean', label: '调试模式' }, apiKey: { type: 'string', label: '访问令牌', secret: true } } }),
+    getConfig: async () => ({ values: { timeout: 30, debug: true, apiKey: '******' }, schema: configSchema({ timeout: { type: 'number', title: '超时时间（秒）', description: '执行总超时设置' }, debug: { type: 'boolean', title: '调试模式' }, apiKey: { type: 'string', title: '访问令牌', 'x-helmx': { secret: true } } }) }),
     setConfig: async (_id, values) => { savedPayload = values; return { ok: true } },
   }, () => withMountedRoot(drawerEl({ plugin: makePlugin({ id: 'test:custom' }) }), async ({ container }) => {
     await waitForCondition(() => container.querySelector('input[type="number"]') !== null)
@@ -184,37 +185,27 @@ test('PluginDetailDrawer & PluginConfigForm：动态加载/保存、configGenera
     assert.equal(container.querySelector<HTMLInputElement>('input[type="password"]')!.value, '')
     await actType(timeoutInput, '60')
     await actClick(buttonByText(container, 'Save configuration')!)
-    assert.equal((savedPayload as Record<string, unknown> | null)?.['timeout'], 60)
+    assert.deepEqual(savedPayload, { timeout: 60 })
   }))
 
   // configGeneration 防乱序覆盖
   const gateA = deferred<PluginConfigResponse>()
   await withApiStubs({
-    getConfig: async (id) => (id === 'plugin:a' ? gateA.promise : { values: { title: 'Plugin B Title' }, schema: { title: { type: 'string', label: 'B 插件标题' } } }),
+    getConfig: async (id) => (id === 'plugin:a' ? gateA.promise : { values: { title: 'Plugin B Title' }, schema: configSchema({ title: { type: 'string', title: 'B 插件标题' } }) }),
   }, () => withMountedRoot(drawerEl({ plugin: makePlugin({ id: 'plugin:a', name: 'Plugin A' }) }), async ({ rerender, container }) => {
     await rerender(drawerEl({ plugin: makePlugin({ id: 'plugin:b', name: 'Plugin B' }) }))
     await waitForCondition(() => (container.textContent ?? '').includes('B 插件标题'))
-    gateA.resolve({ values: { title: 'Late' }, schema: { title: { type: 'string', label: 'A 插件慢字段' } } })
+    gateA.resolve({ values: { title: 'Late' }, schema: configSchema({ title: { type: 'string', title: 'A 插件慢字段' } }) })
     await flushMicrotasks()
     assert.ok(!(container.textContent ?? '').includes('A 插件慢字段') && (container.textContent ?? '').includes('B 插件标题'))
   }))
-
-  // canResetConfigField / buildResetFieldPayload 纯函数
-  const strSchema = { type: 'string' as const, label: '端点' }
-  const secretSchema = { type: 'string' as const, label: '密钥', secret: true }
-  for (const [s, src, val, exp] of [
-    [strSchema, 'configured', undefined, true], [secretSchema, 'configured', '******', true],
-    [strSchema, 'default', undefined, false], [strSchema, 'unset', undefined, false],
-    [secretSchema, undefined, '******', true], [secretSchema, undefined, '', false], [strSchema, undefined, 'http://x', false],
-  ] as const) assert.equal(canResetConfigField(s, src, val), exp)
-  assert.deepEqual([buildResetFieldPayload('timeout'), buildResetFieldPayload('apiKey')], [{ timeout: null }, { apiKey: null }])
 
   // sources 标识、重置、悬浮通知与必填保护
   const setCalls: Array<Record<string, unknown>> = []
   let reloads = 0
   const srcConfig: PluginConfigResponse = {
     values: { endpoint: 'http://10.0.0.1:9000', timeout: 8000, apiKey: '******' },
-    schema: { endpoint: { type: 'string', label: 'Endpoint', default: 'http://127.0.0.1:3425' }, timeout: { type: 'number', label: '超时', default: 5000 }, apiKey: { type: 'string', label: 'Access token', secret: true } },
+    schema: configSchema({ endpoint: { type: 'string', title: 'Endpoint', default: 'http://127.0.0.1:3425' }, timeout: { type: 'number', title: '超时', default: 5000 }, apiKey: { type: 'string', title: 'Access token', 'x-helmx': { secret: true } } }),
     sources: { endpoint: 'configured', timeout: 'default', apiKey: 'configured' },
   }
   await withApiStubs({ setConfig: async (_id, v) => { setCalls.push(v); return { ok: true } } }, () =>
@@ -223,32 +214,30 @@ test('PluginDetailDrawer & PluginConfigForm：动态加载/保存、configGenera
       const resetBtns = [...container.querySelectorAll('button')].filter((b) => b.textContent?.includes('Reset') || b.textContent?.includes('Clear'))
       assert.equal(resetBtns.length, 2)
       const saveBtn = buttonByText(container, 'Save configuration')!
-      await actClick(saveBtn)
-      assert.match(saveBtn.textContent ?? '', /Save configuration/)
+      assert.equal(saveBtn.disabled, true)
+      assert.deepEqual(setCalls, [])
       await actClick(buttonByText(container, 'Reset')!)
       assert.deepEqual(setCalls.at(-1), { endpoint: null })
-      assert.equal(reloads, 2)
+      assert.equal(reloads, 1)
       await actClick(buttonByText(container, 'Clear')!)
       assert.deepEqual(store.getNotices().map((n) => [n.level, n.title, n.body]), [
-        ['info', 'Plugin configuration saved', 'My Plugin configuration updated'],
         ['info', 'Configuration field reset', 'Endpoint restored to default'],
         ['info', 'Secret cleared', 'Access token cleared'],
       ])
     }),
   )
-  await withMountedRoot(e(PluginConfigForm, { pluginId: 'test:required', locale: 'en', onSaved: () => {}, config: { values: { token: 'abc' }, schema: { token: { type: 'string', label: '必填令牌', required: true } }, sources: { token: 'configured' } } }), ({ container }) => {
+  await withMountedRoot(e(PluginConfigForm, { pluginId: 'test:required', locale: 'en', onSaved: () => {}, config: { values: { token: 'abc' }, schema: configSchema({ token: { type: 'string', title: '必填令牌' } }, ['token']), sources: { token: 'configured' } } }), ({ container }) => {
     assert.match(container.textContent ?? '', /Configured/)
     assert.equal([...container.querySelectorAll('button')].filter((b) => b.textContent?.includes('Reset') || b.textContent?.includes('Clear')).length, 0)
   })
 
-  // CSS 结构契约、LocalizedText 与 zh-CN 全量文案
-  assertMatches(renderFormHtml({ pluginId: 'builtin:herdr', locale: 'en', onSaved: () => {}, config: { values: { agentStartTimeoutMs: 15000, defaultProfile: 'coder' }, sources: { agentStartTimeoutMs: 'default', defaultProfile: 'configured' }, schema: { agentStartTimeoutMs: { type: 'number', label: 'agent 启动超时（毫秒）' }, defaultProfile: { type: 'string', label: '默认代理配置名称' } } } }), [
-    /helmx-field helmx-field-horizontal plugin-config-row/, /class="helmx-field-label"><span class="plugin-config-field-label">/,
+  // 共享表单保留双语标签、来源和凭据文案
+  assertMatches(renderFormHtml({ pluginId: 'builtin:herdr', locale: 'en', onSaved: () => {}, config: { values: { agentStartTimeoutMs: 15000, defaultProfile: 'coder' }, sources: { agentStartTimeoutMs: 'default', defaultProfile: 'configured' }, schema: configSchema({ agentStartTimeoutMs: { type: 'number', title: 'agent 启动超时（毫秒）' }, defaultProfile: { type: 'string', title: '默认代理配置名称' } }) } }), [
     /plugin-config-field-name">agent 启动超时（毫秒）<\/span>/, /text-subtle plugin-config-source-tag"[^>]*>Default<\/span>/,
     /badge badge-neutral plugin-config-source-tag"[^>]*><span>Configured<\/span><\/span>/,
   ])
 
-  const glossaryCfg: PluginConfigResponse = { values: {}, schema: { apiKey: { type: 'string', label: { en: 'API key', 'zh-CN': '接口密钥' }, description: { en: 'Provider credential.', 'zh-CN': '供应商凭据。' }, secret: true }, region: { type: 'string', label: 'Region' } } }
+  const glossaryCfg: PluginConfigResponse = { values: {}, schema: configSchema({ apiKey: { type: 'string', 'x-helmx': { title: { en: 'API key', 'zh-CN': '接口密钥' }, description: { en: 'Provider credential.', 'zh-CN': '供应商凭据。' }, secret: true } }, region: { type: 'string', title: 'Region' } }) }
   const zhField = renderFormHtml({ pluginId: 'community:glossary', locale: 'zh-CN', config: glossaryCfg, onSaved: () => {} })
   assertMatches(zhField, [/接口密钥/, /供应商凭据。/, /Region/]); assert.ok(!zhField.includes('API key'))
   const enField = renderFormHtml({ pluginId: 'community:glossary', locale: 'en', config: glossaryCfg, onSaved: () => {} })
@@ -258,7 +247,7 @@ test('PluginDetailDrawer & PluginConfigForm：动态加载/保存、configGenera
   assertMatches(zhDrawer, [/损坏插件/, /加载失败/, /当前状态/, /异常/, /启用插件/, /插件加载或启用失败/, /故障阶段：模块加载（load） · 错误码：/, /能力清单/, /无声明工具/, /无声明动作/, /无拦截钩子/, /配置项/])
   assert.doesNotMatch(zhDrawer, /Current status|Capabilities/)
 
-  assertMatches(renderFormHtml({ pluginId: 'test:zh-form', locale: 'zh-CN', onSaved: () => {}, config: { values: { endpoint: 'http://localhost', apiKey: '******', enabled: true }, sources: { endpoint: 'default', apiKey: 'configured' }, schema: { endpoint: { type: 'string', label: { en: 'Endpoint', 'zh-CN': '端点' } }, apiKey: { type: 'string', label: { en: 'API key', 'zh-CN': '密钥' }, secret: true }, enabled: { type: 'boolean', label: { en: 'Enabled', 'zh-CN': '启用' } } } } }), [/默认/, /已配置/, /已配置（留空保持不变）/, /清除/, /保存配置/, /开启/])
+  assertMatches(renderFormHtml({ pluginId: 'test:zh-form', locale: 'zh-CN', onSaved: () => {}, config: { values: { endpoint: 'http://localhost', apiKey: '******', enabled: true }, sources: { endpoint: 'default', apiKey: 'configured' }, schema: configSchema({ endpoint: { type: 'string', 'x-helmx': { title: { en: 'Endpoint', 'zh-CN': '端点' } } }, apiKey: { type: 'string', 'x-helmx': { title: { en: 'API key', 'zh-CN': '密钥' }, secret: true } }, enabled: { type: 'boolean', 'x-helmx': { title: { en: 'Enabled', 'zh-CN': '启用' } } } }) } }), [/默认/, /已配置/, /已配置（留空保持不变）/, /清除/, /保存配置/, /aria-checked="true"/])
 })
 
 test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊控件渲染、过滤与提交', async () => {
@@ -280,7 +269,7 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
     // model picker
     await withConfigForm({
       pluginId: 'builtin:memory', locale: 'zh-CN', inline: true, onSaved: () => {},
-      config: { values: { dreamModel: '' }, sources: { dreamModel: 'default' }, schema: { dreamModel: { type: 'string', format: 'model', default: '', label: { en: 'Dream model', 'zh-CN': 'Dream 整理模型' } } } },
+      config: { values: { dreamModel: '' }, sources: { dreamModel: 'default' }, schema: configSchema({ dreamModel: { type: 'string', format: 'model', default: '', 'x-helmx': { title: { en: 'Dream model', 'zh-CN': 'Dream 整理模型' } } } }) },
     }, async ({ container }) => {
       assert.ok(container.querySelector('input[type="text"]') === null)
       const trigger = container.querySelector<HTMLButtonElement>('button.helmx-model-picker-trigger.composer-model-button')!
@@ -305,7 +294,7 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
     // node + profile select
     await withConfigForm({
       pluginId: 'community:relay', locale: 'zh-CN', inline: true, onSaved: () => {},
-      config: { values: { targetNode: 'gone-node', targetProfile: 'assistant' }, sources: { targetNode: 'configured', targetProfile: 'configured' }, schema: { targetNode: { type: 'string', format: 'node', label: { en: 'Target node', 'zh-CN': '目标节点' } }, targetProfile: { type: 'string', format: 'profile', label: { en: 'Target profile', 'zh-CN': '目标 Profile' } } } },
+      config: { values: { targetNode: 'gone-node', targetProfile: 'assistant' }, sources: { targetNode: 'configured', targetProfile: 'configured' }, schema: configSchema({ targetNode: { type: 'string', format: 'node', 'x-helmx': { title: { en: 'Target node', 'zh-CN': '目标节点' } } }, targetProfile: { type: 'string', format: 'profile', 'x-helmx': { title: { en: 'Target profile', 'zh-CN': '目标 Profile' } } } }) },
     }, async ({ container }) => {
       assert.ok(container.querySelector('input[type="text"]') === null)
       const triggers = [...container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]')]
@@ -324,7 +313,7 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
     // string[] + enum MultiSelect + number enum Select
     await withConfigForm({
       pluginId: 'test:array-enum', locale: 'zh-CN', inline: true, onSaved: () => {},
-      config: { schema: { paths: { type: 'string[]', label: '监听路径', default: ['/a'] }, scopes: { type: 'string[]', label: '权限范围', enum: ['read', 'write', 'admin'], default: ['read'] }, level: { type: 'number', label: '并发档位', enum: [1, 2, 4], default: 2 } }, values: { paths: ['/a', '/b'], scopes: ['read'], level: 2 }, sources: { paths: 'configured', scopes: 'default', level: 'default' } },
+      config: { schema: configSchema({ paths: { type: 'array', items: { type: 'string' }, title: '监听路径', default: ['/a'] }, scopes: { type: 'array', items: { type: 'string', enum: ['read', 'write', 'admin'] }, title: '权限范围', default: ['read'] }, level: { type: 'number', title: '并发档位', enum: [1, 2, 4], default: 2 } }), values: { paths: ['/a', '/b'], scopes: ['read'], level: 2 }, sources: { paths: 'configured', scopes: 'default', level: 'default' } },
     }, async ({ container }) => {
       const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
       assert.equal(textarea.value, '/a\n/b')
@@ -338,7 +327,7 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
     // directory / file picker
     await withConfigForm({
       pluginId: 'ext:paths', pluginName: 'Path Plugin', locale: 'en', inline: true, onSaved: () => {},
-      config: { values: { workDir: '/srv', configFile: '/srv/app.json' }, sources: { workDir: 'configured', configFile: 'configured' }, schema: { workDir: { type: 'string', label: 'Workspace directory', description: '/srv/workspace', format: 'directory' }, configFile: { type: 'string', label: 'Config file', description: '/srv/app.json', format: 'file' } } },
+      config: { values: { workDir: '/srv', configFile: '/srv/app.json' }, sources: { workDir: 'configured', configFile: 'configured' }, schema: configSchema({ workDir: { type: 'string', title: 'Workspace directory', description: '/srv/workspace', format: 'directory' }, configFile: { type: 'string', title: 'Config file', description: '/srv/app.json', format: 'file' } }) },
     }, async ({ container }) => {
       const inputs = [...container.querySelectorAll<HTMLInputElement>('input.cwd-picker-input')]
       const browseBtns = [...container.querySelectorAll<HTMLButtonElement>('button.cwd-picker-trigger')]
@@ -364,8 +353,8 @@ test('PluginConfigForm：model/node/profile/string[]/enum/directory/file 特殊�
   })
   assert.deepEqual(savedPayloads, [
     { id: 'builtin:memory', values: { dreamModel: 'openai/gpt-5' } },
-    { id: 'community:relay', values: { targetNode: 'remote-1', targetProfile: '' } },
-    { id: 'test:array-enum', values: { paths: ['/a', '/c'], scopes: ['read'], level: 4 } },
+    { id: 'community:relay', values: { targetNode: 'remote-1', targetProfile: null } },
+    { id: 'test:array-enum', values: { paths: ['/a', '/c'], level: 4 } },
     { id: 'ext:paths', values: { workDir: '/srv/subdir', configFile: '/srv/other.json' } },
   ])
 })
@@ -377,7 +366,7 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
   const dependentPlugin = makeBasePlugin({ id: 'ext:digest', name: { en: 'Digest', 'zh-CN': '摘要' }, dependencies: ['ext:notifier'], enabled: true })
 
   assert.deepEqual(filterPlugins([plugin, depPlugin], { query: 'webhook_timeout', status: 'all' }, 'en', undefined, [{
-    pluginId: 'ext:notifier', pluginName: 'Notifier', enabled: true, fields: [{ key: 'webhook_timeout', label: 'Webhook timeout', type: 'number', secret: false, required: false }],
+    pluginId: 'ext:notifier', pluginName: 'Notifier', enabled: true, fields: [{ key: 'webhook_timeout', path: ['webhook_timeout'], label: 'Webhook timeout', type: 'number', secret: false, required: false }],
   }]).map((p) => p.id), ['ext:notifier'])
 
   let saveAttempts = 0
@@ -393,7 +382,7 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
     getConfig: async () => ({
       values: { maxRetries: 1, optA: '', optB: '', optC: '' },
       sources: { maxRetries: 'configured', optA: 'unset', optB: 'unset', optC: 'unset' },
-      schema: { maxRetries: { type: 'number', integer: true, minimum: 1, maximum: 10, required: true, label: 'Max retries' }, optA: { type: 'string', label: 'Webhook token', secret: true }, optB: { type: 'string', label: 'Endpoint path' }, optC: { type: 'string', label: 'Notes' } },
+      schema: configSchema({ maxRetries: { type: 'integer', minimum: 1, maximum: 10, title: 'Max retries' }, optA: { type: 'string', title: 'Webhook token', 'x-helmx': { secret: true } }, optB: { type: 'string', title: 'Endpoint path' }, optC: { type: 'string', title: 'Notes' } }, ['maxRetries']),
     }),
     setConfig: async () => { saveAttempts += 1; return { ok: true } },
   }, () => withStoreRoot(makeTestStore({ locale: 'en', plugins: [plugin, depPlugin, dependentPlugin] }), drawerEl({ plugin }), async ({ container }) => {
@@ -412,29 +401,57 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
     assert.match(container.textContent ?? '', /Unsaved/)
     await actClick(buttonByText(container, 'Save configuration')!)
     assert.equal(saveAttempts, 0)
-    assert.match(container.textContent ?? '', /cannot exceed 10/)
+    assert.match(container.textContent ?? '', /must be between 1 and 10/)
   }))
 
-  // (#154) 清空可选 number 字段拦截保存并支持单字段重置保留其他未保存修改
-  let optSaveAttempts = 0; const resetPayloads: Array<Record<string, unknown>> = []; let onSavedCount = 0
-  const baseConfig: PluginConfigResponse = { values: { pollSeconds: 15, note: 'hello' }, sources: { pollSeconds: 'configured', note: 'configured' }, schema: { pollSeconds: { type: 'number', default: 30, label: 'Poll seconds' }, note: { type: 'string', label: 'Note' } } }
+  // 真实抽屉刷新期间保留同一对象的兄弟字段草稿，恢复叶子和整个对象各用一次 null patch。
+  const writes: Array<Record<string, unknown>> = []
+  const afterReset = deferred<PluginConfigResponse>()
+  const deliverySchema = configSchema({
+    pollSeconds: { type: 'number', default: 30, title: 'Poll seconds' }, note: { type: 'string', title: 'Note' },
+    region: { type: 'string', title: 'Region' }, zone: { type: 'string', title: 'Zone' },
+  })
+  const baseConfig: PluginConfigResponse = {
+    values: { delivery: { pollSeconds: 15, note: 'hello' } },
+    sources: { delivery: { pollSeconds: 'configured', note: 'configured', region: 'unset', zone: 'unset' } },
+    schema: configSchema({ delivery: { ...deliverySchema, title: 'Delivery', default: {} } }),
+  }
+  const resetConfig: PluginConfigResponse = {
+    ...baseConfig, values: { delivery: { pollSeconds: 30, note: 'hello' } },
+    sources: { delivery: { pollSeconds: 'default', note: 'configured', region: 'unset', zone: 'unset' } },
+  }
   await withApiStubs({
-    setConfig: async (_id, patch) => { if (patch.pollSeconds === null) resetPayloads.push(patch); else optSaveAttempts += 1; return { ok: true } },
-  }, () => withConfigForm({ pluginId: 'ext:opt-num', locale: 'en', inline: true, config: baseConfig, onSaved: () => { onSavedCount += 1 } }, async ({ container, rerender }) => {
-    await actType(container.querySelector<HTMLInputElement>('input[aria-label="Note"]')!, 'edited-note')
-    await actType(container.querySelector<HTMLInputElement>('input[aria-label="Poll seconds"]')!, '')
-    await actClick(buttonByText(container, 'Save configuration')!)
-    assert.equal(optSaveAttempts, 0)
+    getConfig: async () => {
+      if (writes.length === 0) return baseConfig
+      if (writes.length === 1) return afterReset.promise
+      if (writes.length === 2) return { ...resetConfig, values: { delivery: { pollSeconds: 30, note: 'edited-note' } } }
+      return { ...resetConfig, values: { delivery: { pollSeconds: 30 } }, sources: { delivery: { pollSeconds: 'default', note: 'unset', region: 'unset', zone: 'unset' } } }
+    },
+    setConfig: async (_id, patch) => { writes.push(patch); return { ok: true } },
+  }, () => withMountedRoot(drawerEl({ plugin: makePlugin({ id: 'ext:delivery' }) }), async ({ container }) => {
+    const input = (label: string) => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
+    const anchor = (path: string) => container.querySelector(`[data-search-anchor="config:ext:delivery/${path}"]`)
+    await waitForCondition(() => input('Poll seconds') !== null)
+    await actType(input('Note'), 'edited-note')
+    await actType(input('Poll seconds'), '')
+    await actClick(buttonByText(container, 'Save configuration'))
+    assert.deepEqual(writes, [])
     assert.match(container.textContent ?? '', /must be a valid finite number/)
 
-    await actClick(container.querySelector<HTMLButtonElement>('[data-search-anchor="config:ext:opt-num/pollSeconds"] button')!)
-    assert.deepEqual(resetPayloads, [{ pollSeconds: null }])
-    assert.equal(onSavedCount, 1)
-
-    await rerender(e(PluginConfigForm, { pluginId: 'ext:opt-num', locale: 'en', inline: true, onSaved: () => { onSavedCount += 1 }, config: { ...baseConfig, values: { pollSeconds: 30, note: 'hello' }, sources: { pollSeconds: 'default', note: 'configured' } } }))
-    assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Poll seconds"]')?.value, '30')
-    assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Note"]')?.value, 'edited-note')
-  }, { locale: 'en' }))
+    await actType(input('Search configuration fields'), 'Poll seconds')
+    assert.ok(input('Poll seconds') !== null && input('Note') === null)
+    await actClick(buttonByText(anchor('delivery/pollSeconds')!.closest('.helmx-field')!, 'Reset'))
+    assert.deepEqual(writes, [{ delivery: { pollSeconds: null } }])
+    assert.ok(input('Poll seconds')?.disabled)
+    await act(async () => { afterReset.resolve(resetConfig) })
+    assert.equal(input('Poll seconds')?.value, '30')
+    await actType(input('Search configuration fields'), '')
+    assert.equal(input('Note')?.value, 'edited-note')
+    await actKey(input('Note'), 'Enter', { ctrlKey: true })
+    assert.deepEqual(writes.at(-1), { delivery: { note: 'edited-note' } })
+    await actClick(buttonByText(anchor('delivery')!.closest('.screen-section-head')!, 'Reset'))
+    assert.deepEqual(writes.at(-1), { delivery: null })
+  }))
 })
 
 test('Direction 10：模型供应商插件的状态卡只留一条「模型中心」入口（零插件 ID 特判），按激活态即时门控、随激活注册刷新且经中心 navigate 跳转', async () => {

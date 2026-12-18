@@ -383,8 +383,8 @@ export const pluginsApi = {
   enable: (id: string) => coreRpc.call('plugins.enable', { id }),
   disable: (id: string, opts?: { force?: boolean }) => coreRpc.call('plugins.disable', { id, ...(opts?.force === true ? { force: true } : {}) }),
   getConfig: (id: string, opts?: { signal?: AbortSignal }) => coreRpc.call('plugins.config_get', { id }, opts),
-  setConfig: (id: string, values: Record<string, unknown>) =>
-    coreRpc.call('plugins.config_set', { id, values: values as CoreRpcInput<'plugins.config_set'>['values'] }),
+  setConfig: (id: string, values: CoreRpcInput<'plugins.config_set'>['values']) =>
+    coreRpc.call('plugins.config_set', { id, values }),
   install: (source: string, enable?: boolean) => coreRpc.call('plugins.install', { source, ...(enable ? { enable: true } : {}) }),
   update: (id: string, opts?: { source?: string }) => coreRpc.call('plugins.update', { id, ...compact({ source: opts?.source }) }),
   remove: (id: string) => coreRpc.call('plugins.remove', { id }),

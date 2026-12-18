@@ -253,7 +253,7 @@ describe('omnibox-model', () => {
       skills: [{ id: 'deploy-runbook', name: 'Deploy Runbook', description: 'Production rollout checklist', source: 'data', references: [] }],
       nodes: [{ id: 'gpu-1', hostname: 'gpu-box', platform: 'linux', kind: 'byom', online: false }],
       actions: [{ pluginId: 'core:host', id: 'info', description: 'Inspect hub status', inputSchema: {}, outputSchema: {} }],
-      pluginConfigCatalog: [{ pluginId: 'builtin:memory', pluginName: { en: 'Memory', 'zh-CN': '记忆' }, enabled: false, fields: [{ key: 'retentionDays', type: 'number', secret: false, required: false, label: { en: 'Retention Days', 'zh-CN': '保留天数' }, description: { en: 'Days', 'zh-CN': '天数' } }] }],
+      pluginConfigCatalog: [{ pluginId: 'builtin:memory', pluginName: { en: 'Memory', 'zh-CN': '记忆' }, enabled: false, fields: [{ key: 'storage/cache.retentionDays', path: ['storage/cache', 'retentionDays'], type: 'number', secret: false, required: false, label: { en: 'Retention Days', 'zh-CN': '保留天数' }, description: { en: 'Days', 'zh-CN': '天数' } }] }],
       sidebarCollapsed: true, quietNotifyEnabled: true,
       groupedUi: {
         screens: [{ pluginId: 'builtin:workflow', spec: { id: 'runs', label: { en: 'Workflow Runs', 'zh-CN': '工作流运行' }, description: { en: 'Inspect', 'zh-CN': '查看' }, keywords: ['pipeline', 'dag'] } }],
@@ -279,7 +279,7 @@ describe('omnibox-model', () => {
     assert.equal(pageItems.find((i) => i.id === 'node:gpu-1')?.statusBadge?.label, 'Offline')
     assert.ok(pageItems.some((i) => i.id === 'skill:deploy-runbook') && pageItems.some((i) => i.id === 'core-action:core:host/info'))
     assert.deepEqual(pageItems.find((i) => i.id === 'settings-panel:builtin:memory/index-stats')?.intent, { type: 'navigate', target: { kind: 'plugins', pluginId: 'builtin:memory' }, focusAnchor: 'panel:builtin:memory/index-stats' })
-    assert.deepEqual(pageItems.find((i) => i.id === 'plugin-config:builtin:memory/retentionDays')?.intent, { type: 'navigate', target: { kind: 'plugins', pluginId: 'builtin:memory' }, focusAnchor: 'config:builtin:memory/retentionDays' })
+    assert.deepEqual(pageItems.find((i) => i.id === 'plugin-config:builtin:memory/storage/cache.retentionDays')?.intent, { type: 'navigate', target: { kind: 'plugins', pluginId: 'builtin:memory' }, focusAnchor: 'config:builtin:memory/storage~1cache/retentionDays' })
     assert.deepEqual(commandItems.filter((c) => c.id.startsWith('workbench:')).map((i) => i.intent), [{ type: 'workbench', tab: 'artifacts', conversationId: 7 }, { type: 'workbench', tab: 'plugin:builtin:changes/diff', conversationId: 7 }])
     assert.equal(collectOmniboxDomainCatalog(makeDomainCtx({ activeTarget: { kind: 'overview' } })).commandItems.some((c) => c.id.startsWith('workbench:')), false)
     assert.deepEqual(commandItems.find((c) => c.id === 'plugin:builtin:workflow/open-runs')?.intent, { type: 'navigate', target: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'runs', params: { tab: 'active' } } })

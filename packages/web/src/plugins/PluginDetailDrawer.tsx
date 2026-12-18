@@ -289,11 +289,12 @@ export function PluginDetailDrawer({
           <PluginCapabilitiesCard plugin={plugin} skills={skills} onOpenSkill={onOpenSkill} actions={actions} />
 
           <Card variant="subtle" title={<SectionTitle icon="sliders" label={t('plugins.drawer.configuration')} />}>
-            {configLoader.loading ? <LoadingState label={t('plugins.drawer.loadingConfig')} /> : configLoader.error ? (
+            {configLoader.error && (
               <StatusCallout tone="err" selectable onRetry={() => void configLoader.reload(plugin.id)} retryLabel={t('common.retry')} retryIcon="rotate-cw">{configLoader.error}</StatusCallout>
-            ) : activeConfig ? (
-              <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline} submitRef={configSubmitRef} onSaved={() => void configLoader.reload(plugin.id)} />
-            ) : <HelperText>{t('plugins.drawer.configUnavailable')}</HelperText>}
+            )}
+            {activeConfig ? (
+              <PluginConfigForm key={plugin.id} pluginId={plugin.id} pluginName={pluginTitle} config={activeConfig} locale={locale} inline={inline} submitRef={configSubmitRef} onSaved={() => configLoader.reload(plugin.id)} />
+            ) : configLoader.loading ? <LoadingState label={t('plugins.drawer.loadingConfig')} /> : !configLoader.error && <HelperText>{t('plugins.drawer.configUnavailable')}</HelperText>}
           </Card>
 
           {settingsPanels.length > 0 && (

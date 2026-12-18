@@ -33,7 +33,7 @@ const drawerRoutes = (plugin: PluginSummary) => {
     dependencies: [], hooks: [], actions: [], tools: [], ui: [], routes: [], docs: [],
     configFields: [], providers: [], services: [], clientModules: [],
   }
-  return { [`/api/plugins/${plugin.id}/config`]: { pluginId: plugin.id, schema: {}, values: {} }, [`/api/plugins/${plugin.id}/manifest`]: manifest }
+  return { [`/api/plugins/${plugin.id}/config`]: { pluginId: plugin.id, schema: { type: 'object', additionalProperties: false, properties: {} }, values: {} }, [`/api/plugins/${plugin.id}/manifest`]: manifest }
 }
 
 test('PluginCard：enabled+Screen 渲染主屏/分屏按钮且阻止冒泡；停用/无 Screen/无 Provider 不渲染', async () => {
