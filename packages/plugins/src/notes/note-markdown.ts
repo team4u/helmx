@@ -266,8 +266,16 @@ function stripLeadingFrontmatterForSummary(normalizedBody: string): string {
   return lines.slice(closeIdx + 1).join('\n').trim()
 }
 
+/**
+ * Line-preserving source normalization shared by the derived index: strips a BOM and folds CRLF/CR to LF
+ * without trimming, so 1-based line numbers computed on the result are raw file lines.
+ */
+export function normalizeNoteSourceText(rawContent: string): string {
+  return (rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent).replace(/\r\n?/g, '\n')
+}
+
 export function parseNoteMarkdown(rawContent: string, relPath: string): ParsedNoteMarkdown {
-  const body = (rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent).replace(/\r\n?/g, '\n').trim()
+  const body = normalizeNoteSourceText(rawContent).trim()
   const summarySource = stripLeadingFrontmatterForSummary(body)
   const title = deriveFilenameTitle(relPath)
   return { title, body, excerpt: buildExcerpt(summarySource, title), preview: buildPreview(summarySource, title) }

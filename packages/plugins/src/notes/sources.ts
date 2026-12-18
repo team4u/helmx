@@ -249,8 +249,23 @@ export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteRefer
 const NOTES_SCREEN_BASE = `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`
 export const buildVaultDeepLinkTarget = (vaultId: string = NOTES_DEFAULT_VAULT_ID): string =>
   vaultId === NOTES_DEFAULT_VAULT_ID ? NOTES_SCREEN_BASE : `${NOTES_SCREEN_BASE}?vault=${encodeURIComponent(vaultId)}`
-export const buildNoteDeepLinkTarget = (relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID): string =>
-  `${NOTES_SCREEN_BASE}?${vaultId === NOTES_DEFAULT_VAULT_ID ? '' : `vault=${encodeURIComponent(vaultId)}&`}path=${encodeURIComponent(relPath)}`
+export interface NoteDeepLinkLocation { line: number; endLine?: number }
+const NOTE_REVISION_PARAM_RE = /^[0-9a-f]{64}$/
+
+/**
+ * `screen:builtin:notes/library?path=…[&vault=…][&anchor=L<start>[-L<end>]][&revision=<sha256>]`: `anchor` opens the
+ * note at a raw line range and `revision` lets the UI detect that the location went stale before opening.
+ */
+export const buildNoteDeepLinkTarget = (relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID, anchor?: NoteDeepLinkLocation, revision?: string): string => {
+  const base = `${NOTES_SCREEN_BASE}?${vaultId === NOTES_DEFAULT_VAULT_ID ? '' : `vault=${encodeURIComponent(vaultId)}&`}path=${encodeURIComponent(relPath)}`
+  const params: string[] = []
+  if (anchor !== undefined && Number.isSafeInteger(anchor.line) && anchor.line >= 1) {
+    const endLine = anchor.endLine !== undefined && Number.isSafeInteger(anchor.endLine) && anchor.endLine > anchor.line ? anchor.endLine : undefined
+    params.push(`anchor=L${anchor.line}${endLine !== undefined ? `-L${endLine}` : ''}`)
+  }
+  if (typeof revision === 'string' && NOTE_REVISION_PARAM_RE.test(revision)) params.push(`revision=${revision}`)
+  return params.length === 0 ? base : `${base}&${params.join('&')}`
+}
 
 // Profile.restrictToCwd workspace containment guard
 export type ConversationCwdGuardHost = Pick<HelmxHostApi, 'getConversation' | 'profiles' | 'nodeIpc' | 'executionEnv'>

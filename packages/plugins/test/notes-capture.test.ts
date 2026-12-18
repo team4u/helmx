@@ -7,8 +7,8 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { HelmxError, type ConversationEntry } from '@helmx/protocol'
 import {
-  CAPTURE_DISTILL_SYSTEM_PROMPT, buildCapturedNoteMarkdown, buildCapturePromptText, parseCaptureArgs, parseCaptureModelOutput,
-  parseEvidenceCitations, prepareConversationTranscriptForCapture, renderEvidenceTranscript,
+  CAPTURE_DISTILL_SYSTEM_PROMPT, buildCapturedNoteMarkdown, buildCapturePromptText, buildConversationEntryTarget, parseCaptureArgs,
+  parseCaptureModelOutput, parseEvidenceCitations, prepareConversationTranscriptForCapture, renderEvidenceTranscript,
 } from '../src/notes/capture.js'
 import { selectConversationEvidence } from '../src/conversation-evidence.js'
 import { parseNoteMarkdown } from '../src/notes/note-markdown.js'
@@ -33,10 +33,18 @@ test('capture: parseCaptureArgs, pure Markdown builder with validated evidence, 
   assert.ok(parsed.title === '微内核边界决策' && !parsed.body.startsWith('好的') && parsed.body.includes('[对话 #88](conversation:88)'))
   assert.throws(() => buildCapturedNoteMarkdown({ title: 'Bad', conversationId: 0, summaryBody: 'Body' }), /positive safe integer/)
 
+  // Source and verified-evidence links use the host entry deep link; only the caller-validated ids are ever linked.
   const withEvidence = buildCapturedNoteMarkdown({
     title: 'T', conversationId: 88, summaryBody: 'Body', evidence: [{ entryId: 120, note: 'pnpm test 12 passed' }, { entryId: 120, note: 'dup' }, { entryId: 0, note: 'bad' }, { entryId: 145, note: '  lint   失败\n后修复 ' }, { entryId: 7, note: '   ' }],
   })
-  assert.ok(withEvidence.endsWith('> 来源：[对话 #88](conversation:88) · 验证证据：entry 120（pnpm test 12 passed）、entry 145（lint 失败 后修复）\n'))
+  assert.ok(withEvidence.endsWith('> 来源：[对话 #88](conversation:88) · 验证证据：[entry 120](conversation:88?entry=120)（pnpm test 12 passed）、[entry 145](conversation:88?entry=145)（lint 失败 后修复）\n'))
+  const atEntry = buildCapturedNoteMarkdown({ title: 'T', conversationId: 88, summaryBody: 'Body', lastEntryId: 50 })
+  assert.ok(atEntry.endsWith('> 来源：[对话 #88](conversation:88?entry=50)\n'))
+  for (const bad of [0, -3, 1.5, Number.NaN]) assert.ok(buildCapturedNoteMarkdown({ title: 'T', conversationId: 88, summaryBody: 'Body', lastEntryId: bad }).endsWith('> 来源：[对话 #88](conversation:88)\n'))
+  for (const md of [withEvidence, atEntry]) {
+    for (const [, target] of md.matchAll(/\]\((conversation:[^)]*)\)/g)) assert.match(target!, /^conversation:88(?:\?entry=[1-9]\d*)?$/)
+  }
+  assert.deepEqual([buildConversationEntryTarget(88), buildConversationEntryTarget(88, 9)], ['conversation:88', 'conversation:88?entry=9'])
 
   const entries: ConversationEntry[] = [{ id: 1, kind: 'helmx.input', data: { text: 'pre-reset', origin: 'human' } }, { id: 2, kind: 'pi.reset' }]
   for (let i = 1; i <= 24; i += 1) {

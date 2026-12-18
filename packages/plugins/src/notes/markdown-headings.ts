@@ -2,8 +2,11 @@
  * Pure Markdown ATX heading extractor, UTF-8 line-aligned truncation helper,
  * and bounded remaining-sections outline formatter for `builtin:notes`.
  */
+import { normalizeNoteSourceText } from './note-markdown.js'
+
 export type MarkdownHeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 export interface RawMarkdownHeading { level: MarkdownHeadingLevel; text: string; line: number }
+export interface MarkdownSection { level: MarkdownHeadingLevel; text: string; line: number; endLine: number }
 export interface ExtractHeadingsOptions { minLevel?: MarkdownHeadingLevel; maxLevel?: MarkdownHeadingLevel }
 export interface TruncatedLinesResult {
   content: string
@@ -60,17 +63,27 @@ export function cleanHeadingDisplayText(raw: string): string {
     .trim()
 }
 
+const FRONTMATTER_TOP_KEY_LINE_RE = /^[A-Za-z_][A-Za-z0-9_.-]*\s*:/
+
+/** Number of leading YAML frontmatter lines (both fences included): a `#` comment inside it is not a heading. */
+function leadingFrontmatterLineCount(lines: readonly string[]): number {
+  if (lines[0]?.trim() !== '---') return 0
+  const closeIdx = lines.findIndex((l, idx) => idx > 0 && (l.trim() === '---' || l.trim() === '...'))
+  if (closeIdx <= 1) return 0
+  return lines.slice(1, closeIdx).some((l) => FRONTMATTER_TOP_KEY_LINE_RE.test(l)) ? closeIdx + 1 : 0
+}
+
 export function extractRawMarkdownHeadings(markdown: string, options: ExtractHeadingsOptions = {}): RawMarkdownHeading[] {
   if (!markdown) return []
   const minLevel = options.minLevel ?? 1
   const maxLevel = options.maxLevel ?? 3
-  const lines = (markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown).replace(/\r\n?/g, '\n').split('\n')
+  const lines = normalizeNoteSourceText(markdown).split('\n')
 
   const headings: RawMarkdownHeading[] = []
   let fenceChar: '`' | '~' | null = null
   let fenceLen = 0
 
-  for (let i = 0; i < lines.length; i += 1) {
+  for (let i = leadingFrontmatterLineCount(lines); i < lines.length; i += 1) {
     const line = lines[i] ?? ''
     if (fenceChar !== null) {
       const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
@@ -91,6 +104,28 @@ export function extractRawMarkdownHeadings(markdown: string, options: ExtractHea
     if (text) headings.push({ level, text, line: i + 1 })
   }
   return headings
+}
+
+/**
+ * Section of every ATX heading (raw file lines): from the heading line up to the line before the next
+ * same-or-higher level heading, trailing blank lines dropped; a heading followed directly by the next one
+ * yields a single-line section.
+ */
+export function buildMarkdownSections(markdown: string): MarkdownSection[] {
+  const headings = extractRawMarkdownHeadings(markdown, { minLevel: 1, maxLevel: 6 })
+  if (headings.length === 0) return []
+  const lines = normalizeNoteSourceText(markdown).split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  const sections: MarkdownSection[] = []
+  for (let i = 0; i < headings.length; i += 1) {
+    const heading = headings[i]!
+    let next = i + 1
+    while (next < headings.length && headings[next]!.level > heading.level) next += 1
+    let endLine = (next < headings.length ? headings[next]!.line : lines.length + 1) - 1
+    while (endLine > heading.line && (lines[endLine - 1] ?? '').trim() === '') endLine -= 1
+    sections.push({ level: heading.level, text: heading.text, line: heading.line, endLine })
+  }
+  return sections
 }
 
 export function truncateLinesToUtf8Budget(lines: readonly string[], maxBytes: number, startLine: number): TruncatedLinesResult {
