@@ -4,8 +4,8 @@
  * of server-only SDK/TypeBox declarations).
  */
 import type { AgentGateResult, ScreenActivityItem, SidebarBadgeTone } from '@helmx/protocol/browser'
-import type { WorkflowDateRule } from './workflow/client/date-rule-contract.js'
-export { WORKFLOW_DATE_RULE_PRESETS, type WorkflowDateRule } from './workflow/client/date-rule-contract.js'
+import type { WorkflowDateRule } from './workflow/date-rule-contract.js'
+export { WORKFLOW_DATE_RULE_PRESETS, type WorkflowDateRule } from './workflow/date-rule-contract.js'
 export * from './git-diff/git-diff-types.js'
 
 export const CHANGES_PLUGIN_ID = 'builtin:changes' as const

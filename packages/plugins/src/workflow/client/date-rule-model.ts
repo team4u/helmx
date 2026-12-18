@@ -5,7 +5,7 @@
  * materializes both dates in the rule's IANA zone at launch, the form only owns the draft.
  */
 import { isSchemaTimezoneValue, readSchemaValuePath, schemaValuePath } from '@helmx/plugin-client'
-import { WORKFLOW_DATE_RULE_PRESETS, type WorkflowDateRule } from './date-rule-contract.js'
+import { WORKFLOW_DATE_RULE_PRESETS, type WorkflowDateRule } from '../date-rule-contract.js'
 import type { ArgsFormFieldSpec } from './models.js'
 
 export type WorkflowDateRulePreset = WorkflowDateRule['preset']

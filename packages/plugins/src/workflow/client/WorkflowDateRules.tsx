@@ -6,7 +6,7 @@
 import { useMemo, type ReactNode } from 'react'
 import { Button, Field, IconButton, Input, Select, Stack, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
 import { SchemaFieldControl } from '@helmx/plugin-client'
-import { WORKFLOW_DATE_RULE_PRESETS } from './date-rule-contract.js'
+import { WORKFLOW_DATE_RULE_PRESETS } from '../date-rule-contract.js'
 import type { ArgsFormFieldSpec } from './models.js'
 import { COPY, DATE_RULE_PRESET_COPY } from './copy.js'
 import { useT } from './hooks.js'
