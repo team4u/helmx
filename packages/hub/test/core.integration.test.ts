@@ -398,6 +398,28 @@ test('核心闭环 1 & 2：受管 bash HELMX_TOKEN 免磁盘登录直连 CLI 且
   assert.ok(!toolCtx.includes(managedToken) && toolCtx.includes('CLI_OK') && toolCtx.includes('helmx.input') && toolCtx.includes('person assist') && toolCtx.includes('entries') && /id\\?"?\s*:\s*1\b/.test(toolCtx))
 })
 
+test('CLI stores a relative date rule and launches a preset with concrete dates', async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-date-rules-')
+  const env = { HELMX_HUB_URL: mainEnv.hubUrl, HELMX_DATA_DIR: dir, HELMX_TOKEN: mainEnv.token }
+  const source = join(dir, 'monthly-report.js')
+  writeFileSync(source, `export const meta = ${JSON.stringify({ name: 'monthly-report', description: 'CLI date rules', inputSchema: {
+    type: 'object', properties: { start: { type: 'string', format: 'date' }, end: { type: 'string', format: 'date' } }, required: ['start', 'end'],
+  } })}\nreturn args\n`)
+  const saved = await runCliInProcess(['workflows', 'save', source, '--json'], env)
+  assert.equal(saved.code, 0, saved.err)
+  const dateRules = [{ preset: 'lastMonth', timezone: 'UTC', start: '/start', end: '/end' }]
+  const preset = await runCliInProcess(['workflows', 'preset-save', '--name', 'Previous month', '--id', 'monthly-report', '--workflow-name', 'monthly-report', '--date-rules', JSON.stringify(dateRules), '--json'], env)
+  assert.equal(preset.code, 0, preset.err)
+  assert.deepEqual(JSON.parse(preset.out).preset.dateRules, dateRules)
+  const ran = await runCliInProcess(['workflows', 'run', '--preset', 'monthly-report', '--wait', '--json'], env)
+  assert.equal(ran.code, 0, ran.err)
+  const { run } = JSON.parse(ran.out)
+  const launched = new Date(run.createdAt)
+  const start = new Date(Date.UTC(launched.getUTCFullYear(), launched.getUTCMonth() - 1, 1)).toISOString().slice(0, 10)
+  const end = new Date(Date.UTC(launched.getUTCFullYear(), launched.getUTCMonth(), 0)).toISOString().slice(0, 10)
+  assert.deepEqual(run.result, { start, end })
+})
+
 test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增量（entry/live/plugin.changed/workflow.updated/doc.updated）、manageConversation 与 scope', async (t) => {
   const { kernel, faux, hubUrl, token, call } = mainEnv
   const host = kernel.plugins
