@@ -4,7 +4,8 @@ import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, test } from 'vitest'
 import { fileRevision } from '@helmx/env-io'
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
+import type { FileCasResult } from '@helmx/protocol'
 import { FileError, err, ok, type BinaryReader, type Result } from '@earendil-works/pi-durable/env'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
@@ -259,13 +260,13 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     ]))
     const guardedEnv = {
       ...baseEnv,
-      writeFileCas: async (p: string, content: string, expectedSha256: string, ctx: typeof BACKGROUND_CONTEXT) => {
+      writeFileCas: async (p: string, content: string, expectedSha256: string, ctx: Context): Promise<Result<FileCasResult, FileError>> => {
         const current = await baseEnv.readTextFile(p, ctx)
         const actualSha256 = current.ok && !disappearOnRead ? createHash('sha256').update(current.value).digest('hex') : null
-        if (actualSha256 !== expectedSha256) return ok({ written: false as const, actualSha256 })
+        if (actualSha256 !== expectedSha256) return ok({ written: false, actualSha256 })
         writeCount += 1
         const written = await baseEnv.writeFile(p, content, ctx)
-        return written.ok ? ok({ written: true as const }) : written
+        return written.ok ? ok({ written: true }) : written
       },
       openBinaryReader: async (p: string): Promise<Result<BinaryReader, FileError>> => ok({
         info: async () => ok({ name: 'grow.bin', path: p, kind: 'file', size: 6000, mtimeMs: 12345 }),

@@ -29,7 +29,7 @@ const preloadLoader = () => createMarkdownEditorLoader(() => preloadMarkdownEdit
 const actAsync = (fn: () => void) => actRender(async () => { fn(); await Promise.resolve() })
 const countHtmlAtoms = (m: HTMLElement) => qa(m, '[data-type="html"]').length
 
-interface ProbeOpts { promptSafe?: boolean; hardBreakStyle?: MarkdownHardBreakStyle; hasCodeBlockPreview?: (lang: string) => boolean }
+interface ProbeOpts { documentShortcuts?: boolean; promptSafe?: boolean; hardBreakStyle?: MarkdownHardBreakStyle; hasCodeBlockPreview?: (lang: string) => boolean }
 
 async function withWysiwygRuntime<T>(markdown: string, options: ProbeOpts, probe: (ed: MarkdownWysiwygEditorInstance, m: HTMLElement) => T | Promise<T>): Promise<T> {
   const runtime = await preloadMarkdownEditorRuntime()
