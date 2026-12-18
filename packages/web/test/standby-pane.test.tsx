@@ -189,7 +189,7 @@ describe('standby-pane UX', () => {
 
     await actClick(trigger); await flushMacrotask(0)
     const pop = q('.agent-standby-profile-popover')!
-    assert.ok(pop !== null && q('input', pop) === null)
+    assert.ok(q('input', pop) !== null)
     const items = qa('.agent-standby-profile-item', pop)
     assert.equal(items.length, 2)
     const byId = (id: string) => items.find((i) => i.getAttribute('data-profile-id') === id)!
@@ -213,7 +213,7 @@ describe('standby-pane UX', () => {
     assert.ok(occStore.getNotices().length === 1 && occStore.getNotices()[0]?.level === 'warning' && /Target profile already has an unsent draft/.test(occStore.getNotices()[0]?.title ?? ''))
   })
 
-  test('StandbyProfilePicker search (>= 6), keyboard nav, Escape return-focus, coarse touch guard, and split switching', async () => {
+  test('StandbyProfilePicker search, keyboard nav, Escape return-focus, coarse touch guard, and split switching', async () => {
     const sixProfiles: Profile[] = [
       { id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder', tags: ['engineering'], cwd: '/repo/code' },
       { id: 'reviewer', name: 'Reviewer', model: 'anthropic/claude-opus-4' }, { id: 'planner', name: 'Planner', tags: ['design'] },

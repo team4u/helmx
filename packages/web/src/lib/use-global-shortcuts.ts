@@ -5,6 +5,8 @@ import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { matchesPluginCommandShortcut, parsePluginCommandShortcut } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../i18n/catalog.js'
+import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
+import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import {
   collectVisibleFocusRegions, findActivePanelSearchTarget, focusElementInRegion,
@@ -24,7 +26,7 @@ import type { HelmxExternalStore } from './helmx-store.js'
 import { isImeComposing } from './ime.js'
 import { activeTargetForPanel, resolveComposerShortcutPanel, resolveFocusedPanel, resolveFocusInputShortcutPlan } from './panel-focus.js'
 import { activeRightStageFrame, rightStageFrameKey } from './right-stage-model.js'
-import { isInlineRightStageViewport, isSameResolvedTarget, matchesUiScope, resolveTargetString, type FocusedPanel } from './types.js'
+import { isInlineRightStageViewport, matchesUiScope, resolveTargetString, type FocusedPanel } from './types.js'
 
 function dispatchShortcut(detail: HelmxShortcutDetail, cancelable = false): CustomEvent<HelmxShortcutDetail> {
   const ev = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail, cancelable })
@@ -208,13 +210,12 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         consume()
         const profiles = store.getProfilesSlice().profiles
         const plugins = store.getPlugins()
-        const target = resolveNewTopicTarget({ activeTarget, conversations: store.getConversations(), profiles, plugins, sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale() })
-        // Already on that standby page: a second press picks the agent (or just refocuses the composer)
-        // instead of navigating and never touches the unsent draft.
-        if (target.kind === 'agent' && isSameResolvedTarget(activeTarget, target)) {
+        const standbyProfile = activeTarget.kind === 'agent' ? profiles.find((profile) => profile.id === activeTarget.profileId) : undefined
+        if (standbyProfile && isHumanSelectableProfile(standbyProfile, collectEnabledPluginIds(plugins))) {
           dispatchShortcut({ action: hasMultipleNewTopicProfiles(profiles, plugins) ? 'toggle-profile-picker' : 'focus-composer', panel })
           return
         }
+        const target = resolveNewTopicTarget({ conversations: store.getConversations(), profiles, plugins, sidebarItems: store.getGroupedUi().sidebarItems, locale: store.getLocale() }, getLastCreatedProfileId(store.uiState))
         openNewTopic({ target, panel, openTarget: store.actions.openTarget, t: createWebTranslator(store.getLocale()), pushNotice: store.actions.pushNotice, getWorkspaceTabs: () => store.getWorkspaceTabs(), getRightStage: () => store.getRightStage() })
         return
       }

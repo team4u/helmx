@@ -869,6 +869,7 @@ export interface StandbySendDeps {
   notifySentInBackground: (conversationId: number) => void
   navigateToConversation: (conversationId: number) => void
   isStillViewing: () => boolean
+  onCreated?: (profileId: string) => void
   onSubmitted?: (submitted: { readonly conversationId: number; readonly text: string; readonly references: ContextReference[] }) => void
 }
 export type StandbySendResult = 'sent' | 'invalid' | 'busy' | 'failed' | 'stale'
@@ -915,6 +916,7 @@ export async function executeStandbySend(
       if (stale()) return 'stale'
       conversationId = created.id
       updateStandbyDraft(key, { conversationId })
+      deps.onCreated?.(created.profileId)
     }
     if (record.thinkingLevel && !record.thinkingLevelSynced) {
       await deps.patchThinkingLevel(conversationId, record.thinkingLevel)
@@ -959,7 +961,6 @@ export async function executeStandbySend(
   }
 }
 
-export const STANDBY_PROFILE_SEARCH_THRESHOLD = 5
 export interface StandbyProfileOption {
   profileId: string
   label: string
@@ -1015,7 +1016,7 @@ export const stepStandbyProfileIndex = (current: number, length: number, delta: 
 
 export function initialStandbyProfileActiveIndex(
   options: ReadonlyArray<Pick<StandbyProfileOption, 'profileId'>>,
-  currentProfileId: string,
+  currentProfileId: string | undefined,
   query: string,
 ): number {
   if (options.length === 0) return -1

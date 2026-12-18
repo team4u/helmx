@@ -21,10 +21,11 @@ async function navigateHash(hash: string): Promise<void> {
   await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
 }
 
-async function openPointerMenuAndPick(trigger: HTMLElement, label: string): Promise<void> {
-  await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  await waitForCondition(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((el) => el.textContent?.includes(label)))
-  await actClick([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label))!)
+async function openProfilePickerAndPick(trigger: HTMLElement, label: string): Promise<void> {
+  await actClick(trigger)
+  const findOption = () => [...document.querySelectorAll<HTMLElement>('.profile-picker-popover [role="option"]')].find((el) => el.textContent?.includes(label))
+  await waitForCondition(() => findOption() !== undefined)
+  await actClick(findOption()!)
 }
 
 describe('helmx-store-shortcuts-e2e', () => {
@@ -216,12 +217,12 @@ describe('helmx-store-shortcuts-e2e', () => {
     } finally { window.removeEventListener('helmx:shortcut', onShortcut) }
 
     // Sidebar & Overview dropdowns + Cmd+K Open agent
-    await openPointerMenuAndPick(host.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
+    await openProfilePickerAndPick(host.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
     await waitStandbyFocus('coder')
 
     await navigateHash('#/overview')
     await waitForCondition(() => primaryPane.querySelector('button.overview-newtopic-btn') !== null)
-    await openPointerMenuAndPick(primaryPane.querySelector<HTMLButtonElement>('button.overview-newtopic-btn')!, 'Assistant')
+    await openProfilePickerAndPick(primaryPane.querySelector<HTMLButtonElement>('button.overview-newtopic-btn')!, 'Assistant')
     await waitStandbyFocus('assistant')
 
     await navigateHash('#/overview')

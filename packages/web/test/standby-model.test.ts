@@ -4,7 +4,6 @@ import type { ArtifactMetadata, ConversationInit, ConversationSummary, Profile }
 import { deferred } from '@helmx/test-kit'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  STANDBY_PROFILE_SEARCH_THRESHOLD,
   admitStandbyFiles,
   buildStandbyCreateInit,
   buildStandbyProfileOptions,
@@ -162,12 +161,16 @@ describe('standby-model', () => {
 
     // Submit failure + thinkingLevelSynced: reuses conversation id and skips redundant patch on retry
     const sLog = makeLog()
+    const createdProfiles: string[] = []
+    const submitDeps = { ...makeDeps(sLog), onCreated: (profileId: string) => createdProfiles.push(profileId) }
     sLog.failures.submit = new Error('submit boom')
     updateStandbyDraft(key, { text: '带思考档位', model: 'faux/glm-4.6', thinkingLevel: 'high' })
-    assert.equal(await run(key, 'assistant', makeDeps(sLog)), 'failed')
+    assert.equal(await run(key, 'assistant', submitDeps), 'failed')
+    assert.deepEqual(createdProfiles, ['assistant'])
     assert.deepEqual([getStandbyDraft(key).conversationId, getStandbyDraft(key).thinkingLevelSynced, sLog.patches.length], [9, true, 1])
     assert.notEqual(getStandbyDraft(key).error, null)
-    assert.equal(await run(key, 'assistant', makeDeps(sLog)), 'sent')
+    assert.equal(await run(key, 'assistant', submitDeps), 'sent')
+    assert.deepEqual(createdProfiles, ['assistant'])
     assert.deepEqual([sLog.creates.length, sLog.patches.length, sLog.submits.length], [1, 1, 2])
 
     // Partial upload failure: retry uploads only missing files
@@ -194,7 +197,7 @@ describe('standby-model', () => {
     // Epoch voiding during create and during upload
     const evLog = makeLog()
     const cGate = deferred<void>()
-    const evDeps = makeDeps(evLog)
+    const evDeps = { ...makeDeps(evLog), onCreated: () => assert.fail('stale creation must not be recorded') }
     evDeps.create = async (init) => { evLog.creates.push(init); await cGate.promise; return { id: 9, profileId: 'assistant' } as ConversationSummary }
     updateStandbyDraft(key, { text: '会被释放的草稿' })
     const tCreate = run(key, 'assistant', evDeps)
@@ -448,7 +451,6 @@ describe('standby-model', () => {
   })
 
   test('profile picker, focus tickets, model default env/readiness, and anchor lifecycle', () => {
-    assert.equal(STANDBY_PROFILE_SEARCH_THRESHOLD, 5)
     for (const [raw, short] of [[undefined, undefined], ['   ', undefined], ['tier/fast', 'tier/fast'], ['openai/gpt-5', 'gpt-5'], ['magpie/auto/deepseek', 'deepseek'], ['bare-model', 'bare-model']] as const) {
       assert.equal(formatStandbyBoundModelShort(raw), short)
     }

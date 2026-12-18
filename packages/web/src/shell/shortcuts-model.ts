@@ -8,7 +8,6 @@ import {
   type HelmxLocale,
   type PluginSummary,
   type Profile,
-  type SidebarItemSpec,
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { createWebTranslator, type WebMessageKey, type WebMessageTranslator } from '../i18n/catalog.js'
@@ -17,7 +16,7 @@ import { isImeComposing } from '../lib/ime.js'
 import { readStorageItem, writeStorageItem } from '../lib/storage.js'
 import type { ActiveModal, FocusedPanel, QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile, type ConversationBackgroundIndex } from './conversation-status-model.js'
-import { buildNewTopicCandidates } from './sidebar-model.js'
+import { buildNewTopicCandidates, type AgentStandingsInput } from './sidebar-model.js'
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'helmx:sidebar-collapsed'
 export const ESC_ABORT_WINDOW_MS = 1500
@@ -51,15 +50,6 @@ export interface ShortcutKeyEventShape {
   ctrlKey?: boolean
   metaKey?: boolean
   shiftKey?: boolean
-}
-
-export interface ResolveNewTopicTargetInput {
-  activeTarget: ResolvedTarget
-  conversations: ReadonlyArray<ConversationSummary>
-  profiles: ReadonlyArray<Profile>
-  plugins?: ReadonlyArray<PluginSummary>
-  sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
-  locale: HelmxLocale
 }
 
 export type ShortcutCatalogSectionKey = 'current-view' | 'navigation' | 'conversation' | 'composer' | 'lists'
@@ -145,21 +135,9 @@ export const isSlashShortcutKey = (e: ShortcutKeyEventShape, o?: SymbolShortcutM
 export const isSemicolonShortcutKey = (e: ShortcutKeyEventShape, o?: SymbolShortcutMatchOptions): boolean =>
   !isImeComposing(e, o?.blockProcessKeyCode ?? false) && (e.key === ';' || e.key === '；' || e.code === 'Semicolon')
 
-/**
- * The agent of a "new topic": the current human conversation lends its agent only, and a standby page
- * keeps its agent. Node and cwd are never lent — a conversation's directory is often a managed worktree
- * checkout that is already gone by the next new topic — so the topic always opens on the agent's
- * default environment; `openNewTopic` reports a draft the re-targeted standby page displaces.
- */
-export function resolveNewTopicTarget(input: ResolveNewTopicTargetInput): ResolvedTarget {
-  const { activeTarget, conversations, profiles, plugins = [], sidebarItems = [], locale } = input
-  const enabled = collectEnabledPluginIds(plugins)
-  const isSelectable = (pid: string) => { const p = profiles.find((x) => x.id === pid); return p !== undefined && isHumanSelectableProfile(p, enabled) }
-  const currentProfileId = activeTarget.kind === 'conversation'
-    ? conversations.find((c) => c.id === activeTarget.conversationId && (c.ownedBy ?? 'human') === 'human')?.profileId
-    : activeTarget.kind === 'agent' ? activeTarget.profileId : undefined
-  if (currentProfileId !== undefined && isSelectable(currentProfileId)) return { kind: 'agent', profileId: currentProfileId }
-  const first = buildNewTopicCandidates({ profiles: [...profiles], conversations: [...conversations], plugins, sidebarItems: [...sidebarItems], locale })[0]
+/** A new topic opens the preferred role in the role's default environment. */
+export function resolveNewTopicTarget(input: AgentStandingsInput, lastCreatedProfileId?: string): ResolvedTarget {
+  const first = buildNewTopicCandidates(input, lastCreatedProfileId)[0]
   return first ? { kind: 'agent', profileId: first.profileId } : { kind: 'profiles' }
 }
 

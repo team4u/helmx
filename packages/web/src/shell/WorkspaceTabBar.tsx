@@ -30,6 +30,7 @@ import {
 import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import { openNewTopic } from './new-topic-navigation.js'
+import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut, resolveNewTopicTarget } from './shortcuts-model.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
 import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
@@ -61,12 +62,10 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const { locale, t } = useWebLocale()
   const { tabs, activeKey } = workspaceTabs.strip
 
-  // Same resolver as `Mod+Shift+O` / mobile "new": a human conversation lends its agent, node and
-  // working directory; anything else (automation-owned conversation, settings, overview) opens the
-  // default agent's standby. Role picking stays in the sidebar's NewTopicButton.
+  const lastCreatedProfileId = useLastCreatedProfileId()
   const newTopicTarget = useMemo(
-    () => resolveNewTopicTarget({ activeTarget: primaryTarget, conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }),
-    [primaryTarget, conversations, profiles, plugins, groupedUi.sidebarItems, locale],
+    () => resolveNewTopicTarget({ conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId),
+    [conversations, profiles, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId],
   )
   const hasNewTopic = newTopicTarget.kind === 'agent'
 

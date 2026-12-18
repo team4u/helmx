@@ -69,6 +69,13 @@ const navHash = async (hash: string): Promise<void> => {
   await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
 }
 
+async function openProfilePickerAndPick(trigger: HTMLElement, label: string): Promise<void> {
+  await actClick(trigger)
+  const findOption = () => [...document.querySelectorAll<HTMLElement>('.profile-picker-popover [role="option"]')].find((el) => el.textContent?.includes(label))
+  await waitForCondition(() => findOption() !== undefined)
+  await actClick(findOption()!)
+}
+
 async function openMenuAndPick(trigger: HTMLElement, matcher: string | RegExp): Promise<void> {
   const match = (el: HTMLElement) => {
     const t = el.textContent ?? ''
@@ -556,18 +563,18 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
 
       await actClick(toggleBtn)
       assert.ok(shell.classList.contains('sidebar-open'))
-      await openMenuAndPick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
+      await openProfilePickerAndPick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
       await waitStandbyFocus('coder', true)
       assert.ok(!main.hasAttribute('inert') && document.activeElement === standbyTa(container, 'coder') && document.activeElement !== toggleBtn)
 
       standbyTa(container, 'coder')!.blur()
       await actClick(toggleBtn)
-      await openMenuAndPick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
+      await openProfilePickerAndPick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
       await waitStandbyFocus('coder', true)
 
       await navHash('#/overview')
       await waitForCondition(() => container.querySelector('button.overview-newtopic-btn') !== null)
-      await openMenuAndPick(container.querySelector<HTMLButtonElement>('button.overview-newtopic-btn')!, 'Assistant')
+      await openProfilePickerAndPick(container.querySelector<HTMLButtonElement>('button.overview-newtopic-btn')!, 'Assistant')
       await waitStandbyFocus('assistant')
 
       await navHash('#/c/1')

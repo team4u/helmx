@@ -163,9 +163,14 @@ test('Sidebar 工作集截断、在场保底、搜索透传、归档入口与单
   const multiStore = makeStore()
   let multiClose = 0, navBubble = 0
   await render(multiStore, e(NavBubbleWrap, { onBubble: () => { navBubble += 1 } }, e(LiveSidebar, { onClose: () => { multiClose += 1 } })))
-  await openPointerDropdown(document.body.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!)
+  await actClick(document.body.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!)
   assert.ok(navBubble === 0 && multiClose === 0)
-  await actClick([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('编码专员'))!)
+  const picker = document.querySelector('.profile-picker-popover')!
+  const search = picker.querySelector<HTMLInputElement>('input')!
+  assert.equal(picker.querySelectorAll('[role="option"]').length, 2)
+  await actType(search, '编码')
+  assert.deepEqual([...picker.querySelectorAll('[role="option"]')].map((el) => el.getAttribute('data-profile-id')), ['coder'])
+  await actKey(search, 'Enter')
   assert.deepEqual(multiStore.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
   assert.equal(multiClose, 1)
 })

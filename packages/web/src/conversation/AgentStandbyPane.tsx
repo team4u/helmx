@@ -17,6 +17,7 @@ import {
 } from '../lib/store-context.js'
 import { shouldOpenCenterInRightSplit } from '../lib/types.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
+import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conversation-status-model.js'
 import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import {
@@ -83,9 +84,10 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const profile = useMemo(() => profiles.find((p) => p.id === profileId), [profiles, profileId])
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
   const humanSelectable = profile !== undefined && isHumanSelectableProfile(profile, enabledPluginIds)
+  const lastCreatedProfileId = useLastCreatedProfileId()
   const profileCandidates = useMemo(
-    () => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }),
-    [profiles, conversations, plugins, groupedUi.sidebarItems, locale],
+    () => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId),
+    [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId],
   )
   const standbyProfileOptions = useMemo(() => buildStandbyProfileOptions(profileCandidates, profiles), [profileCandidates, profiles])
   const currentRemoteNodeId = useMemo(() => {
