@@ -10,7 +10,7 @@ import { useResolvedCopy } from '../internal/hooks.js'
 import { SchemaFieldControl } from './SchemaFieldControl.js'
 import { SCHEMA_FIELD_COPY, type SchemaFieldControlCopyOverride } from './schema-field-model.js'
 import {
-  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, schemaFormPath, toSchemaFieldSpec,
+  MAX_SCHEMA_FORM_ROWS, SCHEMA_FORM_COPY, emptySchemaFormDraft, isStructuredDraft, resolveSchemaFieldPlaceholder, schemaFormFieldError, schemaFormFieldState, schemaFormPath, toSchemaFieldSpec,
   type SchemaFormCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec, type SchemaFormRow,
 } from './schema-form-model.js'
 
@@ -18,6 +18,7 @@ export interface SchemaFormProps {
   id?: string
   fields: ReadonlyArray<SchemaFormFieldSpec>
   values: Readonly<Record<string, SchemaFormDraftValue | undefined>>
+  touched?: Readonly<Record<string, boolean>>
   onFieldChange: (key: string, value: SchemaFormDraftValue | undefined) => void
   presentField?: (field: SchemaFormFieldSpec, path: readonly string[]) => { label?: ReactNode; actions?: ReactNode; hidden?: boolean; id?: string; error?: string }
   maxRows?: number
@@ -85,7 +86,7 @@ function countRows(values: SchemaFormProps['values']): number {
 }
 
 export function SchemaForm({
-  id, fields, values, onFieldChange, presentField, onSubmit, fieldErrors, disabled = false, inline, maxRows = MAX_SCHEMA_FORM_ROWS,
+  id, fields, values, touched, onFieldChange, presentField, onSubmit, fieldErrors, disabled = false, inline, maxRows = MAX_SCHEMA_FORM_ROWS,
   size = 'md', browseNodeId, locale: localeProp, copy: copyOverride, fieldCopy: fieldCopyOverride, className, onNotice,
 }: SchemaFormProps): React.JSX.Element {
   const hostLocale = usePluginLocale()
@@ -114,7 +115,10 @@ export function SchemaForm({
   }
 
   const rowTotal = countRows(values)
-  const renderField = (field: SchemaFormFieldSpec, path: readonly string[], parent: string, value: SchemaFormDraftValue | undefined, change: (next: SchemaFormDraftValue | undefined) => void, row = false): ReactNode => {
+  const renderField = (spec: SchemaFormFieldSpec, path: readonly string[], parent: string, value: SchemaFormDraftValue | undefined, change: (next: SchemaFormDraftValue | undefined) => void, row = false, siblings = values, siblingTouched = touched): ReactNode => {
+    const state = schemaFormFieldState(spec, siblings, siblingTouched)
+    if (state.hidden) return null
+    const field = state.required === spec.required ? spec : { ...spec, required: state.required }
     const pointer = schemaFormPath(parent, field.key)
     const presentation = row ? undefined : presentField?.(field, path)
     if (presentation?.hidden) return null
@@ -144,7 +148,7 @@ export function SchemaForm({
             if (next === undefined) delete values[child.key]
             else values[child.key] = next
             change({ ...draft, values, touched: { ...draft.touched, [child.key]: true } })
-          })) : renderRows(field, draft, path, fieldPath, change))}
+          }, false, draft.values, draft.touched)) : renderRows(field, draft, path, fieldPath, change))}
         </Stack>
       </SchemaFormGroup>
     }

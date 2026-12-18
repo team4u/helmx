@@ -73,6 +73,9 @@ export interface ObjectSchemaOptions extends SchemaMeta {
   readonly anyOf?: readonly JsonSchema[]
   readonly allOf?: readonly JsonSchema[]
   readonly not?: JsonSchema
+  readonly if?: JsonSchema
+  readonly then?: JsonSchema
+  readonly else?: JsonSchema
 }
 
 export interface RecordSchemaOptions extends SchemaMeta {
@@ -207,6 +210,10 @@ export const s = {
       ...(base['anyOf'] !== undefined ? { anyOf: base['anyOf'] as readonly JsonSchema[] } : {}),
       ...(base['allOf'] !== undefined ? { allOf: base['allOf'] as readonly JsonSchema[] } : {}),
       ...(base['not'] !== undefined ? { not: base['not'] as JsonSchema } : {}),
+      ...(base['if'] !== undefined ? { if: base['if'] as JsonSchema } : {}),
+      // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
+      ...(base['then'] !== undefined ? { then: base['then'] as JsonSchema } : {}),
+      ...(base['else'] !== undefined ? { else: base['else'] as JsonSchema } : {}),
       ...(opts ?? {}),
     }
     return asSchema<Expand<Omit<Infer<B>, keyof E> & ObjectInfer<E>>>(

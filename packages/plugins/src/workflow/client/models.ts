@@ -489,7 +489,7 @@ export { allowsUnsetChoice, extractSchemaFormFields, toSchemaFieldSpec }
 export const buildInitialFormState = buildSchemaFormInitialState
 export const serializeFormValuesToJson = serializeSchemaFormValuesToJson
 export const hydrateFormValuesFromJson = hydrateSchemaFormValuesFromJson
-export function compileFormValuesToArgs(fields: ReadonlyArray<ArgsFormFieldSpec>, values: Readonly<Record<string, ArgsFormValue>>, touched: Readonly<Record<string, boolean>>, locale: HelmxLocale = DEFAULT_HELMX_LOCALE, partial = false): CompileFormArgsResult {
-  const result = validateAndBuildSchemaFormPayload(fields, values, locale, { touched, partial, omitDefaults: true })
+export function compileFormValuesToArgs(fields: ReadonlyArray<ArgsFormFieldSpec>, values: Readonly<Record<string, ArgsFormValue>>, touched: Readonly<Record<string, boolean>>, locale: HelmxLocale = DEFAULT_HELMX_LOCALE, partial = false, omitPaths?: readonly string[]): CompileFormArgsResult {
+  const result = validateAndBuildSchemaFormPayload(fields, values, locale, { touched, partial, omitDefaults: true, omitPaths })
   return result.ok ? { ok: true, args: result.payload } : result
 }

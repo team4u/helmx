@@ -19,6 +19,7 @@ export {
   MAX_AGENT_ATTEMPTS,
   MAX_SCRIPT_LENGTH,
   MAX_WORKFLOW_SLEEP_MS,
+  inactiveWorkflowArgumentPaths,
   mergeWorkflowArgs,
   normalizeWorkflowArgs,
   precheckScriptSyntax,

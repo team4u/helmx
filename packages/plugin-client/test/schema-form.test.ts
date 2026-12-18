@@ -294,3 +294,29 @@ test('required group resolves the browse node from the defaults visible in the s
     assert.deepEqual(calls, ['gpu-1'])
   })
 })
+
+test('conditional SchemaForm preserves the inactive draft and emits only the selected branch', async () => {
+  const { fields } = SDK.extractSchemaFormFields({ type: 'object', properties: {
+    manual: { type: 'boolean', title: 'Manual', default: true },
+    day: { type: 'string', title: 'Run date', format: 'date' },
+  }, if: { properties: { manual: { const: true } }, required: ['manual'] },
+  // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
+  then: { required: ['day'] }, else: { properties: { day: false } } })
+  let result: ReturnType<typeof SDK.validateAndBuildSchemaFormPayload> | undefined
+  function Harness() {
+    const [values, setValues] = React.useState<SDK.SchemaFormValues>({ manual: true, day: '2026-03-02' })
+    return e(SDK.SchemaForm, { fields, values, onFieldChange: (key, value) => {
+      if (value !== undefined) setValues((prev) => ({ ...prev, [key]: value }))
+    }, onSubmit: () => { result = SDK.validateAndBuildSchemaFormPayload(fields, values) } })
+  }
+  await withMountedRoot(e(Harness), async ({ host }) => {
+    const toggle = mustQuery<HTMLButtonElement>(host, '[role="switch"][aria-label="Manual"]')
+    assert.equal(mustQuery<HTMLInputElement>(host, 'input[aria-label="Run date"]').value, '2026-03-02')
+    await actClick(toggle)
+    assert.ok(host.querySelector('input[aria-label="Run date"]') === null)
+    await actKey(toggle, 'Enter', { ctrlKey: true })
+    assert.deepEqual(result, { ok: true, payload: { manual: false } })
+    await actClick(toggle)
+    assert.equal(mustQuery<HTMLInputElement>(host, 'input[aria-label="Run date"]').value, '2026-03-02')
+  })
+})

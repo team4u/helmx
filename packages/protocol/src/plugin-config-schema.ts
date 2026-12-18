@@ -4,6 +4,7 @@ import { FORBIDDEN_JSON_KEY_SET } from './json-safe.js'
 import { parseNonEmptyLocalizedText } from './locale.js'
 import type { JsonSchema, PluginConfigMetadata } from './plugin-contract-types.js'
 import { compileValidator } from './schema.js'
+import { readSchemaFieldCondition, schemaFormMetadataIssue } from './schema-form-contract.js'
 import { isPlainObject } from './utils.js'
 
 const MAX_SCHEMA_DEPTH = 8
@@ -18,7 +19,7 @@ const TYPE_KEYS: Record<string, readonly string[]> = {
   number: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'enum', 'const'],
   boolean: ['enum', 'const'],
   array: ['items', 'minItems', 'maxItems', 'uniqueItems'],
-  object: ['properties', 'additionalProperties', 'patternProperties', 'required', 'minProperties', 'maxProperties'],
+  object: ['properties', 'additionalProperties', 'patternProperties', 'required', 'minProperties', 'maxProperties', 'if', 'then', 'else'],
 }
 
 function isSafePluginConfigKey(key: string): boolean {
@@ -115,20 +116,17 @@ export function normalizePluginConfigSchema(pluginId: string, input: unknown): J
     for (const key of ['title', 'description']) {
       if (node[key] !== undefined && typeof node[key] !== 'string') invalid(`${key} must be a string`)
     }
-    const meta = node['x-helmx']
-    if (meta !== undefined) {
-      if (!isPlainObject(meta)) return invalid('x-helmx must be an object')
-      for (const key of ['title', 'description', 'placeholder']) {
-        if (meta[key] !== undefined && parseNonEmptyLocalizedText(meta[key]) === undefined) invalid(`x-helmx.${key} must be localized text`)
-      }
-      for (const key of ['widget', 'unit', 'nodeRef']) {
-        const hint = meta[key]
-        if (hint !== undefined && (typeof hint !== 'string' || !hint.trim())) invalid(`x-helmx.${key} must be a non-empty string`)
-      }
-      if (meta['collapsed'] !== undefined && typeof meta['collapsed'] !== 'boolean') invalid('x-helmx.collapsed must be boolean')
-      if (meta['secret'] !== undefined && (meta['secret'] !== true || depth !== 1 || type !== 'string' || collectionItem ||
-          ['default', 'format', 'enum', 'const', 'oneOf'].some((key) => Object.hasOwn(node, key)))) {
-        invalid('x-helmx.secret must be true on a top-level string without default, format, enum or const')
+    const metadataIssue = schemaFormMetadataIssue(node)
+    if (metadataIssue !== undefined) invalid(metadataIssue)
+    const meta = pluginConfigMetadata(node)
+    if (meta?.secret === true && (depth !== 1 || collectionItem ||
+        ['default', 'format', 'enum', 'const', 'oneOf'].some((key) => Object.hasOwn(node, key)))) {
+      invalid('x-helmx.secret must be true on a top-level string without default, format, enum or const')
+    }
+    if (['if', 'then', 'else'].some((key) => Object.hasOwn(node, key))) {
+      const condition = readSchemaFieldCondition(node)
+      if (!pluginConfigProperties(node) || !condition || condition.matched.forbidden.size > 0 || condition.otherwise.forbidden.size > 0) {
+        invalid('conditional plugin config may require declared settings without forbidding stored values')
       }
     }
 

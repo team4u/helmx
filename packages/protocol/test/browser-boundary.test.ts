@@ -383,3 +383,21 @@ test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single
   }
   assert.equal(typeof isApplePlatform(), 'boolean')
 })
+
+test('schema form metadata and conditional plugin config reject unsupported declarations', () => {
+  const { s, normalizePluginConfigSchema, compileValidator } = rootExports
+  const properties = { enabled: s.boolean({ default: false }), endpoint: s.optional(s.string({ format: 'uri' })) }
+  const predicate = { required: ['enabled'], properties: { enabled: { const: true } } }
+  // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
+  const schema = normalizePluginConfigSchema('test:condition', s.object(properties, { if: predicate, then: { required: ['endpoint'] } }))
+  assert.ok(compileValidator(schema).check({ enabled: false, endpoint: 'https://example.test' }))
+  assert.equal(compileValidator(schema).check({ enabled: true }), false)
+  assert.deepEqual(browserExports.schemaFormInputIssues(schema, { enabled: true }), [{ instancePath: '/endpoint', message: 'is required by the selected option' }])
+  assert.throws(() => normalizePluginConfigSchema('test:condition', s.object(properties, { if: predicate, else: { properties: { endpoint: false } } })), { code: 'invalid_config_schema' })
+  for (const field of [
+    { type: 'string', 'x-helmx': { noSuchHint: true } },
+    { type: 'array', items: { type: 'integer' }, 'x-helmx': { widget: 'tags' } },
+    { type: 'object', properties: {}, additionalProperties: false, 'x-helmx': { widget: 'date-range' } },
+    { type: 'string', format: 'directory', 'x-helmx': { nodeRef: '/target/~3node' } },
+  ]) assert.throws(() => normalizePluginConfigSchema('test:metadata', { type: 'object', additionalProperties: false, properties: { field } }), { code: 'invalid_config_schema' })
+})
