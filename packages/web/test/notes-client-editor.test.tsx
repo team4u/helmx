@@ -13,7 +13,7 @@ import {
   createNotesMemoryActions, dispatchNotesCommand, enterEdit, findCardMain, findTabItem,
   findTabTrigger, flushAct, flushMacrotask, getWysiwygBody, makeNoteFixture, makePngResponse,
   makeRect, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn, setWysiwygBody,
-  settle, setupNotesTestSuite, waitForCondition, waitForProseMirror, withBlobUrlMock,
+  actViaSelectionBar, settle, setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock,
   withMockClipboard, withNotesMounted,
   type FocusCallRecord, type NotesHarness, type NotesHarnessOptions, type NotesMounted,
 } from './helpers/notes-client-harness.js'
@@ -43,7 +43,7 @@ describe('notes-client-editor', () => {
       for (const label of ['Heading 1', 'Heading 2', 'Heading 3', 'Blockquote', 'Code block', 'Insert table', 'Horizontal rule']) assert.ok(stageHost.querySelector(`button[aria-label="${label}"]`) !== null)
       assert.ok((pm.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
       await actClick(stageHost.querySelector('button[aria-label="Heading 2"]'))
       assert.equal(stageHost.querySelector('button[aria-label="Heading 2"]')?.getAttribute('aria-pressed'), 'true')
 
@@ -81,7 +81,7 @@ describe('notes-client-editor', () => {
 
     await mountNote('topics/plain.md', { onAction: mem.onAction }, async ({ stageHost, getParams, harness }) => {
       await enterEdit(stageHost); assert.equal(queryTitleInput(stageHost).value, 'plain')
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]')); await clickAndSettle(buttonByText(stageHost, 'Done'))
+      await toggleBoldViaSelectionBar(stageHost); await clickAndSettle(buttonByText(stageHost, 'Done'))
       assert.equal(String(harness.logs.actions.find((a) => a.actionId === 'save')!.input['content'] ?? '').startsWith('---'), false)
 
       await act(async () => stageHost.querySelector('h1.notes-doc-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); await flushAct(2)
@@ -311,7 +311,7 @@ describe('notes-client-editor', () => {
       await waitForCondition(() => saves().length === 1); await flushAct(1)
       assert.ok(c.mounts === 1 && c.destroys === 0 && !titleInput.disabled && (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'))
 
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]')); await waitForCondition(() => saves().length === 2); await flushAct(1); assert.ok(pm.isConnected)
+      await toggleBoldViaSelectionBar(stageHost); await waitForCondition(() => saves().length === 2); await flushAct(1); assert.ok(pm.isConnected)
       await actClick(stageHost.querySelector('button[aria-label="Undo"]')); await waitForCondition(() => saves().length === 3); await flushAct(1)
 
       const gate = createDeferred<void>(); saveGate = gate
@@ -352,7 +352,9 @@ describe('notes-client-editor', () => {
 
     await mountNote('inbox/2026-04/20260412-1030-idea.md', { onAction: mem.onAction }, async ({ stageHost }) => {
       const pm = await enterEdit(stageHost)
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
+      // The selection bar stays open after formatting (chained marks); Esc dismisses it before the exit-edit Esc below.
+      await actKey(pm, 'Escape'); await settle(); assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
       await actKey(pm, 'Enter', { ctrlKey: true }); await actKey(pm, 'Enter', { metaKey: true }); await settle()
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null && mem.getSaveSeq() === 0)
       await actKey(pm, 'Escape')
@@ -392,7 +394,8 @@ describe('notes-client-editor', () => {
         const pm = await enterEdit(stageHost)
         assert.equal(buttonByText(stageHost, 'Done').getAttribute('title'), 'Save and return to reading (Esc)')
 
-        await clickAndSettle(stageHost.querySelector('button[aria-label="Link"]'))
+        await actViaSelectionBar(stageHost, 'link'); await settle()
+        assert.ok(stageHost.querySelector('.helmx-md-link-popover') !== null && stageHost.querySelector('button[aria-label="Link"]') === null)
         await actKey(stageHost.querySelector<HTMLButtonElement>('.helmx-md-link-popover button')!, 'Escape'); await settle()
         assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null)
         if (stageHost.querySelector('.helmx-md-link-popover')) { await actKey(stageHost.querySelector('.helmx-md-link-popover input'), 'Escape'); await flushAct(1) }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import type { HelmxIconName } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { useScreenTabHost } from '../screen-host.js'
 import { uiCopy } from '../ui-copy.js'
@@ -6,6 +7,7 @@ import { resolveLocalizedText, useUiLocale, type HelmxLocale } from '../ui-local
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { Button, IconButton } from './Button.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
+import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
 import { computeTouchSelectionLayout, readSelectionVisualViewport } from './use-selection-ask.js'
 
 export type SelectionAskBarPlacement = 'floating' | 'touch-floating' | 'bottom-dock'
@@ -20,6 +22,17 @@ export interface SelectionAnchorRect {
   centerX?: number
 }
 
+/** Secondary inline action (formatting, link, ...) rendered beside "Ask AI" inside the shared selection bar. */
+export interface SelectionAskAction {
+  readonly id: string
+  readonly icon: HelmxIconName
+  readonly label: string
+  readonly title?: string
+  readonly active?: boolean
+  readonly disabled?: boolean
+  readonly onSelect: () => void
+}
+
 export interface SelectionAskBarProps {
   open: boolean
   selectionText: string
@@ -29,7 +42,10 @@ export interface SelectionAskBarProps {
   askLabel?: string
   askTitle?: string
   active?: boolean
-  onAskSelection: (selectionText: string) => void
+  /** Omit to build an actions-only bar (e.g. inline formatting without an AI ask target). */
+  onAskSelection?: (selectionText: string) => void
+  /** Inline actions rendered after "Ask AI"; they share the bar's selection-preserving pointer guards and roving focus. */
+  actions?: ReadonlyArray<SelectionAskAction>
   onDismiss?: () => void
   className?: string
 }
@@ -95,7 +111,7 @@ function computeFloatingCssVars(anchor: SelectionAnchorRect, measured: { width: 
 
 export function SelectionAskBar({
   open, selectionText, placement = 'floating', anchorRect = null, locale: localeProp,
-  askLabel, askTitle, active = true, onAskSelection, onDismiss, className,
+  askLabel, askTitle, active = true, onAskSelection, actions, onDismiss, className,
 }: SelectionAskBarProps): ReactNode {
   const contextLocale = useUiLocale()
   const locale = localeProp ?? contextLocale
@@ -106,10 +122,14 @@ export function SelectionAskBar({
   const [, setViewportTick] = useState(0)
 
   const trimmed = selectionText.trim()
-  const visible = open && trimmed !== ''
+  const visible = open && trimmed !== '' && (onAskSelection !== undefined || (actions?.length ?? 0) > 0)
   const isTouchPlacement = placement === 'touch-floating' || placement === 'bottom-dock'
   const isDesktopFloating = placement === 'floating' && anchorRect !== null
   const needsMeasure = isDesktopFloating || isTouchPlacement
+
+  // Single-stop roving: Tab lands once on the bar, Left/Right move across "Ask AI" and the inline actions.
+  const nav = useArrowItemNavigation<HTMLDivElement>({ itemSelector: 'button', orientation: 'horizontal', roving: true, enabled: visible })
+  const assignBarRef = (el: HTMLDivElement | null): void => { barRef.current = el; nav.containerRef.current = el }
 
   useIsomorphicLayoutEffect(() => {
     const el = barRef.current
@@ -117,7 +137,7 @@ export function SelectionAskBar({
     const width = el.offsetWidth
     const height = el.offsetHeight
     setMeasuredSize((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }))
-  }, [visible, needsMeasure, locale, askLabel])
+  }, [visible, needsMeasure, locale, askLabel, actions])
 
   useEffect(() => {
     if (!visible || !isTouchPlacement || typeof window === 'undefined') return
@@ -181,33 +201,45 @@ export function SelectionAskBar({
       ? computeFloatingCssVars(anchorRect, measuredSize)
       : undefined
   const showDismissButton = isTouchPlacement && onDismiss !== undefined
+  const visibleActions = actions?.filter((a) => a.disabled !== true) ?? []
 
   return (
     <div
-      ref={barRef}
+      ref={assignBarRef}
       role="toolbar"
       aria-label={resolveLocalizedText(uiCopy.selectionActions, locale)}
-      className={joinClass('helmx-selection-ask-bar', placementClass, className)}
+      className={joinClass('helmx-selection-ask-bar', placementClass, visibleActions.length > 0 ? 'helmx-selection-ask-bar--actions' : undefined, className)}
       style={barStyle}
       data-helmx-selection-bar="true"
       data-placement={effectivePlacement}
+      tabIndex={-1}
+      onKeyDown={nav.onKeyDown}
+      onFocusCapture={nav.onFocusCapture}
     >
-      <Button
-        variant="primary"
-        size="sm"
-        icon="sparkles"
-        title={askTitle ?? label}
-        onPointerDown={preventDefaultEvent}
-        onMouseDown={preventDefaultEvent}
-        onClick={() => onAskSelection(trimmed)}
-      >
-        {label}
-      </Button>
+      {onAskSelection !== undefined ? (
+        <Button
+          variant="primary" size="sm" icon="sparkles" className="helmx-selection-ask-button"
+          title={askTitle ?? label}
+          onPointerDown={preventDefaultEvent}
+          onMouseDown={preventDefaultEvent}
+          onClick={() => onAskSelection(trimmed)}
+        >
+          {label}
+        </Button>
+      ) : null}
+      {visibleActions.map((action) => (
+        <IconButton
+          key={action.id} variant="ghost" size="sm" icon={action.icon} label={action.label}
+          title={action.title ?? action.label} active={action.active === true} disabled={action.disabled === true}
+          className="helmx-selection-ask-action" data-selection-action={action.id}
+          onPointerDown={preventDefaultEvent}
+          onMouseDown={preventDefaultEvent}
+          onClick={action.onSelect}
+        />
+      ))}
       {showDismissButton ? (
         <IconButton
-          variant="ghost"
-          size="sm"
-          icon="x"
+          variant="ghost" size="sm" icon="x"
           label={resolveLocalizedText(uiCopy.dismissSelectionBar, locale)}
           onPointerDown={preventDefaultEvent}
           onMouseDown={preventDefaultEvent}

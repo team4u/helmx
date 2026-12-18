@@ -188,6 +188,23 @@ export async function setWysiwygBody(host: ParentNode, nextMarkdown: string): Pr
   await act(async () => { pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown })) }); await flushAct(1)
 }
 export async function enterEdit(stageHost: ParentNode): Promise<HTMLElement> { await actClick(buttonByText(stageHost, 'Edit')); return waitForProseMirror(stageHost) }
+/**
+ * Inline formatting moved from the persistent toolbar into the shared selection bar:
+ * select the first prose paragraph, wait for the floating bar, toggle Bold through it.
+ */
+export async function actViaSelectionBar(stageHost: ParentNode, action: 'bold' | 'italic' | 'strike' | 'inline-code' | 'link'): Promise<void> {
+  const pm = stageHost.querySelector<HTMLElement>('.helmx-md-host .ProseMirror'); assert.ok(pm !== null)
+  const textNode = pm.querySelector('p')?.firstChild; assert.ok(textNode !== null && textNode !== undefined)
+  await act(async () => {
+    const r = document.createRange(); r.setStart(textNode, 0); r.setEnd(textNode, textNode.textContent?.length ?? 0)
+    const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(r)
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  const sel = `[data-helmx-selection-bar="true"] [data-selection-action="${action}"]`
+  await waitForCondition(() => stageHost.querySelector<HTMLButtonElement>(sel) !== null)
+  await actClick(stageHost.querySelector<HTMLButtonElement>(sel))
+}
+export const toggleBoldViaSelectionBar = (stageHost: ParentNode): Promise<void> => actViaSelectionBar(stageHost, 'bold')
 export async function clickAndSettle(el: Element | null | undefined): Promise<void> { await actClick(el); await settle() }
 export function findByText<T extends Element = HTMLElement>(scope: ParentNode, selector: string, text: string): T {
   const found = [...scope.querySelectorAll<T>(selector)].find((el) => (el.textContent ?? '').includes(text))

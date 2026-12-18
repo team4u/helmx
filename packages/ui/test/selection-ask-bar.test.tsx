@@ -363,3 +363,39 @@ test('Mobile/touch SelectionAskBar: avoids native handles & flipped top menu, tr
     else delete (window as unknown as { visualViewport?: unknown }).visualViewport
   }
 })
+
+test('SelectionAskBar actions: inline actions follow "Ask AI", preserve the selection on pointerdown, rove with arrow keys, drop disabled entries, and render without an ask button', async () => {
+  const picked: string[] = []
+  const actions = [
+    { id: 'bold', icon: 'bold' as const, label: 'Bold', title: 'Bold (Ctrl+B)', active: true, onSelect: () => picked.push('bold') },
+    { id: 'italic', icon: 'italic' as const, label: 'Italic', onSelect: () => picked.push('italic') },
+    { id: 'strike', icon: 'strikethrough' as const, label: 'Strike', disabled: true, onSelect: () => picked.push('strike') },
+  ]
+  await withMountedRoot(
+    <SelectionAskBar open selectionText="Selected words" placement="floating" anchorRect={{ top: 120, bottom: 142, left: 240 }} locale="en" onAskSelection={noop} actions={actions} />,
+    async ({ host }) => {
+      const bar = mustQuery<HTMLElement>(host, SEL_BAR)
+      const buttons = [...bar.querySelectorAll<HTMLButtonElement>('button')]
+      assert.deepEqual(
+        buttons.map((b) => [b.getAttribute('data-selection-action'), b.textContent, b.title, b.getAttribute('aria-pressed'), b.tabIndex]),
+        [[null, 'Ask AI', 'Ask AI', null, -1], ['bold', '', 'Bold (Ctrl+B)', 'true', 0], ['italic', '', 'Italic', 'false', -1]],
+      )
+      assert.ok(bar.classList.contains('helmx-selection-ask-bar--actions') && buttons.every((b) => b.classList.contains('helmx-selection-ask-action') || b.classList.contains('helmx-selection-ask-button')))
+      const pd = new Event('pointerdown', { bubbles: true, cancelable: true }), md = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      act(() => { buttons[1]!.dispatchEvent(pd); buttons[1]!.dispatchEvent(md) })
+      assert.ok(pd.defaultPrevented && md.defaultPrevented)
+      await actClick(buttons[1]!); assert.deepEqual(picked, ['bold'])
+      // Single-stop roving: the active (aria-pressed) action is the initial Tab stop; arrows/Home move across all buttons
+      assert.ok(buttons.filter((b) => b.tabIndex === 0).length === 1)
+      await actKey(buttons[1]!, 'ArrowRight'); assert.ok(document.activeElement === buttons[2])
+      await actKey(buttons[2]!, 'ArrowRight'); assert.ok(document.activeElement === buttons[2])
+      await actKey(buttons[2]!, 'ArrowLeft'); assert.ok(document.activeElement === buttons[1])
+      await actKey(buttons[1]!, 'Home'); assert.ok(document.activeElement === buttons[0] && buttons[0]!.tabIndex === 0 && buttons[1]!.tabIndex === -1)
+    },
+  )
+  await withMountedRoot(<SelectionAskBar open selectionText="Only actions" placement="floating" locale="en" actions={actions} />, ({ host }) => {
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    assert.deepEqual(buttons.map((b) => b.getAttribute('data-selection-action')), ['bold', 'italic'])
+  })
+  await withMountedRoot(<SelectionAskBar open selectionText="Nothing to show" placement="floating" locale="en" />, ({ host }) => assert.equal(host.innerHTML, ''))
+})

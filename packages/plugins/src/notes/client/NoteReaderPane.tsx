@@ -238,7 +238,7 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
       const selection = snapshot.selection ?? (previous && Math.abs(previous.scrollTop - snapshot.scrollTop) < 24 ? previous.selection : undefined)
       if (selection && scroller) {
         const range = resolveNoteEditorSelection(scroller, selection)
-        if (range && (editor as MarkdownEditorHandle & { selectDomRange?: (value: Range) => boolean }).selectDomRange?.(range)) return
+        if (range && editor.selectDomRange?.(range)) return
       }
       const focusTarget = computeEditorFocusTarget(restored, snapshot)
       if (focusTarget !== null && editor.focusAtPoint(focusTarget.point, { avoidCodeBlockPreview: focusTarget.avoidCodeBlockPreview })) {

@@ -51,6 +51,8 @@
 .helmx-md-root--field.is-drag-over { border-color: var(--accent); background: color-mix(in srgb, var(--accent-bg) 45%, var(--bg-elevated)); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 
 /* ---- Toolbar, Link Popover & Slots ---- */
+/* Neutral wrapper: variants style `.helmx-md-toolbar` directly; hosts may turn the slot into a zero-height sticky rail. */
+.helmx-md-toolbar-slot { display: contents; }
 .helmx-md-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; box-sizing: border-box; }
 .helmx-md-toolbar-controls { display: flex; align-items: center; flex-wrap: nowrap; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .helmx-md-toolbar-controls::-webkit-scrollbar,
@@ -292,6 +294,11 @@
   .helmx-md-codeblock-lang-btn,
   .helmx-md-codeblock-mode-btn { height: var(--control-h-sm); padding: 0 8px; }
   .helmx-md-codeblock-action-btn { width: var(--control-h-sm); height: var(--control-h-sm); }
+  /* Touch: toolbar & table-bar icon buttons grow from 22px to the 28px control tier. */
+  .helmx-md-toolbar .btn-icon-xs,
+  .helmx-md-table-bar .btn-icon-xs { width: var(--control-h-sm); height: var(--control-h-sm); border-radius: var(--control-radius-sm); }
+  .helmx-md-toolbar .btn-icon-xs > svg,
+  .helmx-md-table-bar .btn-icon-xs > svg { width: 14px; height: 14px; }
 }
 
 /* ---- ProseMirror Selection, Slot Pills & Images ---- */

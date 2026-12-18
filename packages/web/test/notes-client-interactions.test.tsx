@@ -17,7 +17,7 @@ import {
   findSidebarFile, findTabItem, findTabTrigger, flushAct, flushMacrotask, formatExpectedLocalMinute,
   formatExpectedShortDate, getNotesComponents, getWysiwygBody, makeNoteFixture, makeNotesConv,
   makeNotesIndex, makePngResponse, makeUploadResponse, makeVault, mockMatchMedia, noteLineMeta,
-  openDropdownMenu, queryTabMenuBtn, setWysiwygBody, settle, setupNotesTestSuite, uploadFileInput,
+  openDropdownMenu, queryTabMenuBtn, setWysiwygBody, settle, setupNotesTestSuite, toggleBoldViaSelectionBar, uploadFileInput,
   waitForCondition, withBlobUrlMock, withMockClipboard, withNotesMounted,
 } from './helpers/notes-client-harness.js'
 
@@ -117,7 +117,7 @@ describe('notes-client-interactions', () => {
 
       await enterEdit(stageHost)
       assert.ok(c.mounts === 1 && !findTabItem(stageHost, 'Vault Overview').classList.contains('is-preview'))
-      await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await toggleBoldViaSelectionBar(stageHost)
       assert.ok(findTabItem(stageHost, 'Vault Overview').classList.contains('is-dirty') && (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Unsaved') && !buttonByText(stageHost, 'Done').disabled)
 
       const unloadEv = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(unloadEv); assert.equal(unloadEv.defaultPrevented, true)
@@ -147,7 +147,7 @@ describe('notes-client-interactions', () => {
     const prunedIndex = { ...structuredClone(SAMPLE_INDEX), notes: SAMPLE_INDEX.notes.filter((n) => n.path !== 'topics/overview.md') }
     let dirtyPrune = false
     await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: (id, input) => id === 'index' ? structuredClone(dirtyPrune ? prunedIndex : SAMPLE_INDEX) : id === 'read' ? structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')]) : {} }, { path: 'topics/overview.md' }, async ({ stageHost, rerender }) => {
-      await enterEdit(stageHost); await actClick(stageHost.querySelector('button[aria-label="Bold"]'))
+      await enterEdit(stageHost); await toggleBoldViaSelectionBar(stageHost)
       dirtyPrune = true; setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [] }); await rerender()
       assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 1)
     })
