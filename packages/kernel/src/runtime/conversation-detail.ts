@@ -132,15 +132,13 @@ export class ConversationDetailService {
     return stripEntrySignatures(toConversationEntry(raw))
   }
 
-  async grepConversation(id: number, options: ConversationGrepOptions): Promise<ConversationGrepResponse> {
-    const summary = this.host.getConversation(id)
-    const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
-    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-    return grepConversationEntries({
-      conversationId: id, conversation,
-      rewindCuts: await this.resolveRewindIntervals(id, summary, conversation),
-      options, redact: (text) => this.host.stash.redact(text),
-    })
+  grepConversation(options: ConversationGrepOptions, signal?: AbortSignal): Promise<ConversationGrepResponse> {
+    return grepConversationEntries(options, async (id, context) => {
+      this.host.getConversation(id)
+      const conversation = await getSdkConversation(this.host.harness, id, context)
+      if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+      return conversation
+    }, (text) => this.host.stash.redact(text), signal)
   }
 
   encodeDetailCursor(conversationId: number, sdkCursor: Readonly<Record<string, unknown>>): string {

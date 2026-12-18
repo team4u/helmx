@@ -76,30 +76,39 @@ export interface ConversationSearchResponse {
   hasMore: boolean
 }
 
-export const CONVERSATION_GREP_SCOPES = ['user', 'assistant', 'tool', 'thinking'] as const
-export type ConversationGrepScope = (typeof CONVERSATION_GREP_SCOPES)[number]
+export const CONVERSATION_GREP_ROLES = ['user', 'assistant', 'tool', 'thinking'] as const
+export const CONVERSATION_GREP_TOOL_PHASES = ['call', 'result'] as const
+export type ConversationGrepRole = (typeof CONVERSATION_GREP_ROLES)[number]
+export type ConversationGrepToolPhase = (typeof CONVERSATION_GREP_TOOL_PHASES)[number]
 
 export interface ConversationGrepOptions {
-  pattern: string
-  regex?: boolean
-  ignoreCase?: boolean
-  scope?: string
+  conversationIds: number[]
+  pattern?: string
+  roles?: ConversationGrepRole[]
+  toolName?: string
+  toolPhase?: ConversationGrepToolPhase
+  toolCallId?: string
+  isError?: boolean
   afterResetOnly?: boolean
   limit?: number
   cursor?: string
 }
 
 export interface ConversationGrepHit {
+  conversationId: number
   entryId: number
   kind: string
-  role: ConversationGrepScope
+  role: ConversationGrepRole
   toolName?: string
-  matchCount: number
-  snippets: string[]
+  toolCallId?: string
+  phase?: ConversationGrepToolPhase
+  isError?: boolean
+  errorCode?: string
+  durationMs?: number
+  summary: string
 }
 
 export interface ConversationGrepResponse {
-  conversationId: number
   hits: ConversationGrepHit[]
   hasMore: boolean
   nextCursor?: string

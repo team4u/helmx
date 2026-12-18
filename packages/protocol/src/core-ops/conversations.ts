@@ -40,7 +40,7 @@ const WAIT = s.boolean({ description: 'Wait for the reply. Defaults to returning
 export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.search', {
     description:
-      'Full-text FTS5 search across conversation titles and message bodies (supports optional conversationId, profileId, ownedBy, topLevelOnly, tag, updatedAfter, updatedBefore, limit, offset, maxPerConversation; returns { hits, hasMore })',
+      'Full-text FTS5 search across conversation titles and message bodies (supports optional conversationId, profileId, ownedBy, topLevelOnly, tag, updatedAfter, updatedBefore, limit, offset, maxPerConversation; scoped searches use a per-conversation cap only when supplied; returns { hits, hasMore })',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationSearchQuery),
     cli: { command: ['search'], positional: reqPos('q', 'query'), flagAliases: { conversationId: 'conversation', profileId: 'profile', topLevelOnly: 'top-level' } },
     action: { idempotent: true },
@@ -209,19 +209,9 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.grep', {
     description:
-      'Grep within a single conversation across redacted visible entries (user, assistant, tool calls/outputs, and thinking); supports literal substring or safe regex, scope filter, afterResetOnly, chronological order, and cursor pagination',
-    inputSchema: s.object({
-      conversationId: POS_INT,
-      pattern: s.string({ minLength: 1, maxLength: 500 }),
-      regex: s.optional(s.boolean()),
-      ignoreCase: s.optional(s.boolean()),
-      scope: s.optional(s.string({ minLength: 1, maxLength: 100 })),
-      afterResetOnly: s.optional(s.boolean()),
-      limit: s.optional(s.integer({ minimum: 1, maximum: 100 })),
-      cursor: s.optional(NON_EMPTY),
-    }),
-    http: CONV_PATH,
-    cli: { command: ['conversations', 'grep'], positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'pattern', required: true, label: 'pattern' }] },
+      'Find visible messages and individual tool calls or results in 1–20 conversations. Provide literal pattern or a role/tool filter. Thinking requires an explicit role. Scans newest first within each conversation. Reuse the query with nextCursor to continue.',
+    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationGrep),
+    cli: { command: ['conversations', 'grep'], positional: optPos('conversationIds', 'id...') },
     action: { idempotent: true },
   }),
 ] as const satisfies readonly CoreOperationSpec[]

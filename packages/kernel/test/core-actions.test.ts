@@ -855,20 +855,40 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await k.conversations.submitInput(conv.id, msg, { origin: 'human' }); await k.conversations.waitForIdle(conv.id)
     }
 
-    const grep = (q: string) => apiOk(k, 'GET', `/api/conversations/${conv.id}/grep?${q}`)
-    const think = await grep('pattern=needle_think&scope=thinking')
-    assert.equal(think.hits.length, 1); assert.equal(think.hits[0].role, 'thinking'); assert.ok(think.hits[0].snippets[0].includes('needle_think'))
-    assert.equal((await grep(`pattern=${encodeURIComponent(secretVal)}`)).hits.length, 0)
-    assert.equal((await grep('pattern=pre_reset_marker')).hits.length, 1)
-    assert.equal((await grep('pattern=pre_reset_marker&afterResetOnly=true')).hits.length, 0)
+    const target = { conversationIds: [conv.id, other.id] }
+    const grep = (options: Record<string, unknown>) => apiOk(k, 'POST', '/api/conversations/grep', { ...target, ...options })
+    assert.equal((await grep({ pattern: 'needle_think' })).hits.length, 0)
+    const thinkingQuery = { pattern: 'needle_think', roles: ['thinking'] }
+    const think = await grep(thinkingQuery)
+    assert.deepEqual(think, await postOk(k, 'conversations', 'grep', { ...target, ...thinkingQuery }))
+    assert.equal(think.hits.length, 1)
+    assert.equal(think.hits[0].role, 'thinking')
+    assert.ok(think.hits[0].summary.includes('needle_think'))
+    assert.equal((await grep({ pattern: secretVal })).hits.length, 0)
+    assert.equal((await grep({ pattern: 'pre_reset_marker' })).hits.length, 1)
+    assert.equal((await grep({ pattern: 'pre_reset_marker', afterResetOnly: true })).hits.length, 0)
 
-    const gp1 = await grep('pattern=needle_(alpha|beta)&regex=true&limit=1')
-    assert.equal(gp1.hits.length, 1); assert.equal(gp1.hasMore, true); assert.equal(typeof gp1.nextCursor, 'string')
-    const gp2 = await grep(`pattern=needle_(alpha|beta)&regex=true&limit=10&cursor=${encodeURIComponent(gp1.nextCursor)}`)
-    assert.ok(gp2.hits.length >= 1 && gp2.hits[0].entryId > gp1.hits[0].entryId)
-    await apiErr(k, 'GET', `/api/conversations/${conv.id}/grep?pattern=${encodeURIComponent('(a+)+')}&regex=true`, 400, 'validation_error')
-    await apiErr(k, 'GET', `/api/conversations/${conv.id}/grep?pattern=needle&scope=invalid_role`, 400, 'validation_error')
-    assert.ok((await apiOk(k, 'GET', `/api/search?q=needle_multi&conversationId=${conv.id}`)).hits.length >= 3)
+    const gp1 = await grep({ pattern: 'needle_multi', limit: 1 })
+    assert.equal(gp1.hits.length, 1)
+    assert.equal(gp1.hasMore, true)
+    assert.equal(typeof gp1.nextCursor, 'string')
+    const gp2 = await grep({ pattern: 'needle_multi', limit: 10, cursor: gp1.nextCursor })
+    assert.ok(gp2.hits.length >= 1 && gp2.hits[0].entryId < gp1.hits[0].entryId)
+    assert.deepEqual(await grep({ isError: false }), await postOk(k, 'conversations', 'grep', { ...target, isError: false }))
+    for (const bad of [
+      target, { ...target, afterResetOnly: true }, { conversationIds: [], pattern: 'needle' },
+      { conversationIds: Array.from({ length: 21 }, (_, i) => i + 1), pattern: 'needle' },
+      { ...target, roles: ['invalid'] }, { ...target, pattern: 'needle', regex: true },
+    ]) {
+      await apiErr(k, 'POST', '/api/conversations/grep', 400, 'validation_error', bad)
+      await postErr(k, 'conversations', 'grep', bad, 400, 'validation_error')
+    }
+    const searchScope = { q: 'needle_multi', conversationId: conv.id, limit: 1 }
+    const firstSearchPage = await apiOk(k, 'GET', `/api/search?q=needle_multi&conversationId=${conv.id}&limit=1`)
+    assert.deepEqual(firstSearchPage, await postOk(k, 'conversations', 'search', searchScope))
+    assert.equal(firstSearchPage.hits.length, 1)
+    assert.equal(firstSearchPage.hasMore, true)
+    assert.equal(typeof firstSearchPage.hits[0].entryId, 'number')
 
     k.__faux.setResponses([fauxAssistantMessage('Received pointer')])
     await k.conversations.submitInput(other.id, 'Inspect referenced thread', {

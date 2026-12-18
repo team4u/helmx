@@ -1,248 +1,231 @@
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { Conversation } from '@earendil-works/pi-durable'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
+import { awaitWithContext, BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
+import type { Conversation, Cursor } from '@earendil-works/pi-durable'
 import {
-  CONVERSATION_GREP_SCOPES,
   HelmxError,
+  REQUEST_SCHEMAS,
   isPlainObject,
+  validateOrThrow,
   type ConversationGrepHit,
   type ConversationGrepOptions,
   type ConversationGrepResponse,
-  type ConversationGrepScope,
+  type ConversationGrepRole,
 } from '@helmx/protocol'
-import { coveredByRewind, type RewindInterval } from './conversation-service/input-rewind.js'
+import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
 import { entryModelText, textContentOf, type EntryRecordLike } from './entries.js'
-import { scanSdkEntries } from './sdk-ids.js'
+import { asEntryId, scanSdkEntries } from './sdk-ids.js'
 
 const DEFAULT_GREP_LIMIT = 20
-const MAX_GREP_LIMIT = 100
-const MAX_PATTERN_CHARS = 500
-const MAX_CURSOR_CHARS = 512
 const MAX_GREP_SCAN_ENTRIES = 2_000
 const SCAN_PAGE_SIZE = 50
-const MAX_SNIPPETS_PER_HIT = 3
-const SNIPPET_CONTEXT_BEFORE = 60
-const SNIPPET_CONTEXT_AFTER = 120
-const MAX_MATCHES_PER_ENTRY = 200
-const VALID_SCOPES: ReadonlySet<string> = new Set(CONVERSATION_GREP_SCOPES)
-const BACKREFERENCE_RE = /(^|[^\\])\\[1-9]/
-const HIDDEN_KINDS: ReadonlySet<string> = new Set(['pi.system', 'helmx.rewind', 'pi.reset'])
+const SUMMARY_LENGTH = 240
+const DEFAULT_ROLES: readonly ConversationGrepRole[] = ['user', 'assistant', 'tool']
+const cursorKey = randomBytes(32)
 
-interface GrepCursorPayload { conversationId: number; afterEntryId: number; minEntryId?: number }
-interface ExtractedSegment { role: ConversationGrepScope; toolName?: string; text: string }
-interface CompiledMatcher { findMatches(text: string): Array<{ start: number; end: number }> }
+type GrepEvent = Omit<ConversationGrepHit, 'conversationId' | 'entryId' | 'kind' | 'summary'> & { text: string }
+interface ScanPosition {
+  tail: number
+  maxEntryId: number
+  eventOffset?: number
+  rewind?: RewindInterval
+}
+interface GrepCursor { index: number; position?: ScanPosition }
 
-function assertSafeRegexPattern(pattern: string): void {
-  if (BACKREFERENCE_RE.test(pattern)) {
-    throw new HelmxError('validation_error', 'regex backreferences are not allowed in conversations.grep; use a simpler regex or literal matching', 400, { pattern })
-  }
-  const groupHasQ: boolean[] = []
-  let inClass = false
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!
-    if (ch === '\\') { i += 1; continue }
-    if (inClass) { if (ch === ']') inClass = false; continue }
-    if (ch === '[') { inClass = true; continue }
-    if (ch === '(') { groupHasQ.push(false); continue }
-    if (ch === ')') {
-      const inner = groupHasQ.pop() ?? false
-      const next = pattern[i + 1]
-      const outer = next === '+' || next === '*' || next === '{'
-      if (inner && outer) {
-        throw new HelmxError('validation_error', 'nested quantifiers in regex pattern are rejected to prevent backtracking; simplify the pattern or set regex: false', 400, { pattern })
-      }
-      if ((inner || outer) && groupHasQ.length > 0) groupHasQ[groupHasQ.length - 1] = true
-    } else if ((ch === '+' || ch === '*' || ch === '{') && groupHasQ.length > 0) {
-      groupHasQ[groupHasQ.length - 1] = true
-    }
-  }
+function cursorSignature(query: string, payload: string): Buffer {
+  return createHmac('sha256', cursorKey).update(query).update('\0').update(payload).digest()
 }
 
-export function compileGrepMatcher(pattern: string, options: { regex: boolean; ignoreCase: boolean }): CompiledMatcher {
-  if (options.regex) {
-    assertSafeRegexPattern(pattern)
-    let re: RegExp
-    try { re = new RegExp(pattern, options.ignoreCase ? 'giu' : 'gu') } catch (err) {
-      throw new HelmxError('validation_error', `invalid regular expression pattern: ${err instanceof Error ? err.message : String(err)}`, 400, { pattern })
+function decodeCursor(query: string, cursor: string): GrepCursor {
+  const parts = /^([\w-]+)\.([\w-]{43})$/.exec(cursor)
+  if (parts) {
+    const payload = parts[1]!, signature = parts[2]!
+    if (timingSafeEqual(cursorSignature(query, payload), Buffer.from(signature, 'base64url'))) {
+      return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as GrepCursor
     }
-    return {
-      findMatches(text) {
-        const matches: Array<{ start: number; end: number }> = []
-        re.lastIndex = 0
-        for (let m = re.exec(text); m !== null; m = re.exec(text)) {
-          matches.push({ start: m.index, end: Math.max(m.index + m[0].length, m.index + 1) })
-          if (matches.length >= MAX_MATCHES_PER_ENTRY) break
-          if (m[0].length === 0 && ++re.lastIndex > text.length) break
+  }
+  throw new HelmxError('validation_error', 'Invalid grep cursor for this query. Start again without a cursor.', 400)
+}
+
+const stringField = (value: unknown): string | undefined => typeof value === 'string' && value !== '' ? value : undefined
+
+function toolErrorCode(record: EntryRecordLike, message: Record<string, unknown>): string | undefined {
+  const diagnostics = isPlainObject(record.data) ? record.data['diagnostics'] : undefined
+  if (Array.isArray(diagnostics)) {
+    for (const diagnostic of diagnostics) {
+      if (!isPlainObject(diagnostic) || diagnostic['severity'] !== 'error') continue
+      const code = stringField(diagnostic['code'])
+      if (code !== undefined) return code
+    }
+  }
+  const details = message['details']
+  if (!isPlainObject(details)) return undefined
+  const error = details['error']
+  return stringField(details['errorCode']) ?? (isPlainObject(error) ? stringField(error['code']) : undefined)
+}
+
+function* grepEvents(record: EntryRecordLike): Generator<GrepEvent> {
+  if (record.kind === 'helmx.input' || record.kind === 'pi.user' || record.kind === 'pi.compaction') {
+    const input = isPlainObject(record.data) && record.kind !== 'pi.compaction' ? stringField(record.data['text']) : undefined
+    const text = input ?? entryModelText(record)
+    if (text) yield { role: record.kind === 'pi.compaction' ? 'assistant' : 'user', text }
+    return
+  }
+  for (const message of record.model ?? []) {
+    if (!isPlainObject(message)) continue
+    switch (message['role']) {
+      case 'user': {
+        const text = textContentOf(message['content'])
+        if (text) yield { role: 'user', text }
+        break
+      }
+      case 'toolResult': {
+        const toolName = stringField(message['toolName'])
+        const toolCallId = stringField(message['toolCallId'])
+        const isError = typeof message['isError'] === 'boolean' ? message['isError'] : undefined
+        const errorCode = isError === true ? toolErrorCode(record, message) : undefined
+        const duration = message['durationMs']
+        yield {
+          role: 'tool', phase: 'result', text: textContentOf(message['content']),
+          ...(toolName !== undefined ? { toolName } : {}),
+          ...(toolCallId !== undefined ? { toolCallId } : {}),
+          ...(isError !== undefined ? { isError } : {}),
+          ...(errorCode !== undefined ? { errorCode } : {}),
+          ...(typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? { durationMs: duration } : {}),
         }
-        return matches
-      },
-    }
-  }
-  const needle = options.ignoreCase ? pattern.toLowerCase() : pattern
-  return {
-    findMatches(text) {
-      const hay = options.ignoreCase ? text.toLowerCase() : text
-      const matches: Array<{ start: number; end: number }> = []
-      for (let from = 0; from <= hay.length - needle.length; ) {
-        const idx = hay.indexOf(needle, from)
-        if (idx === -1) break
-        matches.push({ start: idx, end: idx + needle.length })
-        if (matches.length >= MAX_MATCHES_PER_ENTRY) break
-        from = idx + Math.max(1, needle.length)
+        break
       }
-      return matches
-    },
-  }
-}
-
-export function parseGrepScopes(raw: string | undefined): Set<ConversationGrepScope> {
-  if (raw === undefined) return new Set(CONVERSATION_GREP_SCOPES)
-  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean)
-  if (parts.length === 0) throw new HelmxError('validation_error', `scope must include at least one of: ${CONVERSATION_GREP_SCOPES.join(', ')}`, 400, { scope: raw })
-  const scopes = new Set<ConversationGrepScope>()
-  for (const part of parts) {
-    if (!VALID_SCOPES.has(part)) throw new HelmxError('validation_error', `invalid grep scope '${part}'; valid values: ${CONVERSATION_GREP_SCOPES.join(', ')}`, 400, { scope: raw, invalid: part })
-    scopes.add(part as ConversationGrepScope)
-  }
-  return scopes
-}
-
-function decodeGrepCursor(conversationId: number, raw: string): GrepCursorPayload {
-  if (!raw || raw.length > MAX_CURSOR_CHARS) throw new HelmxError('validation_error', 'grep cursor is empty or exceeds maximum length', 400)
-  let parsed: unknown
-  try { parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) } catch {
-    throw new HelmxError('validation_error', 'grep cursor is not valid base64url JSON', 400)
-  }
-  if (!isPlainObject(parsed)) throw new HelmxError('validation_error', 'grep cursor has invalid structure', 400)
-  const cid = Number(parsed['conversationId']), afterEntryId = Number(parsed['afterEntryId'])
-  const minEntryId = parsed['minEntryId'] === undefined ? undefined : Number(parsed['minEntryId'])
-  if (cid !== conversationId || !Number.isSafeInteger(afterEntryId) || afterEntryId < 0 || (minEntryId !== undefined && (!Number.isSafeInteger(minEntryId) || minEntryId < 0))) {
-    throw new HelmxError('validation_error', `grep cursor does not belong to conversation ${conversationId} or has invalid structure`, 400)
-  }
-  return { conversationId: cid, afterEntryId, ...(minEntryId !== undefined ? { minEntryId } : {}) }
-}
-
-const stringifyUnknown = (v: unknown): string => {
-  if (typeof v === 'string') return v
-  if (v === undefined || v === null) return ''
-  try { return JSON.stringify(v) } catch { return '' }
-}
-
-export function extractGrepSegments(record: EntryRecordLike): ExtractedSegment[] {
-  if (HIDDEN_KINDS.has(record.kind)) return []
-  if (record.kind === 'helmx.input' || record.kind === 'pi.user') {
-    const t = isPlainObject(record.data) && typeof record.data['text'] === 'string' && record.data['text'] ? record.data['text'] : entryModelText(record)
-    return t ? [{ role: 'user', text: t }] : []
-  }
-  if (record.kind === 'pi.compaction') {
-    const t = entryModelText(record)
-    return t ? [{ role: 'assistant', text: t }] : []
-  }
-  const out: ExtractedSegment[] = []
-  for (const msg of Array.isArray(record.model) ? record.model : []) {
-    if (!isPlainObject(msg)) continue
-    const role = msg['role']
-    if (role === 'user') {
-      const t = textContentOf(msg['content'])
-      if (t) out.push({ role: 'user', text: t })
-    } else if (role === 'toolResult') {
-      const toolName = typeof msg['toolName'] === 'string' && msg['toolName'] ? msg['toolName'] : undefined
-      const t = textContentOf(msg['content']) || stringifyUnknown(msg['content'])
-      if (t) out.push({ role: 'tool', ...(toolName !== undefined ? { toolName } : {}), text: t })
-    } else if (role === 'assistant') {
-      const content = msg['content']
-      if (typeof content === 'string' && content) { out.push({ role: 'assistant', text: content }); continue }
-      if (!Array.isArray(content)) continue
-      for (const b of content) {
-        if (!isPlainObject(b)) continue
-        if (b['type'] === 'text' && typeof b['text'] === 'string' && b['text']) out.push({ role: 'assistant', text: b['text'] })
-        else if (b['type'] === 'thinking' && typeof b['thinking'] === 'string' && b['thinking']) out.push({ role: 'thinking', text: b['thinking'] })
-        else if (b['type'] === 'toolCall') {
-          const toolName = typeof b['name'] === 'string' && b['name'] ? b['name'] : undefined
-          const args = stringifyUnknown(b['arguments'])
-          const combined = toolName ? (args ? `${toolName} ${args}` : toolName) : args
-          if (combined) out.push({ role: 'tool', ...(toolName !== undefined ? { toolName } : {}), text: combined })
+      case 'assistant': {
+        const content = message['content']
+        if (typeof content === 'string' && content) yield { role: 'assistant', text: content }
+        if (!Array.isArray(content)) break
+        for (const block of content) {
+          if (!isPlainObject(block)) continue
+          if (block['type'] === 'text' && typeof block['text'] === 'string' && block['text']) yield { role: 'assistant', text: block['text'] }
+          if (block['type'] === 'thinking' && typeof block['thinking'] === 'string' && block['thinking']) yield { role: 'thinking', text: block['thinking'] }
+          if (block['type'] !== 'toolCall') continue
+          const toolName = stringField(block['name'])
+          const toolCallId = stringField(block['id'])
+          yield {
+            role: 'tool', phase: 'call', text: JSON.stringify(block['arguments']) ?? '',
+            ...(toolName !== undefined ? { toolName } : {}),
+            ...(toolCallId !== undefined ? { toolCallId } : {}),
+          }
         }
+        break
       }
     }
   }
-  return out
 }
 
-function buildSnippet(text: string, start: number, end: number): string {
-  const s = Math.max(0, start - SNIPPET_CONTEXT_BEFORE), e = Math.min(text.length, end + SNIPPET_CONTEXT_AFTER)
-  return `${s > 0 ? '…' : ''}${text.slice(s, e).replace(/\s+/g, ' ').trim()}${e < text.length ? '…' : ''}`
+function summarize(text: string, matchAt: number, patternLength: number): string {
+  const start = Math.max(0, matchAt - 60)
+  const end = Math.min(text.length, start + Math.max(SUMMARY_LENGTH, 60 + patternLength))
+  return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${end < text.length ? '…' : ''}`
 }
 
-async function findLatestResetEntryId(conversation: Conversation, rewindCuts: readonly RewindInterval[]): Promise<number> {
-  for (let cursor: unknown = undefined; ; ) {
-    const page = await scanSdkEntries(conversation, 'descending', SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT)
-    for (const r of page.items) {
-      const id = Number(r.id)
-      if (Number.isSafeInteger(id) && id > 0 && r.kind === 'pi.reset' && !coveredByRewind(id, rewindCuts)) return id
-    }
-    if (!page.next) return 0
-    cursor = page.next
-  }
-}
-
-export async function grepConversationEntries(params: {
-  conversationId: number; conversation: Conversation; rewindCuts: readonly RewindInterval[]
-  options: ConversationGrepOptions; redact: (text: string) => string
-}): Promise<ConversationGrepResponse> {
-  const { conversationId, conversation, rewindCuts, options, redact } = params
-  if (typeof options.pattern !== 'string' || !options.pattern || options.pattern.length > MAX_PATTERN_CHARS) {
-    throw new HelmxError('validation_error', `pattern must be a string between 1 and ${MAX_PATTERN_CHARS} characters`, 400)
-  }
+export async function grepConversationEntries(
+  options: ConversationGrepOptions,
+  load: (id: number, context: Context) => Promise<Pick<Conversation, 'entries'>>,
+  redact: (text: string) => string,
+  signal?: AbortSignal,
+): Promise<ConversationGrepResponse> {
+  validateOrThrow(REQUEST_SCHEMAS.conversationGrep, options, 'Invalid conversations.grep input')
+  signal?.throwIfAborted()
+  const { conversationIds, toolName, toolCallId, toolPhase, isError, afterResetOnly, cursor } = options
+  const roles = [...(options.roles ?? DEFAULT_ROLES)].sort()
+  const needle = options.pattern?.toLowerCase()
   const limit = options.limit ?? DEFAULT_GREP_LIMIT
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_GREP_LIMIT) {
-    throw new HelmxError('validation_error', `limit must be an integer between 1 and ${MAX_GREP_LIMIT}`, 400, { limit })
+  const query = JSON.stringify([conversationIds, options.pattern, roles, toolName, toolCallId, toolPhase, isError, afterResetOnly === true])
+  const resume = cursor === undefined ? { index: 0 } : decodeCursor(query, cursor)
+  const context = signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT)
+  const conversations = await awaitWithContext(Promise.all(conversationIds.map((id) => load(id, context))), context)
+  const tails = new Map<number, number>()
+  const readTail = async (index: number, expected?: number): Promise<number> => {
+    signal?.throwIfAborted()
+    const conversation = conversations[index]!
+    const page = await awaitWithContext(scanSdkEntries(conversation, 'descending', 1, undefined, context), context)
+    const tail = Number(page.items[0]?.id ?? 0)
+    if (expected === undefined || tail === expected) return tail
+    if (tail > expected) {
+      // A bounded check of newer entries keeps the cursor stable across appends without crossing a new rewind/reset.
+      const appended = await awaitWithContext(conversation.entries({
+        order: 'ascending', minEntryId: asEntryId(expected + 1), maxEntryId: asEntryId(tail),
+      }, SCAN_PAGE_SIZE, undefined, context), context)
+      if (appended.next === undefined && !appended.items.some(({ kind }) => kind === 'helmx.rewind' || (afterResetOnly && kind === 'pi.reset'))) return tail
+    }
+    throw new HelmxError('grep_history_changed', 'Conversation history changed during grep. Start again without a cursor.', 409, { conversationId: conversationIds[index] })
   }
-  const allowedScopes = parseGrepScopes(options.scope)
-  const matcher = compileGrepMatcher(options.pattern, { regex: options.regex === true, ignoreCase: options.ignoreCase !== false })
-  const decodedCursor = options.cursor !== undefined ? decodeGrepCursor(conversationId, options.cursor) : undefined
-  const minEntryId = decodedCursor?.minEntryId ?? (options.afterResetOnly === true ? await findLatestResetEntryId(conversation, rewindCuts) : 0)
-  const afterEntryId = Math.max(decodedCursor?.afterEntryId ?? 0, minEntryId)
-
   const hits: ConversationGrepHit[] = []
-  let scannedEntries = 0, lastProcessedEntryId = afterEntryId, hitBudgetReached = false, scanCapReached = false, sdkHasMore = false
-  let sdkCursor: unknown = undefined
-  outer: for (;;) {
-    const page = await scanSdkEntries(conversation, 'ascending', SCAN_PAGE_SIZE, sdkCursor, BACKGROUND_CONTEXT)
-    for (const record of page.items) {
-      const entryId = Number(record.id)
-      if (!Number.isSafeInteger(entryId) || entryId <= 0 || entryId <= afterEntryId) continue
-      if (HIDDEN_KINDS.has(record.kind) || coveredByRewind(entryId, rewindCuts)) { lastProcessedEntryId = entryId; continue }
-      if (scannedEntries >= MAX_GREP_SCAN_ENTRIES) { scanCapReached = true; sdkHasMore = true; break outer }
-      scannedEntries += 1
-
-      let totalMatches = 0, matchedRole: ConversationGrepScope | undefined, matchedToolName: string | undefined
-      const snippets: string[] = []
-      for (const seg of extractGrepSegments(record)) {
-        if (!allowedScopes.has(seg.role)) continue
-        const safeText = redact(seg.text)
-        const matches = matcher.findMatches(safeText)
-        if (matches.length === 0) continue
-        if (matchedRole === undefined) { matchedRole = seg.role; matchedToolName = seg.toolName }
-        else matchedToolName ??= seg.toolName
-        totalMatches += matches.length
-        for (const m of matches) {
-          if (snippets.length >= MAX_SNIPPETS_PER_HIT) break
-          snippets.push(buildSnippet(safeText, m.start, m.end))
+  let scannedEntries = 0
+  const finish = async (next?: GrepCursor): Promise<ConversationGrepResponse> => {
+    await Promise.all([...tails].map(async ([index, tail]) => tails.set(index, await readTail(index, tail))))
+    signal?.throwIfAborted()
+    if (next === undefined) return { hits, hasMore: false, scannedEntries }
+    if (next.position !== undefined) next.position.tail = tails.get(next.index)!
+    const payload = Buffer.from(JSON.stringify(next), 'utf8').toString('base64url')
+    return { hits, hasMore: true, scannedEntries, nextCursor: `${payload}.${cursorSignature(query, payload).toString('base64url')}` }
+  }
+  for (let index = resume.index; index < conversations.length; index += 1) {
+    if (scannedEntries === MAX_GREP_SCAN_ENTRIES) return finish({ index })
+    const position = index === resume.index ? resume.position : undefined
+    const tail = await readTail(index, position?.tail)
+    tails.set(index, tail)
+    if (tail === 0) continue
+    let rewind = position?.rewind
+    let sdkCursor: Cursor | undefined
+    const maxEntryId = asEntryId(position?.maxEntryId ?? tail)
+    scan: for (;;) {
+      signal?.throwIfAborted()
+      const page = await awaitWithContext(conversations[index]!.entries(
+        { order: 'descending', maxEntryId }, Math.min(SCAN_PAGE_SIZE, MAX_GREP_SCAN_ENTRIES - scannedEntries), sdkCursor, context,
+      ), context)
+      signal?.throwIfAborted()
+      for (const record of page.items) {
+        scannedEntries += 1
+        const entryId = Number(record.id)
+        const marker = rewindIntervalOf(record)
+        if (marker !== undefined) {
+          // A rewind covers through the predecessor of its marker. Nested cuts merge as we scan backwards.
+          rewind = rewind && coveredByRewind(entryId, [rewind])
+            ? { ...rewind, from: Math.min(rewind.from, marker.from) }
+            : marker
+        }
+        if (record.kind === 'helmx.rewind' || record.kind === 'pi.system' || (rewind && coveredByRewind(entryId, [rewind]))) continue
+        if (rewind && entryId < rewind.from) rewind = undefined
+        if (record.kind === 'pi.reset') {
+          if (afterResetOnly) break scan
+          continue
+        }
+        let offset = 0
+        for (const { text, ...event } of grepEvents(record)) {
+          const eventOffset = offset++
+          if (entryId === position?.maxEntryId && eventOffset < (position.eventOffset ?? 0)) continue
+          if (!roles.includes(event.role) || (toolPhase !== undefined && toolPhase !== event.phase) || (isError !== undefined && isError !== event.isError)) continue
+          const safeName = event.toolName === undefined ? undefined : redact(event.toolName)
+          const safeCallId = event.toolCallId === undefined ? undefined : redact(event.toolCallId)
+          if ((toolName !== undefined && toolName !== safeName) || (toolCallId !== undefined && toolCallId !== safeCallId)) continue
+          const safeText = redact([event.toolName, text].filter(Boolean).join(' '))
+          const matchAt = needle === undefined ? 0 : safeText.toLowerCase().indexOf(needle)
+          if (matchAt < 0) continue
+          if (hits.length === limit) return finish({ index, position: { tail, maxEntryId: entryId, eventOffset, rewind } })
+          const hit: ConversationGrepHit = { conversationId: conversationIds[index]!, entryId, kind: redact(record.kind), role: event.role, summary: summarize(safeText, matchAt, needle?.length ?? 0) }
+          if (safeName !== undefined) hit.toolName = safeName
+          if (safeCallId !== undefined) hit.toolCallId = safeCallId
+          if (event.phase !== undefined) hit.phase = event.phase
+          if (event.isError !== undefined) hit.isError = event.isError
+          if (event.errorCode !== undefined) hit.errorCode = redact(event.errorCode)
+          if (event.durationMs !== undefined) hit.durationMs = event.durationMs
+          hits.push(hit)
         }
       }
-      if (totalMatches > 0 && matchedRole !== undefined) {
-        if (hits.length >= limit) { hitBudgetReached = true; sdkHasMore = true; break outer }
-        hits.push({ entryId, kind: record.kind, role: matchedRole, ...(matchedToolName !== undefined ? { toolName: matchedToolName } : {}), matchCount: totalMatches, snippets })
+      if (page.next === undefined) break
+      if (scannedEntries === MAX_GREP_SCAN_ENTRIES) {
+        return finish({ index, position: { tail, maxEntryId: Number(page.items.at(-1)!.id) - 1, rewind } })
       }
-      lastProcessedEntryId = entryId
+      sdkCursor = page.next
+      await yieldToEventLoop()
     }
-    if (!page.next) { sdkHasMore = false; break }
-    sdkCursor = page.next
   }
-
-  const hasMore = hitBudgetReached || scanCapReached || sdkHasMore
-  return {
-    conversationId, hits, hasMore, scannedEntries,
-    ...(hasMore ? { nextCursor: Buffer.from(JSON.stringify({ conversationId, afterEntryId: lastProcessedEntryId, ...(minEntryId > 0 ? { minEntryId } : {}) }), 'utf8').toString('base64url') } : {}),
-  }
+  return finish()
 }

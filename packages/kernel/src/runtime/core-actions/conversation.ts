@@ -1,7 +1,7 @@
 /**
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
-import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type MaybePromise } from '@helmx/protocol'
+import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationGrepOptions, type ConversationInputAdmission, type MaybePromise } from '@helmx/protocol'
 import {
   parseConversationCompactBody,
   parseConversationForkBody,
@@ -124,10 +124,7 @@ export function createConversationCommands(
 
     'conversations.entry': (input) => conversations.getConversationEntry(input.conversationId as number, input.entryId as number),
 
-    'conversations.grep': (input) => {
-      const { conversationId, ...opts } = input
-      return conversations.grepConversation(conversationId as number, pickDefined(opts) as { pattern: string })
-    },
+    'conversations.grep': (input, caller) => conversations.grepConversation(input as unknown as ConversationGrepOptions, caller.signal),
 
     'conversations.create': (input) => conversations.createConversation(parseConversationInit(input)),
 

@@ -77,37 +77,20 @@ export class FtsRepo {
     const parsed = parseSearchTerms(query)
     const sqlQuery = buildFtsSearchSql(parsed, validated)
     if (!sqlQuery) return { hits: [], hasMore: false }
-    const rows = await this.queue.db.all<{ conversation_id: number; entry_id: unknown; title: string; body: string }>(sqlQuery.sql, ...sqlQuery.params)
-    const seen = new Set<string>(), bodyMatchedConvs = new Set<number>(), titleOnlyConvs = new Set<number>()
-    const candidates: Array<{ hit: SearchHit; isBodyMatch: boolean }> = []
+    const rows = await this.queue.db.all<{ conversation_id: number; entry_id: unknown; title: string; body: string; body_hits: number }>(sqlQuery.sql, ...sqlQuery.params)
+    const hits: SearchHit[] = []
     for (const r of rows) {
       if (this.deps.isDeleted(r.conversation_id)) continue
       if (typeof r.entry_id !== 'number' || !Number.isSafeInteger(r.entry_id) || r.entry_id <= 0) {
         throw new HelmxError('fts_corrupt', `Corrupt FTS row: expected positive integer entry_id, got ${typeof r.entry_id} (${String(r.entry_id)})`, 500, { conversationId: r.conversation_id, entryId: r.entry_id })
       }
-      const key = rowKey(r.conversation_id, r.entry_id)
-      if (seen.has(key)) continue
-      seen.add(key)
       const liveMeta = this.deps.getLiveSearchMeta?.(r.conversation_id)
       const title = this.deps.redact(liveMeta?.title ?? this.deps.getLiveTitle(r.conversation_id) ?? r.title)
       const metaFields = liveMeta ? { profileId: liveMeta.profileId, ownedBy: liveMeta.ownedBy, updatedAt: liveMeta.updatedAt } : {}
       const { snippet, highlights } = buildSearchSnippet(this.deps.redact(r.body), parsed.terms)
-      if (highlights.length > 0) {
-        bodyMatchedConvs.add(r.conversation_id)
-        candidates.push({ isBodyMatch: true, hit: { conversationId: r.conversation_id, entryId: r.entry_id, ...(title ? { title } : {}), ...metaFields, snippet, highlights } })
-      } else if (!titleOnlyConvs.has(r.conversation_id) && !bodyMatchedConvs.has(r.conversation_id)) {
-        titleOnlyConvs.add(r.conversation_id)
-        candidates.push({ isBodyMatch: false, hit: { conversationId: r.conversation_id, ...(title ? { title } : {}), ...metaFields, snippet, highlights } })
-      }
+      hits.push({ conversationId: r.conversation_id, ...(r.body_hits > 0 ? { entryId: r.entry_id } : {}), ...(title ? { title } : {}), ...metaFields, snippet, highlights })
     }
-    const targetCount = sqlQuery.offset + sqlQuery.limit + 1
-    const out: SearchHit[] = []
-    for (const c of candidates) {
-      if (!c.isBodyMatch && bodyMatchedConvs.has(c.hit.conversationId)) continue
-      out.push(c.hit)
-      if (out.length >= targetCount) break
-    }
-    return { hits: out.slice(sqlQuery.offset, sqlQuery.offset + sqlQuery.limit), hasMore: out.length > sqlQuery.offset + sqlQuery.limit }
+    return { hits: hits.slice(0, sqlQuery.limit), hasMore: hits.length > sqlQuery.limit }
   }
 
   removeEntries(conversationId: number, entryIds: ReadonlyArray<number>): void {

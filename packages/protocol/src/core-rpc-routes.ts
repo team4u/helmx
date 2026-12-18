@@ -138,10 +138,7 @@ export const CORE_HTTP_ROUTES = {
   }),
   'conversations.get': get('/api/conversations/:id', { pathParams: CONV_P, queryParams: ['limit', 'turns', 'cursor', 'view'] as const }),
   'conversations.entry': get('/api/conversations/:id/entries/:entryId', { pathParams: { id: 'conversationId', entryId: 'entryId' } as const }),
-  'conversations.grep': get('/api/conversations/:id/grep', {
-    pathParams: CONV_P,
-    queryParams: ['pattern', 'regex', 'ignoreCase', 'scope', 'afterResetOnly', 'limit', 'cursor'] as const,
-  }),
+  'conversations.grep': post('/api/conversations/grep', { bodyMode: 'required' }),
   'conversations.create': post('/api/conversations', { bodyMode: 'required' }),
   'conversations.update': patch('/api/conversations/:id', { pathParams: CONV_P, bodyMode: 'required' }),
   'conversations.runtime_model': put('/api/conversations/:id/runtime-model', { pathParams: CONV_P, bodyMode: 'required' }),
@@ -282,7 +279,7 @@ export interface CoreRpcContract {
   'conversations.list': Rpc<ConversationListFilter & { all?: boolean }, ConversationSummary[]>
   'conversations.get': Rpc<ConvIdInput & { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' }, ConversationDetail>
   'conversations.entry': Rpc<ConvIdInput & { entryId: number }, ConversationEntry>
-  'conversations.grep': Rpc<ConvIdInput & ConversationGrepOptions, ConversationGrepResponse>
+  'conversations.grep': Rpc<ConversationGrepOptions, ConversationGrepResponse>
   'conversations.create': Rpc<ConversationInit, ConversationSummary>
   'conversations.update': Rpc<ConvIdInput & ConversationPatch & OptionalCasSeq, ConversationSummary>
   'conversations.runtime_model': Rpc<ConvIdInput & ConversationRuntimeModelRequest & OptionalCasSeq, ConversationSummary>

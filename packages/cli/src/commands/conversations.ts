@@ -57,7 +57,7 @@ const CRUD_OPS = CONVERSATION_OPS.filter((op) => !TURN_OP_KEYS.has(op.key))
 
 const failCli = (message: string, code: string): never => { throw new CliError(message, code) }
 
-const GREP_FLAG_ORDER = ['current', 'regex', 'ignore-case', 'scope', 'after-reset-only', 'limit', 'cursor'] as const
+const GREP_FLAG_ORDER = ['current', 'pattern', 'roles', 'tool-name', 'tool-phase', 'tool-call-id', 'is-error', 'after-reset-only', 'limit', 'cursor'] as const
 
 function printConversationRecord(ctx: CommandContext, value: unknown): void {
   if (ctx.json || !value || typeof value !== 'object' || Array.isArray(value)) return printResult(ctx, value)
@@ -143,7 +143,6 @@ function readNullableModelFlags(ctx: CommandContext): Record<string, string | nu
 const CONVERSATIONS_CONFIG = {
   description: {
     'conversations.entry': 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
-    'conversations.grep': 'Grep within a single conversation across user/assistant/tool/thinking entries (GET /api/conversations/:id/grep)',
   },
   currentTarget: new Set<ConversationDomainOp['key']>([
     'conversations.get', 'conversations.update', 'conversations.runtime_model', 'conversations.withdraw',
@@ -152,7 +151,7 @@ const CONVERSATIONS_CONFIG = {
   ]),
   extraFlags: {
     'conversations.entry': [CURRENT_CONVERSATION_FLAG],
-    'conversations.grep': [CURRENT_CONVERSATION_FLAG, { name: 'limit', type: 'string', help: 'maximum matching entries per page (1-100, default 20)' }],
+    'conversations.grep': [CURRENT_CONVERSATION_FLAG],
     'conversations.create': [{ name: 'tags', type: 'string', help: 'JSON array or comma-separated' }],
     'conversations.update': [...nullableModelFlags, { name: 'tags', type: 'string', help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)' }],
     'conversations.runtime_model': [nullableModelFlags[0]],
@@ -179,9 +178,7 @@ const CONVERSATIONS_CONFIG = {
       input['entryId'] = parsePositiveInt(arg, 'entryId')
     },
     'conversations.grep': (input: Record<string, unknown>, ctx: CommandContext) => {
-      const { conversationId, arg } = parseOptionalConvAndRequiredArg(ctx, 'pattern')
-      input['conversationId'] = conversationId
-      input['pattern'] = arg
+      input['conversationIds'] = resolveConversationTargets(ctx.flags, ctx.positionals, ctx.env)
     },
     'conversations.send': (input: Record<string, unknown>, ctx: CommandContext) => {
       const useCurrent = ctx.flags.get('current') === true
@@ -200,14 +197,10 @@ const CONVERSATIONS_CONFIG = {
       if (ctx.positionals[textIndex] !== undefined) input['text'] = ctx.positionals[textIndex]
     },
   },
-  skipSchemaValidation: new Set<ConversationDomainOp['key']>(['conversations.grep', 'conversations.send']),
+  skipSchemaValidation: new Set<ConversationDomainOp['key']>(['conversations.send']),
   validateInput: {
     'conversations.list': (input: Record<string, unknown>) => validateConversationListFilterInput(input, failCli),
     'conversations.get': (input: Record<string, unknown>) => ({ ...input, ...validateConversationPaginationInput(input, failCli) }),
-    'conversations.grep': (input: Record<string, unknown>, ctx: CommandContext) => {
-      const rawLimit = flagValue<string>(ctx.flags, 'limit')
-      return rawLimit === undefined ? input : { ...input, limit: parsePositiveInt(rawLimit, 'limit') }
-    },
     'conversations.create': (input: Record<string, unknown>, ctx: CommandContext) =>
       ctx.flags.has('tags') ? { ...input, tags: coerceTags(ctx.flags.get('tags')) } : input,
     'conversations.update': (input: Record<string, unknown>, ctx: CommandContext) => {
@@ -307,12 +300,15 @@ const CONVERSATIONS_CONFIG = {
     'conversations.continue': printTurnWaitOrSubmissionResult,
     'conversations.grep': (ctx: CommandContext, result: unknown) => {
       const res = result as ConversationGrepResponse
-      if (res.hits.length === 0) return ctx.io.out(`(no matches in #${res.conversationId}; scanned ${res.scannedEntries} entries)\n`)
+      if (res.hits.length === 0) ctx.io.out(`(no matches on this page; scanned ${res.scannedEntries} entries)\n`)
       for (const hit of res.hits) {
-        ctx.io.out(`entry:${hit.entryId} [${hit.toolName ? `${hit.role}:${hit.toolName}` : hit.role}] (${hit.matchCount})\n`)
-        for (const snippet of hit.snippets) ctx.io.out(`  ${snippet}\n`)
+        const tool = [hit.toolName, hit.phase, hit.toolCallId].filter(Boolean).join(' ')
+        const error = hit.isError === true ? ` error${hit.errorCode ? ` (${hit.errorCode})` : ''}` : ''
+        const duration = hit.durationMs === undefined ? '' : ` ${hit.durationMs}ms`
+        ctx.io.out(`#${hit.conversationId} entry:${hit.entryId} [${hit.role}${tool ? ` ${tool}` : ''}]${error}${duration}\n`)
+        if (hit.summary) ctx.io.out(`  ${hit.summary}\n`)
       }
-      if (res.hasMore && res.nextCursor) ctx.io.out(`more: --cursor ${res.nextCursor}\n`)
+      if (res.nextCursor !== undefined) ctx.io.out(`more: --cursor ${res.nextCursor}\n`)
     },
   },
   customHandlers: {

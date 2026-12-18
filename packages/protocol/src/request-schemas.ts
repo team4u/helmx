@@ -12,7 +12,7 @@ import {
 } from './conversation.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
-import type { ConversationRuntimeModelRequest, ConversationSearchOptions, SkillSaveRequest } from './http.js'
+import { CONVERSATION_GREP_ROLES, CONVERSATION_GREP_TOOL_PHASES, type ConversationGrepOptions, type ConversationRuntimeModelRequest, type ConversationSearchOptions, type SkillSaveRequest } from './http.js'
 import { HELMX_LOCALES } from './locale.js'
 import type { PluginConfigFieldValue } from './plugin-dto.js'
 import { OMNIBOX_SURFACE_KINDS, type OmniboxSearchQuery, type OmniboxSuggestQuery } from './search.js'
@@ -148,12 +148,29 @@ export const REQUEST_SCHEMAS = Object.freeze({
   conversationWithdraw: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationPromote: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationBulkDelete: TB.strictObj({ ids: TB.arr(TB.safePosInt, { minItems: 1, maxItems: 1000 }) }),
+  conversationGrep: TB.strictObj({
+    conversationIds: TB.arr(TB.safePosInt, { minItems: 1, maxItems: 20, uniqueItems: true }),
+    pattern: TB.opt(Type.String({ minLength: 1, maxLength: 500, description: 'Case-insensitive literal text' })),
+    roles: TB.opt(TB.arr(TB.en(CONVERSATION_GREP_ROLES), {
+      minItems: 1, maxItems: CONVERSATION_GREP_ROLES.length, uniqueItems: true,
+      description: 'JSON array of user, assistant, tool, thinking (default: user, assistant, tool)',
+    })),
+    toolName: TB.opt(Type.String({ minLength: 1, maxLength: 256 })),
+    toolPhase: TB.opt(TB.en(CONVERSATION_GREP_TOOL_PHASES)),
+    toolCallId: TB.opt(Type.String({ minLength: 1, maxLength: 256 })),
+    isError: TB.optBool,
+    afterResetOnly: TB.optBool,
+    limit: TB.opt(Type.Integer({ minimum: 1, maximum: 100, description: 'Maximum hits per page (default: 20)' })),
+    cursor: TB.opt(Type.String({ minLength: 1, maxLength: 512 })),
+  }, {
+    anyOf: ['pattern', 'roles', 'toolName', 'toolPhase', 'toolCallId', 'isError'].map((field) => ({ type: 'object', required: [field] })),
+  }),
   conversationSearchQuery: TB.strictObj({
     q: TB.nonWhitespace,
     conversationId: TB.optPosInt,
-    limit: TB.opt(Type.Integer({ minimum: 1, maximum: 100 })),
+    limit: TB.opt(Type.Integer({ minimum: 1, maximum: 100, description: 'Maximum hits on this page (default: 20)' })),
     offset: TB.opt(Type.Integer({ minimum: 0, maximum: 10_000 })),
-    maxPerConversation: TB.opt(Type.Integer({ minimum: 1, maximum: 20 })),
+    maxPerConversation: TB.opt(Type.Integer({ minimum: 1, maximum: 20, description: 'Per-conversation cap (default: 2 across conversations, uncapped with --conversation)' })),
     profileId: TB.optNonWhitespace,
     ownedBy: TB.opt(OwnershipSchema),
     topLevelOnly: TB.optBool,
@@ -287,6 +304,7 @@ type _RequestLocks = [
   AssertExact<Static<R['conversationWithdraw']>, { submissionId: number }>,
   AssertExact<Static<R['conversationPromote']>, { submissionId: number }>,
   AssertExact<Static<R['conversationBulkDelete']>, { ids: number[] }>,
+  AssertExact<Static<R['conversationGrep']>, ConversationGrepOptions>,
   AssertExact<Static<R['conversationSearchQuery']>, { q: string } & ConversationSearchOptions>,
   AssertExact<Static<R['omniboxSearchQuery']>, OmniboxSearchQuery>,
   AssertExact<Static<R['omniboxSuggestQuery']>, OmniboxSuggestQuery>,
@@ -310,6 +328,6 @@ type _RequestLocks = [
 ]
 const _assertRequestLocks: _RequestLocks = [
   true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-  true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+  true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
 ]
 void _assertRequestLocks

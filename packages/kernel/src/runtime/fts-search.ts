@@ -26,7 +26,7 @@ export interface SearchOptions extends ConversationSearchOptions {
 }
 
 export interface ParsedSearchQuery { terms: string[]; trigramTerms: string[]; shortTerms: string[] }
-export interface FtsSqlQuery { sql: string; params: Array<string | number>; limit: number; offset: number }
+export interface FtsSqlQuery { sql: string; params: Array<string | number>; limit: number }
 
 const isIntInRange = (v: unknown, min: number, max?: number): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= min && (max === undefined || v <= max)
@@ -89,13 +89,11 @@ export function buildFtsSearchSql(parsed: ParsedSearchQuery, options?: SearchOpt
   if (parsed.terms.length === 0) return undefined
   const limit = v?.limit ?? DEFAULT_SEARCH_LIMIT
   const offset = v?.offset ?? 0
-  const maxPerConv = v?.maxPerConversation ?? (v?.conversationId !== undefined ? Math.min(limit, MAX_SEARCH_PER_CONVERSATION) : DEFAULT_MAX_PER_CONVERSATION)
-  const targetCount = offset + limit + 1
-  const fetchLimit = targetCount + Math.min(targetCount, 200)
-
+  const maxPerConv = v?.maxPerConversation ?? (v?.conversationId === undefined ? DEFAULT_MAX_PER_CONVERSATION : undefined)
   const needsJoin = v?.profileId !== undefined || v?.ownedBy !== undefined || v?.topLevelOnly === true || v?.tag !== undefined || v?.updatedAfter !== undefined || v?.updatedBefore !== undefined
   const joinClause = needsJoin ? 'JOIN helmx_conversations c ON c.id = helmx_conversation_fts.conversation_id' : ''
-  const convClauses: string[] = [], convParams: Array<string | number> = []
+  const convClauses = ['AND NOT EXISTS (SELECT 1 FROM helmx_tombstones d WHERE d.id = helmx_conversation_fts.conversation_id)']
+  const convParams: Array<string | number> = []
   const addFilter = (clause: string, param?: string | number) => { convClauses.push(clause); if (param !== undefined) convParams.push(param) }
   if (v?.conversationId !== undefined) addFilter('AND helmx_conversation_fts.conversation_id = ?', v.conversationId)
   if (v?.profileId !== undefined) addFilter('AND c.profile_id = ?', v.profileId)
@@ -105,66 +103,55 @@ export function buildFtsSearchSql(parsed: ParsedSearchQuery, options?: SearchOpt
   if (v?.updatedAfter !== undefined) addFilter('AND c.updated_at >= ?', v.updatedAfter)
   if (v?.updatedBefore !== undefined) addFilter('AND c.updated_at <= ?', v.updatedBefore)
 
-  if (parsed.trigramTerms.length > 0) {
-    const bodyMatchExpr = parsed.terms.map(() => 'instr(lower(helmx_conversation_fts.body), ?) > 0').join(' OR ')
-    const params: Array<string | number> = [...parsed.terms.map(asciiLower), parsed.trigramTerms.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ')]
-    const extraClauses: string[] = []
-    for (const term of parsed.shortTerms) {
-      const needle = asciiLower(term)
-      extraClauses.push('AND (instr(lower(helmx_conversation_fts.title), ?) > 0 OR instr(lower(helmx_conversation_fts.body), ?) > 0)')
-      params.push(needle, needle)
-    }
-    extraClauses.push(...convClauses)
-    params.push(...convParams, maxPerConv, fetchLimit)
-    return {
-      sql: `
-      WITH matched AS (
-        SELECT helmx_conversation_fts.rowid AS rid, helmx_conversation_fts.conversation_id AS conversation_id,
-          (CASE WHEN (${bodyMatchExpr}) THEN 1 ELSE 0 END) AS has_body_match,
-          bm25(helmx_conversation_fts, 0.0, 0.0, 2.0, 1.0) AS score
-        FROM helmx_conversation_fts ${joinClause}
-        WHERE helmx_conversation_fts MATCH ?
-        ${extraClauses.join('\n        ')}
-      ),
-      ranked AS (
-        SELECT rid, score, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY has_body_match DESC, score ASC, rid DESC) AS rn FROM matched
-      ),
-      top_hits AS (
-        SELECT rid, score FROM ranked WHERE rn <= ? ORDER BY score ASC, rid DESC LIMIT ?
-      )
-      SELECT f.conversation_id, f.entry_id, f.title, f.body
-      FROM top_hits t JOIN helmx_conversation_fts f ON f.rowid = t.rid
-      ORDER BY t.score ASC, t.rid DESC`,
-      params, limit, offset,
-    }
-  }
-
   const needles = parsed.shortTerms.map(asciiLower)
-  const titleScoreExpr = needles.map(() => '(CASE WHEN instr(lower(helmx_conversation_fts.title), ?) > 0 THEN 1 ELSE 0 END)').join(' + ')
-  const bodyScoreExpr = needles.map(() => '(CASE WHEN instr(lower(helmx_conversation_fts.body), ?) > 0 THEN 1 ELSE 0 END)').join(' + ')
-  const whereClauses = needles.map(() => '(instr(lower(helmx_conversation_fts.title), ?) > 0 OR instr(lower(helmx_conversation_fts.body), ?) > 0)').join(' AND ')
-  const params: Array<string | number> = [...needles, ...needles, ...needles.flatMap((n) => [n, n]), ...convParams, maxPerConv, fetchLimit]
+  const shortWhere = needles.map(() => '(instr(lower(helmx_conversation_fts.title), ?) > 0 OR instr(lower(helmx_conversation_fts.body), ?) > 0)')
+  const shortParams = needles.flatMap((needle) => [needle, needle])
+  const bodyIn = 'instr(lower(helmx_conversation_fts.body), ?) > 0'
+  const titleIn = 'instr(lower(helmx_conversation_fts.title), ?) > 0'
+  const bodyTerms = needles.map(() => bodyIn)
+  let select: string
+  let order: string
+  let matchWhere: string[]
+  let params: Array<string | number>
+  if (parsed.trigramTerms.length > 0) {
+    const quoted = parsed.trigramTerms.map((term) => `"${term.replace(/"/g, '""')}"`)
+    // Keep title-only classification in SQLite so duplicate title rows never consume the page budget.
+    const bodyMatch = ['helmx_conversation_fts.rowid IN (SELECT rowid FROM helmx_conversation_fts WHERE body MATCH ?)', ...bodyTerms].join(' OR ')
+    select = `CASE WHEN ${bodyMatch} THEN 1 ELSE 0 END AS body_hits,
+          bm25(helmx_conversation_fts, 0.0, 0.0, 2.0, 1.0) AS score`
+    order = 'score ASC, rid DESC'
+    matchWhere = ['helmx_conversation_fts MATCH ?', ...shortWhere]
+    params = [quoted.join(' OR '), ...needles, quoted.join(' '), ...shortParams]
+  } else {
+    const titleScore = needles.map(() => `(CASE WHEN ${titleIn} THEN 1 ELSE 0 END)`).join(' + ')
+    const bodyScore = bodyTerms.map((term) => `(CASE WHEN ${term} THEN 1 ELSE 0 END)`).join(' + ')
+    select = `(${titleScore}) AS title_hits, (${bodyScore}) AS body_hits`
+    order = 'title_hits DESC, body_hits DESC, rid DESC'
+    matchWhere = shortWhere
+    params = [...needles, ...needles, ...shortParams]
+  }
+  const bodyLimit = maxPerConv === undefined ? 'body_hits > 0' : '(body_hits > 0 AND rn <= ?)'
   return {
     sql: `
     WITH matched AS (
-      SELECT helmx_conversation_fts.rowid AS rid, helmx_conversation_fts.conversation_id AS conversation_id,
-        (${titleScoreExpr}) AS title_hits, (${bodyScoreExpr}) AS body_hits
+      SELECT helmx_conversation_fts.rowid AS rid, helmx_conversation_fts.conversation_id AS conversation_id, ${select}
       FROM helmx_conversation_fts ${joinClause}
-      WHERE ${whereClauses}
+      WHERE ${matchWhere.join(' AND ')}
       ${convClauses.join('\n      ')}
     ),
     ranked AS (
-      SELECT rid, title_hits, body_hits,
-        ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY (CASE WHEN body_hits > 0 THEN 1 ELSE 0 END) DESC, title_hits DESC, body_hits DESC, rid DESC) AS rn
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY (body_hits > 0) DESC, ${order}) AS rn
       FROM matched
     ),
     top_hits AS (
-      SELECT rid, title_hits, body_hits FROM ranked WHERE rn <= ? ORDER BY title_hits DESC, body_hits DESC, rid DESC LIMIT ?
+      SELECT * FROM ranked WHERE ${bodyLimit} OR rn = 1
+      ORDER BY ${order} LIMIT ? OFFSET ?
     )
-    SELECT f.conversation_id, f.entry_id, f.title, f.body
+    SELECT f.conversation_id, f.entry_id, f.title, f.body, t.body_hits
     FROM top_hits t JOIN helmx_conversation_fts f ON f.rowid = t.rid
-    ORDER BY t.title_hits DESC, t.body_hits DESC, t.rid DESC`,
-    params, limit, offset,
+    ORDER BY ${order}`,
+    params: [...params, ...convParams, ...(maxPerConv === undefined ? [] : [maxPerConv]), limit + 1, offset],
+    limit,
   }
 }
 

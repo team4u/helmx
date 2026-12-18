@@ -224,7 +224,7 @@ export class ConversationService {
     return this.detailOps.getConversationDetail(id, options)
   }
   getConversationEntry(id: number, entryId: number): Promise<ConversationEntry> { return this.detailOps.getConversationEntry(id, entryId) }
-  grepConversation(id: number, options: ConversationGrepOptions): Promise<ConversationGrepResponse> { return this.detailOps.grepConversation(id, options) }
+  grepConversation(options: ConversationGrepOptions, signal?: AbortSignal): Promise<ConversationGrepResponse> { return this.detailOps.grepConversation(options, signal) }
   async getConversationSubmission(id: number, requestId: string): Promise<ConversationSubmissionInfo | undefined> {
     this.ctx.assertOpen()
     return getConversationSubmission(this.ctx, id, requestId)
