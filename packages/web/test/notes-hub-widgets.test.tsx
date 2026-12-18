@@ -55,12 +55,13 @@ describe('notes-hub-widgets', () => {
   })
   beforeEach(() => resetHappyDom())
 
-  test('extractMarkdownHeadings ignores fenced code blocks and non-H2..H4 headings with deterministic slugs', () => {
-    const md = '# Top Level H1 Ignored\n## 架构 **设计**\n```markdown\n## Ignored Inside Backtick Fence\n### Also Ignored\n```\n~~~\n## Ignored Inside Tilde Fence\n~~~\n### `API` [Contract](spec.md)\n#### Deep Detail\n##### H5 Ignored\n## 架构 设计\n## 架构 设计'
+  test('extractMarkdownHeadings uses renderer slugs for all heading levels and skips fenced code blocks', () => {
+    const md = '# Document heading\n## 架构 **设计**\n```markdown\n## Ignored Inside Backtick Fence\n### Also Ignored\n```\n~~~\n## Ignored Inside Tilde Fence\n~~~\n### `API` [Contract](spec.md)\n#### Deep Detail\n##### Deep heading\n## 架构 设计\n## 架构 设计'
     assert.deepEqual(mods.extractMarkdownHeadings(md), [
+      { id: 'document-heading', level: 1, text: 'Document heading', line: 1 },
       { id: '架构-设计', level: 2, text: '架构 设计', line: 2 }, { id: 'api-contract', level: 3, text: 'API Contract', line: 10 },
-      { id: 'deep-detail', level: 4, text: 'Deep Detail', line: 11 }, { id: '架构-设计-2', level: 2, text: '架构 设计', line: 13 },
-      { id: '架构-设计-3', level: 2, text: '架构 设计', line: 14 },
+      { id: 'deep-detail', level: 4, text: 'Deep Detail', line: 11 }, { id: 'deep-heading', level: 5, text: 'Deep heading', line: 12 },
+      { id: '架构-设计-1', level: 2, text: '架构 设计', line: 13 }, { id: '架构-设计-2', level: 2, text: '架构 设计', line: 14 },
     ])
   })
 
@@ -83,7 +84,7 @@ describe('notes-hub-widgets', () => {
     scrollBox.appendChild(targetH3); document.body.appendChild(scrollBox)
     const selected: HeadingItem[] = []
     try {
-      await withMountedRoot(e(mods.NoteOutlinePopover, { headings, activeHeadingId: 'overview', locale: 'zh-CN', containerRef: { current: scrollBox }, portalContainer: document.body, onSelectHeading: (i: HeadingItem) => selected.push(i) }), async ({ host }) => {
+      await withMountedRoot(e(mods.NoteOutlinePopover, { headings, activeHeadingId: 'overview', locale: 'zh-CN', containerRef: { current: scrollBox }, portalContainer: document.body, onSelectHeading: (i: HeadingItem) => { selected.push(i) } }), async ({ host }) => {
         const trigger = host.querySelector<HTMLButtonElement>('[data-notes-outline-trigger="true"]')!
         assert.ok(trigger.textContent === '大纲' && trigger.getAttribute('aria-label') === '文档大纲' && !EMOJI_RE.test(host.textContent ?? ''))
         await actClick(trigger)
