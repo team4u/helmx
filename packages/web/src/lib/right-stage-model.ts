@@ -534,11 +534,20 @@ export function parsePluginWorkbenchTab(tab: string): { pluginId: string; panelI
 const isCompanion = (f: RightStageFrame): boolean => f.kind === 'workbench' || f.kind === 'file' || f.kind === 'artifact'
 const isConvBound = (f: RightStageFrame, id: number): boolean => 'conversationId' in f && f.conversationId === id
 
-export const isDuplicateOfPrimaryTarget = (frame: RightStageFrame, primary: ResolvedTarget): boolean =>
-  !isCompanion(frame) && isSameResolvedTarget(frame as ResolvedTarget, primary)
+export function isDuplicateOfPrimaryTarget(frame: RightStageFrame, primary: ResolvedTarget, screens?: RightStageScreenCatalog): boolean {
+  if (isCompanion(frame)) return false
+  if (frame.kind === 'screen' && primary.kind === 'screen') {
+    const key = screenRightStageDocKey(primary, screens)
+    if (key !== null) return screenRightStageDocKey(frame, screens) === key
+  }
+  return isSameResolvedTarget(frame as ResolvedTarget, primary)
+}
 
-export const excludePrimaryTargetFrame = (stage: RightStageState, primary: ResolvedTarget): RightStageState =>
-  pruneRightStageFrames(stage, (f) => isDuplicateOfPrimaryTarget(f, primary))
+type PrimaryFrameExclusionOptions = { screens?: RightStageScreenCatalog; protectedKeys?: readonly string[] }
+
+export const excludePrimaryTargetFrame = (stage: RightStageState, primary: ResolvedTarget, options?: PrimaryFrameExclusionOptions): RightStageState =>
+  pruneRightStageFrames(stage, (frame) => isDuplicateOfPrimaryTarget(frame, primary, options?.screens)
+    && !options?.protectedKeys?.includes(rightStageFrameKey(frame)))
 
 export const removeConversationFromRightStage = (stage: RightStageState, conversationId: number): RightStageState =>
   pruneRightStageFrames(stage, (f) => isConvBound(f, conversationId))
@@ -662,9 +671,10 @@ export function restoreRememberedRightStage(
   remembered: RememberedTabRightStage | undefined,
   primaryTarget: ResolvedTarget,
   inlineDesktop: boolean,
+  exclusion?: PrimaryFrameExclusionOptions,
 ): RememberedTabRightStage | null {
   if (!remembered || remembered.stage.tabs.length === 0) return null
-  const stage = excludePrimaryTargetFrame(remembered.stage, primaryTarget)
+  const stage = excludePrimaryTargetFrame(remembered.stage, primaryTarget, exclusion)
   if (stage.tabs.length === 0) return null
   const collapsed = inlineDesktop ? remembered.collapsed : true
   return { stage, collapsed, maximized: inlineDesktop && !collapsed && remembered.maximized }

@@ -394,20 +394,24 @@ export function createStoreNavActions(
         return
       }
 
-      if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget)) {
+      const screens = store.getGroupedUi().screens
+      if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget, screens)) {
+        if (resolved.kind === 'screen' && !isSameResolvedTarget(resolved, nav.primaryTarget)) {
+          tabs.openPrimary(resolved, { ...(opts.focus === false ? { focus: false } : {}) })
+        }
         if (resolvedReplace) {
-          const withoutFrom = closeRightStageTab(nav.rightStage, rightStageFrameKey(resolvedReplace))
+          const replaceKey = rightStageFrameKey(annotateRightStageFrame(resolvedReplace, screens))
+          const withoutFrom = getRightStageDirtyKeys().includes(replaceKey) ? nav.rightStage : closeRightStageTab(nav.rightStage, replaceKey)
           if (withoutFrom !== nav.rightStage) {
             const p = rightStageNavPatch(rightStagePlacementAfterDroppingFrames(nav, withoutFrom))
             patchNav({ ...p, ...primaryRevealPatch({ ...nav, ...p }, true, highlightedEntry) })
             return
           }
         }
-        revealPrimaryTargetFromSplit(nav, opts.focus !== false, highlightedEntry)
+        revealPrimaryTargetFromSplit(store.getNavSlice(), opts.focus !== false, highlightedEntry)
         return
       }
 
-      const screens = store.getGroupedUi().screens
       const existingConv = resolved.kind === 'conversation' ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === rightStageFrameKey(resolved)) : undefined
       const baseFrame: RightStageFrame = existingConv?.kind === 'conversation' ? existingConv : resolved
       const frame = annotateRightStageFrame(baseFrame, screens)

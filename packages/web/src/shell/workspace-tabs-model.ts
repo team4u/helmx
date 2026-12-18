@@ -256,10 +256,11 @@ export function pruneClosedEntryRight(
 export function resolveLockedRightStageForTarget(
   stage: RightStageState,
   target: ResolvedTarget,
+  screens?: WorkspaceTabsCatalog['groupedUi']['screens'],
 ): { kind: 'keep' } | { kind: 'switch'; stage: RightStageState } | { kind: 'all-duplicate' } {
   const active = activeRightStageFrame(stage)
-  if (!active || !isDuplicateOfPrimaryTarget(active, target)) return { kind: 'keep' }
-  const fallback = stage.tabs.find((f) => !isDuplicateOfPrimaryTarget(f, target))
+  if (!active || !isDuplicateOfPrimaryTarget(active, target, screens)) return { kind: 'keep' }
+  const fallback = stage.tabs.find((f) => !isDuplicateOfPrimaryTarget(f, target, screens))
   return fallback ? { kind: 'switch', stage: activateRightStageTab(stage, rightStageFrameKey(fallback)) } : { kind: 'all-duplicate' }
 }
 

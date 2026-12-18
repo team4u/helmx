@@ -400,7 +400,7 @@ export function resolveHomeLandingFromScene(
   if (hydratedLocked) {
     const prunedLocked = pruneRightStageFrames(hydratedLocked.stage, (f) => isRightStageFramePruned(f, catalog))
     if (prunedLocked.tabs.length > 0) {
-      const res = resolveLockedRightStageForTarget(prunedLocked, target)
+      const res = resolveLockedRightStageForTarget(prunedLocked, target, catalog.groupedUi.screens)
       const collapsed = res.kind === 'all-duplicate' || !options.inlineDesktop ? true : hydratedLocked.collapsed
       return {
         tabKey: activeTab.key, target,

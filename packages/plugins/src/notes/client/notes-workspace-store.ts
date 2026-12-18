@@ -26,7 +26,7 @@ import {
   updateTabMeta,
   type TabStripState,
 } from '@helmx/ui'
-import type { MarkdownViewProps } from '@helmx/plugin-client'
+import { parseNavigationTarget, type MarkdownViewProps } from '@helmx/plugin-client'
 import {
   NOTES_CLIENT_PLUGIN_ID,
   NOTES_CLIENT_PROFILE_ID,
@@ -340,11 +340,7 @@ export class NotesWorkspaceStore {
   private closeHostDocumentByKey(tabKey: string, options?: { force?: boolean }): void {
     const { vaultId, relPath } = parseNoteTabKey(tabKey)
     const target = buildClientNoteDeepLinkTarget(relPath, vaultId)
-    if (this.host.isSplit) {
-      this.closeHostDocumentTarget(target, options)
-      return
-    }
-    if (tabKey === this.state.tabState.activeKey) this.host.closeHostTab?.(options)
+    if (tabKey === this.state.tabState.activeKey && this.host.closeHostTab) this.host.closeHostTab(options)
     else this.closeHostDocumentTarget(target, options)
   }
 
@@ -1565,8 +1561,7 @@ export class NotesWorkspaceStore {
   }
 
   handleMarkdownLinkClick = (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>): void => {
-    const convMatch = /^conversation:([1-9]\d*)$/.exec(href.trim())
-    if (convMatch) { event.preventDefault(); this.host.ctx.openSplitScreen(`conversation:${convMatch[1]}`); return }
+    if (parseNavigationTarget(href)?.kind === 'conversation') { event.preventDefault(); this.host.ctx.openSplitScreen(href); return }
     const cur = parseNoteTabKey(tabKey)
     const noteLink = resolveNoteLink(cur, href)
     if (noteLink && !(href.startsWith('#') && (event.currentTarget.hasAttribute('data-footnote-ref') || event.currentTarget.hasAttribute('data-footnote-backref')))) {

@@ -667,7 +667,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       </KeepAliveBoundary>
       {model.keptAliveNotePaths.map((tabKey) => (
         <KeepAliveBoundary key={model.sessionsByPath[tabKey]?.mountId ?? tabKey} active={tabKey === activeNoteTabKey}>
-          {renderNoteReaderPane(tabKey, tabKey === activeNoteTabKey)}
+          {renderNoteReaderPane(tabKey, model.hostTabActive && tabKey === activeNoteTabKey)}
         </KeepAliveBoundary>
       ))}
     </div>

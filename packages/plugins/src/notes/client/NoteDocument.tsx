@@ -90,21 +90,29 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
 
   useIsomorphicLayoutEffect(() => {
     if (!anchor) { lastJump.current = null; setMissingAnchor(false); return }
-    if (!active || !rendered || (lastJump.current?.anchor === anchor && lastJump.current.request === anchorRequest && lastJump.current.revision === revision)) return
-    const regionsNow = readFoldRegions(rendered)
-    lastJump.current = { anchor, request: anchorRequest, revision }
+    if (!active || !rendered) return
     const range = parseNoteLineAnchor(anchor)
     const valid = (!revision || revision === note.sha256) && (!range || range.endLine <= note.totalLines)
     const target = valid ? findNoteDocumentTarget(rendered, anchor) : undefined
     setMissingAnchor(!target)
-    if (!target) return
-    const nextFolded = folded.filter((key) => !regionsNow.some((region) => region.key === key && region.contents.some((child) => child.contains(target))))
+    if (!target) {
+      lastJump.current = null
+      return
+    }
+    if (lastJump.current?.anchor === anchor && lastJump.current.request === anchorRequest && lastJump.current.revision === revision) return
+    lastJump.current = { anchor, request: anchorRequest, revision }
+    const rangeBlocks = range && range.endLine > range.line
+      ? [...rendered.querySelectorAll<HTMLElement>(SOURCE_BLOCK_SELECTOR)].filter((block) =>
+        Number(block.dataset['mdStartLine']) <= range.endLine && Number(block.dataset['mdEndLine']) >= range.line)
+      : [target]
+    const regionsNow = readFoldRegions(rendered)
+    const nextFolded = folded.filter((key) => !regionsNow.some((region) => region.key === key
+      && region.contents.some((child) => rangeBlocks.some((block) => child.contains(block)))))
     if (nextFolded.length !== folded.length) { applyFolds(regionsNow, new Set(nextFolded)); setFolded(nextFolded) }
-    const highlighted = [target]
-    if (range && range.endLine > range.line) {
-      for (const block of rendered.querySelectorAll<HTMLElement>(SOURCE_BLOCK_SELECTOR)) {
-        if (Number(block.dataset['mdStartLine']) <= range.line || Number(block.dataset['mdStartLine']) > range.endLine || Number(block.dataset['mdEndLine']) > range.endLine) continue
-        if (!highlighted.some((element) => element.contains(block) || block.contains(element))) highlighted.push(block)
+    const highlighted = new Set([target])
+    if (range) {
+      for (const block of rangeBlocks) {
+        if (Number(block.dataset['mdStartLine']) >= range.line && Number(block.dataset['mdEndLine']) <= range.endLine) highlighted.add(block)
       }
     }
     rendered.querySelectorAll('[data-note-jump-target]').forEach((el) => el.removeAttribute('data-note-jump-target'))

@@ -236,12 +236,12 @@ describe('notes-client-multidoc', () => {
     })
   })
 
-  test('split document frame registers a dirty close guard, flushes clean saves, and routes discard close to the right-stage frame target', async () => {
+  test('split document frame registers a dirty close guard and discards a draft through its own frame close callback', async () => {
     const mem = createNotesMemoryActions({
       shaPrefix: 'sha-split-guard',
       beforeSave: () => { throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 }) },
     })
-    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader(), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
+    await withNotesMounted({ locale: 'en', isSplit: true, multiDocHosted: false, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader(), onAction: mem.onAction }, { path: 'topics/overview.md', anchor: 'L3' }, async ({ stageHost, topbarActionsSlot, getBeforeTabClose, harness }) => {
       await waitForCondition(() => buttonByText(topbarActionsSlot, 'Edit') !== null)
       assert.equal(await getBeforeTabClose()!(), true)
       await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost)
@@ -251,7 +251,7 @@ describe('notes-client-multidoc', () => {
       assert.equal(allowed, false)
       assert.ok(stageHost.querySelector('[role="alertdialog"]') !== null)
       await actClick(buttonByText(stageHost, 'Discard changes'))
-      assert.ok(harness.logs.closeScreens.some((entry) => entry.target === 'screen:builtin:notes/library?path=topics%2Foverview.md' && entry.options?.force === true))
+      assert.deepEqual(harness.logs.closeTabCalls, [{ force: true }]); assert.deepEqual(harness.logs.closeScreens, [])
     })
   })
 
