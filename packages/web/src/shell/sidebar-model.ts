@@ -61,10 +61,10 @@ export interface SidebarViewItem {
 }
 
 export interface AgentStandingsInput {
-  profiles: Profile[]
-  conversations: ConversationSummary[]
+  profiles: ReadonlyArray<Profile>
+  conversations: ReadonlyArray<ConversationSummary>
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
-  sidebarItems?: Array<QualifiedUiSpec<SidebarItemSpec>>
+  sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
   locale: HelmxLocale
 }
 
@@ -112,7 +112,7 @@ export type LocateConversationResolution =
 
 export { SIDEBAR_BADGE_STATUS_TONE, resolveSidebarBadgeStatusTone, resolveSidebarItemBadge, resolveSidebarViewBadge, type ResolvedSidebarBadge }
 
-export function partitionSidebarUi(sidebarItems: Array<QualifiedUiSpec<SidebarItemSpec>>): SidebarPartition {
+export function partitionSidebarUi(sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>): SidebarPartition {
   const pinnedProfileIds = new Set<string>()
   const pinnedConversationIds = new Set<number>()
   for (const item of sidebarItems) {
@@ -346,16 +346,11 @@ export function buildAgentStandings(input: AgentStandingsInput): AgentStanding[]
   return standings.sort((a, b) => a.order - b.order || a.profileId.localeCompare(b.profileId))
 }
 
-export function buildNewTopicCandidates(input: AgentStandingsInput): AgentStanding[] {
-  const creatable = buildAgentStandings(input).filter((s) => s.canCreateConversation)
-  const latestRootProfileId =
-    input.conversations
-      .filter((c) => c.parentConversationId === undefined && !isConversationArchived(c) && (c.ownedBy ?? 'human') === 'human')
-      .reduce<ConversationSummary | null>((best, c) => (!best || c.updatedAt > best.updatedAt || (c.updatedAt === best.updatedAt && c.id > best.id) ? c : best), null)
-      ?.profileId ?? null
-  return [...creatable].sort((a, b) =>
-    a.profileId === latestRootProfileId ? -1 : b.profileId === latestRootProfileId ? 1 : a.order - b.order || a.profileId.localeCompare(b.profileId),
-  )
+export function buildNewTopicCandidates(input: AgentStandingsInput, lastCreatedProfileId?: string): AgentStanding[] {
+  const candidates = buildAgentStandings(input).filter((standing) => standing.canCreateConversation)
+  const preferredIndex = candidates.findIndex((standing) => standing.profileId === lastCreatedProfileId)
+  if (preferredIndex > 0) candidates.unshift(...candidates.splice(preferredIndex, 1))
+  return candidates
 }
 
 export function extractRailQuickEntries(

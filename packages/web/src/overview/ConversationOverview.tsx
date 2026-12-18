@@ -13,6 +13,7 @@ import {
   type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
 import { AskCard } from '../conversation/ask-dock/AskCard.js'
+import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
@@ -523,7 +524,8 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   const { containerRef: cardStageRef, onKeyDown: onCardArrowKeyDown, onFocusCapture: onCardFocusCapture } = useArrowItemNavigation({
     itemSelector: TRIAGE_CARD_TRIGGER_SELECTOR, orientation: 'grid', rowSelector: TRIAGE_CARD_SELECTOR, rowActionSelector: TRIAGE_CARD_ACTION_SELECTOR,
   })
-  const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }), [profiles, conversations, plugins, groupedUi.sidebarItems, locale])
+  const lastCreatedProfileId = useLastCreatedProfileId()
+  const newTopicCandidates = useMemo(() => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId), [profiles, conversations, plugins, groupedUi.sidebarItems, locale, lastCreatedProfileId])
   const openNewTopic = useCallback(
     (profileId: string, opts?: { flush?: boolean }) => openStandbyWithFocus({ panel: isSplit ? 'split' : 'primary', profileId }, () => openTarget({ kind: 'agent', profileId }, isSplit ? { split: true } : undefined), opts),
     [isSplit, openTarget],
@@ -612,7 +614,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       icon="activity"
       title={t('shell.overview.title')}
       subtitle={<span className="tabular-nums">{statsSubtitle}</span>}
-      actions={<NewTopicButton variant="toolbar" className="overview-newtopic-btn" candidates={newTopicCandidates} onSelectProfile={openNewTopic} />}
+      actions={<NewTopicButton variant="toolbar" className="overview-newtopic-btn" candidates={newTopicCandidates} profiles={profiles} onSelectProfile={openNewTopic} />}
       toolbar={
         <ScreenToolbar
           className="overview-toolbar"

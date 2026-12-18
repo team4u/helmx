@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import type { NotificationEvent, PluginDefinition } from '@helmx/protocol'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createHelmx } from '../../../hub/src/app.js'
 import { ACP_PLUGIN_ID, ACP_RUNTIME_DOC, ACP_TURNS_DOC, type AcpSessionRuntimeDoc, type AcpTurnsSessionDoc } from '../../src/acp.js'
 import { saveFakeAcpAgent, type SaveFakeAcpAgentInput } from './acp-test-harness.js'
@@ -23,6 +24,7 @@ export async function openHubStack(prefix: string, opts?: { dataDir?: string; re
     providers: [faux.provider], externalSkillRoots: [],
   })
   await app.kernel.plugins.disable('builtin:title').catch(() => {})
+  await disableMemoryDreamSchedule(app.kernel)
   for (const plugin of opts?.extraPlugins ?? []) await app.kernel.plugins.register(plugin)
 
   const notifications: NotificationEvent[] = []

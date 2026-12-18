@@ -1,20 +1,15 @@
-import { useRef, type ReactNode } from 'react'
-import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuTrigger,
-  HelmxIcon,
-} from '@helmx/ui'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { Profile } from '@helmx/protocol/browser'
+import { Button, HelmxIcon, Popover, PopoverTrigger } from '@helmx/ui'
+import { buildStandbyProfileOptions } from '../conversation/conversation-stores.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { ProfilePicker } from '../profiles/ProfilePicker.js'
 import { formatModShiftShortcut } from './shortcuts-model.js'
 import type { AgentStanding } from './sidebar-model.js'
-import { RemoteNodeTag } from './SidebarPrimitives.js'
 
 export interface NewTopicButtonProps {
   candidates: ReadonlyArray<AgentStanding>
+  profiles: ReadonlyArray<Profile>
   onSelectProfile: (profileId: string, opts?: { flush?: boolean }) => void
   variant: 'toolbar' | 'sidebar'
   className?: string
@@ -24,6 +19,7 @@ export interface NewTopicButtonProps {
 
 export function NewTopicButton({
   candidates,
+  profiles,
   onSelectProfile,
   variant,
   className,
@@ -31,7 +27,9 @@ export function NewTopicButton({
   active = false,
 }: NewTopicButtonProps): ReactNode {
   const { t } = useWebLocale()
-  const pickedRef = useRef(false)
+  const [open, setOpen] = useState(false)
+  const options = useMemo(() => buildStandbyProfileOptions(candidates, profiles), [candidates, profiles])
+  useEffect(() => { if (options.length < 2) setOpen(false) }, [options.length])
   if (candidates.length === 0) return null
 
   const shortcut = formatModShiftShortcut('O')
@@ -58,42 +56,20 @@ export function NewTopicButton({
   if (single) return trigger
 
   return (
-    <DropdownMenu onOpenChange={(open) => open && (pickedRef.current = false)}>
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuContent
-          className="pane-more-popover"
-          align={align}
-          sideOffset={4}
-          onCloseAutoFocus={(e) => {
-            if (pickedRef.current) {
-              pickedRef.current = false
-              e.preventDefault()
-            }
-          }}
-        >
-          {candidates.map((s) => {
-            const nodeId = s.primaryConversation?.nodeId
-            const remoteNodeId = nodeId && nodeId !== 'local' ? nodeId : null
-            return (
-              <DropdownMenuItem
-                key={s.profileId}
-                title={t('shell.agents.newTopicUnder', { label: s.label })}
-                onSelect={() => {
-                  pickedRef.current = true
-                  onSelectProfile(s.profileId, { flush: false })
-                }}
-              >
-                <span className="pane-more-item-label">
-                  <HelmxIcon name="bot" size={13} />
-                  {s.label}
-                  {remoteNodeId && <RemoteNodeTag nodeId={remoteNodeId} />}
-                </span>
-              </DropdownMenuItem>
-            )
-          })}
-        </DropdownMenuContent>
-      </DropdownMenuPortal>
-    </DropdownMenu>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <ProfilePicker
+        open={open}
+        label={t('conv.pane.newTopic')}
+        options={options}
+        align={align}
+        sideOffset={4}
+        onSelectProfile={(profileId) => {
+          setOpen(false)
+          onSelectProfile(profileId, { flush: false })
+        }}
+        onReturnFocus={(picked) => picked}
+      />
+    </Popover>
   )
 }

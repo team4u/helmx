@@ -37,6 +37,7 @@ import {
   WorkingSetSection,
 } from '@helmx/ui'
 import type { ConversationDetail, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
+import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -805,7 +806,8 @@ export function SidebarConversationList({ store, background, viewedConversationI
     [store.profiles, store.conversations, store.plugins, store.groupedUi.sidebarItems, store.locale],
   )
   const agentStandings = useMemo(() => buildAgentStandings(standingsInput), [standingsInput])
-  const newTopicCandidates = useMemo(() => buildNewTopicCandidates(standingsInput), [standingsInput])
+  const lastCreatedProfileId = useLastCreatedProfileId()
+  const newTopicCandidates = useMemo(() => buildNewTopicCandidates(standingsInput, lastCreatedProfileId), [standingsInput, lastCreatedProfileId])
   const workingSet = useMemo(
     () => buildSidebarGroupedWorkingSet({ groupBy, cards: allCards, activeConversationIds, agentStandings, query: search, t }),
     [groupBy, allCards, activeConversationIds, agentStandings, search, t],
@@ -1055,7 +1057,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
         >
           {t('shell.sidebar.overview')}
         </Button>
-        <NewTopicButton variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} active={standbyPresence.active} onSelectProfile={openStandby} />
+        <NewTopicButton variant="sidebar" className={newTopicButtonClass} candidates={newTopicCandidates} profiles={store.profiles} active={standbyPresence.active} onSelectProfile={openStandby} />
       </WorkingSetActionBar>
 
       {showListControls && (

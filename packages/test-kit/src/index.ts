@@ -59,6 +59,24 @@ export function makePluginSummary(
   }
 }
 
+/** Minimal `kernel.plugins` surface consumed by `disableMemoryDreamSchedule` (structural, so `@helmx/test-kit` stays free of `@helmx/kernel`). */
+export interface PluginHostFacadeForTests {
+  get(pluginId: string): { enabled: boolean } | undefined
+  invokeAction(pluginId: string, actionId: string, input: unknown, context?: unknown): Promise<unknown>
+}
+
+/**
+ * Turn off the `builtin:memory` daily Dream schedule (03:00 local by default) on a real kernel.
+ * Why: integration fixtures drive conversation turns through the single shared faux response queue, and the
+ * scheduled Dream calls `completeText` on the same queue — a run that straddles the schedule boundary loses a
+ * queued response and shifts every sequence-based assertion after it. Tests never need the daily schedule.
+ * No-op when the plugin is absent or disabled.
+ */
+export async function disableMemoryDreamSchedule(kernel: { plugins: PluginHostFacadeForTests }): Promise<void> {
+  if (!kernel.plugins.get('builtin:memory')?.enabled) return
+  await kernel.plugins.invokeAction('builtin:memory', 'dream_configure', { enabled: false })
+}
+
 /** Deferred promise handle that can be resolved or rejected manually from outside. */
 export interface Deferred<T> {
   promise: Promise<T>

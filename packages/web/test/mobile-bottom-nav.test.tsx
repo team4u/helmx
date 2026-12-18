@@ -4,7 +4,8 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
-import { TooltipProvider } from '@helmx/ui'
+import { TooltipProvider, UiStateStore } from '@helmx/ui'
+import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
   MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX, activeMobileBottomNavTab, formatMobileNavTabCount,
@@ -661,12 +662,15 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
     assert.ok(document.activeElement === navToggle)
   })
-  test('mobile New opens the agent default standby whatever the conversation node/cwd is, and each notice leads back to the environment draft just displaced (three directories)', async () => {
+  test('mobile New opens the last created role in its default environment, and each notice leads back to the environment draft just displaced (three directories)', async () => {
     setMobileViewport(390, 844, true)
     const review = (id: number): ReturnType<typeof makeConversation> =>
-      makeConversation({ id, title: `Review ${id}`, profileId: 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}`, createdAt: id * 1000, updatedAt: id * 1000 })
+      makeConversation({ id, title: `Review ${id}`, profileId: id === 1 ? 'assistant' : 'coder', nodeId: 'gpu', cwd: `/srv/review-${id}`, createdAt: id * 1000, updatedAt: id * 1000 })
+    const uiState = new UiStateStore({ autoBindUnload: false })
+    recordLastCreatedProfile(uiState, 'coder')
+    uiState.dispose()
     await harness.mountApp('#/c/1', () => harness.getHost()?.querySelector('[data-testid="mobile-nav-new"]') !== null, {
-      profiles: [{ id: 'coder', name: 'Coder' }], conversations: [review(1), review(2), review(3)],
+      profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'coder', name: 'Coder' }], conversations: [review(1), review(2), review(3)],
     })
     const host = harness.getHost()!
     const newBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!

@@ -34,8 +34,8 @@
   .agent-standby-profile-trigger:hover { background: var(--bg-hover); border-color: var(--border-strong); }
   .agent-standby-profile-trigger:hover .agent-standby-profile-trigger-chevron { color: var(--fg); }
 }
-.composer-popover.agent-standby-profile-popover { width: min(360px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: min(360px, 55dvh, var(--radix-popper-available-height, 55dvh)); display: flex; flex-direction: column; overflow: hidden; }
-.agent-standby-profile-popover .composer-model-search-bar, .agent-standby-profile-popover .popover-header { flex-shrink: 0; }
+.helmx-popover-content.profile-picker-popover { width: min(360px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: min(360px, 55dvh, var(--radix-popper-available-height, 55dvh)); display: flex; flex-direction: column; overflow: hidden; }
+.profile-picker-popover .composer-model-search-bar, .profile-picker-popover .popover-header { flex-shrink: 0; }
 .agent-standby-profile-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; outline: none; }
 .agent-standby-profile-item { align-items: center; justify-content: space-between; gap: 10px; min-height: 34px; padding: 6px 10px; }
 .agent-standby-profile-item-head { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }

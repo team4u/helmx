@@ -378,9 +378,9 @@ describe('helmx-store-shortcuts', () => {
     assert.deepEqual(capturedStore?.activeModal, { kind: 'shortcuts' })
     await act(async () => capturedStore?.setActiveModal(null))
 
-    // Mod+Shift+O from overview -> standby -> profile picker toggle -> a conversation lends its agent only
+    // Mod+Shift+O from overview opens the first selectable role and then toggles the picker.
     assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-    assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder' })
+    assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'assistant' })
 
     await withShortcutListener(async (fired) => {
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
@@ -395,10 +395,10 @@ describe('helmx-store-shortcuts', () => {
         assert.deepEqual([dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, fired.length], [false, n])
       })
 
-      // The conversation's remote node and /remote/repo are not lent: the new topic opens on the agent's default environment.
+      // The recently updated Coder conversation still opens the fallback Assistant standby.
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
       assert.equal(dispatchWindowKey({ ...modInit('O'), shiftKey: true }).defaultPrevented, true)
-      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'coder' })
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'agent', profileId: 'assistant' })
       let n = fired.length
       assert.equal(dispatchWindowKey({ key: '。', code: 'Period', ctrlKey: true }).defaultPrevented, true)
       assert.deepEqual(fired.slice(n), [{ action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:plan-like', commandId: 'toggle-mode' }])

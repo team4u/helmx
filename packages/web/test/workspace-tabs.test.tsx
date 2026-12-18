@@ -15,6 +15,7 @@ import { rightStageFrameKey, type RememberedTabRightStage } from '../src/lib/rig
 import { groupUiContributions, type HelmxStoreValue, type ResolvedTarget } from '../src/lib/types.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import type { OmniboxDomainBuildContext } from '../src/omnibox/domain-module.js'
+import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import { collectOmniboxDomainCatalog } from '../src/omnibox/domain-registry.js'
 import { resolveOmniboxSurfaceContext } from '../src/omnibox/surface-protocol.js'
 import {
@@ -62,7 +63,7 @@ import {
 import { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { emptyLiveState } from '../src/lib/live-state.js'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
-import { UiStateStore, type ScreenTabMetaUpdate, type StatusLightTone } from '@helmx/ui'
+import { UiStateStore, UiStateProvider, type ScreenTabMetaUpdate, type StatusLightTone } from '@helmx/ui'
 import {
   actClick,
   actKey,
@@ -160,7 +161,7 @@ const getTab = (s: WorkspaceTabsControllerState | HelmxExternalStore, key: strin
   stripOf(s).tabs.find((t) => t.key === key)
 
 const withTabBar = <T,>(store: HelmxExternalStore, fn: (mounted: MountedDomRoot) => Promise<T> | T): Promise<T> =>
-  withMountedRoot(e(TooltipProvider, null, e(HelmxExternalStoreContext.Provider, { value: store }, e(WorkspaceTabBar))), fn)
+  withMountedRoot(e(TooltipProvider, null, e(HelmxExternalStoreContext.Provider, { value: store }, e(UiStateProvider, { store: store.uiState }, e(WorkspaceTabBar)))), fn)
 
 const openPointerMenu = async (btn: Element): Promise<HTMLElement[]> => {
   await actDo(() => btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
@@ -698,9 +699,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const addBtn = host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!
       assert.equal(addBtn.getAttribute('aria-label'), 'New topic')
       await actClick(addBtn)
-      // Same resolver as Mod+Shift+O: outside a conversation the default agent is the one behind
-      // the latest human root conversation (here `coder`), not the first profile in the list.
-      assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
+      assert.deepEqual(store.getPrimaryTarget(), agentT('assistant'))
 
       const emptyProfilesStore = makeTestStore({ primaryTarget: { kind: 'overview' }, profiles: [] })
       await rerender(e(TooltipProvider, null, e(HelmxExternalStoreContext.Provider, { value: emptyProfilesStore }, e(WorkspaceTabBar))))
@@ -743,9 +742,9 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     })
   })
 
-  test('trailing [+] opens the agent default standby from a human conversation (node/cwd are not lent), skips automation-owned ones, keeps an unsent draft on that page, reports a draft on a re-targeted environment page, and a conversation keeps the only restore entry', async () => {
+  test('trailing [+] opens the last created role in its default environment, keeps an unsent draft on that page, reports a draft on a re-targeted environment page, and a conversation keeps the only restore entry', async () => {
     const profiles: Profile[] = [...DEFAULT_PROFILES, { id: 'coder', name: 'Coder', description: '', skills: [] }]
-    const remote = makeConv(1, { title: 'Remote Work', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' })
+    const remote = makeConv(1, { title: 'Remote Work', profileId: 'assistant', nodeId: 'remote-box', cwd: '/srv/app' })
     const automated = makeConv(2, { title: 'Automation', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/auto', ownedBy: 'helmx', updatedAt: 9_000 })
     const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [remote, automated], profiles })
     const env = { nodeId: 'remote-box', cwd: '/srv/app' }
@@ -755,15 +754,13 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
 
     await withTabBar(store, async ({ host }) => {
       const addBtn = () => actClick(host.querySelector<HTMLButtonElement>('.workspace-tab-add-btn')!)
-      // Automation-owned (helmx) conversations lend no agent: clean standby of the default agent
-      // (the agent of the latest human root conversation, here `coder`).
+      await actDo(() => recordLastCreatedProfile(store.uiState, 'coder'))
       await actDo(() => store.actions.openTarget(convT(2)))
       await addBtn()
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
       assert.equal(tabKeys(store).filter((k) => k.startsWith('agent:')).length, 1)
 
-      // Human conversation: the same agent as the Mod+Shift+O target, but its node and cwd (often a
-      // worktree checkout that is gone by now) are not lent — the topic opens on the default environment.
+      // A human conversation with a different role and environment uses the same stored default.
       await actDo(() => store.actions.openTarget(convT(1)))
       await addBtn()
       assert.deepEqual(store.getPrimaryTarget(), agentT('coder'))
@@ -809,6 +806,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const env = (cwd: string) => ({ nodeId: 'gpu', cwd })
     const conversations = [1, 2, 3].map((n) => makeConv(n, { title: `Review ${n}`, profileId: 'coder', ...env(`/srv/review-${n}`) }))
     const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations, profiles })
+    recordLastCreatedProfile(store.uiState, 'coder')
     const draftAt = (cwd: string) => standbyDraftKey({ panel: 'primary', profileId: 'coder', ...env(cwd) })
     // Identical notices replace each other (same title + body), so "no new notice" is judged by the id of the last one.
     const lastNotice = () => store.getNotices().at(-1)
@@ -1141,7 +1139,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       setWorkbenchOpen: () => {}, closeRightStage: () => {}, reopenLastClosedWorkspaceTab: () => {},
       onInvokePluginCommand: () => {}, openTargetRaw: () => {}, openShortcuts: () => {}, toggleTheme: () => {}, setLocale: () => {}, setQuietNotify: async () => {},
     }
-    const catalog = collectOmniboxDomainCatalog(ctx)
+    const catalog = collectOmniboxDomainCatalog({ ...ctx, lastCreatedProfileId: 'coder', profiles: [...ctx.profiles, { id: 'coder', name: 'Coder' }] })
+    assert.deepEqual(catalog.contextItems.find((item) => item.id === 'builtin:new-conversation')?.intent, { type: 'navigate', target: agentT('coder') })
     const OPEN = { label: 'Open', tone: 'neutral' }
     assert.deepEqual(catalog.conversationItems.find((i) => i.id === 'conv:1')?.statusBadge, OPEN)
     assert.equal(catalog.conversationItems.find((i) => i.id === 'conv:2')?.statusBadge, undefined)

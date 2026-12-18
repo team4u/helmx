@@ -151,11 +151,15 @@ test('ConversationOverview 卡片菜单、归档分栏、新话题入口与分�
   const multiStore = overviewStore({ conversations: [conv({ id: 1, profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }), conv({ id: 2, profileId: 'coder', nodeId: 'lx', createdAt: 8000, updatedAt: 8000 })], primaryTarget: { kind: 'overview' } })
   await withOverview(multiStore, async ({ container }) => {
     const trigger = container.querySelector<HTMLButtonElement>('.overview-newtopic-btn')!
-    assert.equal(trigger.getAttribute('aria-haspopup'), 'menu')
-    await openDropdownTrigger(trigger)
-    const items = dropdownMenuItems()
+    assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog')
+    await actClick(trigger)
+    const picker = document.querySelector('.profile-picker-popover')!
+    const items = picker.querySelectorAll('[role="option"]')
     assert.ok(items.length === 2 && items[0]!.textContent?.includes('个人助理') && items[1]!.textContent?.includes('编码专员') && items[1]!.textContent?.includes('@lx'))
-    await actClick(items[1]!)
+    const search = picker.querySelector<HTMLInputElement>('input')!
+    await actType(search, 'lx')
+    assert.equal(picker.querySelectorAll('[role="option"]').length, 1)
+    await actKey(search, 'Enter')
     assert.deepEqual(multiStore.getNavSlice().primaryTarget, { kind: 'agent', profileId: 'coder' })
   })
 

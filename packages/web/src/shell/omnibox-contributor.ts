@@ -13,8 +13,8 @@ import {
 } from './workspace-tabs-omnibox.js'
 
 function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
-  const { activeTarget, conversations, profiles, plugins, groupedUi, locale, rightOpen, rightLocked, rightCollapsedTabCount, workspaceTabs, closeRightStage, expandRightStage, toggleRightLocked, moveWorkspaceTabToRightStage, t } = ctx
-  const newTopic = resolveNewTopicTarget({ activeTarget, conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale })
+  const { lastCreatedProfileId, conversations, profiles, plugins, groupedUi, locale, rightOpen, rightLocked, rightCollapsedTabCount, workspaceTabs, closeRightStage, expandRightStage, toggleRightLocked, moveWorkspaceTabToRightStage, t } = ctx
+  const newTopic = resolveNewTopicTarget({ conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId)
   const list: OmniboxItem[] = [
     omniboxCommandItem({
       id: 'builtin:new-conversation', group: 'context', title: t('modals.palette.cmd.newConversation'),

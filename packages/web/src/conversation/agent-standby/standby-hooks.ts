@@ -11,11 +11,12 @@ import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { conversationsApi } from '../../lib/api.js'
 import { matchPluginSlash, removeTokenBeforeCaret, type QualifiedCommand } from '../../lib/commands-model.js'
 import { errorText } from '../../lib/error-text.js'
-import { useActiveModal, useLocationTargets, useStoreActions } from '../../lib/store-context.js'
+import { useActiveModal, useHelmxExternalStore, useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { isInlineRightStageViewport, isSameResolvedTarget, type ResolvedTarget } from '../../lib/types.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { useStableCallback } from '../../lib/use-stable-callback.js'
+import { recordLastCreatedProfile } from '../../profiles/last-created-profile.js'
 import type { ComposerAttachmentItem } from '../ComposerInputShell.js'
 import { resolveSlashTemplateApplication, resolveStarterApplication, type TemplateApplyDecision } from '../composer-model.js'
 import {
@@ -327,6 +328,7 @@ export function useStandbySend(input: {
   const { openTarget } = useStoreActions()
   const { primaryTarget, rightTarget } = useLocationTargets()
   const draftPersistence = useComposerDraftPersistence()
+  const uiState = useHelmxExternalStore()?.uiState
   const scopeKey = standbyDraftScopeKey(draftKey)
   const coordinateTarget = useMemo<ResolvedTarget>(
     () => ({ kind: 'agent', profileId, ...(inheritedNodeId !== undefined ? { nodeId: inheritedNodeId } : {}), ...(inheritedCwd !== undefined ? { cwd: inheritedCwd } : {}) }),
@@ -347,11 +349,12 @@ export function useStandbySend(input: {
       notifySentInBackground: (conversationId) => pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.sentInBackgroundTitle'), body: t('composer.standby.sentInBackgroundBody', { id: conversationId }), target: { kind: 'conversation', conversationId } }),
       navigateToConversation: (conversationId) => openTarget({ kind: 'conversation', conversationId }, { history: 'replace', tabMode: 'pinned', ...(isSplit ? { split: true } : {}), replaceTarget: { kind: 'agent', profileId } }),
       isStillViewing: () => viewingRef.current,
+      onCreated: uiState && ((createdProfileId) => recordLastCreatedProfile(uiState, createdProfileId)),
       onSubmitted: ({ text, references }) => {
         draftPersistence.clearSavedDraft(scopeKey)
         if (text.trim() !== '') draftPersistence.recordInputHistory(scopeKey, text, references)
       },
-    }, t, modelDefaultEnv, modelPreflight), [draftKey, draftPersistence, scopeKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight])
+    }, t, modelDefaultEnv, modelPreflight), [draftKey, draftPersistence, uiState, scopeKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight])
 
   const submitDraft = useCallback(() => {
     const rec = getStandbyDraft(draftKey)

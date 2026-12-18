@@ -15,6 +15,7 @@ import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@eare
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createHelmx } from '../../hub/src/app.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { TIERS_PLUGIN_ID } from '../src/tiers/contracts.js'
@@ -53,6 +54,7 @@ beforeAll(async () => {
     ],
   })
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
+  await disableMemoryDreamSchedule(app.kernel)
   if (app.kernel.plugins.get(TITLE_PLUGIN_ID)?.enabled) await app.kernel.plugins.setConfig(TITLE_PLUGIN_ID, { autoTitle: false })
   sharedEnv = { dataDir, faux, app, close: async () => { await app.close().catch(() => {}); await cleanupDir(dataDir) } }
 })

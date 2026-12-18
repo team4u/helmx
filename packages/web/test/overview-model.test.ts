@@ -275,7 +275,7 @@ test('buildNewTopicCandidates / buildSidebarWorkingSet / buildSidebarGroupedWork
     profiles: [...BASE_PROFILES, { id: 'writer', name: '写作助手' }, { id: 'hidden', name: '已停用插件角色', managedByPlugin: 'builtin:off' }],
     conversations: [conv({ id: 1, profileId: 'assistant', updatedAt: 5000 }), conv({ id: 2, profileId: 'coder', updatedAt: 9000 }), conv({ id: 3, profileId: 'writer', updatedAt: 12000, tags: [ARCHIVED_TAG] })],
     plugins: [{ id: 'builtin:off', enabled: false }], locale: 'zh-CN',
-  }).map((c) => c.profileId), ['coder', 'assistant', 'writer'])
+  }, 'writer').map((c) => c.profileId), ['writer', 'assistant', 'coder'])
 
   const quietList = Array.from({ length: SIDEBAR_RECENT_QUIET_LIMIT + 4 }, (_, i) => conv({ id: 100 + i, title: `安静对话 ${100 + i}`, createdAt: (100 + i) * 1000, updatedAt: i === 0 ? 999_999 : (100 + i) * 1000 }))
   const wsCards = buildCards([conv({ id: 1, status: 'blocked', pendingAskCount: 1, createdAt: 100, updatedAt: 100 }), conv({ id: 2, status: 'working', createdAt: 200, updatedAt: 200 }), ...quietList, conv({ id: 901, parentConversationId: 101, createdAt: 101_100, updatedAt: 101_100 })])

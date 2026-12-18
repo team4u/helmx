@@ -4,6 +4,7 @@ import type { StatusLightTone } from '@helmx/ui'
 import { buildAsyncMessageItems, type OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-modal/workspace-file-opener.js'
+import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
@@ -106,6 +107,7 @@ export function useOmniboxCatalog({
   const plugins = usePlugins()
   const { badgeDocs, pendingBadgeDocs, snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const { profiles } = useProfilesSlice()
+  const lastCreatedProfileId = useLastCreatedProfileId()
   const providers = useProviders()
   const credentials = useCredentials()
   const models = useModels()
@@ -182,7 +184,7 @@ export function useOmniboxCatalog({
   const domainCatalog = useMemo(() => collectOmniboxDomainCatalog({
     activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0, sidebarCollapsed, themePreference,
-    localePref, quietNotifyEnabled, conversations, background, profiles, templates, providers, credentials,
+    localePref, quietNotifyEnabled, conversations, background, lastCreatedProfileId, profiles, templates, providers, credentials,
     models, skills, nodes, plugins, enabledPluginIds, actions: catalogActions, pluginConfigCatalog, groupedUi,
     scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys, reopenableWorkspaceTab, globalActivity, primaryTarget,
     locale, t, setWorkbenchOpen: actions.setWorkbenchOpen, closeRightStage: actions.closeRightStage,
@@ -194,7 +196,7 @@ export function useOmniboxCatalog({
   }), [
     activeTarget, activePanel, activeSurface, activeConversation, workbenchOpen, rightOpen, rightLocked,
     rightStage.tabs.length, sidebarCollapsed, themePreference, localePref, quietNotifyEnabled, conversations,
-    background, profiles, templates, providers, credentials, models, skills, nodes, plugins, enabledPluginIds,
+    background, lastCreatedProfileId, profiles, templates, providers, credentials, models, skills, nodes, plugins, enabledPluginIds,
     catalogActions, pluginConfigCatalog, groupedUi, scopedPluginCommands, workspaceTabs, openWorkspaceTabKeys,
     reopenableWorkspaceTab, globalActivity, primaryTarget, locale, t, actions, invokePluginCommand, openTargetRaw,
     openShortcutsModal, openActivityModal,

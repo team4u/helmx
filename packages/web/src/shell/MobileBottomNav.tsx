@@ -13,6 +13,7 @@ import {
   StatusLight,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useActiveModal,
@@ -32,7 +33,7 @@ import { activeMobileBottomNavTab, buildMobileCreateEntries, formatMobileNavTabC
 import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
 import { openNewTopic } from './new-topic-navigation.js'
 import { resolveNewTopicTarget } from './shortcuts-model.js'
-import { buildAgentStandings, resolveSidebarBadgeStatusTone, type SidebarViewItem } from './sidebar-model.js'
+import { resolveSidebarBadgeStatusTone, type SidebarViewItem } from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention } from './use-attention-indicator.js'
 import { useGlobalActivity } from './use-global-activity.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
@@ -98,10 +99,6 @@ export function MobileBottomNav({
     [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, plugins],
   )
   const appBadges = useSidebarBadges(appEntries)
-  const standings = useMemo(
-    () => buildAgentStandings({ profiles, plugins, conversations, sidebarItems: groupedUi.sidebarItems, locale }),
-    [profiles, plugins, conversations, groupedUi.sidebarItems, locale],
-  )
 
   const handleChatsClick = () => {
     setMenu(null)
@@ -117,10 +114,10 @@ export function MobileBottomNav({
   // 新话题保持本次解析出的节点/目录，不静默顶掉那份草稿的待命标签；无可建会话角色时回落到会话列表。
   const handleNewClick = () => {
     setMenu(null)
-    const standby = resolveNewTopicTarget({ activeTarget: primaryTarget, conversations, profiles, plugins, locale })
-    const fallbackProfileId = standby.kind === 'agent' ? standby.profileId : standings.find((s) => s.canCreateConversation)?.profileId ?? null
-    if (fallbackProfileId !== null) {
-      openNewTopic({ target: standby.kind === 'agent' ? standby : { kind: 'agent', profileId: fallbackProfileId }, panel: 'primary', openTarget, t, pushNotice, getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage() })
+    const lastCreatedProfileId = externalStore ? getLastCreatedProfileId(externalStore.uiState) : undefined
+    const standby = resolveNewTopicTarget({ conversations, profiles, plugins, sidebarItems: groupedUi.sidebarItems, locale }, lastCreatedProfileId)
+    if (standby.kind === 'agent') {
+      openNewTopic({ target: standby, panel: 'primary', openTarget, t, pushNotice, getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage() })
       return
     }
     openSpace('conversations')

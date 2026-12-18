@@ -4,9 +4,11 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
+import { UiStateStore } from '@helmx/ui'
+import { getLastCreatedProfileId, recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import { act } from 'react'
-import { actClick, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { findVisibleComposerEditor, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { actClick, actKey, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { findVisibleComposerEditor, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   MAIN_LABEL, clickButton, dropFiles, hasNotice, makeGate, mountStandbyApp, mountStandbyPane, pressEnter,
   readInputText, resetStandbyHarness, sendStandbySseEvent, settle, standbyState as state, summary, textarea, typeInto,
@@ -23,9 +25,9 @@ const q = <T extends Element = HTMLElement>(s: string) => document.querySelector
 const typeAndSend = async (input: HTMLTextAreaElement, text: string) => { act(() => { typeInto(input, text) }); await act(async () => { pressEnter(input) }) }
 
 async function openNewTopicAndPick(label: string) {
-  await act(async () => { q<HTMLButtonElement>('.sidebar-new-topic-btn')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+  await actClick(q<HTMLButtonElement>('.sidebar-new-topic-btn')!)
   await settle()
-  await actClick([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label))!)
+  await actClick([...document.querySelectorAll<HTMLElement>('.profile-picker-popover [role="option"]')].find((el) => el.textContent?.includes(label))!)
   await settle()
 }
 
@@ -72,15 +74,24 @@ describe('agent-standby', () => {
     history.replaceState = ((d: unknown, u: string, url?: string | URL | null) => { replaces.push(String(url)); return origReplace(d, u, url) }) as typeof history.replaceState
     try {
       state.createGate = makeGate()
-      await mountStandbyApp('#/a/assistant')
-      const input = textarea(MAIN_LABEL)
+      await mountStandbyApp('#/a/coder')
+      const input = await waitForComposerEditor(document, '.agent-standby-pane .composer-textarea')
       act(() => { typeInto(input, '你好，Start new topic') })
       await act(async () => { pressEnter(input); pressEnter(input) })
-      assert.deepEqual(state.createCalls, [{ profileId: 'assistant' }])
+      assert.deepEqual(state.createCalls, [{ profileId: 'coder' }])
       await act(async () => { state.createGate!.resolve() })
       await waitForCondition(() => window.location.hash === '#/c/9' && document.body.textContent?.includes('会话 9') === true)
       assert.deepEqual(state.submitCalls, [{ id: 9, body: { text: '你好，Start new topic' } }])
       assert.ok(replaces.at(-1) === '#/c/9' && findVisibleComposerEditor(document, MAIN_SEL) === null)
+
+      await actClick(q('[data-conversation-id="1"] .sidebar-overview-open'))
+      await waitForCondition(() => window.location.hash === '#/c/1')
+      const existingInput = await waitForComposerEditor(document, '[data-conversation-staged="true"] .composer-textarea')
+      act(() => setComposerText(existingInput, '继续之前的会话'))
+      await actKey(existingInput, 'Enter')
+      assert.deepEqual(state.submitCalls.map((call) => call.id), [9, 1])
+      await actClick(q('.workspace-tab-add-btn'))
+      await waitForCondition(() => window.location.hash === '#/a/coder')
     } finally { history.replaceState = origReplace }
     resetStandbyHarness(false)
 
@@ -96,24 +107,32 @@ describe('agent-standby', () => {
   test('create/submit failures preserve draft & retry cleanly; attachments & starter guard', async () => {
     state.createFailures = 1
     const s1 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    act(() => recordLastCreatedProfile(s1.uiState, 'coder'))
     const in1 = textarea(MAIN_LABEL)
     await typeAndSend(in1, '第一条')
     await waitForCondition(() => q('.agent-standby-error') !== null)
     assert.ok(state.createCalls.length === 1 && q('.agent-standby-error')?.textContent?.includes('create failed') && readInputText(in1) === '第一条')
+    assert.equal(getLastCreatedProfileId(s1.uiState), 'coder')
     await act(async () => { pressEnter(in1) })
     await waitForCondition(() => s1.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual([state.createCalls.length, state.submitCalls.length, s1.getPrimaryTarget()], [2, 1, { kind: 'conversation', conversationId: 9 }])
     resetStandbyHarness(false)
 
     state.submitFailures = 1
-    const s2 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const uiState = new UiStateStore({ autoBindUnload: false })
+    const s2 = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' }, { uiState })
     const in2 = textarea(MAIN_LABEL)
     await typeAndSend(in2, '会创建但发送失败')
     await waitForCondition(() => q('.agent-standby-error') !== null)
     assert.deepEqual([state.createCalls.length, state.submitCalls.length, readInputText(in2), s2.getPrimaryTarget()], [1, 1, '会创建但发送失败', { kind: 'agent', profileId: 'assistant' }])
+    const reopenedUiState = new UiStateStore({ autoBindUnload: false })
+    assert.equal(getLastCreatedProfileId(reopenedUiState), 'assistant')
+    reopenedUiState.dispose()
+    act(() => recordLastCreatedProfile(s2.uiState, 'coder'))
     await act(async () => { pressEnter(in2) })
     await waitForCondition(() => s2.getPrimaryTarget().kind === 'conversation')
     assert.deepEqual([state.createCalls.length, state.submitCalls.length, state.submitCalls[1]!.id], [1, 2, 9])
+    assert.equal(getLastCreatedProfileId(s2.uiState), 'coder')
     resetStandbyHarness(false)
 
     // Starter & attachments create -> upload -> submit

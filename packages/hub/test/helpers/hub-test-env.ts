@@ -8,6 +8,7 @@ import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { Harness } from '@earendil-works/pi-durable'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
+  disableMemoryDreamSchedule,
   makeConversationSummary,
   sleep,
   waitFor,
@@ -119,6 +120,7 @@ export async function createHubTestApp(options: CreateHubTestAppOptions = {}): P
   if (!enableAutoTitle && app.kernel.plugins.get('builtin:title')?.enabled) {
     await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
   }
+  await disableMemoryDreamSchedule(app.kernel)
   return {
     app,
     kernel: app.kernel,

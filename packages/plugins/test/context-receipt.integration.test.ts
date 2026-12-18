@@ -17,6 +17,7 @@ import { createHubHandler } from '@helmx/hub-http'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { COMPOSER_STATUS_SLOT, HelmxError } from '@helmx/protocol'
+import { disableMemoryDreamSchedule } from '@helmx/test-kit'
 import { createHelmx } from '../../hub/src/app.js'
 import {
   CONTEXT_RECEIPT_DOC,
@@ -52,6 +53,7 @@ beforeAll(async () => {
     model: 'faux/faux-1',
     providers: [faux.provider],
   })
+  await disableMemoryDreamSchedule(app.kernel)
   sharedEnv = {
     dataDir,
     faux,

@@ -145,23 +145,12 @@ test('key matchers, platform modifiers, conversation navigation, and new-topic r
     makeConv(12, { profileId: 'coder', ownedBy: 'helmx', nodeId: 'remote-box', cwd: '/srv/auto', updatedAt: 900 }),
     makeConv(13, { profileId: 'managed-disabled', ownedBy: 'human', cwd: '/srv/disabled', updatedAt: 300 }),
   ]
-  const standby: ResolvedTarget = { kind: 'agent', profileId: 'coder', nodeId: 'remote-box', cwd: '/srv/app' }
-  const coderDefault: ResolvedTarget = { kind: 'agent', profileId: 'coder' }
-  // A human conversation lends its agent only — never its node/cwd, which may be a worktree checkout
-  // that is already gone — and a standby opened on another environment is re-targeted the same way.
-  const topicCases: Array<[ResolvedTarget, ResolvedTarget]> = [
-    [{ kind: 'conversation', conversationId: 10 }, coderDefault],
-    [{ kind: 'conversation', conversationId: 11 }, { kind: 'agent', profileId: 'assistant' }],
-    [standby, coderDefault],
-    [coderDefault, coderDefault],
-    [{ kind: 'overview' }, { kind: 'agent', profileId: 'coder' }],
-    [{ kind: 'conversation', conversationId: 12 }, { kind: 'agent', profileId: 'coder' }],
-    [{ kind: 'conversation', conversationId: 13 }, { kind: 'agent', profileId: 'coder' }],
-  ]
-  for (const [activeTarget, expected] of topicCases) {
-    assert.deepEqual(resolveNewTopicTarget({ activeTarget, conversations, profiles, plugins, locale: 'en' }), expected)
+  const catalog = { conversations, profiles, plugins, locale: 'en' as const }
+  for (const profileId of [undefined, 'missing', 'managed-disabled']) {
+    assert.deepEqual(resolveNewTopicTarget(catalog, profileId), { kind: 'agent', profileId: 'assistant' })
   }
-  assert.deepEqual(resolveNewTopicTarget({ activeTarget: { kind: 'overview' }, conversations: [], profiles: [], plugins: [], locale: 'en' }), { kind: 'profiles' })
+  assert.deepEqual(resolveNewTopicTarget(catalog, 'coder'), { kind: 'agent', profileId: 'coder' })
+  assert.deepEqual(resolveNewTopicTarget({ ...catalog, profiles: [] }, 'coder'), { kind: 'profiles' })
 
   assert.ok(!isEditableShortcutTarget(null) && hasAnyOpenOverlay({ kind: 'command-palette' }, false) && hasAnyOpenOverlay(null, true) && !hasAnyOpenOverlay(null, false))
   assert.equal(hasMultipleNewTopicProfiles([{ id: 'assistant', name: 'Assistant' }]), false)
