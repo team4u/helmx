@@ -690,7 +690,7 @@ export const UI_SHARED_EXPORTS = [
   'openTab', 'pinTab', 'activateTab', 'reorderTab', 'closeTab', 'closeOtherTabs',
   'closeTabsToRight', 'closeAllClosableTabs', 'pruneTabs', 'updateTabMeta', 'computeKeptAliveKeys',
   'Dialog', 'DialogPortal', 'DialogOverlay', 'DialogContent', 'DialogTitle', 'DialogDescription', 'DialogClose', 'DialogTrigger',
-  'isImeComposingEvent', 'ModalDialog',
+  'isImeComposingEvent', 'ModalDialog', 'MobileSheet',
   'Popover', 'PopoverRoot', 'PopoverTrigger', 'PopoverAnchor', 'PopoverPortal', 'PopoverClose', 'PopoverContent', 'PopoverHeader', 'PopoverItem',
   'CompletionPopoverShell', 'useListKeyboardNav', 'useArrowItemNavigation',
   'Tooltip', 'TooltipProvider', 'TooltipRoot', 'TooltipTrigger', 'TooltipContent',
@@ -737,4 +737,5 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'resolveBrowseNodeTarget', 'resolveDirectoryPickerCopy', 'cleanStringListValues',
   'usePanelShortcut', 'usePluginCommand', 'useComposerCommand',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ToolCallDetails',
+  'formatNavigationTargetHash', 'parseNavigationTarget', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
 ] as const
