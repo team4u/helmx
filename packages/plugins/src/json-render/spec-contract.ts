@@ -145,7 +145,7 @@ export interface PropRule {
   nestedProps?: Readonly<Record<string, PropRule>>
   /** 数组专属预算规则（按声明顺序校验；存在时跳过通用 maxListItems）。 */
   arrayLimits?: readonly ArrayLimitRule[]
-  /** 嵌套对象键数上限（如 `SchemaForm.schema.properties` 字段数 <= maxSchemaFields）。 */
+  /** 用 SchemaForm 专用的字段树预算校验此属性。 */
   schemaFields?: boolean
   /** 动作属性仅允许本地状态指令（`state:set` / `state:reset`）；否则 warning。 */
   localActionOnly?: boolean

@@ -20,8 +20,8 @@ const RELEASE_INPUT_SCHEMA = {
 }
 const LIST_RAW = {
   workflows: [
-    { name: 'release', description: '发布流程：检查并发布', whenToUse: '发版时', updatedAt: 1_700_000_123_456, size: 4096, phases: [{ title: '检查' }, { title: '发布', detail: '执行发布' }], inputSchema: RELEASE_INPUT_SCHEMA, path: '/data/workflows/release.js' },
-    { name: 'audit', description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024 },
+    { name: 'release', description: '发布流程：检查并发布', whenToUse: '发版时', updatedAt: 1_700_000_123_456, size: 4096, canRunWithoutArgs: false, phases: [{ title: '检查' }, { title: '发布', detail: '执行发布' }], inputSchema: RELEASE_INPUT_SCHEMA, path: '/data/workflows/release.js' },
+    { name: 'audit', canRunWithoutArgs: true, description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024 },
     { name: 'broken', updatedAt: 1, size: 2, metadataError: 'meta.name is required' },
   ],
 }
@@ -216,7 +216,7 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
   await mountLibrary({
     onAction: (_p, id, input) =>
       id === 'list' ? LIST_RAW
-      : id === 'get' ? ((input as { name?: string }).name === 'audit' ? { workflow: { name: 'audit', description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024, script: 'export const meta = { name: "audit", description: "审计流程" }\nreturn 2' } } : GET_RESULT)
+      : id === 'get' ? ((input as { name?: string }).name === 'audit' ? { workflow: { name: 'audit', canRunWithoutArgs: true, description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024, script: 'export const meta = { name: "audit", description: "审计流程" }\nreturn 2' } } : GET_RESULT)
       : id === 'delete' ? { deleted: true, name: 'release', path: '/data/workflows/release.js' } : undefined,
   }, { wf: 'release' }, async ({ h, props, ui }) => {
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
@@ -653,5 +653,29 @@ test('WorkflowRunDrawer 重跑/脱敏/存为预设/重放、高频交互（置�
     assert.equal(h.log.actions.filter((a) => a.actionId === 'mark_read').length, 0)
     await rerender({ tab: 'runs', run: 'wf_fail_unread' }, 2)
     assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'mark_read').map((a) => a.input), [{ runId: 'wf_fail_unread' }])
+  })
+})
+
+test('已保存工作流：未完成的日期分组可切换为 JSON 并继续编辑，启动只发送显式参数', async () => {
+  await mountLibrary({ onAction: singleWorkflowActions('report-period', 'Report period', {
+    type: 'object', required: ['period'], properties: {
+      period: { type: 'object', title: 'Period', required: ['start', 'end'], properties: {
+        start: { type: 'string', title: 'Start', format: 'date' }, end: { type: 'string', title: 'End', format: 'date' },
+      } },
+      timezone: { type: 'string', default: 'Asia/Shanghai' },
+    },
+  }, 'wf_report_period') }, { wf: 'report-period' }, async ({ h, ui }) => {
+    const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
+    await actSetValue(drawer.querySelector<HTMLInputElement>('input[aria-label="Start"]')!, '2026-03-01')
+    await actClick(buttonByText(drawer, 'JSON'))
+    const json = drawer.querySelector<HTMLTextAreaElement>('textarea.wf-lib-args-input')!
+    assert.deepEqual(JSON.parse(json.value), { period: { start: '2026-03-01' } })
+    await actSetValue(json, '{"period":{"start":"2026-03-01","end":"2026-03-31"}}')
+    await actClick(buttonByText(drawer, 'Form'))
+    assert.equal(drawer.querySelector<HTMLInputElement>('input[aria-label="Start"]')?.value, '2026-03-01')
+    await actClick(submitRunButton(drawer))
+    assert.deepEqual(h.log.actions.find(({ actionId }) => actionId === 'run')?.input, {
+      name: 'report-period', args: { period: { start: '2026-03-01', end: '2026-03-31' } },
+    })
   })
 })

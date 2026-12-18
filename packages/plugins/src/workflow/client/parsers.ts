@@ -3,7 +3,7 @@
  * (zero React/DOM dependencies; strict validation at every external boundary).
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
-import { extractSchemaFormFields, formatModelShortName } from '@helmx/plugin-client'
+import { formatModelShortName } from '@helmx/plugin-client'
 import type { ConversationSummary, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import type { SavedWorkflowDetail, SavedWorkflowSummary } from '../../contracts.js'
 import type { WorkflowPresetHealthStatus, WorkflowPresetLastRun, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
@@ -221,7 +221,7 @@ export function parseSubagentSteerEntry(entry: TimelineRendererProps['entry']): 
 export const subagentSteerPreview = (view: SubagentSteerView, maxChars = 120): string => extractCleanPreviewLine(view.guidance, maxChars)
 
 // Workflow library, runs, presets & resume_failed parsers
-export type SavedWorkflowView = SavedWorkflowSummary
+export type SavedWorkflowView = SavedWorkflowSummary & { canRunWithoutArgs?: boolean }
 export type SavedWorkflowDetailView = SavedWorkflowDetail
 
 function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {
@@ -240,7 +240,7 @@ function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {
     if (parsed.length > 0) phases = parsed
   }
   const runtime: SavedWorkflowView['runtime'] = r['runtime'] === 'workflow' || r['runtime'] === 'node' ? r['runtime'] : undefined
-  return { name, updatedAt, size, ...pickStr(r, ['path', 'metadataError', 'description', 'whenToUse']), ...opt('runtime', runtime), ...opt('phases', phases), ...opt('inputSchema', rec(r['inputSchema'])) }
+  return { name, updatedAt, size, ...pickStr(r, ['path', 'metadataError', 'description', 'whenToUse']), ...opt('runtime', runtime), ...opt('phases', phases), ...opt('inputSchema', rec(r['inputSchema'])), ...opt('canRunWithoutArgs', bool(r, 'canRunWithoutArgs')) }
 }
 
 export const parseSavedWorkflowList = (raw: unknown): SavedWorkflowView[] | undefined => strictFieldList(raw, 'workflows', parseSavedWorkflowEntry)
@@ -331,14 +331,7 @@ export const filterWorkflowPresets = (presets: ReadonlyArray<WorkflowPresetView>
   filterByQuery(presets, query, (p) => [p.name, p.id, p.workflowName, p.description, p.nodeId, p.cwd])
 
 export function canQuickRunWorkflow(item: SavedWorkflowView): boolean {
-  if (item.metadataError !== undefined) return false
-  if (item.inputSchema === undefined) return true
-  const extracted = extractSchemaFormFields(item.inputSchema)
-  if (!extracted.supported) {
-    const req = item.inputSchema['required']
-    return !Array.isArray(req) || req.length === 0
-  }
-  return extracted.fields.every((f) => !f.required || f.defaultValue !== undefined)
+  return item.metadataError === undefined && item.canRunWithoutArgs === true
 }
 
 const DISCUSS_RESULT_MAX_CHARS = 6000
