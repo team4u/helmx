@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
-import { HELMX_SEARCH_CAPABILITY_ID, HelmxError, type PluginSearchProvider } from '@helmx/protocol'
+import { HELMX_SEARCH_CAPABILITY_ID, HelmxError, type PluginSearchItem, type PluginSearchProvider } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, assertRejectsCode, createTempDir } from './helpers/plugin-test-env.js'
@@ -18,6 +18,9 @@ return { env: args.env, tag: args.tag, note: args.note ?? null }`
 const DEPLOY_SCRIPT_V2 = `export const meta = { name: "deploy", description: "部署服务脚本 v2", inputSchema: { type: "object", required: ["env", "region"], properties: { env: { type: "string", enum: ["staging", "prod"] }, region: { type: "string" }, tag: { type: "string", default: "v2" } } } }
 return { v: 2, env: args.env, region: args.region, tag: args.tag }`
 const ECHO_SCRIPT = 'export const meta = { name: "echo-args", description: "回显参数" }\nreturn { received: args }'
+const MERGE_SCRIPT = `export const meta = { name: "merge-args", description: "预设本次输入合并语义", inputSchema: { type: "object", required: ["env", "webhook"], properties: { env: { type: "string", enum: ["staging", "prod"] }, tag: { type: "string", default: "latest" }, webhook: { type: "object", required: ["url"], properties: { url: { type: "string" }, timeoutMs: { type: "integer", default: 5000 }, retries: { type: "integer", default: 3 } } }, extra: { type: "object" }, targets: { type: "array", items: { type: "object", required: ["name"], properties: { name: { type: "string" }, enabled: { type: "boolean", default: true } } } }, note: { type: ["string", "null"] } } } }\nreturn args`
+const MERGE_PRESET_ARGS = { env: 'staging', webhook: { url: 'https://a.example/hook', retries: 9 }, extra: { keep: 1, drop: 2 }, targets: [{ name: 'a' }], note: 'preset-note' }
+const MERGE_PRESET_RESULT = { env: 'staging', tag: 'latest', webhook: { url: 'https://a.example/hook', retries: 9, timeoutMs: 5000 }, extra: { keep: 1, drop: 2 }, targets: [{ name: 'a', enabled: true }], note: 'preset-note' }
 
 const makeHost = (opts?: { onlineNodes?: ReadonlySet<string>; profiles?: ReadonlySet<string> }): WorkflowServiceHost =>
   makeWorkflowServiceHost({
@@ -169,6 +172,77 @@ test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、�
   assert.deepEqual([svc.getRun(overrideRun.id).status, svc.getRun(overrideRun.id).argsRedacted], ['completed', undefined])
 })
 
+test('预设本次输入按 inputSchema 递归合并（数组/未声明对象/null 整体替换）、危险键拒绝、保存不固化默认与断点沿用参数快照', async (t) => {
+  const dataDir = createTempDir(t, 'helmx-wf-preset-merge-')
+  const svc = new WorkflowService({
+    dataDir, kv: createMemoryKvStore<RunHeader>(), presetsKv: createMemoryKvStore<WorkflowPreset>(),
+    host: makeHost(),
+  })
+  t.onTestFinished(() => svc.close())
+  await svc.init()
+  await svc.save({ script: MERGE_SCRIPT })
+  await svc.savePreset({ id: 'merge-preset', name: '合并预设', workflowName: 'merge-args', args: MERGE_PRESET_ARGS })
+  // 保存时按 schema（含 default 补全）校验，但持久化的是显式 args：不把 tag / timeoutMs / enabled 等 default 固化进预设
+  assert.deepEqual(svc.getPreset('merge-preset').args, MERGE_PRESET_ARGS)
+  assert.equal(svc.getPreset('merge-preset').health.status, 'ok')
+
+  const mergedRun = await svc.run({
+    preset: 'merge-preset',
+    args: { webhook: { url: 'https://b.example/hook' }, extra: { only: 3 }, targets: [{ name: 'b' }, { name: 'c', enabled: false }], note: null },
+  })
+  await svc.wait(mergedRun.id)
+  const merged = svc.getRun(mergedRun.id)
+  assert.equal(merged.status, 'completed')
+  // webhook 为声明 properties 的对象 → 递归合并（url 覆盖、retries 保留、timeoutMs 补 default）
+  // extra 无 properties / targets 数组 / note=null → 整体替换；数组内对象元素按 items.properties 补 default
+  assert.deepEqual(merged.result, {
+    env: 'staging', tag: 'latest',
+    webhook: { url: 'https://b.example/hook', retries: 9, timeoutMs: 5000 },
+    extra: { only: 3 }, targets: [{ name: 'b', enabled: true }, { name: 'c', enabled: false }], note: null,
+  })
+  assert.deepEqual(merged.args, merged.result)
+
+  const partialRun = await svc.run({ preset: 'merge-preset', args: { tag: 'v2', webhook: { retries: 1 } } })
+  await svc.wait(partialRun.id)
+  assert.deepEqual(svc.getRun(partialRun.id).result, {
+    ...MERGE_PRESET_RESULT, tag: 'v2', webhook: { url: 'https://a.example/hook', retries: 1, timeoutMs: 5000 },
+  })
+
+  // 非对象本次输入整体替换（不合并），随后按 schema 校验失败显式拒绝
+  await assertRejectsCode(() => svc.run({ preset: 'merge-preset', args: [1, 2] }), 'validation_error', 400, /do not match meta\.inputSchema/)
+  // 无 inputSchema 的定义保持原顶层浅合并；非对象整体替换
+  await svc.save({ script: ECHO_SCRIPT })
+  await svc.savePreset({ id: 'echo-preset', name: '回显预设', workflowName: 'echo-args', args: { mode: 'fast' } })
+  const shallowRun = await svc.run({ preset: 'echo-preset', args: { extra: 1, mode: 'slow' } })
+  await svc.wait(shallowRun.id)
+  assert.deepEqual(svc.getRun(shallowRun.id).result, { received: { mode: 'slow', extra: 1 } })
+  const rawRun = await svc.run({ preset: 'echo-preset', args: 'raw-text' })
+  await svc.wait(rawRun.id)
+  assert.deepEqual(svc.getRun(rawRun.id).result, { received: 'raw-text' })
+
+  // 原型污染键与非 JSON 值在合并前拒绝，错误带字段路径，且不污染原型
+  await assertRejectsCode(() => svc.run({ preset: 'merge-preset', args: JSON.parse('{"__proto__": {"polluted": true}}') }), 'validation_error', 400, /args\.__proto__/)
+  await assertRejectsCode(() => svc.run({ preset: 'merge-preset', args: { webhook: { url: 'x', constructor: 1 } } }), 'validation_error', 400, /args\.webhook\.constructor/)
+  await assertRejectsCode(() => svc.run({ preset: 'merge-preset', args: { webhook: { url: undefined } } }), 'validation_error', 400, /args\.webhook\.url/)
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined)
+
+  // 预设保存后定义调整 default，启动时仍按最新 schema 补全（证明未固化）
+  await svc.save({ script: MERGE_SCRIPT.replace('default: "latest"', 'default: "v3"'), overwrite: true })
+  const defaultedRun = await svc.run({ preset: 'merge-preset' })
+  await svc.wait(defaultedRun.id)
+  const snapshot = svc.getRun(defaultedRun.id).result
+  assert.deepEqual(snapshot, { ...MERGE_PRESET_RESULT, tag: 'v3' })
+
+  // 断点续跑 / 全新重跑沿用原运行的参数快照，不重新读取已修改的预设参数
+  await svc.savePreset({ id: 'merge-preset', name: '合并预设', workflowName: 'merge-args', args: { env: 'prod', webhook: { url: 'https://c.example/hook' } }, overwrite: true })
+  const resumedRun = await svc.run({ resumeFromRunId: defaultedRun.id })
+  await svc.wait(resumedRun.id)
+  assert.deepEqual([svc.getRun(resumedRun.id).status, svc.getRun(resumedRun.id).result, svc.getRun(resumedRun.id).args], ['completed', snapshot, snapshot])
+  const rerunRun = await svc.run({ rerunFromRunId: defaultedRun.id })
+  await svc.wait(rerunRun.id)
+  assert.deepEqual([svc.getRun(rerunRun.id).status, svc.getRun(rerunRun.id).result], ['completed', snapshot])
+})
+
 test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRunningCount 角标与 helmx.search 预设优先推荐', async (t) => {
   const host = await openPluginHost(t, 'helmx-wf-presets-plugin-')
   const byId = new Map(host.listActions().filter((a) => a.pluginId === WORKFLOW_PLUGIN_ID).map((a) => [a.id, a]))
@@ -206,6 +280,52 @@ test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRun
   assert.deepEqual([started.run.status, started.run.presetId], ['completed', 'fast-echo'])
   const filtered = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'runs', { presetId: 'fast-echo' })) as { runs: Array<{ id: string }> }
   assert.deepEqual(filtered.runs.map((r) => r.id), [started.run.id])
+})
+
+test('canRunWithoutArgs 服务端投影贯穿 list/get/save 并驱动 helmx.search 一键直跑，与无参启动同源（default 触发 dependentRequired / minProperties 判定为不可运行）', async (t) => {
+  const host = await openPluginHost(t, 'helmx-wf-can-run-')
+  const scripts = {
+    // 旧启发式（required 均有 default 即可运行）判 true，但 {} 补全 default 后触发依赖必填 tag，实际无参启动失败
+    'dep-required': `export const meta = { name: "dep-required", description: "Default triggers dependentRequired", inputSchema: { type: "object", dependentRequired: { mode: ["tag"] }, properties: { mode: { type: "string", default: "fast" }, tag: { type: "string" } } } }\nreturn args`,
+    'min-props': `export const meta = { name: "min-props", description: "Schema level minProperties gate", inputSchema: { type: "object", minProperties: 1, properties: { mode: { type: "string" } } } }\nreturn args`,
+    'defaulted-required': `export const meta = { name: "defaulted-required", description: "Required with default", inputSchema: { type: "object", required: ["mode"], properties: { mode: { type: "string", default: "fast" } } } }\nreturn args.mode`,
+    'echo-args': ECHO_SCRIPT,
+  }
+  for (const script of Object.values(scripts)) await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script })
+  const expected = [['defaulted-required', true], ['dep-required', false], ['echo-args', true], ['min-props', false]] as const
+  const listed = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'list', {})) as { workflows: Array<{ name: string; canRunWithoutArgs?: boolean; metadataError?: string }> }
+  assert.deepEqual(listed.workflows.map((w) => [w.name, w.canRunWithoutArgs, w.metadataError]), expected.map(([name, ok]) => [name, ok, undefined]))
+  const detail = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'get', { name: 'dep-required' })) as { workflow: { canRunWithoutArgs?: boolean } }
+  assert.equal(detail.workflow.canRunWithoutArgs, false)
+  const saved = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script: scripts['defaulted-required']!.replace('"defaulted-required"', '"saved-defaulted"') })) as { workflow: { name: string; canRunWithoutArgs?: boolean } }
+  assert.deepEqual([saved.workflow.name, saved.workflow.canRunWithoutArgs], ['saved-defaulted', true])
+
+  // 与实际无参启动一致：不可运行的被 400 拒绝，可运行的直接完成
+  for (const name of ['dep-required', 'min-props']) {
+    await assert.rejects(
+      () => host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { name, wait: true }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
+    )
+  }
+  const okRun = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { name: 'defaulted-required', wait: true })) as { run: { status: string; result: unknown } }
+  assert.deepEqual([okRun.run.status, okRun.run.result], ['completed', 'fast'])
+
+  const sp = host.consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)[0]!.impl
+  const signal = new AbortController().signal
+  const runInput = (item: PluginSearchItem): unknown => {
+    const action = item.secondaryAction
+    return action !== undefined && action.actionId !== undefined ? action.input : undefined
+  }
+  for (const [name, runnable] of expected) {
+    const hit = (await sp.search({ query: name, limit: 10 }, signal)).find((i) => i.id === `workflow:${name}`)
+    assert.ok(hit !== undefined, name)
+    assert.deepEqual([hit.secondaryAction !== undefined, runInput(hit)], [runnable, runnable ? { name } : undefined], name)
+  }
+  const suggested = await sp.suggest!({ limit: 10, surface: { kind: 'screen', pluginId: WORKFLOW_PLUGIN_ID, screenId: 'library' } }, signal)
+  assert.deepEqual(
+    suggested.filter((i) => i.id.startsWith('workflow:')).map((i) => [i.id, i.secondaryAction !== undefined]),
+    [...expected, ['workflow:saved-defaulted', true]].map(([id, runnable]) => [typeof id === 'string' && id.startsWith('workflow:') ? id : `workflow:${id}`, runnable]),
+  )
 })
 
 test('helmx.search 索引运行明细/参数字段/secondaryAction，过滤子代理，折叠历史运行并支持 pinned 预设置顶', async (t) => {

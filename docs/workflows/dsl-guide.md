@@ -49,13 +49,14 @@ return { summary, aOk: a?.ok ?? false, bOk: b?.ok ?? false }
    - `timeoutMs`（可选，整数 `1_000 .. 1_800_000`，仅 `runtime: 'node'`）：目标节点脚本超时上限（缺省 `600_000` ms）。
    - `whenToUse`（可选，字符串）：面向模型与操作者的选用指引。
    - `phases`（可选，`Array<{ title: string; detail?: string; model?: string }>`）：声明预期阶段列表，驱动时间线进度面板渲染。
-   - `inputSchema`（可选，纯字面量 JSON Schema 对象）：须声明 `type: 'object'` 且序列化体积不超过 `64 KiB`（保存与运行前预编译校验，同时校验各属性 `default` 自身合法性）。声明后，`workflows.run` 入口及嵌套 `workflow()` 会对传入的 `args` 执行统一默认值补全与严格校验：若省略 `args` 则按 `{}` 处理；对象中缺失或为 `undefined` 的属性按声明的 `default` 深拷贝补全（仅对调用方已传入或自身声明 `default` 的嵌套对象递归，绝不凭空实例化可选子对象；进程重启 `inPlaceResume` 保留已入账 `args` 不二次覆盖）。工作流库抽屉会据此渲染结构化表单：`boolean`（开关）、`enum`（单选下拉）、`array(items: string + enum)`（多选下拉）、`array(items: string)`（多行列表）、`number`/`integer`（带 `minimum`/`maximum`）、以及 `string` + `format: 'model' | 'node' | 'profile' | 'directory' | 'file'`（宿主模型 / 节点 / Profile / 按当前目标节点浏览目录或文件的选择器）。
+   - `inputSchema`（可选，纯字面量 JSON Schema 对象）：须声明 `type: 'object'` 且序列化体积不超过 `64 KiB`（保存与运行前预编译校验，同时校验各属性 `default` 自身合法性，含 `items.properties` 内的嵌套 `default`）。声明后，`workflows.run` 入口及嵌套 `workflow()` 会对传入的 `args` 执行统一默认值补全与严格校验：若省略 `args` 则按 `{}` 处理；对象中缺失或为 `undefined` 的属性按声明的 `default` 深拷贝补全（仅对调用方已传入或自身声明 `default` 的嵌套对象递归；已传入数组中的对象元素同样按 `items.properties` 逐个补全；绝不凭空实例化可选子对象或新增数组元素；进程重启 `inPlaceResume` 保留已入账 `args` 不二次覆盖）。`workflows.list` / `get` / `save` 返回的 `canRunWithoutArgs` 按此同一路径判定（空参数补全 `default` 后能否通过校验；未声明 `inputSchema` 恒为 `true`，`metadataError` 条目恒为 `false`），工作流库一键运行与 `⌘K` 全局搜索直跑均只消费该投影，不在前端重算。工作流库抽屉会据此渲染结构化表单：`boolean`（开关）、`enum`（单选下拉）、`array(items: string + enum)`（多选下拉）、`array(items: string)`（多行列表）、`number`/`integer`（带 `minimum`/`maximum`）、以及 `string` + `format: 'model' | 'node' | 'profile' | 'directory' | 'file'`（宿主模型 / 节点 / Profile / 按当前目标节点浏览目录或文件的选择器）。
 
 ### 参数 `args` 传入与边界检查
 
 - `args` 可在运行发起时传任意可 JSON 序列化的值（如 CLI `--args '{"task":"..."}'`、`--args-file path/to/args.json`、`--args-file -` 从管道 stdin 读取，或嵌套 `workflow(ref, args)` 传参）。
 - 启动前由 `normalizeWorkflowArgs` 处理（若声明 `meta.inputSchema` 则同步完成 `default` 补全与校验）；进入沙盒后通过 `sandbox.args` 以纯对象形式注入。
-- 严格禁止传入不可 JSON 序列化值（如函数、`Symbol`、`BigInt`、`NaN`、`Infinity`、循环引用或带自定义原型的对象）；仅根级 `args` 在未声明 `meta.inputSchema` 时允许为 `undefined`。
+- 以 `preset` 启动且同时传入 `args` 时，本次输入与预设保存的参数按 `meta.inputSchema.properties` 合并：仅显式声明且自带 `properties` 的对象属性递归合并（只改嵌套对象的个别字段即可），数组、未声明键、无 `properties` 的对象与 `null`（Schema 合法值，非「缺省」）整体替换；合并结果再统一补全 `default` 并校验。`resumeFromRunId` / `rerunFromRunId` 不参与合并，沿用原运行的参数快照。
+- 严格禁止传入不可 JSON 序列化值（如函数、`Symbol`、`BigInt`、`NaN`、`Infinity`、循环引用、带自定义原型的对象，或 `__proto__` / `constructor` / `prototype` 原型污染键）；仅根级 `args` 在未声明 `meta.inputSchema` 时允许为 `undefined`。
 
 ---
 

@@ -6,7 +6,7 @@ import { availableParallelism } from 'node:os'
 import { Script } from 'node:vm'
 import {
   agentTypeSyntaxError, assertJsonSafe, assertSchemaCompilable, definePlainJsonProperty,
-  ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf, isPlainObject, isValidNodeId, NODE_ID_PATTERN,
+  ENV_EXEC_MAX_TIMEOUT_MS, errorMessageOf, FORBIDDEN_JSON_KEY_SET, isPlainObject, isValidNodeId, NODE_ID_PATTERN,
   validateOrThrow, type JsonSchema,
 } from '@helmx/protocol'
 import { HARD_MAX_SUBAGENT_DEPTH } from '../../contracts.js'
@@ -55,6 +55,19 @@ export function omitUndefined<T extends object>(obj: T): T {
 const hasDefault = (prop: Record<string, unknown>): boolean =>
   Object.hasOwn(prop, 'default') && prop['default'] !== undefined
 
+/**
+ * 按属性子 Schema 为一个已有值补全嵌套 `default`：对象按 `properties` 递归；数组只对已存在的对象元素按 `items.properties`
+ * 逐个补全，非对象元素原样保留。绝不凭空实例化可选子对象或新增数组元素——调用方没给的结构不会被制造出来。
+ */
+function completeNestedDefaults(rawProp: Record<string, unknown>, value: unknown, visited: Set<object>): unknown {
+  if (isPlainObject(value) && isPlainObject(rawProp['properties'])) return applyObjectSchemaDefaults(rawProp, value, visited)
+  const itemSchema = rawProp['items']
+  if (Array.isArray(value) && isPlainObject(itemSchema) && isPlainObject(itemSchema['properties'])) {
+    return value.map((item) => (isPlainObject(item) ? applyObjectSchemaDefaults(itemSchema, item, visited) : item))
+  }
+  return value
+}
+
 function applyObjectSchemaDefaults(
   schemaNode: Record<string, unknown>,
   value: Record<string, unknown>,
@@ -69,18 +82,10 @@ function applyObjectSchemaDefaults(
     for (const [key, rawProp] of Object.entries(properties)) {
       if (!isPlainObject(rawProp)) continue
       if (Object.hasOwn(out, key) && out[key] !== undefined) {
-        if (isPlainObject(out[key]) && isPlainObject(rawProp['properties'])) {
-          definePlainJsonProperty(out, key, applyObjectSchemaDefaults(rawProp, out[key], visited))
-        }
+        const completed = completeNestedDefaults(rawProp, out[key], visited)
+        if (completed !== out[key]) definePlainJsonProperty(out, key, completed)
       } else if (hasDefault(rawProp)) {
-        const defaulted = assertJsonSafe(rawProp['default'], { path: 'default' })
-        definePlainJsonProperty(
-          out,
-          key,
-          isPlainObject(defaulted) && isPlainObject(rawProp['properties'])
-            ? applyObjectSchemaDefaults(rawProp, defaulted, visited)
-            : defaulted,
-        )
+        definePlainJsonProperty(out, key, completeNestedDefaults(rawProp, assertJsonSafe(rawProp['default'], { path: 'default' }), visited))
       }
     }
     return out
@@ -104,17 +109,17 @@ function validateSchemaPropertyDefaults(
     for (const [key, rawProp] of Object.entries(properties)) {
       if (!isPlainObject(rawProp)) continue
       const propPath = `${path}.properties.${key}`
-      if (isPlainObject(rawProp['properties'])) {
-        const nestedErr = validateSchemaPropertyDefaults(root, rawProp, propPath, visited)
+      // 嵌套 default 校验覆盖对象属性与对象数组元素（items.properties），与运行期补全范围一致。
+      for (const [suffix, nested] of [['', rawProp], ['.items', rawProp['items']]] as const) {
+        if (!isPlainObject(nested) || !isPlainObject(nested['properties'])) continue
+        const nestedErr = validateSchemaPropertyDefaults(root, nested, `${propPath}${suffix}`, visited)
         if (nestedErr !== undefined) return nestedErr
       }
       if (!hasDefault(rawProp)) continue
       let candidate: unknown
       try { candidate = assertJsonSafe(rawProp['default'], { path: `${propPath}.default` }) }
       catch (error) { return `${propPath}.default is not JSON-safe: ${errorMessageOf(error)}` }
-      if (isPlainObject(candidate) && isPlainObject(rawProp['properties'])) {
-        candidate = applyObjectSchemaDefaults(rawProp, candidate)
-      }
+      candidate = completeNestedDefaults(rawProp, candidate, new Set())
       const subSchema: Record<string, unknown> = { ...rawProp }
       if (rootDefs !== undefined && !Object.hasOwn(subSchema, '$defs')) subSchema['$defs'] = rootDefs
       if (rootDefinitions !== undefined && !Object.hasOwn(subSchema, 'definitions')) subSchema['definitions'] = rootDefinitions
@@ -178,6 +183,50 @@ export function validateWorkflowInputArgs(
     : { ok: false, message: `workflow args do not match meta.inputSchema: ${verdict}` }
 }
 
+/**
+ * 无参可运行判定，与实际启动同源：省略 `args` 视为 `{}`，按 `meta.inputSchema` 补全 `default` 后严格校验。
+ * 未声明 `inputSchema` 的脚本在入口不做参数校验，恒可无参运行。
+ */
+export function canRunWithoutArgs(inputSchema: Record<string, unknown> | undefined): boolean {
+  return inputSchema === undefined || validateWorkflowInputArgs(inputSchema, undefined).ok
+}
+
+/**
+ * 预设参数（base）与本次运行显式入参（override）的合并：仅对 `schema.properties` 中显式声明、且子 Schema 自带
+ * `properties` 的对象属性递归合并，让本次输入只改嵌套对象的个别字段而不必复述整个对象；数组、未声明键、
+ * 无 `properties` 的对象与 `null`（Schema 合法值，不是「缺省」）沿用顶层浅合并的整体替换语义。
+ * 两侧先经 VM 边界检查（非 JSON 值、原型污染键均拒绝并给出字段路径）。
+ */
+export function mergeWorkflowArgs(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+  schema: Record<string, unknown> | undefined,
+): { ok: true; args: Record<string, unknown> } | { ok: false; message: string } {
+  try {
+    assertBoundarySafe(base, 'preset.args')
+    assertBoundarySafe(override, 'args')
+  } catch (error) {
+    return { ok: false, message: errorMessageOf(error) }
+  }
+  return { ok: true, args: mergePlainObjects(base, override, schema?.['properties']) }
+}
+
+function mergePlainObjects(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+  properties: unknown,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(base)) definePlainJsonProperty(out, key, value)
+  for (const [key, overrideValue] of Object.entries(override)) {
+    const sub = properties !== undefined && isPlainObject(properties) ? properties[key] : undefined
+    const baseValue = Object.hasOwn(out, key) ? out[key] : undefined
+    const recurse = isPlainObject(sub) && isPlainObject(sub['properties']) && isPlainObject(baseValue) && isPlainObject(overrideValue)
+    definePlainJsonProperty(out, key, recurse ? mergePlainObjects(baseValue, overrideValue, sub['properties']) : overrideValue)
+  }
+  return out
+}
+
 const boundaryError = (what: string, path: string): WorkflowRuntimeError =>
   new WorkflowRuntimeError(`Cannot pass ${what} across the workflow VM boundary (at ${path}).`)
 
@@ -202,7 +251,10 @@ function walkBoundary(value: unknown, path: string, seen: Set<object>, allowRoot
   } else {
     const proto = Object.getPrototypeOf(object)
     if (proto !== null && proto !== Object.prototype) throw boundaryError('a non-plain object', path)
-    for (const [key, entry] of Object.entries(object)) walkBoundary(entry, `${path}.${key}`, seen, false)
+    for (const [key, entry] of Object.entries(object)) {
+      if (FORBIDDEN_JSON_KEY_SET.has(key)) throw boundaryError(`the forbidden prototype key "${key}"`, `${path}.${key}`)
+      walkBoundary(entry, `${path}.${key}`, seen, false)
+    }
   }
   seen.delete(object)
 }

@@ -36,15 +36,6 @@ type SearchCandidate =
   | { kind: 'workflow'; wf: SavedWorkflowSummary }
   | { kind: 'run'; run: WorkflowRunSummary }
 
-function canQuickRunFromSchema(inputSchema: Record<string, unknown> | undefined): boolean {
-  const rawRequired = inputSchema?.['required']
-  if (!Array.isArray(rawRequired) || rawRequired.length === 0) return true
-  const properties = isPlainObject(inputSchema?.['properties']) ? inputSchema!['properties'] : undefined
-  return rawRequired.every(
-    (f) => typeof f === 'string' && properties !== undefined && isPlainObject(properties[f]) && properties[f]['default'] !== undefined,
-  )
-}
-
 function extractSchemaSearchTokens(inputSchema: Record<string, unknown> | undefined, redact: (text: string) => string): string[] {
   if (!isPlainObject(inputSchema) || !isPlainObject(inputSchema['properties'])) return []
   const tokens: string[] = []
@@ -168,8 +159,9 @@ function toWorkflowSearchItem(wf: SavedWorkflowSummary, score: number, redact: (
     icon: wf.runtime === 'node' ? 'terminal' : 'workflow',
     badge,
     target: `screen:${WORKFLOW_PLUGIN_ID}/library?wf=${encodeURIComponent(wf.name)}`,
+    // 一键直跑判定消费服务端投影（与无参启动同源），不在搜索侧重算 schema 启发式。
     secondaryAction:
-      wf.metadataError === undefined && canQuickRunFromSchema(wf.inputSchema)
+      wf.canRunWithoutArgs === true
         ? { label: { en: 'Run', 'zh-CN': '运行' }, icon: 'play', actionId: 'run', input: { name: wf.name } }
         : undefined,
     score,
