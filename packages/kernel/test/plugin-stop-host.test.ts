@@ -138,7 +138,7 @@ test('dispose stop window permits cleanup subset (including final doc writes) an
     id: 'test:stop-dispose',
     name: 'stop-dispose',
     definePlugin(ctx) {
-      ctx.configSchema({ drainMode: { type: 'string', default: 'graceful' } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { drainMode: { type: 'string', default: 'graceful' } } })
       const finalDoc = ctx.doc<Record<string, unknown>>('dispose-final', {})
       ctx.service({
         id: 'svc',
@@ -279,7 +279,7 @@ test('PluginHost.stop() closes context after stopWindow and supports start()->st
     id: 'test:host-stop-window',
     name: 'host-stop-window',
     definePlugin(ctx) {
-      ctx.configSchema({ mode: { type: 'string', default: 'normal' } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { mode: { type: 'string', default: 'normal' } } })
       runtimeDoc = ctx.doc('progress', { step: 0 }, { public: true })
       runtimeHost = ctx.host
       runtimeGetConfig = () => ctx.getConfig()

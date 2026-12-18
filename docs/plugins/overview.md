@@ -67,7 +67,7 @@ flowchart LR
 | 接口成员 | 职责 | 关键契约与约束 |
 | :--- | :--- | :--- |
 | `ctx.pluginId` / `ctx.dataDir` | 只读插件 ID 与专属目录 | `ctx.dataDir` 位于 `<dataDir>/plugins/<id>/`（不参与外部代码扫描） |
-| `ctx.configSchema(schema)` / `ctx.getConfig()` | 声明配置架构与读取生效值 | 支持 `type: 'string' \| 'number' \| 'boolean' \| 'string[]'`、`enum`、`format: 'model' \| 'node' \| 'profile' \| 'directory' \| 'file'`、`minimum`/`maximum`/`integer`、`secret: true`（分离到 `credentials.json`）；`getConfig()` 在 `defining`、active 与 `stopWindow` 内可用，停用后抛 `409 plugin_context_closed` |
+| `ctx.configSchema(schema)` / `ctx.getConfig()` | 声明配置架构与读取生效值 | 根为闭合 JSON Schema 对象。支持固定对象、数组、标量字典和 `x-helmx` 展示提示。`getConfig()` 在 `defining`、active 与 `stopWindow` 内可用，停用后抛 `409 plugin_context_closed` |
 | `ctx.hook` | 注册 4 个后端生命周期钩子 | `onInput`、`onBeforeTurn`、`onAgentSpawn`、`onTurnSettled`，支持 `{ priority }`；仅 `input` 允许返回 `block`；`agent_spawn` 第二参数 `next(finalRequest)` 支持 around 包裹 |
 | `ctx.action(spec)` | 注册五端复用动作 | 必填 `id`（禁含 `.`）、`description`、`inputSchema`、`outputSchema`；支持 `visibility`、`cli`、`exposeAsTool`、`presentationMetaSchema` / `projectPresentationMeta`、`exposeToPrompt`、`idempotent`、`scope`、`promptSnippet` / `promptGuidelines`；工具名与 CLI 路径跨插件唯一校验（`409 duplicate_tool_name` / `409 duplicate_cli_command`） |
 | `ctx.tool(spec)` | 注册仅对模型可见的工具 | 支持 `structuredOutputSchema`、`presentationMetaSchema`、`scope`、`replay: 'safe' \| 'unsafe'`；`execute` 上下文提供 `conversationId`、`callId`、`signal`、`onUpdate`（全量累计快照脱敏转发）与 `setAbortFallback`；返回字符串或 `PluginToolResultEnvelope`（`presentationMeta` 上限 64 KiB UTF-8 / 深度 12 / 2000 节点） |
@@ -157,11 +157,20 @@ sequenceDiagram
    - 内置与外部插件均可通过 `ctx.host.invokeAction` 调用 `core:*` 与其他插件动作；会话内 `run_action` 与携带 `(nodeId, conversationId)` 作用域的 HTTP `process` 凭证与人工享有同等跨会话及宿主治理能力（含 `conversations.*`、`plugins.*`、`models.*`、`profiles.*`、`nodes.*`、`skills.*`、`templates.*`、`asks.answer/cancel` 与 Hub 更新）。
    - 内核在 `run_action` 与 HTTP `process` 凭证双端统一实施三条硬护栏：① `conversations.send` 锁定诚实来源 `origin: 'agent'`；② 对当前自身会话发起破坏性操作（`continue` / `abort` / `reset` / `delete` / 含自身的 `bulk_delete`）或自批自身会话的 `AskDoc`（`asks.answer`）一律返回 **`409 self_mutation_forbidden`**；③ 当会话处于只读 Plan Mode 时，经 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截非幂等写动作（`403 action_read_only_violation`）；此外 `credentials.*` 维持 `action: false` 以防明文密钥进入 LLM 工具上下文。
 4. **`SecretStash` 如实边界**：
-   - `configSchema` 声明 `secret: true` 的字段与 `ctx.host.secrets` 写入的值均存储于 `credentials.json`（权限 `0600`）并自动登记 `SecretStash` 逐值脱敏，覆盖日志、SSE、`ctx.doc` / `ctx.sessionDoc` / `ctx.kv`、动作输出、`ctx.route` 文本与 JSON 响应、文本产物及工作流详情；但不承诺对 shell 子进程或同进程内可信插件代码零泄漏。
+   - 顶层 `x-helmx.secret` 字段与 `ctx.host.secrets` 写入的值均存储于 `credentials.json`（权限 `0600`）。配置读接口只返回掩码。通过 `SecretStash` 登记的值会在日志、SSE、动作输出、文本产物等宿主输出中脱敏。
 5. **EnvFabric 目标与工作树纪律**：
    - `execEnv` / `runGate` 不得静默回退到本机；插件不应通过 `execEnv`/`executionEnv` 反向调用宿主机 `helmx` CLI 来绕过类型契约与生命周期追踪；受管 Git Worktree 清理由 `builtin:worktree` 的 `cleanup_worktree` 动作承担，不在 `ctx.host` 暴露。
 
 ## 配置、持久状态与只读契约自省
+
+### 配置补丁与来源
+
+固定对象按字段递归更新。用 `null` 重置叶子，数组和标量字典整值替换。`helmx plugins config <id> --json` 返回 `schema`、嵌套生效值 `values` 和嵌套 `sources`。叶子来源为 `configured`、`default` 或 `unset`。Catalog 与 manifest 提供静态叶子路径，供搜索和契约自省使用。
+
+```bash
+helmx plugins config release-notifier --input '{"delivery":{"timeoutMs":8000}}'
+helmx plugins config release-notifier --input '{"delivery":{"timeoutMs":null}}'
+```
 
 ### 三种插件状态存储对比
 
@@ -175,7 +184,7 @@ sequenceDiagram
 
 ### 只读契约自省（`PluginManifestProjection`）
 
-宿主直接基于 `CapabilityRegistry`、`UiRegistry`、`PluginDocRegistry` 与 `PluginState` 按需投影单一插件的完整契约（`GET /api/plugins/:id/manifest`、`helmx plugins manifest <id>`，或在 `doctor` `register` dry-run 阶段随 `PluginDoctorReport.manifest` 返回）。输出按 UTF-16 code unit 与规范 Hook 序确定性排序，**绝不执行** Provider 或动作处理器，也**绝不暴露**运行期配置值、`secret: true` 字段默认值或私有文档。
+宿主直接基于 `CapabilityRegistry`、`UiRegistry`、`PluginDocRegistry` 与 `PluginState` 按需投影单一插件的完整契约（`GET /api/plugins/:id/manifest`、`helmx plugins manifest <id>`，或在 `doctor` `register` dry-run 阶段随 `PluginDoctorReport.manifest` 返回）。输出按 UTF-16 code unit 与规范 Hook 序确定性排序，**绝不执行** Provider 或动作处理器，也**绝不暴露**运行期配置值或私有文档。
 
 ## 插件依赖、两段式停用守卫与故障隔离
 

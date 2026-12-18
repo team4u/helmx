@@ -96,7 +96,7 @@ my-plugin/
 ### 完整后端骨架示例
 
 ```typescript
-import { type PluginDefinition } from '@helmx/protocol';
+import { s, type PluginDefinition } from '@helmx/protocol';
 
 export default {
   id: 'release-notifier',
@@ -104,20 +104,20 @@ export default {
   version: '0.1.0',
   clientRoot: './client',
   definePlugin(ctx) {
-    // 1. 声明配置（secret 分离至 credentials.json；format 交由宿主渲染标准选择器）
-    ctx.configSchema({
-      webhookSecret: {
-        type: 'string',
-        secret: true,
-        label: { en: 'Webhook Secret', 'zh-CN': '回调签名密钥' },
-      },
-      targetNode: {
-        type: 'string',
+    ctx.configSchema(s.object({
+      webhookSecret: s.optional(s.string({
+        'x-helmx': { secret: true, title: { en: 'Webhook Secret', 'zh-CN': '回调签名密钥' } },
+      })),
+      targetNode: s.string({
         format: 'node',
         default: 'local',
-        label: { en: 'Target Node', 'zh-CN': '目标计算节点' },
-      },
-    });
+        'x-helmx': { title: { en: 'Target Node', 'zh-CN': '目标计算节点' } },
+      }),
+      delivery: s.optional(s.object({
+        timeoutMs: s.integer({ minimum: 100, default: 5000, 'x-helmx': { widget: 'duration', unit: 'ms' } }),
+        channels: s.array(s.string(), { default: [] }),
+      })),
+    }));
 
     // 2. 紧凑公开文档 + 高频按键 KV
     const summaryDoc = ctx.doc('summary', { totalRuns: 0 }, { public: true });
@@ -547,22 +547,23 @@ ctx.ui.command({
 需要将外部聊天软件接入 Helmx 作为一等人类交互终端时，在 `definePlugin(ctx)` 内调用 `ctx.humanChannel(spec)`（每插件至多一次）获取 `HumanChannelHandle`：
 
 ```typescript
-import { type PluginDefinition } from '@helmx/protocol';
+import { s, type PluginDefinition } from '@helmx/protocol';
 
 export default {
   id: 'wechat-channel',
   name: { en: 'WeChat Channel', 'zh-CN': '微信渠道' },
   version: '0.1.0',
   definePlugin(ctx) {
-    ctx.configSchema({
-      botToken: { type: 'string', secret: true, label: { en: 'Bot Token', 'zh-CN': '机器人令牌' } },
-      defaultProfileId: {
-        type: 'string',
+    ctx.configSchema(s.object({
+      botToken: s.optional(s.string({
+        'x-helmx': { secret: true, title: { en: 'Bot Token', 'zh-CN': '机器人令牌' } },
+      })),
+      defaultProfileId: s.string({
         format: 'profile',
         default: 'assistant',
-        label: { en: 'Default Profile', 'zh-CN': '默认助手角色' },
-      },
-    });
+        'x-helmx': { title: { en: 'Default Profile', 'zh-CN': '默认助手角色' } },
+      }),
+    }));
 
     // 1. 声明人类交互渠道：停用态也向插件中心/manifest 公开声明；启用即激活句柄
     const channel = ctx.humanChannel({
@@ -677,12 +678,23 @@ ctx.service({
 
 生效条件：frontmatter 中的 `managedByPlugin` 必须严格等于本插件 ID；受管技能会阻塞常规技能修改接口（`403`），随插件启用/停用自动进出 `<available_skills>`，并受 Profile 的 `skills` 白名单过滤。
 
-### 配置架构（`configSchema`）与机密管理（`secret: true` / `ctx.host.secrets`）
+### 插件配置与机密管理
 
-- **`format` 标准选择器**：对 `type: 'string'` 字段声明 `format: 'model' | 'node' | 'profile' | 'directory' | 'file'` 时，配置表单由宿主统一渲染模型目录、计算节点、Profile、目录或单文件选择器（`'directory'`/`'file'` 浏览 Hub `local` 节点；渲染权在宿主，底层存纯字符串 ID/路径）。
-- **`secret: true` 自动分离**：声明 `secret: true` 的配置字段会自动落盘到 `credentials.json` 的 `pluginSecrets.<pluginId>`（权限 `0600`）并注册到 `SecretStash` 脱敏词典，绝不出现在 `PluginSummary.publicConfig`、`usePluginConfig()` 或 `PluginManifestProjection` 中。
-- **管理面只写与动态状态分离**：插件配置只能由管理员经 Web 插件中心或 `helmx plugins config <id> [--set key=val] [--unset key]` 写入，`ctx.host` 不提供自写配置接口；运行期由命令或动作产生的人机绑定（如聊天线程绑定、用户偏好）应写入 `ctx.kv` / `ctx.doc` / `ctx.sessionDoc`，并以 `ctx.getConfig()` 作为静态默认值兜底。
-- **运行期动态凭据**：若需在动作执行期动态保存或刷新 OAuth Token，使用 `ctx.host.secrets.get / set / delete / addRedaction`（绑定插件私有命名空间）。
+- `ctx.configSchema` 接受以 `additionalProperties: false` 闭合的 JSON Schema 根对象。可用 `s.object(...)` 声明固定字段，以 `s.optional(...)` 标记可省略的属性。支持字符串、数字、整数、布尔、数组、固定对象以及值为标量的字典。使用标准关键字声明 `enum`、`pattern`、数值范围和 `required`。
+- `x-helmx.title`、`description` 和 `placeholder` 可用字符串或 `LocalizedText`。`widget`、`unit`、`nodeRef` 和 `collapsed` 用于表单展示。字符串可用标准 `date`、`date-time`、`time`、`uri` 格式，也可用 `model`、`node`、`profile`、`directory`、`file` 调用宿主选择器。月份可用 `pattern` 限制 `YYYY-MM`。整数可用 `format: 'conversation'` 提供会话选择提示。
+- 固定对象按字段逐层补丁。用 `null` 重置叶子，数组和字典整值替换。缺省的固定对象仅在配置了该组或声明了显式对象 `default` 时存在。宿主在落盘前校验合并后的生效值，`ctx.getConfig()` 读取该生效值。
+- `x-helmx: { secret: true }` 只可声明在顶层字符串字段，且该字段不能有默认值。配置密钥保存到 `credentials.json`。管理端读取掩码和配置来源，公开配置及清单不携带密钥值。动态凭据可通过 `ctx.host.secrets.get`、`set`、`delete` 管理，并用 `addRedaction` 注册需额外脱敏的值。
+
+下列命令读取 `release-notifier` 的配置，将 `delivery` 的两个叶子写入同一个补丁，再重置 `timeoutMs`。`--set` 和 `--unset` 用于顶层叶子。
+
+```bash
+helmx plugins config release-notifier --json
+helmx plugins config release-notifier --input '{"delivery":{"timeoutMs":8000,"channels":["webhook"]}}'
+helmx plugins config release-notifier --input '{"delivery":{"timeoutMs":null}}'
+helmx plugins config release-notifier --set targetNode=local
+```
+
+Web 插件中心、CLI 和 `core:plugins.config_set` 使用同一套补丁规则。运行期产生的聊天线程绑定或用户偏好可通过 `ctx.kv`、`ctx.doc` 或 `ctx.sessionDoc` 保存。
 
 ## 完整 DX 闭环：自检、发现、热重载、升级与预编译
 

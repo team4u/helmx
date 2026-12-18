@@ -13,25 +13,24 @@ import {
   assertDoctorTargetDir,
   HelmxError,
   redactJsonValue,
-  type PluginConfigFieldSchema,
-  type PluginConfigFieldSource,
+  pluginConfigMetadata,
+  pluginConfigProperties,
+  type JsonSchema,
+  type PluginConfigResponse,
+  type PluginConfigSources,
 } from '@helmx/protocol'
 
 export interface PluginConfigReadHost {
   getConfig(pluginId: string): Record<string, unknown> | Promise<Record<string, unknown>>
   getConfigSchema(
     pluginId: string,
-  ): Record<string, PluginConfigFieldSchema> | Promise<Record<string, PluginConfigFieldSchema>>
+  ): JsonSchema | Promise<JsonSchema>
   getConfigSources?: (
     pluginId: string,
-  ) => Record<string, PluginConfigFieldSource> | Promise<Record<string, PluginConfigFieldSource>>
+  ) => PluginConfigSources | Promise<PluginConfigSources>
 }
 
-export interface SanitizedPluginConfigSnapshot {
-  readonly values: Record<string, unknown>
-  readonly schema: Record<string, PluginConfigFieldSchema>
-  readonly sources?: Record<string, PluginConfigFieldSource>
-}
+export type SanitizedPluginConfigSnapshot = PluginConfigResponse
 
 export interface PluginDoctorTargetInput {
   readonly target?: string
@@ -47,13 +46,14 @@ export interface PluginDoctorTargetInput {
  */
 function redactPluginConfigValues(
   raw: Record<string, unknown>,
-  schema: Record<string, PluginConfigFieldSchema>,
+  schema: JsonSchema,
   redactText?: (text: string) => string,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(raw)) {
-    if (!Object.hasOwn(schema, key)) continue
-    if (schema[key]?.secret === true) {
+  for (const [key, field] of Object.entries(pluginConfigProperties(schema) ?? {})) {
+    if (!Object.hasOwn(raw, key)) continue
+    const value = raw[key]
+    if (pluginConfigMetadata(field)?.secret === true) {
       out[key] = typeof value === 'string' && value.length > 0 ? '******' : ''
     } else {
       out[key] = redactText !== undefined ? redactJsonValue(value, redactText) : value
@@ -76,7 +76,7 @@ export async function readSanitizedPluginConfig(
   const values = redactPluginConfigValues(raw, schema, redactText)
   return {
     values,
-    schema,
+    schema: redactText ? redactJsonValue(schema, redactText) as JsonSchema : schema,
     ...(sources !== undefined ? { sources } : {}),
   }
 }

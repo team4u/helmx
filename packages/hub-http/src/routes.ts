@@ -287,7 +287,7 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
       validate: (input) => { resolvePluginDoctorTarget(input as { path?: string; id?: string }, { allowTarget: false }) },
       handle: (input) => requireManagement(kernel).doctor(resolvePluginDoctorTarget(input as { path?: string; id?: string }, { allowTarget: false })),
     },
-    'plugins.config_set': async (input) => { await kernel.plugins.setConfig(input.id as string, { ...(input.values as Record<string, unknown>) }); return { ok: true } },
+    'plugins.config_set': async (input) => { await kernel.plugins.setConfig(input.id as string, input.values as Record<string, unknown>); return { ok: true } },
     'plugins.enable': async (input) => { await kernel.plugins.enable(input.id as string); return kernel.plugins.list() },
     'plugins.disable': async (input, { body, query }) => { await kernel.plugins.disable(input.id as string, body.force === true || query.force === true ? { force: true } : undefined); return kernel.plugins.list() },
     'plugins.reload': (input) => requireManagement(kernel).reload(input.id as string),

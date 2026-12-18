@@ -72,17 +72,18 @@ export function createTiersPlugin(): PluginDefinition {
     version: '0.1.0',
     ...resolvePluginClientAssets(TIERS_PLUGIN_ID, 'tiers', 'tiers_plugin_client_missing'),
     definePlugin(ctx) {
-      ctx.configSchema({
-        autoInjectCatalog: {
-          type: 'boolean',
+      ctx.configSchema(s.object({
+        autoInjectCatalog: s.optional(s.boolean({
           default: true,
-          label: { en: 'Auto-inject tier catalog', 'zh-CN': '自动注入档位目录' },
-          description: {
-            en: 'Inject a concise <available_model_tiers> directory into every turn when usable tiers exist. Disable to rely purely on the model-tiers skill.',
-            'zh-CN': '配置了可用档位时在每回合注入精炼的 <available_model_tiers> 目录；关闭后仅通过 model-tiers 技能按需查询。',
+          'x-helmx': {
+            title: { en: 'Auto-inject tier catalog', 'zh-CN': '自动注入档位目录' },
+            description: {
+              en: 'Inject a concise <available_model_tiers> directory into every turn when usable tiers exist. Disable to rely purely on the model-tiers skill.',
+              'zh-CN': '配置了可用档位时在每回合注入精炼的 <available_model_tiers> 目录；关闭后仅通过 model-tiers 技能按需查询。',
+            },
           },
-        },
-      })
+        })),
+      }))
 
       const stateDoc = ctx.doc<TiersStateDoc>(TIERS_STATE_DOC, createEmptyTiersState(), { public: true })
       const tierChangeListeners = new Set<() => Promise<void> | void>()

@@ -6,7 +6,7 @@ import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { HelmxPluginConfigStore, createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { CredentialService } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { HelmxError, type ConversationSummary, type Profile } from '@helmx/protocol'
+import { HelmxError, s, type ConversationSummary, type Profile } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -223,25 +223,72 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
 
   await host.register({
     id: 'ext:cfg',
-    definePlugin: (ctx) => { ctx.configSchema({ endpoint: { type: 'string', label: 'ep', default: 'http://127.0.0.1:3425' }, timeout: { type: 'number', label: 't', default: 5000 }, apiKey: { type: 'string', label: 'k', secret: true } }) },
+    definePlugin(ctx) {
+      ctx.configSchema(s.object({
+        timeout: s.integer({ default: 5000 }),
+        network: s.optional(s.object({
+          url: s.string({ format: 'uri', 'x-helmx': { widget: 'url', placeholder: { en: 'URL', 'zh-CN': '网址' } } }),
+          attempts: s.integer({ default: 3, minimum: 1 }),
+          enabled: s.optional(s.boolean()),
+        })),
+        ui: s.object({ theme: s.string(), zoom: s.number({ default: 1 }) }, { default: { theme: 'system' } }),
+        flags: s.optional(s.record(s.boolean())),
+        tasks: s.optional(s.array(s.object({ name: s.string() }))),
+        apiKey: s.optional(s.string({ 'x-helmx': { secret: true } })),
+      }))
+    },
   })
-  assert.deepEqual(host.getConfig('ext:cfg'), { endpoint: 'http://127.0.0.1:3425', timeout: 5000 })
-  assert.deepEqual(host.getConfigSources('ext:cfg'), { endpoint: 'default', timeout: 'default', apiKey: 'unset' })
+  assert.deepEqual(host.getConfig('ext:cfg'), { timeout: 5000, ui: { theme: 'system', zoom: 1 } })
+  assert.deepEqual(host.getConfigSources('ext:cfg'), {
+    timeout: 'default', network: { url: 'unset', attempts: 'unset', enabled: 'unset' },
+    ui: { theme: 'default', zoom: 'default' }, flags: 'unset', tasks: 'unset', apiKey: 'unset',
+  })
+  const catalog = host.listConfigCatalog().find((entry) => entry.pluginId === 'ext:cfg')!
+  assert.deepEqual(catalog.fields.find((field) => field.key === 'network.url'), {
+    key: 'network.url', path: ['network', 'url'], type: 'string', secret: false, required: true, format: 'uri',
+    metadata: { widget: 'url', placeholder: { en: 'URL', 'zh-CN': '网址' } },
+  })
+  assert.deepEqual(catalog.fields.find((field) => field.key === 'apiKey'), {
+    key: 'apiKey', path: ['apiKey'], type: 'string', secret: true, required: false,
+  })
+  await rejectsCode(host.setConfig('ext:cfg', { network: { attempts: 1 }, apiKey: 'discarded' }), 'validation_error', 400)
+  assert.equal(host.getConfig('ext:cfg').apiKey, undefined)
 
-  await host.setConfig('ext:cfg', { timeout: 8000, apiKey: 'sk-123' })
-  assert.deepEqual((JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')) as { plugins?: Record<string, unknown> }).plugins?.['ext:cfg'], { timeout: 8000 })
-  assert.deepEqual(host.getConfig('ext:cfg'), { endpoint: 'http://127.0.0.1:3425', timeout: 8000, apiKey: 'sk-123' })
-  assert.deepEqual(host.getConfigSources('ext:cfg'), { endpoint: 'default', timeout: 'configured', apiKey: 'configured' })
+  await host.setConfig('ext:cfg', {
+    timeout: 8000, apiKey: 'sk-123', network: { url: 'https://example.test', enabled: true },
+    flags: { keep: true, old: true }, tasks: [{ name: 'one' }, { name: 'two' }], ui: { theme: 'light' },
+  })
+  await Promise.all([
+    host.setConfig('ext:cfg', { network: { attempts: 5 }, flags: { keep: false } }),
+    host.setConfig('ext:cfg', { network: { enabled: false }, tasks: [{ name: 'new' }] }),
+  ])
+  const readConfigFile = () => (JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')) as { plugins?: Record<string, unknown> }).plugins?.['ext:cfg']
+  const persisted = {
+    timeout: 8000, network: { url: 'https://example.test', enabled: false, attempts: 5 },
+    flags: { keep: false }, tasks: [{ name: 'new' }], ui: { theme: 'light' },
+  }
+  assert.deepEqual(readConfigFile(), persisted)
+  assert.deepEqual(host.getConfig('ext:cfg'), { ...persisted, ui: { theme: 'light', zoom: 1 }, apiKey: 'sk-123' })
+  assert.deepEqual(host.getConfigSources('ext:cfg').network, { url: 'configured', enabled: 'configured', attempts: 'configured' })
+  for (const bad of [
+    { network: { url: null } }, { network: null }, { network: { hostname: 'unknown' } },
+    { tasks: [{ name: 'x', ignored: true }] }, { flags: { keep: null } }, { unknown: null },
+    JSON.parse('{"flags":{"__proto__":true}}'), JSON.parse('{"tasks":[{"name":"x","constructor":1}]}'),
+  ]) {
+    await rejectsCode(host.setConfig('ext:cfg', bad), 'validation_error', 400)
+    assert.deepEqual(readConfigFile(), persisted)
+  }
 
-  await host.setConfig('ext:cfg', { timeout: null, apiKey: null })
-  assert.equal((JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8')) as { plugins?: Record<string, unknown> }).plugins?.['ext:cfg'], undefined)
+  await host.setConfig('ext:cfg', {
+    timeout: null, apiKey: null, network: { attempts: null }, ui: { theme: null }, flags: null, tasks: null,
+  })
+  assert.deepEqual(host.getConfig('ext:cfg'), { timeout: 5000, network: { url: 'https://example.test', attempts: 3, enabled: false }, ui: { theme: 'system', zoom: 1 } })
+  assert.deepEqual(host.getConfigSources('ext:cfg').network, { url: 'configured', enabled: 'configured', attempts: 'default' })
+  assert.deepEqual(readConfigFile(), { network: { url: 'https://example.test', enabled: false }, ui: {} })
   assert.equal((JSON.parse(readFileSync(join(credDir, 'credentials.json'), 'utf8')) as { pluginSecrets?: Record<string, unknown> }).pluginSecrets?.['ext:cfg'], undefined)
-  assert.equal(host.getConfig('ext:cfg').timeout, 5000)
-  assert.deepEqual(host.getConfigSources('ext:cfg'), { endpoint: 'default', timeout: 'default', apiKey: 'unset' })
-  await rejectsCode(host.setConfig('ext:cfg', { unknown: null }), 'validation_error', 400)
   assert.deepEqual(host.getConfig('ext:unknown'), {})
 
-  const reqSchema = { token: { type: 'string' as const, required: true }, optional: { type: 'string' as const } }
+  const reqSchema = { type: 'object', additionalProperties: false, required: ['token'], properties: { token: { type: 'string' }, optional: { type: 'string' } } }
   await rejectsCode(store.set('ext:req', {}, reqSchema), 'validation_error', 400)
   await store.set('ext:req', { token: 't1' }, reqSchema)
   assert.equal(store.get('ext:req').token, 't1')

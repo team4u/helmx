@@ -69,7 +69,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     action: { idempotent: true, inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.pluginDoctor, { target: NON_WHITESPACE_STRING_SCHEMA }) },
   }),
   defineCoreOp('plugins.config_set', {
-    description: 'Update plugin configuration values (pass null for a key to reset to default)',
+    description: 'Patch plugin configuration objects (pass null for a leaf to reset it)',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginConfigPut),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { ...ID_PATH, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginConfigPut), methodNotAllowed: true },

@@ -79,6 +79,7 @@ managedByPlugin: {{MANAGED_BY}}
   - \`helmx plugins init [name] [--dir <parent-dir>] [--template minimal|full|app] [--force]\` / \`helmx plugins types [dir] [--dir <dir>]\` / \`helmx plugins build [dir] [--out <dir> | --bundle <outDir>]\` (check \`<available_skills>\` for plugin authoring & build/verification guidance)
   - \`helmx plugins install <source> [--enable]\` (\`npm:<spec>\`, \`git:<repo>@<ref>\`, HTTPS Git, or Hub-local path; trusted in-process code, no sandbox) / \`helmx plugins update [<id>] [--all] [--source <source>]\` / \`helmx plugins remove <id> [--yes]\`
   - \`helmx plugins doc <id> <name> [--conversation <n> | --current] [--watch]\`
+- Pass a nested JSON object to \`helmx plugins config <id> --input\`. Use \`null\` to reset a leaf and send the complete replacement when changing an array or dictionary. \`--set\` and \`--unset\` target top-level keys.
 - **Action discovery & dynamic CLI mapping**: enabled non-tool public actions with \`exposeToPrompt !== false\` appear in \`<available_actions>\`; directly exposed actions appear in model tools; \`exposeToPrompt: false\` actions are documented in skills and discoverable live via \`run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })\` and \`run_action({ actionId, describe: true })\` (or \`helmx actions list --json\` in terminals). Plugin actions map to \`helmx <plugin> <action>\` in terminals (strips \`builtin:\`; override via \`cli.command\`).
 
 ### Approvals, artifacts, and escape hatch

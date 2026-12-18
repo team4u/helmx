@@ -421,7 +421,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await k.plugins.register({
       id: 'test:secret-cfg', name: 'Secret Config Test',
       definePlugin: (ctx) => {
-        ctx.configSchema({ apiToken: { type: 'string', secret: true }, mode: { type: 'string', default: 'standard' } })
+        ctx.configSchema({ type: 'object', additionalProperties: false, properties: { apiToken: { type: 'string', 'x-helmx': { secret: true } }, mode: { type: 'string', default: 'standard' } } })
         ctx.doc('status', { ready: true }, { public: true })
       },
     })
@@ -699,15 +699,28 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await k.plugins.register({
       id: 'test:parity-cfg', name: 'Parity Config',
       definePlugin: (ctx) => {
-        ctx.configSchema({ token: { type: 'string', secret: true }, emptySecret: { type: 'string', secret: true, default: '' }, unsetSecret: { type: 'string', secret: true }, note: { type: 'string', default: '' } })
+        ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
+          token: { type: 'string', 'x-helmx': { secret: true } },
+          settings: { type: 'object', additionalProperties: false, properties: {
+            note: { type: 'string', default: '' },
+            retries: { type: 'integer', minimum: 0, default: 3 },
+          } },
+        } })
       },
     })
-    await k.plugins.setConfig('test:parity-cfg', { token: 'super-secret-token', note: `ref ${leaked}` })
-    const httpCfg = await apiOk(k, 'GET', '/api/plugins/test%3Aparity-cfg/config')
+    const configUrl = '/api/plugins/test%3Aparity-cfg/config'
+    await apiOk(k, 'PUT', configUrl, { values: { token: 'super-secret-token', settings: { note: `ref ${leaked}`, retries: 5 } } })
+    await postOk(k, 'plugins', 'config_set', { id: 'test:parity-cfg', values: { settings: { retries: null } } })
+    const httpCfg = await apiOk(k, 'GET', configUrl)
     assert.deepEqual(httpCfg, await postOk(k, 'plugins', 'config_get', { id: 'test:parity-cfg' }))
-    assert.equal(httpCfg.values.token, '******'); assert.equal(httpCfg.values.emptySecret, '')
-    assert.equal(httpCfg.values.unsetSecret, undefined); assert.equal(httpCfg.sources.unsetSecret, 'unset')
+    assert.deepEqual(httpCfg.values, { token: '******', settings: { note: 'ref [REDACTED]', retries: 3 } })
+    assert.deepEqual(httpCfg.sources, { token: 'configured', settings: { note: 'configured', retries: 'default' } })
     assert.equal(JSON.stringify(httpCfg).includes(leaked), false)
+    for (const values of [{ settings: { retries: -1 } }, { token: '', settings: { retries: 8 } }]) {
+      await apiErr(k, 'PUT', configUrl, 400, 'validation_error', { values })
+      await postErr(k, 'plugins', 'config_set', { id: 'test:parity-cfg', values }, 400, 'validation_error')
+    }
+    assert.deepEqual(await apiOk(k, 'GET', configUrl), httpCfg)
     for (const bad of [{}, { path: './relative-plugin' }, { path: '/abs/plugin', id: 'test:parity-cfg' }]) {
       await apiErr(k, 'POST', '/api/plugins/doctor', 400, 'validation_error', bad)
       await postErr(k, 'plugins', 'doctor', bad, 400, 'validation_error')

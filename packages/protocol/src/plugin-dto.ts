@@ -4,7 +4,7 @@ import type { LocalizedText } from './locale.js'
 import type { AgentNamespacedMeta } from './meta.js'
 import type {
   HookName,
-  PluginConfigFieldSchema,
+  JsonSchema,
   PluginDiagnosticError,
   PluginHumanChannelInfo,
   PluginStatus,
@@ -73,10 +73,16 @@ export interface PluginChannelTicketResult {
 
 export type PluginConfigFieldSource = 'configured' | 'default' | 'unset'
 
+export type PluginConfigSource = PluginConfigFieldSource | PluginConfigSources
+
+export interface PluginConfigSources {
+  [key: string]: PluginConfigSource
+}
+
 export interface PluginConfigResponse {
   values: Record<string, unknown>
-  schema: Record<string, PluginConfigFieldSchema>
-  sources?: Record<string, PluginConfigFieldSource>
+  schema: JsonSchema
+  sources?: PluginConfigSources
 }
 
 export interface GuardedMutationExpectation {
