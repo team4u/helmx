@@ -290,10 +290,10 @@ test('ConversationPaneError, diagnoseTurnError & TurnErrorNotice, conversationsA
   const reqs: Array<{ url: string; method: string; body: string | undefined }> = []
   await withFetchStub(async (input, init) => {
     reqs.push({ url: String(input), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined })
-    return reqs.length === 3 ? jsonOk({ error: { code: 'state_seq_conflict', message: 'stale seq' } }, 409) : jsonOk({ submissionId: `sub-${reqs.length}` }, 202)
+    return reqs.length === 3 ? jsonOk({ error: { code: 'state_seq_conflict', message: 'stale seq' } }, 409) : jsonOk({ status: 'accepted', submissionId: reqs.length }, 202)
   }, async () => {
-    assert.deepEqual(await conversationsApi.continue(12, { wait: true, expectedStateSeq: 9 }), { submissionId: 'sub-1' })
-    assert.deepEqual(await conversationsApi.continue(12), { submissionId: 'sub-2' })
+    assert.deepEqual(await conversationsApi.continue(12, { wait: true, expectedStateSeq: 9 }), { status: 'accepted', submissionId: 1 })
+    assert.deepEqual(await conversationsApi.continue(12), { submissionId: 2 })
     await assert.rejects(() => conversationsApi.continue(12, { expectedStateSeq: 4 }), (err: unknown) => err instanceof ApiClientError && err.status === 409 && err.code === 'state_seq_conflict')
   })
   assert.deepEqual(reqs, [
@@ -302,7 +302,7 @@ test('ConversationPaneError, diagnoseTurnError & TurnErrorNotice, conversationsA
     { url: '/api/conversations/12/continue', method: 'POST', body: JSON.stringify({ expectedStateSeq: 4 }) },
   ])
 
-  const cGates = new Map<number, ReturnType<typeof deferred<{ submissionId: string }>>>()
+  const cGates = new Map<number, ReturnType<typeof deferred<{ status: 'accepted'; submissionId: number }>>>()
   const pGates = new Map<number, ReturnType<typeof deferred<ConversationSummary>>>()
   const cCalls: Array<{ id: number; seq?: number }> = []
   const pCalls: Array<{ id: number; body: Record<string, unknown> }> = []
@@ -310,7 +310,7 @@ test('ConversationPaneError, diagnoseTurnError & TurnErrorNotice, conversationsA
   let actionsRef: ReturnType<typeof useTimelineEntryActions> | null = null
   const Probe = ({ conv }: { conv: ConversationSummary }) => { actionsRef = useTimelineEntryActions(conv, () => {}); return null }
   await withApiStub({
-    continue: ((id: number, opts?: { expectedStateSeq?: number }) => { cCalls.push({ id, seq: opts?.expectedStateSeq }); const g = deferred<{ submissionId: string }>(); cGates.set(id, g); return g.promise }) as typeof conversationsApi.continue,
+    continue: ((id: number, opts?: { expectedStateSeq?: number }) => { cCalls.push({ id, seq: opts?.expectedStateSeq }); const g = deferred<{ status: 'accepted'; submissionId: number }>(); cGates.set(id, g); return g.promise }) as typeof conversationsApi.continue,
     patch: ((id: number, body: Record<string, unknown>) => { pCalls.push({ id, body }); const g = deferred<ConversationSummary>(); pGates.set(id, g); return g.promise }) as typeof conversationsApi.patch,
   }, async () => {
     await withStoreRoot(makeTestStore({ conversations: [conv1, conv2] }), e(Probe, { conv: conv1 }), async ({ rerender }) => {
@@ -321,7 +321,7 @@ test('ConversationPaneError, diagnoseTurnError & TurnErrorNotice, conversationsA
       const [p2c, p2e] = [actionsRef!.continueTurn(), actionsRef!.clearTurnError()]
       assert.deepEqual(cCalls, [{ id: 1, seq: 3 }, { id: 2, seq: 8 }])
       assert.deepEqual(pCalls, [{ id: 1, body: { clearError: true, expectedStateSeq: 3 } }, { id: 2, body: { clearError: true, expectedStateSeq: 8 } }])
-      cGates.get(1)!.resolve({ submissionId: 's1' }); cGates.get(2)!.resolve({ submissionId: 's2' })
+      cGates.get(1)!.resolve({ status: 'accepted', submissionId: 1 }); cGates.get(2)!.resolve({ status: 'accepted', submissionId: 2 })
       pGates.get(1)!.resolve(conv1); pGates.get(2)!.resolve(conv2)
       await Promise.all([p1c, p1cD, p1e, p1eD, p2c, p2e])
     })

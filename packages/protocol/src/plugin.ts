@@ -19,7 +19,9 @@ import type {
   ConversationForkOptions,
   ConversationInit,
   ConversationInput,
+  ConversationInputAdmission,
   ConversationInputResult,
+  ConversationSubmissionAccepted,
   ConversationListFilter,
   ConversationOwnership,
   ConversationPatch,
@@ -462,10 +464,10 @@ export interface HumanChannelListAsksOptions {
 }
 
 export interface HumanChannelHandle {
-  submitInput(conversationId: number, text: string, opts?: HumanChannelSubmitOptions): Promise<{ submissionId: string }>
-  waitForInput(conversationId: number, submissionId: string, signal?: AbortSignal): Promise<ConversationInputResult>
+  submitInput(conversationId: number, text: string, opts?: HumanChannelSubmitOptions): Promise<ConversationInputAdmission>
+  waitForInput(conversationId: number, submissionId: number, signal?: AbortSignal): Promise<ConversationInputResult>
   withdrawQueuedInput(conversationId: number, opts: { submissionId: number }): Promise<ConversationWithdrawResponse>
-  continueConversation(conversationId: number): Promise<{ submissionId: string }>
+  continueConversation(conversationId: number): Promise<ConversationSubmissionAccepted>
   abortConversation(conversationId: number): Promise<void>
   resetConversation(conversationId: number, opts?: { handoff?: string }): Promise<ConversationSummary>
   compactConversation(conversationId: number, opts?: { instructions?: string }): Promise<{ taskId: number; conversation: ConversationSummary }>

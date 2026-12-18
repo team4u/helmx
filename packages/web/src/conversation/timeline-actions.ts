@@ -13,9 +13,9 @@ import type { EditRequestTarget } from './timeline-model.js'
 
 export interface TimelineEntryActions {
   forkFromHere: (entryId: string) => Promise<void>
-  withdrawQueuedForEdit: (subId: string, target: EditRequestTarget) => Promise<void>
-  discardQueued: (subId: string) => Promise<void>
-  promoteQueued: (subId: string) => Promise<void>
+  withdrawQueuedForEdit: (subId: number, target: EditRequestTarget) => Promise<void>
+  discardQueued: (subId: number) => Promise<void>
+  promoteQueued: (subId: number) => Promise<void>
   continueTurn: (errorTitle?: string) => Promise<void>
   clearTurnError: () => Promise<void>
   regenerateTurn: (target: EditRequestTarget) => Promise<void>
@@ -53,7 +53,7 @@ export function useTimelineEntryActions(
     }
   })
 
-  const withdrawQueuedForEdit = useStableCallback(async (subId: string, preview: EditRequestTarget): Promise<void> => {
+  const withdrawQueuedForEdit = useStableCallback(async (subId: number, preview: EditRequestTarget): Promise<void> => {
     const cid = conversation.id
     try {
       const res = await conversationsApi.withdraw(cid, subId)
@@ -81,30 +81,20 @@ export function useTimelineEntryActions(
     }
   })
 
-  const discardQueued = useStableCallback(async (subId: string): Promise<void> => {
+  const discardQueued = useStableCallback(async (subId: number): Promise<void> => {
     const cid = conversation.id
-    const numericId = Number(subId)
-    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
-      notify('warning', t('conv.withdraw.cannotTitle'), t('conv.withdraw.enteredExecutionBody', { status: subId }), cid)
-      return
-    }
     try {
-      const res = await conversationsApi.withdraw(cid, numericId)
+      const res = await conversationsApi.withdraw(cid, subId)
       if (res.status !== 'withdrawn') notify('warning', t('conv.withdraw.cannotTitle'), t('conv.withdraw.enteredExecutionBody', { status: res.status }), cid)
     } catch (err) {
       notify('error', t('conv.withdraw.discardFailedTitle'), errMsg(err), cid)
     }
   })
 
-  const promoteQueued = useStableCallback(async (subId: string): Promise<void> => {
+  const promoteQueued = useStableCallback(async (subId: number): Promise<void> => {
     const cid = conversation.id
-    const numericId = Number(subId)
-    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
-      notify('warning', t('conv.queued.flushFailed'), subId, cid)
-      return
-    }
     try {
-      const res = await conversationsApi.promote(cid, numericId)
+      const res = await conversationsApi.promote(cid, subId)
       if (res !== undefined && res.status !== 'promoted' && res.status !== 'already_steer') {
         notify('warning', t('conv.withdraw.cannotTitle'), t('conv.withdraw.enteredExecutionBody', { status: res.status }), cid)
       }
@@ -142,12 +132,13 @@ export function useTimelineEntryActions(
   const regenerateTurn = useStableCallback(async (preview: EditRequestTarget): Promise<void> => {
     try {
       const target = preview.truncated ? await loadFullEditTarget(conversation.id, preview) : preview
+      if (target.entryId === undefined) return
       const attachmentIds = target.attachments?.map((a) => a.id).filter(Boolean)
       const references = target.references !== undefined && target.references.length > 0 ? target.references : undefined
-      await conversationsApi.submitInput(conversation.id, {
+      await conversationsApi.rewrite(conversation.id, {
         text: target.text,
-        origin: 'human',
-        replaceFromEntryId: target.entryId,
+        entryId: target.entryId,
+        expectedStateSeq: conversation.stateChangeSeq,
         ...(attachmentIds && attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
         ...(references ? { references } : {}),
       })

@@ -24,7 +24,7 @@ import type {
   ConversationListFilter,
   ConversationPatch,
   ConversationSummary,
-  InputOrigin,
+  ConversationSubmissionResult,
   ModelThinkingLevel,
   WhenBusy,
   WhenPendingAsk,
@@ -146,6 +146,7 @@ export const CORE_HTTP_ROUTES = {
   'conversations.update': patch('/api/conversations/:id', { pathParams: CONV_P, bodyMode: 'required' }),
   'conversations.runtime_model': put('/api/conversations/:id/runtime-model', { pathParams: CONV_P, bodyMode: 'required' }),
   'conversations.send': post('/api/conversations/:id/input', { pathParams: CONV_P, queryParams: ['wait'] as const, bodyMode: 'required' }),
+  'conversations.rewrite': post('/api/conversations/:id/rewrite', { pathParams: CONV_P, queryParams: ['wait'] as const, bodyMode: 'required' }),
   'conversations.continue': post('/api/conversations/:id/continue', { pathParams: CONV_P, queryParams: ['wait'] as const, controlBodyFields: CAS_F }),
   'conversations.withdraw': post('/api/conversations/:id/withdraw', { pathParams: CONV_P, bodyMode: 'required' }),
   'conversations.promote': post('/api/conversations/:id/promote', { pathParams: CONV_P, bodyMode: 'required' }),
@@ -228,7 +229,6 @@ export const CORE_HTTP_ROUTES = {
 export type CoreHttpRouteKey = keyof typeof CORE_HTTP_ROUTES
 
 export interface OkResponse { ok: boolean }
-export interface SubmissionAcceptedResponse { submissionId: string; entry?: ConversationEntry; reply?: string }
 
 export interface ModelDefaultsState {
   ok?: boolean
@@ -290,20 +290,19 @@ export interface CoreRpcContract {
     ConvIdInput & OptionalCasSeq & {
       wait?: boolean
       text: string
+      meta?: Record<string, unknown>
       whenBusy?: WhenBusy
       whenPendingAsk?: WhenPendingAsk
-      origin?: InputOrigin
-      meta?: Record<string, unknown>
       attachments?: string[]
       references?: ContextReference[]
-      replaceFromEntryId?: number
       model?: string
       thinkingLevel?: '' | ModelThinkingLevel
       modelScope?: PromptModelScope
     },
-    SubmissionAcceptedResponse
+    ConversationSubmissionResult
   >
-  'conversations.continue': Rpc<ConvIdInput & OptionalCasSeq & { wait?: boolean }, SubmissionAcceptedResponse>
+  'conversations.rewrite': Rpc<Omit<CoreRpcContract['conversations.send']['input'], 'whenBusy'> & { entryId: number; expectedStateSeq: number }, ConversationSubmissionResult>
+  'conversations.continue': Rpc<ConvIdInput & OptionalCasSeq & { wait?: boolean }, ConversationSubmissionResult>
   'conversations.withdraw': Rpc<ConvIdInput & ConversationWithdrawRequest & OptionalCasSeq, ConversationWithdrawResponse>
   'conversations.promote': Rpc<ConvIdInput & ConversationPromoteQueuedRequest & OptionalCasSeq, ConversationPromoteQueuedResponse>
   'conversations.abort': Rpc<ConvIdInput & OptionalCasSeq, OkResponse>

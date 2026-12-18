@@ -8,10 +8,9 @@ export interface AuthToken { token: string }
 export interface CredentialSummary { id: string; configured: boolean }
 
 export interface ConversationRuntimeModelRequest {
-  model?: string
+  model: string | null
   thinkingLevel?: '' | ModelThinkingLevel
   resetOnRunEnd?: boolean
-  clear?: boolean
 }
 
 export interface SkillSaveRequest {
@@ -20,6 +19,7 @@ export interface SkillSaveRequest {
 }
 
 export interface ConversationForkRequest {
+  ownedBy?: ConversationOwnership
   entryId?: number
   title?: string
 }
@@ -112,7 +112,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'conversations list', 'conversations get', 'conversations entry', 'conversations grep', 'conversations file',
   'conversations create', 'conversations update', 'conversations runtime-model', 'conversations delete',
   'conversations reset', 'conversations compact', 'conversations fork', 'conversations watch',
-  'ask', 'send', 'conversations continue', 'conversations withdraw', 'conversations promote', 'abort',
+  'ask', 'send', 'conversations continue', 'conversations rewrite', 'conversations withdraw', 'conversations promote', 'abort',
   'asks list', 'asks answer', 'asks cancel',
   'profiles list', 'profiles get', 'profiles create', 'profiles update', 'profiles delete',
   'templates list', 'templates save', 'templates delete',

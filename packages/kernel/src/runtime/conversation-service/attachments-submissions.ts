@@ -194,23 +194,16 @@ export async function getConversationSubmission(
     throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
   }
   const record = await ctx.harness.commit((tx) => tx.submissionByRequest(asConversationId(id), requestId), BACKGROUND_CONTEXT)
-  return record ? { id: String(record.id), requestId: record.requestId ?? requestId, status: record.status } : undefined
+  return record ? { id: record.id, requestId: record.requestId ?? requestId, status: record.status } : undefined
 }
 
 export async function waitForInput(
   ctx: ConversationCtx,
   id: number,
-  submissionId: string,
+  submissionId: number,
   signal?: AbortSignal,
 ): Promise<ConversationInputResult> {
-  if (submissionId.startsWith('handled:')) {
-    throw new HelmxError('wait_not_applicable', `submission ${submissionId} was handled by an input hook and has no real turn to wait for`, 409, {
-      conversationId: id,
-      submissionId,
-    })
-  }
-  const numericId = Number(submissionId)
-  if (!Number.isInteger(numericId) || numericId <= 0) {
+  if (!Number.isSafeInteger(submissionId) || submissionId <= 0) {
     throw new HelmxError('validation_error', `invalid submissionId: ${submissionId}`, 400)
   }
   requireConv(ctx.store, id)
@@ -229,12 +222,12 @@ export async function waitForInput(
       throw error
     }
   }
-  const submission = await runWaitOp(() => getSdkSubmission(ctx.harness, numericId, waitContext))
+  const submission = await runWaitOp(() => getSdkSubmission(ctx.harness, submissionId, waitContext))
   if (!submission) {
     throw new HelmxError('not_found', `submission not found: ${submissionId}`, 404, { conversationId: id, submissionId })
   }
   const status = await runWaitOp(() => submission.status(waitContext))
-  if (!isSdkTurnSubmissionFor(status, id, numericId)) {
+  if (!isSdkTurnSubmissionFor(status, id, submissionId)) {
     throw new HelmxError('not_found', `submission ${submissionId} does not belong to conversation ${id}`, 404, { conversationId: id, submissionId })
   }
   const settled = await runWaitOp(() => submission.wait(waitContext))
@@ -262,7 +255,7 @@ export async function waitForInput(
     throw new HelmxError('not_found', `answer entry missing: ${settled.answer}`, 502, { conversationId: id, submissionId })
   }
   const entry = toConversationEntry(raw)
-  return { conversationId: id, submissionId, text: ctx.stash.redact(assistantTextOfModel(entry.model)), entry }
+  return { status: 'completed', conversationId: id, submissionId, entryId: Number(entry.id), text: ctx.stash.redact(assistantTextOfModel(entry.model)) }
 }
 
 async function requireOwnedQueuedSubmission(

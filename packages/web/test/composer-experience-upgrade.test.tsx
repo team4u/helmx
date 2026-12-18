@@ -330,12 +330,12 @@ describe('composer experience upgrades', () => {
     conversationsApi.uploadArtifact = (async (id, file) => { if (failUpload) { failUpload = false; throw new Error('network timeout') } return makeArt('art-ok', id, file.name, 'text/plain', file.size) }) as typeof conversationsApi.uploadArtifact
     conversationsApi.patch = (async (_id, body) => { patchCalls.push(body as Record<string, unknown>); return makeConv(30, body as Partial<ConversationSummary>) }) as typeof conversationsApi.patch
     conversationsApi.create = (async (init) => makeConv(++nextId, { profileId: init?.profileId ?? 'coder' })) as typeof conversationsApi.create
-    conversationsApi.submitInput = (async (_id, body) => { if (failSubmit) throw new Error('submit network down'); submittedTexts.push(body.text); return { submissionId: 'sub-1' } }) as typeof conversationsApi.submitInput
+    conversationsApi.submitInput = (async (_id, body) => { if (failSubmit) throw new Error('submit network down'); submittedTexts.push(body.text); return { status: 'accepted', submissionId: 1 } }) as typeof conversationsApi.submitInput
 
     try {
       const queued: QueuedConversationInput[] = [
-        { id: 'q1', submissionId: '501', text: 'first followUp check', mode: 'followUp', origin: 'human', createdAt: 10 },
-        { id: 'q2', submissionId: '502', text: 'second steer note', mode: 'steer', origin: 'human', createdAt: 20 },
+        { id: 'q1', submissionId: 501, text: 'first followUp check', mode: 'followUp', origin: 'human', createdAt: 10 },
+        { id: 'q2', submissionId: 502, text: 'second steer note', mode: 'steer', origin: 'human', createdAt: 20 },
       ]
       const conv = makeConv(30, { status: 'working', nodeId: 'gpu-box', cwd: '/srv/project', runtimeModelOverride: true })
       const models: ModelDescriptor[] = [
@@ -362,7 +362,7 @@ describe('composer experience upgrades', () => {
         // ArrowUp withdraws & recalls latest queued input
         const ta = findVisibleComposerEditor(host)!
         ta.focus(); await actKey(ta, 'ArrowUp'); await flushAct()
-        assert.deepEqual([withdrawn, readComposerText(findVisibleComposerEditor(host)!)], [[{ id: 30, sub: '502' }], 'second steer note'])
+        assert.deepEqual([withdrawn, readComposerText(findVisibleComposerEditor(host)!)], [[{ id: 30, sub: 502 }], 'second steer note'])
         assert.ok(host.querySelector('.composer-split-main') !== null)
 
         // Failed upload -> Retry promotes to real attachment

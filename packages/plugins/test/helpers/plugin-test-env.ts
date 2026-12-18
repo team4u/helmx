@@ -817,8 +817,8 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
       if (!existing) throw new HelmxError('not_found', `Conversation ${id} not found`, 404, { conversationId: id })
       const updated: ConversationSummary = {
         ...existing,
-        ...(patch.model !== undefined ? { model: patch.model } : {}),
-        ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
+        ...(patch.model !== undefined ? { model: patch.model ?? '' } : {}),
+        ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel ?? '' } : {}),
         ...(patch.title !== undefined ? { title: patch.title } : {}),
         stateChangeSeq: existing.stateChangeSeq + 1,
         updatedAt: Date.now(),

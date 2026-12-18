@@ -51,7 +51,7 @@ async function submitAndFail(
   await waitForConversationStatus(k, id, 'error', 15_000)
 }
 
-async function continueToDone(k: TestRuntime, id: number, reply: string): Promise<string> {
+async function continueToDone(k: TestRuntime, id: number, reply: string): Promise<number> {
   k.__faux.setResponses([fauxAssistantMessage(reply)])
   const { submissionId } = await k.conversations.continueConversation(id)
   await k.conversations.waitForIdle(id)
@@ -324,7 +324,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     await submitAndFail(kernel, 1, 'http continue 202', 'http fail 1')
     faux.setResponses([fauxAssistantMessage('http async answer')])
     const res202 = await apiCall(kernel, 'POST', '/api/conversations/1/continue')
-    assert.ok(res202.status === 202 && typeof res202.body.submissionId === 'string' && Number(res202.body.submissionId) > 0)
+    assert.ok(res202.status === 202 && res202.body.status === 'accepted' && typeof res202.body.submissionId === 'number' && Number(res202.body.submissionId) > 0)
     await kernel.conversations.waitForIdle(1)
     await waitForConversationStatus(kernel, 1, 'done', 15_000)
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'http async answer')
@@ -336,6 +336,6 @@ describe('Conversation continue (in-place turn retry)', () => {
     await submitAndFail(kernel, conv2.id, 'http continue wait=1', 'http fail 2')
     faux.setResponses([fauxAssistantMessage('http waited answer')])
     const res200 = await apiCall(kernel, 'POST', `/api/conversations/${conv2.id}/continue?wait=1`)
-    assert.deepEqual([res200.status, res200.body.conversationId, res200.body.text, res200.body.entry?.kind], [200, conv2.id, 'http waited answer', 'pi.assistant'])
+    assert.deepEqual([res200.status, res200.body.conversationId, res200.body.text, res200.body.status], [200, conv2.id, 'http waited answer', 'completed'])
   })
 })

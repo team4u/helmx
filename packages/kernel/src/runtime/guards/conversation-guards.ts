@@ -56,7 +56,7 @@ export function assertConversationExpectedStateSeq(
 
 export function resolveConversationMutationAccess(
   deps: Pick<ConversationGuardDeps, 'conversations'>, targetConversationId: number,
-  options?: { checkSubtree?: boolean; expectedStateSeq?: number },
+  options?: { expectedStateSeq?: number },
 ): ConversationMutationAccess {
   const expectedStateSeq = options?.expectedStateSeq
   if (expectedStateSeq !== undefined && (!Number.isSafeInteger(expectedStateSeq) || expectedStateSeq < 0)) {
@@ -66,10 +66,6 @@ export function resolveConversationMutationAccess(
   const assertExpectedStateSeq = (): void => assertConversationExpectedStateSeq((id) => deps.conversations.getConversation(id), targetConversationId, expectedStateSeq)
   assertExpectedStateSeq()
   return { expectedStateSeq, assertExpectedStateSeq }
-}
-
-export function resolveExplicitConversationOwnership(explicitOwnedBy: ConversationOwnership | undefined): ConversationOwnership | undefined {
-  return explicitOwnedBy !== undefined ? assertValidConversationOwnership(explicitOwnedBy) : undefined
 }
 
 const SEARCH_OPTION_KEYS = ['conversationId', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore', 'limit', 'offset', 'maxPerConversation'] as const

@@ -6,6 +6,8 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   MODEL_TIER_PREFIX,
+  MODEL_THINKING_LEVELS,
+  type ModelThinkingLevel,
   formatModelShortName,
   parseModelTierRef,
   type ArtifactMetadata,
@@ -856,9 +858,8 @@ export interface StandbySendDeps {
     conversationId: number,
     payload: {
       text: string
-      origin: 'human'
       model?: string
-      thinkingLevel?: string
+      thinkingLevel?: ModelThinkingLevel
       meta?: Record<string, unknown>
       attachments?: string[]
       references?: ContextReference[]
@@ -933,10 +934,9 @@ export async function executeStandbySend(
     const attachments = latest.uploaded.map((i) => i.artifactId)
     const references = mergeContextReferences([], latest.references).references
     const nextTurnModel = latest.nextTurnModel?.trim()
-    const nextTurnThinkingLevel = latest.nextTurnThinkingLevel?.trim()
+    const nextTurnThinkingLevel = MODEL_THINKING_LEVELS.find(level => level === latest.nextTurnThinkingLevel?.trim())
     await deps.submit(conversationId, {
       text: payload,
-      origin: 'human',
       ...(nextTurnModel ? { model: nextTurnModel } : {}),
       ...(nextTurnThinkingLevel ? { thinkingLevel: nextTurnThinkingLevel } : {}),
       ...(latest.inputMeta && Object.keys(latest.inputMeta).length > 0 ? { meta: { ...latest.inputMeta } } : {}),

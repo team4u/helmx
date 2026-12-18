@@ -42,7 +42,7 @@ describe('compaction-ui', () => {
       if (path.startsWith('/api/actions/')) return jsonOk({ skills: [] })
       const body = init?.body !== undefined ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined
       captured.push({ method, path, body })
-      return path.endsWith('/compact') ? jsonOk({ ok: true, compacted: true }) : jsonOk({ submissionId: 'sub-1' }, 202)
+      return path.endsWith('/compact') ? jsonOk({ ok: true, compacted: true }) : jsonOk({ submissionId: 1 }, 202)
     })
   }
   async function typeAndSend(ta: HTMLElement, text: string, init: KeyboardEventInit = {}) {
@@ -65,7 +65,7 @@ describe('compaction-ui', () => {
     ]
     const live: ConversationLive = {
       conversationId: 1, text: '', tools: [], updatedAt: 10,
-      queuedInputs: [{ submissionId: '12', id: 'q-1', text: '精简完继续修改', mode: 'followUp', origin: 'human', createdAt: 11 }],
+      queuedInputs: [{ submissionId: 12, id: 'q-1', text: '精简完继续修改', mode: 'followUp', origin: 'human', createdAt: 11 }],
     }
     const store = makeStore(conv, { conversationDetails: { 1: { ...conv, entries } }, conversationLives: { 1: live } })
     await withMountedRoot(e(HostStoreProviders, { value: store }, e(ConversationTimeline, { conversation: conv, detailEntries: entries, live, onRequestEdit: () => {} })), ({ host }) => {

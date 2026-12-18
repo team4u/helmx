@@ -50,7 +50,6 @@ export interface CoreOperationCaller {
   readonly agentOrigin: boolean
   readonly forkDefaultsToHuman: boolean
   readonly nodeDirsCwdScope: boolean
-  readonly casPrecheckFirst: boolean
   readonly signal?: AbortSignal
 }
 
@@ -78,10 +77,9 @@ export function pickDefined<T extends Record<string, unknown>>(obj: T): T {
 function actionCaller(context: PluginActionContext): CoreOperationCaller {
   return pickDefined({
     conversationId: context.conversationId,
-    agentOrigin: context.conversationId !== undefined || context.authKind === 'process',
+    agentOrigin: context.conversationId !== undefined || context.authKind === 'process' || context.callerPluginId !== undefined,
     forkDefaultsToHuman: false,
     nodeDirsCwdScope: context.conversationId !== undefined,
-    casPrecheckFirst: true,
     signal: context.signal,
   })
 }

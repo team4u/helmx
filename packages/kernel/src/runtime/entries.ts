@@ -139,6 +139,8 @@ export function deriveQueuedInputs(inboxItems: ReadonlyArray<InboxItemLike> | un
   const out: QueuedConversationInput[] = []
   for (const item of inboxItems ?? []) {
     if ((item.mode !== 'steer' && item.mode !== 'followUp') || item.entry?.kind !== 'helmx.input') continue
+    const submissionId = Number(item.id)
+    if (!Number.isSafeInteger(submissionId) || submissionId <= 0) continue
     const d = isPlainObject(item.entry.data) ? item.entry.data : undefined
     if (!d || typeof d['id'] !== 'string' || typeof d['text'] !== 'string') continue
     const attachments = Array.isArray(d['attachments']) && d['attachments'].length > 0 ? (d['attachments'] as QueuedConversationInput['attachments']) : undefined
@@ -146,7 +148,7 @@ export function deriveQueuedInputs(inboxItems: ReadonlyArray<InboxItemLike> | un
     const channel = normalizeInputChannel(d['channel'])
     const meta = isPlainObject(d['meta']) ? d['meta'] : undefined
     out.push({
-      id: d['id'], submissionId: String(item.id), text: d['text'], mode: item.mode,
+      id: d['id'], submissionId, text: d['text'], mode: item.mode,
       origin: d['origin'] === 'agent' || d['origin'] === 'trigger' ? d['origin'] : 'human',
       createdAt: typeof d['createdAt'] === 'number' && Number.isFinite(d['createdAt']) ? d['createdAt'] : fallbackCreatedAt,
       ...(attachments !== undefined ? { attachments } : {}),

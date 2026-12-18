@@ -174,7 +174,7 @@ export async function openNativeSpawnEnv(options: NativeSpawnEnvOptions = {}): P
       if (!m) throw new HelmxError('not_found', `conversation not found: ${childId}`, 404)
       if (patch.cwd !== undefined) m.cwd = patch.cwd
       if (patch.profileId !== undefined) m.profileId = patch.profileId
-      if (patch.model !== undefined) m.modelOverride = patch.model
+      if (patch.model !== undefined) m.modelOverride = patch.model ?? undefined
       m.model = m.modelOverride ?? profiles.get(m.profileId)?.model ?? 'faux/faux-1'
       const conv = await harness.conversation(childId as never, BACKGROUND_CONTEXT)
       if (!conv) throw new HelmxError('not_found', `child conversation not found: ${childId}`, 404)

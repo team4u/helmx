@@ -118,7 +118,7 @@ export function createPluginClientContext(
       : {}),
     submitInput: async (text, options) => {
       const target = requireTargetConversation(options?.conversationId ?? conversationId, 'submitInput')
-      await port.submitConversationInput(target, { text, origin: 'agent', ...(options?.whenBusy !== undefined ? { whenBusy: options.whenBusy } : {}) })
+      await port.submitConversationInput(target, { text, ...(options?.whenBusy !== undefined ? { whenBusy: options.whenBusy } : {}) })
     },
     openScreen: (target, options) => port.openTarget(target, options),
     ...(port.closeTarget !== undefined ? { closeScreen: (target, options) => port.closeTarget!(target, options) } : {}),

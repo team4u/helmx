@@ -32,7 +32,7 @@ test('parseHelmxInputData & buildTimelineItems preserve channel provenance on co
   }]
   const live: ConversationLive = {
     conversationId: 1, text: '', tools: [], updatedAt: 2000,
-    queuedInputs: [{ id: 'in-queued', submissionId: '55', text: 'Queued channel message', mode: 'followUp', origin: 'human', channel: { pluginId: 'ext:feishu', externalThreadId: 'oc_1' }, createdAt: 2000 }],
+    queuedInputs: [{ id: 'in-queued', submissionId: 55, text: 'Queued channel message', mode: 'followUp', origin: 'human', channel: { pluginId: 'ext:feishu', externalThreadId: 'oc_1' }, createdAt: 2000 }],
   }
   const items = buildTimelineItems(entries, { live })
   assert.equal(items.length, 2)

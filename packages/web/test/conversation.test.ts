@@ -342,7 +342,7 @@ test('step-group 与思考活动不变量：活跃边、tool.view 分段、live 
   const compEntries = [humanEntry('1', '历史提问'), assistantEntry('2', [{ type: 'text', text: '历史回答' }])]
   const compItems = buildTimelineItems(compEntries, {
     compacting: true, working: false,
-    live: { conversationId: 1, text: '', tools: [], updatedAt: 100, queuedInputs: [{ submissionId: '9', id: 'q-after-compact', text: '精简后继续分析', mode: 'followUp', origin: 'human', createdAt: 200 }] },
+    live: { conversationId: 1, text: '', tools: [], updatedAt: 100, queuedInputs: [{ submissionId: 9, id: 'q-after-compact', text: '精简后继续分析', mode: 'followUp', origin: 'human', createdAt: 200 }] },
   })
   assert.deepEqual(compItems.map((i) => i.kind), ['human', 'assistant', 'divider', 'human'])
   assert.ok(compItems[2]!.kind === 'divider' && compItems[2]!.key === 'divider:compacting' && compItems[2]!.entryId === 'compacting:live' && compItems[2]!.divider === 'compaction' && compItems[2]!.pending)
@@ -406,9 +406,9 @@ test('fork / withdraw / promote / submitInput / coreRpc / refreshModels 契约�
   assert.equal(typeof (captured[0]!.body as { entryId: number }).entryId, 'number')
   assert.deepEqual(captured.slice(0, 5).map((c) => c.body), [{ entryId: 3 }, { entryId: 5, title: '自定义标题' }, { entryId: 5 }, undefined, { title: '无锚点分叉' }])
 
-  await conversationsApi.withdraw(7, '3')
+  await conversationsApi.withdraw(7, 3)
   await conversationsApi.withdraw(7, 12)
-  await conversationsApi.promote(7, '15')
+  await conversationsApi.promote(7, 15)
   assert.deepEqual(captured.slice(5, 8), [
     { path: '/api/conversations/7/withdraw', body: { submissionId: 3 } },
     { path: '/api/conversations/7/withdraw', body: { submissionId: 12 } },
@@ -420,20 +420,18 @@ test('fork / withdraw / promote / submitInput / coreRpc / refreshModels 契约�
   for (const bad of badIds) {
     for (const fn of [
       async () => conversationsApi.fork(7, bad as string),
-      async () => conversationsApi.withdraw(7, bad as string),
-      async () => conversationsApi.promote(7, bad as string),
     ]) {
       await assert.rejects(fn, (err: unknown) => err instanceof ApiClientError && err.code === 'validation_error' && err.status === 400)
     }
   }
   assert.equal(captured.length, 8)
 
-  await conversationsApi.submitInput(7, { text: '改写后', origin: 'human', replaceFromEntryId: 2 })
-  await conversationsApi.submitInput(7, { text: '普通', origin: 'human' })
+  await conversationsApi.rewrite(7, { text: '改写后', entryId: 2, expectedStateSeq: 1 })
+  await conversationsApi.submitInput(7, { text: '普通' })
   await conversationsApi.submitInput(7, { text: '询问策略', whenPendingAsk: 'reject' })
   assert.deepEqual(captured.slice(8, 11), [
-    { path: '/api/conversations/7/input', body: { text: '改写后', origin: 'human', replaceFromEntryId: 2 } },
-    { path: '/api/conversations/7/input', body: { text: '普通', origin: 'human' } },
+    { path: '/api/conversations/7/rewrite', body: { text: '改写后', entryId: 2, expectedStateSeq: 1 } },
+    { path: '/api/conversations/7/input', body: { text: '普通' } },
     { path: '/api/conversations/7/input', body: { text: '询问策略', whenPendingAsk: 'reject' } },
   ])
 

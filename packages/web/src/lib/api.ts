@@ -4,47 +4,29 @@ import {
   type ActionManifest,
   type ArtifactMetadata,
   type AuthStatus,
-  type ContextReference,
   type ConversationDetail,
   type ConversationEntry,
   type ConversationInit,
-  type ConversationInputResult,
   type ConversationPatch,
   type CoreRpcClient,
   type CoreRpcInvokeActionOptions,
   type CoreRpcInput,
   type HelmxLocale,
   type HostModelEntry,
-  type InputOrigin,
   type ModelCatalogEntry,
   type ModelTierCatalogEntry,
   type ModelTurnTraceSource,
   type NodeAutoUpgradeStatus,
   type OmniboxSurfaceContext,
   type OmniboxSurfaceKind,
-  type PromptModelScope,
   type PromptTemplate,
   type SetModelFilterBody,
-  type WhenBusy,
-  type WhenPendingAsk,
 } from '@helmx/protocol/browser'
 import { readStorageItem, setOrRemoveStorageItem } from './storage.js'
 
 export { CoreRpcError as ApiClientError, type PluginConfigResponse } from '@helmx/protocol/browser'
 
-export interface SubmitInputPayload {
-  text: string
-  origin?: InputOrigin
-  whenBusy?: WhenBusy
-  whenPendingAsk?: WhenPendingAsk
-  meta?: Record<string, unknown>
-  attachments?: string[]
-  references?: ContextReference[]
-  replaceFromEntryId?: number
-  model?: string
-  thinkingLevel?: string
-  modelScope?: PromptModelScope
-}
+export type SubmitInputPayload = Omit<CoreRpcInput<'conversations.send'>, 'conversationId' | 'wait'>
 
 export interface AuthTokenSnapshot {
   token: string | null
@@ -156,10 +138,12 @@ export const conversationsApi = {
   patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number }) =>
     coreRpc.call('conversations.update', { conversationId: id, ...patch }),
   remove: (id: number) => coreRpc.call('conversations.delete', { conversationId: id }),
-  submitInput: (id: number, input: SubmitInputPayload, opts?: { wait?: boolean }): Promise<{ submissionId: string } | ConversationInputResult> =>
-    coreRpc.call('conversations.send', { conversationId: id, ...(opts?.wait ? { wait: true } : {}), ...input } as CoreRpcInput<'conversations.send'>) as Promise<{ submissionId: string } | ConversationInputResult>,
-  continue: (id: number, opts?: { wait?: boolean; expectedStateSeq?: number }): Promise<{ submissionId: string } | ConversationInputResult> =>
-    coreRpc.call('conversations.continue', { conversationId: id, ...compact({ wait: opts?.wait || undefined, expectedStateSeq: opts?.expectedStateSeq }) }) as Promise<{ submissionId: string } | ConversationInputResult>,
+  submitInput: (id: number, input: SubmitInputPayload, opts?: { wait?: boolean }) =>
+    coreRpc.call('conversations.send', { conversationId: id, ...(opts?.wait ? { wait: true } : {}), ...input }),
+  rewrite: (id: number, input: Omit<CoreRpcInput<'conversations.rewrite'>, 'conversationId'>) =>
+    coreRpc.call('conversations.rewrite', { conversationId: id, ...input }),
+  continue: (id: number, opts?: { wait?: boolean; expectedStateSeq?: number }) =>
+    coreRpc.call('conversations.continue', { conversationId: id, ...compact({ wait: opts?.wait || undefined, expectedStateSeq: opts?.expectedStateSeq }) }),
   abort: (id: number) => coreRpc.call('conversations.abort', { conversationId: id }),
   reset: (id: number, handoff?: string) =>
     coreRpc.call('conversations.reset', { conversationId: id, ...(handoff?.trim() ? { handoff } : {}) }),
@@ -171,10 +155,10 @@ export const conversationsApi = {
       ...(title?.trim() ? { title } : {}),
       ...(entryId !== undefined ? { entryId: parsePositiveSafeIntParam('entryId', entryId) } : {}),
     }),
-  withdraw: (id: number, submissionId: string | number) =>
-    coreRpc.call('conversations.withdraw', { conversationId: id, submissionId: parsePositiveSafeIntParam('submissionId', submissionId) }),
-  promote: (id: number, submissionId: string | number) =>
-    coreRpc.call('conversations.promote', { conversationId: id, submissionId: parsePositiveSafeIntParam('submissionId', submissionId) }),
+  withdraw: (id: number, submissionId: number) =>
+    coreRpc.call('conversations.withdraw', { conversationId: id, submissionId }),
+  promote: (id: number, submissionId: number) =>
+    coreRpc.call('conversations.promote', { conversationId: id, submissionId }),
   async uploadArtifact(id: number, file: File): Promise<ArtifactMetadata> {
     const res = await coreRpc.requestRaw('POST', `/api/conversations/${id}/artifacts`, {
       headers: {

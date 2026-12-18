@@ -361,7 +361,7 @@ test('oversized live input queues preserve snapshots, resume, and other conversa
   const text = 'a'.repeat(900 * 1024)
   const live: ConversationLive = {
     conversationId: 39, text: '', tools: [], updatedAt: 1,
-    queuedInputs: Array.from({ length: 5 }, (_, i) => ({ id: `input-${i}`, submissionId: `${i + 1}`, text, mode: 'followUp', origin: 'human', createdAt: 1 })),
+    queuedInputs: Array.from({ length: 5 }, (_, i) => ({ id: `input-${i}`, submissionId: i + 1, text, mode: 'followUp', origin: 'human', createdAt: 1 })),
   }
   snapshotValue.conversationLives = [live]
   const handler = makeHandler(hub, { keepaliveMs: 0 })
@@ -376,7 +376,7 @@ test('oversized live input queues preserve snapshots, resume, and other conversa
   const first = await wire(reader)
   assert.equal(first.event, 'snapshot')
   const assertQueue = (view: ConversationLive | undefined) => {
-    assert.deepEqual(view?.queuedInputs?.map((input) => input.submissionId), ['1', '2', '3', '4', '5'])
+    assert.deepEqual(view?.queuedInputs?.map((input) => input.submissionId), [1, 2, 3, 4, 5])
     assert.ok(view?.queuedInputs?.every((input) => input.text.endsWith('…')))
   }
   assertQueue((first.data as HelmxSnapshot).conversationLives?.[0])

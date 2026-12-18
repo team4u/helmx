@@ -280,7 +280,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     }
     const liveItems = buildTimelineItems([u1, steer], {
       working: true,
-      live: { conversationId: 9, text: 'Started inspecting A.Switched to B.', thinking: '', tools: [], updatedAt: T0 + 7_000, generation: { taskId: 77, attempt: 1, message: { content } }, queuedInputs: [{ id: 'in-102', submissionId: 'sub-102', text: 'Actually switch to module B instead', mode: 'steer', origin: 'human', createdAt: T0 + 5_000 }] },
+      live: { conversationId: 9, text: 'Started inspecting A.Switched to B.', thinking: '', tools: [], updatedAt: T0 + 7_000, generation: { taskId: 77, attempt: 1, message: { content } }, queuedInputs: [{ id: 'in-102', submissionId: 102, text: 'Actually switch to module B instead', mode: 'steer', origin: 'human', createdAt: T0 + 5_000 }] },
       externalTraces: { live: liveTrace },
     })
     assert.deepEqual(itemOrder(liveItems), [{ kind: 'human', key: 'human:id:in-101' }, { kind: 'assistant', key: 'turn:human:id:in-101' }, { kind: 'human', key: 'human:id:in-102' }, { kind: 'assistant', key: 'turn:human:id:in-102' }])
@@ -336,7 +336,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     const pLive: ConversationLive = {
       conversationId: 12, text: 'Before steerAfter steer', tools: [], updatedAt: T0 + 15_000,
       generation: { taskId: 95, attempt: 1, message: { content: [{ type: 'text', text: 'Before steer' }, { type: 'text', text: 'After steer' }] } },
-      queuedInputs: [{ id: 'in-follow', submissionId: 'sub-follow', text: 'Queued followUp waits at bottom', mode: 'followUp', origin: 'human', createdAt: T0 + 14_000 }],
+      queuedInputs: [{ id: 'in-follow', submissionId: 99, text: 'Queued followUp waits at bottom', mode: 'followUp', origin: 'human', createdAt: T0 + 14_000 }],
     }
     const combined = mergeTimelinePrefixAndTail(prefix, buildLiveTimelineTail(prefix, { working: true, live: pLive, externalTraces: { live: { turnId: 't95', taskId: 95, toolSteps: [], steeredInputs: [{ entryId: '4', afterContentIndex: 1 }] } } }))
     assert.ok(combined[0] === prefix.items[0] && combined[1] === prefix.items[1] && combined[2] === prefix.items[2] && combined[4] === prefix.items[3])

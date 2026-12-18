@@ -286,7 +286,7 @@ test('createPluginClientContext: actions, input, nav, workbench, docs, validatio
   ])
   log.actions.length = 0
   await ctx.submitInput('hello', { whenBusy: 'followUp' })
-  assert.deepEqual(log.inputs, [{ conversationId: 7, text: 'hello', origin: 'agent', whenBusy: 'followUp' }])
+  assert.deepEqual(log.inputs, [{ conversationId: 7, text: 'hello', whenBusy: 'followUp' }])
 
   ctx.openScreen('conversation:1'); ctx.openSplitScreen('screen:builtin:herdr/overview')
   const standbyOpts: SDK.OpenAgentStandbyOptions = {

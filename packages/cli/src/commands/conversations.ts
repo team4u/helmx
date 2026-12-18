@@ -22,8 +22,8 @@ import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
   assertNotSelfTarget,
-  coerceMetaFlag,
   coerceTags,
+  coerceMetaFlag,
   CURRENT_CONVERSATION_FLAG,
   downloadOrReadText,
   parsePositiveInt,
@@ -38,7 +38,6 @@ import {
 
 const WHEN_BUSY = ['steer', 'followUp', 'reject'] as const
 const WHEN_PENDING_ASK = ['supersede', 'reject'] as const
-const ORIGINS = ['human', 'agent', 'trigger'] as const
 const THINKING_INPUT_VALUES = ['', ...MODEL_THINKING_LEVELS] as const
 
 type ConversationDomainOp = Exclude<
@@ -47,7 +46,7 @@ type ConversationDomainOp = Exclude<
 >
 
 const TURN_OP_KEYS = new Set<string>([
-  'conversations.send', 'conversations.continue', 'conversations.withdraw', 'conversations.promote',
+  'conversations.send', 'conversations.rewrite', 'conversations.continue', 'conversations.withdraw', 'conversations.promote',
   'conversations.abort', 'conversations.reset', 'conversations.compact', 'conversations.fork',
 ])
 const CONVERSATION_OPS = CONVERSATION_CORE_OPERATIONS.filter(
@@ -127,6 +126,20 @@ const CONVERSATIONS_FILE_COMMAND: CommandSpec = {
   },
 }
 
+const nullableModelFlags = [
+  { name: 'model', type: 'string', help: 'provider/model, tier/<id>, or null to clear the override' },
+  { name: 'thinking', type: 'string', help: 'Thinking level or null to inherit the default' },
+] as const
+
+function readNullableModelFlags(ctx: CommandContext): Record<string, string | null> {
+  const model = flagValue<string>(ctx.flags, 'model')
+  const thinkingLevel = flagValue<string>(ctx.flags, 'thinking')
+  return {
+    ...(model !== undefined ? { model: model === 'null' ? null : model } : {}),
+    ...(thinkingLevel !== undefined ? { thinkingLevel: thinkingLevel === 'null' ? null : thinkingLevel } : {}),
+  }
+}
+
 const CONVERSATIONS_CONFIG = {
   description: {
     'conversations.entry': 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
@@ -135,13 +148,14 @@ const CONVERSATIONS_CONFIG = {
   currentTarget: new Set<ConversationDomainOp['key']>([
     'conversations.get', 'conversations.update', 'conversations.runtime_model', 'conversations.withdraw',
     'conversations.promote', 'conversations.abort', 'conversations.reset', 'conversations.compact',
-    'conversations.fork', 'conversations.continue',
+    'conversations.fork', 'conversations.continue', 'conversations.rewrite',
   ]),
   extraFlags: {
     'conversations.entry': [CURRENT_CONVERSATION_FLAG],
     'conversations.grep': [CURRENT_CONVERSATION_FLAG, { name: 'limit', type: 'string', help: 'maximum matching entries per page (1-100, default 20)' }],
     'conversations.create': [{ name: 'tags', type: 'string', help: 'JSON array or comma-separated' }],
-    'conversations.update': [{ name: 'tags', type: 'string', help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)' }],
+    'conversations.update': [...nullableModelFlags, { name: 'tags', type: 'string', help: 'replace conversation tags (JSON array or comma-separated; empty string or [] clears)' }],
+    'conversations.runtime_model': [nullableModelFlags[0]],
     'conversations.send': [CURRENT_CONVERSATION_FLAG, { name: 'attach', type: 'string', help: 'artifact ID(s) to attach (comma-separated)' }],
   },
   flagHelp: {
@@ -197,15 +211,15 @@ const CONVERSATIONS_CONFIG = {
     'conversations.create': (input: Record<string, unknown>, ctx: CommandContext) =>
       ctx.flags.has('tags') ? { ...input, tags: coerceTags(ctx.flags.get('tags')) } : input,
     'conversations.update': (input: Record<string, unknown>, ctx: CommandContext) => {
-      const next = ctx.flags.has('tags') ? { ...input, tags: coerceTags(ctx.flags.get('tags')) } : input
+      const next = { ...input, ...readNullableModelFlags(ctx), ...(ctx.flags.has('tags') ? { tags: coerceTags(ctx.flags.get('tags')) } : {}) }
       if (!Object.keys(next).some((k) => k !== 'conversationId')) {
         throw new CliError('no update fields provided (--title/--model/--thinking/--profile-id/--node/--cwd/--tags/--pinned/--unread/--clear-error)', 'missing_update_fields')
       }
       return next
     },
-    'conversations.runtime_model': (input: Record<string, unknown>) => ({
-      conversationId: input['conversationId'],
-      ...validateConversationRuntimeModelInput(input, failCli),
+    'conversations.runtime_model': (input: Record<string, unknown>, ctx: CommandContext) => ({
+      ...input,
+      ...validateConversationRuntimeModelInput({ ...input, ...readNullableModelFlags(ctx) }, failCli),
     }),
     'conversations.withdraw': validateSubmissionId,
     'conversations.promote': validateSubmissionId,
@@ -217,7 +231,7 @@ const CONVERSATIONS_CONFIG = {
       return input
     },
     'conversations.send': (input: Record<string, unknown>, ctx: CommandContext) => {
-      const next: Record<string, unknown> = { conversationId: input['conversationId'], ...(input['wait'] === true ? { wait: true } : {}) }
+      const next: Record<string, unknown> = { ...input }
       const model = flagValue<string>(ctx.flags, 'model')
       if (model !== undefined) {
         const trimmed = model.trim()
@@ -228,7 +242,6 @@ const CONVERSATIONS_CONFIG = {
         ['thinking', 'thinkingLevel', THINKING_INPUT_VALUES],
         ['when-busy', 'whenBusy', WHEN_BUSY],
         ['when-pending-ask', 'whenPendingAsk', WHEN_PENDING_ASK],
-        ['origin', 'origin', ORIGINS],
       ] as const) {
         const raw = flagValue<string>(ctx.flags, flag)
         if (raw !== undefined) next[key] = validateEnum(raw, allowed, flag)
@@ -255,11 +268,6 @@ const CONVERSATIONS_CONFIG = {
       }
       const hasContext = (Array.isArray(next['references']) && next['references'].length > 0) || (Array.isArray(next['attachments']) && next['attachments'].length > 0)
       next['text'] = input['text'] ?? (hasContext ? '' : requirePositional(ctx.positionals, ctx.flags.get('current') === true ? 0 : 1, 'text', 'missing_text'))
-      const replaceFrom = flagValue<number>(ctx.flags, 'replace-from')
-      if (replaceFrom !== undefined) {
-        if (!Number.isSafeInteger(replaceFrom) || replaceFrom <= 0) throw new CliError(`--replace-from must be a positive integer, got "${replaceFrom}"`, 'invalid_flag_value')
-        next['replaceFromEntryId'] = replaceFrom
-      }
       return next
     },
   },
@@ -268,10 +276,12 @@ const CONVERSATIONS_CONFIG = {
     'conversations.compact': ensureObjectBody,
     'conversations.fork': ensureObjectBody,
     'conversations.send': buildWaitTarget,
+    'conversations.rewrite': buildWaitTarget,
     'conversations.continue': buildWaitTarget,
   },
   timeoutMs: {
     'conversations.send': (input: Record<string, unknown>) => (input['wait'] === true ? 0 : undefined),
+    'conversations.rewrite': (input: Record<string, unknown>) => (input['wait'] === true ? 0 : undefined),
     'conversations.continue': (input: Record<string, unknown>) => (input['wait'] === true ? 0 : undefined),
   },
   formatHuman: {
@@ -293,6 +303,7 @@ const CONVERSATIONS_CONFIG = {
     'conversations.reset': printConversationRecord,
     'conversations.fork': printConversationRecord,
     'conversations.send': printTurnWaitOrSubmissionResult,
+    'conversations.rewrite': printTurnWaitOrSubmissionResult,
     'conversations.continue': printTurnWaitOrSubmissionResult,
     'conversations.grep': (ctx: CommandContext, result: unknown) => {
       const res = result as ConversationGrepResponse

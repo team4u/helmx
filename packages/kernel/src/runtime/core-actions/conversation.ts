@@ -1,7 +1,7 @@
 /**
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
-import { CONVERSATION_CORE_OPERATIONS, type ConversationOwnership, type MaybePromise } from '@helmx/protocol'
+import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationInputAdmission, type MaybePromise } from '@helmx/protocol'
 import {
   parseConversationCompactBody,
   parseConversationForkBody,
@@ -12,13 +12,13 @@ import {
   parseConversationRuntimeModelBody,
   parseConversationWithdrawBody,
   parseInputBody,
+  parseRewriteBody,
 } from '../../shared/request-validation.js'
 import type { ArtifactService } from '../../services/index.js'
 import {
   assertNotSelfConversationId,
   normalizeConversationListFilter,
   resolveConversationMutationAccess,
-  resolveExplicitConversationOwnership,
   type ConversationMutationAccess,
 } from '../guards/index.js'
 import type { ConversationService } from '../conversation-service.js'
@@ -66,12 +66,9 @@ function mutateConversation<TPrepared>(
     assertNotSelfConversationId(caller.conversationId, input.conversationId, `core:conversations.${selfAction}`, { actionId: selfAction })
   }
   const { conversationId, expectedStateSeq, ...body } = input
-  const resolveAccess = () => resolveConversationMutationAccess({ conversations: deps.conversations }, conversationId, { expectedStateSeq })
-  if (caller.casPrecheckFirst) {
-    const access = resolveAccess()
-    return run(conversationId, prepare(body), access)
-  }
-  return run(conversationId, prepare(body), resolveAccess())
+  const prepared = prepare(body)
+  const access = resolveConversationMutationAccess({ conversations: deps.conversations }, conversationId, { expectedStateSeq })
+  return run(conversationId, prepared, access)
 }
 
 const commitOptions = (access: ConversationMutationAccess): { assertBeforeCommit?: () => void } =>
@@ -81,14 +78,36 @@ const settleSubmission = (
   deps: ConversationCommandsDeps,
   caller: CoreOperationCaller,
   conversationId: number,
-  submissionId: string,
+  admission: ConversationInputAdmission,
   wait: unknown,
-): MaybePromise<unknown> => (wait === true ? deps.conversations.waitForInput(conversationId, submissionId, caller.signal) : { submissionId })
+): MaybePromise<unknown> => wait === true && admission.status === 'accepted'
+  ? deps.conversations.waitForInput(conversationId, admission.submissionId, caller.signal)
+  : admission
 
 export function createConversationCommands(
   deps: ConversationCommandsDeps,
 ): CoreOperationCommands<typeof CONVERSATION_CORE_OPERATIONS> {
   const { conversations } = deps
+  const submitWith = (parse: typeof parseInputBody | typeof parseRewriteBody) =>
+    (input: Record<string, unknown>, caller: CoreOperationCaller) => mutateConversation(
+      deps,
+      caller,
+      input as MutationInput,
+      undefined,
+      ({ wait, ...body }) => ({ wait, parsed: parse(body) }),
+      async (id, { wait, parsed }, access) => {
+        if (wait === true && caller.conversationId === id) {
+          throw new HelmxError('self_wait_forbidden', `conversation ${id} cannot wait for its own input to finish`, 409, { conversationId: id })
+        }
+        const { text, ...options } = parsed
+        const admission = await conversations.submitInput(id, text, {
+          ...options,
+          ...(caller.agentOrigin ? { origin: 'agent' } as const : {}),
+          ...(access.expectedStateSeq !== undefined ? { expectedStateSeq: access.expectedStateSeq } : {}),
+        })
+        return settleSubmission(deps, caller, id, admission, wait)
+      },
+    )
   return {
     'conversations.search': (input) => {
       const { q, ...rest } = input
@@ -110,12 +129,7 @@ export function createConversationCommands(
       return conversations.grepConversation(conversationId as number, pickDefined(opts) as { pattern: string })
     },
 
-    'conversations.create': (input) => {
-      const { ownedBy, ...rest } = input as Record<string, unknown> & { ownedBy?: ConversationOwnership }
-      const explicitOwnedBy = resolveExplicitConversationOwnership(ownedBy)
-      const init = parseConversationInit(rest)
-      return conversations.createConversation(explicitOwnedBy !== undefined ? { ...init, ownedBy: explicitOwnedBy } : init)
-    },
+    'conversations.create': (input) => conversations.createConversation(parseConversationInit(input)),
 
     'conversations.update': (input, caller) =>
       mutateConversation(deps, caller, input as MutationInput, undefined, parseConversationPatch, (id, patch, access) =>
@@ -127,28 +141,14 @@ export function createConversationCommands(
         conversations.setConversationRuntimeModel(id, target, commitOptions(access)),
       ),
 
-    'conversations.send': (input, caller) =>
-      mutateConversation(
-        deps,
-        caller,
-        input as MutationInput,
-        undefined,
-        ({ wait, ...body }) => ({ wait, parsed: parseInputBody(body) }),
-        async (id, { wait, parsed }, access) => {
-          const { text, expectedStateSeq: _seq, ...rest } = parsed
-          const origin = caller.agentOrigin ? 'agent' : rest.origin
-          const { submissionId } = await conversations.submitInput(id, text, {
-            ...pickDefined({ ...rest, origin }),
-            ...commitOptions(access),
-          })
-          return settleSubmission(deps, caller, id, submissionId, wait)
-        },
-      ),
+    'conversations.send': submitWith(parseInputBody),
+
+    'conversations.rewrite': submitWith(parseRewriteBody),
 
     'conversations.continue': (input, caller) =>
       mutateConversation(deps, caller, input as MutationInput, 'continue', ({ wait }) => wait === true, async (id, wait, access) => {
-        const { submissionId } = await conversations.continueConversation(id, commitOptions(access))
-        return settleSubmission(deps, caller, id, submissionId, wait)
+        const admission = await conversations.continueConversation(id, commitOptions(access))
+        return settleSubmission(deps, caller, id, admission, wait)
       }),
 
     'conversations.withdraw': (input, caller) =>
@@ -179,25 +179,20 @@ export function createConversationCommands(
       ),
 
     'conversations.fork': (input, caller) => {
-      const { conversationId, ownedBy, ...body } = input as MutationInput & { ownedBy?: ConversationOwnership }
-      const effectiveOwnedBy = resolveExplicitConversationOwnership(ownedBy) ?? (caller.forkDefaultsToHuman ? 'human' : undefined)
+      const { conversationId, ...body } = input
       const forkOpts = parseConversationForkBody(body)
-      return conversations.forkConversation(conversationId, effectiveOwnedBy !== undefined ? { ...forkOpts, ownedBy: effectiveOwnedBy } : forkOpts)
+      const ownedBy = forkOpts.ownedBy ?? (caller.forkDefaultsToHuman ? 'human' : undefined)
+      return conversations.forkConversation(conversationId as number, { ...forkOpts, ...(ownedBy !== undefined ? { ownedBy } : {}) })
     },
 
     'conversations.delete': async (input, caller) => {
       await mutateConversation(deps, caller, input as MutationInput, 'delete', () => undefined, (id, _, access) =>
-        conversations.deleteConversation(id, commitOptions(access)),
+        conversations.deleteConversation(id, { ...commitOptions(access), ...(caller.conversationId !== undefined ? { callerId: caller.conversationId } : {}) }),
       )
       return { ok: true }
     },
 
-    'conversations.bulk_delete': (input, caller) => {
-      for (const id of input.ids as number[]) {
-        assertNotSelfConversationId(caller.conversationId, id, 'core:conversations.bulk_delete', { actionId: 'bulk_delete' })
-      }
-      return conversations.deleteConversations(input.ids as number[])
-    },
+    'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids as number[], caller.conversationId),
 
     'conversations.artifacts_list': (input) => deps.artifacts.list(input.conversationId as number),
   }

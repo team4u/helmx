@@ -168,7 +168,7 @@ test('T3 & T4: /plan <task>, standby inputMeta, strict 8-tool whitelist, normal 
   const bareConv = await kernel.conversations.createConversation({ title: 'Bare slash' })
   const callsBefore = sharedEnv.faux.state.callCount
   const bareSub = await kernel.conversations.submitInput(bareConv.id, '  /plan  ')
-  assert.ok(bareSub.submissionId.startsWith('handled:'))
+  assert.deepEqual(bareSub, { status: 'handled' })
   assert.equal(sharedEnv.faux.state.callCount, callsBefore)
   assert.equal(readPlanSession(kernel, bareConv.id).mode, 'planning')
 

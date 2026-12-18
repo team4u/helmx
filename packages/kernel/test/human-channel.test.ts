@@ -31,8 +31,8 @@ const openHcRuntime = (t: CleanupRegistrar, prefix: string) => openTestRuntimeCt
 function stubHumanChannel(overrides: Partial<NonNullable<PluginHostBackend['humanChannel']>> = {}): NonNullable<PluginHostBackend['humanChannel']> {
   const unused = async (): Promise<never> => { throw new Error('unused') }
   return {
-    submitInput: async () => ({ submissionId: 'sub-1' }), waitForInput: unused, withdrawQueuedInput: async () => ({ status: 'withdrawn' }),
-    continueConversation: async () => ({ submissionId: 'sub-2' }), abortConversation: async () => {}, resetConversation: unused,
+    submitInput: async () => ({ status: 'accepted', submissionId: 1 }), waitForInput: unused, withdrawQueuedInput: async () => ({ status: 'withdrawn' }),
+    continueConversation: async () => ({ status: 'accepted', submissionId: 2 }), abortConversation: async () => {}, resetConversation: unused,
     compactConversation: unused, createConversation: unused, forkConversation: unused, updateConversation: unused,
     listAsks: () => [], getAsk: () => undefined, answerAsk: async () => {}, ...overrides,
   }
@@ -94,7 +94,7 @@ test('ctx.humanChannel declaration validation, duplicate/late guard, disabled pr
   t.onTestFinished(() => gate.resolve())
   const { host: liveHost } = await openTestPluginHost(t, {
     prefix: 'helmx-hc-live-',
-    hostOverrides: { humanChannel: stubHumanChannel({ submitInput: async () => { await gate.promise; return { submissionId: 'sub-1' } } }) },
+    hostOverrides: { humanChannel: stubHumanChannel({ submitInput: async () => { await gate.promise; return { status: 'accepted', submissionId: 1 } } }) },
   })
   let handle!: HumanChannelHandle
   await liveHost.register(makeTestPlugin('ext:wechat-live', (ctx) => { handle = ctx.humanChannel({ label: 'WeChat Live' }) }))
@@ -102,14 +102,14 @@ test('ctx.humanChannel declaration validation, duplicate/late guard, disabled pr
   const pending = stale.submitInput(1, 'in-flight')
   await rejectsCode(() => liveHost.disable('ext:wechat-live'), 'plugin_has_live_tasks', 409)
   gate.resolve()
-  assert.deepEqual(await pending, { submissionId: 'sub-1' })
+  assert.deepEqual(await pending, { status: 'accepted', submissionId: 1 })
 
   await liveHost.disable('ext:wechat-live')
   await rejectsCode(() => stale.submitInput(1, 'after disable'), 'plugin_context_expired', 409)
   throwsCode(() => stale.listAsks(1), 'plugin_context_expired', 409)
   await liveHost.enable('ext:wechat-live')
   await rejectsCode(() => stale.submitInput(1, 'still stale'), 'plugin_context_expired', 409)
-  assert.equal((await handle.submitInput(1, 'cycle 2 ok')).submissionId, 'sub-1')
+  assert.deepEqual(await handle.submitInput(1, 'cycle 2 ok'), { status: 'accepted', submissionId: 1 })
 })
 
 test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable channel provenance & red line', async (t) => {
@@ -148,9 +148,10 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
   const sub1 = await channel.submitInput(conv.id, 'Hello from WeChat WECHAT_SECRET_XYZ', {
     requestId: 'wechat:msg-100', attachments: [art.id], externalMessageId: 'msg-WECHAT_SECRET_XYZ', externalThreadId: 'wx-chat-9', senderName: 'Alice WECHAT_SECRET_XYZ',
   })
+  assert.equal(sub1.status, 'accepted')
   assert.equal((await channel.waitForInput(conv.id, sub1.submissionId)).text, 'Reply with [REDACTED] redacted')
   assert.ok(kernel.conversations.getConversation(conv.id).title.length > 0)
-  assert.equal((await channel.submitInput(conv.id, 'Hello duplicate', { requestId: 'wechat:msg-100' })).submissionId, sub1.submissionId)
+  assert.deepEqual(await channel.submitInput(conv.id, 'Hello duplicate', { requestId: 'wechat:msg-100' }), sub1)
   await kernel.conversations.waitForIdle(conv.id)
   assert.equal(settledLog.length, 1)
 
@@ -190,6 +191,7 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
   await waitFor(() => kernel.conversations.getConversation(conv.id).status === 'working', 5_000)
 
   const queuedSub = await channel.submitInput(conv.id, 'queued followUp via WeChat', { whenBusy: 'followUp', externalMessageId: 'msg-queued-1', senderName: 'Bob' })
+  assert.equal(queuedSub.status, 'accepted')
   await waitFor(() => ((kernel.events.currentSnapshot().conversationLives ?? []).find((l) => l.conversationId === conv.id)?.queuedInputs?.length ?? 0) === 1, 5_000)
   assert.deepEqual((kernel.events.currentSnapshot().conversationLives ?? []).find((l) => l.conversationId === conv.id)!.queuedInputs![0]!.channel, {
     pluginId: 'ext:wechat', externalMessageId: 'msg-queued-1', senderName: 'Bob',
@@ -225,7 +227,7 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
   // Ownership red line: EVERY handle method targeting helmx-owned conv rejects 409 ownership_conflict
   const helmxConv = await kernel.conversations.createConversation({ title: 'Automation', ownedBy: 'helmx' })
   for (const call of [
-    () => channel.submitInput(helmxConv.id, 'nope'), () => channel.waitForInput(helmxConv.id, '1'),
+    () => channel.submitInput(helmxConv.id, 'nope'), () => channel.waitForInput(helmxConv.id, 1),
     () => channel.withdrawQueuedInput(helmxConv.id, { submissionId: 1 }), () => channel.continueConversation(helmxConv.id),
     () => channel.abortConversation(helmxConv.id), () => channel.resetConversation(helmxConv.id),
     () => channel.compactConversation(helmxConv.id), () => channel.forkConversation(helmxConv.id),
@@ -274,6 +276,7 @@ test('onInput hooks cannot forge, strip, or mutate input.channel (continue or tr
   mode = 'valid-transform'
   faux.setResponses([() => fauxAssistantMessage('ok transformed')])
   const okSub = await channel.submitInput(conv.id, 'hello', { externalMessageId: 'ext-ok-1' })
+  assert.equal(okSub.status, 'accepted')
   await channel.waitForInput(conv.id, okSub.submissionId)
   const entry = (await kernel.conversations.getConversationDetail(conv.id, { limit: 10 })).entries.find((e) => e.kind === 'helmx.input')!
   assert.equal((entry.data as Record<string, unknown>)['text'], '[rewritten] hello')

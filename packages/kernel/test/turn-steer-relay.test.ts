@@ -162,15 +162,19 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     let steer1Resolved = false
     let promotedResolved = false
     const initialSub = await kernel.conversations.submitInput(conv.id, 'initial task', { origin: 'human' })
+    assert.equal(initialSub.status, 'accepted')
     const waitInitial = kernel.conversations.waitForInput(conv.id, initialSub.submissionId).then((r) => ((initialResolved = true), r))
     await turn1Started.promise
 
     const followUpKeep = await kernel.conversations.submitInput(conv.id, 'stay as followup', { whenBusy: 'followUp', origin: 'agent' })
+    assert.equal(followUpKeep.status, 'accepted')
     const followUpPromote = await kernel.conversations.submitInput(conv.id, 'promote me later', { whenBusy: 'followUp', origin: 'trigger' })
+    assert.equal(followUpPromote.status, 'accepted')
     assert.equal(steerNotifyCount, 0)
     assert.deepEqual(turn1Ctx!.peekQueuedSteers!(), [])
 
     const steer1Sub = await kernel.conversations.submitInput(conv.id, 'steer now', { whenBusy: 'steer', origin: 'human' })
+    assert.equal(steer1Sub.status, 'accepted')
     const waitSteer1 = kernel.conversations.waitForInput(conv.id, steer1Sub.submissionId).then((r) => ((steer1Resolved = true), r))
     await steer1Consumed.promise
     assert.equal(steerNotifyCount, 1)
@@ -192,8 +196,8 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     await kernel.conversations.waitForIdle(conv.id)
 
     assert.ok(rInit.text === 'part1 + steered final' && rSteer.text === 'part1 + steered final' && rProm.text === 'part1 + steered final')
-    assert.ok(rSteer.entry.id === rInit.entry.id && rProm.entry.id === rInit.entry.id)
-    assert.ok(rFu.text === 'followup reply' && rFu.entry.id !== rInit.entry.id)
+    assert.ok(rSteer.entryId === rInit.entryId && rProm.entryId === rInit.entryId)
+    assert.ok(rFu.text === 'followup reply' && rFu.entryId !== rInit.entryId)
     assert.equal(settled.length, 2)
     assert.deepEqual(settled[0]!.inputs.map((i) => [i.text, i.origin]), [['initial task', 'human'], ['steer now', 'human'], ['promote me later', 'trigger']])
     assert.deepEqual(settled[1]!.inputs.map((i) => [i.text, i.origin]), [['stay as followup', 'agent']])
@@ -240,13 +244,17 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     await kernel.conversations.submitInput(conv.id, 'base turn')
     await turnStarted.promise
     const s1 = await kernel.conversations.submitInput(conv.id, 'steer one with image', { whenBusy: 'steer', attachments: [img.id] })
+    assert.equal(s1.status, 'accepted')
     const s2 = await kernel.conversations.submitInput(conv.id, 'steer two text', { whenBusy: 'steer' })
+    assert.equal(s2.status, 'accepted')
     const f1 = await kernel.conversations.submitInput(conv.id, 'followup untouched', { whenBusy: 'followUp' })
+    assert.equal(f1.status, 'accepted')
 
     targetIds = [Number(s1.submissionId)]
     readyToConsume.resolve()
     await readyForWithdraw.promise
     const sWithdrawn = await kernel.conversations.submitInput(conv.id, 'to be withdrawn', { whenBusy: 'steer' })
+    assert.equal(sWithdrawn.status, 'accepted')
     assert.equal((await kernel.conversations.withdrawQueuedInput(conv.id, { submissionId: Number(sWithdrawn.submissionId) })).status, 'withdrawn')
     withdrawDone.resolve()
 
@@ -322,9 +330,12 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     // 1. nextTurn override stays active during in-run steer and resets on run end.
     const conv = await kernel.conversations.createConversation({ title: 'nextTurn steer', model: 'base-llm/default', cwd: dir })
     const s1 = await kernel.conversations.submitInput(conv.id, 'run on override', { model: 'override-drv/m1', modelScope: 'nextTurn' })
+    assert.equal(s1.status, 'accepted')
     await turnStarted.promise
     const sSteer = await kernel.conversations.submitInput(conv.id, 'steer on override', { whenBusy: 'steer' })
+    assert.equal(sSteer.status, 'accepted')
     const sFu = await kernel.conversations.submitInput(conv.id, 'followup on baseline', { whenBusy: 'followUp' })
+    assert.equal(sFu.status, 'accepted')
     await steerConsumed.promise
     assert.equal(overrideDuringSteer, true)
     finishTurn.resolve()
@@ -350,8 +361,10 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     // 3. Pre-queued steer fires onSteerAvailable asynchronously via microtask (never synchronously).
     const preConv = await kernel.conversations.createConversation({ title: 'pre-queued', model: 'override-drv/pre-m', cwd: dir })
     const p1 = await kernel.conversations.submitInput(preConv.id, 'first')
+    assert.equal(p1.status, 'accepted')
     await preStarted.promise
     const p2 = await kernel.conversations.submitInput(preConv.id, 'already queued steer', { whenBusy: 'steer' })
+    assert.equal(p2.status, 'accepted')
     preEnqueued.resolve()
     const [pr1, pr2] = await Promise.all([
       kernel.conversations.waitForInput(preConv.id, p1.submissionId),

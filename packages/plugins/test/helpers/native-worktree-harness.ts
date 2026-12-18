@@ -194,7 +194,7 @@ export async function openSpawnHarness(repoDir: string, dataDir: string): Promis
       if (!m) throw new HelmxError('not_found', `会话不存在：${id}`, 404)
       if (patch.cwd !== undefined) m.cwd = patch.cwd
       if (patch.profileId !== undefined) m.profileId = patch.profileId
-      if (patch.model !== undefined) m.modelOverride = patch.model
+      if (patch.model !== undefined) m.modelOverride = patch.model ?? undefined
       m.model = m.modelOverride ?? 'faux/faux-1'
       return deps.getConversation(id)!
     },

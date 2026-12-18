@@ -32,7 +32,9 @@ test('原子事务：rewind 与新输入同批提交、SDK 原始历史保留、
   await runTurn(env, conv.id, 'second round old issue')
 
   const secondId = await findInputId(conv.id, 'second round old issue')
-  const { submissionId } = await env.kernel.conversations.submitInput(conv.id, 'change write after new issue', { replaceFromEntryId: secondId })
+  const admission = await env.kernel.conversations.submitInput(conv.id, 'change write after new issue', { replaceFromEntryId: secondId })
+  assert.equal(admission.status, 'accepted')
+  const submissionId = admission.submissionId
   assert.ok(Number.isInteger(Number(submissionId)))
   await env.kernel.conversations.waitForIdle(conv.id)
 
@@ -112,6 +114,7 @@ test('迟到编辑 hook 竞态拒绝 409、hook handled 零 rewind 副作用与�
     const stale = env.kernel.conversations.submitInput(conv.id, 'stale edit', { replaceFromEntryId: targetId }).then(() => undefined, (e: unknown) => e)
     await hookEntered
     const accepted = await env.kernel.conversations.submitInput(conv.id, 'succeeded edit', { replaceFromEntryId: targetId })
+    assert.equal(accepted.status, 'accepted')
     await modelStarted
     releaseHook()
     const err = await stale
@@ -131,7 +134,7 @@ test('迟到编辑 hook 竞态拒绝 409、hook handled 零 rewind 副作用与�
     const conv = await env.kernel.conversations.createConversation({ title: 'hook block' })
     await runTurn(env, conv.id, 'before issue', [fauxAssistantMessage('before answer')])
     const targetId = await findInputId(conv.id, 'before issue')
-    assert.ok((await env.kernel.conversations.submitInput(conv.id, 'blocked edit', { replaceFromEntryId: targetId })).submissionId.startsWith('handled:'))
+    assert.deepEqual(await env.kernel.conversations.submitInput(conv.id, 'blocked edit', { replaceFromEntryId: targetId }), { status: 'handled' })
     assert.equal((await sdkEntrySummaries(env.kernel, conv.id)).some((e) => e.kind === 'helmx.rewind'), false)
 
     armed = false

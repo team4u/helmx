@@ -39,7 +39,7 @@ export function latestRecallableQueuedInput(
   let latest: QueuedConversationInput | undefined
   let latestTs = 0
   for (const item of queuedInputs) {
-    if (!item || (item.origin !== 'human' && item.origin !== 'agent') || typeof item.submissionId !== 'string' || item.submissionId === '' || typeof item.text !== 'string') continue
+    if (!item || (item.origin !== 'human' && item.origin !== 'agent') || (!Number.isSafeInteger(item.submissionId) || item.submissionId <= 0) || typeof item.text !== 'string') continue
     const ts = typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0
     if (latest === undefined || ts >= latestTs) { latest = item; latestTs = ts }
   }

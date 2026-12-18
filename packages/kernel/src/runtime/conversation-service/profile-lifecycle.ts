@@ -13,7 +13,7 @@ import {
 } from '@helmx/protocol'
 import { collectReachableConversationIds, collectReclaimableTombstonedIds } from '../conversation-reachability.js'
 import { requireConv } from '../conversation-require.js'
-import { assertValidConversationOwnership } from '../guards/conversation-guards.js'
+import { assertNotSelfConversationId, assertValidConversationOwnership } from '../guards/conversation-guards.js'
 import { THINKING_LEVELS, clampThinkingLevelForModel, resolveClampedThinkingLevel, type ResolvedModelRef } from '../models.js'
 import { asEntryId, asSdkThinkingLevel, getSdkConversation, hasSdkLiveTasks, readSdkEntryPage, scanSdkConversations } from '../sdk-ids.js'
 import { resolveCleanForkAnchor } from '../spawn-fork.js'
@@ -304,7 +304,7 @@ export async function updateConversationConfiguration(
   let patchTierThinking: string | undefined
   if (patch.model === undefined) {
     nextOverride = meta.modelOverride
-  } else if (patch.model !== '') {
+  } else if (patch.model !== null) {
     const resolvedPatch = ctx.resolveRef(patch.model)
     ctx.assertResolvedModelEnabled(resolvedPatch)
     nextOverride = resolvedPatch.canonicalRef
@@ -317,7 +317,7 @@ export async function updateConversationConfiguration(
   const nextThinkingOverride =
     patch.thinkingLevel === undefined
       ? (patchTierThinking ?? (modelSwitched ? undefined : meta.thinkingLevelOverride))
-      : validateThinkingLevelStr(patch.thinkingLevel) || undefined
+      : patch.thinkingLevel === null ? undefined : validateThinkingLevelStr(patch.thinkingLevel) || undefined
   const effectiveRef = effectiveDetails ? { provider: effectiveDetails.provider, modelId: effectiveDetails.modelId } : undefined
   const clampedOverride = effectiveRef ? clampThinkingLevelForModel(ctx.o.models(), effectiveRef, nextThinkingOverride) : nextThinkingOverride
   const nextThinking = await resolveEffectiveThinkingLevel(ctx, clampedOverride, nextProfileId, effectiveRef, patchTierThinking ?? effectiveDetails?.tierThinkingLevel)
@@ -451,9 +451,17 @@ function collectDeletionSubtree(ctx: ConversationCtx, id: number): number[] {
   return ordered
 }
 
+export function assertDeletionExcludesCaller(ctx: ConversationCtx, ids: readonly number[], callerId: number | undefined): void {
+  if (callerId === undefined) return
+  const requested = new Set(ids)
+  for (let id: number | undefined = callerId; id !== undefined; id = ctx.store.getConv(id)?.parentConversationId) {
+    if (requested.has(id)) assertNotSelfConversationId(callerId, callerId, 'conversation deletion', { requestedConversationId: id })
+  }
+}
+
 async function reserveDeletionSubtree(
   ctx: ConversationCtx, id: number, mode: 'guarded' | 'unguarded',
-  guarded?: { guard: GuardedMutationExpectation; allowActive: boolean }, assertBeforeCommit?: () => void,
+  guarded?: { guard: GuardedMutationExpectation; allowActive: boolean }, assertBeforeCommit?: () => void, callerId?: number,
 ): Promise<number[]> {
   for (;;) {
     ctx.assertNotDeleting(id)
@@ -463,6 +471,9 @@ async function reserveDeletionSubtree(
       ctx.assertNotDeleting(id)
       const current = collectDeletionSubtree(ctx, id)
       if (current.some((nodeId) => !candidateSet.has(nodeId))) return { retry: true as const }
+      if (callerId !== undefined && current.includes(callerId)) {
+        assertNotSelfConversationId(callerId, callerId, 'conversation deletion', { requestedConversationId: id })
+      }
       for (const nodeId of current) {
         ctx.assertNotDeleting(nodeId)
         const owners = [...(ctx.o.managedConversations.get(nodeId) ?? [])]
@@ -550,8 +561,8 @@ async function deleteOneConversation(ctx: ConversationCtx, id: number, assertGua
   }
 }
 
-export async function deleteConversation(ctx: ConversationCtx, id: number, assertBeforeCommit?: () => void, settled?: Set<number>): Promise<void> {
-  const subtree = await reserveDeletionSubtree(ctx, id, 'unguarded', undefined, assertBeforeCommit)
+export async function deleteConversation(ctx: ConversationCtx, id: number, assertBeforeCommit?: () => void, settled?: Set<number>, callerId?: number): Promise<void> {
+  const subtree = await reserveDeletionSubtree(ctx, id, 'unguarded', undefined, assertBeforeCommit, callerId)
   try {
     for (const target of subtree) {
       await deleteOneConversation(ctx, target, target === id ? assertBeforeCommit : undefined)

@@ -195,6 +195,7 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
   return {
     ...bindCoreOperationCommands(convCommands),
     'conversations.send': strictWaitHandler(convCommands['conversations.send']),
+    'conversations.rewrite': strictWaitHandler(convCommands['conversations.rewrite']),
     'conversations.continue': strictWaitHandler(convCommands['conversations.continue']),
 
     ...bindCoreOperationCommands(askCommands),

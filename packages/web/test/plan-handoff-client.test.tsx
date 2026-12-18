@@ -634,7 +634,7 @@ describe('plan-handoff-client', () => {
       const path = String(input)
       if (path.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
       if (path.startsWith('/api/skills/scoped/catalog')) return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
-      return jsonOk({ submissionId: 's1' }, 202)
+      return jsonOk({ submissionId: 1 }, 202)
     }, () => withStoreRoot(store, e(Composer, { conversation: conv, prefill: null }), async ({ host }) => {
       await waitForComposerEditor(host)
       const ta = findVisibleComposerEditor(host)!
@@ -691,7 +691,7 @@ describe('plan-handoff-client', () => {
       const path = String(input)
       if (path.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
       if (path.startsWith('/api/skills/scoped/catalog')) return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
-      return jsonOk({ submissionId: 's1' }, 202)
+      return jsonOk({ submissionId: 1 }, 202)
     }, () => withStoreRoot(store, e(Composer, { conversation: conv, prefill: null }), async ({ host }) => {
       await waitForComposerEditor(host)
       const ta = findVisibleComposerEditor(host)!
@@ -734,7 +734,7 @@ describe('plan-handoff-client', () => {
       const path = String(input)
       if (path.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
       if (path.startsWith('/api/skills/scoped/catalog')) return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
-      return jsonOk({ submissionId: 's1' }, 202)
+      return jsonOk({ submissionId: 1 }, 202)
     }, () => withStoreRoot(fallbackStore, e(Composer, { conversation: conv, prefill: null }), async ({ host }) => {
       await waitForComposerEditor(host)
       const ta = findVisibleComposerEditor(host)!

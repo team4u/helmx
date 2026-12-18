@@ -36,7 +36,7 @@ describe('deriveConversationLive queuedInputs', () => {
       { id: 13, mode: 'steer', entry: { kind: 'helmx.input', data: { id: 'st-2', text: 'second steer', origin: 'trigger', createdAt: 150 } } },
     ]).queuedInputs!
     assert.deepEqual(ordered.map((q) => [q.id, q.submissionId, q.mode, q.origin, q.createdAt]), [
-      ['st-1', '12', 'steer', 'agent', 100], ['st-2', '13', 'steer', 'trigger', 150], ['fu-1', '11', 'followUp', 'human', 200],
+      ['st-1', 12, 'steer', 'agent', 100], ['st-2', 13, 'steer', 'trigger', 150], ['fu-1', 11, 'followUp', 'human', 200],
     ])
 
     const filtered = deriveConversationLive(1, undefined, 50, [
@@ -181,7 +181,7 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     const queued = findLive(k, conv.id)!.queuedInputs!
     const byText = new Map(queued.map((q) => [q.text, q]))
     assert.ok(byText.get('omitted whenBusy supplement')?.mode === 'steer' && byText.get('explicit queued follow-up')?.mode === 'followUp')
-    assert.ok(queued.every((q) => q.id !== '' && q.submissionId !== '' && q.origin === 'human'))
+    assert.ok(queued.every((q) => q.id !== '' && q.submissionId > 0 && q.origin === 'human'))
     await assertRejectsCode(() => k.conversations.submitInput(conv.id, 'rejected', { whenBusy: 'reject' }), 'conversation_busy', 409)
 
     turn.resolve('first turn answer')
@@ -275,7 +275,9 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await turn.started
     const original = '大草稿'.repeat(5000)
     const q1 = await k.conversations.submitInput(conv.id, original, { whenBusy: 'steer' })
+    assert.equal(q1.status, 'accepted')
     const q2 = await k.conversations.submitInput(conv.id, 'kept two', { whenBusy: 'followUp' })
+    assert.equal(q2.status, 'accepted')
     await waitQueued(k, conv.id, 2)
     await k.conversations.abortConversation(conv.id)
     await k.conversations.waitForIdle(conv.id)
@@ -324,6 +326,7 @@ describe('ConversationTracker & KernelRuntime queuedInputs', () => {
     await k.conversations.submitInput(conv.id, 'start multi-step turn')
     await hold.started
     const qFollow = await k.conversations.submitInput(conv.id, 'agent progress report', { origin: 'agent', whenBusy: 'followUp', meta: { renderer: 'ext:custom-report', seq: 7 } })
+    assert.equal(qFollow.status, 'accepted')
     await waitFor(() => findLive(k, conv.id)?.queuedInputs?.[0]?.mode === 'followUp', 5_000)
 
     await assertRejectsCode(() => k.conversations.promoteQueuedInput(other.id, { submissionId: Number(qFollow.submissionId) }), 'not_found', 404)

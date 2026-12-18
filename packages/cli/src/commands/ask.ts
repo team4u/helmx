@@ -64,11 +64,10 @@ export function askCommands(): CommandSpec[] {
             body: { text: prompt, whenBusy: 'reject' },
             timeoutMs: timeoutMs ?? 0,
           })
-          const entry = isPlainObject(raw) && isPlainObject(raw['entry']) ? raw['entry'] : undefined
           if (
-            !isPlainObject(raw) || raw['conversationId'] !== conversationId ||
-            typeof raw['submissionId'] !== 'string' || !raw['submissionId'] ||
-            typeof raw['text'] !== 'string' || !entry || typeof entry['id'] !== 'string' || !entry['id'] || typeof entry['kind'] !== 'string' || !entry['kind']
+            !isPlainObject(raw) || raw['status'] !== 'completed' || raw['conversationId'] !== conversationId ||
+            typeof raw['submissionId'] !== 'number' || !Number.isSafeInteger(raw['submissionId']) || raw['submissionId'] <= 0 ||
+            typeof raw['entryId'] !== 'number' || !Number.isSafeInteger(raw['entryId']) || raw['entryId'] <= 0 || typeof raw['text'] !== 'string'
           ) {
             throw new CliError('Hub wait response is invalid', 'invalid_response', 1, { conversationId })
           }
@@ -83,7 +82,7 @@ export function askCommands(): CommandSpec[] {
             rethrowWithConversation(err, conversationId, 'answer received, but failed to delete conversation')
           }
         }
-        if (ctx.json) printResult(ctx, { conversationId, submissionId: result.submissionId, entryId: result.entry.id, answer: result.text, deleted })
+        if (ctx.json) printResult(ctx, { conversationId, submissionId: result.submissionId, entryId: result.entryId, answer: result.text, deleted })
         else if (result.text !== '') printPlainText(ctx, result.text)
       },
     },

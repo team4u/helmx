@@ -33,7 +33,7 @@ function renderTimeline(
 const waitingCount = (html: string) => (html.match(/class="msg-origin-tag msg-live-(?:waiting|indicator)"/g) ?? []).length
 
 const transitionQueued: NonNullable<ConversationLive['queuedInputs']>[number] = {
-  id: 'queued-1', submissionId: '10', text: '补充说明', mode: 'followUp', origin: 'human', createdAt: 1,
+  id: 'queued-1', submissionId: 10, text: '补充说明', mode: 'followUp', origin: 'human', createdAt: 1,
 }
 const transitionEntry: ConversationEntry = { id: '11', kind: 'helmx.input', data: { ...transitionQueued } }
 
@@ -59,15 +59,15 @@ test('排队转正、去重、插件接管与稳定 key 契约', () => {
   const live: ConversationLive = { conversationId: 1, text: '', tools: [], queuedInputs: [transitionQueued], updatedAt: 1 }
   const [before, during, after] = [buildTimelineItems([], { live }), buildTimelineItems([transitionEntry], { live }), buildTimelineItems([transitionEntry])]
   assert.ok(before[0]?.key === during[0]?.key && during[0]?.key === after[0]?.key && during.length === 1)
-  assert.equal(buildTimelineItems([transitionEntry], { live: { ...live, queuedInputs: [{ ...transitionQueued, id: 'another-input', submissionId: '12' }] } }).filter((i) => i.kind === 'human').length, 2)
+  assert.equal(buildTimelineItems([transitionEntry], { live: { ...live, queuedInputs: [{ ...transitionQueued, id: 'another-input', submissionId: 12 }] } }).filter((i) => i.kind === 'human').length, 2)
 
   // Queued metadata & dedup & legacy key
   const queuedItems = buildTimelineItems([], {
     live: {
       conversationId: 1, text: '', tools: [], updatedAt: 99,
       queuedInputs: [
-        { id: 'fu-1', submissionId: '31', text: '排队的消息', mode: 'followUp', origin: 'human', createdAt: 2 },
-        { id: 'st-1', submissionId: '32', text: '插话的消息', mode: 'steer', origin: 'trigger', createdAt: 3 },
+        { id: 'fu-1', submissionId: 31, text: '排队的消息', mode: 'followUp', origin: 'human', createdAt: 2 },
+        { id: 'st-1', submissionId: 32, text: '插话的消息', mode: 'steer', origin: 'trigger', createdAt: 3 },
       ],
     },
   }).filter((i): i is HumanInputItem => i.kind === 'human')
@@ -76,7 +76,7 @@ test('排队转正、去重、插件接管与稳定 key 契约', () => {
 
   const promoted = buildTimelineItems(
     [{ id: '41', kind: 'helmx.input', data: { id: 'q-1', text: '已转正的排队消息', origin: 'human', createdAt: 2 } }],
-    { live: { conversationId: 1, text: '', tools: [], updatedAt: 99, queuedInputs: [{ id: 'q-1', submissionId: '40', text: '已转正的排队消息', mode: 'steer', origin: 'human', createdAt: 2 }] } },
+    { live: { conversationId: 1, text: '', tools: [], updatedAt: 99, queuedInputs: [{ id: 'q-1', submissionId: 40, text: '已转正的排队消息', mode: 'steer', origin: 'human', createdAt: 2 }] } },
   ).filter((i): i is HumanInputItem => i.kind === 'human')
   assert.ok(promoted.length === 1 && promoted[0]!.key === 'human:id:q-1' && promoted[0]!.queuedMode === undefined && promoted[0]!.entryId === '41')
 
@@ -105,8 +105,8 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
     live: {
       conversationId: 1, text: '流式中', tools: [{ callId: 'c1', toolName: 'bash', status: 'running' }], updatedAt: 5,
       queuedInputs: [
-        { id: 'st-1', submissionId: '10', text: '先看这个报错', mode: 'steer', origin: 'human', createdAt: 1 },
-        { id: 'fu-1', submissionId: '11', text: '顺便再跑一次测试', mode: 'followUp', origin: 'human', createdAt: 2 },
+        { id: 'st-1', submissionId: 10, text: '先看这个报错', mode: 'steer', origin: 'human', createdAt: 1 },
+        { id: 'fu-1', submissionId: 11, text: '顺便再跑一次测试', mode: 'followUp', origin: 'human', createdAt: 2 },
       ],
     },
   })
@@ -127,8 +127,8 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
   const pausedLive: ConversationLive = {
     conversationId: 1, text: '', tools: [], updatedAt: 5,
     queuedInputs: [
-      { id: 'h-1', submissionId: '21', text: '保留的人类消息', mode: 'steer', origin: 'human', createdAt: 1 },
-      { id: 'a-1', submissionId: '22', text: '保留的子代理汇报', mode: 'steer', origin: 'agent', createdAt: 2 },
+      { id: 'h-1', submissionId: 21, text: '保留的人类消息', mode: 'steer', origin: 'human', createdAt: 1 },
+      { id: 'a-1', submissionId: 22, text: '保留的子代理汇报', mode: 'steer', origin: 'agent', createdAt: 2 },
     ],
   }
   const idleHtml = renderTimeline('idle', { live: pausedLive })

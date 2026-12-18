@@ -8,7 +8,6 @@ export {
   normalizeConversationListFilter,
   normalizeConversationSearchInput,
   resolveConversationMutationAccess,
-  resolveExplicitConversationOwnership,
   type ConversationGuardDeps,
   type ConversationListQueryInput,
   type ConversationMutationAccess,

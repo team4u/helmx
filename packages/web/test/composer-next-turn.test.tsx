@@ -66,16 +66,17 @@ const assertTempBadge = (host: HTMLElement) => {
 const labelAndLevel = (host: HTMLElement) => [host.querySelector('.composer-model-label')?.textContent?.trim(), host.querySelector('.composer-model-level')?.textContent?.trim()]
 
 function stubApis(opts?: { submitError?: Error }) {
-  const [origSubmit, origPatch] = [conversationsApi.submitInput, conversationsApi.patch]
+  const [origSubmit, origPatch, origRewrite] = [conversationsApi.submitInput, conversationsApi.patch, conversationsApi.rewrite]
   const submits: Array<{ id: number; body: Record<string, unknown> }> = []
   const patches: Array<{ id: number; body: Record<string, unknown> }> = []
   conversationsApi.submitInput = (async (id: number, body: Record<string, unknown>) => {
     submits.push({ id, body })
     if (opts?.submitError) throw opts.submitError
-    return { submissionId: 'sub-1', status: 'dispatched' }
+    return { submissionId: 1, status: 'dispatched' }
   }) as unknown as typeof conversationsApi.submitInput
+  conversationsApi.rewrite = conversationsApi.submitInput
   conversationsApi.patch = (async (id: number, body: Record<string, unknown>) => { patches.push({ id, body }); return makeConv(id) }) as unknown as typeof conversationsApi.patch
-  return { submits, patches, restore: () => { conversationsApi.submitInput = origSubmit; conversationsApi.patch = origPatch } }
+  return { submits, patches, restore: () => { conversationsApi.submitInput = origSubmit; conversationsApi.rewrite = origRewrite; conversationsApi.patch = origPatch } }
 }
 
 describe('Composer one-turn override & runtimeModelOverride', () => {
@@ -101,7 +102,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await pickTemp(h.host, 'anthropic/claude-3-7-sonnet')
       act(() => setComposerText(h.ta(), '一轮临时模型测试'))
       await actKey(h.ta(), 'Enter')
-      assert.deepEqual(api.submits[0]?.body, { text: '一轮临时模型测试', origin: 'human', model: 'anthropic/claude-3-7-sonnet' })
+      assert.deepEqual(api.submits[0]?.body, { text: '一轮临时模型测试', model: 'anthropic/claude-3-7-sonnet' })
       assert.ok(h.host.querySelector('.composer-model-temp-badge') === null && labelAndLevel(h.host)[0] === 'glm-4.6')
 
       // Failure preserves staged override; conv switch clears it
@@ -145,7 +146,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await h.rerender(makeConv(1, { status: 'idle' }), { text: '重编历史', entryId: 99, tick: 1 })
       assert.ok(h.host.querySelector('.composer-model-temp-badge') !== null)
       await actKey(h.ta(), 'Enter')
-      assert.deepEqual([api.submits[1]?.body.replaceFromEntryId, api.submits[1]?.body.model, api.submits[1]?.body.thinkingLevel], [99, 'anthropic/claude-opus-4-6', 'max'])
+      assert.deepEqual([api.submits[1]?.body.entryId, api.submits[1]?.body.model, api.submits[1]?.body.thinkingLevel], [99, 'anthropic/claude-opus-4-6', 'max'])
       assert.ok(h.host.querySelector('.composer-model-temp-badge') === null)
 
       await h.rerender(makeConv(1, { pendingAskCount: 1 }), { text: '', tick: 2 })
@@ -160,7 +161,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
       await actClick([...findRow(pop, 'anthropic/claude-opus-4-6').querySelectorAll<HTMLButtonElement>('.composer-model-level-chip')].find((b) => b.textContent?.trim() === 'max')!)
       act(() => setComposerText(h.ta(), '介入子代理'))
       await actKey(h.ta(), 'Enter')
-      assert.deepEqual(api.submits[2]?.body, { text: '介入子代理', origin: 'human', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' })
+      assert.deepEqual(api.submits[2]?.body, { text: '介入子代理', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'max' })
     } finally { api.restore(); h.unmount() }
   })
 

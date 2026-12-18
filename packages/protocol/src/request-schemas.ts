@@ -58,6 +58,17 @@ const CONVERSATION_COMMON_PROPS = {
   cwd: TB.optStr,
 }
 
+const CONVERSATION_INPUT_PROPS = {
+  text: TB.str,
+  meta: TB.opt(TB.obj({}, { additionalProperties: true, description: 'Input metadata for plugin hooks. Omit for ordinary messages.' })),
+  whenPendingAsk: TB.opt(TB.en(['supersede', 'reject'] as const)),
+  attachments: TB.opt(TB.arr(IdString)),
+  references: TB.opt(TB.arr(CONVERSATION_DTO_SCHEMAS.contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT })),
+  model: TB.opt(ModelRefString),
+  thinkingLevel: TB.opt(ThinkingLevelSchema),
+  modelScope: TB.opt(PromptModelScopeSchema),
+}
+
 const OMNIBOX_CONTEXT_PROPS = {
   limit: TB.opt(Type.Integer({ minimum: 1, maximum: 100 })),
   locale: TB.opt(TB.en(HELMX_LOCALES)),
@@ -109,48 +120,31 @@ const PluginConfigValueSchema = TB.union([TB.str, TB.num, TB.bool, TB.arr(TB.str
 
 /** Single source of truth for validated HTTP request TypeBox schemas across kernel routes and boundary parsers. */
 export const REQUEST_SCHEMAS = Object.freeze({
-  conversationInit: TB.strictObj({ ...CONVERSATION_COMMON_PROPS, parentConversationId: TB.optPosInt, model: TB.opt(ModelRefString) }),
+  conversationInit: TB.strictObj({ ...CONVERSATION_COMMON_PROPS, parentConversationId: TB.optPosInt, model: TB.opt(ModelRefString), ownedBy: TB.opt(OwnershipSchema) }),
   conversationPatch: TB.strictObj({
     ...CONVERSATION_COMMON_PROPS,
-    model: TB.optStr,
-    thinkingLevel: TB.opt(ThinkingLevelSchema),
+    model: TB.opt(TB.union([ModelRefString, Type.Null()])),
+    thinkingLevel: TB.opt(TB.union([TB.en(MODEL_THINKING_LEVELS), Type.Null()])),
     unread: TB.optBool,
     pinned: TB.optBool,
     clearError: TB.optBool,
   }),
   conversationRuntimeModel: TB.strictObj(
-    { model: TB.opt(ModelRefString), thinkingLevel: TB.opt(ThinkingLevelSchema), resetOnRunEnd: TB.optBool, clear: TB.optBool },
-    {
-      oneOf: [
-        { required: ['model'], not: { required: ['clear'] } },
-        {
-          required: ['clear'],
-          properties: { clear: { const: true } },
-          not: { anyOf: [{ required: ['model'] }, { required: ['thinkingLevel'] }, { required: ['resetOnRunEnd'] }] },
-        },
-      ],
-    },
+    { model: TB.union([ModelRefString, Type.Null()]), thinkingLevel: TB.opt(ThinkingLevelSchema), resetOnRunEnd: TB.optBool },
+    { not: { properties: { model: { const: null } }, anyOf: [{ required: ['thinkingLevel'] }, { required: ['resetOnRunEnd'] }] } },
   ),
   conversationInput: TB.strictObj({
-    text: TB.str,
+    ...CONVERSATION_INPUT_PROPS,
     whenBusy: TB.opt(TB.en(['steer', 'followUp', 'reject'] as const)),
-    whenPendingAsk: TB.opt(TB.en(['supersede', 'reject'] as const)),
-    origin: TB.opt(TB.en(['human', 'agent', 'trigger'] as const)),
-    meta: TB.opt(TB.obj({}, { additionalProperties: true })),
-    attachments: TB.opt(TB.arr(IdString)),
-    references: TB.opt(TB.arr(CONVERSATION_DTO_SCHEMAS.contextReference, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT })),
-    replaceFromEntryId: TB.optPosInt,
-    model: TB.opt(ModelRefString),
-    thinkingLevel: TB.opt(ThinkingLevelSchema),
-    modelScope: TB.opt(PromptModelScopeSchema),
   }),
+  conversationRewrite: TB.strictObj({ ...CONVERSATION_INPUT_PROPS, entryId: TB.safePosInt }),
   askAnswer: TB.strictObj({
     answers: TB.dictOf(TB.union([TB.str, TB.arr(TB.nonEmpty, { maxItems: 32 })])),
     expectedStateSeq: TB.optNonNegInt,
   }),
   conversationReset: TB.strictObj({ handoff: TB.optStr }),
   conversationCompact: TB.strictObj({ instructions: TB.optStr }),
-  conversationFork: TB.strictObj({ entryId: TB.optPosInt, title: TB.optNonEmpty }),
+  conversationFork: TB.strictObj({ entryId: TB.optPosInt, title: TB.optNonEmpty, ownedBy: TB.opt(OwnershipSchema) }),
   conversationWithdraw: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationPromote: TB.strictObj({ submissionId: TB.safePosInt }),
   conversationBulkDelete: TB.strictObj({ ids: TB.arr(TB.safePosInt, { minItems: 1, maxItems: 1000 }) }),
@@ -289,7 +283,7 @@ type _RequestLocks = [
   AssertExact<Static<typeof ProviderItemSchema>, ProviderConfig>,
   AssertExact<Static<R['conversationReset']>, { handoff?: string }>,
   AssertExact<Static<R['conversationCompact']>, { instructions?: string }>,
-  AssertExact<Static<R['conversationFork']>, { entryId?: number; title?: string }>,
+  AssertExact<Static<R['conversationFork']>, { entryId?: number; title?: string; ownedBy?: 'human' | 'helmx' }>,
   AssertExact<Static<R['conversationWithdraw']>, { submissionId: number }>,
   AssertExact<Static<R['conversationPromote']>, { submissionId: number }>,
   AssertExact<Static<R['conversationBulkDelete']>, { ids: number[] }>,

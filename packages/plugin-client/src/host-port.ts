@@ -105,7 +105,7 @@ export interface PluginClientActionPort {
   invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }): Promise<unknown>
   fetchPluginRoute?(pluginId: string, path: string, init?: RequestInit): Promise<Response>
   requestPluginChannelTicket?(pluginId: string, channelId: string, scope?: Record<string, unknown>): Promise<{ ticket: string; expiresAt: number }>
-  submitConversationInput(conversationId: number, input: { text: string; origin: 'human' | 'agent' | 'trigger'; whenBusy?: WhenBusy }): Promise<void>
+  submitConversationInput(conversationId: number, input: { text: string; whenBusy?: WhenBusy }): Promise<void>
 }
 
 export interface PluginClientNavigationPort {

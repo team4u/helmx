@@ -70,7 +70,7 @@ function stubApi(opts?: { uploadGate?: Promise<void>; submitGate?: Promise<void>
   conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
     submits.push({ id, payload })
     if (opts?.submitGate) await opts.submitGate
-    return { submissionId: 's1' }
+    return { status: 'accepted', submissionId: 1 }
   }) as unknown as typeof conversationsApi.submitInput
   return { uploads, submits, restore: () => { conversationsApi.uploadArtifact = origUpload; conversationsApi.submitInput = origSubmit } }
 }
@@ -84,7 +84,7 @@ test('upload completion syncs live draft; A -> B mid-upload and mid-send isolate
     await act(async () => g1.resolve()); await flushAct()
     assert.deepEqual([a1.chips().length, readComposerText(a1.ta())], [1, 'hello world'])
     await enter(a1.ta())
-    assert.deepEqual(api1.submits, [{ id: 1, payload: { text: 'hello world', origin: 'human', attachments: ['art-1'] } }])
+    assert.deepEqual(api1.submits, [{ id: 1, payload: { text: 'hello world', attachments: ['art-1'] } }])
   } finally { api1.restore(); a1.unmount() }
 
   const g2 = deferred<void>()
@@ -98,7 +98,7 @@ test('upload completion syncs live draft; A -> B mid-upload and mid-send isolate
     assert.deepEqual(api2.uploads, [{ id: 1, name: '笔记.txt' }])
     assert.deepEqual([a2.chips().length, readComposerText(a2.ta())], [0, ''])
     await type(a2.ta(), 'b 草稿'); await enter(a2.ta())
-    assert.deepEqual(api2.submits, [{ id: 2, payload: { text: 'b 草稿', origin: 'human' } }])
+    assert.deepEqual(api2.submits, [{ id: 2, payload: { text: 'b 草稿' } }])
   } finally { api2.restore(); a2.unmount() }
 
   const g3 = deferred<void>()

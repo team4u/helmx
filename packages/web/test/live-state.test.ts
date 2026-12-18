@@ -34,7 +34,7 @@ const localNode: NodeInfo = { id: 'local', kind: 'local', online: true }
 const gpuNode: NodeInfo = { id: 'gpu-box', kind: 'byom', online: false }
 const queuedLive: ConversationLive = {
   conversationId: 1, text: '', tools: [], updatedAt: 50,
-  queuedInputs: [{ id: 'req-1', submissionId: '12', text: 'Steer的', mode: 'steer', origin: 'human', createdAt: 3 }],
+  queuedInputs: [{ id: 'req-1', submissionId: 12, text: 'Steer的', mode: 'steer', origin: 'human', createdAt: 3 }],
 }
 
 test('SseParser：分段 CRLF、多 data 行、注释、200 chunk 线性拼接与超 4 MiB 上限抛错', () => {
@@ -425,7 +425,7 @@ test('normalizeModelCatalogInfo、assetsApi.setModelFilter、submitInput 单轮�
   await withFetchStub(async (input, init) => {
     if (String(input).includes('/input')) {
       bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
-      return jsonOk({ submissionId: 'sub-1', status: 'dispatched' })
+      return jsonOk({ submissionId: 1, status: 'dispatched' })
     }
     assert.equal(init?.method, 'PUT')
     if (mode === 'bad-catalog') return jsonOk({ ok: true, catalog: { models: [{ id: 'broken' }] } })
@@ -439,9 +439,9 @@ test('normalizeModelCatalogInfo、assetsApi.setModelFilter、submitInput 单轮�
     mode = 'bad-envelope'
     await assert.rejects(() => assetsApi.setModelFilter({ provider: 'faux', disabledModels: [] }), /[Ii]nvalid/)
 
-    await conversationsApi.submitInput(7, { text: 'try once', origin: 'human', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high' })
-    await conversationsApi.submitInput(7, { text: 'plain', origin: 'human' })
-    assert.deepEqual(bodies, [{ text: 'try once', origin: 'human', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high' }, { text: 'plain', origin: 'human' }])
+    await conversationsApi.submitInput(7, { text: 'try once', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high' })
+    await conversationsApi.submitInput(7, { text: 'plain' })
+    assert.deepEqual(bodies, [{ text: 'try once', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high' }, { text: 'plain' }])
   })
 
   // P1-3: authTokenEpoch guards stale 401

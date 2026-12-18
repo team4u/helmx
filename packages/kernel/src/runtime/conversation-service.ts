@@ -16,7 +16,9 @@ import {
   type ConversationGrepOptions,
   type ConversationGrepResponse,
   type ConversationInit,
+  type ConversationInputAdmission,
   type ConversationInputResult,
+  type ConversationSubmissionAccepted,
   type ConversationListFilter,
   type ConversationOwnership,
   type ConversationPatch,
@@ -69,6 +71,7 @@ import {
   alignConversationModel,
   alignConversations,
   applyRuntimeModelOverride,
+  assertDeletionExcludesCaller,
   bulkDeleteConversations,
   compactConversation,
   createConversation,
@@ -153,7 +156,7 @@ export class ConversationService {
     text: string,
     opts?: SubmitInputOptions,
     guard: GuardedMutationExpectation = {},
-  ): Promise<{ submissionId: string }> {
+  ): Promise<ConversationInputAdmission> {
     this.ctx.assertWritable()
     assertGuardShape(guard)
     if (opts?.whenIdle !== undefined && opts.whenIdle !== 'reject') {
@@ -297,18 +300,19 @@ export class ConversationService {
   updateConversationGuarded(id: number, patch: ConversationPatch, guard: GuardedMutationExpectation = {}): Promise<ConversationSummary> {
     return this.runGuarded(id, guard, () => this.ctx.withConversationChange(id, () => updateConversationConfiguration(this.ctx, id, patch, guard)))
   }
-  async deleteConversation(id: number, extra?: { assertBeforeCommit?: () => void }): Promise<void> {
+  async deleteConversation(id: number, extra?: { assertBeforeCommit?: () => void; callerId?: number }): Promise<void> {
     this.ctx.assertWritable()
-    return deleteConversation(this.ctx, id, extra?.assertBeforeCommit)
+    return deleteConversation(this.ctx, id, extra?.assertBeforeCommit, undefined, extra?.callerId)
   }
   async deleteConversationGuarded(id: number, guard: GuardedMutationExpectation = {}, opts: { allowActive?: boolean } = {}): Promise<void> {
     this.ctx.assertWritable()
     assertGuardShape(guard)
     return deleteConversationGuarded(this.ctx, id, guard, opts)
   }
-  async deleteConversations(ids: readonly number[]): Promise<ConversationBulkDeleteResponse> {
+  async deleteConversations(ids: readonly number[], callerId?: number): Promise<ConversationBulkDeleteResponse> {
     this.ctx.assertWritable()
-    return bulkDeleteConversations(ids, (id, settled) => deleteConversation(this.ctx, id, undefined, settled))
+    assertDeletionExcludesCaller(this.ctx, ids, callerId)
+    return bulkDeleteConversations(ids, (id, settled) => deleteConversation(this.ctx, id, undefined, settled, callerId))
   }
   async deleteConversationsGuarded(
     ids: readonly number[],
@@ -358,10 +362,10 @@ export class ConversationService {
     return buildAttachmentContent(this.ctx, effectiveText, resolved, options)
   }
 
-  submitInput(id: number, text: string, opts?: SubmitInputOptions): Promise<{ submissionId: string }> {
+  submitInput(id: number, text: string, opts?: SubmitInputOptions): Promise<ConversationInputAdmission> {
     return submitInput(this.ctx, id, text, opts)
   }
-  async deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions): Promise<{ submissionId: string }> {
+  async deliverAgentReport(id: number, text: string, opts: HelmxAgentReportOptions): Promise<ConversationInputAdmission> {
     this.ctx.assertWritable()
     this.ctx.assertOpen()
     const normalized = normalizeAgentReportOptions(id, text, opts)
@@ -373,17 +377,17 @@ export class ConversationService {
       meta: normalized.meta,
     })
   }
-  continueConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<{ submissionId: string }> {
+  continueConversation(id: number, opts?: { assertBeforeCommit?: () => void }): Promise<ConversationSubmissionAccepted> {
     return continueConversation(this.ctx, id, opts)
   }
-  async continueConversationGuarded(id: number, guard: GuardedMutationExpectation = {}): Promise<{ submissionId: string }> {
+  async continueConversationGuarded(id: number, guard: GuardedMutationExpectation = {}): Promise<ConversationSubmissionAccepted> {
     this.ctx.assertWritable()
     assertGuardShape(guard)
     this.ctx.assertOpen()
     this.ctx.assertMutationGuard(id, guard)
     return continueConversation(this.ctx, id, { mutationGuard: guard })
   }
-  waitForInput(id: number, submissionId: string, signal?: AbortSignal): Promise<ConversationInputResult> {
+  waitForInput(id: number, submissionId: number, signal?: AbortSignal): Promise<ConversationInputResult> {
     return waitForInput(this.ctx, id, submissionId, signal)
   }
   withdrawQueuedInput(id: number, opts: { submissionId: number }, extra?: { assertBeforeCommit?: () => void }): Promise<ConversationWithdrawResponse> {

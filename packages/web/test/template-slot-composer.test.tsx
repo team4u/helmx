@@ -131,16 +131,18 @@ interface ConvApiSpy {
 
 async function withConvApiStub<T>(opts: { createId?: number; submissionIdPrefix?: string } = {}, fn: (spy: ConvApiSpy) => Promise<T>): Promise<T> {
   const spy: ConvApiSpy = { createdInits: [], patched: [], submitted: [] }
-  const { create: origCreate, patch: origPatch, submitInput: origSubmit } = conversationsApi
+  const { create: origCreate, patch: origPatch, submitInput: origSubmit, rewrite: origRewrite } = conversationsApi
   const createId = opts.createId ?? 99
   const prefix = opts.submissionIdPrefix ?? 's'
   conversationsApi.create = (async (init: Record<string, unknown> = {}) => { spy.createdInits.push(init); return makeConv(createId, { model: String(init.model ?? 'openai/gpt-5') }) }) as unknown as typeof conversationsApi.create
   conversationsApi.patch = (async (id: number, body: Record<string, unknown>) => { spy.patched.push({ id, body }); return makeConv(id) }) as unknown as typeof conversationsApi.patch
   conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => { spy.submitted.push({ id, payload }); return { submissionId: `${prefix}-${spy.submitted.length}` } }) as unknown as typeof conversationsApi.submitInput
+  conversationsApi.rewrite = conversationsApi.submitInput
   try { return await fn(spy) } finally {
     conversationsApi.create = origCreate
     conversationsApi.patch = origPatch
     conversationsApi.submitInput = origSubmit
+    conversationsApi.rewrite = origRewrite
   }
 }
 
@@ -639,7 +641,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(topicInput, '权限边界')
       await actKey(topicInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual(submitted[1]?.payload, { text: '分析 权限边界 的长期方案', origin: 'human', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' })
+      assert.deepEqual(submitted[1]?.payload, { text: '分析 权限边界 的长期方案', model: 'anthropic/claude-sonnet-4', thinkingLevel: 'high', modelScope: 'session' })
     })
   })
 
@@ -697,7 +699,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(slotInput, '构建产物')
       await actKey(slotInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual(submitted[0]?.payload, { text: '请核验 构建产物 的结果', origin: 'human', model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'nextTurn' })
+      assert.deepEqual(submitted[0]?.payload, { text: '请核验 构建产物 的结果', model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'nextTurn' })
       m.unmount()
     })
 
@@ -737,7 +739,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actType(dimInput, '安全性')
       await actKey(dimInput, 'Enter')
       await flushMacrotask(10)
-      assert.deepEqual(submitted[0]?.payload, { text: '请按 安全性 复盘本轮改动', origin: 'human', replaceFromEntryId: 24, model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'nextTurn', attachments: ['att-edit-2'] })
+      assert.deepEqual(submitted[0]?.payload, { text: '请按 安全性 复盘本轮改动', entryId: 24, expectedStateSeq: 1, model: 'openai/gpt-5', thinkingLevel: 'high', modelScope: 'nextTurn', attachments: ['att-edit-2'] })
     })
   })
 })

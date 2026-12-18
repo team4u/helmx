@@ -60,8 +60,9 @@ test('artifacts put: binary upload, encoded filename, human tag, --name/--mime-t
   assert.ok(tooBig.err.includes('artifact size exceeds 15 MiB limit'))
 })
 
-test('send --attach, --references/--references-file, and --replace-from', async (t) => {
+test('send --attach, --references/--references-file, and conversations rewrite', async (t) => {
   const { dir, json, run, lastHit } = await openMockHubCli(t, {
+    'POST /api/conversations/5/rewrite': () => ({ status: 202, body: { status: 'accepted', submissionId: 1 } }),
     'POST /api/conversations/5/input': () => ({ status: 202, body: { submissionId: 's-1' } }),
   })
   const refs = [{ provider: 'core:workspace', id: 'src/index.ts#L1-L20', label: 'index.ts', hint: 'src' }]
@@ -83,17 +84,17 @@ test('send --attach, --references/--references-file, and --replace-from', async 
   for (const [argv, needle] of [
     [['send', '5', 'hi', '--references', '[]', '--references-file', refsFile], 'mutually exclusive'],
     [['send', '5', 'hi', '--references', '{"provider":"core:workspace"}'], '--references must be a JSON array'],
-    [['send', '5', 'x', '--replace-from', '0'], '--replace-from must be a positive integer'],
-    [['send', '5', 'x', '--replace-from', '-4'], '--replace-from must be a positive integer'],
-    [['send', '5', 'x', '--replace-from', '2.5'], '--replace-from must be a positive integer'],
+    [['conversations', 'rewrite', '5', '--text', 'x', '--expected-state-seq', '1', '--entry-id', '0'], '/entryId must be'],
+    [['conversations', 'rewrite', '5', '--text', 'x', '--expected-state-seq', '1', '--entry-id', '-4'], '/entryId must be'],
+    [['conversations', 'rewrite', '5', '--text', 'x', '--expected-state-seq', '1', '--entry-id', '2.5'], '/entryId must be'],
   ] as const) {
     const r = await run(argv)
     assert.equal(r.code, 1)
     assert.ok(r.err.includes(needle), r.err)
   }
 
-  await json(['send', '5', 'rewrite message', '--replace-from', '12'])
-  assert.deepEqual(lastHit()?.body, { text: 'rewrite message', replaceFromEntryId: 12 })
+  await json(['conversations', 'rewrite', '5', '--text', 'rewrite message', '--entry-id', '12', '--expected-state-seq', '3'])
+  assert.deepEqual(lastHit()?.body, { text: 'rewrite message', entryId: 12, expectedStateSeq: 3 })
   await json(['send', '5', 'regular submission'])
   assert.deepEqual(lastHit()?.body, { text: 'regular submission' })
 })

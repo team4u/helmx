@@ -49,10 +49,10 @@ const timelineEl = (conv: ConversationSummary, entries: ConversationEntry[], onR
 afterEach(() => resetHappyDom())
 
 test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & rejection notice', async () => {
-  const origContinue = conversationsApi.continue, origSubmit = conversationsApi.submitInput, origPatch = conversationsApi.patch
+  const origContinue = conversationsApi.continue, origSubmit = conversationsApi.rewrite, origPatch = conversationsApi.patch
   const continueCalls: number[] = [], submitCalls: Array<{ id: number; body: unknown }> = [], patchCalls: Array<{ id: number; body: unknown }> = []
-  conversationsApi.continue = (async (id: number) => { continueCalls.push(id); return { submissionId: '701' } }) as typeof conversationsApi.continue
-  conversationsApi.submitInput = (async (id: number, body: unknown) => { submitCalls.push({ id, body }); return { submissionId: '702' } }) as typeof conversationsApi.submitInput
+  conversationsApi.continue = (async (id: number) => { continueCalls.push(id); return { status: 'accepted', submissionId: 701 } }) as typeof conversationsApi.continue
+  conversationsApi.rewrite = (async (id: number, body: unknown) => { submitCalls.push({ id, body }); return { status: 'accepted', submissionId: 702 } }) as typeof conversationsApi.rewrite
 
   const errorConv = makeConv({ status: 'error', lastError: 'model_error: network reset' })
   const entriesWithHuman: ConversationEntry[] = [
@@ -98,7 +98,7 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
       await rerender(view3.element)
       await actClick(host.querySelector<HTMLButtonElement>('button[aria-label="Regenerate response"]')!)
       await flushMicrotasks()
-      assert.deepEqual(submitCalls, [{ id: 1, body: { text: 'Summarize', origin: 'human', replaceFromEntryId: 30 } }])
+      assert.deepEqual(submitCalls, [{ id: 1, body: { text: 'Summarize', entryId: 30, expectedStateSeq: 1 } }])
     })
 
     // Ignore button CAS clearError + pending state + 409 conflict notice
@@ -125,14 +125,14 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
     })
   } finally {
     conversationsApi.continue = origContinue
-    conversationsApi.submitInput = origSubmit
+    conversationsApi.rewrite = origSubmit
     conversationsApi.patch = origPatch
   }
 })
 
 test('the active failure becomes an expandable history row at the same point during retry', async () => {
   const originalContinue = conversationsApi.continue
-  conversationsApi.continue = (async () => ({ submissionId: '701' })) as typeof conversationsApi.continue
+  conversationsApi.continue = (async () => ({ status: 'accepted', submissionId: 701 })) as typeof conversationsApi.continue
   const taskId = 42
   const appendError = (id: string, errorMessage: string, attemptTaskId: number): ConversationEntry => ({
     id, taskId: attemptTaskId, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', errorMessage, timestamp: Number(id) * 1000, durationMs: 500, content: [] }],

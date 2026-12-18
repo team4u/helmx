@@ -12,16 +12,12 @@ import {
   REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
   validateProfileStarters,
-  type ContextReference,
   type ConversationInit,
   type ConversationPatch,
-  type InputOrigin,
   type JsonSchema,
   type Profile,
   type ProviderConfig,
   type ValidationIssue,
-  type WhenBusy,
-  type WhenPendingAsk,
 } from '@helmx/protocol'
 
 export class ValidationError extends HelmxError {
@@ -123,6 +119,7 @@ export function parseConversationInit(body: Record<string, unknown>): Conversati
   return pickDefined({
     ...extractConversationCommon(parsed),
     parentConversationId: parsed.parentConversationId,
+    ownedBy: parsed.ownedBy,
     model: parsed.model,
   })
 }
@@ -140,21 +137,8 @@ export function extractOptionalExpectedStateSeq(body: Record<string, unknown>): 
   return value !== undefined ? { rest, expectedStateSeq: value } : { rest }
 }
 
-export function resolveHttpCreateForkOwnership(
-  body: Record<string, unknown>,
-): { rest: Record<string, unknown>; ownedBy?: 'human' | 'helmx' } {
-  const { rest, value } = extractOptionalField(body, 'ownedBy', (raw) => {
-    if (raw !== 'human' && raw !== 'helmx') throw new ValidationError("ownedBy must be 'human' or 'helmx'")
-    return raw
-  })
-  return value !== undefined ? { rest, ownedBy: value } : { rest }
-}
-
 export function parseConversationPatch(body: Record<string, unknown>): ConversationPatch {
   const parsed = parseBody(REQUEST_SCHEMAS.conversationPatch, body, 'conversation patch body')
-  if (parsed.model !== undefined && parsed.model !== '' && !REQUEST_SCHEMA_PATTERNS.modelRef.test(parsed.model)) {
-    throw new ValidationError('model must be in provider/model format or an empty string (empty string clears override)')
-  }
   const patch: ConversationPatch = pickDefined({
     ...extractConversationCommon(parsed),
     model: parsed.model,
@@ -171,9 +155,9 @@ export type ConversationRuntimeModelTarget = { model: string; thinkingLevel?: st
 
 export function parseConversationRuntimeModelBody(body: Record<string, unknown>): ConversationRuntimeModelTarget {
   const parsed = parseBody(REQUEST_SCHEMAS.conversationRuntimeModel, body, 'runtime model body')
-  return parsed.clear === true
+  return parsed.model === null
     ? null
-    : pickDefined({ model: parsed.model!, thinkingLevel: parsed.thinkingLevel, resetOnRunEnd: parsed.resetOnRunEnd })
+    : pickDefined({ model: parsed.model, thinkingLevel: parsed.thinkingLevel, resetOnRunEnd: parsed.resetOnRunEnd })
 }
 
 export function parseSkillSaveBody(body: Record<string, unknown>): { skillMd: string; references?: Record<string, string> } {
@@ -184,56 +168,34 @@ export function parseSkillSaveBody(body: Record<string, unknown>): { skillMd: st
   })
 }
 
-export function parseInputBody(body: Record<string, unknown>): {
-  text: string
-  whenBusy?: WhenBusy
-  whenPendingAsk?: WhenPendingAsk
-  origin?: InputOrigin
-  meta?: Record<string, unknown>
-  attachments?: string[]
-  references?: ContextReference[]
-  replaceFromEntryId?: number
-  model?: string
-  thinkingLevel?: string
-  modelScope?: 'nextTurn' | 'session'
-  expectedStateSeq?: number
-} {
-  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBody(REQUEST_SCHEMAS.conversationInput, rest, 'input body')
+export function parseInputBody(body: Record<string, unknown>) {
+  const parsed = parseBody(REQUEST_SCHEMAS.conversationInput, body, 'input body')
+  return normalizeInputBody(parsed)
+}
+
+export function parseRewriteBody(body: Record<string, unknown>) {
+  const { entryId, ...input } = parseBody(REQUEST_SCHEMAS.conversationRewrite, body, 'rewrite body')
+  return { ...normalizeInputBody(input), replaceFromEntryId: entryId }
+}
+
+function normalizeInputBody(parsed: Static<typeof REQUEST_SCHEMAS.conversationInput>) {
   if (parsed.modelScope !== undefined && parsed.model === undefined && parsed.thinkingLevel === undefined) {
     throw new ValidationError('modelScope requires model or thinkingLevel')
   }
   requireUtf16LengthAtMost('text', parsed.text, 512 * 1024)
-  let meta: Record<string, unknown> | undefined
-  if (parsed.meta !== undefined) {
-    try {
-      meta = assertJsonSafe(parsed.meta, { path: 'meta', requirePlainObject: true, code: 'validation_error', status: 400 })
-    } catch (error) {
-      if (error instanceof HelmxError) throw new ValidationError(error.message, error.details)
-      throw error
-    }
-  }
+  const meta = parsed.meta === undefined ? undefined : assertJsonSafe(parsed.meta, { path: 'meta', requirePlainObject: true, code: 'validation_error', status: 400 })
   const seenRefs = new Set<string>()
   const references = parsed.references?.filter((r) => {
     const key = `${r.provider}\u0000${r.id}`
     if (seenRefs.has(key)) return false
     seenRefs.add(key)
     return true
-  }).map((r) => pickDefined({ provider: r.provider, id: r.id, label: r.label, hint: r.hint, icon: r.icon, target: r.target }))
-
+  })
   return pickDefined({
-    text: parsed.text,
-    whenBusy: parsed.whenBusy,
-    whenPendingAsk: parsed.whenPendingAsk,
-    origin: parsed.origin,
+    ...parsed,
     meta,
-    attachments: parsed.attachments && parsed.attachments.length > 0 ? [...new Set(parsed.attachments)] : undefined,
-    references: references && references.length > 0 ? references : undefined,
-    replaceFromEntryId: parsed.replaceFromEntryId,
-    model: parsed.model,
-    thinkingLevel: parsed.thinkingLevel,
-    modelScope: parsed.modelScope,
-    expectedStateSeq,
+    attachments: parsed.attachments?.length ? [...new Set(parsed.attachments)] : undefined,
+    references: references?.length ? references : undefined,
   })
 }
 
@@ -268,10 +230,10 @@ export const parseConversationResetBody = (body: Record<string, unknown>) =>
 export const parseConversationCompactBody = (body: Record<string, unknown>) =>
   parseOptionalTextActionBody(body, REQUEST_SCHEMAS.conversationCompact, 'instructions', 'compact body')
 
-export function parseConversationForkBody(body: Record<string, unknown>): { entryId?: number; title?: string } {
+export function parseConversationForkBody(body: Record<string, unknown>) {
   const parsed = parseBody(REQUEST_SCHEMAS.conversationFork, body, 'fork body')
   if (parsed.title !== undefined) requireUtf16LengthAtMost('title', parsed.title, 200)
-  return pickDefined({ entryId: parsed.entryId, title: parsed.title })
+  return pickDefined({ entryId: parsed.entryId, title: parsed.title, ownedBy: parsed.ownedBy })
 }
 
 function parseSubmissionMutationBody(

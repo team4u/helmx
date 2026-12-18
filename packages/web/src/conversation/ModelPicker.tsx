@@ -126,9 +126,9 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
       onOpenModelsCenter={onOpenModelsCenter}
       onApply={(model, level) => {
         const sameModel = !isRuntimeOverrideActive && (model === displayEffectiveModel || model === tierRef || model === persistedOverride)
-        return patchConv(sameModel ? { thinkingLevel: level ?? '' } : level === null ? { model } : { model, thinkingLevel: level }, sameModel ? 'composer.model.thinkingSwitchFailed' : 'composer.model.switchFailed')
+        return patchConv(sameModel ? { thinkingLevel: level } : level === null ? { model } : { model, thinkingLevel: level }, sameModel ? 'composer.model.thinkingSwitchFailed' : 'composer.model.switchFailed')
       }}
-      onResetDefault={() => patchConv({ model: '', thinkingLevel: '' }, 'composer.model.restoreFailed')}
+      onResetDefault={() => patchConv({ model: null, thinkingLevel: null }, 'composer.model.restoreFailed')}
       onReturnFocus={onReturnFocus}
     />
   )

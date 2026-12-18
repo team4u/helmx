@@ -268,7 +268,7 @@ export function createHumanChannelHandle(
 
     waitForInput: async (conversationId, submissionId, signal) => {
       assertPositiveConversationId(conversationId);
-      assertVal(typeof submissionId === 'string' && submissionId.trim().length > 0, 'channel.waitForInput submissionId must be a non-empty string');
+      assertVal(Number.isSafeInteger(submissionId) && submissionId > 0, 'channel.waitForInput submissionId must be a positive safe integer');
       return runTracked('channel.waitForInput', conversationId, (hc) => hc.waitForInput(conversationId, submissionId, signal));
     },
 

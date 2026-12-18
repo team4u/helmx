@@ -42,13 +42,13 @@ describe('composer-keybindings', () => {
     assert.deepEqual([isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, altKey: false }), isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: true, altKey: false }), isComposerSubmitEnterEvent({ key: 'Enter', shiftKey: false, altKey: true })], [true, false, false])
     assert.deepEqual([isCaretAtFirstLine('', 0), isCaretAtFirstLine('hello', 3), isCaretAtFirstLine('line1\nline2', 6), canRecallOnArrowUp('', 0), canRecallOnArrowUp('', null), canRecallOnArrowUp('draft', 0), canRecallOnArrowUp('\nsecond', 1)], [true, true, false, true, true, false, false])
 
-    const qi = (id: string, submissionId: string, origin: QueuedConversationInput['origin'], createdAt: number): QueuedConversationInput => ({ id, submissionId, text: `msg-${id}`, mode: 'followUp', origin, createdAt })
+    const qi = (id: string, submissionId: number, origin: QueuedConversationInput['origin'], createdAt: number): QueuedConversationInput => ({ id, submissionId, text: `msg-${id}`, mode: 'followUp', origin, createdAt })
     assert.deepEqual([
-      latestRecallableQueuedInput(undefined), latestRecallableQueuedInput([]), latestRecallableQueuedInput([qi('t1', '2', 'trigger', 20)]),
-      latestRecallableQueuedInput([qi('a1', '1', 'agent', 10), qi('t1', '2', 'trigger', 20)])?.id,
-      latestRecallableQueuedInput([qi('h1', '10', 'human', 100), qi('h2', '11', 'human', 200), qi('a1', '12', 'agent', 300), qi('t1', '13', 'trigger', 400)])?.id,
-      latestRecallableQueuedInput([qi('a1', '12', 'agent', 150), qi('h2', '11', 'human', 200)])?.id,
-      latestRecallableQueuedInput([qi('h1', '10', 'human', 50), qi('a2', '11', 'agent', 50)])?.id,
+      latestRecallableQueuedInput(undefined), latestRecallableQueuedInput([]), latestRecallableQueuedInput([qi('t1', 2, 'trigger', 20)]),
+      latestRecallableQueuedInput([qi('a1', 1, 'agent', 10), qi('t1', 2, 'trigger', 20)])?.id,
+      latestRecallableQueuedInput([qi('h1', 10, 'human', 100), qi('h2', 11, 'human', 200), qi('a1', 12, 'agent', 300), qi('t1', 13, 'trigger', 400)])?.id,
+      latestRecallableQueuedInput([qi('a1', 12, 'agent', 150), qi('h2', 11, 'human', 200)])?.id,
+      latestRecallableQueuedInput([qi('h1', 10, 'human', 50), qi('a2', 11, 'agent', 50)])?.id,
     ], [undefined, undefined, undefined, 'a1', 'a1', 'h2', 'a2'])
 
     assert.deepEqual([resolveEffectiveThinkingLevel(['minimal', 'high'], 'max'), resolveEffectiveThinkingLevel(['off', 'low'], 'xhigh'), resolveEffectiveThinkingLevel(['minimal', 'high'], '')], ['high', 'low', ''])
@@ -88,7 +88,7 @@ describe('composer-keybindings', () => {
 
   test('Ctrl+L toggles ModelPicker per panel in split view, auto-focuses search, supports ↑↓Enter/chip/Escape/stopPropagation', async () => {
     const patched: Array<{ id: number; body: Record<string, unknown> }> = []
-    conversationsApi.patch = (async (id, body) => { patched.push({ id, body: body as Record<string, unknown> }); return makeConv({ id, ...body }) }) as typeof conversationsApi.patch
+    conversationsApi.patch = (async (id, body) => { patched.push({ id, body: body as Record<string, unknown> }); return makeConv({ ...body, id, model: body.model ?? undefined, thinkingLevel: body.thinkingLevel ?? undefined }) }) as typeof conversationsApi.patch
     const [c1, c2] = [makeConv({ id: 1 }), makeConv({ id: 2 })]
     const store = makeTestStore({ conversations: [c1, c2], models: makeModels(), primaryTarget: { kind: 'conversation', conversationId: 1 }, rightTarget: { kind: 'conversation', conversationId: 2 } })
     const primaryHost = await mountTree(e(HostStoreProviders, { value: store }, e(Composer, { conversation: c1, prefill: null })), 'primary')
@@ -147,8 +147,8 @@ describe('composer-keybindings', () => {
     const patched: unknown[] = []
     const submitted: Array<Record<string, unknown>> = []
     const withdrawCalls: Array<{ id: number; subId: string | number }> = []
-    conversationsApi.patch = (async (_id, b) => { patched.push(b); return makeConv(b) }) as typeof conversationsApi.patch
-    conversationsApi.submitInput = (async (_id, p) => { submitted.push(p as unknown as Record<string, unknown>); return { submissionId: 's-1' } }) as typeof conversationsApi.submitInput
+    conversationsApi.patch = (async (_id, b) => { patched.push(b); return makeConv({ ...b, model: b.model ?? undefined, thinkingLevel: b.thinkingLevel ?? undefined }) }) as typeof conversationsApi.patch
+    conversationsApi.submitInput = (async (_id, p) => { submitted.push(p as unknown as Record<string, unknown>); return { status: 'accepted', submissionId: 1 } }) as typeof conversationsApi.submitInput
     conversationsApi.withdraw = (async (id, subId) => { withdrawCalls.push({ id, subId }); return { status: 'withdrawn' } }) as typeof conversationsApi.withdraw
 
     const conv = makeConv({ id: 7, status: 'working' })
@@ -159,9 +159,9 @@ describe('composer-keybindings', () => {
         7: {
           conversationId: 7, text: '正在输出', tools: [], updatedAt: 100,
           queuedInputs: [
-            { id: 'q-1', submissionId: '21', text: '第一条排队', mode: 'followUp', origin: 'human', createdAt: 10 },
-            { id: 'q-2', submissionId: '22', text: '最新人类插话', mode: 'steer', origin: 'human', createdAt: 20, attachments: [{ id: 'art-9', name: 'spec.md', mimeType: 'text/markdown', size: 128 }] },
-            { id: 'q-t', submissionId: '24', text: '定时触发', mode: 'followUp', origin: 'trigger', createdAt: 30 },
+            { id: 'q-1', submissionId: 21, text: '第一条排队', mode: 'followUp', origin: 'human', createdAt: 10 },
+            { id: 'q-2', submissionId: 22, text: '最新人类插话', mode: 'steer', origin: 'human', createdAt: 20, attachments: [{ id: 'art-9', name: 'spec.md', mimeType: 'text/markdown', size: 128 }] },
+            { id: 'q-t', submissionId: 24, text: '定时触发', mode: 'followUp', origin: 'trigger', createdAt: 30 },
           ],
         },
       },
@@ -185,25 +185,25 @@ describe('composer-keybindings', () => {
     await actKey(ta, 'ArrowUp', { altKey: true })
     await typeComposerText(ta, '新草稿'); await actKey(ta, 'ArrowUp'); assert.equal(withdrawCalls.length, 0)
     await typeComposerText(ta, ''); await actKey(ta, 'ArrowUp'); await flushAct(1)
-    assert.deepEqual(withdrawCalls, [{ id: 7, subId: '22' }])
+    assert.deepEqual(withdrawCalls, [{ id: 7, subId: 22 }])
     assert.ok(readComposerText(ta) === '最新人类插话' && host.textContent?.includes('spec.md') && q('.composer-edit-banner', host) === null)
 
     await actClick(q<HTMLButtonElement>('button[aria-label="Remove attachment spec.md"]', host))
     act(() => {
       store.updateLive((prev) => ({
         ...prev,
-        conversationLives: { ...prev.conversationLives, 7: { conversationId: 7, text: '正在输出', tools: [], updatedAt: 101, queuedInputs: [{ id: 'q-2', submissionId: '22', text: '最新人类插话', mode: 'steer', origin: 'human', createdAt: 20 }, { id: 'q-3', submissionId: '23', text: 'agent 后台指令', mode: 'followUp', origin: 'agent', createdAt: 35 }] } },
+        conversationLives: { ...prev.conversationLives, 7: { conversationId: 7, text: '正在输出', tools: [], updatedAt: 101, queuedInputs: [{ id: 'q-2', submissionId: 22, text: '最新人类插话', mode: 'steer', origin: 'human', createdAt: 20 }, { id: 'q-3', submissionId: 23, text: 'agent 后台指令', mode: 'followUp', origin: 'agent', createdAt: 35 }] } },
       }))
     })
     await typeComposerText(ta, ''); await actKey(ta, 'ArrowUp'); await flushAct(1)
-    assert.deepEqual(withdrawCalls, [{ id: 7, subId: '22' }, { id: 7, subId: '23' }])
+    assert.deepEqual(withdrawCalls, [{ id: 7, subId: 22 }, { id: 7, subId: '23' }])
     assert.equal(readComposerText(ta), 'agent 后台指令')
 
     // No recallable queued input -> history edit fallback + Esc layering
     act(() => {
       store.updateLive((prev) => ({
         ...prev,
-        conversationLives: { ...prev.conversationLives, 7: { conversationId: 7, text: '', tools: [], updatedAt: 102, queuedInputs: [{ id: 'q-t', submissionId: '31', text: '仅触发', mode: 'followUp', origin: 'trigger', createdAt: 40 }] } },
+        conversationLives: { ...prev.conversationLives, 7: { conversationId: 7, text: '', tools: [], updatedAt: 102, queuedInputs: [{ id: 'q-t', submissionId: 31, text: '仅触发', mode: 'followUp', origin: 'trigger', createdAt: 40 }] } },
       }))
     })
     let winEsc = 0

@@ -87,8 +87,8 @@ test('setup/login token persistence (0600 cli-token), credentials.json isolation
   // send honors -- separator
   assert.deepEqual(await json(['send', '1', '--json', '--', '--json']), { ok: true })
   assert.equal((lastHit()?.body as { text: string }).text, '--json')
-  await json(['send', '1', 'plain text', '--origin', 'agent'])
-  assert.deepEqual(lastHit()?.body, { text: 'plain text', origin: 'agent' })
+  await json(['send', '1', 'plain text'])
+  assert.deepEqual(lastHit()?.body, { text: 'plain text' })
 
   // unknown/missing commands & unreachable/401
   for (const [argv, code] of [[['bogus', 'cmd'], 'unknown_command'], [[], 'missing_command'], [['conversations'], 'unknown_command']] as const) {

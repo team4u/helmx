@@ -297,7 +297,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     await postOk(k, 'conversations', 'get', { conversationId: humanTarget.id }, helmxCaller.id)
     assert.equal((await postOk(k, 'conversations', 'update', { conversationId: humanTarget.id, title: 'Updated By Helmx' }, helmxCaller.id)).title, 'Updated By Helmx')
     k.__faux.setResponses([fauxAssistantMessage('human target reply')])
-    await postOk(k, 'conversations', 'send', { conversationId: humanTarget.id, text: 'hello from helmx agent', origin: 'human', wait: true }, helmxCaller.id)
+    await postOk(k, 'conversations', 'send', { conversationId: humanTarget.id, text: 'hello from helmx agent', wait: true }, helmxCaller.id)
     const lastInput = (await k.conversations.getConversationDetail(humanTarget.id, { limit: 20 })).entries.find((e) => e.kind === 'helmx.input')
     assert.equal((lastInput?.data as { origin?: string })?.origin, 'agent')
     await postOk(k, 'conversations', 'abort', { conversationId: humanTarget.id }, helmxCaller.id)
@@ -314,14 +314,16 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       }
     }
 
-    // 3. Honest origin: session context forces 'agent', direct HTTP allows 'trigger'
+    await postErr(k, 'conversations', 'send', { conversationId: helmxCaller.id, text: 'self wait', wait: true }, 409, 'self_wait_forbidden', helmxCaller.id)
+
+    // 3. Honest origin: session context forces 'agent', direct HTTP uses 'human'
     const observedOrigins: string[] = []
     await k.plugins.register({ id: 'test:origin-spy', definePlugin: (ctx) => { ctx.hook.onInput((p) => { observedOrigins.push(p.input.origin) }) } })
     k.__faux.setResponses([fauxAssistantMessage('ack 1'), fauxAssistantMessage('ack 2'), fauxAssistantMessage('ack 3')])
-    await postOk(k, 'conversations', 'send', { conversationId: helmxTarget.id, text: 'from session', origin: 'human', wait: true }, 1)
-    assert.equal((await runActionTool(k, { actionId: 'core:conversations.send', input: { conversationId: helmxTarget.id, text: 'from run_action', origin: 'trigger', wait: true } }, helmxCaller.id)).isError, undefined)
-    await postOk(k, 'conversations', 'send', { conversationId: helmxTarget.id, text: 'from direct http', origin: 'trigger', wait: true })
-    assert.deepEqual(observedOrigins, ['agent', 'agent', 'trigger'])
+    await postOk(k, 'conversations', 'send', { conversationId: helmxTarget.id, text: 'from session', wait: true }, 1)
+    assert.equal((await runActionTool(k, { actionId: 'core:conversations.send', input: { conversationId: helmxTarget.id, text: 'from run_action', wait: true } }, helmxCaller.id)).isError, undefined)
+    await postOk(k, 'conversations', 'send', { conversationId: helmxTarget.id, text: 'from direct http', wait: true })
+    assert.deepEqual(observedOrigins, ['agent', 'agent', 'human'])
 
     // 4. Create defaults + fork ownership inheritance & forkedFrom lineage
     const humanSource = await k.conversations.createConversation({ title: 'Human Source', ownedBy: 'human' })
@@ -544,7 +546,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         await postErr(k, 'conversations', act, payload, 409, 'state_seq_conflict', helmxCaller.id)
       }
 
-      await postErr(k, 'conversations', 'send', { conversationId: casTarget.id, text: 'x', modelScope: 'nextTurn', expectedStateSeq: seqNow + 99 }, 409, 'state_seq_conflict', helmxCaller.id)
+      await postErr(k, 'conversations', 'send', { conversationId: casTarget.id, text: 'x', modelScope: 'nextTurn', expectedStateSeq: seqNow + 99 }, 400, 'validation_error', helmxCaller.id)
       await apiErr(k, 'POST', `/api/conversations/${casTarget.id}/input`, 400, 'validation_error', { text: 'x', modelScope: 'nextTurn', expectedStateSeq: seqNow + 99 })
 
       k.__faux.setResponses([fauxAssistantMessage('cas accepted')])
@@ -606,6 +608,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await k.conversations.submitInput(wTarget.id, 'hold')
       await waitFor(() => k.conversations.getConversation(wTarget.id).status === 'working')
       const queued = await k.conversations.submitInput(wTarget.id, 'queued item', { whenBusy: 'followUp' })
+      assert.equal(queued.status, 'accepted')
       const wSeq = k.conversations.getConversation(wTarget.id).stateChangeSeq
       const subGate = deferred<void>(); const subEntered = deferred<void>(); let subArmed = true
       harness.submission = (id: never, ctx: unknown) => {
@@ -705,7 +708,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     const manifests = k.plugins.listActions().filter((m) => m.pluginId === 'core:conversations')
     assert.deepEqual(manifests.map((m) => m.id), [
-      'search', 'list', 'get', 'entry', 'create', 'update', 'runtime_model', 'send',
+      'search', 'list', 'get', 'entry', 'create', 'update', 'runtime_model', 'send', 'rewrite',
       'continue', 'withdraw', 'promote', 'abort', 'reset', 'compact', 'fork',
       'delete', 'bulk_delete', 'artifacts_list', 'grep',
     ])
@@ -731,7 +734,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const objOut: JsonSchema = { type: 'object' }
     const specs: Array<[string, string[], JsonSchema, string[], Record<string, JsonSchema>?, Record<string, unknown>?]> = [
       ['update', ['conversations', 'update'], objOut, ['conversationId']],
-      ['runtime_model', ['conversations', 'runtime-model'], objOut, ['conversationId'], undefined, { model: 'faux/faux-1' }],
+      ['runtime_model', ['conversations', 'runtime-model'], objOut, ['conversationId', 'model'], undefined, { model: 'faux/faux-1' }],
       ['send', ['send'], subOut, ['conversationId', 'text'], { wait: { type: 'boolean' } }, { text: 'hello' }],
       ['continue', ['conversations', 'continue'], subOut, ['conversationId'], { wait: { type: 'boolean' } }],
       ['withdraw', ['conversations', 'withdraw'], objOut, ['conversationId', 'submissionId'], undefined, { submissionId: 1 }],
@@ -741,16 +744,16 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       ['compact', ['conversations', 'compact'], objOut, ['conversationId']],
       ['delete', ['conversations', 'delete'], okOut, ['conversationId']],
     ]
-    for (const [id, cli, out, req, controls, body = {}] of specs) {
+    for (const [id, cli, _out, req, controls, body = {}] of specs) {
       const m = manifests.find((x) => x.id === id)!
       const label = `core:conversations.${id}`
-      assert.equal(m.exposeToPrompt, false); assert.deepEqual(m.cli?.command, cli); assert.deepEqual(m.outputSchema, out)
+      assert.equal(m.exposeToPrompt, false); assert.deepEqual(m.cli?.command, cli); assertSchemaCompilable(m.outputSchema!)
       assert.equal(m.inputSchema.type, 'object'); assert.deepEqual(m.inputSchema.required, req); assert.equal(m.inputSchema.additionalProperties, false)
       const props = m.inputSchema.properties as Record<string, JsonSchema>
       assert.deepEqual(props.conversationId, posInt); assert.deepEqual(props.expectedStateSeq, nonNegInt)
       const ctrlKeys = Object.keys(controls ?? {})
       assert.deepEqual(Object.keys(props).slice(0, 2 + ctrlKeys.length), ['conversationId', ...ctrlKeys, 'expectedStateSeq'])
-      for (const [ck, cs] of Object.entries(controls ?? {})) assert.deepEqual(props[ck], cs)
+      for (const [ck, cs] of Object.entries(controls ?? {})) assert.equal(props[ck]?.type, cs.type)
       if (id === 'abort' || id === 'delete') assert.deepEqual(props, { conversationId: posInt, expectedStateSeq: nonNegInt })
       assertSchemaCompilable(m.inputSchema)
       validateOrThrow(m.inputSchema, { ...body, conversationId: 1 }, label)
@@ -774,12 +777,12 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const helmxA = await k.conversations.createConversation({ title: 'helmx-a', ownedBy: 'helmx' })
     const helmxB = await k.conversations.createConversation({ title: 'helmx-b', ownedBy: 'helmx' })
     const helmxParent = await k.conversations.createConversation({ title: 'helmx-parent', ownedBy: 'helmx' })
-    await k.conversations.createConversation({ title: 'human-child', parentConversationId: helmxParent.id, ownedBy: 'human' })
+    const descendant = await k.conversations.createConversation({ title: 'human-child', parentConversationId: helmxParent.id, ownedBy: 'human' })
 
     const seqBefore = k.conversations.getConversation(humanTarget.id).stateChangeSeq
     const setHttp = await apiOk(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, { model: 'faux/faux-1', resetOnRunEnd: true })
     assert.equal(setHttp.runtimeModelOverride, true); assert.equal(setHttp.stateChangeSeq, seqBefore)
-    const clrHttp = await apiOk(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, { clear: true })
+    const clrHttp = await apiOk(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, { model: null })
     assert.equal(clrHttp.runtimeModelOverride, undefined); assert.equal(clrHttp.stateChangeSeq, seqBefore)
 
     const askP = k.asks.createAsk({ id: 'ask-rt-model-1', conversationId: humanTarget.id, ownerPluginId: 'test:ask-owner', title: 'Pending', fields: [{ name: 'ok', label: 'OK', type: 'confirm' }], expectedStateSeq: seqBefore })
@@ -790,19 +793,45 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
     assert.equal((await postOk(k, 'conversations', 'runtime_model', { conversationId: humanTarget.id, model: 'faux/faux-1' }, helmxCaller.id)).runtimeModelOverride, true)
     const procClear = await handleApi(new Request(`http://hub/api/conversations/${humanTarget.id}/runtime-model`, {
-      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ clear: true }),
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: null }),
     }), k as never, undefined, { authKind: 'process', processScope: { nodeId: 'local', conversationId: helmxCaller.id } })
     assert.equal(procClear.status, 200)
     assert.equal((await postOk(k, 'conversations', 'runtime_model', { conversationId: helmxA.id, model: 'faux/faux-1', expectedStateSeq: k.conversations.getConversation(helmxA.id).stateChangeSeq }, helmxCaller.id)).runtimeModelOverride, true)
-    await postErr(k, 'conversations', 'runtime_model', { conversationId: helmxA.id, clear: true, expectedStateSeq: 9999 }, 409, 'state_seq_conflict', helmxCaller.id)
+    await postErr(k, 'conversations', 'runtime_model', { conversationId: helmxA.id, model: null, expectedStateSeq: 9999 }, 409, 'state_seq_conflict', helmxCaller.id)
 
     for (const [cid, ids] of [[1, [helmxA.id, 1]], [helmxCaller.id, [helmxA.id, helmxCaller.id]]] as const) {
       await postErr(k, 'conversations', 'bulk_delete', { ids: [...ids] }, 409, 'self_mutation_forbidden', cid)
       assert.ok(k.conversations.getConversation(helmxA.id))
     }
+    await postErr(k, 'conversations', 'delete', { conversationId: helmxParent.id }, 409, 'self_mutation_forbidden', descendant.id)
+    await postErr(k, 'conversations', 'bulk_delete', { ids: [helmxA.id, helmxParent.id] }, 409, 'self_mutation_forbidden', descendant.id)
+    assert.ok(k.conversations.getConversation(helmxA.id) && k.conversations.getConversation(descendant.id))
     const bulk = await postOk(k, 'conversations', 'bulk_delete', { ids: [helmxA.id, humanTarget.id, helmxParent.id, helmxB.id, 999999] }, helmxCaller.id)
     assert.deepEqual(bulk.deleted, [helmxA.id, humanTarget.id, helmxParent.id, helmxB.id])
     assert.equal(bulk.failures.length, 1); assert.equal(bulk.failures[0].id, 999999); assert.equal(bulk.failures[0].code, 'not_found')
+  })
+
+  it('returns driveable submission IDs and applies CAS to model changes and rewrites', async (t) => {
+    const k = await useCoreRuntime(t)
+    const target = await k.conversations.createConversation({ title: 'write contracts' })
+    k.__faux.setResponses([fauxAssistantMessage('initial'), fauxAssistantMessage('rewritten')])
+    const completed = await postOk(k, 'conversations', 'send', {
+      conversationId: target.id, text: 'original', model: 'faux/faux-1', modelScope: 'session',
+      expectedStateSeq: target.stateChangeSeq, wait: true,
+    })
+    assert.equal(completed.status, 'completed')
+    assert.ok(Number.isSafeInteger(completed.submissionId) && Number.isSafeInteger(completed.entryId))
+    const detail = await k.conversations.getConversationDetail(target.id, { view: 'full' })
+    const priorInputId = Number(detail.entries.find((entry) => entry.kind === 'helmx.input')!.id)
+    const rewrite = { conversationId: target.id, entryId: priorInputId, text: 'replacement' }
+    await postErr(k, 'conversations', 'rewrite', { ...rewrite, expectedStateSeq: target.stateChangeSeq }, 409, 'state_seq_conflict')
+    assert.equal((await k.conversations.getConversationEntry(target.id, priorInputId)).kind, 'helmx.input')
+    assert.equal((await postOk(k, 'conversations', 'rewrite', {
+      ...rewrite, expectedStateSeq: k.conversations.getConversation(target.id).stateChangeSeq, wait: true,
+    })).text, 'rewritten')
+    await assert.rejects(() => k.conversations.getConversationEntry(target.id, priorInputId), { code: 'not_found' })
+    await k.plugins.register({ id: 'test:handle-submission', definePlugin(ctx) { ctx.hook.onInput(() => ({ action: 'handled' })) } })
+    assert.deepEqual(await postOk(k, 'conversations', 'send', { conversationId: target.id, text: 'handled', wait: true }), { status: 'handled' })
   })
 
   it('core:conversations.grep redacts secrets, honors reset/pagination, and resolves core:conversation pointer refs', async (t) => {

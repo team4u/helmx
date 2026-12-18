@@ -67,7 +67,7 @@ const promoted: Array<{ id: number; submissionId: number }> = []
 const detailCalls: Array<{ id: number; opts?: { limit?: number; turns?: number; cursor?: string } }> = []
 const updateCalls: Array<{ id: number; patch: ConversationPatch }> = []
 const entryCalls: Array<{ id: number; entryId: number }> = []
-const waitForInputCalls: Array<{ id: number; submissionId: string }> = []
+const waitForInputCalls: Array<{ id: number; submissionId: number }> = []
 const searchCalls: Array<{ q: string; options?: ConversationSearchOptions }> = []
 const setHubUrlCalls: string[] = []
 let detailFixture: ConversationDetail | undefined
@@ -131,7 +131,9 @@ function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
       },
       async updateConversation(id: number, patch: ConversationPatch) {
         updateCalls.push({ id, patch: { ...patch } })
-        const next = { ...requireConv(id), ...patch }
+        const current = requireConv(id)
+        const { model, thinkingLevel, ...rest } = patch
+        const next = { ...current, ...rest, model: model === undefined ? current.model : model ?? '', thinkingLevel: thinkingLevel === undefined ? current.thinkingLevel : thinkingLevel ?? '' }
         conversations.set(id, next)
         return next
       },
@@ -145,13 +147,14 @@ function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
         }
         return { deleted, failures }
       },
-      async submitInput(id: number, text: string, opts?: Record<string, unknown>) { requireConv(id); submitted.push({ id, text, opts }); return { submissionId: 'sub-mock' } },
+      getConversation: requireConv,
+      async submitInput(id: number, text: string, opts?: Record<string, unknown>) { requireConv(id); submitted.push({ id, text, opts }); return { status: 'accepted', submissionId: 10 } },
       async withdrawQueuedInput(id: number, opts: { submissionId: number }) { requireConv(id); withdrawn.push({ id, submissionId: opts.submissionId }); return { status: 'withdrawn' } },
       async promoteQueuedInput(id: number, opts: { submissionId: number }) { requireConv(id); promoted.push({ id, submissionId: opts.submissionId }); return { status: 'promoted' } },
-      async waitForInput(id: number, submissionId: string) {
+      async waitForInput(id: number, submissionId: number) {
         waitForInputCalls.push({ id, submissionId })
         if (waitForInputError) throw waitForInputError
-        return waitForInputResult ?? { conversationId: id, submissionId, text: '', entry: { id: 'e', kind: 'pi.assistant' } }
+        return waitForInputResult ?? { status: 'completed', conversationId: id, submissionId, text: '', entryId: 1 }
       },
       async abortConversation(id: number) { aborted.push(id) },
       async resetConversation(id: number) { return requireConv(id) },
@@ -398,7 +401,7 @@ test('conversations CRUD, bulk-delete, model validation, list filters (parent/al
   assert.equal(okModel.status, 201)
   conversations.delete(okModel.body.id)
 
-  for (const model of ['openai/gpt-4o', '', 'gateway/group/smart']) {
+  for (const model of ['openai/gpt-4o', null, 'gateway/group/smart']) {
     assert.equal((await call(handler, 'PATCH', `/api/conversations/${ROOT_ID}`, { body: { model } })).status, 200)
     assert.deepEqual(updateCalls.at(-1)?.patch, { model })
   }
@@ -508,12 +511,12 @@ test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search f
   const { handler } = makeHandlers()
 
   // Input + meta + replaceFromEntryId + wait=1
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: '你好', origin: 'human', whenBusy: 'followUp' } })).status, 202)
-  assert.deepEqual(submitted.at(-1)?.opts, { origin: 'human', whenBusy: 'followUp' })
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: '你好', whenBusy: 'followUp' } })).status, 202)
+  assert.deepEqual(submitted.at(-1)?.opts, { whenBusy: 'followUp' })
   assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: 'x', meta: { source: 'cron', extra: { nested: [1, 2] } } } })).status, 202)
   assert.deepEqual(submitted.at(-1)?.opts, { meta: { source: 'cron', extra: { nested: [1, 2] } } })
-  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: 'rewrite', replaceFromEntryId: 5 } })).status, 202)
-  assert.deepEqual(submitted.at(-1)?.opts, { replaceFromEntryId: 5 })
+  assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/rewrite`, { body: { text: 'rewrite', entryId: 5, expectedStateSeq: conversations.get(ROOT_ID)!.stateChangeSeq } })).status, 202)
+  assert.deepEqual(submitted.at(-1)?.opts, { replaceFromEntryId: 5, expectedStateSeq: conversations.get(ROOT_ID)!.stateChangeSeq })
   assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: { text: 'plain' } })).status, 202)
   assert.equal('replaceFromEntryId' in (submitted.at(-1)!.opts ?? {}), false)
 
@@ -521,11 +524,11 @@ test('input/meta/wait/replaceFromEntryId/abort, queue withdraw/promote, search f
     assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input`, { body: badBody })).status, 400)
   }
 
-  waitForInputResult = { conversationId: ROOT_ID, submissionId: 'sub-1', text: '你好', entry: { id: 'e9', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer' }] }] } }
+  waitForInputResult = { status: 'completed', conversationId: ROOT_ID, submissionId: 10, text: '你好', entryId: 9 }
   const waited = await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=1`, { body: { text: '你好' } })
   assert.equal(waited.status, 200)
-  assert.equal(waited.body.submissionId, 'sub-1')
-  assert.deepEqual(waitForInputCalls.at(-1), { id: ROOT_ID, submissionId: 'sub-mock' })
+  assert.equal(waited.body.submissionId, 10)
+  assert.deepEqual(waitForInputCalls.at(-1), { id: ROOT_ID, submissionId: 10 })
   assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=yes`, { body: { text: 'x' } })).status, 400)
   waitForInputError = new HelmxError('input_unanswered', 'aborted', 409, { reason: 'aborted' })
   assert.equal((await call(handler, 'POST', `/api/conversations/${ROOT_ID}/input?wait=1`, { body: { text: 'x' } })).body.error.code, 'input_unanswered')

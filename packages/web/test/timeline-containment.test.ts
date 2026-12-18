@@ -144,7 +144,7 @@ describe('timeline-containment', () => {
     const rows = [...host.querySelectorAll<HTMLElement>('[data-entry-id]')]
     assert.ok(rows.length === 5 && /\btl-cv-sm\b/.test(rows[0]!.className) && /\btl-cv-sm\b/.test(rows[1]!.className) && /\btl-cv-md\b/.test(rows[2]!.className) && !hasCv(rows[3]) && /\btl-cv-xs\b/.test(rows[4]!.className))
 
-    const live: ConversationLive = { conversationId: 10, text: '流式', tools: [], updatedAt: 5, queuedInputs: [{ id: 'q1', submissionId: 's1', text: '排队', mode: 'followUp', origin: 'human', createdAt: 1 }] }
+    const live: ConversationLive = { conversationId: 10, text: '流式', tools: [], updatedAt: 5, queuedInputs: [{ id: 'q1', submissionId: 1, text: '排队', mode: 'followUp', origin: 'human', createdAt: 1 }] }
     const base = [hEntry('1', '一问'), aEntry('2', '一答')]
     const { host: hLive } = await renderTimeline({ conversation: { status: 'working' }, entries: base, live })
     assert.deepEqual([hasCv(hLive.querySelector('[data-entry-id="2"]')), hasCv(hLive.querySelector('[data-entry-id="queued:s1"]')), hasCv(hLive.querySelector('[data-entry-id="1"]'))], [false, false, true])

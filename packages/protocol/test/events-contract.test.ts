@@ -182,7 +182,7 @@ test('live-delta: diffTextPrefix / applyTextPrefix handle append, redaction rewi
 })
 
 test('live-delta: diffConversationLive / applyConversationLiveDelta round-trip multi-block generation, meta, and model identity', () => {
-  const queued = [{ id: 'q1', submissionId: '1', text: 'next', mode: 'followUp' as const, origin: 'human' as const, createdAt: 100 }]
+  const queued = [{ id: 'q1', submissionId: 1, text: 'next', mode: 'followUp' as const, origin: 'human' as const, createdAt: 100 }]
   const base: ConversationLive = {
     conversationId: 42, text: 'Hello', thinking: 'Plan step 1',
     tools: [{ callId: 't1', toolName: 'read', status: 'running' }], queuedInputs: queued,
@@ -226,7 +226,7 @@ test('live-delta: diffConversationLive / applyConversationLiveDelta round-trip m
 
   // queuedInputs[].meta preserved through diff & apply
   const makeMetaItem = (status: string) => ({
-    id: 'q1', submissionId: '1', text: 'report', mode: 'steer' as const, origin: 'agent' as const, createdAt: 100,
+    id: 'q1', submissionId: 1, text: 'report', mode: 'steer' as const, origin: 'agent' as const, createdAt: 100,
     meta: { renderer: 'workflow:background-report', backgroundRunId: 'wf_1', report: { runId: 'wf_1', status } },
   })
   const withMeta: ConversationLive = { ...base, queuedInputs: [makeMetaItem('completed')], rev: 10 }

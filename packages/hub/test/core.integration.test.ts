@@ -798,7 +798,7 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
     assert.ok(seenSwitched[0]!.includes('ALIGN-SYS-CODER') && !seenSwitched[0]!.includes('# Researcher System'))
 
     assert.equal((await second.call('PATCH', `/api/conversations/${r1.id}`, { model: 'faux/faux-1' })).status, 200)
-    const cleared = await second.call<{ model?: string }>('PATCH', `/api/conversations/${r1.id}`, { model: '' })
+    const cleared = await second.call<{ model?: string }>('PATCH', `/api/conversations/${r1.id}`, { model: null })
     assert.ok(cleared.status === 200 && typeof cleared.body.model === 'string' && cleared.body.model !== '')
   } finally { await second.close() }
 })
@@ -818,7 +818,7 @@ describe('helmx ask 真实 CLI -> HTTP -> SDK 回合契约', () => {
     const v = JSON.parse(res.out)
     assert.deepEqual([v.answer, v.deleted], ['real question answer result', false])
     const detail = await askEnv.kernel.conversations.getConversationDetail(v.conversationId)
-    assert.ok(detail.entries.some((e) => e.id === v.entryId) && /analyze or fewer content\\n\\nlog fragment/.test(JSON.stringify(detail.entries)))
+    assert.ok(detail.entries.some((e) => Number(e.id) === v.entryId) && /analyze or fewer content\\n\\nlog fragment/.test(JSON.stringify(detail.entries)))
   })
 
   test('helmx ask --delete-on-success 真实删除本次会话并保留其他会话', async () => {

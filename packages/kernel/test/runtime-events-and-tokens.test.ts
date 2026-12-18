@@ -123,15 +123,18 @@ describe('getConversationDetail pagination & waitForInput', () => {
     await assert.rejects(() => k.conversations.getConversationDetail(1, { limit: 501 }))
   })
 
-  it('waitForInput returns exact entry on completion and rejects on failure, mismatch, or handled:*', async (t) => {
+  it('waitForInput returns exact entry on completion and rejects on failure or mismatch and reports hook-handled inputs', async (t) => {
     const k = await openTestRuntime(t)
     k.__faux.setResponses([fauxAssistantMessage('this is exact answer')])
-    const { submissionId } = await k.conversations.submitInput(1, 'question')
+    const admission = await k.conversations.submitInput(1, 'question')
+    assert.equal(admission.status, 'accepted')
+    const submissionId = admission.submissionId
     const result = await k.conversations.waitForInput(1, submissionId)
-    assert.deepEqual([result.submissionId, result.text, result.entry?.model !== undefined], [submissionId, 'this is exact answer', true])
+    assert.deepEqual([result.submissionId, result.text, (await k.conversations.getConversationEntry(1, result.entryId)).model !== undefined], [submissionId, 'this is exact answer', true])
 
     k.__faux.setResponses([fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' })])
     const failed = await k.conversations.submitInput(1, 'will fail')
+    assert.equal(failed.status, 'accepted')
     await assert.rejects(() => k.conversations.waitForInput(1, failed.submissionId), (e: unknown) => e instanceof HelmxError && (e.code === 'turn_failed' || e.code === 'turn_aborted'))
 
     const other = await k.conversations.createConversation({})
@@ -139,8 +142,7 @@ describe('getConversationDetail pagination & waitForInput', () => {
 
     await k.plugins.register({ id: 'test:intercept', definePlugin(ctx) { ctx.hook.onInput(() => ({ action: 'handled' })) } })
     const handled = await k.conversations.submitInput(1, 'claimed by hook')
-    assert.ok(handled.submissionId.startsWith('handled:'))
-    await assertRejectsCode(() => k.conversations.waitForInput(1, handled.submissionId), 'wait_not_applicable')
+    assert.deepEqual(handled, { status: 'handled' })
   })
 })
 

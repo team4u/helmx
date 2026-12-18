@@ -139,7 +139,9 @@ describe('waitForInput and HTTP ?wait=1 AbortSignal passthrough', () => {
   it('waitForInput unblocks immediately on abort without cancelling background durable turn', async (t) => {
     const { kernel, faux } = await openWithPlatform(t)
     const turn = gateNextResponse(t, faux, 'background turn completed')
-    const { submissionId } = await kernel.conversations.submitInput(1, 'slow turn')
+    const admission = await kernel.conversations.submitInput(1, 'slow turn')
+    assert.equal(admission.status, 'accepted')
+    const submissionId = admission.submissionId
     await turn.started
 
     const ac = new AbortController()

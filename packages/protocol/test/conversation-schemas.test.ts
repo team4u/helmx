@@ -189,7 +189,7 @@ describe('shared core-input-rules (@helmx/protocol/browser)', () => {
       assert.throws(() => validateConversationPaginationInput(bad, fail), re)
     }
 
-    assert.deepEqual(validateConversationRuntimeModelInput({ clear: true }, fail), { clear: true })
+    assert.deepEqual(validateConversationRuntimeModelInput({ model: null }, fail), { model: null })
     assert.deepEqual(
       validateConversationRuntimeModelInput({ model: ' openai/gpt-4.1 ', thinkingLevel: 'high', resetOnRunEnd: true }, fail),
       { model: 'openai/gpt-4.1', thinkingLevel: 'high', resetOnRunEnd: true },

@@ -3,6 +3,7 @@
  * restoration, env-blocker gating, uploads, slash/plugin commands, optimistic
  * send with rollback, queued withdrawal, and dirty reporting.
  */
+import { MODEL_THINKING_LEVELS } from '@helmx/protocol/browser'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_HELMX_LOCALE,
@@ -709,16 +710,20 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     syncLiveDraft('', null, frozenAtts, [])
 
     try {
-      await conversationsApi.submitInput(targetId, {
+      const thinkingLevel = MODEL_THINKING_LEVELS.find(level => level === stagedOneTurn?.thinkingLevel)
+      const message = {
         text: payload,
-        origin: 'human',
-        ...(targetEntryId !== null ? { replaceFromEntryId: targetEntryId } : working ? { whenBusy: busyMode } : {}),
         ...(stagedOneTurn?.model !== undefined ? { model: stagedOneTurn.model } : {}),
-        ...(stagedOneTurn?.thinkingLevel !== undefined ? { thinkingLevel: stagedOneTurn.thinkingLevel } : {}),
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
         ...(stagedOneTurn?.modelScope !== undefined ? { modelScope: stagedOneTurn.modelScope } : {}),
         ...(frozenAtts.length > 0 ? { attachments: frozenAtts.map((a) => a.artifactId) } : {}),
         ...(frozenRefs.length > 0 ? { references: frozenRefs } : {}),
-      })
+      }
+      if (targetEntryId !== null) {
+        await conversationsApi.rewrite(targetId, { ...message, entryId: targetEntryId, expectedStateSeq: conversation.stateChangeSeq })
+      } else {
+        await conversationsApi.submitInput(targetId, { ...message, ...(working ? { whenBusy: busyMode } : {}) })
+      }
       onSubmittedInputRef.current?.(payload, frozenRefs)
       revealSubmittedInput(targetId)
       clearSavedSessionDraft(targetId)
@@ -770,7 +775,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     }
     sendingRef.current = true; setSending(true); onSendingChange?.(true)
     try {
-      await conversationsApi.submitInput(targetId, { text: payload, origin: 'human', ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
+      await conversationsApi.submitInput(targetId, { text: payload, ...(working ? { whenBusy: whenBusy ?? 'steer' } : {}) })
       revealSubmittedInput(targetId)
     } catch (err) {
       if (isActiveMountedConv(targetId)) notifyErrorFor(targetId, t('composer.send.sendFailed'), err)

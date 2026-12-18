@@ -1,5 +1,6 @@
 /** Core Operation specifications for `conversations` (incl. `search` and `artifacts_list`). */
 import type { JsonSchema } from '../plugin-contract-types.js'
+import { CONVERSATION_DTO_SCHEMAS } from '../conversation-schemas.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import {
@@ -17,24 +18,24 @@ import {
 
 const POS_INT = SCHEMA_PRIMITIVES.safePositiveInt
 const NON_NEG_INT = SCHEMA_PRIMITIVES.safeNonNegativeInt
-const OWNERSHIP = s.enum(['human', 'helmx'] as const)
 const NON_EMPTY = SCHEMA_PRIMITIVES.nonEmptyString
-const SUB_OUT = s.object({ submissionId: s.string() }, { additionalProperties: true })
+const SUBMISSION_ACCEPTED = s.object({ status: s.literal('accepted'), submissionId: POS_INT })
+const INPUT_HANDLED = s.object({ status: s.literal('handled') })
+const INPUT_COMPLETED = s.object({ status: s.literal('completed'), conversationId: POS_INT, submissionId: POS_INT, entryId: POS_INT, text: s.string() })
+const SEND_OUTPUT = s.union([SUBMISSION_ACCEPTED, INPUT_HANDLED, INPUT_COMPLETED])
+const SUMMARY_OUTPUT = cloneProtocolJsonSchema(CONVERSATION_DTO_SCHEMAS.summary)
+const ENTRY_PLACEMENT = { entryId: s.optional(POS_INT) }
+
 const CONV_PATH = { pathValidators: { id: 'positiveInt' as const } }
 const CONV_POS = optPos('conversationId', 'id')
 
 const withConvId = (body: unknown, extra: Record<string, JsonSchema> = {}): JsonSchema =>
   extendCoreObjectSchema(body, { conversationId: POS_INT, ...extra }, ['conversationId'])
 
-const convMutationAction = (body: unknown = CORE_EMPTY_INPUT_SCHEMA, controls: Record<string, JsonSchema> = {}) => ({
-  inputSchema: extendCoreObjectSchema(body, { conversationId: POS_INT, ...controls, expectedStateSeq: NON_NEG_INT }, ['conversationId']),
-})
+const convMutationInput = (body: unknown = CORE_EMPTY_INPUT_SCHEMA, controls: Record<string, JsonSchema> = {}, required: string[] = []) =>
+  extendCoreObjectSchema(body, { conversationId: POS_INT, ...controls, expectedStateSeq: NON_NEG_INT }, ['conversationId', ...required])
 
-const convBodyHttp = (body: unknown, extra: { status?: number; methodNotAllowed?: boolean } = {}) => ({
-  ...extra,
-  ...CONV_PATH,
-  bodySchema: cloneProtocolJsonSchema(body),
-})
+const WAIT = s.boolean({ description: 'Wait for the reply. Defaults to returning after admission.' })
 
 export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.search', {
@@ -87,107 +88,114 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationInit),
     http: { status: 201, methodNotAllowed: true },
     cli: { command: ['conversations', 'create'], flagAliases: { nodeId: 'node' } },
-    action: { inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.conversationInit, { ownedBy: OWNERSHIP }) },
+    outputSchema: SUMMARY_OUTPUT,
   }),
   defineCoreOp('conversations.update', {
     description: 'Partially update conversation metadata, profile, model, thinking level, node, or cwd; or acknowledge the latest turn failure',
-    inputSchema: withConvId(REQUEST_SCHEMAS.conversationPatch),
-    http: convBodyHttp(REQUEST_SCHEMAS.conversationPatch, { methodNotAllowed: true }),
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationPatch),
+    outputSchema: SUMMARY_OUTPUT,
+    http: { ...CONV_PATH, methodNotAllowed: true },
     cli: { command: ['conversations', 'update'], positional: CONV_POS, flagAliases: { nodeId: 'node', thinkingLevel: 'thinking' } },
-    action: convMutationAction(REQUEST_SCHEMAS.conversationPatch),
   }),
   defineCoreOp('conversations.runtime_model', {
     description:
-      'Set or clear a transient runtime model/thinkingLevel override on a conversation (clear: true restores baseline; 409 ask_pending if blocked)',
-    inputSchema: withConvId(REQUEST_SCHEMAS.conversationRuntimeModel),
-    http: convBodyHttp(REQUEST_SCHEMAS.conversationRuntimeModel, { methodNotAllowed: true }),
+      'Set or clear a transient runtime model/thinkingLevel override on a conversation (model: null restores baseline; setting an override fails while an ask is pending)',
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationRuntimeModel),
+    outputSchema: SUMMARY_OUTPUT,
+    http: { ...CONV_PATH, methodNotAllowed: true },
     cli: {
       command: ['conversations', 'runtime-model'],
       description: 'Set or clear a transient runtime model/thinkingLevel override on a conversation (PUT /api/conversations/:id/runtime-model)',
       positional: CONV_POS,
       flagAliases: { thinkingLevel: 'thinking' },
     },
-    action: convMutationAction(REQUEST_SCHEMAS.conversationRuntimeModel),
   }),
   defineCoreOp('conversations.send', {
-    description:
-      'Submit input to a conversation (optionally waiting for the reply); forces origin="agent" in session or process-token context and supports optional CAS expectedStateSeq',
-    inputSchema: withConvId(REQUEST_SCHEMAS.conversationInput, { wait: s.boolean() }),
-    outputSchema: SUB_OUT,
-    http: convBodyHttp(REQUEST_SCHEMAS.conversationInput, { status: 202 }),
+    description: 'Send input to a conversation. By default returns after admission. Set wait to receive the reply. The caller determines the input origin.',
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationInput, { wait: WAIT }),
+    outputSchema: SEND_OUTPUT,
+    http: { ...CONV_PATH, status: 202, bodySchema: extendCoreObjectSchema(REQUEST_SCHEMAS.conversationInput, { expectedStateSeq: NON_NEG_INT }) },
     cli: {
       command: ['send'],
       positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'text', required: false, label: 'text' }],
-      flagAliases: { attachments: 'attach', replaceFromEntryId: 'replace-from', thinkingLevel: 'thinking' },
+      flagAliases: { attachments: 'attach', thinkingLevel: 'thinking' },
       jsonFileFields: ['references'],
     },
-    action: convMutationAction(REQUEST_SCHEMAS.conversationInput, { wait: s.boolean() }),
+  }),
+  defineCoreOp('conversations.rewrite', {
+    description: 'Replace an editable human input and its subsequent history in an idle conversation, then run the replacement. Requires the observed stateChangeSeq.',
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationRewrite, { wait: WAIT }, ['expectedStateSeq']),
+    outputSchema: SEND_OUTPUT,
+    http: { ...CONV_PATH, status: 202, bodySchema: extendCoreObjectSchema(REQUEST_SCHEMAS.conversationRewrite, { expectedStateSeq: NON_NEG_INT }, ['expectedStateSeq']) },
+    cli: {
+      command: ['conversations', 'rewrite'],
+      positional: CONV_POS,
+      flagAliases: { attachments: 'attach', thinkingLevel: 'thinking' },
+      jsonFileFields: ['references'],
+    },
   }),
   defineCoreOp('conversations.continue', {
-    description:
-      'Continue an idle conversation from its current context without rewinding or adding a new user message (optionally waiting for the reply); self-continue forbidden',
-    inputSchema: withConvId(CORE_EMPTY_INPUT_SCHEMA, { wait: s.boolean() }),
-    outputSchema: SUB_OUT,
+    description: 'Continue an idle conversation from its current context without adding a user message. Optionally wait for the reply. Self-continue is forbidden.',
+    inputSchema: convMutationInput(CORE_EMPTY_INPUT_SCHEMA, { wait: WAIT }),
+    outputSchema: s.union([SUBMISSION_ACCEPTED, INPUT_COMPLETED]),
     http: { status: 202, ...CONV_PATH },
     cli: { command: ['conversations', 'continue'], positional: CONV_POS },
-    action: convMutationAction(CORE_EMPTY_INPUT_SCHEMA, { wait: s.boolean() }),
   }),
   defineCoreOp('conversations.withdraw', {
     description: 'Withdraw a queued input submission from a conversation',
-    inputSchema: withConvId(REQUEST_SCHEMAS.conversationWithdraw),
-    http: convBodyHttp(REQUEST_SCHEMAS.conversationWithdraw),
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationWithdraw),
+    outputSchema: s.object({ status: s.enum(['withdrawn', 'already_placed', 'settled'] as const), ...ENTRY_PLACEMENT, input: s.optional(s.object({ text: s.string(), attachments: s.optional(s.array(s.anyObject())), references: s.optional(s.array(s.anyObject())) })) }),
+    http: { ...CONV_PATH },
     cli: { command: ['conversations', 'withdraw'], positional: CONV_POS },
-    action: convMutationAction(REQUEST_SCHEMAS.conversationWithdraw),
   }),
   defineCoreOp('conversations.promote', {
     description: 'Promote a queued followUp submission to steer so it injects at the next step boundary',
-    inputSchema: withConvId(REQUEST_SCHEMAS.conversationPromote),
-    http: convBodyHttp(REQUEST_SCHEMAS.conversationPromote),
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationPromote),
+    outputSchema: s.object({ status: s.enum(['promoted', 'already_steer', 'already_placed', 'settled'] as const), ...ENTRY_PLACEMENT }),
+    http: { ...CONV_PATH },
     cli: { command: ['conversations', 'promote'], positional: CONV_POS },
-    action: convMutationAction(REQUEST_SCHEMAS.conversationPromote),
   }),
   defineCoreOp('conversations.abort', {
     description: 'Abort the currently running turn of another conversation (self-abort forbidden)',
-    inputSchema: CORE_CONV_ID_INPUT_SCHEMA,
+    inputSchema: convMutationInput(),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: CONV_PATH,
     cli: { command: ['abort'], positional: CONV_POS },
-    action: convMutationAction(),
   }),
   defineCoreOp('conversations.reset', {
     description: 'Reset context of another conversation with optional handoff text (self-reset forbidden)',
-    inputSchema: withConvId(REQUEST_SCHEMAS.conversationReset),
-    http: convBodyHttp(REQUEST_SCHEMAS.conversationReset),
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationReset),
+    outputSchema: SUMMARY_OUTPUT,
+    http: { ...CONV_PATH },
     cli: { command: ['conversations', 'reset'], positional: CONV_POS },
-    action: convMutationAction(REQUEST_SCHEMAS.conversationReset),
   }),
   defineCoreOp('conversations.compact', {
     description: 'Enqueue manual context compaction for a conversation with optional instructions',
-    inputSchema: withConvId(REQUEST_SCHEMAS.conversationCompact),
-    http: convBodyHttp(REQUEST_SCHEMAS.conversationCompact, { status: 202 }),
+    inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationCompact),
+    outputSchema: { type: 'object', properties: { taskId: POS_INT, conversation: SUMMARY_OUTPUT }, required: ['taskId', 'conversation'], additionalProperties: false },
+    http: { ...CONV_PATH, status: 202 },
     cli: { command: ['conversations', 'compact'], positional: CONV_POS },
-    action: convMutationAction(REQUEST_SCHEMAS.conversationCompact),
   }),
   defineCoreOp('conversations.fork', {
     description:
-      'Fork a new conversation from a specified entry or latest clean anchor (inherits source ownership by default; peer-level unless parentConversationId is set)',
+      'Fork a peer conversation from an entry or the latest clean anchor. The fork records its source. Defaults to human ownership for direct user HTTP and source ownership for agent callers.',
     inputSchema: withConvId(REQUEST_SCHEMAS.conversationFork),
-    http: convBodyHttp(REQUEST_SCHEMAS.conversationFork, { status: 201 }),
+    outputSchema: SUMMARY_OUTPUT,
+    http: { ...CONV_PATH, status: 201 },
     cli: { command: ['conversations', 'fork'], positional: CONV_POS },
-    action: { inputSchema: withConvId(REQUEST_SCHEMAS.conversationFork, { ownedBy: OWNERSHIP }) },
   }),
   defineCoreOp('conversations.delete', {
     description: 'Delete another conversation and its derived child subtree (self-delete forbidden)',
-    inputSchema: CORE_CONV_ID_INPUT_SCHEMA,
+    inputSchema: convMutationInput(),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { ...CONV_PATH, methodNotAllowed: true },
     cli: { command: ['conversations', 'delete'], sharedCommand: true },
-    action: convMutationAction(),
   }),
   defineCoreOp('conversations.bulk_delete', {
     description:
       'Delete one or more conversations (POST /api/conversations/bulk-delete; cascades derived child conversations; plugin-managed conversations are protected and reported per item)',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationBulkDelete),
+    outputSchema: s.object({ deleted: s.array(POS_INT), failures: s.array(s.object({ id: POS_INT, code: s.string(), message: s.string() })) }),
     http: { methodNotAllowed: true },
     cli: { command: ['conversations', 'delete'], positional: optPos('ids', 'id...'), sharedCommand: true },
   }),

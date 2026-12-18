@@ -41,10 +41,10 @@ class StopWindowBackend extends PluginHostBackendFixtureBase {
   override getConversationOwnership(): 'helmx' | 'human' { return 'helmx' }
 
   readonly humanChannel = {
-    submitInput: async () => { this.record('channel.submitInput'); return { submissionId: 's1' } },
+    submitInput: async () => { this.record('channel.submitInput'); return { status: 'accepted' as const, submissionId: 1 } },
     waitForInput: async () => ({} as never),
     withdrawQueuedInput: async () => ({ status: 'withdrawn' as const }),
-    continueConversation: async () => ({ submissionId: 's2' }),
+    continueConversation: async () => ({ status: 'accepted' as const, submissionId: 2 }),
     abortConversation: async () => { this.record('channel.abortConversation') },
     resetConversation: async (id: number) => { this.record('channel.resetConversation'); return makeConversation(id) },
     compactConversation: async (id: number) => { this.record('channel.compactConversation'); return { taskId: 1, conversation: makeConversation(id) } },

@@ -74,7 +74,7 @@ test('thinkingLevel CLI passthrough: global default, per-model, conversation ove
     [['models', 'default', '--model-thinking', 'openrouter/vendor/nested-model=high'], { modelThinking: 'openrouter/vendor/nested-model', modelThinkingLevel: 'high' }],
     [['models', 'default', '--model-thinking', 'openrouter/vendor/nested-model='], { modelThinking: 'openrouter/vendor/nested-model', modelThinkingLevel: '' }],
     [['models', 'default', '--thinking', 'low', '--model-thinking', 'faux/faux-1=max'], { thinkingLevel: 'low', modelThinking: 'faux/faux-1', modelThinkingLevel: 'max' }],
-    [['conversations', 'update', '--current', '--thinking='], { thinkingLevel: '' }],
+    [['conversations', 'update', '--current', '--thinking', 'null'], { thinkingLevel: null }],
     [['profiles', 'update', 'worker', '--thinking', 'high'], { id: 'worker', model: 'faux/model', name: 'Worker', thinkingLevel: 'high' }],
   ] as const) {
     assert.deepEqual(await json(argv), expected)
@@ -115,7 +115,7 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   assert.equal(hub.hits.length, hitsBeforeBad)
 
   for (const [argv, expectedBody] of [
-    [['send', '7', '你好 世界', '--when-busy', 'followUp', '--origin', 'agent'], { text: '你好 世界', whenBusy: 'followUp', origin: 'agent' }],
+    [['send', '7', '你好 世界', '--when-busy', 'followUp'], { text: '你好 世界', whenBusy: 'followUp' }],
     [['send', '7', 'think once', '--model', 'tier/deep', '--thinking', 'high'], { text: 'think once', model: 'tier/deep', thinkingLevel: 'high' }],
     [['send', '7', 'switch session', '--model', 'tier/deep', '--model-scope', 'session'], { text: 'switch session', model: 'tier/deep', modelScope: 'session' }],
   ] as const) {

@@ -101,7 +101,8 @@ function makeControlledBackend(dataDir: string): ControlledBackend & PluginHostB
     async updateConversation(id, patch) {
       const found = conversations.get(id)
       if (!found) throw new HelmxError('not_found', `会话不存在：${id}`, 404)
-      const next = { ...found, ...patch }
+      const { model, thinkingLevel, ...fields } = patch
+      const next = { ...found, ...fields, model: model === undefined ? found.model : model ?? '', thinkingLevel: thinkingLevel === undefined ? found.thinkingLevel : thinkingLevel ?? '' }
       conversations.set(id, next)
       return next
     },

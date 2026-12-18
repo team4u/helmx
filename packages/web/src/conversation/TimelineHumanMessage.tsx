@@ -18,7 +18,6 @@ import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineAuxRows.js'
 import { parseHelmxInputData, queuedAgentTextCollapse, shouldClampSettledHumanText, type EditRequestTarget, type HumanInputItem } from './timeline-model.js'
 
-const queuedSubmissionId = (entryId: string): string => (entryId.startsWith('queued:') ? entryId.slice('queued:'.length) : entryId)
 
 function SkillInvocationChip({ skillId, conversationId }: { skillId: string; conversationId: number }): ReactNode {
   const skills = useOptionalSkills()
@@ -41,9 +40,9 @@ export interface TimelineHumanMessageProps {
   isHighlighted?: boolean
   onRequestEdit: (target: EditRequestTarget) => void
   onForkFromHere: (entryId: string) => Promise<void>
-  onWithdrawQueuedEdit: (subId: string, target: EditRequestTarget) => Promise<void>
-  onDiscardQueued?: (subId: string) => Promise<void>
-  onPromoteQueued?: (subId: string) => Promise<void>
+  onWithdrawQueuedEdit: (subId: number, target: EditRequestTarget) => Promise<void>
+  onDiscardQueued?: (subId: number) => Promise<void>
+  onPromoteQueued?: (subId: number) => Promise<void>
 }
 
 export const TimelineHumanMessage = memo(function TimelineHumanMessage({
@@ -133,7 +132,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       return
     }
     setWithdrawing(true)
-    try { await onWithdrawQueuedEdit(queuedSubmissionId(item.entryId), { text: item.text, ...extra }) } finally { setWithdrawing(false) }
+    try { await onWithdrawQueuedEdit(item.queuedSubmissionId!, { text: item.text, ...extra }) } finally { setWithdrawing(false) }
   }
 
   const markdownBody = hasBodyText ? <MarkdownView text={displayBodyText} conversationId={conversation.id} breaks /> : null
@@ -181,7 +180,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
         </span>
       ) : null}
       {item.queuedMode !== undefined ? (
-        <TimelineQueuedHead mode={item.queuedMode} submissionId={queuedSubmissionId(item.entryId)} conversation={conversation} onPromoteQueued={onPromoteQueued} />
+        <TimelineQueuedHead mode={item.queuedMode} submissionId={item.queuedSubmissionId!} conversation={conversation} onPromoteQueued={onPromoteQueued} />
       ) : item.origin !== 'human' ? (
         <span className="msg-origin-tag" data-msg-menu-surface="true">
           <HelmxIcon name={item.origin === 'trigger' ? 'webhook' : 'bot'} size={11} />
@@ -253,7 +252,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
           <span className="msg-hover-bar">
             {hasText ? <CopyButton text={item.text} className="btn btn-ghost btn-icon-xs" /> : null}
             <IconButton icon={<HelmxIcon name="edit" size={12} />} variant="ghost" size="xs" pending={withdrawing} disabled={discarding} label={t('conv.human.withdrawQueueAndEdit')} onClick={() => void editRequest()} />
-            {canDiscardQueued ? <IconButton icon={<HelmxIcon name="x" size={12} />} variant="ghost" size="xs" pending={discarding} disabled={withdrawing} label={t('conv.human.discardQueued')} onClick={() => { setDiscarding(true); void onDiscardQueued(queuedSubmissionId(item.entryId)).finally(() => setDiscarding(false)) }} /> : null}
+            {canDiscardQueued ? <IconButton icon={<HelmxIcon name="x" size={12} />} variant="ghost" size="xs" pending={discarding} disabled={withdrawing} label={t('conv.human.discardQueued')} onClick={() => { setDiscarding(true); void onDiscardQueued(item.queuedSubmissionId!).finally(() => setDiscarding(false)) }} /> : null}
           </span>
         ) : (
           <span className="msg-hover-bar">

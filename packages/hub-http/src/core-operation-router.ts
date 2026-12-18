@@ -2,7 +2,6 @@
  * Generic HTTP matcher, boundary validator, and dispatcher driven by `CoreOperationSpec[]`.
  */
 import {
-  CORE_HTTP_ROUTES,
   CORE_OPERATIONS,
   HelmxError,
   isValidForwardId,
@@ -15,10 +14,8 @@ import {
 } from '@helmx/protocol'
 import {
   assertBodySchema,
-  extractOptionalExpectedStateSeq,
   parseIdParam,
   requireIdParam,
-  resolveHttpCreateForkOwnership,
   ValidationError,
   type CoreOperationCaller,
   type CoreOperationCommand,
@@ -39,18 +36,6 @@ import { assertProcessRequestAuth } from './process-auth.js'
 
 export const CORE_OPERATION_BY_ACTION: ReadonlyMap<string, CoreOperationSpec> = new Map(
   CORE_OPERATIONS.map((op) => [`core:${op.domain}:${op.id}`, op] as const),
-)
-
-const CONVERSATION_STATE_SEQ_BODY_KEYS = new Set([
-  'conversations.send', 'conversations.abort', 'conversations.continue', 'conversations.withdraw',
-  'conversations.promote', 'conversations.reset', 'conversations.compact', 'conversations.update',
-  'conversations.runtime_model', 'conversations.delete',
-])
-
-const CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ = new Set<string>(
-  Object.entries(CORE_HTTP_ROUTES)
-    .filter(([, r]) => r.bodyMode === 'none' && 'controlBodyFields' in r && r.controlBodyFields?.includes('expectedStateSeq') === true)
-    .map(([k]) => k),
 )
 
 const CUSTOM_RESPONSE_TAG = Symbol('CoreOperationHttpCustomResponse')
@@ -97,7 +82,6 @@ export function httpOperationCaller(ctx: CoreOperationHttpHandlerContext): CoreO
     agentOrigin: isProcess,
     forkDefaultsToHuman: !isProcess,
     nodeDirsCwdScope: false,
-    casPrecheckFirst: false,
     signal: ctx.route.request.signal,
   }
 }
@@ -238,29 +222,21 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         }
 
         const bodyMode = route.spec.http.bodyMode ?? (route.spec.http.method === 'GET' || route.spec.http.method === 'DELETE' ? 'none' : 'required')
-        const bodyObj = CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ.has(route.spec.key) || bodyMode === 'optional'
+        const controlFields = route.spec.http.controlBodyFields ?? []
+        const bodyObj = bodyMode === 'optional' || (bodyMode === 'none' && controlFields.length > 0)
           ? await parseOptionalJsonObjectBody(ctx.request, (obj) => obj)
           : bodyMode === 'none' ? {} : await readJsonBody(ctx.request)
 
-        let bodyForSchema = bodyObj
-        if (CONVERSATION_STATE_SEQ_BODY_KEYS.has(route.spec.key)) {
-          bodyForSchema = extractOptionalExpectedStateSeq(bodyForSchema).rest
-          if (CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ.has(route.spec.key) && Object.keys(bodyForSchema).length > 0) {
-            throw new ValidationError(`${route.spec.key} body only allows optional expectedStateSeq`)
-          }
+        if (bodyMode === 'none' && Object.keys(bodyObj).some((field) => !controlFields.includes(field))) {
+          throw new ValidationError(`${route.spec.key} body only allows ${controlFields.join(', ')}`)
         }
-        if (route.spec.key === 'conversations.create' || route.spec.key === 'conversations.fork') {
-          bodyForSchema = resolveHttpCreateForkOwnership(bodyForSchema).rest
+        for (const fieldName of Object.keys(pathObj)) {
+          if (Object.hasOwn(bodyObj, fieldName)) throw new ValidationError(`${route.spec.key} body does not allow unknown field ${fieldName}`)
         }
-        if (route.spec.http.bodyMode !== 'none') {
-          for (const fieldName of Object.values(route.spec.http.pathParams ?? {})) {
-            if (Object.hasOwn(bodyForSchema, fieldName)) throw new ValidationError(`${route.spec.key} body does not allow unknown field ${fieldName}`)
-          }
-          if (route.spec.http.bodySchema) assertBodySchema(route.spec.http.bodySchema, bodyForSchema, `${route.spec.key} body`)
-        }
+        if (route.spec.http.bodySchema) assertBodySchema(route.spec.http.bodySchema, bodyObj, `${route.spec.key} body`)
 
         const queryObj = extractQueryParams(route.spec, ctx.url)
-        assertBodySchema(route.spec.inputSchema, { ...bodyForSchema, ...queryObj, ...pathObj }, `${route.spec.key} request`)
+        assertBodySchema(route.spec.inputSchema, { ...bodyObj, ...queryObj, ...pathObj }, `${route.spec.key} request`)
         const merged: Record<string, unknown> = { ...bodyObj, ...queryObj, ...pathObj }
         const handlerCtx: CoreOperationHttpHandlerContext = { route: ctx, redactor, body: bodyObj, query: queryObj, path: pathObj }
         const result = await handle(validate ? (validate(merged, handlerCtx) ?? merged) : merged, handlerCtx)

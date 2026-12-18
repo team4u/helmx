@@ -90,7 +90,7 @@ export function StandbyModelPicker({
   }
 
   const patchOrUpdate = async (
-    patchBody: { model: string; thinkingLevel?: string },
+    patchBody: { model: string | null; thinkingLevel?: string | null },
     draftPatch: Partial<StandbyDraftState>,
     failKey: 'composer.model.switchFailed' | 'composer.model.restoreFailed',
   ): Promise<void> => {
@@ -139,7 +139,7 @@ export function StandbyModelPicker({
       onOpenModelsCenter={onOpenModelsCenter}
       onReturnFocus={onReturnFocus}
       onApply={(model, level) => patchOrUpdate(level === null ? { model } : { model, thinkingLevel: level }, { model, thinkingLevel: level ?? undefined }, 'composer.model.switchFailed')}
-      onResetDefault={() => patchOrUpdate({ model: '', thinkingLevel: '' }, { model: undefined, thinkingLevel: undefined }, 'composer.model.restoreFailed')}
+      onResetDefault={() => patchOrUpdate({ model: null, thinkingLevel: null }, { model: undefined, thinkingLevel: undefined }, 'composer.model.restoreFailed')}
     />
   )
 }

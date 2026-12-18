@@ -130,7 +130,7 @@ async function withComposer(
     if (path.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
     if (path.startsWith('/api/skills/scoped/catalog')) return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
     captured.push({ method: String(init?.method ?? 'GET'), path, body: init?.body ? JSON.parse(String(init.body)) : {} })
-    return okRef.ok ? jsonOk({ submissionId: 's1' }, 202) : jsonOk({ error: { code: 'validation_error', message: '服务端拒绝' } }, 400)
+    return okRef.ok ? jsonOk({ submissionId: 1 }, 202) : jsonOk({ error: { code: 'validation_error', message: '服务端拒绝' } }, 400)
   }, () => withStoreRoot(store, React.createElement(Composer, { conversation, prefill: null }), async ({ host }) => {
     await waitForComposerEditor(host)
     await fn({ host, ta: findVisibleComposerEditor(host)!, store, captured, okRef })
@@ -147,7 +147,7 @@ const archiveUi: PluginUiContribution[] = [
 test('interaction: submit, rollback, busy steer/followUp, /new /clear, unknown slash, popover & cross-plugin routing', async () => {
   await withComposer(summary(1, 'idle'), [], async ({ ta, captured }) => {
     await typeDraft(ta, '你好，世界'); await pressEnter(ta)
-    assert.deepEqual(captured[0], { method: 'POST', path: '/api/conversations/1/input', body: { text: '你好，世界', origin: 'human' } })
+    assert.deepEqual(captured[0], { method: 'POST', path: '/api/conversations/1/input', body: { text: '你好，世界' } })
     assert.equal(readComposerText(ta), '')
   })
   await withComposer(summary(2, 'idle'), [], async ({ ta, captured }) => {

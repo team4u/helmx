@@ -61,13 +61,14 @@ type Harness = Awaited<ReturnType<typeof mount>>
 const actSend = (h: Harness, ...args: Parameters<ComposerSendApi['send']>) => act(async () => { await h.api().send(...args) })
 
 function stubApi(opts?: { submitGate?: Promise<void>; submitError?: Error }) {
-  const orig = { submit: conversationsApi.submitInput, reset: conversationsApi.reset, compact: conversationsApi.compact, invoke: pluginsApi.invokeAction }
+  const orig = { submit: conversationsApi.submitInput, rewrite: conversationsApi.rewrite, reset: conversationsApi.reset, compact: conversationsApi.compact, invoke: pluginsApi.invokeAction }
   const [submits, resets, compacts, actions] = [[] as Array<{ id: number; payload: Record<string, unknown> }>, [] as number[], [] as string[], [] as Array<{ pluginId: string; actionId: string }>]
-  conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => { submits.push({ id, payload }); if (opts?.submitGate) await opts.submitGate; if (opts?.submitError) throw opts.submitError; return { submissionId: 's1' } }) as unknown as typeof conversationsApi.submitInput
+  conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => { submits.push({ id, payload }); if (opts?.submitGate) await opts.submitGate; if (opts?.submitError) throw opts.submitError; return { status: 'accepted', submissionId: 1 } }) as unknown as typeof conversationsApi.submitInput
+  conversationsApi.rewrite = conversationsApi.submitInput
   conversationsApi.reset = (async (id: number) => { resets.push(id); return conv(id) }) as typeof conversationsApi.reset
   conversationsApi.compact = (async (id: number, ins?: string) => { compacts.push(ins ?? ''); return { conversationId: id, summaryEntryId: 'e1', removedEntryIds: [] } }) as unknown as typeof conversationsApi.compact
   pluginsApi.invokeAction = (async (pluginId: string, actionId: string) => { actions.push({ pluginId, actionId }); return { ok: true } }) as typeof pluginsApi.invokeAction
-  return { submits, resets, compacts, actions, restore: () => { conversationsApi.submitInput = orig.submit; conversationsApi.reset = orig.reset; conversationsApi.compact = orig.compact; pluginsApi.invokeAction = orig.invoke } }
+  return { submits, resets, compacts, actions, restore: () => { conversationsApi.submitInput = orig.submit; conversationsApi.rewrite = orig.rewrite; conversationsApi.reset = orig.reset; conversationsApi.compact = orig.compact; pluginsApi.invokeAction = orig.invoke } }
 }
 
 afterEach(() => { resetRecoverableDrafts(); resetHappyDom() })
@@ -91,14 +92,14 @@ test('prefill/cancelEdit/insertTextState, send success/rollback, slash commands,
 
     // Send success + empty no-op
     act(() => h.api().setDraftState('  你好  ')); await actSend(h)
-    assert.deepEqual([api.submits[0], h.api().text, sending], [{ id: 1, payload: { text: '你好', origin: 'human' } }, '', [true, false]])
+    assert.deepEqual([api.submits[0], h.api().text, sending], [{ id: 1, payload: { text: '你好' } }, '', [true, false]])
     await actSend(h); assert.equal(api.submits.length, 1)
 
     // Send failure rollback
     opts.submitError = new Error('boom')
     await h.rerender({ prefill: { text: '回滚消息', entryId: 9, tick: 3 } })
     await actSend(h)
-    assert.deepEqual([api.submits[1]!.payload.replaceFromEntryId, h.api().text, h.api().editingEntryId, h.notices().at(-1)!.level, h.notices().at(-1)!.target], [9, '回滚消息', 9, 'error', { kind: 'conversation', conversationId: 1 }])
+    assert.deepEqual([api.submits[1]!.payload.entryId, h.api().text, h.api().editingEntryId, h.notices().at(-1)!.level, h.notices().at(-1)!.target], [9, '回滚消息', 9, 'error', { kind: 'conversation', conversationId: 1 }])
     opts.submitError = undefined
     act(() => h.api().cancelEdit())
 
@@ -150,7 +151,7 @@ test('nextTurnOverride: idle/helmx/history-edit consume on success; failure/busy
     assert.deepEqual([api.submits[4]!.payload.model, api.submits[4]!.payload.thinkingLevel, consumed.length], [staged.model, staged.thinkingLevel, 2])
 
     await h.rerender({ conversation: conv(1), nextTurnOverride: staged }); act(() => h.api().applyHistoryEdit({ text: '编辑消息', entryId: 12 })); await actSend(h)
-    assert.deepEqual([api.submits[5]!.payload.replaceFromEntryId, api.submits[5]!.payload.model, api.submits[5]!.payload.thinkingLevel, consumed.length], [12, staged.model, staged.thinkingLevel, 3])
+    assert.deepEqual([api.submits[5]!.payload.entryId, api.submits[5]!.payload.model, api.submits[5]!.payload.thinkingLevel, consumed.length], [12, staged.model, staged.thinkingLevel, 3])
   } finally { api.restore(); h.unmount() }
 })
 
@@ -241,18 +242,18 @@ test('P0-2/P0-3/P1-4: recoverableDraft on fail/switch/unmount, withdrawQueuedInp
 
   // withdrawQueuedInput + P0-3 attachment-only dirty + unmount + timeline withdrawQueuedForEdit
   const origWithdraw = conversationsApi.withdraw
-  const queued = { id: 'q1', submissionId: 'sub-1', text: '排队消息', mode: 'steer' as const, origin: 'human' as const, createdAt: 1, attachments: [{ id: 'q-art-1', name: 'spec.md', mimeType: 'text/markdown', size: 64 }] }
+  const queued = { id: 'q1', submissionId: 1, text: '排队消息', mode: 'steer' as const, origin: 'human' as const, createdAt: 1, attachments: [{ id: 'q-art-1', name: 'spec.md', mimeType: 'text/markdown', size: 64 }] }
   try {
     conversationsApi.withdraw = (async () => ({ status: 'withdrawn' })) as typeof conversationsApi.withdraw
     const hw = await mount({ conversation: conv(1), prefill: null })
     await act(async () => hw.api().withdrawQueuedInput(queued))
     assert.deepEqual([hw.api().text, hw.api().readLiveDraft()], ['排队消息', '排队消息'])
     act(() => hw.api().setDraftState('正在输入'))
-    await act(async () => hw.api().withdrawQueuedInput({ ...queued, submissionId: 'sub-2' }))
+    await act(async () => hw.api().withdrawQueuedInput({ ...queued, submissionId: 2 }))
     assert.ok(hw.api().text === '正在输入' && hw.notices().at(-1)!.title === 'Queued message withdrawn')
     conversationsApi.withdraw = (async () => ({ status: 'already_placed', entryId: 42 })) as typeof conversationsApi.withdraw
     act(() => hw.api().cancelEdit())
-    await act(async () => hw.api().withdrawQueuedInput({ ...queued, submissionId: 'sub-3' }))
+    await act(async () => hw.api().withdrawQueuedInput({ ...queued, submissionId: 3 }))
     assert.deepEqual([hw.api().text, hw.api().editingEntryId], ['排队消息', 42])
     hw.unmount(); resetRecoverableDrafts()
 
@@ -274,11 +275,11 @@ test('P0-2/P0-3/P1-4: recoverableDraft on fail/switch/unmount, withdrawQueuedInp
 
     const store = makeTestStore({ conversations: [conv(3)] })
     const editCalls: EditRequestTarget[] = []
-    let withdrawTimeline!: (subId: string, target: EditRequestTarget) => Promise<void>
+    let withdrawTimeline!: (subId: number, target: EditRequestTarget) => Promise<void>
     const m3 = await mountDomRoot(React.createElement(HelmxExternalStoreContext.Provider, { value: store }, React.createElement(() => { withdrawTimeline = useTimelineEntryActions(conv(3), (t) => editCalls.push(t)).withdrawQueuedForEdit; return null })))
     const w3 = deferred<Awaited<ReturnType<typeof conversationsApi.withdraw>>>()
     conversationsApi.withdraw = (() => w3.promise) as typeof conversationsApi.withdraw
-    const p3 = withdrawTimeline('sub-t', { text: '时间线撤回', attachments: [{ id: 'tl-1', name: 'notes.txt', mimeType: 'text/plain', size: 22 }] })
+    const p3 = withdrawTimeline(4, { text: '时间线撤回', attachments: [{ id: 'tl-1', name: 'notes.txt', mimeType: 'text/plain', size: 22 }] })
     await flushAct(); m3.unmount()
     w3.resolve({ status: 'withdrawn' }); await act(async () => p3)
     assert.ok(editCalls.length === 0 && getRecoverableDraft(3)?.text === '时间线撤回' && getRecoverableDraft(3)?.attachments[0]!.name === 'notes.txt' && /时间线撤回/.test(store.getNotices().at(-1)!.body ?? '') && /notes\.txt/.test(store.getNotices().at(-1)!.body ?? ''))

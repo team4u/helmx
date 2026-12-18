@@ -315,7 +315,7 @@ async function createAndSubmitHandoffConversation<T = undefined>(params: {
   try {
     if (thinkingLevel !== undefined) await ctx.host.updateConversation(targetConv.id, { thinkingLevel })
     const { prompt, extra } = await preparePrompt()
-    await ctx.host.invokeAction('core:conversations', 'send', { conversationId: targetConv.id, text: prompt, origin: 'agent' })
+    await ctx.host.invokeAction('core:conversations', 'send', { conversationId: targetConv.id, text: prompt })
     return { conversation: targetConv, extra }
   } catch (err) {
     try { await ctx.host.invokeAction('core:conversations', 'delete', { conversationId: targetConv.id }) } catch { /* best-effort rollback */ }

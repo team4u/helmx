@@ -107,8 +107,8 @@ export interface ConversationPatch {
   tags?: string[]
   nodeId?: string
   cwd?: string
-  model?: string
-  thinkingLevel?: string
+  model?: string | null
+  thinkingLevel?: string | null
   unread?: boolean
   pinned?: boolean
   clearError?: boolean
@@ -200,16 +200,30 @@ export interface ConversationDetail extends ConversationSummary {
   nextCursor?: string
 }
 
-export interface ConversationInputResult {
-  conversationId: number
-  submissionId: string
-  text: string
-  entry: ConversationEntry
+export interface ConversationSubmissionAccepted {
+  status: 'accepted'
+  submissionId: number
 }
+
+export interface ConversationInputHandled {
+  status: 'handled'
+}
+
+export type ConversationInputAdmission = ConversationSubmissionAccepted | ConversationInputHandled
+
+export interface ConversationInputResult {
+  status: 'completed'
+  conversationId: number
+  submissionId: number
+  entryId: number
+  text: string
+}
+
+export type ConversationSubmissionResult = ConversationInputAdmission | ConversationInputResult
 
 export interface QueuedConversationInput {
   id: string
-  submissionId: string
+  submissionId: number
   text: string
   mode: 'steer' | 'followUp'
   origin: InputOrigin
@@ -254,7 +268,7 @@ export interface ConversationLiveMessage {
 }
 
 export interface ConversationSubmissionInfo {
-  readonly id: string
+  readonly id: number
   readonly requestId: string
   readonly status: ConversationSubmissionStatus
 }

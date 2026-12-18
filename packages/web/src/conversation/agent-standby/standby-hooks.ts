@@ -340,7 +340,7 @@ export function useStandbySend(input: {
   const send = useCallback((): Promise<StandbySendResult> =>
     executeStandbySend(draftKey, profileId, {
       create: (init) => conversationsApi.create(init),
-      patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, { thinkingLevel }).then(() => undefined),
+      patchThinkingLevel: (id, thinkingLevel) => conversationsApi.patch(id, { thinkingLevel: thinkingLevel || null }).then(() => undefined),
       upload: (id, file) => conversationsApi.uploadArtifact(id, file),
       submit: (id, payload) => conversationsApi.submitInput(id, payload).then(() => undefined),
       notifyError: (title, err, conversationId) => pushNotice({ type: 'notification', level: 'error', title, body: errorText(err), ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}) }),

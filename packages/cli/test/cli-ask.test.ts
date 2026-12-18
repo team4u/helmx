@@ -11,8 +11,7 @@ import { assertMatches, openMockHubCli } from './helpers/cli-harness.js'
 const ttyStdin = (): StdinSource => ({ isTTY: true, readAll: () => Promise.reject(new Error('must not read stdin when stdin is a TTY')) })
 const pipedStdin = (text: string): StdinSource => ({ isTTY: false, readAll: () => Promise.resolve(text) })
 const waitResult = (answer: string, conversationId = 9): ConversationInputResult => ({
-  conversationId, submissionId: 'sub-1', text: answer,
-  entry: { id: 'e1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: answer }] }] },
+  status: 'completed', conversationId, submissionId: 1, entryId: 2, text: answer,
 })
 const createdSummary = (id = 9) => ({ id, title: 't', profileId: 'default', tags: [] })
 
@@ -38,7 +37,7 @@ test('ask: basic flow, piped stdin merge, local validation, creation/turn/delete
   // Basic flow (--json & human & --help)
   assert.deepEqual(
     await json(['ask', '你好', '--profile', 'dev', '--cwd', '/tmp/x', '--model', 'openai/gpt', '--title', 'T', '--tags', 'a,b'], { stdin: ttyStdin() }),
-    { conversationId: 9, submissionId: 'sub-1', entryId: 'e1', answer: 'answer body text', deleted: false },
+    { conversationId: 9, submissionId: 1, entryId: 2, answer: 'answer body text', deleted: false },
   )
   assert.deepEqual(hub.hits[0]?.body, { title: 'T', profileId: 'dev', cwd: '/tmp/x', model: 'openai/gpt', tags: ['a', 'b'] })
   assert.deepEqual(hub.hits[1]?.body, { text: '你好', whenBusy: 'reject' })
@@ -109,8 +108,8 @@ test('ask: strict wait response validation and --timeout handling', async (t) =>
     { ...waitResult('answer'), submissionId: '' },
     { ...waitResult('answer'), text: 42 },
     { conversationId: 9, submissionId: 'sub-1', text: 'answer' },
-    { ...waitResult('answer'), entry: { id: '', kind: 'pi.assistant' } },
-    { ...waitResult('answer'), entry: { id: 'e1' } },
+    { ...waitResult('answer'), entryId: 0 },
+    { ...waitResult('answer'), entryId: 'e1' },
   ]) {
     waitBody = body
     const { res, err } = await fail<{ conversationId: number }>(['ask', 'hi', '--delete-on-success'], 'invalid_response', { stdin: ttyStdin() })
@@ -123,7 +122,7 @@ test('ask: strict wait response validation and --timeout handling', async (t) =>
   waitBody = waitResult('')
   assert.deepEqual(
     await json(['ask', 'hi', '--delete-on-success'], { stdin: ttyStdin() }),
-    { conversationId: 9, submissionId: 'sub-1', entryId: 'e1', answer: '', deleted: true },
+    { conversationId: 9, submissionId: 1, entryId: 2, answer: '', deleted: true },
   )
   assert.ok(hub.hits.some((h) => h.method === 'DELETE' && h.path === '/api/conversations/9'))
   assert.equal((await ok(['ask', 'hi'], { stdin: ttyStdin() })).out, '')

@@ -133,6 +133,7 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
     await env.kernel.conversations.submitInput(conv.id, 'first question')
     await waitFor(() => hasLiveWork(conv.id), { timeoutMs: 10_000 })
     const queued = await env.kernel.conversations.submitInput(conv.id, 'queue up in input', { whenBusy: 'followUp' })
+    assert.equal(queued.status, 'accepted')
     const subId = Number(queued.submissionId)
     const hasQueued = () => env.kernel.events.currentSnapshot().conversationLives?.find((l) => l.conversationId === conv.id)?.queuedInputs?.some((q) => q.submissionId === queued.submissionId) ?? false
     assert.equal(hasQueued(), true)
@@ -181,12 +182,12 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
   env.faux.setResponses([fauxAssistantMessage('a1'), fauxAssistantMessage('a2')])
   await runTurn(env, rwConv.id, 'http issue')
   const rwInput = (await sdkEntrySummaries(env.kernel, rwConv.id)).find((e) => e.kind === 'helmx.input' && e.text === 'http issue')!
-  assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/input`, { text: 'http override heavy', replaceFromEntryId: rwInput.id })).status, 202)
+  assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/rewrite`, { text: 'http override heavy', entryId: rwInput.id, expectedStateSeq: env.kernel.conversations.getConversation(rwConv.id).stateChangeSeq })).status, 202)
   await env.kernel.conversations.waitForIdle(rwConv.id)
   const rwTexts = messageTextsOf((await (await harnessOf().conversation(rwConv.id as never, BACKGROUND_CONTEXT))!.context(BACKGROUND_CONTEXT)).messages as never)
   assert.ok(!rwTexts.some((t) => t.includes('http issue')) && rwTexts.some((t) => t.includes('http override heavy')))
-  assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/input`, { text: 'x', replaceFromEntryId: 0 })).status, 400)
-  assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/input`, { text: 'x', replaceFromEntryId: 888888 })).status, 404)
+  assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/rewrite`, { text: 'x', entryId: 0, expectedStateSeq: env.kernel.conversations.getConversation(rwConv.id).stateChangeSeq })).status, 400)
+  assert.equal((await env.call('POST', `/api/conversations/${rwConv.id}/rewrite`, { text: 'x', entryId: 888888, expectedStateSeq: env.kernel.conversations.getConversation(rwConv.id).stateChangeSeq })).status, 404)
 
   // HTTP withdraw
   let release!: () => void
@@ -197,6 +198,7 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
     await env.kernel.conversations.submitInput(wConv.id, 'first')
     await waitFor(() => hasLiveWork(wConv.id), { timeoutMs: 10_000 })
     const q = await env.kernel.conversations.submitInput(wConv.id, 'queued', { whenBusy: 'followUp' })
+    assert.equal(q.status, 'accepted')
     const ok = await env.call('POST', `/api/conversations/${wConv.id}/withdraw`, { submissionId: Number(q.submissionId) })
     assert.deepEqual([ok.status, ok.body], [200, { status: 'withdrawn', input: { text: 'queued' } }])
     for (const [path, body, status] of [

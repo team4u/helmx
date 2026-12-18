@@ -43,12 +43,12 @@ const seedCard = (exportName: string, testId: string) => seedPluginClientModule(
   },
 })
 
-async function withStubbedQueueApi<T>(fn: (calls: { promotes: Array<{ id: number; submissionId: string | number }>; withdraws: Array<{ id: number; submissionId: string | number }>; continues: number[] }) => Promise<T>): Promise<T> {
+async function withStubbedQueueApi<T>(fn: (calls: { promotes: Array<{ id: number; submissionId: number }>; withdraws: Array<{ id: number; submissionId: number }>; continues: number[] }) => Promise<T>): Promise<T> {
   const orig = { promote: conversationsApi.promote, withdraw: conversationsApi.withdraw, continue: conversationsApi.continue }
-  const calls = { promotes: [] as Array<{ id: number; submissionId: string | number }>, withdraws: [] as Array<{ id: number; submissionId: string | number }>, continues: [] as number[] }
+  const calls = { promotes: [] as Array<{ id: number; submissionId: number }>, withdraws: [] as Array<{ id: number; submissionId: number }>, continues: [] as number[] }
   conversationsApi.promote = async (id, submissionId) => { calls.promotes.push({ id, submissionId }); return { status: 'promoted' } }
   conversationsApi.withdraw = (async (id, submissionId) => { calls.withdraws.push({ id, submissionId }); return { status: 'withdrawn' } }) as typeof conversationsApi.withdraw
-  conversationsApi.continue = (async (id) => { calls.continues.push(id); return { submissionId: 'cont-1' } }) as typeof conversationsApi.continue
+  conversationsApi.continue = (async (id) => { calls.continues.push(id); return { status: 'accepted', submissionId: 1 } }) as typeof conversationsApi.continue
   try { return await fn(calls) } finally { Object.assign(conversationsApi, orig) }
 }
 
@@ -100,8 +100,8 @@ test('宿主派发、queuedAgentTextCollapse 与 coalesceAdjacent 纯模型契�
 test('HumanMessage: 排队 agent 长文折叠可展开收起，复制入口保留；human 不折叠；统一灰色样式', async () => {
   const reportText = `后台子代理任务已结算。\n${JSON.stringify({ runId: 'wf_q', status: 'completed', result: 'x'.repeat(700), otherRunningTasks: [] })}`
   await withTimeline({ live: makeLive([
-    { id: 'fu-agent', submissionId: '30', text: reportText, mode: 'followUp', origin: 'agent', createdAt: 5 },
-    { id: 'fu-human', submissionId: '31', text: `人类排队长文：${'人'.repeat(700)}`, mode: 'followUp', origin: 'human', createdAt: 6 },
+    { id: 'fu-agent', submissionId: 30, text: reportText, mode: 'followUp', origin: 'agent', createdAt: 5 },
+    { id: 'fu-human', submissionId: 31, text: `人类排队长文：${'人'.repeat(700)}`, mode: 'followUp', origin: 'human', createdAt: 6 },
   ], 9) }, async ({ host }) => {
     const agentPill = mustQuery(host, '.msg-human-pill-collapsible')
     const agentRow = agentPill.closest('.msg-human-row')!
@@ -133,7 +133,7 @@ test('HumanMessage: 排队 agent 长文折叠可展开收起，复制入口保�
     for (const mode of ['steer', 'followUp'] as const) {
       for (const long of [false, true]) {
         const id = `${origin}-${mode}-${long ? 'long' : 'short'}`
-        queuedInputs.push({ id, submissionId: String(queuedInputs.length + 1), origin, mode, createdAt: 5, text: `${id}: ${long ? '完整消息'.repeat(200) : '简短消息'}` })
+        queuedInputs.push({ id, submissionId: queuedInputs.length + 1, origin, mode, createdAt: 5, text: `${id}: ${long ? '完整消息'.repeat(200) : '简短消息'}` })
       }
     }
   }
@@ -174,7 +174,7 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
     const editCalls: unknown[] = []
     await withTimeline({
       conversation: makeConv({ status: 'idle' }), onRequestEdit: (t) => editCalls.push(t),
-      live: makeLive([{ id: 'q-human', submissionId: '31', text: '人类排队消息', mode: 'steer', origin: 'human', createdAt: 5 }, { id: 'q-agent', submissionId: '32', text: '子代理汇报', mode: 'steer', origin: 'agent', createdAt: 6 }], 9),
+      live: makeLive([{ id: 'q-human', submissionId: 31, text: '人类排队消息', mode: 'steer', origin: 'human', createdAt: 5 }, { id: 'q-agent', submissionId: 32, text: '子代理汇报', mode: 'steer', origin: 'agent', createdAt: 6 }], 9),
     }, async ({ host }) => {
       const discardBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Discard queued message"]')
       assert.equal(discardBtns.length, 2)
@@ -183,7 +183,7 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
       assert.equal(editCalls.length, 0)
       const editBtns = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Withdraw queue and edit"]')
       assert.equal(editBtns.length, 2); await actClick(editBtns[1]!)
-      assert.deepEqual(withdraws[2], { id: 1, submissionId: '32' }); assert.deepEqual(editCalls, [{ text: '子代理汇报' }])
+      assert.deepEqual(withdraws[2], { id: 1, submissionId: 32 }); assert.deepEqual(editCalls, [{ text: '子代理汇报' }])
       await actClick(mustQuery<HTMLButtonElement>(host, 'button[aria-label="Send the queued messages now"]'))
       assert.deepEqual(continues, [1])
     })
@@ -192,9 +192,9 @@ test('ConversationTimeline: 暂停态丢弃/编辑/立即发送与运行中 foll
     await withTimeline({
       conversation: baseConv,
       live: makeLive([
-        { id: 'q-fu-agent', submissionId: '51', text: 'agent 排队汇报', mode: 'followUp', origin: 'agent', createdAt: 5 },
-        { id: 'q-st-agent', submissionId: '52', text: 'agent 已 steer', mode: 'steer', origin: 'agent', createdAt: 6 },
-        { id: 'q-fu-human', submissionId: '53', text: 'human 排队消息', mode: 'followUp', origin: 'human', createdAt: 7 },
+        { id: 'q-fu-agent', submissionId: 51, text: 'agent 排队汇报', mode: 'followUp', origin: 'agent', createdAt: 5 },
+        { id: 'q-st-agent', submissionId: 52, text: 'agent 已 steer', mode: 'steer', origin: 'agent', createdAt: 6 },
+        { id: 'q-fu-human', submissionId: 53, text: 'human 排队消息', mode: 'followUp', origin: 'human', createdAt: 7 },
       ]),
     }, async ({ host, renderConv }) => {
       const flushBtns = host.querySelectorAll<HTMLButtonElement>('button.msg-queued-promote-btn')
@@ -213,13 +213,13 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
   seedCard('QueuedReportCard', 'queued-report-card')
 
   const settledEntry: ConversationEntry = { id: '80', kind: 'helmx.input', data: { id: 'req-settled', text: 'settled report', origin: 'agent', createdAt: 1, meta: { renderer: 'ext:queued-report', title: 'Settled Card' } } }
-  const qSteer = { id: 'req-steer', submissionId: '91', text: 'steer report raw', mode: 'steer' as const, origin: 'agent' as const, createdAt: 2, meta: { renderer: 'ext:queued-report', title: 'Steer Card' } }
-  const qFollow1 = { id: 'req-fu-1', submissionId: '92', text: 'followup report 1', mode: 'followUp' as const, origin: 'agent' as const, createdAt: 3, meta: { renderer: 'ext:queued-report', title: 'FollowUp Card 1' } }
-  const qFollow2 = { id: 'req-fu-2', submissionId: '93', text: 'followup report 2', mode: 'followUp' as const, origin: 'agent' as const, createdAt: 4, meta: { renderer: 'ext:queued-report', title: 'FollowUp Card 2' } }
+  const qSteer = { id: 'req-steer', submissionId: 91, text: 'steer report raw', mode: 'steer' as const, origin: 'agent' as const, createdAt: 2, meta: { renderer: 'ext:queued-report', title: 'Steer Card' } }
+  const qFollow1 = { id: 'req-fu-1', submissionId: 92, text: 'followup report 1', mode: 'followUp' as const, origin: 'agent' as const, createdAt: 3, meta: { renderer: 'ext:queued-report', title: 'FollowUp Card 1' } }
+  const qFollow2 = { id: 'req-fu-2', submissionId: 93, text: 'followup report 2', mode: 'followUp' as const, origin: 'agent' as const, createdAt: 4, meta: { renderer: 'ext:queued-report', title: 'FollowUp Card 2' } }
 
   const queuedItems = buildTimelineItems([settledEntry], { live: makeLive([qSteer, qFollow1, qFollow2]), timelineRenderers: grouped.timelineRenderers })
   assert.deepEqual(queuedItems.map((it) => it.kind), ['plugin-card', 'plugin-card', 'plugin-card', 'plugin-card'])
-  assert.ok(queuedItems[0]!.key === 'card:id:req-settled' && queuedItems[1]!.key === 'card:id:req-steer' && queuedItems[1]!.kind === 'plugin-card' && queuedItems[1]!.queuedMode === 'steer' && queuedItems[1]!.origin === 'agent' && queuedItems[1]!.queuedSubmissionId === '91')
+  assert.ok(queuedItems[0]!.key === 'card:id:req-settled' && queuedItems[1]!.key === 'card:id:req-steer' && queuedItems[1]!.kind === 'plugin-card' && queuedItems[1]!.queuedMode === 'steer' && queuedItems[1]!.origin === 'agent' && queuedItems[1]!.queuedSubmissionId === 91)
   assert.equal(resolveContainmentClass(queuedItems[1]!, { releasedEntryIds: new Set() }, true), '')
   const settledSteer: ConversationEntry = { id: '81', kind: 'helmx.input', data: { id: 'req-steer', text: qSteer.text, origin: 'agent', createdAt: 2, meta: qSteer.meta } }
   assert.ok(buildTimelineItems([settledEntry, settledSteer], { timelineRenderers: grouped.timelineRenderers }).length === 1 && buildTimelineItems([settledSteer], { timelineRenderers: grouped.timelineRenderers })[0]!.key === queuedItems[1]!.key)
@@ -254,9 +254,9 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
       conversations: [workingConv],
       conversationDetails: { 1: { ...workingConv, entries: [{ id: '1', kind: 'helmx.input', data: { text: '初始任务', origin: 'human' } }] } },
       conversationLives: { 1: makeLive([
-        { id: 'pane-q-human-1', submissionId: '701', text: '人类排队跟进消息', mode: 'followUp', origin: 'human', createdAt: 10 },
-        { id: 'pane-q-agent-card', submissionId: '702', text: '子代理完成汇报', mode: 'followUp', origin: 'agent', createdAt: 20, meta: { renderer: 'ext:pane-queued-report', title: 'Subagent Report Card' } },
-        { id: 'pane-q-human-2', submissionId: '703', text: '待取消排队消息', mode: 'steer', origin: 'human', createdAt: 30 },
+        { id: 'pane-q-human-1', submissionId: 701, text: '人类排队跟进消息', mode: 'followUp', origin: 'human', createdAt: 10 },
+        { id: 'pane-q-agent-card', submissionId: 702, text: '子代理完成汇报', mode: 'followUp', origin: 'agent', createdAt: 20, meta: { renderer: 'ext:pane-queued-report', title: 'Subagent Report Card' } },
+        { id: 'pane-q-human-2', submissionId: 703, text: '待取消排队消息', mode: 'steer', origin: 'human', createdAt: 30 },
       ], 40) },
       uiContributions: paneUi, plugins: [reportsPlugin], primaryTarget: { kind: 'conversation', conversationId: 1 },
     })

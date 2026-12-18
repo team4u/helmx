@@ -5,7 +5,9 @@ import type {
   ConversationForkOptions,
   ConversationInit,
   ConversationInputChannel,
+  ConversationInputAdmission,
   ConversationInputResult,
+  ConversationSubmissionAccepted,
   ConversationPatch,
   ConversationSummary,
   ConversationWithdrawResponse,
@@ -101,10 +103,10 @@ export interface PluginHostHumanChannelSubmitOptions {
 }
 
 export interface PluginHostHumanChannelBackend {
-  submitInput(conversationId: number, text: string, opts: PluginHostHumanChannelSubmitOptions): Promise<{ submissionId: string }>;
-  waitForInput(conversationId: number, submissionId: string, signal?: AbortSignal): Promise<ConversationInputResult>;
+  submitInput(conversationId: number, text: string, opts: PluginHostHumanChannelSubmitOptions): Promise<ConversationInputAdmission>;
+  waitForInput(conversationId: number, submissionId: number, signal?: AbortSignal): Promise<ConversationInputResult>;
   withdrawQueuedInput(conversationId: number, opts: { submissionId: number }, assertBeforeCommit: () => void): Promise<ConversationWithdrawResponse>;
-  continueConversation(conversationId: number, assertBeforeCommit: () => void): Promise<{ submissionId: string }>;
+  continueConversation(conversationId: number, assertBeforeCommit: () => void): Promise<ConversationSubmissionAccepted>;
   abortConversation(conversationId: number, assertBeforeCommit: () => void): Promise<void>;
   resetConversation(conversationId: number, opts: { handoff?: string } | undefined, assertBeforeCommit: () => void): Promise<ConversationSummary>;
   compactConversation(conversationId: number, opts: { instructions?: string } | undefined, assertBeforeCommit: () => void): Promise<{ taskId: number; conversation: ConversationSummary }>;

@@ -105,6 +105,7 @@ test('guarded withdraw & promote mid-await submission barrier races + success pa
     await k.conversations.submitInput(conv.id, 'hold')
     await waitFor(() => k.conversations.getConversation(conv.id).status === 'working')
     const queued = await k.conversations.submitInput(conv.id, 'queued', { whenBusy: 'followUp' })
+    assert.equal(queued.status, 'accepted')
     return { conv, gate, subId: Number(queued.submissionId) }
   }
 
@@ -291,7 +292,7 @@ test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval 
   const mId = Number(cHmx.body.id)
 
   k.__faux.setResponses([fauxAssistantMessage('r1'), fauxAssistantMessage('r2')])
-  assert.equal((await req(proc.token, 'POST', `/api/conversations/${hId}/input`, { text: 'run', origin: 'human' })).status, 202)
+  assert.equal((await req(proc.token, 'POST', `/api/conversations/${hId}/input`, { text: 'run' })).status, 202)
   await k.conversations.waitForIdle(hId)
   assert.equal(((await k.conversations.getConversationDetail(hId)).entries.find((e) => e.kind === 'helmx.input')?.data as { origin?: string })?.origin, 'agent')
 

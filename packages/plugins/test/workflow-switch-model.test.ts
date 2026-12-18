@@ -32,7 +32,7 @@ function makePorts(
       if (guard?.rejectIfPendingAsk === true && opts.pendingAskIds?.has(id)) {
         throw new HelmxError('ask_pending', `ask pending on ${id}`, 409)
       }
-      const next = { ...convs.get(id)!, ...(patch.model !== undefined ? { model: patch.model } : {}), ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}) }
+      const next = { ...convs.get(id)!, ...(patch.model !== undefined ? { model: patch.model ?? '' } : {}), ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel ?? '' } : {}) }
       convs.set(id, next)
       return next
     },

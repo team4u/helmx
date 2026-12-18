@@ -325,7 +325,7 @@ describe('EventHub transient conversation.live separation and default ring capac
       hub.publishTransientLive({ conversationId: 1, text: 'working-1', tools: [], updatedAt: 1001 })
       hub.publishTransientLive({
         conversationId: 2, text: 'working-2', tools: [],
-        queuedInputs: [{ id: 'q1', submissionId: 'sub-101', text: 'next', mode: 'followUp', origin: 'human', createdAt: 10 }],
+        queuedInputs: [{ id: 'q1', submissionId: 101, text: 'next', mode: 'followUp', origin: 'human', createdAt: 10 }],
         updatedAt: 1002,
       })
       hub.publishTransientLive({ conversationId: 3, text: 'working-3', tools: [], updatedAt: 1003 })
@@ -341,7 +341,7 @@ describe('EventHub transient conversation.live separation and default ring capac
         await waitFor(() => resumed.frames.some((f) => f.name === 'resumed'))
         assert.deepEqual((resumed.frames[0]?.data as HelmxResumedFrame).conversationLives, [{
           conversationId: 2, text: '', tools: [],
-          queuedInputs: [{ id: 'q1', submissionId: 'sub-101', text: 'next', mode: 'followUp', origin: 'human', createdAt: 10 }],
+          queuedInputs: [{ id: 'q1', submissionId: 101, text: 'next', mode: 'followUp', origin: 'human', createdAt: 10 }],
           updatedAt: 1002,
         }])
       } finally {

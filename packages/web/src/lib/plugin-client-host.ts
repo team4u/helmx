@@ -10,7 +10,7 @@ import { getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey, updateSt
 import { createWebTranslator } from '../i18n/catalog.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
-import { assetsApi, conversationsApi, getStoredToken, nodesApi } from './api.js'
+import { assetsApi, getStoredToken, nodesApi, pluginsApi } from './api.js'
 import type { HelmxExternalStore } from './helmx-store.js'
 import { serverNow } from './server-clock.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
@@ -104,7 +104,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
       return { ticket: body.ticket, expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : Date.now() + 10_000 }
     },
     submitConversationInput: async (conversationId, input) => {
-      await conversationsApi.submitInput(conversationId, { text: input.text, origin: input.origin, ...(input.whenBusy !== undefined ? { whenBusy: input.whenBusy } : {}) })
+      await pluginsApi.invokeAction('core:conversations', 'send', { conversationId, ...input }, conversationId)
     },
     openTarget: (target, options) => {
       const split = resolveSplit(options?.split === true)

@@ -38,7 +38,7 @@ describe('KernelRuntime basic lifecycle', () => {
       fauxAssistantMessage('received image'),
       fauxAssistantMessage('x', { errorMessage: 'boom', stopReason: 'error' }),
     ])
-    assert.ok((await kernel.conversations.submitInput(1, 'please say hello')).submissionId)
+    assert.equal((await kernel.conversations.submitInput(1, 'please say hello')).status, 'accepted')
     await kernel.conversations.waitForIdle(1)
     const conv1 = kernel.conversations.getConversation(1)
     assert.deepEqual([conv1.status, conv1.unread, conv1.title], ['done', true, 'person assist'])
@@ -92,7 +92,7 @@ describe('KernelRuntime basic lifecycle', () => {
     // followUp while busy never drops input & FTS records valid entryId
     kernel.__faux.setResponses([fauxAssistantMessage('answer a'), fauxAssistantMessage('answer second')])
     await kernel.conversations.submitInput(1, 'a', { origin: 'human' })
-    assert.ok((await kernel.conversations.submitInput(1, 'second', { origin: 'agent' })).submissionId)
+    assert.equal((await kernel.conversations.submitInput(1, 'second', { origin: 'agent' })).status, 'accepted')
     await kernel.conversations.waitForIdle(1)
     assert.equal(kernel.conversations.getConversation(1).status, 'done')
     const { hits } = await kernel.conversations.search('second')

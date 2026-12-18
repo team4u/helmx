@@ -102,25 +102,18 @@ export function validateConversationPaginationInput(
 export function validateConversationRuntimeModelInput(
   input: Record<string, unknown>,
   fail: InputRuleFail,
-): { clear: true } | { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } {
-  const clear = input['clear']
+): { model: null } | { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } {
   const model = input['model']
   const thinkingLevel = input['thinkingLevel']
   const resetOnRunEnd = input['resetOnRunEnd']
-  if (clear === true) {
-    if (model !== undefined || thinkingLevel !== undefined || resetOnRunEnd !== undefined) {
-      fail('--clear cannot be combined with --model, --thinking, or --reset-on-run-end', 'conflicting_flags')
+  if (model === null) {
+    if (thinkingLevel !== undefined || resetOnRunEnd !== undefined) {
+      fail('--model null cannot be combined with --thinking or --reset-on-run-end', 'conflicting_flags')
     }
-    return { clear: true }
-  }
-  if (clear !== undefined) {
-    fail(
-      '--clear only accepts true to clear the runtime model override; omit --clear when setting --model',
-      'invalid_flag_value',
-    )
+    return { model: null }
   }
   if (typeof model !== 'string' || model.trim() === '') {
-    fail('either --model <provider/model|tier/<id>> or --clear is required', 'missing_required_flag')
+    fail('--model <provider/model|tier/<id>|null> is required', 'missing_required_flag')
   }
   const trimmedModel = model.trim()
   if (!MODEL_REF_PATTERN.test(trimmedModel)) {

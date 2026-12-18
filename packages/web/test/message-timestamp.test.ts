@@ -79,7 +79,7 @@ test('timeline-model：时间、工具锚点、端到端跨度与 appendToolResu
   assert.deepEqual(hItems.map((i) => [i.kind, i.createdAt]), [['human', t1], ['human', t2]])
 
   const qItems = buildTimelineItems([], {
-    live: { conversationId: 1, text: '', tools: [], updatedAt: 100, queuedInputs: [{ id: 'q-1', submissionId: 'sub-1', text: '排队中的输入', mode: 'followUp', origin: 'human', createdAt: tQ }] },
+    live: { conversationId: 1, text: '', tools: [], updatedAt: 100, queuedInputs: [{ id: 'q-1', submissionId: 1, text: '排队中的输入', mode: 'followUp', origin: 'human', createdAt: tQ }] },
   }) as HumanInputItem[]
   assert.deepEqual([qItems.length, qItems[0]!.kind, qItems[0]!.createdAt], [1, 'human', tQ])
 

@@ -80,7 +80,9 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
 
     await assertRejectsCode(() => k.conversations.submitInput(1, 'rejected', { whenBusy: 'reject' }), 'conversation_busy', 409)
     const subFu = await k.conversations.submitInput(1, 'follow-up question', { whenBusy: 'followUp' })
+    assert.equal(subFu.status, 'accepted')
     const subSt = await k.conversations.submitInput(1, 'steer instruction', { whenBusy: 'steer' })
+    assert.equal(subSt.status, 'accepted')
     assert.ok(Number(subFu.submissionId) > 0 && Number(subSt.submissionId) > 0)
 
     await waitQueued(k, 2)
@@ -119,7 +121,9 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     const k1 = await openCompact(t)
     await seedLargeContext(k1, k1.__faux)
     const g1 = await startGatedCompaction(k1, k1.__faux, t, () => fauxAssistantMessage('compacted summary'))
-    const { submissionId: wId } = await k1.conversations.submitInput(1, 'withdraw during compact', { whenBusy: 'followUp' })
+    const admissionwId = await k1.conversations.submitInput(1, 'withdraw during compact', { whenBusy: 'followUp' })
+    assert.equal(admissionwId.status, 'accepted')
+    const wId = admissionwId.submissionId
     await waitQueued(k1, 1)
     assert.equal((await k1.conversations.withdrawQueuedInput(1, { submissionId: Number(wId) })).status, 'withdrawn')
     await waitQueued(k1, 0)
@@ -134,7 +138,9 @@ describe('Compaction queueing, empty-skip reconciliation & rewind guard', () => 
     const notices = recordNotices(t, k2)
     await seedLargeContext(k2, k2.__faux)
     await startGatedCompaction(k2, k2.__faux, t, () => fauxAssistantMessage('must not finish'))
-    const { submissionId: aId } = await k2.conversations.submitInput(1, 'kept across abort', { whenBusy: 'steer' })
+    const admissionaId = await k2.conversations.submitInput(1, 'kept across abort', { whenBusy: 'steer' })
+    assert.equal(admissionaId.status, 'accepted')
+    const aId = admissionaId.submissionId
     await waitQueued(k2, 1)
 
     await k2.conversations.abortConversation(1)

@@ -92,7 +92,8 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   conversationInit: { command: ['conversations', 'create'], aliases: { nodeId: 'node' } },
   conversationPatch: { command: ['conversations', 'update'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' } },
   conversationRuntimeModel: { command: ['conversations', 'runtime-model'], aliases: { thinkingLevel: 'thinking' } },
-  conversationInput: { command: ['send'], aliases: { attachments: 'attach', replaceFromEntryId: 'replace-from', thinkingLevel: 'thinking' }, positionals: { text: '[text]' } },
+  conversationRewrite: { command: ['conversations', 'rewrite'], aliases: { attachments: 'attach', thinkingLevel: 'thinking' } },
+  conversationInput: { command: ['send'], aliases: { attachments: 'attach', thinkingLevel: 'thinking' }, positionals: { text: '[text]' } },
   askAnswer: { command: ['asks', 'answer'] },
   conversationReset: { command: ['conversations', 'reset'] },
   conversationCompact: { command: ['conversations', 'compact'] },
@@ -174,7 +175,7 @@ test('CLI parity guards: coerceTags, extra positionals, profiles --tags, plugins
     'PUT /api/profiles/worker': (body) => ({ body }),
     'POST /api/plugins/ext%3Ademo/enable': () => ({ body: [makePluginSummary({ id: 'ext:demo', name: 'Demo', enabled: true })] }),
     'GET /api/plugins/ext%3Ademo/config': () => ({ body: { values: { mode: 'fast' }, schema: {} } }),
-    'PUT /api/conversations/7/runtime-model': (body) => ({ body: { id: 7, model: (body as { model?: string }).model ?? 'faux/base', runtimeModelOverride: !(body as { clear?: boolean }).clear } }),
+    'PUT /api/conversations/7/runtime-model': (body) => ({ body: { id: 7, model: (body as { model?: string }).model ?? 'faux/base', runtimeModelOverride: (body as { model: string | null }).model !== null } }),
     'PUT /api/skills/my-skill': (body) => ({ body }),
     'POST /api/conversations/7/input': (body) => ({ body: { entryId: 1, ...((body as object) ?? {}) } }),
   }, { env: { HELMX_CONVERSATION_ID: '7', HOME: homeDir }, defaultRunOptions: { cwd: workDir } })
@@ -215,18 +216,17 @@ test('CLI parity guards: coerceTags, extra positionals, profiles --tags, plugins
   // conversations runtime-model
   await json(['conversations', 'runtime-model', '7', '--model', 'tier/deep', '--thinking', 'high', '--reset-on-run-end'])
   assert.deepEqual(lastHit()?.body, { model: 'tier/deep', thinkingLevel: 'high', resetOnRunEnd: true })
-  await json(['conversations', 'runtime-model', '--current', '--clear'])
-  assert.deepEqual(lastHit()?.body, { clear: true })
+  await json(['conversations', 'runtime-model', '--current', '--model', 'null'])
+  assert.deepEqual(lastHit()?.body, { model: null })
 
   // client-side validation for runtime-model + file-backed flags (zero Hub calls)
   const hitsBeforeBad = hub.hits.length
   for (const [argv, code] of [
     [['conversations', 'runtime-model', '7'], 'missing_required_flag'],
-    [['conversations', 'runtime-model', '7', '--clear', '--model', 'faux/alt'], 'conflicting_flags'],
-    [['conversations', 'runtime-model', '7', '--clear', '--thinking', 'high'], 'conflicting_flags'],
-    [['conversations', 'runtime-model', '7', '--clear', '--reset-on-run-end'], 'conflicting_flags'],
+    [['conversations', 'runtime-model', '7', '--model', 'null', '--thinking', 'high'], 'conflicting_flags'],
+    [['conversations', 'runtime-model', '7', '--model', 'null', '--reset-on-run-end'], 'conflicting_flags'],
     [['conversations', 'runtime-model', '7', '--model', 'invalid'], 'invalid_flag_value'],
-    [['conversations', 'runtime-model', '7', '--current', '--clear'], 'conflicting_flags'],
+    [['conversations', 'runtime-model', '7', '--current', '--model', 'null'], 'conflicting_flags'],
     [['profiles', 'create', 'p', '--system-file', 'missing.md'], 'flag_file_not_found'],
     [['profiles', 'create', 'p', '--system-file', 'prompts'], 'flag_not_a_file'],
     [['skills', 'save', 'my-skill', '--skill-md-file', 'missing.md'], 'flag_file_not_found'],

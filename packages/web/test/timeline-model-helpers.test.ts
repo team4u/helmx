@@ -89,8 +89,8 @@ test('buildSettledTimelinePrefix + buildLiveTimelineTail：历史项与 ToolTrac
     tools: [{ callId: 'call_live', toolName: 'read', status: 'running', input: { path: 'README.md' } }],
     updatedAt: 100,
     queuedInputs: [
-      { id: 'in-2', submissionId: '50', text: '第二轮', mode: 'steer', origin: 'human', createdAt: 20 },
-      { id: 'q-next', submissionId: '51', text: '后续追问', mode: 'followUp', origin: 'human', createdAt: 30 },
+      { id: 'in-2', submissionId: 50, text: '第二轮', mode: 'steer', origin: 'human', createdAt: 20 },
+      { id: 'q-next', submissionId: 51, text: '后续追问', mode: 'followUp', origin: 'human', createdAt: 30 },
     ],
   }
   const live2: ConversationLive = { ...live1, text: '部分回答 1 + 增量 2', updatedAt: 101 }

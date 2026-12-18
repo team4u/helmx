@@ -44,7 +44,7 @@ function renderTimeline(opts: {
   loadErrors?: Record<string, string>
   starters?: ProfileStarterPrompt[]
   sendingPending?: boolean
-  live?: { queuedInputs: Array<{ id: string; text: string; mode: 'steer' | 'followUp'; origin: InputOrigin; createdAt: number; submissionId: string }> }
+  live?: { queuedInputs: Array<{ id: string; text: string; mode: 'steer' | 'followUp'; origin: InputOrigin; createdAt: number; submissionId: number }> }
 }): string {
   const conversation = opts.conversation ?? convSummary()
   const store = makeTestStore({
@@ -154,7 +154,7 @@ test('ConversationTimeline SSR: pinned top-6 chips, empty-page layout, and anti-
   ]) assert.ok(!blockedHtml.includes('timeline-starters') && !blockedHtml.includes('timeline-center-slot'))
 
   assert.ok(!renderTimeline({ starters: sampleStarters, conversation: convSummary('blocked') }).includes('timeline-starters'))
-  assert.ok(!renderTimeline({ starters: sampleStarters, live: { queuedInputs: [{ id: 'q1', submissionId: '10', text: 'x', mode: 'followUp', origin: 'human', createdAt: 1 }] } }).includes('timeline-starters'))
+  assert.ok(!renderTimeline({ starters: sampleStarters, live: { queuedInputs: [{ id: 'q1', submissionId: 10, text: 'x', mode: 'followUp', origin: 'human', createdAt: 1 }] } }).includes('timeline-starters'))
 
   const entry: ConversationEntry = { id: 'e1', kind: 'helmx.input', data: { id: 'i1', text: 'hello', origin: 'human', createdAt: 1 } }
   const nonEmpty = renderTimeline({ starters: sampleStarters, entries: [entry] })

@@ -115,6 +115,7 @@ export interface HumanInputItem {
   channel?: ConversationInputChannel
   inputId?: string
   queuedMode?: 'steer' | 'followUp'
+  queuedSubmissionId?: number
   fallback: boolean
   createdAt?: number
 }
@@ -136,7 +137,7 @@ export interface PluginCardItem {
   renderer: QualifiedRenderer
   queuedMode?: 'steer' | 'followUp'
   origin?: InputOrigin
-  queuedSubmissionId?: string
+  queuedSubmissionId?: number
 }
 export type TimelineItem = HumanInputItem | DividerItem | PluginCardItem | AssistantTurn
 export interface EditRequestTarget {
@@ -1467,7 +1468,7 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
           continue
         }
       }
-      tailItems.push({ kind: 'human', key: `human:id:${q.id}`, entryId, inputId: q.id, text: q.text, origin, ...shared, fallback: false, queuedMode: q.mode })
+      tailItems.push({ kind: 'human', key: `human:id:${q.id}`, entryId, inputId: q.id, text: q.text, origin, ...shared, fallback: false, queuedMode: q.mode, queuedSubmissionId: q.submissionId })
     }
   }
   if (liftedIds.size > 0) liftedPrefixEntryIdsByTail.set(tailItems, liftedIds)

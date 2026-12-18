@@ -460,7 +460,7 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
   conversationsApi.submitInput = (async (_id: number, body: { text: string; references?: unknown[] }) => {
     submittedBodies.push(body)
     if (failNext) { failNext = false; throw new Error('network_boom') }
-    return { submissionId: 'sub-1' } as never
+    return { status: 'accepted', submissionId: 1 } as never
   }) as never
 
   try {
@@ -532,7 +532,7 @@ test('interaction: @ references capsules (dedupe, preview, empty-body submit, er
       conversationsApi.withdraw = (async () => ({ status: 'withdrawn' as const })) as typeof conversationsApi.withdraw
       app.store.getConversationLive = ((id: number) =>
         id === 12
-          ? { queuedInputs: [{ id: 'q-1', submissionId: 'sub-q1', text: '排队消息', origin: 'human' as const, mode: 'followUp' as const, createdAt: 2000, references: [pluginRef] }], tools: [] }
+          ? { queuedInputs: [{ id: 'q-1', submissionId: 31, text: '排队消息', origin: 'human' as const, mode: 'followUp' as const, createdAt: 2000, references: [pluginRef] }], tools: [] }
           : origGetLive(id)) as typeof app.store.getConversationLive
       try {
         await app.key('ArrowUp')

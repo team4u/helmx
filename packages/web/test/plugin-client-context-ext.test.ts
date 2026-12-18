@@ -77,7 +77,7 @@ test('createPluginClientContext：callAction、submitInput、getPluginDoc(Sessio
   t.onTestFinished(stubFetch(async (input, init) => {
     const raw = String(input)
     captured.push({ raw, body: init?.body !== undefined ? JSON.parse(String(init.body)) : undefined })
-    return raw.includes('/docs/') ? jsonResponse({ pluginId: 'p', name: 'd', conversationId: 9, value: { v: 1 } }) : jsonResponse({ submissionId: 's1' })
+    return raw.includes('/docs/') ? jsonResponse({ pluginId: 'p', name: 'd', conversationId: 9, value: { v: 1 } }) : jsonResponse({ submissionId: 1 })
   }))
   const ctx42 = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', 42)
   await ctx42.submitInput('hello', { whenBusy: 'followUp' })
@@ -85,8 +85,8 @@ test('createPluginClientContext：callAction、submitInput、getPluginDoc(Sessio
   const ctx9 = createPluginClientContext(createPluginClientHostPort(store), 'test:plugin', 9)
   assert.deepEqual([await ctx9.getPluginDoc('status', 'other:plugin'), await ctx9.getPluginSessionDoc('runs')], [{ v: 1 }, { v: 1 }])
   assert.deepEqual(captured, [
-    { raw: '/api/conversations/42/input', body: { text: 'hello', origin: 'agent', whenBusy: 'followUp' } },
-    { raw: '/api/conversations/7/input', body: { text: 'hi', origin: 'agent' } },
+    { raw: '/api/actions/core%3Aconversations/send', body: { conversationId: 42, input: { conversationId: 42, text: 'hello', whenBusy: 'followUp' } } },
+    { raw: '/api/actions/core%3Aconversations/send', body: { conversationId: 7, input: { conversationId: 7, text: 'hi' } } },
     { raw: '/api/plugins/other%3Aplugin/docs/status', body: undefined },
     { raw: '/api/plugins/test%3Aplugin/docs/runs?conversationId=9', body: undefined },
   ])

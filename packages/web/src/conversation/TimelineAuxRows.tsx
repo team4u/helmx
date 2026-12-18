@@ -20,9 +20,9 @@ import { diagnoseTurnError } from './turn-error-recovery-model.js'
 
 export interface TimelineQueuedHeadProps {
   mode: 'steer' | 'followUp'
-  submissionId: string
+  submissionId: number
   conversation: ConversationSummary
-  onPromoteQueued?: (subId: string) => Promise<void>
+  onPromoteQueued?: (subId: number) => Promise<void>
 }
 
 export function TimelineQueuedHead({ mode, submissionId, conversation, onPromoteQueued }: TimelineQueuedHeadProps) {
@@ -142,14 +142,14 @@ export function PluginCard({
   item: PluginCardItem
   conversationId: number
   conversation?: ConversationSummary
-  onPromoteQueued?: (subId: string) => Promise<void>
+  onPromoteQueued?: (subId: number) => Promise<void>
 }) {
   const { t } = useWebLocale()
   const isQueued = item.queuedMode !== undefined
-  const subId = item.queuedSubmissionId ?? (item.entryId.startsWith('queued:') ? item.entryId.slice('queued:'.length) : item.entryId)
+  const subId = item.queuedSubmissionId
   return (
     <div className={`plugin-card timeline-plugin-card${isQueued ? ' timeline-plugin-card-queued' : ''}`}>
-      {isQueued && conversation !== undefined ? (
+      {isQueued && subId !== undefined && conversation !== undefined ? (
         <TimelineQueuedHead mode={item.queuedMode!} submissionId={subId} conversation={conversation} onPromoteQueued={onPromoteQueued} />
       ) : null}
       <PluginUiView

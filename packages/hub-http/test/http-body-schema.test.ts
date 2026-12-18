@@ -384,7 +384,7 @@ test('routing parity: Object.prototype guard, 404/405 matrix, empty body handlin
   await expect400(kernel, 'GET', '/api/skills/.invalid')
 
   assert.equal((await call(kernel, 'PUT', '/api/conversations/1/runtime-model', { model: 'faux/alt', thinkingLevel: 'high', resetOnRunEnd: true })).status, 200)
-  assert.equal((await call(kernel, 'PUT', '/api/conversations/1/runtime-model', { clear: true })).status, 200)
+  assert.equal((await call(kernel, 'PUT', '/api/conversations/1/runtime-model', { model: null })).status, 200)
   assert.deepEqual(calls.runtimeModel, [[1, { model: 'faux/alt', thinkingLevel: 'high', resetOnRunEnd: true }], [1, null]])
   await expectAll400(kernel, 'PUT', '/api/conversations/1/runtime-model', [
     {}, { clear: false }, { clear: true, model: 'faux/alt' }, { clear: true, thinkingLevel: 'high' },
@@ -413,10 +413,10 @@ test('routing parity: Object.prototype guard, 404/405 matrix, empty body handlin
 })
 
 it('conversation & Profile parsers: thinkingLevel, slash-nested model IDs, and restrictToCwd', () => {
-  for (const thinkingLevel of ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+  for (const thinkingLevel of [null, 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
     assert.deepEqual(parseConversationPatch({ thinkingLevel }), { thinkingLevel })
   }
-  for (const bad of [null, 1, 'highest']) {
+  for (const bad of [1, 'highest']) {
     assert.throws(() => parseConversationPatch({ thinkingLevel: bad }))
     assert.throws(() => parseProfileBody({ id: 'worker', thinkingLevel: bad }, { requireId: true }))
   }

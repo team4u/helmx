@@ -292,7 +292,6 @@ export function createBuiltinHostHarness(options: {
     submitInput: (text, submitOpts) =>
       port.submitConversationInput(submitOpts?.conversationId ?? 1, {
         text,
-        origin: 'human',
         whenBusy: submitOpts?.whenBusy,
       }),
     openScreen: (target) => port.openTarget(target),
