@@ -662,7 +662,7 @@ test('SchemaForm 契约：schema 必填且为对象，字段数受预算', () =>
   assert.equal(validateSpec({ component: 'SchemaForm', schema: 'not-object' }).issues.some((i) => i.code === 'invalid_prop_type'), true)
   const manyFields = Object.fromEntries(Array.from({ length: SPEC_LIMITS.maxSchemaFields + 1 }, (_, i) => [`f${i}`, { type: 'string' }]))
   const res = validateSpec({ component: 'SchemaForm', schema: { type: 'object', properties: manyFields } })
-  assert.equal(res.issues.some((i) => i.code === 'list_limit_exceeded' && i.path === '/schema/properties'), true, JSON.stringify(res.issues))
+  assert.equal(res.issues.some((i) => i.code === 'list_limit_exceeded' && i.path === `/schema/properties/f${SPEC_LIMITS.maxSchemaFields}`), true, JSON.stringify(res.issues))
   assert.equal(validateSpec({ component: 'SchemaForm', schema: { type: 'object', properties: { a: { type: 'string' } } } }).ok, true)
 })
 

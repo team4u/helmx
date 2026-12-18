@@ -204,7 +204,9 @@ test('byte budgets & zero-spill runtime: managed skills bounded; unfiltered disc
       capture(),
     ])
     const [allRes, filtRes, loadRes] = captured[0]!.toolResults
-    assert.ok(allRes && !allRes.isError && allRes.toolName === 'run_action' && !allRes.text.includes('[Artifact]') && Buffer.byteLength(allRes.text, 'utf8') < 31 * 1024)
+    const discoverBytes = Buffer.byteLength(allRes?.text ?? '', 'utf8')
+    assert.ok(allRes && !allRes.isError && allRes.toolName === 'run_action' && !allRes.text.includes('[Artifact]') && discoverBytes < 31 * 1024,
+      `Action discovery returned ${discoverBytes} bytes`)
     const allItems = JSON.parse(allRes.text) as Array<Record<string, unknown>>
     for (const id of ['builtin:port-forward.create', 'builtin:terminal.create', 'core:nodes.list', 'core:nodes.dirs']) {
       assert.ok(allItems.some((i) => i.actionId === id))

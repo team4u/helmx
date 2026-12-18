@@ -216,7 +216,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   ctx.action({
     id: 'list',
-    description: 'List saved cross-conversation workflow definitions (name, metadata, inputSchema, and server-projected canRunWithoutArgs: true when omitting args passes inputSchema after default completion)',
+    description: 'List saved workflows',
     exposeToPrompt: false,
     idempotent: true,
     inputSchema: SCHEMA_PRIMITIVES.emptyObject,

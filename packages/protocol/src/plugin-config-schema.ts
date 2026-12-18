@@ -43,7 +43,7 @@ export function assertPluginConfigData(value: unknown, fail: (reason: string) =>
     stringUnits += text.length
     if (stringUnits > MAX_STRING_UNITS) fail('config exceeds the text size limit')
   }
-  function visit(node: unknown, depth: number): void {
+  function visit(node: unknown, depth: number, path: string): void {
     if (++entries > MAX_ENTRIES || depth > MAX_DATA_DEPTH) fail('config exceeds the size or depth limit')
     if (typeof node === 'string') return countText(node)
     if (node === null || typeof node === 'boolean' || (typeof node === 'number' && Number.isFinite(node))) return
@@ -51,19 +51,19 @@ export function assertPluginConfigData(value: unknown, fail: (reason: string) =>
       if (node.length > MAX_ENTRIES) fail('config array exceeds the size limit')
       for (let index = 0; index < node.length; index++) {
         if (!Object.hasOwn(node, index)) fail('config must be dense JSON data')
-        visit(node[index], depth + 1)
+        visit(node[index], depth + 1, `${path}/${index}`)
       }
       return
     }
-    if (!isPlainObject(node)) return fail('config must be JSON data')
+    if (!isPlainObject(node)) return fail(`config field '${path || '/'}' must be JSON data`)
     for (const key in node) {
       if (!Object.hasOwn(node, key)) continue
       if (!isSafePluginConfigKey(key)) fail('config contains an invalid key')
       countText(key)
-      visit(node[key], depth + 1)
+      visit(node[key], depth + 1, `${path}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`)
     }
   }
-  visit(value, 0)
+  visit(value, 0, '')
 }
 
 /** Apply defaults only within fixed objects that exist in the stored config or have an explicit default. */

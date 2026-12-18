@@ -129,7 +129,7 @@ export function SchemaForm({
       const hasRemove = isPresent && !field.required && presentation?.actions === undefined
       const showAdd = !isPresent
       const showContents = isPresent || field.required
-      const actions = <span className="flex-row-xs">
+      const actions = <span className="flex-row-sm">
         {presentation?.actions}
         {showAdd && <Button size="xs" icon="plus" disabled={disabled} onClick={() => change(draft)}>{formCopy.add}</Button>}
         {hasRemove && <IconButton size="xs" icon="x" disabled={disabled} label={`${formCopy.remove} ${field.label}`} onClick={() => change(undefined)} />}
@@ -187,7 +187,7 @@ export function SchemaForm({
         const rowPath = schemaFormPath(pointer, index)
         const update = (next: SchemaFormRow) => changeRows(rows.map((candidate) => candidate.id === entry.id ? next : candidate))
         return <Stack key={entry.id} gap="xs">
-          <div className="flex-row-xs">
+          <div className="flex-row-sm">
             {draft.kind === 'dictionary' && <Input size={size} value={name} disabled={disabled} placeholder={formCopy.entryKey} aria-label={`${formCopy.entryKey} ${index + 1}`}
               onChange={(event) => update({ ...entry, name: event.target.value })} />}
             {draft.kind === 'array' && rows.length > 1 && <>
