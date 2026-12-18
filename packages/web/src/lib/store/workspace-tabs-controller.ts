@@ -77,7 +77,7 @@ import {
   type RightStageTabMode,
 } from '../right-stage-model.js'
 import { defaultSpaceTarget, type SpaceTargetInput } from '../space-navigation.js'
-import { isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type ResolvedTarget } from '../types.js'
+import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type ResolvedTarget } from '../types.js'
 import {
   hydrateTabRightMemoryFromScene,
   hydrateWorkspaceTabsFromScene,
@@ -99,8 +99,8 @@ export interface PrimaryOpenIntent {
   readonly mode?: 'preview' | 'pinned'
   readonly replaceTarget?: ResolvedTarget
   readonly focus?: boolean
-  readonly highlightedEntry?: NavSlice['highlightedEntry']
   readonly promotedRightFrameKey?: string
+  /** External URL application: `rightFrame` may carry a conversation entry anchor (`?right=c/<id>?entry=<id>`) to highlight. */
   readonly external?: { readonly rightFrame: RightStageFrame | null; readonly activeModal: ActiveModal }
   readonly placement?: RememberedTabRightStage
   readonly rightLocked?: boolean
@@ -380,6 +380,9 @@ export class StoreWorkspaceTabsController {
     const incomingTabKey = this.tabKeyOf(target)
     const sameSlot = outgoingTabKey === incomingTabKey
     const primaryChanged = !isSameResolvedTarget(prevPrimary, target)
+    // Applying a location (open, tab activate, external URL) re-applies its conversation entry anchors once;
+    // `nav.highlightedEntry` then decays on its own (matched -> 5s, missing -> notice) while the hash keeps `?entry=`.
+    const highlightedEntry = conversationEntryHighlight(target) ?? conversationEntryHighlight(intent.external?.rightFrame ?? null)
     const state = this.getState()
     const pruned = isWorkspaceTargetPruned(target, catalog)
 
@@ -449,7 +452,7 @@ export class StoreWorkspaceTabsController {
         ...focusSnapshotPatch,
         ...(intent.rightLocked !== undefined ? { rightLocked: intent.rightLocked } : {}),
         ...(intent.focus !== false ? { focusedPanel: 'primary' as const } : {}),
-        ...(intent.highlightedEntry !== undefined ? { highlightedEntry: intent.highlightedEntry } : {}),
+        ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
         ...(primaryChanged && intent.external === undefined ? { workbenchParams: null } : {}),
         ...(intent.external !== undefined ? { activeModal: intent.external.activeModal } : {}),
       })

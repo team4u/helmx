@@ -48,7 +48,8 @@ export type RightStageScreenFrame = Extract<ResolvedTarget, { kind: 'screen' }> 
 }
 
 export type RightStageFrame =
-  | { kind: 'conversation'; conversationId: number }
+  /** `entryId` mirrors the primary conversation anchor (`?right=c/<id>?entry=<id>`): applied once into `highlightedEntry` on open. */
+  | { kind: 'conversation'; conversationId: number; entryId?: number }
   | { kind: 'workbench'; conversationId?: number; tab: string; params?: Record<string, string> }
   | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
   | { kind: 'artifact'; artifactId: string; conversationId?: number }
@@ -99,7 +100,10 @@ const paramsEq = (a?: Record<string, string>, b?: Record<string, string>): boole
 }
 
 export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFrame {
-  if (frame.kind === 'conversation') return { kind: 'conversation', conversationId: frame.conversationId }
+  if (frame.kind === 'conversation') {
+    const entryId = posInt(frame.entryId)
+    return { kind: 'conversation', conversationId: frame.conversationId, ...(entryId !== undefined ? { entryId } : {}) }
+  }
   if (frame.kind === 'workbench') {
     const conversationId = posInt(frame.conversationId)
     const params = normalizeFrameParams(frame.params)
@@ -238,7 +242,8 @@ export function isSameRightStageFrame(a: RightStageFrame, b: RightStageFrame): b
   if (!isSameRightStageFrameIdentity(a, b)) return false
   const na = normalizeRightStageFrame(a)
   const nb = normalizeRightStageFrame(b)
-  if (na.kind === 'conversation' && nb.kind === 'conversation') return true
+  // Same frame identity but a different entry anchor is a different location (the hash carries `?entry=`).
+  if (na.kind === 'conversation' && nb.kind === 'conversation') return na.entryId === nb.entryId
   if (na.kind === 'workbench' && nb.kind === 'workbench') {
     return na.conversationId === nb.conversationId && na.tab === nb.tab && paramsEq(na.params, nb.params)
   }
@@ -357,6 +362,16 @@ export function normalizeRightStageState(stage: RightStageState): RightStageStat
     activeKey,
     [],
   )
+}
+
+/**
+ * Entry anchors are one-shot highlights bound to the live location (URL), never to a tab's remembered or persisted
+ * companion right stage: dropping them here keeps tab switching / scene restore from replaying a consumed highlight.
+ * Frame keys, active key and MRU are identity-based and therefore untouched.
+ */
+export function withoutRightStageEntryAnchors(stage: RightStageState): RightStageState {
+  if (!stage.tabs.some((f) => f.kind === 'conversation' && f.entryId !== undefined)) return stage
+  return { ...stage, tabs: stage.tabs.map((f) => (f.kind === 'conversation' ? { kind: 'conversation' as const, conversationId: f.conversationId } : f)) }
 }
 
 export function openRightStageTab(
@@ -553,7 +568,7 @@ export const activeRightConversationId = (stage: RightStageState): number | unde
 
 export const rightStageFrameAsResolvedTarget = (frame: RightStageFrame): ResolvedTarget | null => {
   if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') return null
-  if (frame.kind === 'conversation') return { kind: 'conversation', conversationId: frame.conversationId }
+  if (frame.kind === 'conversation') return { kind: 'conversation', conversationId: frame.conversationId, ...(frame.entryId !== undefined ? { entryId: frame.entryId } : {}) }
   if (frame.kind === 'screen') {
     const { rightStageKey: _derived, ...target } = frame
     return target
@@ -678,7 +693,7 @@ export function setRememberedTabRightStage(
   maximized = false,
   maxEntries = MAX_REMEMBERED_TAB_RIGHT_STAGES,
 ): void {
-  const normalized = normalizeRightStageState(stage)
+  const normalized = normalizeRightStageState(withoutRightStageEntryAnchors(stage))
   if (normalized.tabs.length === 0) { memory.delete(tabKey); return }
   memory.delete(tabKey)
   memory.set(tabKey, { stage: normalized, collapsed, maximized: collapsed ? false : maximized })

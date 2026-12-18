@@ -38,6 +38,7 @@ import {
   restoreRememberedRightStage,
   rightStageFrameKey,
   setRememberedTabRightStage,
+  withoutRightStageEntryAnchors,
   type RememberedTabRightStage,
   type RightStageFrame,
   type RightStageState,
@@ -148,7 +149,7 @@ function jsonUtf8Bytes(value: unknown): number {
 
 export function serializeTabRightStage(entry: RememberedTabRightStage | undefined): PersistedTabRightStage | undefined {
   if (!entry) return undefined
-  const n = normalizeRightStageState(entry.stage)
+  const n = normalizeRightStageState(withoutRightStageEntryAnchors(entry.stage))
   if (n.tabs.length === 0) return undefined
   const collapsed = entry.collapsed === true
   return {

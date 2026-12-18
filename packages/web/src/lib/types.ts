@@ -32,7 +32,12 @@ export type SseConnectionPhase = 'connecting' | 'connected' | 'reconnecting' | '
 export type SidebarSpace = 'conversations' | 'views' | 'settings'
 
 export type ResolvedTarget =
-  | { kind: 'conversation'; conversationId: number }
+  /**
+   * `entryId` is a one-shot deep-link anchor (`#/c/<id>?entry=<entryId>`): it is applied into `nav.highlightedEntry`
+   * when the location is applied (boot / `openTarget` / external URL), kept in the live target so the hash stays
+   * shareable, but never part of tab identity (`isSameResolvedTarget`, `targetByKey`, persisted scene tokens).
+   */
+  | { kind: 'conversation'; conversationId: number; entryId?: number }
   | { kind: 'agent'; profileId: string; nodeId?: string; cwd?: string }
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
   | { kind: 'overview'; params?: Record<string, string> }
@@ -143,7 +148,7 @@ export function resolveTargetString(rawTarget: string, conversations: ReadonlyAr
   const parsed = parseNavigationTarget(target)
   if (!parsed || parsed.kind === 'artifact') return null
   if (parsed.kind === 'agent') return { kind: 'agent', profileId: parsed.profileId }
-  if (parsed.kind === 'conversation') return { kind: 'conversation', conversationId: parsed.conversationId }
+  if (parsed.kind === 'conversation') return { kind: 'conversation', conversationId: parsed.conversationId, ...(parsed.entryId !== undefined ? { entryId: parsed.entryId } : {}) }
   if (parsed.kind === 'conversation_profile') {
     const matched = conversations.find((c) => c.profileId === parsed.profileId && c.parentConversationId === undefined) ?? conversations.find((c) => c.profileId === parsed.profileId)
     return matched ? { kind: 'conversation', conversationId: matched.id } : null
@@ -161,6 +166,7 @@ const sameParams = (a?: Record<string, string>, b?: Record<string, string>): boo
   return ka.length === Object.keys(bp).length && ka.every((k) => Object.hasOwn(bp, k) && bp[k] === ap[k])
 }
 
+/** Identity comparison (same tab / frame / slot); a conversation `entryId` anchor never changes identity. */
 export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget | null): boolean {
   if (!a || !b) return a === b
   if (a.kind !== b.kind) return false
@@ -186,6 +192,21 @@ export function isSameResolvedTarget(a: ResolvedTarget | null, b: ResolvedTarget
     case 'models': { const x = b as typeof a; return a.providerId === x.providerId && a.tab === x.tab }
   }
 }
+
+/**
+ * Highlight request derived from a conversation target / right-stage frame anchor: the single bridge from the
+ * `?entry=` deep link to `nav.highlightedEntry` (the existing timeline scroll-and-flash jump).
+ */
+export const conversationEntryHighlight = (
+  t: { kind: string; conversationId?: number; entryId?: number } | null | undefined,
+): { conversationId: number; entryId: number } | undefined =>
+  t?.kind === 'conversation' && t.conversationId !== undefined && t.entryId !== undefined
+    ? { conversationId: t.conversationId, entryId: t.entryId }
+    : undefined
+
+/** Drop the anchor for tab identity / persisted scene tokens (anchors are bound to the location, not the tab). */
+export const withoutConversationEntryAnchor = (t: ResolvedTarget): ResolvedTarget =>
+  t.kind === 'conversation' && t.entryId !== undefined ? { kind: 'conversation', conversationId: t.conversationId } : t
 
 export const spaceForTarget = (target: ResolvedTarget): SidebarSpace =>
   target.kind === 'screen' ? 'views' : (CENTER_TARGETS as readonly string[]).includes(target.kind) ? 'settings' : 'conversations'
