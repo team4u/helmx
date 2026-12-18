@@ -960,6 +960,29 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
     })
   })
 
+  test('moving list items preserves the nested subtree and selection in a single undo step', () =>
+    withWysiwygRuntime('- first\n  - child\n- second\n\nLater text.', { documentShortcuts: true }, async (inst, container) => {
+      const pm = q(container, '.helmx-md-prosemirror')!
+      const item = qa(pm, 'li > p').find((element) => element.textContent === 'first')!
+      const text = item.firstChild!
+      const range = document.createRange()
+      range.setStart(text, 0)
+      range.setEnd(text, 5)
+      assert.ok(inst.selectDomRange(range))
+      await actKey(pm, 'ArrowDown', { altKey: true })
+      assert.equal(inst.getMarkdown(), '- second\n- first\n  - child\n\nLater text.')
+      assert.equal(inst.getSelectedText(), 'first')
+      inst.undo()
+      assert.equal(inst.getMarkdown(), '- first\n  - child\n- second\n\nLater text.')
+    }))
+
+  test('the incremental serializer keeps adjacent lists distinct across edits and reparse', () =>
+    withWysiwygRuntime('- first\n\n+ second\n\nTail', {}, (inst) => {
+      inst.focus('end'); inst.insertText(' changed')
+      const updated = inst.getMarkdown()
+      assert.match(updated, /- first\n\n[*+] second\n\nTail changed$/)
+    }))
+
   test('enableSelectionBar: inline formatting actions follow "Ask AI", toggle marks on the live selection, link opens the selection-anchored popover, Esc dismisses', async () => {
     const asked: string[] = []
     await withStatefulEditor('Hello brave world.', { variant: 'document', enableSelectionBar: true, onAskSelection: (t) => asked.push(t), loader: preloadLoader() }, async ({ host, ref, getVal, focus }) => {

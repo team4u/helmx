@@ -76,7 +76,7 @@ export function getEditingToolbarHeight(scroller: HTMLElement): number {
   if (!toolbar) return 0
   const bounds = toolbar.getBoundingClientRect()
   const top = scroller.getBoundingClientRect().top
-  return bounds.top <= top + 1 ? Math.max(0, bounds.bottom - top) : 0
+  return bounds.top <= top + 4 ? Math.max(0, bounds.bottom - top) : 0
 }
 
 function collectProseBlocks(proseRoot: HTMLElement | null): CollectedProseBlock[] {

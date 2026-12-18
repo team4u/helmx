@@ -16,6 +16,7 @@ import {
   type ShellExecOptions,
   type ShellExecResult,
 } from '@earendil-works/pi-durable/env'
+import type { FileCasResult } from '@helmx/protocol'
 import { NodeExecutionEnv, type NodeWatchOptions } from '@earendil-works/pi-durable/env/node'
 import {
   adaptDirScanner,
@@ -24,6 +25,7 @@ import {
   resolveHardenedShell,
   scanDirectory,
   writeHostFileAtomically,
+  writeHostFileCas,
   type DirScanFailure,
   type DirScanIo,
   type ShellProbeIo,
@@ -85,6 +87,17 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
       includeAbortName: true,
     })
     return written.ok ? ok(undefined) : err(toFileError(written.error))
+  }
+
+  async writeFileCas(path: string, content: string, expectedSha256: string, context: Context): Promise<Result<FileCasResult, FileError>> {
+    const resolved = await super.absolutePath(path, context)
+    if (!resolved.ok) return resolved
+    const written = await writeHostFileCas(resolved.value, content, expectedSha256, {
+      signal: context.abortSignal,
+      abortedMessage: 'Operation aborted',
+      includeAbortName: true,
+    })
+    return written.ok ? written : err(toFileError(written.error))
   }
 
   override async exec(

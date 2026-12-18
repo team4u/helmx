@@ -144,7 +144,7 @@ export interface SimulatedRemoteNodeSpec {
 }
 
 const SINGLE_PATH_ENV_METHODS = new Set([
-  'fileInfo', 'readFile', 'readTextFile', 'readBinaryFile', 'writeFile', 'writeTextFile',
+  'fileInfo', 'readFile', 'readTextFile', 'readBinaryFile', 'writeFile', 'writeFileCas', 'writeTextFile',
   'writeBinaryFile', 'openBinary', 'openBinaryReader', 'writeBinary', 'mkdir', 'delete', 'deleteFile', 'listDir', 'remove',
 ])
 

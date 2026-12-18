@@ -788,7 +788,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       }
     })
 
-    const runtimeSchemaKey = `${promptSafe ? 'prompt' : 'std'}:${effectiveHardBreakStyle}`
+    const runtimeSchemaKey = `${promptSafe ? 'prompt' : 'std'}:${effectiveHardBreakStyle}:${variant === 'document'}`
 
     useEffect(() => {
       if (effectiveMode !== 'wysiwyg') { destroyLiveEditor(); setEditorLoading(false); setActiveState(INITIAL_ACTIVE_STATE); return }
@@ -823,7 +823,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           const runtime = await activeLoader.load()
           if (abortController.signal.aborted) return
           const instance = await runtime.createMarkdownWysiwygEditor({
-            container, initialMarkdown: initialParsed.body, editable: latestRef.current.canEdit,
+            container, initialMarkdown: initialParsed.body, editable: latestRef.current.canEdit, documentShortcuts: variant === 'document',
             placeholder, promptSafe, hardBreakStyle: effectiveHardBreakStyle, highlightTemplateSlots,
             controlId: resolvedControlId, ariaLabel: resolvedAriaLabel, ariaDescribedBy: resolvedDescribedBy,
             ariaInvalid: resolvedInvalid, ariaRequired: resolvedRequired, codeBlockLabels, alertLabels, signal: abortController.signal,
@@ -1202,7 +1202,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                   {groupIdx > 0 ? <span className="helmx-md-toolbar-sep" aria-hidden="true" /> : null}
                   <div className="helmx-md-toolbar-group">
                     {group.items.map((item) => {
-                      if (item.kind === 'link') return linkPopover(linkToolbarTrigger)
+                      if (item.kind === 'link') return <Fragment key="link">{linkPopover(linkToolbarTrigger)}</Fragment>
                       if (item.kind === 'upload') {
                         return onUploadFiles !== undefined ? (
                           <IconButton key="upload" variant="ghost" size="xs" icon="paperclip" label={t('attachFile')} disabled={toolbarDisabled || isUploading} pending={isUploading} onMouseDown={preventFocusLoss} onClick={triggerFileUpload} />

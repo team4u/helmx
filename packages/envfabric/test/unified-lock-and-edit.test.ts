@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, test } from 'vitest'
 import { fileRevision } from '@helmx/env-io'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { FileError, err, ok, type BinaryReader, type ExecutionEnv, type Result } from '@earendil-works/pi-durable/env'
+import { FileError, err, ok, type BinaryReader, type Result } from '@earendil-works/pi-durable/env'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
@@ -218,7 +219,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     assert.equal(fileMutationQueueSize(), 0)
   })
 
-  test('in-lock offline recheck, writeTextCas CAS fallbacks, editText transformContent guards, renameDir pre-lock check, and binary stream budget/abort', async (t) => {
+  test('in-lock offline recheck, writeTextCas host conflicts, editText transformContent guards, renameDir pre-lock check, and binary stream budget/abort', async (t) => {
     const dir = useTempDir(t, 'helmx-scoped-edge-guards-')
     const fabric = createTestFabric(t)
     const localFs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: dir })
@@ -256,12 +257,17 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
       ['/vault/doc.md', { kind: 'file', bytes: enc('v1'), canonical: '/vault/doc.md' }],
       ['/vault/grow.bin', { kind: 'file', bytes: new Uint8Array(6000).fill(0x41), canonical: '/vault/grow.bin' }],
     ]))
-    const textOnlyEnv: ExecutionEnv = {
+    const guardedEnv = {
       ...baseEnv,
-      readBinaryFile: undefined as unknown as ExecutionEnv['readBinaryFile'],
-      readTextFile: async (p, ctx) => (disappearOnRead ? err(new FileError('not_found', 'gone', p)) : baseEnv.readTextFile(p, ctx)),
-      writeFile: async (p, content, ctx) => { writeCount += 1; return baseEnv.writeFile(p, content, ctx) },
-      openBinaryReader: async (p): Promise<Result<BinaryReader, FileError>> => ok({
+      writeFileCas: async (p: string, content: string, expectedSha256: string, ctx: typeof BACKGROUND_CONTEXT) => {
+        const current = await baseEnv.readTextFile(p, ctx)
+        const actualSha256 = current.ok && !disappearOnRead ? createHash('sha256').update(current.value).digest('hex') : null
+        if (actualSha256 !== expectedSha256) return ok({ written: false as const, actualSha256 })
+        writeCount += 1
+        const written = await baseEnv.writeFile(p, content, ctx)
+        return written.ok ? ok({ written: true as const }) : written
+      },
+      openBinaryReader: async (p: string): Promise<Result<BinaryReader, FileError>> => ok({
         info: async () => ok({ name: 'grow.bin', path: p, kind: 'file', size: 6000, mtimeMs: 12345 }),
         read: async (offset) => ok(new Uint8Array(4096).fill(offset === 0 ? 0x41 : 0x42)),
         scanLines: async () => err(new FileError('not_supported', 'not supported', p)),
@@ -270,7 +276,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     }
     const withTargetLock = createTargetLock({ nodePlatformOf: () => 'linux' })
     const remoteFs = createScopedNodeFs(
-      { isOnline: () => online, nodePlatformOf: () => 'linux', envFor: () => textOnlyEnv, scanTree: async () => ({ entries: [], truncated: false }), withTargetLock },
+      { isOnline: () => online, nodePlatformOf: () => 'linux', envFor: () => guardedEnv, scanTree: async () => ({ entries: [], truncated: false }), withTargetLock },
       { nodeId: 'edge-node', rootPath: '/vault' },
     )
 

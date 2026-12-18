@@ -1,13 +1,14 @@
 import { useTempDir } from '@helmx/test-kit/node'
 import { describe, it, vi, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   RENAME_BUSY_INITIAL_POLL_MS, RENAME_BUSY_MAX_POLL_MS, RENAME_BUSY_TOTAL_MS,
   atomicWriteFile, atomicWriteFileSync, atomicWriteJson,
-  swapDirectoryAtomically, writeHostFileAtomically,
+  swapDirectoryAtomically, writeHostFileAtomically, writeHostFileCas,
 } from '../src/index.js'
 import { assertNoTmpLeftovers, assertPosixMode, errnoError, escapeRegExp, isPosix } from './helpers/fs-fixtures.js'
 
@@ -244,6 +245,35 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       new RegExp(`custom: commit failed \\| restore failed \\| ${escapeRegExp(b3)}`),
     )
     assert.equal(await fsp.readFile(join(b3, 'v.txt'), 'utf8'), 'v2')
+  })
+
+  it('guarded replacement rechecks the compared bytes after staging and on a rename retry', async (t) => {
+    const dir = useTempDir(t)
+    const target = join(dir, 'note.md')
+    const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+    await fsp.writeFile(target, 'compared')
+    const realOpen = fsp.open.bind(fsp)
+    const openStub = spyCleanup(t, vi.spyOn(fsp, 'open').mockImplementation(async (...args) => {
+      const handle = await realOpen(...args)
+      if (args[1] === 'w') await fsp.writeFile(target, 'edited during staging')
+      return handle
+    }))
+    assert.deepEqual(await writeHostFileCas(target, 'mine', hash('compared')), {
+      ok: true, value: { written: false, actualSha256: hash('edited during staging') },
+    })
+    openStub.mockRestore()
+
+    const renameStub = spyCleanup(t, vi.spyOn(fsp, 'rename').mockImplementation(async () => {
+      await fsp.writeFile(target, 'edited before retry')
+      throw renameErr('EBUSY')
+    }))
+    assert.deepEqual(await writeHostFileCas(target, 'mine', hash('edited during staging')), {
+      ok: true, value: { written: false, actualSha256: hash('edited before retry') },
+    })
+    assert.equal(renameStub.mock.calls.length, 1)
+    assert.equal(await fsp.readFile(target, 'utf8'), 'edited before retry')
+    renameStub.mockRestore()
+    await assertNoTmpLeftovers(dir)
   })
 
   it('writeHostFileAtomically: preserves mode, follows symlinks, maps EISDIR/ELOOP/aborted cleanly', async (t) => {

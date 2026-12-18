@@ -31,12 +31,13 @@ import {
   resolveHostShellConfig,
   scanDirectory,
   writeHostFileAtomically,
+  writeHostFileCas,
   type DirScanFailure,
   type DirScanIo,
   type ResolvedShellConfig,
   type ShellProbeIo,
 } from '@helmx/env-io';
-import { targetPlatformOf, type TargetPlatform } from '@helmx/protocol';
+import { targetPlatformOf, type FileCasResult, type TargetPlatform } from '@helmx/protocol';
 import { resolveTargetPath } from './target-path.js';
 
 export { isManagedHelmxEnvKey, buildChildShellEnv as getShellEnv };
@@ -196,6 +197,13 @@ export class LocalExecutionEnv {
     return this.withResolvedPath(path, async (resolved) => {
       const written = await writeHostFileAtomically(resolved, content, signal === undefined ? undefined : { signal });
       return written.ok ? ok(undefined) : err(toFileError(written.error));
+    });
+  }
+
+  async writeFileCas(path: string, content: string | Uint8Array, expectedSha256: string): Promise<Result<FileCasResult, FileError>> {
+    return this.withResolvedPath(path, async (resolved) => {
+      const written = await writeHostFileCas(resolved, content, expectedSha256);
+      return written.ok ? written : err(toFileError(written.error));
     });
   }
 

@@ -221,7 +221,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     addOutputSink: (id: string, sink: (e: EnvExecOutputEvent) => void) => registry.addOutputSink(id, sink),
     removeOutputSink: (id: string, sink: (e: EnvExecOutputEvent) => void) => registry.removeOutputSink(id, sink),
   }
-  const freshBase = (nodeId: string, cwd: string): ExecutionEnv =>
+  const freshBase = (nodeId: string, cwd: string) =>
     nodeId === 'local'
       ? createLocalExecutionEnv({ cwd })
       : new RemoteExecutionEnv(remoteResolver, { nodeId, cwd, ...(options.remoteRpcWaitTimeoutMs === undefined ? {} : { rpcWaitTimeoutMs: options.remoteRpcWaitTimeoutMs }) })
@@ -353,7 +353,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     scopedFs: (target) =>
       createScopedNodeFs({
         isOnline: execution.isOnline, nodePlatformOf: execution.nodePlatformOf,
-        envFor: execution.envFor, scanTree: execution.scanTree, withTargetLock: execution.withTargetLock,
+        envFor: freshBase, scanTree: execution.scanTree, withTargetLock: execution.withTargetLock,
       }, target),
 
     readOnlyGitHistory: createReadOnlyGitHistory({

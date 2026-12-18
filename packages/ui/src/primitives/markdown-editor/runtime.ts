@@ -18,9 +18,10 @@ import { addRowWithAlignment, extendListItemSchemaForTask, gfm, insertTableComma
 import { history, redoCommand, undoCommand } from '@milkdown/plugin-history'
 import { $prose } from '@milkdown/utils'
 import { lift, setBlockType } from '@milkdown/prose/commands'
+import { closeHistory } from '@milkdown/prose/history'
 import { Fragment, Slice, type Mark, type MarkType, type Node as ProseNode, type ResolvedPos, type Schema } from '@milkdown/prose/model'
 import { liftListItem } from '@milkdown/prose/schema-list'
-import { type EditorState, Plugin, PluginKey, Selection, TextSelection } from '@milkdown/prose/state'
+import { type EditorState, NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@milkdown/prose/state'
 import { addColumnAfter, addColumnBefore, deleteColumn, deleteRow, deleteTable as pmDeleteTable, isInTable, selectedRect } from '@milkdown/prose/tables'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/prose/view'
 import type {
@@ -83,6 +84,32 @@ const alertLabelsEqual = (a: GitHubAlertLabels, b: GitHubAlertLabels): boolean =
   a.note === b.note && a.tip === b.tip && a.important === b.important && a.warning === b.warning && a.caution === b.caution
 const REMARK_STRINGIFY_OPTIONS = { bullet: '-' as const, emphasis: '*' as const, strong: '*' as const, fences: true, listItemIndent: 'one' as const, rule: '-' as const }
 const STRUCTURED_BLOCK_NODE_NAMES = new Set(['list_item', 'blockquote', 'code_block', 'table', 'table_row', 'table_cell', 'table_header'])
+const LIST_NODE_NAMES = new Set(['bullet_list', 'ordered_list'])
+const WRAPPING_DELIMITERS: ReadonlyMap<string, string> = new Map([
+  ['(', ')'], ['[', ']'], ['{', '}'], ['"', '"'], ["'", "'"], ['（', '）'], ['【', '】'], ['“', '”'], ['‘', '’'], ['「', '」'],
+])
+
+function moveDocumentBlocks(view: EditorView, direction: -1 | 1): boolean {
+  const { selection, tr } = view.state
+  const range = selection.$from.blockRange(selection.$to, (node) => node.type.name === 'doc' || LIST_NODE_NAMES.has(node.type.name))
+  if (!range) return false
+  const { parent, start, end, startIndex, endIndex } = range
+  const neighborIndex = direction === -1 ? startIndex - 1 : endIndex
+  if (neighborIndex < 0 || neighborIndex >= parent.childCount) return false
+  const neighbor = parent.child(neighborIndex)
+  const parentStart = range.$from.start(range.depth)
+  const moved = parent.content.cut(start - parentStart, end - parentStart)
+  const neighborContent = Fragment.from(neighbor)
+  const shift = direction * neighbor.nodeSize
+  if (direction === -1) tr.replaceWith(start + shift, end, moved.append(neighborContent))
+  else tr.replaceWith(start, end + shift, neighborContent.append(moved))
+  const next = selection instanceof TextSelection ? TextSelection.create(tr.doc, selection.anchor + shift, selection.head + shift)
+    : selection instanceof NodeSelection ? NodeSelection.create(tr.doc, selection.from + shift)
+    : Selection.near(tr.doc.resolve(selection.from + shift))
+  view.dispatch(closeHistory(tr.setSelection(next)).scrollIntoView())
+  return true
+}
+
 const GITHUB_ALERT_PREFIX_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=[ \t]*(?:\n|$))/i
 const GITHUB_ALERT_CLASSES: Readonly<Record<GitHubAlertKind, string>> = {
   note: 'helmx-md-alert helmx-md-alert--note', tip: 'helmx-md-alert helmx-md-alert--tip',
@@ -628,26 +655,30 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
   const blockMarkdownCache = new WeakMap<ProseNode, string>()
   let lastSerializedDoc: ProseNode | null = null
   const serializeDoc = (doc: ProseNode): string => {
-    if (editor === null) return lastSerialized
+    if (editor === null || doc === lastSerializedDoc) return lastSerialized
+    lastSerializedDoc = doc
     if (isDocVisuallyEmpty(doc) && !preserveTrailingNewline) return (lastSerialized = '')
-    if (doc === lastSerializedDoc) return lastSerialized
     const raw = editor.action((ctx) => {
       const serializer = ctx.get(serializerCtx)
-      // The serializer state always expects an open `root`, so each block is stringified inside a one-child doc.
       const docType = ctx.get(schemaCtx).nodes.doc
+      if (!docType) return serializer(doc)
       const parts: string[] = []
+      let previousList = false
       for (let i = 0; i < doc.childCount; i += 1) {
         const child = doc.child(i)
+        const list = LIST_NODE_NAMES.has(child.type.name)
+        // The remark serializer alternates markers across adjacent lists to keep them separate on reparse.
+        if (previousList && list) return serializer(doc)
+        previousList = list
         let text = blockMarkdownCache.get(child)
         if (text === undefined) {
-          text = (docType !== undefined ? serializer(docType.create(null, Fragment.from(child))) : serializer(doc)).replace(/\n$/, '')
+          text = serializer(docType.create(null, Fragment.from(child))).replace(/\n$/, '')
           blockMarkdownCache.set(child, text)
         }
         parts.push(text)
       }
       return parts.join('\n\n') + '\n'
     })
-    lastSerializedDoc = doc
     return (lastSerialized = postProcessSerializedMarkdown(raw, { promptSafe, hardBreakStyle, preserveTrailingNewline }))
   }
 
@@ -838,12 +869,25 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
           ),
         } : {}),
       },
+      handleTextInput: (view, from, to, text) => {
+        if (destroyed || !editable || !options.documentShortcuts || view.composing) return false
+        const closer = WRAPPING_DELIMITERS.get(text)
+        const { selection } = view.state
+        if (!closer || from === to || !(selection instanceof TextSelection) || !selection.$from.sameParent(selection.$to)
+          || from !== selection.from || to !== selection.to || selection.$from.parent.type.spec.code === true) return false
+        const tr = view.state.tr.insertText(closer, to).insertText(text, from)
+        view.dispatch(tr.setSelection(TextSelection.create(tr.doc, selection.anchor + text.length, selection.head + text.length)))
+        return true
+      },
       handleKeyDown: (view, event) => {
         if (destroyed || event.isComposing) return false
         const hasMod = event.ctrlKey || event.metaKey || event.altKey
         if (event.keyCode === 229 && !hasMod) return false
         if (options.onKeyDown && (options.onKeyDown(event, computeCursorContext(view.state)) === true || event.defaultPrevented)) return true
 
+        if (options.documentShortcuts && editable && !view.composing && event.keyCode !== 229
+          && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isInTable(view.state)
+          && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && moveDocumentBlocks(view, event.key === 'ArrowUp' ? -1 : 1)) return consumeKey(event)
         const intent = resolveEditorKeyIntent(event)
         if (intent === 'save' && options.onSave) {
           options.onSave()
@@ -1110,6 +1154,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
     const replaceDocFromMarkdown = (nextMarkdown: string, mode: 'sync' | 'edit', preserveSelection = false): void => {
       if (destroyed || !editor) return
       preserveTrailingNewline = nextMarkdown.endsWith('\n')
+      lastSerializedDoc = null
       if (mode === 'sync') lastSerialized = nextMarkdown
       let changedInView = false
       editor.action((ctx) => {
@@ -1355,6 +1400,7 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       replaceAllPlainText: (nextText) => {
         const normalized = nextText.replace(/\r\n?/g, '\n')
         preserveTrailingNewline = normalized.endsWith('\n')
+        lastSerializedDoc = null
         runAction((view) => {
           const paraType = view.state.schema.nodes.paragraph
           if (!paraType) return

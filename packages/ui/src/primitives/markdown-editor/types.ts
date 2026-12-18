@@ -119,6 +119,7 @@ export interface MarkdownWysiwygEditorOptions extends MarkdownControlAttributes 
   container: HTMLElement
   initialMarkdown: string
   editable?: boolean
+  documentShortcuts?: boolean
   placeholder?: string
   promptSafe?: boolean
   hardBreakStyle?: MarkdownHardBreakStyle
