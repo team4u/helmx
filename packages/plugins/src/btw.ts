@@ -4,6 +4,7 @@
  * composer dock tray, in-place promotion (`keep`), explicit `dismiss`, and idle TTL reaping.
  */
 import {
+  s,
   COMPOSER_DOCK_SLOT, CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError,
   type ConversationActionGuardCapability, type PluginActionContext, type PluginDefinition,
 } from '@helmx/protocol'
@@ -63,23 +64,34 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
     version: '0.2.0',
     ...clientAssets,
     definePlugin(ctx) {
-      ctx.configSchema({
-        model: {
-          type: 'string', format: 'model', default: '',
-          label: { en: 'Override model', 'zh-CN': '覆盖模型' },
-          description: { en: 'Optional model ID used for /btw side questions (leave empty to reuse the parent conversation model for prompt-cache hits).', 'zh-CN': '可选：为 /btw 旁路提问指定模型 ID（留空则复用当前会话模型以命中提示词前缀缓存）。' },
-        },
-        timeoutMs: {
-          type: 'number', integer: true, minimum: BTW_MIN_TIMEOUT_MS, maximum: BTW_MAX_TIMEOUT_MS, default: BTW_DEFAULT_TIMEOUT_MS,
-          label: { en: 'Turn timeout (ms)', 'zh-CN': '单轮超时（毫秒）' },
-          description: { en: 'Maximum execution duration in milliseconds before an active /btw turn aborts (5000-600000).', 'zh-CN': '单轮 /btw 提问在被中止前允许的最长执行毫秒数（5000–600000）。' },
-        },
-        idleTtlMs: {
-          type: 'number', integer: true, minimum: BTW_MIN_IDLE_TTL_MS, maximum: BTW_MAX_IDLE_TTL_MS, default: BTW_DEFAULT_IDLE_TTL_MS,
-          label: { en: 'Idle auto-reap TTL (ms)', 'zh-CN': '闲置自动回收时长（毫秒）' },
-          description: { en: 'Milliseconds of inactivity before a kept-open temporary /btw thread is automatically deleted (60000-86400000, default 30 min).', 'zh-CN': '保留态临时 /btw 会话在无新活动后自动销毁的毫秒数（60000–86400000，默认 30 分钟）。' },
-        },
-      })
+      ctx.configSchema(s.object({
+        model: s.optional(s.string({
+          format: 'model',
+          default: '',
+          'x-helmx': {
+            title: { en: 'Override model', 'zh-CN': '覆盖模型' },
+            description: { en: 'Optional model ID used for /btw side questions (leave empty to reuse the parent conversation model for prompt-cache hits).', 'zh-CN': '可选：为 /btw 旁路提问指定模型 ID（留空则复用当前会话模型以命中提示词前缀缓存）。' },
+          },
+        })),
+        timeoutMs: s.optional(s.integer({
+          default: BTW_DEFAULT_TIMEOUT_MS,
+          minimum: BTW_MIN_TIMEOUT_MS,
+          maximum: BTW_MAX_TIMEOUT_MS,
+          'x-helmx': {
+            title: { en: 'Turn timeout (ms)', 'zh-CN': '单轮超时（毫秒）' },
+            description: { en: 'Maximum execution duration in milliseconds before an active /btw turn aborts (5000-600000).', 'zh-CN': '单轮 /btw 提问在被中止前允许的最长执行毫秒数（5000–600000）。' },
+          },
+        })),
+        idleTtlMs: s.optional(s.integer({
+          default: BTW_DEFAULT_IDLE_TTL_MS,
+          minimum: BTW_MIN_IDLE_TTL_MS,
+          maximum: BTW_MAX_IDLE_TTL_MS,
+          'x-helmx': {
+            title: { en: 'Idle auto-reap TTL (ms)', 'zh-CN': '闲置自动回收时长（毫秒）' },
+            description: { en: 'Milliseconds of inactivity before a kept-open temporary /btw thread is automatically deleted (60000-86400000, default 30 min).', 'zh-CN': '保留态临时 /btw 会话在无新活动后自动销毁的毫秒数（60000–86400000，默认 30 分钟）。' },
+          },
+        })),
+      }))
 
       const kv = ctx.kv<BtwKvRecord>(BTW_KV_NAMESPACE)
       const btwDoc = ctx.sessionDoc<BtwSessionState | null>(BTW_SESSION_DOC, null, { public: true, durable: false })

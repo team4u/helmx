@@ -5,9 +5,7 @@ import type {
   ActionManifest,
   HookName,
   JsonSchema,
-  PluginConfigFieldFormat,
-  PluginConfigFieldType,
-  PluginConfigFieldValue,
+  PluginConfigMetadata,
   PluginDiagnosticError,
   PluginHumanChannelInfo,
   PluginPromptFields,
@@ -52,17 +50,18 @@ export interface PluginManifestDoc {
 
 export interface PluginManifestConfigField {
   key: string
-  type: PluginConfigFieldType
+  path: string[]
+  type: string
   secret: boolean
   required: boolean
   enum?: Array<string | number>
-  format?: PluginConfigFieldFormat
+  format?: string
   label?: LocalizedText
   description?: LocalizedText
-  default?: PluginConfigFieldValue
+  default?: unknown
   minimum?: number
   maximum?: number
-  integer?: boolean
+  metadata?: PluginConfigMetadata
 }
 
 export interface PluginManifestProvider {

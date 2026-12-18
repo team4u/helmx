@@ -146,7 +146,7 @@ test('disable->enable rebuilds cycle keeping durable docs, expires old ctx/doc h
   await host.register(makeTestPlugin('p:cycle', (ctx) => {
     const doc = ctx.doc('state', { n: 0 })
     doc.set({ n: doc.get().n + 1 })
-    ctx.configSchema({ token: { type: 'string', secret: true } })
+    ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } })
     ctx.action({ id: 'ping', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ pong: true }) })
     ctx.hook.onInput(() => undefined)
   }))
@@ -155,7 +155,7 @@ test('disable->enable rebuilds cycle keeping durable docs, expires old ctx/doc h
   await host.enable('p:cycle')
   assert.equal(docs.get('p:cycle:state', { n: -1 }).n, 2)
   assert.deepEqual(await host.invokeAction('p:cycle', 'ping', {}), { pong: true })
-  assert.equal(host.getConfigSchema('p:cycle').token?.type, 'string')
+  assert.equal((host.getConfigSchema('p:cycle')['properties'] as Record<string, { type: string }>).token?.type, 'string')
   assert.deepEqual(host.get('p:cycle')!.hooks, ['input'])
 
   // Stale ctx and doc handle expiration
@@ -169,7 +169,7 @@ test('disable->enable rebuilds cycle keeping durable docs, expires old ctx/doc h
   await host.disable('p:steal')
   throwsCode(() => stolen.action({ id: 'x', description: 'x', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({}) }), 'plugin_context_closed')
   throwsCode(() => stolen.hook.onInput(() => undefined), 'plugin_context_closed')
-  throwsCode(() => stolen.configSchema({ a: { type: 'string' } }), 'plugin_context_closed')
+  throwsCode(() => stolen.configSchema({ type: 'object', additionalProperties: false, properties: { a: { type: 'string' } } }), 'plugin_context_closed')
   throwsCode(() => stolen.route({ method: 'GET', path: '/x', handler: () => new Response('x') }), 'plugin_context_closed')
   throwsCode(() => stolenDoc.set({ n: 1 }), 'plugin_context_expired')
   throwsCode(() => stolenDoc.get(), 'plugin_context_expired')

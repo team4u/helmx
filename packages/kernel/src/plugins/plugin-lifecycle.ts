@@ -19,7 +19,10 @@ import {
   type ModelTurnTraceSource,
   type PluginBuildProvider,
   type PluginConfigCatalogEntry,
-  type PluginConfigFieldSchema,
+  pluginConfigMetadata,
+  pluginConfigProperties,
+  resolvePluginConfig,
+  type JsonSchema,
   type PluginDefinition,
   type PluginDiagnosticError,
   type PluginManifestConfigField,
@@ -104,23 +107,16 @@ export function assertContextUsable(state: PluginState, epoch: number, what: str
   }
 }
 
-export function resolveEffectiveConfig(schema: Record<string, PluginConfigFieldSchema> | null | undefined, stored: Record<string, unknown>): Record<string, unknown> {
-  const merged: Record<string, unknown> = {};
-  for (const [k, f] of Object.entries(schema ?? {})) {
-    if (f.default !== undefined) merged[k] = f.secret === true ? String(f.default) : jsonClone(f.default);
-  }
-  for (const [k, v] of Object.entries(stored)) {
-    if (v !== undefined) merged[k] = schema?.[k]?.secret === true ? v : typeof v === 'object' && v !== null ? jsonClone(v) : v;
-  }
-  return merged;
+export function resolveEffectiveConfig(schema: JsonSchema | null, stored: Record<string, unknown>): Record<string, unknown> {
+  return schema ? resolvePluginConfig(schema, stored) as Record<string, unknown> : {};
 }
 
 export function buildPublicConfig(state: PluginState, rawConfig: Record<string, unknown>, redactText?: (text: string) => string): Record<string, unknown> | undefined {
   if (!state.configSchema) return undefined;
   let hasPublic = false;
   const out: Record<string, unknown> = {};
-  for (const [k, f] of Object.entries(state.configSchema)) {
-    if (f.secret === true) continue;
+  for (const [k, f] of Object.entries(pluginConfigProperties(state.configSchema) ?? {})) {
+    if (pluginConfigMetadata(f)?.secret === true) continue;
     hasPublic = true;
     if (Object.hasOwn(rawConfig, k) && rawConfig[k] !== undefined) out[k] = jsonClone(rawConfig[k]);
   }
@@ -740,21 +736,36 @@ function cloneDiagnosticValue(value: unknown, seen = new WeakSet<object>()): unk
   } finally { seen.delete(value); }
 }
 
-function projectPluginConfigFields(schema: Record<string, PluginConfigFieldSchema> | null | undefined): PluginManifestConfigField[] {
-  return Object.entries(schema ?? {}).sort(([a], [b]) => compareCodeUnit(a, b)).map(([key, f]): PluginManifestConfigField => {
-    const secret = f.secret === true;
-    return {
-      key, type: f.type, secret, required: f.required === true,
-      ...(f.enum !== undefined ? { enum: jsonClone(f.enum) } : {}),
-      ...(f.format !== undefined ? { format: f.format } : {}),
-      ...(f.label !== undefined ? { label: jsonClone(f.label) } : {}),
-      ...(f.description !== undefined ? { description: jsonClone(f.description) } : {}),
-      ...(!secret && f.default !== undefined ? { default: jsonClone(f.default) } : {}),
-      ...(f.minimum !== undefined ? { minimum: f.minimum } : {}),
-      ...(f.maximum !== undefined ? { maximum: f.maximum } : {}),
-      ...(f.integer !== undefined ? { integer: f.integer } : {}),
-    };
-  });
+function projectPluginConfigFields(schema: JsonSchema | null): PluginManifestConfigField[] {
+  const fields: PluginManifestConfigField[] = [];
+  function visit(group: JsonSchema, prefix: string[]): void {
+    for (const [name, field] of Object.entries(pluginConfigProperties(group) ?? {}).sort(([a], [b]) => compareCodeUnit(a, b))) {
+      const path = [...prefix, name];
+      if (pluginConfigProperties(field)) {
+        visit(field, path);
+        continue;
+      }
+      const { title, description, secret, ...metadata } = pluginConfigMetadata(field) ?? {};
+      const label = title ?? field['title'] as string | undefined;
+      const copy = description ?? field['description'] as string | undefined;
+      const enumValues = field['enum'] ?? (field['items'] as JsonSchema | undefined)?.['enum'];
+      const required = (group['required'] as string[] | undefined)?.includes(name) ?? false;
+      fields.push({
+        key: path.map((part) => part.replaceAll('\\', '\\\\').replaceAll('.', '\\.')).join('.'), path,
+        type: field['type'] as string, secret: secret === true, required,
+        ...(Array.isArray(enumValues) ? { enum: jsonClone(enumValues) } : {}),
+        ...(typeof field['format'] === 'string' ? { format: field['format'] } : {}),
+        ...(label !== undefined ? { label: jsonClone(label) } : {}),
+        ...(copy !== undefined ? { description: jsonClone(copy) } : {}),
+        ...(secret !== true && field['default'] !== undefined ? { default: jsonClone(field['default']) } : {}),
+        ...(typeof field['minimum'] === 'number' ? { minimum: field['minimum'] } : {}),
+        ...(typeof field['maximum'] === 'number' ? { maximum: field['maximum'] } : {}),
+        ...(Object.keys(metadata).length > 0 ? { metadata: jsonClone(metadata) } : {}),
+      });
+    }
+  }
+  if (schema) visit(schema, []);
+  return fields;
 }
 
 export function buildPluginConfigCatalogEntry(state: PluginState, redactText?: (text: string) => string): PluginConfigCatalogEntry | undefined {

@@ -523,6 +523,8 @@ test('conversations create/update --node, profiles semantic flags/merge, plugins
   assert.deepEqual(lastHit()?.body, { values: { retries: 5, verbose: true, label: 'herdr host' } })
   await json(['plugins', 'config', 'builtin:herdr', '--input', '{"retries":9,"other":"keep"}', '--set', 'retries=1'])
   assert.deepEqual(lastHit()?.body, { values: { retries: 1, other: 'keep' } })
+  await json(['plugins', 'config', 'builtin:herdr', '--input', '{"network":{"port":null,"nodes":[{"id":"local"}]}}'])
+  assert.deepEqual(lastHit()?.body, { values: { network: { port: null, nodes: [{ id: 'local' }] } } })
   assert.deepEqual(await json(['plugins', 'config', 'builtin:herdr']), { values: { retries: 3 }, schema: {} })
   assert.equal(lastHit()?.method, 'GET')
   await fail(['plugins', 'config', 'builtin:herdr', '--set', 'novalue'], 'invalid_flag_value')

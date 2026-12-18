@@ -1,3 +1,4 @@
+import { Type } from 'typebox'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -23,7 +24,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
   const pkgBrowser = (await import('@helmx/protocol/browser')) as Record<string, unknown>
 
   const requiredRuntimeExports = `
-    HelmxError PLUGIN_HOOK_NAMES PLUGIN_CONFIG_FIELD_TYPES PLUGIN_CONFIG_FIELD_FORMATS UI_SHARED_EXPORTS PLUGIN_CLIENT_SHARED_EXPORTS
+    HelmxError PLUGIN_HOOK_NAMES UI_SHARED_EXPORTS PLUGIN_CLIENT_SHARED_EXPORTS
     UI_SURFACES PLUGIN_UI_METHOD_NAMES KNOWN_PLUGIN_UI_SURFACES SIDEBAR_BADGE_TONES SIDEBAR_ITEM_BADGE_FIELDS WORKBENCH_PANEL_BADGE_FIELDS
     WORKBENCH_PANEL_PURPOSES COMPOSER_COMPLETER_TRIGGERS COMPOSER_COMPLETER_DOC_KINDS COMPOSER_COMPLETER_PURPOSES parsePluginUiContribution RESERVED_SLASH_COMMANDS
     RESERVED_PLUGIN_COMMAND_SHORTCUTS parsePluginCommandShortcut isReservedPluginCommandShortcut pluginShortcutConflictKey matchesPluginCommandShortcut isApplePlatform
@@ -55,7 +56,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     cloneProtocolJsonSchema extendCoreObjectSchema SKILL_KITS_STATUS_OPERATION SKILL_KITS_RECORD_OPERATION SKILL_KITS_EXPORT_OPERATION REQUEST_SCHEMAS
     ACTION_SPEC_SCHEMAS ACTION_CLI_RESERVED_FLAG_NAMES actionCliKebabCase validateActionCliExtensions EVENT_PAYLOAD_SCHEMAS CONVERSATION_DTO_SCHEMAS CONVERSATION_READ_OUTPUT_SCHEMAS
     assertBoundedPresentationMeta assertSchemaCompilable compileValidator checkSchema formatValidationIssues findIssueByPathPrefix
-    parseOrThrow validateOrThrow validatePluginConfigFieldSchema validatePluginConfigFieldValue NODE_CORE_OPERATIONS CONVERSATION_CORE_OPERATIONS
+    parseOrThrow validateOrThrow normalizePluginConfigSchema resolvePluginConfig assertPluginConfigData pluginConfigProperties pluginConfigMetadata ownValue NODE_CORE_OPERATIONS CONVERSATION_CORE_OPERATIONS
     ASK_CORE_OPERATIONS PROFILE_CORE_OPERATIONS TEMPLATE_CORE_OPERATIONS PREFERENCE_CORE_OPERATIONS MODEL_CORE_OPERATIONS PROVIDER_CORE_OPERATIONS
     CREDENTIAL_CORE_OPERATIONS AUTH_CORE_OPERATIONS PLUGIN_CORE_OPERATIONS SKILL_CORE_OPERATIONS DISPATCH_TOOLS_CAPABILITY_ID MODEL_TIERS_CAPABILITY_ID
     CONVERSATION_ACTION_GUARD_CAPABILITY_ID FORK_CWD_RESOLVER_CAPABILITY_ID OMNIBOX_CORE_OPERATIONS CORE_OPERATIONS isInlineSafeMime sniffBinaryMime
@@ -189,68 +190,47 @@ test('isPluginSummaryActive: unified truth table across enabled/status/error com
   for (const [summary, expected] of cases) assert.equal(browserExports.isPluginSummaryActive(summary), expected)
 })
 
-test('validatePluginConfigFieldSchema and validatePluginConfigFieldValue enforce enum and string[] contracts', () => {
-  const { validatePluginConfigFieldSchema, validatePluginConfigFieldValue } = rootExports
-  const declOpts = { allowSecretDefault: true, requireBooleanFlags: false } as const
-  const manifestOpts = { allowSecretDefault: false, requireBooleanFlags: true } as const
+test('plugin config schemas accept bounded standard constraints and validate defaults and display hints', () => {
+  const { normalizePluginConfigSchema, resolvePluginConfig, compileValidator, s } = rootExports
+  const schema = normalizePluginConfigSchema('test:config', s.object({
+    days: s.array(s.string({ format: 'date' }), { default: ['2024-02-29'] }),
+    time: s.string({ format: 'time', default: '11:12:13Z' }),
+    start: s.string({ format: 'date-time', default: '2024-02-29T11:12:13Z' }),
+    endpoint: s.string({ format: 'uri', default: 'https://example.test' }),
+    month: s.string({ pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$', default: '2024-02', 'x-helmx': { widget: 'month' } }),
+    conversation: s.optional(s.integer({ format: 'conversation', minimum: 1 })),
+    metadata: s.optional(s.record(s.boolean())),
+    secret: s.optional(s.string({ 'x-helmx': { secret: true } })),
+  }))
+  const effective = resolvePluginConfig(schema, {}) as Record<string, unknown>
+  const validator = compileValidator(schema)
+  assert.ok(validator.check(effective))
+  for (const invalid of [{ days: ['2023-02-29'] }, { time: '25:00:00Z' }, { endpoint: '/relative' }, { month: '2024-13' }, { metadata: { foo: {} } }]) {
+    assert.equal(validator.check({ ...effective, ...invalid }), false)
+  }
 
-  for (const valid of [
-    { type: 'string', enum: ['fast', 'balanced'], default: 'fast' },
-    { type: 'number', enum: [1, 2, 4], integer: true, minimum: 1, maximum: 4, default: 2 },
-    { type: 'string[]', default: ['a', 'b'] },
-    { type: 'string[]', enum: ['cron', 'webhook', 'manual'], default: ['cron'] },
-    { type: 'string', format: 'directory', description: '/srv/work' },
-    { type: 'string', format: 'file', description: '/srv/work/config.json' },
+  const typebox = normalizePluginConfigSchema('test:typebox', Type.Object({
+    labels: Type.Optional(Type.Record(Type.String(), Type.String())),
+  }, { additionalProperties: false }))
+  assert.deepEqual(typebox, {
+    type: 'object', additionalProperties: false,
+    properties: { labels: { type: 'object', additionalProperties: { type: 'string' } } },
+  })
+
+  const secret = s.string({ 'x-helmx': { secret: true } })
+  for (const invalid of [
+    { legacy: { type: 'string' } }, s.anyObject(),
+    s.object({ group: s.object({ secret }) }), s.object({ secret: { ...secret, default: 'hidden' } }),
+    s.object({ secret }, { default: { secret: 'hidden' } }),
+    s.object({ extra: s.record(s.array(s.string())) }), s.object({ anyOf: s.union([s.number(), s.string()]) }),
+    s.object({ wrong: s.array(s.enum(['a', 'b']), { default: ['c'] }) }),
+    s.object({ wrong: s.enum(['a', 'a']) }), s.object({ wrong: s.integer({ minimum: 2, maximum: 1 }) }),
+    s.object({ wrong: s.string({ 'x-helmx': { collapsed: 'yes' as unknown as boolean } }) }),
+    s.object({ wrong: s.string({ 'x-helmx': { placeholder: { en: '' } } }) }),
+    s.object({ ['__proto__']: s.string() }),
+    s.object({ group: s.object({}, { default: { undeclared: true } }) }),
   ]) {
-    assert.equal(validatePluginConfigFieldSchema(valid, declOpts), undefined)
-  }
-
-  const badSchemas: Array<[string, unknown]> = [
-    ['empty enum', { type: 'string', enum: [] }],
-    ['duplicate string enum', { type: 'string', enum: ['a', 'a'] }],
-    ['wrong element type in string enum', { type: 'string', enum: ['a', 1] }],
-    ['wrong element type in number enum', { type: 'number', enum: [1, '2'] }],
-    ['non-finite number enum', { type: 'number', enum: [1, Number.POSITIVE_INFINITY] }],
-    ['number enum violating integer', { type: 'number', integer: true, enum: [1, 1.5] }],
-    ['number enum violating minimum', { type: 'number', minimum: 2, enum: [1, 2] }],
-    ['boolean with enum', { type: 'boolean', enum: ['true'] }],
-    ['secret with enum', { type: 'string', secret: true, enum: ['a'] }],
-    ['secret with format', { type: 'string', secret: true, format: 'model' }],
-    ['secret with directory format', { type: 'string', secret: true, format: 'directory' }],
-    ['secret with file format', { type: 'string', secret: true, format: 'file' }],
-    ['secret with string[]', { type: 'string[]', secret: true }],
-    ['unknown schema key at declaration', { type: 'string', extraField: true }],
-    ['manifest key property rejected at declaration', { key: 'apiKey', type: 'string' }],
-    ['format with enum', { type: 'string', format: 'model', enum: ['m1'] }],
-    ['directory format with enum', { type: 'string', format: 'directory', enum: ['/tmp'] }],
-    ['file format on string[]', { type: 'string[]', format: 'file' }],
-    ['format on string[]', { type: 'string[]', format: 'node' }],
-    ['minimum > maximum', { type: 'number', minimum: 10, maximum: 5 }],
-    ['string default not in enum', { type: 'string', enum: ['a', 'b'], default: 'c' }],
-    ['string[] default not array', { type: 'string[]', default: 'a' }],
-    ['string[] default with non-string item', { type: 'string[]', default: ['a', 2] }],
-    ['string[] default item outside enum', { type: 'string[]', enum: ['a', 'b'], default: ['a', 'c'] }],
-  ]
-  for (const [label, schema] of badSchemas) {
-    assert.ok(validatePluginConfigFieldSchema(schema, declOpts) !== undefined, `expected rejection for ${label}`)
-  }
-
-  for (const validManifest of [
-    { key: 'model', type: 'string', secret: false, required: true, format: 'model' },
-    { key: 'workDir', type: 'string', secret: false, required: false, format: 'directory' },
-    { key: 'configFile', type: 'string', secret: false, required: false, format: 'file' },
-  ]) {
-    assert.equal(validatePluginConfigFieldSchema(validManifest, manifestOpts), undefined)
-  }
-  assert.ok(validatePluginConfigFieldSchema({ key: 'model', type: 'string', secret: false, required: true, bogus: 1 }, manifestOpts) !== undefined)
-
-  const enumTags = { type: 'string[]' as const, enum: ['alpha', 'beta'] }
-  const sparse: unknown[] = []
-  sparse[1] = 'alpha'
-  assert.equal(validatePluginConfigFieldValue(enumTags, []), undefined)
-  assert.equal(validatePluginConfigFieldValue(enumTags, ['alpha', 'beta']), undefined)
-  for (const bad of [['alpha', 'gamma'], 'alpha', sparse]) {
-    assert.ok(validatePluginConfigFieldValue(enumTags, bad) !== undefined)
+    assert.throws(() => normalizePluginConfigSchema('test:config', invalid), { code: 'invalid_config_schema' })
   }
 })
 

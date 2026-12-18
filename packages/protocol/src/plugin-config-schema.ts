@@ -1,157 +1,198 @@
-/** Server-side boundary validator for `PluginConfigFieldSchema` declarations and runtime values. */
+/** The supported JSON Schema subset for plugin configuration. */
+import { HelmxError } from './error.js'
+import { FORBIDDEN_JSON_KEY_SET } from './json-safe.js'
 import { parseNonEmptyLocalizedText } from './locale.js'
-import {
-  PLUGIN_CONFIG_FIELD_FORMATS,
-  PLUGIN_CONFIG_FIELD_TYPES,
-  type PluginConfigFieldSchema,
-  type PluginConfigFieldType,
-} from './plugin-dto.js'
+import type { JsonSchema, PluginConfigMetadata } from './plugin-contract-types.js'
+import { compileValidator } from './schema.js'
 import { isPlainObject } from './utils.js'
 
-const CONFIG_FIELD_TYPE_SET: ReadonlySet<string> = new Set(PLUGIN_CONFIG_FIELD_TYPES)
-const CONFIG_FIELD_FORMAT_SET: ReadonlySet<string> = new Set(PLUGIN_CONFIG_FIELD_FORMATS)
-const BASE_KEYS = ['type', 'secret', 'required', 'label', 'description', 'format', 'minimum', 'maximum', 'integer', 'enum', 'default'] as const
-const DECLARATION_KEYS: ReadonlySet<string> = new Set(BASE_KEYS)
-const MANIFEST_KEYS: ReadonlySet<string> = new Set([...BASE_KEYS, 'key'])
-
-const isConfigFieldType = (value: unknown): value is PluginConfigFieldType =>
-  typeof value === 'string' && CONFIG_FIELD_TYPE_SET.has(value)
-
-export interface ValidatePluginConfigFieldSchemaOptions {
-  allowSecretDefault: boolean
-  requireBooleanFlags: boolean
+const MAX_SCHEMA_DEPTH = 8
+const MAX_DATA_DEPTH = 24
+const MAX_ENTRIES = 8_192
+const MAX_STRING_UNITS = 256 * 1024
+const SCALAR_TYPES = new Set(['string', 'number', 'integer', 'boolean'])
+const STRING_FORMATS = new Set(['date', 'date-time', 'time', 'uri', 'model', 'node', 'profile', 'directory', 'file'])
+const COMMON_KEYS = ['type', 'title', 'description', 'default', 'x-helmx']
+const TYPE_KEYS: Record<string, readonly string[]> = {
+  string: ['minLength', 'maxLength', 'pattern', 'format', 'enum', 'const'],
+  number: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'enum', 'const'],
+  boolean: ['enum', 'const'],
+  array: ['items', 'minItems', 'maxItems', 'uniqueItems'],
+  object: ['properties', 'additionalProperties', 'patternProperties', 'required', 'minProperties', 'maxProperties'],
 }
 
-/** Validate a runtime value (or schema `default`) against a `PluginConfigFieldSchema`; returns error reason or `undefined`. */
-export function validatePluginConfigFieldValue(
-  field: Pick<PluginConfigFieldSchema, 'type' | 'secret' | 'enum' | 'minimum' | 'maximum' | 'integer'>,
-  value: unknown,
-): string | undefined {
-  if (field.secret === true) return typeof value === 'string' ? undefined : 'is secret and must be a string'
-  switch (field.type) {
-    case 'string':
-      if (typeof value !== 'string') return 'must be of type string'
-      return field.enum !== undefined && !field.enum.includes(value) ? `must be one of [${field.enum.join(', ')}]` : undefined
-    case 'number':
-      if (typeof value !== 'number') return 'must be of type number'
-      if (!Number.isFinite(value)) return 'must be a finite number'
-      if (field.integer === true && !Number.isInteger(value)) return 'must be an integer'
-      if (field.minimum !== undefined && value < field.minimum) return `must be >= ${field.minimum}`
-      if (field.maximum !== undefined && value > field.maximum) return `must be <= ${field.maximum}`
-      return field.enum !== undefined && !field.enum.includes(value) ? `must be one of [${field.enum.join(', ')}]` : undefined
-    case 'boolean':
-      return typeof value === 'boolean' ? undefined : 'must be of type boolean'
-    case 'string[]':
-      if (!Array.isArray(value)) return 'must be of type string[]'
-      for (let i = 0; i < value.length; i += 1) {
-        if (!Object.hasOwn(value, i) || typeof value[i] !== 'string') return 'must be an array of strings'
-        if (field.enum !== undefined && !field.enum.includes(value[i] as string)) {
-          return `contains value ${JSON.stringify(value[i])} not in allowed enum [${field.enum.join(', ')}]`
+function isSafePluginConfigKey(key: string): boolean {
+  return key.length > 0 && key.length <= 256 && !FORBIDDEN_JSON_KEY_SET.has(key) && !/[\x00-\x1f\x7f]/.test(key)
+}
+
+export function pluginConfigProperties(schema: JsonSchema): Record<string, JsonSchema> | undefined {
+  return schema['type'] === 'object' && schema['additionalProperties'] === false && schema['patternProperties'] === undefined
+    ? (schema['properties'] as Record<string, JsonSchema> | undefined) ?? {}
+    : undefined
+}
+
+export function pluginConfigMetadata(schema: JsonSchema): PluginConfigMetadata | undefined {
+  return schema['x-helmx'] as PluginConfigMetadata | undefined
+}
+
+/** Bounds untrusted data before schema validation or recursive merging. */
+export function assertPluginConfigData(value: unknown, fail: (reason: string) => never): void {
+  let entries = 0
+  let stringUnits = 0
+  function countText(text: string): void {
+    stringUnits += text.length
+    if (stringUnits > MAX_STRING_UNITS) fail('config exceeds the text size limit')
+  }
+  function visit(node: unknown, depth: number): void {
+    if (++entries > MAX_ENTRIES || depth > MAX_DATA_DEPTH) fail('config exceeds the size or depth limit')
+    if (typeof node === 'string') return countText(node)
+    if (node === null || typeof node === 'boolean' || (typeof node === 'number' && Number.isFinite(node))) return
+    if (Array.isArray(node)) {
+      if (node.length > MAX_ENTRIES) fail('config array exceeds the size limit')
+      for (let index = 0; index < node.length; index++) {
+        if (!Object.hasOwn(node, index)) fail('config must be dense JSON data')
+        visit(node[index], depth + 1)
+      }
+      return
+    }
+    if (!isPlainObject(node)) return fail('config must be JSON data')
+    for (const key in node) {
+      if (!Object.hasOwn(node, key)) continue
+      if (!isSafePluginConfigKey(key)) fail('config contains an invalid key')
+      countText(key)
+      visit(node[key], depth + 1)
+    }
+  }
+  visit(value, 0)
+}
+
+/** Apply defaults only within fixed objects that exist in the stored config or have an explicit default. */
+export function resolvePluginConfig(schema: JsonSchema, stored: unknown, inheritedDefault?: unknown): unknown {
+  const fallback = inheritedDefault === undefined ? schema['default'] : inheritedDefault
+  const properties = pluginConfigProperties(schema)
+  if (properties && (isPlainObject(stored) || (stored === undefined && isPlainObject(fallback)))) {
+    const result: Record<string, unknown> = {}
+    for (const [key, field] of Object.entries(properties)) {
+      const value = resolvePluginConfig(field, ownValue(stored, key), ownValue(fallback, key))
+      if (value !== undefined) result[key] = value
+    }
+    return result
+  }
+  const value = stored === undefined ? fallback : stored
+  return typeof value === 'object' ? structuredClone(value) : value
+}
+
+export function ownValue(object: unknown, key: string): unknown {
+  return isPlainObject(object) && Object.hasOwn(object, key) ? object[key] : undefined
+}
+
+function assertDefaultProperties(schema: JsonSchema, value: unknown, fail: (reason: string) => never): void {
+  const properties = pluginConfigProperties(schema)
+  if (!properties || !isPlainObject(value)) return
+  for (const [key, child] of Object.entries(value)) {
+    if (!Object.hasOwn(properties, key)) fail('default contains an undeclared field')
+    const field = properties[key]!
+    if (pluginConfigMetadata(field)?.secret === true) fail('default must not contain a secret')
+    assertDefaultProperties(field, child, fail)
+  }
+}
+
+export function normalizePluginConfigSchema(pluginId: string, input: unknown): JsonSchema {
+  const fail = (reason: string): never => {
+    throw new HelmxError('invalid_config_schema', `Plugin '${pluginId}' config schema ${reason}`, 400, { pluginId })
+  }
+  assertPluginConfigData(input, fail)
+  if (!isPlainObject(input) || !pluginConfigProperties(input)) fail('must be a closed root object')
+
+  function normalize(node: unknown, depth: number, path: string, collectionItem = false): JsonSchema {
+    const invalid = (reason: string): never => fail(`${path} ${reason}`)
+    if (!isPlainObject(node)) return invalid('must be a schema object')
+    const type = node['type']
+    if (typeof type !== 'string' || !Object.hasOwn(TYPE_KEYS, type === 'integer' ? 'number' : type)) return invalid('has an unsupported type')
+    if (depth > MAX_SCHEMA_DEPTH) invalid('exceeds the schema depth limit')
+    const allowed = new Set([...COMMON_KEYS, ...TYPE_KEYS[type === 'integer' ? 'number' : type]!, ...(type === 'integer' ? ['format'] : [])])
+    if (Object.keys(node).some((key) => !allowed.has(key))) invalid('contains an unsupported keyword')
+    for (const key of ['title', 'description']) {
+      if (node[key] !== undefined && typeof node[key] !== 'string') invalid(`${key} must be a string`)
+    }
+    const meta = node['x-helmx']
+    if (meta !== undefined) {
+      if (!isPlainObject(meta)) return invalid('x-helmx must be an object')
+      for (const key of ['title', 'description', 'placeholder']) {
+        if (meta[key] !== undefined && parseNonEmptyLocalizedText(meta[key]) === undefined) invalid(`x-helmx.${key} must be localized text`)
+      }
+      for (const key of ['widget', 'unit', 'nodeRef']) {
+        const hint = meta[key]
+        if (hint !== undefined && (typeof hint !== 'string' || !hint.trim())) invalid(`x-helmx.${key} must be a non-empty string`)
+      }
+      if (meta['collapsed'] !== undefined && typeof meta['collapsed'] !== 'boolean') invalid('x-helmx.collapsed must be boolean')
+      if (meta['secret'] !== undefined && (meta['secret'] !== true || depth !== 1 || type !== 'string' || collectionItem ||
+          ['default', 'format', 'enum', 'const'].some((key) => Object.hasOwn(node, key)))) {
+        invalid('x-helmx.secret must be true on a top-level string without default, format, enum or const')
+      }
+    }
+
+    for (const [min, max] of [['minLength', 'maxLength'], ['minItems', 'maxItems'], ['minProperties', 'maxProperties'], ['minimum', 'maximum']] as const) {
+      const lower = node[min]
+      const upper = node[max]
+      if (min !== 'minimum' && [lower, upper].some((bound) => bound !== undefined && !Number.isSafeInteger(bound))) {
+        invalid(`${min} and ${max} must be integers`)
+      }
+      if (typeof lower === 'number' && typeof upper === 'number' && lower > upper) invalid(`${min} must be at most ${max}`)
+    }
+    if (typeof node['pattern'] === 'string' && node['pattern'].length > 512) invalid('pattern exceeds the size limit')
+    if (node['format'] !== undefined) {
+      const format = node['format']
+      if (type === 'integer' ? format !== 'conversation' : typeof format !== 'string' || !STRING_FORMATS.has(format)) invalid('has an unsupported format')
+    }
+    const out = { ...node }
+    if (type === 'object') {
+      const properties = Object.hasOwn(node, 'properties') ? node['properties'] : {}
+      if (!isPlainObject(properties)) return invalid('properties must be an object')
+      const additional = node['additionalProperties']
+      const patterns = node['patternProperties']
+      if (additional === false && patterns === undefined) {
+        const required = Object.hasOwn(node, 'required') ? node['required'] : []
+        if (!Array.isArray(required) || new Set(required).size !== required.length ||
+            !required.every((key) => typeof key === 'string' && Object.hasOwn(properties, key))) {
+          invalid('required must list distinct declared properties')
         }
-      }
-      return undefined
-    default:
-      return `has unsupported type ${String(field.type)}`
-  }
-}
-
-/** Validate a `PluginConfigFieldSchema` (or manifest field) shape and cross-field invariants; returns reason or `undefined`. */
-export function validatePluginConfigFieldSchema(
-  raw: unknown,
-  options: ValidatePluginConfigFieldSchemaOptions,
-): string | undefined {
-  if (!isPlainObject(raw)) return 'must be a plain object'
-  const allowed = options.requireBooleanFlags ? MANIFEST_KEYS : DECLARATION_KEYS
-  for (const key of Object.keys(raw)) {
-    if (!allowed.has(key)) return `contains unknown schema property '${key}'`
-  }
-  const type = raw['type']
-  if (!isConfigFieldType(type)) return `type must be one of ${PLUGIN_CONFIG_FIELD_TYPES.join(' | ')}`
-
-  for (const flag of ['secret', 'required'] as const) {
-    const val = raw[flag]
-    if (options.requireBooleanFlags ? typeof val !== 'boolean' : val !== undefined && typeof val !== 'boolean') {
-      return `${flag} must be boolean`
-    }
-  }
-  for (const copyField of ['label', 'description'] as const) {
-    if (raw[copyField] !== undefined && parseNonEmptyLocalizedText(raw[copyField]) === undefined) {
-      return `${copyField} must be display copy (non-empty string or { en, 'zh-CN' } map with non-blank values)`
-    }
-  }
-
-  const secret = raw['secret'] === true
-  if (secret && type !== 'string') return 'secret field must have type string'
-  if (secret && !options.allowSecretDefault && Object.hasOwn(raw, 'default')) return 'secret field must not expose default'
-
-  if (raw['format'] !== undefined) {
-    if (secret) return 'secret field must not declare format'
-    if (type !== 'string' || typeof raw['format'] !== 'string' || !CONFIG_FIELD_FORMAT_SET.has(raw['format'])) {
-      return `format ${JSON.stringify(raw['format'])} is invalid (string fields only; allowed: ${PLUGIN_CONFIG_FIELD_FORMATS.join(', ')})`
-    }
-  }
-
-  let minimum: number | undefined
-  let maximum: number | undefined
-  for (const bound of ['minimum', 'maximum'] as const) {
-    const val = raw[bound]
-    if (val === undefined) continue
-    if (type !== 'number' || typeof val !== 'number' || !Number.isFinite(val)) {
-      return `${bound} must be a finite number on number fields`
-    }
-    if (bound === 'minimum') minimum = val
-    else maximum = val
-  }
-  if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
-    return `minimum (${minimum}) must be <= maximum (${maximum})`
-  }
-
-  let integer: boolean | undefined
-  if (raw['integer'] !== undefined) {
-    if (type !== 'number' || typeof raw['integer'] !== 'boolean') return 'integer must be a boolean on number fields'
-    integer = raw['integer']
-  }
-
-  let validatedEnum: Array<string | number> | undefined
-  if (raw['enum'] !== undefined) {
-    if (secret) return 'secret field must not declare enum'
-    if (type === 'boolean') return 'enum is not allowed on boolean fields'
-    if (raw['format'] !== undefined) return 'enum cannot be combined with format'
-    const enumValues = raw['enum']
-    if (!Array.isArray(enumValues) || enumValues.length === 0) return 'enum must be a non-empty array'
-    const seen = new Set<string | number>()
-    const items: Array<string | number> = []
-    for (let i = 0; i < enumValues.length; i += 1) {
-      if (!Object.hasOwn(enumValues, i)) return `enum[${i}] is sparse`
-      const entry = enumValues[i]
-      if (type === 'string' || type === 'string[]') {
-        if (typeof entry !== 'string') return `enum[${i}] must be a string for ${type} fields`
+        out['properties'] = Object.fromEntries(Object.entries(properties).map(([key, field]) => {
+          if (Object.hasOwn(Object.prototype, key)) invalid('contains a reserved property name')
+          return [key, normalize(field, depth + 1, `${path}/${key}`, collectionItem)]
+        }))
       } else {
-        if (typeof entry !== 'number' || !Number.isFinite(entry)) return `enum[${i}] must be a finite number for number fields`
-        if (integer === true && !Number.isInteger(entry)) return `enum[${i}] must be an integer`
-        if (minimum !== undefined && entry < minimum) return `enum[${i}] must be >= minimum (${minimum})`
-        if (maximum !== undefined && entry > maximum) return `enum[${i}] must be <= maximum (${maximum})`
+        // TypeBox emits this pattern for an unrestricted string-keyed Record.
+        const recordItem = isPlainObject(patterns) && Object.keys(patterns).length === 1 && (additional === undefined || additional === false)
+          ? patterns['^.*$'] : undefined
+        const item = recordItem ?? additional
+        if (Object.keys(properties).length > 0 || (patterns !== undefined && recordItem === undefined) || node['required'] !== undefined ||
+            !isPlainObject(item) || !SCALAR_TYPES.has(String(item['type']))) invalid('must be closed or a dictionary of scalar values')
+        out['additionalProperties'] = normalize(item, depth + 1, `${path}/*`, true)
+        delete out['patternProperties']
       }
-      if (seen.has(entry)) return `enum contains duplicate value ${JSON.stringify(entry)}`
-      seen.add(entry)
-      items.push(entry)
+    } else if (type === 'array') {
+      out['items'] = normalize(node['items'], depth + 1, `${path}/*`, true)
     }
-    validatedEnum = items
+
+    // Reuse the shared JSON Schema validator, without including values in diagnostics.
+    try {
+      const validator = compileValidator(out)
+      const enumValues = node['enum']
+      if (enumValues !== undefined && (!Array.isArray(enumValues) || new Set(enumValues).size !== enumValues.length ||
+          !enumValues.every((entry) => validator.check(entry)))) return invalid('has invalid enum values')
+      if (node['const'] !== undefined && !validator.check(node['const'])) return invalid('has an invalid const')
+      if (Object.hasOwn(node, 'default')) {
+        assertDefaultProperties(out, node['default'], invalid)
+        const effective = resolvePluginConfig(out, node['default'])
+        if (!validator.check(effective)) return invalid('has an invalid default')
+      }
+    } catch (error) {
+      if (error instanceof HelmxError && error.code === 'invalid_config_schema') throw error
+      return invalid('contains an invalid constraint')
+    }
+    return out
   }
 
-  if (raw['default'] !== undefined) {
-    const defaultReason = validatePluginConfigFieldValue(
-      {
-        type,
-        ...(secret ? { secret: true } : {}),
-        ...(validatedEnum !== undefined ? { enum: validatedEnum } : {}),
-        ...(minimum !== undefined ? { minimum } : {}),
-        ...(maximum !== undefined ? { maximum } : {}),
-        ...(integer !== undefined ? { integer } : {}),
-      },
-      raw['default'],
-    )
-    if (defaultReason !== undefined) return `default ${defaultReason}`
-  }
-  return undefined
+  return structuredClone(normalize(input, 0, '#'))
 }

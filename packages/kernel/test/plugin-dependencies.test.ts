@@ -169,7 +169,7 @@ test('failed-while-enabled dependent clears clientHashes, ui, capabilities, mani
     dependencies: ['base'],
     clientRoot,
     definePlugin: (ctx) => {
-      ctx.configSchema({ refreshMs: { type: 'number', default: 1_000 } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { refreshMs: { type: 'number', default: 1_000 } } })
       ctx.doc('state', { ok: true }, { public: true })
       ctx.ui.screen({ id: 'main', label: 'Dep Main', client: { module: 'index.tsx', export: 'DepScreen' } })
       ctx.action({ id: 'ping', description: 'ping dep', inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }, handler: () => ({ ok: true }) })
@@ -274,7 +274,7 @@ test('reconcile phase: hard + soft topological order, idempotency, zero hard cou
   await host.register(svcDef('peer:consumer', 'consumer', order, { withPrepare: true, withReconcile: true, reconcileAfter: ['peer:provider', 'peer:absent', 'peer:disabled'] }))
   await host.register(
     def('peer:disabled', undefined, (ctx) => {
-      ctx.configSchema({ mode: { type: 'string', enum: ['a', 'b'], default: 'a' } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { mode: { type: 'string', default: 'a', enum: ['a', 'b'] } } })
       ctx.service({ id: 'disabled-svc', start() { order.push('start:disabled') }, reconcile() { order.push('reconcile:disabled') }, stop() {} })
     }),
     { enabled: false },
@@ -292,9 +292,9 @@ test('reconcile phase: hard + soft topological order, idempotency, zero hard cou
     'reconcile:provider', 'reconcile:consumer', 'reconcile:dependent',
   ])
 
-  assert.deepEqual(host.getConfigSchema('peer:disabled'), { mode: { type: 'string', enum: ['a', 'b'], default: 'a' } })
+  assert.deepEqual(host.getConfigSchema('peer:disabled'), { type: 'object', additionalProperties: false, properties: { mode: { type: 'string', enum: ['a', 'b'], default: 'a' } } })
   assert.deepEqual(host.getManifest('peer:disabled').configFields, [
-    { key: 'mode', type: 'string', secret: false, required: false, enum: ['a', 'b'], default: 'a' },
+    { key: 'mode', path: ['mode'], type: 'string', secret: false, required: false, enum: ['a', 'b'], default: 'a' },
   ])
 
   // Soft reconcileAfter creates no hard coupling

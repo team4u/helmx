@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { TOOL_PRESENTATION_META_MAX_BYTES, type PluginConfigFieldSchema } from '@helmx/protocol'
+import { TOOL_PRESENTATION_META_MAX_BYTES } from '@helmx/protocol'
 import { actionToolAlias } from '../src/plugins/index.js'
 import { assertRejectsCode, useTempDir, waitFor } from './helpers.js'
 import { collectSettled } from './helpers/conv-fixture.js'
@@ -420,16 +420,16 @@ describe('real PluginHost integration', () => {
 
   it('plugin config persists split secrets, validates enum/string[], isolates mirror, resets via null, and survives restart', async (t) => {
     const dir = useTempDir(t, 'helmx-ph-cfg-')
-    const secretSchema: Record<string, PluginConfigFieldSchema> = {
-      apiKey: { type: 'string', secret: true, required: true, label: 'API Key' },
-      retries: { type: 'number', default: 3, label: 'Retry Count' },
-    }
-    const enumSchema: Record<string, PluginConfigFieldSchema> = {
-      mode: { type: 'string', enum: ['fast', 'balanced', 'accurate'], default: 'balanced' },
-      level: { type: 'number', enum: [1, 2, 3], integer: true, default: 2 },
-      tags: { type: 'string[]', default: ['default-tag'] },
-      channels: { type: 'string[]', enum: ['cron', 'webhook', 'manual'], required: true },
-    }
+    const secretSchema = { type: 'object', additionalProperties: false, required: ['apiKey'], properties: {
+      apiKey: { type: 'string', 'x-helmx': { secret: true, title: 'API Key' } },
+      retries: { type: 'number', default: 3, 'x-helmx': { title: 'Retry Count' } },
+    } }
+    const enumSchema = { type: 'object', additionalProperties: false, required: ['channels'], properties: {
+      mode: { type: 'string', default: 'balanced', enum: ['fast', 'balanced', 'accurate'] },
+      level: { type: 'integer', default: 2, enum: [1, 2, 3] },
+      tags: { type: 'array', items: { type: 'string' }, default: ['default-tag'] },
+      channels: { type: 'array', items: { type: 'string', enum: ['cron', 'webhook', 'manual'] }, minItems: 1 },
+    } }
     const registerBoth = async (k: Awaited<ReturnType<typeof openRuntime>>) => {
       await k.plugins.register({ id: 'test:cfg', definePlugin(ctx) { ctx.configSchema(secretSchema) } })
       await k.plugins.register({ id: 'test:enum-arr', definePlugin(ctx) { ctx.configSchema(enumSchema) } })

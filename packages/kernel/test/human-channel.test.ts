@@ -287,7 +287,7 @@ test('ctx.host parity, core:* action parity, HTTP process token parity, self-app
   const { runtime: kernel, faux } = await openHcRuntime(t, 'helmx-hc-security-')
   let extHost!: HelmxHostApi
   let builtinHost!: HelmxHostApi
-  await kernel.plugins.register(makeTestPlugin('ext:untrusted-shape', (ctx) => { ctx.configSchema({ label: { type: 'string', default: 'v1' } }); extHost = ctx.host }))
+  await kernel.plugins.register(makeTestPlugin('ext:untrusted-shape', (ctx) => { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { label: { type: 'string', default: 'v1' } } }); extHost = ctx.host }))
   await kernel.plugins.register(makeTestPlugin('builtin:trusted-shape', (ctx) => { builtinHost = ctx.host }))
 
   const humanConv = await kernel.conversations.createConversation({ title: 'Human Owned' })

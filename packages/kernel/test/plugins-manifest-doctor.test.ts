@@ -126,10 +126,10 @@ test('PluginHost.getManifest / listManifests: sorted read-only projection withou
     dependencies: ['a:dep'],
     clientRoot,
     definePlugin: (ctx) => {
-      ctx.configSchema({
-        endpoint: { type: 'string', default: 'https://default.example', label: 'Endpoint' },
-        apiKey: { type: 'string', secret: true, required: true, default: 'hardcoded-secret-default' },
-      })
+      ctx.configSchema({ type: 'object', additionalProperties: false, required: ['apiKey'], properties: {
+        endpoint: { type: 'string', default: 'https://default.example', 'x-helmx': { title: 'Endpoint' } },
+        apiKey: { type: 'string', 'x-helmx': { secret: true } },
+      } })
       ctx.hook.onTurnSettled(() => {})
       ctx.hook.onInput(() => {})
       ctx.hook.onBeforeTurn(() => {})
@@ -197,15 +197,15 @@ test('PluginHost.getManifest / listManifests: sorted read-only projection withou
     { name: 'live_stream', kind: 'sessionDoc', public: true, durable: false },
   ])
   assert.deepEqual(full.configFields, [
-    { key: 'apiKey', type: 'string', secret: true, required: true },
-    { key: 'endpoint', type: 'string', secret: false, required: false, label: 'Endpoint', default: 'https://default.example' },
+    { key: 'apiKey', path: ['apiKey'], type: 'string', secret: true, required: true },
+    { key: 'endpoint', path: ['endpoint'], type: 'string', secret: false, required: false, label: 'Endpoint', default: 'https://default.example' },
   ])
   assert.deepEqual([full.providers, full.services, full.clientModules.map((c) => c.module)], [[{ id: 'prov-b', name: 'Provider B' }], ['svc-a', 'svc-z'], ['index.tsx', 'panels/Side.tsx']])
   assert.ok(full.clientModules.every((c) => typeof c.contentHash === 'string' && c.contentHash.length > 0))
 
   const serialized = JSON.stringify(full)
   for (const forbidden of [
-    'LIVE_SECRET_XYZ', 'https://runtime.internal', 'hardcoded-secret-default',
+    'LIVE_SECRET_XYZ', 'https://runtime.internal',
     'private_state', 'private_sess', 'never-projected', 'TOP_SECRET_MARKER', 'PLUGIN_SECRET_MARKER',
   ]) assert.ok(!serialized.includes(forbidden), `manifest must not leak ${forbidden}`)
   assert.equal(providerCallbackCalls, 0)
@@ -243,7 +243,7 @@ test('doctorPluginDir: manifest dry-run, intra-plugin tool collision, Proxy guar
     `export default {
       id: 'ext-doc-manifest', name: 'Healthy Ext',
       definePlugin(ctx: any) {
-        ctx.configSchema({ token: { type: 'string', secret: true, default: 'leak-nope' } });
+        ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } });
         ctx.action({ id: 'ping', description: 'Ping', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, exposeAsTool: true, handler: () => ({ ok: true }) });
         ctx.ui.screen({ id: 'main', label: 'Main', client: { module: 'index.tsx', export: 'MainScreen' } });
         ctx.route({ method: 'GET', path: '/status', handler: () => new Response('ok') });
@@ -269,7 +269,7 @@ test('doctorPluginDir: manifest dry-run, intra-plugin tool collision, Proxy guar
     ['action'],
     ['main'],
     [{ name: 'pub', kind: 'doc', public: true, durable: true }],
-    [{ key: 'token', type: 'string', secret: true, required: false }],
+    [{ key: 'token', path: ['token'], type: 'string', secret: true, required: false }],
     [{ module: 'index.tsx' }],
   ])
   assert.equal('default' in okReport.manifest!.configFields[0]!, false)

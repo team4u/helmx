@@ -164,35 +164,43 @@ export function createWorkflowPlugin(): PluginDefinition {
 
       const defaultConcurrency = Math.max(2, Math.min(32, availableParallelism() * 2))
       ctx.configSchema({
-        maxConcurrentAgents: {
-          type: 'number',
-          label: { en: 'Max concurrent subagents per workflow', 'zh-CN': '工作流最大并发子代理数' },
-          minimum: 1,
-          maximum: 128,
-          integer: true,
-          description: { en: 'Per-run concurrent agent cap; defaults to CPU parallelism clamped to 2..32.', 'zh-CN': '单个工作流 Run 的并发 agent 上限，默认按 CPU 并行度计算并限制在 2..32。' },
-          default: defaultConcurrency,
-        },
-        maxSubagentDepth: {
-          type: 'number',
-          label: { en: 'Max subagent depth', 'zh-CN': '子代理最大层级' },
-          minimum: 1,
-          maximum: HARD_MAX_SUBAGENT_DEPTH,
-          integer: true,
-          description: {
-            en: `Integer 1..${HARD_MAX_SUBAGENT_DEPTH}, default ${DEFAULT_MAX_SUBAGENT_DEPTH}. The main conversation is depth 0; changes affect newly spawned task trees while existing ones keep their ceiling.`,
-            'zh-CN': `1..${HARD_MAX_SUBAGENT_DEPTH} 的整数，默认 ${DEFAULT_MAX_SUBAGENT_DEPTH}。主会话为第 0 层；变更影响新派生的任务树，现有任务沿用其上限。`,
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          maxConcurrentAgents: {
+            type: 'integer',
+            default: defaultConcurrency,
+            minimum: 1,
+            maximum: 128,
+            'x-helmx': {
+              title: { en: 'Max concurrent subagents per workflow', 'zh-CN': '工作流最大并发子代理数' },
+              description: { en: 'Per-run concurrent agent cap; defaults to CPU parallelism clamped to 2..32.', 'zh-CN': '单个工作流 Run 的并发 agent 上限，默认按 CPU 并行度计算并限制在 2..32。' },
+            },
           },
-          default: DEFAULT_MAX_SUBAGENT_DEPTH,
-        },
-        autoRecoverOnRestart: {
-          type: 'boolean',
-          label: { en: 'Auto-recover tasks on restart', 'zh-CN': '重启自动恢复任务' },
-          description: {
-            en: 'Automatically suspend and recover in-flight workflows and background subagents in place across Hub restarts; set to false to abort interrupted tasks on shutdown (can also be temporarily disabled via HELMX_AUTO_RECOVER=0).',
-            'zh-CN': 'Hub 重启后自动原位恢复或挂起在途工作流与后台子代理；设为 false 时回退重启中止收敛模式（也可设环境变量 HELMX_AUTO_RECOVER=0 临时关闭）。',
+          maxSubagentDepth: {
+            type: 'integer',
+            default: DEFAULT_MAX_SUBAGENT_DEPTH,
+            minimum: 1,
+            maximum: HARD_MAX_SUBAGENT_DEPTH,
+            'x-helmx': {
+              title: { en: 'Max subagent depth', 'zh-CN': '子代理最大层级' },
+              description: {
+                en: `Integer 1..${HARD_MAX_SUBAGENT_DEPTH}, default ${DEFAULT_MAX_SUBAGENT_DEPTH}. The main conversation is depth 0; changes affect newly spawned task trees while existing ones keep their ceiling.`,
+                'zh-CN': `1..${HARD_MAX_SUBAGENT_DEPTH} 的整数，默认 ${DEFAULT_MAX_SUBAGENT_DEPTH}。主会话为第 0 层；变更影响新派生的任务树，现有任务沿用其上限。`,
+              },
+            },
           },
-          default: true,
+          autoRecoverOnRestart: {
+            type: 'boolean',
+            default: true,
+            'x-helmx': {
+              title: { en: 'Auto-recover tasks on restart', 'zh-CN': '重启自动恢复任务' },
+              description: {
+                en: 'Automatically suspend and recover in-flight workflows and background subagents in place across Hub restarts; set to false to abort interrupted tasks on shutdown (can also be temporarily disabled via HELMX_AUTO_RECOVER=0).',
+                'zh-CN': 'Hub 重启后自动原位恢复或挂起在途工作流与后台子代理；设为 false 时回退重启中止收敛模式（也可设环境变量 HELMX_AUTO_RECOVER=0 临时关闭）。',
+              },
+            },
+          },
         },
       })
 

@@ -68,18 +68,19 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
     version: '0.1.0',
     ...clientAssets,
     definePlugin(ctx) {
-      ctx.configSchema({
-        executionModel: {
-          type: 'string',
+      ctx.configSchema(s.object({
+        executionModel: s.optional(s.string({
           format: 'model',
           default: '',
-          label: { en: 'Execution model', 'zh-CN': '执行模型' },
-          description: {
-            en: 'Optional default model or tier (e.g. tier/strong) preselected for execution when approving a plan.',
-            'zh-CN': '审批通过计划后默认预选的交接执行模型或档位（如 tier/strong）；审批时可按需调整，留空则默认沿用会话当前模型。',
+          'x-helmx': {
+            title: { en: 'Execution model', 'zh-CN': '执行模型' },
+            description: {
+              en: 'Optional default model or tier (e.g. tier/strong) preselected for execution when approving a plan.',
+              'zh-CN': '审批通过计划后默认预选的交接执行模型或档位（如 tier/strong）；审批时可按需调整，留空则默认沿用会话当前模型。',
+            },
           },
-        },
-      })
+        })),
+      }))
 
       const recordDoc = ctx.sessionDoc<PlanConversationRecord | null>(PLAN_RECORD_DOC, null, { public: false, durable: true })
       const planDoc = ctx.sessionDoc<PlanSessionView>(PLAN_SESSION_DOC, createEmptyPlanSessionView(), { public: true, durable: false })

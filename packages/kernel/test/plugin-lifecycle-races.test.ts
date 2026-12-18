@@ -37,7 +37,7 @@ class InterposingConfigFile extends JsonConfigFile {
 
 function racePlugin(id: string, marks: string[]): PluginDefinition {
   return makeTestPlugin(id, (ctx) => {
-    ctx.configSchema({ endpoint: { type: 'string', label: 'Endpoint' } })
+    ctx.configSchema({ type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string', 'x-helmx': { title: 'Endpoint' } } } })
     ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
     ctx.hook.onInput(() => { marks.push('hook-ran'); return { action: 'continue' } })
     ctx.action({ id: 'ping', description: 'probe', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
@@ -107,7 +107,7 @@ test('enable persistence window hides capabilities until commit, and rolls back 
   assert.equal(host.get('builtin:herdr')!.enabled, false)
   assert.ok((marks as string[]).includes('svc-stop'))
   assert.ok(events.includes('release:builtin:herdr:7'))
-  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string')
+  assert.equal((host.getConfigSchema('builtin:herdr')['properties'] as Record<string, { type: string }>).endpoint?.type, 'string')
   assert.deepEqual(host.listUi(), [])
   assert.equal(host.activeTaskCount('builtin:herdr'), 0)
   assert.equal(store.enabled.has('builtin:herdr'), false)
@@ -169,7 +169,7 @@ test('HelmxPluginConfigStore in-lock RMW preserves concurrent writes and rejects
   await other3.update({ plugins: { 'p:other': { keep: 1 } }, theme: 'dark' })
   await s3.store.load()
   s3.cfg.interpose = async () => { await other3.update({ theme: 'light' }) }
-  await s3.store.set('p:mine', { retries: 2 }, { retries: { type: 'number' } })
+  await s3.store.set('p:mine', { retries: 2 }, { type: 'object', additionalProperties: false, properties: { retries: { type: 'number' } } })
   assert.equal(s3.readJson()['theme'], 'light')
   assert.deepEqual(s3.readJson()['plugins'], { 'p:other': { keep: 1 }, 'p:mine': { retries: 2 } })
   assert.deepEqual(s3.store.get('p:mine'), { retries: 2 })
@@ -184,7 +184,7 @@ test('HelmxPluginConfigStore in-lock RMW preserves concurrent writes and rejects
     assert.equal(s4.store.getEnabled('p:x'), undefined)
   }
   writeFileSync(s4.configPath, JSON.stringify({ plugins: 'corrupt' }), 'utf8')
-  await rejectsCode(() => s4.store.set('p:x', { retries: 1 }, { retries: { type: 'number' } }), 'config_corrupt')
+  await rejectsCode(() => s4.store.set('p:x', { retries: 1 }, { type: 'object', additionalProperties: false, properties: { retries: { type: 'number' } } }), 'config_corrupt')
   assert.equal(s4.readJson()['plugins'], 'corrupt')
 })
 
@@ -193,12 +193,12 @@ test('concurrent host.setConfig writes serialize without clobbering, materializi
   const { cfg, store, configPath, readJson } = await openInterposingStore(dataDir, 'cred-concurrent')
   const { host } = await openTestPluginHost(t, { dataDir, config: store })
   await host.register(makeTestPlugin('p:concurrent-cfg', (ctx) => {
-    ctx.configSchema({
+    ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
       mode: { type: 'string', default: 'auto' },
       retries: { type: 'number', default: 3 },
       endpoint: { type: 'string' },
-      apiKey: { type: 'string', secret: true },
-    })
+      apiKey: { type: 'string', 'x-helmx': { secret: true } },
+    } })
   }), { enabled: true })
 
   const entered = deferred<void>()

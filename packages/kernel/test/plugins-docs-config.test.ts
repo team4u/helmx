@@ -27,10 +27,10 @@ test('doc namespace isolation, clone safety, and setConfig 501 / persistence', a
 
   const store = new MemoryConfigStore()
   const { host: cfgHost } = await openTestPluginHost(t, { config: store })
-  await cfgHost.register({ id: 'p:cfg2', definePlugin: (ctx) => { ctx.configSchema({ token: { type: 'string', secret: true } }) } })
+  await cfgHost.register({ id: 'p:cfg2', definePlugin: (ctx) => { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } }) } })
   await cfgHost.setConfig('p:cfg2', { token: 'abc' })
   assert.deepEqual(store.get('p:cfg2'), { token: 'abc' })
-  assert.equal(cfgHost.getConfigSchema('p:cfg2').token?.type, 'string')
+  assert.equal((cfgHost.getConfigSchema('p:cfg2')['properties'] as Record<string, { type: string }>).token?.type, 'string')
 })
 
 test('JSON-safe boundaries reject non-JSON values across ui specs, docs, and action outputs', async (t) => {
@@ -186,14 +186,16 @@ test('PluginSummary.publicConfig redaction, ctx.doc.set single-pass setJson, and
     redactText: (text) => text.replaceAll('sk-live-secret', '[REDACTED]'),
   })
   await host.register({ id: 'p:cfg-no-schema', definePlugin: () => {} })
-  await host.register({ id: 'p:cfg-secret-only', definePlugin: (ctx) => { ctx.configSchema({ token: { type: 'string', secret: true, default: 's1' } }) } })
+  await host.register({ id: 'p:cfg-secret-only', definePlugin: (ctx) => { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } }) } })
   await host.register({
     id: 'p:cfg-mixed',
     definePlugin: (ctx) => {
-      ctx.configSchema({
-        windowMs: { type: 'number', default: 1_000 }, label: { type: 'string', default: 'fast' },
-        note: { type: 'string' }, apiKey: { type: 'string', secret: true, default: 'sk-default' },
-      })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
+        windowMs: { type: 'number', default: 1_000 },
+        label: { type: 'string', default: 'fast' },
+        note: { type: 'string' },
+        apiKey: { type: 'string', 'x-helmx': { secret: true } },
+      } })
     },
   })
   assert.deepEqual([host.get('p:cfg-no-schema')?.publicConfig, host.get('p:cfg-secret-only')?.publicConfig], [undefined, undefined])
@@ -245,17 +247,20 @@ test('PluginSummary.publicConfig redaction, ctx.doc.set single-pass setJson, and
     id: 'p:cfg-ctx',
     definePlugin(ctx) {
       capturedGet = () => ctx.getConfig()
-      ctx.configSchema({
-        mode: { type: 'string', default: 'fast' }, retries: { type: 'number', default: 2 },
-        tags: { type: 'string[]', default: ['alpha'] }, unsetKey: { type: 'string', default: 'fallback' },
-        apiKey: { type: 'string', secret: true, default: 'sec-default' },
-      })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
+        mode: { type: 'string', default: 'fast' },
+        retries: { type: 'number', default: 2 },
+        tags: { type: 'array', items: { type: 'string' }, default: ['alpha'] },
+        unsetKey: { type: 'string', default: 'fallback' },
+        apiKey: { type: 'string', 'x-helmx': { secret: true } },
+        custom: { type: 'string' },
+      } })
       defineCfg = ctx.getConfig()
       ctx.action({ id: 'read_cfg', description: 'R', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ctx.getConfig() })
       ctx.service({ id: 'svc', start() {}, stop() { stopCfg = ctx.getConfig() } })
     },
   })
-  assert.deepEqual(defineCfg, { mode: 'fast', retries: 5, tags: ['alpha'], unsetKey: 'fallback', apiKey: 'sec-default', custom: 'persisted' })
+  assert.deepEqual(defineCfg, { mode: 'fast', retries: 5, tags: ['alpha'], unsetKey: 'fallback', custom: 'persisted' })
   const runtimeCfg = capturedGet()
   assert.deepEqual(runtimeCfg, h2.getConfig('p:cfg-ctx'))
   ;(runtimeCfg['tags'] as string[]).push('mutated')
@@ -276,7 +281,7 @@ test('PluginSummary.publicConfig redaction, ctx.doc.set single-pass setJson, and
   let disabledStale!: () => Record<string, unknown>
   await h2.register({
     id: 'p:cfg-disabled',
-    definePlugin(ctx) { ctx.configSchema({ level: { type: 'string', default: 'info' } }); disabledDefCfg = ctx.getConfig(); disabledStale = () => ctx.getConfig() },
+    definePlugin(ctx) { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { level: { type: 'string', default: 'info' } } }); disabledDefCfg = ctx.getConfig(); disabledStale = () => ctx.getConfig() },
   }, { enabled: false })
   assert.deepEqual(disabledDefCfg, { level: 'info' })
   throwsCode(() => disabledStale(), 'plugin_context_closed', 409)
