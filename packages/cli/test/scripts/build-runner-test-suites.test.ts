@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import path from 'node:path'
 import { test } from 'vitest'
 import { COLD_SLOW_TEST_PRIORITY, parseShardSpec, selectShardFiles } from '../../../../scripts/lib/slow-test-weights.mjs'
+import { ISOLATED_SUITE_TIMEOUT_MS } from '../../../../scripts/lib/test-runtime.mjs'
 import { assertSuitePartitionInvariant, resolveSuiteSelection } from '../../../../scripts/test-suites.mjs'
 import { repoRoot, runChildAsync, runScriptSync, scriptsDir } from './helpers.js'
 
@@ -120,6 +121,10 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
   ]) assert.ok(isolationYml.includes(snippet), `isolation.yml missing: ${snippet}`)
   // Schedule-driven only (~11 min per run): a push trigger would fire it on every merge to main.
   assert.ok(!isolationYml.includes('push:'), 'isolation.yml must not be push-triggered')
+  // The runner's isolated budget must fire before GitHub cancels the job, otherwise the
+  // `[test-suites] suite total timeout` diagnostic and our own process-tree cleanup never surface.
+  const jobTimeoutMs = Number(/timeout-minutes: (\d+)/.exec(isolationYml)?.[1]) * 60_000
+  assert.ok(jobTimeoutMs > ISOLATED_SUITE_TIMEOUT_MS, `isolation.yml timeout-minutes (${jobTimeoutMs}ms) must exceed ISOLATED_SUITE_TIMEOUT_MS (${ISOLATED_SUITE_TIMEOUT_MS}ms)`)
 
   const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
   for (const badArgs of [

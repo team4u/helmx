@@ -19,6 +19,8 @@ import {
 import {
   buildTestWorkerEnv,
   createDiagLogger,
+  DEFAULT_SUITE_TIMEOUT_MS,
+  ISOLATED_SUITE_TIMEOUT_MS,
   resolveVitestCli,
   suiteTimeoutMs,
 } from './lib/test-runtime.mjs';
@@ -47,7 +49,7 @@ export async function runVitestSupervised({
 }) {
   const stepLog = createDiagLogger(prefix);
   const startMs = Date.now();
-  const timeoutMs = suiteTimeoutMs({ prefix });
+  const timeoutMs = suiteTimeoutMs({ prefix, defaultMs: forceIsolate ? ISOLATED_SUITE_TIMEOUT_MS : DEFAULT_SUITE_TIMEOUT_MS });
   const vitestCli = resolveVitestCli(repoRoot);
   const env = buildTestWorkerEnv({ repoRoot, forceIsolate, useDist });
   const isWin = process.platform === 'win32';

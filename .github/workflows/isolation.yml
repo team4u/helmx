@@ -25,6 +25,8 @@ jobs:
     name: ubuntu-latest (full process isolation)
     runs-on: ubuntu-latest
     # A hung test file otherwise burns the 6-hour default job budget; a healthy run takes ~11 minutes.
+    # The runner's full-isolation suite budget (`ISOLATED_SUITE_TIMEOUT_MS`, 30 minutes) fires before
+    # this 45-minute job timeout, so its own `suite total timeout` diagnostic and process-tree cleanup survive.
     timeout-minutes: 45
     steps:
       - name: Checkout

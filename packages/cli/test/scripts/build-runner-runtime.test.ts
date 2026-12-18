@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'vitest'
-import { buildTestWorkerEnv, createDiagLogger, DEFAULT_SUITE_TIMEOUT_MS, formatDiag, parseSuiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, SIGNAL_EXIT_CODES, suiteTimeoutMs } from '../../../../scripts/lib/test-runtime.mjs'
+import { buildTestWorkerEnv, createDiagLogger, DEFAULT_SUITE_TIMEOUT_MS, formatDiag, ISOLATED_SUITE_TIMEOUT_MS, parseSuiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, SIGNAL_EXIT_CODES, suiteTimeoutMs } from '../../../../scripts/lib/test-runtime.mjs'
 import { anyGroupAlive, buildParentDeathWatchdogScript, createParentDeathWatchdog, groupAlive, SIGNAL_EXIT_CODES as SUPERVISOR_SIGNAL_EXIT_CODES, signalToExitCode, terminateProcessTree, watchDrain } from '../../../../scripts/lib/process-supervisor.mjs'
 import { ALL_SUITE_ENTRIES, PACKAGE_TIERS, SUITES, TEST_SUFFIXES } from '../../../../scripts/lib/test-tiers.mjs'
 import { makeCyclicDomEl, repoRoot, runScriptSync } from './helpers.js'
@@ -101,6 +101,11 @@ test('test-runtime: suiteTimeoutMs, pnpmFallbackNodePath, resolveVitestCli, buil
   for (const bad of ['0', '-10', '12.5', 'NaN', 'abc']) assert.throws(() => parseSuiteTimeoutMs(bad), /positive integer ms required/)
   assert.equal(suiteTimeoutMs({ env: {}, prefix: 'run-tests' }), DEFAULT_SUITE_TIMEOUT_MS)
   assert.equal(suiteTimeoutMs({ env: { [timeoutEnvKey]: '120000' }, prefix: 'run-tests' }), 120_000)
+  // Process isolation is 2 to 3 times slower than the warm mode, so its own budget must never shrink back toward
+  // the warm default; an explicit suite timeout override still wins over it.
+  assert.equal(suiteTimeoutMs({ env: {}, defaultMs: ISOLATED_SUITE_TIMEOUT_MS }), ISOLATED_SUITE_TIMEOUT_MS)
+  assert.ok(ISOLATED_SUITE_TIMEOUT_MS >= 2 * DEFAULT_SUITE_TIMEOUT_MS, `isolated budget ${ISOLATED_SUITE_TIMEOUT_MS}ms must be >= 2x default ${DEFAULT_SUITE_TIMEOUT_MS}ms`)
+  assert.equal(suiteTimeoutMs({ env: { [timeoutEnvKey]: '120000' }, defaultMs: ISOLATED_SUITE_TIMEOUT_MS }), 120_000)
   let invalidDiag = ''
   assert.throws(() => suiteTimeoutMs({ env: { [timeoutEnvKey]: '0' }, prefix: 'run-tests', onInvalid: (msg) => { invalidDiag = msg; throw new Error('rejected') } }), /rejected/)
   assert.ok(invalidDiag.startsWith('[run-tests] invalid HELMX_TEST_SUITE_TIMEOUT_MS'))

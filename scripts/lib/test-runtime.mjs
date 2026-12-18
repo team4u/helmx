@@ -14,6 +14,14 @@ import { SIGNAL_EXIT_CODES, signalToExitCode } from './process-supervisor.mjs';
 export { SIGNAL_EXIT_CODES, signalToExitCode };
 
 export const DEFAULT_SUITE_TIMEOUT_MS = 10 * 60 * 1000;
+/**
+ * Full process isolation gives every test file a fresh process, which makes the suite 2 to 3 times slower than
+ * the warm mode (GitHub runners: 7 to 11 minutes healthy vs ~3.5 minutes warm). Sharing the 10-minute default left
+ * less than 10% headroom: run 50196709829 was terminated at 600s on a runner ~20% slower than usual while all
+ * 626/710 finished files were green. 30 minutes is ~2.7x the slowest healthy run and stays below the workflow's
+ * 45-minute job timeout, so the runner's own diagnostic fires before GitHub cancels the job.
+ */
+export const ISOLATED_SUITE_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_TEST_HEAP_MB = 1536;
 
 /**
