@@ -13,7 +13,7 @@ export type RunTargetMode = 'standalone' | 'conversation'
 export interface WorkflowArgsFormProps { state: WorkflowArgsStateResult; inline?: boolean; browseNodeId?: string }
 
 export function WorkflowArgsForm({ state, inline, browseNodeId }: WorkflowArgsFormProps): ReactNode {
-  const { fields, mode, onModeChange, jsonDraft, onJsonDraftChange, formValues, onFieldChange, fieldErrors, error } = state
+  const { fields, mode, onModeChange, jsonDraft, onJsonDraftChange, formValues, touched, onFieldChange, fieldErrors, error } = state
   const ctx = usePluginContext(), { locale, t } = useT()
   const formCopy = useMemo(() => ({ unsetLabel: t(COPY.libArgsEnumUnset) }), [locale])
   const hasFields = fields.length > 0, effectiveMode: ArgsInputMode = hasFields ? mode : 'json'
@@ -32,7 +32,7 @@ export function WorkflowArgsForm({ state, inline, browseNodeId }: WorkflowArgsFo
       </div>
       {effectiveMode === 'form' ? (
         <SchemaForm
-          className="wf-args-form-fields flex-col gap-2" fields={fields} values={formValues} onFieldChange={onFieldChange}
+          className="wf-args-form-fields flex-col gap-2" fields={fields} values={formValues} touched={touched} onFieldChange={onFieldChange}
           fieldErrors={fieldErrors} size="md" inline={inline} browseNodeId={browseNodeId} locale={locale} copy={formCopy}
           onNotice={(message, tone) => ctx.notify(message, tone)}
         />
