@@ -54,6 +54,17 @@ test('CopyButton single text & empty/missing text behavior (SSR + DOM + stopProp
       }))
 })
 
+test('CopyButton ariaLabel names icon-only buttons while idle and still announces the copied state', async () => {
+  assert.match(renderToString(e(CopyButton, { text: 'x', ariaLabel: 'Copy table source' })), /aria-label="Copy table source"/)
+  assert.match(renderToString(e(CopyButton, { text: 'x', label: 'Copy', ariaLabel: 'Copy table source' })), /aria-label="Copy"/)
+  await withClipboard(async () => {}, () =>
+    withMountedRoot(e(CopyButton, { text: 'table', ariaLabel: 'Copy table source' }), async ({ host }) => {
+      const btn = mustQuery<HTMLButtonElement>(host, 'button')
+      await actClick(btn); await flushMicrotasks(1)
+      assert.equal(btn.getAttribute('aria-label'), 'Copied')
+    }))
+})
+
 test('CopyButton collapses 1 option to direct copy and opens Radix menu for >= 2 options', async () => {
   try {
     await withMockClipboard((clip) =>

@@ -21,7 +21,7 @@ import { resolveScreenTargetMeta } from './context-references.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import {
-  allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, isFencedCodeBlockClosed, isGithubAlertType,
+  allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, extractTableMarkdownSource, isFencedCodeBlockClosed, isGithubAlertType,
   remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs,
   splitStreamingMarkdownBlocks, type BlockHeadingStats, type GithubAlertType, type MarkdownNodePosition,
 } from './markdown-model.js'
@@ -47,8 +47,8 @@ const EXPLICIT_IMAGE_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
 const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/', 'https://', 'http://'] as const
 
 const DeferWorkspaceMediaContext = createContext(false)
-/** 当前流式分块的原文：`pre` 组件据此判定围栏代码块是否已闭合（仅末块非空）。 */
-const StreamingBlockSourceContext = createContext('')
+/** 当前 `<Markdown>` 实例渲染的源文本：流式分块路径为块原文，整篇路径为去 frontmatter 后的正文；`pre` 据此判定围栏闭合，`table` 据此切出源码供复制。 */
+const MarkdownSourceContext = createContext('')
 /** 所属助手输出已中断：经 Context 传递而非 components 依赖，避免流式→中断切换时重建 `pre` 组件导致子树重挂载。 */
 const InterruptedContext = createContext(false)
 const InsideMarkdownLinkContext = createContext(false)
@@ -159,7 +159,7 @@ interface MarkdownCodeBlockPreProps {
 /** 懒挂载的围栏代码块：流式末块按围栏闭合状态把 streaming / interrupted 交给扩展渲染器。 */
 function MarkdownCodeBlockPre({ node, children, conversationId }: MarkdownCodeBlockPreProps): ReactNode {
   const streamingTail = useContext(DeferWorkspaceMediaContext)
-  const blockSource = useContext(StreamingBlockSourceContext)
+  const blockSource = useContext(MarkdownSourceContext)
   const interrupted = useContext(InterruptedContext)
   const block = extractCodeBlock(node)
   if (block === null) return <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
@@ -293,11 +293,16 @@ function downloadCsv(filename: string, csv: string): void {
 
 const isTableHostHidden = (el: HTMLElement): boolean => el.closest('[hidden], [inert], [data-conversation-staged="false"]') !== null
 
-function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; conversationId?: number }): ReactNode {
+function MarkdownTableWrap({ node, children, conversationId }: { node?: unknown; children: ReactNode; conversationId?: number }): ReactNode {
   const { t } = useWebLocale()
   const visibility = useConversationVisibility()
   const boundary = useKeepAliveBoundary()
   const ownerId = visibility?.conversationId ?? conversationId
+  const streamingTail = useContext(DeferWorkspaceMediaContext)
+  const source = useContext(MarkdownSourceContext)
+  // 流式末块的表格仍在生成，此时复制只会得到半截源码，先不提供入口。
+  const markdownSource = streamingTail ? null : extractTableMarkdownSource(source, (node as { position?: MarkdownNodePosition } | null)?.position)
+  const copySourceLabel = t('conv.markdown.copySource')
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const tableRef = useRef<HTMLTableElement | null>(null)
   const [overflow, setOverflow] = useState({ left: false, right: false, wide: false })
@@ -350,14 +355,16 @@ function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; 
     <div className="msg-md-table-wrap" data-overflow-left={overflow.left ? 'true' : undefined} data-overflow-right={overflow.right ? 'true' : undefined} data-wide-table={overflow.wide ? 'true' : undefined}>
       {overflow.wide ? (
         <div className="msg-md-table-bar">
-          <button type="button" className="msg-md-table-expand-btn" onClick={() => {
+          {markdownSource !== null ? <CopyButton text={markdownSource} label={copySourceLabel} title={copySourceLabel} className="btn btn-secondary btn-xs" /> : null}
+          <Button variant="secondary" size="xs" icon="maximize-2" className="msg-md-table-expand-btn" onClick={() => {
             const host = scrollRef.current
             if (host !== null && !isTableHostHidden(host) && boundary?.isHidden() !== true) setExpanded({ ownerId })
           }}>
-            <HelmxIcon name="maximize-2" size={11} />
-            <span>{t('conv.markdown.expandTable')}</span>
-          </button>
+            {t('conv.markdown.expandTable')}
+          </Button>
         </div>
+      ) : markdownSource !== null ? (
+        <div className="msg-md-table-actions"><CopyButton text={markdownSource} ariaLabel={copySourceLabel} title={copySourceLabel} className="btn btn-secondary btn-xs" /></div>
       ) : null}
       <div ref={scrollRef} tabIndex={0} role="region" className="msg-md-table-scroll">
         <table ref={tableRef}>{children}</table>
@@ -390,12 +397,20 @@ function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; 
                 </div>
               }
               meta={metrics.cols > 0 ? <Badge tone="neutral" className="tabular-nums">{t('conv.markdown.wideTableHint', { cols: metrics.cols, rows: metrics.rows })}</Badge> : undefined}
-              actions={metrics.csv !== '' ? (
+              actions={metrics.csv !== '' || markdownSource !== null ? (
                 <>
-                  <CopyButton text={metrics.csv} label={t('conv.markdown.copyCsv')} responsiveLabel />
-                  <Button variant="secondary" size="sm" icon="download" aria-label={t('conv.markdown.downloadCsv')} title={t('conv.markdown.downloadCsv')} onClick={() => downloadCsv('table.csv', metrics.csv)}>
-                    <span className="pane-action-label">{t('conv.markdown.downloadCsv')}</span>
-                  </Button>
+                  <CopyButton
+                    label={t('common.copy')} responsiveLabel
+                    options={[
+                      ...(markdownSource !== null ? [{ id: 'source', icon: 'file-text' as const, label: copySourceLabel, text: markdownSource }] : []),
+                      ...(metrics.csv !== '' ? [{ id: 'csv', icon: 'table' as const, label: t('conv.markdown.copyCsv'), text: metrics.csv }] : []),
+                    ]}
+                  />
+                  {metrics.csv !== '' ? (
+                    <Button variant="secondary" size="sm" icon="download" aria-label={t('conv.markdown.downloadCsv')} title={t('conv.markdown.downloadCsv')} onClick={() => downloadCsv('table.csv', metrics.csv)}>
+                      <span className="pane-action-label">{t('conv.markdown.downloadCsv')}</span>
+                    </Button>
+                  ) : null}
                 </>
               ) : undefined}
             />
@@ -496,11 +511,11 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 }): ReactNode {
   return (
     <DeferWorkspaceMediaContext.Provider value={deferMediaFetch}>
-      <StreamingBlockSourceContext.Provider value={block}>
+      <MarkdownSourceContext.Provider value={block}>
         <Markdown remarkPlugins={buildRemarkPlugins(breaks, headingOffset, slugSeed)} urlTransform={passthroughMarkdownUrl} components={components}>
           {block}
         </Markdown>
-      </StreamingBlockSourceContext.Provider>
+      </MarkdownSourceContext.Provider>
     </DeferWorkspaceMediaContext.Provider>
   )
 })
@@ -544,7 +559,7 @@ export const MarkdownView = memo(function MarkdownView({
           </div>
         )
       },
-      table: ({ children }) => <MarkdownTableWrap conversationId={conversationId}>{children}</MarkdownTableWrap>,
+      table: ({ node, children }) => <MarkdownTableWrap node={node} conversationId={conversationId}>{children}</MarkdownTableWrap>,
       a: ({ href, children, id, className: cls, ...rest }) => {
         const extra = rest as Record<string, unknown>
         const desc = resolveInlineLinkDescriptor(href, wsCtx)
@@ -657,9 +672,11 @@ export const MarkdownView = memo(function MarkdownView({
           <MarkdownFrontmatterCard fields={frontmatter.fields} title={frontmatterTitle ?? t('conv.preview.metadataHeading')} variant={frontmatterVariant} />
         ) : null}
         {bodyText !== '' || frontmatter === null ? (
-          <Markdown remarkPlugins={breaks === true ? wholeDocBreaksPlugins : wholeDocPlugins} urlTransform={passthroughMarkdownUrl} components={components}>
-            {bodyText}
-          </Markdown>
+          <MarkdownSourceContext.Provider value={bodyText}>
+            <Markdown remarkPlugins={breaks === true ? wholeDocBreaksPlugins : wholeDocPlugins} urlTransform={passthroughMarkdownUrl} components={components}>
+              {bodyText}
+            </Markdown>
+          </MarkdownSourceContext.Provider>
         ) : null}
       </div>
       </InterruptedContext.Provider>

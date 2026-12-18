@@ -18,6 +18,8 @@ export interface CopyButtonProps {
   text?: string
   options?: ReadonlyArray<CopyOption>
   label?: string
+  /** 图标态（无 `label`）的无障碍名；已复制 / 失败态仍播报状态。 */
+  ariaLabel?: string
   responsiveLabel?: boolean
   title?: string
   className?: string
@@ -27,7 +29,7 @@ export interface CopyButtonProps {
 }
 
 export function CopyButton({
-  text, options, label, responsiveLabel = false, title, className = 'btn btn-ghost btn-sm',
+  text, options, label, ariaLabel: ariaLabelProp, responsiveLabel = false, title, className = 'btn btn-ghost btn-sm',
   menuAlign = 'end', menuSide = 'bottom', menuInline = false,
 }: CopyButtonProps) {
   const t = useUiTranslator()
@@ -67,7 +69,7 @@ export function CopyButton({
   const failed = status === 'failed'
   const stateIconName: HelmxIconName = copied ? 'check' : failed ? 'alert-circle' : 'copy'
   const visibleLabel = label !== undefined ? (copied ? t(uiCopy.copied) : failed ? t(uiCopy.copyFailed) : label) : null
-  const ariaLabel = copied ? t(uiCopy.copied) : failed ? t(uiCopy.copyFailed) : (label ?? t(uiCopy.copy))
+  const accessibleName = copied ? t(uiCopy.copied) : failed ? t(uiCopy.copyFailed) : (label ?? ariaLabelProp ?? t(uiCopy.copy))
   const resolvedTitle = copied ? t(uiCopy.copied) : failed ? t(uiCopy.copyFailureHint) : (title ?? t(isMenuMode ? uiCopy.copyOptions : uiCopy.copy))
   const labelNode = visibleLabel !== null ? <span className={responsiveLabel ? 'pane-action-label' : undefined}>{visibleLabel}</span> : null
 
@@ -80,7 +82,7 @@ export function CopyButton({
         data-copy-failed={failed ? 'true' : undefined}
         onClick={(e) => { e.stopPropagation(); void performCopy(directText!) }}
         title={resolvedTitle}
-        aria-label={ariaLabel}
+        aria-label={accessibleName}
       >
         <HelmxIcon name={stateIconName} size={12} />
         {labelNode}
@@ -98,7 +100,7 @@ export function CopyButton({
           data-copy-failed={failed ? 'true' : undefined}
           onClick={(e) => e.stopPropagation()}
           title={resolvedTitle}
-          aria-label={ariaLabel}
+          aria-label={accessibleName}
         >
           <HelmxIcon name={stateIconName} size={12} />
           {labelNode}

@@ -8,7 +8,7 @@ import * as React from 'react'
 import { act, useEffect } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import {
-  GITHUB_ALERT_TYPES, countHeadingsUpToH3, isGithubAlertType, remarkGithubAlerts,
+  GITHUB_ALERT_TYPES, countHeadingsUpToH3, extractTableMarkdownSource, isGithubAlertType, remarkGithubAlerts,
   remarkHeadingIndices, slugifyMarkdownHeading, splitStreamingMarkdownBlocks,
 } from '../src/conversation/markdown-model.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
@@ -298,6 +298,13 @@ describe('markdown-streaming', () => {
     })
 
     assert.equal(splitStreamingMarkdownBlocks('para 1\n\n<br />\n\npara 2').length, 3)
+    // 表格「复制源码」：按 hast 偏移从所属源文本切片；引用块续行的 `> ` 剥离；偏移缺失或越界则不提供复制。
+    const quotedTable = '> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n'
+    const qStart = quotedTable.indexOf('| a |'), qEnd = quotedTable.indexOf('| 1 | 2 |') + '| 1 | 2 |'.length
+    assert.equal(extractTableMarkdownSource(quotedTable, { start: { line: 1, column: 4, offset: qStart }, end: { line: 3, column: 14, offset: qEnd } }), '| a | b |\n| --- | --- |\n| 1 | 2 |')
+    assert.equal(extractTableMarkdownSource('| a |\n| - |', { start: { line: 1, column: 1, offset: 0 }, end: { line: 2, column: 6 } }), null)
+    assert.equal(extractTableMarkdownSource('| a |\n| - |', { start: { line: 1, column: 1, offset: 0 }, end: { line: 2, column: 6, offset: 99 } }), null)
+    assert.equal(extractTableMarkdownSource('| a |\n| - |', undefined), null)
     const brMd = ['* first', '* <br />', '* last', '', '1. one', '2. <br />', '', '- [ ] done', '- [ ] <br />', '', 'para 1', '', '<br />', '', 'para 2', '', '> <br />', '', '| <br /> | line 1<br>line 2 |', '| --- | --- |', '| a | b |', '', '为什么空序列 * 阅读模式显示 <br />?'].join('\n')
     await withView({ text: brMd }, ({ host }) => {
       assert.equal(host.querySelectorAll('ul:not(.contains-task-list) > li')[1]!.textContent?.trim(), '')

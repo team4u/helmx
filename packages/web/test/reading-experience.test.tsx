@@ -33,7 +33,7 @@ import { TimelineHumanMessage } from '../src/conversation/TimelineHumanMessage.j
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { TurnTouchedFilesContext } from '../src/conversation/turn-touched-files-context.js'
 import { pinElementViewportTop } from '../src/lib/dom-scroll.js'
-import { actClick, actKey, flushMacrotask, makeRect, mockMatchMedia, mountDomRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, flushMacrotask, flushMicrotasks, makeRect, mockMatchMedia, mountDomRoot, waitForCondition, withMockClipboard } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -193,6 +193,64 @@ describe('reading-experience', () => {
       ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = savedIO
       HTMLElement.prototype.scrollIntoView = origScrollIntoView
     }
+  })
+
+  test('markdown table copy-source: hover chip (whole-doc & settled block path & quoted table), hidden while streaming, bar chip + modal copy menu on wide tables', async () => {
+    const store = makeTestStore()
+    const md = '| Name | Value |\n| --- | ---: |\n| a | 1 |'
+    const tree = (text: string, streaming?: boolean) => e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 1, streaming }))
+    await withMockClipboard(async (clipboard) => {
+      // 整篇路径（从未流式）按正文切片；悬浮入口为图标态，aria-label / title 具名
+      const whole = await mountDomRoot(tree(md))
+      try {
+        const chip = whole.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!
+        assert.ok(chip.classList.contains('btn-secondary') && chip.getAttribute('aria-label') === 'Copy source' && chip.getAttribute('title') === 'Copy source')
+        assert.ok(whole.host.querySelector('.msg-md-table-bar') === null)
+        await actClick(chip); await flushMicrotasks()
+        assert.deepEqual([clipboard.lastText(), chip.getAttribute('data-copied')], [md, 'true'])
+      } finally { whole.unmount() }
+
+      // 流式末块仍在生成时不提供复制；流式结束后留在分块路径，仍按块原文切片
+      const live = await mountDomRoot(tree(md, true))
+      try {
+        assert.ok(live.host.querySelector('.msg-md-table-actions') === null && live.host.querySelector('.msg-md-table-bar') === null)
+        await live.rerender(tree(md, false))
+        await actClick(live.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!); await flushMicrotasks()
+        assert.equal(clipboard.lastText(), md)
+      } finally { live.unmount() }
+
+      // 引用块内的表格：续行 `> ` 剥离后复制
+      const quoted = await mountDomRoot(tree('> | a | b |\n> | --- | --- |\n> | 1 | 2 |'))
+      try {
+        assert.ok(quoted.host.querySelector('blockquote') !== null)
+        await actClick(quoted.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!); await flushMicrotasks()
+        assert.equal(clipboard.lastText(), '| a | b |\n| --- | --- |\n| 1 | 2 |')
+      } finally { quoted.unmount() }
+
+      // 宽表：复制入口进入顶栏；展开弹层提供「复制源码 / 复制 CSV」菜单
+      const wideMd = '| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |'
+      const wide = await mountDomRoot(tree(wideMd))
+      try {
+        const scroller = wide.host.querySelector<HTMLElement>('.msg-md-table-scroll')!
+        Object.defineProperties(scroller, { clientWidth: { configurable: true, get: () => 280 }, scrollWidth: { configurable: true, get: () => 680 }, scrollLeft: { configurable: true, get: () => 0 } })
+        await act(async () => { window.dispatchEvent(new Event('resize')) })
+        const bar = wide.host.querySelector<HTMLElement>('.msg-md-table-bar')!
+        assert.ok(bar !== null && wide.host.querySelector('.msg-md-table-actions') === null)
+        const barCopy = [...bar.querySelectorAll('button')].find((b) => b.textContent === 'Copy source')!
+        assert.ok(barCopy !== null)
+        await actClick(barCopy); await flushMicrotasks()
+        assert.equal(clipboard.lastText(), wideMd)
+        await actClick(wide.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!)
+        const trigger = document.querySelector<HTMLButtonElement>('.helmx-modal-fullscreen .helmx-copy-menu-trigger')!
+        assert.ok(trigger !== null && trigger.textContent === 'Copy')
+        await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })); await flushMicrotasks() })
+        await waitForCondition(() => document.querySelectorAll('[role="menuitem"]').length === 2)
+        const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        assert.deepEqual(items.map((el) => el.textContent), ['Copy source', 'Copy CSV'])
+        await actClick(items[0]!); await flushMicrotasks()
+        assert.equal(clipboard.lastText(), wideMd)
+      } finally { wide.unmount() }
+    })
   })
 
   test('wide table modal (streaming/CSV/Activity hide/inert minimize), StandardCodeBlock auto-fold/fold viewport pin/changes jump, and TimelineHumanMessage context refs', async () => {

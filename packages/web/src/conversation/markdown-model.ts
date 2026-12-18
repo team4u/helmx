@@ -239,7 +239,21 @@ function stripContainerPrefixes(line: string): string {
   }
 }
 
-export interface MarkdownNodePosition { start: { line: number; column: number }; end: { line: number; column: number } }
+export interface MarkdownNodePoint { line: number; column: number; offset?: number }
+export interface MarkdownNodePosition { start: MarkdownNodePoint; end: MarkdownNodePoint }
+
+const BLOCKQUOTE_MARKS_RE = /^(?: {0,3}> ?)+/
+
+/**
+ * 从所属 Markdown 源文本切出 hast `table` 节点的原文，供「复制源码」使用。
+ * 引用块内表格的续行带 `> ` 标记，原样粘贴会变成引用块而非表格本身，故按行剥离；
+ * 列表项缩进不影响表格解析，保留原样。节点无合法偏移时不提供复制，返回 null。
+ */
+export function extractTableMarkdownSource(source: string, position: MarkdownNodePosition | undefined): string | null {
+  const start = position?.start.offset, end = position?.end.offset
+  if (typeof start !== 'number' || typeof end !== 'number' || start < 0 || end <= start || end > source.length) return null
+  return source.slice(start, end).split('\n').map((line) => line.replace(BLOCKQUOTE_MARKS_RE, '')).join('\n')
+}
 
 const CLOSING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
 

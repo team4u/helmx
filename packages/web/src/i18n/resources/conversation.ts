@@ -264,6 +264,7 @@ export const conversationMessages = defineMessages({
   'conv.markdown.freezeFirstCol': ['Freeze 1st col', '固定首列'],
   'conv.markdown.wrapCells': ['Wrap cells', '单元格换行'],
   'conv.markdown.copyCsv': ['Copy CSV', '复制 CSV'],
+  'conv.markdown.copySource': ['Copy source', '复制源码'],
   'conv.markdown.downloadCsv': ['Download CSV', '下载 CSV'],
   'conv.codeblock.renderFailed': ['Code block extension render failed', '代码块扩展渲染失败'],
   'conv.codeblock.loadingRenderer': ['Loading {language} renderer...', '正在加载 {language} 渲染组件...'],
