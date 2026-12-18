@@ -221,7 +221,7 @@ export function parseSubagentSteerEntry(entry: TimelineRendererProps['entry']): 
 export const subagentSteerPreview = (view: SubagentSteerView, maxChars = 120): string => extractCleanPreviewLine(view.guidance, maxChars)
 
 // Workflow library, runs, presets & resume_failed parsers
-export type SavedWorkflowView = SavedWorkflowSummary & { canRunWithoutArgs?: boolean }
+export type SavedWorkflowView = SavedWorkflowSummary
 export type SavedWorkflowDetailView = SavedWorkflowDetail
 
 function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {

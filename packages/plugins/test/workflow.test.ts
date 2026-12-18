@@ -8,8 +8,8 @@ import { deferred } from '@helmx/test-kit'
 import { assertRejectsCode, cleanupDir, createTempDir, makeConversationSummary, makeTempDir } from './helpers/plugin-test-env.js'
 import { makeFakeWorkflowHost as makeFakeHost, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
-  JournalReplay, JournalWriter, WorkflowMetaError, actionJournalKey, agentJournalKey, extractMeta,
-  normalizeWorkflowArgs, readJournal, runWorkflow,
+  JournalReplay, JournalWriter, WorkflowMetaError, actionJournalKey, agentJournalKey, canRunWithoutArgs, extractMeta,
+  mergeWorkflowArgs, normalizeWorkflowArgs, readJournal, runWorkflow, validateWorkflowInputArgs,
   type JournalWriteInput, type WorkflowHost, type WorkflowJournalEntry,
 } from '../src/workflow/dsl/index.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
@@ -57,6 +57,64 @@ describe('workflow determinism & meta', { concurrent: true }, () => {
       'export const meta = { name: "n", description: "d"',
       'export const meta = { name: (() => { while (true) {} })(), description: "d" }',
     ]) assert.throws(() => extractMeta(bad), WorkflowMetaError)
+  })
+})
+
+// --- meta.inputSchema 默认值补全 / 无参可运行判定 / 预设参数合并（纯边界函数） ---
+
+describe('meta.inputSchema 默认值补全与预设参数合并', () => {
+  const OBJECT_ARRAY_SCHEMA = {
+    type: 'object',
+    required: ['targets'],
+    properties: {
+      targets: {
+        type: 'array',
+        items: {
+          type: ['object', 'string'], required: ['name'],
+          properties: { name: { type: 'string' }, enabled: { type: 'boolean', default: true }, net: { type: 'object', properties: { port: { type: 'integer', default: 8080 } } } },
+        },
+      },
+      cfg: { type: 'object', properties: { retries: { type: 'integer', default: 3 } } },
+    },
+  }
+
+  it('对象数组已存在元素按 items.properties 补全默认值（嵌套对象递归），非对象元素原样保留且绝不新增元素；applyDefaults=false 不动', () => {
+    const checked = validateWorkflowInputArgs(OBJECT_ARRAY_SCHEMA, { targets: [{ name: 'a' }, { name: 'b', enabled: false, net: {} }, 'raw'] })
+    assert.ok(checked.ok)
+    assert.deepEqual(checked.args, { targets: [{ name: 'a', enabled: true }, { name: 'b', enabled: false, net: { port: 8080 } }, 'raw'] })
+    assert.deepEqual(validateWorkflowInputArgs(OBJECT_ARRAY_SCHEMA, { targets: [{ name: 'a' }] }, { applyDefaults: false }), { ok: true, args: { targets: [{ name: 'a' }] } })
+  })
+
+  it('items.properties 内非法 default 与缺 required 字段的数组 default 均在编译期拦截', () => {
+    const badItemDefault = { type: 'object', properties: { targets: { type: 'array', items: { type: 'object', properties: { port: { type: 'integer', default: 'x' } } } } } }
+    const verdict = validateWorkflowInputArgs(badItemDefault, {})
+    assert.deepEqual([verdict.ok, verdict.ok ? '' : verdict.message.includes('.properties.targets.items.properties.port.default is invalid')], [false, true])
+    const badArrayDefault = { type: 'object', properties: { targets: { type: 'array', default: [{ name: 'a' }], items: { type: 'object', required: ['name', 'host'], properties: { name: { type: 'string' }, host: { type: 'string' } } } } } }
+    assert.equal(validateWorkflowInputArgs(badArrayDefault, {}).ok, false)
+  })
+
+  it('canRunWithoutArgs 与空参数校验同源：无 schema / required 带 default 为 true，default 触发 dependentRequired 或 required 无 default 为 false', () => {
+    assert.equal(canRunWithoutArgs(undefined), true)
+    assert.equal(canRunWithoutArgs({ type: 'object', required: ['mode'], properties: { mode: { type: 'string', default: 'fast' } } }), true)
+    assert.equal(canRunWithoutArgs({ type: 'object', dependentRequired: { mode: ['tag'] }, properties: { mode: { type: 'string', default: 'fast' } } }), false)
+    assert.equal(canRunWithoutArgs(OBJECT_ARRAY_SCHEMA), false)
+  })
+
+  it('mergeWorkflowArgs：仅显式 properties 的对象递归，数组/未声明键/null 整体替换，无 schema 退化为顶层浅合并，原型污染键与非 JSON 值带路径拒绝', () => {
+    const schema = { type: 'object', properties: { webhook: { type: 'object', properties: { url: { type: 'string' }, retries: { type: 'integer' } } }, extra: { type: 'object' }, targets: { type: 'array' } } }
+    const base = { webhook: { url: 'a', retries: 9 }, extra: { keep: 1 }, targets: [1], note: 'n' }
+    const merged = mergeWorkflowArgs(base, { webhook: { url: 'b' }, extra: { only: 2 }, targets: [2], note: null }, schema)
+    assert.deepEqual(merged, { ok: true, args: { webhook: { url: 'b', retries: 9 }, extra: { only: 2 }, targets: [2], note: null } })
+    assert.deepEqual(mergeWorkflowArgs({ a: 1, nested: { x: 1 } }, { nested: { y: 2 } }, undefined), { ok: true, args: { a: 1, nested: { y: 2 } } })
+    for (const [override, path] of [
+      [JSON.parse('{"__proto__": {"polluted": true}}'), 'args.__proto__'],
+      [{ webhook: { constructor: 1 } }, 'args.webhook.constructor'],
+      [{ webhook: { url: undefined } }, 'args.webhook.url'],
+    ] as const) {
+      const verdict = mergeWorkflowArgs(base, override as Record<string, unknown>, schema)
+      assert.deepEqual([verdict.ok, verdict.ok ? '' : verdict.message.includes(path)], [false, true])
+    }
+    assert.equal(({} as { polluted?: boolean }).polluted, undefined)
   })
 })
 
