@@ -258,7 +258,7 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
     description:
       'Ask the human user 1-4 structured questions through the interactive AskDock card and wait for their reply (top-level human conversations only). ' +
       'Each question only needs its `question` text: `type` is inferred (`single_select` when `options` are given, otherwise `text`; set `confirm` for a Yes/No question) ' +
-      'and every option is identified by its `label`, which is also the answer value. ' +
+      'Use {"questions":[{"question":"Which approach?","options":[{"label":"A"},{"label":"B"}]}]} for a single choice. ' +
       'The reply lists each question with the chosen option label, free text (marked `(custom)` when it is not one of the offered options), `Yes`/`No` for confirm, ' +
       'or `(skipped)` when an optional question is left blank. A cancelled or superseded prompt is reported as such and is never an approval.',
     parameters: askUserParameters,
@@ -282,7 +282,7 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
         const seenQuestions = new Set<string>()
         normalizedQuestions = args.questions.map((q, index) => normalizeQuestion(q, index, seenQuestions, deps.redact))
       } catch (err) {
-        if (err instanceof AskInputError) return toolTextError(err.message)
+        if (err instanceof AskInputError) return toolTextError(err.message, { errorCode: 'invalid_arguments' })
         throw err
       }
       throwIfToolAborted(context.abortSignal)

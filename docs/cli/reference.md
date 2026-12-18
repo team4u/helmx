@@ -87,13 +87,13 @@
 | `helmx conversations entry [id] <entryId>` | `--current`。按条目 ID 读取单条完整未截断记录 |
 | `helmx conversations grep [id...]` | `--current`、`--pattern <text>`、`--roles <json>`、`--tool-name <name>`、`--tool-phase <call\|result>`、`--tool-call-id <id>`、`--is-error`、`--after-reset-only`、`--limit <1-100>`、`--cursor <str>`。在最多 20 个会话中查找脱敏的可见条目。文本按字面匹配，支持单独筛选工具调用或结果 |
 | `helmx conversations file [id] <path>` | `--current`、`--output <path>`。读取会话绑定工作区文件（二进制文件未带 `--output` 会拒绝输出提示传 `--output`） |
-| `helmx conversations create` | `--title <t>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>` |
-| `helmx conversations update [id]` | `--current`、`--title <t>`、`--model <m>`、`--thinking <level\|''>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`、`--clear-error[=bool]`（至少需提供一项更新字段；`--clear-error` 确认已知晓该会话最近一次回合失败，侧栏状态灯与待关注摘要不再报错，下次失败重新出现，`=false` 恢复报错） |
+| `helmx conversations create` | `--title <t>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--model <provider/model>`、`--tags <csv\|json>`、`--parent-conversation-id <id>`、`--owned-by <human\|helmx>` |
+| `helmx conversations update [id]` | `--current`、`--title <t>`、`--model <m\|null>`、`--thinking <level\|null>`、`--profile-id <id>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--pinned[=bool]`、`--unread[=bool]`、`--clear-error[=bool]`（至少需提供一项更新字段；`--clear-error` 确认已知晓该会话最近一次回合失败，侧栏状态灯与待关注摘要不再报错，下次失败重新出现，`=false` 恢复报错） |
 | `helmx conversations runtime-model [id]` | `--current`、`--model <provider/model\|tier/<id>\|null>`、`--thinking <level>`、`--reset-on-run-end`。设置临时模型覆写，`--model null` 恢复持久配置。存在待回答问题时，设置覆写会返回 `409 ask_pending` |
 | `helmx conversations delete [id...]` | `--current`（支持批量删除并级联清理衍生子会话；受 plugin 托管会话被保护，受管进程内自删由 CLI `self_delete_forbidden` 与服务端 `409 self_mutation_forbidden` 双重拦截） |
 | `helmx conversations reset [id]` | `--current`、`--handoff <text>`（保留可选交接文本开启全新上下文；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations compact [id]` | `--current`、`--instructions <text>`（触发上下文后台摘要压缩） |
-| `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`。保持同级（`parentConversationId: undefined`）且摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘；人类凭据（`authKind === 'user'`）缺省生成 `'human'` 会话，`process` Token 缺省继承源会话 `ownedBy`（均支持显式指定 `ownedBy`） |
+| `helmx conversations fork [id]` | `--current`、`--entry-id <entryId>`（默认从最新 clean anchor 分叉）、`--title <title>`、`--owned-by <human\|helmx>`。保持同级（`parentConversationId: undefined`）且摘要记录只读 `forkedFrom: { conversationId, entryId? }` 分叉血缘；人类凭据（`authKind === 'user'`）缺省生成 `'human'` 会话，`process` Token 缺省继承源会话 `ownedBy`（均支持显式指定 `ownedBy`） |
 | `helmx conversations continue [id]` | `--current`、`--wait`。在不回退历史、不新增用户消息的前提下继续执行处于空闲状态（`idle`）的会话（传 `--wait` 等待本轮回复文本；受管进程内对自身调用报 `409 self_mutation_forbidden`） |
 | `helmx conversations withdraw [id]` | `--current`、`--submission-id <n>`（必填）。撤回尚在队列中未执行的提交 |
 | `helmx conversations promote [id]` | `--current`、`--submission-id <n>`（必填）。将排队中的 `followUp` 提交就地提升为 `steer`，使其在下一工具步骤边界立即注入 |
