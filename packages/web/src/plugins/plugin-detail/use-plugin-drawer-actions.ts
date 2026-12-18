@@ -28,7 +28,7 @@ export function usePluginConfigLoader(open: boolean, pluginId: string | undefine
       const result = await pluginsApi.getConfig(id)
       if (isCurrent()) setState({ config: { ...result, pluginId: id }, loading: false, error: null })
     } catch (err) {
-      if (isCurrent()) setState({ config: null, loading: false, error: errorText(err) })
+      if (isCurrent()) setState((prev) => ({ config: prev.config?.pluginId === id ? prev.config : null, loading: false, error: errorText(err) }))
     }
   }, [ops])
 

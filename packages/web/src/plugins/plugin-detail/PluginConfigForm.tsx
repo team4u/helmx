@@ -1,188 +1,231 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import { SchemaFieldControl, type SchemaFieldControlCopy, type SchemaFieldDraftValue } from '@helmx/plugin-client'
-import { Badge, Button, EmptyState, Field, HelperText, HelmxIcon, SearchBox, Stack } from '@helmx/ui'
+import {
+  buildSchemaFormInitialState, extractSchemaFormFields, SchemaForm,
+  type SchemaFieldControlCopy, type SchemaFormDraftValue, type SchemaFormFieldSpec,
+} from '@helmx/plugin-client'
+import { Badge, Button, EmptyState, HelperText, HelmxIcon, SearchBox, Stack } from '@helmx/ui'
 import { CollapsibleSettingsGroup, StatusCallout } from '../../centers/CenterPrimitives.js'
 import { notify } from '../../centers/center-hooks.js'
 import { buildModelPickerControlCopy, useModelPickerControlAdapter } from '../../conversation/model-picker-adapter.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { pluginsApi, type PluginConfigResponse } from '../../lib/api.js'
 import { errorText } from '../../lib/error-text.js'
-import { useOptionalStoreActions } from '../../lib/store-context.js'
-import { buildPluginConfigPayload, buildResetFieldPayload, pluginConfigFieldToSchemaSpec, secretConfigured, type ConfigValue } from '../../modals/plugin-config-form-model.js'
+import { useOptionalSearchFocusAnchor, useOptionalStoreActions } from '../../lib/store-context.js'
 import {
-  canResetPluginConfigField, initialPluginConfigValues, isPluginConfigFieldModified,
-  matchesPluginConfigSearch, pluginConfigFieldId, resolveConfigFieldDescription,
-  resolveConfigFieldTitle, validatePluginConfigValues,
+  buildPluginConfigPatch, buildResetFieldPayload, canResetPluginConfigField, configPathValue, isPluginConfigFieldModified,
+  matchesPluginConfigSearch, pluginConfigAnchor, pluginConfigDraftAt, pluginConfigErrorKey, pluginConfigFieldMatches,
+  pluginConfigPointer, pluginConfigSource, rebasePluginConfigDraft, secretConfigured, updatePluginConfigDraft,
 } from './plugin-config-form-model.js'
 
 export interface PluginConfigFormProps {
   pluginId: string; pluginName?: string; config: PluginConfigResponse; locale: HelmxLocale
-  onSaved: () => void; inline?: boolean; submitRef?: React.MutableRefObject<(() => void) | null>
+  onSaved: () => void | Promise<void>; inline?: boolean; submitRef?: React.MutableRefObject<(() => void) | null>
+}
+
+function findField(fields: readonly SchemaFormFieldSpec[], path: readonly string[]): SchemaFormFieldSpec | undefined {
+  let children = fields
+  let field: SchemaFormFieldSpec | undefined
+  for (const key of path) {
+    field = children.find((entry) => entry.key === key)
+    if (field === undefined) return undefined
+    children = field.fields ?? []
+  }
+  return field
+}
+
+function countFields(fields: readonly SchemaFormFieldSpec[]): number {
+  return fields.reduce((count, field) => count + 1 + countFields(field.fields ?? []), 0)
 }
 
 export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved, inline = false, submitRef }: PluginConfigFormProps): React.JSX.Element {
   const t = useMemo(() => createWebTranslator(locale), [locale])
   const actions = useOptionalStoreActions()
+  const focusRequest = useOptionalSearchFocusAnchor()
   const { onNotice } = useModelPickerControlAdapter()
-  const entries = Object.entries(config.schema ?? {})
-  const baselineValues = useMemo(() => initialPluginConfigValues(config), [config])
-  const [values, setValues] = useState<Record<string, ConfigValue>>(() => baselineValues)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { fields, issue } = useMemo(() => extractSchemaFormFields(config.schema, { locale, allowSecrets: true }), [config.schema, locale])
+  const baseline = useMemo(() => buildSchemaFormInitialState(fields, config.values).values, [fields, config.values])
+  const previousBaseline = useRef(baseline)
+  const [values, setValues] = useState(baseline)
+  const [writing, setWriting] = useState(false)
+  const writingRef = useRef(false)
+  const [savePending, setSavePending] = useState(false)
+  const [requestError, setRequestError] = useState<{ message: string; retry: () => void } | null>(null)
   const [submitAttempted, setSubmitAttempted] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [resettingKey, setResettingKey] = useState<string | null>(null)
+  const [revealedAnchor, setRevealedAnchor] = useState<typeof focusRequest>(null)
   const saveRef = useRef<() => void>(() => {})
 
-  const controlCopy = useMemo<SchemaFieldControlCopy>(() => ({
+  const fieldCopy = useMemo<SchemaFieldControlCopy>(() => ({
     switchOn: t('plugins.config.switchOn'), switchOff: t('plugins.config.switchOff'),
     unsetOption: t('plugins.config.unsetOption'), modelUnset: t('plugins.config.modelUnset'),
     modelResetTitle: t('plugins.config.resetDefaultTitle'), nodeOffline: t('plugins.config.nodeOffline'),
     referenceNotFound: t('plugins.config.referenceNotFound'), modelPicker: buildModelPickerControlCopy(t),
   }), [t])
 
-  const syncedSnapshotRef = useRef('')
-  const prevPluginIdRef = useRef(pluginId)
-  const savedPendingReloadRef = useRef(false)
-  const pendingResetKeysRef = useRef(new Set<string>())
-  const valuesRef = useRef(values)
-  valuesRef.current = values
-  const baselineRef = useRef(baselineValues)
-  baselineRef.current = baselineValues
-
   useEffect(() => {
-    const nextSnapshot = JSON.stringify({ pluginId, config })
-    const pluginChanged = prevPluginIdRef.current !== pluginId
-    const wasDirty = entries.some(([k, s]) => isPluginConfigFieldModified(s, valuesRef.current[k], baselineRef.current[k]))
-    if (!(pluginChanged || savedPendingReloadRef.current) && (nextSnapshot === syncedSnapshotRef.current || wasDirty)) {
-      if (!pluginChanged && pendingResetKeysRef.current.size > 0 && nextSnapshot !== syncedSnapshotRef.current) {
-        syncedSnapshotRef.current = nextSnapshot
-        const fresh = initialPluginConfigValues(config)
-        const resetKeys = [...pendingResetKeysRef.current]
-        pendingResetKeysRef.current.clear()
-        setValues((prev) => { const next = { ...prev }; for (const k of resetKeys) if (fresh[k] !== undefined) next[k] = fresh[k]; return next })
-      }
-      return
-    }
-    prevPluginIdRef.current = pluginId; savedPendingReloadRef.current = false
-    pendingResetKeysRef.current.clear(); syncedSnapshotRef.current = nextSnapshot
-    setValues(initialPluginConfigValues(config)); setSubmitAttempted(false); setError(null)
-    if (pluginChanged) setSearchQuery('')
-  }, [pluginId, config, entries])
+    const previous = previousBaseline.current
+    previousBaseline.current = baseline
+    if (previous !== baseline) setValues((draft) => rebasePluginConfigDraft(fields, draft, previous, baseline))
+  }, [fields, baseline])
 
   useEffect(() => {
     if (submitRef === undefined) return
-    submitRef.current = entries.length > 0 ? () => saveRef.current() : null
+    submitRef.current = fields.length > 0 ? () => saveRef.current() : null
     return () => { submitRef.current = null }
-  }, [submitRef, entries.length])
+  }, [submitRef, fields.length])
 
-  const validation = useMemo(() => validatePluginConfigValues(config, values, locale, t), [config, values, locale, t])
-  if (entries.length === 0) return <HelperText>{t('plugins.config.empty')}</HelperText>
-
-  const isSearching = searchQuery.trim() !== ''
-  const filteredEntries = entries.filter(([key, schema]) => matchesPluginConfigSearch(searchQuery, key, schema, locale))
-  const shouldGroupOptional = entries.length > 5
-  const primaryEntries = shouldGroupOptional
-    ? filteredEntries.filter(([key, schema]) => schema.required === true || schema.secret === true || config.sources?.[key] === 'configured' || isPluginConfigFieldModified(schema, values[key], baselineValues[key]))
-    : filteredEntries
-  const optionalEntries = shouldGroupOptional ? filteredEntries.filter(([key]) => !primaryEntries.some(([pk]) => pk === key)) : []
-  const hasOptionalError = submitAttempted && optionalEntries.some(([key]) => validation.fieldErrors[key] !== undefined)
-
-  const save = async () => {
-    if (saving) return
-    setSubmitAttempted(true)
-    if (validation.firstError !== null) { setError(validation.firstError); return }
-    setSaving(true); setError(null)
-    try {
-      await pluginsApi.setConfig(pluginId, buildPluginConfigPayload(config.schema ?? {}, values))
-      savedPendingReloadRef.current = true; setSubmitAttempted(false)
-      notify(actions?.pushNotice, 'info', t('plugins.config.savedNoticeTitle'), t('plugins.config.savedNoticeBody', { name: pluginName || pluginId }))
-      onSaved()
-    } catch (err) { setError(errorText(err)) } finally { setSaving(false) }
-  }
-  saveRef.current = () => { void save() }
-
-  const resetField = async (key: string) => {
-    setResettingKey(key); setError(null)
-    const fieldSchema = config.schema?.[key]
-    const field = fieldSchema === undefined ? key : resolveConfigFieldTitle(fieldSchema, key, locale)
-    try {
-      await pluginsApi.setConfig(pluginId, buildResetFieldPayload(key))
-      if (entries.some(([k, s]) => k !== key && isPluginConfigFieldModified(s, valuesRef.current[k], baselineRef.current[k]))) pendingResetKeysRef.current.add(key)
-      else savedPendingReloadRef.current = true
-      notify(actions?.pushNotice, 'info', t(fieldSchema?.secret ? 'plugins.config.clearedNoticeTitle' : 'plugins.config.resetNoticeTitle'), t(fieldSchema?.secret ? 'plugins.config.clearedNoticeBody' : 'plugins.config.resetNoticeBody', { field }))
-      onSaved()
-    } catch (err) { setError(errorText(err)) } finally { setResettingKey(null) }
-  }
-
-  const renderConfigRow = ([key, schema]: [string, (typeof entries)[number][1]]) => {
-    const fieldId = pluginConfigFieldId(pluginId, key)
-    const source = config.sources?.[key]
-    const savedValue = config.values?.[key]
-    const fieldTitle = resolveConfigFieldTitle(schema, key, locale)
-    const description = resolveConfigFieldDescription(schema, locale)
-    const spec = pluginConfigFieldToSchemaSpec(schema)
-    const fieldError = submitAttempted ? validation.fieldErrors[key] : undefined
-    const isModified = isPluginConfigFieldModified(schema, values[key], baselineValues[key])
-    const placeholder = schema.secret === true
-      ? (secretConfigured(savedValue) ? t('plugins.config.secretConfiguredPlaceholder') : (description ?? '') || t('status.notConfigured'))
-      : (spec.kind === 'string-list' || spec.kind === 'text' || spec.kind === 'directory' || spec.kind === 'file') ? description : undefined
-    const handleChange = (next: SchemaFieldDraftValue): void => {
-      if (schema.type === 'number') {
-        if (schema.enum !== undefined) { setValues((p) => ({ ...p, [key]: Number(next) })); return }
-        const raw = String(next), trimmed = raw.trim(), parsed = Number(trimmed)
-        setValues((p) => ({ ...p, [key]: trimmed === '' ? '' : Number.isFinite(parsed) ? parsed : raw }))
-        return
-      }
-      setValues((p) => ({ ...p, [key]: next as ConfigValue }))
+  useEffect(() => {
+    if (focusRequest?.anchorId.startsWith(`config:${pluginId}/`)) {
+      setRevealedAnchor(focusRequest)
+      setSearchQuery('')
     }
+  }, [focusRequest, pluginId])
 
-    return (
-      <div key={key} className={`plugin-config-field-anchor${isSearching ? ' center-setting-match' : ''}`} data-search-anchor={`config:${pluginId}/${key}`}>
-        <Field
-          layout="horizontal" htmlFor={schema.type === 'boolean' ? false : fieldId} required={schema.required === true} error={fieldError} className="plugin-config-row"
-          label={
-            <span className="plugin-config-field-label">
-              {schema.secret === true && <HelmxIcon name="lock" size={11} />}
-              <span className="plugin-config-field-name">{fieldTitle}</span>
-              {isModified && <Badge tone="accent" className="plugin-config-source-tag" title={t('plugins.config.unsavedTitle')}>{t('plugins.config.unsaved')}</Badge>}
+  const validation = useMemo(() => buildPluginConfigPatch(fields, values, baseline, config, locale, t), [fields, values, baseline, config, locale, t])
+  const hasChanges = validation.firstError !== undefined || Object.keys(validation.payload).length > 0
+  const fieldErrors = submitAttempted ? validation.fieldErrors : undefined
+  const isSearching = searchQuery.trim() !== ''
+
+  const describedFields = useMemo(() => {
+    function describeFields(specs: readonly SchemaFormFieldSpec[], parent: readonly string[]): SchemaFormFieldSpec[] {
+      return specs.map((field) => {
+        const path = [...parent, field.key]
+        if (field.secret) {
+          const configured = secretConfigured(configPathValue(config.values, path)) || pluginConfigSource(configPathValue(config.sources, path)) === 'configured'
+          return { ...field, placeholder: configured ? t('plugins.config.secretConfiguredPlaceholder') : field.placeholder ?? field.description ?? t('status.notConfigured') }
+        }
+        if (field.fields !== undefined) {
+          const reveal = isSearching || revealedAnchor?.anchorId.startsWith(`${pluginConfigAnchor(pluginId, path)}/`)
+          return { ...field, collapsed: reveal ? false : field.collapsed, fields: describeFields(field.fields, path) }
+        }
+        if (field.placeholder === undefined && field.description !== undefined && ['string', 'string-list', 'directory', 'file'].includes(field.kind)) {
+          return { ...field, placeholder: field.description }
+        }
+        return field
+      })
+    }
+    return describeFields(fields, [])
+  }, [config, fields, isSearching, pluginId, revealedAnchor, t])
+
+  async function writePatch(payload: Record<string, unknown>, reset?: { field: SchemaFormFieldSpec; path: readonly string[] }): Promise<void> {
+    if (writingRef.current) return
+    writingRef.current = true
+    setWriting(true)
+    setSavePending(reset === undefined)
+    setRequestError(null)
+    try {
+      await pluginsApi.setConfig(pluginId, payload)
+      if (reset === undefined) {
+        setValues(previousBaseline.current)
+        notify(actions?.pushNotice, 'info', t('plugins.config.savedNoticeTitle'), t('plugins.config.savedNoticeBody', { name: pluginName || pluginId }))
+      } else {
+        setValues((prev) => updatePluginConfigDraft(prev, reset.path, pluginConfigDraftAt(previousBaseline.current, reset.path)))
+        notify(actions?.pushNotice, 'info',
+          t(reset.field.secret ? 'plugins.config.clearedNoticeTitle' : 'plugins.config.resetNoticeTitle'),
+          t(reset.field.secret ? 'plugins.config.clearedNoticeBody' : 'plugins.config.resetNoticeBody', { field: reset.field.label }),
+        )
+      }
+      setSubmitAttempted(false)
+      await onSaved()
+    } catch (err) {
+      setRequestError({ message: errorText(err), retry: reset === undefined ? () => saveRef.current() : () => void writePatch(payload, reset) })
+    } finally {
+      writingRef.current = false
+      setWriting(false)
+      setSavePending(false)
+    }
+  }
+
+  const save = () => {
+    if (writingRef.current || !hasChanges) return
+    setRequestError(null)
+    setSubmitAttempted(true)
+    if (validation.firstError !== undefined) {
+      setSearchQuery('')
+      return
+    }
+    void writePatch(validation.payload)
+  }
+  saveRef.current = save
+
+  if (issue !== undefined) return <StatusCallout tone="err">{t('plugins.config.unsupportedSchema')}</StatusCallout>
+  if (fields.length === 0) return <HelperText>{t('plugins.config.empty')}</HelperText>
+  const visibleFields = isSearching ? describedFields.filter((field) => pluginConfigFieldMatches(searchQuery, field, [field.key])) : describedFields
+  const optionalFields = fields.length > 5 ? visibleFields.filter((field) =>
+    !field.required && !field.secret && pluginConfigSource(configPathValue(config.sources, [field.key])) !== 'configured',
+  ) : []
+  const primaryFields = visibleFields.filter((field) => !optionalFields.includes(field))
+  const openOptionalFields = isSearching || optionalFields.some((field) => {
+    const path = [field.key]
+    const anchor = pluginConfigAnchor(pluginId, path)
+    const pointer = pluginConfigPointer(path)
+    return revealedAnchor?.anchorId === anchor || revealedAnchor?.anchorId.startsWith(`${anchor}/`) ||
+      Object.keys(fieldErrors ?? {}).some((key) => key === field.key || key.startsWith(`${pointer}/`))
+  })
+
+  const renderSchema = (specs: readonly SchemaFormFieldSpec[]) => (
+    <SchemaForm
+      key={`${isSearching}/${revealedAnchor?.seq ?? ''}`}
+      fields={specs} values={values} fieldErrors={fieldErrors} disabled={writing} inline={inline}
+      browseNodeId="local" locale={locale} fieldCopy={fieldCopy} copy={{ unsetLabel: t('plugins.config.unsetOption') }} onNotice={onNotice}
+      onFieldChange={(key: string, value: SchemaFormDraftValue | undefined) => setValues((prev) => updatePluginConfigDraft(prev, [key], value))}
+      presentField={(field, path) => {
+        if (findField(fields, path) === undefined) return {}
+        const ownMatch = !isSearching || matchesPluginConfigSearch(searchQuery, field, path)
+        const ancestorMatch = isSearching && path.slice(1).some((_, index) => {
+          const parent = path.slice(0, index + 1)
+          const spec = findField(fields, parent)
+          return spec !== undefined && matchesPluginConfigSearch(searchQuery, spec, parent)
+        })
+        if (isSearching && !ancestorMatch && !pluginConfigFieldMatches(searchQuery, field, path)) return { hidden: true }
+        const saved = configPathValue(config.values, path)
+        const sources = configPathValue(config.sources, path)
+        const source = pluginConfigSource(sources)
+        const canReset = canResetPluginConfigField(field, sources, saved)
+        const modified = isPluginConfigFieldModified(field, pluginConfigDraftAt(values, path), pluginConfigDraftAt(baseline, path))
+        return {
+          id: `helmx-plugin-config-${pluginId}${pluginConfigPointer(path)}`,
+          error: fieldErrors?.[pluginConfigErrorKey(path)],
+          label: (
+            <span className={`plugin-config-field-label${isSearching && ownMatch ? ' center-setting-match' : ''}`} data-search-anchor={pluginConfigAnchor(pluginId, path)}>
+              {field.secret && <HelmxIcon name="lock" size={11} />}
+              <span className="plugin-config-field-name">{field.label}</span>
+              {modified && <Badge tone="accent" className="plugin-config-source-tag" title={t('plugins.config.unsavedTitle')}>{t('plugins.config.unsaved')}</Badge>}
               {source === 'configured' && <Badge tone="neutral" className="plugin-config-source-tag" title={t('plugins.config.configuredTitle')}>{t('status.configured')}</Badge>}
               {source === 'default' && <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.defaultTitle')}>{t('common.default')}</span>}
               {source === 'unset' && <span className="text-subtle plugin-config-source-tag" title={t('plugins.config.unsetTitle')}>{t('plugins.config.unsetOption')}</span>}
             </span>
-          }
-        >
-          <div className="plugin-config-field-value flex-row min-w-0">
-            <SchemaFieldControl spec={spec} value={values[key]} onChange={handleChange} id={fieldId} ariaLabel={fieldTitle} placeholder={placeholder} size="md" invalid={fieldError !== undefined} disabled={saving} inline={inline} browseNodeId="local" locale={locale} copy={controlCopy} onNotice={onNotice} />
-            {canResetPluginConfigField(schema, source, savedValue) && (
-              <Button variant="ghost" size="xs" icon="rotate-ccw" disabled={saving || resettingKey !== null} onClick={() => void resetField(key)} title={t(schema.secret ? 'plugins.config.clearSecretTitle' : 'plugins.config.resetDefaultTitle')}>
-                {t(schema.secret ? 'plugins.config.clear' : 'common.reset')}
-              </Button>
-            )}
-          </div>
-        </Field>
-      </div>
-    )
-  }
+          ),
+          actions: canReset ? (
+            <Button variant="ghost" size="xs" icon="rotate-ccw" disabled={writing} onClick={() => void writePatch(buildResetFieldPayload(path), { field, path })} title={t(field.secret ? 'plugins.config.clearSecretTitle' : 'plugins.config.resetDefaultTitle')}>
+              {t(field.secret ? 'plugins.config.clear' : 'common.reset')}
+            </Button>
+          ) : undefined,
+        }
+      }}
+    />
+  )
 
   return (
     <Stack direction="vertical" gap="sm">
-      {entries.length >= 4 && <SearchBox size="sm" surface="subtle" value={searchQuery} onChange={setSearchQuery} placeholder={t('plugins.config.searchPlaceholder')} ariaLabel={t('plugins.config.searchAria')} clearLabel={t('common.clearSearch')} />}
-      {isSearching && filteredEntries.length === 0 ? (
+      {countFields(fields) >= 4 && <SearchBox size="sm" surface="subtle" value={searchQuery} onChange={setSearchQuery} placeholder={t('plugins.config.searchPlaceholder')} ariaLabel={t('plugins.config.searchAria')} clearLabel={t('common.clearSearch')} />}
+      {visibleFields.length === 0 ? (
         <EmptyState compact icon="search" title={t('plugins.config.searchEmpty')} action={<Button size="xs" icon="rotate-ccw" onClick={() => setSearchQuery('')}>{t('plugins.center.resetSearch')}</Button>} />
       ) : (
-        <Stack direction="vertical" gap="sm" className="config-fields">
-          {primaryEntries.map(renderConfigRow)}
-          {optionalEntries.length > 0 && (
-            <CollapsibleSettingsGroup title={t('plugins.config.optionalGroupTitle')} summary={<Badge tone="neutral" className="tabular-nums">{optionalEntries.length}</Badge>} icon="sliders" persistKey={`plugin-config-optional-${pluginId}`} defaultOpen={false} forceOpen={isSearching || hasOptionalError} keepMounted>
-              {optionalEntries.map(renderConfigRow)}
+        <Stack direction="vertical" gap="sm">
+          {primaryFields.length > 0 && renderSchema(primaryFields)}
+          {optionalFields.length > 0 && (
+            <CollapsibleSettingsGroup title={t('plugins.config.optionalGroupTitle')} summary={<Badge tone="neutral" className="tabular-nums">{optionalFields.length}</Badge>} icon="sliders" persistKey={`plugin-config-optional-${pluginId}`} defaultOpen={false} forceOpen={openOptionalFields}>
+              {renderSchema(optionalFields)}
             </CollapsibleSettingsGroup>
           )}
         </Stack>
       )}
-      {error && <StatusCallout tone="err" selectable onRetry={validation.firstError === null ? () => void save() : undefined} retryLabel={t('common.retry')} retryDisabled={saving}>{error}</StatusCallout>}
-      <div><Button variant="primary" size="sm" icon="check" pending={saving} onClick={() => void save()}>{t('common.saveConfiguration')}</Button></div>
+      {requestError ? (
+        <StatusCallout tone="err" selectable onRetry={requestError.retry} retryLabel={t('common.retry')} retryDisabled={writing}>{requestError.message}</StatusCallout>
+      ) : submitAttempted && validation.firstError !== undefined && <StatusCallout tone="err" selectable>{validation.firstError}</StatusCallout>}
+      <div><Button variant="primary" size="sm" icon="check" disabled={writing || !hasChanges} pending={savePending} onClick={save}>{t('common.saveConfiguration')}</Button></div>
     </Stack>
   )
 }

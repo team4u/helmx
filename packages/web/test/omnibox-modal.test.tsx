@@ -309,7 +309,7 @@ describe('omnibox-modal', () => {
         { pluginId: 'demo:tools', surface: 'commandPalette', spec: { id: 'inspect', title: 'Inspect Tool', actionId: 'runInspect', client: { module: 'client.js', export: 'InspectView' } } },
         { pluginId: 'demo:tools', surface: 'commandPalette', spec: { id: 'go-archive', title: 'Open Archived Overview', target: 'overview?bucket=archived' } },
       ],
-      pluginConfigCatalog: [{ pluginId: 'builtin:memory', pluginName: { en: 'Memory', 'zh-CN': '记忆' }, enabled: true, fields: [{ key: 'retentionDays', type: 'number', secret: false, required: false, label: { en: 'Retention Days', 'zh-CN': '保留天数' } }] }],
+      pluginConfigCatalog: [{ pluginId: 'builtin:memory', pluginName: { en: 'Memory', 'zh-CN': '记忆' }, enabled: true, fields: [{ key: 'retentionDays', path: ['retentionDays'], type: 'number', secret: false, required: false, label: { en: 'Retention Days', 'zh-CN': '保留天数' } }] }],
     })
     let closed = false
     await mountModal(store, { onClose: () => { closed = true }, searchDebounceMs: 25 })

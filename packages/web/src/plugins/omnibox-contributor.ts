@@ -6,6 +6,7 @@ import { defineOmniboxContributor, omniboxCommandItem, omniboxPageItem, omniboxS
 import { extractLocalizedStrings, resolveOptionalLocalizedText } from '../omnibox/item-helpers.js'
 import type { OmniboxIntent, OmniboxItem } from '../omnibox/types.js'
 import { buildCoreCapabilityOwners, formatCoreCliCommand } from './core-capability-model.js'
+import { pluginConfigAnchor } from './plugin-detail/plugin-config-form-model.js'
 
 const PLUGINS_EMPTY_STATE_LIMIT = 6
 const SCREEN_SECTION_ORDER = ['resources', 'commands', 'pages', 'files', 'conversations', 'messages'] as const
@@ -172,7 +173,7 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
             aliases: [...extractLocalizedStrings(field.description), `${entry.pluginId}.${field.key}`, `${entry.pluginId}/${field.key}`, field.format, field.type, 'config', 'setting', 'configuration', '配置', '设置'],
             exactTokens: [`${entry.pluginId}.${field.key}`, `${entry.pluginId}/${field.key}`],
           },
-          target: { kind: 'plugins', pluginId: entry.pluginId }, focusAnchor: `config:${entry.pluginId}/${field.key}`,
+          target: { kind: 'plugins', pluginId: entry.pluginId }, focusAnchor: pluginConfigAnchor(entry.pluginId, field.path),
         })
       })
     }),
