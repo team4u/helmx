@@ -8,6 +8,7 @@ import type { ConversationSummary, TimelineRendererProps, ToolViewProps } from '
 import type { SavedWorkflowDetail, SavedWorkflowSummary } from '../../contracts.js'
 import type { WorkflowPresetHealthStatus, WorkflowPresetLastRun, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
 import { buildWorkflowEditRequestLines, libArgsInvalidJson } from './copy.js'
+import { parseWorkflowDateRules, type WorkflowPresetViewWithDateRules } from './date-rule-model.js'
 
 // Compact default-safe boundary decoder primitives
 type Rec = Record<string, unknown>
@@ -308,16 +309,19 @@ function parsePresetLastRun(raw: unknown): WorkflowPresetLastRun | undefined {
   return { id, status, createdAt, updatedAt, ...opt('settledAt', num(r, 'settledAt')), ...opt('resultPreview', preview?.trim() ? preview : undefined), ...opt('error', rawStr(r, 'error')) }
 }
 
-export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | undefined {
+export function parseWorkflowPresetView(raw: unknown): WorkflowPresetViewWithDateRules | undefined {
   const r = rec(raw)
   if (!r) return undefined
   const id = str(r, 'id'), name = str(r, 'name'), workflowName = str(r, 'workflowName'), createdAt = num(r, 'createdAt'), updatedAt = num(r, 'updatedAt')
   if (!id || !name || !workflowName || createdAt === undefined || updatedAt === undefined) return undefined
   const healthRec = rec(r['health'])
+  const dateRules = r['dateRules'] === undefined ? undefined : parseWorkflowDateRules(r['dateRules'])
+  if (r['dateRules'] !== undefined && dateRules === undefined) return undefined
   return {
     id, name, workflowName, createdAt, updatedAt,
     ...pickStr(r, ['description', 'nodeId', 'cwd', 'profileId']),
     ...opt('args', rec(r['args'])),
+    ...opt('dateRules', dateRules),
     ...opt('confirmBeforeRun', r['confirmBeforeRun'] === true ? true : undefined),
     ...opt('pinned', r['pinned'] === true ? true : undefined),
     health: { status: (healthRec ? enm(healthRec['status'], VALID_PRESET_HEALTH) : undefined) ?? 'ok', ...opt('message', healthRec ? str(healthRec, 'message') : undefined) },
@@ -325,8 +329,8 @@ export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | unde
   }
 }
 
-export const parseWorkflowPresetList = (raw: unknown): WorkflowPresetView[] | undefined => strictFieldList(raw, 'presets', parseWorkflowPresetView)
-export const parseWorkflowPresetSaveResult = (raw: unknown): { created: boolean; preset: WorkflowPresetView } | undefined => createdEnvelope(raw, 'preset', parseWorkflowPresetView)
+export const parseWorkflowPresetList = (raw: unknown): WorkflowPresetViewWithDateRules[] | undefined => strictFieldList(raw, 'presets', parseWorkflowPresetView)
+export const parseWorkflowPresetSaveResult = (raw: unknown): { created: boolean; preset: WorkflowPresetViewWithDateRules } | undefined => createdEnvelope(raw, 'preset', parseWorkflowPresetView)
 export const filterWorkflowPresets = (presets: ReadonlyArray<WorkflowPresetView>, query: string): WorkflowPresetView[] =>
   filterByQuery(presets, query, (p) => [p.name, p.id, p.workflowName, p.description, p.nodeId, p.cwd])
 
