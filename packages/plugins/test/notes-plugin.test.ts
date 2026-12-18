@@ -453,8 +453,13 @@ test('search hits carry raw hit lines with anchor/revision targets, backlinks ke
   assert.deepEqual(await backlinksOf('topics/arch/core.md'), [])
   const sectionConv = await h.kernel.conversations.createConversation({ profileId: 'assistant', title: 'section ref' })
   const resolver = h.kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
-  const section = await resolver.resolve({ reference: { provider: NOTES_PLUGIN_ID, id: 'topics/arch/core.md#L7-L9', label: '缓存' }, conversation: h.kernel.conversations.getConversation(sectionConv.id)!, maxBytes: 4_096 })
+  const reference = (await items('core#缓')).items[0]?.reference
+  assert.ok(reference)
+  const resolveSection = () => resolver.resolve({ reference, conversation: h.kernel.conversations.getConversation(sectionConv.id)!, maxBytes: 4_096 })
+  const section = await resolveSection()
   assert.ok(section.content === '## 缓存\n\n- 缓存条目一' && section.totalBytes === Buffer.byteLength(section.content, 'utf8'))
+  await h.invoke('save', { path: 'topics/arch/core.md', content: '## 新内容\n\n其他内容', expectedSha256: archSha })
+  await assert.rejects(resolveSection, (error: unknown) => error instanceof HelmxError && error.code === 'notes_stale_reference')
 })
 
 test('remote-node E2E (POSIX & Windows, offline 409, FTS5 preserve, reconnect sync, non-blocking boot) and agent parity', async (t) => {

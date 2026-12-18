@@ -11,6 +11,7 @@ import {
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
   PREVIEW_TOOLBAR_SLOT,
+  parseNavigationTarget,
   type CommandSpec,
   type ComposerCompletionItem,
   type ConversationEntry,
@@ -903,6 +904,14 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           const { vaultId, relPath, lineRange } = Src.parseNoteReferenceIdWithLines(reference.id)
           const target = await registry.resolveVaultTarget(vaultId)
           const note = await V.readVaultNoteWithFs(target.fs, relPath, { signal })
+          const link = lineRange ? parseNavigationTarget(reference.target) : null
+          if (link?.kind === 'screen' && link.pluginId === C.NOTES_PLUGIN_ID && link.screenId === 'library'
+            && link.params?.['path'] === relPath && (link.params['vault'] ?? C.NOTES_DEFAULT_VAULT_ID) === vaultId) {
+            const reviewedRevision = link.params['revision']
+            if (reviewedRevision && /^[a-f0-9]{64}$/.test(reviewedRevision) && reviewedRevision !== note.sha256) {
+              throw new HelmxError('notes_stale_reference', 'The note changed after this section was referenced. Select the section again to attach its current contents.', 409, { vault: vaultId, path: relPath })
+            }
+          }
           const rawLines = V.splitNoteLines(note.content)
           const totalLines = rawLines.length
           const readCmdOf = (offset: number) => JSON.stringify({ vault: vaultId, path: relPath, offset, limit: 200 })
