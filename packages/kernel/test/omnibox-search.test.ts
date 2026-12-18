@@ -40,21 +40,21 @@ test('GET /api/plugins/config-catalog: secret-stripped schemas across enabled/di
   await kernel.plugins.register({
     id: 'z:alpha', name: { en: 'Alpha Plugin', 'zh-CN': '阿尔法插件' }, icon: 'sliders',
     definePlugin(ctx) {
-      ctx.configSchema({
-        endpoint: { type: 'string', default: 'https://api.example.com', label: { en: 'Endpoint', 'zh-CN': '接口地址' }, description: 'Desc SUPER_SECRET_STASH_VALUE' },
-        apiToken: { type: 'string', secret: true, required: true, default: 'HARDCODED_SECRET_DEFAULT', label: 'API Token' },
-        retries: { type: 'number', integer: true, minimum: 0, maximum: 5, default: 2 },
-      })
+      ctx.configSchema({ type: 'object', additionalProperties: false, required: ['apiToken'], properties: {
+        endpoint: { type: 'string', default: 'https://api.example.com', 'x-helmx': { title: { en: 'Endpoint', 'zh-CN': '接口地址' }, description: 'Desc SUPER_SECRET_STASH_VALUE' } },
+        apiToken: { type: 'string', 'x-helmx': { secret: true, title: 'API Token' } },
+        retries: { type: 'integer', default: 2, minimum: 0, maximum: 5 },
+      } })
     },
   })
   await kernel.plugins.setConfig('z:alpha', { apiToken: 'LIVE_API_SECRET_999', endpoint: 'https://custom.example.com' })
   await kernel.plugins.register({
     id: 'a:disabled-cfg', name: 'Disabled Config Plugin',
     definePlugin(ctx) {
-      ctx.configSchema({
-        mode: { type: 'string', enum: ['fast', 'accurate'], default: 'fast', label: 'Mode' },
-        webhookSecret: { type: 'string', secret: true, default: 'DISABLED_SECRET_DEFAULT' },
-      })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
+        mode: { type: 'string', default: 'fast', enum: ['fast', 'accurate'], 'x-helmx': { title: 'Mode' } },
+        webhookSecret: { type: 'string', 'x-helmx': { secret: true } },
+      } })
     },
   }, { enabled: false })
   await kernel.plugins.register({ id: 'm:no-schema', name: 'No Schema', definePlugin() {} })
@@ -76,7 +76,7 @@ test('GET /api/plugins/config-catalog: secret-stripped schemas across enabled/di
   assert.equal(alpha.fields.find((f) => f.key === 'endpoint')!.default, 'https://api.example.com')
 
   const raw = JSON.stringify(res.body)
-  for (const leaked of ['LIVE_API_SECRET_999', 'HARDCODED_SECRET_DEFAULT', 'DISABLED_SECRET_DEFAULT', 'SUPER_SECRET_STASH_VALUE']) {
+  for (const leaked of ['LIVE_API_SECRET_999', 'SUPER_SECRET_STASH_VALUE']) {
     assert.equal(raw.includes(leaked), false)
   }
   assert.equal((await apiJson(kernel, 'POST', '/api/plugins/config-catalog')).code, 'method_not_allowed')

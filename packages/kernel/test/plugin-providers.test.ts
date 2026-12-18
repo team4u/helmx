@@ -97,7 +97,7 @@ test('default-disabled registration skips mounting while keeping configSchema, a
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugin-providers-', providers: registry })
   await host.register(
     define('test:off', (ctx) => {
-      ctx.configSchema({ token: { type: 'string', secret: true } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } })
       ctx.provider(makeProvider('off-a'))
     }),
     { enabled: false },
@@ -105,7 +105,7 @@ test('default-disabled registration skips mounting while keeping configSchema, a
   assert.equal(registry.calls.length, 0)
   assert.equal(registry.mounted.size, 0)
   assert.equal(host.get('test:off')?.enabled, false)
-  assert.deepEqual(host.getConfigSchema('test:off'), { token: { type: 'string', secret: true } })
+  assert.deepEqual(host.getConfigSchema('test:off'), { type: 'object', additionalProperties: false, properties: { token: { type: 'string', 'x-helmx': { secret: true } } } })
 
   const { host: noPortHost } = await openTestPluginHost(t, { prefix: 'helmx-plugin-providers-' })
   await noPortHost.register(define('test:noport', (ctx) => { ctx.provider(makeProvider('nop-a')) }), { enabled: false })

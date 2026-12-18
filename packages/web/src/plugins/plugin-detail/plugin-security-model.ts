@@ -1,12 +1,12 @@
+import { extractSchemaFormFields, type SchemaFormFieldSpec } from '@helmx/plugin-client/pure'
 import {
-  isPluginSummaryActive, resolveLocalizedText,
-  type HelmxLocale, type HostModelEntry, type PluginConfigFieldSchema,
-  type PluginConfigFieldSource, type PluginManifestProjection, type PluginSummary, type Profile,
+  isJsonObject, isPluginSummaryActive, resolveLocalizedText,
+  type HelmxLocale, type HostModelEntry, type PluginManifestProjection, type PluginSummary, type Profile,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { PluginConfigResponse } from '../../lib/api.js'
-import { secretConfigured } from '../../modals/plugin-config-form-model.js'
 import { isNodeOnline, type NodeInfo } from '../../nodes/node-center-model.js'
+import { configPathValue, pluginConfigSource, secretConfigured } from './plugin-config-form-model.js'
 
 export interface PluginDependencyStatusItem { id: string; name: string; state: 'active' | 'disabled' | 'failed' | 'missing'; errorMessage?: string }
 export interface PluginDependentItem { id: string; name: string; active: boolean }
@@ -54,18 +54,21 @@ export function analyzePluginExposure(
   const executionScope = plugin.id.startsWith('builtin:') ? 'builtin' : plugin.managed !== undefined ? 'managed' : 'local-external'
   const routes = manifest?.routes ?? []
   const publicRoutes = routes.filter((r) => r.public).map((r) => ({ method: r.method, path: r.path }))
-  const schemaEntries = Object.entries(config?.schema ?? {})
   let secretCount = 0
   let configuredSecretCount = 0
-  if (schemaEntries.length > 0) {
-    for (const [key, field] of schemaEntries) {
+  function inspectSecrets(fields: readonly SchemaFormFieldSpec[], parent: readonly string[]): void {
+    for (const field of fields) {
+      const path = [...parent, field.key]
+      if (field.fields !== undefined) inspectSecrets(field.fields, path)
       if (!field.secret) continue
       secretCount += 1
-      if (config?.sources?.[key] === 'configured' || secretConfigured(config?.values?.[key])) configuredSecretCount += 1
+      if (pluginConfigSource(configPathValue(config?.sources, path)) === 'configured' || secretConfigured(configPathValue(config?.values, path))) {
+        configuredSecretCount += 1
+      }
     }
-  } else if (manifest?.configFields) {
-    secretCount = manifest.configFields.filter((f) => f.secret).length
   }
+  if (config === null || config === undefined) secretCount = manifest?.configFields?.filter((field) => field.secret).length ?? 0
+  else inspectSecrets(extractSchemaFormFields(config.schema, { allowSecrets: true }).fields, [])
   return {
     executionScope,
     hasHumanChannel: plugin.humanChannel !== undefined,
@@ -82,11 +85,11 @@ export function analyzePluginExposure(
   }
 }
 
-function isFieldConfigured(key: string, schema: PluginConfigFieldSchema, values: Record<string, unknown>, sources?: Record<string, PluginConfigFieldSource>): boolean {
-  if (schema.secret === true) return sources?.[key] === 'configured' || secretConfigured(values[key])
-  const val = values[key]
-  if (val !== undefined && val !== null) return typeof val === 'string' ? val.trim() !== '' : Array.isArray(val) ? val.length > 0 : true
-  return schema.default !== undefined
+function isFieldConfigured(field: SchemaFormFieldSpec, value: unknown, sources: unknown): boolean {
+  if (field.secret) return pluginConfigSource(sources) === 'configured' || secretConfigured(value)
+  if (value === undefined || value === null) return field.hasDefault
+  if (typeof value === 'string') return value.trim() !== ''
+  return !Array.isArray(value) || value.length > 0
 }
 
 export function evaluatePluginReadinessChecks(input: {
@@ -119,15 +122,21 @@ export function evaluatePluginReadinessChecks(input: {
   }
 
   if (config !== null) {
-    const entries = Object.entries(config.schema ?? {})
+    const { fields } = extractSchemaFormFields(config.schema, { locale, allowSecrets: true })
     const missingRequired: string[] = []
     const referenceWarnings: string[] = []
-    for (const [key, field] of entries) {
-      const title = field.label !== undefined ? resolveLocalizedText(field.label, locale) || key : key
-      if (field.required === true && !isFieldConfigured(key, field, config.values ?? {}, config.sources)) missingRequired.push(title)
-      if (field.secret === true) continue
-      const strVal = typeof config.values?.[key] === 'string' ? (config.values[key] as string).trim() : ''
-      if (strVal === '') continue
+    function inspect(field: SchemaFormFieldSpec, title: string, value: unknown, sources: unknown): void {
+      if (field.required && !isFieldConfigured(field, value, sources)) missingRequired.push(title)
+      if (field.secret) return
+      if (field.kind === 'object' && isJsonObject(value)) {
+        for (const child of field.fields ?? []) {
+          inspect(child, `${title} / ${child.label}`, configPathValue(value, [child.key]), configPathValue(sources, [child.key]))
+        }
+      } else if (field.item && (Array.isArray(value) || (field.kind === 'dictionary' && isJsonObject(value)))) {
+        for (const [key, entry] of Object.entries(value)) inspect(field.item, `${title} / ${key}`, entry, undefined)
+      }
+      const strVal = typeof value === 'string' ? value.trim() : ''
+      if (strVal === '') return
       if (field.format === 'node') {
         const node = nodes.find((n) => n.id === strVal)
         if (!node) referenceWarnings.push(`${title}: ${t('plugins.config.referenceNotFound', { value: strVal })}`)
@@ -139,7 +148,8 @@ export function evaluatePluginReadinessChecks(input: {
         if (!found || !found.available || found.disabled === true) referenceWarnings.push(`${title}: ${t('plugins.config.referenceNotFound', { value: strVal })}`)
       }
     }
-    if (entries.length > 0) {
+    for (const field of fields) inspect(field, field.label, configPathValue(config.values, [field.key]), configPathValue(config.sources, [field.key]))
+    if (fields.length > 0) {
       checks.push({
         id: 'required-config', label: t('plugins.check.requiredConfig'), tone: missingRequired.length === 0 ? 'ok' : 'err',
         detail: missingRequired.length === 0 ? t('plugins.check.requiredConfigOk') : t('plugins.check.requiredConfigMissing', { fields: missingRequired.join(', ') }),

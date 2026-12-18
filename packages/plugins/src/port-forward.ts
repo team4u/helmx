@@ -109,17 +109,18 @@ export function createPortForwardPlugin(): PluginDefinition {
     version: '0.1.0',
     ...resolvePluginClientAssets(PORT_FORWARD_PLUGIN_ID, 'port-forward', 'port_forward_plugin_client_missing'),
     definePlugin(ctx) {
-      ctx.configSchema({
-        allowPublicBind: {
-          type: 'boolean',
+      ctx.configSchema(s.object({
+        allowPublicBind: s.optional(s.boolean({
           default: false,
-          label: { en: 'Allow non-loopback bind addresses', 'zh-CN': '允许绑定非回环地址' },
-          description: {
-            en: 'Allow port-forward rules to listen on non-loopback addresses such as 0.0.0.0 or ::. Disabled by default to prevent exposing node services to external networks.',
-            'zh-CN': '允许端口映射规则监听 0.0.0.0 或 :: 等非回环地址。默认关闭，以防将节点内网服务暴露到外部网络。',
+          'x-helmx': {
+            title: { en: 'Allow non-loopback bind addresses', 'zh-CN': '允许绑定非回环地址' },
+            description: {
+              en: 'Allow port-forward rules to listen on non-loopback addresses such as 0.0.0.0 or ::. Disabled by default to prevent exposing node services to external networks.',
+              'zh-CN': '允许端口映射规则监听 0.0.0.0 或 :: 等非回环地址。默认关闭，以防将节点内网服务暴露到外部网络。',
+            },
           },
-        },
-      })
+        })),
+      }))
 
       const rulesDoc = ctx.doc<PortForwardRulesDoc>(PORT_FORWARD_RULES_DOC, { items: [] }, { public: true })
       const runtimeDoc = ctx.doc<PortForwardRuntimeDoc>(PORT_FORWARD_RUNTIME_DOC, { byId: {} }, { public: true, durable: false })

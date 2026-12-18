@@ -125,7 +125,7 @@ test('composite commands expose protocol-derived flag types, offline --help, des
   ])
   assert.match((await off.ok(['conversations', 'continue', '--help'])).out, /--wait\[=true\|false\]\s+wait for the continued reply/)
   const cfg = (await off.ok(['plugins', 'config', '--help'])).out
-  assert.match(cfg, /--input <json>\s+full values JSON object/)
+  assert.match(cfg, /--input <json>\s+nested JSON patch/)
   assert.doesNotMatch(cfg, /--input <json> \(required\)/)
 
   // Migrated table-driven commands preserve descriptions & flag order

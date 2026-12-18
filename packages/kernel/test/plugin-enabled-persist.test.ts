@@ -36,7 +36,7 @@ function servicePlugin(id: string, opts: { onStart?: () => void; onStop?: () => 
   return {
     id,
     definePlugin: (ctx) => {
-      ctx.configSchema({ endpoint: { type: 'string', label: 'Endpoint' } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string', 'x-helmx': { title: 'Endpoint' } } } })
       ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
       ctx.hook.onInput(() => ({ action: 'continue' as const }))
       ctx.action({ id: 'ping', description: 'probe', inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ ok: true }) })
@@ -66,7 +66,7 @@ test('enabled:false registration keeps configSchema without starting services, e
   assert.deepEqual(host.listRoutes(), [])
   await rejectsCode(() => host.invokeAction('builtin:herdr', 'ping', {}), 'plugin_disabled')
   assert.equal((await host.runHook('input', makeInput({ input: { id: 'i1', text: 'x', origin: 'human', createdAt: 1 } }))).action, 'continue')
-  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string')
+  assert.equal((host.getConfigSchema('builtin:herdr')['properties'] as Record<string, { type: string }>).endpoint?.type, 'string')
   assert.ok(events.includes('release:builtin:herdr:7'))
 
   const changed = changedPayloadsOf(eventPayloads)
@@ -78,7 +78,7 @@ test('enabled:false registration keeps configSchema without starting services, e
   let stolen!: Parameters<PluginDefinition['definePlugin']>[0]
   await host.register({ id: 'probe:ctx', definePlugin: (ctx) => { stolen = ctx } })
   await host.disable('probe:ctx')
-  throwsCode(() => stolen.configSchema({ a: { type: 'string' } }), 'plugin_context_closed')
+  throwsCode(() => stolen.configSchema({ type: 'object', additionalProperties: false, properties: { a: { type: 'string' } } }), 'plugin_context_closed')
 })
 
 test('setConfig while disabled takes effect on enable; disable clears capabilities while keeping configSchema', async (t) => {
@@ -90,14 +90,14 @@ test('setConfig while disabled takes effect on enable; disable clears capabiliti
   await host.register({
     id: 'builtin:herdr',
     definePlugin: (ctx) => {
-      ctx.configSchema({ endpoint: { type: 'string', required: true, label: 'Endpoint' } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, required: ['endpoint'], properties: { endpoint: { type: 'string', 'x-helmx': { title: 'Endpoint' } } } })
       ctx.ui.sidebarItem({ id: 'nav', label: 'Navigation' })
       configSeenInDefine = ctx.getConfig()
       ctx.service({ id: 'daemon', start: () => { started.push('start') }, stop: () => { started.push('stop') } })
     },
   }, { enabled: false })
 
-  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string')
+  assert.equal((host.getConfigSchema('builtin:herdr')['properties'] as Record<string, { type: string }>).endpoint?.type, 'string')
   await host.setConfig('builtin:herdr', { endpoint: 'unix:///tmp/herdr.sock' })
   assert.equal(store.get('builtin:herdr')['endpoint'], 'unix:///tmp/herdr.sock')
 
@@ -112,7 +112,7 @@ test('setConfig while disabled takes effect on enable; disable clears capabiliti
   assert.equal(host.get('builtin:herdr')!.enabled, false)
   assert.deepEqual(host.listUi(), [])
   assert.deepEqual(host.listRoutes(), [])
-  assert.equal(host.getConfigSchema('builtin:herdr').endpoint?.type, 'string')
+  assert.equal((host.getConfigSchema('builtin:herdr')['properties'] as Record<string, { type: string }>).endpoint?.type, 'string')
   await host.setConfig('builtin:herdr', { endpoint: 'unix:///tmp/other.sock' })
   assert.equal(store.enabled.get('builtin:herdr'), false)
 })
@@ -172,7 +172,7 @@ test('HelmxPluginConfigStore: persists pluginEnabled separately, validates corru
   // Persists pluginEnabled separately from plugins config and survives reload
   await s0.setEnabled('builtin:herdr', false)
   await s0.setEnabled('builtin:mentions', true)
-  await s0.set('builtin:herdr', { endpoint: 'unix:///x' }, { endpoint: { type: 'string' } })
+  await s0.set('builtin:herdr', { endpoint: 'unix:///x' }, { type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string' } } })
   const raw = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
   assert.deepEqual(raw['pluginEnabled'], { 'builtin:herdr': false, 'builtin:mentions': true })
   assert.deepEqual(raw['plugins'], { 'builtin:herdr': { endpoint: 'unix:///x' } })
@@ -206,7 +206,7 @@ test('HelmxPluginConfigStore: persists pluginEnabled separately, validates corru
   const cfgPath2 = join(dataDir2, 'config.json')
   const secStore = new HelmxPluginConfigStore({ config: new JsonConfigFile(cfgPath2), secrets })
   await secStore.load()
-  const schema = { endpoint: { type: 'string' as const }, apiKey: { type: 'string' as const, secret: true as const } }
+  const schema = { type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string' }, apiKey: { type: 'string', 'x-helmx': { secret: true } } } }
 
   await assert.rejects(secStore.set('p:x', { endpoint: 'https://new.example', apiKey: 'k-1' }, schema), /credentials store offline/)
   assert.equal((JSON.parse(readFileSync(cfgPath2, 'utf8')) as { plugins: Record<string, Record<string, unknown>> }).plugins['p:x']?.endpoint, 'https://new.example')
@@ -330,8 +330,8 @@ test('liveTasks gate: blocks disable/unregister until drained, rejects throws/in
 test('epoch cycle expiration on disabled register/re-enable and definePlugin throw rollback', async (t) => {
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-plugin-toggle-', config: new MemoryToggleStore() })
   let stolen!: Parameters<PluginDefinition['definePlugin']>[0]
-  await host.register({ id: 'builtin:herdr', definePlugin: (ctx) => { stolen = ctx; ctx.configSchema({ endpoint: { type: 'string' } }) } }, { enabled: false })
-  throwsCode(() => stolen.configSchema({ a: { type: 'string' } }), 'plugin_context_closed')
+  await host.register({ id: 'builtin:herdr', definePlugin: (ctx) => { stolen = ctx; ctx.configSchema({ type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string' } } }) } }, { enabled: false })
+  throwsCode(() => stolen.configSchema({ type: 'object', additionalProperties: false, properties: { a: { type: 'string' } } }), 'plugin_context_closed')
 
   await host.enable('builtin:herdr')
   assert.equal(host.get('builtin:herdr')!.enabled, true)

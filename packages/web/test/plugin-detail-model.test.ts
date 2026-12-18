@@ -4,14 +4,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { PluginSummary } from '@helmx/protocol'
+import { buildSchemaFormInitialState, extractSchemaFormFields } from '@helmx/plugin-client/pure'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions, type HelmxStoreValue } from '../src/lib/types.js'
 import {
-  canResetPluginConfigField,
-  initialPluginConfigValues,
-  pluginConfigFieldId,
-  resolveConfigFieldTitle,
+  buildPluginConfigPatch, buildResetFieldPayload, canResetPluginConfigField, configPathValue,
+  pluginConfigAnchor, pluginConfigSource, updatePluginConfigDraft,
 } from '../src/plugins/plugin-detail/plugin-config-form-model.js'
+import { analyzePluginExposure, evaluatePluginReadinessChecks } from '../src/plugins/plugin-detail/plugin-security-model.js'
 import {
   pluginDrawerScreens,
   pluginDrawerTitle,
@@ -51,33 +51,96 @@ test('plugin-detail-model：标题、版本、仅活跃 Screen 入口与受管�
   assert.deepEqual(pluginManagedSkills(undefined, 'builtin:workflow'), [])
 })
 
-test('plugin-config-form-model：初值（secret 恒空）、重置裁决、字段 ID 与标题解析', () => {
-  const values = initialPluginConfigValues({
-    pluginId: 'builtin:workflow',
+test('插件配置只提交改过的叶子，数组和字典整体替换，重置保留原始嵌套键', () => {
+  const config: PluginConfigResponse = {
     schema: {
-      token: { type: 'string', secret: true },
-      limit: { type: 'number', default: 5 },
-      tags: { type: 'string[]', default: ['x'] },
-      enabled: { type: 'boolean' },
-      mode: { type: 'string', enum: ['a', 'b'] },
+      type: 'object', additionalProperties: false,
+      properties: {
+        'connection/proxy': {
+          type: 'object', additionalProperties: false, required: ['host'], properties: {
+            host: { type: 'string' },
+            'max~tries': { type: 'integer', default: 3, minimum: 1, 'x-helmx': { title: { en: 'Retries', 'zh-CN': '重试' } } },
+            enabled: { type: 'boolean', default: true },
+            servers: {
+              type: 'array', items: { type: 'object', additionalProperties: false, required: ['address'], properties: { address: { type: 'string' }, port: { type: 'integer' } } },
+            },
+            weights: { type: 'object', additionalProperties: { type: 'number' } },
+          },
+        },
+        token: { type: 'string', 'x-helmx': { secret: true } },
+        optional: { type: 'object', additionalProperties: false, properties: { owner: { type: 'string' }, secure: { type: 'boolean' }, tags: { type: 'array', items: { type: 'string' } } } },
+        tags: { type: 'array', items: { type: 'string' }, default: ['blue'] },
+      },
     },
-    values: { token: '******', limit: 9 },
-    sources: { token: 'configured' },
-  } as PluginConfigResponse)
-  assert.deepEqual(values, { token: '', limit: 9, tags: ['x'], enabled: false, mode: '' })
+    values: {
+      'connection/proxy': { host: 'example.com', 'max~tries': 5, enabled: true, servers: [{ address: 'one', port: 80 }, { address: 'two', port: 443 }], weights: { a: 1, b: 2 } },
+      token: '******', tags: ['blue'],
+    },
+    sources: {
+      'connection/proxy': { host: 'configured', 'max~tries': 'configured', enabled: 'default', servers: 'configured', weights: 'configured' },
+      token: 'configured', tags: 'default',
+    },
+  }
+  const { fields } = extractSchemaFormFields(config.schema, { locale: 'zh-CN', allowSecrets: true })
+  const baseline = buildSchemaFormInitialState(fields, config.values).values
+  const diff = (draft: typeof baseline) => buildPluginConfigPatch(fields, draft, baseline, config, 'en', enT)
+  const connection = fields.find((field) => field.key === 'connection/proxy')!
+  const retries = connection.fields!.find((field) => field.key === 'max~tries')!
+  const host = connection.fields!.find((field) => field.key === 'host')!
+  const retryPath = [connection.key, retries.key]
 
-  const reqNoDef = { type: 'string', required: true } as never
-  const secret = { type: 'string', secret: true } as never
-  const plain = { type: 'string', default: 'x' } as never
-  assert.equal(canResetPluginConfigField(reqNoDef, 'configured', 'v'), false)
-  assert.equal(canResetPluginConfigField(plain, 'configured', 'v'), true)
-  assert.equal(canResetPluginConfigField(plain, 'default', 'v'), false)
-  assert.equal(canResetPluginConfigField(secret, undefined, '******'), true)
-  assert.equal(canResetPluginConfigField(secret, undefined, ''), false)
+  assert.equal(retries.label, '重试')
+  assert.equal(baseline.token, '')
+  assert.equal(pluginConfigSource(configPathValue(config.sources, [connection.key])), 'configured')
+  assert.equal(canResetPluginConfigField(host, 'configured', 'example.com'), false)
+  assert.equal(canResetPluginConfigField(retries, 'configured', 5), true)
+  assert.equal(canResetPluginConfigField(retries, 'default', 3), false)
+  assert.equal(pluginConfigAnchor('test:config', retryPath), 'config:test:config/connection~1proxy/max~0tries')
+  assert.deepEqual(buildResetFieldPayload(retryPath), { 'connection/proxy': { 'max~tries': null } })
+  assert.deepEqual(diff(baseline).payload, {})
+  const added = buildSchemaFormInitialState(fields, { ...config.values, optional: { owner: 'team' } }).values
+  assert.deepEqual(diff(added).payload, { optional: { owner: 'team' } })
+  assert.deepEqual(diff(updatePluginConfigDraft(baseline, retryPath, '05')).payload, {})
+  assert.deepEqual(diff(updatePluginConfigDraft(baseline, retryPath, '3')).payload, { 'connection/proxy': { 'max~tries': 3 } })
+  assert.ok(diff(updatePluginConfigDraft(baseline, retryPath, '0')).fieldErrors['/connection~1proxy/max~0tries'])
+  assert.deepEqual(diff(updatePluginConfigDraft(baseline, [connection.key], undefined)).payload, { 'connection/proxy': null })
 
-  assert.equal(pluginConfigFieldId('builtin:workflow', 'limit'), 'helmx-plugin-config-builtin:workflow-limit')
-  const schema = { type: 'string', label: { 'zh-CN': '上限', en: 'Limit' } } as never
-  assert.equal(resolveConfigFieldTitle(schema, 'limit', 'zh-CN'), '上限')
-  assert.equal(resolveConfigFieldTitle(schema, 'limit', 'en'), 'Limit')
-  assert.equal(resolveConfigFieldTitle({ type: 'string' } as never, 'limit', 'en'), 'limit')
+  const replacements = buildSchemaFormInitialState(fields, {
+    'connection/proxy': { ...config.values['connection/proxy'] as Record<string, unknown>, servers: [{ address: 'one', port: 8080 }], weights: { b: 2, c: 3 } },
+    tags: [' blue '],
+  }).values
+  assert.deepEqual(diff({ ...replacements, token: '  ******  ' }).payload, {
+    'connection/proxy': { servers: [{ address: 'one', port: 8080 }], weights: { b: 2, c: 3 } },
+  })
+  assert.deepEqual(diff({ ...baseline, token: '  replacement-token  ' }).payload, { token: 'replacement-token' })
+  assert.deepEqual(diff({ ...baseline, token: '   ' }).payload, {})
+
+  const invalidReplacement = buildSchemaFormInitialState(fields, {
+    ...config.values, 'connection/proxy': { ...config.values['connection/proxy'] as Record<string, unknown>, servers: [{ port: 80 }] },
+  }).values
+  assert.ok(diff(invalidReplacement).fieldErrors['/connection~1proxy/servers/0/address'])
+})
+
+test('安全投影读取 JSON Schema 凭据和嵌套配置引用', () => {
+  const config: PluginConfigResponse = {
+    schema: {
+      type: 'object', additionalProperties: false, required: ['token'], properties: {
+        token: { type: 'string', 'x-helmx': { secret: true } },
+        remote: {
+          type: 'object', title: 'Remote', additionalProperties: false, required: ['owner'], properties: {
+            node: { type: 'string', title: 'Node', format: 'node' },
+            owner: { type: 'string', title: 'Owner', format: 'profile' },
+          },
+        },
+      },
+    },
+    values: { token: '******', remote: { node: 'missing-node' } },
+    sources: { token: 'configured', remote: { node: 'configured', owner: 'unset' } },
+  }
+  const plugin = makePlugin()
+  const exposure = analyzePluginExposure(plugin, null, config)
+  assert.deepEqual([exposure.secretCount, exposure.configuredSecretCount], [1, 1])
+  const readiness = evaluatePluginReadinessChecks({ plugin, allPlugins: [plugin], manifest: null, config, nodes: [], profiles: [], models: [], locale: 'en', t: enT })
+  assert.match(readiness.find((check) => check.id === 'required-config')!.detail!, /Remote \/ Owner/)
+  assert.match(readiness.find((check) => check.id === 'references')!.detail!, /Remote \/ Node:.*missing-node/)
 })

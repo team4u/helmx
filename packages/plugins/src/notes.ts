@@ -6,6 +6,7 @@
  */
 import path from 'node:path'
 import {
+  s,
   COMPOSER_MENU_SLOT,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
@@ -139,17 +140,18 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
     version: '0.3.0',
     ...assets,
     definePlugin(ctx) {
-      ctx.configSchema({
-        vaultDir: {
-          type: 'string',
+      ctx.configSchema(s.object({
+        vaultDir: s.optional(s.string({
           default: '',
-          label: { en: 'Notes Vault Directory', 'zh-CN': '笔记库目录' },
-          description: {
-            en: 'Optional absolute path override for the default local Notes Vault directory (leave empty to use <dataDir>/notes; an existing Notes profile cwd takes precedence).',
-            'zh-CN': '默认本地笔记库目录的可选绝对路径覆写（留空使用 <dataDir>/notes；若 Notes 角色已配置自定义 cwd，则以角色目录为准）。',
+          'x-helmx': {
+            title: { en: 'Notes Vault Directory', 'zh-CN': '笔记库目录' },
+            description: {
+              en: 'Optional absolute path override for the default local Notes Vault directory (leave empty to use <dataDir>/notes; an existing Notes profile cwd takes precedence).',
+              'zh-CN': '默认本地笔记库目录的可选绝对路径覆写（留空使用 <dataDir>/notes；若 Notes 角色已配置自定义 cwd，则以角色目录为准）。',
+            },
           },
-        },
-      })
+        })),
+      }))
 
       const metaDoc = ctx.doc<C.NotesMetaDoc>(C.NOTES_META_DOC, { rev: 0 }, { public: true, durable: false })
       const sourcesDoc = ctx.doc<C.NotesSourcesDoc>(C.NOTES_SOURCES_DOC, { vaults: [] }, { public: true, durable: true })

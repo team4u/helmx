@@ -42,7 +42,7 @@ const modalEl = (props: Partial<ComponentProps<typeof PluginInstallModal>> = {})
   e(PluginInstallModal, { open: true, inline: true, onClose: () => {}, onInstalled: () => {}, ...props })
 const primaryInstallBtn = (root: ParentNode): HTMLButtonElement =>
   [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Install') && b.className.includes('btn-primary'))!
-const emptyConfig = async () => ({ values: {}, schema: {} })
+const emptyConfig = async () => ({ values: {}, schema: { type: 'object', additionalProperties: false, properties: {} } })
 const assertMatches = (text: string, patterns: ReadonlyArray<RegExp>): void => { for (const re of patterns) assert.match(text, re) }
 
 async function withPluginsApiStubs<T>(stubs: Partial<Pick<typeof pluginsApi, 'install' | 'list' | 'getConfig' | 'setConfig' | 'update' | 'remove'>>, fn: () => Promise<T>): Promise<T> {
@@ -236,7 +236,7 @@ test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与�
   const installCalls: string[] = []; const setConfigCalls: unknown[] = []; const kbUpdates: string[] = []
   await withPluginsApiStubs({
     install: async (s) => { installCalls.push(s); return installResult('my-plugin') },
-    getConfig: async () => ({ values: { endpoint: 'https://old.example' }, schema: { endpoint: { type: 'string', label: 'Endpoint' } } }),
+    getConfig: async () => ({ values: { endpoint: 'https://old.example' }, schema: { type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string', title: 'Endpoint' } } } }),
     setConfig: async (id, values) => { setConfigCalls.push({ id, values }); return { ok: true } },
     update: async (id) => { kbUpdates.push(id); return updateResult(id, { version: '2.0.0', changed: true }) },
   }, () => withStoreRoot(makeTestStore(), modalEl(), async ({ container, rerender }) => {
@@ -251,8 +251,12 @@ test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与�
     await actKey(src, 'Enter'); assert.deepEqual(installCalls, ['npm:my-plugin@1.0.0'])
 
     await rerender(drawerEl())
-    await actKey(container.querySelector<HTMLInputElement>('.config-fields input')!, 'Enter', { ctrlKey: true })
-    assert.equal(setConfigCalls.length, 1)
+    const endpoint = container.querySelector<HTMLInputElement>('input[aria-label="Endpoint"]')!
+    await actKey(endpoint, 'Enter', { ctrlKey: true })
+    assert.deepEqual(setConfigCalls, [])
+    await actType(endpoint, 'https://new.example')
+    await actKey(endpoint, 'Enter', { ctrlKey: true })
+    assert.deepEqual(setConfigCalls, [{ id: 'my-plugin', values: { endpoint: 'https://new.example' } }])
 
     await actClick(buttonByText(container, 'Change source')!)
     const edit = container.querySelector<HTMLInputElement>('input[aria-label="Change source"]')!

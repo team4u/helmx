@@ -35,6 +35,7 @@ import type {
 import { listAllKvEntries } from '../../shared-helpers.js'
 import {
   assertBoundarySafe,
+  canRunWithoutArgs,
   extractMeta,
   hasMetaDeclaration,
   MAX_SCRIPT_LENGTH,
@@ -88,6 +89,8 @@ function summaryFromSource(
       whenToUse: meta.whenToUse,
       phases: meta.phases,
       inputSchema: meta.inputSchema,
+      // 与无参启动同源判定（normalize → default 补全 → validate），供工作流库一键运行与全局搜索单真源消费。
+      canRunWithoutArgs: canRunWithoutArgs(meta.inputSchema),
     })
   } catch (error) {
     return {
@@ -96,6 +99,7 @@ function summaryFromSource(
       updatedAt: stats.updatedAt,
       size: stats.size,
       metadataError: error instanceof Error ? error.message : String(error),
+      canRunWithoutArgs: false,
     }
   }
 }
@@ -521,6 +525,8 @@ export class PresetStore {
     }
 
     if (workflowSummary.inputSchema !== undefined) {
+      // 与启动同源校验（含 default 补全后再校验），但只持久化调用方显式传入的 args，不把 default 固化进预设：
+      // 预设保存后定义新增/调整 default 仍能在启动时生效。
       const checked = validateWorkflowInputArgs(workflowSummary.inputSchema, normalizedArgs)
       if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflowName })
     }

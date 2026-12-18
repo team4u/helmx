@@ -10,7 +10,7 @@
  *   zero non-standard properties or symbols.
  */
 import { NODE_ID_PATTERN } from './agent-exec.js'
-import type { JsonSchema } from './plugin-contract-types.js'
+import type { JsonSchema, PluginConfigMetadata } from './plugin-contract-types.js'
 
 declare const SCHEMA_TYPE: unique symbol
 declare const SCHEMA_OPTIONAL: unique symbol
@@ -38,6 +38,7 @@ export interface SchemaMeta {
   readonly description?: string
   readonly title?: string
   readonly default?: unknown
+  readonly 'x-helmx'?: PluginConfigMetadata
 }
 
 export interface StringSchemaOptions extends SchemaMeta {
@@ -45,14 +46,17 @@ export interface StringSchemaOptions extends SchemaMeta {
   readonly maxLength?: number
   readonly pattern?: string | RegExp
   readonly format?: string
+  readonly oneOf?: readonly JsonSchema[]
 }
 
 export interface NumberSchemaOptions extends SchemaMeta {
+  readonly format?: string
   readonly minimum?: number
   readonly maximum?: number
   readonly exclusiveMinimum?: number
   readonly exclusiveMaximum?: number
   readonly multipleOf?: number
+  readonly oneOf?: readonly JsonSchema[]
 }
 
 export interface ArraySchemaOptions extends SchemaMeta {
@@ -176,12 +180,10 @@ export const s = {
 
   object<P extends SchemaProperties>(properties: P, opts?: ObjectSchemaOptions): Schema<ObjectInfer<P>> {
     const required: string[] = []
-    const cleanProps: Record<string, JsonSchema> = {}
     for (const [key, propSchema] of Object.entries(properties)) {
-      cleanProps[key] = propSchema
       if (!optionalRegistry.has(propSchema)) required.push(key)
     }
-    return asSchema<ObjectInfer<P>>(buildObjectSchema(cleanProps, required, opts))
+    return asSchema<ObjectInfer<P>>(buildObjectSchema({ ...properties }, required, opts))
   },
 
   extend<B extends Schema<object>, E extends SchemaProperties>(
@@ -192,9 +194,8 @@ export const s = {
     const baseProps = (base['properties'] ?? {}) as Record<string, JsonSchema>
     const baseRequired = Array.isArray(base['required']) ? (base['required'] as string[]) : []
     const requiredSet = new Set<string>(baseRequired)
-    const mergedProps: Record<string, JsonSchema> = { ...baseProps }
+    const mergedProps = { ...baseProps, ...extra }
     for (const [key, propSchema] of Object.entries(extra)) {
-      mergedProps[key] = propSchema
       if (optionalRegistry.has(propSchema)) requiredSet.delete(key)
       else requiredSet.add(key)
     }

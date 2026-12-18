@@ -24,7 +24,7 @@ import type {
   HelmxHostTriggerApi,
   HookName,
   PluginBuildProvider,
-  PluginConfigFieldSchema,
+  JsonSchema,
   PluginDefinition,
   PluginDiagnosticError,
   PluginHumanChannelInfo,
@@ -43,8 +43,8 @@ export type { PluginDocStore, PluginSessionDocStore } from './doc-registry.js';
 export type { PluginKvStore } from './kv-registry.js';
 
 export interface PluginConfigStore {
-  get(pluginId: string): Record<string, unknown>;
-  set(pluginId: string, value: Record<string, unknown>, schema: Record<string, PluginConfigFieldSchema>): Promise<void> | void;
+  get(pluginId: string, schema?: JsonSchema): Record<string, unknown>;
+  set(pluginId: string, value: Record<string, unknown>, schema: JsonSchema): Promise<void> | void;
   getEnabled?(pluginId: string): boolean | undefined;
   setEnabled?(pluginId: string, enabled: boolean): Promise<void> | void;
 }
@@ -173,7 +173,7 @@ export interface PluginState {
   hooks: Set<HookName>
   services: ServiceEntry[]
   providers: ProviderEntry[]
-  configSchema: Record<string, PluginConfigFieldSchema> | null
+  configSchema: JsonSchema | null
   humanChannel: PluginHumanChannelInfo | null
   hostReleases: Set<() => void>
   releaseTsRoot?: () => void

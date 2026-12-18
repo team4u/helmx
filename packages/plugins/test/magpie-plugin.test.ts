@@ -1,5 +1,6 @@
 import { vi, test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
+import { pluginConfigProperties } from '@helmx/protocol'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -432,9 +433,9 @@ test('magpie24-25 & 27: modelOwners、onlyIfChanged 热更新/单请求、resetT
       await invokeMagpie(env, 'quota')
       assert.equal(statusDoc(env).quotasError, undefined)
 
-      const schema = env.host.getConfigSchema(MAGPIE)
-      assert.deepEqual({ type: schema['showQuotaStatus']?.type, def: schema['showQuotaStatus']?.default }, { type: 'boolean', def: true })
-      assert.deepEqual({ type: schema['refreshIntervalSec']?.type, def: schema['refreshIntervalSec']?.default, min: schema['refreshIntervalSec']?.minimum, max: schema['refreshIntervalSec']?.maximum, int: schema['refreshIntervalSec']?.integer }, { type: 'number', def: 5, min: 0, max: 3600, int: true })
+      const fields = pluginConfigProperties(env.host.getConfigSchema(MAGPIE))
+      assert.deepEqual({ type: fields?.['showQuotaStatus']?.type, def: fields?.['showQuotaStatus']?.default }, { type: 'boolean', def: true })
+      assert.deepEqual({ type: fields?.['refreshIntervalSec']?.type, def: fields?.['refreshIntervalSec']?.default, min: fields?.['refreshIntervalSec']?.minimum, max: fields?.['refreshIntervalSec']?.maximum }, { type: 'integer', def: 5, min: 0, max: 3600 })
 
       const { createMagpieAutoRefreshCoordinator } = await import('../src/magpie/client/auto-refresh.js')
       const added: Array<() => void> = [], removed: Array<() => void> = []

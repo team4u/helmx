@@ -58,7 +58,7 @@ test('groupedUi.settingsPanels, PluginDetailDrawer 多面板与 ConversationRowA
   assert.equal(grouped.settingsPanels.filter((p) => p.pluginId === 'plugin-d').length, 1)
 
   const origGetConfig = pluginsApi.getConfig
-  pluginsApi.getConfig = async () => ({ values: {}, schema: {} })
+  pluginsApi.getConfig = async () => ({ values: {}, schema: { type: 'object', additionalProperties: false, properties: {} } })
   try {
     await withStoreRoot(
       makeTestStore({ uiContributions: contributions }),

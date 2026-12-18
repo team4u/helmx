@@ -34,6 +34,7 @@ import {
   defaultWorkflowConcurrency,
   JournalWriter,
   MAX_SCRIPT_LENGTH,
+  mergeWorkflowArgs,
   normalizeWorkflowArgs,
   precheckScriptSyntax,
   validateWorkflowInputArgs,
@@ -1337,22 +1338,30 @@ export class WorkflowService {
       throw new HelmxError('validation_error', `工作流脚本 ${script.length} 字符，超过上限 ${MAX_SCRIPT_LENGTH}`, 400)
     }
 
+    const meta = this.library.peekMeta(script)
     let args: unknown
     if (resolvedPreset !== undefined) {
       if (request.args !== undefined) {
         const overrideArgs = normalizeWorkflowArgs(request.args)
-        args = resolvedPreset.args !== undefined && isPlainObject(overrideArgs) ? { ...resolvedPreset.args, ...overrideArgs } : overrideArgs
+        if (resolvedPreset.args === undefined || !isPlainObject(overrideArgs)) {
+          args = overrideArgs
+        } else {
+          // 本次输入与预设参数按 inputSchema 递归合并（数组 / 未声明键 / null 整体替换），合并后再统一补 default 并校验。
+          const merged = mergeWorkflowArgs(resolvedPreset.args, overrideArgs, meta?.inputSchema)
+          if (!merged.ok) throw new HelmxError('validation_error', `预设 "${resolvedPreset.id}" 参数与本次 args 合并失败：${merged.message}`, 400, { presetId: resolvedPreset.id })
+          args = merged.args
+        }
       } else {
         args = resolvedPreset.args
       }
     } else if (request.args !== undefined) {
       args = normalizeWorkflowArgs(request.args)
     } else {
+      // rerun / resume 沿用原运行的参数快照，不与任何预设或本次输入合并。
       args = rerunDetail?.args ?? replayDetail?.args
     }
 
     encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
-    const meta = this.library.peekMeta(script)
     const isNodeRuntime = meta?.runtime === 'node'
     if (isNodeRuntime) {
       if (replayHeader !== undefined) {

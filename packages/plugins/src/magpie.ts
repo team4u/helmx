@@ -241,31 +241,43 @@ export function createMagpiePlugin(): PluginDefinition {
     icon: 'globe', version: '0.1.0',
     ...resolvePluginClientAssets(MAGPIE_PLUGIN_ID, 'magpie', 'magpie_plugin_client_missing'),
     definePlugin(ctx) {
-      ctx.configSchema({
-        gatewayUrl: {
-          type: 'string', label: { en: 'Magpie gateway address', 'zh-CN': 'Magpie 网关地址' },
-          description: { en: 'Defaults to the local http://127.0.0.1:3425 (you may set http://host:3425)', 'zh-CN': '缺省为本地 http://127.0.0.1:3425（可设 http://host:3425）' },
-        },
-        apiKey: {
-          type: 'string', secret: true, label: { en: 'Magpie API Key', 'zh-CN': 'Magpie API 密钥' },
-          description: { en: 'Defaults to magpie on the local loopback; fill in the matching key for a remote gateway', 'zh-CN': '缺省使用本地回环上的 magpie；远端网关填写对应密钥' },
-        },
-        showQuotaStatus: {
-          type: 'boolean', default: DEFAULT_MAGPIE_SHOW_QUOTA_STATUS, label: { en: 'Show quota information', 'zh-CN': '显示配额信息' },
-          description: {
-            en: 'Display Magpie model quotas in the composer status bar and settings panel (enabled by default; disabling also pauses foreground quota polling)',
-            'zh-CN': '在输入框状态栏与设置面板中展示 Magpie 配额信息（默认开启；关闭后同时停止前台配额轮询）',
+      ctx.configSchema(s.object({
+        gatewayUrl: s.optional(s.string({
+          'x-helmx': {
+            title: { en: 'Magpie gateway address', 'zh-CN': 'Magpie 网关地址' },
+            description: { en: 'Defaults to the local http://127.0.0.1:3425 (you may set http://host:3425)', 'zh-CN': '缺省为本地 http://127.0.0.1:3425（可设 http://host:3425）' },
           },
-        },
-        refreshIntervalSec: {
-          type: 'number', default: DEFAULT_MAGPIE_REFRESH_INTERVAL_SEC, minimum: 0, maximum: MAX_MAGPIE_REFRESH_INTERVAL_SEC, integer: true,
-          label: { en: 'Auto-refresh interval (seconds)', 'zh-CN': '自动刷新间隔（秒）' },
-          description: {
-            en: 'Interval to refresh Magpie models and quotas while a Magpie model is open in the foreground (0 disables auto-refresh; default 5 seconds)',
-            'zh-CN': '前台使用 Magpie 模型时自动刷新模型目录与配额的间隔秒数（0 表示关闭自动刷新，默认 5 秒）',
+        })),
+        apiKey: s.optional(s.string({
+          'x-helmx': {
+            title: { en: 'Magpie API Key', 'zh-CN': 'Magpie API 密钥' },
+            description: { en: 'Defaults to magpie on the local loopback; fill in the matching key for a remote gateway', 'zh-CN': '缺省使用本地回环上的 magpie；远端网关填写对应密钥' },
+            secret: true,
           },
-        },
-      })
+        })),
+        showQuotaStatus: s.optional(s.boolean({
+          default: DEFAULT_MAGPIE_SHOW_QUOTA_STATUS,
+          'x-helmx': {
+            title: { en: 'Show quota information', 'zh-CN': '显示配额信息' },
+            description: {
+              en: 'Display Magpie model quotas in the composer status bar and settings panel (enabled by default; disabling also pauses foreground quota polling)',
+              'zh-CN': '在输入框状态栏与设置面板中展示 Magpie 配额信息（默认开启；关闭后同时停止前台配额轮询）',
+            },
+          },
+        })),
+        refreshIntervalSec: s.optional(s.integer({
+          default: DEFAULT_MAGPIE_REFRESH_INTERVAL_SEC,
+          minimum: 0,
+          maximum: MAX_MAGPIE_REFRESH_INTERVAL_SEC,
+          'x-helmx': {
+            title: { en: 'Auto-refresh interval (seconds)', 'zh-CN': '自动刷新间隔（秒）' },
+            description: {
+              en: 'Interval to refresh Magpie models and quotas while a Magpie model is open in the foreground (0 disables auto-refresh; default 5 seconds)',
+              'zh-CN': '前台使用 Magpie 模型时自动刷新模型目录与配额的间隔秒数（0 表示关闭自动刷新，默认 5 秒）',
+            },
+          },
+        })),
+      }))
 
       const runtime = createMagpieRuntime(ctx, fetchImpl)
 

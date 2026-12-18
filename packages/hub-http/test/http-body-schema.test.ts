@@ -201,9 +201,10 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   assert.deepEqual(calls.pluginDisable, [['builtin:x', { force: true }], ['builtin:x', { force: true }]])
   await expectAll400(kernel, 'POST', '/api/plugins/builtin:x/disable', [{ force: 'yes' }, { extra: 1 }])
 
-  assert.equal((await call(kernel, 'PUT', '/api/plugins/builtin:x/config', { values: { a: 'x', b: 1, c: null, d: true } })).status, 200)
-  assert.deepEqual(calls.pluginConfig![0], ['builtin:x', { a: 'x', b: 1, c: null, d: true }])
-  await expectAll400(kernel, 'PUT', '/api/plugins/builtin:x/config', [{}, { values: [] }, { values: 'x' }, { values: { nested: { deep: 1 } } }, { values: { arr: [1] } }, { values: {}, extra: 1 }])
+  const patch = { nested: { deep: 1, reset: null }, arr: [1], flag: true }
+  assert.equal((await call(kernel, 'PUT', '/api/plugins/builtin:x/config', { values: patch })).status, 200)
+  assert.deepEqual(calls.pluginConfig![0], ['builtin:x', patch])
+  await expectAll400(kernel, 'PUT', '/api/plugins/builtin:x/config', [{}, { values: [] }, { values: 'x' }, { values: {}, extra: 1 }])
 
   // nodes issue / upgrade / forward / env exec
   assert.equal((await call(kernel, 'POST', '/api/nodes/issue', { nodeId: 'node.a-1' })).status, 201)

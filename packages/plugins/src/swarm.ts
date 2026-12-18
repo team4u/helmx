@@ -3,6 +3,7 @@ import { createSwarmAdmission } from './swarm/admission.js'
  * builtin:swarm — on-demand single-board multi-agent peer collaboration plugin.
  */
 import {
+  s,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, HelmxError,
   type ConversationSummary, type DispatchToolsCapability, type ExternalAgentContextCapability,
   type MaybePromise, type PluginContextResolver, type PluginDefinition,
@@ -230,11 +231,29 @@ export function createSwarmPlugin(): PluginDefinition {
       registerSwarmHooks(ctx, coordinator)
       registerSwarmUi(ctx)
 
-      ctx.configSchema({
-        maxWorkersPerGroup: { type: 'number', label: { en: 'Max workers per group', 'zh-CN': '单组最大成员数' }, description: { en: 'Maximum active peer members allowed in a single collaboration group (integer 2..32)', 'zh-CN': '单个协作组同时处于活跃生命周期的对等成员上限（整数 2..32）' }, default: 12 },
-        boardPreviewLimit: { type: 'number', label: { en: 'Board preview limit', 'zh-CN': '看板预览消息上限' }, description: { en: 'Maximum recent board posts returned in board_status snapshots (integer 20..200)', 'zh-CN': 'board_status 状态查询返回的最大最近流转消息条数上限（整数 20..200）' }, default: 80 },
-        maxPeerHopsWithoutCoordinator: { type: 'number', label: { en: 'Max peer hops without coordinator', 'zh-CN': '主控未介入最大互唤跳数' }, description: { en: 'Maximum consecutive peer-to-peer wakeups allowed before tripping a blocker circuit breaker to the coordinator (integer 2..100)', 'zh-CN': '自上次主控介入起允许的连续对等成员互唤上限，超限自动熔断并向主控上报受阻（整数 2..100）' }, default: 16 },
-      })
+      ctx.configSchema(s.object({
+        maxWorkersPerGroup: s.optional(s.number({
+          default: 12,
+          'x-helmx': {
+            title: { en: 'Max workers per group', 'zh-CN': '单组最大成员数' },
+            description: { en: 'Maximum active peer members allowed in a single collaboration group (integer 2..32)', 'zh-CN': '单个协作组同时处于活跃生命周期的对等成员上限（整数 2..32）' },
+          },
+        })),
+        boardPreviewLimit: s.optional(s.number({
+          default: 80,
+          'x-helmx': {
+            title: { en: 'Board preview limit', 'zh-CN': '看板预览消息上限' },
+            description: { en: 'Maximum recent board posts returned in board_status snapshots (integer 20..200)', 'zh-CN': 'board_status 状态查询返回的最大最近流转消息条数上限（整数 20..200）' },
+          },
+        })),
+        maxPeerHopsWithoutCoordinator: s.optional(s.number({
+          default: 16,
+          'x-helmx': {
+            title: { en: 'Max peer hops without coordinator', 'zh-CN': '主控未介入最大互唤跳数' },
+            description: { en: 'Maximum consecutive peer-to-peer wakeups allowed before tripping a blocker circuit breaker to the coordinator (integer 2..100)', 'zh-CN': '自上次主控介入起允许的连续对等成员互唤上限，超限自动熔断并向主控上报受阻（整数 2..100）' },
+          },
+        })),
+      }))
 
       ctx.service({
         id: 'swarm-core',

@@ -6,6 +6,7 @@
  * and CONVERSATION_ACTION_GUARD_CAPABILITY_ID / HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID enforcement.
  */
 import assert from 'node:assert/strict'
+import { pluginConfigProperties } from '@helmx/protocol'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'vitest'
@@ -194,10 +195,10 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
   assert.notEqual(parseNonEmptyLocalizedText(summary.description as LocalizedText), undefined)
   assert.equal(EMOJI_RE.test(JSON.stringify(summary)), false)
 
-  const cfg = h.host.getConfigSchema(PLAN_PLUGIN_ID)
-  assert.deepEqual({ type: cfg['executionModel']?.type, format: cfg['executionModel']?.format, default: cfg['executionModel']?.default }, { type: 'string', format: 'model', default: '' })
-  assert.notEqual(parseNonEmptyLocalizedText(cfg['executionModel']?.label), undefined)
-  assert.notEqual(parseNonEmptyLocalizedText(cfg['executionModel']?.description), undefined)
+  const cfg = pluginConfigProperties(h.host.getConfigSchema(PLAN_PLUGIN_ID))?.executionModel
+  assert.deepEqual({ type: cfg?.type, format: cfg?.format, default: cfg?.default }, { type: 'string', format: 'model', default: '' })
+  assert.notEqual(parseNonEmptyLocalizedText((cfg?.['x-helmx'] as Record<string, unknown>)?.title), undefined)
+  assert.notEqual(parseNonEmptyLocalizedText((cfg?.['x-helmx'] as Record<string, unknown>)?.description), undefined)
 
   const ui = h.host.listUi().filter((u) => u.pluginId === PLAN_PLUGIN_ID)
   assert.equal(ui.length, 7)

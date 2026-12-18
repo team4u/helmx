@@ -1,5 +1,5 @@
 /** builtin:token-speed: real-time decoding speed (tok/s) read-only composer status plugin. */
-import { COMPOSER_STATUS_SLOT, type PluginDefinition } from '@helmx/protocol'
+import { s, COMPOSER_STATUS_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import { asConversationEntryEvent, asDeletedConversationId, ignoreConversationNotFound } from './shared-helpers.js'
 import {
@@ -39,14 +39,17 @@ export function createTokenSpeedPlugin(options?: { now?: () => number }): Plugin
     ...resolvePluginClientAssets(TOKEN_SPEED_PLUGIN_ID, 'token-speed', 'token_speed_plugin_client_missing'),
     definePlugin(ctx) {
       const clock = options?.now ?? Date.now
-      ctx.configSchema({
-        slidingWindowMs: {
-          type: 'number',
-          label: { en: 'Sliding window (ms)', 'zh-CN': '滑动窗口（毫秒）' },
-          description: { en: 'Time window for real-time speed (3000-15000 recommended for slow servers)', 'zh-CN': '实时速率时间窗口（慢服务器建议 3000-15000）' },
-          default: DEFAULT_SLIDING_WINDOW_MS, minimum: MIN_SLIDING_WINDOW_MS, maximum: MAX_SLIDING_WINDOW_MS, integer: true,
-        },
-      })
+      ctx.configSchema(s.object({
+        slidingWindowMs: s.optional(s.integer({
+          default: DEFAULT_SLIDING_WINDOW_MS,
+          minimum: MIN_SLIDING_WINDOW_MS,
+          maximum: MAX_SLIDING_WINDOW_MS,
+          'x-helmx': {
+            title: { en: 'Sliding window (ms)', 'zh-CN': '滑动窗口（毫秒）' },
+            description: { en: 'Time window for real-time speed (3000-15000 recommended for slow servers)', 'zh-CN': '实时速率时间窗口（慢服务器建议 3000-15000）' },
+          },
+        })),
+      }))
 
       const speedDoc = ctx.sessionDoc<TokenSpeedStatus | null>(TOKEN_SPEED_DOC, null, { public: true, durable: false })
       const states = new Map<number, ConvState>()

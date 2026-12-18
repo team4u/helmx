@@ -20,8 +20,8 @@ const RELEASE_INPUT_SCHEMA = {
 }
 const LIST_RAW = {
   workflows: [
-    { name: 'release', description: '发布流程：检查并发布', whenToUse: '发版时', updatedAt: 1_700_000_123_456, size: 4096, phases: [{ title: '检查' }, { title: '发布', detail: '执行发布' }], inputSchema: RELEASE_INPUT_SCHEMA, path: '/data/workflows/release.js' },
-    { name: 'audit', description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024 },
+    { name: 'release', description: '发布流程：检查并发布', whenToUse: '发版时', updatedAt: 1_700_000_123_456, size: 4096, canRunWithoutArgs: false, phases: [{ title: '检查' }, { title: '发布', detail: '执行发布' }], inputSchema: RELEASE_INPUT_SCHEMA, path: '/data/workflows/release.js' },
+    { name: 'audit', canRunWithoutArgs: true, description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024 },
     { name: 'broken', updatedAt: 1, size: 2, metadataError: 'meta.name is required' },
   ],
 }
@@ -147,7 +147,7 @@ test('args-form-model：基础/富控件/file Schema 提取、编译校验、For
   assert.ok(!missingReq.ok && typeof missingReq.fieldErrors['env'] === 'string')
   const valid = formModel.compileFormValuesToArgs(fields, { ...init.values, env: 'opt:1', dryRun: true, retries: '3' }, { ...init.touched, env: true, dryRun: true, retries: true }, 'en')
   assert.ok(valid.ok)
-  if (valid.ok) assert.deepEqual(valid.args, { env: 'prod', tag: 'v1.0.0', dryRun: true, retries: 3 })
+  if (valid.ok) assert.deepEqual(valid.args, { env: 'prod', dryRun: true, retries: 3 })
   assert.equal(formModel.compileFormValuesToArgs(fields, { ...init.values, env: 'opt:0', retries: '1.5' }, { ...init.touched, env: true, retries: true }, 'en').ok, false)
   const back = formModel.hydrateFormValuesFromJson(fields, formModel.serializeFormValuesToJson(fields, { ...init.values, env: 'opt:0', retries: '4' }, { ...init.touched, env: true, retries: true }))
   assert.ok(back.ok && back.values['env'] === 'opt:0' && back.values['retries'] === '4')
@@ -171,7 +171,7 @@ test('args-form-model：基础/富控件/file Schema 提取、编译校验、For
   assert.ok(!outOfRange.ok && /between 1 and 8/.test(outOfRange.fieldErrors['workers'] ?? '') && /at least 1/.test(outOfRange.fieldErrors['scopes'] ?? ''))
   const richValid = formModel.compileFormValuesToArgs(rich.fields, { ...richInit.values, model: 'openai/gpt-5', paths: [' a ', '', '  b  '], profile: 'ops', repoDir: '/srv/repo' }, { ...richInit.touched, model: true, paths: true, profile: true, repoDir: true }, 'en')
   assert.ok(richValid.ok)
-  if (richValid.ok) assert.deepEqual(richValid.args, { scopes: ['test'], paths: ['a', 'b'], model: 'openai/gpt-5', node: 'local', profile: 'ops', repoDir: '/srv/repo', env: 'dev' })
+  if (richValid.ok) assert.deepEqual(richValid.args, { paths: [' a ', '', '  b  '], model: 'openai/gpt-5', profile: 'ops', repoDir: '/srv/repo' })
   for (const [json, reason] of [['{"extraField": 1}', 'unknown_keys'], ['{"workers": "not-a-num"}', 'incompatible_value'], ['{"repoDir": 123}', 'incompatible_value']] as const) {
     const res = formModel.hydrateFormValuesFromJson(rich.fields, json)
     assert.ok(!res.ok && res.reason === reason)
@@ -216,7 +216,7 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
   await mountLibrary({
     onAction: (_p, id, input) =>
       id === 'list' ? LIST_RAW
-      : id === 'get' ? ((input as { name?: string }).name === 'audit' ? { workflow: { name: 'audit', description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024, script: 'export const meta = { name: "audit", description: "审计流程" }\nreturn 2' } } : GET_RESULT)
+      : id === 'get' ? ((input as { name?: string }).name === 'audit' ? { workflow: { name: 'audit', canRunWithoutArgs: true, description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024, script: 'export const meta = { name: "audit", description: "审计流程" }\nreturn 2' } } : GET_RESULT)
       : id === 'delete' ? { deleted: true, name: 'release', path: '/data/workflows/release.js' } : undefined,
   }, { wf: 'release' }, async ({ h, props, ui }) => {
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
@@ -277,7 +277,7 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     await actSetValue(inputs.find((i) => i !== cwdInput)!, 'main')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main', fix: true } })
+    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main' } })
     assert.deepEqual([props.params['wf'], props.params['run'], h.log.notices.length], [undefined, undefined, 0])
 
     await rerender({ run: 'wf_std_1' })
@@ -470,7 +470,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
         saveCalls += 1
         assert.equal((input as { overwrite?: boolean }).overwrite, undefined)
         if (saveCalls === 1) throw new Error('workflow "release" already exists; pass overwrite: true to replace')
-        const wf = { name: 'local-import', description: '本地导入', updatedAt: 1_700_000_999_000, size: importedScript.length }
+        const wf = { name: 'local-import', canRunWithoutArgs: true, description: '本地导入', updatedAt: 1_700_000_999_000, size: importedScript.length }
         workflowsList = [...workflowsList, wf]
         return { created: true, workflow: wf }
       }
@@ -653,5 +653,29 @@ test('WorkflowRunDrawer 重跑/脱敏/存为预设/重放、高频交互（置�
     assert.equal(h.log.actions.filter((a) => a.actionId === 'mark_read').length, 0)
     await rerender({ tab: 'runs', run: 'wf_fail_unread' }, 2)
     assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'mark_read').map((a) => a.input), [{ runId: 'wf_fail_unread' }])
+  })
+})
+
+test('已保存工作流：未完成的日期分组可切换为 JSON 并继续编辑，启动只发送显式参数', async () => {
+  await mountLibrary({ onAction: singleWorkflowActions('report-period', 'Report period', {
+    type: 'object', required: ['period'], properties: {
+      period: { type: 'object', title: 'Period', required: ['start', 'end'], properties: {
+        start: { type: 'string', title: 'Start', format: 'date' }, end: { type: 'string', title: 'End', format: 'date' },
+      } },
+      timezone: { type: 'string', default: 'Asia/Shanghai' },
+    },
+  }, 'wf_report_period') }, { wf: 'report-period' }, async ({ h, ui }) => {
+    const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
+    await actSetValue(drawer.querySelector<HTMLInputElement>('input[aria-label="Start"]')!, '2026-03-01')
+    await actClick(buttonByText(drawer, 'JSON'))
+    const json = drawer.querySelector<HTMLTextAreaElement>('textarea.wf-lib-args-input')!
+    assert.deepEqual(JSON.parse(json.value), { period: { start: '2026-03-01' } })
+    await actSetValue(json, '{"period":{"start":"2026-03-01","end":"2026-03-31"}}')
+    await actClick(buttonByText(drawer, 'Form'))
+    assert.equal(drawer.querySelector<HTMLInputElement>('input[aria-label="Start"]')?.value, '2026-03-01')
+    await actClick(submitRunButton(drawer))
+    assert.deepEqual(h.log.actions.find(({ actionId }) => actionId === 'run')?.input, {
+      name: 'report-period', args: { period: { start: '2026-03-01', end: '2026-03-31' } },
+    })
   })
 })

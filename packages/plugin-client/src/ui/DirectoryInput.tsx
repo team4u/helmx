@@ -32,6 +32,7 @@ export interface DirectoryInputProps {
   resetKey?: string | number
   className?: string
   inputClassName?: string
+  browseDisabledReason?: string
   browseLabel?: string
   browseAriaLabel?: string
   locale?: HelmxLocale
@@ -43,7 +44,7 @@ export interface DirectoryInputProps {
 export function DirectoryInput({
   value, onChange, nodeId = 'local', mode = 'directory', id, name, ariaLabel, placeholder,
   size = 'md', invalid, disabled = false, readOnly = false, inline = false, resetKey,
-  className, inputClassName, browseLabel, browseAriaLabel, locale: localeProp,
+  className, inputClassName, browseDisabledReason, browseLabel, browseAriaLabel, locale: localeProp,
   copy: copyOverride, listDirs: listDirsProp, onKeyDown,
 }: DirectoryInputProps) {
   const hostLocale = usePluginLocale()
@@ -61,7 +62,7 @@ export function DirectoryInput({
     [nodeId, nodes, effectiveListDirs],
   )
   const defaultBrowseAria = mode === 'file' ? copy.browseFileAria : copy.browseAria
-  const canBrowseNow = !disabled && !readOnly && browseTarget.canBrowse
+  const canBrowseNow = !disabled && !readOnly && browseDisabledReason === undefined && browseTarget.canBrowse
   const browseTitle = useMemo(
     () => resolveBrowseNodeTooltip(browseTarget, copy, browseAriaLabel ?? defaultBrowseAria),
     [browseTarget, copy, browseAriaLabel, defaultBrowseAria],
@@ -98,7 +99,7 @@ export function DirectoryInput({
       />
       <Button
         ref={triggerRef} type="button" size={size} icon={mode === 'file' ? 'file' : 'folder-open'}
-        className="cwd-picker-trigger" disabled={!canBrowseNow} title={browseTitle}
+        className="cwd-picker-trigger" disabled={!canBrowseNow} title={browseDisabledReason ?? browseTitle}
         aria-label={browseAriaLabel ?? defaultBrowseAria} onClick={() => setPickerOpen(true)}
       >
         {browseLabel ?? copy.browse}

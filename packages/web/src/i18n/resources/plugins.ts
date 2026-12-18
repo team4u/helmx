@@ -133,6 +133,7 @@ export const pluginsMessages = defineMessages({
   'plugins.drawer.settingsPanels': ['Extension settings panels', '扩展设置面板'],
   'plugins.drawer.settingsPanelLabel': ['Settings panel {id}', '设置面板 {id}'],
   'plugins.config.empty': ['This plugin declares no configuration options.', '该插件未声明配置项。'],
+  'plugins.config.unsupportedSchema': ['The configuration schema cannot be displayed in this form.', '当前表单无法显示此配置 Schema。'],
   'plugins.config.configuredTitle': ['Explicitly configured by user', '用户已显式配置'],
   'plugins.config.defaultTitle': ['Using default value', '当前使用默认值'],
   'plugins.config.switchOn': ['On', '开启'],
@@ -274,8 +275,4 @@ export const pluginsMessages = defineMessages({
   'plugins.config.unsetTitle': ['No explicit value configured', '未单独设置（按默认值或空）'],
   'plugins.config.error.required': ['"{field}" is required.', '「{field}」为必填项。'],
   'plugins.config.error.numberInvalid': ['"{field}" must be a valid finite number.', '「{field}」必须为有效数字。'],
-  'plugins.config.error.integerRequired': ['"{field}" must be a whole integer.', '「{field}」必须为整数。'],
-  'plugins.config.error.minValue': ['"{field}" cannot be less than {min}.', '「{field}」不能小于 {min}。'],
-  'plugins.config.error.maxValue': ['"{field}" cannot exceed {max}.', '「{field}」不能大于 {max}。'],
-  'plugins.config.error.enumInvalid': ['"{field}" has an unsupported option value.', '「{field}」的所选值不在允许范围内。'],
 })

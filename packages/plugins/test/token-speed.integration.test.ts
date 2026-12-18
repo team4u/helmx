@@ -74,7 +74,10 @@ test('token-speed 集成：多工具轮保持有效 TPS 与 publicConfig 脱敏/
   await app.kernel.plugins.register({
     id: 'test:public-config-client', name: 'Public Config Client', clientRoot,
     definePlugin(ctx) {
-      ctx.configSchema({ slidingWindowMs: { type: 'number', default: 1_500 }, label: { type: 'string', default: 'alpha' }, apiKey: { type: 'string', secret: true, default: 'default-secret' } })
+      ctx.configSchema({ type: 'object', additionalProperties: false, properties: {
+        slidingWindowMs: { type: 'number', default: 1_500 }, label: { type: 'string', default: 'alpha' },
+        apiKey: { type: 'string', 'x-helmx': { secret: true } },
+      } })
       ctx.ui.screen({ id: 'panel', label: '配置面板', client: { module: 'client.tsx', export: 'ConfigPanel' } })
     },
   }, { enabled: true })

@@ -47,26 +47,16 @@ export interface PluginPromptFields {
 
 export type PluginRouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD'
 
-export const PLUGIN_CONFIG_FIELD_TYPES = ['string', 'number', 'boolean', 'string[]'] as const
-export type PluginConfigFieldType = (typeof PLUGIN_CONFIG_FIELD_TYPES)[number]
-
-export const PLUGIN_CONFIG_FIELD_FORMATS = ['model', 'node', 'profile', 'directory', 'file'] as const
-export type PluginConfigFieldFormat = (typeof PLUGIN_CONFIG_FIELD_FORMATS)[number]
-
-export type PluginConfigFieldValue = string | number | boolean | string[]
-
-export interface PluginConfigFieldSchema {
-  type: PluginConfigFieldType
-  enum?: Array<string | number>
-  format?: PluginConfigFieldFormat
-  label?: LocalizedText
+export interface PluginConfigMetadata {
+  title?: LocalizedText
   description?: LocalizedText
-  default?: PluginConfigFieldValue
-  secret?: boolean
-  required?: boolean
-  minimum?: number
-  maximum?: number
-  integer?: boolean
+  secret?: true
+  widget?: string
+  unit?: string
+  placeholder?: LocalizedText
+  collapsed?: boolean
+  nodeRef?: string
+  [hint: string]: unknown
 }
 
 export type PluginStatus = 'active' | 'disabled' | 'failed'
