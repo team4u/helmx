@@ -294,7 +294,7 @@ describe('notes-client-vault-attachments', () => {
     const saveCalls: Array<Record<string, unknown>> = []
     const hubIndex = makeNotesIndex('/vaults/default', [
       { path: 'topics/overview.md', title: 'Architecture Spec', excerpt: 'Core architecture paragraph.', modifiedAt: 1_710_000_000_000, size: noteContent.length, folder: 'topics' },
-      { path: 'topics/linked.md', title: 'Linked Reference', line: 5, excerpt: 'Mentions Architecture Spec.', modifiedAt: 1_709_000_000_000, size: 64, folder: 'topics' },
+      { path: 'topics/linked.md', title: 'Linked Reference', excerpt: 'Mentions Architecture Spec.', modifiedAt: 1_709_000_000_000, size: 64, folder: 'topics' },
     ])
 
     await withNotesMounted({

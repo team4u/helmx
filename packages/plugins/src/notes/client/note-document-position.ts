@@ -30,4 +30,3 @@ export function notePreviewText(markdown: string, anchor: string | undefined): s
   const next = headings.find((item) => item.line > heading.line && item.level <= heading.level)
   return lines.slice(heading.line - 1, Math.min(next ? next.line - 1 : lines.length, heading.line + 17)).join('\n').slice(0, 1800)
 }
-
