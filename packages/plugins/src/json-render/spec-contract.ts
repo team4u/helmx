@@ -854,7 +854,7 @@ export function inspectSchemaFieldTree(schema: Record<string, unknown>): { path:
     if (asRecord(node['x-helmx'])?.['secret'] === true || node['writeOnly'] === true) {
       return { path, message: 'SchemaForm fields cannot hold secrets; use a secret TextInput with a secret action' }
     }
-    for (const key of ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']) {
+    for (const key of ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies']) {
       const mapping = asRecord(node[key])
       if (!mapping) continue
       for (const name in mapping) {
@@ -948,7 +948,7 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     }
     if (rule.schemaFields) {
       const issue = inspectSchemaFieldTree(rec)
-      if (issue) return ctx.report({ path: `${path}${issue.path}`, code: issue.limit ? 'list_limit_exceeded' : 'invalid_prop_type', message: issue.message, severity: 'error' })
+      if (issue) return ctx.report({ path: `${path}${issue.path}`, code: issue.limit ? 'list_limit_exceeded' : 'dangerous_input', message: issue.message, severity: 'error' })
     }
     if (rule.nestedProps) {
       let nestedOk = true

@@ -272,3 +272,25 @@ test('structured SchemaForm opens invalid groups and edits a dictionary and date
     assert.deepEqual(partial, { ok: true, payload: { window: { start: '2026-03-01' }, env: { LOG_LEVEL: 'debug' } } })
   })
 })
+
+test('required group resolves the browse node from the defaults visible in the same group', async () => {
+  const fields = SDK.extractSchemaFormFields({ type: 'object', required: ['target'], properties: {
+    target: { type: 'object', required: ['node'], properties: {
+      node: { type: 'string', format: 'node', default: 'gpu-1' },
+      directory: { type: 'string', format: 'directory', 'x-helmx': { nodeRef: './node' } },
+      unresolved: { type: 'string', format: 'directory', 'x-helmx': { nodeRef: '/missing' } },
+    } },
+  } }).fields
+  const calls: string[] = []
+  const port = makeStubHostPort({ getNodes: () => STABLE_NODES, listNodeDirs: async (nodeId) => {
+    calls.push(nodeId)
+    return makeDirListing('/srv/project', [], { nodeId })
+  } })
+  await withMountedRoot(withHost(port, e(SDK.SchemaForm, { fields, values: {}, onFieldChange: () => {}, browseNodeId: 'local', inline: true })), async ({ host }) => {
+    const [linked, unresolved] = [...host.querySelectorAll<HTMLButtonElement>('button.cwd-picker-trigger')]
+    assert.ok(unresolved?.disabled)
+    await actClick(linked!)
+    await waitForCondition(() => calls.length > 0)
+    assert.deepEqual(calls, ['gpu-1'])
+  })
+})

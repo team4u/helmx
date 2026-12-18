@@ -154,7 +154,7 @@ export function SchemaForm({
     const control = <SchemaFieldControl
       spec={toSchemaFieldSpec(field, formCopy.unsetLabel, node)} id={presentation?.id}
       value={isStructuredDraft(value) ? undefined : value} onChange={(next) => {
-        const clear = next === '' && (field.widget === 'month' || ['date', 'date-time', 'time', 'uri', 'email'].includes(field.format ?? ''))
+        const clear = next === '' && (field.widget === 'month' || ['model', 'node', 'profile', 'conversation'].includes(field.kind) || ['date', 'date-time', 'time', 'uri', 'email'].includes(field.format ?? ''))
         change(clear ? undefined : next)
       }}
       ariaLabel={field.label} placeholder={resolveSchemaFieldPlaceholder(field, formCopy.unsetLabel, formCopy.jsonPlaceholder)}

@@ -271,6 +271,28 @@ test('SchemaForm: missing schema is caught by the shared contract; malformed sch
   assert.deepEqual(resolveSpecAction(dispatched[0]!.rawAction, dispatched[0]!.scope), { kind: 'action', pluginId: 'my-plugin', actionId: 'run', input: { payload: { name: 'alpha' }, name: 'alpha' } })
 })
 
+test('SchemaForm applies the same limits to inline and bound schemas and refuses mismatched initial values', (t) => {
+  const { container, root } = mountRoot(t)
+  const dynamic = normalizeSpec({ component: 'SchemaForm', schema: '{$docs.schema}', initialValues: '{$docs.values}', action: { type: 'state:set', key: 'output', value: '{$form}' } })
+  const render = (schema: Record<string, unknown>, values?: Record<string, unknown>) => {
+    React.act(() => root.render(React.createElement(SpecNodeList, { nodes: [dynamic.root!], ctx: makeCtx({ scope: { $docs: { schema, values } } }) })))
+  }
+  const secret = { type: 'object', properties: { extra: { type: 'object', 'x-helmx': { widget: 'json' }, anyOf: [{ properties: { token: { type: 'string', writeOnly: true } } }] } } }
+  assert.equal(normalizeSpec({ component: 'SchemaForm', schema: secret }).degraded, true)
+  render(secret)
+  assert.match(container.textContent ?? '', /declares a secret field/)
+  assert.ok(container.querySelector('button[type="submit"]') === null)
+
+  const rows = { type: 'array', items: { type: 'object', properties: { name: { type: 'string' } } } }
+  render({ type: 'object', properties: { first: rows, second: rows } }, {
+    first: Array.from({ length: 32 }, () => ({ name: 'a' })), second: Array.from({ length: 33 }, () => ({ name: 'b' })),
+  })
+  assert.match(container.textContent ?? '', /initial values.*row limit/)
+  assert.ok(container.querySelector('button[type="submit"]') === null)
+  render({ type: 'object', properties: { settings: rows.items } }, { settings: { name: 'keep', extra: 'do not discard' } })
+  assert.match(container.textContent ?? '', /initial values do not match/)
+})
+
 test('JsonRenderCodeBlock: end-to-end SchemaForm submission, embedded chrome fallback & readOnlyPreview guard', async (t) => {
   const { container, root } = mountRoot(t)
   const { port, pluginCtx, actionsLog, inputsLog, noticesLog } = makeCodeBlockPort(19)

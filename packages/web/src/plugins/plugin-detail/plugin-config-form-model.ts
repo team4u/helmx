@@ -160,7 +160,7 @@ export function buildPluginConfigPatch(
       if (field.kind === 'object' && object !== undefined) {
         const childFields = field.fields ?? []
         const children = visit(childFields, object.values, objectBaseline(childFields, initial[key]), path)
-        if (Object.keys(children).length > 0) patch[key] = children
+        if (Object.keys(children).length > 0 || initial[key] === undefined) patch[key] = children
         continue
       }
       if ((field.kind === 'number' || field.kind === 'integer' || field.kind === 'conversation') && value === '') {
