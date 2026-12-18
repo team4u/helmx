@@ -47,14 +47,31 @@ interface SelectBase {
   value: string; onChange: (next: string) => void
 }
 
-function CatalogSelectField({ base, options }: { base: SelectBase; options: ReadonlyArray<SchemaFieldSelectOption> }) {
+function CatalogSelectField({ base, options, searchable = options.length > 4 }: {
+  base: SelectBase; options: ReadonlyArray<SchemaFieldSelectOption>; searchable?: boolean
+}) {
   return (
     <Select
       id={base.id} size={base.size} inline={base.inline} invalid={base.invalid} disabled={base.disabled}
       popoverClassName={base.popoverClassName} aria-label={base.ariaLabel} placeholder={base.placeholder}
-      searchable={options.length > 4} value={base.value} options={options} onChange={(e) => base.onChange(e.target.value)}
+      searchable={searchable} value={base.value} options={options} onChange={(e) => base.onChange(e.target.value)}
     />
   )
+}
+
+function TimezoneField({ spec, copy, base, locale }: {
+  spec: Extract<SchemaFieldSpec, { kind: 'timezone' }>; copy: SchemaFieldControlCopy; base: SelectBase; locale: HelmxLocale
+}) {
+  const zones = useMemo(() => ['UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? []).filter((zone) => zone !== 'UTC')], [])
+  const options = useMemo(() => {
+    // A saved identifier may be an alias or come from a runtime with a different IANA catalog.
+    const entries = base.value === '' || zones.includes(base.value) ? zones : [base.value, ...zones]
+    const choices = entries.map((zone) => ({ value: zone, label: zone }))
+    if (spec.allowUnset) choices.unshift({ value: '', label: spec.unsetLabel ?? copy.unsetOption })
+    return choices
+  }, [base.value, zones, spec.allowUnset, spec.unsetLabel, copy.unsetOption])
+  const placeholder = base.placeholder ?? (locale === 'zh-CN' ? '选择时区…' : 'Select time zone…')
+  return <CatalogSelectField base={{ ...base, placeholder }} options={options} searchable />
 }
 
 function NodeCatalogField({ spec, copy, base }: { spec: Extract<SchemaFieldSpec, { kind: 'node' }>; copy: SchemaFieldControlCopy; base: SelectBase }) {
@@ -122,7 +139,8 @@ function OffsetDateTimeField({ type, value, onChange, locale, ...input }: {
   const [offsetDraft, setOffsetDraft] = useState('Z')
   const offset = value === '' ? offsetDraft : match?.[2] ?? offsetDraft
   const local = match?.[1]?.replace('t', 'T') ?? ''
-  const zh = locale === 'zh-CN'
+  const offsetLabel = locale === 'zh-CN' ? '时区偏移' : 'Time offset'
+  const fieldLabel = input['aria-label']
   if (value !== '' && (match === null || offset.startsWith(':'))) {
     return <Input {...input} type="text" value={value} mono onChange={(event) => onChange(event.target.value)} />
   }
@@ -135,7 +153,8 @@ function OffsetDateTimeField({ type, value, onChange, locale, ...input }: {
           if (next === '') setOffsetDraft(offset)
           onChange(next === '' ? '' : `${next}${seconds}${offset}`)
         }} />
-      <Input id={offsetId} size={input.size} disabled={input.disabled} aria-label={zh ? '时区偏移' : 'Time offset'} placeholder="Z / +08:00" htmlSize={10} mono
+      <Input id={offsetId} size={input.size} disabled={input.disabled} invalid={input.invalid}
+        aria-label={fieldLabel ? `${fieldLabel} · ${offsetLabel}` : offsetLabel} placeholder="Z / +08:00" htmlSize={10} mono
         value={offset} onChange={(event) => {
           const next = event.target.value.trim()
           if (local === '') setOffsetDraft(next)
@@ -248,8 +267,9 @@ export function SchemaFieldControl({
 
   const scalar = formatScalarDraft(value)
 
-  if (spec.kind === 'select' || spec.kind === 'node' || spec.kind === 'profile' || spec.kind === 'conversation') {
+  if (spec.kind === 'select' || spec.kind === 'node' || spec.kind === 'profile' || spec.kind === 'conversation' || spec.kind === 'timezone') {
     const base: SelectBase = { id, ariaLabel, placeholder, size, invalid, disabled, inline, popoverClassName, value: scalar, onChange }
+    if (spec.kind === 'timezone') return <TimezoneField spec={spec} copy={copy} base={base} locale={locale} />
     if (spec.kind === 'node') return <NodeCatalogField spec={spec} copy={copy} base={base} />
     if (spec.kind === 'conversation') return <ConversationCatalogField spec={spec} copy={copy} base={base} />
     if (spec.kind === 'profile') return <ProfileCatalogField spec={spec} copy={copy} base={base} />

@@ -320,3 +320,94 @@ test('conditional SchemaForm preserves the inactive draft and emits only the sel
     assert.equal(mustQuery<HTMLInputElement>(host, 'input[aria-label="Run date"]').value, '2026-03-02')
   })
 })
+
+const makeRange = (format: 'date' | 'time' | 'date-time', collapsed = false) => ({
+  type: 'object', 'x-helmx': { widget: `${format}-range`, collapsed }, required: ['start', 'end'], properties: {
+    start: { type: 'string', format }, end: { type: 'string', format },
+  },
+})
+
+test('range widgets validate inclusive endpoints and report the escaped path using offset-aware ordering', () => {
+  const cases = [
+    ['date', '2028-02-29', '2028-02-29', true],
+    ['date', '2028-03-01', '2028-02-29', false],
+    ['time', '09:00:00+02:00', '08:00:00Z', true],
+    ['time', '08:00:00Z', '09:00:00+02:00', false],
+    ['time', '00:15:00+02:00', '00:10:00Z', true],
+    ['date-time', '2026-03-02T00:30:00+02:00', '2026-03-01T23:00:00Z', true],
+    ['date-time', '2026-03-01T23:00:00Z', '2026-03-02T00:30:00+02:00', false],
+    ['date-time', '2026-03-02T00:30:00.001002+02:00', '2026-03-01T22:30:00.001001Z', false],
+    ['date-time', '2026-03-02T00:30:00.10+02:00', '2026-03-01T22:30:00.1z', true],
+  ] as const
+  for (const [format, start, end, valid] of cases) {
+    const { fields } = SDK.extractSchemaFormFields({ type: 'object', properties: {
+      'a/b': { type: 'array', items: makeRange(format) },
+    } })
+    const payload = { 'a/b': [{ start, end }] }
+    const values = SDK.buildSchemaFormInitialValues(fields, payload)
+    assert.deepEqual(SDK.validateAndBuildSchemaFormPayload(fields, values, 'en'), valid ? { ok: true, payload } : {
+      ok: false, fieldErrors: { '/a~1b/0/end': 'End must be on or after start' }, summary: '1 field invalid',
+    })
+  }
+  const { fields } = SDK.extractSchemaFormFields({ type: 'object', properties: { time: makeRange('time') } })
+  const values = SDK.buildSchemaFormInitialValues(fields, { time: { start: '09:00:00', end: '08:00:00Z' } })
+  const result = SDK.validateAndBuildSchemaFormPayload(fields, values, 'en')
+  assert.ok(!result.ok)
+  assert.deepEqual(result.fieldErrors, { '/time/start': 'start does not match the required format' })
+})
+
+test('timezone widget validates IANA names and allows an optional unselected value', () => {
+  const { fields } = SDK.extractSchemaFormFields({ type: 'object', required: ['zone'], properties: {
+    zone: { type: 'string', 'x-helmx': { widget: 'timezone' } },
+    optional: { type: 'string', 'x-helmx': { widget: 'timezone' } },
+  } })
+  assert.equal(SDK.toSchemaFieldSpec(fields[0]!).kind, 'timezone')
+  for (const zone of ['UTC', 'Asia/Shanghai', 'US/Eastern']) {
+    assert.deepEqual(SDK.validateAndBuildSchemaFormPayload(fields, { zone, optional: '' }), { ok: true, payload: { zone } })
+  }
+  for (const zone of ['+08:00', 'Mars/Olympus', '']) {
+    const result = SDK.validateAndBuildSchemaFormPayload(fields, { zone })
+    assert.ok(!result.ok)
+    assert.match(result.fieldErrors['zone'] ?? '', zone === '' ? /required/ : /format/)
+  }
+})
+
+test('range endpoints share a row and reopen their enclosing groups on new errors and repeat submit', async () => {
+  const { fields } = SDK.extractSchemaFormFields({ type: 'object', properties: {
+    settings: { type: 'object', 'x-helmx': { collapsed: true }, properties: {
+      window: makeRange('time', true),
+      extra: { type: 'string', 'x-helmx': { collapsed: true } },
+    } },
+  } })
+  const values = SDK.buildSchemaFormInitialValues(fields, {
+    settings: { window: { start: '09:00:00Z', end: '09:30:00+02:00' }, extra: 'detail' },
+  })
+  const form = (fieldErrors?: Record<string, string>, advancedError?: string) => e(SDK.SchemaForm, {
+    fields, values, fieldErrors, onFieldChange: () => {}, onSubmit: () => {}, locale: 'en',
+    presentField: (field) => field.key === 'extra' ? { error: advancedError } : {},
+  })
+  await withMountedRoot(form(), async ({ host, rerender }) => {
+    const settings = mustQuery<HTMLButtonElement>(host, 'button[aria-expanded="false"]')
+    const settingsContent = document.getElementById(settings.getAttribute('aria-controls')!)
+    assert.ok(settingsContent?.hidden)
+    await rerender(form({ '/settings/window/end': 'End precedes start' }))
+    const start = mustQuery<HTMLInputElement>(host, 'input[type="time"][aria-label="Start"]')
+    const end = mustQuery<HTMLInputElement>(host, 'input[type="time"][aria-label="End"]')
+    assert.ok(start.closest('.helmx-field-pair') === end.closest('.helmx-field-pair') && start.closest('.helmx-field-pair') !== null)
+    assert.equal(mustQuery<HTMLInputElement>(host, 'input[aria-label="End · Time offset"]').value, '+02:00')
+    assert.ok(document.activeElement === end)
+    assert.match(document.getElementById(end.getAttribute('aria-describedby')!)?.textContent ?? '', /End precedes start/)
+
+    const windowToggle = [...host.querySelectorAll('button[aria-expanded]')].find((button) => button.textContent === 'window')!
+    await actClick(windowToggle)
+    assert.equal(windowToggle.getAttribute('aria-expanded'), 'false')
+    assert.match(windowToggle.textContent ?? '', /Contains errors/)
+    await actEvent(mustQuery(host, 'form'), new Event('submit', { bubbles: true, cancelable: true }))
+    assert.ok(document.activeElement === host.querySelector('input[aria-label="End"]'))
+
+    await rerender(form(undefined, 'Check this setting'))
+    const extra = mustQuery<HTMLInputElement>(host, 'input[aria-label="extra"]')
+    assert.ok(document.activeElement === extra)
+    assert.equal(extra.getAttribute('aria-invalid'), 'true')
+  })
+})

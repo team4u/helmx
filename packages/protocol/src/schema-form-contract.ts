@@ -1,6 +1,7 @@
 import { FORBIDDEN_JSON_KEY_SET } from './json-safe.js'
 import { parseNonEmptyLocalizedText } from './locale.js'
 import type { JsonSchema } from './plugin-contract-types.js'
+import { isSchemaDateRangeReversed, isSchemaTimezoneValue, schemaDateRangeFormat } from './schema-date-range.js'
 import { isPlainObject } from './utils.js'
 
 export const SCHEMA_FORM_WIDGETS = ['textarea', 'json', 'duration', 'month', 'date-range', 'time-range', 'date-time-range', 'timezone', 'tags', 'url'] as const
@@ -45,7 +46,7 @@ export function schemaFormMetadataIssue(schema: JsonSchema): string | undefined 
         if (type !== 'array' || !isPlainObject(schema['items']) || schema['items']['type'] !== 'string') return 'x-helmx.widget tags requires a string array'
         break
       case 'date-range': case 'time-range': case 'date-time-range': {
-        const format = String(widget).slice(0, -6)
+        const format = schemaDateRangeFormat(widget)
         const properties = schema['properties']
         if (type !== 'object' || !isPlainObject(properties) || !['start', 'end'].every((key) => {
           const child = properties[key]
@@ -57,7 +58,7 @@ export function schemaFormMetadataIssue(schema: JsonSchema): string | undefined 
     }
   }
   if (meta['unit'] !== undefined && (type !== 'integer' && type !== 'number' || !SCHEMA_FORM_UNITS.some((unit) => unit === meta['unit']))) return 'x-helmx.unit requires a supported unit on a number'
-  if (meta['collapsed'] !== undefined && (typeof meta['collapsed'] !== 'boolean' || (type !== 'object' && type !== 'array'))) return 'x-helmx.collapsed requires an object or array and a boolean'
+  if (meta['collapsed'] !== undefined && typeof meta['collapsed'] !== 'boolean') return 'x-helmx.collapsed must be boolean'
   if (meta['nodeRef'] !== undefined) {
     const ref = meta['nodeRef']
     if (type !== 'string' || !['file', 'directory'].some((format) => format === schema['format']) || typeof ref !== 'string' || !/^(?:\.)?(?:\/(?:[^~/]|~[01])+)+$/.test(ref)) {
@@ -133,6 +134,12 @@ export function schemaFormInputIssues(schema: JsonSchema, value: unknown): Schem
       for (const key of branch.forbidden) {
         if (Object.hasOwn(data, key)) issues.push({ instancePath: schemaValuePath(path, key), message: 'is unavailable for the selected option' })
       }
+    }
+    const hints = node['x-helmx']
+    const widget = isPlainObject(hints) ? hints['widget'] : undefined
+    if (widget === 'timezone' && typeof data === 'string' && !isSchemaTimezoneValue(data)) issues.push({ instancePath: path, message: 'must be a valid IANA time zone' })
+    if (isPlainObject(data) && isSchemaDateRangeReversed(widget, data['start'], data['end'])) {
+      issues.push({ instancePath: schemaValuePath(path, 'end'), message: 'must be on or after start' })
     }
     const fields = node['properties'], items = node['items'], additional = node['additionalProperties']
     if (isPlainObject(data)) {

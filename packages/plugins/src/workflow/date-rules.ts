@@ -1,19 +1,10 @@
 import {
-  HelmxError, definePlainJsonProperty, errorMessageOf, isPlainObject, parseOrThrow, readSchemaValuePath,
+  HelmxError, definePlainJsonProperty, errorMessageOf, isPlainObject, isSchemaTimezoneValue, parseOrThrow, readSchemaValuePath,
 } from '@helmx/protocol'
 import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowDateRule } from '../contracts.js'
 import { assertBoundarySafe, inactiveWorkflowArgumentPaths } from './dsl/boundary.js'
 
 const DAY_MS = 86_400_000
-
-// Intl accepts ICU shortcuts such as PST and CST in addition to tzdb identifiers.
-const TZDB_UNQUALIFIED_NAMES = new Set([
-  'CET', 'CST6CDT', 'CUBA', 'EET', 'EGYPT', 'EIRE', 'EST', 'EST5EDT', 'FACTORY', 'GB', 'GB-EIRE',
-  'GMT', 'GMT+0', 'GMT-0', 'GMT0', 'GREENWICH', 'HONGKONG', 'HST', 'ICELAND', 'IRAN', 'ISRAEL',
-  'JAMAICA', 'JAPAN', 'KWAJALEIN', 'LIBYA', 'MET', 'MST', 'MST7MDT', 'NAVAJO', 'NZ', 'NZ-CHAT',
-  'POLAND', 'PORTUGAL', 'PRC', 'PST8PDT', 'ROC', 'ROK', 'SINGAPORE', 'TURKEY', 'UCT', 'UNIVERSAL',
-  'UTC', 'WET', 'W-SU', 'ZULU',
-])
 
 function invalid(message: string, fields: readonly string[] = []): never {
   throw new HelmxError('validation_error', message, 400, fields.length > 0 ? { errors: fields.map((instancePath) => ({ instancePath, message })) } : undefined)
@@ -39,7 +30,7 @@ function dateFieldPath(schema: Record<string, unknown> | undefined, pointer: str
 
 function dateFormatter(timezone: string): Intl.DateTimeFormat {
   const invalidZone = `dateRules timezone ${JSON.stringify(timezone)} must be an IANA time zone`
-  if (!timezone.includes('/') && !TZDB_UNQUALIFIED_NAMES.has(timezone.toUpperCase())) invalid(invalidZone)
+  if (!isSchemaTimezoneValue(timezone)) invalid(invalidZone)
   try {
     return new Intl.DateTimeFormat('en-US', { timeZone: timezone, calendar: 'gregory', year: 'numeric', month: 'numeric', day: 'numeric' })
   } catch {
