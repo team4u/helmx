@@ -160,8 +160,8 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
     <>
       {missingAnchor ? <Callout tone="warn">{t(NOTES_COPY.noAnchor)}</Callout> : null}
       <div ref={setRendered}
-        onPointerOver={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !link.contains(event.relatedTarget as Node | null)) hoverLink(link) }}
-        onPointerOut={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !link.contains(event.relatedTarget as Node | null)) scheduleClose() }}
+        onPointerOver={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !(event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) hoverLink(link) }}
+        onPointerOut={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !(event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) scheduleClose() }}
         onPointerDown={(event) => { touchLink.current = event.pointerType === 'touch' ? anchorElement(event.target) : null }}
         onFocus={(event) => { const link = anchorElement(event.target); if (link && !touchLink.current && link.matches(':focus-visible')) hoverLink(link) }}
         onBlur={(event) => { if (!preview?.mobile && anchorElement(event.target)) scheduleClose() }}>

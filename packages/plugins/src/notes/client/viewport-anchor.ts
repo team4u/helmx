@@ -185,6 +185,14 @@ function captureNoteSelection(scroller: HTMLElement, sourceMode: 'read' | 'edit'
   const live = selection?.rangeCount && (sourceMode === 'edit' || !selection.isCollapsed) ? selection.getRangeAt(0) : null
   const range = live ?? (sourceMode === 'read' ? lastReadingCaret.get(scroller) : null)
   if (!range || !scroller.contains(range.startContainer) || !scroller.contains(range.endContainer)) return undefined
+  if (!live && scroller.clientHeight > 0) {
+    const caret = range.getBoundingClientRect?.()
+    const viewport = scroller.getBoundingClientRect()
+    if (caret && caret.height > 0 && (caret.bottom < viewport.top || caret.top > viewport.bottom)) {
+      lastReadingCaret.delete(scroller)
+      return undefined
+    }
+  }
   const start = selectionPoint(blocks, range.startContainer, range.startOffset)
   const end = selectionPoint(blocks, range.endContainer, range.endOffset)
   const text = range.toString()
