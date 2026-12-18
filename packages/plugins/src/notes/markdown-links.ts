@@ -144,7 +144,12 @@ function rewriteDeepLinkIfMapped(rawTarget: string, normVault: string, pathMap?:
   const parsed = parseNoteDeepLinkTarget(rawTarget)
   if (!parsed || parsed.toVault !== normVault) return null
   const mapped = pathMap.get(parsed.toPath)
-  return mapped && mapped !== parsed.toPath ? buildNoteDeepLinkTarget(mapped, normVault) : null
+  if (!mapped || mapped === parsed.toPath) return null
+  // A rename keeps the content, so the location params of a deep link stay valid and are carried verbatim.
+  const params = new URLSearchParams(rawTarget.slice(NOTE_DEEP_LINK_PREFIX.length).split('#')[0]!)
+  const kept = ['anchor', 'revision'].filter((key) => params.has(key)).map((key) => `${key}=${params.get(key)}`)
+  const next = buildNoteDeepLinkTarget(mapped, normVault)
+  return kept.length === 0 ? next : `${next}&${kept.join('&')}`
 }
 
 export function rewriteRelativeNoteLinksByMap(

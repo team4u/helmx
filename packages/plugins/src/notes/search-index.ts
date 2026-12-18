@@ -27,13 +27,15 @@ import {
   type NotesVaultInfo,
   type SearchNoteHit,
 } from './contracts.js'
-import { parseNoteMarkdown } from './note-markdown.js'
-import { extractStandardMarkdownNoteLinks } from './markdown-links.js'
+import { buildMarkdownSections, type MarkdownSection } from './markdown-headings.js'
+import { extractNoteLinkOccurrences, type NoteLinkOccurrence } from './link-occurrences.js'
+import { normalizeNoteSourceText, parseNoteMarkdown } from './note-markdown.js'
+import { countLineBreaks } from './text-primitives.js'
 import { buildNoteDeepLinkTarget, formatNoteReferenceId, normalizeVaultIdParam } from './sources.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath, runWithConcurrency } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
-export const NOTES_INDEX_SCHEMA_VERSION = 5 as const
+export const NOTES_INDEX_SCHEMA_VERSION = 6 as const
 
 const SYNC_CONCURRENT_READS = 8
 const DEFAULT_SEARCH_LIMIT = 20
@@ -74,9 +76,17 @@ export interface NotesSearchQuery {
 }
 export interface NotesSearchHit {
   vault: string; path: string; title: string; excerpt: string; snippet: string; modifiedAt: number; score: number
+  /** Raw file line of the first matching term in the body; absent for title/path-only hits. */
+  line?: number
+  endLine?: number
+  /** SHA-256 of the indexed content; the deep-link target carries it so a stale location is detectable before opening. */
+  revision?: string
 }
 export interface NotesSearchPageResult { hits: NotesSearchHit[]; hasMore: boolean }
-export interface NoteBacklinkItem { vault: string; path: string; title: string; excerpt?: string }
+/** One referencing link occurrence: the actual reference excerpt with its raw Markdown line range and owning heading. */
+export interface NoteBacklinkItem {
+  vault: string; path: string; title: string; line: number; endLine?: number; excerpt: string; heading?: string; revision?: string
+}
 export interface NotesIndexStats { fileCount: number; linkCount: number; vaultCount: number }
 
 export const resolveNotesIndexDbPath = (dataDir: string): string => path.join(dataDir, NOTES_SEARCH_INDEX_FILENAME)
@@ -94,7 +104,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
 );
 CREATE TABLE IF NOT EXISTS note_links (
   from_vault TEXT NOT NULL, from_path TEXT NOT NULL,
-  to_vault TEXT NOT NULL, to_path TEXT NOT NULL, raw_target TEXT NOT NULL
+  to_vault TEXT NOT NULL, to_path TEXT NOT NULL, raw_target TEXT NOT NULL,
+  line INTEGER NOT NULL, end_line INTEGER NOT NULL, excerpt TEXT NOT NULL, heading TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_note_links_to ON note_links (to_vault, to_path);
 CREATE INDEX IF NOT EXISTS idx_note_links_from ON note_links (from_vault, from_path);`
@@ -110,23 +121,23 @@ const SQL = {
   deleteFts: 'DELETE FROM note_fts WHERE vault_id = ? AND rel_path = ?',
   insertFts: 'INSERT INTO note_fts (vault_id, rel_path, title, body) VALUES (?, ?, ?, ?)',
   deleteLinks: 'DELETE FROM note_links WHERE from_vault = ? AND from_path = ?',
-  insertLink: 'INSERT INTO note_links (from_vault, from_path, to_vault, to_path, raw_target) VALUES (?, ?, ?, ?, ?)',
+  insertLink: 'INSERT INTO note_links (from_vault, from_path, to_vault, to_path, raw_target, line, end_line, excerpt, heading) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
   deleteVaultFiles: 'DELETE FROM note_files WHERE vault_id = ?',
   deleteVaultFts: 'DELETE FROM note_fts WHERE vault_id = ?',
   deleteVaultLinks: 'DELETE FROM note_links WHERE from_vault = ?',
   listVaultFiles: 'SELECT rel_path, mtime_ms, size FROM note_files WHERE vault_id = ?',
   listVaultSummaries: 'SELECT rel_path, title, excerpt, preview, modified_at, size FROM note_files WHERE vault_id = ? ORDER BY modified_at DESC, rel_path ASC',
   listDistinctVaults: 'SELECT DISTINCT vault_id FROM note_files',
-  backlinks: `SELECT DISTINCT nf.vault_id AS vault, nf.rel_path AS path, nf.title AS title, nf.excerpt AS excerpt, nf.modified_at AS modified_at
+  backlinks: `SELECT nf.vault_id AS vault, nf.rel_path AS path, nf.title AS title, nl.line AS line, nl.end_line AS end_line, nl.excerpt AS excerpt, nl.heading AS heading, nf.sha256 AS revision
     FROM note_links nl JOIN note_files nf ON nf.vault_id = nl.from_vault AND nf.rel_path = nl.from_path
     WHERE nl.to_vault = ? AND nl.to_path = ? AND NOT (nl.from_vault = ? AND nl.from_path = ?)
-    ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC`,
+    ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC, nl.line ASC, nl.end_line ASC`,
   countFiles: 'SELECT COUNT(*) AS count FROM note_files',
   countLinks: 'SELECT COUNT(*) AS count FROM note_links',
   countVaults: 'SELECT COUNT(DISTINCT vault_id) AS count FROM note_files',
 } as const
 
-const CANDIDATE_SELECT_PREFIX = 'f.vault_id, f.rel_path, f.title, f.body, nf.excerpt, nf.modified_at'
+const CANDIDATE_SELECT_PREFIX = 'f.vault_id, f.rel_path, f.title, f.body, nf.excerpt, nf.modified_at, nf.sha256 AS revision'
 const LIKE_TERM_EXPR = "(lower(f.title) LIKE ? ESCAPE '\\' OR lower(nf.rel_path) LIKE ? ESCAPE '\\' OR lower(f.body) LIKE ? ESCAPE '\\')"
 
 const sha256Hex = (input: string): string => createHash('sha256').update(input, 'utf8').digest('hex')
@@ -206,7 +217,7 @@ function buildPlainSnippet(rawBody: string, fallbackExcerpt: string, terms: read
 }
 
 interface SearchCandidateRow {
-  vault_id: string; rel_path: string; title: string; body: string; excerpt: string; modified_at: number; fts_rank: number | null
+  vault_id: string; rel_path: string; title: string; body: string; excerpt: string; modified_at: number; fts_rank: number | null; revision?: string
 }
 
 function scoreCandidate(row: SearchCandidateRow, cleanedQuery: string, terms: readonly string[]): number {
@@ -237,6 +248,32 @@ function candidateMatchesAllTerms(row: SearchCandidateRow, terms: readonly strin
   return terms.every((term) => { const n = term.toLowerCase(); return haystacks.some((h) => h.includes(n)) })
 }
 
+/** Earliest occurrence of any term in the LF-normalized raw source (ties keep the longest term), as raw file lines. */
+function locateFirstTermRange(source: string, terms: readonly string[]): { line: number; endLine?: number } | undefined {
+  // Same folding as `candidateMatchesAllTerms`; when toLowerCase() changes the length, positions no longer align
+  // and a position-exact regex is used instead.
+  const lowerSource = source.toLowerCase()
+  const lengthStable = lowerSource.length === source.length
+  let best: { start: number; end: number } | undefined
+  for (const term of terms) {
+    if (!term) continue
+    let hit: { start: number; end: number } | undefined
+    if (lengthStable) {
+      const lowerTerm = term.toLowerCase()
+      const idx = lowerSource.indexOf(lowerTerm)
+      if (idx !== -1) hit = { start: idx, end: idx + lowerTerm.length }
+    } else {
+      const match = new RegExp(escapeRegExp(term), 'iu').exec(source)
+      if (match) hit = { start: match.index, end: match.index + match[0].length }
+    }
+    if (hit && (best === undefined || hit.start < best.start || (hit.start === best.start && hit.end > best.end))) best = hit
+  }
+  if (best === undefined) return undefined
+  const line = 1 + countLineBreaks(source, 0, best.start)
+  const endLine = line + countLineBreaks(source, best.start, best.end)
+  return endLine > line ? { line, endLine } : { line }
+}
+
 function buildLikeTermClauses(likeTerms: readonly string[]) {
   const clauses: string[] = []
   const params: string[] = []
@@ -251,7 +288,7 @@ function buildLikeTermClauses(likeTerms: readonly string[]) {
 interface PreparedNoteRow {
   vaultId: string; relPath: string; mtimeMs: number; size: number; sha256: string
   title: string; excerpt: string; preview: string; modifiedAt: number; searchBody: string
-  links: Array<{ toVault: string; toPath: string; rawTarget: string }>
+  links: NoteLinkOccurrence[]
 }
 
 function prepareNoteRow(
@@ -269,8 +306,10 @@ function prepareNoteRow(
     title = input.title?.trim() || parsed.title
     excerpt = input.excerpt ?? parsed.excerpt
     preview = input.preview ?? parsed.preview
-    searchBody = input.body ?? parsed.body
-    linkSourceText = parsed.body
+    // The untrimmed normalized source keeps FTS body offsets on raw file lines (the trimmed body is only for summaries).
+    const source = normalizeNoteSourceText(input.content)
+    searchBody = input.body ?? source
+    linkSourceText = source
   } else {
     const rawBody = input.body ?? ''
     title = input.title?.trim() || path.posix.basename(relPath).replace(/\.md$/i, '') || relPath
@@ -283,7 +322,7 @@ function prepareNoteRow(
     vaultId, relPath, mtimeMs: Math.round(input.mtimeMs), size: Math.max(0, Math.round(input.size)),
     sha256: input.sha256 || sha256Hex(input.content ?? searchBody), title, excerpt, preview,
     modifiedAt: Math.round(input.modifiedAt), searchBody,
-    links: extractStandardMarkdownNoteLinks(linkSourceText, vaultId, relPath),
+    links: extractNoteLinkOccurrences(linkSourceText, vaultId, relPath),
   }
 }
 
@@ -373,7 +412,7 @@ export class NotesSearchIndex {
     this.stmt(SQL.deleteLinks).run(row.vaultId, row.relPath)
     if (row.links.length > 0) {
       const insertLink = this.stmt(SQL.insertLink)
-      for (const link of row.links) insertLink.run(row.vaultId, row.relPath, link.toVault, link.toPath, link.rawTarget)
+      for (const link of row.links) insertLink.run(row.vaultId, row.relPath, link.toVault, link.toPath, link.rawTarget, link.line, link.endLine, link.excerpt, link.heading ?? '')
     }
   }
 
@@ -553,13 +592,14 @@ export class NotesSearchIndex {
 
     if (terms.length === 0) {
       const rows = this.db
-        .prepare(`SELECT nf.vault_id, nf.rel_path, nf.title, nf.excerpt, nf.modified_at FROM note_files nf WHERE 1 = 1 ${filterSql} ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC LIMIT ? OFFSET ?`)
-        .all(...filterParams, limit + 1, offset) as Array<{ vault_id: string; rel_path: string; title: string; excerpt: string; modified_at: number }>
+        .prepare(`SELECT nf.vault_id, nf.rel_path, nf.title, nf.excerpt, nf.modified_at, nf.sha256 AS revision FROM note_files nf WHERE 1 = 1 ${filterSql} ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC LIMIT ? OFFSET ?`)
+        .all(...filterParams, limit + 1, offset) as Array<{ vault_id: string; rel_path: string; title: string; excerpt: string; modified_at: number; revision?: string }>
       const hasMore = rows.length > limit
       return {
         hits: (hasMore ? rows.slice(0, limit) : rows).map((row, idx) => ({
           vault: row.vault_id, path: row.rel_path, title: row.title, excerpt: row.excerpt,
           snippet: clipPlainText(row.excerpt, SNIPPET_MAX_CHARS), modifiedAt: row.modified_at, score: Math.max(1, 100 - (offset + idx)),
+          ...(row.revision ? { revision: row.revision } : {}),
         })),
         hasMore,
       }
@@ -607,18 +647,30 @@ export class NotesSearchIndex {
         vault: row.vault_id, path: row.rel_path, title: row.title, excerpt: row.excerpt,
         snippet: buildPlainSnippet(row.body, row.excerpt, terms), modifiedAt: row.modified_at,
         score: scoreCandidate(row, cleanedQuery, terms),
+        ...(row.revision ? { revision: row.revision } : {}),
       })
     }
     scored.sort((a, b) => b.score - a.score || b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path) || a.vault.localeCompare(b.vault))
-    return { hits: scored.slice(offset, offset + limit), hasMore: scored.length > offset + limit }
+    // Only the returned page pays for locating the hit; the location comes from the raw source, never from the snippet.
+    const hits = scored.slice(offset, offset + limit).map((hit) => {
+      const row = candidatesByKey.get(`${hit.vault}\0${hit.path}`)
+      const range = row === undefined ? undefined : locateFirstTermRange(row.body, terms)
+      return range === undefined ? hit : { ...hit, ...range }
+    })
+    return { hits, hasMore: scored.length > offset + limit }
   }
 
   getBacklinks(vaultId: string, relPath: string): NoteBacklinkItem[] {
     this.assertOpen()
     const v = normalizeVaultIdParam(vaultId)
     const p = normalizeNoteRelPath(relPath)
-    const rows = this.stmt(SQL.backlinks).all(v, p, v, p) as Array<{ vault: string; path: string; title: string; excerpt: string }>
-    return rows.map((r) => ({ vault: r.vault, path: r.path, title: r.title, ...(r.excerpt ? { excerpt: r.excerpt } : {}) }))
+    const rows = this.stmt(SQL.backlinks).all(v, p, v, p) as Array<{ vault: string; path: string; title: string; line: number; end_line: number; excerpt: string; heading: string; revision?: string }>
+    return rows.map((r) => ({
+      vault: r.vault, path: r.path, title: r.title, line: r.line, excerpt: r.excerpt,
+      ...(r.end_line > r.line ? { endLine: r.end_line } : {}),
+      ...(r.heading ? { heading: r.heading } : {}),
+      ...(r.revision ? { revision: r.revision } : {}),
+    }))
   }
 
   getStats(): NotesIndexStats {
@@ -636,10 +688,18 @@ export class NotesSearchIndex {
 }
 
 // Host-facing sync coordination
+const hitAnchor = (hit: Pick<NotesSearchHit, 'line' | 'endLine'>): { line: number; endLine?: number } | undefined =>
+  hit.line === undefined ? undefined : { line: hit.line, ...(hit.endLine !== undefined ? { endLine: hit.endLine } : {}) }
+const hitTarget = (hit: Pick<NotesSearchHit, 'path' | 'vault' | 'line' | 'endLine' | 'revision'>): string =>
+  buildNoteDeepLinkTarget(hit.path, hit.vault, hitAnchor(hit), hit.revision)
+
 export function redactSearchHit(hit: NotesSearchHit, redact: (text: string) => string, nodeId = 'local'): SearchNoteHit {
   return {
-    vault: hit.vault, nodeId, path: hit.path, target: buildNoteDeepLinkTarget(hit.path, hit.vault),
+    vault: hit.vault, nodeId, path: hit.path, target: hitTarget(hit),
     title: compactOneLine(redact(hit.title)) ?? redact(hit.path), excerpt: redact(hit.excerpt), snippet: redact(hit.snippet),
+    ...(hit.line !== undefined ? { line: hit.line } : {}),
+    ...(hit.endLine !== undefined ? { endLine: hit.endLine } : {}),
+    ...(hit.revision !== undefined ? { revision: hit.revision } : {}),
     modifiedAt: hit.modifiedAt, score: hit.score,
   }
 }
@@ -809,7 +869,7 @@ export function toNoteSearchItem(
     breadcrumb: [{ en: 'Notes Library', 'zh-CN': '笔记库' }],
     icon: 'file-text',
     badge: { en: 'Note', 'zh-CN': '笔记' },
-    target: buildNoteDeepLinkTarget(hit.path, hit.vault),
+    target: hitTarget(hit),
     score,
   }
 }
@@ -824,7 +884,45 @@ export function toCompletionItemFromHit(
   const id = formatNoteReferenceId(hit.vault, hit.path)
   const label = compactOneLine(redact(hit.title), 256) ?? compactOneLine(redact(hit.path), 256) ?? hit.path
   const hint = compactOneLine(redact(isDefault ? hit.path : `${v?.label ?? hit.vault} · ${hit.path}`), 512) ?? hit.path
+  // A whole-note chip references the entire note (no anchor): only search hits and section chips are line-located.
   const target = buildNoteDeepLinkTarget(hit.path, hit.vault)
   const reference: ContextReference = { provider: NOTES_PLUGIN_ID, id, label, hint, icon: 'file-text', target }
   return { id, label, insertText: '', hint, icon: 'file-text', reference }
+}
+
+const SECTION_COMPLETION_LABEL_MAX_CHARS = 256
+const SECTION_COMPLETION_HINT_MAX_CHARS = 512
+
+/**
+ * `@<note>#<section>` completion: every ATX section of one note as a chip whose reference id keeps the existing
+ * `#L<start>[-L<end>]` line fragment and whose target opens the note at that anchor.
+ */
+export function toSectionCompletionItems(
+  hit: NotesSearchHit,
+  sections: ReadonlyArray<MarkdownSection>,
+  vaultMap: ReadonlyMap<string, NotesVaultInfo>,
+  redact: (text: string) => string,
+  limit: number,
+  revision?: string,
+): ComposerCompletionItem[] {
+  const v = vaultMap.get(hit.vault)
+  const isDefault = v?.isDefault ?? hit.vault === NOTES_DEFAULT_VAULT_ID
+  const baseRefId = formatNoteReferenceId(hit.vault, hit.path)
+  const noteTitle = compactOneLine(redact(hit.title), 256) ?? redact(hit.path)
+  const pathHint = compactOneLine(redact(isDefault ? hit.path : `${v?.label ?? hit.vault} · ${hit.path}`), 256) ?? hit.path
+  const out: ComposerCompletionItem[] = []
+  for (const section of sections) {
+    if (out.length >= limit) break
+    const rangeTag = section.endLine === section.line ? `L${section.line}` : `L${section.line}-L${section.endLine}`
+    const heading = compactOneLine(redact(section.text), 256) ?? `L${section.line}`
+    const reference: ContextReference = {
+      provider: NOTES_PLUGIN_ID, id: `${baseRefId}#L${section.line}${section.endLine === section.line ? '' : `-L${section.endLine}`}`,
+      label: compactOneLine(`${noteTitle}#${heading}`, SECTION_COMPLETION_LABEL_MAX_CHARS) ?? heading,
+      hint: compactOneLine(`${pathHint}#${rangeTag}`, SECTION_COMPLETION_HINT_MAX_CHARS),
+      icon: 'file-text',
+      target: buildNoteDeepLinkTarget(hit.path, hit.vault, { line: section.line, endLine: section.endLine }, revision),
+    }
+    out.push({ id: reference.id, label: heading, insertText: '', hint: reference.hint ?? pathHint, icon: 'file-text', reference })
+  }
+  return out
 }

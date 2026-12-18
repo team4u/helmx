@@ -39,6 +39,13 @@ export function stripCodeRegions(markdown: string): string {
   return kept.join('\n')
 }
 
+/** Number of `\n` code units inside `text[from, to)`; with LF-normalized sources this counts raw file line breaks. */
+export function countLineBreaks(text: string, from: number, to: number): number {
+  let count = 0
+  for (let i = from; i < to; i += 1) if (text.charCodeAt(i) === 10) count += 1
+  return count
+}
+
 /** Strip optional CommonMark destination title (`<target> "title"` / `target "title"`). */
 export function stripMarkdownDestinationTitle(rawTarget: string): string {
   const trimmed = rawTarget.trim()

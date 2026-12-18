@@ -12,7 +12,14 @@ import { normalizeVaultIdParam } from './sources.js'
 
 export interface ParsedCaptureArgs { vault?: string; hint?: string }
 export interface CaptureEvidenceCitation { entryId: number; note: string }
-export interface BuildCapturedNoteMarkdownInput { title: string; conversationId: number; summaryBody: string; evidence?: CaptureEvidenceCitation[] }
+export interface BuildCapturedNoteMarkdownInput {
+  title: string
+  conversationId: number
+  summaryBody: string
+  evidence?: CaptureEvidenceCitation[]
+  /** Newest entry of the captured material: the source link opens the conversation at it instead of at the top. */
+  lastEntryId?: number
+}
 export interface PreparedCaptureTranscript {
   transcript: string
   turnCount: number
@@ -109,6 +116,10 @@ export function parseEvidenceCitations(raw: unknown, allowedEntryIds: ReadonlySe
   return out
 }
 
+/** Host navigation target for a conversation, optionally opened at one entry (`conversation:<id>?entry=<id>`). */
+export const buildConversationEntryTarget = (conversationId: number, entryId?: number): string =>
+  `conversation:${conversationId}${entryId !== undefined ? `?entry=${entryId}` : ''}`
+
 export function buildCapturedNoteMarkdown(input: BuildCapturedNoteMarkdownInput): string {
   if (typeof input.conversationId !== 'number' || !Number.isSafeInteger(input.conversationId) || input.conversationId < 1) {
     throw new HelmxError('validation_error', 'conversationId must be a positive safe integer', 400, { conversationId: input.conversationId })
@@ -122,8 +133,11 @@ export function buildCapturedNoteMarkdown(input: BuildCapturedNoteMarkdownInput)
     if (entryId === undefined || note === '' || citations.some((x) => x.entryId === entryId)) continue
     citations.push({ entryId, note: truncateCodePoints(note, MAX_EVIDENCE_NOTE_CODE_POINTS) })
   }
-  const evidenceLine = citations.map((c) => `entry ${c.entryId}（${c.note}）`).join('、')
-  const sourceLine = `> 来源：[对话 #${input.conversationId}](conversation:${input.conversationId})${evidenceLine ? ` · 验证证据：${evidenceLine}` : ''}`
+  // Only entry ids that exist in the material are linked (the selector's lastEntryId and the filtered citations);
+  // an invalid or missing lastEntryId keeps the whole-conversation link.
+  const lastEntryId = numericId(input.lastEntryId)
+  const evidenceLine = citations.map((c) => `[entry ${c.entryId}](${buildConversationEntryTarget(input.conversationId, c.entryId)})（${c.note}）`).join('、')
+  const sourceLine = `> 来源：[对话 #${input.conversationId}](${buildConversationEntryTarget(input.conversationId, lastEntryId)})${evidenceLine ? ` · 验证证据：${evidenceLine}` : ''}`
   return body ? `${body}\n\n${sourceLine}\n` : `${sourceLine}\n`
 }
 
