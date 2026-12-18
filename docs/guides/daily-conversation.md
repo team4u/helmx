@@ -83,14 +83,15 @@ helmx nodes dirs <nodeId> [--path <dir>]
 
 悬停任意一条你发过的消息，点页脚的「更多」菜单选「编辑并重发」（或在时间线空白输入框按 `↑`）：
 
-- 时间线对应气泡会标出**「正在编辑…」**，输入框上方提示「正在编辑历史消息 · 重新发送将覆盖此条及后续对话」（如助手仍在运行，也会一并停止当前执行）。
+- 时间线对应气泡会标出**「正在编辑…」**，输入框上方提示「正在编辑历史消息 · 重新发送将覆盖此条及后续对话」。当前回合还在运行时，可以继续编辑，等这一轮结束或手动停止后再发送。
 - 修改文字或增删附件后按 `Enter` 发送，将从这条锚点重新生成后续回复；按 `Esc` 即可取消编辑。
 - 如果重发或发送时因为网络等原因失败，刚刚改好的草稿不会丢失，输入框上方会出现「有未发送草稿可恢复」提示条让你一键找回。
 
 终端对应命令：
 
 ```bash
-helmx send --current --replace-from <entryId> "修正后的指令"
+helmx conversations get --current --view summary
+helmx conversations rewrite --current --entry-id <entryId> --expected-state-seq <stateChangeSeq> --text "修正后的指令"
 ```
 
 ### 3. 回合失败后「原地继续」，不丢已有进展

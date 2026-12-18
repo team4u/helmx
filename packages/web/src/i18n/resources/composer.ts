@@ -80,8 +80,6 @@ export const composerMessages = defineMessages({
   'composer.placeholder.idle': ['Type a message; / for commands and skills, {modV} to paste attachments', '输入消息；/ 命令与技能，{modV} 粘贴附件'],
   'composer.placeholder.workingMobile': ['Steer or queue instructions…', '插话或排队指令…'],
   'composer.placeholder.working': ['Add notes or type the next instruction (Enter steers · {modEnter} queues)', '补充说明或输入下一条指令（Enter 插话 · {modEnter} 排队）'],
-  'composer.sendControls.updateWorkingHint': ['Update and regenerate (overwrites this message and everything after it and stops the current execution)', '更新并重新生成（将覆盖此条及后续对话并停止当前执行）'],
-  'composer.sendControls.updateWorkingTitle': ['Update and regenerate (overwrites this message and everything after it and stops the current execution) (Enter)', '更新并重新生成（将覆盖此条及后续对话并停止当前执行） (Enter)'],
   'composer.sendControls.updateHint': ['Update and regenerate (overwrites this message and everything after it)', '更新并重新生成（将覆盖此条及后续对话）'],
   'composer.sendControls.updateTitle': ['Update and regenerate (overwrites this message and everything after it) (Enter)', '更新并重新生成（将覆盖此条及后续对话） (Enter)'],
   'composer.sendControls.updateShort': ['Update and regenerate', '更新并重新生成'],

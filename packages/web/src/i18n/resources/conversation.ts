@@ -379,7 +379,7 @@ export const conversationMessages = defineMessages({
   'conv.shell.loadingWorkspace': ['Loading workspace', '正在加载工作区'],
   'conv.shell.loadingCommandPalette': ['Loading command palette…', '正在加载命令面板…'],
   'conv.composer.abortFailed': ['Failed to abort turn', '中止回合失败'],
-  'conv.composer.editingWorking': ['Editing a history message · resending overwrites this message and everything after it, and stops the current execution', '正在编辑历史消息 · 重新发送将覆盖此条及后续对话，并停止当前执行'],
+  'conv.composer.editingWorking': ['Wait for the current turn to finish or stop it before resending this edit', '请等待当前回合结束，或停止执行后重新发送'],
   'conv.composer.editingIdle': ['Editing a history message · resending overwrites this message and everything after it (including later human messages)', '正在编辑历史消息 · 重新发送将覆盖此条及后续对话（含之后的人类消息）'],
   'conv.composer.cancelEditTitle': ['Cancel editing (Esc)', '取消编辑 (Esc)'],
   'conv.composer.inputAria': ['Type a message', '输入消息'],

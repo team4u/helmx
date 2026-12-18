@@ -689,6 +689,10 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       return
     }
     const editing = editingEntryId !== null
+    if (editing && (working || pendingAskCountRef.current > 0)) {
+      if (strict) throw new Error(t('conv.composer.editingWorking'))
+      return
+    }
     const matchedPluginCmd = !editing && payload !== '' ? matchPluginSlash(payload, slashPluginCommands) : undefined
     if (matchedPluginCmd) {
       await executePluginCommand(matchedPluginCmd.cmd, 'clear', strict, { ...(matchedPluginCmd.args ? { args: matchedPluginCmd.args } : {}), source: 'slash' })
@@ -761,7 +765,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
       if (isActiveConv(targetId)) { setSending(false); publishHiddenDirty() }
       onSendingChange?.(false)
     }
-  }, [attachments, editingEntryId, working, runSlashCommand, syncLiveDraft, onSendingChange, pushNotice, conversationId, envBlocker, executePluginCommand, isActiveConv, isActiveMountedConv, slashPluginCommands, publishHiddenDirty, setReferences, setTemplateSession, clearSavedSessionDraft, revealSubmittedInput, t])
+  }, [attachments, editingEntryId, working, runSlashCommand, syncLiveDraft, onSendingChange, pushNotice, conversationId, conversation.stateChangeSeq, envBlocker, executePluginCommand, isActiveConv, isActiveMountedConv, slashPluginCommands, publishHiddenDirty, setReferences, setTemplateSession, clearSavedSessionDraft, revealSubmittedInput, t])
 
   autoSendTriggerRef.current = (overrideModel) => { void send('followUp', false, overrideModel) }
 

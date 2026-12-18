@@ -29,16 +29,16 @@ export function ComposerSendControls({
 
   return (
     <span className="composer-toolbar-right">
-      {!working || editingEntryId !== null ? (
+      {!working ? (
         <IconButton
           variant="primary" size="md" pill pending={inFlight} disabled={envBlocker.blocked || !hasContent}
           className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />} onClick={() => void send()}
           title={editingEntryId !== null
-            ? t(working ? (hideHints ? 'composer.sendControls.updateWorkingHint' : 'composer.sendControls.updateWorkingTitle') : (hideHints ? 'composer.sendControls.updateHint' : 'composer.sendControls.updateTitle'))
+            ? t(hideHints ? 'composer.sendControls.updateHint' : 'composer.sendControls.updateTitle')
             : envBlocker.blocked ? (envBlocker.reason ?? t('composer.env.saveOrCancelFirst')) : t(hideHints ? 'composer.sendControls.send' : 'composer.sendControls.sendTitle')}
           aria-label={editingEntryId !== null ? t('composer.sendControls.updateShort') : uploading > 0 ? t('composer.sendControls.uploading', { count: uploading }) : commandRunning ? t('composer.command.runningAria') : t('composer.sendControls.send')}
         />
-      ) : !hasContent ? (
+      ) : !hasContent || editingEntryId !== null ? (
         stopButton
       ) : (
         <div className="composer-busy-actions">
