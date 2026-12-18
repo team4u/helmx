@@ -262,22 +262,22 @@ test('ConversationTimeline SSR：完成态/工具拆解/重试与并行墙钟并
     processEntry({ id: '9', provider: 'anthropic', model: 'claude-sonnet-4-6', timestamp: t0 + 31_500, durationMs: 500, content: [{ type: 'text', text: '完成并发检查。' }] }),
   ]
   const retryTurn = buildTimelineItems(retryEntries).find((i): i is AssistantTurn => i.kind === 'assistant')!
-  assert.deepEqual([retryTurn.modelDurationMs, retryTurn.retryCount, retryTurn.retryDurationMs, retryTurn.lastRetryReason, retryTurn.toolDurationMs, retryTurn.toolWallDurationMs],
-    [2_000, 2, 20_000, 'request timeout', 40_000, 10_000])
+  assert.deepEqual([retryTurn.modelDurationMs, retryTurn.retryDurationMs, retryTurn.toolDurationMs, retryTurn.toolWallDurationMs],
+    [2_000, 20_000, 40_000, 10_000])
   const retryZh = render(retryEntries, { locale: 'zh-CN' })
-  for (const pat of [/class="helmx-timeline-row-trailing tabular-nums"[^>]*>11\.5s<\/span>/, /重试 2 次/, /模型 2\.0s · 重试 2 次 \(20\.0s\) · 工具 10\.0s（累计 40\.0s）/]) assert.match(retryZh, pat)
+  for (const pat of [/class="helmx-timeline-row-trailing tabular-nums"[^>]*>11\.5s<\/span>/, /HTTP 429 rate limited/, /request timeout/, /模型 2\.0s · 重试 20\.0s · 工具 10\.0s（累计 40\.0s）/]) assert.match(retryZh, pat)
   const retryEn = render(retryEntries, { locale: 'en' })
-  for (const pat of [/Retried 2x/, /Model 2\.0s · Retries 2x \(20\.0s\) · Tools 10\.0s \(cumulative 40\.0s\)/]) assert.match(retryEn, pat)
+  for (const pat of [/HTTP 429 rate limited/, /request timeout/, /Model 2\.0s · Retries 20\.0s · Tools 10\.0s \(cumulative 40\.0s\)/]) assert.match(retryEn, pat)
 
   // Single abort not mislabeled as retry; double fail attributes first to retry; legacy parallel falls back to Tools cumulative
   const aborted = buildTimelineItems([{ id: '1', kind: 'helmx.input', data: { text: '中止', origin: 'human' } }, processEntry({ id: '2', timestamp: t0, durationMs: 3_000, stopReason: 'aborted', content: [{ type: 'text', text: '半截' }] })]).find((i): i is AssistantTurn => i.kind === 'assistant')!
-  assert.deepEqual([aborted.retryCount, aborted.modelDurationMs], [undefined, 3_000])
+  assert.deepEqual([aborted.retryDurationMs, aborted.modelDurationMs], [undefined, 3_000])
   const dblFail = buildTimelineItems([
     { id: '1', kind: 'helmx.input', data: { text: '连败', origin: 'human' } },
     processEntry({ id: '2', durationMs: 4_000, stopReason: 'deferred', content: [{ type: 'text', text: 'd1' }] }),
     processEntry({ id: '3', durationMs: 6_000, stopReason: 'error', content: [{ type: 'text', text: 'e2' }] }),
   ]).find((i): i is AssistantTurn => i.kind === 'assistant')!
-  assert.deepEqual([dblFail.retryCount, dblFail.retryDurationMs, dblFail.modelDurationMs], [1, 4_000, 6_000])
+  assert.deepEqual([dblFail.retryDurationMs, dblFail.modelDurationMs], [4_000, 6_000])
 
   const legacyPar: ConversationEntry[] = [
     { id: '1', kind: 'helmx.input', data: { text: '旧工具', origin: 'human' } },

@@ -18,6 +18,15 @@ export type WhenBusy = 'steer' | 'followUp' | 'reject'
 export type WhenPendingAsk = 'supersede' | 'reject'
 export type ConversationOwnership = 'human' | 'helmx'
 export type TurnOutcome = 'completed' | 'failed' | 'aborted'
+
+export const TURN_FAILURE_ENTRY_KIND = 'helmx.turn_failure'
+
+export interface TurnFailureEntryData {
+  taskId: number
+  reason: string
+  detail?: string
+  createdAt: number
+}
 export type ConversationSubmissionStatus = 'queued' | 'placed' | 'done' | 'unanswered'
 
 export const MODEL_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const

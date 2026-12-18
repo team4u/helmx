@@ -9,13 +9,13 @@ import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
-import { resolveConversationTiming } from '../lib/format.js'
+import { formatDurationMs, formatFullTimestamp, resolveConversationTiming } from '../lib/format.js'
 import { useHelmxExternalStore } from '../lib/store-context.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
-import type { DividerItem, EditRequestTarget, PluginCardItem } from './timeline-model.js'
+import { assistantModelFullLabel, type DividerItem, type EditRequestTarget, type PluginCardItem, type TurnFailureSegment } from './timeline-model.js'
 import { diagnoseTurnError } from './turn-error-recovery-model.js'
 
 export interface TimelineQueuedHeadProps {
@@ -163,7 +163,45 @@ export function PluginCard({
   )
 }
 
+export function TurnFailureHistoryRow({ failure }: { failure: TurnFailureSegment }) {
+  const { t } = useWebLocale()
+  const [open, setOpen] = useState(false)
+  const detailId = useId()
+  const message = failure.attempts.at(-1)?.message ?? t('conv.turnFailed.fallback')
+  return (
+    <>
+      <TimelineRow title={message.replace(/\s+/g, ' ')} icon="x" error errorLabel={t('conv.turnFailed.label')}
+        trailing={failure.attempts.length > 1 ? t('conv.turnFailed.attemptCount', { count: failure.attempts.length }) : undefined}
+        disclosure={{ open, controls: detailId, label: t('conv.turnFailed.details'), onToggle: () => setOpen((value) => !value) }} />
+      <TurnFailureDetails id={detailId} failure={failure} open={open} />
+    </>
+  )
+}
+
+function TurnFailureDetails({ id, failure, open }: { id: string; failure: TurnFailureSegment; open: boolean }) {
+  const { t } = useWebLocale()
+  return (
+    <div id={id} hidden={!open}>
+      {open ? (
+        <div className="trace-expanded-body trace-expanded-body-flush" role="region" aria-label={t('conv.turnFailed.details')}>
+          {failure.attempts.map((attempt) => {
+            const meta = [formatFullTimestamp(attempt.time), attempt.model && assistantModelFullLabel(attempt.model, t),
+              attempt.durationMs !== undefined ? formatDurationMs(attempt.durationMs) : undefined].filter(Boolean).join(' · ')
+            return (
+              <Stack key={attempt.key} gap="xs">
+                {meta ? <span className="trace-section-label">{meta}</span> : null}
+                <pre className="selectable break-word">{attempt.message ?? t('conv.turnFailed.fallback')}</pre>
+              </Stack>
+            )
+          })}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export interface TurnErrorNoticeProps {
+  failure?: TurnFailureSegment
   conversation: ConversationSummary
   editTarget: EditRequestTarget | undefined
   onRequestEdit: (target: EditRequestTarget) => void
@@ -171,9 +209,11 @@ export interface TurnErrorNoticeProps {
   onClearTurnError: () => Promise<void>
 }
 
-export function TurnErrorNotice({ conversation, editTarget, onRequestEdit, onContinueTurn, onClearTurnError }: TurnErrorNoticeProps) {
+export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEdit, onContinueTurn, onClearTurnError }: TurnErrorNoticeProps) {
   const { t } = useWebLocale()
   const store = useHelmxExternalStore()
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const detailsId = useId()
   const [busyAction, setBusyAction] = useState<'retry' | 'ignore' | 'compact' | null>(null)
   const inFlightRef = useRef(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -219,6 +259,14 @@ export function TurnErrorNotice({ conversation, editTarget, onRequestEdit, onCon
       <Callout tone="err" title={t('conv.turnFailed.label')}>
         <Stack direction="vertical" gap="sm">
           <div className="selectable break-word" role="alert">{diagnosis.rawError ?? t('conv.turnFailed.fallback')}</div>
+          {failure && failure.attempts.length > 1 ? (
+            <div>
+              <Button variant="inline" size="xs" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen((open) => !open)}>
+                {t('conv.turnFailed.details')} · {t('conv.turnFailed.attemptCount', { count: failure.attempts.length })}
+              </Button>
+              <TurnFailureDetails id={detailsId} failure={failure} open={detailsOpen} />
+            </div>
+          ) : null}
           {diagnosis.hintKey !== undefined ? <div className="turn-error-hint">{t(diagnosis.hintKey, diagnosis.hintParams)}</div> : null}
           <Stack direction="horizontal" gap="sm" wrap>
             <Button

@@ -128,6 +128,7 @@ export const shouldFlattenSingleToolRun = (nodes: ReadonlyArray<StepGroupNode>):
 
 export type StandaloneTaskBatchKind = 'subagent' | 'swarm-dispatch'
 export type TurnRenderBlock =
+  | Extract<AssistantSegment, { kind: 'failure' }>
   | { readonly kind: 'text'; readonly key: string; readonly text: string; readonly segmentIndex: number }
   | { readonly kind: 'step-group'; readonly key: string; readonly segment: Extract<AssistantSegment, { kind: 'step-group' }> }
   | { readonly kind: 'tool'; readonly key: string; readonly tool: ToolTrace }
@@ -156,6 +157,7 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
     flush()
     if (seg.kind === 'text') blocks.push({ kind: 'text', key: seg.key, text: seg.text, segmentIndex: i })
     else if (seg.kind === 'step-group') blocks.push({ kind: 'step-group', key: seg.key, segment: seg })
+    else if (seg.kind === 'failure') blocks.push(seg)
     else blocks.push({ kind: 'tool', key: seg.key, tool: seg.tool })
   })
   flush()
@@ -240,7 +242,7 @@ export function summarizeTurnExecution(turn: AssistantTurn): TurnExecutionOutcom
   for (const seg of turn.segments) {
     if (seg.kind === 'text') { if (seg.text.trim()) hasFinalText = true }
     else if (seg.kind === 'step-group') { hasExecutionSteps = true; for (const s of seg.steps) if (s.kind === 'tool') countTool(s.tool) }
-    else { hasExecutionSteps = true; countTool(seg.tool) }
+    else if (seg.kind === 'tool') { hasExecutionSteps = true; countTool(seg.tool) }
   }
   return { hasExecutionSteps, toolCount, errorCount, runningCount, hasFinalText }
 }

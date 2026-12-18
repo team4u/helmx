@@ -55,7 +55,7 @@ test('acknowledged failure remains available in turn history without an active e
     { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'quota exhausted' }] },
   ])
   assert.match(html, /This turn failed/)
-  assert.match(html, /title="quota exhausted"/)
+  assert.match(html, />quota exhausted<\/span>/)
   assert.doesNotMatch(html, /role="alert"/)
 })
 

@@ -7,8 +7,11 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import type { ConversationInput, TurnOutcome } from '@helmx/protocol'
+import { TURN_FAILURE_ENTRY_KIND, type ConversationInput, type TurnFailureEntryData, type TurnOutcome } from '@helmx/protocol'
+import type { ConversationTracker } from '../src/runtime/conversations.js'
+import { getSdkConversation, scanSdkEntries } from '../src/runtime/sdk-ids.js'
 import { ASK_USER_TOOL_NAME } from '../src/runtime/tools.js'
 import { assertRejectsCode, deferred, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { apiCall } from './helpers/http-api.js'
@@ -167,6 +170,83 @@ describe('Conversation continue (in-place turn retry)', () => {
     await submitAndFail(kernel, 1, 'after compaction question', 'post-compaction reset')
     await continueToDone(kernel, 1, 'resumed cleanly after compaction')
     assert.equal(await kernel.conversations.getLastAssistantText(1), 'resumed cleanly after compaction')
+  })
+
+  it.for(['live observation', 'startup recovery'] as const)('keeps blocking compaction failure in the transcript via %s', async (mode, t) => {
+    const dir = useTempDir(t, 'helmx-compaction-failure-history-')
+    const { kernel: initial, faux } = await openContinueRuntime(t, dir)
+    let kernel = initial
+    await seedCompactable(kernel, 1, '压缩失败历史')
+    const lookupNative = (instance: TestRuntime) => getSdkConversation((instance as unknown as { harness: Parameters<typeof getSdkConversation>[0] }).harness, 1)
+    const native = await lookupNative(kernel)
+    assert.ok(native)
+    await native.configure({ compaction: { keepRecentTokens: 100, reserveTokens: 124_000 } }, BACKGROUND_CONTEXT)
+    const secret = 'private-compaction-key-fixture'
+    kernel.stash.addRedaction(secret)
+    const compactEntered = deferred<void>()
+    const compactGate = deferred<void>()
+    t.onTestFinished(() => compactGate.resolve())
+    faux.setResponses([async () => {
+      compactEntered.resolve()
+      await compactGate.promise
+      return fauxAssistantMessage('', { stopReason: 'error', errorMessage: `insufficient_quota: ${secret}` })
+    }])
+    await kernel.conversations.submitInput(1, 'continue the work after compaction')
+    await compactEntered.promise
+    if (mode === 'startup recovery') {
+      const { tracker } = kernel as unknown as { tracker: ConversationTracker }
+      tracker.stopObserving(1)
+    }
+    compactGate.resolve()
+    if (mode === 'startup recovery') {
+      await native.waitForIdle(BACKGROUND_CONTEXT)
+      const beforeBoot = await scanSdkEntries(native, 'descending', 10, undefined, BACKGROUND_CONTEXT)
+      assert.ok(beforeBoot.items.every((entry) => entry.kind !== TURN_FAILURE_ENTRY_KIND))
+      await kernel.close()
+      kernel = (await openContinueRuntime(t, dir)).kernel
+    }
+    await waitForConversationStatus(kernel, 1, 'error', 15_000)
+    assert.match(kernel.conversations.getConversation(1).lastError ?? '', /Compaction failed:/)
+    await waitFor(async () => (await kernel.conversations.getConversationDetail(1)).entries.some((entry) => entry.kind === TURN_FAILURE_ENTRY_KIND))
+    const failed = await kernel.conversations.getConversationDetail(1)
+    const failure = failed.entries.find((entry) => entry.kind === TURN_FAILURE_ENTRY_KIND)!
+    const data = failure.data as TurnFailureEntryData
+    assert.equal(data.taskId, failed.failureTaskId)
+    assert.equal(failure.model, undefined)
+    assert.equal(failed.lastEntryId, Number(failure.id))
+    assert.deepEqual(await kernel.conversations.getConversationEntry(1, Number(failure.id)), failure)
+    const compactDetail = await kernel.conversations.getConversationDetail(1, { turns: 1, view: 'compact' })
+    assert.deepEqual(compactDetail.entries.find((entry) => entry.id === failure.id), failure)
+    assert.match(data.detail ?? '', /Compaction failed: Summarization failed: .*insufficient_quota: \[REDACTED\]/)
+    assert.ok(!JSON.stringify(failure).includes(secret))
+    assert.ok(failed.entries.every((entry) => entry.taskId !== data.taskId || entry.kind !== 'pi.assistant'))
+    const inputId = failed.entries.findLast((entry) => entry.kind === 'helmx.input')!.id
+
+    await kernel.conversations.updateConversation(1, { clearError: true })
+    assert.equal(kernel.conversations.getConversation(1).lastError, undefined)
+    await kernel.close()
+
+    const { kernel: reopened, faux: resumedFaux } = await openContinueRuntime(t, dir)
+    const reopenedNative = await lookupNative(reopened)
+    assert.ok(reopenedNative)
+    await reopenedNative.configure({ compaction: null }, BACKGROUND_CONTEXT)
+    let sawHistory = true
+    resumedFaux.setResponses([(ctx) => {
+      sawHistory = JSON.stringify(ctx.messages).includes('insufficient_quota')
+      return fauxAssistantMessage('recovered after compaction failure')
+    }])
+    await reopened.conversations.continueConversation(1)
+    await reopened.conversations.waitForIdle(1)
+    assert.equal(sawHistory, false)
+    const continued = await reopened.conversations.getConversationDetail(1)
+    assert.deepEqual(continued.entries.filter((entry) => entry.kind === TURN_FAILURE_ENTRY_KIND).map((entry) => entry.id), [failure.id])
+    assert.ok(continued.entries.findIndex((entry) => entry.id === failure.id) < continued.entries.findLastIndex((entry) => entry.kind === 'pi.assistant'))
+    assert.equal(continued.entries.filter((entry) => entry.kind === 'helmx.input').length, 4)
+
+    resumedFaux.setResponses([fauxAssistantMessage('replacement answer')])
+    await reopened.conversations.submitInput(1, 'replace the failed request', { replaceFromEntryId: Number(inputId) })
+    await reopened.conversations.waitForIdle(1)
+    assert.ok(!(await reopened.conversations.getConversationDetail(1)).entries.some((entry) => entry.id === failure.id))
   })
 
   it('enforces rejection boundaries with zero state corruption (nothing_to_continue, busy, compacting, ask_pending, model_disabled)', async (t) => {

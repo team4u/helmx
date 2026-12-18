@@ -1,4 +1,4 @@
-import type { AssistantMessageEvent, Models } from '@earendil-works/pi-ai'
+import type { AssistantMessage, AssistantMessageEvent, Models } from '@earendil-works/pi-ai'
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import type { ConversationLiveModelIdentity, ConversationStreamBlockType, ConversationStreamEvent } from '@helmx/protocol'
 import type { ObservedLiveGeneration } from './entries.js'
@@ -179,10 +179,16 @@ export class ModelStreamObserver {
 }
 
 export function wrapModelsForStreamObservation(
-  base: Models, getObserver: () => ModelStreamObserver | undefined, cache?: WeakMap<Models, Models>,
+  base: Models, getObserver: () => ModelStreamObserver | undefined, redactError: (text: string) => string, cache?: WeakMap<Models, Models>,
 ): Models {
   const cached = cache?.get(base)
   if (cached) return cached
+  const prepareResult = (result: AssistantMessage): AssistantMessage => {
+    const message = normalizeModelQuotaError(result)
+    if (message.errorMessage === undefined) return message
+    const errorMessage = redactError(message.errorMessage)
+    return errorMessage === message.errorMessage ? message : { ...message, errorMessage }
+  }
   const wrapped = new Proxy(base, {
     get(target, prop) {
       if (prop === 'streamSimple') {
@@ -194,13 +200,15 @@ export function wrapModelsForStreamObservation(
             : open()
           return new Proxy(stream, {
             get(events, key) {
-              if (key === 'result') return async () => normalizeModelQuotaError(await events.result())
+              if (key === 'result') return () => events.result().then(prepareResult)
               const value = Reflect.get(events, key, events)
               return typeof value === 'function' ? value.bind(events) : value
             },
           })
         }
       }
+      if (prop === 'completeSimple') return (...args: Parameters<Models['completeSimple']>) => target.completeSimple(...args).then(prepareResult)
+      if (prop === 'fetchDeferred') return (...args: Parameters<Models['fetchDeferred']>) => target.fetchDeferred(...args).then(prepareResult)
       const v = Reflect.get(target, prop, target)
       return typeof v === 'function' ? v.bind(target) : v
     },

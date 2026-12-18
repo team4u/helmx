@@ -2,6 +2,7 @@
  * Timeline normalization, helpers, folding, and types (plain .ts, zero React/DOM deps).
  * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
  */
+import { TURN_FAILURE_ENTRY_KIND } from '@helmx/protocol/browser'
 import type {
   ContextReference,
   ConversationAttachmentRef,
@@ -63,10 +64,24 @@ export interface ThinkingTrace {
   responseDurationMs?: number
 }
 export type FoldableStep = { kind: 'thinking'; thinking: ThinkingTrace } | { kind: 'tool'; tool: ToolTrace }
+export interface TurnFailureAttempt {
+  readonly key: string
+  readonly taskId?: number
+  readonly message?: string
+  readonly model?: AssistantModelIdentity
+  readonly time?: number
+  readonly durationMs?: number
+}
+export interface TurnFailureSegment {
+  kind: 'failure'
+  key: string
+  attempts: TurnFailureAttempt[]
+}
 export type AssistantSegment =
   | { kind: 'text'; key: string; text: string }
   | { kind: 'step-group'; key: string; stepCount: number; steps: FoldableStep[]; active?: boolean }
   | { kind: 'tool'; key: string; tool: ToolTrace }
+  | TurnFailureSegment
 export interface AssistantModelIdentity { provider: string; model: string; thinkingLevel?: string }
 export interface AssistantModelBoundaryInfo { readonly model: AssistantModelIdentity; readonly label: string }
 export interface AssistantTurn {
@@ -85,10 +100,7 @@ export interface AssistantTurn {
   modelDurationMs?: number
   toolDurationMs?: number
   toolWallDurationMs?: number
-  retryCount?: number
   retryDurationMs?: number
-  lastRetryReason?: string
-  failureReason?: string
 }
 export interface HumanInputItem {
   kind: 'human'
@@ -167,7 +179,6 @@ const PREFERRED_TOOL_FIELDS = ['command', 'file_path', 'path', 'pattern', 'promp
 const SENSITIVE_INPUT_KEY_RE =
   /(?:^|[._-])(?:token|secret|password|passwd|api_?key|access_?key|private_?key|authorization|auth_?header|bearer|credentials?|cookie|session_?id)(?:$|[._-])/
 const FAILED_STOP_REASONS: ReadonlySet<string> = new Set(['error', 'aborted', 'deferred'])
-const RETRY_REASON_MAX_CHARS = 160
 const EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS = 5_000
 
 const isSafePositiveInt = (v: number): boolean => Number.isSafeInteger(v) && v > 0
@@ -560,8 +571,9 @@ export function unionDurationMs(intervals: ReadonlyArray<readonly [number, numbe
 // Step-Group Folding
 // ============================================================================
 interface RawSegment {
-  kind: 'text' | 'thinking' | 'tool'
+  kind: 'text' | 'thinking' | 'tool' | 'failure'
   key: string
+  attempts?: TurnFailureAttempt[]
   text?: string
   tool?: ToolTrace
   responseDurationMs?: number
@@ -580,6 +592,11 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
     buffer = []
   }
   for (const seg of raw) {
+    if (seg.kind === 'failure') {
+      flush()
+      out.push({ kind: 'failure', key: seg.key, attempts: seg.attempts! })
+      continue
+    }
     if (seg.kind === 'text') {
       if (!seg.text) continue
       flush()
@@ -616,7 +633,7 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
 // ============================================================================
 // Timeline Normalization (Prefix / Tail / Steered Anchors)
 // ============================================================================
-interface FailedAttemptTiming { readonly durationMs?: number; readonly stopReason: string; readonly errorMessage?: string }
+interface FailedAttemptTiming { readonly durationMs?: number }
 type SteeredTimelineItem = HumanInputItem | PluginCardItem
 type TurnRawItem = RawSegment | { readonly kind: 'steered-input'; readonly key: string; readonly item: SteeredTimelineItem }
 interface ResolvedSteeredAnchor { readonly entryId: string; readonly afterContentIndex: number; readonly item: SteeredTimelineItem; readonly placementTs?: number }
@@ -637,9 +654,7 @@ interface TurnAcc {
   toolIntervals: Array<readonly [number, number]>
   hasUnanchoredToolDuration?: boolean
   pendingFailedAttempt?: FailedAttemptTiming
-  retryCount?: number
   retryDurationMs?: number
-  lastRetryReason?: string
   settledExternalTurnIds: Set<string>
   settledResponseIds: Set<string>
   settledTaskIds: Set<number>
@@ -692,9 +707,7 @@ function advanceTurnSettledAt(acc: TurnAcc, ts: number | undefined): void {
 function supersedeFailed(acc: TurnAcc): void {
   const p = acc.pendingFailedAttempt
   if (!p) return
-  acc.retryCount = (acc.retryCount ?? 0) + 1
   if (p.durationMs && p.durationMs > 0) acc.retryDurationMs = (acc.retryDurationMs ?? 0) + p.durationMs
-  acc.lastRetryReason = p.errorMessage ?? p.stopReason
   acc.pendingFailedAttempt = undefined
 }
 
@@ -730,7 +743,6 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   if (!acc) return
   const hasSplits = acc.segments.some((s) => s.kind === 'steered-input')
   const remFailed = !live ? acc.pendingFailedAttempt : undefined
-  const failureReason = remFailed?.stopReason === 'error' ? remFailed.errorMessage : undefined
   const effModelMs = remFailed?.durationMs !== undefined ? (acc.modelDurationMs ?? 0) + remFailed.durationMs : acc.modelDurationMs
   const toolWallMs = acc.hasUnanchoredToolDuration !== true ? unionDurationMs(acc.toolIntervals) : undefined
   const effToolMs = toolWallMs ?? acc.toolDurationMs
@@ -758,10 +770,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
       ...(withTiming && effModelMs !== undefined ? { modelDurationMs: effModelMs } : {}),
       ...(withTiming && acc.toolDurationMs !== undefined ? { toolDurationMs: acc.toolDurationMs } : {}),
       ...(withTiming && toolWallMs !== undefined ? { toolWallDurationMs: toolWallMs } : {}),
-      ...(withTiming && acc.retryCount && acc.retryCount > 0 ? { retryCount: acc.retryCount } : {}),
       ...(withTiming && acc.retryDurationMs && acc.retryDurationMs > 0 ? { retryDurationMs: acc.retryDurationMs } : {}),
-      ...(withTiming && acc.lastRetryReason ? { lastRetryReason: acc.lastRetryReason } : {}),
-      ...(tail && failureReason !== undefined ? { failureReason } : {}),
     })
   }
 
@@ -773,7 +782,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   const interrupted = !live && acc.pendingFailedAttempt !== undefined && acc.segments.some((s) => s.kind !== 'steered-input' && s.failedAttempt === true)
   if (!hasSplits) {
     const folded = promoteLive(acc.segments as RawSegment[], live)
-    if (folded.length > 0 || failureReason !== undefined) pushChunk(folded, live, true, true)
+    if (folded.length > 0) pushChunk(folded, live, true, true)
     return
   }
   const chunks: RawSegment[][] = [[]]
@@ -785,9 +794,8 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   const foldedChunks = chunks.map((c, ci) => promoteLive(c, live && ci === chunks.length - 1))
   let lastNonEmpty = -1
   foldedChunks.forEach((f, ci) => { if (f.length > 0) lastNonEmpty = ci })
-  if (failureReason !== undefined) lastNonEmpty = chunks.length - 1
   for (let ci = 0; ci < chunks.length; ci++) {
-    if (foldedChunks[ci]!.length > 0 || (ci === lastNonEmpty && failureReason !== undefined)) pushChunk(foldedChunks[ci]!, live && ci === chunks.length - 1, ci === lastNonEmpty, ci === lastNonEmpty)
+    if (foldedChunks[ci]!.length > 0) pushChunk(foldedChunks[ci]!, live && ci === chunks.length - 1, ci === lastNonEmpty, ci === lastNonEmpty)
     if (ci < steered.length) items.push(steered[ci]!)
   }
 }
@@ -953,6 +961,34 @@ function isEligibleProcessContent(content: unknown): boolean {
   return hasThinking && hasTool && !hasText
 }
 
+function appendFailureAttempt(acc: TurnAcc, attempt: TurnFailureAttempt): void {
+  const at = acc.segments.findLastIndex((seg) => seg.kind === 'steered-input' || seg.failedAttempt !== true)
+  const prev = acc.segments[at]
+  const last = prev?.kind === 'failure' ? prev.attempts!.at(-1) : undefined
+  if (prev?.kind === 'failure' && last && last.message?.replace(/\s+/g, ' ') === attempt.message?.replace(/\s+/g, ' ')) {
+    acc.segments.splice(at, 1)
+    prev.attempts!.push(attempt)
+    acc.segments.push(prev)
+  } else {
+    acc.segments.push({ kind: 'failure', key: attempt.key, attempts: [attempt] })
+  }
+}
+
+function appendTurnFailureEntry(acc: TurnAcc, entry: ConversationEntry): void {
+  if (!isStringRecord(entry.data)) return
+  const reason = nonEmptyString(entry.data.reason)
+  const taskId = entry.data.taskId
+  if (!reason || typeof taskId !== 'number' || !isSafePositiveInt(taskId)) return
+  acc.entryIds.push(entry.id)
+  pruneFailedAttemptSegments(acc)
+  const detail = nonEmptyString(entry.data.detail)
+  const message = detail ? `${reason}: ${detail}` : reason
+  const time = readPositiveTs(entry.data.createdAt) ?? readPositiveTs(entry.createdAt)
+  advanceTurnSettledAt(acc, time)
+  acc.pendingFailedAttempt = {}
+  appendFailureAttempt(acc, { key: `failure:${entry.id}`, taskId, message, ...(time !== undefined ? { time } : {}) })
+}
+
 function appendAssistantEntry(
   acc: TurnAcc,
   entry: ConversationEntry,
@@ -987,12 +1023,7 @@ function appendAssistantEntry(
     if (ts !== undefined) { acc.startedAt = acc.startedAt !== undefined ? Math.min(acc.startedAt, ts) : ts; advanceTurnSettledAt(acc, ts + (durationMs ?? 0)) }
     if (failed) {
       supersedeFailed(acc)
-      const errRaw = typeof msg.errorMessage === 'string' ? msg.errorMessage.replace(/\s+/g, ' ').trim() : ''
-      acc.pendingFailedAttempt = {
-        ...(durationMs !== undefined ? { durationMs } : {}),
-        stopReason: typeof msg.stopReason === 'string' && msg.stopReason ? msg.stopReason : 'error',
-        ...(errRaw ? { errorMessage: errRaw.slice(0, RETRY_REASON_MAX_CHARS) } : {}),
-      }
+      acc.pendingFailedAttempt = durationMs !== undefined ? { durationMs } : {}
     } else if (durationMs !== undefined) acc.modelDurationMs = (acc.modelDurationMs ?? 0) + durationMs
 
     let externalSteps: ReadonlyArray<ExternalTurnToolStep> | undefined
@@ -1013,7 +1044,6 @@ function appendAssistantEntry(
     }
 
     const content = Array.isArray(msg.content) ? msg.content : undefined
-    if (!content && !externalSteps && resolvedSteers.length === 0) continue
     const emitter = createStepSteerEmitter(acc, externalSteps, resolvedSteers, toolViewByName, true)
     if (content) {
       const responseMs = durationMs && durationMs > 0 && isEligibleProcessContent(content) ? durationMs : undefined
@@ -1045,6 +1075,16 @@ function appendAssistantEntry(
       }
     }
     emitter.flushTrailing()
+    if (msg.stopReason === 'error') {
+      const message = nonEmptyString(msg.errorMessage)?.trim()
+      appendFailureAttempt(acc, {
+        key: `failure:${entry.id}:${mi}`,
+        ...(entry.taskId !== undefined ? { taskId: entry.taskId } : {}),
+        ...(message !== undefined ? { message } : {}),
+        ...(modelIdentity !== undefined ? { model: modelIdentity } : {}),
+        ...(ts !== undefined ? { time: ts } : {}), ...(durationMs !== undefined ? { durationMs } : {}),
+      })
+    }
   }
 }
 
@@ -1326,6 +1366,10 @@ export function buildSettledTimelinePrefix(
       turn ??= newTurn()
       appendToolResultEntry(turn, entry, toolViewByName)
       tailTurnEntries.push(entry)
+    } else if (entry.kind === TURN_FAILURE_ENTRY_KIND) {
+      turn ??= newTurn()
+      appendTurnFailureEntry(turn, entry)
+      tailTurnEntries.push(entry)
     } else if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') {
       const isReset = entry.kind === 'pi.reset'
       const dataText = isReset && isStringRecord(entry.data) && typeof entry.data.handoff === 'string' ? entry.data.handoff : ''
@@ -1360,6 +1404,7 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
     turn ??= newTurn()
     if (entry.kind === 'pi.assistant') appendAssistantEntry(turn, entry, toolViewByName, parseAssistantModelIdentity(entry), settledTraces, usedTraces, settledSteered)
     else if (entry.kind === 'pi.tool-result') appendToolResultEntry(turn, entry, toolViewByName)
+    else if (entry.kind === TURN_FAILURE_ENTRY_KIND) appendTurnFailureEntry(turn, entry)
   }
   if (settledSteered?.size) { for (const item of settledSteered.values()) tailItems.push(item); settledSteered.clear() }
 

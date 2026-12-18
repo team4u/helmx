@@ -90,7 +90,7 @@ describe('ModelStreamObserver + wrapModelsForStreamObservation', () => {
 
     const baseModels = createModels()
     baseModels.setProvider(provider)
-    const wrapped = wrapModelsForStreamObservation(baseModels, () => observer)
+    const wrapped = wrapModelsForStreamObservation(baseModels, () => observer, (text) => text)
     const model = wrapped.getModel('obs-test', 'm1')! as Model<Api>
     const ac = new AbortController()
     observer.registerRequest(ac.signal, { conversationId: 9, taskId: 42, attempt: 1 })
@@ -166,7 +166,7 @@ describe('ModelStreamObserver + wrapModelsForStreamObservation', () => {
     })
     const baseModels = createModels()
     baseModels.setProvider(provider)
-    const wrapped = wrapModelsForStreamObservation(baseModels, () => observer)
+    const wrapped = wrapModelsForStreamObservation(baseModels, () => observer, (text) => text)
     const model = wrapped.getModel('acp-sim', 'claude/default')! as Model<Api>
     const drain = async (s: AsyncIterable<unknown>) => { for await (const _ of s) { /* drain */ } }
 

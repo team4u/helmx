@@ -1,4 +1,4 @@
-import { memo, useContext, useMemo, useRef, useState } from 'react'
+import { memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PaneToolbar, PopoverContent, PopoverRoot, PopoverTrigger,
@@ -8,6 +8,7 @@ import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatMessageTime, resolveConversationTiming } from '../lib/format.js'
 import { useConversationTreeWorkspaces, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
+import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
 import { useMessageCopyNotice } from './use-message-copy.js'
@@ -55,6 +56,7 @@ export interface AssistantTurnViewProps {
    * (switches are announced by `AssistantModelBoundary`); the full model is always in the footer meta popover.
    */
   modelTagVisible?: boolean
+  activeFailure?: { key: string; notice: ReactNode }
   processShortcut?: ProcessShortcutCommand
   onInspectTool?: () => void
   onForkFromHere: (entryId: string) => Promise<void>
@@ -210,6 +212,7 @@ function AssistantTurnContent({
   isTrailingTurn,
   isLatestProcessTurn = false,
   modelTagVisible = true,
+  activeFailure,
   processShortcut,
   onInspectTool,
   onForkFromHere,
@@ -267,20 +270,16 @@ function AssistantTurnContent({
   const fullTimestamp = formatFullTimestamp(timeMs)
   const hasModelMs = Boolean(turn.modelDurationMs && turn.modelDurationMs > 0)
   const hasToolMs = Boolean(turn.toolDurationMs && turn.toolDurationMs > 0)
-  const retryCount = turn.retryCount && turn.retryCount > 0 ? turn.retryCount : 0
-  const hasRetry = retryCount > 0
   const hasRetryMs = Boolean(turn.retryDurationMs && turn.retryDurationMs > 0)
   const effToolMs = turn.toolWallDurationMs ?? turn.toolDurationMs
   const hasEffToolMs = Boolean(effToolMs && effToolMs > 0)
   const hasOverlap = turn.toolWallDurationMs !== undefined && turn.toolDurationMs !== undefined && turn.toolDurationMs > turn.toolWallDurationMs
-  const showRetryFooter = !isGenerating && hasRetry
-  const failureReason = isLatestTurn && conversation.status === 'error' ? undefined : turn.failureReason
-  const showBreakdown = hasEffToolMs || hasRetry || (hasModelMs && turn.durationMs !== undefined && turn.durationMs !== turn.modelDurationMs)
+  const showBreakdown = hasEffToolMs || hasRetryMs || (hasModelMs && turn.durationMs !== undefined && turn.durationMs !== turn.modelDurationMs)
 
   const breakdownParts: string[] = []
   if (showBreakdown) {
     if (hasModelMs) breakdownParts.push(t('conv.turn.modelDuration', { duration: formatDurationMs(turn.modelDurationMs) }))
-    if (hasRetry) breakdownParts.push(hasRetryMs ? t('conv.turn.retryDuration', { count: retryCount, duration: formatDurationMs(turn.retryDurationMs) }) : t('conv.turn.retriedBadge', { count: retryCount }))
+    if (hasRetryMs) breakdownParts.push(t('conv.turn.retryDuration', { duration: formatDurationMs(turn.retryDurationMs) }))
     if (hasEffToolMs) {
       if (hasOverlap) breakdownParts.push(t('conv.turn.toolsWallWithCumulative', { wall: formatDurationMs(turn.toolWallDurationMs), cumulative: formatDurationMs(turn.toolDurationMs) }))
       else if (turn.toolWallDurationMs !== undefined) breakdownParts.push(t('conv.turn.toolsWallDuration', { duration: formatDurationMs(turn.toolWallDurationMs) }))
@@ -307,15 +306,8 @@ function AssistantTurnContent({
   if (modelShort !== '') metaPopoverItems.push({ key: t('common.model'), value: modelFull })
   if (fullTimestamp) metaPopoverItems.push({ key: t('conv.turn.metaCompletedAt'), value: fullTimestamp })
   if (durationText) metaPopoverItems.push({ key: t('conv.turn.metaDuration'), value: durationText })
-  if (failureReason) metaPopoverItems.push({ key: t('conv.turnFailed.label'), value: failureReason })
   if (showBreakdown && hasModelMs) metaPopoverItems.push({ key: t('conv.turn.metaModelTime'), value: formatDurationMs(turn.modelDurationMs) })
-  if (showBreakdown && hasRetry) {
-    metaPopoverItems.push({
-      key: t('conv.turn.metaRetryTime'),
-      value: hasRetryMs ? t('conv.turn.metaRetryValueWithDuration', { duration: formatDurationMs(turn.retryDurationMs), count: retryCount }) : t('conv.turn.metaRetryValueCountOnly', { count: retryCount }),
-    })
-    if (turn.lastRetryReason) metaPopoverItems.push({ key: t('conv.turn.metaRetryReason'), value: turn.lastRetryReason })
-  }
+  if (hasRetryMs) metaPopoverItems.push({ key: t('conv.turn.metaRetryTime'), value: formatDurationMs(turn.retryDurationMs) })
   if (showBreakdown && hasEffToolMs) {
     if (turn.toolWallDurationMs !== undefined) {
       metaPopoverItems.push({
@@ -353,6 +345,8 @@ function AssistantTurnContent({
             <MarkdownView key={block.key} text={block.text} conversationId={conversation.id} streaming={turn.live && block.segmentIndex === lastTextSegIndex} interrupted={turn.interrupted === true && block.segmentIndex === lastTextSegIndex} />
           ) : block.kind === 'step-group' ? (
             <StepGroup key={block.key} steps={block.segment.steps} active={block.segment.active === true} conversationId={conversation.id} shortcutToggle={processShortcut} showShortcutHint={isLatestProcessTurn} autoOpen={block === liveGroup} onInspect={onInspectTool} />
+          ) : block.kind === 'failure' ? (
+            <div key={block.key}>{block.key === activeFailure?.key ? activeFailure.notice : <TurnFailureHistoryRow failure={block} />}</div>
           ) : block.kind === 'tool-batch' ? (
             <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
           ) : (
@@ -360,9 +354,9 @@ function AssistantTurnContent({
           ),
         )}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
-        {hasTimeInfo || showHoverBar || showModelTag || showRetryFooter || failureReason ? (
+        {hasTimeInfo || showHoverBar || showModelTag ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
-            {showModelTag || hasTimeInfo || showRetryFooter || failureReason ? (
+            {showModelTag || hasTimeInfo ? (
               <PopoverRoot>
                 <PopoverTrigger asChild>
                   <button type="button" className="msg-meta-trigger" aria-label={t('conv.turn.metaDetailsAria')}>
@@ -372,14 +366,11 @@ function AssistantTurnContent({
                         <span className="mono">{modelShort}</span>
                       </span>
                     ) : null}
-                    {failureReason ? <span className="msg-time-meta" title={failureReason}>{t('conv.turnFailed.label')}</span> : null}
-                    {hasTimeInfo || showRetryFooter ? (
+                    {hasTimeInfo ? (
                       // The clock time of the reply duplicates the human message right above it; the resident line
-                      // keeps what is specific to this turn (duration, retries) and the popover/tooltip keeps the time.
+                      // keeps the duration and the popover/tooltip keeps the start time and retry details.
                       <span className="msg-time-meta" title={tooltipText || undefined}>
                         {durationText ? <span className="tabular-nums">{t('conv.turn.took', { duration: durationText })}</span> : displayTime ? <span>{displayTime}</span> : null}
-                        {(durationText !== '' || displayTime !== '') && showRetryFooter ? <span className="msg-time-sep">·</span> : null}
-                        {showRetryFooter ? <span className="tabular-nums">{t('conv.turn.retriedBadge', { count: retryCount })}</span> : null}
                       </span>
                     ) : null}
                   </button>

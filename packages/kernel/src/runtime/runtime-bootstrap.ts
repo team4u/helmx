@@ -179,6 +179,7 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
           wrapModelsForStreamObservation(
             wrapModelsForCompaction(modelsSlot.current, () => compactionSlot.current(), compactionCache),
             () => streamObserverSlot.current,
+            (text) => redactSlot.current(text),
             streamCache,
           ),
         env: (target, context) => envResolverSlot.current(target, context),

@@ -28,6 +28,7 @@ import {
   type EditRequestTarget,
   type ProcessShortcutCommand,
   type TimelineItem,
+  type TurnFailureSegment,
 } from './timeline-model.js'
 import { useExternalTurnTraces } from './use-external-turn-traces.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
@@ -175,7 +176,7 @@ export function ConversationTimeline({
   const renderedTailFingerprint = useMemo(() => {
     const last = items.at(-1)
     return last?.kind === 'assistant'
-      ? last.segments.map((s) => (s.kind === 'step-group' ? `g:${s.stepCount}:${s.active ? 1 : 0}` : s.kind === 'tool' ? `t:${s.tool.key}:${s.tool.status}` : `x:${s.text.length}`)).join(',')
+      ? last.segments.map((s) => (s.kind === 'step-group' ? `g:${s.stepCount}:${s.active ? 1 : 0}` : s.kind === 'tool' ? `t:${s.tool.key}:${s.tool.status}` : s.kind === 'failure' ? `f:${s.key}:${s.attempts.length}` : `x:${s.text.length}`)).join(',')
       : ''
   }, [items])
   const contentFingerprint = `${conversation.status}:${isCompacting ? 1 : 0}:${shownLive?.updatedAt ?? 0}:${shownLive?.thinking?.length ?? 0}:${shownLive?.text.length ?? 0}:${shownLive?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
@@ -291,6 +292,19 @@ export function ConversationTimeline({
   const queuedCount = items.reduce((acc, i) => (isQueuedTimelineItem(i) ? acc + 1 : acc), 0)
   const showQueuedIdleNotice = !isWorking && conversation.status !== 'blocked' && conversation.status !== 'error' && !isCompacting && !sendingPending && queuedCount > 0
 
+  const showActiveError = conversation.status === 'error' && !tailTrimmed
+  const activeFailureTurn = showActiveError && conversation.failureTaskId !== undefined ? visibleItems.findLast((item) =>
+    item.kind === 'assistant' && item.segments.some((s) => s.kind === 'failure' && s.attempts.at(-1)?.taskId === conversation.failureTaskId),
+  ) : undefined
+  const activeFailureSegment = activeFailureTurn?.kind === 'assistant' ? activeFailureTurn.segments.findLast((s): s is TurnFailureSegment =>
+    s.kind === 'failure' && s.attempts.at(-1)?.taskId === conversation.failureTaskId,
+  ) : undefined
+  const errorNotice = showActiveError ? (
+    <div ref={scroll.errorNoticeRef} className="timeline-error-notice-wrap">
+      <TurnErrorNotice key={conversation.failureTaskId} failure={activeFailureSegment} conversation={conversation} editTarget={latestRetryTarget} onRequestEdit={onRequestEdit} onContinueTurn={entryActions.continueTurn} onClearTurnError={entryActions.clearTurnError} />
+    </div>
+  ) : undefined
+
   const renderItem = (item: TimelineItem): ReactNode => {
     const cvClass = resolveContainmentClass(item, cvExclusions, containmentEnabled)
     const joinCv = (base: string) => `${base}${cvClass ? ` ${cvClass}` : ''}`.trim()
@@ -330,6 +344,7 @@ export function ConversationTimeline({
         {modelBoundary ? <AssistantModelBoundary model={modelBoundary.model} label={modelBoundary.label} /> : null}
         <AssistantTurnView
           turn={item}
+          activeFailure={activeFailureTurn === item && activeFailureSegment ? { key: activeFailureSegment.key, notice: errorNotice } : undefined}
           conversation={conversation}
           isLatestTurn={item.key === lastAssistantKey}
           isTrailingTurn={item.key === trailingAssistantKey}
@@ -378,11 +393,7 @@ export function ConversationTimeline({
                 <Button variant="inline" size="xs" pending={jumpingLatest} onClick={jumpToLatest}>{t('conv.timeline.jumpToLatest')}</Button>
               </div>
             ) : null}
-            {conversation.status === 'error' && !tailTrimmed ? (
-              <div ref={scroll.errorNoticeRef} className="timeline-error-notice-wrap">
-                <TurnErrorNotice conversation={conversation} editTarget={latestRetryTarget} onRequestEdit={onRequestEdit} onContinueTurn={entryActions.continueTurn} onClearTurnError={entryActions.clearTurnError} />
-              </div>
-            ) : null}
+            {activeFailureSegment === undefined ? errorNotice : null}
             {showQueuedIdleNotice ? <QueuedIdleNotice count={queuedCount} onContinueTurn={() => entryActions.continueTurn(t('conv.queued.continueFailedTitle'))} /> : null}
           </div>
         </TimelineToolCallsContext.Provider>

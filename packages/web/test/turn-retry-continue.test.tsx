@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import { TURN_FAILURE_ENTRY_KIND, type ConversationEntry, type ConversationSummary } from '@helmx/protocol'
 import { buildTimelineItems, type AssistantTurn, type EditRequestTarget } from '../src/conversation/timeline-model.js'
 import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
 import { ApiClientError, conversationsApi } from '../src/lib/api.js'
@@ -128,6 +128,46 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
     conversationsApi.submitInput = origSubmit
     conversationsApi.patch = origPatch
   }
+})
+
+test('the active failure becomes an expandable history row at the same point during retry', async () => {
+  const originalContinue = conversationsApi.continue
+  conversationsApi.continue = (async () => ({ submissionId: '701' })) as typeof conversationsApi.continue
+  const taskId = 42
+  const appendError = (id: string, errorMessage: string, attemptTaskId: number): ConversationEntry => ({
+    id, taskId: attemptTaskId, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', errorMessage, timestamp: Number(id) * 1000, durationMs: 500, content: [] }],
+  })
+  const quota = 'Compaction failed: provider quota exhausted'
+  const failed: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'Inspect files', origin: 'human' } },
+    assistantEntry('2', 'faux', 'm1', [{ type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'a.ts' } }], 'toolUse'),
+    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'read-1', toolName: 'read', content: [{ type: 'text', text: 'file read' }] }] },
+    appendError('4', 'GPT 502: empty reply', 40), appendError('5', 'GPT 502: empty reply', 41),
+    { id: '6', kind: TURN_FAILURE_ENTRY_KIND, data: { taskId, reason: 'model_error', detail: quota, createdAt: 6000 } },
+  ]
+  try {
+    const active = timelineEl(makeConv({ status: 'error', failureTaskId: taskId, lastError: `model_error: ${quota}` }), failed)
+    await withMountedRoot(active.element, async ({ host, rerender }) => {
+      const getErrorRows = () => [...host.querySelectorAll<HTMLElement>('.helmx-timeline-row[data-error]')]
+      const action = host.querySelector<HTMLButtonElement>('button[aria-label="Continue retrying from the current progress"]')!
+      assert.ok(action && getErrorRows()[0]?.textContent?.includes('2 attempts'))
+      assert.equal(host.querySelectorAll('[role="alert"]').length, 1)
+      await actClick(action)
+      await rerender(timelineEl(makeConv({ status: 'working' }), failed).element)
+      assert.ok(host.querySelector('[role="alert"]') === null)
+      assert.ok(host.querySelector('button[aria-label="Continue retrying from the current progress"]') === null)
+      assert.ok(getErrorRows()[1]?.textContent?.includes(quota))
+      await rerender(timelineEl(makeConv({ status: 'done' }), [...failed, assistantEntry('7', 'faux', 'm2', [{ type: 'text', text: 'Recovered successfully' }])]).element)
+      const text = host.textContent ?? ''
+      const order = ['GPT 502: empty reply', quota, 'Recovered successfully'].map((part) => text.indexOf(part))
+      assert.ok(order.every((value, index) => value >= 0 && (index === 0 || value > order[index - 1]!)), text)
+      const turns = buildTimelineItems(failed).filter((item): item is AssistantTurn => item.kind === 'assistant')
+      assert.deepEqual(turns.flatMap((turn) => collectTurn(turn).toolNames), ['read'])
+      await actClick(getErrorRows()[0]!.querySelector('button')!)
+      const detail = host.querySelector('[role="region"][aria-label="Failure details"]')
+      assert.deepEqual([...detail!.querySelectorAll('pre')].map((node) => node.textContent), ['GPT 502: empty reply', 'GPT 502: empty reply'])
+    })
+  } finally { conversationsApi.continue = originalContinue }
 })
 
 test('buildTimelineItems: suppresses un-executed toolCalls on failed messages and prunes superseded partial attempts', () => {

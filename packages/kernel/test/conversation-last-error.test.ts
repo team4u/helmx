@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { TURN_FAILURE_ENTRY_KIND } from '@helmx/protocol'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { recordUpserts, sdkAgent } from './helpers/conv-fixture.js'
@@ -58,6 +59,10 @@ test('lastError passes through to summary & upsert, updates on changed error, cl
   await failTurn(k, c2.id, 'secret fail', `upstream 401 key=${secret}`)
   const err2 = k.conversations.getConversation(c2.id).lastError ?? ''
   assert.ok(err2.includes('[REDACTED]') && !err2.includes(secret))
+  const history = (await k.conversations.getConversationDetail(c2.id)).entries
+  const failedMessage = history.findLast((entry) => entry.kind === 'pi.assistant')
+  assert.match(JSON.stringify(failedMessage), /upstream 401 key=\[REDACTED\]/)
+  assert.ok(!JSON.stringify(failedMessage).includes(secret))
 })
 
 test('failure durability & clearError: persists across restart, toggles false/true, and new failure reports', async (t) => {
@@ -78,14 +83,18 @@ test('failure durability & clearError: persists across restart, toggles false/tr
     assert.ok(s.status === 'error' && s.lastError?.includes('upstream authentication failed'))
     assert.deepEqual(k2.conversations.listConversations({ status: 'error' }).map((c) => c.id), [1])
 
-    rec.frames.length = 0
     assert.ok(s.failureTaskId !== undefined)
+    const history = (await k2.conversations.getConversationDetail(1)).entries
+    assert.ok(history.some((entry) => entry.kind === 'pi.assistant' && entry.taskId === s.failureTaskId))
+    assert.ok(history.every((entry) => entry.kind !== TURN_FAILURE_ENTRY_KIND))
+    rec.frames.length = 0
     const cleared = await k2.conversations.updateConversation(1, { tags: ['reviewed'], clearError: true })
     assert.deepEqual(cleared.tags, ['reviewed'])
     assert.equal(cleared.failureTaskId, undefined)
     assert.ok(cleared.status !== 'error' && cleared.lastError === undefined && k2.conversations.getConversation(1).status === cleared.status)
     assert.deepEqual(k2.conversations.listConversations({ status: 'error' }), [])
-    assert.ok(rec.frames.length >= 1 && rec.frames.every((c) => c.status !== 'error' && c.lastError === undefined))
+    assert.ok(rec.frames.filter((c) => c.stateChangeSeq >= cleared.stateChangeSeq).length >= 1)
+    assert.ok(rec.frames.every((c) => c.stateChangeSeq < cleared.stateChangeSeq || (c.status !== 'error' && c.lastError === undefined)))
 
     const restored = await k2.conversations.updateConversation(1, { clearError: false })
     assert.equal(restored.failureTaskId, s.failureTaskId)

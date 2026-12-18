@@ -27,6 +27,7 @@ import { emitDiagnostic, type KernelDiagnosticInput, type KernelDiagnosticSink }
 import { assistantTextOfEntry, toConversationEntry, withLiveToolArguments, type EntryRecordLike, type ObservedLiveGeneration } from './entries.js'
 import { appendedSdkEntries, asConversationId, asEntryId, getSdkConversation, observeSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
 import { summaryOf, type ConvMeta, type HelmxStore } from './store.js'
+import { persistTurnFailureEntry, representsTurnFailure } from './turn-failure-entry.js'
 import {
   clearLiveTimer, emitLiveThrottled, flushLiveFinal, listLiveViews, noteCompactionFailure,
   notifyGenerationModelStarted, notifySteerAvailable, onSteerAvailable, peekQueuedSteers,
@@ -314,7 +315,9 @@ export class ConversationTracker {
       if (this.mirrors.get(id)?.observeGeneration !== generation) return
       this.advanceLastEntryId(id, initialLastEntryId)
     }
-    if (!live?.run) return
+    // The last durable failure may have settled just before the previous process stopped.
+    await this.recordTurnFailure(id, live?.runFailure, view.entries)
+    if (this.mirrors.get(id)?.observeGeneration !== generation || !live?.run) return
     const first = live.run.first !== undefined ? Number(live.run.first) : undefined
     mirror.runTaskId = live.run.taskId
     mirror.consumedInputs = new Set<string>()
@@ -414,6 +417,10 @@ export class ConversationTracker {
     const prevLast = this.lastEntryIds.get(id) ?? this.o.store.getConv(id)?.lastEntryId ?? 0
     const lastEntryAdvanced = this.advanceLastEntryId(id, latestVisibleEntryIdOf(appended), prevLast)
 
+    if (live?.runFailure?.taskId !== prev?.runFailure?.taskId) {
+      const persisted = this.recordTurnFailure(id, live?.runFailure, appended)
+      if (persisted !== undefined) this.o.onSettleInflight?.(persisted)
+    }
     const prevRun = prev?.run
     const runContinued = prevRun !== undefined && isContinuedRun(prevRun, live?.run)
     const settledInAdopt = this.settleEndedRun(id, mirror, view, prevRun, live, runContinued, assistant)
@@ -427,6 +434,20 @@ export class ConversationTracker {
     }
     this.syncAndNotifyActivity(mirror)
     if (hasNewSteer && live?.run !== undefined) notifySteerAvailable(this.liveHost, id)
+  }
+
+  private recordTurnFailure(
+    id: number, failure: LiveStateShape['runFailure'], entries: readonly EntryRecord[],
+  ): Promise<void> | undefined {
+    if (!failure || failure.reason === 'aborted' || failure.reason === 'reset' ||
+      entries.some((entry) => representsTurnFailure(entry, failure))) return undefined
+    return persistTurnFailureEntry(this.o.harness, id, failure, this.redactError, () =>
+      !this.isClosing && !this.o.store.isDeleted(id),
+    ).catch((error: unknown) => {
+      if (!this.isClosing && !this.o.store.isDeleted(id)) {
+        this.reportDiagnostic({ level: 'error', source: 'timeline', message: 'Could not persist turn failure history', error, conversationId: id })
+      }
+    })
   }
 
   private emitNewEntries(id: number, entries: ReadonlyArray<EntryRecordLike>): void {
