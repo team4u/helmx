@@ -219,8 +219,11 @@ export function DirectoryPickerModal({
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent?.isComposing || event.keyCode === 229) return
     const goParent = () => { event.preventDefault(); event.stopPropagation(); void loadDir(listing!.parent!) }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter' && canConfirm && activeSelectionPath !== null) {
-      event.preventDefault(); event.stopPropagation(); onSelect(activeSelectionPath); return
+    if (event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey && event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (canConfirm) onSelect(activeSelectionPath)
+      return
     }
     if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === 'ArrowUp' && canGoUp) { goParent(); return }
     if (event.target === pathInputRef.current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return

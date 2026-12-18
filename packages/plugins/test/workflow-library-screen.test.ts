@@ -470,7 +470,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
         saveCalls += 1
         assert.equal((input as { overwrite?: boolean }).overwrite, undefined)
         if (saveCalls === 1) throw new Error('workflow "release" already exists; pass overwrite: true to replace')
-        const wf = { name: 'local-import', description: '本地导入', updatedAt: 1_700_000_999_000, size: importedScript.length }
+        const wf = { name: 'local-import', canRunWithoutArgs: true, description: '本地导入', updatedAt: 1_700_000_999_000, size: importedScript.length }
         workflowsList = [...workflowsList, wf]
         return { created: true, workflow: wf }
       }

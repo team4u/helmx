@@ -68,6 +68,7 @@ export const SCHEMA_FORM_ENUM_UNSET_VALUE = '__unset__'
 const SCHEMA_FORM_COPY_ENTRIES = {
   unsetLabel: ['(unset)', '（不指定）'],
   add: ['Add', '添加'],
+  browseNodeRequired: ['Select the linked node to browse its files', '选择关联节点后即可浏览其文件'],
   remove: ['Remove', '移除'],
   moveUp: ['Move up', '上移'],
   moveDown: ['Move down', '下移'],
@@ -273,11 +274,11 @@ export function emptySchemaFormDraft(field: SchemaFormFieldSpec): SchemaFormDraf
   return ''
 }
 
-function hydrateFieldValue(field: SchemaFormFieldSpec, rawValue: unknown): { ok: true; draft: SchemaFormDraftValue } | { ok: false } {
+function hydrateFieldValue(field: SchemaFormFieldSpec, rawValue: unknown, budget: { rows: number }): { ok: true; draft: SchemaFormDraftValue } | { ok: false } {
   if (field.kind === 'object') {
     const record = asPlainRecord(rawValue)
     if (record === undefined) return { ok: false }
-    const hydrated = hydrateRecord(field.fields ?? [], record)
+    const hydrated = hydrateRecord(field.fields ?? [], record, budget)
     return hydrated.ok ? { ok: true, draft: { kind: 'object', values: hydrated.values, touched: hydrated.touched } } : { ok: false }
   }
   if (field.kind === 'array' || field.kind === 'dictionary') {
@@ -285,10 +286,10 @@ function hydrateFieldValue(field: SchemaFormFieldSpec, rawValue: unknown): { ok:
     const record = field.kind === 'dictionary' ? asPlainRecord(rawValue) : undefined
     const entries = record !== undefined ? Object.entries(record)
       : field.kind === 'array' && Array.isArray(rawValue) ? rawValue.map((v) => [undefined, v] as const) : undefined
-    if (item === undefined || entries === undefined || entries.length > MAX_SCHEMA_FORM_ROWS) return { ok: false }
+    if (item === undefined || entries === undefined || (budget.rows -= entries.length) < 0) return { ok: false }
     const rows: SchemaFormRow[] = []
     for (const [name, value] of entries) {
-      const row = hydrateFieldValue(item, value)
+      const row = hydrateFieldValue(item, value, budget)
       if (!row.ok || (name !== undefined && !isSchemaFormKey(name))) return { ok: false }
       rows.push({ id: rows.length, name, value: row.draft })
     }
@@ -304,7 +305,7 @@ function hydrateFieldValue(field: SchemaFormFieldSpec, rawValue: unknown): { ok:
     return { ok: false }
   }
   if (field.kind === 'multi-enum' || field.kind === 'string-list') {
-    return Array.isArray(rawValue) && rawValue.every((e): e is string => typeof e === 'string') ? { ok: true, draft: [...rawValue] } : { ok: false }
+    return Array.isArray(rawValue) && (budget.rows -= rawValue.length) >= 0 && rawValue.every((e): e is string => typeof e === 'string') ? { ok: true, draft: [...rawValue] } : { ok: false }
   }
   if (PLAIN_STRING_KINDS.has(field.kind)) return typeof rawValue === 'string' ? { ok: true, draft: rawValue } : { ok: false }
   if (NUMERIC_KINDS.has(field.kind)) {
@@ -323,20 +324,27 @@ export const MAX_SCHEMA_FORM_ROWS = 128
 export function buildSchemaFormInitialState(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
   initialValues?: unknown,
-): { values: SchemaFormValues; touched: Record<string, boolean> } {
+  maxRows = MAX_SCHEMA_FORM_ROWS,
+): { values: SchemaFormValues; touched: Record<string, boolean>; invalidFields: string[] } {
+  return initializeFields(fields, initialValues, { rows: maxRows })
+}
+
+function initializeFields(fields: ReadonlyArray<SchemaFormFieldSpec>, initialValues: unknown, budget: { rows: number }) {
   const values: SchemaFormValues = {}
   const touched: Record<string, boolean> = {}
   const initial = asPlainRecord(initialValues)
+  const invalidFields: string[] = []
   for (const field of fields) {
     const explicit = !field.secret && has(initial, field.key) && initial?.[field.key] !== undefined
     const incoming = explicit ? initial?.[field.key] : field.defaultValue
     if (incoming !== undefined) {
-      const hydrated = hydrateFieldValue(field, incoming)
+      const hydrated = hydrateFieldValue(field, incoming, budget)
       if (hydrated.ok) { values[field.key] = hydrated.draft; if (explicit) touched[field.key] = true; continue }
+      invalidFields.push(field.key)
     }
     if (field.kind !== 'object' && field.kind !== 'array' && field.kind !== 'dictionary') values[field.key] = emptySchemaFormDraft(field)
   }
-  return { values, touched }
+  return { values, touched, invalidFields }
 }
 
 export const buildSchemaFormInitialValues = (
@@ -348,6 +356,7 @@ export interface ValidateSchemaFormOptions {
   copy?: Partial<SchemaFormCopy>
   omitDefaults?: boolean
   partial?: boolean
+  maxRows?: number
 }
 export type ValidateSchemaFormResult =
   | { ok: true; payload: Record<string, unknown> }
@@ -409,7 +418,7 @@ function validateField(
     }
     default: {
       const strVal = typeof raw === 'string' ? raw : ''
-      if (strVal === '' && (field.secret || field.format !== undefined || !(isTouched || field.hasDefault && field.defaultValue === ''))) return field.required ? reqErr() : {}
+      if (strVal === '' && (field.secret || !(isTouched || field.hasDefault && field.defaultValue === ''))) return field.required ? reqErr() : {}
       const length = [...strVal].length
       if ((field.minLength !== undefined && length < field.minLength) || (field.maxLength !== undefined && length > field.maxLength)) {
         return { error: formatCopyTemplate(copy.fieldInvalidLength, { label: field.label }) }
@@ -445,6 +454,8 @@ export function validateAndBuildSchemaFormPayload(
 ): ValidateSchemaFormResult {
   const copy = mergeSchemaFormCopy(resolveSchemaFormCopy(locale), options.copy)
   const fieldErrors: Record<string, string> = {}
+  const maxRows = options.maxRows ?? MAX_SCHEMA_FORM_ROWS
+  let remainingRows = maxRows
   const putError = (path: string, message: string): void => { fieldErrors[path] = message }
   const compileRecord = (specs: ReadonlyArray<SchemaFormFieldSpec>, values: Readonly<Record<string, SchemaFormDraftValue | undefined>>, touched: Readonly<Record<string, boolean>> | undefined, parent: string): Record<string, unknown> => {
     const out: Record<string, unknown> = {}
@@ -479,6 +490,7 @@ export function validateAndBuildSchemaFormPayload(
     }
     if (field.kind === 'array' || field.kind === 'dictionary') {
       if (!isStructuredDraft(raw) || raw.kind !== field.kind || field.item === undefined) return missing()
+      if ((remainingRows -= raw.rows.length) < 0) { putError(reportAt, formatCopyTemplate(copy.fieldMaxItemsMany, { label: field.label, maxItems: maxRows })); return undefined }
       if (!range(raw.rows.length)) return undefined
       const array: unknown[] = []
       const dictionary: Record<string, unknown> = {}
@@ -500,6 +512,10 @@ export function validateAndBuildSchemaFormPayload(
       return raw.kind === 'array' ? array : dictionary
     }
     if (isStructuredDraft(raw)) return missing()
+    if (Array.isArray(raw) && (remainingRows -= raw.length) < 0) {
+      putError(reportAt, formatCopyTemplate(copy.fieldMaxItemsMany, { label: field.label, maxItems: maxRows }))
+      return undefined
+    }
     const result = validateField(required === field.required ? field : { ...field, required }, raw, touched, copy)
     if (result.error !== undefined) putError(reportAt, result.error)
     return result.hasValue ? result.value : undefined
@@ -526,14 +542,15 @@ export type HydrateSchemaFormResult =
   | { ok: true; values: SchemaFormValues; touched: Record<string, boolean> }
   | { ok: false; reason: HydrateSchemaFormErrorReason; detail?: string }
 
-function hydrateRecord(fields: ReadonlyArray<SchemaFormFieldSpec>, record: Record<string, unknown>): HydrateSchemaFormResult {
+function hydrateRecord(fields: ReadonlyArray<SchemaFormFieldSpec>, record: Record<string, unknown>, budget: { rows: number }): HydrateSchemaFormResult {
   const known = new Set(fields.map((field) => field.key))
   const unknown = Object.keys(record).filter((key) => !known.has(key))
   if (unknown.length > 0) return { ok: false, reason: 'unknown_keys', detail: unknown.join(', ') }
-  const initial = buildSchemaFormInitialState(fields)
+  const initial = initializeFields(fields.filter((field) => !has(record, field.key)), undefined, budget)
+  if (initial.invalidFields.length > 0) return { ok: false, reason: 'incompatible_value', detail: initial.invalidFields[0] }
   for (const field of fields) {
     if (!has(record, field.key)) continue
-    const hydrated = hydrateFieldValue(field, record[field.key])
+    const hydrated = hydrateFieldValue(field, record[field.key], budget)
     if (!hydrated.ok) return { ok: false, reason: 'incompatible_value', detail: field.label }
     initial.values[field.key] = hydrated.draft
     initial.touched[field.key] = true
@@ -546,5 +563,5 @@ export function hydrateSchemaFormValuesFromJson(fields: ReadonlyArray<SchemaForm
   let parsed: unknown
   try { parsed = JSON.parse(jsonText) } catch { return { ok: false, reason: 'invalid_json' } }
   const record = asPlainRecord(parsed)
-  return record === undefined ? { ok: false, reason: 'not_object' } : hydrateRecord(fields, record)
+  return record === undefined ? { ok: false, reason: 'not_object' } : hydrateRecord(fields, record, { rows: MAX_SCHEMA_FORM_ROWS })
 }

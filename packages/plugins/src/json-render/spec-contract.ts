@@ -844,30 +844,46 @@ function checkChildEntries(
 }
 
 /** 校验单个属性值；返回 `true` 表示值合法（或为表达式，运行时再查）。 */
-function checkSchemaFieldTree(ctx: ValidationCtx, schema: Record<string, unknown>, path: string): boolean {
+export function inspectSchemaFieldTree(schema: Record<string, unknown>): { path: string; message: string; limit?: true } | undefined {
   let remaining = SPEC_LIMITS.maxSchemaFields
-  const walk = (node: Record<string, unknown>, here: string, depth: number): boolean => {
-    if (depth > SPEC_LIMITS.maxSchemaDepth || (depth > 0 && --remaining < 0)) {
-      return ctx.report({ path: here, code: 'list_limit_exceeded', message: 'SchemaForm exceeds its field count or nesting limit', severity: 'error' })
+  let choiceBudget = SPEC_LIMITS.maxListItems
+  function walk(node: Record<string, unknown>, path: string, depth: number, countField: boolean): ReturnType<typeof inspectSchemaFieldTree> {
+    if (depth > SPEC_LIMITS.maxSchemaDepth || (countField && --remaining < 0)) {
+      return { path, message: 'SchemaForm exceeds its field count or nesting limit', limit: true }
     }
     if (asRecord(node['x-helmx'])?.['secret'] === true || node['writeOnly'] === true) {
-      return ctx.report({ path: here, code: 'invalid_prop_type', message: 'SchemaForm fields cannot hold secrets; use a secret TextInput with a secret action', severity: 'error' })
+      return { path, message: 'SchemaForm fields cannot hold secrets; use a secret TextInput with a secret action' }
     }
-    for (const [key, value] of Object.entries(asRecord(node['properties']) ?? {})) {
-      const childPath = joinPath(joinPath(here, 'properties'), key)
-      if (key === '' || ['__proto__', 'constructor', 'prototype'].includes(key)) {
-        return ctx.report({ path: childPath, code: 'invalid_prop_type', message: 'Invalid SchemaForm property name', severity: 'error' })
+    for (const key of ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']) {
+      const mapping = asRecord(node[key])
+      if (!mapping) continue
+      for (const name in mapping) {
+        if (!Object.hasOwn(mapping, name)) continue
+        const childPath = joinPath(joinPath(path, key), name)
+        if (name === '' || ['__proto__', 'constructor', 'prototype'].includes(name)) return { path: childPath, message: 'Invalid SchemaForm property name' }
+        const child = asRecord(mapping[name])
+        if (child) { const issue = walk(child, childPath, depth + 1, true); if (issue) return issue }
       }
-      const child = asRecord(value)
-      if (child !== null && !walk(child, childPath, depth + 1)) return false
     }
-    for (const key of ['items', 'additionalProperties']) {
-      const child = asRecord(node[key])
-      if (child !== null && !walk(child, joinPath(here, key), depth + 1)) return false
+    for (const key of ['items', 'additionalItems', 'additionalProperties', 'contains', 'propertyNames', 'not', 'if', 'then', 'else',
+      'unevaluatedProperties', 'unevaluatedItems', 'oneOf', 'anyOf', 'allOf', 'prefixItems', 'enum']) {
+      const group = node[key]
+      const here = joinPath(path, key)
+      if (Array.isArray(group)) {
+        choiceBudget -= group.length
+        if (choiceBudget < 0) return { path: here, message: 'SchemaForm exceeds its option count limit', limit: true }
+        if (key === 'enum') continue
+        for (const [index, raw] of group.entries()) {
+          const child = asRecord(raw)
+          if (child) { const issue = walk(child, joinPath(here, index), depth + 1, false); if (issue) return issue }
+        }
+      } else {
+        const child = asRecord(group)
+        if (child) { const issue = walk(child, here, depth + 1, key === 'items' || key === 'additionalProperties'); if (issue) return issue }
+      }
     }
-    return true
   }
-  return walk(schema, path, 0)
+  return walk(schema, '', 0, false)
 }
 
 function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined, value: unknown, component: string, depth = 1): boolean {
@@ -930,7 +946,10 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
         if (!rule.itemKeys.includes(subKey)) pushWarning(ctx, joinPath(path, subKey), 'unknown_prop', `"${subKey}" is not a recognized field (expected ${rule.itemKeys.join('|')})`)
       }
     }
-    if (rule.schemaFields && !checkSchemaFieldTree(ctx, rec, path)) return false
+    if (rule.schemaFields) {
+      const issue = inspectSchemaFieldTree(rec)
+      if (issue) return ctx.report({ path: `${path}${issue.path}`, code: issue.limit ? 'list_limit_exceeded' : 'invalid_prop_type', message: issue.message, severity: 'error' })
+    }
     if (rule.nestedProps) {
       let nestedOk = true
       for (const [subKey, subRule] of Object.entries(rule.nestedProps)) {

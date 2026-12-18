@@ -46,25 +46,31 @@ function SchemaFormGroup({ title, actions, collapsed, invalid, children }: { tit
   return <ScreenSection collapsible open={open || invalid === true} onOpenChange={setOpen} title={title} titleExtra={actions} rule>{children}</ScreenSection>
 }
 
-function valueAt(values: SchemaFormProps['values'], path: readonly string[]): SchemaFormDraftValue | undefined {
+function valueAt(values: SchemaFormProps['values'], fields: SchemaFormProps['fields'], path: readonly string[]): SchemaFormDraftValue | undefined {
   const [key, ...rest] = path
-  if (key === undefined || !Object.hasOwn(values, key)) return undefined
-  let current = values[key]
+  if (key === undefined) return undefined
+  let field = fields.find((spec) => spec.key === key)
+  let current = Object.hasOwn(values, key) ? values[key] : undefined
   for (const part of rest) {
+    if (current === undefined && field?.required && field.kind === 'object') current = emptySchemaFormDraft(field)
     if (!isStructuredDraft(current)) return undefined
-    if (current.kind === 'object') current = Object.hasOwn(current.values, part) ? current.values[part] : undefined
-    else if (current.kind === 'array') current = /^(0|[1-9]\d*)$/.test(part) ? current.rows[Number(part)]?.value : undefined
-    else current = current.rows.find((row) => row.name === part)?.value
+    if (current.kind === 'object') {
+      field = field?.fields?.find((spec) => spec.key === part)
+      current = Object.hasOwn(current.values, part) ? current.values[part] : undefined
+    } else {
+      field = field?.item
+      current = current.kind === 'array' ? (/^(0|[1-9]\d*)$/.test(part) ? current.rows[Number(part)]?.value : undefined)
+        : current.rows.find((row) => row.name === part)?.value
+    }
   }
   return current
 }
 
-function linkedBrowseNode(values: SchemaFormProps['values'], path: readonly string[], ref: string | undefined): string | undefined {
-  if (ref === undefined) return undefined
+function linkedBrowseNode(values: SchemaFormProps['values'], fields: SchemaFormProps['fields'], path: readonly string[], ref: string): string | undefined {
   const pointer = ref.startsWith('./') ? ref.slice(2) : ref.startsWith('/') ? ref.slice(1) : undefined
   if (pointer === undefined || /~(?![01])/.test(pointer)) return undefined
   const segments = pointer.split('/').map((part) => part.replaceAll('~1', '/').replaceAll('~0', '~'))
-  const value = valueAt(values, ref.startsWith('./') ? [...path.slice(0, -1), ...segments] : segments)
+  const value = valueAt(values, fields, ref.startsWith('./') ? [...path.slice(0, -1), ...segments] : segments)
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
 
@@ -142,13 +148,18 @@ export function SchemaForm({
         </Stack>
       </SchemaFormGroup>
     }
-    const node = linkedBrowseNode(values, path, field.nodeRef) ?? browseNodeId
+    const pathField = field.kind === 'file' || field.kind === 'directory'
+    const node = !pathField || field.nodeRef === undefined ? browseNodeId : linkedBrowseNode(values, fields, path, field.nodeRef)
+    const browseDisabledReason = pathField && field.nodeRef !== undefined && node === undefined ? formCopy.browseNodeRequired : undefined
     const control = <SchemaFieldControl
       spec={toSchemaFieldSpec(field, formCopy.unsetLabel, node)} id={presentation?.id}
-      value={isStructuredDraft(value) ? undefined : value} onChange={change}
+      value={isStructuredDraft(value) ? undefined : value} onChange={(next) => {
+        const clear = next === '' && (field.widget === 'month' || ['date', 'date-time', 'time', 'uri', 'email'].includes(field.format ?? ''))
+        change(clear ? undefined : next)
+      }}
       ariaLabel={field.label} placeholder={resolveSchemaFieldPlaceholder(field, formCopy.unsetLabel, formCopy.jsonPlaceholder)}
       size={size} invalid={error !== undefined} disabled={disabled} inline={inline}
-      browseNodeId={node} locale={locale} copy={fieldCopy} onNotice={onNotice}
+      browseNodeId={node} browseDisabledReason={browseDisabledReason} locale={locale} copy={fieldCopy} onNotice={onNotice}
     />
     return (
       <Field key={fieldPath} label={label} htmlFor={field.kind === 'boolean' ? false : presentation?.id} hint={field.kind === 'boolean' ? undefined : field.description}

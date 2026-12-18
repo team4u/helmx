@@ -35,6 +35,7 @@ export interface SchemaFieldControlProps {
   inline?: boolean
   popoverClassName?: string
   browseNodeId?: string
+  browseDisabledReason?: string
   locale?: HelmxLocale
   copy?: SchemaFieldControlCopyOverride
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
@@ -148,23 +149,29 @@ function TagsField({ value, onChange, locale, size, ...input }: {
   value: string[]; onChange: (next: string[]) => void; locale: HelmxLocale; size: 'sm' | 'md'
   id?: string; 'aria-label'?: string; placeholder?: string; invalid?: boolean; disabled: boolean
 }) {
-  const [draft, setDraft] = useState('')
+  const [editing, setEditing] = useState(false)
+  const draft = editing ? value.at(-1) ?? '' : ''
+  const committed = editing ? value.slice(0, -1) : value
   const zh = locale === 'zh-CN'
   const add = () => {
     if (input.disabled || draft.trim() === '') return
-    onChange([...value, draft])
-    setDraft('')
+    setEditing(false)
   }
   return <Stack gap="xs">
     <Stack direction="horizontal" wrap gap="xs">
-      {value.map((entry, index) => <Badge key={index}>
+      {committed.map((entry, index) => <Badge key={index}>
         <span>{entry}</span>
         <IconButton size="xs" icon="x" label={zh ? `移除 ${entry}` : `Remove ${entry}`} disabled={input.disabled}
           onClick={() => onChange(value.filter((_, i) => i !== index))} />
       </Badge>)}
     </Stack>
     <Stack direction="horizontal" gap="xs">
-      <Input {...input} size={size} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+      <Input {...input} size={size} value={draft} onChange={(event) => {
+        const text = event.target.value
+        const present = text !== ''
+        setEditing(present)
+        onChange(present ? [...committed, text] : committed)
+      }} onKeyDown={(event) => {
         if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !isImeComposingEvent(event) && draft.trim() !== '') {
           event.preventDefault()
           add()
@@ -201,7 +208,7 @@ function ModelFieldControl({
 
 export function SchemaFieldControl({
   spec, value, onChange, id, ariaLabel, placeholder, size = 'md', invalid, disabled = false,
-  inline = false, popoverClassName = 'helmx-select-popover-wide', browseNodeId,
+  inline = false, popoverClassName = 'helmx-select-popover-wide', browseNodeId, browseDisabledReason,
   locale: localeProp, copy: copyOverride, onNotice,
 }: SchemaFieldControlProps): React.JSX.Element {
   const hostLocale = usePluginLocale()
@@ -280,7 +287,7 @@ export function SchemaFieldControl({
       <DirectoryInput
         id={id} size={size} invalid={invalid} disabled={disabled} inline={inline} mode={spec.kind}
         ariaLabel={ariaLabel} placeholder={placeholder} nodeId={spec.nodeId ?? browseNodeId ?? 'local'}
-        locale={localeProp} value={scalar} onChange={onChange}
+        locale={localeProp} browseDisabledReason={browseDisabledReason} value={scalar} onChange={onChange}
       />
     )
   }

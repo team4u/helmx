@@ -5,7 +5,7 @@ import {
   SchemaForm, buildSchemaFormInitialState, extractSchemaFormFields, validateAndBuildSchemaFormPayload,
   type SchemaFormDraftValue, type SchemaFormValues,
 } from '@helmx/plugin-client'
-import { SPEC_LIMITS } from '../spec-contract.js'
+import { inspectSchemaFieldTree, SPEC_LIMITS } from '../spec-contract.js'
 import { JR_COPY } from './copy.ts'
 import { asPlainObject, evalIn, evalProp, isComposingKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
 import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
@@ -17,6 +17,7 @@ interface SchemaFormDraftState {
   touched: Record<string, boolean>
   fieldErrors: Record<string, string>
   summaryError?: string
+  invalidSeed?: boolean
 }
 
 const sameSeed = (a: SchemaFormDraftState, b: SchemaFormDraftState): boolean => a.seedKey === b.seedKey
@@ -25,7 +26,9 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const schemaProp = node.props['schema']
   const rawSchema = typeof schemaProp === 'string' ? evalIn<unknown>(schemaProp, ctx.scope) : schemaProp
   const schemaRecord = asPlainObject(rawSchema)
-  const extracted = useMemo(() => extractSchemaFormFields(rawSchema, { locale: ctx.locale, maxFields: SPEC_LIMITS.maxSchemaFields, maxDepth: SPEC_LIMITS.maxSchemaDepth }), [rawSchema, ctx.locale])
+  const schemaIssue = useMemo(() => schemaRecord ? inspectSchemaFieldTree(schemaRecord) : undefined, [schemaRecord])
+  const extracted = useMemo(() => schemaIssue ? { supported: false, fields: [], issue: 'unsupported_field_tree' }
+    : extractSchemaFormFields(rawSchema, { locale: ctx.locale, maxFields: SPEC_LIMITS.maxSchemaFields, maxDepth: SPEC_LIMITS.maxSchemaDepth }), [rawSchema, schemaIssue, ctx.locale])
 
   const title = propStr(node, ctx, 'title')
   const description = propStr(node, ctx, 'description')
@@ -35,13 +38,14 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
 
   const remoteDraft = useMemo<SchemaFormDraftState>(() => {
     if (!extracted.supported) return { seedKey: '', values: {}, touched: {}, fieldErrors: {} }
-    const initial = buildSchemaFormInitialState(extracted.fields, rawInitialValues)
+    const initial = buildSchemaFormInitialState(extracted.fields, rawInitialValues, SPEC_LIMITS.maxSchemaFields)
     const seedKey = JSON.stringify({
       fields: extracted.fields,
       values: initial.values,
       touched: initial.touched,
+      invalidFields: initial.invalidFields,
     })
-    return { seedKey, values: initial.values, touched: initial.touched, fieldErrors: {} }
+    return { seedKey, values: initial.values, touched: initial.touched, fieldErrors: {}, invalidSeed: initial.invalidFields.length > 0 }
   }, [extracted, rawInitialValues])
 
   const [draft, setDraft] = useRemoteSyncedState(remoteDraft, sameSeed)
@@ -55,8 +59,8 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const bindRaw = evalProp(node, ctx, 'bind')
   const bindKey = typeof bindRaw === 'string' && /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(bindRaw) && !['__proto__', 'constructor', 'prototype'].includes(bindRaw) ? bindRaw : undefined
 
-  if (!extracted.supported) {
-    const reason = tr(ctx, extracted.issue ? JR_COPY.schemaFormUnsupported : schemaRecord?.['type'] === 'object' ? JR_COPY.schemaFormNoFields : JR_COPY.schemaFormInvalid)
+  if (!extracted.supported || draft.invalidSeed) {
+    const reason = tr(ctx, draft.invalidSeed ? JR_COPY.schemaFormInvalidSeed : extracted.issue ? JR_COPY.schemaFormUnsupported : schemaRecord?.['type'] === 'object' ? JR_COPY.schemaFormNoFields : JR_COPY.schemaFormInvalid)
     return <Callout tone="err" title={title || tr(ctx, JR_COPY.schemaFormErrorTitle)}><span>{reason}</span></Callout>
   }
 
@@ -73,7 +77,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
 
   const submitForm = (): void => {
     if (pending || readOnly || !hasAction) return
-    const result = validateAndBuildSchemaFormPayload(extracted.fields, draft.values, ctx.locale, { touched: draft.touched })
+    const result = validateAndBuildSchemaFormPayload(extracted.fields, draft.values, ctx.locale, { touched: draft.touched, maxRows: SPEC_LIMITS.maxSchemaFields })
     if (!result.ok) { setDraft((prev) => ({ ...prev, fieldErrors: result.fieldErrors, summaryError: result.summary })); return }
     setDraft((prev) => Object.keys(prev.fieldErrors).length === 0 && prev.summaryError === undefined ? prev : { ...prev, fieldErrors: {}, summaryError: undefined })
     ctx.clearActionError?.(pendingKey)

@@ -296,7 +296,9 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
   const isDisabledAt = (i: number) => filteredOptions[i]?.disabled === true
 
   const handlePopoverKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented || isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    if (e.defaultPrevented || isImeComposingEvent(e)) return
+    if (e.key === 'Enter' && e.metaKey !== e.ctrlKey && !e.altKey && !e.shiftKey) { e.preventDefault(); return }
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
     const tag = (e.target as HTMLElement | null)?.tagName
     const inInput = tag === 'INPUT'
     const inButton = tag === 'BUTTON'
@@ -462,6 +464,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
             aria-haspopup="listbox"
             aria-expanded={s.isOpen}
             aria-controls={listboxId}
+            onKeyDown={(event) => { if (s.isOpen && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.preventDefault() }}
           >
             {prefixIcon ? <HelmxIcon name={prefixIcon} size={12} className="helmx-select-prefix" /> : null}
             {triggerLabel}
