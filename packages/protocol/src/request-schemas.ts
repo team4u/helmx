@@ -17,7 +17,6 @@ import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
 import { CONVERSATION_GREP_ROLES, CONVERSATION_GREP_TOOL_PHASES, type ConversationGrepOptions, type ConversationRuntimeModelRequest, type ConversationSearchOptions, type SkillSaveRequest } from './http.js'
 import { HELMX_LOCALES } from './locale.js'
-import type { PluginConfigFieldValue } from './plugin-dto.js'
 import { OMNIBOX_SURFACE_KINDS, type OmniboxSearchQuery, type OmniboxSuggestQuery } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
 import { SKILL_KIT_PLUGIN_MODES, type SkillKitExportInput, type SkillKitRecordInput } from './skill-kits.js'
@@ -118,8 +117,6 @@ const ProviderItemSchema = TB.strictObj({
   label: TB.optStr,
   enabled: TB.bool,
 })
-
-const PluginConfigValueSchema = TB.union([TB.str, TB.num, TB.bool, TB.arr(TB.str), Type.Null()])
 
 /** Single source of truth for validated HTTP request TypeBox schemas across kernel routes and boundary parsers. */
 export const REQUEST_SCHEMAS = Object.freeze({
@@ -250,7 +247,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   providersPut: TB.strictObj({ providers: TB.arr(ProviderItemSchema) }),
   credentialPut: TB.strictObj({ value: TB.nonEmpty }),
   actionInvoke: TB.strictObj({ input: TB.unk, conversationId: TB.optPosInt }),
-  pluginConfigPut: TB.strictObj({ values: TB.dictOf(PluginConfigValueSchema) }),
+  pluginConfigPut: TB.strictObj({ values: Type.Record(Type.String(), TB.unk) }),
   pluginInstall: TB.strictObj({ source: TB.nonWhitespace, enable: TB.optBool }),
   pluginDisable: TB.strictObj({ force: TB.optBool }),
   pluginUpdate: TB.strictObj({ source: TB.optNonWhitespace }),
@@ -319,7 +316,7 @@ type _RequestLocks = [
   AssertExact<Static<R['envExec']>['conversationId'], EnvExecRequest['conversationId']>,
   AssertExact<Static<R['envExec']>['timeoutMs'], EnvExecRequest['timeoutMs']>,
   AssertExact<Static<R['envExec']>['stream'], EnvExecRequest['stream']>,
-  AssertExact<Static<typeof PluginConfigValueSchema>, PluginConfigFieldValue | null>,
+  AssertExact<Static<R['pluginConfigPut']>, { values: Record<string, unknown> }>,
   AssertExact<Static<R['conversationRuntimeModel']>, ConversationRuntimeModelRequest>,
   AssertExact<Static<R['skillSave']>['skillMd'], SkillSaveRequest['skillMd']>,
   AssertExact<keyof Static<R['skillSave']>, keyof SkillSaveRequest>,

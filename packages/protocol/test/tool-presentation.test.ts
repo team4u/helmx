@@ -349,9 +349,9 @@ test('assertJsonSafe and REQUEST_SCHEMAS: shared strict JSON validation and comp
       { text: 'hello', unknown: 1 },
     ]],
     ['pluginConfigPut', [
-      { values: { tags: ['alpha', 'beta'], mode: 'fast', flag: true, count: 2, empty: null } },
+      { values: { group: { mode: 'fast', tags: [{ name: 'beta' }], count: 2, empty: null } } },
     ], [
-      { values: { bad: [1] } },
+      { values: ['wrong'] },
     ]],
     ['authPassword', [{ password: 'secret' }], [{ password: 'secret', extra: 1 }]],
     ['actionInvoke', [], [{ input: {}, conversationId: Number.MAX_SAFE_INTEGER + 1 }]],

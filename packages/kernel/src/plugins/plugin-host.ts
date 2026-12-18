@@ -10,6 +10,10 @@ import {
   isBuiltinNamespace,
   isCoreNamespace,
   isValidCoreOwnerId,
+  ownValue,
+  pluginConfigMetadata,
+  pluginConfigProperties,
+  s,
   type ActionManifest,
   type ConversationActionGuardCapability,
   type ConversationSummary,
@@ -24,8 +28,8 @@ import {
   type PluginChannelTicketResult,
   type PluginClientBundle,
   type PluginConfigCatalogEntry,
-  type PluginConfigFieldSchema,
-  type PluginConfigFieldSource,
+  type JsonSchema,
+  type PluginConfigSources,
   type PluginDefinition,
   type PluginDiagnosticError,
   type PluginManagementHost,
@@ -98,6 +102,8 @@ export interface PluginRegisterOptions {
   tsRoot?: string;
   onManifestProjected?: (manifest: PluginManifestProjection) => void;
 }
+
+const SCHEMA_WITHOUT_CONFIG = s.object({});
 
 export class PluginHost {
   protected plugins = new Map<string, PluginState>();
@@ -554,28 +560,37 @@ export class PluginHost {
 
   getConfig(pluginId: string): Record<string, unknown> {
     this.assertNotDisposed();
-    const state = this.plugins.get(pluginId);
-    const stored = this.configStore ? this.configStore.get(pluginId) : {};
-    return state ? resolveEffectiveConfig(state.configSchema, stored) : { ...stored };
+    const schema = this.plugins.get(pluginId)?.configSchema ?? null;
+    return resolveEffectiveConfig(schema, schema ? this.configStore?.get(pluginId, schema) ?? {} : {});
   }
 
-  getConfigSchema(pluginId: string): Record<string, PluginConfigFieldSchema> {
+  getConfigSchema(pluginId: string): JsonSchema {
     this.assertNotDisposed();
-    const state = requirePlugin(this.plugins, pluginId);
-    return state.configSchema ? { ...state.configSchema } : {};
+    return structuredClone(requirePlugin(this.plugins, pluginId).configSchema ?? SCHEMA_WITHOUT_CONFIG);
   }
 
-  getConfigSources(pluginId: string): Record<string, PluginConfigFieldSource> {
+  getConfigSources(pluginId: string): PluginConfigSources {
     this.assertNotDisposed();
-    const schema = requirePlugin(this.plugins, pluginId).configSchema ?? {};
-    const stored = this.configStore ? this.configStore.get(pluginId) : {};
-    const sources: Record<string, PluginConfigFieldSource> = {};
-    for (const [key, field] of Object.entries(schema)) {
-      const has = Object.hasOwn(stored, key) && stored[key] !== undefined;
-      const configured = field.secret === true ? has && typeof stored[key] === 'string' && (stored[key] as string).length > 0 : has;
-      sources[key] = configured ? 'configured' : field.default !== undefined ? 'default' : 'unset';
+    const schema = requirePlugin(this.plugins, pluginId).configSchema;
+    if (!schema) return {};
+    const stored = this.configStore?.get(pluginId, schema) ?? {};
+    const effective = resolveEffectiveConfig(schema, stored);
+    function sourceTree(group: JsonSchema, raw: unknown, resolved: unknown): PluginConfigSources {
+      const sources: PluginConfigSources = {};
+      for (const [key, field] of Object.entries(pluginConfigProperties(group) ?? {})) {
+        const saved = ownValue(raw, key);
+        const value = ownValue(resolved, key);
+        if (pluginConfigProperties(field)) {
+          sources[key] = sourceTree(field, saved, value);
+        } else if (pluginConfigMetadata(field)?.secret === true) {
+          sources[key] = typeof saved === 'string' && saved.length > 0 ? 'configured' : 'unset';
+        } else {
+          sources[key] = saved !== undefined ? 'configured' : value !== undefined ? 'default' : 'unset';
+        }
+      }
+      return sources;
     }
-    return sources;
+    return sourceTree(schema, stored, effective);
   }
 
   async setConfig(pluginId: string, value: Record<string, unknown>): Promise<void> {
@@ -588,7 +603,7 @@ export class PluginHost {
     return this.configWriteMutex.run(pluginId, async () => {
       this.assertNotDisposed();
       const state = requirePlugin(this.plugins, pluginId);
-      await store.set(pluginId, value, state.configSchema ?? {});
+      await store.set(pluginId, value, state.configSchema ?? SCHEMA_WITHOUT_CONFIG);
       if (!this.disposed && this.plugins.get(pluginId) === state) this.emitPluginChanged(state);
     });
   }
@@ -693,7 +708,7 @@ export class PluginHost {
   }
 
   private summaryOf(state: PluginState): PluginSummary {
-    const stored = this.configStore ? this.configStore.get(state.definition.id) : {};
+    const stored = state.configSchema ? this.configStore?.get(state.definition.id, state.configSchema) ?? {} : {};
     const publicConfig = buildPublicConfig(state, resolveEffectiveConfig(state.configSchema, stored), (t) => this.redactProjectionText(t));
     return summaryWithManagedPackage(state, this.capabilityRegistry, this.uiRegistry, this.managedRecordOf, publicConfig);
   }

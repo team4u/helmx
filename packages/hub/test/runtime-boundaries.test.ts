@@ -89,7 +89,7 @@ test('真实组合：关闭时停止插件服务并结束 SSE；SecretStash 直�
   for (let i = 0; i < 2; i += 1) {
     const { app } = await createHubTestApp({ dataDir, cwd: dataDir })
     try {
-      await app.kernel.plugins.register({ id: pluginId, definePlugin(ctx) { ctx.configSchema({ apiKey: { type: 'string', secret: true }, retries: { type: 'number', default: 3 } }) } }, { enabled: false })
+      await app.kernel.plugins.register({ id: pluginId, definePlugin(ctx) { ctx.configSchema({ type: 'object', additionalProperties: false, properties: { apiKey: { type: 'string', 'x-helmx': { secret: true } }, retries: { type: 'number', default: 3 } } }) } }, { enabled: false })
       const cred = app.kernel.processTokens.createProcessToken()
       try {
         const res = await createHubHandler(app.kernel)(new Request(`http://localhost/api/plugins/${encodeURIComponent(pluginId)}/config`, { headers: { authorization: `Bearer ${cred.token}` } }))

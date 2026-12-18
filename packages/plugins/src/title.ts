@@ -1,5 +1,5 @@
 /** builtin:title: silent first-turn conversation titling + `/title` on-demand refresh command. */
-import { HelmxError, parseModelTierRef, type ModelCatalog, type PluginDefinition } from '@helmx/protocol'
+import { s, HelmxError, parseModelTierRef, type ModelCatalog, type PluginDefinition } from '@helmx/protocol'
 import {
   asDeletedConversationId, errorMessageOf, getConversationOrUndefined, resolveCatalogExecutionMode, resolveTargetConversationId,
 } from './shared-helpers.js'
@@ -77,24 +77,29 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
     icon: 'edit-3',
     version: '0.1.0',
     definePlugin(ctx) {
-      ctx.configSchema({
-        autoTitle: {
-          type: 'boolean', default: true,
-          label: { en: 'Auto-title first turn', 'zh-CN': '首轮静默自动命名' },
-          description: {
-            en: 'Silently summarize a concise title after the first completed human turn when no custom title was set.',
-            'zh-CN': '在人类顶层会话首轮完成后，若未自定义标题，则后台静默整理简洁标题。',
+      ctx.configSchema(s.object({
+        autoTitle: s.optional(s.boolean({
+          default: true,
+          'x-helmx': {
+            title: { en: 'Auto-title first turn', 'zh-CN': '首轮静默自动命名' },
+            description: {
+              en: 'Silently summarize a concise title after the first completed human turn when no custom title was set.',
+              'zh-CN': '在人类顶层会话首轮完成后，若未自定义标题，则后台静默整理简洁标题。',
+            },
           },
-        },
-        model: {
-          type: 'string', format: 'model', default: '',
-          label: { en: 'Title model', 'zh-CN': '标题整理模型' },
-          description: {
-            en: 'Optional model or tier (e.g. tier/fast) used for title generation; leave empty to follow the conversation model.',
-            'zh-CN': '标题整理使用的模型或档位（如 tier/fast）；留空则沿用会话当前生效模型。',
+        })),
+        model: s.optional(s.string({
+          format: 'model',
+          default: '',
+          'x-helmx': {
+            title: { en: 'Title model', 'zh-CN': '标题整理模型' },
+            description: {
+              en: 'Optional model or tier (e.g. tier/fast) used for title generation; leave empty to follow the conversation model.',
+              'zh-CN': '标题整理使用的模型或档位（如 tier/fast）；留空则沿用会话当前生效模型。',
+            },
           },
-        },
-      })
+        })),
+      }))
 
       let stopping = false
       const autoTasks = new Map<number, TrackedTask<void>>()

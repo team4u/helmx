@@ -15,7 +15,7 @@
  *   `refs` per plugin, then evaluates each plugin's build fingerprint:
  *   - Shared build inputs: dependency fields of `packages/plugins/package.json` (ignoring version/meta),
  *     `copy-plugin-clients.mjs`, `packages/plugin-build/dist/**.{js,mjs,cjs}`,
- *     `packages/protocol/dist/{plugin-build,ui}.js`, and `pnpm-lock.yaml`.
+ *     `packages/protocol/dist/{plugin-build,plugin-config-schema,ui}.js`, and `pnpm-lock.yaml`.
  *   - Per-plugin build inputs: `src/<name>/client/**`, live `refs`, and `dist/<name>.js` ONLY for
  *     plugins using source-mode `npmDependencies` (e.g. `builtin:mermaid`).
  *   - Unchanged plugins stay cached even if unrelated backend files or protocol DTOs changed; changed
@@ -42,6 +42,7 @@ import {
   assertPrebuiltClientManifest,
   clientNpmRootsOf,
   prebuiltChunkFileName,
+  resolvePluginConfig,
 } from '@helmx/protocol';
 import {
   IGNORED_FILE_NAMES,
@@ -170,15 +171,7 @@ function captureClientRefs(def, pkgRoot) {
     sessionDoc: () => docStub,
     kv: () => kvStub,
     configSchema: (schema) => {
-      const next = {};
-      if (schema && typeof schema === 'object') {
-        for (const [key, field] of Object.entries(schema)) {
-          if (field && typeof field === 'object' && 'default' in field) {
-            next[key] = field.default;
-          }
-        }
-      }
-      configState = next;
+      configState = resolvePluginConfig(schema, {});
     },
     getConfig: () => configState,
     onConfigChanged: () => () => {},
@@ -211,6 +204,7 @@ export function computeSharedInputsHash(options = {}) {
     extensions: ['.js', '.mjs', '.cjs'],
   });
   hashFileInto(hash, 'protocol/dist/plugin-build.js', join(repoRoot, 'packages/protocol/dist/plugin-build.js'));
+  hashFileInto(hash, 'protocol/dist/plugin-config-schema.js', join(repoRoot, 'packages/protocol/dist/plugin-config-schema.js'));
   hashFileInto(hash, 'protocol/dist/ui.js', join(repoRoot, 'packages/protocol/dist/ui.js'));
   hashFileInto(hash, 'pnpm-lock.yaml', join(repoRoot, 'pnpm-lock.yaml'));
   return hash.digest('hex');

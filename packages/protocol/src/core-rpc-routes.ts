@@ -62,7 +62,6 @@ import type {
   SkillSaveRequest,
 } from './http.js'
 import type { NodeForwardSession } from './node-forward.js'
-import type { PluginConfigFieldValue } from './plugin-contract-types.js'
 import type {
   PluginConfigResponse,
   PluginDoctorReport,
@@ -348,7 +347,7 @@ export interface CoreRpcContract {
   'plugins.doc': Rpc<{ pluginId: string; name: string; conversationId?: number }, PublicPluginDoc | PublicPluginSessionDoc>
   'plugins.config_get': Rpc<IdInput, PluginConfigResponse>
   'plugins.doctor': Rpc<{ path?: string; id?: string }, PluginDoctorReport>
-  'plugins.config_set': Rpc<{ id: string; values: Record<string, PluginConfigFieldValue | null> }, OkResponse>
+  'plugins.config_set': Rpc<{ id: string; values: Record<string, unknown> }, OkResponse>
   'plugins.enable': Rpc<IdInput, PluginSummary[]>
   'plugins.disable': Rpc<{ id: string; force?: boolean }, PluginSummary[]>
   'plugins.reload': Rpc<IdInput, PluginReloadResult>
