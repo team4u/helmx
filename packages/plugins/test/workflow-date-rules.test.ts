@@ -129,6 +129,21 @@ test('launch replaces a preset rule group or overrides both inherited endpoints 
   await assertRejectsCode(() => service.savePreset({ name: '冲突', workflowName, dateRules: [today], args: fixedArgs }), 'validation_error', 400, /Explicit args conflict/)
 })
 
+test('switching a preset branch discards inherited dates and rejects explicit incompatible rules', async (t) => {
+  const schema = { type: 'object', properties: { mode: { type: 'string', enum: ['auto', 'manual'] }, start: dateField, end: dateField },
+    // eslint-disable-next-line unicorn/no-thenable -- JSON Schema keyword with an object value.
+    if: { properties: { mode: { const: 'manual' } }, required: ['mode'] }, then: { required: ['start', 'end'] },
+    else: { properties: { start: false, end: false } } }
+  const service = new WorkflowService({ dataDir: createTempDir(t, 'helmx-wf-date-condition-'), host: makeWorkflowServiceHost() })
+  t.onTestFinished(() => service.close())
+  await service.save({ script: workflowScript(schema) })
+  const dateRules: WorkflowDateRule[] = [{ ...today, end: '/end' }]
+  await service.savePreset({ id: 'calendar', name: 'Calendar', workflowName, dateRules, args: { mode: 'manual' } })
+  const run = await service.run({ preset: 'calendar', args: { mode: 'auto' } })
+  assert.deepEqual(await service.wait(run.id), { mode: 'auto' })
+  await assertRejectsCode(() => service.run({ preset: 'calendar', dateRules, args: { mode: 'auto' } }), 'validation_error', 400, /unavailable for the selected option/)
+})
+
 test('all date rules use the same timestamp recorded for the launch', async (t) => {
   let tick = 0
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => Date.UTC(2025, 0, ++tick, 1))

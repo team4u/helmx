@@ -4,7 +4,7 @@ import { FORBIDDEN_JSON_KEY_SET } from './json-safe.js'
 import { parseNonEmptyLocalizedText } from './locale.js'
 import type { JsonSchema, PluginConfigMetadata } from './plugin-contract-types.js'
 import { compileValidator } from './schema.js'
-import { readSchemaFieldCondition, schemaFormMetadataIssue } from './schema-form-contract.js'
+import { readSchemaFieldCondition, schemaFormInputIssues, schemaFormMetadataIssue } from './schema-form-contract.js'
 import { isPlainObject } from './utils.js'
 
 const MAX_SCHEMA_DEPTH = 8
@@ -207,6 +207,8 @@ export function normalizePluginConfigSchema(pluginId: string, input: unknown): J
         assertDefaultProperties(out, node['default'], invalid)
         const effective = resolvePluginConfig(out, node['default'])
         if (!validator.check(effective)) return invalid('has an invalid default')
+        const formIssue = schemaFormInputIssues(out, effective)[0]
+        if (formIssue) return invalid(`default${formIssue.instancePath} ${formIssue.message}`)
       }
     } catch (error) {
       if (error instanceof HelmxError && error.code === 'invalid_config_schema') throw error

@@ -121,6 +121,8 @@ function validateSchemaPropertyDefaults(
       try { candidate = assertJsonSafe(rawProp['default'], { path: `${propPath}.default` }) }
       catch (error) { return `${propPath}.default is not JSON-safe: ${errorMessageOf(error)}` }
       candidate = completeNestedDefaults(rawProp, candidate, new Set())
+      const formIssue = schemaFormInputIssues(rawProp, candidate)[0]
+      if (formIssue) return `${propPath}.default${formIssue.instancePath} ${formIssue.message}`
       const subSchema: Record<string, unknown> = { ...rawProp }
       if (rootDefs !== undefined && !Object.hasOwn(subSchema, '$defs')) subSchema['$defs'] = rootDefs
       if (rootDefinitions !== undefined && !Object.hasOwn(subSchema, 'definitions')) subSchema['definitions'] = rootDefinitions
