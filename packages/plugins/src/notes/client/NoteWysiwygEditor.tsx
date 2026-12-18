@@ -52,6 +52,7 @@ export interface NoteWysiwygEditorProps {
   onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
   onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   loader?: MarkdownEditorLoader
+  loadingContent?: ReactNode
 }
 
 const DOUBLE_BRACKET_TRIGGER_RE = /\[\[([^\[\]\n]*)$/
@@ -497,6 +498,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
             ref={assignEditorRef} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
             value={draftContent} placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)} onChange={handleEditorChange}
             headerSlot={headerSlot}
+            loadingContent={props.loadingContent}
             belowEditorSlot={editableAttachmentsSection ?? undefined}
             footerSlot={
               uploading ? (

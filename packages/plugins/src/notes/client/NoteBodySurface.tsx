@@ -7,7 +7,7 @@ import {
   Button, Callout, LoadingState, SelectionAskBar, Stack, useSelectionAsk,
   type MarkdownEditorHandle, type MarkdownEditorLoader,
 } from '@helmx/ui'
-import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { NOTES_DEFAULT_VAULT_ID, type NoteLinkTarget, type NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
@@ -134,6 +134,11 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   if (note === undefined) return null
 
   if (editing) {
+    const loadingContent = isActiveTab && draftContent.trim() !== '' && initialFocus !== 'title' ? (
+      <div className="notes-hydrating-preview" inert aria-hidden="true">
+        <MarkdownView text={draftContent} className="notes-markdown-body" resolveImage={resolveImage} />
+      </div>
+    ) : undefined
     return (
       <div className="notes-editor-wrap flex-col w-full min-w-0">
         {saveConflict ? (
@@ -171,6 +176,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           onSearchNotes={onSearchNotes}
           onBodyEditorReady={onBodyEditorReady} onEditorHandleChange={onEditorHandleChange}
           loader={editorLoader}
+          loadingContent={loadingContent}
         />
       </div>
     )

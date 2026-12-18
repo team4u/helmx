@@ -217,6 +217,7 @@
 .notes-reader-wrap { gap: 18px; }
 .notes-reader-paper:has(.notes-reader-wrap) { gap: 12px; }
 .notes-editor-wrap { gap: 10px; min-height: 100%; }
+.notes-editor-wrap .helmx-md-loading:has(.notes-hydrating-preview) { padding: 0; }
 
 .notes-markdown-body { font-size: var(--reading-font-size); line-height: var(--reading-line-height); text-wrap: wrap; }
 .notes-markdown-body a.attachment-chip.helmx-target-link {

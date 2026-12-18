@@ -110,6 +110,7 @@ export interface MarkdownEditorProps {
   belowEditorSlot?: ReactNode
   footerSlot?: ReactNode
   warningSlot?: ReactNode
+  loadingContent?: ReactNode
   onSave?: () => void
   onLinkClick?: (href: string, event: MouseEvent) => void
   resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
@@ -242,7 +243,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       className, minRows, maxHeight, promptSafe = false, hardBreakStyle, highlightTemplateSlots = false,
       enableTemplateSlotInserter = false, enableSlashCommands, enableFindReplace, templateSlotFormats,
       toolbarVisible, allowSourceMode = true, forceSourceFallback = false,
-      headerSlot, belowEditorSlot, footerSlot, warningSlot,
+      headerSlot, belowEditorSlot, footerSlot, warningSlot, loadingContent,
       onSave, onLinkClick, resolveImageSrc, onUploadFiles, uploading: externalUploading = false,
       onEditorKeyDown, onCursorContextChange, onReady, loader,
     } = props
@@ -1239,7 +1240,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                   />
                 </div>
               ) : null}
-              {editorLoading ? <div className="helmx-md-loading"><LoadingState label={t('loadingEditor')} /></div> : null}
+              {editorLoading ? <div className="helmx-md-loading">{loadingContent ?? <LoadingState label={t('loadingEditor')} />}</div> : null}
               <div ref={hostRef} className={editorLoading ? 'helmx-md-host helmx-md-host--hidden' : 'helmx-md-host'} />
             </div>
           ) : (
