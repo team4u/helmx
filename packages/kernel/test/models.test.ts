@@ -298,6 +298,58 @@ describe('official provider auth, catalog errors, model references, and compacti
       assert.deepEqual(captured.at(-1), expected)
     }
   })
+
+  test('context compaction tries the current model once after quota or upstream failure', async () => {
+    const models = createModels()
+    const provider = fauxProvider({ provider: 'fx', models: [{ id: 'summary' }, { id: 'current' }] })
+    const other = fauxProvider({ provider: 'other', models: [{ id: 'current' }] })
+    models.setProvider(provider.provider); models.setProvider(other.provider)
+    const context = { messages: [
+      { role: 'system' as const, content: 'You are a context summarization assistant.', timestamp: 0 },
+      { role: 'user' as const, content: 'summarize', timestamp: 0 },
+    ] }
+    const options = { cacheRetention: 'none' as const, maxTokens: 128 }
+    const calls: string[] = [], diagnostics: string[] = []
+    let primaryError = '429: {"code":null,"message":"Zhipu GLM: 已达到 5 小时的使用上限。"}'
+    let fallbackError: string | undefined
+    const fail = (errorMessage: string) => fauxAssistantMessage('', { stopReason: 'error', errorMessage })
+    const responses: FauxResponseFactory = (_ctx, _opts, _stream, model) => {
+      calls.push(`${model.provider}/${model.id}`)
+      return model.id === 'summary' ? fail(primaryError) : fallbackError ? fail(fallbackError) : fauxAssistantMessage('summary from current')
+    }
+    const reset = (): void => { calls.length = 0; provider.setResponses([responses, responses, responses]); other.setResponses([responses]) }
+    const wrapped = wrapModelsForCompaction(models, () => ({
+      model: 'fx/summary', isDisabled: () => false,
+      emitDiagnostic: (event) => { diagnostics.push(event.message) },
+    }))
+    const current = models.getModel('fx', 'current')!
+    reset()
+    assert.equal((await wrapped.completeSimple(current, context, options)).stopReason, 'stop')
+    assert.deepEqual(calls, ['fx/summary', 'fx/current'])
+    assert.ok(diagnostics.some((message) => message.includes('fx/current succeeded')))
+
+    reset(); primaryError = '502 upstream temporarily unavailable'; fallbackError = '502 gateway unavailable'
+    const failed = await wrapped.completeSimple(current, context, options)
+    assert.deepEqual(calls, ['fx/summary', 'fx/current'])
+    assert.equal(failed.stopReason, 'error')
+    assert.match(failed.errorMessage ?? '', /both models/)
+
+    reset(); primaryError = '429 rate limit exceeded'
+    await wrapped.completeSimple(current, context, options)
+    assert.deepEqual(calls, ['fx/summary'])
+
+    reset(); primaryError = '429 insufficient_quota'
+    await wrapped.completeSimple(models.getModel('other', 'current')!, context, options)
+    assert.deepEqual(calls, ['fx/summary'])
+
+    reset()
+    await wrapped.completeSimple({ ...current, contextWindow: 16 }, context, options)
+    assert.deepEqual(calls, ['fx/summary'])
+
+    reset()
+    await wrapped.completeSimple(models.getModel('fx', 'summary')!, context, options)
+    assert.deepEqual(calls, ['fx/summary'])
+  })
 })
 
 describe('read-only provider connection probing (probeProviderConnection)', () => {

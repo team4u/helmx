@@ -480,12 +480,17 @@ export function createWorkerHandlers(
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
     assertCoordinatorAuthority(conversationId, group, callerPrincipal)
     const idFields = { workerConversationId, name: member.name }
-    if (member.lifecycle === 'archived') { await ensureArchivedTag(workerConversationId); return { archived: true, ...idFields, ...capacityOf(group.id) } }
+    const finishArchived = async () => {
+      await ensureArchivedTag(workerConversationId)
+      if (groups.getGroup(group.id)?.pendingWorkerErrorAcks !== undefined) await groups.acknowledgeArchivedWorkerErrors(group.id)
+      return { archived: true as const, ...idFields, ...capacityOf(group.id) }
+    }
+    if (member.lifecycle === 'archived') return finishArchived()
     assertNotBusy(group.id, member, readMemberRuntime(member), `成员 @${member.name} (${memberDisplayRef(member)}) 当前正在运行或结算，拒绝归档（请先 abort_worker 或等待结束）`)
 
     return enqueueDispatch(`group:${group.id}`, async () => {
       const freshMember = groups.getGroup(group.id)?.members.find((m) => m.name === member.name)
-      if (!freshMember || freshMember.lifecycle === 'archived') { await ensureArchivedTag(workerConversationId); return { archived: true, ...idFields, ...capacityOf(group.id) } }
+      if (!freshMember || freshMember.lifecycle === 'archived') return finishArchived()
       assertNotBusy(group.id, freshMember, readMemberRuntime(freshMember), `成员 @${freshMember.name} (${memberDisplayRef(freshMember)}) 已进入运行，拒绝归档`)
 
       let retainedEntry: RetainedWorktreeInfo | undefined, uncleanedWorktree: UncleanedWorktreeInfo | undefined
@@ -510,7 +515,12 @@ export function createWorkerHandlers(
         const matchedWatermark = draft.lastStallWatermark !== undefined && draft.lastStallWatermark === computeActiveStallWatermark(draft.headSeq, preActive, readMemberRuntime)
         const target = draft.members.find((m) => m.name === freshMember.name)
         const now = Date.now()
-        if (target) archiveMemberDraft(target, now, readMemberRuntime, { clearTaskState: true })
+        if (target) {
+          archiveMemberDraft(target, now, readMemberRuntime, { clearTaskState: true })
+          if (input.acknowledgeError === true && target.archivedFailureTaskId !== undefined && draft.pendingWorkerErrorAcks !== 'all') {
+            draft.pendingWorkerErrorAcks = [...(draft.pendingWorkerErrorAcks ?? []), target.conversationId]
+          }
+        }
         if (matchedWatermark) {
           const remainingActive = draft.members.filter((m) => m.lifecycle === 'active')
           if (remainingActive.length > 0) draft.lastStallWatermark = computeActiveStallWatermark(draft.headSeq, remainingActive, readMemberRuntime)
@@ -523,6 +533,9 @@ export function createWorkerHandlers(
 
       const freshSummary = readConversationOrUndefined(workerConversationId)
       if (freshSummary) await setConversationTags(ctx, freshSummary, ARCHIVED_WORKER_TAG, [WORKER_TAG])
+      if (input.acknowledgeError === true && groups.getGroup(group.id)?.pendingWorkerErrorAcks !== undefined) {
+        await groups.acknowledgeArchivedWorkerErrors(group.id)
+      }
       await groups.afterMemberArchived(group.id)
       return { archived: true, ...idFields, ...capacityOf(group.id), ...(uncleanedWorktree !== undefined ? { uncleanedWorktree } : {}) }
     })

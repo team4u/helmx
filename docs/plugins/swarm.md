@@ -123,6 +123,7 @@ flowchart LR
 
 - **磁盘提交**。`<dataDir>/groups/<groupId>/board.jsonl` 先同步追加，再由 `meta.json` 的 `headSeq` 提交。SQLite 黑板索引保存投递键和序号，可按文件检查点复用，也可从 WAL 重建。启动逐组恢复活跃黑板，已结单黑板在首次读取时按需检查。重建逐行验证已提交区间，截掉单条未提交尾行，遇到多条尾行或已提交行损坏时返回 `500 swarm_doc_corrupt`。黑板总历史长度没有读取上限，单条 WAL 记录的恢复上限是 `2 MiB`。
 - **归档与目录**。`meta.json` 持有活跃名册及归档提交水位。`group-catalog.sqlite` 持久保存归档成员，可按成员名、会话号或页游标读取。归档记录先写入 SQLite，再由 `meta.json` 提交水位。较大的内联归档名册逐成员入库。活跃元数据单组最多 `512 KiB`，历史编组的元数据按需读取。备份 Swarm 数据时需同时保留编组目录和 `group-catalog.sqlite`。
+- **确认已处理的失败**。确认任务已验收、由接手者交付或已明确撤销后，单独归档时可传 `acknowledgeError: true`。关闭协作组时可传 `acknowledgeWorkerErrors: true` 确认本组所有成员在归档时的失败，包括提前归档的成员。确认只取消待处理提示，协作板和会话仍保留失败记录。关组与归档默认保留告警。Hub 重启时会补做已记录的确认，成员后来发生的新失败仍会报告。
 - **唤醒与汇报**。每次投递仍覆盖记录的 `fromSeq..toSeq`。信封最多展示 16 个帖子，正文和 XML 转义计入 `48 KiB` UTF-8 预算，回执中的帖子快照总计至多 `24 KiB`。休眠成员的初始 brief 优先保留，汇报优先保留最近的阻断或停滞信息。超出预算时，信封给出原序号、摘录或省略条数，全文可通过 `board_read` 获取。请求 ID 仍按原区间生成，只有提交成功或恢复确认提交后才推进相应水位。原有 `wake`、失败重试及主控汇报条件继续生效。
 - **写入接纳**。派工、切模和发帖在异步采样前预留容量，带工作树快照的发帖计入采样预算。该入口单组最多 24 项和 `1 MiB`，全局最多 128 项和 `8 MiB`。载荷写队列单组最多 48 项和 `1 MiB`，全局最多 256 项和 `8 MiB`。水位与生命周期写入使用独立预留容量，在同一组内保持串行。容量耗尽返回 `429 swarm_overloaded`，可用原幂等键重试。
 - **公共文档投影**：`index`（`ctx.doc`，保留全部活跃组与最多 `MAX_INDEX_CLOSED_GROUPS = 50` 个最近已结单组）与 `board-badges`（`ctx.doc`）提供全局索引与计数；`board-state`（`ctx.sessionDoc`）按主控会话分片推送轻量编排态势与成员摘要（不含完整帖子正文列表，避免高频工具调用触发大包重传；右侧工作台打开后按 `headSeq` 经 `board_read` 增量拉取帖子）。主控与成员通过会话标签 `swarm-coordinator`、`swarm-worker`、`swarm-coordinator-archived`、`swarm-worker-archived` 标识。

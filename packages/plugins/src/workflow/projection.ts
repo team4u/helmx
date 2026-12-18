@@ -146,7 +146,7 @@ function computeBadge(directRuns: WorkflowRunSummary[]): WorkflowLocalizedBadgeE
   let failed = 0
   for (const r of directRuns) {
     if (r.status === 'running') running++
-    else if (r.status === 'failed') failed++
+    else if (r.status === 'failed' && r.resumedByRunId === undefined) failed++
   }
   const tone: WorkflowLocalizedBadgeEntry['tone'] = running > 0 ? 'accent' : failed > 0 ? 'warn' : 'neutral'
   if (running === 0 && failed === 0) return { count: directRuns.length, tone }

@@ -106,6 +106,7 @@ export function archiveMemberDraft(
   const archivedThinkingLevel = normalizeThinkingLevel(summary?.thinkingLevel)
   m.lifecycle = 'archived'
   m.archivedAt = now
+  if (summary?.status === 'error' && summary.failureTaskId !== undefined) m.archivedFailureTaskId = summary.failureTaskId
   if (archivedModel) m.model = archivedModel
   if (archivedThinkingLevel !== undefined) m.thinkingLevel = archivedThinkingLevel
   else delete m.thinkingLevel
@@ -450,7 +451,10 @@ export function createGroupHandlers(
     input: CloseGroupInput, conversationId: number | undefined, signal?: AbortSignal, callerPrincipal?: string,
   ): Promise<{ closed: true; groupId: string; retainedWorktrees: RetainedWorktreeInfo[]; uncleanedWorktrees?: UncleanedWorktreeInfo[] }> => {
     const group = resolveCoordinatorGroup(groups, input.groupId, conversationId, false, callerPrincipal)
-    if (group.status === 'closed') return { closed: true, groupId: group.id, retainedWorktrees: group.retainedWorktrees ?? [] }
+    if (group.status === 'closed') {
+      if (group.pendingWorkerErrorAcks !== undefined) await groups.acknowledgeArchivedWorkerErrors(group.id)
+      return { closed: true, groupId: group.id, retainedWorktrees: group.retainedWorktrees ?? [] }
+    }
 
     return enqueueDispatch(`group:${group.id}`, async () => {
       dispatchGuard.beginClosing(group.id)
@@ -458,7 +462,10 @@ export function createGroupHandlers(
         await dispatchGuard.awaitInflight(group.id)
         const freshGroup = groups.getGroup(group.id)
         if (!freshGroup) throw groupNotFoundError(group.id)
-        if (freshGroup.status === 'closed') return { closed: true, groupId: freshGroup.id, retainedWorktrees: freshGroup.retainedWorktrees ?? [] }
+        if (freshGroup.status === 'closed') {
+          if (freshGroup.pendingWorkerErrorAcks !== undefined) await groups.acknowledgeArchivedWorkerErrors(freshGroup.id)
+          return { closed: true, groupId: freshGroup.id, retainedWorktrees: freshGroup.retainedWorktrees ?? [] }
+        }
 
         const closing: GroupClosing = {
           ctx, coordinator, signal, abortRunning: input.abortRunning === true,
@@ -495,6 +502,7 @@ export function createGroupHandlers(
           draft.status = 'closed'; draft.closedAt = now; draft.updatedAt = now; draft.retainedWorktrees = retainedWorktrees
           delete draft.lastReportHadActiveWorkers; delete draft.inflightReport; delete draft.reportRecovery; delete draft.peerHopsSinceCoordinator
           if (closing.summary?.trim()) draft.closeSummary = closing.summary.trim()
+          if (input.acknowledgeWorkerErrors === true) draft.pendingWorkerErrorAcks = 'all'
           for (const m of draft.members) archiveMemberDraft(m, now, readMemberRuntime)
           return { group: draft, result: undefined }
         })
@@ -504,6 +512,9 @@ export function createGroupHandlers(
         }
         const coordConv = readConversationOrUndefined(freshGroup.coordinatorConversationId)
         if (coordConv?.tags.includes(COORDINATOR_TAG)) await setConversationTags(ctx, coordConv, ARCHIVED_COORDINATOR_TAG, [COORDINATOR_TAG])
+        if (input.acknowledgeWorkerErrors === true || freshGroup.pendingWorkerErrorAcks !== undefined) {
+          await groups.acknowledgeArchivedWorkerErrors(freshGroup.id)
+        }
         groups.syncCoordinatorProjection(freshGroup.coordinatorConversationId)
 
         return { closed: true, groupId: freshGroup.id, retainedWorktrees, ...(uncleanedWorktrees.length > 0 ? { uncleanedWorktrees } : {}) }

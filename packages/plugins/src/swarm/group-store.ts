@@ -8,11 +8,11 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, opendir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { redactJsonValue, type HelmxPluginContext, type MaybePromise } from '@helmx/protocol'
-import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
+import { createKeyedQueue, errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   ACTIONABLE_WAKE_KINDS, COORDINATOR_BATCH_WINDOW_MS, COORDINATOR_ESCALATION_KINDS, MAX_INDEX_CLOSED_GROUPS,
   assertBoardPost, assertCollabGroupRecord, assertGroupId, groupClosedError, groupNotFoundError,
-  hasPendingDeliverableWakeup, isLifecycleTeardownError, isPendingReportExhausted,
+  hasPendingDeliverableWakeup, isLifecycleTeardownError, isPendingReportExhausted, isStateSeqConflictError,
   memberRuntimeKeyOf, normalizeThinkingLevel, swarmError,
   type AppendPostDraft, type BoardPost, type BoardViewDoc, type CollabGroupRecord,
   type CollabGroupRuntime, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
@@ -308,6 +308,33 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   const updateMember = (groupId: string, memberName: string, fn: (member: GroupMemberState) => void): Promise<void> =>
     updateGroupMeta(groupId, (draft) => { const t = draft.members.find((m) => m.name === memberName); if (t) fn(t) })
 
+  const acknowledgeArchivedWorkerErrors = async (groupId: string): Promise<void> => {
+    if (getGroup(groupId)?.pendingWorkerErrorAcks === undefined) return
+    await runGroupLocked(groupId, async () => {
+      const current = getGroup(groupId)
+      const pending = current?.pendingWorkerErrorAcks
+      if (!current || pending === undefined) return
+      const coord = getCoordinator()
+      const ids = pending === 'all' ? groupCatalog().archivedConversationIds(current) : pending
+      for (const id of ids) {
+        const archived = groupCatalog().findMember(current, id)
+        if (archived?.archivedFailureTaskId === undefined) continue
+        const summary = coord.readConversationOrUndefined(id)
+        if (summary?.status !== 'error' || summary.failureTaskId !== archived.archivedFailureTaskId ||
+          summary.parentConversationId !== current.coordinatorConversationId || summary.ownedBy !== 'helmx') continue
+        try {
+          await ctx.host.updateConversationGuarded(id, { clearError: true }, { expectedOwnership: 'helmx', expectedStateSeq: summary.stateChangeSeq })
+        } catch (err) {
+          // A concurrent mutation may have introduced a different failure or handed the session to a human.
+          if (!isConversationNotFoundError(err) && !isStateSeqConflictError(err)) throw err
+        }
+      }
+      const next = { ...current }
+      delete next.pendingWorkerErrorAcks
+      await persistMetaLocked(next)
+    })
+  }
+
   const appendPost = async (groupId: string, draft: AppendPostDraft): Promise<BoardPost> => {
     const validId = assertGroupId(groupId)
     const bytes = postAdmissionBytes(draft) + (draft.worktreeSnapshot ? Buffer.byteLength(JSON.stringify(draft.worktreeSnapshot)) : 0)
@@ -553,10 +580,19 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       if (!isAlive()) return
       await reconcileOrphanWorktreeHolds(ctx, groupsById.values(), logDiagnostic)
       for (const g of [...groupsById.values()]) { if (!isAlive()) return; if (g.status === 'active') await healing.reconcileSingleRecoveredGroup(g.id) }
-      for (const g of [...groupsById.values()]) { if (!isAlive()) return; if (isGroupOrphaned(g)) await purgeOrphanGroupIfEligible(g.id) }
+      const reconcileWorkerErrorAcks = async (id: string): Promise<void> => {
+        try { await acknowledgeArchivedWorkerErrors(id) }
+        catch (err) { if (!isLifecycleTeardownError(err)) getCoordinator().reportError(`协作组 '${id}' 确认归档成员错误失败`, err) }
+      }
+      for (const g of [...groupsById.values()]) {
+        if (!isAlive()) return
+        await reconcileWorkerErrorAcks(g.id)
+        if (isGroupOrphaned(g)) await purgeOrphanGroupIfEligible(g.id)
+      }
       for (let id = groupCatalog().nextClosedId(''); id !== undefined && isAlive(); id = groupCatalog().nextClosedId(id)) {
         const group = getGroup(id)
         if (group && isGroupOrphaned(group)) await purgeOrphanGroupIfEligible(id)
+        else if (group?.pendingWorkerErrorAcks !== undefined) await reconcileWorkerErrorAcks(id)
       }
       projections.syncProjections()
     },
@@ -572,7 +608,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       if (afterId !== undefined && !after) throw groupNotFoundError(afterId)
       for (const id of groupCatalog().ids(after)) { const group = getGroup(id); if (group) yield group }
     },
-    getGroup, findMember, admitPost,
+    getGroup, findMember, admitPost, acknowledgeArchivedWorkerErrors,
     findActiveGroupByCoordinator, findGroupByParticipant, findWorkerMember, findLatestGroupForConversation,
     scanPosts, findPostByKey, prepareBoardRead,
 

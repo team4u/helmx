@@ -8,6 +8,7 @@ import type { AgentChange, Conversation, Extension, Harness, Submission } from '
 import {
   HelmxError,
   assertDirectoryOnEnv,
+  isModelQuotaExhausted,
   parseModelTierRef,
   sanitizeAgentNamespacedMeta,
   type AgentSpawnRequest,
@@ -534,7 +535,7 @@ async function driveTurn(
     ...(attachments !== undefined ? { attachments } : {}),
   })
   const settled = await submission.wait(bg)
-  assertNotUnanswered(settled, childId)
+  assertNotUnanswered(settled, childId, deps.redact)
 
   const resolveTurnText = async (s: typeof settled): Promise<string | undefined> => {
     if (typeof conversation.entries === 'function' && s.type === 'input' && s.status === 'done' && s.answer !== undefined) {
@@ -569,7 +570,7 @@ async function driveTurn(
       ...(request.requestId !== undefined ? { requestId: `${request.requestId}:schema-heal` } : {}),
     })
     const healSettled = await heal.wait(bg)
-    assertNotUnanswered(healSettled, childId)
+    assertNotUnanswered(healSettled, childId, deps.redact)
     const secondTry = await tryAccept(healSettled)
     if (secondTry.ok) { await settleGate(deps, request, gateCwd, childId); return secondTry.value }
     throw new HelmxError(
@@ -586,12 +587,15 @@ async function driveTurn(
   return text
 }
 
-function assertNotUnanswered(settled: { status: string; reason?: string }, childId: number): void {
+function assertNotUnanswered(settled: { status: string; reason?: string; detail?: unknown }, childId: number, redact?: (text: string) => string): void {
   if (settled.status !== 'unanswered') return
   if (settled.reason === 'aborted') {
     throw new HelmxError('aborted', `Subagent (conversation ${childId}) turn was aborted`, 499, { conversationId: childId, reason: settled.reason })
   }
-  throw new HelmxError('subagent_failed', `Subagent (conversation ${childId}) turn did not complete: ${settled.reason}`, 502, { conversationId: childId, reason: settled.reason })
+  const detail = typeof settled.detail === 'string' ? settled.detail : undefined
+  const quota = settled.reason === 'model_error' && isModelQuotaExhausted(detail)
+  const message = detail !== undefined ? `: ${(redact?.(detail) ?? detail).slice(0, 2000)}` : ''
+  throw new HelmxError(quota ? 'model_quota_exhausted' : 'subagent_failed', `Subagent (conversation ${childId}) turn did not complete: ${settled.reason}${message}`, quota ? 429 : 502, { conversationId: childId, reason: settled.reason })
 }
 
 async function settleGate(deps: NativeSpawnDeps, request: AgentSpawnRequest, cwd: string, childId: number): Promise<void> {

@@ -2,6 +2,7 @@ import type { AssistantMessageEvent, Models } from '@earendil-works/pi-ai'
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import type { ConversationLiveModelIdentity, ConversationStreamBlockType, ConversationStreamEvent } from '@helmx/protocol'
 import type { ObservedLiveGeneration } from './entries.js'
+import { normalizeModelQuotaError } from './models.js'
 
 export interface ModelStreamRequestMeta { readonly conversationId: number; readonly taskId: number; readonly attempt: number }
 export interface ModelStreamObserverOptions {
@@ -187,8 +188,17 @@ export function wrapModelsForStreamObservation(
       if (prop === 'streamSimple') {
         return (model: Parameters<Models['streamSimple']>[0], context: Parameters<Models['streamSimple']>[1], options?: Parameters<Models['streamSimple']>[2]) => {
           const observer = getObserver(), meta = observer?.consumeRequest(options?.signal)
-          if (!observer || !meta) return target.streamSimple(model, context, options)
-          return observer.observeStream(meta, options?.signal, () => target.streamSimple(model, context, options), normalizeModelIdentity(model?.provider, model?.id, options?.reasoning))
+          const open = () => target.streamSimple(model, context, options)
+          const stream = observer && meta
+            ? observer.observeStream(meta, options?.signal, open, normalizeModelIdentity(model.provider, model.id, options?.reasoning))
+            : open()
+          return new Proxy(stream, {
+            get(events, key) {
+              if (key === 'result') return async () => normalizeModelQuotaError(await events.result())
+              const value = Reflect.get(events, key, events)
+              return typeof value === 'function' ? value.bind(events) : value
+            },
+          })
         }
       }
       const v = Reflect.get(target, prop, target)

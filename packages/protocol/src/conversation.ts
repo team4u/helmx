@@ -57,6 +57,8 @@ export interface ConversationSummary {
   status: ConversationStatus
   doing?: string
   lastError?: string
+  /** Identity of the currently reported turn failure. */
+  failureTaskId?: number
   stateChangeSeq: number
   completionSeq: number
   lastEntryId?: number

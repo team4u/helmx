@@ -250,6 +250,24 @@ test('祖先聚合：后代 run 进祖先分片保留原始归属、角标一级
   })
 })
 
+test('a checkpoint successor ends the old run badge warning and keeps both run records', async () => {
+  await withHost(async (host) => {
+    const script = `${META('checkpoint-badge')}if (args.fail) throw new Error('summary failed'); return 1`
+    await assert.rejects(() => host.invokeAction('builtin:workflow', 'run', { conversationId: 1, script, args: { fail: true }, wait: true }), /summary failed/)
+    const original = readShard(host, 1).runs.find((run) => run.name === 'checkpoint-badge')
+    assert.equal(original?.status, 'failed')
+    assert.ok(original)
+    assert.equal(readBadges(host).byConversation['1']?.['tone'], 'warn')
+    const resumed = await host.invokeAction('builtin:workflow', 'run', {
+      conversationId: 1, resumeFromRunId: original.id, args: { fail: false }, wait: true,
+    }) as { run: WorkflowRunSummary }
+    assert.equal(resumed.run.status, 'completed')
+    assert.equal(readBadges(host).byConversation['1']?.['tone'], 'neutral')
+    const prior = readShard(host, 1).runs.find((run) => run.id === original.id)
+    assert.deepEqual([prior?.status, prior?.resumedByRunId], ['failed', resumed.run.id])
+  })
+})
+
 test('分片瘦身与预览脱敏：剥离大 result、保留 preview，inspect 懒加载原文，跨边界 secret 先脱敏后截断', async () => {
   const bigLine = `first-line-${'x'.repeat(260)}\nsecond-line-hidden`
   await withHost(async (host) => {

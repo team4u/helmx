@@ -284,7 +284,8 @@ class AgentCallRunner {
       const persistedHandle =
         failed.execution?.executionId ??
         (failed.execution?.conversationId !== undefined ? String(failed.execution.conversationId) : undefined)
-      if (!(this.attempt < attemptLimit && persistedHandle !== undefined && run.host.resumeAgent !== undefined)) {
+      if (!(this.attempt < attemptLimit && persistedHandle !== undefined && run.host.resumeAgent !== undefined &&
+        (run.retryFailedCalls || !redactedError.startsWith('[model_quota_exhausted]')))) {
         if (run.replay.history(scope, this.attempt + 1) !== undefined) {
           const conflict = run.replay.miss(scope)
           if (conflict.conflictError !== undefined) { run.respondError(this.callId, conflict.conflictError, true); return true }
@@ -528,7 +529,8 @@ class AgentCallRunner {
         return
       }
 
-      if (failureHandle !== undefined && this.attempt < attemptLimit && run.host.resumeAgent !== undefined) {
+      if (failureHandle !== undefined && this.attempt < attemptLimit && run.host.resumeAgent !== undefined &&
+        !redactedErr.startsWith('[model_quota_exhausted]')) {
         await this.recordAttempt(failedAttempt)
         this.attemptPrompt = agentRetryPrompt(opts.prompt, this.attempt, redactedErr)
         this.attempt++

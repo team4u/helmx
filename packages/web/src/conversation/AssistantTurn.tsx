@@ -274,6 +274,7 @@ function AssistantTurnContent({
   const hasEffToolMs = Boolean(effToolMs && effToolMs > 0)
   const hasOverlap = turn.toolWallDurationMs !== undefined && turn.toolDurationMs !== undefined && turn.toolDurationMs > turn.toolWallDurationMs
   const showRetryFooter = !isGenerating && hasRetry
+  const failureReason = isLatestTurn && conversation.status === 'error' ? undefined : turn.failureReason
   const showBreakdown = hasEffToolMs || hasRetry || (hasModelMs && turn.durationMs !== undefined && turn.durationMs !== turn.modelDurationMs)
 
   const breakdownParts: string[] = []
@@ -306,6 +307,7 @@ function AssistantTurnContent({
   if (modelShort !== '') metaPopoverItems.push({ key: t('common.model'), value: modelFull })
   if (fullTimestamp) metaPopoverItems.push({ key: t('conv.turn.metaCompletedAt'), value: fullTimestamp })
   if (durationText) metaPopoverItems.push({ key: t('conv.turn.metaDuration'), value: durationText })
+  if (failureReason) metaPopoverItems.push({ key: t('conv.turnFailed.label'), value: failureReason })
   if (showBreakdown && hasModelMs) metaPopoverItems.push({ key: t('conv.turn.metaModelTime'), value: formatDurationMs(turn.modelDurationMs) })
   if (showBreakdown && hasRetry) {
     metaPopoverItems.push({
@@ -358,9 +360,9 @@ function AssistantTurnContent({
           ),
         )}
         <TurnTouchedFilesBar files={touchedFiles} conversation={conversation} turnEntryId={turn.entryIds[0]} />
-        {hasTimeInfo || showHoverBar || showModelTag || showRetryFooter ? (
+        {hasTimeInfo || showHoverBar || showModelTag || showRetryFooter || failureReason ? (
           <div className="msg-ai-footer" data-msg-menu-surface="true">
-            {showModelTag || hasTimeInfo || showRetryFooter ? (
+            {showModelTag || hasTimeInfo || showRetryFooter || failureReason ? (
               <PopoverRoot>
                 <PopoverTrigger asChild>
                   <button type="button" className="msg-meta-trigger" aria-label={t('conv.turn.metaDetailsAria')}>
@@ -370,6 +372,7 @@ function AssistantTurnContent({
                         <span className="mono">{modelShort}</span>
                       </span>
                     ) : null}
+                    {failureReason ? <span className="msg-time-meta" title={failureReason}>{t('conv.turnFailed.label')}</span> : null}
                     {hasTimeInfo || showRetryFooter ? (
                       // The clock time of the reply duplicates the human message right above it; the resident line
                       // keeps what is specific to this turn (duration, retries) and the popover/tooltip keeps the time.

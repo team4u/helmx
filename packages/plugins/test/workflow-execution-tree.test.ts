@@ -91,6 +91,20 @@ test('buildExecutionTree：runs 唯一根源防泄漏、多层递归、DSL 认�
   assert.deepEqual([conv21.conversationId, conv21.children.map((c) => c.conversationId), conv21.children[0]!.children.length], [21, [11], 0])
 })
 
+test('the workbench shows the latest checkpoint run and preserves unrelated failures', () => {
+  const runs = [
+    run({ id: 'wf_prior', kind: 'workflow', status: 'failed', resumedByRunId: 'wf_next' }),
+    run({ id: 'wf_next', kind: 'workflow', status: 'completed', replayedFrom: 'wf_prior' }),
+    run({ id: 'wf_ext_prior', kind: 'subagent', status: 'failed', resumedByRunId: 'wf_ext_next' }),
+    run({ id: 'wf_ext_next', kind: 'subagent', status: 'completed', replayedFrom: 'wf_ext_prior' }),
+    run({ id: 'wf_unrelated', kind: 'workflow', status: 'failed' }),
+  ]
+  const tree = m.buildExecutionTree({ rootConversationId: 1, conversations: [summary(1, 'idle')], runs })
+  assert.deepEqual(tree.map((item) => [item.run?.id, item.status]).sort(), [
+    ['wf_ext_next', 'done'], ['wf_next', 'done'], ['wf_unrelated', 'error'],
+  ])
+})
+
 test('resolveNodeTitle 与 buildActiveTraySummary 进度/审批/稳定排序/兜底回退', () => {
   const titleCases: Array<[Parameters<typeof m.resolveNodeTitle>[0], 'en' | 'zh-CN' | undefined, { text: string; isFallback: boolean }]> = [
     [{ kind: 'agent', conversationId: 11, summary: summary(11, 'done', 1, { title: '修复登录超时' }) }, undefined, { text: '修复登录超时', isFallback: false }],

@@ -143,6 +143,7 @@ interface AgentWithMetaResult<T = unknown> {
 - `spec` 接受 `{ objective, ...AGENT_OPTION_KEYS }`，其中 `objective` 为必填目标描述。
 - 若未显式传 `maxAttempts`，默认设为 **`3`**。
 - 若某次尝试因 `agent` 失败、`opts.schema` 校验未通过或 `opts.gate` 返回非零退出码而未过关，引擎自动构造带 `[attempt N failed]` 失败摘要的重试提示词，在原配置基础上再次尝试直至成功或耗尽 `maxAttempts`。
+- 原生子代理报告模型额度耗尽时，引擎结束该节点的自动尝试并保留执行句柄。额度恢复后可显式续接，也可根据任务策略选择其他模型。
 - 返回结构与 `agent.withMeta()` 完全一致（失败不抛异常，由 `result.ok` 与 `result.gate` 判定）。
 
 ```js

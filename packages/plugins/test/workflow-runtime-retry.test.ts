@@ -54,6 +54,20 @@ describe('workflow runtime failure handle registration & attempt replay', () => 
     assert.ok(r3.error!.includes('no agent has completed under the label "solo"'))
   })
 
+  it('keeps the subagent handle and stops same-model attempts after quota exhaustion', async () => {
+    const error = '[model_quota_exhausted] upstream quota exhausted'
+    let retried = 0
+    const result = await runWorkflow({
+      script: `${META('quota-stop')}return await agent.withMeta("work", { maxAttempts: 3 })`,
+      host: baseHost({
+        async spawnAgent() { return { ok: false, error, executionInfo: { conversationId: 42 } } },
+        async resumeAgent() { retried++; return { ok: true, text: 'unexpected' } },
+      }),
+    })
+    assert.equal(retried, 0)
+    assert.deepEqual(result.value, { ok: false, output: null, attempts: 1, error, execution: { conversationId: 42 } })
+  })
+
   it('journals each retry attempt and replays without re-spawning', async () => {
     const writes: Array<Record<string, unknown>> = []
     const calls: string[] = []

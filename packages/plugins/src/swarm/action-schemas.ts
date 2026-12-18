@@ -124,6 +124,7 @@ export const switchModelInputSchema = s.object({
 
 export const archiveWorkerInputSchema = s.object({
   ...optionalWorkerRefProps,
+  acknowledgeError: s.optional(s.boolean({ description: 'Confirm that the retiring worker’s failure has been handled or its task is no longer needed' })),
   keepWorktree: s.optional(s.boolean()),
   force: s.optional(s.boolean()),
   allowUnverifiedUsage: s.optional(s.boolean({
@@ -133,6 +134,7 @@ export const archiveWorkerInputSchema = s.object({
 
 export const closeGroupInputSchema = s.object({
   groupId: s.optional(groupIdSchema),
+  acknowledgeWorkerErrors: s.optional(s.boolean({ description: 'Confirm that the archived failures from this group have been handled or their tasks are no longer needed' })),
   keepWorktree: s.optional(s.boolean({ description: 'Release holds and archive members while preserving modified worktree branches in retainedWorktrees for merging' })),
   abortRunning: s.optional(s.boolean({ description: 'Abort any running group members before closing' })),
   force: s.optional(s.boolean({

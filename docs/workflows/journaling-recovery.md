@@ -71,6 +71,8 @@ flowchart TD
 
 ---
 
+运行被 `resumeFromRunId` 接管后，工作台和失败角标关注接管后的运行。旧运行保留原始状态和错误，可从运行历史或续跑关联打开。全新重跑有独立的运行记录。
+
 ## 四、Hub 进程重启 3 阶段自动恢复
 
 默认配置下（`autoRecoverOnRestart: true`，可通过环境变量 `HELMX_AUTO_RECOVER=0` 或 `false` 关闭），Hub 重启时由 `builtin:workflow` 协同内核执行严格时序的恢复流程：

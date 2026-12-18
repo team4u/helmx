@@ -283,16 +283,16 @@ export async function updateConversationConfiguration(
 ): Promise<ConversationSummary> {
   checkGuards(ctx, id, guard, assertBeforeCommit)
   const meta = requireConv(ctx.store, id)
+  const failureAckTaskId = patch.clearError === true
+    ? (ctx.tracker.lastRunFailureTaskId(id) ?? meta.failureAckTaskId) : undefined
+  const failureAckPatch = patch.clearError === undefined ? {} : { failureAckTaskId }
   if (isDisplayFlagPatch(patch)) {
     const hasPendingAsks = ctx.store.countAsksByConversation(id, 'pending') > 0
-    const failureAckTaskId =
-      patch.clearError === undefined ? meta.failureAckTaskId
-        : patch.clearError ? (ctx.tracker.lastRunFailureTaskId(id) ?? meta.failureAckTaskId) : undefined
     ctx.store.upsertConv({
       ...meta,
       ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
       ...(patch.unread !== undefined ? { unread: patch.unread } : {}),
-      failureAckTaskId,
+      ...failureAckPatch,
       stateChangeSeq: guard === undefined && hasPendingAsks ? meta.stateChangeSeq : meta.stateChangeSeq + 1,
     })
     return publishUpsert(ctx, id)
@@ -344,6 +344,7 @@ export async function updateConversationConfiguration(
     model: effectiveModel ?? '', thinkingLevel: nextThinking ?? '', thinkingLevelOverride: clampedOverride, modelOverride: nextOverride,
     ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
     ...(patch.unread !== undefined ? { unread: patch.unread } : {}),
+    ...failureAckPatch,
     stateChangeSeq: latest.stateChangeSeq + 1,
   })
   if (patch.nodeId !== undefined || patch.cwd !== undefined) ctx.o.evictConversationBase(id)

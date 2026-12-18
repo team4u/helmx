@@ -49,6 +49,16 @@ test('timeline SSR：error 展示 lastError/缺省兜底文案，非 error 不�
   assert.doesNotMatch(done, /role="alert"/)
 })
 
+test('acknowledged failure remains available in turn history without an active error banner', () => {
+  const html = renderTimelineHtml(conv({ status: 'idle' }), [
+    makeUserEntry('Run the task', { id: '1' }),
+    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'quota exhausted' }] },
+  ])
+  assert.match(html, /This turn failed/)
+  assert.match(html, /title="quota exhausted"/)
+  assert.doesNotMatch(html, /role="alert"/)
+})
+
 test('timeline SSR：失败卡提供续跑重试与忽略；仅存在可编辑 human 输入时展示编辑并重发', () => {
   const withHuman = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: boom' }), [makeUserEntry('想重发的问题', { id: '5' })])
   for (const re of [/Retry/, /Continue retrying from the current progress/, /Edit and resend the latest message/, /Ignore/]) {

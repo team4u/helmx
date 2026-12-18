@@ -202,6 +202,7 @@ function childrenOf(idx: TreeIndex, conversationId: number, ancestry: ReadonlySe
     }
   }
   for (const run of idx.runsByParent.get(conversationId) ?? []) {
+    if (run.resumedByRunId !== undefined) continue
     if (run.kind === 'subagent') {
       if (!idx.subagentClaimedRunIds.has(run.id)) {
         const first = run.nodes?.[0]

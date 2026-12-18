@@ -42,6 +42,7 @@ export interface ConversationSummaryInput {
   pendingAskCount: number
   doing?: string
   lastError?: string
+  failureTaskId?: number
   lastEntryId?: number
   pendingAskSince?: number
   effectiveModelRef?: string
@@ -146,7 +147,7 @@ export class ConversationRepo {
 }
 
 export function summaryOf({
-  meta, status, pendingAskCount, doing, lastError, lastEntryId, pendingAskSince, effectiveModelRef, runtimeModelOverride, forkedFrom,
+  meta, status, pendingAskCount, doing, lastError, failureTaskId, lastEntryId, pendingAskSince, effectiveModelRef, runtimeModelOverride, forkedFrom,
 }: ConversationSummaryInput): ConversationSummary {
   return {
     id: meta.id, title: meta.title, profileId: meta.profileId, tags: meta.tags,
@@ -161,6 +162,7 @@ export function summaryOf({
     ...(meta.thinkingLevelOverride !== undefined ? { thinkingLevelOverride: meta.thinkingLevelOverride } : {}),
     status, doing,
     ...(lastError ? { lastError } : {}),
+    ...(failureTaskId !== undefined ? { failureTaskId } : {}),
     stateChangeSeq: meta.stateChangeSeq, completionSeq: meta.completionSeq, lastEntryId: lastEntryId ?? meta.lastEntryId ?? 0,
     unread: meta.unread, pinned: meta.pinned, pendingAskCount, runDurationMs: meta.runDurationMs,
     ...(meta.runStartedAt !== undefined ? { runStartedAt: meta.runStartedAt } : {}),

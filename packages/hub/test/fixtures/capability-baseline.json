@@ -1989,6 +1989,7 @@
       "qualifiedId": "builtin:swarm:archive_worker",
       "visibility": "public",
       "inputFields": [
+        "acknowledgeError",
         "allowUnverifiedUsage",
         "force",
         "groupId",
@@ -2037,6 +2038,7 @@
       "visibility": "public",
       "inputFields": [
         "abortRunning",
+        "acknowledgeWorkerErrors",
         "allowUnverifiedUsage",
         "force",
         "groupId",

@@ -832,6 +832,7 @@ export class ConversationTracker {
     const summary = summaryOf({
       meta, status, pendingAskCount, doing,
       lastError: status === 'error' ? lastErrorOf(this.mirrors.get(conversationId)?.live, this.redactError) : undefined,
+      failureTaskId: status === 'error' ? this.lastRunFailureTaskId(conversationId) : undefined,
       lastEntryId: this.lastEntryIds.get(conversationId) ?? meta.lastEntryId ?? 0,
       pendingAskSince: pendingAskCount > 0 ? this.o.store.earliestPendingAskCreatedAt?.(conversationId) : undefined,
       effectiveModelRef: this.o.effectiveModelRefOf?.(conversationId),

@@ -19,9 +19,11 @@ import {
   type ModelsStore,
   type Provider,
 } from '@earendil-works/pi-ai'
+import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import {
   HelmxError,
+  isModelQuotaExhausted,
   type ModelCatalog,
   type ModelCatalogEntry,
   type ModelExecutionMode,
@@ -29,6 +31,8 @@ import {
   type ModelTurnTraceSource,
   type ProviderConfig,
 } from '@helmx/protocol'
+import { estimateTokens } from './context-usage.js'
+import type { KernelDiagnosticEmitter } from './diagnostics.js'
 
 export type { ModelCatalog, ModelCatalogEntry }
 
@@ -64,6 +68,7 @@ export interface CompactionModelResolution {
   resolveModelRef?: (ref: string) => { provider: string; modelId: string; tierThinkingLevel?: string; executionMode?: ModelExecutionMode }
   modelThinkingLevel?: (providerId: string, modelId: string) => string | undefined
   isDisabled: (providerId: string, modelId: string) => boolean
+  emitDiagnostic?: KernelDiagnosticEmitter
 }
 
 export const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -301,6 +306,30 @@ const compactionError = (fallback: Model<Api>, provider: string, model: string, 
   timestamp: Date.now(),
 })
 
+export function normalizeModelQuotaError(message: AssistantMessage): AssistantMessage {
+  const error = message.errorMessage
+  return message.stopReason === 'error' && error !== undefined && !/\binsufficient_quota\b/i.test(error) && isModelQuotaExhausted(error)
+    ? { ...message, errorMessage: `[insufficient_quota] ${error}` } : message
+}
+
+function isCompactionFallbackEligible(message: AssistantMessage): boolean {
+  if (message.stopReason !== 'error') return false
+  if (isModelQuotaExhausted(message.errorMessage)) return true
+  // Let the request retry policy honor transient throttling on the selected model.
+  return isRetryableAssistantError(message) && !/\b429\b|rate.?limit|too many requests/i.test(message.errorMessage ?? '')
+}
+
+function compactionOptions(options: Parameters<Models['completeSimple']>[2], model: Model<Api>, thinkingLevel: string | undefined) {
+  const next = { ...options }
+  if (model.maxTokens > 0 && next.maxTokens !== undefined) next.maxTokens = Math.min(next.maxTokens, model.maxTokens)
+  if (thinkingLevel !== undefined) {
+    const clamped = clampToModelLevels(model, thinkingLevel as ModelThinkingLevel)
+    if (clamped === 'off') delete next.reasoning
+    else next.reasoning = clamped
+  }
+  return options === undefined && Object.keys(next).length === 0 ? undefined : next
+}
+
 export function wrapModelsForCompaction(
   base: Models,
   resolveCompaction: () => CompactionModelResolution,
@@ -316,10 +345,9 @@ export function wrapModelsForCompaction(
           context: Parameters<Models['completeSimple']>[1],
           options?: Parameters<Models['completeSimple']>[2],
         ): Promise<AssistantMessage> => {
-          const { model: compactionRef, thinkingLevel: compactionThinking, resolveModelRef, modelThinkingLevel, isDisabled } = resolveCompaction()
-          if ((!compactionRef && !compactionThinking) || !isCompactionSummarizationCall(context, options)) {
-            return target.completeSimple(model, context, options)
-          }
+          if (!isCompactionSummarizationCall(context, options)) return target.completeSimple(model, context, options)
+          const { model: compactionRef, thinkingLevel: compactionThinking, resolveModelRef, modelThinkingLevel, isDisabled, emitDiagnostic } = resolveCompaction()
+          if (!compactionRef && !compactionThinking) return normalizeModelQuotaError(await target.completeSimple(model, context, options))
           let targetModel = model
           let tierThinking: string | undefined
           let perModelDefault: string | undefined
@@ -351,17 +379,35 @@ export function wrapModelsForCompaction(
             targetModel = resolved
             if (compactionThinking === undefined) perModelDefault = modelThinkingLevel?.(ref.provider, ref.modelId)
           }
-          const next = { ...(options ?? {}) }
-          if (compactionRef && targetModel.maxTokens > 0 && next.maxTokens !== undefined) {
-            next.maxTokens = Math.min(next.maxTokens, targetModel.maxTokens)
+          const primaryOptions = compactionOptions(options, targetModel, compactionThinking ?? tierThinking ?? perModelDefault ?? options?.reasoning)
+          const primary = normalizeModelQuotaError(await target.completeSimple(targetModel, context, primaryOptions))
+          if (!compactionRef || targetModel.provider !== model.provider || targetModel.id === model.id || options?.signal?.aborted ||
+            isDisabled(model.provider, model.id) || !isCompactionFallbackEligible(primary)) return primary
+          try {
+            if (resolveModelRef?.(`${model.provider}/${model.id}`).executionMode === 'agent_turn') return primary
+          } catch { return primary }
+
+          const fallbackOptions = compactionOptions(options, model, compactionThinking ?? options?.reasoning)
+          const from = `${targetModel.provider}/${targetModel.id}`, to = `${model.provider}/${model.id}`
+          if (context.messages.reduce((total, message) => total + estimateTokens(message), 0) + (fallbackOptions?.maxTokens ?? 0) >= model.contextWindow) {
+            emitDiagnostic?.({ level: 'warn', source: 'models.compaction', message: `Skipped compaction fallback from ${from} to ${to}: estimated request exceeds the context window`, error: primary.errorMessage })
+            return primary
           }
-          const desiredThinking = compactionThinking ?? tierThinking ?? perModelDefault ?? next.reasoning
-          if (desiredThinking !== undefined) {
-            const clamped = clampToModelLevels(targetModel, desiredThinking as ModelThinkingLevel)
-            if (clamped === 'off') delete next.reasoning
-            else next.reasoning = clamped
+          emitDiagnostic?.({ level: 'warn', source: 'models.compaction', message: `Compaction on ${from} failed. Trying the session model ${to} once`, error: primary.errorMessage })
+          const fallback = await target.completeSimple(model, context, fallbackOptions).catch((error: unknown) => (
+            compactionError(model, model.provider, model.id, error instanceof Error ? error.message : String(error))
+          ))
+          if (options?.signal?.aborted || fallback.stopReason === 'aborted') return fallback
+          if (fallback.stopReason === 'stop' && fallback.content.some((block) => block.type === 'text' && block.text.trim() !== '') &&
+            fallback.content.every((block) => block.type !== 'toolCall')) {
+            emitDiagnostic?.({ level: 'info', source: 'models.compaction', message: `Compaction on the session model ${to} succeeded` })
+            return fallback
           }
-          return target.completeSimple(targetModel, context, options === undefined && Object.keys(next).length === 0 ? undefined : next)
+          emitDiagnostic?.({ level: 'error', source: 'models.compaction', message: `Compaction on the session model ${to} ended with ${fallback.stopReason}`, error: fallback.errorMessage })
+          if (fallback.stopReason !== 'error') return fallback
+          // The detailed provider failure is in diagnostics. This terminal result prevents retrying both requests again.
+          const quota = isModelQuotaExhausted(primary.errorMessage) || isModelQuotaExhausted(fallback.errorMessage)
+          return { ...fallback, errorMessage: `${quota ? '[insufficient_quota] ' : ''}Context summarization failed on both models. See compaction diagnostics for details.` }
         }
       }
       const value = Reflect.get(target, prop, target)

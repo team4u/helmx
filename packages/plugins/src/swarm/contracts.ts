@@ -71,6 +71,7 @@ export interface CollabGroupRecord {
   lastReportHadActiveWorkers?: boolean; lastStallWatermark?: string
   peerHopsSinceCoordinator?: number; coordinatorDetached?: boolean; retainedWorktrees?: RetainedWorktreeInfo[]
   createdAt: number; updatedAt: number; closedAt?: number; closeSummary?: string
+  pendingWorkerErrorAcks?: 'all' | number[]
 }
 export interface SwarmDocs { index: PluginDocHandle<SwarmIndexDoc>; boardBadges: PluginDocHandle<BoardBadgesDoc>; boardState: PluginSessionDocHandle<BoardStateDoc | null> }
 export interface AppendPostDraft {
@@ -80,7 +81,7 @@ export interface AppendPostDraft {
 export type MemberRuntimeKey = string
 export interface MemberRuntimeSummary {
   status: ConversationStatus; stateChangeSeq?: number; completionSeq: number; model?: string; thinkingLevel?: string
-  doing?: string | null; lastError?: string; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number
+  doing?: string | null; lastError?: string; failureTaskId?: number; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number
 }
 
 export const nativeRuntimeKey = (conversationId: number): MemberRuntimeKey => `conv:${conversationId}`
@@ -119,6 +120,7 @@ export interface CollabGroupRuntime {
   findWorkerMember(conversationId: number): { group: CollabGroupRecord; member: GroupMemberState } | undefined
   findLatestGroupForConversation(conversationId: number): CollabGroupRecord | undefined
   prepareBoardRead(group: CollabGroupRecord): Promise<void>
+  acknowledgeArchivedWorkerErrors(groupId: string): Promise<void>
   scanPosts: ScanPosts
   findPostByKey(groupId: string, key: string): BoardPost | undefined
   buildBoardView(groupId: string, archivedBefore?: number): BoardViewDoc
@@ -224,7 +226,7 @@ export const memberStateSchema = s.object({
   inflightWakeup: s.optional(inflightWakeupSchema), inflightNudge: s.optional(inflightNudgeSchema),
   wakeupRecovery: s.optional(unansweredRecoverySchema), nudgeRecovery: s.optional(unansweredRecoverySchema),
   runDurationMs: s.optional(nonNegNum()), turnCount: s.optional(nonNegInt()),
-  createdAt: nonNegNum(), archivedAt: s.optional(nonNegNum()),
+  createdAt: nonNegNum(), archivedAt: s.optional(nonNegNum()), archivedFailureTaskId: s.optional(posInt()),
 })
 
 const collabGroupRecordSchema = s.object({
@@ -237,6 +239,7 @@ const collabGroupRecordSchema = s.object({
   lastReportHadActiveWorkers: s.optional(s.boolean()), lastStallWatermark: s.optional(s.string()),
   peerHopsSinceCoordinator: s.optional(nonNegInt()), coordinatorDetached: s.optional(s.boolean()),
   retainedWorktrees: s.optional(s.array(retainedWorktreeSchema)),
+  pendingWorkerErrorAcks: s.optional(s.union([s.literal('all'), s.array(posInt())])),
   createdAt: nonNegNum(), updatedAt: nonNegNum(), closedAt: s.optional(nonNegNum()), closeSummary: s.optional(s.string()),
 })
 

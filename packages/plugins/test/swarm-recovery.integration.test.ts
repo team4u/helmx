@@ -295,6 +295,65 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     for (const mention of [/@workerA/, /@workerB/, /@workerC/]) assert.match(coordReportText, mention)
   })
 
+  test('confirms only archived worker failures authorized at settlement and finishes a pending confirmation after restart', async (t) => {
+    const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-archive-errors-'), gitTemplate)
+    const { kernel } = env.app
+    let archived = 0, newerFailure = 0, unrelated = 0, groupId = ''
+    const error = fauxAssistantMessage('', { stopReason: 'error', errorMessage: '429: {"code":"insufficient_quota"}' })
+    try {
+      const squad = await createSwarmSquad(kernel, env.repoDir, 'Coordinator', 'Archive failures')
+      groupId = squad.groupId
+      const recruit = async (name: string): Promise<number> => (await env.dispatchWorker({ name, prompt: 'Work on the slice', wake: false }, squad.coordId)).workerConversationId
+      const fail = async (id: number): Promise<void> => {
+        const previous = kernel.conversations.getConversation(id).completionSeq
+        env.faux.setResponses([error, fauxAssistantMessage('Coordinator received the blocker.')])
+        await kernel.conversations.submitInput(id, 'A model turn that fails')
+        await waitFor(() => {
+          const state = kernel.conversations.getConversation(id)
+          return state.status === 'error' && state.completionSeq > previous
+        })
+        await waitSwarmIdle(kernel, id, squad.coordId)
+      }
+      const retired = await recruit('retired')
+      await fail(retired)
+      await env.archiveWorker({ groupId, name: 'retired', acknowledgeError: true }, squad.coordId)
+      assert.equal(kernel.conversations.getConversation(retired).lastError, undefined)
+
+      archived = await recruit('archived')
+      await fail(archived)
+      await env.archiveWorker({ groupId, name: 'archived' }, squad.coordId)
+      assert.ok(kernel.conversations.getConversation(archived).lastError?.includes('insufficient_quota'))
+
+      newerFailure = await recruit('newer-failure')
+      await fail(newerFailure)
+      const oldTask = kernel.conversations.getConversation(newerFailure).failureTaskId
+      await env.archiveWorker({ groupId, name: 'newer-failure' }, squad.coordId)
+      await fail(newerFailure)
+      assert.notEqual(kernel.conversations.getConversation(newerFailure).failureTaskId, oldTask)
+
+      unrelated = await createWorkerConv(kernel, env.repoDir, 'Unrelated child', { parentConversationId: squad.coordId, tags: [] })
+      await fail(unrelated)
+      await env.closeGroup({ groupId, acknowledgeWorkerErrors: true }, squad.coordId)
+      assert.equal(kernel.conversations.getConversation(archived).lastError, undefined)
+      assert.equal(kernel.conversations.getConversation(newerFailure).status, 'error')
+      assert.equal(kernel.conversations.getConversation(unrelated).status, 'error')
+      assert.ok((await readBoardPosts(kernel, groupId)).some((post) => post.kind === 'blocker'))
+
+      // Recreate the durable state between closing the group and confirming the worker.
+      await kernel.conversations.updateConversation(archived, { clearError: false })
+      assert.equal(kernel.conversations.getConversation(archived).status, 'error')
+    } finally { await env.close() }
+    const meta = readGroupMeta(env.dataDir, groupId)
+    writeFileSync(groupPaths(env.dataDir, groupId).metaPath, JSON.stringify({ ...meta, pendingWorkerErrorAcks: 'all' }), 'utf8')
+    const reopened = await openSwarmRuntime({ dataDir: env.dataDir, cwd: env.repoDir, faux: env.faux })
+    try {
+      assert.equal(reopened.kernel.conversations.getConversation(archived).lastError, undefined)
+      assert.equal(reopened.kernel.conversations.getConversation(newerFailure).status, 'error')
+      assert.equal(reopened.kernel.conversations.getConversation(unrelated).status, 'error')
+      assert.equal(readGroupMeta(env.dataDir, groupId).pendingWorkerErrorAcks, undefined)
+    } finally { await reopened.close() }
+  })
+
   test('swarm-int11: unanswered pi_submissions do not mark seq notified/read, retry with distinct :r1 requestId, and stop with visible blocker/notification on exhaustion without hot-looping', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-unanswered-int-')
     const env1 = await openSwarmEnv(root, gitTemplate)

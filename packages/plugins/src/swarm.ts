@@ -103,6 +103,7 @@ export function createSwarmPlugin(): PluginDefinition {
           ...(s.stateChangeSeq !== undefined ? { stateChangeSeq: s.stateChangeSeq } : {}),
           ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
           ...(s.lastError !== undefined ? { lastError: s.lastError } : {}),
+          ...(s.failureTaskId !== undefined ? { failureTaskId: s.failureTaskId } : {}),
           ...(s.runDurationMs !== undefined ? { runDurationMs: s.runDurationMs } : {}),
           ...(s.runStartedAt !== undefined ? { runStartedAt: s.runStartedAt } : {}),
           ...(s.pendingAskSince !== undefined ? { pendingAskSince: s.pendingAskSince } : {}),

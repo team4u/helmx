@@ -28,6 +28,7 @@ export interface GroupMemberState {
   dispatchKey?: string; briefPostSeq?: number; inflightWakeup?: InflightWakeupIntent; inflightNudge?: InflightNudgeIntent
   wakeupRecovery?: UnansweredRecoveryState; nudgeRecovery?: UnansweredRecoveryState
   runDurationMs?: number; turnCount?: number; createdAt: number; archivedAt?: number
+  archivedFailureTaskId?: number
 }
 export interface RetainedWorktreeInfo { memberName: string; nodeId: string; worktreeId: string; branch: string; path: string; commitsAhead: number }
 export interface UncleanedWorktreeInfo { memberName: string; nodeId: string; worktreeId: string; branch: string; path: string; reason: 'usage_unverifiable' }

@@ -88,6 +88,7 @@ export interface AssistantTurn {
   retryCount?: number
   retryDurationMs?: number
   lastRetryReason?: string
+  failureReason?: string
 }
 export interface HumanInputItem {
   kind: 'human'
@@ -729,6 +730,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   if (!acc) return
   const hasSplits = acc.segments.some((s) => s.kind === 'steered-input')
   const remFailed = !live ? acc.pendingFailedAttempt : undefined
+  const failureReason = remFailed?.stopReason === 'error' ? remFailed.errorMessage : undefined
   const effModelMs = remFailed?.durationMs !== undefined ? (acc.modelDurationMs ?? 0) + remFailed.durationMs : acc.modelDurationMs
   const toolWallMs = acc.hasUnanchoredToolDuration !== true ? unionDurationMs(acc.toolIntervals) : undefined
   const effToolMs = toolWallMs ?? acc.toolDurationMs
@@ -759,6 +761,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
       ...(withTiming && acc.retryCount && acc.retryCount > 0 ? { retryCount: acc.retryCount } : {}),
       ...(withTiming && acc.retryDurationMs && acc.retryDurationMs > 0 ? { retryDurationMs: acc.retryDurationMs } : {}),
       ...(withTiming && acc.lastRetryReason ? { lastRetryReason: acc.lastRetryReason } : {}),
+      ...(tail && failureReason !== undefined ? { failureReason } : {}),
     })
   }
 
@@ -770,7 +773,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   const interrupted = !live && acc.pendingFailedAttempt !== undefined && acc.segments.some((s) => s.kind !== 'steered-input' && s.failedAttempt === true)
   if (!hasSplits) {
     const folded = promoteLive(acc.segments as RawSegment[], live)
-    if (folded.length > 0) pushChunk(folded, live, true, true)
+    if (folded.length > 0 || failureReason !== undefined) pushChunk(folded, live, true, true)
     return
   }
   const chunks: RawSegment[][] = [[]]
@@ -782,8 +785,9 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
   const foldedChunks = chunks.map((c, ci) => promoteLive(c, live && ci === chunks.length - 1))
   let lastNonEmpty = -1
   foldedChunks.forEach((f, ci) => { if (f.length > 0) lastNonEmpty = ci })
+  if (failureReason !== undefined) lastNonEmpty = chunks.length - 1
   for (let ci = 0; ci < chunks.length; ci++) {
-    if (foldedChunks[ci]!.length > 0) pushChunk(foldedChunks[ci]!, live && ci === chunks.length - 1, ci === lastNonEmpty, ci === lastNonEmpty)
+    if (foldedChunks[ci]!.length > 0 || (ci === lastNonEmpty && failureReason !== undefined)) pushChunk(foldedChunks[ci]!, live && ci === chunks.length - 1, ci === lastNonEmpty, ci === lastNonEmpty)
     if (ci < steered.length) items.push(steered[ci]!)
   }
 }

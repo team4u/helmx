@@ -1,8 +1,8 @@
 /** Pure failure diagnosis & actionable recovery model for `TurnErrorNotice`. */
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import { isModelQuotaExhausted, type ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../i18n/catalog.js'
 
-export type TurnFailureCategory = 'auth' | 'rate_limit' | 'context_limit' | 'node_offline' | 'network' | 'model' | 'unknown'
+export type TurnFailureCategory = 'auth' | 'quota' | 'rate_limit' | 'context_limit' | 'node_offline' | 'network' | 'model' | 'unknown'
 export type TurnFailureSuggestedAction =
   | { kind: 'open_models' }
   | { kind: 'inspect_node'; nodeId: string }
@@ -31,6 +31,9 @@ export function diagnoseTurnError(conversation: Pick<ConversationSummary, 'lastE
   }
   if (/context[_ ]length|context[_ ]window|maximum context|max[_ ]tokens|too many tokens|token limit|prompt is too long|request too large/.test(lower)) {
     return { category: 'context_limit', rawError, hintKey: 'conv.turnFailed.hintContextLimit', suggestedAction: { kind: 'compact_context' } }
+  }
+  if (isModelQuotaExhausted(rawError)) {
+    return { category: 'quota', rawError, hintKey: 'conv.turnFailed.hintQuota', suggestedAction: { kind: 'switch_model' } }
   }
   if (/\b429\b|\b529\b|rate[_ ]limit|too many requests|quota|overloaded|capacity/.test(lower)) {
     return { category: 'rate_limit', rawError, hintKey: 'conv.turnFailed.hintRateLimit', suggestedAction: { kind: 'switch_model' } }

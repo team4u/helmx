@@ -79,12 +79,16 @@ test('failure durability & clearError: persists across restart, toggles false/tr
     assert.deepEqual(k2.conversations.listConversations({ status: 'error' }).map((c) => c.id), [1])
 
     rec.frames.length = 0
-    const cleared = await k2.conversations.updateConversation(1, { clearError: true })
+    assert.ok(s.failureTaskId !== undefined)
+    const cleared = await k2.conversations.updateConversation(1, { tags: ['reviewed'], clearError: true })
+    assert.deepEqual(cleared.tags, ['reviewed'])
+    assert.equal(cleared.failureTaskId, undefined)
     assert.ok(cleared.status !== 'error' && cleared.lastError === undefined && k2.conversations.getConversation(1).status === cleared.status)
     assert.deepEqual(k2.conversations.listConversations({ status: 'error' }), [])
     assert.ok(rec.frames.length >= 1 && rec.frames.every((c) => c.status !== 'error' && c.lastError === undefined))
 
     const restored = await k2.conversations.updateConversation(1, { clearError: false })
+    assert.equal(restored.failureTaskId, s.failureTaskId)
     assert.ok(restored.status === 'error' && restored.lastError?.includes('upstream authentication failed'))
     assert.deepEqual(k2.conversations.listConversations({ status: 'error' }).map((c) => c.id), [1])
 

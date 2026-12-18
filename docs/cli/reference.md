@@ -194,6 +194,8 @@
 | `helmx credentials delete <id>` | 删除指定服务端凭据（支持人类与 `process` Token 调用） |
 | `helmx api <method> <path>` | 原始 HTTP 逃生舱：`method` 支持 `GET\|POST\|PUT\|PATCH\|DELETE`，支持 `--input <json>` 与可重复 `--field <k=v>`（`GET` 禁传请求体） |
 
+全局压缩模型留空时使用当前会话模型。指定的压缩模型额度耗尽或遭遇上游故障时，Helmx 可在同一已配置供应商内尝试一次当前会话模型。短期限流沿用请求退避。实际使用的备用模型及结果记录在 `models.compaction` 诊断中。
+
 ---
 
 ## 七、节点与跨节点执行

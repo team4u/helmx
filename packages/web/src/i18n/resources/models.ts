@@ -121,7 +121,7 @@ export const modelsMessages = defineMessages({
   'models.defaults.modelHint': ['Selectable models come from the catalogs of all configured and available providers.', '可供选择的模型来自所有已配置且可用的供应商目录。'],
   'models.defaults.compactionLabel': ['Compaction model', '压缩模型'],
   'models.defaults.compactionAria': ['Global compaction model', '全局压缩模型'],
-  'models.defaults.compactionHint': ['Model used for context compaction summaries. If unset, uses the conversation\'s current model.', '用于上下文压缩摘要的模型；未设置时使用当前会话的模型。'],
+  'models.defaults.compactionHint': ['Uses the current conversation model when unset. If the configured model hits its quota or the upstream service fails, the current model can take over once within the same provider.', '留空时使用当前会话模型。指定模型额度耗尽或上游服务故障时，可在同一供应商内用当前会话模型尝试一次。'],
   'models.defaults.compactionOptionUnset': ['Not set (use current conversation model)', '未设置（使用当前会话模型）'],
   'models.defaults.save': ['Save global defaults', '保存全局默认'],
   'models.defaults.perModelTitle': ['Per-model thinking defaults', '按模型思考默认'],

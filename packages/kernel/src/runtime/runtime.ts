@@ -226,6 +226,7 @@ export class KernelRuntime {
       resolveModelRef: (ref) => this.models.resolveModelRef(ref),
       modelThinkingLevel: (providerId, modelId) => this.models.modelThinkingLevelOf({ provider: providerId, modelId }),
       isDisabled: (providerId, modelId) => this.models.isModelDisabled(providerId, modelId),
+      emitDiagnostic: this.init.emitDiagnostic,
     }))
     this.init.setAutoCompactionDisabledModelsResolver(() => this.models.listAutoCompactionDisabledModelRefs())
     this.init.setEnvResolver((target) => {
