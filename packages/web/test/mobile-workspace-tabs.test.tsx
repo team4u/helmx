@@ -217,11 +217,12 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
   })
 
-  test('ConversationPaneActions renders [N] on primary mobile, keeps the workbench toggle as the only entry (no duplicate new topic), and omits New topic from ConversationMoreMenu', async () => {
+  test('ConversationPaneActions renders [N] on primary mobile, keeps the workbench toggle as the only top bar entry, and leads the more menu with New topic', async () => {
     setViewportWidth(390, true)
     const conv = makeConv(1, { title: 'Mobile Chat' })
     const store = makeMobileStore({ conversations: [conv] })
     let workbenchCount = 0
+    let newTopicCount = 0
 
     function ActionsHost(): React.JSX.Element {
       const [moreOpen, setMoreOpen] = React.useState(false)
@@ -235,7 +236,7 @@ describe('mobile-workspace-tabs', () => {
               workbench={{ tabs: [], active: false }}
               moreOpen={moreOpen} onMoreOpenChange={setMoreOpen}
               runAction={async () => {}} onToggleArchive={() => {}} onRename={() => {}}
-              onOpenWorkbench={() => { workbenchCount += 1 }} onRequestReset={() => {}} onRequestDelete={() => {}}
+              onNewThread={() => { newTopicCount += 1 }} onOpenWorkbench={() => { workbenchCount += 1 }} onRequestReset={() => {}} onRequestDelete={() => {}}
             />
           </div>
         </MobileWorkspaceTabControls></TooltipProvider></HostStoreProviders>
@@ -243,8 +244,8 @@ describe('mobile-workspace-tabs', () => {
     }
 
     const host = await mount(<ActionsHost />)
-    // New topic is not duplicated next to the bottom-nav entry; the workbench toggle stays reachable
-    // even with no panel and no artifact (it is the mobile entry to the right stage).
+    // New topic is a menu entry, not a second top bar button next to the bottom-nav entry; the workbench
+    // toggle stays reachable even with no panel and no artifact (it is the mobile entry to the right stage).
     assert.ok(host.querySelector('.pane-actions .conv-new-topic-btn') === null && host.querySelector('.pane-actions button[aria-label="New topic"]') === null)
     assert.ok(host.querySelector('.pane-actions .helmx-tab-count-btn') !== null)
     const workbenchBtn = host.querySelector<HTMLButtonElement>('.pane-actions button[aria-label="Workbench"]')!
@@ -254,10 +255,13 @@ describe('mobile-workspace-tabs', () => {
 
     await openPointerMenu(host.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')!)
     const menuItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
-    assert.equal(menuItems.find((el) => el.classList.contains('conv-more-new-topic-item')), undefined)
-    assert.equal(menuItems.some((el) => (el.textContent ?? '').includes('New topic')), false)
+    // "New topic (/new)" leads the menu and commits through the same handler as `/new`; outline stays out
+    // of the menu when there is nothing to outline.
+    assert.equal(menuItems[0]?.textContent, 'New topic (/new)')
     assert.equal(menuItems.some((el) => el.classList.contains('conv-more-outline-item')), false)
     assert.ok(menuItems.some((el) => (el.textContent ?? '').includes('Rename')) && menuItems.some((el) => (el.textContent ?? '').includes('Compact')))
+    await clickAndFlush(menuItems[0]!)
+    assert.equal(newTopicCount, 1)
   })
 
   test('TabSwitcherDialog auto-dismisses when closing a dirty background tab is vetoed by close guard', async () => {

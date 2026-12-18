@@ -177,12 +177,23 @@ describe('agent-standby', () => {
     resetStandbyHarness(false)
 
     await mountStandbyApp('#/c/3')
-    // The conversation top bar no longer repeats "New topic": the workspace tab bar `+` shares the
+    // The conversation top bar never repeats "New topic" as a button: the tab bar `+` shares the
     // Mod+Shift+O resolver, which lends the human conversation's agent only — its node and working
     // directory stay with that conversation, so the topic opens on the agent's default environment.
     assert.ok(q('.conversation-topbar .conv-new-topic-btn') === null && q('.conversation-topbar button[aria-label="New topic"]') === null)
     clickButton('.workspace-tab-add-btn'); await settle()
     assert.ok(window.location.hash === '#/a/assistant' && state.createCalls.length === 0 && q('input[aria-label="New conversation working directory"]') === null)
+    resetStandbyHarness(false)
+
+    // The top bar `···` menu keeps "New topic" as an entry with the same commit as `/new`: role only, default environment.
+    await mountStandbyApp('#/c/3')
+    assert.ok(q('.conversation-topbar button[aria-label="More conversation actions"]') !== null)
+    await act(async () => { q<HTMLButtonElement>('.conversation-topbar button[aria-label="More conversation actions"]')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+    await actClick([...document.body.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) => el.textContent?.includes('New topic (/new)'))!)
+    await settle()
+    assert.ok(window.location.hash === '#/a/assistant' && state.resetCalls.length + state.createCalls.length === 0 && q('.agent-standby-pane') !== null)
+    // The standby composer takes the focus ticket; the closed menu does not pull focus back.
+    assert.ok(document.activeElement === q(MAIN_SEL))
     resetStandbyHarness(false)
 
     // Unavailable / loading / failed profiles

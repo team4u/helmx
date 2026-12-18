@@ -4,10 +4,11 @@ import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useScreenTopbarNavigation } from '@helmx/ui'
 import {
-  useConversationDetail, useConversationSummary, useLoadError,
+  useConversationDetail, useConversationSummary, useHelmxExternalStore, useLoadError,
   useLocationTargets, useProfilesSlice, useRightStage, useStoreActions, useWorkbenchState,
 } from '../lib/store-context.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
+import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { isConversationArchived } from './archive-model.js'
 import { Composer } from './Composer.js'
@@ -21,7 +22,6 @@ import { ConversationTimeline } from './ConversationTimeline.js'
 import { ConversationVisibilityContext } from './conversation-visibility-context.js'
 import { canCollapseForkContext, defaultForkContextCollapsed, partitionForkTimelineItems } from './fork-context-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
-import { openStandbyWithFocus } from './standby-focus.js'
 import type { EditRequestTarget } from './timeline-model.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
 import { resolveActiveWorkbenchTab } from './workbench-model.js'
@@ -52,7 +52,8 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
   const rightStageState = useRightStage()
   const { profiles } = useProfilesSlice()
   const { workbenchTab } = useWorkbenchState()
-  const { loadConversationDetail, openTarget, openRightWorkbench, collapseRightStage, expandRightStage } = useStoreActions()
+  const { loadConversationDetail, openTarget, openRightWorkbench, collapseRightStage, expandRightStage, pushNotice } = useStoreActions()
+  const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
   const hostNavigation = useScreenTopbarNavigation()
 
@@ -119,14 +120,14 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
     })
   }, [])
 
-  // `/new` opens the agent's default environment; the conversation's node and cwd stay with it.
-  const startNewThread = useStableCallback((opts?: { flush?: boolean }): void => {
+  // `/new` and the top bar menu's "New topic" share the commit of the tab bar `+` / Mod+Shift+O: this
+  // conversation's role on its default environment (its node and cwd stay with it), in the same panel.
+  const startNewThread = useStableCallback((): void => {
     if (conversation === undefined) return
-    openStandbyWithFocus(
-      { panel: isSplit ? 'split' : 'primary', profileId: conversation.profileId },
-      () => openTarget({ kind: 'agent', profileId: conversation.profileId }, isSplit ? { split: true } : undefined),
-      opts,
-    )
+    openNewTopic({
+      target: { kind: 'agent', profileId: conversation.profileId }, panel: isSplit ? 'split' : 'primary', openTarget, t, pushNotice,
+      getWorkspaceTabs: () => externalStore?.getWorkspaceTabs(), getRightStage: () => externalStore?.getRightStage(),
+    })
   })
 
   const workbenchTabs = useWorkbenchTabs(conversationId, conversation)
@@ -167,7 +168,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
           workbench={{ tabs: workbenchTabs, active: !isSplit && rightOpen }}
           moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={actions.runAction}
           onToggleArchive={() => void actions.toggleArchive()} onRename={() => { setTitleDraft(conversation.title); setRenaming(true) }}
-          onOpenWorkbench={openWorkbench} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
+          onNewThread={startNewThread} onOpenWorkbench={openWorkbench} onPromoteToPrimary={isSplit ? onPromoteToPrimary : undefined}
           onRequestReset={() => setConfirmAction('reset')} onRequestDelete={() => setConfirmAction('delete')}
         />
       </header>

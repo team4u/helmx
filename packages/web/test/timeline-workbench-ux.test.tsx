@@ -24,6 +24,7 @@ import { withFetchStub } from './helpers/fetch-stub.js'
 import { jsonResponse, makeConversation as makeBaseConv, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { resetSessionDocSubscriptions } from '../src/lib/session-docs.js'
+import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
 import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-insert-bridge.js'
 
 ensureHappyDom()
@@ -123,6 +124,7 @@ describe('timeline-workbench-ux', () => {
     localStorage.removeItem('helmx:locale')
     resetSessionDocSubscriptions()
     resetPluginClientCache()
+    resetStandbyDrafts()
   })
 
   test('ConversationTimeline Ctrl+O 仅作用于目标面板最新含过程回合且与手动点击不冲突', async () => {
@@ -185,7 +187,8 @@ describe('timeline-workbench-ux', () => {
     })
     const ui = mountNode()
     await ui.render(baseStore, e(ConversationPane, { conversationId: 42 }))
-    // New topic lives once (workspace tab bar `+` / Mod+Shift+O); the conversation top bar keeps only the workbench toggle.
+    // New topic never becomes a second top bar button (it is a `···` menu item sharing the tab bar `+` commit);
+    // the conversation top bar keeps only the workbench toggle.
     assert.ok(ui.host.querySelector('button[aria-label^="New topic"]') === null && ui.host.querySelector('.conv-new-topic-btn') === null)
     const workbenchBtn = ui.host.querySelector<HTMLButtonElement>('button[aria-label="Workbench"]')!
     assert.equal(workbenchBtn.querySelector('.pane-action-label')?.textContent, 'Workbench')
@@ -342,6 +345,33 @@ describe('timeline-workbench-ux', () => {
       await actClick(primaryParentBtn)
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 40 })
     })
+  })
+
+  test('会话顶栏 ··· 菜单「新建话题」与 /new 同一提交点：沿用会话角色落到默认环境，顶掉另一环境的待命草稿时给出回跳提示', async () => {
+    const conv = makeConv(42, { title: '主会话', profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/app/repo' })
+    const store = makeTestStore({ locale: 'en', profiles: [{ id: 'coder', name: 'Coder', tags: [] }], conversations: [conv], conversationDetails: detailsMap([conv]) })
+    // The same role keeps an open standby on another environment with an unsent draft; the conversation is the active tab.
+    const envStandby = { kind: 'agent' as const, profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/draft' }
+    store.actions.openTarget(envStandby)
+    updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'coder', nodeId: 'gpu-box-1', cwd: '/srv/draft' }), { text: 'unsent' })
+    store.actions.openTarget({ kind: 'conversation', conversationId: 42 })
+    const ui = mountNode()
+    await ui.render(store, e(ConversationPane, { conversationId: 42 }))
+    await act(async () => { ui.host.querySelector<HTMLButtonElement>('.pane-more-menu button')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
+    const items = [...document.body.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
+    assert.equal(items[0]?.textContent, 'New topic (/new)')
+    assert.ok(ui.host.querySelector('.pane-actions button[aria-label="New topic"]') === null)
+
+    // Neither gpu-box-1 nor /srv/draft is lent; the displaced draft is reported exactly like the tab bar `+` does.
+    const noticeCountBefore = store.getNotices().length
+    await actClick(items[0]!)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'coder' })
+    const notice = store.getNotices().at(-1)
+    assert.deepEqual([store.getNotices().length, notice?.level, notice?.title, notice?.body], [
+      noticeCountBefore + 1, 'warning', 'Unsent draft on the previous standby page',
+      'coder still has an unsent draft on the standby page for gpu-box-1 · /srv/draft. It was not brought into this new topic.',
+    ])
+    assert.deepEqual(notice?.action?.label, 'Open that draft')
   })
 
   test('RightStage 通用防套娃不变量：全 5 类主目标正反向切换与窄屏/放大/桌面内联行为', () => {

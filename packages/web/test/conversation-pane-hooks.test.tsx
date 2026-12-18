@@ -103,7 +103,7 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
             workbench={{ tabs: [], active: false }}
             moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={async () => {}}
             onToggleArchive={noop} onRename={() => setRenaming(true)}
-            onOpenWorkbench={noop} onPromoteToPrimary={noop} onRequestReset={noop} onRequestDelete={noop}
+            onNewThread={noop} onOpenWorkbench={noop} onPromoteToPrimary={noop} onRequestReset={noop} onRequestDelete={noop}
           />
         </div>
       </HostStoreProviders>
@@ -115,5 +115,40 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
     await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Rename conversation'))!)
     await flushMacrotask(20)
     assert.ok(document.activeElement === host.querySelector<HTMLInputElement>('.pane-title-rename-input'))
+  })
+})
+
+test('ConversationPaneActions：更多菜单首项「新建话题 (/new)」走 onNewThread，关闭菜单时不把焦点抢回更多按钮', async () => {
+  const store = makeTestStore({ conversations: [conv(1, '原标题')] })
+  const noop = () => {}
+  let newThreads = 0
+  const HarnessPane = () => {
+    const [moreOpen, setMoreOpen] = React.useState(false)
+    return (
+      <HostStoreProviders value={store}>
+        <div>
+          <PaneActionsBar
+            conversation={conv(1, '原标题')} isCompacting={false} compactPending={false} actionPending={null}
+            archived={false} canManageArchive={false} timelineHasItems={false}
+            outline={{ open: false, onOpenChange: noop, nodes: [], activeNodeKey: undefined, scrollRequest: null, onActiveAnchorChange: noop, hasEarlierHistory: false, loadingEarlierHistory: false, loadEarlierHistory: noop, onSelectTarget: noop, close: noop }}
+            workbench={{ tabs: [], active: false }}
+            moreOpen={moreOpen} onMoreOpenChange={setMoreOpen} runAction={async () => {}}
+            onToggleArchive={noop} onRename={noop} onNewThread={() => { newThreads += 1 }}
+            onOpenWorkbench={noop} onPromoteToPrimary={noop} onRequestReset={noop} onRequestDelete={noop}
+          />
+        </div>
+      </HostStoreProviders>
+    )
+  }
+  await withMountedRoot(<HarnessPane />, async ({ host }) => {
+    const moreBtn = host.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')!
+    await act(async () => { moreBtn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); moreBtn.click() })
+    const items = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    assert.equal(items[0]?.textContent, 'New topic (/new)')
+    await actClick(items[0]!)
+    await flushMacrotask(20)
+    assert.equal(newThreads, 1)
+    // The pane navigates to the standby page (which takes the focus ticket), so the closed menu leaves focus alone.
+    assert.ok(document.activeElement !== moreBtn)
   })
 })

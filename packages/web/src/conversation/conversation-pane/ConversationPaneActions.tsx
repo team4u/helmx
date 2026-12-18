@@ -1,4 +1,4 @@
-/** Action cluster of the conversation top bar: outline, workbench toggle, promote, more menu. */
+/** Action cluster of the conversation top bar: outline, workbench toggle, promote, more menu (new topic leads). */
 import { useRef } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
@@ -20,14 +20,14 @@ export interface ConversationPaneActionsProps {
   workbench: { tabs: ReadonlyArray<WorkbenchTab>; active: boolean }
   moreOpen: boolean; onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']; onToggleArchive: () => void; onRename: () => void
-  onOpenWorkbench: () => void; onPromoteToPrimary?: () => void
+  onNewThread: () => void; onOpenWorkbench: () => void; onPromoteToPrimary?: () => void
   onRequestReset: () => void; onRequestDelete: () => void
 }
 
 export function ConversationPaneActions({
   conversation, isSplit, isCompacting, compactPending, actionPending, archived, canManageArchive,
   outline, showOutline = true, timelineHasItems, workbench, moreOpen, onMoreOpenChange,
-  runAction, onToggleArchive, onRename, onOpenWorkbench, onPromoteToPrimary, onRequestReset, onRequestDelete,
+  runAction, onToggleArchive, onRename, onNewThread, onOpenWorkbench, onPromoteToPrimary, onRequestReset, onRequestDelete,
 }: ConversationPaneActionsProps) {
   const { t } = useWebLocale()
   const hostTopbarTrailing = useScreenTopbarTrailing()
@@ -86,6 +86,10 @@ export function ConversationPaneActions({
                 e.preventDefault(); moreButtonRef.current?.focus()
               }}
             >
+              {/* The pane navigates away to the standby page, so the menu must not pull focus back to its trigger. */}
+              <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onNewThread() }}>
+                <span className="pane-more-item-label"><HelmxIcon name="plus" size={13} />{t('conv.pane.newTopicCmd')}</span>
+              </DropdownMenuItem>
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('conv.pane.renameConversation')}</span>
               </DropdownMenuItem>
