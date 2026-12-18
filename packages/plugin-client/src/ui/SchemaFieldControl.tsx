@@ -123,7 +123,7 @@ function OffsetDateTimeField({ type, value, onChange, locale, ...input }: {
   const offset = value === '' ? offsetDraft : match?.[2] ?? offsetDraft
   const local = match?.[1]?.replace('t', 'T') ?? ''
   const zh = locale === 'zh-CN'
-  if (value !== '' && (match === null || /^:/.test(offset))) {
+  if (value !== '' && (match === null || offset.startsWith(':'))) {
     return <Input {...input} type="text" value={value} mono onChange={(event) => onChange(event.target.value)} />
   }
   return (
