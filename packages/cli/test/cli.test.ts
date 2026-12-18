@@ -12,50 +12,32 @@ import {
 } from './helpers/cli-harness.js'
 
 test('conversations list (protocol-driven): queryParams mapping and client-side validation', async (t) => {
-  const paths = [
-    '/api/conversations', '/api/conversations?all=true', '/api/conversations?parent=3',
-    '/api/conversations?profileId=worker&parent=3', '/api/conversations?ownedBy=helmx',
-    '/api/conversations?ownedBy=human&all=true', '/api/conversations?topLevelOnly=true',
-    '/api/conversations?topLevelOnly=false', '/api/conversations?parent=3&topLevelOnly=false',
-  ]
-  const { hub, json, fail, run, lastHit } = await openMockHubCli(
-    t,
-    Object.fromEntries(paths.map((p) => [`GET ${p}`, () => ({ body: [] })])),
-  )
-
-  for (const [argv, expectedPath] of [
+  const routes = [
     [['conversations', 'list'], '/api/conversations'],
-    [['conversations', 'list', '--all=false'], '/api/conversations'],
-    [['conversations', 'list', '--all'], '/api/conversations?all=true'],
-    [['conversations', 'list', '--parent', '3'], '/api/conversations?parent=3'],
-    [['conversations', 'list', '--parent', '3', '--profile', 'worker'], '/api/conversations?profileId=worker&parent=3'],
-    [['conversations', 'list', '--owned-by', 'helmx'], '/api/conversations?ownedBy=helmx'],
-    [['conversations', 'list', '--all', '--owned-by', 'human'], '/api/conversations?ownedBy=human&all=true'],
-    [['conversations', 'list', '--top-level'], '/api/conversations?topLevelOnly=true'],
-    [['conversations', 'list', '--top-level=false'], '/api/conversations?topLevelOnly=false'],
-    [['conversations', 'list', '--top-level=false', '--parent', '3'], '/api/conversations?parent=3&topLevelOnly=false'],
-  ] as const) {
-    await json(argv)
-    assert.equal(lastHit()?.path, expectedPath)
+    [['conversations', 'list', '--parent', '3'], '/api/conversations?parentConversationId=3'],
+    [['conversations', 'list', '--parent', '3', '--profile', 'worker'], '/api/conversations?profileId=worker&parentConversationId=3'],
+    [['conversations', 'list', '--owned-by', 'helmx', '--level', 'top'], '/api/conversations?ownedBy=helmx&level=top'],
+    [['conversations', 'list', '--level', 'all', '--parent', '3', '--limit', '2', '--cursor', 'page2'], '/api/conversations?parentConversationId=3&level=all&limit=2&cursor=page2'],
+  ] as const
+  const page = { conversations: [makeConversationSummary({ id: 9, title: 'Example' })], nextCursor: 'page2' }
+  const { hub, json, fail, run, lastHit } = await openMockHubCli(t,
+    Object.fromEntries(routes.map(([, path]) => [`GET ${path}`, () => ({ body: page })])),
+  )
+  for (const [argv, path] of routes) {
+    assert.deepEqual(await json(argv), page)
+    assert.equal(lastHit()?.path, path)
   }
-
+  const human = await run(['conversations', 'list'])
+  assert.equal(human.code, 0)
+  assert.match(human.out, /more: --cursor page2/)
   for (const bad of ['abc', '0', '-1', '2.5']) {
     const r = await run(['conversations', 'list', '--parent', bad, '--json'])
     assert.equal(r.code, 1)
-    assert.ok(r.err.includes('parent'))
+    assert.match(r.err, /parent/i)
   }
-  assert.equal(hub.hits.filter((h) => h.path.includes('parent=')).length, 3)
-
-  for (const conflict of [
-    ['conversations', 'list', '--all', '--parent', '3', '--json'],
-    ['conversations', 'list', '--top-level', '--all', '--json'],
-    ['conversations', 'list', '--top-level', '--parent', '3', '--json'],
-  ]) {
-    const r = await run(conflict)
-    assert.equal(r.code, 1)
-    assert.ok(r.err.includes('mutually exclusive'))
-  }
-  await fail(['conversations', 'list', '--owned-by', 'bot'], 'invalid_flag_value', { match: /owned-by/ })
+  assert.equal(hub.hits.filter((h) => h.path.includes('parentConversationId=')).length, 3)
+  for (const flag of ['--all', '--top-level']) await fail(['conversations', 'list', flag], 'unknown_flag')
+  await fail(['conversations', 'list', '--owned-by', 'bot'], 'invalid_flag_value', { match: /ownedBy/ })
   await fail(['conversations', 'list', 'extra'], 'unexpected_positional')
 })
 

@@ -80,7 +80,7 @@ describe('ContextReceiptTracker & boundary parsers', () => {
 
   test('boundary parsers validate shapes, preserve bounds, and redact errors', () => {
     const redact = (s: string) => s.replace(/sk-secret-[a-z0-9]+/g, '[REDACTED]')
-    const wrap = (model: unknown[], over: Record<string, unknown> = {}) => ({ type: 'conversation.entry', conversationId: 5, entry: { id: '12', kind: 'pi.assistant', taskId: 88, model, ...over } })
+    const wrap = (model: unknown[], over: Record<string, unknown> = {}) => ({ type: 'conversation.entry', conversationId: 5, entry: { id: 12, kind: 'pi.assistant', taskId: 88, model, ...over } })
     assert.deepEqual(asAssistantEntryFact(wrap([{ role: 'assistant', stopReason: 'stop', durationMs: 1540, usage: { input: 200, cacheRead: 1600, cacheWrite: 200, output: 95 } }]), redact), {
       conversationId: 5, taskId: 88, outcome: 'ok', durationMs: 1540, measuredUsage: { inputTokens: 200, cacheReadTokens: 1600, cacheWriteTokens: 200, promptTokens: 2000, outputTokens: 95, cacheHitRate: 0.8 },
     })
@@ -159,12 +159,12 @@ describe('client pure helpers, zero-Emoji copy & minimal runtime lifecycle', () 
       assert.deepEqual([a2.latest?.seq, a2.latest?.baselineStatus, a2.latest?.prefixChanged, a2.historyCount], [2, 'stable', false, 2])
       assert.deepEqual(((await rt.kernel.plugins.invokeAction(CONTEXT_RECEIPT_PLUGIN_ID, 'history', { conversationId: conv.id })) as ContextReceiptHistoryResult).receipts.map((r) => r.seq), [2, 1])
 
-      await rt.kernel.events.dispatchInternalOnly('conversation.entry', { conversationId: conv.id, entry: { id: '901', kind: 'helmx.rewind' } })
+      await rt.kernel.events.dispatchInternalOnly('conversation.entry', { conversationId: conv.id, entry: { id: 901, kind: 'helmx.rewind' } })
       await rt.kernel.conversations.submitInput(conv.id, 'three'); await rt.kernel.conversations.waitForIdle(conv.id)
       const a3 = await get()
       assert.deepEqual([a3.latest?.seq, a3.latest?.baselineStatus, a3.latest?.resetReason, a3.latest?.prefixChanged], [3, 'reset', 'context_boundary', false])
 
-      await rt.kernel.events.dispatchInternalOnly('conversation.entry', { conversationId: conv.id, entry: { id: '902', kind: 'pi.reset' } })
+      await rt.kernel.events.dispatchInternalOnly('conversation.entry', { conversationId: conv.id, entry: { id: 902, kind: 'pi.reset' } })
       assert.equal(rt.kernel.plugins.getPublicSessionDoc(CONTEXT_RECEIPT_PLUGIN_ID, CONTEXT_RECEIPT_DOC, conv.id).value, null)
       await rt.kernel.conversations.submitInput(conv.id, 'four'); await rt.kernel.conversations.waitForIdle(conv.id)
       const a4 = await get()

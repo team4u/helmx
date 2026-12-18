@@ -131,14 +131,14 @@ describe('WebUI conversation UX improvements', () => {
       stubStoreActions(store, {
         openTarget: ((target: unknown, opts?: unknown) => { openCalls.push({ target, opts }); origOpen(target as Parameters<typeof origOpen>[0], opts as Parameters<typeof origOpen>[1]) }) as typeof store.actions.openTarget,
       })
-      let triggerFork: ((entryId: string) => Promise<void>) | undefined
+      let triggerFork: ((entryId: number) => Promise<void>) | undefined
       function Harness() { triggerFork = useTimelineEntryActions(conv, noop).forkFromHere; return e('div', null, 'harness') }
       const m = await mountDomRoot(e(HostStoreProviders, { value: store }, e(Harness)))
       mountedRoots.push(m)
       await flushMicrotasks()
-      await act(async () => { await triggerFork?.('e1') })
+      await act(async () => { await triggerFork?.(1) })
       isNarrow = false
-      await act(async () => { await triggerFork?.('e2') })
+      await act(async () => { await triggerFork?.(2) })
       assert.deepEqual(openCalls, [
         { target: { kind: 'conversation', conversationId: 99 }, opts: { split: false } },
         { target: { kind: 'conversation', conversationId: 99 }, opts: { split: true } },
@@ -261,9 +261,9 @@ describe('WebUI conversation UX improvements', () => {
     const longText = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: details`).join('\n')
     const conv = makeConversation({ status: 'working', unread: true })
     const entries: ConversationEntry[] = [
-      { kind: 'helmx.input', id: '10', createdAt: 1_700_000_001_000, data: { text: 'Editable target message', origin: 'human' } },
-      { kind: 'helmx.input', id: '11', createdAt: 1_700_000_002_000, data: { text: longText, origin: 'human' } },
-      { kind: 'helmx.input', id: '12', createdAt: 1_700_000_003_000, data: { text: '', attachments: [{ id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 123 }], origin: 'human' } },
+      { kind: 'helmx.input', id: 10, createdAt: 1_700_000_001_000, data: { text: 'Editable target message', origin: 'human' } },
+      { kind: 'helmx.input', id: 11, createdAt: 1_700_000_002_000, data: { text: longText, origin: 'human' } },
+      { kind: 'helmx.input', id: 12, createdAt: 1_700_000_003_000, data: { text: '', attachments: [{ id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 123 }], origin: 'human' } },
     ]
     assert.deepEqual(lastEditableHumanInput(entries), { text: '', entryId: 12, attachments: [{ id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 123 }] })
 
@@ -290,9 +290,9 @@ describe('WebUI conversation UX improvements', () => {
 
     // Highlight auto-expand, queued agent collapse preserved, focus-inside auto-expand (non-inert)
     const { host: clampHost } = await mountWithStore(e('div', null,
-      humanRow({ kind: 'human', key: 'h1', entryId: '20', text: 'z'.repeat(950), origin: 'human', fallback: false }, conv, { isHighlighted: true }),
-      humanRow({ kind: 'human', key: 'q1', entryId: 'q1', inputId: 'sub-1', text: Array.from({ length: 12 }, (_, i) => `Agent report line ${i}`).join('\n'), origin: 'agent', queuedMode: 'followUp', fallback: false }, conv),
-      humanRow({ kind: 'human', key: 'h-focus', entryId: '30', text: `${'a'.repeat(920)}\n\n[Open Link](https://example.com/docs)`, origin: 'human', fallback: false }, conv),
+      humanRow({ kind: 'human', key: 'h1', entryId: 20, text: 'z'.repeat(950), origin: 'human', fallback: false }, conv, { isHighlighted: true }),
+      humanRow({ kind: 'human', key: 'q1', queuedSubmissionId: 1, inputId: 'sub-1', text: Array.from({ length: 12 }, (_, i) => `Agent report line ${i}`).join('\n'), origin: 'agent', queuedMode: 'followUp', fallback: false }, conv),
+      humanRow({ kind: 'human', key: 'h-focus', entryId: 30, text: `${'a'.repeat(920)}\n\n[Open Link](https://example.com/docs)`, origin: 'human', fallback: false }, conv),
     ))
     const rows = clampHost.querySelectorAll('.msg-human-row')
     assert.ok(rows[0]!.querySelector('.msg-human-body-clamped') === null && rows[0]!.querySelector('.msg-human-clamp-btn')?.getAttribute('aria-expanded') === 'true')
@@ -308,7 +308,7 @@ describe('WebUI conversation UX improvements', () => {
     await withMockClipboard(async ({ copied }) => {
       const conv = makeConversation()
       const multiTurn: AssistantTurn = {
-        kind: 'assistant', key: 't1', entryIds: ['a1'], live: false, startedAt: 1_700_000_000_000, settledAt: 1_700_000_005_000, durationMs: 5000,
+        kind: 'assistant', key: 't1', entryIds: [1], live: false, startedAt: 1_700_000_000_000, settledAt: 1_700_000_005_000, durationMs: 5000,
         model: { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
         segments: [{ kind: 'text', key: 's1', text: 'First step intro' }, { kind: 'text', key: 's2', text: 'Final answer' }],
       }
@@ -426,19 +426,19 @@ describe('WebUI conversation UX improvements', () => {
       const docRef = { provider: 'plugin:docs', id: 'topics/overview.md', label: 'Vault Overview', hint: 'Docs · topics/overview.md', icon: 'book-open', target: 'screen:plugin:docs/library?path=topics%2Foverview.md' }
       const staticRef = { provider: 'plugin:misc', id: 'item-1', label: 'Static Ref' }
       const combinedText = '/skill:git-commit\n请检查改动'
-      const mkItem = (key: string, entryId: string, text: string, extra: Partial<HumanInputItem> = {}): HumanInputItem => ({
+      const mkItem = (key: string, entryId: number, text: string, extra: Partial<HumanInputItem> = {}): HumanInputItem => ({
         kind: 'human', key, entryId, text, origin: 'human', fallback: false, ...extra,
       })
       const items: HumanInputItem[] = [
-        mkItem('h-skill-with-body', '101', '/skill:git-commit 请帮我检查 staged diff'),
-        mkItem('h-skill-multi', '102', '/skill:git-commit /skill:review 请审查'),
-        mkItem('h-skill-bare', '103', '/skill:git-commit'),
-        mkItem('h-skill-unknown-id', '104', '/skill:unknown-skill do it'),
-        mkItem('h-skill-mid', '105', '请看 /skill:git-commit'),
-        mkItem('h-agent-raw', '106', '/skill:git-commit automated report', { origin: 'agent' }),
-        mkItem('h-skill-refs', '201', combinedText, { references: [wsRef, docRef] }),
-        mkItem('h-ref-only', '202', '', { references: [docRef, staticRef] }),
-        mkItem('h-external', '203', '[Docs](https://example.com/docs)\n\nCheck online'),
+        mkItem('h-skill-with-body', 101, '/skill:git-commit 请帮我检查 staged diff'),
+        mkItem('h-skill-multi', 102, '/skill:git-commit /skill:review 请审查'),
+        mkItem('h-skill-bare', 103, '/skill:git-commit'),
+        mkItem('h-skill-unknown-id', 104, '/skill:unknown-skill do it'),
+        mkItem('h-skill-mid', 105, '请看 /skill:git-commit'),
+        mkItem('h-agent-raw', 106, '/skill:git-commit automated report', { origin: 'agent' }),
+        mkItem('h-skill-refs', 201, combinedText, { references: [wsRef, docRef] }),
+        mkItem('h-ref-only', 202, '', { references: [docRef, staticRef] }),
+        mkItem('h-external', 203, '[Docs](https://example.com/docs)\n\nCheck online'),
       ]
       const m = await mountDomRoot(e(HostStoreProviders, { value: store }, e('div', { 'data-helmx-panel': 'split' }, ...items.map((item) => humanRow(item, conv, { onRequestEdit: (t) => editReqs.push(t) })))))
       mountedRoots.push(m)

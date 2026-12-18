@@ -1,5 +1,5 @@
 /** Browser-safe Core HTTP route table (`CORE_HTTP_ROUTES`) and pure-TS RPC contract (`CoreRpcContract`). */
-import type { ArtifactMetadata } from './artifact.js'
+import type { PublicArtifactMetadata } from './artifact.js'
 import type { AskAnswers, AskListFilter, AskSpec } from './ask.js'
 import type {
   ModelCatalog,
@@ -19,9 +19,11 @@ import type {
 import type {
   ContextReference,
   ConversationDetail,
+  ConversationDetailOptions,
   ConversationEntry,
   ConversationInit,
-  ConversationListFilter,
+  ConversationListPage,
+  ConversationListQuery,
   ConversationPatch,
   ConversationSummary,
   ConversationSubmissionResult,
@@ -131,10 +133,7 @@ export const CORE_HTTP_ROUTES = {
     queryParams: ['q', 'conversationId', 'limit', 'offset', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly', 'tag', 'updatedAfter', 'updatedBefore'] as const,
   }),
   'conversations.list': get('/api/conversations', {
-    queryParams: {
-      profileId: 'profileId', status: 'status', tag: 'tag', ownedBy: 'ownedBy', parent: 'parentConversationId',
-      topLevelOnly: 'topLevelOnly', all: 'all', q: 'q', nodeId: 'nodeId', cwd: 'cwd', sort: 'sort', limit: 'limit', offset: 'offset',
-    } as const,
+    queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'sort', 'limit', 'cursor'] as const,
   }),
   'conversations.get': get('/api/conversations/:id', { pathParams: CONV_P, queryParams: ['limit', 'turns', 'cursor', 'view'] as const }),
   'conversations.entry': get('/api/conversations/:id/entries/:entryId', { pathParams: { id: 'conversationId', entryId: 'entryId' } as const }),
@@ -276,8 +275,8 @@ export interface CoreRpcContract {
   'auth.login': Rpc<{ password: string }, AuthToken>
 
   'conversations.search': Rpc<{ q: string } & ConversationSearchOptions, ConversationSearchResponse>
-  'conversations.list': Rpc<ConversationListFilter & { all?: boolean }, ConversationSummary[]>
-  'conversations.get': Rpc<ConvIdInput & { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' }, ConversationDetail>
+  'conversations.list': Rpc<ConversationListQuery, ConversationListPage>
+  'conversations.get': Rpc<ConvIdInput & (ConversationDetailOptions | { view: 'summary' }), ConversationSummary | ConversationDetail>
   'conversations.entry': Rpc<ConvIdInput & { entryId: number }, ConversationEntry>
   'conversations.grep': Rpc<ConversationGrepOptions, ConversationGrepResponse>
   'conversations.create': Rpc<ConversationInit, ConversationSummary>
@@ -308,7 +307,7 @@ export interface CoreRpcContract {
   'conversations.fork': Rpc<ConvIdInput & ConversationForkRequest, ConversationSummary>
   'conversations.delete': Rpc<ConvIdInput & OptionalCasSeq, OkResponse>
   'conversations.bulk_delete': Rpc<ConversationBulkDeleteRequest, ConversationBulkDeleteResponse>
-  'conversations.artifacts_list': Rpc<ConvIdInput, ArtifactMetadata[]>
+  'conversations.artifacts_list': Rpc<ConvIdInput, PublicArtifactMetadata[]>
 
   'models.list': Rpc<{ q?: string }, ModelCatalog>
   'models.providers': Rpc<EmptyInput, ModelProviderSummary[]>

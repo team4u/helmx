@@ -26,7 +26,7 @@ export function classifyDescendingEntry(raw: RawDetailEntry, rewindCuts: RewindI
     }
     return 'rewind_marker'
   }
-  if (raw.kind === 'pi.system' || coveredByRewind(Number(raw.id), rewindCuts)) return 'hidden'
+  if (raw.kind === 'pi.system' || coveredByRewind(raw.id, rewindCuts)) return 'hidden'
   return 'displayable'
 }
 
@@ -84,7 +84,7 @@ export async function pageVisibleTurns(
   for (;;) {
     const page = await scanSdkEntries(conversation, 'descending', lookingAhead ? TURN_LOOKAHEAD_BATCH_SIZE : TURN_SCAN_BATCH_SIZE, sdkCursor, BACKGROUND_CONTEXT)
     for (const raw of page.items) {
-      const numericId = Number(raw.id)
+      const numericId = raw.id
       const visibility = classifyDescendingEntry(raw, rewindCuts, collectRewindsInline)
       if (lookingAhead) {
         if (visibility === 'rewind_marker') { seenRewindInLookahead = true; continue }

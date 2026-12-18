@@ -35,7 +35,7 @@ export function latestVisibleEntryIdOf(entries: ReadonlyArray<EntryRecordLike>):
   }
   let latest = 0
   for (const raw of entries) {
-    const numeric = Number(raw.id)
+    const numeric = raw.id
     if (!Number.isSafeInteger(numeric) || numeric <= 0 || raw.kind === 'pi.system') continue
     if (raw.kind !== 'helmx.rewind' && coveredByRewind(numeric, cuts)) continue
     if (numeric > latest) latest = numeric
@@ -90,7 +90,7 @@ export function collectWindowWatermarks(entries: ReadonlyArray<EntryRecord>, ini
   let usageWatermark = -1
   let seenEntryId = initialSeenEntryId
   for (const raw of entries) {
-    const numeric = Number(raw.id)
+    const numeric = raw.id
     if (!Number.isFinite(numeric)) continue
     if (numeric > watermark) watermark = numeric
     if (numeric > usageWatermark) usageWatermark = numeric
@@ -103,7 +103,7 @@ export function extractHelmxInputMetas(entries: ReadonlyArray<EntryRecord>, minE
   const metas: Array<HelmxInputMeta & { id: string; text: string }> = []
   for (const entry of entries) {
     if (minEntryId !== undefined) {
-      const numeric = Number(entry.id)
+      const numeric = entry.id
       if (!Number.isFinite(numeric) || numeric < minEntryId) continue
     }
     if (entry.kind !== 'helmx.input' || entry.data === null || typeof entry.data !== 'object' || Array.isArray(entry.data)) continue
@@ -121,7 +121,7 @@ export function detectCompactionTransitions(
   let nextSeenEntryId = prevSeenEntryId
   let hasNewCompactionEntry = false
   for (const raw of entries) {
-    const numeric = Number(raw.id)
+    const numeric = raw.id
     if (!Number.isFinite(numeric) || numeric <= prevSeenEntryId) continue
     if (numeric > nextSeenEntryId) nextSeenEntryId = numeric
     if (raw.kind === 'pi.compaction') hasNewCompactionEntry = true

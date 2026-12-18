@@ -426,21 +426,21 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
     const sse: HelmxEventFrame[] = []; const host: unknown[] = []
     hub.subscribe((f) => sse.push(f)); hub.setHostDispatcher((ev) => { host.push(ev) })
 
-    hub.dispatchInternalOnly('conversation.entry', { conversationId: 3, entry: { id: '99', kind: 'pi.system', data: { token: 'SECRET_VAL' } } })
+    hub.dispatchInternalOnly('conversation.entry', { conversationId: 3, entry: { id: 99, kind: 'pi.system', data: { token: 'SECRET_VAL' } } })
     assert.equal(hub.seq, 10); assert.deepEqual(persistedSeqs, []); assert.equal(sse.length, 0); assert.equal(host.length, 1)
     assert.equal(JSON.stringify(host[0]).includes('SECRET_VAL'), false)
-    assert.throws(() => hub.dispatchInternalOnly('conversation.entry', { conversationId: 'bad', entry: { id: '1', kind: 'pi.system' } }), /conversation\.entry requires/)
+    assert.throws(() => hub.dispatchInternalOnly('conversation.entry', { conversationId: 'bad', entry: { id: 1, kind: 'pi.system' } }), /conversation\.entry requires/)
 
     const sink = new RecordingEventSink(); const h = hub.openStream(sink); assert.ok(startStream(h, sink))
-    hub.publish('conversation.entry', { conversationId: 2, entry: { id: '12', kind: 'pi.tool-result', data: { preview: 'short RAW_SECRET' } } }, {
-      internalPayload: { conversationId: 2, entry: { id: '12', kind: 'pi.tool-result', data: { full: 'full RAW_SECRET' } } },
+    hub.publish('conversation.entry', { conversationId: 2, entry: { id: 12, kind: 'pi.tool-result', data: { preview: 'short RAW_SECRET' } } }, {
+      internalPayload: { conversationId: 2, entry: { id: 12, kind: 'pi.tool-result', data: { full: 'full RAW_SECRET' } } },
     })
     assert.equal(hub.seq, 11); assert.deepEqual(persistedSeqs, [11])
     assert.deepEqual((sse[0]!.event as any).entry.data, { preview: 'short [REDACTED]' })
     assert.deepEqual((host[1] as any).entry.data, { full: 'full [REDACTED]' })
 
-    assert.throws(() => hub.publish('conversation.entry', { conversationId: 2, entry: { id: '13', kind: 'pi.tool-result' } }, {
-      internalPayload: { conversationId: 'invalid', entry: { id: '13', kind: 'pi.tool-result' } },
+    assert.throws(() => hub.publish('conversation.entry', { conversationId: 2, entry: { id: 13, kind: 'pi.tool-result' } }, {
+      internalPayload: { conversationId: 'invalid', entry: { id: 13, kind: 'pi.tool-result' } },
     }), /conversation\.entry requires/)
     assert.equal(hub.seq, 11); assert.equal(sse.length, 1); assert.equal(host.length, 2)
 

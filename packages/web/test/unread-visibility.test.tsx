@@ -240,7 +240,7 @@ describe('unread-visibility', () => {
         if (path.startsWith('/api/conversations/1')) {
           urls.push(path)
           if (path.endsWith('/artifacts')) return jsonOk([])
-          return qParam(path, 'cursor') === 'older-1' ? detailJson(1, [makeUserEntry('earlier', { id: '1' })], null, { lastEntryId: 2 }) : detailJson(1, [makeAssistantEntry('latest', { id: '2' })], 'older-1', { lastEntryId: 2 })
+          return qParam(path, 'cursor') === 'older-1' ? detailJson(1, [makeUserEntry('earlier', { id: 1 })], null, { lastEntryId: 2 }) : detailJson(1, [makeAssistantEntry('latest', { id: 2 })], 'older-1', { lastEntryId: 2 })
         }
         if (path.startsWith('/api/conversations/2') && !path.endsWith('/artifacts')) urls.push(path)
         return undefined
@@ -252,7 +252,7 @@ describe('unread-visibility', () => {
       assert.ok(qParam(mUrl, 'turns') === '5' && qParam(mUrl, 'limit') === null)
       await act(async () => { await h.store().loadEarlierEntries(1) })
       assert.equal(qParam(urls.find((u) => u.includes('cursor=older-1'))!, 'turns'), '5')
-      assert.deepEqual(h.store().conversationDetails[1]?.entries.map((e) => e.id), ['1', '2'])
+      assert.deepEqual(h.store().conversationDetails[1]?.entries.map((e) => e.id), [1, 2])
       assert.equal(h.store().conversationDetails[1]?.nextCursor, null)
 
       setW(1024); await h.open(2); await h.waitFor((st) => st.conversationDetails[2] !== undefined)
@@ -262,14 +262,14 @@ describe('unread-visibility', () => {
 
     setW(1024)
     const cursors: Record<number, Array<string | null>> = { 1: [], 2: [], 3: [], 4: [], 5: [] }
-    const tc = (id: string) => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'thinking...' }, { type: 'toolCall', id: `c-${id}`, name: 'bash', arguments: {} }] }] })
-    const tr = (id: string) => ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c-${id}`, content: [{ type: 'text', text: 'ok' }] }] })
+    const tc = (id: number) => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'thinking...' }, { type: 'toolCall', id: `c-${id}`, name: 'bash', arguments: {} }] }] })
+    const tr = (id: number) => ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c-${id}`, content: [{ type: 'text', text: 'ok' }] }] })
     const pages: Record<number, Record<string, { entries?: unknown[]; nextCursor?: string | null; status?: number; err?: string; lastEntryId: number }>> = {
-      1: { init: { entries: [makeAssistantEntry('final', { id: '5' })], nextCursor: 'c1', lastEntryId: 5 }, c1: { entries: [tc('3'), tr('4')], nextCursor: 'c2', lastEntryId: 5 }, c2: { entries: [makeUserEntry('origin', { id: '1' }), tc('2')], nextCursor: null, lastEntryId: 5 } },
-      2: { init: { entries: [makeAssistantEntry('tail', { id: '10' })], nextCursor: 'c1', lastEntryId: 10 }, c1: { entries: [tc('8'), tr('9')], nextCursor: 'c2', lastEntryId: 10 }, c2: { entries: [tc('6'), tr('7')], nextCursor: 'c3', lastEntryId: 10 }, c3: { entries: [makeUserEntry('target', { id: '5' })], nextCursor: null, lastEntryId: 10 } },
-      3: { init: { entries: [makeAssistantEntry('tail-3', { id: '20' })], nextCursor: 'p1', lastEntryId: 20 }, p1: { entries: [tr('19')], nextCursor: 'p2', lastEntryId: 20 }, p2: { status: 500, err: 'page2 boom', lastEntryId: 20 } },
-      4: { init: { entries: [makeAssistantEntry('final-4', { id: '5' })], nextCursor: 'c1', lastEntryId: 5 }, c1: { entries: [tc('3'), tr('4')], nextCursor: 'c2', lastEntryId: 5 }, c2: { entries: [tc('1'), tr('2')], nextCursor: 'c3', lastEntryId: 5 } },
-      5: { init: { entries: [makeAssistantEntry('tail-5', { id: '20' })], nextCursor: 'p1', lastEntryId: 20 }, p1: { entries: [tr('19')], nextCursor: 'p2', lastEntryId: 20 }, p2: { status: 500, err: 'conv5 page2 boom', lastEntryId: 20 } },
+      1: { init: { entries: [makeAssistantEntry('final', { id: 5 })], nextCursor: 'c1', lastEntryId: 5 }, c1: { entries: [tc(3), tr(4)], nextCursor: 'c2', lastEntryId: 5 }, c2: { entries: [makeUserEntry('origin', { id: 1 }), tc(2)], nextCursor: null, lastEntryId: 5 } },
+      2: { init: { entries: [makeAssistantEntry('tail', { id: 10 })], nextCursor: 'c1', lastEntryId: 10 }, c1: { entries: [tc(8), tr(9)], nextCursor: 'c2', lastEntryId: 10 }, c2: { entries: [tc(6), tr(7)], nextCursor: 'c3', lastEntryId: 10 }, c3: { entries: [makeUserEntry('target', { id: 5 })], nextCursor: null, lastEntryId: 10 } },
+      3: { init: { entries: [makeAssistantEntry('tail-3', { id: 20 })], nextCursor: 'p1', lastEntryId: 20 }, p1: { entries: [tr(19)], nextCursor: 'p2', lastEntryId: 20 }, p2: { status: 500, err: 'page2 boom', lastEntryId: 20 } },
+      4: { init: { entries: [makeAssistantEntry('final-4', { id: 5 })], nextCursor: 'c1', lastEntryId: 5 }, c1: { entries: [tc(3), tr(4)], nextCursor: 'c2', lastEntryId: 5 }, c2: { entries: [tc(1), tr(2)], nextCursor: 'c3', lastEntryId: 5 } },
+      5: { init: { entries: [makeAssistantEntry('tail-5', { id: 20 })], nextCursor: 'p1', lastEntryId: 20 }, p1: { entries: [tr(19)], nextCursor: 'p2', lastEntryId: 20 }, p2: { status: 500, err: 'conv5 page2 boom', lastEntryId: 20 } },
     }
     await withHarness({
       hash: '#/c/1',
@@ -288,7 +288,7 @@ describe('unread-visibility', () => {
       await h.waitFor((st) => st.sseConnected && st.conversationDetails[1] !== undefined)
       await act(async () => { await h.store().loadEarlierEntries(1) })
       assert.deepEqual(cursors[1], [null, 'c1', 'c2'])
-      assert.deepEqual(h.store().conversationDetails[1]?.entries.map((e) => e.id), ['1', '2', '3', '4', '5'])
+      assert.deepEqual(h.store().conversationDetails[1]?.entries.map((e) => e.id), [1, 2, 3, 4, 5])
       assert.equal(h.store().notices.filter((n) => n.level === 'info').length, 0)
 
       await h.open(4); await h.waitFor((st) => st.conversationDetails[4] !== undefined)
@@ -296,20 +296,20 @@ describe('unread-visibility', () => {
       assert.deepEqual(cursors[4], [null, 'c1', 'c2'])
       assert.ok(h.store().conversationDetails[4]?.nextCursor === 'c3' && infoFor(4) === 1)
 
-      await h.open(2, { highlightEntryId: '5' })
-      await h.waitFor((st) => st.conversationDetails[2]?.entries.some((e) => e.id === '5') === true)
+      await h.open(2, { highlightEntryId: 5 })
+      await h.waitFor((st) => st.conversationDetails[2]?.entries.some((e) => e.id === 5) === true)
       assert.deepEqual(cursors[2], [null, 'c1', 'c2', 'c3']); assert.equal(infoFor(2), 0)
 
       await h.open(3); await h.waitFor((st) => st.conversationDetails[3] !== undefined)
       await act(async () => { await h.store().loadEarlierEntries(3) })
       assert.deepEqual(cursors[3], [null, 'p1', 'p2'])
-      assert.deepEqual(h.store().conversationDetails[3]?.entries.map((e) => e.id), ['19', '20'])
+      assert.deepEqual(h.store().conversationDetails[3]?.entries.map((e) => e.id), [19, 20])
       assert.ok(h.store().conversationDetails[3]?.nextCursor === 'p2' && h.store().loadErrors['history:3'] !== undefined)
 
-      await h.open(5, { highlightEntryId: '999' })
+      await h.open(5, { highlightEntryId: 999 })
       await h.waitFor((st) => st.loadErrors['history:5'] !== undefined)
       assert.deepEqual(cursors[5], [null, 'p1', 'p2'])
-      assert.deepEqual(h.store().conversationDetails[5]?.entries.map((e) => e.id), ['19', '20'])
+      assert.deepEqual(h.store().conversationDetails[5]?.entries.map((e) => e.id), [19, 20])
       assert.equal(h.store().conversationDetails[5]?.nextCursor, 'p2')
     })
   })

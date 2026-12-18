@@ -122,7 +122,7 @@ export function makeAsk(overrides: Partial<AskSpec> = {}): AskSpec {
 export function makeEntry(overrides: Partial<ConversationEntry> = {}): ConversationEntry {
   const createdAt = overrides.createdAt ?? 1
   return {
-    id: 'entry-1',
+    id: 1,
     kind: 'pi.assistant',
     createdAt,
     model: [
@@ -144,7 +144,7 @@ export function makeUserEntry(
 ): ConversationEntry {
   const createdAt = overrides.createdAt ?? 1
   return {
-    id: 'entry-user-1',
+    id: 1,
     kind: 'helmx.input',
     createdAt,
     data: { text, origin: 'human' },
@@ -160,7 +160,7 @@ export function makeAssistantEntry(
 ): ConversationEntry {
   const createdAt = overrides.createdAt ?? 2
   return makeEntry({
-    id: 'entry-assistant-1',
+    id: 1,
     createdAt,
     model: [
       {

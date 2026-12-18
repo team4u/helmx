@@ -29,9 +29,9 @@ describe('context-divider', () => {
 
   test('pi.compaction 与 pi.reset：可展开/收起、空摘要省略按钮、使用宿主 MarkdownView', async () => {
     await mountEntries([
-      { id: '1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '旧上下文' }] }] },
-      { id: '2', kind: 'pi.compaction', model: [{ role: 'user', content: '本阶段完成了三件事：甲、乙、丙。' }] },
-      { id: '3', kind: 'pi.compaction', model: [{ role: 'user', content: '' }] },
+      { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '旧上下文' }] }] },
+      { id: 2, kind: 'pi.compaction', model: [{ role: 'user', content: '本阶段完成了三件事：甲、乙、丙。' }] },
+      { id: 3, kind: 'pi.compaction', model: [{ role: 'user', content: '' }] },
     ], async (host) => {
       const btns = expandButtons(host)
       assert.ok(btns.length === 1 && /Expand Compaction summary/.test(btns[0]!.textContent ?? ''))
@@ -41,7 +41,7 @@ describe('context-divider', () => {
       assert.ok(!(host.textContent ?? '').includes('本阶段完成了三件事'))
     })
 
-    await mountEntries([{ id: '1', kind: 'pi.reset', data: { handoff: 'Handoff summary正文' } }], async (host) => {
+    await mountEntries([{ id: 1, kind: 'pi.reset', data: { handoff: 'Handoff summary正文' } }], async (host) => {
       const btns = expandButtons(host)
       assert.ok(btns.length === 1 && /Expand Handoff summary/.test(btns[0]!.textContent ?? '') && btns[0]!.getAttribute('aria-expanded') === 'false')
       await actClick(btns[0]!)
@@ -49,8 +49,8 @@ describe('context-divider', () => {
     })
 
     await mountEntries([
-      { id: '1', kind: 'pi.compaction', model: [{ role: 'user', content: '## 阶段总结\n\n- **完成项** 与 `code`' }] },
-      { id: '2', kind: 'pi.reset', data: { handoff: '### 交接计划\n\n1. 验证 **回归**' } },
+      { id: 1, kind: 'pi.compaction', model: [{ role: 'user', content: '## 阶段总结\n\n- **完成项** 与 `code`' }] },
+      { id: 2, kind: 'pi.reset', data: { handoff: '### 交接计划\n\n1. 验证 **回归**' } },
     ], async (host) => {
       const btns = expandButtons(host)
       assert.equal(btns.length, 2)

@@ -24,7 +24,7 @@ const WINDOW_KEY = 'entryWindow'
 
 export interface EntryWindowAnchor {
   /** Oldest entry id of the fetched page. */
-  readonly first: string
+  readonly first: number
   /** Cursor the page was fetched with; `undefined` for latest-page fetches (no cursor). */
   readonly before: string | undefined
   /** `nextCursor` the page returned (reaches everything older than `first`). */
@@ -79,19 +79,13 @@ export const sumEntryBytes = (entries: ReadonlyArray<ConversationEntry>): number
 export const isEntryWindowOverBudget = (entryCount: number, bytes: number): boolean =>
   entryCount > ENTRY_WINDOW_MAX_ENTRIES || bytes > ENTRY_WINDOW_MAX_BYTES
 
-const compareEntryIds = (a: string, b: string): number => {
-  const na = Number(a), nb = Number(b)
-  if (Number.isSafeInteger(na) && Number.isSafeInteger(nb)) return na - nb
-  return a < b ? -1 : a > b ? 1 : 0
-}
-
-const indexOfEntryId = (entries: ReadonlyArray<ConversationEntry>, id: string): number => entries.findIndex((e) => e.id === id)
+const indexOfEntryId = (entries: ReadonlyArray<ConversationEntry>, id: number): number => entries.findIndex((e) => e.id === id)
 
 /** Anchor of the page segment containing `id` (the newest anchor whose `first` is not newer than `id`). */
-const anchorAt = (anchors: ReadonlyArray<EntryWindowAnchor>, id: string): EntryWindowAnchor | undefined => {
+const anchorAt = (anchors: ReadonlyArray<EntryWindowAnchor>, id: number): EntryWindowAnchor | undefined => {
   let found: EntryWindowAnchor | undefined
   for (const anchor of anchors) {
-    if (compareEntryIds(anchor.first, id) > 0) break
+    if (anchor.first > id) break
     found = anchor
   }
   return found
@@ -114,7 +108,7 @@ export const recordPageAnchor = (anchors: ReadonlyArray<EntryWindowAnchor>, anch
   if (anchors.some((a) => a.first === anchor.first)) return anchors
   const next = [...anchors]
   let at = next.length
-  while (at > 0 && compareEntryIds(next[at - 1]!.first, anchor.first) > 0) at -= 1
+  while (at > 0 && next[at - 1]!.first > anchor.first) at -= 1
   next.splice(at, 0, anchor)
   return next
 }
@@ -189,7 +183,7 @@ const trimHead = (entries: ReadonlyArray<ConversationEntry>, anchors: ReadonlyAr
   const headSegment = anchorAt(anchors, headId)
   return {
     entries: entries.slice(cut),
-    anchors: anchors.filter((a) => a === headSegment || compareEntryIds(a.first, headId) >= 0),
+    anchors: anchors.filter((a) => a === headSegment || a.first >= headId),
   }
 }
 

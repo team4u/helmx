@@ -59,7 +59,7 @@ export interface AssistantTurnViewProps {
   activeFailure?: { key: string; notice: ReactNode }
   processShortcut?: ProcessShortcutCommand
   onInspectTool?: () => void
-  onForkFromHere: (entryId: string) => Promise<void>
+  onForkFromHere: (entryId: number) => Promise<void>
   onRegenerate?: () => Promise<void>
 }
 
@@ -77,7 +77,7 @@ function DiffCounts({ added, removed }: { added?: number; removed?: number }) {
   )
 }
 
-function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: readonly TurnTouchedFile[]; conversation: ConversationSummary; turnEntryId?: string }) {
+function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: readonly TurnTouchedFile[]; conversation: ConversationSummary; turnEntryId?: number }) {
   const { t } = useWebLocale()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
@@ -113,7 +113,7 @@ function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: read
           <span className="turn-touched-file-stats mono tabular-nums"><DiffCounts added={agg.totalAddedLines} removed={agg.totalRemovedLines} /></span>
         ) : null}
         {changesTabId && turnEntryId ? (
-          <Button variant="inline" size="xs" icon="git-compare" onClick={() => openRightWorkbench({ tab: changesTabId, conversationId, params: { scope: 'turn', turnEntryId } })}>
+          <Button variant="inline" size="xs" icon="git-compare" onClick={() => openRightWorkbench({ tab: changesTabId, conversationId, params: { scope: 'turn', turnEntryId: String(turnEntryId) } })}>
             {viewChangesLabel}
           </Button>
         ) : null}
@@ -172,7 +172,7 @@ function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: read
                 {changesTabId ? (
                   <Button
                     variant="ghost" size="sm" icon="git-compare" aria-label={viewChangesLabel} title={viewChangesLabel}
-                    onClick={() => openRightWorkbench({ tab: changesTabId, conversationId: activeFile.conversationId, params: { scope: 'turn', ...(turnEntryId ? { turnEntryId } : {}), file: activeFile.path } })}
+                    onClick={() => openRightWorkbench({ tab: changesTabId, conversationId: activeFile.conversationId, params: { scope: 'turn', ...(turnEntryId ? { turnEntryId: String(turnEntryId) } : {}), file: activeFile.path } })}
                   >
                     <span className="pane-action-label">{viewChangesLabel}</span>
                   </Button>

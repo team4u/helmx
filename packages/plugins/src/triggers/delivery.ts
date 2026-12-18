@@ -66,7 +66,7 @@ export const findActiveTriggerRun = (
   triggerId: string,
 ): ConversationSummary | undefined =>
   host
-    .listConversations({ tag: triggerSourceTag(triggerKind, triggerId), topLevelOnly: true })
+    .listConversations({ tag: triggerSourceTag(triggerKind, triggerId), level: 'top' })
     .filter((c) => c.parentConversationId === undefined && (c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0))
     .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)[0]
 
@@ -81,7 +81,7 @@ export async function pruneIsolatedRuns(
   const sourceTag = triggerSourceTag(triggerKind, triggerId)
   const cap = Math.max(0, options?.reserveSlotForActive ? keepLast - 1 : keepLast)
   const toDelete = host
-    .listConversations({ tag: sourceTag, ownedBy: 'helmx', topLevelOnly: true })
+    .listConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top' })
     .filter(
       (c) =>
         c.parentConversationId === undefined &&
@@ -170,7 +170,7 @@ async function resolveDedicatedConversation(
   }
 
   const discovered = host
-    .listConversations({ tag: sourceTag, ownedBy: 'helmx', topLevelOnly: true })
+    .listConversations({ tag: sourceTag, ownedBy: 'helmx', level: 'top' })
     .filter((c) => isDedicatedMatch(c, sourceTag, profileId))
     .sort((a, b) => a.id - b.id)[0]
   if (discovered) {

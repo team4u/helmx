@@ -79,6 +79,13 @@ function parsePositiveSafeIntParam(fieldName: string, rawInput: string | number)
   return numeric
 }
 
+function requireEntryId(entryId: number): number {
+  if (!Number.isSafeInteger(entryId) || entryId <= 0) {
+    throw new CoreRpcError('validation_error', `entryId must be a positive safe integer (got ${String(entryId)})`, 400, { entryId })
+  }
+  return entryId
+}
+
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   try {
@@ -130,10 +137,15 @@ function decodeOptionalHeaderPath(value: string | null): string | undefined {
 }
 
 export const conversationsApi = {
-  getDetail: (id: number, opts?: { limit?: number; turns?: number; cursor?: string; signal?: AbortSignal }): Promise<ConversationDetail> =>
-    coreRpc.call('conversations.get', { conversationId: id, ...compact({ limit: opts?.limit, turns: opts?.turns, cursor: opts?.cursor || undefined }) }, sigOpt(opts?.signal)),
-  getEntry: (id: number, entryId: string | number, opts?: { signal?: AbortSignal }): Promise<ConversationEntry> =>
-    coreRpc.call('conversations.entry', { conversationId: id, entryId: parsePositiveSafeIntParam('entryId', entryId) }, opts),
+  async getDetail(id: number, opts?: { limit?: number; turns?: number; cursor?: string; signal?: AbortSignal }): Promise<ConversationDetail> {
+    const detail = await coreRpc.call('conversations.get', {
+      conversationId: id, ...compact({ limit: opts?.limit, turns: opts?.turns, cursor: opts?.cursor || undefined }), view: 'full',
+    }, sigOpt(opts?.signal))
+    if (!('entries' in detail)) throw new CoreRpcError('invalid_response', 'Expected a conversation timeline', 502)
+    return detail
+  },
+  getEntry: (id: number, entryId: number, opts?: { signal?: AbortSignal }): Promise<ConversationEntry> =>
+    coreRpc.call('conversations.entry', { conversationId: id, entryId: requireEntryId(entryId) }, opts),
   create: (init?: ConversationInit) => coreRpc.call('conversations.create', init ?? {}),
   patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number }) =>
     coreRpc.call('conversations.update', { conversationId: id, ...patch }),
@@ -149,11 +161,11 @@ export const conversationsApi = {
     coreRpc.call('conversations.reset', { conversationId: id, ...(handoff?.trim() ? { handoff } : {}) }),
   compact: (id: number, instructions?: string, opts?: { expectedStateSeq?: number }) =>
     coreRpc.call('conversations.compact', { conversationId: id, ...(instructions?.trim() ? { instructions } : {}), ...compact({ expectedStateSeq: opts?.expectedStateSeq }) }),
-  fork: (id: number, entryId?: string | number, title?: string) =>
+  fork: (id: number, entryId?: number, title?: string) =>
     coreRpc.call('conversations.fork', {
       conversationId: id,
       ...(title?.trim() ? { title } : {}),
-      ...(entryId !== undefined ? { entryId: parsePositiveSafeIntParam('entryId', entryId) } : {}),
+      ...(entryId !== undefined ? { entryId: requireEntryId(entryId) } : {}),
     }),
   withdraw: (id: number, submissionId: number) =>
     coreRpc.call('conversations.withdraw', { conversationId: id, submissionId }),

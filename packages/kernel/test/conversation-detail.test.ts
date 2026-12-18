@@ -4,8 +4,8 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { HelmxError, type ConversationSummary } from '@helmx/protocol'
-import { ConversationDetailService, MAX_PAGE_TURNS } from '../src/runtime/conversation-detail.js'
+import { HelmxError, MAX_CONVERSATION_DETAIL_TURNS, type ConversationSummary } from '@helmx/protocol'
+import { COMPACT_DETAIL_MAX_BYTES, FULL_DETAIL_MAX_BYTES, ConversationDetailService } from '../src/runtime/conversation-detail.js'
 import { classifyDescendingEntry, TURN_HARD_ENTRY_CAP, TURN_SOFT_ENTRY_BUDGET, TurnBoundaryTracker } from '../src/runtime/conversation-pagination.js'
 import { assertRejectsCode, deferred, makeConversationSummary } from './helpers.js'
 
@@ -31,7 +31,7 @@ function makeService(state: HostState, opts: { useScheduleHost?: boolean; missin
   return new ConversationDetailService({
     harness: { conversation: async () => (opts.missingConversation ? undefined : fauxConv) } as never,
     store: {} as never,
-    stash: {} as never,
+    stash: { redact: (text: string) => text } as never,
     getConversation: () => state.summary,
     collectRewindIntervals: async () => [],
     ...(opts.useScheduleHost
@@ -67,7 +67,7 @@ function makeTurnService(allAsc: FauxEntry[], id = 15) {
   const service = new ConversationDetailService({
     harness: { conversation: async () => fauxConv } as never,
     store: {} as never,
-    stash: {} as never,
+    stash: { redact: (text: string) => text } as never,
     getConversation: () => summary,
     collectRewindIntervals: async () =>
       allAsc.filter((e) => e.kind === 'helmx.rewind').map((e) => {
@@ -115,40 +115,39 @@ test('Page 1 inline rewind skips pre-scan; rewind cache serves Page 2 & getConve
   let summary = summaryOf(9, true, { stateChangeSeq: 3, lastEntryId: 6 })
   let collectCalls = 0
   const fauxConv = {
-    entries: async (opts: { minEntryId?: number; maxEntryId?: number }, limit: number, cursor?: { offset?: number }) => {
+    entries: async (opts: { minEntryId?: number; maxEntryId?: number }, limit: number, cursor?: { after?: number }) => {
       if (opts.minEntryId !== undefined && opts.maxEntryId !== undefined) {
         const hit = allDesc.find((e) => e.id === opts.minEntryId)
         return { items: hit ? [hit] : [] }
       }
-      const start = cursor?.offset ?? 0
-      const slice = allDesc.slice(start, start + limit)
-      const next = start + slice.length
-      return { items: slice, ...(next < allDesc.length ? { next: { offset: next } } : {}) }
+      const filtered = cursor?.after === undefined ? allDesc : allDesc.filter((entry) => entry.id < cursor.after!)
+      const slice = filtered.slice(0, limit)
+      return { items: slice, ...(slice.length < filtered.length ? { next: { after: slice.at(-1)!.id, order: 'descending' } } : {}) }
     },
   }
   const service = new ConversationDetailService({
     harness: { conversation: async () => fauxConv } as never,
     store: {} as never,
-    stash: {} as never,
+    stash: { redact: (text: string) => text } as never,
     getConversation: () => summary,
     collectRewindIntervals: async () => { collectCalls += 1; return [{ from: 2, through: 4, marker: 5 }] },
   })
 
   const page1 = await service.getConversationDetail(9, { limit: 2 })
   assert.equal(collectCalls, 0)
-  assert.deepEqual(page1.entries.map((e) => e.id), ['5', '6'])
+  assert.deepEqual(page1.entries.map((e) => e.id), [5, 6])
   assert.ok(page1.nextCursor !== undefined)
 
   const page2 = await service.getConversationDetail(9, { limit: 2, cursor: page1.nextCursor })
-  assert.deepEqual([collectCalls, page2.entries.map((e) => e.id), page2.nextCursor], [1, ['1'], undefined])
+  assert.deepEqual([collectCalls, page2.entries.map((e) => e.id), page2.nextCursor], [1, [1], undefined])
 
   await assertRejectsCode(() => service.getConversationEntry(9, 3), 'not_found')
-  assert.equal((await service.getConversationEntry(9, 6)).id, '6')
+  assert.equal((await service.getConversationEntry(9, 6)).id, 6)
   assert.equal(collectCalls, 1)
 
   summary = { ...summary, lastEntryId: 7 }
   const full = await service.getConversationDetail(9, { limit: 10 })
-  assert.deepEqual([collectCalls, full.entries.map((e) => e.id), full.nextCursor], [1, ['1', '5', '6'], undefined])
+  assert.deepEqual([collectCalls, full.entries.map((e) => e.id), full.nextCursor], [1, [1, 5, 6], undefined])
   await assertRejectsCode(() => service.getConversationEntry(9, 4), 'not_found')
   assert.equal(collectCalls, 1)
 
@@ -159,7 +158,7 @@ test('Page 1 inline rewind skips pre-scan; rewind cache serves Page 2 & getConve
 
 test('pageVisibleTurns: validates options, coalesces heads/dividers/trailing compaction, and preserves rewind markers', async () => {
   const { service: valSvc } = makeTurnService([inputE(1, 'hi')])
-  for (const opts of [{ limit: 10, turns: 1 }, { turns: 0 }, { turns: -1 }, { turns: 1.5 }, { turns: MAX_PAGE_TURNS + 1 }]) {
+  for (const opts of [{ limit: 10, turns: 1 }, { turns: 0 }, { turns: -1 }, { turns: 1.5 }, { turns: MAX_CONVERSATION_DETAIL_TURNS + 1 }]) {
     await assertRejectsCode(() => valSvc.getConversationDetail(15, opts), 'validation_error', 400)
   }
 
@@ -172,18 +171,18 @@ test('pageVisibleTurns: validates options, coalesces heads/dividers/trailing com
     asstE(10, 'a2'), { id: 11, kind: 'pi.compaction', model: [{ role: 'user', content: 'summary' }] },
   ])
   const p1 = await divSvc.getConversationDetail(15, { turns: 1 })
-  assert.deepEqual(p1.entries.map((e) => e.id), ['4', '5', '7', '8', '9', '10', '11'])
+  assert.deepEqual(p1.entries.map((e) => e.id), [4, 5, 7, 8, 9, 10, 11])
   const p2 = await divSvc.getConversationDetail(15, { turns: 1, cursor: p1.nextCursor })
-  assert.deepEqual([p2.entries.map((e) => e.id), p2.nextCursor], [['1', '2', '3'], undefined])
+  assert.deepEqual([p2.entries.map((e) => e.id), p2.nextCursor], [[1, 2, 3], undefined])
 
   const { service: rwSvc } = makeTurnService([
     inputE(1, 't1'), asstE(2, 'a1'), inputE(3, 'old'), asstE(4, 'o1'), asstE(5, 'o2'),
     rewindE(6, 3, 5), inputE(7, 't2'), asstE(8, 'a2'),
   ])
   const rw1 = await rwSvc.getConversationDetail(15, { turns: 1 })
-  assert.deepEqual(rw1.entries.map((e) => e.id), ['6', '7', '8'])
+  assert.deepEqual(rw1.entries.map((e) => e.id), [6, 7, 8])
   const rw2 = await rwSvc.getConversationDetail(15, { turns: 1, cursor: rw1.nextCursor })
-  assert.deepEqual([rw2.entries.map((e) => e.id), rw2.nextCursor], [['1', '2'], undefined])
+  assert.deepEqual([rw2.entries.map((e) => e.id), rw2.nextCursor], [[1, 2], undefined])
 })
 
 test('pageVisibleTurns: TURN_SOFT_ENTRY_BUDGET and TURN_HARD_ENTRY_CAP lookahead across hidden/rewind spans', async () => {
@@ -201,9 +200,9 @@ test('pageVisibleTurns: TURN_SOFT_ENTRY_BUDGET and TURN_HARD_ENTRY_CAP lookahead
 
   const { service: softSvc } = makeTurnService(softEntries)
   const s1 = await softSvc.getConversationDetail(15, { turns: 10 })
-  assert.ok(s1.entries.length === 220 && s1.entries.length >= TURN_SOFT_ENTRY_BUDGET && s1.entries[0]!.id === String(turn2Start) && s1.nextCursor !== undefined)
+  assert.ok(s1.entries.length === 220 && s1.entries.length >= TURN_SOFT_ENTRY_BUDGET && s1.entries[0]!.id === turn2Start && s1.nextCursor !== undefined)
   const s2 = await softSvc.getConversationDetail(15, { turns: 10, cursor: s1.nextCursor })
-  assert.deepEqual([s2.entries.length, s2.entries[0]!.id, s2.nextCursor], [30, '1', undefined])
+  assert.deepEqual([s2.entries.length, s2.entries[0]!.id, s2.nextCursor], [30, 1, undefined])
 
   const buildHardCase = (withRoot: boolean, sysCount: number, bodyCount: number) => {
     const list: FauxEntry[] = withRoot ? [inputE(1, 'mega prompt', 'root')] : []
@@ -227,7 +226,7 @@ test('pageVisibleTurns: TURN_SOFT_ENTRY_BUDGET and TURN_HARD_ENTRY_CAP lookahead
   const p1B = await svcB.service.getConversationDetail(15, { turns: 1 })
   assert.ok(p1B.entries.length === TURN_HARD_ENTRY_CAP && p1B.nextCursor !== undefined)
   const p2B = await svcB.service.getConversationDetail(15, { turns: 1, cursor: p1B.nextCursor })
-  assert.deepEqual([p2B.entries.map((e) => e.id), p2B.nextCursor], [['1', String(caseB.rwMarkerId)], undefined])
+  assert.deepEqual([p2B.entries.map((e) => e.id), p2B.nextCursor], [[1, caseB.rwMarkerId], undefined])
 })
 
 test('classifyDescendingEntry & TurnBoundaryTracker state machine', () => {
@@ -253,5 +252,30 @@ test('classifyDescendingEntry & TurnBoundaryTracker state machine', () => {
     for (const [kind, count, decision, phase, completed] of steps) {
       assert.deepEqual([tracker.consume(kind, count), tracker.currentPhase, tracker.turnsCompleted], [decision, phase, completed])
     }
+  }
+})
+
+
+test('UTF-8 page budgets resume at the last returned entry and leave full entry reads intact', async () => {
+  const data = { text: '字'.repeat(20_000) }
+  const entries = Array.from({ length: 50 }, (_, index) => ({ id: index + 1, kind: 'plugin.note', data }))
+  const { service } = makeTurnService(entries)
+  for (const [view, budget] of [['compact', COMPACT_DETAIL_MAX_BYTES], ['full', FULL_DETAIL_MAX_BYTES]] as const) {
+    const seen: number[] = []
+    let cursor: string | undefined
+    do {
+      const page = await service.getConversationDetail(15, { view, limit: entries.length, cursor })
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= budget)
+      assert.ok(page.entries.length > 0 && page.entries.length < entries.length)
+      seen.unshift(...page.entries.map((entry) => entry.id))
+      assert.notEqual(page.nextCursor, cursor)
+      cursor = page.nextCursor
+    } while (cursor !== undefined)
+    assert.deepEqual(seen, entries.map((entry) => entry.id))
+  }
+  assert.deepEqual(await service.getConversationEntry(15, 1), entries[0])
+  for (const position of [0, -1, 1.5, '2']) {
+    const cursor = service.encodeDetailCursor(15, { after: position, order: 'descending' })
+    await assertRejectsCode(() => service.getConversationDetail(15, { cursor }), 'validation_error', 400)
   }
 })

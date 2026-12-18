@@ -82,8 +82,8 @@
 | 命令 | 说明与参数 |
 | --- | --- |
 | `helmx events watch` | 订阅全局 SSE 事件流（`/api/events`，快照与增量事件，`--json` 按帧输出 NDJSON） |
-| `helmx conversations list` | 默认仅列 `human` 顶层会话。选项：`--profile <id>`、`--status <working\|idle\|done\|blocked\|error>`、`--tag <tag>`、`--owned-by <human\|helmx>`、`--top-level[=false]`、`--all`、`--parent <id>`（`--all` / `--parent` / `--top-level=true` 互斥）、`--q <keywords>`（大小写不敏感、分词 AND 匹配标题、`cwd`、`profileId` 与 `tags`，可找到空的或仅有标题的会话）、`--node <nodeId>`（未绑定节点的会话按 `local` 匹配）、`--cwd <dir>`（精确匹配或目录前缀）、`--sort <id\|updatedAt>`（默认 `id` 新建在前，`updatedAt` 最近更新在前）、`--limit <1-500>`、`--offset <0-100000>`（先过滤排序再切片） |
-| `helmx conversations get [id]` | 查看详情与分页时间线。支持 `--current`、`--limit <1-500>`、`--turns <1-50>`（与 `--limit` 互斥）、`--cursor <str>`、`--view <full\|compact>`（`compact` 省略大块原始文本，仅保留计时与工具元数据） |
+| `helmx conversations list` | 默认列出所有层级与归属的会话，每页 50 条，按更新时间降序排列。`--level <top\|all>`、`--owned-by <human\|helmx\|all>` 与 `--parent <id>` 独立取交集。支持 `--profile <id>`、`--status <working\|idle\|done\|blocked\|error>`、`--tag <tag>`、`--q <keywords>`、`--node <nodeId>`、`--cwd <dir>`、`--sort <updatedAt\|id>`、`--limit <1-500>`。用上一页的 `nextCursor` 作为 `--cursor` 继续读取 |
+| `helmx conversations get [id]` | `--current`、`--view <summary\|compact\|full>`。`summary` 只返回会话摘要。`compact` 为默认视图，每页默认 30 条并省略思考内容和供应商元数据。`full` 返回时间线展示数据。时间线支持 `--limit <1-500>` 或 `--turns <1-50>`，用 `nextCursor` 作为 `--cursor` 向前翻页 |
 | `helmx conversations entry [id] <entryId>` | `--current`。按条目 ID 读取单条完整未截断记录 |
 | `helmx conversations grep [id...]` | `--current`、`--pattern <text>`、`--roles <json>`、`--tool-name <name>`、`--tool-phase <call\|result>`、`--tool-call-id <id>`、`--is-error`、`--after-reset-only`、`--limit <1-100>`、`--cursor <str>`。在最多 20 个会话中查找脱敏的可见条目。文本按字面匹配，支持单独筛选工具调用或结果 |
 | `helmx conversations file [id] <path>` | `--current`、`--output <path>`。读取会话绑定工作区文件（二进制文件未带 `--output` 会拒绝输出提示传 `--output`） |

@@ -19,26 +19,26 @@ const e = React.createElement
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeBaseConv(id, { title: `Conversation ${id}`, cwd: '/root/code/helm', model: 'faux/model', thinkingLevel: 'medium', createdAt: 1_700_000_000_000, updatedAt: 1_700_000_001_000, ...overrides })
 const makeHuman = (id: number, text: string, origin: 'human' | 'agent' | 'trigger' = 'human'): ConversationEntry =>
-  ({ id: String(id), kind: 'helmx.input', createdAt: 1_700_000_000_000 + id * 1000, data: { text, origin, createdAt: 1_700_000_000_000 + id * 1000 } })
+  ({ id: id, kind: 'helmx.input', createdAt: 1_700_000_000_000 + id * 1000, data: { text, origin, createdAt: 1_700_000_000_000 + id * 1000 } })
 const makeAi = (id: number, text: string): ConversationEntry =>
-  ({ id: String(id), kind: 'pi.assistant', createdAt: 1_700_000_000_000 + id * 1000, model: [{ role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' }] })
+  ({ id: id, kind: 'pi.assistant', createdAt: 1_700_000_000_000 + id * 1000, model: [{ role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' }] })
 
 describe('fork-context-fold', () => {
   test('pure fork-context model partitions inherited vs branch items and guards retry cutoff', () => {
     const items: TimelineItem[] = [
-      { kind: 'human', key: 'h:10', entryId: '10', text: 'Parent Q1', origin: 'human', fallback: false },
-      { kind: 'assistant', key: 'a:11', entryIds: ['11', '12'], live: false, segments: [{ kind: 'text', key: 't:12', text: 'Parent A1' }] },
-      { kind: 'divider', key: 'd:13', entryId: '13', divider: 'compaction' },
-      { kind: 'human', key: 'h:14', entryId: '14', text: 'Branch Q1', origin: 'agent', fallback: false },
-      { kind: 'assistant', key: 'a:15', entryIds: ['15'], live: false, segments: [{ kind: 'text', key: 't:15', text: 'Branch A1' }] },
-      { kind: 'human', key: 'q:1', entryId: 'queued:sub-1', text: 'Queued follow-up', origin: 'human', queuedMode: 'followUp', fallback: false },
-      { kind: 'assistant', key: 'live', entryIds: ['12'], live: true, segments: [{ kind: 'text', key: 't:live', text: 'Streaming...' }] },
+      { kind: 'human', key: 'h:10', entryId: 10, text: 'Parent Q1', origin: 'human', fallback: false },
+      { kind: 'assistant', key: 'a:11', entryIds: [11, 12], live: false, segments: [{ kind: 'text', key: 't:12', text: 'Parent A1' }] },
+      { kind: 'divider', key: 'd:13', entryId: 13, divider: 'compaction' },
+      { kind: 'human', key: 'h:14', entryId: 14, text: 'Branch Q1', origin: 'agent', fallback: false },
+      { kind: 'assistant', key: 'a:15', entryIds: [15], live: false, segments: [{ kind: 'text', key: 't:15', text: 'Branch A1' }] },
+      { kind: 'human', key: 'q:1', queuedSubmissionId: 1, text: 'Queued follow-up', origin: 'human', queuedMode: 'followUp', fallback: false },
+      { kind: 'assistant', key: 'live', entryIds: [12], live: true, segments: [{ kind: 'text', key: 't:live', text: 'Streaming...' }] },
     ]
     const part = partitionForkTimelineItems(items, { conversationId: 1, entryId: 13 })
     assert.equal(part.anchorEntryId, 13)
     assert.deepEqual(part.inheritedItems.map((i) => i.key), ['h:10', 'a:11', 'd:13'])
     assert.deepEqual(part.branchItems.map((i) => i.key), ['h:14', 'a:15', 'q:1', 'live'])
-    assert.ok(isEntryInInheritedForkContext('10', 13) && isEntryInInheritedForkContext('13', 13) && !isEntryInInheritedForkContext('14', 13) && !isEntryInInheritedForkContext('queued:sub-1', 13))
+    assert.ok(isEntryInInheritedForkContext(10, 13) && isEntryInInheritedForkContext(13, 13) && !isEntryInInheritedForkContext(14, 13) && !isEntryInInheritedForkContext(undefined, 13))
 
     const noAnchor = partitionForkTimelineItems(items, { conversationId: 1 })
     assert.ok(noAnchor.anchorEntryId === undefined && noAnchor.inheritedItems.length === 0 && noAnchor.branchItems === items)
@@ -97,13 +97,13 @@ describe('fork-context-fold', () => {
 
     // Forked subagent auto-expands on highlighted inherited entry
     const subagent = makeConv(30, { title: 'Research Subagent', ownedBy: 'helmx', parentConversationId: 10, forkedFrom: { conversationId: 10, entryId: 2 } })
-    const subEl = (highlightedEntry?: { conversationId: number; entryId: string }) => {
+    const subEl = (highlightedEntry?: { conversationId: number; entryId: number }) => {
       const s = makeTestStore({ conversations: [subagent], conversationDetails: { 30: { ...subagent, entries } }, primaryTarget: { kind: 'conversation', conversationId: 30 }, ...(highlightedEntry ? { highlightedEntry } : {}) })
       return e(HostStoreProviders, { value: s }, e(ConversationTimeline, { conversation: subagent, detailEntries: entries, onRequestEdit: () => {} }))
     }
     await withMountedRoot(subEl(), async ({ host, rerender }) => {
       assert.ok(host.querySelector('.fork-context-boundary')?.getAttribute('data-fork-context-state') === 'collapsed' && !host.querySelector('[data-entry-id="1"]'))
-      await rerender(subEl({ conversationId: 30, entryId: '1' }))
+      await rerender(subEl({ conversationId: 30, entryId: 1 }))
       assert.ok(host.querySelector('.fork-context-boundary')?.getAttribute('data-fork-context-state') === 'expanded' && host.querySelector('[data-entry-id="1"]')?.classList.contains('entry-highlighted'))
     })
 

@@ -21,7 +21,7 @@ afterEach(() => resetHappyDom())
 
 const humanConv = makeConversation({ id: 10, title: '会话 10', profileId: 'coder', cwd: '/tmp', model: 'zhipu/glm-4.6' })
 const helmxConv = makeConversation({ id: 21, title: '会话 21', profileId: 'coder', ownedBy: 'helmx', cwd: '/tmp', model: 'zhipu/glm-4.6' })
-const entry = (id: string, kind: string, extra: Record<string, unknown> = {}) => ({ id, kind, ...extra }) as Parameters<typeof matchTimelineRenderer>[0]
+const entry = (id: number, kind: string, extra: Record<string, unknown> = {}) => ({ id, kind, ...extra }) as Parameters<typeof matchTimelineRenderer>[0]
 
 test('sortByPriorityDescStable, findToolView, matchTimelineRenderer & humanItemEntryKind', () => {
   const items = [{ pluginId: 'a', spec: { id: 'a1', priority: 0 } }, { pluginId: 'b', spec: { id: 'b1', priority: 10 } }, { pluginId: 'c', spec: { id: 'c1' } }, { pluginId: 'd', spec: { id: 'd1', priority: 10 } }, { pluginId: 'e', spec: { id: 'e1', priority: -5 } }]
@@ -38,12 +38,12 @@ test('sortByPriorityDescStable, findToolView, matchTimelineRenderer & humanItemE
   assert.deepEqual([repHit?.pluginId, repHit?.spec.replaceRow], ['inline', true])
 
   const renderers = [{ pluginId: 'low', spec: { id: 'r0', matchMeta: { renderer: 'x' }, priority: 0 } }, { pluginId: 'high', spec: { id: 'r1', matchMeta: { renderer: 'x' }, priority: 5 } }]
-  assert.equal(matchTimelineRenderer(entry('1', 'helmx.input', { data: { meta: { renderer: 'x' } } }), renderers)?.pluginId, 'high')
-  assert.equal(matchTimelineRenderer(entry('2', 'helmx.input', { data: { meta: { renderer: 'x' } } }), [renderers[0]!, { pluginId: 'high', spec: { id: 'r1', kinds: ['pi.user'], matchMeta: { renderer: 'x' }, priority: 5 } }])?.pluginId, 'low')
-  assert.equal(matchTimelineRenderer(entry('3', 'helmx.input', { data: { text: '普通' } }), renderers), undefined)
+  assert.equal(matchTimelineRenderer(entry(1, 'helmx.input', { data: { meta: { renderer: 'x' } } }), renderers)?.pluginId, 'high')
+  assert.equal(matchTimelineRenderer(entry(2, 'helmx.input', { data: { meta: { renderer: 'x' } } }), [renderers[0]!, { pluginId: 'high', spec: { id: 'r1', kinds: ['pi.user'], matchMeta: { renderer: 'x' }, priority: 5 } }])?.pluginId, 'low')
+  assert.equal(matchTimelineRenderer(entry(3, 'helmx.input', { data: { text: '普通' } }), renderers), undefined)
 
-  assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: '1', text: 't', origin: 'human', fallback: false }), 'helmx.input')
-  assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: '1', text: 't', origin: 'human', fallback: true }), 'pi.user')
+  assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: 1, text: 't', origin: 'human', fallback: false }), 'helmx.input')
+  assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: 1, text: 't', origin: 'human', fallback: true }), 'pi.user')
 })
 
 test('groupedUi.settingsPanels, PluginDetailDrawer 多面板与 ConversationRowActionsMenu 门禁/本地化', async () => {

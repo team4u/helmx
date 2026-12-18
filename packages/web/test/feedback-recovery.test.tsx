@@ -181,8 +181,8 @@ test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActi
   ]
   assert.deepEqual(
     computeDeletionImpact([1, 2], convs, [{ conversationId: 1, status: 'pending' }, { conversationId: 3, status: 'pending' }], {
-      1: [{ id: 'a1', conversationId: 1, kind: 'upload', name: 'x.txt', path: 'x.txt', mimeType: 'text/plain', size: 10, createdAt: 1 }],
-      3: [{ id: 'a2', conversationId: 3, kind: 'upload', name: 'y.txt', path: 'y.txt', mimeType: 'text/plain', size: 10, createdAt: 1 }],
+      1: [{ id: 'a1', conversationId: 1, kind: 'upload', name: 'x.txt', mimeType: 'text/plain', size: 10, createdAt: 1 }],
+      3: [{ id: 'a2', conversationId: 3, kind: 'upload', name: 'y.txt', mimeType: 'text/plain', size: 10, createdAt: 1 }],
     }),
     { targetCount: 2, descendantCount: 1, totalConversationCount: 3, activeRunCount: 2, pendingAskCount: 2, knownArtifactCount: 2 },
   )

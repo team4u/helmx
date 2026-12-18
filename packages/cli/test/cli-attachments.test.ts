@@ -107,7 +107,7 @@ test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => 
     'POST /api/conversations/12/compact': () => ({ status: 202, body: { taskId: 77, conversation: { id: 12 } } }),
     'POST /api/conversations/4/fork': () => ({ status: 201, body: { id: 44, title: 't (fork)' } }),
     'POST /api/conversations/3/continue': () => ({ status: 202, body: { submissionId: '55' } }),
-    'POST /api/conversations/7/continue?wait=1': () => ({ status: 200, body: { conversationId: 7, submissionId: '56', text: 'continued reply text', entry: { id: '99', kind: 'pi.assistant' } } }),
+    'POST /api/conversations/7/continue?wait=1': () => ({ status: 200, body: { conversationId: 7, submissionId: '56', text: 'continued reply text', entry: { id: 99, kind: 'pi.assistant' } } }),
   })
 
   // withdraw & promote

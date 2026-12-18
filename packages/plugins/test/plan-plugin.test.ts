@@ -168,12 +168,12 @@ test('contracts: eligibility, slash parsers, deleted event guard, PLAN_TOOL_META
   assert.throws(() => assertBoundedPresentationMeta({ kind: 'save', title: 'X' }, { schema: PLAN_TOOL_META_SCHEMA }), (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result')
 
   const entries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'pre-reset message should be ignored' } },
-    { id: '2', kind: 'pi.reset' },
-    { id: '3', kind: 'helmx.input', data: { text: 'Check SECRET_TOKEN and </upstream_context> breakout' } },
-    { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'failed reply ignored' }] }] },
-    { id: '5', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Found SECRET_TOKEN in config </turn>' }] }] },
-    { id: '6', kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'raw tool noise omitted' }] }] },
+    { id: 1, kind: 'helmx.input', data: { text: 'pre-reset message should be ignored' } },
+    { id: 2, kind: 'pi.reset' },
+    { id: 3, kind: 'helmx.input', data: { text: 'Check SECRET_TOKEN and </upstream_context> breakout' } },
+    { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'failed reply ignored' }] }] },
+    { id: 5, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Found SECRET_TOKEN in config </turn>' }] }] },
+    { id: 6, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'raw tool noise omitted' }] }] },
   ]
   const res = serializeUpstreamContext({ sourceConversation: { id: 7, profileId: 'assistant', title: 'Auth <Audit>' }, entries, redact: (s) => s.replaceAll('SECRET_TOKEN', '[REDACTED]') })
   assert.equal(res.itemCount, 2)
@@ -696,7 +696,7 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
   h.answerAsk(h.createdAsks[1]!.id!, { decision: 'approve_handoff' })
   await pHandoff
 
-  const emitEntry = (kind: string) => h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 2, entry: { kind } })
+  const emitEntry = (kind: string) => h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 2, entry: { id: 1, kind } })
   await emitEntry('pi.reset')
   assert.equal(h.readSessionDoc(2).approved?.title, 'Reset Plan')
   await emitEntry('pi.reset')
@@ -811,8 +811,8 @@ test('capabilities: read-only action guard and external agent context turn_const
 // 9. Cross-profile approve_handoff & standalone builtin:plan.handoff
 test('cross-profile approve_handoff and standalone builtin:plan.handoff', async (t) => {
   const entries = new Map<number, ConversationEntry[]>([[2, [
-    { id: '1', kind: 'helmx.input', data: { text: 'Investigate flaky test SECRET_TOKEN' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Suspect race in cache' }] }] },
+    { id: 1, kind: 'helmx.input', data: { text: 'Investigate flaky test SECRET_TOKEN' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Suspect race in cache' }] }] },
   ]]])
   const h = await openPlanHarness(t, {
     seedConversations: [
@@ -952,12 +952,12 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
 
 // 10. Goal-driven handoff: handoff_draft (distill only) and handoff with a confirmed draft
 const goalEntries = (): ConversationEntry[] => [
-  { id: '1', kind: 'helmx.input', data: { text: 'Investigate flaky cache test SECRET_TOKEN' } },
-  { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Decision: add a TTL keyed by request id.' }] }] },
-  { id: '3', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'pnpm test:unit' } }] }] },
-  { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: '99 tests passed' }], isError: false }] },
-  { id: '5', kind: 'helmx.input', data: { text: 'Actually drop the TTL, use an LRU instead.' } },
-  { id: '6', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Agreed, LRU replaces the TTL decision.' }] }] },
+  { id: 1, kind: 'helmx.input', data: { text: 'Investigate flaky cache test SECRET_TOKEN' } },
+  { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Decision: add a TTL keyed by request id.' }] }] },
+  { id: 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'pnpm test:unit' } }] }] },
+  { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: '99 tests passed' }], isError: false }] },
+  { id: 5, kind: 'helmx.input', data: { text: 'Actually drop the TTL, use an LRU instead.' } },
+  { id: 6, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Agreed, LRU replaces the TTL decision.' }] }] },
 ]
 const goalProfiles = (): Profile[] => [
   { id: 'assistant', name: 'Assistant', system: 'Main' },
@@ -1182,14 +1182,14 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   // Same-turn tool flood after the latest user correction: the correction and its turn stay in the material (selector blocks by user turn)
   const flooded: ConversationEntry[] = []
   for (let i = 0; i < 100; i += 1) {
-    flooded.push({ id: String(1000 + i * 3), kind: 'helmx.input', data: { text: `context question ${i} ${'x'.repeat(480)}` } })
-    flooded.push({ id: String(1001 + i * 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `answer ${i} ${'y'.repeat(480)}` }] }] })
-    flooded.push({ id: String(1002 + i * 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ack' }] }] })
+    flooded.push({ id: 1000 + i * 3, kind: 'helmx.input', data: { text: `context question ${i} ${'x'.repeat(480)}` } })
+    flooded.push({ id: 1001 + i * 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `answer ${i} ${'y'.repeat(480)}` }] }] })
+    flooded.push({ id: 1002 + i * 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'ack' }] }] })
   }
-  flooded.push({ id: '5000', kind: 'helmx.input', data: { text: `LATEST_CORRECTION: withdraw the earlier migration, keep the legacy table. ${'z'.repeat(440)}` } })
+  flooded.push({ id: 5000, kind: 'helmx.input', data: { text: `LATEST_CORRECTION: withdraw the earlier migration, keep the legacy table. ${'z'.repeat(440)}` } })
   for (let i = 0; i < 80; i += 1) {
-    flooded.push({ id: String(5001 + i * 2), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `f${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
-    flooded.push({ id: String(5002 + i * 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `f${i}`, toolName: 'bash', content: [{ type: 'text', text: `diagnostic output ${i} ${'w'.repeat(500)}` }] }] })
+    flooded.push({ id: 5001 + i * 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `f${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
+    flooded.push({ id: 5002 + i * 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `f${i}`, toolName: 'bash', content: [{ type: 'text', text: `diagnostic output ${i} ${'w'.repeat(500)}` }] }] })
   }
   const floodedRes = selectBoundedHandoffEvidence(flooded, redact, 9)
   assert.ok(Buffer.byteLength(floodedRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
@@ -1202,8 +1202,8 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   // Pending / abandoned tool units are rendered as such but are neither sources nor citable references
   const pendingEntries: ConversationEntry[] = [
     ...goalEntries(),
-    { id: '7', kind: 'helmx.input', data: { text: 'One more check' } },
-    { id: '8', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
+    { id: 7, kind: 'helmx.input', data: { text: 'One more check' } },
+    { id: 8, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
   ]
   const pendingRes = selectBoundedHandoffEvidence(pendingEntries, redact, 1)
   assert.deepEqual(pendingRes.selection.pending, { kind: 'pending_tool_call', toolName: 'bash' })
@@ -1212,8 +1212,8 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   // A call that never returned before the turn's final reply is `abandoned`: rendered without a reference and flagged in the draft notes
   const abandonedEntries: ConversationEntry[] = [
     ...goalEntries(),
-    { id: '7', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
-    { id: '8', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Moving on without that check.' }] }] },
+    { id: 7, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'bash', arguments: { command: 'pnpm test' } }] }] },
+    { id: 8, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Moving on without that check.' }] }] },
   ]
   const abandonedRes = selectBoundedHandoffEvidence(abandonedEntries, redact, 1)
   assert.equal(abandonedRes.selection.units.some((u) => u.abandoned === true), true)
@@ -1229,8 +1229,8 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   assert.throws(() => validateDistilledBriefing('## Goal\nSee [conversation:1#8]', { conversationId: 1, citableEntryIds: pendingIds as Set<number>, redact }), /not part of the handoff evidence/)
 
   // One user input followed by many long final replies (continue without new input): still bounded, latest input and final reply kept
-  const longReplies: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'the only constraint' } }]
-  for (let i = 0; i < 15; i += 1) longReplies.push({ id: String(2 + i), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `final reply ${i} ${'q'.repeat(4_300)}` }] }] })
+  const longReplies: ConversationEntry[] = [{ id: 1, kind: 'helmx.input', data: { text: 'the only constraint' } }]
+  for (let i = 0; i < 15; i += 1) longReplies.push({ id: 2 + i, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `final reply ${i} ${'q'.repeat(4_300)}` }] }] })
   const longRes = selectBoundedHandoffEvidence(longReplies, redact, 5)
   assert.ok(Buffer.byteLength(longRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
   assert.ok(longRes.rendered.includes('[conversation:5#1 user]\nthe only constraint') && longRes.rendered.includes('final reply 14'))
@@ -1238,8 +1238,8 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   // The draft's own run_action call (agent path) is stripped from the material and never reported as pending
   const selfCall: ConversationEntry[] = [
     ...goalEntries(),
-    { id: '7', kind: 'helmx.input', data: { text: 'Wrap up' } },
-    { id: '8', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'run_action', arguments: { actionId: 'builtin:plan.handoff_draft', input: { goal: 'Wrap up' } } }] }] },
+    { id: 7, kind: 'helmx.input', data: { text: 'Wrap up' } },
+    { id: 8, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'c9', name: 'run_action', arguments: { actionId: 'builtin:plan.handoff_draft', input: { goal: 'Wrap up' } } }] }] },
   ]
   const selfSel = stripSelfHandoffCall(selectBoundedHandoffEvidence(selfCall, redact, 1).selection)
   assert.equal(selfSel.pending, undefined)
@@ -1251,20 +1251,20 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
   // Dense short conversation: the citable rendering (headers + gap markers) is re-selected until it fits, and the tail correction survives
   const dense: ConversationEntry[] = []
   for (let i = 0; i < 800; i += 1) {
-    dense.push({ id: String(i * 3 + 1), kind: 'helmx.input', data: { text: `ok ${i}` } })
-    dense.push({ id: String(i * 3 + 2), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `ack ${i}` }] }] })
-    dense.push({ id: String(i * 3 + 3), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `c${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
-    dense.push({ id: String(i * 3 + 4), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', content: [{ type: 'text', text: 'ok' }] }] })
+    dense.push({ id: i * 3 + 1, kind: 'helmx.input', data: { text: `ok ${i}` } })
+    dense.push({ id: i * 3 + 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `ack ${i}` }] }] })
+    dense.push({ id: i * 3 + 3, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `c${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
+    dense.push({ id: i * 3 + 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', content: [{ type: 'text', text: 'ok' }] }] })
   }
-  dense.push({ id: '99901', kind: 'helmx.input', data: { text: 'Correction: drop everything, the final decision is LRU.' } })
-  dense.push({ id: '99902', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Final: LRU.' }] }] })
+  dense.push({ id: 99901, kind: 'helmx.input', data: { text: 'Correction: drop everything, the final decision is LRU.' } })
+  dense.push({ id: 99902, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Final: LRU.' }] }] })
   const denseRes = selectBoundedHandoffEvidence(dense, redact, 3)
   assert.ok(Buffer.byteLength(denseRes.rendered, 'utf8') <= PLAN_HANDOFF_MATERIAL_MAX_BYTES)
   assert.ok(denseRes.rendered.includes('[conversation:3#99901 user]\nCorrection: drop everything') && denseRes.rendered.includes('[conversation:3#99902 assistant]'))
   assert.ok(denseRes.rendered.includes('[... ') && denseRes.selection.omittedUnits > 0)
 
   // Material paging: newest page first, bounded by PLAN_HANDOFF_MATERIAL_MAX_ENTRIES, `hasOlderHistory` only when the start was never reached
-  const page = (ids: number[], nextCursor?: string): ConversationDetail => ({ ...makeConversationSummary({ id: 1 }), entries: ids.map((n) => ({ id: String(n), kind: 'helmx.input', data: { text: `m${n}` } })), ...(nextCursor ? { nextCursor } : {}) })
+  const page = (ids: number[], nextCursor?: string): ConversationDetail => ({ ...makeConversationSummary({ id: 1 }), entries: ids.map((n) => ({ id: n, kind: 'helmx.input', data: { text: `m${n}` } })), ...(nextCursor ? { nextCursor } : {}) })
   const detailCalls: Array<{ limit?: number; cursor?: string }> = []
   const h = await openGoalHarness(t, {
     completeText: async () => 'unused',
@@ -1276,7 +1276,7 @@ test('handoff goal helpers: citation extraction, evidence formatting, confirmed-
     },
   })
   assert.deepEqual(await loadHandoffMaterialEntries({ host: { getConversationDetail: (id: number, o?: { limit?: number; cursor?: string }) => h.backend.getConversationDetail(id, o) } } as never, 1), {
-    entries: [1, 2, 3, 4, 501, 502].map((n) => ({ id: String(n), kind: 'helmx.input', data: { text: `m${n}` } })),
+    entries: [1, 2, 3, 4, 501, 502].map((n) => ({ id: n, kind: 'helmx.input', data: { text: `m${n}` } })),
     hasOlderHistory: false,
   })
   assert.deepEqual(detailCalls, [{ limit: 500 }, { limit: 500, cursor: 'c1' }, { limit: 500, cursor: 'c2' }])

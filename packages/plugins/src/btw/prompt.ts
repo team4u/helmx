@@ -30,7 +30,7 @@ const nonEmptyTrimmed = (obj: Record<string, unknown> | undefined, key: string):
 
 export function sliceEntriesAfterBaseline(
   entries: ReadonlyArray<ConversationEntry>,
-  baselineEntryId: string | undefined,
+  baselineEntryId: number | undefined,
 ): { found: boolean; entries: ConversationEntry[] } {
   if (baselineEntryId === undefined) return { found: true, entries: [...entries] }
   const idx = entries.findIndex((entry) => entry.id === baselineEntryId)

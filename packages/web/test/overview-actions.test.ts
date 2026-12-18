@@ -253,7 +253,7 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
       const jump = card.querySelector<HTMLButtonElement>('.overview-error-jump-btn')!
       assert.ok(jump.textContent?.includes('#12'))
       await actClick(jump)
-      assert.deepEqual([errStore.getNavSlice().primaryTarget, errStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 12 }, { conversationId: 12, entryId: '55' }])
+      assert.deepEqual([errStore.getNavSlice().primaryTarget, errStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 12 }, { conversationId: 12, entryId: 55 }])
     })
 
     patches.length = 0
@@ -265,7 +265,7 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
       assert.deepEqual(patches.sort((a, b) => a.id - b.id), [{ id: 10, body: { unread: false, expectedStateSeq: 4 } }, { id: 11, body: { unread: false, expectedStateSeq: 7 } }])
       assert.ok(unreadStore.getNotices().some((n) => n.title === 'Marked as read'))
       await actClick(cardById(container, 10)!.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')!)
-      assert.deepEqual([unreadStore.getNavSlice().primaryTarget, unreadStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 10 }, { conversationId: 10, entryId: '108' }])
+      assert.deepEqual([unreadStore.getNavSlice().primaryTarget, unreadStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 10 }, { conversationId: 10, entryId: 108 }])
     })
 
     patches.length = 0
@@ -292,12 +292,12 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
     assert.ok(out.attempted === 15 && out.fulfilled === 15 && maxInFlight <= OVERVIEW_BATCH_PATCH_CONCURRENCY && maxInFlight > 1)
   }, { fallback: [] })
 
-  assert.deepEqual(resolveErrorJumpTarget({ id: 21, lastEntryId: 40 }, { entries: [{ id: '40', kind: 'helmx.input' }] }), { conversationId: 21 })
-  assert.deepEqual(resolveUnreadFinalResultTarget({ id: 22, lastEntryId: 52, status: 'done' }, { entries: [{ id: '50', kind: 'helmx.input' }, { id: '51', kind: 'pi.assistant' }, { id: '52', kind: 'pi.compaction' }] }), { conversationId: 22, highlightEntryId: '51', hasAssistantResult: true })
-  assert.deepEqual(resolveUnreadFinalResultTarget({ id: 23, lastEntryId: 60, status: 'done' }, { entries: [{ id: '58', kind: 'pi.assistant' }, { id: '59', kind: 'pi.reset' }, { id: '60', kind: 'pi.compaction' }] }), { conversationId: 23, highlightEntryId: '60', hasAssistantResult: false })
+  assert.deepEqual(resolveErrorJumpTarget({ id: 21, lastEntryId: 40 }, { entries: [{ id: 40, kind: 'helmx.input' }] }), { conversationId: 21 })
+  assert.deepEqual(resolveUnreadFinalResultTarget({ id: 22, lastEntryId: 52, status: 'done' }, { entries: [{ id: 50, kind: 'helmx.input' }, { id: 51, kind: 'pi.assistant' }, { id: 52, kind: 'pi.compaction' }] }), { conversationId: 22, highlightEntryId: 51, hasAssistantResult: true })
+  assert.deepEqual(resolveUnreadFinalResultTarget({ id: 23, lastEntryId: 60, status: 'done' }, { entries: [{ id: 58, kind: 'pi.assistant' }, { id: 59, kind: 'pi.reset' }, { id: 60, kind: 'pi.compaction' }] }), { conversationId: 23, highlightEntryId: 60, hasAssistantResult: false })
 
   const compactStore = overviewStore({ conversations: [conv({ id: 23, title: '重置后未读', status: 'done', unread: true, lastEntryId: 60 })], primaryTarget: { kind: 'overview' } })
-  compactStore.updateLive((s) => ({ ...s, conversationDetails: { ...s.conversationDetails, 23: { ...conv({ id: 23, status: 'done', unread: true, lastEntryId: 60 }), entries: [{ id: '60', kind: 'pi.compaction' }] } } }))
+  compactStore.updateLive((s) => ({ ...s, conversationDetails: { ...s.conversationDetails, 23: { ...conv({ id: 23, status: 'done', unread: true, lastEntryId: 60 }), entries: [{ id: 60, kind: 'pi.compaction' }] } } }))
   await withOverview(compactStore, ({ container }) => { assert.equal(cardById(container, 23)!.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')!.textContent, 'Open latest update') })
 
   assert.deepEqual((() => { const n = clearErrorBatchNotice({ attempted: 2, fulfilled: 2, rejected: 0 }, createWebTranslator('en')); return [n.level, n.title] })(), ['info', 'Dismissed errors'])

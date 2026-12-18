@@ -27,8 +27,8 @@ class FakeRO {
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: '滚动测试会话', cwd: '/tmp', model: 'faux/model', completionSeq: 2, ...overrides })
-const hEntry = (id: string, text: string) => makeUserEntry(text, { id, createdAt: 1000 })
-const aEntry = (id: string, text: string) => makeAssistantEntry(text, { id })
+const hEntry = (id: number, text: string) => makeUserEntry(text, { id, createdAt: 1000 })
+const aEntry = (id: number, text: string) => makeAssistantEntry(text, { id })
 const wheelUp = () => { const ev = new Event('wheel', { bubbles: true, cancelable: false }); Object.defineProperty(ev, 'deltaY', { value: -120 }); return ev }
 
 function setupClampedScroll(el: HTMLElement, init: { scrollHeight: number; clientHeight: number; scrollTop: number }) {
@@ -83,7 +83,7 @@ describe('timeline-scroll', () => {
       e(ConversationTimeline, { conversation: conv, detailEntries: entries, onRequestEdit: () => {}, ...(live ? { live } : {}) }))
   const renderTimeline = async (conv: ConversationSummary, entries: ConversationEntry[]) => { mounted?.unmount(); mounted = await mountDomRoot(buildEl(conv, entries)); return mounted.host.querySelector<HTMLElement>('.timeline-scroll')! }
   const rerenderTimeline = (opts: { conv?: ConversationSummary; entries?: ConversationEntry[]; live?: ConversationLive } = {}) =>
-    mounted!.rerender(buildEl(opts.conv ?? makeConv(10, { status: 'working' }), opts.entries ?? [hEntry('1', '问'), aEntry('2', '答')], opts.live))
+    mounted!.rerender(buildEl(opts.conv ?? makeConv(10, { status: 'working' }), opts.entries ?? [hEntry(1, '问'), aEntry(2, '答')], opts.live))
   const innerRO = () => FakeRO.instances.find((inst) => !inst.disconnected && [...inst.targets].some((t) => t.classList.contains('timeline-inner')))!
   const exhaustInitial = (raf: { flush(n: number): void }) => { raf.flush(4); raf.flush(60) }
 
@@ -105,7 +105,7 @@ describe('timeline-scroll', () => {
   }
 
   test('跟底、脱离、收缩 clamp、视口 resize 与回到底部按钮/SWR 静默替换', async () => {
-    const raf = installManualRaf(), base = [hEntry('1', '问'), aEntry('2', '答')], workConv = makeConv(10, { status: 'working' })
+    const raf = installManualRaf(), base = [hEntry(1, '问'), aEntry(2, '答')], workConv = makeConv(10, { status: 'working' })
 
     // idle 上滚后 RO 不置底；80px 死区内 wheel 即刻脱离；working 贴底跟随与 wheel/RO 竞态
     const scIdle = await renderTimeline(makeConv(10), base), mIdle = setupClampedScroll(scIdle, { scrollHeight: 2000, clientHeight: 800, scrollTop: 1200 })
@@ -131,13 +131,13 @@ describe('timeline-scroll', () => {
     await rerenderTimeline({ conv: workConv, entries: base, live: { conversationId: 10, text: '流式', tools: [], updatedAt: 5 } })
     m1.setHeight(2300); innerRO().trigger(); assert.equal(m1.top(), 1500)
     assert.ok(innerRO().targets.has(sc1)); m1.setClientHeight(500); innerRO().trigger(); assert.equal(m1.top(), 1800)
-    await rerenderTimeline({ conv: makeConv(10, { status: 'idle' }), entries: [...base, aEntry('3', '完')] })
+    await rerenderTimeline({ conv: makeConv(10, { status: 'idle' }), entries: [...base, aEntry(3, '完')] })
     m1.setClientHeight(800); m1.setClientHeight(500); innerRO().trigger(); assert.equal(m1.top(), 1800)
 
     const sc2 = await renderTimeline(workConv, base), m2 = setupClampedScroll(sc2, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     exhaustInitial(raf); sc2.dispatchEvent(wheelUp()); m2.setTopSilent(1150); sc2.dispatchEvent(new Event('scroll'))
     m2.setHeight(1900); m2.setHeight(2400); innerRO().trigger(); assert.deepEqual([m2.writes.length, m2.top()], [1, 1100])
-    await rerenderTimeline({ conv: makeConv(10, { status: 'idle' }), entries: [...base, aEntry('3', '完')] })
+    await rerenderTimeline({ conv: makeConv(10, { status: 'idle' }), entries: [...base, aEntry(3, '完')] })
     m2.setHeight(2600); innerRO().trigger(); assert.deepEqual([m2.writes.length, m2.top()], [1, 1100])
 
     // 回到底部按钮（240px 阈值 + 活动点 + 平滑置底恢复吸附）
@@ -150,18 +150,18 @@ describe('timeline-scroll', () => {
     mBtn.setTopSilent(959); await act(async () => scBtn.dispatchEvent(new Event('scroll')))
     const btn = mounted!.host.querySelector<HTMLButtonElement>('.timeline-scroll-bottom-btn[aria-label="Back to bottom"]')!
     assert.ok(btn.closest('.timeline-container') && !btn.closest('.timeline-scroll') && btn.querySelector('svg.lucide-arrow-down') && !btn.querySelector('.timeline-scroll-bottom-dot'))
-    await rerenderTimeline({ conv: workConv, entries: [...base, aEntry('3', '流')] }); assert.ok(mounted!.host.querySelector('.timeline-scroll-bottom-dot'))
-    await rerenderTimeline({ conv: makeConv(10), entries: [...base, aEntry('3', '完')] }); assert.ok(mounted!.host.querySelector('.timeline-scroll-bottom-dot'))
+    await rerenderTimeline({ conv: workConv, entries: [...base, aEntry(3, '流')] }); assert.ok(mounted!.host.querySelector('.timeline-scroll-bottom-dot'))
+    await rerenderTimeline({ conv: makeConv(10), entries: [...base, aEntry(3, '完')] }); assert.ok(mounted!.host.querySelector('.timeline-scroll-bottom-dot'))
     await actClick(mounted!.host.querySelector<HTMLButtonElement>('.timeline-scroll-bottom-btn')!)
     assert.deepEqual(smoothCalls, [{ top: 2000, behavior: 'smooth' }])
     assert.ok(mBtn.top() === 1200 && !mounted!.host.querySelector('button[aria-label="Back to bottom"]'))
-    await rerenderTimeline({ conv: workConv, entries: [...base, aEntry('3', '新')] }); mBtn.setHeight(2500); innerRO().trigger(); assert.equal(mBtn.top(), 1700)
+    await rerenderTimeline({ conv: workConv, entries: [...base, aEntry(3, '新')] }); mBtn.setHeight(2500); innerRO().trigger(); assert.equal(mBtn.top(), 1700)
 
     // SWR 静默替换
-    const four = [hEntry('1', '问 1'), aEntry('2', '答 1'), hEntry('3', '问 2'), aEntry('4', '答 2')]
+    const four = [hEntry(1, '问 1'), aEntry(2, '答 1'), hEntry(3, '问 2'), aEntry(4, '答 2')]
     const scA = await renderTimeline(makeConv(10), four), mA = setupClampedScroll(scA, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     exhaustInitial(raf); mA.setHeight(2400)
-    await rerenderTimeline({ conv: makeConv(10), entries: [...four.map((x) => ({ ...x })), aEntry('5', '重连')] }); assert.equal(mA.top(), 1600)
+    await rerenderTimeline({ conv: makeConv(10), entries: [...four.map((x) => ({ ...x })), aEntry(5, '重连')] }); assert.equal(mA.top(), 1600)
 
     const scB = await renderTimeline(makeConv(11), four), mB = setupClampedScroll(scB, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     exhaustInitial(raf); scB.dispatchEvent(wheelUp()); mB.setTopSilent(500); scB.dispatchEvent(new Event('scroll'))
@@ -170,7 +170,7 @@ describe('timeline-scroll', () => {
     row3.getBoundingClientRect = () => makeRect({ top: scB.querySelector('[data-entry-id="6"]') ? 260 : 140, height: 60 })
     await withElementFromPoint(row3, async () => {
       mB.setHeight(2300)
-      await rerenderTimeline({ conv: makeConv(11), entries: [...four.map((x) => ({ ...x })), makeUserEntry('触发', { id: '6', data: { id: 'in-trig-6', text: '触发', origin: 'trigger' } })] })
+      await rerenderTimeline({ conv: makeConv(11), entries: [...four.map((x) => ({ ...x })), makeUserEntry('触发', { id: 6, data: { id: 'in-trig-6', text: '触发', origin: 'trigger' } })] })
       assert.equal(mB.top(), 620)
     })
   })
@@ -178,7 +178,7 @@ describe('timeline-scroll', () => {
   test('布局收缩与流式回复交错时仍然跟随，用户上翻后保持阅读位置', async () => {
     const raf = installManualRaf()
     const conv = makeConv(10, { status: 'working' })
-    const entries = [hEntry('1', '问'), aEntry('2', '答')]
+    const entries = [hEntry(1, '问'), aEntry(2, '答')]
     const scroller = await renderTimeline(conv, entries)
     const geometry = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     await act(async () => exhaustInitial(raf))
@@ -202,17 +202,17 @@ describe('timeline-scroll', () => {
     })
     assert.equal(geometry.top(), 1000)
 
-    await rerenderTimeline({ conv, entries: [...entries, hEntry('3', '继续')] })
+    await rerenderTimeline({ conv, entries: [...entries, hEntry(3, '继续')] })
     assert.equal(geometry.top(), 1700)
-    await rerenderTimeline({ conv: makeConv(10), entries: [...entries, hEntry('3', '继续'), aEntry('4', '完成')] })
+    await rerenderTimeline({ conv: makeConv(10), entries: [...entries, hEntry(3, '继续'), aEntry(4, '完成')] })
     await act(async () => { geometry.setHeight(2700); innerRO().trigger() })
     assert.equal(geometry.top(), 1900)
   })
 
   test('分页重挂载 bottom 补偿、在途合批未读计数、SSE 尾部生长保 top 与同 key 头部插入保 bottom', async () => {
-    const raf = installManualRaf(), tail = [aEntry('20', '尾段开始'), aEntry('21', '尾段结论')]
+    const raf = installManualRaf(), tail = [aEntry(20, '尾段开始'), aEntry(21, '尾段结论')]
 
-    const p1 = await mountLivePaginated(makeConv(12, { lastEntryId: 21 }), tail, [hEntry('10', '发起'), aEntry('11', '早步骤'), ...tail], undefined)
+    const p1 = await mountLivePaginated(makeConv(12, { lastEntryId: 21 }), tail, [hEntry(10, '发起'), aEntry(11, '早步骤'), ...tail], undefined)
     exhaustInitial(raf); p1.scroller.dispatchEvent(wheelUp()); p1.mock.setTopSilent(400); p1.scroller.dispatchEvent(new Event('scroll'))
     const initTurn = p1.host.querySelector<HTMLElement>('[data-turn-tail-id="21"]')!
     p1.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
@@ -227,9 +227,9 @@ describe('timeline-scroll', () => {
       await act(async () => raf.flush(2)); assert.equal(p1.mock.top(), 640)
     })
 
-    const cur = [hEntry('10', '读问'), aEntry('11', '读答')], older = [hEntry('8', '历问'), aEntry('9', '历答')]
-    const incoming = makeUserEntry('定时', { id: '12', data: { id: 'trigger-12', text: '定时', origin: 'trigger' } })
-    const p2 = await mountLivePaginated(makeConv(99), cur, [...older, ...cur, incoming, aEntry('13', '新答')], undefined)
+    const cur = [hEntry(10, '读问'), aEntry(11, '读答')], older = [hEntry(8, '历问'), aEntry(9, '历答')]
+    const incoming = makeUserEntry('定时', { id: 12, data: { id: 'trigger-12', text: '定时', origin: 'trigger' } })
+    const p2 = await mountLivePaginated(makeConv(99), cur, [...older, ...cur, incoming, aEntry(13, '新答')], undefined)
     const anchor = p2.host.querySelector<HTMLElement>('[data-entry-id="11"]')!
     let pageH = 0
     p2.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
@@ -245,7 +245,7 @@ describe('timeline-scroll', () => {
       assert.ok(p2.mock.top() === 1300 && /^2\b/.test(p2.host.querySelector('.timeline-scroll-bottom-btn--pill')?.textContent ?? ''))
     })
 
-    const initA = [hEntry('1', '提问'), aEntry('2', '一段')]
+    const initA = [hEntry(1, '提问'), aEntry(2, '一段')]
     const scA = await renderTimeline(makeConv(13, { status: 'working' }), initA), mA = setupClampedScroll(scA, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     exhaustInitial(raf); scA.dispatchEvent(wheelUp()); mA.setTopSilent(500); scA.dispatchEvent(new Event('scroll'))
     const turnA = mounted!.host.querySelector<HTMLElement>('[data-turn-tail-id="2"]')!
@@ -253,11 +253,11 @@ describe('timeline-scroll', () => {
     let grown = false; turnA.getBoundingClientRect = () => makeRect({ top: 140, height: grown ? 360 : 140 })
     await withElementFromPoint(turnA, async () => {
       mA.setHeight(2400); grown = true
-      await rerenderTimeline({ conv: makeConv(13, { status: 'working' }), entries: [...initA, aEntry('3', '二段')] })
+      await rerenderTimeline({ conv: makeConv(13, { status: 'working' }), entries: [...initA, aEntry(3, '二段')] })
       assert.ok(mounted!.host.querySelector('[data-turn-tail-id="3"]') === turnA && mA.top() === 500)
     })
 
-    const newInput = hEntry('12', '继续')
+    const newInput = hEntry(12, '继续')
     const pSent = await mountLivePaginated(makeConv(15), cur, [...older, ...cur, newInput], undefined)
     const sentAnchor = pSent.host.querySelector<HTMLElement>('[data-entry-id="11"]')!
     pSent.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })
@@ -277,7 +277,7 @@ describe('timeline-scroll', () => {
       assert.equal(pSent.mock.top(), 1700)
     })
 
-    const p3 = await mountLivePaginated(makeConv(14, { lastEntryId: 21 }), tail, [aEntry('11', '早 A'), ...tail], 'even-older')
+    const p3 = await mountLivePaginated(makeConv(14, { lastEntryId: 21 }), tail, [aEntry(11, '早 A'), ...tail], 'even-older')
     exhaustInitial(raf); p3.scroller.dispatchEvent(wheelUp()); p3.mock.setTopSilent(400); p3.scroller.dispatchEvent(new Event('scroll'))
     const turnB = p3.host.querySelector<HTMLElement>('[data-turn-tail-id="21"]')!
     p3.scroller.getBoundingClientRect = () => makeRect({ top: 0, height: 800, width: 400 })

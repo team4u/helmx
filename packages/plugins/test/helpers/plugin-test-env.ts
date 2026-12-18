@@ -803,7 +803,7 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
     listConversations(filter) {
       let items = [...conversations.values()].map((c) => structuredClone(c))
       if (filter?.ownedBy !== undefined) items = items.filter((c) => (c.ownedBy ?? 'human') === filter.ownedBy)
-      if (filter?.topLevelOnly) items = items.filter((c) => c.parentConversationId === undefined)
+      if (filter?.level === 'top') items = items.filter((c) => c.parentConversationId === undefined)
       return items
     },
     getConversation(id) {

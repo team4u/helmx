@@ -348,7 +348,7 @@ describe('swarm-client-interactions', () => {
   })
 
   test('SwarmBoardReportCard：26px 单行轨迹与左侧 chevron 原地折叠展开、MarkdownView 渲染、活跃成员页脚与右侧跳转工作台', async () => {
-    const enEntry = makeReceiptEntry('e-10', {
+    const enEntry = makeReceiptEntry(10, {
       fromSeq: 5, toSeq: 5, postCount: 1, activeWorkingMembers: ['slow'],
       posts: [makeBoardPost(5, {
         from: 'fast', to: ['coordinator'], kind: 'done', refs: [2], body: '**Fast slice** ready with `auth.ts` patch.', createdAt: T0 + 9_000,
@@ -384,7 +384,7 @@ describe('swarm-client-interactions', () => {
       assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'groups', params: { groupId: 'grp-live', postSeq: 5 } }])
     })
 
-    await mountReport(makeReceiptEntry('e-10-zh', {
+    await mountReport(makeReceiptEntry(100, {
       fromSeq: 5, toSeq: 5, postCount: 1, activeWorkingMembers: ['slow'],
       posts: [makeBoardPost(5, { from: 'fast', to: ['coordinator'], kind: 'review', body: '请主控确认接口签名。', createdAt: T0 + 9_000 })],
     }), async ({ host }) => {
@@ -396,7 +396,7 @@ describe('swarm-client-interactions', () => {
   })
 
   test('SwarmBoardReportCard：blocker/stall 默认折叠并保留错误样式、多条合并截断、idleCatchup 与空回执回退', async () => {
-    await mountReport(makeReceiptEntry('e-blk', {
+    await mountReport(makeReceiptEntry(101, {
       fromSeq: 4, toSeq: 5, postCount: 2, activeWorkingMembers: [],
       posts: [
         makeBoardPost(4, { to: ['coordinator'], kind: 'blocker', body: 'Integration DB unreachable.', createdAt: 1000 }),
@@ -411,7 +411,7 @@ describe('swarm-client-interactions', () => {
       assert.match(host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /Integration DB unreachable\./)
     }, { ctx: { locale: 'zh-CN' } })
 
-    await mountReport(makeReceiptEntry('e-stall', {
+    await mountReport(makeReceiptEntry(102, {
       fromSeq: 6, toSeq: 6, postCount: 1,
       posts: [makeBoardPost(6, { from: 'system', to: ['coordinator'], kind: 'stall', refs: [5], body: 'All workers idle without wake.', createdAt: 1200 })],
     }), ({ host }) => {
@@ -419,7 +419,7 @@ describe('swarm-client-interactions', () => {
       assert.ok(host.querySelector('.sw-receipt-expanded, .helmx-timeline-row[data-error]') === null)
     })
 
-    await mountReport(makeReceiptEntry('e-trunc', {
+    await mountReport(makeReceiptEntry(103, {
       fromSeq: 1, toSeq: 22, postCount: 22, truncatedPostsCount: 2, idleCatchup: true,
       posts: [makeBoardPost(22, { from: 'slow', to: ['coordinator'], kind: 'done', wake: false, body: 'Long truncated content…', bodyTruncated: true, createdAt: T0 + 19_000 })],
     }), async ({ host }) => {
@@ -428,14 +428,14 @@ describe('swarm-client-interactions', () => {
       expectMatches(host.querySelector('.sw-receipt-expanded')?.textContent ?? '', [/已省略更早的 2 条消息，可打开工作台查看完整记录/, /正文已截断，可打开工作台查看全文/, /未唤醒/])
     }, { ctx: { locale: 'zh-CN' } })
 
-    await mountReport(makeReceiptEntry('e-empty', { fromSeq: 8, toSeq: 8, postCount: 1 }), async ({ host }) => {
+    await mountReport(makeReceiptEntry(104, { fromSeq: 8, toSeq: 8, postCount: 1 }), async ({ host }) => {
       await toggleExpand(host)
       assert.match(host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /No board post details recorded\./)
     })
   })
 
   test('SwarmBoardWakeupCard：成员唤醒折叠轨迹卡原地展开交接正文并支持跳转工作台', async () => {
-    const entry = makeReceiptEntry('e-w1', {
+    const entry = makeReceiptEntry(105, {
       renderer: 'swarm:board-wakeup', workerName: 'verifier', fromSeq: 2, toSeq: 3, postCount: 2,
       posts: [
         makeBoardPost(2, { refs: [1], body: 'Ready for verification on **auth refresh**.', createdAt: T0 + 28_000, worktreeSnapshot: { worktreeId: 'wt-author', branch: 'helmx/author', commitsAhead: 2, dirtyCount: 0, changedFilesPreview: ['src/auth.ts'] } }),
@@ -459,14 +459,14 @@ describe('swarm-client-interactions', () => {
 
   test('SwarmBoardReportCard：多条目合并后默认折叠展示多成员徽章/类型计数/seq范围，展开可直达成员抽屉，含 blocker 同样默认折叠并保留错误样式', async () => {
     h.setStubState({ docs: { index: coordinatorIndexFixture() } })
-    const entry1 = makeReceiptEntry('e-rep-1', {
+    const entry1 = makeReceiptEntry(106, {
       fromSeq: 1, toSeq: 2, postCount: 2,
       posts: [
         makeBoardPost(1, { to: ['coordinator'], kind: 'done', body: 'Implementation done.', createdAt: T0 + 1_000 }),
         makeBoardPost(2, { from: 'verifier', to: ['coordinator'], kind: 'review', wake: false, refs: [1], body: 'Looks clean.', createdAt: T0 + 2_000 }),
       ],
     })
-    const entry2 = makeReceiptEntry('e-rep-2', {
+    const entry2 = makeReceiptEntry(107, {
       fromSeq: 3, toSeq: 3, postCount: 1,
       posts: [makeBoardPost(3, { to: ['coordinator'], kind: 'done', refs: [2], body: 'Followup complete.', createdAt: T0 + 3_000 })],
     })
@@ -482,7 +482,7 @@ describe('swarm-client-interactions', () => {
       assert.deepEqual(spy.openConversationDrawerCalls, [52])
     }, { entries: [entry1, entry2] })
 
-    const blockerEntry = makeReceiptEntry('e-rep-block', {
+    const blockerEntry = makeReceiptEntry(108, {
       fromSeq: 4, toSeq: 4, postCount: 1,
       posts: [makeBoardPost(4, { from: 'verifier', to: ['coordinator'], kind: 'blocker', refs: [3], body: 'Tests failed.', createdAt: T0 + 4_000 })],
     })
@@ -495,7 +495,7 @@ describe('swarm-client-interactions', () => {
 
   test('SwarmSilentExitNudgeCard：默认收起显示看板回帖提醒，展开显示清晰说明（不裸露 XML 标签）并可跳工作台', async () => {
     const nudgeEntry = makeReceiptEntry(
-      'e-nudge-1',
+      501,
       { renderer: 'swarm:silent-exit-nudge', workerName: 'author', taskSeq: 2 },
       { id: 'swarm-nudge:grp-live:author:2', origin: 'agent', text: '<swarm_silent_exit_nudge group="grp-live" worker="author" taskSeq="2">\nYou finished...\n</swarm_silent_exit_nudge>' },
     )

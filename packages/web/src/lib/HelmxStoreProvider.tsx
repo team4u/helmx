@@ -43,7 +43,7 @@ function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
   return null
 }
 
-function HighlightedEntryActiveWatcher({ store, conversationId, highlightedEntry }: { store: HelmxExternalStore; conversationId: number; highlightedEntry: { conversationId: number; entryId: string } }) {
+function HighlightedEntryActiveWatcher({ store, conversationId, highlightedEntry }: { store: HelmxExternalStore; conversationId: number; highlightedEntry: { conversationId: number; entryId: number } }) {
   const detail = useConversationDetail(conversationId)
   const historyError = useLoadError(`history:${conversationId}`)
   useEffect(() => { store.navActions.stepHighlightedEntry() }, [store, highlightedEntry, detail, historyError])

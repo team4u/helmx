@@ -274,7 +274,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     await waitFor(() => h.getRuntime()?.activeTurn?.status === 'running' && (h.getRuntime()?.activeTurn?.toolSteps.length ?? 0) >= 1)
     steerSim.enqueue('pivot to beta right now')
 
-    const liveAnchors: Array<{ entryId: string; afterContentIndex: number }> = []
+    const liveAnchors: Array<{ entryId: number; afterContentIndex: number }> = []
     const events: string[] = []
     for await (const ev of stream) {
       events.push(ev.type)
@@ -288,11 +288,11 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     assert.ok(events.includes('done') && !events.includes('error'))
 
     assert.equal(liveAnchors.length, 1)
-    assert.equal(liveAnchors[0]!.entryId, '301')
+    assert.equal(liveAnchors[0]!.entryId, 301)
     assert.ok(liveAnchors[0]!.afterContentIndex > 0)
 
     const archived = h.getTurns()!.turns[0]!
-    assert.deepEqual(archived.steeredInputs, [{ entryId: '301', afterContentIndex: liveAnchors[0]!.afterContentIndex }])
+    assert.deepEqual(archived.steeredInputs, [{ entryId: 301, afterContentIndex: liveAnchors[0]!.afterContentIndex }])
     assert.equal(archived.toolSteps.length, 2)
     assert.equal(archived.toolSteps[0]!.status, 'error')
     assert.equal(archived.toolSteps[1]!.status, 'done')
@@ -347,7 +347,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     assert.equal(p1.length, 2)
     assert.ok(String(p1[1]!['promptText']).includes('steer one') && String(p1[1]!['promptText']).includes('steer two'))
     const a1 = h1.getTurns()!.turns[0]!
-    assert.deepEqual(a1.steeredInputs?.map((x) => x.entryId), ['401', '402'])
+    assert.deepEqual(a1.steeredInputs?.map((x) => x.entryId), [401, 402])
     assert.equal(a1.steeredInputs![0]!.afterContentIndex, a1.steeredInputs![1]!.afterContentIndex)
 
     // 2) Withdraw during cancel drain
@@ -394,7 +394,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     for (const s of ['<conversation_history_handoff>', 'hung original task', 'PRE_STEER_PARTIAL_1', 'recover on fresh slot']) {
       assert.ok(String(prompts[1]!['promptText']).includes(s))
     }
-    assert.deepEqual(h1.getTurns()!.turns[0]!.steeredInputs?.map((x) => x.entryId), ['601'])
+    assert.deepEqual(h1.getTurns()!.turns[0]!.steeredInputs?.map((x) => x.entryId), [601])
 
     // 2) Explicit external abort during steer relay
     const h2 = await setupHarness({ cancelDrainMs: 250 })
@@ -429,7 +429,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     assert.ok(assistantTextOf(msg1).includes('stop editing, just explain the design'))
     assert.equal(countEvent(readAcpTrace(f1), 'session/new'), 1)
     assert.equal(countEvent(readAcpTrace(f1), 'session/prompt'), 2)
-    assert.equal(h1.getTurns()!.turns[0]!.steeredInputs?.[0]?.entryId, '701')
+    assert.equal(h1.getTurns()!.turns[0]!.steeredInputs?.[0]?.entryId, 701)
 
     // 2) Plan Mode toggled ON mid-turn
     let readOnly = false

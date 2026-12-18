@@ -117,9 +117,9 @@ export interface AcpProviderHandle {
   readonly syncModels: () => PiAcpModel[]
   readonly handleSlotClosed: (slot: AcpSessionSlot) => void
   readonly invalidateConversationContextOccupancy: (conversationId: number, opts: { clearSize: boolean }) => void
-  readonly attachAssistantEntryId: (conversationId: number, turnId: string, entryId: string) => void
+  readonly attachAssistantEntryId: (conversationId: number, turnId: string, entryId: number) => void
   readonly handleConversationReset: (conversationId: number) => void
-  readonly handleConversationRewind: (conversationId: number, omittedEntryIds: readonly string[]) => void
+  readonly handleConversationRewind: (conversationId: number, omittedEntryIds: readonly number[]) => void
   readonly inheritForkedTurns: (childId: number, sourceId: number, forkEntryId?: number) => Promise<void>
   readonly forgetConversation: (conversationId: number) => void
   readonly buildBeforeTurnHandoffSection: (conversationId: number, conversation: ConversationSummary) => string | undefined
@@ -530,7 +530,7 @@ class AcpSessionDocHelper {
     })
   }
 
-  attachAssistantEntryId(conversationId: number, turnId: string, entryId: string): void {
+  attachAssistantEntryId(conversationId: number, turnId: string, entryId: number): void {
     this.mutateTurnsDoc(
       conversationId,
       (prev) => {
@@ -558,7 +558,7 @@ class AcpSessionDocHelper {
     })
   }
 
-  handleConversationRewind(conversationId: number, omittedEntryIds: readonly string[]): void {
+  handleConversationRewind(conversationId: number, omittedEntryIds: readonly number[]): void {
     const slot = this.pool.getConversationSlot(conversationId)
     if (slot) slot.contextOccupancy = undefined
     this.clearStaleRuntimeOccupancy(conversationId, false)
@@ -585,10 +585,7 @@ class AcpSessionDocHelper {
 
     const eligible =
       forkEntryId !== undefined && Number.isFinite(forkEntryId)
-        ? sourceDoc.turns.filter((t) => {
-            const parsed = t.assistantEntryId !== undefined ? Number(t.assistantEntryId) : Number.NaN
-            return Number.isFinite(parsed) && parsed <= forkEntryId
-          })
+        ? sourceDoc.turns.filter((t) => t.assistantEntryId !== undefined && t.assistantEntryId <= forkEntryId)
         : sourceDoc.turns
     if (eligible.length === 0) return
 
@@ -1375,7 +1372,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
         emitter.closeAll()
         const anchorIndex = partial.content.length
-        for (const c of consumed) steeredInputs.push({ entryId: String(c.entryId), afterContentIndex: anchorIndex })
+        for (const c of consumed) steeredInputs.push({ entryId: c.entryId, afterContentIndex: anchorIndex })
 
         activeTrace = {
           ...activeTrace,

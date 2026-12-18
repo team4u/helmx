@@ -377,17 +377,17 @@ describe('changes-client-interactions', () => {
     const noEditDetail = {
       ...conv1,
       entries: [
-        { id: '31', createdAt: 1000, kind: 'helmx.input', data: { text: 'Just explain' }, model: [] },
-        { id: '32', createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'text', text: 'No files touched' }] }] },
+        { id: 31, createdAt: 1000, kind: 'helmx.input', data: { text: 'Just explain' }, model: [] },
+        { id: 32, createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'text', text: 'No files touched' }] }] },
       ],
     }
     const editDetail = {
       ...conv1,
       entries: [
         ...noEditDetail.entries,
-        { id: '33', createdAt: 1002, kind: 'helmx.input', data: { text: 'Write notes' }, model: [] },
-        { id: '34', createdAt: 1003, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-w', name: 'write', arguments: { path: '/repo/main/notes.md', content: 'hello' } }] }] },
-        { id: '35', createdAt: 1004, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-w', toolName: 'write', isError: false, content: [] }] },
+        { id: 33, createdAt: 1002, kind: 'helmx.input', data: { text: 'Write notes' }, model: [] },
+        { id: 34, createdAt: 1003, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-w', name: 'write', arguments: { path: '/repo/main/notes.md', content: 'hello' } }] }] },
+        { id: 35, createdAt: 1004, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-w', toolName: 'write', isError: false, content: [] }] },
       ],
     }
     const noCommitsWorkspace = {
@@ -493,9 +493,9 @@ describe('changes-client-interactions', () => {
       const conv1Detail = {
         ...conv1,
         entries: [
-          { id: '21', createdAt: 1000, kind: 'helmx.input', data: { text: 'Edit notes' }, model: [] },
-          { id: '22', createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-1', name: 'edit', arguments: { path: '/tmp/non-git-dir/notes.md' } }] }] },
-          { id: '23', createdAt: 1002, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-1', toolName: 'edit', isError: false, details: { path: '/tmp/non-git-dir/notes.md', diff: { addedLines: 1, removedLines: 0, firstChangedLine: 3, truncated: false, rows: [{ kind: 'add', newLine: 3, text: 'hello turn diff' }] } }, content: [] }] },
+          { id: 21, createdAt: 1000, kind: 'helmx.input', data: { text: 'Edit notes' }, model: [] },
+          { id: 22, createdAt: 1001, kind: 'pi.assistant', data: {}, model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc-1', name: 'edit', arguments: { path: '/tmp/non-git-dir/notes.md' } }] }] },
+          { id: 23, createdAt: 1002, kind: 'pi.tool-result', data: {}, model: [{ role: 'toolResult', toolCallId: 'tc-1', toolName: 'edit', isError: false, details: { path: '/tmp/non-git-dir/notes.md', diff: { addedLines: 1, removedLines: 0, firstChangedLine: 3, truncated: false, rows: [{ kind: 'add', newLine: 3, text: 'hello turn diff' }] } }, content: [] }] },
         ],
       }
       const store = makeTestStore({ conversations: [conv1], primaryTarget: { kind: 'conversation', conversationId: 1 }, plugins: [pluginSummary], conversationDetails: { 1: conv1Detail }, workbenchOpen: true, workbenchTab: 'plugin:builtin:changes/changes' })
@@ -510,7 +510,7 @@ describe('changes-client-interactions', () => {
         await waitForCondition(() => (host.textContent ?? '').includes('hello turn diff'))
         assert.equal(host.textContent?.includes('Not a Git repository'), false)
         await clickAndFlush(buttonByText(host, 'Locate in conversation'))
-        assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: '22' })
+        assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: 22 })
 
         await selectNodeText(mustQuery(host, '.helmx-diff-row-add .helmx-diff-content'))
         await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)

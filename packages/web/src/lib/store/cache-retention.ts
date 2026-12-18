@@ -3,7 +3,7 @@
  * artifact/loadError mutators, idle/excess eviction backed by Zustand state, and
  * latest-page rebases for entry windows that outgrew their budget behind an un-trimmable head.
  */
-import type { ArtifactMetadata, ConversationDetail } from '@helmx/protocol/browser'
+import type { PublicArtifactMetadata, ConversationDetail } from '@helmx/protocol/browser'
 import { DEFAULT_CONVERSATION_WINDOW_LIMIT } from '../../conversation/conversation-window-model.js'
 import { readEntryWindow } from '../../conversation/entry-window-model.js'
 import { errorText } from '../error-text.js'
@@ -131,7 +131,7 @@ export class StoreCacheRetentionController {
     else if (info.primaryChanged && !this.hasPrimaryWindowStage()) this.pruneUnstagedExcessDetails()
   }
 
-  setConversationArtifacts = (update: StoreUpdater<Record<number, ArtifactMetadata[]>>): void => {
+  setConversationArtifacts = (update: StoreUpdater<Record<number, PublicArtifactMetadata[]>>): void => {
     this.store.runInBatch(() => {
       const prev = this.store.getStateInternal().conversationArtifacts
       const next = applyUpdater(prev, update)
@@ -203,7 +203,7 @@ export class StoreCacheRetentionController {
         if (evictArtifacts.length > 0) {
           const dropSet = new Set(evictArtifacts)
           let changed = false
-          const next: Record<number, ArtifactMetadata[]> = {}
+          const next: Record<number, PublicArtifactMetadata[]> = {}
           for (const [k, v] of Object.entries(artifacts)) {
             const numId = Number(k)
             if (dropSet.has(numId)) changed = true

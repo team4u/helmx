@@ -247,17 +247,17 @@ describe('swarm-client-model', () => {
   })
 
   test('parseBoardReportMeta / summarizeBoardReportHeader / parseSilentExitNudgeMeta', () => {
-    const makeReport = (id: string, meta: Record<string, unknown>) => ({
+    const makeReport = (id: number, meta: Record<string, unknown>) => ({
       id, kind: 'helmx.input', data: { origin: 'agent', text: id, meta: { renderer: 'swarm:board-report', groupId: 'grp-1', ...meta } },
     })
-    const e1 = makeReport('rep-1', {
+    const e1 = makeReport(101, {
       fromSeq: 2, toSeq: 3, postCount: 2, idleCatchup: true, activeWorkingMembers: ['verifier'],
       posts: [
         makePost(2, { to: ['coordinator'], kind: 'done', body: 'slice A', createdAt: 100 }),
         makePost(3, { from: 'verifier', to: ['coordinator'], kind: 'review', wake: false, refs: [2], body: 'old review', createdAt: 110 }),
       ],
     })
-    const e2 = makeReport('rep-2', {
+    const e2 = makeReport(102, {
       fromSeq: 3, toSeq: 5, postCount: 3, truncatedPostsCount: 1, activeWorkingMembers: [],
       posts: [
         makePost(3, { from: 'verifier', to: ['coordinator'], kind: 'review', wake: true, refs: [2], body: 'updated review', createdAt: 110 }),
@@ -279,7 +279,7 @@ describe('swarm-client-model', () => {
 
     const nudge = parseSilentExitNudgeMeta({
       conversationId: 51,
-      entry: { id: 'nudge-1', kind: 'helmx.input', data: { text: '<swarm_silent_exit_nudge group="grp-1" worker="author" taskSeq="4">...</swarm_silent_exit_nudge>', meta: { renderer: 'swarm:silent-exit-nudge', groupId: 'grp-1', workerName: 'author', taskSeq: 4, attempt: 1 } } },
+      entry: { id: 3, kind: 'helmx.input', data: { text: '<swarm_silent_exit_nudge group="grp-1" worker="author" taskSeq="4">...</swarm_silent_exit_nudge>', meta: { renderer: 'swarm:silent-exit-nudge', groupId: 'grp-1', workerName: 'author', taskSeq: 4, attempt: 1 } } },
     })
     assert.deepEqual([nudge.renderer, nudge.groupId, nudge.workerName, nudge.taskSeq, nudge.attempt], ['swarm:silent-exit-nudge', 'grp-1', 'author', 4, 1])
     assert.match(nudge.rawText, /swarm_silent_exit_nudge/)

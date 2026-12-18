@@ -39,7 +39,7 @@ function stubApi(opts?: { patchError?: Error; removeError?: Error }) {
 
 async function withHarness(conversation: ConversationSummary, fn: (h: { outline: () => ConversationPaneOutline; actions: () => ConversationPaneActions; notices: () => ReturnType<ReturnType<typeof makeTestStore>['getNotices']> }) => Promise<void>) {
   const store = makeTestStore({ conversations: [conversation] })
-  const items = buildTimelineItems([makeUserEntry('第一问', { id: '1' }), makeAssistantEntry('# 标题\n回答', { id: '2' }), makeUserEntry('第二问', { id: '3' }), makeAssistantEntry('回答二', { id: '4' })])
+  const items = buildTimelineItems([makeUserEntry('第一问', { id: 1 }), makeAssistantEntry('# 标题\n回答', { id: 2 }), makeUserEntry('第二问', { id: 3 }), makeAssistantEntry('回答二', { id: 4 })])
   let outline!: ConversationPaneOutline, actions!: ConversationPaneActions
   const Probe = () => { outline = useConversationPaneOutline(conversation.id, items, false, conversation.status); actions = useConversationPaneActions(conversation.id, conversation); return null }
   await withMountedRoot(React.createElement(HelmxExternalStoreContext.Provider, { value: store }, React.createElement(Probe)), () =>

@@ -23,7 +23,7 @@ const renderTimeline = (conv: ConversationSummary, detailEntries: ConversationEn
 
 test('HumanMessage 胶囊 Markdown 渲染、ThinkingRow 展开/折叠/active 与等待态生成提示', () => {
   const humanHtml = renderTimeline(mkConv(), [
-    makeUserEntry('**加粗** 与 `code`，见 [链接](https://example.com)\n第二行续写', { id: '21', data: { id: 'h-1', text: '**加粗** 与 `code`，见 [链接](https://example.com)\n第二行续写', origin: 'human', createdAt: 1 } }),
+    makeUserEntry('**加粗** 与 `code`，见 [链接](https://example.com)\n第二行续写', { id: 21, data: { id: 'h-1', text: '**加粗** 与 `code`，见 [链接](https://example.com)\n第二行续写', origin: 'human', createdAt: 1 } }),
   ])
   for (const re of [/msg-human-pill[^>]*>[\s\S]*?<div class="msg-ai-body">/, /<strong>加粗<\/strong>/, /<code>code<\/code>/, /href="https:\/\/example\.com"/, /第二行续写/, /<br\s*\/?>/]) {
     assert.match(humanHtml, re)
@@ -54,7 +54,7 @@ test('会话时间线思考生命周期（思考与输出阶段限高展开 -> �
   assert.ok(/Thinking/.test(streaming) && /这是最终生成的回复内容/.test(streaming) && /thinking-expanded-body/.test(streaming))
 
   const settled = renderTimeline(mkConv({ status: 'idle' }), [{
-    id: '100', kind: 'pi.assistant', createdAt: 1000,
+    id: 100, kind: 'pi.assistant', createdAt: 1000,
     model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: '历史沉淀的思考细节' }, { type: 'text', text: '历史正文' }] }],
   }])
   assert.ok(/Thinking/.test(settled) && /历史正文/.test(settled) && !/thinking-expanded-body/.test(settled))

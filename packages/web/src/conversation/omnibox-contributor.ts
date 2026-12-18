@@ -77,8 +77,8 @@ export function buildAsyncMessageItems(
   const seen = new Set<string>()
   const out: OmniboxItem[] = []
   for (const hit of hits) {
-    const entryId = typeof hit.entryId === 'number' && Number.isSafeInteger(hit.entryId) && hit.entryId > 0 ? String(hit.entryId) : ''
-    const key = `${hit.conversationId}:${entryId}`
+    const entryId = typeof hit.entryId === 'number' && Number.isSafeInteger(hit.entryId) && hit.entryId > 0 ? hit.entryId : undefined
+    const key = `${hit.conversationId}:${entryId ?? ''}`
     if (seen.has(key)) continue
     seen.add(key)
     const conv = convById.get(hit.conversationId)

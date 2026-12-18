@@ -27,6 +27,8 @@ export interface ArtifactMetadata {
   createdAt: number
 }
 
+export type PublicArtifactMetadata = Omit<ArtifactMetadata, 'path'>
+
 /** Lightweight artifact pointer attached to conversation input (zero Base64 bloat in SQLite). */
 export interface ConversationAttachmentRef {
   id: string

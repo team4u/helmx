@@ -57,7 +57,7 @@ export const makeBoardPost = (seq: number, o: Record<string, unknown> = {}): Rec
   const to = (o['to'] as string[] | undefined) ?? ['verifier']
   return { seq, groupId: 'grp-live', from: 'author', to, resolvedTargets: to, wake: true, kind: 'handoff', refs: [], body: `Post #${seq}`, createdAt: 1000 + seq * 1000, ...o }
 }
-export const makeReceiptEntry = (id: string, meta: Record<string, unknown>, extraData: Record<string, unknown> = {}) => ({
+export const makeReceiptEntry = (id: number, meta: Record<string, unknown>, extraData: Record<string, unknown> = {}) => ({
   id, kind: 'helmx.input', data: { ...extraData, meta: { renderer: 'swarm:board-report', groupId: 'grp-live', ...meta } },
 })
 export const coordinatorIndexFixture = (): Record<string, unknown> => ({

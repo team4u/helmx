@@ -134,10 +134,10 @@ describe('tool-activity', () => {
   const makeTurnEntries = (callId: string, start: number, startedAt?: number): ConversationEntry[] => {
     const idMeta = startedAt !== undefined ? { provider: 'sample', model: 'demo-model' } : {}
     return [
-      { id: String(start), kind: 'helmx.input', data: { text: '启动后台任务', origin: 'human' } },
-      { id: String(start + 1), kind: 'pi.assistant', model: [{ role: 'assistant', ...idMeta, ...(startedAt !== undefined ? { timestamp: startedAt, durationMs: 200 } : {}), content: [{ type: 'toolCall', id: callId, name: 'background_job', arguments: {} }] }] },
-      { id: String(start + 2), ...(startedAt !== undefined ? { createdAt: startedAt + 400 } : {}), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'background_job', ...(startedAt !== undefined ? { durationMs: 200 } : {}), content: [{ type: 'text', text: '已启动' }] }] },
-      { id: String(start + 3), kind: 'pi.assistant', model: [{ role: 'assistant', ...idMeta, ...(startedAt !== undefined ? { timestamp: startedAt + 400, durationMs: 1_500 } : { stopReason: 'stop' }), content: [{ type: 'text', text: '已提交后台执行' }] }] },
+      { id: start, kind: 'helmx.input', data: { text: '启动后台任务', origin: 'human' } },
+      { id: start + 1, kind: 'pi.assistant', model: [{ role: 'assistant', ...idMeta, ...(startedAt !== undefined ? { timestamp: startedAt, durationMs: 200 } : {}), content: [{ type: 'toolCall', id: callId, name: 'background_job', arguments: {} }] }] },
+      { id: start + 2, ...(startedAt !== undefined ? { createdAt: startedAt + 400 } : {}), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'background_job', ...(startedAt !== undefined ? { durationMs: 200 } : {}), content: [{ type: 'text', text: '已启动' }] }] },
+      { id: start + 3, kind: 'pi.assistant', model: [{ role: 'assistant', ...idMeta, ...(startedAt !== undefined ? { timestamp: startedAt + 400, durationMs: 1_500 } : { stopReason: 'stop' }), content: [{ type: 'text', text: '已提交后台执行' }] }] },
     ]
   }
   const REGEN = '重新生成回复'

@@ -56,11 +56,12 @@ test('asConversationEntryEvent strictly validates conversation.entry payload', (
     asConversationEntryEvent({
       type: 'conversation.entry',
       conversationId: 7,
-      entry: { kind: 'pi.assistant' },
+      entry: { id: 42, kind: 'pi.assistant' },
     }),
-    { conversationId: 7, kind: 'pi.assistant' },
+    { conversationId: 7, entryId: 42, kind: 'pi.assistant' },
   )
   assert.equal(asConversationEntryEvent({ conversationId: 7, entry: { kind: 'pi.assistant' } }), undefined)
+  assert.equal(asConversationEntryEvent({ type: 'conversation.entry', conversationId: 7, entry: { id: '42', kind: 'pi.assistant' } }), undefined)
   assert.equal(asConversationEntryEvent({ type: 'conversation.entry', conversationId: 7, entry: { kind: '' } }), undefined)
   assert.equal(asConversationEntryEvent({ type: 'conversation.entry', conversationId: 0, entry: { kind: 'x' } }), undefined)
 })

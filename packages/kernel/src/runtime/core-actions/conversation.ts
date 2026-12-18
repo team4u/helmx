@@ -1,7 +1,7 @@
 /**
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
-import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationGrepOptions, type ConversationInputAdmission, type MaybePromise } from '@helmx/protocol'
+import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationDetailOptions, type ConversationGrepOptions, type ConversationInputAdmission, type ConversationListQuery, type ConversationOwnership, type MaybePromise } from '@helmx/protocol'
 import {
   parseConversationCompactBody,
   parseConversationForkBody,
@@ -17,7 +17,6 @@ import {
 import type { ArtifactService } from '../../services/index.js'
 import {
   assertNotSelfConversationId,
-  normalizeConversationListFilter,
   resolveConversationMutationAccess,
   type ConversationMutationAccess,
 } from '../guards/index.js'
@@ -27,7 +26,7 @@ import { pickDefined, type CoreOperationCaller, type CoreOperationCommands } fro
 export type ConversationCommandsDeps = {
   readonly conversations: Pick<
     ConversationService,
-    | 'listConversations'
+    | 'listConversationPage'
     | 'getConversation'
     | 'getConversationDetail'
     | 'getConversationEntry'
@@ -115,11 +114,12 @@ export function createConversationCommands(
       return conversations.search(q as string, Object.keys(options).length > 0 ? options : undefined)
     },
 
-    'conversations.list': (input) => conversations.listConversations(normalizeConversationListFilter(input)),
+    'conversations.list': (input) => conversations.listConversationPage(input as ConversationListQuery),
 
     'conversations.get': (input) => {
-      const { conversationId, ...opts } = input
-      return conversations.getConversationDetail(conversationId as number, pickDefined(opts))
+      const { conversationId, view = 'compact', ...page } = input
+      if (view === 'summary') return conversations.getConversation(conversationId as number)
+      return conversations.getConversationDetail(conversationId as number, { ...pickDefined(page), view } as ConversationDetailOptions)
     },
 
     'conversations.entry': (input) => conversations.getConversationEntry(input.conversationId as number, input.entryId as number),
@@ -191,6 +191,9 @@ export function createConversationCommands(
 
     'conversations.bulk_delete': (input, caller) => conversations.deleteConversations(input.ids as number[], caller.conversationId),
 
-    'conversations.artifacts_list': (input) => deps.artifacts.list(input.conversationId as number),
+    'conversations.artifacts_list': async (input) => {
+      const artifacts = await deps.artifacts.list(input.conversationId as number)
+      return artifacts.map(({ path: _path, ...metadata }) => metadata)
+    },
   }
 }

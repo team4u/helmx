@@ -10,7 +10,7 @@ import { isConversationTailTrimmed } from './entry-window-model.js'
 import { ContextDivider, ForkContextBoundary, PluginCard, QueuedIdleNotice, TimelineLiveWaitingRow, TurnErrorNotice } from './TimelineAuxRows.js'
 import { TimelineHumanMessage } from './TimelineHumanMessage.js'
 import { StarterPromptList } from './StarterPromptList.js'
-import { canCollapseForkContext, defaultForkContextCollapsed, isEntryInInheritedForkContext, partitionForkTimelineItems } from './fork-context-model.js'
+import { canCollapseForkContext, defaultForkContextCollapsed, isEntryInInheritedForkContext, parsePositiveEntryId, partitionForkTimelineItems } from './fork-context-model.js'
 import type { OutlineAnchor } from './outline-model.js'
 import { selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
@@ -187,7 +187,7 @@ export function ConversationTimeline({
   useEffect(() => {
     if (!isForkFolded || forkPartition.anchorEntryId === undefined) return
     const hlHit = highlightedEntry?.conversationId === conversation.id && isEntryInInheritedForkContext(highlightedEntry.entryId, forkPartition.anchorEntryId)
-    const outHit = outlineScrollRequest != null && isEntryInInheritedForkContext(outlineScrollRequest.entryId, forkPartition.anchorEntryId)
+    const outHit = outlineScrollRequest != null && isEntryInInheritedForkContext(parsePositiveEntryId(outlineScrollRequest.entryId), forkPartition.anchorEntryId)
     if (hlHit || outHit) setForkCollapsed(false)
   }, [isForkFolded, forkPartition.anchorEntryId, highlightedEntry, conversation.id, outlineScrollRequest, setForkCollapsed])
 
@@ -226,9 +226,9 @@ export function ConversationTimeline({
     return () => window.removeEventListener('helmx:shortcut', onShortcut)
   }, [scroll.innerRef])
 
-  const highlightClass = (entryId: string, entryIds?: ReadonlyArray<string>): string => {
-    const ids = entryIds?.length ? entryIds : [entryId]
-    return (highlightedEntry?.conversationId === conversation.id && ids.includes(highlightedEntry.entryId)) || (scroll.localHighlightEntryId !== null && ids.includes(scroll.localHighlightEntryId))
+  const highlightClass = (anchorId: string, entryIds?: ReadonlyArray<number>): string => {
+    const ids = entryIds?.length ? entryIds.map(String) : [anchorId]
+    return (highlightedEntry?.conversationId === conversation.id && ids.includes(String(highlightedEntry.entryId))) || (scroll.localHighlightEntryId !== null && ids.includes(scroll.localHighlightEntryId))
       ? ' entry-highlighted'
       : ''
   }
@@ -236,7 +236,7 @@ export function ConversationTimeline({
   const containmentEnabled = useMemo(() => supportsTimelineContainment(), [])
   const releasedEntryIds = useMemo(() => {
     const ids = new Set<string>()
-    if (highlightedEntry?.conversationId === conversation.id && highlightedEntry.entryId) ids.add(highlightedEntry.entryId)
+    if (highlightedEntry?.conversationId === conversation.id && highlightedEntry.entryId) ids.add(String(highlightedEntry.entryId))
     if (scroll.localHighlightEntryId) ids.add(scroll.localHighlightEntryId)
     if (outlineScrollRequest?.entryId) ids.add(outlineScrollRequest.entryId)
     if (editingEntryId !== null && editingEntryId > 0) ids.add(String(editingEntryId))
@@ -307,21 +307,21 @@ export function ConversationTimeline({
     const cvClass = resolveContainmentClass(item, cvExclusions, containmentEnabled)
     const joinCv = (base: string) => `${base}${cvClass ? ` ${cvClass}` : ''}`.trim()
     if (item.kind === 'human') {
-      const hl = highlightClass(item.entryId)
-      const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === String(editingEntryId)
+      const hl = highlightClass(timelineAnchorId(item))
+      const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === editingEntryId
       return (
-        <div key={item.key} tabIndex={-1} className={`timeline-human-wrap ${hl}${cvClass ? ` ${cvClass}` : ''}`} ref={scroll.highlightScrollRef} data-entry-id={item.entryId}>
+        <div key={item.key} tabIndex={-1} className={`timeline-human-wrap ${hl}${cvClass ? ` ${cvClass}` : ''}`} ref={scroll.highlightScrollRef} data-entry-id={timelineAnchorId(item)}>
           <TimelineHumanMessage item={item} conversation={conversation} isEditing={isEditing} isHighlighted={hl !== ''} onRequestEdit={onRequestEdit} onForkFromHere={entryActions.forkFromHere} onWithdrawQueuedEdit={entryActions.withdrawQueuedForEdit} onDiscardQueued={entryActions.discardQueued} onPromoteQueued={entryActions.promoteQueued} />
         </div>
       )
     }
     if (item.kind === 'divider') {
-      return <div key={item.key} tabIndex={-1} className={joinCv(highlightClass(item.entryId))} ref={scroll.highlightScrollRef} data-entry-id={item.entryId}><ContextDivider item={item} conversationId={conversation.id} /></div>
+      return <div key={item.key} tabIndex={-1} className={joinCv(highlightClass(timelineAnchorId(item)))} ref={scroll.highlightScrollRef} data-entry-id={timelineAnchorId(item)}><ContextDivider item={item} conversationId={conversation.id} /></div>
     }
     if (item.kind === 'plugin-card') {
       const cardIds = item.entries && item.entries.length > 1 ? item.entries.map((e) => e.id) : undefined
       return (
-        <div key={item.key} tabIndex={-1} className={joinCv(highlightClass(item.entryId, cardIds))} ref={scroll.highlightScrollRef} data-entry-id={item.entryId} data-entry-ids={cardIds?.join(',')}>
+        <div key={item.key} tabIndex={-1} className={joinCv(highlightClass(timelineAnchorId(item), cardIds))} ref={scroll.highlightScrollRef} data-entry-id={timelineAnchorId(item)} data-entry-ids={cardIds?.join(',')}>
           <PluginCard item={item} conversationId={conversation.id} conversation={conversation} onPromoteQueued={entryActions.promoteQueued} />
         </div>
       )

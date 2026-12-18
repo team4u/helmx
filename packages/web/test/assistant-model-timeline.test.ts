@@ -21,11 +21,11 @@ const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 
-const mEntry = (id: string, provider: string, model: string, blocks: unknown[], opts: { thinkingLevel?: string; providerThinkingLevel?: string } = {}): ConversationEntry =>
+const mEntry = (id: number, provider: string, model: string, blocks: unknown[], opts: { thinkingLevel?: string; providerThinkingLevel?: string } = {}): ConversationEntry =>
   ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', provider, model, ...opts, content: blocks, timestamp: 1731234510000, stopReason: 'stop' }] })
-const legEntry = (id: string, blocks: unknown[]): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: blocks }] })
-const hEntry = (id: string, text: string) => makeUserEntry(text, { id })
-const trEntry = (id: string, callId: string, text: string): ConversationEntry =>
+const legEntry = (id: number, blocks: unknown[]): ConversationEntry => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: blocks }] })
+const hEntry = (id: number, text: string) => makeUserEntry(text, { id })
+const trEntry = (id: number, callId: string, text: string): ConversationEntry =>
   ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text }], isError: false }] })
 const txt = (text: string) => [{ type: 'text', text }]
 const assistantTurns = (items: ReturnType<typeof buildTimelineItems>): AssistantTurn[] => items.filter((i): i is AssistantTurn => i.kind === 'assistant')
@@ -40,23 +40,23 @@ const renderTimeline = (entries: ConversationEntry[], conv: ConversationSummary,
 
 test('身份解析、标签消歧、相等比较与 normalizeModelCatalogInfo', () => {
   const validCases: Array<[ConversationEntry, AssistantModelIdentity]> = [
-    [mEntry('1', 'faux', 'glm-4.7', txt('答'), { thinkingLevel: 'high' }), { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'high' }],
-    [mEntry('2', 'faux', 'glm-4.7', []), { provider: 'faux', model: 'glm-4.7' }],
-    [mEntry('3', 'faux', 'glm-4.7', [], { thinkingLevel: '  ' }), { provider: 'faux', model: 'glm-4.7' }],
-    [mEntry('4', 'faux', 'glm-4.7', [], { thinkingLevel: 'off' }), { provider: 'faux', model: 'glm-4.7' }],
-    [mEntry('5', 'faux', 'glm-4.7', [], { thinkingLevel: ' OFF ' }), { provider: 'faux', model: 'glm-4.7' }],
-    [mEntry('6', 'acp', 'agy/gemini-4-neon-high', [], { providerThinkingLevel: 'high' }), { provider: 'acp', model: 'agy/gemini-4-neon-high', thinkingLevel: 'high' }],
-    [mEntry('7', 'acp', 'agy/gemini-4-neon-high', [], { thinkingLevel: 'off', providerThinkingLevel: 'high' }), { provider: 'acp', model: 'agy/gemini-4-neon-high', thinkingLevel: 'high' }],
-    [mEntry('8', 'acp', 'agy/gemini-4-neon', [], { thinkingLevel: 'off', providerThinkingLevel: 'OFF' }), { provider: 'acp', model: 'agy/gemini-4-neon' }],
-    [mEntry('9', 'acp', 'agy/gemini-4-neon', [], { thinkingLevel: 'low', providerThinkingLevel: 'high' }), { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'low' }],
+    [mEntry(1, 'faux', 'glm-4.7', txt('答'), { thinkingLevel: 'high' }), { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'high' }],
+    [mEntry(2, 'faux', 'glm-4.7', []), { provider: 'faux', model: 'glm-4.7' }],
+    [mEntry(3, 'faux', 'glm-4.7', [], { thinkingLevel: '  ' }), { provider: 'faux', model: 'glm-4.7' }],
+    [mEntry(4, 'faux', 'glm-4.7', [], { thinkingLevel: 'off' }), { provider: 'faux', model: 'glm-4.7' }],
+    [mEntry(5, 'faux', 'glm-4.7', [], { thinkingLevel: ' OFF ' }), { provider: 'faux', model: 'glm-4.7' }],
+    [mEntry(6, 'acp', 'agy/gemini-4-neon-high', [], { providerThinkingLevel: 'high' }), { provider: 'acp', model: 'agy/gemini-4-neon-high', thinkingLevel: 'high' }],
+    [mEntry(7, 'acp', 'agy/gemini-4-neon-high', [], { thinkingLevel: 'off', providerThinkingLevel: 'high' }), { provider: 'acp', model: 'agy/gemini-4-neon-high', thinkingLevel: 'high' }],
+    [mEntry(8, 'acp', 'agy/gemini-4-neon', [], { thinkingLevel: 'off', providerThinkingLevel: 'OFF' }), { provider: 'acp', model: 'agy/gemini-4-neon' }],
+    [mEntry(9, 'acp', 'agy/gemini-4-neon', [], { thinkingLevel: 'low', providerThinkingLevel: 'high' }), { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'low' }],
   ]
   for (const [entry, expected] of validCases) assert.deepEqual(parseAssistantModelIdentity(entry), expected)
   assert.equal(assistantModelFullLabel(parseAssistantModelIdentity(validCases[3]![0])!, enT), 'faux/glm-4.7')
 
   for (const bad of [
-    mEntry('1', '', 'glm-4.7', []), mEntry('2', 'faux', '  ', []),
-    { id: '3', kind: 'pi.assistant', model: [{ role: 'user', content: 'x', provider: 'faux', model: 'glm-4.7' }] },
-    { id: '4', kind: 'pi.assistant' }, { id: '5', kind: 'pi.assistant', model: [] }, { id: '6', kind: 'pi.assistant', model: ['x'] }, trEntry('7', 'c1', 'ok'),
+    mEntry(1, '', 'glm-4.7', []), mEntry(2, 'faux', '  ', []),
+    { id: 3, kind: 'pi.assistant', model: [{ role: 'user', content: 'x', provider: 'faux', model: 'glm-4.7' }] },
+    { id: 4, kind: 'pi.assistant' }, { id: 5, kind: 'pi.assistant', model: [] }, { id: 6, kind: 'pi.assistant', model: ['x'] }, trEntry(7, 'c1', 'ok'),
   ] as ConversationEntry[]) assert.equal(parseAssistantModelIdentity(bad), undefined)
 
   const liveBase = { conversationId: 1, text: 'hi', tools: [], updatedAt: 1 }
@@ -104,60 +104,60 @@ test('身份解析、标签消歧、相等比较与 normalizeModelCatalogInfo', 
 
 test('回合拆分、未知污染、A→B→C、工具配对、跨 human / reset / rewind 规则', () => {
   const diffLevel = buildTimelineItems([
-    mEntry('1', 'faux', 'glm-4.7', [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }], { thinkingLevel: 'high' }),
-    trEntry('2', 'call-1', '/tmp'), mEntry('3', 'faux', 'glm-4.7', txt('完成'), { thinkingLevel: 'low' }),
+    mEntry(1, 'faux', 'glm-4.7', [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }], { thinkingLevel: 'high' }),
+    trEntry(2, 'call-1', '/tmp'), mEntry(3, 'faux', 'glm-4.7', txt('完成'), { thinkingLevel: 'low' }),
   ])
-  assert.deepEqual([assistantTurns(diffLevel).length, assistantTurns(diffLevel)[0]!.entryIds, assistantTurns(diffLevel)[0]!.model, boundaryKeys(diffLevel)], [1, ['1', '2', '3'], { provider: 'faux', model: 'glm-4.7' }, []])
+  assert.deepEqual([assistantTurns(diffLevel).length, assistantTurns(diffLevel)[0]!.entryIds, assistantTurns(diffLevel)[0]!.model, boundaryKeys(diffLevel)], [1, [1, 2, 3], { provider: 'faux', model: 'glm-4.7' }, []])
 
-  const sameLevel = buildTimelineItems([mEntry('1', 'faux', 'glm-4.7', txt('一'), { thinkingLevel: 'high' }), mEntry('2', 'faux', 'glm-4.7', txt('二'), { thinkingLevel: 'high' })])
+  const sameLevel = buildTimelineItems([mEntry(1, 'faux', 'glm-4.7', txt('一'), { thinkingLevel: 'high' }), mEntry(2, 'faux', 'glm-4.7', txt('二'), { thinkingLevel: 'high' })])
   assert.deepEqual(assistantTurns(sameLevel)[0]!.model, { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'high' })
 
-  const polluted = buildTimelineItems([mEntry('1', 'faux', 'glm-4.7', txt('A'), { thinkingLevel: 'high' }), legEntry('2', txt('未知')), mEntry('3', 'faux', 'glm-4.7', txt('A2'), { thinkingLevel: 'high' })])
+  const polluted = buildTimelineItems([mEntry(1, 'faux', 'glm-4.7', txt('A'), { thinkingLevel: 'high' }), legEntry(2, txt('未知')), mEntry(3, 'faux', 'glm-4.7', txt('A2'), { thinkingLevel: 'high' })])
   assert.deepEqual([assistantTurns(polluted).length, assistantTurns(polluted)[0]!.model, boundaryKeys(polluted)], [1, undefined, []])
 
-  const ptb = buildTimelineItems([mEntry('1', 'faux', 'glm-4.6', txt('A')), legEntry('2', txt('未知')), mEntry('3', 'faux', 'glm-4.7', txt('B'))])
-  assert.deepEqual([assistantTurns(ptb).map((t) => [t.entryIds, t.model]), boundaryKeys(ptb)], [[[['1', '2'], undefined], [['3'], { provider: 'faux', model: 'glm-4.7' }]], []])
+  const ptb = buildTimelineItems([mEntry(1, 'faux', 'glm-4.6', txt('A')), legEntry(2, txt('未知')), mEntry(3, 'faux', 'glm-4.7', txt('B'))])
+  assert.deepEqual([assistantTurns(ptb).map((t) => [t.entryIds, t.model]), boundaryKeys(ptb)], [[[[1, 2], undefined], [[3], { provider: 'faux', model: 'glm-4.7' }]], []])
 
-  const unknownFirst = buildTimelineItems([legEntry('1', txt('未知')), mEntry('2', 'faux', 'glm-4.6', txt('A')), mEntry('3', 'faux', 'glm-4.7', txt('B'))])
+  const unknownFirst = buildTimelineItems([legEntry(1, txt('未知')), mEntry(2, 'faux', 'glm-4.6', txt('A')), mEntry(3, 'faux', 'glm-4.7', txt('B'))])
   assert.deepEqual([assistantTurns(unknownFirst).length, assistantTurns(unknownFirst)[0]!.model, boundaryKeys(unknownFirst)], [1, undefined, []])
 
-  assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry('1', 'q1'), mEntry('2', 'faux', 'glm-4.6', txt('A')), hEntry('3', 'q2'), legEntry('4', txt('未知'))])), [])
-  assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry('1', 'q1'), legEntry('2', txt('一')), hEntry('3', 'q2'), legEntry('4', txt('二'))])), [])
+  assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.6', txt('A')), hEntry(3, 'q2'), legEntry(4, txt('未知'))])), [])
+  assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry(1, 'q1'), legEntry(2, txt('一')), hEntry(3, 'q2'), legEntry(4, txt('二'))])), [])
 
-  const ab = buildTimelineItems([mEntry('1', 'faux', 'glm-4.6', txt('A')), mEntry('2', 'faux', 'glm-4.7', txt('B'))])
+  const ab = buildTimelineItems([mEntry(1, 'faux', 'glm-4.6', txt('A')), mEntry(2, 'faux', 'glm-4.7', txt('B'))])
   assert.deepEqual(buildAssistantModelBoundaries(ab).get(assistantTurns(ab)[1]!.key), { model: { provider: 'faux', model: 'glm-4.7' }, label: 'glm-4.7' })
 
-  const abc = buildTimelineItems([mEntry('1', 'faux', 'm-a', txt('A')), mEntry('2', 'faux', 'm-b', txt('B')), mEntry('3', 'openai', 'm-c', txt('C'))])
+  const abc = buildTimelineItems([mEntry(1, 'faux', 'm-a', txt('A')), mEntry(2, 'faux', 'm-b', txt('B')), mEntry(3, 'openai', 'm-c', txt('C'))])
   const abcT = assistantTurns(abc)
   assert.deepEqual(abcT.map((t) => assistantModelFullLabel(t.model!, enT)), ['faux/m-a', 'faux/m-b', 'openai/m-c'])
   assert.deepEqual(boundaryKeys(abc), [abcT[1]!.key, abcT[2]!.key])
 
   const toolAB = buildTimelineItems([
-    mEntry('1', 'faux', 'glm-4.6', [{ type: 'text', text: '查' }, { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }]),
-    trEntry('2', 'call-1', '/root/code/helm'), mEntry('3', 'faux', 'glm-4.7', txt('B')),
+    mEntry(1, 'faux', 'glm-4.6', [{ type: 'text', text: '查' }, { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }]),
+    trEntry(2, 'call-1', '/root/code/helm'), mEntry(3, 'faux', 'glm-4.7', txt('B')),
   ])
   const tTurns = assistantTurns(toolAB)
   assert.deepEqual([tTurns[0]!.entryIds, collectTraces(tTurns[0]!)[0]?.status, collectTraces(tTurns[0]!)[0]?.resultText, tTurns[1]!.entryIds, collectTraces(tTurns[1]!).length, boundaryKeys(toolAB)],
-    [['1', '2'], 'done', '/root/code/helm', ['3'], 0, [tTurns[1]!.key]])
+    [[1, 2], 'done', '/root/code/helm', [3], 0, [tTurns[1]!.key]])
 
-  const crossDiff = buildTimelineItems([hEntry('1', 'q1'), mEntry('2', 'faux', 'glm-4.6', txt('A')), hEntry('3', 'q2'), mEntry('4', 'faux', 'glm-4.7', txt('B'))])
+  const crossDiff = buildTimelineItems([hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.6', txt('A')), hEntry(3, 'q2'), mEntry(4, 'faux', 'glm-4.7', txt('B'))])
   assert.deepEqual(buildAssistantModelBoundaries(crossDiff).get(assistantTurns(crossDiff)[1]!.key), { model: { provider: 'faux', model: 'glm-4.7' }, label: 'glm-4.7' })
-  assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry('1', 'q1'), mEntry('2', 'faux', 'glm-4.7', txt('A')), hEntry('3', 'q2'), mEntry('4', 'faux', 'glm-4.7', txt('B'))])), [])
-  assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry('1', 'q'), mEntry('2', 'faux', 'glm-4.6', txt('旧')), { id: '3', kind: 'pi.reset', data: { handoff: 'h' } }, hEntry('4', '新'), mEntry('5', 'faux', 'glm-4.7', txt('新'))])), [])
-  const rewound = buildTimelineItems([mEntry('1', 'faux', 'glm-4.6', txt('保留')), mEntry('2', 'faux', 'glm-4.7', txt('覆盖')), { id: '3', kind: 'helmx.rewind', data: { fromEntryId: 2, throughEntryId: 2 } }])
+  assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.7', txt('A')), hEntry(3, 'q2'), mEntry(4, 'faux', 'glm-4.7', txt('B'))])), [])
+  assert.deepEqual(boundaryKeys(buildTimelineItems([hEntry(1, 'q'), mEntry(2, 'faux', 'glm-4.6', txt('旧')), { id: 3, kind: 'pi.reset', data: { handoff: 'h' } }, hEntry(4, '新'), mEntry(5, 'faux', 'glm-4.7', txt('新'))])), [])
+  const rewound = buildTimelineItems([mEntry(1, 'faux', 'glm-4.6', txt('保留')), mEntry(2, 'faux', 'glm-4.7', txt('覆盖')), { id: 3, kind: 'helmx.rewind', data: { fromEntryId: 2, throughEntryId: 2 } }])
   assert.deepEqual([assistantTurns(rewound).length, assistantTurns(rewound)[0]!.model, boundaryKeys(rewound)], [1, { provider: 'faux', model: 'glm-4.6' }, []])
 })
 
 test('live 流式切换、generation.model 实时边界、结算零跳变与 ConversationTimeline SSR 契约', () => {
   assert.equal(assistantTurns(buildTimelineItems([], { live: { conversationId: 1, text: '流式', tools: [], updatedAt: 5 } }))[0]!.model, undefined)
-  const merged = buildTimelineItems([mEntry('1', 'faux', 'glm-4.6', txt('A'))], { live: { conversationId: 1, text: '流式', tools: [], updatedAt: 6 } })
+  const merged = buildTimelineItems([mEntry(1, 'faux', 'glm-4.6', txt('A'))], { live: { conversationId: 1, text: '流式', tools: [], updatedAt: 6 } })
   assert.deepEqual([assistantTurns(merged).length, assistantTurns(merged)[0]!.model, boundaryKeys(merged)], [1, { provider: 'faux', model: 'glm-4.6' }, []])
-  const split = buildTimelineItems([mEntry('1', 'faux', 'glm-4.6', txt('A')), mEntry('2', 'faux', 'glm-4.7', txt('B'))], { live: { conversationId: 1, text: 'B 流式', tools: [], updatedAt: 7 } })
+  const split = buildTimelineItems([mEntry(1, 'faux', 'glm-4.6', txt('A')), mEntry(2, 'faux', 'glm-4.7', txt('B'))], { live: { conversationId: 1, text: 'B 流式', tools: [], updatedAt: 7 } })
   assert.ok(assistantTurns(split)[1]!.live && assistantTurns(split)[1]!.segments.some((s) => s.kind === 'text' && s.text.includes('B 流式')))
   assert.deepEqual(boundaryKeys(split), [assistantTurns(split)[1]!.key])
 
   // live generation.model + external trace
-  const extEntries = [hEntry('1', 'q1'), mEntry('2', 'google', 'gemini-4-neon', txt('普通')), hEntry('3', 'q2')]
+  const extEntries = [hEntry(1, 'q1'), mEntry(2, 'google', 'gemini-4-neon', txt('普通')), hEntry(3, 'q2')]
   const liveWithM: ConversationLive = { conversationId: 1, text: '', tools: [], updatedAt: 10, generation: { taskId: 42, attempt: 1, model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' } } }
   const extTrace: ExternalTurnTrace = { turnId: 'ext-live-42', taskId: 42, toolSteps: [{ callId: 'ext-bash-1', toolName: 'bash', input: { command: 'ls' }, status: 'running', afterContentIndex: 0 }] }
   const extItems = buildTimelineItems(extEntries, { working: true, live: liveWithM, externalTraces: { live: extTrace } })
@@ -167,10 +167,10 @@ test('live 流式切换、generation.model 实时边界、结算零跳变与 Con
   assert.ok(!extHtml.includes('title="Effective model: acp/agy/gemini-4-neon') && !extHtml.includes('other/current-config'))
 
   // 工具回合 live A->B 拆分与结算 key 零跳变
-  const toolEntries = [hEntry('1', '查'), mEntry('2', 'faux', 'glm-4.6', [{ type: 'text', text: 'A' }, { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }]), trEntry('3', 'call-1', '/root/code/helm')]
+  const toolEntries = [hEntry(1, '查'), mEntry(2, 'faux', 'glm-4.6', [{ type: 'text', text: 'A' }, { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }]), trEntry(3, 'call-1', '/root/code/helm')]
   const liveB: ConversationLive = { conversationId: 1, text: 'B 流式', tools: [], updatedAt: 12, generation: { taskId: 55, attempt: 1, model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'off' } } }
   const liveItems = buildTimelineItems(toolEntries, { working: true, live: liveB }), liveT = assistantTurns(liveItems)
-  const settledItems = buildTimelineItems([...toolEntries, mEntry('4', 'acp', 'agy/gemini-4-neon', txt('B 流式'), { thinkingLevel: 'off' })]), settledT = assistantTurns(settledItems)
+  const settledItems = buildTimelineItems([...toolEntries, mEntry(4, 'acp', 'agy/gemini-4-neon', txt('B 流式'), { thinkingLevel: 'off' })]), settledT = assistantTurns(settledItems)
   assert.deepEqual([liveT[0]!.key, liveT[1]!.key], [settledT[0]!.key, settledT[1]!.key])
   assert.deepEqual(buildAssistantModelBoundaries(settledItems), buildAssistantModelBoundaries(liveItems))
   const liveBHtml = renderTimeline(toolEntries, makeSummary(1, 'working'), liveB)
@@ -178,23 +178,23 @@ test('live 流式切换、generation.model 实时边界、结算零跳变与 Con
 
   // 裸 live
   const bareLive: ConversationLive = { conversationId: 1, text: '未知流式', tools: [], updatedAt: 15 }
-  const bareEntries = [hEntry('1', 'q1'), mEntry('2', 'faux', 'glm-4.6', txt('A')), hEntry('3', 'q2')]
+  const bareEntries = [hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.6', txt('A')), hEntry(3, 'q2')]
   assert.deepEqual([assistantTurns(buildTimelineItems(bareEntries, { working: true, live: bareLive }))[1]!.model, boundaryKeys(buildTimelineItems(bareEntries, { working: true, live: bareLive }))], [undefined, []])
   const bareHtml = renderTimeline(bareEntries, makeSummary(1, 'working'), bareLive)
   assert.ok(!bareHtml.includes('model-boundary') && !bareHtml.includes('other/current-config'))
 
   // SSR：A->B 边界、跨 provider 消歧、同模型 thinkingLevel、旧格式与 busy
-  const abHtml = renderTimeline([hEntry('1', 'q1'), mEntry('2', 'faux', 'glm-4.6', txt('A')), hEntry('3', 'q2'), mEntry('4', 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'high' })], makeSummary(1, 'idle'))
+  const abHtml = renderTimeline([hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.6', txt('A')), hEntry(3, 'q2'), mEntry(4, 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'high' })], makeSummary(1, 'idle'))
   // 常驻模型标签只出现在首个已知模型轮；切换后的轮由边界分隔线标注，不再在页脚重复标签。
   for (const re of [/class="model-boundary"/, /aria-label="Effective model switched to faux\/glm-4\.7 · thinking high"/, /title="Effective model switched: faux\/glm-4\.7 · thinking high"/, /title="Effective model: faux\/glm-4\.6"/, /class="mono">glm-4\.6</, /class="mono">glm-4\.7</]) assert.match(abHtml, re)
   assert.ok(!abHtml.includes('title="Effective model: faux/glm-4.7') && !abHtml.includes('other/current-config'))
   assert.doesNotMatch(abHtml, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 
   const disambig = renderTimeline([
-    hEntry('1', 'q1'), mEntry('2', 'google', 'gemini-4-neon', txt('G')),
-    hEntry('3', 'q2'), mEntry('4', 'acp', 'agy/gemini-4-neon', txt('A'), { thinkingLevel: 'off', providerThinkingLevel: 'high' }),
-    hEntry('5', 'q3'), mEntry('6', 'acp', 'claude/sonnet', txt('C')),
-    hEntry('7', 'q4'), mEntry('8', 'acp', 'codex/sonnet', txt('X')),
+    hEntry(1, 'q1'), mEntry(2, 'google', 'gemini-4-neon', txt('G')),
+    hEntry(3, 'q2'), mEntry(4, 'acp', 'agy/gemini-4-neon', txt('A'), { thinkingLevel: 'off', providerThinkingLevel: 'high' }),
+    hEntry(5, 'q3'), mEntry(6, 'acp', 'claude/sonnet', txt('C')),
+    hEntry(7, 'q4'), mEntry(8, 'acp', 'codex/sonnet', txt('X')),
   ], makeSummary(1, 'idle'))
   for (const re of [
     /aria-label="Effective model switched to acp\/agy\/gemini-4-neon · thinking high"/,
@@ -205,15 +205,15 @@ test('live 流式切换、generation.model 实时边界、结算零跳变与 Con
   ]) assert.match(disambig, re)
   assert.ok(!disambig.includes('thinking off') && !disambig.includes('title="Effective model: acp/'))
 
-  const twoT = renderTimeline([hEntry('1', 'q1'), mEntry('2', 'faux', 'glm-4.7', txt('A'), { thinkingLevel: 'high' }), hEntry('3', 'q2'), mEntry('4', 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'low' })], makeSummary(1, 'idle'))
+  const twoT = renderTimeline([hEntry(1, 'q1'), mEntry(2, 'faux', 'glm-4.7', txt('A'), { thinkingLevel: 'high' }), hEntry(3, 'q2'), mEntry(4, 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'low' })], makeSummary(1, 'idle'))
   // 同模型（含思考档位差异）不画边界；第二个同模型轮不再重复常驻标签（其档位在页脚元信息浮层）。
   assert.ok(!twoT.includes('model-boundary') && /title="Effective model: faux\/glm-4\.7 · thinking high"/.test(twoT))
   assert.equal((twoT.match(/title="Effective model: faux\/glm-4\.7/g) ?? []).length, 1)
 
-  const mixT = renderTimeline([hEntry('1', 'q'), mEntry('2', 'faux', 'glm-4.7', txt('A'), { thinkingLevel: 'high' }), mEntry('3', 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'low' })], makeSummary(1, 'idle'))
+  const mixT = renderTimeline([hEntry(1, 'q'), mEntry(2, 'faux', 'glm-4.7', txt('A'), { thinkingLevel: 'high' }), mEntry(3, 'faux', 'glm-4.7', txt('B'), { thinkingLevel: 'low' })], makeSummary(1, 'idle'))
   assert.ok(!mixT.includes('model-boundary') && !mixT.includes('思考') && /title="Effective model: faux\/glm-4\.7"/.test(mixT))
 
-  const legHtml = renderTimeline([legEntry('1', txt('旧')), hEntry('2', 'q'), legEntry('3', txt('新'))], makeSummary(1, 'idle'))
-  const busyHtml = renderTimeline([mEntry('1', 'faux', 'glm-4.6', txt('A'))], makeSummary(1, 'working'), { conversationId: 1, text: '流式中', tools: [], updatedAt: 9 })
+  const legHtml = renderTimeline([legEntry(1, txt('旧')), hEntry(2, 'q'), legEntry(3, txt('新'))], makeSummary(1, 'idle'))
+  const busyHtml = renderTimeline([mEntry(1, 'faux', 'glm-4.6', txt('A'))], makeSummary(1, 'working'), { conversationId: 1, text: '流式中', tools: [], updatedAt: 9 })
   assert.ok(!legHtml.includes('model-boundary') && !legHtml.includes('实际生成模型') && !busyHtml.includes('model-boundary') && !busyHtml.includes('实际生成模型'))
 })

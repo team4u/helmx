@@ -115,7 +115,7 @@ export const EVENT_PAYLOAD_SCHEMAS = Object.freeze({
   conversationDeleted: TB.obj({ conversationId: Type.Integer() }),
   conversationEntry: TB.obj({
     conversationId: Type.Integer(),
-    entry: TB.obj({ id: TB.str, kind: TB.str, taskId: TB.opt(Type.Integer({ minimum: 1 })) }),
+    entry: CONVERSATION_DTO_SCHEMAS.entry,
   }),
   askResolved: TB.obj({
     askId: TB.str,

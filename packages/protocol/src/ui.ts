@@ -486,7 +486,7 @@ export interface ScreenParamsScope {
 }
 
 export interface TimelineRendererProps {
-  entry: ConversationEntry
+  entry: ConversationEntry | (Omit<ConversationEntry, 'id'> & { id?: never })
   entries?: ReadonlyArray<ConversationEntry>
   conversationId: number
 }

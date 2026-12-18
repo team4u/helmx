@@ -519,7 +519,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       const conversation = conv(40, '/repo')
       const { store, opened } = makeStoreWithSpy([conversation])
       const turn = {
-        kind: 'assistant' as const, key: 'turn-40', entryIds: ['e1'], live: false,
+        kind: 'assistant' as const, key: 'turn-40', entryIds: [1], live: false,
         segments: [
           { kind: 'step-group' as const, key: 'sg-1', stepCount: 3, steps: [editStep('t-edit', '/etc/nginx/nginx.conf', [{ kind: 'add', newLine: 18, text: 'listen 8080;' }], 2, 1, 18), writeStep('t-running', 'pending.ts', 'x', 'running'), writeStep('t-failed', 'failed.ts', 'x', 'error')] },
           { kind: 'text' as const, key: 'txt-1', text: 'Done updating config.' },
@@ -543,7 +543,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
 
       opened.length = 0
       const multiTurn = {
-        kind: 'assistant' as const, key: 'turn-multi', entryIds: ['a-multi'], live: false,
+        kind: 'assistant' as const, key: 'turn-multi', entryIds: [2], live: false,
         segments: [
           {
             kind: 'step-group' as const, key: 'g-multi', stepCount: 5,

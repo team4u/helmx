@@ -2,15 +2,18 @@
  * ConversationService: unified facade backed by a single private `ConversationCtx` and cohesive function modules
  * under `runtime/conversation-service/` (profile-lifecycle, attachments-submissions, input-rewind, guarded-mutations).
  */
+import { createHash } from 'node:crypto'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Harness } from '@earendil-works/pi-durable'
 import {
+  DEFAULT_CONVERSATION_LIST_LIMIT,
   HelmxError,
   splitSearchTerms,
   type ArtifactMetadata,
   type ConversationAttachmentRef,
   type ConversationBulkDeleteResponse,
   type ConversationDetail,
+  type ConversationDetailOptions,
   type ConversationEntry,
   type ConversationForkSource,
   type ConversationGrepOptions,
@@ -20,6 +23,8 @@ import {
   type ConversationInputResult,
   type ConversationSubmissionAccepted,
   type ConversationListFilter,
+  type ConversationListPage,
+  type ConversationListQuery,
   type ConversationOwnership,
   type ConversationPatch,
   type ConversationPromoteQueuedResponse,
@@ -186,7 +191,7 @@ export class ConversationService {
   activitySnapshot(): HubActivityCounts { return this.ctx.tracker.activitySnapshot() }
   onActivityBusyEntered(listener: () => void): () => void { return this.ctx.tracker.onActivityBusyEntered(listener) }
 
-  listConversations(filter?: ConversationListFilter): ConversationSummary[] {
+  private filterConversations(filter?: ConversationListFilter): ConversationSummary[] {
     const queryTerms = filter?.q?.trim() ? splitSearchTerms(filter.q.trim()).map((t) => t.toLowerCase()) : undefined
     const cwdPrefix = filter?.cwd?.trim() ? filter.cwd.trim().replace(/[\\/]+$/, '') || filter.cwd.trim() : undefined
     const items = this.ctx.store
@@ -196,9 +201,9 @@ export class ConversationService {
         if (filter?.profileId && s.profileId !== filter.profileId) return false
         if (filter?.tag && !s.tags.includes(filter.tag)) return false
         if (filter?.status && s.status !== filter.status) return false
-        if (filter?.ownedBy && (s.ownedBy ?? 'human') !== filter.ownedBy) return false
+        if (filter?.ownedBy && filter.ownedBy !== 'all' && (s.ownedBy ?? 'human') !== filter.ownedBy) return false
         if (filter?.parentConversationId !== undefined && s.parentConversationId !== filter.parentConversationId) return false
-        if (filter?.topLevelOnly && s.parentConversationId !== undefined) return false
+        if (filter?.level === 'top' && s.parentConversationId !== undefined) return false
         if (filter?.nodeId && (s.nodeId || 'local') !== filter.nodeId) return false
         if (cwdPrefix !== undefined) {
           const convCwd = s.cwd.replace(/[\\/]+$/, '') || s.cwd
@@ -211,8 +216,41 @@ export class ConversationService {
         return true
       })
     if (filter?.sort === 'updatedAt') items.sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
-    const offset = filter?.offset ?? 0
-    return filter?.limit !== undefined ? items.slice(offset, offset + filter.limit) : offset > 0 ? items.slice(offset) : items
+    return items
+  }
+
+  listConversations(filter?: ConversationListFilter): ConversationSummary[] {
+    const items = this.filterConversations(filter)
+    return filter?.limit !== undefined ? items.slice(0, filter.limit) : items
+  }
+
+  listConversationPage({ limit = DEFAULT_CONVERSATION_LIST_LIMIT, cursor, ...filter }: ConversationListQuery): ConversationListPage {
+    const appliedFilter = { ...filter, sort: filter.sort ?? 'updatedAt', level: filter.level ?? 'all', ownedBy: filter.ownedBy ?? 'all' } as const
+    const orderedFilters = Object.entries(appliedFilter).sort(([a], [b]) => a.localeCompare(b))
+    const scope = createHash('sha256').update(JSON.stringify(orderedFilters)).digest('base64url')
+    const sortValue = (conversation: ConversationSummary) => conversation[appliedFilter.sort]
+    let after: { value: number; id: number } | undefined
+    if (cursor !== undefined) {
+      const match = /^([\w-]{43})\.(\d{1,16})\.(\d{1,16})$/.exec(cursor)
+      const value = Number(match?.[2]), id = Number(match?.[3])
+      if (match?.[1] !== scope || !Number.isSafeInteger(value) || !Number.isSafeInteger(id) || id < 1) {
+        throw new HelmxError('validation_error', 'cursor is invalid or does not match the conversation list filters', 400)
+      }
+      after = { value, id }
+    }
+
+    const items = this.filterConversations(appliedFilter)
+    const start = after === undefined ? 0 : items.findIndex((item) => {
+      const value = sortValue(item)
+      return value < after.value || (value === after.value && item.id < after.id)
+    })
+    if (start === -1) return { conversations: [] }
+    const conversations = items.slice(start, start + limit)
+    const last = conversations.at(-1)
+    return {
+      conversations,
+      ...(last !== undefined && start + limit < items.length ? { nextCursor: `${scope}.${sortValue(last)}.${last.id}` } : {}),
+    }
   }
 
   getConversation(id: number): ConversationSummary {
@@ -220,7 +258,7 @@ export class ConversationService {
     return this.ctx.summaryWithOwnership(id)
   }
 
-  getConversationDetail(id: number, options?: { limit?: number; turns?: number; cursor?: string; view?: 'full' | 'compact' }): Promise<ConversationDetail> {
+  getConversationDetail(id: number, options?: ConversationDetailOptions): Promise<ConversationDetail> {
     return this.detailOps.getConversationDetail(id, options)
   }
   getConversationEntry(id: number, entryId: number): Promise<ConversationEntry> { return this.detailOps.getConversationEntry(id, entryId) }

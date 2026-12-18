@@ -3,7 +3,7 @@ import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import type {
-  ActionManifest, ArtifactMetadata, AskSpec, ConversationDetail, ConversationLive, ConversationSummary,
+  ActionManifest, PublicArtifactMetadata, AskSpec, ConversationDetail, ConversationLive, ConversationSummary,
   CredentialSummary, HelmxLocale, NodeInfo, PluginConfigCatalogEntry, PluginSummary, PromptTemplate,
   ProviderConfig, SkillSummary, UiPreferences,
 } from '@helmx/protocol/browser'
@@ -121,7 +121,7 @@ export const useRightLocked = (): boolean => useHelmxSelector((s) => s.nav.right
 export const useWorkbenchState = (): WorkbenchSlice => useHelmxSelector((s) => s.workbench)
 export const useActiveModal = (): ActiveModal => useHelmxSelector((s) => s.nav.activeModal)
 export const useLocationState = (): WorkspaceLocationState => useHelmxSelector((s) => s.locationState)
-export const useHighlightedEntry = (): { conversationId: number; entryId: string } | null => useHelmxSelector((s) => s.nav.highlightedEntry)
+export const useHighlightedEntry = (): { conversationId: number; entryId: number } | null => useHelmxSelector((s) => s.nav.highlightedEntry)
 export const useOptionalSearchFocusAnchor = (): SearchFocusAnchor | null => useHelmxSelector((s) => s.nav.searchFocusAnchor, () => null)
 export const useHomeLandingPending = (): boolean => useHelmxSelector((s) => s.homeLandingPending)
 export const useNotices = (): ToastNotice[] => useHelmxSelector((s) => s.notices)
@@ -130,7 +130,7 @@ export const useConversationSummary = (id: number | undefined): ConversationSumm
 export const useOptionalConversationSummary = (id: number | undefined): ConversationSummary | undefined => useHelmxSelector((s) => (id !== undefined ? s.summaryById.get(id) : undefined), () => undefined)
 export const useConversationTreeWorkspaces = (id: number | undefined): ReadonlyArray<WorkspaceConversationNode> =>
   useHelmxSelector((s) => (id !== undefined ? (s.treeWorkspacesByConv.get(id) ?? EMPTY_TREE_WORKSPACES) : EMPTY_TREE_WORKSPACES))
-export const useHighlightedEntryForConversation = (id: number | undefined): { conversationId: number; entryId: string } | null =>
+export const useHighlightedEntryForConversation = (id: number | undefined): { conversationId: number; entryId: number } | null =>
   useHelmxSelector((s) => (id !== undefined && s.nav.highlightedEntry?.conversationId === id ? s.nav.highlightedEntry : null))
 export const useLoadError = (key: string | undefined): string | undefined => useHelmxSelector((s) => (key !== undefined ? s.loadErrors[key] : undefined))
 
@@ -171,7 +171,7 @@ export function useConversationDetail(conversationId: number | undefined): Conve
   return useHelmxSelector((s) => (conversationId !== undefined ? s.live.conversationDetails[conversationId] : undefined))
 }
 
-export function useConversationArtifacts(conversationId: number | undefined): ArtifactMetadata[] | undefined {
+export function useConversationArtifacts(conversationId: number | undefined): PublicArtifactMetadata[] | undefined {
   const external = useContext(HelmxExternalStoreContext)
   useEffect(() => (external && conversationId !== undefined ? external.retainConversationArtifacts(conversationId) : undefined), [external, conversationId])
   return useHelmxSelector((s) => (conversationId !== undefined ? s.conversationArtifacts[conversationId] : undefined))

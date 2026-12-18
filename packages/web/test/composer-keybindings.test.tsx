@@ -154,7 +154,7 @@ describe('composer-keybindings', () => {
     const conv = makeConv({ id: 7, status: 'working' })
     const store = makeTestStore({
       conversations: [conv], models: makeModels(),
-      conversationDetails: { 7: { ...conv, entries: [{ id: '1', kind: 'helmx.input', data: { text: '历史提问', origin: 'human' } }] } },
+      conversationDetails: { 7: { ...conv, entries: [{ id: 1, kind: 'helmx.input', data: { text: '历史提问', origin: 'human' } }] } },
       conversationLives: {
         7: {
           conversationId: 7, text: '正在输出', tools: [], updatedAt: 100,

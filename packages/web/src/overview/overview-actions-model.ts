@@ -7,7 +7,7 @@ export const OVERVIEW_BATCH_PATCH_CONCURRENCY = 6
 
 export interface ConversationOpenRequest {
   conversationId: number
-  highlightEntryId?: string
+  highlightEntryId?: number
 }
 
 export interface UnreadResultOpenRequest extends ConversationOpenRequest {
@@ -28,7 +28,7 @@ const isPositiveSafeInt = (v: number | undefined): v is number => typeof v === '
 
 function findEntryByLastId(entries: ReadonlyArray<ConversationEntry>, lastEntryId: number | undefined): ConversationEntry | undefined {
   if (isPositiveSafeInt(lastEntryId)) {
-    const matched = entries.find((e) => e.id === String(lastEntryId))
+    const matched = entries.find((e) => e.id === lastEntryId)
     if (matched) return matched
   }
   return entries.at(-1)
@@ -52,14 +52,14 @@ export function resolveErrorJumpTarget(
     const tail = findEntryByLastId(detail.entries, conv.lastEntryId)
     if (tail && NON_EXECUTION_TAIL_KINDS.has(tail.kind)) return { conversationId: conv.id }
   }
-  return { conversationId: conv.id, highlightEntryId: String(conv.lastEntryId) }
+  return { conversationId: conv.id, highlightEntryId: conv.lastEntryId }
 }
 
 export function resolveUnreadFinalResultTarget(
   conv: Pick<ConversationSummary, 'id' | 'lastEntryId' | 'status'>,
   detail?: Pick<ConversationDetail, 'entries'>,
 ): UnreadResultOpenRequest {
-  const lastId = isPositiveSafeInt(conv.lastEntryId) ? String(conv.lastEntryId) : undefined
+  const lastId = isPositiveSafeInt(conv.lastEntryId) ? conv.lastEntryId : undefined
   if (conv.status === 'error') return { conversationId: conv.id, ...(lastId ? { highlightEntryId: lastId } : {}), hasAssistantResult: false }
   if (detail?.entries.length) {
     const tail = findEntryByLastId(detail.entries, conv.lastEntryId)

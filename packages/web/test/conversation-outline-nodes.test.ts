@@ -24,16 +24,16 @@ const enT = createWebTranslator('en')
 const TOOL_VIEWS: QualifiedToolView[] = [{ pluginId: 'builtin:workflow', spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true } }]
 const RENDERERS: QualifiedRenderer[] = [{ pluginId: 'builtin:workflow', spec: { id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: 'workflow:background-report' } } }]
 
-const hEntry = (id: string, text: string): ConversationEntry => makeUserEntry(text, { id, createdAt: 1000, data: { id: `in-${id}`, text, origin: 'human' } })
-const aText = (id: string, text: string): ConversationEntry => makeAssistantEntry(text, { id })
-const tCall = (id: string, callId: string, name: string, input: unknown): ConversationEntry => ({
+const hEntry = (id: number, text: string): ConversationEntry => makeUserEntry(text, { id, createdAt: 1000, data: { id: `in-${id}`, text, origin: 'human' } })
+const aText = (id: number, text: string): ConversationEntry => makeAssistantEntry(text, { id })
+const tCall = (id: number, callId: string, name: string, input: unknown): ConversationEntry => ({
   id, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: callId, name, arguments: input }] }],
 })
-const tRes = (id: string, callId: string, toolName: string, isError = false): ConversationEntry => ({
+const tRes = (id: number, callId: string, toolName: string, isError = false): ConversationEntry => ({
   id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName, isError, content: [{ type: 'text', text: '结果文本' }] }],
 })
 const bgReport: ConversationEntry = {
-  id: '9', kind: 'helmx.input', createdAt: 3000,
+  id: 9, kind: 'helmx.input', createdAt: 3000,
   data: {
     id: 'in-9', text: '后台子代理任务已结算。以下为运行 abc123 的结果数据（仅代表本次任务）：\n{"ok":true}',
     origin: 'agent', whenBusy: 'followUp', meta: { renderer: 'workflow:background-report', backgroundRunId: 'abc123', kind: 'subagent_report' },
@@ -43,43 +43,43 @@ const kindsOf = (nodes: ReadonlyArray<ReturnType<typeof buildConversationOutline
 
 test('助手摘要与 B 智能合并：无标题生成摘要、有标题由标题代表、正文与业务卡按真实顺序输出、跨段代码围栏安全', () => {
   // 无标题正文
-  const n1 = buildConversationOutline(buildTimelineItems([hEntry('1', '帮我总结现状'), aText('2', '现状分三块：\n内核、插件与 Web。')]), undefined, enT)
+  const n1 = buildConversationOutline(buildTimelineItems([hEntry(1, '帮我总结现状'), aText(2, '现状分三块：\n内核、插件与 Web。')]), undefined, enT)
   assert.deepEqual(kindsOf(n1), ['human', 'assistant'])
   const a1 = n1[1] as OutlineAssistantNode
   assert.deepEqual([a1.entryId, a1.label, a1.fullText, a1.live, a1.status, a1.parentHumanKey], ['2', '现状分三块：', '现状分三块：\n内核、插件与 Web。', false, undefined, n1[0]!.key])
 
   // 有 Markdown 标题：不重复 assistant 摘要
-  const n2 = buildConversationOutline(buildTimelineItems([hEntry('1', '分析架构'), aText('2', '# 架构总览\n正文。\n## 内核模块\n正文。')]), undefined, enT)
+  const n2 = buildConversationOutline(buildTimelineItems([hEntry(1, '分析架构'), aText(2, '# 架构总览\n正文。\n## 内核模块\n正文。')]), undefined, enT)
   assert.deepEqual(kindsOf(n2), ['human', 'heading', 'heading'])
   assert.deepEqual((n2.slice(1) as OutlineHeadingNode[]).map((h) => [h.headingIndex, h.entryId]), [[0, '2'], [1, '2']])
 
   // 正文在前/卡片在前真实顺序
   const textFirst = buildTimelineItems([
-    hEntry('1', '调研'),
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '计划。' }, { type: 'toolCall', id: 'call-1', name: 'subagent', arguments: { prompt: '调研' } }] }] },
-    tRes('3', 'call-1', 'subagent'),
+    hEntry(1, '调研'),
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '计划。' }, { type: 'toolCall', id: 'call-1', name: 'subagent', arguments: { prompt: '调研' } }] }] },
+    tRes(3, 'call-1', 'subagent'),
   ], { toolViews: TOOL_VIEWS })
   assert.deepEqual(kindsOf(buildConversationOutline(textFirst, undefined, enT)), ['human', 'assistant', 'card'])
 
-  const cardFirst = buildTimelineItems([hEntry('1', '先执行'), tCall('2', 'call-1', 'subagent', { prompt: '构建' }), tRes('3', 'call-1', 'subagent'), aText('4', '构建已完成。')], { toolViews: TOOL_VIEWS })
+  const cardFirst = buildTimelineItems([hEntry(1, '先执行'), tCall(2, 'call-1', 'subagent', { prompt: '构建' }), tRes(3, 'call-1', 'subagent'), aText(4, '构建已完成。')], { toolViews: TOOL_VIEWS })
   assert.deepEqual(kindsOf(buildConversationOutline(cardFirst, undefined, enT)), ['human', 'card', 'assistant'])
 
   // 标题 + 卡片交错 & 跨段未闭合代码围栏
   const interleaved = buildConversationOutline(buildTimelineItems([
-    hEntry('1', '执行'), aText('2', '# 执行前说明'), tCall('3', 'call-1', 'subagent', { prompt: '检查' }), tRes('4', 'call-1', 'subagent'), aText('5', '## 执行后总结'),
+    hEntry(1, '执行'), aText(2, '# 执行前说明'), tCall(3, 'call-1', 'subagent', { prompt: '检查' }), tRes(4, 'call-1', 'subagent'), aText(5, '## 执行后总结'),
   ], { toolViews: TOOL_VIEWS }), undefined, enT)
   assert.deepEqual(kindsOf(interleaved), ['human', 'heading', 'card', 'heading'])
   assert.deepEqual(interleaved.filter((n): n is OutlineHeadingNode => n.kind === 'heading').map((h) => [h.headingIndex, h.text]), [[0, '执行前说明'], [1, '执行后总结']])
 
   const crossFence = buildConversationOutline(buildTimelineItems([
-    hEntry('1', '多段'), aText('2', '# 第一节\n```md\n# 围栏内伪标题一'), tCall('3', 'call-1', 'subagent', { prompt: '子任务' }), tRes('4', 'call-1', 'subagent'), aText('5', '# 伪标题二\n```\n## 第二节\n正文。'),
+    hEntry(1, '多段'), aText(2, '# 第一节\n```md\n# 围栏内伪标题一'), tCall(3, 'call-1', 'subagent', { prompt: '子任务' }), tRes(4, 'call-1', 'subagent'), aText(5, '# 伪标题二\n```\n## 第二节\n正文。'),
   ], { toolViews: TOOL_VIEWS }), undefined, enT)
   assert.deepEqual(crossFence.filter((n): n is OutlineHeadingNode => n.kind === 'heading').map((h) => [h.headingIndex, h.level, h.text]), [[0, 1, '第一节'], [1, 2, '第二节']])
 })
 
 test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要与单轮 durationMs', () => {
   // 无正文 tool.view 业务卡
-  const cNodes = buildConversationOutline(buildTimelineItems([hEntry('1', '派子代理'), tCall('2', 'call-1', 'subagent', { prompt: '调研 outline 模块现状', description: '调研' }), tRes('3', 'call-1', 'subagent')], { toolViews: TOOL_VIEWS }), undefined, enT)
+  const cNodes = buildConversationOutline(buildTimelineItems([hEntry(1, '派子代理'), tCall(2, 'call-1', 'subagent', { prompt: '调研 outline 模块现状', description: '调研' }), tRes(3, 'call-1', 'subagent')], { toolViews: TOOL_VIEWS }), undefined, enT)
   assert.deepEqual(kindsOf(cNodes), ['human', 'card'])
   const card = cNodes[1] as OutlineCardNode
   assert.deepEqual([card.entryId, card.cardId, card.label, card.status, card.parentHumanKey], ['2', 'tool:call-1', 'subagent：调研 outline 模块现状', 'done', cNodes[0]!.key])
@@ -87,34 +87,34 @@ test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要
   // 普通工具、thinking、foldable tool.view 不进大纲
   const foldableViews: QualifiedToolView[] = [...TOOL_VIEWS, { pluginId: 'builtin:steps', spec: { id: 'steps', toolNames: ['update_steps'], replaceRow: true, foldable: true } }]
   const foldNodes = buildConversationOutline(buildTimelineItems([
-    hEntry('1', '改再验'),
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [
+    hEntry(1, '改再验'),
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [
       { type: 'thinking', thinking: '先看文件' }, { type: 'toolCall', id: 'c-r', name: 'read', arguments: { path: 'a.ts' } },
       { type: 'toolCall', id: 'c-s', name: 'update_steps', arguments: { steps: [] } }, { type: 'toolCall', id: 'c-e', name: 'edit', arguments: { path: 'a.ts' } },
       { type: 'toolCall', id: 'c-sub', name: 'subagent', arguments: { prompt: '复查改动' } },
     ] }] },
-    tRes('3', 'c-r', 'read'), tRes('3b', 'c-s', 'update_steps'), tRes('4', 'c-e', 'edit'), tRes('5', 'c-sub', 'subagent'),
+    tRes(3, 'c-r', 'read'), tRes(31, 'c-s', 'update_steps'), tRes(4, 'c-e', 'edit'), tRes(5, 'c-sub', 'subagent'),
   ], { toolViews: foldableViews }), undefined, enT)
   assert.deepEqual(kindsOf(foldNodes), ['human', 'card'])
   assert.equal((foldNodes[1] as OutlineCardNode).cardId, 'tool:c-sub')
 
   // running 业务卡 & plugin-card & summarizePluginCardEntry 兜底
-  const runningCard = buildConversationOutline(buildTimelineItems([hEntry('1', '跑'), tCall('2', 'call-1', 'subagent', { prompt: '长任务' })], { toolViews: TOOL_VIEWS, working: true }), undefined, enT).find((n) => n.kind === 'card') as OutlineCardNode
+  const runningCard = buildConversationOutline(buildTimelineItems([hEntry(1, '跑'), tCall(2, 'call-1', 'subagent', { prompt: '长任务' })], { toolViews: TOOL_VIEWS, working: true }), undefined, enT).find((n) => n.kind === 'card') as OutlineCardNode
   assert.equal(runningCard.status, 'running')
 
-  const pNodes = buildConversationOutline(buildTimelineItems([hEntry('1', '开始'), bgReport], { timelineRenderers: RENDERERS }), undefined, enT)
+  const pNodes = buildConversationOutline(buildTimelineItems([hEntry(1, '开始'), bgReport], { timelineRenderers: RENDERERS }), undefined, enT)
   const pCard = pNodes[1] as OutlineCardNode
   assert.deepEqual([pCard.entryId, pCard.cardId, pCard.status, pCard.parentHumanKey], ['9', undefined, undefined, pNodes[0]!.key])
   assert.equal(pCard.label, '后台子代理任务已结算。以下为运行 abc123 的结果数据（仅代表本次任务）：')
-  assert.equal(summarizePluginCardEntry({ id: '1', kind: 'helmx.report' }, enT).label, 'helmx.report')
-  assert.equal(summarizePluginCardEntry({ id: '2', kind: 'helmx.input', data: { text: '   ', origin: 'human' } }, enT).label, 'helmx.input')
+  assert.equal(summarizePluginCardEntry({ id: 1, kind: 'helmx.report' }, enT).label, 'helmx.report')
+  assert.equal(summarizePluginCardEntry({ id: 2, kind: 'helmx.input', data: { text: '   ', origin: 'human' } }, enT).label, 'helmx.input')
 
   // 无正文无卡片诚实状态摘要（live / settled / failed）
-  const liveA = buildConversationOutline(buildTimelineItems([hEntry('1', '等等')], { working: true, live: { conversationId: 10, text: '', thinking: '思考中…', tools: [], updatedAt: 1 } }), undefined, enT).find((n) => n.kind === 'assistant') as OutlineAssistantNode
+  const liveA = buildConversationOutline(buildTimelineItems([hEntry(1, '等等')], { working: true, live: { conversationId: 10, text: '', thinking: '思考中…', tools: [], updatedAt: 1 } }), undefined, enT).find((n) => n.kind === 'assistant') as OutlineAssistantNode
   assert.deepEqual([liveA.status, liveA.label, liveA.live], ['generating', 'Generating', true])
 
   const failedAs = buildConversationOutline(
-    buildTimelineItems([hEntry('1', '一'), tCall('2', 'c1', 'bash', { command: 'ls' }), tRes('3', 'c1', 'bash'), hEntry('4', '二'), tCall('5', 'c2', 'bash', { command: 'pwd' }), tRes('6', 'c2', 'bash')]),
+    buildTimelineItems([hEntry(1, '一'), tCall(2, 'c1', 'bash', { command: 'ls' }), tRes(3, 'c1', 'bash'), hEntry(4, '二'), tCall(5, 'c2', 'bash', { command: 'pwd' }), tRes(6, 'c2', 'bash')]),
     { latestAssistantTurnFailed: true }, enT,
   ).filter((n): n is OutlineAssistantNode => n.kind === 'assistant')
   assert.deepEqual(failedAs.map((a) => [a.status, a.label]), [['no-content', 'No content'], ['failed', 'This turn failed']])
@@ -122,24 +122,24 @@ test('业务卡（tool.view / foldable / running / plugin-card）、状态摘要
   // durationMs：已结算保留，live 省略
   const t0 = 1_731_234_510_000
   const durAs = buildConversationOutline(buildTimelineItems([
-    hEntry('1', '查'), { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: t0, durationMs: 2500, content: [{ type: 'text', text: '已结算' }] }] },
-    hEntry('3', '跑'), { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: t0 + 10_000, durationMs: 1000, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }] }] },
-    { id: '5', kind: 'pi.tool-result', createdAt: t0 + 14_500, model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], durationMs: 3500 }] },
+    hEntry(1, '查'), { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: t0, durationMs: 2500, content: [{ type: 'text', text: '已结算' }] }] },
+    hEntry(3, '跑'), { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: t0 + 10_000, durationMs: 1000, content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }] }] },
+    { id: 5, kind: 'pi.tool-result', createdAt: t0 + 14_500, model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], durationMs: 3500 }] },
   ]), undefined, enT).filter((n): n is OutlineAssistantNode => n.kind === 'assistant')
   assert.deepEqual(durAs.map((a) => a.durationMs), [2500, 4500])
 
   const liveDur = buildConversationOutline(buildTimelineItems([
-    hEntry('1', '流式'), { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: t0, durationMs: 1200, content: [{ type: 'text', text: '半截' }] }] },
+    hEntry(1, '流式'), { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: t0, durationMs: 1200, content: [{ type: 'text', text: '半截' }] }] },
   ], { working: true }), undefined, enT).find((n): n is OutlineAssistantNode => n.kind === 'assistant')!
   assert.equal(liveDur.durationMs, undefined)
 })
 
 test('搜索、三态过滤模式与普通工具不可搜', () => {
   const nodes = buildConversationOutline(buildTimelineItems([
-    hEntry('1', '派子代理调研数据库索引'), tCall('2', 'call-1', 'subagent', { prompt: '调研数据库索引缺失' }), tRes('3', 'call-1', 'subagent'),
-    { id: '3b', kind: 'helmx.input', data: { id: 'in-agent', text: '子代理自动跟进检查', origin: 'agent' }, createdAt: 1500 },
-    { id: '3c', kind: 'helmx.input', data: { id: 'in-trigger', text: '定时巡检触发消息', origin: 'trigger' }, createdAt: 1600 },
-    hEntry('4', '总结一下'), aText('5', '索引缺失是慢查询根因，建议补建复合索引。'), bgReport,
+    hEntry(1, '派子代理调研数据库索引'), tCall(2, 'call-1', 'subagent', { prompt: '调研数据库索引缺失' }), tRes(3, 'call-1', 'subagent'),
+    { id: 31, kind: 'helmx.input', data: { id: 'in-agent', text: '子代理自动跟进检查', origin: 'agent' }, createdAt: 1500 },
+    { id: 32, kind: 'helmx.input', data: { id: 'in-trigger', text: '定时巡检触发消息', origin: 'trigger' }, createdAt: 1600 },
+    hEntry(4, '总结一下'), aText(5, '索引缺失是慢查询根因，建议补建复合索引。'), bgReport,
   ], { toolViews: TOOL_VIEWS, timelineRenderers: RENDERERS }), undefined, enT)
 
   assert.deepEqual(kindsOf(nodes), ['human', 'card', 'human', 'human', 'human', 'assistant', 'card'])
@@ -159,12 +159,12 @@ test('搜索、三态过滤模式与普通工具不可搜', () => {
   assert.deepEqual(kindsOf(filterOutlineNodes(nodes, { mode: 'all' })), kindsOf(nodes))
   assert.deepEqual(kindsOf(filterOutlineNodes(nodes)), kindsOf(nodes))
 
-  const bashOnly = buildConversationOutline(buildTimelineItems([hEntry('1', '查'), tCall('2', 'c1', 'bash', { command: 'ls /var/log/unique-marker' }), tRes('3', 'c1', 'bash')]), undefined, enT)
+  const bashOnly = buildConversationOutline(buildTimelineItems([hEntry(1, '查'), tCall(2, 'c1', 'bash', { command: 'ls /var/log/unique-marker' }), tRes(3, 'c1', 'bash')]), undefined, enT)
   assert.equal(filterOutlineNodes(bashOnly, { query: 'unique-marker' }).length, 0)
 })
 
 test('resolveOutlineNodeKey 与 sameOutlineAnchor：标题/卡片/状态/分割线/plugin-card 精确单节点映射', () => {
-  const hNodes = buildConversationOutline(buildTimelineItems([hEntry('1', '架构'), aText('2', '# 架构总览\n## 内核模块\n### 状态机')]), undefined, enT)
+  const hNodes = buildConversationOutline(buildTimelineItems([hEntry(1, '架构'), aText(2, '# 架构总览\n## 内核模块\n### 状态机')]), undefined, enT)
   const [h1, h2, h3] = hNodes.filter((n): n is OutlineHeadingNode => n.kind === 'heading').map((h) => h.key) as [string, string, string]
   assert.equal(new Set([h1, h2, h3]).size, 3)
   assert.equal(resolveOutlineNodeKey(hNodes, { entryId: '2', headingIndex: 1 }), h2)
@@ -176,22 +176,22 @@ test('resolveOutlineNodeKey 与 sameOutlineAnchor：标题/卡片/状态/分割�
   assert.equal(resolveOutlineNodeKey(hNodes, { entryId: 'nope' }), undefined)
 
   const mixed = buildConversationOutline(buildTimelineItems([
-    hEntry('1', '先说明'),
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '计划。' }, { type: 'toolCall', id: 'c1', name: 'subagent', arguments: { prompt: '甲' } }, { type: 'toolCall', id: 'c2', name: 'subagent', arguments: { prompt: '乙' } }] }] },
-    tRes('3', 'c1', 'subagent'), tRes('4', 'c2', 'subagent'),
+    hEntry(1, '先说明'),
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '计划。' }, { type: 'toolCall', id: 'c1', name: 'subagent', arguments: { prompt: '甲' } }, { type: 'toolCall', id: 'c2', name: 'subagent', arguments: { prompt: '乙' } }] }] },
+    tRes(3, 'c1', 'subagent'), tRes(4, 'c2', 'subagent'),
   ], { toolViews: TOOL_VIEWS }), undefined, enT)
   const tNodes = mixed.filter((n) => n.entryId === '2')
   assert.equal(resolveOutlineNodeKey(mixed, { entryId: '2' }), tNodes[0]!.key)
   assert.equal(resolveOutlineNodeKey(mixed, { entryId: '2', cardId: 'tool:c1' }), tNodes[1]!.key)
   assert.equal(resolveOutlineNodeKey(mixed, { entryId: '2', cardId: 'tool:c2' }), tNodes[2]!.key)
 
-  const cardsOnly = buildConversationOutline(buildTimelineItems([hEntry('1', '派'), tCall('2', 'c1', 'subagent', { prompt: '执行' })], { toolViews: TOOL_VIEWS }), undefined, enT)
+  const cardsOnly = buildConversationOutline(buildTimelineItems([hEntry(1, '派'), tCall(2, 'c1', 'subagent', { prompt: '执行' })], { toolViews: TOOL_VIEWS }), undefined, enT)
   assert.equal(resolveOutlineNodeKey(cardsOnly, { entryId: '2' }), cardsOnly[1]!.key)
 
-  const statusOnly = buildConversationOutline(buildTimelineItems([hEntry('1', '查'), tCall('2', 'c1', 'bash', { command: 'ls' }), tRes('3', 'c1', 'bash')]), undefined, enT)
+  const statusOnly = buildConversationOutline(buildTimelineItems([hEntry(1, '查'), tCall(2, 'c1', 'bash', { command: 'ls' }), tRes(3, 'c1', 'bash')]), undefined, enT)
   assert.equal(resolveOutlineNodeKey(statusOnly, { entryId: '2' }), statusOnly[1]!.key)
 
-  const withDiv = buildConversationOutline(buildTimelineItems([hEntry('1', '旧'), { id: '2', kind: 'pi.reset', data: {} }, bgReport], { timelineRenderers: RENDERERS }), undefined, enT)
+  const withDiv = buildConversationOutline(buildTimelineItems([hEntry(1, '旧'), { id: 2, kind: 'pi.reset', data: {} }, bgReport], { timelineRenderers: RENDERERS }), undefined, enT)
   assert.equal(resolveOutlineNodeKey(withDiv, { entryId: '2' }), withDiv[1]!.key)
   assert.equal(resolveOutlineNodeKey(withDiv, { entryId: '9' }), withDiv[2]!.key)
 

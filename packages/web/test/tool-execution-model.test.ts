@@ -135,7 +135,7 @@ test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched f
   ]
   assert.deepEqual(summarizeTurnTouchedFiles(files), { fileCount: 2, editCount: 1, writeCount: 1, totalAddedLines: 5, totalRemovedLines: 2, hasDiffStats: true })
   const turn: AssistantTurn = {
-    kind: 'assistant', key: 'turn:1', entryIds: ['10'], live: false,
+    kind: 'assistant', key: 'turn:1', entryIds: [10], live: false,
     segments: [{ kind: 'step-group', key: 'g0', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 't1', status: 'error', isError: true }) }] }, { kind: 'text', key: 'x0', text: 'Final summary' }],
   }
   assert.deepEqual(summarizeTurnExecution(turn), { hasExecutionSteps: true, toolCount: 1, errorCount: 1, runningCount: 0, hasFinalText: true })

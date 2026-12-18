@@ -160,7 +160,7 @@ test('withdraw 与 HTTP 上下文路由：排队撤回、二次 settled、reset/
 
   const fork = await env.call<{ id: number; title?: string; parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`, { entryId, title: 'HTTP fork' })
   assert.deepEqual([fork.status, fork.body.title, fork.body.parentConversationId], [201, 'HTTP fork', undefined])
-  assert.ok(((await env.call<Array<{ id: number }>>('GET', '/api/conversations')).body).some((c) => c.id === fork.body.id))
+  assert.ok((await env.call<{ conversations: Array<{ id: number }> }>('GET', '/api/conversations')).body.conversations.some((c) => c.id === fork.body.id))
   const forkClean = await env.call<{ title?: string; parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`, {})
   assert.deepEqual([forkClean.status, forkClean.body.title, forkClean.body.parentConversationId], [201, 'HTTP context (fork)', undefined])
   assert.equal((await env.call<{ parentConversationId?: number }>('POST', `/api/conversations/${conv.id}/fork`)).status, 201)

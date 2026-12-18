@@ -29,8 +29,8 @@ const turns = (from: number, count: number): ConversationEntry[] => {
   const out: ConversationEntry[] = []
   for (let t = 0; t < count; t += 1) {
     const u = from + t * 2
-    out.push(makeUserEntry(`q${u}`, { id: String(u), createdAt: u }))
-    out.push(makeAssistantEntry(`a${u + 1}`, { id: String(u + 1), createdAt: u + 1 }))
+    out.push(makeUserEntry(`q${u}`, { id: u, createdAt: u }))
+    out.push(makeAssistantEntry(`a${u + 1}`, { id: u + 1, createdAt: u + 1 }))
   }
   return out
 }
@@ -38,7 +38,7 @@ const cursorOf = (call: RecordedFetchCall): string | null => new URLSearchParams
 const detailGetCalls = (calls: RecordedFetchCall[]) => calls.filter((c) => /^\/api\/conversations\/\d+/.test(c.pathname))
 const detailOf = (store: HelmxExternalStore, id = 1) => store.getLiveState().conversationDetails[id]!
 const appendLive = (store: HelmxExternalStore, id: number): void =>
-  store.updateLive((s: LiveState) => applyConversationEntry(s, 1, { id: String(id), kind: 'pi.assistant' }))
+  store.updateLive((s: LiveState) => applyConversationEntry(s, 1, { id: id, kind: 'pi.assistant' }))
 
 describe('conversation-entry-window', () => {
   let mounted: MountedDomRoot | undefined
@@ -54,11 +54,11 @@ describe('conversation-entry-window', () => {
       return jsonOk({ ...conv(), entries: turns(ENTRY_WINDOW_MAX_ENTRIES - 18, 10), nextCursor: 'c9' })
     }, async () => {
       // Growth behind a latest-page head cannot trim: the window keeps appending and flags overflow.
-      act(() => { store.updateLive((s) => applyConversationEntry(s, 1, { id: String(ENTRY_WINDOW_MAX_ENTRIES + 1), kind: 'pi.assistant' })) })
+      act(() => { store.updateLive((s) => applyConversationEntry(s, 1, { id: ENTRY_WINDOW_MAX_ENTRIES + 1, kind: 'pi.assistant' })) })
       assert.deepEqual([detailOf(store).entries.length, readEntryWindow(detailOf(store)).overflow], [ENTRY_WINDOW_MAX_ENTRIES + 1, true])
       await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)) })
       assert.deepEqual([detailGetCalls(calls).length, cursorOf(detailGetCalls(calls)[0]!)], [1, null])
-      assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).entries.length, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).overflow], [String(ENTRY_WINDOW_MAX_ENTRIES - 18), 20, 'c9', false])
+      assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).entries.length, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).overflow], [ENTRY_WINDOW_MAX_ENTRIES - 18, 20, 'c9', false])
       assert.equal(store.getLoadErrorsMap()['conversation:1'], undefined)
     })
     store.dispose()
@@ -79,21 +79,21 @@ describe('conversation-entry-window', () => {
     })
     try {
       await act(async () => { await store.actions.loadEarlierEntries(1) })
-      assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).newerTrimmed], ['1001', 'c2', false])
+      assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).newerTrimmed], [1001, 'c2', false])
       // Live growth trims into the cursor-fetched page; "Load earlier" then re-requests exactly the cursor that fetched it.
       act(() => { for (let id = 6001; id <= 6081; id += 1) appendLive(store, id) })
-      assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).nextCursor], ['1377', 'c1'])
+      assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).nextCursor], [1377, 'c1'])
       await act(async () => { await store.actions.loadEarlierEntries(1) })
       const cursors = detailGetCalls(calls).map(cursorOf)
       assert.deepEqual(cursors, ['c1', 'c1'])
-      assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).newerTrimmed, readEntryWindow(detailOf(store)).overflow], ['1001', 'c2', true, false])
+      assert.deepEqual([detailOf(store).entries[0]!.id, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).newerTrimmed, readEntryWindow(detailOf(store)).overflow], [1001, 'c2', true, false])
       // Deep paging beyond the budget trimmed the live end: the next older page keeps trimming the tail, never the head.
       await act(async () => { await store.actions.loadEarlierEntries(1) })
-      assert.deepEqual([detailGetCalls(calls).map(cursorOf), detailOf(store).entries[0]!.id, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).newerTrimmed, detailOf(store).entries.length <= ENTRY_WINDOW_MAX_ENTRIES], [['c1', 'c1', 'c2'], '1', null, true, true])
+      assert.deepEqual([detailGetCalls(calls).map(cursorOf), detailOf(store).entries[0]!.id, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).newerTrimmed, detailOf(store).entries.length <= ENTRY_WINDOW_MAX_ENTRIES], [['c1', 'c1', 'c2'], 1, null, true, true])
       // A silent latest-page reload that fails leaves the window untouched and reports no load error.
       failLatest = true
       await act(async () => { await store.actions.loadConversationDetail(1, true, { silent: true }) })
-      assert.deepEqual([detailOf(store).entries[0]!.id, readEntryWindow(detailOf(store)).newerTrimmed, store.getLoadErrorsMap()['conversation:1']], ['1', true, undefined])
+      assert.deepEqual([detailOf(store).entries[0]!.id, readEntryWindow(detailOf(store)).newerTrimmed, store.getLoadErrorsMap()['conversation:1']], [1, true, undefined])
     } finally {
       restore()
       store.dispose()
@@ -102,9 +102,9 @@ describe('conversation-entry-window', () => {
 
   test('highlighted entries newer than the trimmed live end reload the latest page before paging older', async () => {
     const calls: RecordedFetchCall[] = []
-    const trimmed: EntryWindowState = { anchors: [{ first: '1', before: undefined, after: 'c1' }], bytes: 10, newerTrimmed: true, overflow: false }
+    const trimmed: EntryWindowState = { anchors: [{ first: 1, before: undefined, after: 'c1' }], bytes: 10, newerTrimmed: true, overflow: false }
     const trimmedDetail: WindowedConversationDetail = { ...conv(), entries: turns(1, 5), nextCursor: 'c1', entryWindow: trimmed }
-    const store = makeTestStore({ highlightedEntry: { conversationId: 1, entryId: '50' }, conversations: [conv()], conversationDetails: { 1: trimmedDetail } })
+    const store = makeTestStore({ highlightedEntry: { conversationId: 1, entryId: 50 }, conversations: [conv()], conversationDetails: { 1: trimmedDetail } })
     const restore = stubFetch(async (input) => {
       const url = new URL(String(input), 'http://localhost')
       calls.push({ pathname: url.pathname, search: url.search } as RecordedFetchCall)
@@ -116,15 +116,15 @@ describe('conversation-entry-window', () => {
       assert.deepEqual([detailGetCalls(calls).map(cursorOf), readEntryWindow(detailOf(store)).newerTrimmed, detailOf(store).nextCursor], [[null], false, 'c0'])
       // The watcher re-runs on the reloaded detail and now finds the entry instead of requesting older pages.
       act(() => { store.navActions.stepHighlightedEntry() })
-      assert.deepEqual([detailGetCalls(calls).length, store.getNavSlice().highlightedEntry], [1, { conversationId: 1, entryId: '50' }])
+      assert.deepEqual([detailGetCalls(calls).length, store.getNavSlice().highlightedEntry], [1, { conversationId: 1, entryId: 50 }])
     } finally {
       restore()
       store.dispose()
     }
     // A highlighted entry older than the trimmed window head still pages older directly.
     const olderCalls: RecordedFetchCall[] = []
-    const olderDetail: WindowedConversationDetail = { ...trimmedDetail, entries: turns(100001, 5), entryWindow: { ...trimmed, anchors: [{ first: '100001', before: undefined, after: 'c1' }] } }
-    const store2 = makeTestStore({ highlightedEntry: { conversationId: 1, entryId: '99999' }, conversations: [conv()], conversationDetails: { 1: olderDetail } })
+    const olderDetail: WindowedConversationDetail = { ...trimmedDetail, entries: turns(100001, 5), entryWindow: { ...trimmed, anchors: [{ first: 100001, before: undefined, after: 'c1' }] } }
+    const store2 = makeTestStore({ highlightedEntry: { conversationId: 1, entryId: 99999 }, conversations: [conv()], conversationDetails: { 1: olderDetail } })
     const restore2 = stubFetch(async (input) => { olderCalls.push({ search: new URL(String(input), 'http://localhost').search } as RecordedFetchCall); return jsonOk({ ...conv(), entries: [], nextCursor: null }) })
     try {
       act(() => { store2.navActions.stepHighlightedEntry() })

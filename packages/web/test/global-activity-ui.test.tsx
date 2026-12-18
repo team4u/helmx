@@ -133,8 +133,8 @@ describe('global-activity-ui', () => {
         return jsonOk({ ok: true })
       }
       if (method === 'POST' && url.includes('/api/actions/')) { actions.push({ url, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> }); return jsonOk({ cleared: 1 }) }
-      if (url.includes('/api/conversations/20?limit=8')) return jsonOk({ entries: [{ id: 'e1', kind: 'pi.user', data: { text: 'Run integration checks' } }, { id: 'e2', kind: 'pi.assistant', model: [{ content: 'Blocked awaiting approval for schema drop.' }] }] })
-      if (url.includes('/api/conversations/30?limit=8')) return jsonOk({ entries: [{ id: 'e-err', kind: 'pi.assistant', model: [{ content: 'Child #30 crashed during build' }] }] })
+      if (url.includes('/api/conversations/20?limit=8')) return jsonOk({ entries: [{ id: 1, kind: 'pi.user', data: { text: 'Run integration checks' } }, { id: 2, kind: 'pi.assistant', model: [{ content: 'Blocked awaiting approval for schema drop.' }] }] })
+      if (url.includes('/api/conversations/30?limit=8')) return jsonOk({ entries: [{ id: 1, kind: 'pi.assistant', model: [{ content: 'Child #30 crashed during build' }] }] })
       return jsonOk({ items: [], failedPlugins: [], entries: [] })
     }, async () => {
       let closes = 0

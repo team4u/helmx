@@ -20,7 +20,7 @@ managedByPlugin: {{MANAGED_BY}}
 
 Use \`run_action({ discover: true, pluginId: "core:conversations" })\` to find actions. Read the current input and output schemas with \`describe: true\`.
 
-- \`core:conversations.list\` finds conversations by status, profile, tags, and workspace. Use \`core:conversations.get\` with \`view: "summary"\` for status or the default \`compact\` view for recent entries. Continue with \`nextCursor\`.
+- \`core:conversations.list\` finds conversations by status, profile, tags, and workspace. The default includes all ownership and hierarchy levels. To narrow results, combine \`level\`, \`ownedBy\`, and \`parentConversationId\`. Use \`core:conversations.get\` with \`view: "summary"\` for status or the default \`compact\` view for recent entries. Continue with \`nextCursor\`.
 - \`core:conversations.search\` finds titles and user or assistant text, including turns before the latest \`/clear\`. Use \`conversationId\` to narrow the query and \`offset\` to continue. Tool results are available through \`grep\`.
 - \`core:conversations.grep\` scans visible records, newest first within each requested conversation. Example input \`{"conversationIds":[123,456],"toolName":"ask_user","toolPhase":"result","isError":true}\`. Use \`pattern\` for case-insensitive literal text. It excludes thinking by default. Reuse the same filters with each \`nextCursor\`, even if a page has no hits.
 - \`core:conversations.entry\` reads a full visible entry by conversation ID and numeric entry ID. \`core:conversations.artifacts_list\` finds artifact IDs. Use \`read_artifact\` for text and \`helmx artifacts get\` for binary downloads.

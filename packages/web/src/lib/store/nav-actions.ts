@@ -12,7 +12,6 @@ import { isConversationTailTrimmed } from '../../conversation/entry-window-model
 import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
 import type { ConversationDetail } from '@helmx/protocol/browser'
 import type { HelmxExternalStore } from '../helmx-store.js'
-import { entryMatchesReference } from '../live-state.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
@@ -78,7 +77,7 @@ export interface PublicStoreNavActions {
   clearSearchFocusAnchor: () => void
   openTarget: (
     target: string | ResolvedTarget,
-    opts?: { split?: boolean; focus?: boolean; highlightEntryId?: string; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget },
+    opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget },
   ) => void
   openSpace: (space: SidebarSpace) => void
   setScreenParams: (patch: Record<string, string | undefined>, options?: { split?: boolean; push?: boolean }) => void
@@ -96,10 +95,9 @@ export interface StoreNavActions extends PublicStoreNavActions {
   confirmOrArmEscAbort: (conversationId: number) => void
 }
 
-/** Numeric entry ids order the window; non-numeric ids are unknown and never assumed older. */
-const precedesWindowHead = (detail: ConversationDetail, entryId: string): boolean => {
-  const head = Number(detail.entries[0]?.id), target = Number(entryId)
-  return Number.isSafeInteger(head) && Number.isSafeInteger(target) && target < head
+const precedesWindowHead = (detail: ConversationDetail, entryId: number): boolean => {
+  const head = detail.entries[0]?.id
+  return head !== undefined && entryId < head
 }
 
 export function createStoreNavActions(
@@ -528,9 +526,8 @@ export function createStoreNavActions(
       if (!cur) return
       const detail = store.getLiveState().conversationDetails[cur.conversationId]
       if (!detail) return
-      const matched = detail.entries.find((e) => entryMatchesReference(e, cur.entryId))
+      const matched = detail.entries.some((e) => e.id === cur.entryId)
       if (matched) {
-        if (matched.id !== cur.entryId) { patchNav({ highlightedEntry: { ...cur, entryId: matched.id } }); return }
         store.requests.delay(() => { if (store.getNavSlice().highlightedEntry === cur) patchNav({ highlightedEntry: null }) }, 5000)
       } else if (isConversationTailTrimmed(detail) && !precedesWindowHead(detail, cur.entryId)) {
         // The entry may be newer than the trimmed live end: reload the latest page first (deduped while in flight);

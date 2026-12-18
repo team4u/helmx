@@ -51,7 +51,7 @@ export function estimateContainmentBucket(item: TimelineItem, options?: Containm
 }
 
 export const timelineAnchorId = (item: TimelineItem): string =>
-  item.kind === 'assistant' ? (item.entryIds[0] ?? item.key) : item.entryId
+  String((item.kind === 'assistant' ? item.entryIds[0] : item.entryId) ?? item.key)
 
 export interface ContainmentExclusions {
   releasedEntryIds: ReadonlySet<string>
@@ -68,8 +68,8 @@ export function matchesElementEntryId(el: HTMLElement, targetId: string): boolea
 
 function isTimelineItemReleased(item: TimelineItem, released: ReadonlySet<string>): boolean {
   if (released.has(timelineAnchorId(item))) return true
-  if (item.kind === 'assistant') return item.entryIds.some((id) => released.has(id))
-  if (item.kind === 'plugin-card' && item.entries !== undefined) return item.entries.some((e) => released.has(e.id))
+  if (item.kind === 'assistant') return item.entryIds.some((id) => released.has(String(id)))
+  if (item.kind === 'plugin-card' && item.entries !== undefined) return item.entries.some((e) => released.has(String(e.id)))
   return false
 }
 

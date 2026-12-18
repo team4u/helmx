@@ -8,9 +8,9 @@ import { readBodyData, truncationPreviewNote } from '../src/conversation/tool-bo
 import { createWebTranslator } from '../src/i18n/catalog.js'
 
 const enT = createWebTranslator('en')
-const entry = (id: string, kind: string, extra: { data?: unknown; model?: unknown[] } = {}): ConversationEntry =>
+const entry = (id: number, kind: string, extra: { data?: unknown; model?: unknown[] } = {}): ConversationEntry =>
   ({ id, kind, ...(extra.data !== undefined ? { data: extra.data } : {}), ...(extra.model !== undefined ? { model: extra.model } : {}) })
-const truncResult = (id: string, callId: string, preview: string, totals: { totalChars?: number; totalLines?: number } = {}) =>
+const truncResult = (id: number, callId: string, preview: string, totals: { totalChars?: number; totalLines?: number } = {}) =>
   entry(id, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: preview }], truncated: true, ...totals }] })
 function collectToolTraces(items: ReturnType<typeof buildTimelineItems>): ToolTrace[] {
   const traces: ToolTrace[] = []
@@ -32,20 +32,20 @@ test('readResultTruncation, buildTimelineItems 归一/独立行/回填, readBody
 
   // Paired toolResult + orphan toolResult + full backfill
   const paired = collectToolTraces(buildTimelineItems([
-    entry('1', 'helmx.input', { data: { text: 'run', origin: 'human' } }),
-    entry('2', 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pnpm test' } }] }] }),
-    truncResult('3', 'call-1', '预览输出', { totalChars: 9000, totalLines: 300 }),
+    entry(1, 'helmx.input', { data: { text: 'run', origin: 'human' } }),
+    entry(2, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pnpm test' } }] }] }),
+    truncResult(3, 'call-1', '预览输出', { totalChars: 9000, totalLines: 300 }),
   ]))
-  assert.ok(paired.length === 1 && paired[0]!.resultText === '预览输出' && paired[0]!.resultEntryId === '3')
+  assert.ok(paired.length === 1 && paired[0]!.resultText === '预览输出' && paired[0]!.resultEntryId === 3)
   assert.deepEqual(paired[0]!.resultTruncation, { truncated: true, totalChars: 9000, totalLines: 300 })
 
-  const orphan = collectToolTraces(buildTimelineItems([truncResult('9', 'call-x', '独立结果预览')]))
-  assert.ok(orphan.length === 1 && orphan[0]!.resultTruncation?.truncated && orphan[0]!.resultEntryId === '9')
+  const orphan = collectToolTraces(buildTimelineItems([truncResult(9, 'call-x', '独立结果预览')]))
+  assert.ok(orphan.length === 1 && orphan[0]!.resultTruncation?.truncated && orphan[0]!.resultEntryId === 9)
 
   const fullText = Array.from({ length: 40 }, (_, i) => `line-${i}`).join('\n')
   const full = collectToolTraces(buildTimelineItems([
-    entry('2', 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'ls' } }] }] }),
-    entry('3', 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: fullText }] }] }),
+    entry(2, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'ls' } }] }] }),
+    entry(3, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: fullText }] }] }),
   ]))[0]!
   assert.ok(full.resultTruncation === undefined && full.resultText === fullText)
 
@@ -59,15 +59,15 @@ test('readResultTruncation, buildTimelineItems 归一/独立行/回填, readBody
   assert.equal(truncationPreviewNote({ truncated: true, totalChars: 9000 }, enT), 'Output too long; showing a preview only (9000 chars in total)')
 
   // conversationsApi.getEntry valid & invalid entryId
-  const fullEntry = { id: '42', kind: 'pi.tool-result', model: [] }
+  const fullEntry = { id: 42, kind: 'pi.tool-result', model: [] }
   await withFetchJson({ '/api/conversations/7/entries/42': fullEntry }, async ({ calls }) => {
-    const got = await conversationsApi.getEntry(7, '42')
+    const got = await conversationsApi.getEntry(7, 42)
     assert.equal(calls[0]!.url, '/api/conversations/7/entries/42')
     assert.deepEqual(got, fullEntry)
   })
   await withFetchJson({}, async ({ calls }) => {
     for (const bad of ['3oops', ' 3', '-1', '1e2', 3.5, 0, '', String(Number.MAX_SAFE_INTEGER + 1)]) {
-      await assert.rejects(async () => conversationsApi.getEntry(7, bad as string), (err: unknown) => err instanceof ApiClientError && err.code === 'validation_error' && err.status === 400)
+      await assert.rejects(async () => conversationsApi.getEntry(7, bad as number), (err: unknown) => err instanceof ApiClientError && err.code === 'validation_error' && err.status === 400)
     }
     assert.equal(calls.length, 0)
   })

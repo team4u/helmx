@@ -1,5 +1,5 @@
 /** Drag-and-drop DataTransfer MIME contracts, parsers, and artifact lineage authorization. */
-import { parseNavigationTarget, type ArtifactMetadata, type ContextReference, type ConversationSummary } from '@helmx/protocol/browser'
+import { parseNavigationTarget, type ArtifactMetadata, type ContextReference, type ConversationSummary, type PublicArtifactMetadata } from '@helmx/protocol/browser'
 import type { PendingAttachment } from './composer-model.js'
 import { normalizeContextReference } from './context-references.js'
 
@@ -122,8 +122,8 @@ export const isArtifactLineageAuthorized = (
   (targetId === sourceId || collectAuthorizedArtifactLineageIds(conversations, targetId).includes(sourceId))
 
 export interface ArtifactMetadataLookup {
-  readonly getCachedArtifacts?: (conversationId: number) => ReadonlyArray<ArtifactMetadata> | undefined
-  readonly fetchConversationArtifacts: (conversationId: number) => Promise<ReadonlyArray<ArtifactMetadata> | undefined>
+  readonly getCachedArtifacts?: (conversationId: number) => ReadonlyArray<PublicArtifactMetadata> | undefined
+  readonly fetchConversationArtifacts: (conversationId: number) => Promise<ReadonlyArray<PublicArtifactMetadata> | undefined>
 }
 export type VerifiedArtifactResult =
   | { readonly ok: true; readonly attachment: PendingAttachment }

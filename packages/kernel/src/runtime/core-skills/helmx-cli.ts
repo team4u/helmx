@@ -42,7 +42,7 @@ managedByPlugin: {{MANAGED_BY}}
 ### Conversations
 - **In-session (Action-first)**: load the \`conversations\` skill and call \`core:conversations.*\` via \`run_action\`. Reserve CLI for terminal scripts and CLI-only commands (\`helmx conversations watch\`, \`helmx events watch\`, \`helmx conversations file\`, \`helmx ask\`).
 - **Terminal CLI reference**:
-  - \`helmx conversations list [--profile <id>] [--status <s>] [--tag <t>] [--owned-by human|helmx] [--top-level | --all | --parent <id>]\`
+  - \`helmx conversations list [--profile <id>] [--status <s>] [--tag <t>] [--owned-by human|helmx|all] [--level top|all] [--parent <id>] [--limit N] [--cursor <c>]\`
   - \`helmx conversations get [id] [--current] [--limit N | --turns N] [--cursor <c>] [--view summary|compact|full]\` / \`helmx conversations entry [id] <entryId> [--current]\` / \`helmx conversations grep [id...] [--current] [--pattern <text>] [--tool-name <name>] [--tool-phase call|result] [--is-error] [--after-reset-only] [--limit N] [--cursor <c>]\` / \`helmx conversations file [id] <path> [--current] [--output <path>]\` (CLI-only workspace file read)
   - \`helmx conversations create [--title <t>] [--profile-id <id>] [--node <nodeId>] [--cwd <dir>] [--model <m>] [--tags <t>] [--parent-conversation-id <id>]\` / \`helmx conversations update <id> ...\` / \`helmx conversations runtime-model [id] [--current] --model <m|null> [--thinking <l>] [--reset-on-run-end]\`
   - \`helmx conversations reset [id] [--current] [--handoff <text>]\` / \`helmx conversations compact [id] [--current] [--instructions <text>]\` / \`helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]\` / \`helmx conversations delete [id...] [--current]\`

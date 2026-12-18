@@ -43,7 +43,7 @@ describe('composer short-screen fold & env telemetry', () => {
       const c = conv()
       const store = makeTestStore({
         conversations: [c], pendingAsks: [ask], primaryTarget: { kind: 'conversation', conversationId: 1 },
-        conversationDetails: { 1: { ...c, entries: [makeEntry({ id: '7', kind: 'helmx.input', createdAt: 1, data: { text: 'earlier prompt', origin: 'human' } })] } },
+        conversationDetails: { 1: { ...c, entries: [makeEntry({ id: 7, kind: 'helmx.input', createdAt: 1, data: { text: 'earlier prompt', origin: 'human' } })] } },
       })
       await withStoreRoot(store, e(Composer, { conversation: c, prefill: null }), async ({ host, rerender }) => {
         const ta = await waitForComposerEditor(host)

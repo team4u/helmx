@@ -6,12 +6,6 @@ import type { ToolTrace } from './timeline-model.js'
 export type ToolResultFullTextPhase = 'preview' | 'loading' | 'failed' | 'complete'
 export interface ToolResultFullTextState { phase: ToolResultFullTextPhase; error?: string; load: () => void }
 
-const canonicalEntryId = (v: string): number | undefined => {
-  if (!/^[0-9]+$/.test(v)) return undefined
-  const n = Number(v)
-  return Number.isSafeInteger(n) && n > 0 ? n : undefined
-}
-
 export function useToolResultFullText(tool: ToolTrace, conversationId: number): ToolResultFullTextState {
   const { backfillConversationEntry } = useStoreActions()
   const [phase, setPhase] = useState<ToolResultFullTextPhase>('preview')
@@ -28,11 +22,7 @@ export function useToolResultFullText(tool: ToolTrace, conversationId: number): 
     setError(undefined)
     void conversationsApi.getEntry(conversationId, requestedEntryId)
       .then((entry) => {
-        const req = canonicalEntryId(requestedEntryId)
-        const ret = entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string' && typeof (entry as { kind?: unknown }).kind === 'string'
-          ? canonicalEntryId((entry as { id: string }).id)
-          : undefined
-        if (req === undefined || ret === undefined || req !== ret) {
+        if (entry?.id !== requestedEntryId || entry.kind !== 'pi.tool-result') {
           setPhase('failed'); setError('Server returned an entry shape or id mismatching the request; backfill refused'); return
         }
         backfillConversationEntry(conversationId, entry)

@@ -249,8 +249,8 @@ describe('btw-client-interactions', () => {
         harness.setConversationDetail(88, {
           ...btwConvWorking,
           entries: [
-            { id: 'u1', kind: 'helmx.input', data: { text: 'Check lock order' } },
-            { id: 'a1', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '- Invert lock order A->B\n- Clear timeout on error\n- Add unit test' }] }] },
+            { id: 1, kind: 'helmx.input', data: { text: 'Check lock order' } },
+            { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '- Invert lock order A->B\n- Clear timeout on error\n- Add unit test' }] }] },
           ],
         })
       })
@@ -276,7 +276,7 @@ describe('btw-client-interactions', () => {
     const cardHarness = createHarness()
     cardHarness.setConversationSummary(makeConv(88, { ownedBy: 'helmx', profileId: 'reviewer', tags: [BTW_TAG] }))
     const joinEntry = {
-      id: 'entry-join-1', kind: 'helmx.input',
+      id: 1, kind: 'helmx.input',
       data: {
         text: '<peer_assist from="@reviewer">Body</peer_assist>',
         meta: {

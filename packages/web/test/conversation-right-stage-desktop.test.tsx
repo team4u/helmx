@@ -169,8 +169,8 @@ describe('conversation-right-stage-desktop', () => {
     const conv1Detail = {
       ...summary(1, undefined, 'E2E Preview Topic'), cwd: '/repo',
       entries: [
-        makeUserEntry('Check workspace previews', { id: '10', createdAt: 1000, data: { id: 'in-10', text: 'Check workspace previews', origin: 'human', attachments: [artifactMeta] } }),
-        makeAssistantEntry('Inspect [first.ts](src/first.ts#L3) and [second.ts](src/second.ts) plus [report](artifact:art-e2e-1).', { id: '11', createdAt: 2000 }),
+        makeUserEntry('Check workspace previews', { id: 10, createdAt: 1000, data: { id: 'in-10', text: 'Check workspace previews', origin: 'human', attachments: [artifactMeta] } }),
+        makeAssistantEntry('Inspect [first.ts](src/first.ts#L3) and [second.ts](src/second.ts) plus [report](artifact:art-e2e-1).', { id: 11, createdAt: 2000 }),
       ],
     }
 
@@ -260,8 +260,8 @@ describe('conversation-right-stage-desktop', () => {
     const conv1Detail = {
       ...summary(1, undefined, 'Outline Routing'), cwd: '/repo',
       entries: [
-        makeUserEntry('Check outline routing', { id: '10', createdAt: 1000 }),
-        makeAssistantEntry('## Left answer\n\nOpen [right.md](docs/right.md) or [flat.txt](docs/flat.txt).', { id: '11', createdAt: 2000 }),
+        makeUserEntry('Check outline routing', { id: 10, createdAt: 1000 }),
+        makeAssistantEntry('## Left answer\n\nOpen [right.md](docs/right.md) or [flat.txt](docs/flat.txt).', { id: 11, createdAt: 2000 }),
       ],
     }
     const mdBody = '# Right Doc\n\n## Section A\n\n## Section B\n'

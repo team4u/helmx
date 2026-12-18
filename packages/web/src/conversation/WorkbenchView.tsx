@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react'
-import type { ArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
+import type { PublicArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
 import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, SearchBox, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { artifactsApi } from '../lib/api.js'
@@ -20,7 +20,7 @@ import {
   type CorrelatedArtifactItem, type WorkbenchArtifactFilter, type WorkbenchTab,
 } from './workbench-model.js'
 
-const EMPTY_ARTIFACTS_MAP: Readonly<Record<number, ArtifactMetadata[] | undefined>> = {}
+const EMPTY_ARTIFACTS_MAP: Readonly<Record<number, PublicArtifactMetadata[] | undefined>> = {}
 const NOOP_UNSUB = (): void => {}
 const WORKBENCH_COMPOSER_INSERT_EVENT = 'helmx:workbench-composer-insert'
 const WORKBENCH_LOCATE_ENTRY_EVENT = 'helmx:workbench-locate-entry'
@@ -29,7 +29,7 @@ interface WorkbenchComposerInsertDetail {
   readonly conversationId?: number; readonly references?: ReadonlyArray<ContextReference>
   readonly attachments?: ReadonlyArray<ComposerInsertAttachment>; readonly insertText?: string; readonly focus?: boolean
 }
-interface WorkbenchLocateEntryDetail { readonly conversationId?: number; readonly entryId?: string }
+interface WorkbenchLocateEntryDetail { readonly conversationId?: number; readonly entryId?: number }
 
 function ArtifactThumb({ artifactId, filename }: { artifactId: string; filename: string }) {
   const { url } = useKeepAliveBlobUrl(artifactId, (signal) => artifactsApi.fetchBlob(artifactId, true, signal), { rejectEmpty: true })
@@ -40,8 +40,8 @@ function ArtifactCard({
   item, sourceConversationId, compact = false, isDownloading, onPreview, onDownload, onReference, onLocateTurn,
 }: {
   item: CorrelatedArtifactItem; sourceConversationId: number; compact?: boolean; isDownloading: boolean
-  onPreview: (a: ArtifactMetadata, cid: number) => void; onDownload: (a: ArtifactMetadata) => void
-  onReference?: (a: ArtifactMetadata, cid: number) => void; onLocateTurn?: (entryId: string, cid: number) => void
+  onPreview: (a: PublicArtifactMetadata, cid: number) => void; onDownload: (a: PublicArtifactMetadata) => void
+  onReference?: (a: PublicArtifactMetadata, cid: number) => void; onLocateTurn?: (entryId: number, cid: number) => void
 }) {
   const { artifact, turn } = item
   const { t } = useWebLocale()
@@ -103,8 +103,8 @@ function ArtifactCard({
 /** 一个产物分类区块：可见标题、列表可访问名称与计数共用同一分类语义（与筛选 pills 一致）。 */
 function ArtifactGroupSection({ ariaLabel, title, items, conversationId, downloadingId, onPreview, onDownload, onReference, onLocateTurn }: {
   ariaLabel: string; title: string; items: ReadonlyArray<CorrelatedArtifactItem>; conversationId: number; downloadingId: string | null
-  onPreview: (a: ArtifactMetadata, cid: number) => void; onDownload: (a: ArtifactMetadata) => void
-  onReference: (a: ArtifactMetadata, cid: number) => void; onLocateTurn: (entryId: string, cid: number) => void
+  onPreview: (a: PublicArtifactMetadata, cid: number) => void; onDownload: (a: PublicArtifactMetadata) => void
+  onReference: (a: PublicArtifactMetadata, cid: number) => void; onLocateTurn: (entryId: number, cid: number) => void
 }) {
   return (
     <section className="artifact-section" aria-label={ariaLabel}>
@@ -153,15 +153,15 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
   const hasRelatedArtifacts = parentArtifacts.length > 0 || subtaskGroups.length > 0
   const targetConvId = primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : conversationId
 
-  const handlePreview = (artifact: ArtifactMetadata, sourceConvId: number) => openArtifactPreview({ artifactId: artifact.id, conversationId: sourceConvId })
-  const handleLocateTurn = (entryId: string, sourceConvId: number) => openTarget({ kind: 'conversation', conversationId: sourceConvId }, { highlightEntryId: entryId })
-  const handleDownload = (artifact: ArtifactMetadata) => {
+  const handlePreview = (artifact: PublicArtifactMetadata, sourceConvId: number) => openArtifactPreview({ artifactId: artifact.id, conversationId: sourceConvId })
+  const handleLocateTurn = (entryId: number, sourceConvId: number) => openTarget({ kind: 'conversation', conversationId: sourceConvId }, { highlightEntryId: entryId })
+  const handleDownload = (artifact: PublicArtifactMetadata) => {
     setDownloadingId(artifact.id)
     void artifactsApi.downloadToBrowser(artifact.id, artifact.name)
       .catch((err) => pushNotice({ type: 'notification', level: 'error', title: t('conv.workbench.downloadFailed'), body: err instanceof Error ? err.message : String(err) }))
       .finally(() => setDownloadingId((cur) => (cur === artifact.id ? null : cur)))
   }
-  const handleReference = (artifact: ArtifactMetadata, sourceConvId: number) => {
+  const handleReference = (artifact: PublicArtifactMetadata, sourceConvId: number) => {
     const authorized = isArtifactLineageAuthorized(conversations, targetConvId, sourceConvId)
     const delivered = dispatchComposerInsert({
       conversationId: targetConvId,
@@ -318,8 +318,8 @@ function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, isT
     const onLocate = (event: Event) => {
       const detail = (event as CustomEvent<WorkbenchLocateEntryDetail | undefined>).detail
       if (!detail || typeof detail !== 'object' || (detail.conversationId !== undefined && detail.conversationId !== conversationId)) return
-      const entryId = typeof detail.entryId === 'string' ? detail.entryId.trim() : ''
-      if (entryId === '') return
+      const entryId = detail.entryId
+      if (typeof entryId !== 'number' || !Number.isSafeInteger(entryId) || entryId < 1) return
       event.preventDefault()
       openTarget({ kind: 'conversation', conversationId }, { highlightEntryId: entryId })
     }

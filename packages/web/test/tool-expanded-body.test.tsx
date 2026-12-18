@@ -252,7 +252,7 @@ test('write / read / bash / 通用工具 / 原型属性同名工具展开体行�
       await actClick(readArt)
       assert.equal(modalCalls[0]?.artifactId, 'abc-1')
 
-      await rerender(bodyUi(trace({ toolName: 'read', input: { path: 'src/big.log' }, resultText: spillText, resultTruncation: { truncated: true, totalLines: 120 }, resultEntryId: '42', presentationMeta: { path: '/abs/src/big.log', nodeId: 'local' }, artifactRef: 'abc-1' })))
+      await rerender(bodyUi(trace({ toolName: 'read', input: { path: 'src/big.log' }, resultText: spillText, resultTruncation: { truncated: true, totalLines: 120 }, resultEntryId: 42, presentationMeta: { path: '/abs/src/big.log', nodeId: 'local' }, artifactRef: 'abc-1' })))
       assert.match(host.textContent ?? '', /Output too long; full content saved as an artifact — showing a short preview/)
       assert.doesNotMatch(host.textContent ?? '', /Showing a head preview only/)
 
@@ -783,7 +783,7 @@ test('TraceRow 插件 tool.view：replaceRow disclosure 桥、presentationMeta �
     await withMountedRoot(tvUi(trace({
       key: 'tool:sw-1', callId: 'sw-1', toolName: 'swarm_dispatch_worker',
       input: { name: 'author', prompt: 'Line 1: audit auth\nLine 2: run tests' },
-      resultText: 'Dispatched @author (#51), brief=#1.', resultTruncation: { truncated: true, totalLines: 120 }, resultEntryId: '99',
+      resultText: 'Dispatched @author (#51), brief=#1.', resultTruncation: { truncated: true, totalLines: 120 }, resultEntryId: 99,
       presentationMeta: { workerConversationId: 51, seq: 1 }, artifactRef: 'art_sw_1',
       toolView: { pluginId: 'demo:tv', spec: { id: 'sw', toolNames: ['swarm_dispatch_worker'], replaceRow: true, client: { module: 'index.tsx', export: 'CardRow' } } },
     })), async ({ host, rerender }) => {
@@ -843,10 +843,10 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
   const metaNative = { ok: true, execution: { conversationId: 42 } }
   const metaExternal = { ok: true, execution: { executionId: 'pane-99' } }
   const initialEntries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: '执行子任务', origin: 'human' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'sub_1', name: 'subagent', arguments: { prompt: '首轮' } }, { type: 'toolCall', id: 'ext_1', name: 'subagent', arguments: { prompt: '外部首轮', agentType: 'herdr:codex' } }] }] },
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'sub_1', toolName: 'subagent', content: [{ type: 'text', text: '首轮完成' }], details: metaNative, isError: false }] },
-    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'ext_1', toolName: 'subagent', content: [{ type: 'text', text: '外部首轮完成' }], details: metaExternal, isError: false }] },
+    { id: 1, kind: 'helmx.input', data: { text: '执行子任务', origin: 'human' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'sub_1', name: 'subagent', arguments: { prompt: '首轮' } }, { type: 'toolCall', id: 'ext_1', name: 'subagent', arguments: { prompt: '外部首轮', agentType: 'herdr:codex' } }] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'sub_1', toolName: 'subagent', content: [{ type: 'text', text: '首轮完成' }], details: metaNative, isError: false }] },
+    { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'ext_1', toolName: 'subagent', content: [{ type: 'text', text: '外部首轮完成' }], details: metaExternal, isError: false }] },
   ]
   const noop = () => {}
   const tlUi = (entries: ConversationEntry[], live?: ConversationLive) =>
@@ -868,15 +868,15 @@ test('ConversationTimeline 端到端装配：presentationMeta 透传与 Timeline
 
       const withBash: ConversationEntry[] = [
         ...initialEntries,
-        { id: '5', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'bash_1', name: 'bash', arguments: { command: 'ls' } }] }] },
-        { id: '6', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'bash_1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], details: { exitCode: 0 }, isError: false }] },
+        { id: 5, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'bash_1', name: 'bash', arguments: { command: 'ls' } }] }] },
+        { id: 6, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'bash_1', toolName: 'bash', content: [{ type: 'text', text: 'ok' }], details: { exitCode: 0 }, isError: false }] },
       ]
       await rerender(tlUi(withBash, { conversationId: 1, updatedAt: 200, text: '正在继续处理…', tools: [{ callId: 'read_live', toolName: 'read', status: 'running', input: { path: 'a.ts' } }] }))
       await waitForCondition(() => host.textContent?.includes('正在继续处理…') === true)
       assert.equal(observedShards.get('sub_1'), initialShard)
       assert.equal(shardRenders.get('sub_1'), rendersBefore)
 
-      await rerender(tlUi([...withBash, { id: '7', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'sub_2', name: 'subagent', arguments: { resume: 42, prompt: '续接' } }] }] }]))
+      await rerender(tlUi([...withBash, { id: 7, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'sub_2', name: 'subagent', arguments: { resume: 42, prompt: '续接' } }] }] }]))
       await waitForCondition(() => host.querySelectorAll('.subagent-probe').length === 3)
       const updated = observedShards.get('sub_1')!
       assert.notEqual(updated, initialShard)
@@ -914,7 +914,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
   const t0 = 1_700_000_000_000
 
   const makeSubTurn = (running: boolean): Parameters<typeof AssistantTurnView>[0]['turn'] => ({
-    kind: 'assistant', key: 'turn:9', entryIds: ['901', '902'], live: running,
+    kind: 'assistant', key: 'turn:9', entryIds: [901, 902], live: running,
     segments: [
       { kind: 'tool', key: 'tool:sub1', tool: trace({ key: 'tool:sub1', callId: 'sub1', toolName: 'subagent', status: running ? 'running' : 'done', startedAt: t0, ...(running ? {} : { durationMs: 2000, endedAt: t0 + 2000 }), input: { name: 'Worker Alpha' }, toolView: makeCardView(['subagent']) }) },
       { kind: 'tool', key: 'tool:sub2', tool: trace({ key: 'tool:sub2', callId: 'sub2', toolName: 'subagent', status: running ? 'running' : 'done', startedAt: t0, ...(running ? {} : { durationMs: 2500, endedAt: t0 + 2500 }), input: { name: 'Worker Beta' }, toolView: makeCardView(['subagent']) }) },
@@ -975,7 +975,7 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
 
     // Non-dispatch cards stay out of batch, 0ms sequential not Parallel, partially failed batch stays neutral (no auto-expand, no red, no light), secrets redacted & Raw data collapsed
     const regTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
-      kind: 'assistant', key: 'turn:22', entryIds: ['2201'], live: false,
+      kind: 'assistant', key: 'turn:22', entryIds: [2201], live: false,
       segments: [
         ...(['update_steps', 'plan_propose', 'swarm_board_read', 'swarm_board_post'] as const).map((name) => ({ kind: 'tool' as const, key: `tool:${name}`, tool: trace({ key: `tool:${name}`, toolName: name, toolView: makeCardView([name]) }) })),
         { kind: 'tool', key: 'tool:sub1', tool: trace({ key: 'tool:sub1', toolName: 'subagent', status: 'done', startedAt: t0, durationMs: 0, endedAt: t0, input: { name: 'Alpha' }, toolView: makeCardView(['subagent']) }) },

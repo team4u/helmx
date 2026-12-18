@@ -117,14 +117,14 @@ test('secret hygiene, help overhaul, structured human diagnostics, and C9 behavi
 
   const listHelp = await off.ok(['conversations', 'list', '--help'])
   assert.equal(listHelp.err, '')
-  assert.match(listHelp.out, /^conversations list\n  List conversations \(.*\) \(GET \/api\/conversations\)\n/)
+  assert.match(listHelp.out, /^conversations list\n  List conversation summaries .* \(GET \/api\/conversations\)\n/)
   assert.deepEqual(
     listHelp.out.trimEnd().split('\n').slice(2).map((l) => l.trim().split(/\s{2,}/)[0]),
-    ['--profile <string>', '--status <string>', '--tag <string>', '--owned-by <string>', '--parent <number>', '--top-level[=true|false]', '--all[=true|false]', '--q <string>', '--node <string>', '--cwd <string>', '--sort <string>', '--limit <number>', '--offset <number>'],
+    ['--profile <string>', '--status <string>', '--tag <string>', '--owned-by <string>', '--parent <number>', '--level <string>', '--q <string>', '--node <string>', '--cwd <string>', '--sort <string>', '--limit <number>', '--cursor <string>'],
   )
   assertMatches(listHelp.out, [
-    /--owned-by <string>  filter by ownership \(human\|helmx; defaults to human unless --all, --parent, --tag, or --top-level=false is given\)/,
-    /--top-level\[=true\|false\]  filter top-level conversations only \(pass --top-level=false to include child conversations\)/,
+    /--owned-by <string>\s+filter by ownership \(human\|helmx\|all, default all\)/,
+    /--level <string>\s+filter by hierarchy \(top\|all, default all\)/,
   ])
 
   const bareGroup = await off.run(['conversations'])

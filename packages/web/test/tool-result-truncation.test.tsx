@@ -16,20 +16,20 @@ afterEach(() => resetHappyDom())
 const PREVIEW_TEXT = Array.from({ length: 10 }, (_, i) => `预览第 ${i + 1} 行`).join('\n')
 const FULL_TEXT = Array.from({ length: 40 }, (_, i) => `full-line-${i}`).join('\n')
 const FULL_ENTRY: ConversationEntry = {
-  id: '42', kind: 'pi.tool-result',
+  id: 42, kind: 'pi.tool-result',
   model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: FULL_TEXT }] }],
 }
 const assistantCallEntry: ConversationEntry = {
-  id: '2', kind: 'pi.assistant',
+  id: 2, kind: 'pi.assistant',
   model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pnpm test' } }] }],
 }
 const truncatedEntries = (): ConversationEntry[] => [
   assistantCallEntry,
-  { id: '42', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: PREVIEW_TEXT }], truncated: true, totalChars: 9000, totalLines: 300 }] },
+  { id: 42, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: PREVIEW_TEXT }], truncated: true, totalChars: 9000, totalLines: 300 }] },
 ]
 const truncTrace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({
   key: 't1', toolName: 'bash', status: 'done', isError: false, resultText: PREVIEW_TEXT,
-  resultTruncation: { truncated: true, totalChars: 9000, totalLines: 300 }, resultEntryId: '42', ...overrides,
+  resultTruncation: { truncated: true, totalChars: 9000, totalLines: 300 }, resultEntryId: 42, ...overrides,
 })
 function traceFromEntries(entries: ConversationEntry[]): ToolTrace {
   for (const item of buildTimelineItems(entries)) {
@@ -133,7 +133,7 @@ test('展开全文闭环、失败重试、响应 id 不一致拒绝与 canonical
 
   // 3. Mismatched entry id rejected
   const bfBad: ConversationEntry[] = []
-  await withFetchJson({ '/api/conversations/1/entries/42': { id: '43', kind: 'pi.tool-result', model: [] } }, () =>
+  await withFetchJson({ '/api/conversations/1/entries/42': { id: 43, kind: 'pi.tool-result', model: [] } }, () =>
     withMountedRoot(bodyUi(makeStore((_id, entry) => bfBad.push(entry)), truncTrace()), async ({ host }) => {
       await clickAndFlush(host, 'Expand full text')
       assert.ok(bfBad.length === 0 && /shape or id mismatching the request/.test(host.textContent ?? ''))
@@ -141,8 +141,8 @@ test('展开全文闭环、失败重试、响应 id 不一致拒绝与 canonical
 
   // 4. Canonical leading-zero entry id accepted
   const bfCanon: ConversationEntry[] = []
-  await withFetchJson({ '/api/conversations/1/entries/42': { id: '42', kind: 'pi.tool-result', model: FULL_ENTRY.model } }, () =>
-    withMountedRoot(bodyUi(makeStore((_id, entry) => bfCanon.push(entry)), truncTrace({ resultEntryId: '042' })), async ({ host }) => {
+  await withFetchJson({ '/api/conversations/1/entries/42': { id: 42, kind: 'pi.tool-result', model: FULL_ENTRY.model } }, () =>
+    withMountedRoot(bodyUi(makeStore((_id, entry) => bfCanon.push(entry)), truncTrace({ resultEntryId: 42 })), async ({ host }) => {
       await clickAndFlush(host, 'Expand full text')
       assert.ok(bfCanon.length === 1 && !/与请求不一致/.test(host.textContent ?? ''))
     }))

@@ -42,8 +42,8 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     const mock = makeMockFetch(() => ({ body: [] }))
     const rpc = createCoreRpcClient({ fetch: mock.fetch, getToken: () => 'tok-1' })
 
-    await rpc.call('conversations.list', { parentConversationId: 42, ownedBy: 'human', all: false })
-    assert.deepEqual([mock.requests[0]?.method, mock.requests[0]?.url, mock.requests[0]?.headers['authorization'], mock.requests[0]?.body], ['GET', '/api/conversations?ownedBy=human&parent=42&all=false', 'Bearer tok-1', undefined])
+    await rpc.call('conversations.list', { parentConversationId: 42, ownedBy: 'human', level: 'all' })
+    assert.deepEqual([mock.requests[0]?.method, mock.requests[0]?.url, mock.requests[0]?.headers['authorization'], mock.requests[0]?.body], ['GET', '/api/conversations?ownedBy=human&parentConversationId=42&level=all', 'Bearer tok-1', undefined])
 
     await rpc.call('conversations.send', { conversationId: 7, wait: true, text: 'hello' })
     assert.deepEqual([mock.requests[1]?.method, mock.requests[1]?.url, JSON.parse(mock.requests[1]!.body!)], ['POST', '/api/conversations/7/input?wait=true', { text: 'hello' }])

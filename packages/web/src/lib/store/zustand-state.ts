@@ -7,7 +7,7 @@ import { subscribeWithSelector } from 'zustand/middleware'
 import {
   areUiPreferencesEqual,
   createDefaultUiPreferences,
-  type ArtifactMetadata,
+  type PublicArtifactMetadata,
   type AskSpec,
   type ConversationSummary,
   type HelmxLocale,
@@ -73,7 +73,7 @@ export function shallowEqualObj<T extends object>(a: T, b: T): boolean {
   return true
 }
 
-export function reconcileArtifactList(prev: ReadonlyArray<ArtifactMetadata> | undefined, next: ArtifactMetadata[]): ArtifactMetadata[] {
+export function reconcileArtifactList(prev: ReadonlyArray<PublicArtifactMetadata> | undefined, next: PublicArtifactMetadata[]): PublicArtifactMetadata[] {
   if (prev === undefined) return next
   const prevById = new Map(prev.map((item) => [item.id, item]))
   let allSame = prev.length === next.length
@@ -86,7 +86,7 @@ export function reconcileArtifactList(prev: ReadonlyArray<ArtifactMetadata> | un
     allSame = false
     return item
   })
-  return allSame ? (prev as ArtifactMetadata[]) : merged
+  return allSame ? (prev as PublicArtifactMetadata[]) : merged
 }
 
 export interface HelmxZustandState {
@@ -99,7 +99,7 @@ export interface HelmxZustandState {
   workspaceTabs: WorkspaceTabsControllerState
   rememberedRightConversationIds: ReadonlyArray<number>
   rememberedRightDrafts: readonly RightStageScreenFrame[]
-  conversationArtifacts: Record<number, ArtifactMetadata[]>
+  conversationArtifacts: Record<number, PublicArtifactMetadata[]>
   loadErrors: Record<string, string>
   notices: ToastNotice[]
   homeLandingSettled: boolean

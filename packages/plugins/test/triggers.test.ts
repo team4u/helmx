@@ -280,7 +280,7 @@ test('triggers10, 13-14: 重启签名恢复 + 关闭态拦截 + dedicated 单飞
   let createImpl!: (init: { profileId?: string; tags?: string[]; ownedBy?: 'human' | 'helmx' }) => Promise<ConversationSummary>
   const dFlight = createDeliveryDispatch({
     host: {
-      listConversations: (f) => convs.filter((c) => (!f?.profileId || c.profileId === f.profileId) && (!f?.tag || c.tags.includes(f.tag)) && (!f?.ownedBy || (c.ownedBy ?? 'human') === f.ownedBy) && (!f?.topLevelOnly || c.parentConversationId === undefined)),
+      listConversations: (f) => convs.filter((c) => (!f?.profileId || c.profileId === f.profileId) && (!f?.tag || c.tags.includes(f.tag)) && (!f?.ownedBy || (c.ownedBy ?? 'human') === f.ownedBy) && (f?.level !== 'top' || c.parentConversationId === undefined)),
       getConversation: (id) => { const found = convs.find((c) => c.id === id); if (!found) throw new HelmxError('not_found', 'missing', 404); return found },
       createConversation: (init) => createImpl(init),
       dispatchTrigger: async (ev) => { targets.push(ev.targetConversationId) },

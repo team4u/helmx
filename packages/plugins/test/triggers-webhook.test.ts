@@ -62,13 +62,13 @@ async function makeHarness(t: TestContext, over: { closing?: boolean } = {}) {
       if ((conv.ownedBy ?? 'human') === 'human') throw new HelmxError('ownership_conflict', `human owned: ${id}`, 409)
       conversations.delete(id)
     },
-    listConversations(filter?: { profileId?: string; tag?: string; ownedBy?: 'human' | 'helmx'; topLevelOnly?: boolean }) {
+    listConversations(filter?: { profileId?: string; tag?: string; ownedBy?: 'human' | 'helmx'; level?: 'top' | 'all' }) {
       return [...conversations.values()].filter(
         (c) =>
           (filter?.profileId === undefined || c.profileId === filter.profileId) &&
           (filter?.tag === undefined || c.tags.includes(filter.tag)) &&
           (filter?.ownedBy === undefined || (c.ownedBy ?? 'human') === filter.ownedBy) &&
-          (!filter?.topLevelOnly || c.parentConversationId === undefined),
+          (filter?.level !== 'top' || c.parentConversationId === undefined),
       )
     },
     getConversation(id: number) {

@@ -338,7 +338,7 @@ export function assembleRuntimeServices(
         },
         onEntryCommitted: (conversationId, entry) => {
           if (entry.kind === 'helmx.input') {
-            const entryId = Number(entry.id)
+            const entryId = entry.id
             const safeText = Number.isSafeInteger(entryId) && entryId > 0 ? redact(helmxInputText(entry)) : ''
             if (safeText) store.indexFts(conversationId, entryId, store.getConv(conversationId)?.title ?? '', safeText)
           }

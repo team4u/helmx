@@ -216,7 +216,7 @@ describe('conversation-window-keepalive', () => {
     await navHash('#/c/1'); assert.ok(!stageEl().classList.contains('is-idle') && realSc.scrollTop === 240)
 
     // 编辑预填保活与消费不复活 + 后台发送成败脏态
-    detailEntriesOverride = { 1: [makeUserEntry('steer message', { id: '42' })] }
+    detailEntriesOverride = { 1: [makeUserEntry('steer message', { id: 42 })] }
     await mount('#/c/1')
     const ep = findPane(1)!
     // 历史消息的「编辑并重发」位于页脚「更多」菜单内（Radix 浮层挂 document.body）。
@@ -263,7 +263,7 @@ describe('conversation-window-keepalive', () => {
 
   test('pendingEntries 忽略未加载空闲会话并在 detail abort / HTTP 500 清理；右舞台 worker 跨 tab 保活与双层 LRU', async () => {
     await mount('#/c/1', { limit: 2 })
-    await pushEvent(2, { type: 'conversation.entry', conversationId: 4, entry: { id: '401', kind: 'pi.assistant' } })
+    await pushEvent(2, { type: 'conversation.entry', conversationId: 4, entry: { id: 401, kind: 'pi.assistant' } })
     assert.deepEqual([storeRef!.getLiveState().seq, storeRef!.getLiveState().pendingEntries], [2, {}])
 
     const c4Def = deferred<Response>()
@@ -281,25 +281,25 @@ describe('conversation-window-keepalive', () => {
 
     await act(async () => navigateTo!({ kind: 'conversation', conversationId: 4 })); await flushMicrotasks()
     assert.equal(storeRef!.requests.loadingDetailIds.has(4), true)
-    await pushEvent(3, { type: 'conversation.entry', conversationId: 4, entry: { id: '402', kind: 'pi.assistant' } })
-    assert.deepEqual(storeRef!.getLiveState().pendingEntries[4]?.map((x) => x.id), ['402'])
-    await act(async () => c4Def.resolve(jsonOk({ ...summary(4), entries: [{ id: '401', kind: 'helmx.input' }] }))); await flushMicrotasks()
-    assert.deepEqual(storeRef!.getConversationDetail(4)?.entries.map((x) => x.id), ['401', '402'])
+    await pushEvent(3, { type: 'conversation.entry', conversationId: 4, entry: { id: 402, kind: 'pi.assistant' } })
+    assert.deepEqual(storeRef!.getLiveState().pendingEntries[4]?.map((x) => x.id), [402])
+    await act(async () => c4Def.resolve(jsonOk({ ...summary(4), entries: [{ id: 401, kind: 'helmx.input' }] }))); await flushMicrotasks()
+    assert.deepEqual(storeRef!.getConversationDetail(4)?.entries.map((x) => x.id), [401, 402])
     assert.equal(storeRef!.getLiveState().pendingEntries[4], undefined)
 
     await act(async () => navigateTo!({ kind: 'conversation', conversationId: 3 })); await flushMicrotasks()
-    await pushEvent(4, { type: 'conversation.entry', conversationId: 3, entry: { id: '301', kind: 'pi.assistant' } })
+    await pushEvent(4, { type: 'conversation.entry', conversationId: 3, entry: { id: 301, kind: 'pi.assistant' } })
     await openConv(2)
     assert.ok(!storeRef!.requests.loadingDetailIds.has(3) && storeRef!.getLiveState().pendingEntries[3] === undefined)
 
     c3Mode = 'fail'
-    await act(async () => { const p = storeRef!.actions.loadConversationDetail(3, true); sendEvent!(eventFrame(5, { type: 'conversation.entry', conversationId: 3, entry: { id: '302', kind: 'pi.assistant' } })); await p })
+    await act(async () => { const p = storeRef!.actions.loadConversationDetail(3, true); sendEvent!(eventFrame(5, { type: 'conversation.entry', conversationId: 3, entry: { id: 302, kind: 'pi.assistant' } })); await p })
     await flushMicrotasks(); assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined)
 
     // 右舞台 worker 跨 tab 保活 + SSE 合入 + 显式关闭释放 + 双层 LRU + real App
     mockDesktopInlineViewport()
     conversations = [summary(1), summary(2), summary(3), summary(4, { title: 'worker-spike', status: 'working' })]
-    detailEntriesOverride = { 4: [makeUserEntry('run spike', { id: '401' })] }
+    detailEntriesOverride = { 4: [makeUserEntry('run spike', { id: 401 })] }
     await mount('#/c/1?right=c/4', { rightStageShell: true })
 
     const findRightWorker = () => document.querySelector<HTMLElement>('.right-stage-conv-frame .helmx-pane')
@@ -312,10 +312,10 @@ describe('conversation-window-keepalive', () => {
     assert.ok(hiddenShell.hidden && hiddenShell.getAttribute('data-right-conversation-windows') === '1' && wp.isConnected && getComposerDirtySummary().anyDirty)
     assert.deepEqual(storeRef!.zustand.getState().rememberedRightConversationIds, [4])
 
-    const sse402 = makeAssistantEntry('spike step done', { id: '402' })
+    const sse402 = makeAssistantEntry('spike step done', { id: 402 })
     detailEntriesOverride[4] = [...(detailEntriesOverride[4] ?? []), sse402]
     await pushEvent(2, { type: 'conversation.entry', conversationId: 4, entry: sse402 })
-    assert.deepEqual(storeRef!.getConversationDetail(4)?.entries.map((x) => x.id), ['401', '402'])
+    assert.deepEqual(storeRef!.getConversationDetail(4)?.entries.map((x) => x.id), [401, 402])
 
     await act(async () => { storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' }); storeRef!.actions.openRightWorkbench({ tab: 'artifacts' }) })
     await flushMicrotasks(); assert.ok(wp.isConnected)

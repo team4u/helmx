@@ -27,7 +27,7 @@ test('parseHelmxInputData & buildTimelineItems preserve channel provenance on co
   assert.equal(parseHelmxInputData({ text: 'hi', origin: 'human', channel: { pluginId: '   ', senderName: 'Alice' } })?.channel, undefined)
 
   const entries: ConversationEntry[] = [{
-    id: '10', kind: 'helmx.input', createdAt: 1000,
+    id: 10, kind: 'helmx.input', createdAt: 1000,
     data: { id: 'in-committed', text: 'Committed channel message', origin: 'human', channel: { pluginId: 'ext:wechat', senderName: 'Bob' } },
   }]
   const live: ConversationLive = {
@@ -53,8 +53,8 @@ test('TimelineHumanMessage, PluginCard, and PluginCapabilitiesCard render humanC
   await withMountedRoot(
     e(HelmxExternalStoreContext.Provider, { value: store },
       e('div', null,
-        e(TimelineHumanMessage, { ...handlers, item: { kind: 'human', key: 'h-known', entryId: '11', text: 'Known', origin: 'human', channel: { pluginId: 'ext:wechat', senderName: 'Alice' }, fallback: false } }),
-        e(TimelineHumanMessage, { ...handlers, item: { kind: 'human', key: 'h-queued-unknown', entryId: 'queued:99', inputId: 'q-99', text: 'Queued', origin: 'human', queuedMode: 'steer', channel: { pluginId: 'ext:removed-channel' }, fallback: false } }),
+        e(TimelineHumanMessage, { ...handlers, item: { kind: 'human', key: 'h-known', entryId: 11, text: 'Known', origin: 'human', channel: { pluginId: 'ext:wechat', senderName: 'Alice' }, fallback: false } }),
+        e(TimelineHumanMessage, { ...handlers, item: { kind: 'human', key: 'h-queued-unknown', queuedSubmissionId: 99, inputId: 'q-99', text: 'Queued', origin: 'human', queuedMode: 'steer', channel: { pluginId: 'ext:removed-channel' }, fallback: false } }),
       )),
     ({ host }) => {
       const rows = host.querySelectorAll('.msg-human-row')

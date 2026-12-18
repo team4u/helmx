@@ -47,7 +47,7 @@ export interface OmniboxPluginActionIntent {
 export type OmniboxIntent =
   | { type: 'activate-tab'; tabKey: string; splitTarget?: ResolvedTarget }
   | { type: 'reopen-closed-tab'; tabKey: string; splitTarget?: ResolvedTarget }
-  | { type: 'navigate'; target: ResolvedTarget; focusAnchor?: string; highlightEntryId?: string }
+  | { type: 'navigate'; target: ResolvedTarget; focusAnchor?: string; highlightEntryId?: number }
   | { type: 'workbench'; tab: string; conversationId?: number; params?: Record<string, unknown> }
   | { type: 'run'; run: () => void; skipCloseAutoFocus?: boolean }
   | { type: 'preview'; pluginId: string; spec: CommandSpec }
@@ -176,7 +176,7 @@ export interface OmniboxNavigationDispatch {
   target: ResolvedTarget
   split: boolean
   focusAnchor?: string
-  highlightEntryId?: string
+  highlightEntryId?: number
 }
 
 export type OmniboxEscapeAction =

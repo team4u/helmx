@@ -205,7 +205,7 @@ export const inspectWorkerOutputSchema = s.object({
   conversationId: s.number(), groupId: s.string(), name: s.string(), worktreeId: s.optional(s.string()),
   title: s.string(), profileId: s.string(), status: s.string(), doing: s.nullable(s.string()), completionSeq: s.number(),
   artifacts: s.array(s.object({ id: s.string(), name: s.string(), size: s.number() })),
-  recentEntries: s.array(s.object({ id: s.string(), kind: s.string(), text: s.string() })),
+  recentEntries: s.array(s.object({ id: s.integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }), kind: s.string(), text: s.string() })),
 })
 
 export const archiveWorkerOutputSchema = s.object({

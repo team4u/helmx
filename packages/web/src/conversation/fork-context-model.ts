@@ -26,10 +26,8 @@ export function resolveForkAnchorEntryId(forkedFrom: ConversationForkSource | un
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined
 }
 
-export function isEntryInInheritedForkContext(entryId: string | undefined, anchorEntryId: number | undefined): boolean {
-  if (anchorEntryId === undefined) return false
-  const n = parsePositiveEntryId(entryId)
-  return n !== undefined && n <= anchorEntryId
+export function isEntryInInheritedForkContext(entryId: number | undefined, anchorEntryId: number | undefined): boolean {
+  return entryId !== undefined && anchorEntryId !== undefined && entryId <= anchorEntryId
 }
 
 export function isInheritedTimelineItem(item: TimelineItem, anchorEntryId: number): boolean {
@@ -38,20 +36,12 @@ export function isInheritedTimelineItem(item: TimelineItem, anchorEntryId: numbe
   if (item.kind === 'plugin-card') {
     if (item.queuedMode !== undefined) return false
     if (item.entries !== undefined && item.entries.length > 0) {
-      return item.entries.every((e) => {
-        const n = parsePositiveEntryId(e.id)
-        return n !== undefined && n <= anchorEntryId
-      })
+      return item.entries.every((e) => e.id <= anchorEntryId)
     }
     return isEntryInInheritedForkContext(item.entryId, anchorEntryId)
   }
   if (item.live) return false
-  let maxId = 0
-  for (const rawId of item.entryIds) {
-    const n = parsePositiveEntryId(rawId)
-    if (n !== undefined && n > maxId) maxId = n
-  }
-  return maxId > 0 && maxId <= anchorEntryId
+  return item.entryIds.length > 0 && item.entryIds.every((id) => id <= anchorEntryId)
 }
 
 export function partitionForkTimelineItems(items: ReadonlyArray<TimelineItem>, forkedFrom: ConversationForkSource | undefined): ForkContextPartition {

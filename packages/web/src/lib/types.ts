@@ -1,5 +1,5 @@
 import type {
-  ActionManifest, ArtifactMetadata, AskSpec, CommandSpec, ComposerCompleterSpec, ConversationDetail,
+  ActionManifest, PublicArtifactMetadata, AskSpec, CommandSpec, ComposerCompleterSpec, ConversationDetail,
   ConversationEntry, ConversationLive, ConversationScope, ConversationScopeTarget, ConversationSummary,
   CredentialSummary, HelmxLocale, MarkdownCodeBlockSpec, NodeInfo, NotificationEvent, PluginConfigCatalogEntry,
   PluginSlotContributionSpec, PluginSummary, PluginUiContribution, Profile, PromptTemplate, ProviderConfig,
@@ -237,7 +237,7 @@ export interface HelmxStoreValue {
   conversations: ConversationSummary[]
   conversationDetails: Record<number, ConversationDetail>
   conversationLives: Record<number, ConversationLive>
-  conversationArtifacts: Record<number, ArtifactMetadata[]>
+  conversationArtifacts: Record<number, PublicArtifactMetadata[]>
   pendingAsks: AskSpec[]
   plugins: PluginSummary[]
   uiContributions: PluginUiContribution[]
@@ -272,7 +272,7 @@ export interface HelmxStoreValue {
   workbenchTab: string
   workbenchParams: { tab: string; conversationId?: number; params: Readonly<Record<string, unknown>> } | null
   activeModal: ActiveModal
-  highlightedEntry: { conversationId: number; entryId: string } | null
+  highlightedEntry: { conversationId: number; entryId: number } | null
   searchFocusAnchor: SearchFocusAnchor | null
   notices: ToastNotice[]
   setTheme(theme: ThemeMode): void
@@ -291,7 +291,7 @@ export interface HelmxStoreValue {
   loadConversationDetail(conversationId: number, force?: boolean, opts?: { silent?: boolean; limit?: number; turns?: number }): Promise<ConversationDetail | undefined>
   loadEarlierEntries(conversationId: number, opts?: { quiet?: boolean }): Promise<void>
   backfillConversationEntry(conversationId: number, entry: ConversationEntry): void
-  loadConversationArtifacts(conversationId: number, opts?: { silent?: boolean }): Promise<ArtifactMetadata[] | undefined>
+  loadConversationArtifacts(conversationId: number, opts?: { silent?: boolean }): Promise<PublicArtifactMetadata[] | undefined>
   ensurePluginDoc(pluginId: string, docName: string, options?: { force?: boolean }): Promise<unknown>
   retryPluginDoc(pluginId: string, docName: string): Promise<unknown>
   subscribeSessionDoc(key: SessionDocKey, listener: () => void): () => void
@@ -299,7 +299,7 @@ export interface HelmxStoreValue {
   getSessionDocState(key: SessionDocKey): { value?: unknown; hasValue: boolean; deleted: boolean; error?: string; connected: boolean }
   getPluginSessionDoc(pluginId: string, docName: string, conversationId: number): Promise<unknown>
   retrySessionDoc(key: SessionDocKey): void
-  openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: string; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
+  openTarget(target: string | ResolvedTarget, opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget }): void
   closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void
   activateWorkspaceTab(key: string): void
   pinWorkspaceTab(key: string): void

@@ -412,7 +412,7 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and no
     [['env', 'exec', '--stream', 'true'], 'unexpected_positional', /missing "--" separator/],
     [['env', 'exec', '--stream', '--'], 'missing_command_target'],
     [['env', 'exec', '--json', '--node', '--', 'echo', 'hi'], 'missing_value', /--node is missing a value/],
-    [['conversations', 'list', '--top-level', 'false'], 'unexpected_positional', /--flag=true\|false/],
+    [['conversations', 'list', '--json', '--level'], 'missing_value', /--level is missing a value/],
   ]
   for (const [argv, code, match] of badCases) await fail(argv, code, { match })
   assert.equal(hub.hits.length, hitsBefore, 'CLI boundary rejections must make zero Hub requests')

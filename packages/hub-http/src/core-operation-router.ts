@@ -156,6 +156,13 @@ function extractQueryParams(spec: CoreOperationSpec, url: URL): Record<string, u
   const entries: Array<readonly [string, string]> = Array.isArray(qp)
     ? (qp as readonly string[]).map((n) => [n, n] as const)
     : Object.entries(qp as Readonly<Record<string, string>>)
+  if (spec.key === 'conversations.list' || spec.key === 'conversations.get') {
+    const allowed = new Set(entries.map(([key]) => key))
+    for (const key of url.searchParams.keys()) {
+      if (!allowed.has(key)) throw new ValidationError(`${spec.key} query does not allow unknown parameter ${key}`)
+      if (url.searchParams.getAll(key).length > 1) throw new ValidationError(`${spec.key} query does not allow repeated parameter ${key}`)
+    }
+  }
   const props = spec.inputSchema['properties'] as Record<string, JsonSchema> | undefined
   const out: Record<string, unknown> = {}
   for (const [queryKey, fieldName] of entries) {

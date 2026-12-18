@@ -135,7 +135,7 @@ const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
     const { conversationId, entry } = parseEventShape(
       VALIDATORS.conversationEntry,
       source,
-      'conversation.entry requires { conversationId: integer, entry: { id: string, kind: string, taskId?: positive integer } }',
+      'conversation.entry requires { conversationId: integer, entry: { id: positive integer, kind: string, taskId?: positive integer } }',
     )
     return { type: 'conversation.entry', conversationId, entry }
   },

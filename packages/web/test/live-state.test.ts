@@ -12,7 +12,6 @@ import {
   applyTransientLiveFrame,
   clearPendingEntries,
   emptyLiveState,
-  entryMatchesReference,
   evictConversationDetails,
   isPluginSummaryActive,
   mergeConversationDetail,
@@ -63,11 +62,11 @@ test('applySnapshot / applyEventFrame：排序、SWR 保活与清理、缺帧/�
   })
   assert.deepEqual(sorted.conversations.map((i) => i.id), [3, 2, 1])
 
-  const existingDetail: ConversationDetail = { ...conv, entries: [{ id: '1', kind: 'helmx.input', data: { text: 'hi' } }], nextCursor: 'cur-1', contextUsage: { tokens: 1200, contextWindow: 8000 } }
+  const existingDetail: ConversationDetail = { ...conv, entries: [{ id: 1, kind: 'helmx.input', data: { text: 'hi' } }], nextCursor: 'cur-1', contextUsage: { tokens: 1200, contextWindow: 8000 } }
   const before = {
     ...emptyLiveState(),
     pluginDocs: { 'p/index': { old: true } },
-    conversationDetails: { 1: existingDetail, 99: { ...conv, id: 99, title: '已删会话', entries: [{ id: '2', kind: 'pi.assistant' }] } },
+    conversationDetails: { 1: existingDetail, 99: { ...conv, id: 99, title: '已删会话', entries: [{ id: 2, kind: 'pi.assistant' }] } },
   }
   const next = applySnapshot(before, { ...snapshot, conversations: [{ ...conv, title: '新标题' }] })
   assert.deepEqual([next.pluginDocs, next.conversationDetails[99], next.conversationDetails[1]?.entries.length, next.conversationDetails[1]?.nextCursor, next.conversationDetails[1]?.title, next.conversationDetails[1]?.contextUsage],
@@ -114,23 +113,23 @@ test('applySnapshot / applyEventFrame：排序、SWR 保活与清理、缺帧/�
 test('mergeConversationDetail / applyConversationEntry：详情合并、pendingEntries、引用短路、断层替换与 contextUsage/override 保真', () => {
   // HTTP detail must not overwrite newer SSE entries/summary; cursor exhaustion
   let state = applySnapshot(emptyLiveState(), snapshot)
-  const d1: ConversationDetail = { ...conv, entries: [{ id: '2', kind: 'helmx.input' }], nextCursor: 'older' }
+  const d1: ConversationDetail = { ...conv, entries: [{ id: 2, kind: 'helmx.input' }], nextCursor: 'older' }
   state = mergeConversationDetail(state, d1)
-  state = applyEventFrame(state, { seq: 11, event: { type: 'conversation.entry', conversationId: 1, entry: { id: '3', kind: 'pi.assistant' } } })
+  state = applyEventFrame(state, { seq: 11, event: { type: 'conversation.entry', conversationId: 1, entry: { id: 3, kind: 'pi.assistant' } } })
   state = applyEventFrame(state, { seq: 12, event: { type: 'conversation.upsert', conversation: { ...conv, title: '新标题' } } })
   state = mergeConversationDetail(state, d1)
-  assert.deepEqual([state.conversationDetails[1]?.entries.map((e) => e.id), state.conversationDetails[1]?.title], [['2', '3'], '新标题'])
-  state = mergeConversationDetail(state, { ...conv, entries: [{ id: '1', kind: 'helmx.input' }] }, { olderPage: true })
-  assert.deepEqual([state.conversationDetails[1]?.entries.map((e) => e.id), state.conversationDetails[1]?.nextCursor], [['1', '2', '3'], undefined])
+  assert.deepEqual([state.conversationDetails[1]?.entries.map((e) => e.id), state.conversationDetails[1]?.title], [[2, 3], '新标题'])
+  state = mergeConversationDetail(state, { ...conv, entries: [{ id: 1, kind: 'helmx.input' }] }, { olderPage: true })
+  assert.deepEqual([state.conversationDetails[1]?.entries.map((e) => e.id), state.conversationDetails[1]?.nextCursor], [[1, 2, 3], undefined])
 
   // Pending entries buffered only when in-flight
   let pState = applySnapshot(emptyLiveState(), snapshot)
-  const ignored = applyEventFrame(pState, { seq: 11, event: { type: 'conversation.entry', conversationId: 99, entry: { id: '100', kind: 'pi.assistant' } } })
+  const ignored = applyEventFrame(pState, { seq: 11, event: { type: 'conversation.entry', conversationId: 99, entry: { id: 100, kind: 'pi.assistant' } } })
   assert.deepEqual([ignored.seq, ignored.pendingEntries, ignored.conversationDetails === pState.conversationDetails], [11, {}, true])
-  pState = applyEventFrame(pState, { seq: 11, event: { type: 'conversation.entry', conversationId: 1, entry: { id: '5', kind: 'pi.assistant' } } }, { pendingDetailIds: new Set([1]) })
-  assert.deepEqual(pState.pendingEntries[1]?.map((e) => e.id), ['5'])
-  pState = mergeConversationDetail(pState, { ...conv, entries: [{ id: '4', kind: 'helmx.input' }] })
-  assert.deepEqual([pState.conversationDetails[1]?.entries.map((e) => e.id), pState.pendingEntries], [['4', '5'], {}])
+  pState = applyEventFrame(pState, { seq: 11, event: { type: 'conversation.entry', conversationId: 1, entry: { id: 5, kind: 'pi.assistant' } } }, { pendingDetailIds: new Set([1]) })
+  assert.deepEqual(pState.pendingEntries[1]?.map((e) => e.id), [5])
+  pState = mergeConversationDetail(pState, { ...conv, entries: [{ id: 4, kind: 'helmx.input' }] })
+  assert.deepEqual([pState.conversationDetails[1]?.entries.map((e) => e.id), pState.pendingEntries], [[4, 5], {}])
 
   // contextUsage backfill vs SSE authority
   const u1 = { tokens: 25_000, contextWindow: 100_000 }
@@ -140,34 +139,25 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
   sseUsage = mergeConversationDetail(sseUsage, { ...conv, entries: [], contextUsage: { tokens: 12_000 } })
   assert.deepEqual([sseUsage.conversations.find((c) => c.id === 1)?.contextUsage, sseUsage.conversationDetails[1]?.contextUsage], [{ tokens: 50_000 }, { tokens: 50_000 }])
 
-  // entryMatchesReference strict matching
-  assert.deepEqual([
-    entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'submission-1' } }, '4'),
-    entryMatchesReference({ id: '5', kind: 'pi.assistant' }, '5'),
-    entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'submission-1' } }, 'input:submission-1'),
-    entryMatchesReference({ id: '5', kind: 'pi.assistant' }, 'entry:5'),
-    entryMatchesReference({ id: '4', kind: 'helmx.input', data: { id: 'other' } }, '5'),
-  ], [true, true, false, false, false])
-
   // applyConversationEntry in-place replace, bufferIfMissing, clearPendingEntries, evictConversationDetails, full-entry preservation
-  const trunc = { id: '2', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '预览' }], truncated: true }] }
-  const full = { id: '2', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '完整原文'.repeat(50) }] }] }
-  const stReplace = applyConversationEntry({ ...emptyLiveState(), conversationDetails: { 1: { ...conv, entries: [{ id: '1', kind: 'pi.user' }, trunc, { id: '3', kind: 'pi.assistant' }], nextCursor: 'cursor-1' } } }, 1, full)
-  assert.deepEqual(stReplace.conversationDetails[1]!.entries.map((e) => e.id), ['1', '2', '3'])
+  const trunc = { id: 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '预览' }], truncated: true }] }
+  const full = { id: 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: '完整原文'.repeat(50) }] }] }
+  const stReplace = applyConversationEntry({ ...emptyLiveState(), conversationDetails: { 1: { ...conv, entries: [{ id: 1, kind: 'pi.user' }, trunc, { id: 3, kind: 'pi.assistant' }], nextCursor: 'cursor-1' } } }, 1, full)
+  assert.deepEqual(stReplace.conversationDetails[1]!.entries.map((e) => e.id), [1, 2, 3])
   assert.ok(stReplace.conversationDetails[1]!.entries[1] === full && stReplace.conversationDetails[1]!.nextCursor === 'cursor-1' && applyConversationEntry(stReplace, 1, full) === stReplace)
 
   const pageMerged = mergeConversationDetail(stReplace, { ...conv, entries: [trunc], nextCursor: 'cur2' }, { olderPage: true })
-  assert.ok(pageMerged.conversationDetails[1]!.entries.find((e) => e.id === '2') === full)
+  assert.ok(pageMerged.conversationDetails[1]!.entries.find((e) => e.id === 2) === full)
 
   const stEmpty = emptyLiveState()
-  const e7 = { id: '7', kind: 'pi.assistant' }
+  const e7 = { id: 7, kind: 'pi.assistant' }
   assert.ok(applyConversationEntry(stEmpty, 5, e7) === stEmpty)
   let stBuf = applyConversationEntry(stEmpty, 5, e7, { bufferIfMissing: true })
-  stBuf = applyConversationEntry(stBuf, 5, { id: '8', kind: 'pi.tool-result' }, { bufferIfMissing: true })
-  stBuf = applyConversationEntry(stBuf, 6, { id: '2', kind: 'pi.user' }, { bufferIfMissing: true })
-  stBuf = mergeConversationDetail(stBuf, { ...conv, id: 1, entries: [{ id: '1', kind: 'helmx.input' }] })
-  stBuf = mergeConversationDetail(stBuf, { ...conv, id: 2, entries: [{ id: '2', kind: 'helmx.input' }] })
-  assert.deepEqual(stBuf.pendingEntries[5]!.map((i) => i.id), ['7', '8'])
+  stBuf = applyConversationEntry(stBuf, 5, { id: 8, kind: 'pi.tool-result' }, { bufferIfMissing: true })
+  stBuf = applyConversationEntry(stBuf, 6, { id: 2, kind: 'pi.user' }, { bufferIfMissing: true })
+  stBuf = mergeConversationDetail(stBuf, { ...conv, id: 1, entries: [{ id: 1, kind: 'helmx.input' }] })
+  stBuf = mergeConversationDetail(stBuf, { ...conv, id: 2, entries: [{ id: 2, kind: 'helmx.input' }] })
+  assert.deepEqual(stBuf.pendingEntries[5]!.map((i) => i.id), [7, 8])
   assert.ok(clearPendingEntries(stBuf, 999) === stBuf)
   const cleared = clearPendingEntries(stBuf, 5)
   assert.deepEqual([cleared.pendingEntries[5], cleared.pendingEntries[6]?.length], [undefined, 1])
@@ -176,26 +166,26 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
   assert.deepEqual([evicted.conversationDetails[1], evicted.conversationDetails[2]?.id, evicted.pendingEntries[6]], [undefined, 2, undefined])
 
   // conversation.entry event in-place replace
-  let evRep: ReturnType<typeof emptyLiveState> = { ...emptyLiveState(), seq: 0, conversationDetails: { 1: { ...conv, entries: [{ id: '1', kind: 'pi.user' }, { id: '2', kind: 'pi.assistant' }] } } }
-  evRep = applyEventFrame(evRep, { seq: 1, event: { type: 'conversation.entry', conversationId: 1, entry: { id: '3', kind: 'pi.tool-result' } } })
-  evRep = applyEventFrame(evRep, { seq: 2, event: { type: 'conversation.entry', conversationId: 1, entry: { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', content: [] }] } } })
-  assert.deepEqual(evRep.conversationDetails[1]!.entries.map((e) => e.id), ['1', '2', '3'])
+  let evRep: ReturnType<typeof emptyLiveState> = { ...emptyLiveState(), seq: 0, conversationDetails: { 1: { ...conv, entries: [{ id: 1, kind: 'pi.user' }, { id: 2, kind: 'pi.assistant' }] } } }
+  evRep = applyEventFrame(evRep, { seq: 1, event: { type: 'conversation.entry', conversationId: 1, entry: { id: 3, kind: 'pi.tool-result' } } })
+  evRep = applyEventFrame(evRep, { seq: 2, event: { type: 'conversation.entry', conversationId: 1, entry: { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', content: [] }] } } })
+  assert.deepEqual(evRep.conversationDetails[1]!.entries.map((e) => e.id), [1, 2, 3])
 
   // P1-2: disjoint page replacement & undefined nextCursor reset
-  let gapSt = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: [{ id: '1', kind: 'helmx.input' }, { id: '2', kind: 'pi.assistant' }], nextCursor: 'old-cursor' })
-  gapSt = { ...gapSt, pendingEntries: { 1: [{ id: '52', kind: 'pi.assistant' }] } }
-  gapSt = mergeConversationDetail(gapSt, { ...conv, entries: [{ id: '50', kind: 'helmx.input' }, { id: '51', kind: 'pi.assistant' }], nextCursor: '49' })
-  assert.deepEqual([gapSt.conversationDetails[1]?.entries.map((e) => e.id), gapSt.conversationDetails[1]?.nextCursor], [['50', '51', '52'], '49'])
-  gapSt = mergeConversationDetail(gapSt, { ...conv, entries: [{ id: '51', kind: 'pi.assistant' }], nextCursor: undefined })
-  assert.deepEqual([gapSt.conversationDetails[1]?.entries.map((e) => e.id), gapSt.conversationDetails[1]?.nextCursor], [['51'], undefined])
+  let gapSt = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: [{ id: 1, kind: 'helmx.input' }, { id: 2, kind: 'pi.assistant' }], nextCursor: 'old-cursor' })
+  gapSt = { ...gapSt, pendingEntries: { 1: [{ id: 52, kind: 'pi.assistant' }] } }
+  gapSt = mergeConversationDetail(gapSt, { ...conv, entries: [{ id: 50, kind: 'helmx.input' }, { id: 51, kind: 'pi.assistant' }], nextCursor: '49' })
+  assert.deepEqual([gapSt.conversationDetails[1]?.entries.map((e) => e.id), gapSt.conversationDetails[1]?.nextCursor], [[50, 51, 52], '49'])
+  gapSt = mergeConversationDetail(gapSt, { ...conv, entries: [{ id: 51, kind: 'pi.assistant' }], nextCursor: undefined })
+  assert.deepEqual([gapSt.conversationDetails[1]?.entries.map((e) => e.id), gapSt.conversationDetails[1]?.nextCursor], [[51], undefined])
 
   // Structural sharing short-circuit on unchanged refresh, append preservation, in-place mutation update
-  const se1 = { id: '1', kind: 'helmx.input', text: 'hello' }
-  const se2 = { id: '2', kind: 'pi.assistant', text: 'world', presentationMeta: { done: 1, total: 2 } }
+  const se1 = { id: 1, kind: 'helmx.input', text: 'hello' }
+  const se2 = { id: 2, kind: 'pi.assistant', text: 'world', presentationMeta: { done: 1, total: 2 } }
   const sBase = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: [se1, se2], nextCursor: 'cursor-1' })
   const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
   assert.ok(mergeConversationDetail(sBase, clone({ ...conv, entries: [se1, se2], nextCursor: 'cursor-1' })) === sBase)
-  const sApp = mergeConversationDetail(sBase, clone({ ...conv, entries: [se1, se2, { id: '3', kind: 'pi.assistant', text: 'next' }], nextCursor: 'cursor-1' }))
+  const sApp = mergeConversationDetail(sBase, clone({ ...conv, entries: [se1, se2, { id: 3, kind: 'pi.assistant', text: 'next' }], nextCursor: 'cursor-1' }))
   assert.ok(sApp !== sBase && sApp.conversationDetails[1]?.entries.length === 3 && sApp.conversationDetails[1]!.entries[0] === sBase.conversationDetails[1]!.entries[0] && sApp.conversationDetails[1]!.entries[1] === sBase.conversationDetails[1]!.entries[1])
   const sUnpaged = mergeConversationDetail(sBase, clone({ ...conv, entries: [se1, se2] }))
   const sMut = mergeConversationDetail(sUnpaged, clone({ ...conv, entries: [se1, { ...se2, presentationMeta: { done: 2, total: 2 } }] }))
@@ -203,7 +193,7 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
   assert.deepEqual((sMut.conversationDetails[1]?.entries[1] as { presentationMeta?: unknown })?.presentationMeta, { done: 2, total: 2 })
 
   // runtimeModelOverride & effectiveModelRef fidelity and cleanup across snapshot/merge/upsert
-  const baseDetail: ConversationDetail = { ...conv, model: 'faux/base', thinkingLevel: 'low', entries: [{ id: '1', kind: 'pi.assistant' }] }
+  const baseDetail: ConversationDetail = { ...conv, model: 'faux/base', thinkingLevel: 'low', entries: [{ id: 1, kind: 'pi.assistant' }] }
   for (const [field, extra] of [
     ['runtimeModelOverride', { model: 'anthropic/claude-opus-4-6', modelOverride: 'faux/base', runtimeModelOverride: true, thinkingLevel: 'max' }],
     ['effectiveModelRef', { model: 'faux/base', effectiveModelRef: 'tier/claude-tier' }],
@@ -213,7 +203,7 @@ test('mergeConversationDetail / applyConversationEntry：详情合并、pendingE
     assert.equal((sn.conversations[0] as unknown as Record<string, unknown>)[field], (extra as Record<string, unknown>)[field])
     assert.equal((sn.conversationDetails[1] as unknown as Record<string, unknown>)[field], (extra as Record<string, unknown>)[field])
 
-    const staleDetail: ConversationDetail = { ...flagged, entries: [{ id: '1', kind: 'pi.assistant' }] }
+    const staleDetail: ConversationDetail = { ...flagged, entries: [{ id: 1, kind: 'pi.assistant' }] }
     const clearedSummary = { ...sn, conversations: [{ ...conv, model: 'faux/base', thinkingLevel: 'low' }] }
     assert.equal(field in (mergeConversationDetail(clearedSummary, staleDetail).conversationDetails[1] ?? {}), false)
     if (field === 'runtimeModelOverride') assert.equal(mergeConversationDetail(emptyLiveState(), staleDetail).conversationDetails[1]?.runtimeModelOverride, true)
@@ -231,20 +221,20 @@ test('会话条目窗口：实时增长按回合裁头且游标精确、不可�
     const out: ConversationEntry[] = []
     for (let t = 0; t < count; t += 1) {
       const u = from + t * 2
-      out.push({ id: String(u), kind: 'helmx.input', data: { text: `q${u}`, origin: 'human' } })
-      out.push({ id: String(u + 1), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `a${u + 1}` }] }] })
+      out.push({ id: u, kind: 'helmx.input', data: { text: `q${u}`, origin: 'human' } })
+      out.push({ id: u + 1, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `a${u + 1}` }] }] })
     }
     return out
   }
   const live = (st: ReturnType<typeof emptyLiveState>, id: number) =>
-    applyEventFrame(st, { seq: st.seq + 1, event: { type: 'conversation.entry', conversationId: 1, entry: { id: String(id), kind: 'pi.assistant' } } })
+    applyEventFrame(st, { seq: st.seq + 1, event: { type: 'conversation.entry', conversationId: 1, entry: { id: id, kind: 'pi.assistant' } } })
   const detail = (st: ReturnType<typeof emptyLiveState>) => st.conversationDetails[1]!
 
   // Latest-page head cannot be trimmed: growth keeps appending behind `overflow` until a latest-page merge rebases.
   let st = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: turns(1, 10), nextCursor: 'c1' })
-  assert.deepEqual([detail(st).entries.length, win(st).anchors, detail(st).nextCursor, win(st).bytes > 0], [20, [{ first: '1', before: undefined, after: 'c1' }], 'c1', true])
+  assert.deepEqual([detail(st).entries.length, win(st).anchors, detail(st).nextCursor, win(st).bytes > 0], [20, [{ first: 1, before: undefined, after: 'c1' }], 'c1', true])
   for (let id = 21; id < 21 + ENTRY_WINDOW_MAX_ENTRIES; id += 1) st = live(st, id)
-  assert.deepEqual([detail(st).entries.length, detail(st).entries[0]!.id, win(st).overflow, detail(st).nextCursor], [20 + ENTRY_WINDOW_MAX_ENTRIES, '1', true, 'c1'])
+  assert.deepEqual([detail(st).entries.length, detail(st).entries[0]!.id, win(st).overflow, detail(st).nextCursor], [20 + ENTRY_WINDOW_MAX_ENTRIES, 1, true, 'c1'])
   const latestPage = turns(21 + ENTRY_WINDOW_MAX_ENTRIES - 20, 10)
   st = mergeConversationDetail(st, { ...conv, entries: latestPage, nextCursor: 'c9' })
   assert.deepEqual([detail(st).entries, detail(st).nextCursor, win(st)], [latestPage, 'c9', { anchors: [{ first: latestPage[0]!.id, before: undefined, after: 'c9' }], bytes: win(st).bytes, newerTrimmed: false, overflow: false }])
@@ -252,18 +242,18 @@ test('会话条目窗口：实时增长按回合裁头且游标精确、不可�
   // Deep paging records the cursor each page was fetched with; live growth then trims into that page and rewinds `nextCursor` exactly.
   let pg = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: turns(5001, 10), nextCursor: 'c1' })
   pg = mergeConversationDetail(pg, { ...conv, entries: turns(1001, 700), nextCursor: 'c2' }, { olderPage: true, cursor: 'c1' })
-  assert.deepEqual([detail(pg).entries.length, detail(pg).entries[0]!.id, detail(pg).nextCursor, win(pg).anchors.map((a) => a.first), win(pg).newerTrimmed], [1420, '1001', 'c2', ['1001', '5001'], false])
+  assert.deepEqual([detail(pg).entries.length, detail(pg).entries[0]!.id, detail(pg).nextCursor, win(pg).anchors.map((a) => a.first), win(pg).newerTrimmed], [1420, 1001, 'c2', [1001, 5001], false])
   let grown = pg
   for (let id = 6001; id <= 6081; id += 1) grown = live(grown, id)
-  assert.deepEqual([detail(grown).entries[0]!.id, detail(grown).entries.length, detail(grown).nextCursor, win(grown).anchors.map((a) => a.first), win(grown).overflow], ['1377', 1125, 'c1', ['1001', '5001'], false])
+  assert.deepEqual([detail(grown).entries[0]!.id, detail(grown).entries.length, detail(grown).nextCursor, win(grown).anchors.map((a) => a.first), win(grown).overflow], [1377, 1125, 'c1', [1001, 5001], false])
   const restored = mergeConversationDetail(grown, { ...conv, entries: turns(1001, 700), nextCursor: 'c2' }, { olderPage: true, cursor: 'c1' })
   const rd = detail(restored)
-  assert.deepEqual([rd.entries[0]!.id, rd.nextCursor, win(restored).newerTrimmed, win(restored).overflow, rd.entries.at(-1)!.kind, rd.entries.length], ['1001', 'c2', true, false, 'pi.assistant', 1124])
+  assert.deepEqual([rd.entries[0]!.id, rd.nextCursor, win(restored).newerTrimmed, win(restored).overflow, rd.entries.at(-1)!.kind, rd.entries.length], [1001, 'c2', true, false, 'pi.assistant', 1124])
   assert.ok(rd.entries.length <= ENTRY_WINDOW_MAX_ENTRIES * ENTRY_WINDOW_TRIM_RATIO)
 
   // An older page without visible entries still advances the cursor instead of stalling on the same request.
   const skipped = mergeConversationDetail(pg, { ...conv, entries: [], nextCursor: 'c-empty' }, { olderPage: true, cursor: 'c1' })
-  assert.deepEqual([detail(skipped).entries, detail(skipped).nextCursor, win(skipped).anchors.map((a) => a.first)], [detail(pg).entries, 'c-empty', ['1001', '5001']])
+  assert.deepEqual([detail(skipped).entries, detail(skipped).nextCursor, win(skipped).anchors.map((a) => a.first)], [detail(pg).entries, 'c-empty', [1001, 5001]])
 
   // Trimmed live end: new live entries are dropped, in-place updates still land, and "Jump to latest" merges or replaces.
   assert.ok(detail(live(restored, 99999)).entries === rd.entries && win(live(restored, 99999)).newerTrimmed === true)
@@ -272,27 +262,27 @@ test('会话条目窗口：实时增长按回合裁头且游标精确、不可�
   assert.ok(detail(updated).entries[0] === edited && win(updated).newerTrimmed === true && detail(updated).nextCursor === 'c2')
   const tailId = Number(rd.entries.at(-1)!.id)
   const bridged = mergeConversationDetail(restored, { ...conv, entries: turns(tailId - 9, 10), nextCursor: 'c0' })
-  assert.deepEqual([detail(bridged).entries[0]!.id, detail(bridged).entries.at(-1)!.id, detail(bridged).nextCursor, win(bridged).newerTrimmed], ['1001', String(tailId + 10), 'c2', false])
+  assert.deepEqual([detail(bridged).entries[0]!.id, detail(bridged).entries.at(-1)!.id, detail(bridged).nextCursor, win(bridged).newerTrimmed], [1001, tailId + 10, 'c2', false])
   const jumped = mergeConversationDetail(restored, { ...conv, entries: turns(5001, 10), nextCursor: 'c1' })
   assert.deepEqual([detail(jumped).entries.map((e) => e.id), detail(jumped).nextCursor, win(jumped).newerTrimmed, win(jumped).anchors.length], [turns(5001, 10).map((e) => e.id), 'c1', false, 1])
 
   // Byte budget: a few huge entries overflow without anchors and the latest page alone is the floor (never re-flags overflow).
-  const huge = (id: string): ConversationEntry => ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', content: [{ type: 'text', text: 'x'.repeat(3 * 1024 * 1024) }] }] })
-  let big = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: [huge('1'), huge('2')] })
+  const huge = (id: number): ConversationEntry => ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', content: [{ type: 'text', text: 'x'.repeat(3 * 1024 * 1024) }] }] })
+  let big = mergeConversationDetail(applySnapshot(emptyLiveState(), snapshot), { ...conv, entries: [huge(1), huge(2)] })
   assert.ok(win(big).overflow === false && win(big).bytes > ENTRY_WINDOW_MAX_BYTES)
-  big = applyConversationEntry(big, 1, huge('3'))
+  big = applyConversationEntry(big, 1, huge(3))
   assert.deepEqual([win(big).overflow, detail(big).entries.length], [true, 3])
-  const floor = mergeConversationDetail(big, { ...conv, entries: [huge('1'), huge('2')], nextCursor: undefined })
+  const floor = mergeConversationDetail(big, { ...conv, entries: [huge(1), huge(2)], nextCursor: undefined })
   assert.deepEqual([detail(floor).entries.length, win(floor).overflow, win(floor).newerTrimmed], [2, false, false])
 
   // Pending buffer stays bounded while the detail request hangs; the merge then marks the live end as unloaded.
   let pend: ReturnType<typeof emptyLiveState> = { ...emptyLiveState(), seq: 0 }
-  for (let id = 1; id <= PENDING_ENTRIES_LIMIT + 5; id += 1) pend = applyConversationEntry(pend, 7, { id: String(id), kind: 'pi.assistant' }, { bufferIfMissing: true })
+  for (let id = 1; id <= PENDING_ENTRIES_LIMIT + 5; id += 1) pend = applyConversationEntry(pend, 7, { id: id, kind: 'pi.assistant' }, { bufferIfMissing: true })
   assert.deepEqual([pend.pendingEntries[7]!.length, pend.pendingEntryOverflow.has(7)], [PENDING_ENTRIES_LIMIT, true])
   const mergedPending = mergeConversationDetail(pend, { ...conv, id: 7, entries: [] })
   assert.deepEqual([mergedPending.conversationDetails[7]!.entries.length, readEntryWindow(mergedPending.conversationDetails[7]).newerTrimmed, mergedPending.pendingEntryOverflow.has(7)], [PENDING_ENTRIES_LIMIT, true, false])
-  assert.ok(applyConversationEntry(mergedPending, 7, { id: '99999', kind: 'pi.assistant' }) === mergedPending)
-  pend = applyConversationEntry(pend, 8, { id: '1', kind: 'pi.assistant' }, { bufferIfMissing: true })
+  assert.ok(applyConversationEntry(mergedPending, 7, { id: 99999, kind: 'pi.assistant' }) === mergedPending)
+  pend = applyConversationEntry(pend, 8, { id: 1, kind: 'pi.assistant' }, { bufferIfMissing: true })
   const cleared = clearPendingEntries(pend, 7)
   assert.deepEqual([cleared.pendingEntries[7], cleared.pendingEntryOverflow.has(7), cleared.pendingEntries[8]!.length], [undefined, false, 1])
   const evictedPending = evictConversationDetails(pend, [7])

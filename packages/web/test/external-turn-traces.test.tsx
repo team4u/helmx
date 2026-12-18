@@ -41,10 +41,10 @@ afterEach(() => resetHappyDom())
 const T0 = 1_700_000_000_000
 const makeSummary = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { cwd: '/srv/repo', model: 'ext-driver/worker/m1', thinkingLevel: 'off', createdAt: T0, updatedAt: T0, ...overrides })
-const makeHuman = (id: string, text: string, extraData?: Record<string, unknown>, createdAt = T0): ConversationEntry => ({
+const makeHuman = (id: number, text: string, extraData?: Record<string, unknown>, createdAt = T0): ConversationEntry => ({
   id, kind: 'helmx.input', data: { id: `in-${id}`, text, origin: 'human', ...extraData }, createdAt,
 })
-const makeAsst = (id: string, content: Array<Record<string, unknown>>, opts: { provider?: string; model?: string; responseId?: string; taskId?: number; timestamp?: number; durationMs?: number; stopReason?: string } = {}): ConversationEntry => ({
+const makeAsst = (id: number, content: Array<Record<string, unknown>>, opts: { provider?: string; model?: string; responseId?: string; taskId?: number; timestamp?: number; durationMs?: number; stopReason?: string } = {}): ConversationEntry => ({
   id, kind: 'pi.assistant', ...(opts.taskId !== undefined ? { taskId: opts.taskId } : {}), createdAt: opts.timestamp ?? T0 + 1000,
   model: [{ role: 'assistant', provider: opts.provider ?? 'ext-driver', model: opts.model ?? 'worker/m1', ...(opts.responseId ? { responseId: opts.responseId } : {}), timestamp: opts.timestamp ?? T0 + 1000, ...(opts.durationMs !== undefined ? { durationMs: opts.durationMs } : {}), content, stopReason: opts.stopReason ?? 'stop' }],
 })
@@ -58,7 +58,7 @@ const VALID_EDIT_META = {
 
 describe('external turn traces: settled & live splicing, parsing, source resolution', () => {
   test('settled splicing: interleaved StepGroups, timing breakdown, touched files, SSR copy menu, and match priority (responseId -> latest attempt taskId -> <=5s timestamp)', () => {
-    const entry = makeAsst('10', [
+    const entry = makeAsst(10, [
       { type: 'thinking', thinking: 'Plan step 0' },
       { type: 'text', text: 'Intermediate narration #1' },
       { type: 'thinking', thinking: 'Verify step 2' },
@@ -71,7 +71,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
         { callId: 'ext-call-b', toolName: 'write', input: { path: '/srv/repo/src/new.ts', content: 'line1\nline2\n' }, resultText: 'Wrote 2 lines', status: 'done', startedAt: T0 + 10_700, endedAt: T0 + 12_200, durationMs: 1_500, afterContentIndex: 2 },
       ],
     }
-    const turn = buildTimelineItems([makeHuman('1', 'Ship it'), entry], { externalTraces: { settled: [settledTrace] } })[1] as AssistantTurn
+    const turn = buildTimelineItems([makeHuman(1, 'Ship it'), entry], { externalTraces: { settled: [settledTrace] } })[1] as AssistantTurn
     assert.deepEqual([turn.kind, turn.live, turn.segments.map((s) => s.kind), turn.toolDurationMs, turn.toolWallDurationMs], ['assistant', false, ['step-group', 'text', 'step-group', 'text'], 2_500, 2_000])
     assert.deepEqual(toolIdsOf(turn), ['ext-call-a', 'ext-call-b'])
     if (turn.segments[0]?.kind === 'step-group' && turn.segments[0].steps[1]?.kind === 'tool') assert.equal(turn.segments[0].steps[1].tool.artifactRef, 'art_patch_1')
@@ -85,9 +85,9 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
 
     // Priority matching: attempt 2 wins over attempt 1, <=5000ms matches empty-content entry, >5000ms does not match
     const items = buildTimelineItems([
-      makeHuman('1', 'u1'), makeAsst('2', [{ type: 'text', text: 'Turn 1' }], { taskId: 50, timestamp: T0 + 20_000 }),
-      makeHuman('3', 'u2'), makeAsst('4', [], { timestamp: T0 + 50_000 }),
-      makeHuman('5', 'u3'), makeAsst('6', [{ type: 'text', text: 'Turn 3' }], { timestamp: T0 + 90_000 }),
+      makeHuman(1, 'u1'), makeAsst(2, [{ type: 'text', text: 'Turn 1' }], { taskId: 50, timestamp: T0 + 20_000 }),
+      makeHuman(3, 'u2'), makeAsst(4, [], { timestamp: T0 + 50_000 }),
+      makeHuman(5, 'u3'), makeAsst(6, [{ type: 'text', text: 'Turn 3' }], { timestamp: T0 + 90_000 }),
     ], {
       externalTraces: {
         settled: [
@@ -115,14 +115,14 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
         { callId: 'live-b', toolName: 'bash', input: { command: 'pnpm test' }, status: 'running', startedAt: T0 + 19_000, afterContentIndex: 2, presentationMeta: { cwd: '/srv/repo' } },
       ],
     }
-    const turn = buildTimelineItems([makeHuman('1', 'Run')], { working: true, live, externalTraces: { live: liveTrace } })[1] as AssistantTurn
+    const turn = buildTimelineItems([makeHuman(1, 'Run')], { working: true, live, externalTraces: { live: liveTrace } })[1] as AssistantTurn
     assert.deepEqual([turn.live, turn.segments.map((s) => s.kind), toolIdsOf(turn)], [true, ['step-group', 'text', 'step-group', 'text'], ['live-a', 'live-b']])
     if (turn.segments[2]?.kind === 'step-group' && turn.segments[2].steps[0]?.kind === 'tool') {
       assert.deepEqual([turn.segments[2].active, turn.segments[2].steps[0].tool.status, turn.segments[2].steps[0].tool.startedAt, turn.segments[2].steps[0].tool.presentationMeta], [true, 'running', T0 + 19_000, { cwd: '/srv/repo' }])
     }
 
     // Trailing running tool clears thinking.active while keeping group active
-    const trailing = buildTimelineItems([makeHuman('1', 'Check')], {
+    const trailing = buildTimelineItems([makeHuman(1, 'Check')], {
       working: true,
       live: { conversationId: 3, text: '', tools: [], updatedAt: T0 + 21_000, generation: { taskId: 89, attempt: 1, message: { content: [{ type: 'thinking', thinking: 'Decided' }] } } },
       externalTraces: { live: { turnId: 'live-89', taskId: 89, toolSteps: [{ callId: 'run-1', toolName: 'bash', status: 'running', startedAt: T0 + 20_500, afterContentIndex: 1 }] } },
@@ -132,15 +132,15 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     }
 
     // Settled + overlapping live dedupes callIds; mismatched taskId ignored
-    const deduped = buildTimelineItems([makeHuman('1', 'Run'), makeAsst('2', [{ type: 'thinking', thinking: 'Plan #0' }, { type: 'text', text: 'Final #3' }], { responseId: 'live-turn-88', taskId: 88, timestamp: T0 + 20_500 })], {
+    const deduped = buildTimelineItems([makeHuman(1, 'Run'), makeAsst(2, [{ type: 'thinking', thinking: 'Plan #0' }, { type: 'text', text: 'Final #3' }], { responseId: 'live-turn-88', taskId: 88, timestamp: T0 + 20_500 })], {
       working: true, live, externalTraces: { settled: [{ ...liveTrace, toolSteps: liveTrace.toolSteps.map((s) => ({ ...s, status: 'done' as const })) }], live: liveTrace },
     })[1] as AssistantTurn
     assert.deepEqual(toolIdsOf(deduped), ['live-a', 'live-b'])
-    assert.deepEqual(toolIdsOf(buildTimelineItems([makeHuman('1', 'Run')], { working: true, live, externalTraces: { live: { ...liveTrace, taskId: 999 } } })[1] as AssistantTurn), [])
+    assert.deepEqual(toolIdsOf(buildTimelineItems([makeHuman(1, 'Run')], { working: true, live, externalTraces: { live: { ...liveTrace, taskId: 999 } } })[1] as AssistantTurn), [])
 
     // Settled prefix stays stable across live tail changes
     const settled: ExternalTurnTrace[] = [{ turnId: 'turn-1', toolSteps: [{ callId: 'c1', toolName: 'read', status: 'done', afterContentIndex: 0 }] }]
-    const prefix = buildSettledTimelinePrefix([makeHuman('1', 'q1'), makeAsst('2', [{ type: 'text', text: 'a1' }], { responseId: 'turn-1', timestamp: T0 + 10_000 }), makeHuman('3', 'q2')], { externalTraces: { settled } })
+    const prefix = buildSettledTimelinePrefix([makeHuman(1, 'q1'), makeAsst(2, [{ type: 'text', text: 'a1' }], { responseId: 'turn-1', timestamp: T0 + 10_000 }), makeHuman(3, 'q2')], { externalTraces: { settled } })
     const tailA = buildLiveTimelineTail(prefix, { working: true, externalTraces: { settled, live: { turnId: 'turn-2', toolSteps: [{ callId: 'c2', toolName: 'bash', status: 'running', startedAt: T0 + 30_000, afterContentIndex: 0 }] } } })
     const tailB = buildLiveTimelineTail(prefix, { working: true, externalTraces: { settled, live: { turnId: 'turn-2', toolSteps: [{ callId: 'c2', toolName: 'bash', status: 'done', durationMs: 500, afterContentIndex: 0 }, { callId: 'c3', toolName: 'edit', status: 'running', startedAt: T0 + 31_000, afterContentIndex: 0 }] } } })
     assert.deepEqual([prefix.items.length, toolIdsOf(tailA[0] as AssistantTurn), toolIdsOf(tailB[0] as AssistantTurn)], [3, ['c2'], ['c2', 'c3']])
@@ -152,12 +152,12 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     assert.deepEqual([arch.length, arch[0]?.turnId, arch[0]?.toolSteps.map((s) => s.callId)], [1, 'ok-1', ['good-1']])
     assert.equal(parseExternalTurnLiveDoc({ activeTurn: { turnId: 'live-1', toolSteps: [{ callId: 'c1', toolName: 'read', status: 'running', startedAt: T0 }] } })?.toolSteps[0]?.status, 'running')
 
-    for (const bad of [null, { entryId: '   ', afterContentIndex: 0 }, { entryId: 102, afterContentIndex: 0 }, { entryId: '102', afterContentIndex: -1 }, { entryId: '102', afterContentIndex: 1.5 }, { entryId: '102', afterContentIndex: Number.NaN }, { entryId: '102', afterContentIndex: Number.POSITIVE_INFINITY }, { entryId: '102' }]) {
+    for (const bad of [null, { entryId: '   ', afterContentIndex: 0 }, { entryId: 0, afterContentIndex: 0 }, { entryId: 102, afterContentIndex: -1 }, { entryId: 102, afterContentIndex: 1.5 }, { entryId: 102, afterContentIndex: Number.NaN }, { entryId: 102, afterContentIndex: Number.POSITIVE_INFINITY }, { entryId: '102' }]) {
       assert.equal(parseExternalTurnSteeredInput(bad), null)
     }
-    assert.deepEqual(parseExternalTurnSteeredInput({ entryId: ' 102 ', afterContentIndex: 0 }), { entryId: '102', afterContentIndex: 0 })
-    const parsedSteer = parseExternalTurnTrace({ turnId: 't1', taskId: 42, toolSteps: [{ callId: 'c1', toolName: 'read', status: 'done', afterContentIndex: 0 }], steeredInputs: [null, { entryId: '', afterContentIndex: 0 }, { entryId: 'bad', afterContentIndex: -2 }, { entryId: 'bad', afterContentIndex: 2.25 }, { entryId: 'bad', afterContentIndex: '1' }, { entryId: ' 102 ', afterContentIndex: 1 }, { entryId: '103', afterContentIndex: 3 }] })!
-    assert.deepEqual(parsedSteer.steeredInputs, [{ entryId: '102', afterContentIndex: 1 }, { entryId: '103', afterContentIndex: 3 }])
+    assert.deepEqual(parseExternalTurnSteeredInput({ entryId: 102, afterContentIndex: 0 }), { entryId: 102, afterContentIndex: 0 })
+    const parsedSteer = parseExternalTurnTrace({ turnId: 't1', taskId: 42, toolSteps: [{ callId: 'c1', toolName: 'read', status: 'done', afterContentIndex: 0 }], steeredInputs: [null, { entryId: '', afterContentIndex: 0 }, { entryId: 'bad', afterContentIndex: -2 }, { entryId: 'bad', afterContentIndex: 2.25 }, { entryId: 'bad', afterContentIndex: '1' }, { entryId: 102, afterContentIndex: 1 }, { entryId: 103, afterContentIndex: 3 }] })!
+    assert.deepEqual(parsedSteer.steeredInputs, [{ entryId: 102, afterContentIndex: 1 }, { entryId: 103, afterContentIndex: 3 }])
     assert.equal('steeredInputs' in parseExternalTurnTrace({ turnId: 't2', toolSteps: [], steeredInputs: [null, { entryId: '', afterContentIndex: 0 }] })!, false)
     assert.equal('steeredInputs' in parseExternalTurnTrace({ turnId: 't3', toolSteps: [], steeredInputs: '102' })!, false)
 
@@ -169,14 +169,14 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       { id: 'openai/gpt-4o', provider: 'openai', modelId: 'gpt-4o', available: true, thinkingLevels: ['off'] },
     ]
     const tiers: ModelTierCatalogEntry[] = [{ id: 'coding', model: 'drv-b/m2', available: true, executionMode: 'agent_turn', turnTrace: traceB }]
-    assert.deepEqual(resolveConversationTurnTraceSources({ detailEntries: [makeAsst('1', [{ type: 'text', text: 'hi' }], { provider: 'openai', model: 'gpt-4o' })], modelRefs: ['openai/gpt-4o'], models, modelTiers: tiers }), [])
-    assert.deepEqual(resolveConversationTurnTraceSources({ detailEntries: [makeAsst('1', [{ type: 'text', text: 'old' }], { provider: 'drv-a', model: 'm1' })], modelRefs: ['tier/coding', 'drv-b/m2'], models, modelTiers: tiers }), [traceA, traceB])
+    assert.deepEqual(resolveConversationTurnTraceSources({ detailEntries: [makeAsst(1, [{ type: 'text', text: 'hi' }], { provider: 'openai', model: 'gpt-4o' })], modelRefs: ['openai/gpt-4o'], models, modelTiers: tiers }), [])
+    assert.deepEqual(resolveConversationTurnTraceSources({ detailEntries: [makeAsst(1, [{ type: 'text', text: 'old' }], { provider: 'drv-a', model: 'm1' })], modelRefs: ['tier/coding', 'drv-b/m2'], models, modelTiers: tiers }), [traceA, traceB])
   })
 
   test('useConversationPaneTimeline & ConversationTimeline reactive sessionDoc subscriptions, === stability, idle release, and SSR fallback', async () => {
     const traceSource = { pluginId: 'test:driver', liveDoc: 'turn-live', archiveDoc: 'turn-archive' }
     const conv = makeSummary(42, { status: 'working', model: 'ext-driver/worker/m1', effectiveModelRef: 'tier/coding' })
-    const detail: ConversationDetail = { ...conv, entries: [makeHuman('1', 'Turn 1'), makeAsst('2', [{ type: 'text', text: 'Settled reply' }], { responseId: 'turn-1', timestamp: T0 + 10_000 }), makeHuman('3', 'Turn 2')] }
+    const detail: ConversationDetail = { ...conv, entries: [makeHuman(1, 'Turn 1'), makeAsst(2, [{ type: 'text', text: 'Settled reply' }], { responseId: 'turn-1', timestamp: T0 + 10_000 }), makeHuman(3, 'Turn 2')] }
 
     const docValues = new Map<string, unknown>([
       ['test:driver/turn-archive#42', { turns: [{ turnId: 'turn-1', toolSteps: [{ callId: 'settled-call', toolName: 'read', status: 'done', afterContentIndex: 0 }] }] }],
@@ -224,7 +224,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       assert.equal((snapshots.at(-1)![1] as AssistantTurn).segments.length, 2)
 
       // Appending entry for same source does not re-subscribe
-      await rerender(e(Probe, { currentDetail: { ...detail, entries: [...detail.entries, makeAsst('4', [{ type: 'text', text: 'T2' }], { responseId: 'turn-2', timestamp: T0 + 22_000 })] }, staged: true, working: true }))
+      await rerender(e(Probe, { currentDetail: { ...detail, entries: [...detail.entries, makeAsst(4, [{ type: 'text', text: 'T2' }], { responseId: 'turn-2', timestamp: T0 + 22_000 })] }, staged: true, working: true }))
       assert.deepEqual([subCalls.get('test:driver/turn-archive#42'), subCalls.get('test:driver/turn-live#42'), unsubCalls.get('test:driver/turn-archive#42') ?? 0], [1, 1, 0])
 
       // Live doc update preserves === identity of settled turn
@@ -264,8 +264,8 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
 
   test('mid-turn steeredInputs splitting: live===settled order/keys, afterContentIndex=0 edge cases, multi-steer/plugin-card, prefix === & SSR DOM order', () => {
     // 1. Live vs settled single steer + metadata/attachments + stale queued suppression + no model-switch divider
-    const u1 = makeHuman('101', 'Refactor module A')
-    const steer = makeHuman('102', 'Actually switch to module B instead', { meta: { source: 'steer-meta' }, attachments: [{ id: 'att_1', name: 'spec.md', mimeType: 'text/markdown', size: 128 }] }, T0 + 5_000)
+    const u1 = makeHuman(101, 'Refactor module A')
+    const steer = makeHuman(102, 'Actually switch to module B instead', { meta: { source: 'steer-meta' }, attachments: [{ id: 'att_1', name: 'spec.md', mimeType: 'text/markdown', size: 128 }] }, T0 + 5_000)
     const content = [
       { type: 'thinking' as const, thinking: 'Inspecting A' }, { type: 'text' as const, text: 'Started inspecting A.' },
       { type: 'thinking' as const, thinking: 'Pivoting B' }, { type: 'text' as const, text: 'Switched to B.' },
@@ -276,7 +276,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
         { callId: 'pre-read', toolName: 'read', status: 'done', durationMs: 300, startedAt: T0 + 2_000, endedAt: T0 + 2_300, afterContentIndex: 1 },
         { callId: 'post-edit', toolName: 'edit', status: 'running', startedAt: T0 + 6_000, afterContentIndex: 2 },
       ],
-      steeredInputs: [{ entryId: '102', afterContentIndex: 2 }],
+      steeredInputs: [{ entryId: 102, afterContentIndex: 2 }],
     }
     const liveItems = buildTimelineItems([u1, steer], {
       working: true,
@@ -286,40 +286,40 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
     assert.deepEqual(itemOrder(liveItems), [{ kind: 'human', key: 'human:id:in-101' }, { kind: 'assistant', key: 'turn:human:id:in-101' }, { kind: 'human', key: 'human:id:in-102' }, { kind: 'assistant', key: 'turn:human:id:in-102' }])
     assert.deepEqual([(liveItems[1] as AssistantTurn).live, (liveItems[3] as AssistantTurn).live, toolIdsOf(liveItems[1] as AssistantTurn), toolIdsOf(liveItems[3] as AssistantTurn)], [false, true, ['pre-read'], ['post-edit']])
     const steerItem = liveItems[2] as HumanInputItem
-    assert.deepEqual([steerItem.entryId, steerItem.queuedMode, steerItem.meta, steerItem.attachments?.length], ['102', undefined, { source: 'steer-meta' }, 1])
+    assert.deepEqual([steerItem.entryId, steerItem.queuedMode, steerItem.meta, steerItem.attachments?.length], [102, undefined, { source: 'steer-meta' }, 1])
 
     const settledTrace: ExternalTurnTrace = { ...liveTrace, assistantTimestamp: T0 + 8_000, toolSteps: liveTrace.toolSteps.map((s) => s.callId === 'post-edit' ? { ...s, status: 'done' as const, endedAt: T0 + 7_500, durationMs: 1_500 } : s) }
-    const settledAsst = makeAsst('104', content, { responseId: 'ext-steer-1', taskId: 77, timestamp: T0 + 1_000, durationMs: 7_000 })
+    const settledAsst = makeAsst(104, content, { responseId: 'ext-steer-1', taskId: 77, timestamp: T0 + 1_000, durationMs: 7_000 })
     const settledItems = buildTimelineItems([u1, steer, settledAsst], { externalTraces: { settled: [settledTrace] } })
     assert.deepEqual(itemOrder(settledItems), itemOrder(liveItems))
     assert.deepEqual([(settledItems[1] as AssistantTurn).durationMs, (settledItems[3] as AssistantTurn).toolDurationMs, buildAssistantModelBoundaries(settledItems).size], [undefined, 1_800, 0])
-    assert.deepEqual(itemOrder(buildTimelineItems([u1, steer, settledAsst, makeHuman('105', 'Next'), makeAsst('106', [{ type: 'text', text: 'Next reply' }], { timestamp: T0 + 20_000 })], { externalTraces: { settled: [settledTrace] } }).slice(0, 4)), itemOrder(settledItems))
+    assert.deepEqual(itemOrder(buildTimelineItems([u1, steer, settledAsst, makeHuman(105, 'Next'), makeAsst(106, [{ type: 'text', text: 'Next reply' }], { timestamp: T0 + 20_000 })], { externalTraces: { settled: [settledTrace] } }).slice(0, 4)), itemOrder(settledItems))
 
     // 2. afterContentIndex=0 cases: with pre-tools, with 0 tools (no phantom bubble), just-steered empty, pre+post tools split by timestamp
     const postContent = [{ type: 'text' as const, text: 'Pivoted.' }]
-    const preToolsTrace: ExternalTurnTrace = { turnId: 'z1', taskId: 80, toolSteps: [{ callId: 'pre-t1', toolName: 'read', status: 'done', afterContentIndex: 0 }, { callId: 'pre-t2', toolName: 'bash', status: 'done', afterContentIndex: 0 }], steeredInputs: [{ entryId: '102', afterContentIndex: 0 }] }
+    const preToolsTrace: ExternalTurnTrace = { turnId: 'z1', taskId: 80, toolSteps: [{ callId: 'pre-t1', toolName: 'read', status: 'done', afterContentIndex: 0 }, { callId: 'pre-t2', toolName: 'bash', status: 'done', afterContentIndex: 0 }], steeredInputs: [{ entryId: 102, afterContentIndex: 0 }] }
     const liveZ1 = buildTimelineItems([u1, steer], { working: true, live: { conversationId: 10, text: 'Pivoted.', tools: [], updatedAt: T0 + 10_000, generation: { taskId: 80, attempt: 1, message: { content: postContent } } }, externalTraces: { live: preToolsTrace } })
     assert.deepEqual([liveZ1.map((i) => i.kind), toolIdsOf(liveZ1[1] as AssistantTurn)], [['human', 'assistant', 'human', 'assistant'], ['pre-t1', 'pre-t2']])
-    assert.deepEqual(itemOrder(buildTimelineItems([u1, steer, makeAsst('104', postContent, { responseId: 'z1', taskId: 80 })], { externalTraces: { settled: [preToolsTrace] } })), itemOrder(liveZ1))
+    assert.deepEqual(itemOrder(buildTimelineItems([u1, steer, makeAsst(104, postContent, { responseId: 'z1', taskId: 80 })], { externalTraces: { settled: [preToolsTrace] } })), itemOrder(liveZ1))
 
-    const noToolsTrace: ExternalTurnTrace = { turnId: 'z2', taskId: 81, toolSteps: [], steeredInputs: [{ entryId: '102', afterContentIndex: 0 }] }
+    const noToolsTrace: ExternalTurnTrace = { turnId: 'z2', taskId: 81, toolSteps: [], steeredInputs: [{ entryId: 102, afterContentIndex: 0 }] }
     const liveZ2 = buildTimelineItems([u1, steer], { working: true, live: { conversationId: 10, text: 'Pivoted.', tools: [], updatedAt: T0 + 11_000, generation: { taskId: 81, attempt: 1, message: { content: postContent } } }, externalTraces: { live: noToolsTrace } })
     assert.deepEqual(itemOrder(liveZ2), [{ kind: 'human', key: 'human:id:in-101' }, { kind: 'human', key: 'human:id:in-102' }, { kind: 'assistant', key: 'turn:human:id:in-102' }])
-    assert.deepEqual(itemOrder(buildTimelineItems([u1, steer, makeAsst('104', postContent, { responseId: 'z2', taskId: 81 })], { externalTraces: { settled: [noToolsTrace] } })), itemOrder(liveZ2))
+    assert.deepEqual(itemOrder(buildTimelineItems([u1, steer, makeAsst(104, postContent, { responseId: 'z2', taskId: 81 })], { externalTraces: { settled: [noToolsTrace] } })), itemOrder(liveZ2))
     assert.deepEqual(itemOrder(buildTimelineItems([u1, steer], { working: true, live: { conversationId: 10, text: '', tools: [], updatedAt: T0 + 11_500, generation: { taskId: 81, attempt: 1, message: { content: [] } } }, externalTraces: { live: noToolsTrace } })), [{ kind: 'human', key: 'human:id:in-101' }, { kind: 'human', key: 'human:id:in-102' }])
 
-    const splitToolsTrace: ExternalTurnTrace = { turnId: 'z3', taskId: 82, toolSteps: [{ callId: 'before-tool', toolName: 'read', status: 'done', startedAt: T0 + 2_000, endedAt: T0 + 3_000, afterContentIndex: 0 }, { callId: 'after-tool', toolName: 'bash', status: 'running', startedAt: T0 + 6_000, afterContentIndex: 0 }], steeredInputs: [{ entryId: '102', afterContentIndex: 0 }] }
+    const splitToolsTrace: ExternalTurnTrace = { turnId: 'z3', taskId: 82, toolSteps: [{ callId: 'before-tool', toolName: 'read', status: 'done', startedAt: T0 + 2_000, endedAt: T0 + 3_000, afterContentIndex: 0 }, { callId: 'after-tool', toolName: 'bash', status: 'running', startedAt: T0 + 6_000, afterContentIndex: 0 }], steeredInputs: [{ entryId: 102, afterContentIndex: 0 }] }
     const liveZ3 = buildTimelineItems([u1, steer], { working: true, live: { conversationId: 10, text: '', tools: [], updatedAt: T0 + 7_000, generation: { taskId: 82, attempt: 1, message: { content: [] } } }, externalTraces: { live: splitToolsTrace } })
     assert.deepEqual([toolIdsOf(liveZ3[1] as AssistantTurn), toolIdsOf(liveZ3[3] as AssistantTurn), (liveZ3[1] as AssistantTurn).live, (liveZ3[3] as AssistantTurn).live], [['before-tool'], ['after-tool'], false, true])
 
     // 3. Multiple steers (batched & distinct indices) + plugin-card steer
     const cardRenderer: QualifiedRenderer = { pluginId: 'test:cards', spec: { id: 'test-steer-card', kinds: ['helmx.input'], matchMeta: { renderer: 'test-steer-card' } } }
-    const mEntries = [makeHuman('201', 'Init'), makeHuman('202', 'Batch A'), makeHuman('203', 'Batch B'), makeHuman('204', 'Card', { origin: 'agent', meta: { renderer: 'test-steer-card' } }, T0 + 8_000)]
+    const mEntries = [makeHuman(201, 'Init'), makeHuman(202, 'Batch A'), makeHuman(203, 'Batch B'), makeHuman(204, 'Card', { origin: 'agent', meta: { renderer: 'test-steer-card' } }, T0 + 8_000)]
     const mContent = [{ type: 'text' as const, text: 'S0' }, { type: 'text' as const, text: 'S1' }, { type: 'text' as const, text: 'S2' }]
     const mTrace: ExternalTurnTrace = {
       turnId: 'multi-steer', taskId: 90,
       toolSteps: [{ callId: 't0', toolName: 'read', status: 'done', afterContentIndex: 0 }, { callId: 't1', toolName: 'edit', status: 'done', afterContentIndex: 1 }, { callId: 't2', toolName: 'bash', status: 'done', afterContentIndex: 2 }, { callId: 't3', toolName: 'write', status: 'done', afterContentIndex: 3 }],
-      steeredInputs: [{ entryId: '202', afterContentIndex: 1 }, { entryId: '203', afterContentIndex: 1 }, { entryId: '204', afterContentIndex: 2 }],
+      steeredInputs: [{ entryId: 202, afterContentIndex: 1 }, { entryId: 203, afterContentIndex: 1 }, { entryId: 204, afterContentIndex: 2 }],
     }
     const mLive = buildTimelineItems(mEntries, { working: true, timelineRenderers: [cardRenderer], live: { conversationId: 11, text: 'S0S1S2', tools: [], updatedAt: T0 + 12_000, generation: { taskId: 90, attempt: 1, message: { content: mContent } } }, externalTraces: { live: mTrace } })
     assert.deepEqual(itemOrder(mLive), [
@@ -327,18 +327,18 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       { kind: 'human', key: 'human:id:in-202' }, { kind: 'human', key: 'human:id:in-203' }, { kind: 'assistant', key: 'turn:human:id:in-203' },
       { kind: 'plugin-card', key: 'card:id:in-204' }, { kind: 'assistant', key: 'turn:card:id:in-204' },
     ])
-    assert.equal((mLive[5] as PluginCardItem).entryId, '204')
-    assert.deepEqual(itemOrder(buildTimelineItems([...mEntries, makeAsst('205', mContent, { responseId: 'multi-steer', taskId: 90 })], { timelineRenderers: [cardRenderer], externalTraces: { settled: [mTrace] } })), itemOrder(mLive))
+    assert.equal((mLive[5] as PluginCardItem).entryId, 204)
+    assert.deepEqual(itemOrder(buildTimelineItems([...mEntries, makeAsst(205, mContent, { responseId: 'multi-steer', taskId: 90 })], { timelineRenderers: [cardRenderer], externalTraces: { settled: [mTrace] } })), itemOrder(mLive))
 
     // 4. Prefix === identity preservation + followUp untouched + SSR DOM order
-    const pEntries = [makeHuman('1', 'Earlier'), makeAsst('2', [{ type: 'text', text: 'Answer' }], { provider: 'openai', model: 'gpt-4o', timestamp: T0 + 2_000 }), makeHuman('3', 'ACP job'), makeHuman('4', 'Change course')]
+    const pEntries = [makeHuman(1, 'Earlier'), makeAsst(2, [{ type: 'text', text: 'Answer' }], { provider: 'openai', model: 'gpt-4o', timestamp: T0 + 2_000 }), makeHuman(3, 'ACP job'), makeHuman(4, 'Change course')]
     const prefix = buildSettledTimelinePrefix(pEntries)
     const pLive: ConversationLive = {
       conversationId: 12, text: 'Before steerAfter steer', tools: [], updatedAt: T0 + 15_000,
       generation: { taskId: 95, attempt: 1, message: { content: [{ type: 'text', text: 'Before steer' }, { type: 'text', text: 'After steer' }] } },
       queuedInputs: [{ id: 'in-follow', submissionId: 99, text: 'Queued followUp waits at bottom', mode: 'followUp', origin: 'human', createdAt: T0 + 14_000 }],
     }
-    const combined = mergeTimelinePrefixAndTail(prefix, buildLiveTimelineTail(prefix, { working: true, live: pLive, externalTraces: { live: { turnId: 't95', taskId: 95, toolSteps: [], steeredInputs: [{ entryId: '4', afterContentIndex: 1 }] } } }))
+    const combined = mergeTimelinePrefixAndTail(prefix, buildLiveTimelineTail(prefix, { working: true, live: pLive, externalTraces: { live: { turnId: 't95', taskId: 95, toolSteps: [], steeredInputs: [{ entryId: 4, afterContentIndex: 1 }] } } }))
     assert.ok(combined[0] === prefix.items[0] && combined[1] === prefix.items[1] && combined[2] === prefix.items[2] && combined[4] === prefix.items[3])
     assert.equal((combined[6] as HumanInputItem).queuedMode, 'followUp')
     const conv12 = makeSummary(12, { status: 'working' })

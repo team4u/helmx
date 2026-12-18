@@ -8,8 +8,8 @@ import { asObj } from './diff-model.ts'
 
 export interface ConversationTurnChangeGroup {
   readonly turnNumber: number
-  readonly turnEntryId: string
-  readonly entryIds: ReadonlyArray<string>
+  readonly turnEntryId: number
+  readonly entryIds: ReadonlyArray<number>
   readonly promptPreview?: string
   readonly files: GitDiffFileEntry[]
   readonly fileResults: ReadonlyMap<string, GitDiffFileResult>
@@ -25,19 +25,19 @@ const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.is
 const finiteOrZero = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 
 function filterActiveEntries(entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] {
-  const rewindIds = new Set<string>()
+  const rewindIds = new Set<number>()
   const ranges: Array<readonly [number, number]> = []
   for (const entry of entries) {
     if (entry.kind !== 'helmx.rewind') continue
     rewindIds.add(entry.id)
     const data = asObj(entry.data)
-    const markerId = Number(entry.id), fromId = Number(data?.['fromEntryId']), throughId = Number(data?.['throughEntryId'])
+    const markerId = entry.id, fromId = Number(data?.['fromEntryId']), throughId = Number(data?.['throughEntryId'])
     if (isPosInt(fromId) && isPosInt(throughId) && throughId >= fromId && isPosInt(markerId) && markerId > throughId) {
       ranges.push([fromId, throughId])
     }
   }
   if (rewindIds.size === 0) return [...entries]
-  return entries.filter((e) => !rewindIds.has(e.id) && (ranges.length === 0 || !Number.isFinite(Number(e.id)) || !ranges.some(([a, b]) => Number(e.id) >= a && Number(e.id) <= b)))
+  return entries.filter((e) => !rewindIds.has(e.id) && (ranges.length === 0 || !ranges.some(([a, b]) => e.id >= a && e.id <= b)))
 }
 
 export function normalizeTurnFilePath(rawPath: string, workspaceCwd?: string): { path: string; outsideCwd: boolean } {
@@ -167,9 +167,9 @@ function extractToolFileChange(msg: Record<string, unknown>, toolCalls: Readonly
 
 interface MutableTurnBucket {
   readonly turnNumber: number
-  firstEntryId: string
-  firstAssistantEntryId?: string
-  readonly entryIds: string[]
+  firstEntryId: number
+  firstAssistantEntryId?: number
+  readonly entryIds: number[]
   promptPreview?: string
   readonly filesByPath: Map<string, { entry: GitDiffFileEntry; outsideCwd: boolean; hunks: GitDiffHunk[]; additions: number; deletions: number }>
 }
@@ -269,5 +269,5 @@ export function findTurnChangeGroup(groups: ReadonlyArray<ConversationTurnChange
   if (groups.length === 0) return undefined
   const trimmed = turnKey?.trim()
   if (!trimmed) return groups.at(-1)
-  return groups.find((g) => g.turnEntryId === trimmed || g.entryIds.includes(trimmed) || String(g.turnNumber) === trimmed) ?? groups.at(-1)
+  return groups.find((g) => g.turnEntryId === Number(trimmed) || g.entryIds.includes(Number(trimmed)) || String(g.turnNumber) === trimmed) ?? groups.at(-1)
 }

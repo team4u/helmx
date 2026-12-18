@@ -33,7 +33,7 @@ function renderTimelineHtml(conversation: ConversationSummary, entries: Conversa
 }
 
 test('timeline SSR：error 展示 lastError/缺省兜底文案，非 error 不渲染诊断块', () => {
-  const humanEntry = [makeUserEntry('人类提问', { id: '1' })]
+  const humanEntry = [makeUserEntry('人类提问', { id: 1 })]
   const withErr = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: provider 503 quota exceeded' }), humanEntry)
   assert.match(withErr, /role="alert"/)
   assert.match(withErr, /This turn failed/)
@@ -51,8 +51,8 @@ test('timeline SSR：error 展示 lastError/缺省兜底文案，非 error 不�
 
 test('acknowledged failure remains available in turn history without an active error banner', () => {
   const html = renderTimelineHtml(conv({ status: 'idle' }), [
-    makeUserEntry('Run the task', { id: '1' }),
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'quota exhausted' }] },
+    makeUserEntry('Run the task', { id: 1 }),
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [], stopReason: 'error', errorMessage: 'quota exhausted' }] },
   ])
   assert.match(html, /This turn failed/)
   assert.match(html, />quota exhausted<\/span>/)
@@ -60,20 +60,20 @@ test('acknowledged failure remains available in turn history without an active e
 })
 
 test('timeline SSR：失败卡提供续跑重试与忽略；仅存在可编辑 human 输入时展示编辑并重发', () => {
-  const withHuman = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: boom' }), [makeUserEntry('想重发的问题', { id: '5' })])
+  const withHuman = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: boom' }), [makeUserEntry('想重发的问题', { id: 5 })])
   for (const re of [/Retry/, /Continue retrying from the current progress/, /Edit and resend the latest message/, /Ignore/]) {
     assert.match(withHuman, re)
   }
 
   const withoutHuman = renderTimelineHtml(conv({ status: 'error', lastError: 'model_error: boom' }), [
-    makeUserEntry('Worker 已完成', { id: '5', data: { text: 'Worker 已完成', origin: 'agent' } }),
+    makeUserEntry('Worker 已完成', { id: 5, data: { text: 'Worker 已完成', origin: 'agent' } }),
   ])
   for (const re of [/Retry/, /Ignore/, /role="alert"/]) assert.match(withoutHuman, re)
   assert.doesNotMatch(withoutHuman, /Edit and resend the latest message/)
 })
 
 test('timeline SSR：最新已完成助手回复展示重新生成；运行中隐藏', () => {
-  const entries = [makeUserEntry('帮我总结', { id: '1' }), makeAssistantEntry('这是回复。', { id: '2' })]
+  const entries = [makeUserEntry('帮我总结', { id: 1 }), makeAssistantEntry('这是回复。', { id: 2 })]
   assert.match(renderTimelineHtml(conv({ status: 'done' }), entries), /aria-label="Regenerate response"/)
   assert.doesNotMatch(renderTimelineHtml(conv({ status: 'working' }), entries), /aria-label="Regenerate response"/)
 })

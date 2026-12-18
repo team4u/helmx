@@ -201,7 +201,7 @@ describe('TurnRequestContext mid-turn steer relay', () => {
     assert.equal(settled.length, 2)
     assert.deepEqual(settled[0]!.inputs.map((i) => [i.text, i.origin]), [['initial task', 'human'], ['steer now', 'human'], ['promote me later', 'trigger']])
     assert.deepEqual(settled[1]!.inputs.map((i) => [i.text, i.origin]), [['stay as followup', 'agent']])
-    assert.equal(committedEntries.find((e) => e.id === String(batch1[0]!.entryId))?.kind, 'helmx.input')
+    assert.equal(committedEntries.find((e) => e.id === batch1[0]!.entryId)?.kind, 'helmx.input')
     assert.deepEqual(turn1Ctx!.peekQueuedSteers!(), [])
     assert.deepEqual(await turn1Ctx!.consumeQueuedSteers!(), [])
   })

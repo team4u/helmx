@@ -334,22 +334,15 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               if (!entry) return
               const rawEntry = isJsonObject(payload) && isJsonObject(payload['entry']) ? payload['entry'] : undefined
               if (entry.kind === 'pi.assistant' && rawEntry) {
-                const rawId = rawEntry['id']
-                const entryId =
-                  typeof rawId === 'string' && rawId.trim() !== ''
-                    ? rawId.trim()
-                    : typeof rawId === 'number' && Number.isFinite(rawId)
-                      ? String(rawId)
-                      : undefined
                 const model0 = Array.isArray(rawEntry['model']) && isJsonObject(rawEntry['model'][0]) ? rawEntry['model'][0] : undefined
                 const responseId = typeof model0?.['responseId'] === 'string' ? model0['responseId'].trim() : ''
-                if (entryId && responseId) providerHandle?.attachAssistantEntryId(entry.conversationId, responseId, entryId)
+                if (responseId) providerHandle?.attachAssistantEntryId(entry.conversationId, responseId, entry.entryId)
               } else if (entry.kind === 'pi.reset') {
                 providerHandle?.handleConversationReset(entry.conversationId)
               } else if (entry.kind === 'helmx.rewind') {
                 const data = rawEntry && isJsonObject(rawEntry['data']) ? rawEntry['data'] : undefined
                 const omitted = Array.isArray(data?.['omittedEntryIds'])
-                  ? data['omittedEntryIds'].filter((id): id is string | number => typeof id === 'string' || typeof id === 'number').map(String)
+                  ? data['omittedEntryIds'].filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)
                   : []
                 providerHandle?.handleConversationRewind(entry.conversationId, omitted)
               } else if (entry.kind === 'pi.compaction') {

@@ -53,7 +53,7 @@ export interface BtwSessionState {
   startedAt: number
   profileId?: string
   parentProfileId?: string
-  baselineEntryId?: string
+  baselineEntryId?: number
 }
 
 export interface BtwPluginConfig {
@@ -82,7 +82,7 @@ export interface BtwKvRecord {
   initialTempTitle: string
   profileId?: string
   parentProfileId?: string
-  initialBaselineEntryId?: string
+  initialBaselineEntryId?: number
   orphaned?: boolean
 }
 

@@ -24,7 +24,7 @@ class EntryBuilder {
   private readonly list: ConversationEntry[] = []
 
   input(text: string, extra: Record<string, unknown> = {}): this {
-    this.list.push({ id: String(this.next++), kind: 'helmx.input', data: { text, origin: 'human', ...extra } })
+    this.list.push({ id: this.next++, kind: 'helmx.input', data: { text, origin: 'human', ...extra } })
     return this
   }
   assistant(text: string, opts: { stopReason?: string; errorMessage?: string; thinking?: string } = {}): this {
@@ -32,7 +32,7 @@ class EntryBuilder {
     if (opts.thinking !== undefined) content.push({ type: 'thinking', thinking: opts.thinking })
     content.push({ type: 'text', text })
     this.list.push({
-      id: String(this.next++), kind: 'pi.assistant',
+      id: this.next++, kind: 'pi.assistant',
       model: [{ role: 'assistant', content, ...(opts.stopReason !== undefined ? { stopReason: opts.stopReason } : {}), ...(opts.errorMessage !== undefined ? { errorMessage: opts.errorMessage } : {}) }],
     })
     return this
@@ -44,12 +44,12 @@ class EntryBuilder {
     if (opts.thinking !== undefined) content.push({ type: 'thinking', thinking: opts.thinking })
     if (opts.text !== undefined) content.push({ type: 'text', text: opts.text })
     content.push({ type: 'toolCall', id: callId, name, arguments: args })
-    this.list.push({ id: String(this.next++), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content }] })
+    this.list.push({ id: this.next++, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content }] })
     return { callId }
   }
   toolResult(callId: string, toolName: string, output: string, opts: { isError?: boolean; truncated?: boolean; totalChars?: number } = {}): this {
     this.list.push({
-      id: String(this.next++), kind: 'pi.tool-result',
+      id: this.next++, kind: 'pi.tool-result',
       model: [{
         role: 'toolResult', toolCallId: callId, toolName, ...(opts.isError ? { isError: true } : { isError: false }),
         content: [{ type: 'text', text: output }],
@@ -58,10 +58,10 @@ class EntryBuilder {
     })
     return this
   }
-  reset(): this { this.list.push({ id: String(this.next++), kind: 'pi.reset' }); return this }
-  compaction(): this { this.list.push({ id: String(this.next++), kind: 'pi.compaction', model: [{ role: 'assistant', content: [{ type: 'text', text: 'summary of earlier context' }] }] }); return this }
+  reset(): this { this.list.push({ id: this.next++, kind: 'pi.reset' }); return this }
+  compaction(): this { this.list.push({ id: this.next++, kind: 'pi.compaction', model: [{ role: 'assistant', content: [{ type: 'text', text: 'summary of earlier context' }] }] }); return this }
   rewind(fromEntryId: number, throughEntryId: number): this {
-    this.list.push({ id: String(this.next++), kind: 'helmx.rewind', data: { fromEntryId, throughEntryId } })
+    this.list.push({ id: this.next++, kind: 'helmx.rewind', data: { fromEntryId, throughEntryId } })
     return this
   }
   /** Current id of the most recently appended entry (for rewind intervals). */

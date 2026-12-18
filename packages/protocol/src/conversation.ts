@@ -114,19 +114,32 @@ export interface ConversationPatch {
   clearError?: boolean
 }
 
+export const CONVERSATION_LIST_LEVELS = ['top', 'all'] as const
+export const CONVERSATION_LIST_OWNERS = ['human', 'helmx', 'all'] as const
+export const DEFAULT_CONVERSATION_LIST_LIMIT = 50
+export const MAX_CONVERSATION_LIST_LIMIT = 500
+
 export interface ConversationListFilter {
   profileId?: string
   tag?: string
   status?: ConversationStatus
-  ownedBy?: ConversationOwnership
+  ownedBy?: (typeof CONVERSATION_LIST_OWNERS)[number]
   parentConversationId?: number
-  topLevelOnly?: boolean
+  level?: (typeof CONVERSATION_LIST_LEVELS)[number]
   q?: string
   nodeId?: string
   cwd?: string
   sort?: ConversationListSort
   limit?: number
-  offset?: number
+}
+
+export interface ConversationListQuery extends ConversationListFilter {
+  cursor?: string
+}
+
+export interface ConversationListPage {
+  conversations: ConversationSummary[]
+  nextCursor?: string
 }
 
 export interface ConversationInputChannel {
@@ -187,12 +200,25 @@ export interface ToolResultTruncation {
 }
 
 export interface ConversationEntry {
-  id: string
+  id: number
   kind: string
   data?: unknown
   model?: unknown[]
   taskId?: number
   createdAt?: number
+}
+
+export const CONVERSATION_DETAIL_VIEWS = ['summary', 'compact', 'full'] as const
+export const DEFAULT_CONVERSATION_DETAIL_LIMIT = 30
+export const MAX_CONVERSATION_DETAIL_LIMIT = 500
+export const MAX_CONVERSATION_DETAIL_TURNS = 50
+export const MAX_CONVERSATION_DETAIL_CURSOR_LENGTH = 256
+
+export interface ConversationDetailOptions {
+  limit?: number
+  turns?: number
+  cursor?: string
+  view?: 'full' | 'compact'
 }
 
 export interface ConversationDetail extends ConversationSummary {

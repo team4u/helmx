@@ -156,7 +156,7 @@ test('ConversationTimeline SSR: pinned top-6 chips, empty-page layout, and anti-
   assert.ok(!renderTimeline({ starters: sampleStarters, conversation: convSummary('blocked') }).includes('timeline-starters'))
   assert.ok(!renderTimeline({ starters: sampleStarters, live: { queuedInputs: [{ id: 'q1', submissionId: 10, text: 'x', mode: 'followUp', origin: 'human', createdAt: 1 }] } }).includes('timeline-starters'))
 
-  const entry: ConversationEntry = { id: 'e1', kind: 'helmx.input', data: { id: 'i1', text: 'hello', origin: 'human', createdAt: 1 } }
+  const entry: ConversationEntry = { id: 1, kind: 'helmx.input', data: { id: 'i1', text: 'hello', origin: 'human', createdAt: 1 } }
   const nonEmpty = renderTimeline({ starters: sampleStarters, entries: [entry] })
   assert.ok(!nonEmpty.includes('timeline-starters') && !nonEmpty.includes('timeline-center-slot'))
 

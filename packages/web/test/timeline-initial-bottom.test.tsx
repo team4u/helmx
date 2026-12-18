@@ -25,8 +25,8 @@ class FakeRO {
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: '初始贴底会话', cwd: '/tmp', model: 'faux/model', completionSeq: 2, ...overrides })
-const hEntry = (id: string, text: string) => makeUserEntry(text, { id, createdAt: 1000 })
-const aEntry = (id: string, text: string) => makeAssistantEntry(text, { id })
+const hEntry = (id: number, text: string) => makeUserEntry(text, { id, createdAt: 1000 })
+const aEntry = (id: number, text: string) => makeAssistantEntry(text, { id })
 const wheelUp = () => { const ev = new Event('wheel', { bubbles: true, cancelable: false }); Object.defineProperty(ev, 'deltaY', { value: -120 }); return ev }
 
 function setupClampedScroll(el: HTMLElement, init: { scrollHeight: number; clientHeight: number; scrollTop: number }) {
@@ -107,12 +107,12 @@ describe('timeline-initial-bottom', () => {
 
   interface RenderOpts {
     conv?: ConversationSummary; entries?: ConversationEntry[]; live?: ConversationLive; detailsReady?: boolean
-    nextCursor?: string; highlightedEntry?: { conversationId: number; entryId: string } | null; outlineScrollRequest?: OutlineScrollRequest | null; strict?: boolean
+    nextCursor?: string; highlightedEntry?: { conversationId: number; entryId: number } | null; outlineScrollRequest?: OutlineScrollRequest | null; strict?: boolean
   }
 
   const buildEl = (opts: RenderOpts) => {
     const conv = opts.conv ?? makeConv(10)
-    const entries = opts.entries ?? [hEntry('1', '问'), aEntry('2', '答')]
+    const entries = opts.entries ?? [hEntry(1, '问'), aEntry(2, '答')]
     const store = makeTestStore({
       conversations: [conv],
       ...(opts.detailsReady === false ? {} : { conversationDetails: { [conv.id]: { ...conv, entries, ...(opts.nextCursor ? { nextCursor: opts.nextCursor } : {}) } } }),
@@ -145,7 +145,7 @@ describe('timeline-initial-bottom', () => {
     const sc2 = await renderTimeline({ detailsReady: false, entries: [] })
     const m2 = setupClampedScroll(sc2, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     raf.flush(320); assert.equal(m2.writes.length, 0)
-    await rerenderTimeline({ entries: [hEntry('1', '问'), aEntry('2', '答')] })
+    await rerenderTimeline({ entries: [hEntry(1, '问'), aEntry(2, '答')] })
     assert.deepEqual(m2.writes, [1200])
     m2.setHeight(2200); raf.flush(4); assert.deepEqual(m2.writes, [1200, 1400])
 
@@ -187,12 +187,12 @@ describe('timeline-initial-bottom', () => {
     raf.flush(4)
     sc1.dispatchEvent(wheelUp()); m1.setTopSilent(960); m1.setHeight(2500); innerRO().trigger(); raf.flush(10)
     assert.ok(m1.top() === 960 && m1.writes.length === 1)
-    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [hEntry('1', '问'), aEntry('2', '答'), aEntry('3', '新答案')] })
+    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [hEntry(1, '问'), aEntry(2, '答'), aEntry(3, '新答案')] })
     m1.setHeight(3000); raf.flush(10); assert.ok(m1.top() === 960 && m1.writes.length === 1)
 
     // 2. 搜索高亮优先（StrictMode）
     const getCalls = stubScrollIntoView()
-    const sc2 = await renderTimeline({ strict: true, highlightedEntry: { conversationId: 10, entryId: '2' } })
+    const sc2 = await renderTimeline({ strict: true, highlightedEntry: { conversationId: 10, entryId: 2 } })
     const m2 = setupClampedScroll(sc2, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     assert.ok(getCalls().length >= 2 && getCalls()[0]!.dataset.entryId === '2' && m2.writes.length === 0)
     const row = mounted!.host.querySelector<HTMLElement>('[data-entry-id="2"]')!
@@ -200,13 +200,13 @@ describe('timeline-initial-bottom', () => {
     row.getBoundingClientRect = () => makeRect({ top: 500 - m2.top(), height: 200 })
     raf.flush(4); assert.deepEqual(m2.writes, [200]); raf.flush(60)
     const countBefore = getCalls().length
-    await rerenderTimeline({ strict: true, highlightedEntry: { conversationId: 10, entryId: '2' } })
+    await rerenderTimeline({ strict: true, highlightedEntry: { conversationId: 10, entryId: 2 } })
     m2.setHeight(2500); raf.flush(10)
     assert.ok(getCalls().length === countBefore && /entry-highlighted/.test(row.className))
     assert.equal(m2.writes.length, 1)
 
     // 3. 大纲定位优先（StrictMode）
-    const sc3 = await renderTimeline({ strict: true, entries: [hEntry('1', '问'), aEntry('2', '# 一级\n## 二级目标')], outlineScrollRequest: { entryId: '2', headingIndex: 1, tick: 1 } })
+    const sc3 = await renderTimeline({ strict: true, entries: [hEntry(1, '问'), aEntry(2, '# 一级\n## 二级目标')], outlineScrollRequest: { entryId: '2', headingIndex: 1, tick: 1 } })
     const m3 = setupClampedScroll(sc3, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     assert.ok(getCalls().at(-1)!.tagName.toLowerCase() === 'h2' && /二级目标/.test(getCalls().at(-1)!.textContent ?? ''))
     raf.flush(30); m3.setHeight(2500); raf.flush(10); assert.ok(m3.writes.length === 0 && m3.top() === 0)
@@ -231,25 +231,25 @@ describe('timeline-initial-bottom', () => {
     m1.setHeight(2200); innerRO().trigger(); raf.flush(10); assert.equal(m1.top(), 1400)
 
     // 2. 换会话获得全新窗口 + A/B/A 续聊流式跟底
-    const entriesA = [hEntry('1', '问'), aEntry('2', '答')]
+    const entriesA = [hEntry(1, '问'), aEntry(2, '答')]
     const sc2 = await renderTimeline({ conv: makeConv(10), entries: entriesA })
     const m2 = setupClampedScroll(sc2, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
     raf.flush(4); assert.deepEqual(m2.writes, [1200]); raf.flush(60)
 
-    await rerenderTimeline({ conv: makeConv(11), entries: [hEntry('11', '问11'), aEntry('12', '答11')] })
+    await rerenderTimeline({ conv: makeConv(11), entries: [hEntry(11, '问11'), aEntry(12, '答11')] })
     m2.setHeight(2400); raf.flush(4); assert.equal(m2.top(), 1600); raf.flush(60)
     await rerenderTimeline({ conv: makeConv(10), entries: entriesA }); raf.flush(64)
 
     sc2.dispatchEvent(wheelUp()); m2.setTopSilent(1000); sc2.dispatchEvent(new Event('scroll'))
     m2.setClientHeight(500)
-    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry('3', '追问')] })
+    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry(3, '追问')] })
     assert.equal(m2.top(), 1900)
     m2.setClientHeight(800); assert.equal(m2.top(), 1600)
     m2.setHeight(2600); innerRO().trigger(); assert.equal(m2.top(), 1800)
 
-    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry('3', '追问')], live: { conversationId: 10, text: '流式一', tools: [], updatedAt: 5 } })
+    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry(3, '追问')], live: { conversationId: 10, text: '流式一', tools: [], updatedAt: 5 } })
     m2.setHeight(2800); innerRO().trigger(); assert.equal(m2.top(), 2000)
-    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry('3', '追问')], live: { conversationId: 10, text: '流式一，继续', tools: [], updatedAt: 6 } })
+    await rerenderTimeline({ conv: makeConv(10, { status: 'working' }), entries: [...entriesA, hEntry(3, '追问')], live: { conversationId: 10, text: '流式一，继续', tools: [], updatedAt: 6 } })
     m2.setHeight(3000); innerRO().trigger(); assert.equal(m2.top(), 2200)
   })
 })

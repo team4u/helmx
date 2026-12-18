@@ -26,11 +26,11 @@ import { MAX_PUBLIC_ENTRY_BYTES } from '../src/runtime/entry-projection.js'
 describe('toConversationEntry & deriveConversationLive', () => {
   it('toConversationEntry preserves valid fields and rejects non-JSON or invalid id/kind explicitly', () => {
     const a = toConversationEntry({ id: 42, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '你好' }] }] })
-    assert.ok(a.id === '42' && a.kind === 'pi.assistant' && a.data === undefined)
+    assert.ok(a.id === 42 && a.kind === 'pi.assistant' && a.data === undefined)
     assert.deepEqual(a.model, [{ role: 'assistant', content: [{ type: 'text', text: '你好' }] }])
 
-    const b = toConversationEntry({ id: '7', kind: 'helmx.input', data: { origin: 'human' } })
-    assert.ok(b.id === '7' && b.model === undefined)
+    const b = toConversationEntry({ id: 7, kind: 'helmx.input', data: { origin: 'human' } })
+    assert.ok(b.id === 7 && b.model === undefined)
     assert.deepEqual(b.data, { origin: 'human' })
 
     const cyclic: Record<string, unknown> = {}
@@ -88,7 +88,7 @@ describe('EventHub core event types', () => {
     return { hub, frames }
   }
 
-  const entry: ConversationEntry = { id: '11', kind: 'pi.assistant', model: [{ role: 'assistant' }] }
+  const entry: ConversationEntry = { id: 11, kind: 'pi.assistant', model: [{ role: 'assistant' }] }
   const live: ConversationLive = { conversationId: 3, text: 'streaming', tools: [{ callId: 'c1', toolName: 'bash', status: 'running' }], updatedAt: 111 }
   const doc = { pluginId: 'builtin:superagent', name: 'index', value: { next: 4 } }
   const run = { id: 'wf_abc', name: 'inspection', conversationId: 2, status: 'running' as const, createdAt: 1, updatedAt: 2 }
@@ -151,7 +151,7 @@ describe('EventHub core event types', () => {
     hub.redactFn = (t) => t.replaceAll('sk-plain', '[REDACTED]')
     const liveRec: HelmxTransientLiveFrame[] = []
     hub.subscribeTransientLive((f) => liveRec.push(f))
-    hub.publish('conversation.entry', { conversationId: 1, entry: { id: '1', kind: 'helmx.input', data: { text: 'upload sk-plain key' } } })
+    hub.publish('conversation.entry', { conversationId: 1, entry: { id: 1, kind: 'helmx.input', data: { text: 'upload sk-plain key' } } })
     hub.publish('plugin.doc.updated', { doc: { pluginId: 'p', name: 'n', value: 'token=sk-plain' } })
     hub.publishTransientLive({ conversationId: 1, text: 'secret sk-plain', tools: [], updatedAt: 10 })
     const dumped = JSON.stringify([...frames.map((f) => f.event), ...liveRec])
@@ -224,7 +224,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
       for (let i = 0; i < 25; i++) appended.push((await tx.appendEntry(conv.id, { kind: 'helmx.note', data: { i } })).id)
       return appended
     }, BACKGROUND_CONTEXT)
-    assert.deepEqual(entries.map(({ entry }) => entry.id), ids.map(String))
+    assert.deepEqual(entries.map(({ entry }) => entry.id), ids)
     assert.equal(tracker.summaryOf(id).lastEntryId, Number(ids.at(-1)))
   })
 
@@ -300,7 +300,7 @@ describe('ConversationTracker real SDK timeline and live events', () => {
     assert.deepEqual(settled.map((event) => [event.conversation.completionSeq, event.assistantText]), [[1, text], [2, 'next answer']])
     const raw = await kernel.conversations.getConversationEntry(1, Number(wireEntry.id))
     assert.equal((raw.model?.[0] as { content: Array<{ text: string }> }).content[0]?.text, text)
-    assert.ok((await kernel.conversations.search('unique_search_tail')).hits.some((hit) => String(hit.entryId) === wireEntry.id))
+    assert.ok((await kernel.conversations.search('unique_search_tail')).hits.some((hit) => hit.entryId === wireEntry.id))
   })
 
   it('full faux path: initial observe skips history; new entries emit once in id order; live flushes on settle', async (t) => {

@@ -65,10 +65,10 @@ test('rollback: pre-reset and rewound turns are dropped, compaction is counted, 
   assert.equal(sel.units.some((u) => u.role === 'assistant' && u.text.includes('summary')), false)
 
   const bogus: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'kept-before-bogus' } },
-    { id: '2', kind: 'helmx.rewind', data: { fromEntryId: 5, throughEntryId: 99 } },
-    { id: '3', kind: 'pi.system', model: [{ role: 'system', content: 'SYSTEM_PROMPT_LEAK' }] },
-    { id: '4', kind: 'helmx.input', data: { text: 'kept-after-bogus' } },
+    { id: 1, kind: 'helmx.input', data: { text: 'kept-before-bogus' } },
+    { id: 2, kind: 'helmx.rewind', data: { fromEntryId: 5, throughEntryId: 99 } },
+    { id: 3, kind: 'pi.system', model: [{ role: 'system', content: 'SYSTEM_PROMPT_LEAK' }] },
+    { id: 4, kind: 'helmx.input', data: { text: 'kept-after-bogus' } },
   ]
   const sel2 = selectConversationEvidence({ entries: bogus, redact: (s) => s })
   assert.deepEqual(texts(sel2), ['kept-before-bogus', 'kept-after-bogus'])
@@ -90,15 +90,15 @@ test('unconfirmed tails: unanswered input, failed turn without partial text, and
   const withoutTools = selectConversationEvidence({ entries: pendingAskSample().entries, redact })
   assert.equal(withoutTools.units.some((u) => u.role === 'tool'), false)
   assert.deepEqual(withoutTools.pending, { kind: 'pending_tool_call', toolName: 'ask_user' }, 'an unanswered call is pending even without tool evidence')
-  const answered = selectConversationEvidence({ entries: [...pendingAskSample().entries, { id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-3', toolName: 'ask_user', isError: false, content: 'yes' }] }], redact })
+  const answered = selectConversationEvidence({ entries: [...pendingAskSample().entries, { id: 5, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-3', toolName: 'ask_user', isError: false, content: 'yes' }] }], redact })
   assert.equal(answered.pending, undefined, 'a call that returned is no longer pending')
   const mixed: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'go' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'let me check' }, { type: 'toolCall', id: 'c9', name: 'ask_user', arguments: { question: 'sure?' } }] }] },
+    { id: 1, kind: 'helmx.input', data: { text: 'go' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'let me check' }, { type: 'toolCall', id: 'c9', name: 'ask_user', arguments: { question: 'sure?' } }] }] },
   ]
   assert.deepEqual(selectConversationEvidence({ entries: mixed, redact }).pending, { kind: 'pending_tool_call', toolName: 'ask_user' }, 'text before the call in the same message must not hide the pending call')
   const mixedDone = selectConversationEvidence({
-    entries: [...mixed, { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'ask_user', isError: false, content: 'yes' }] }, { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'proceeding' }] }] }],
+    entries: [...mixed, { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'ask_user', isError: false, content: 'yes' }] }, { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'proceeding' }] }] }],
     redact, includeToolEvidence: true,
   })
   assert.equal(mixedDone.pending, undefined)
@@ -122,16 +122,16 @@ test('long trim: head, middle key decision and tail survive; tool logs are clipp
 test('tool evidence: kernel truncation marker is rewritten, args are clipped, unmatched results and errors are kept honest', () => {
   const longLog = `${'a'.repeat(1_024)}\n\n...[helmx truncate: omitted 9000 characters (10000 chars / 300 lines; GET /api/conversations/1/entries/9 for untruncated original text)]...\n\n${'z'.repeat(512)}`
   const entries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'run it' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+    { id: 1, kind: 'helmx.input', data: { text: 'run it' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
       { type: 'thinking', thinking: 'NEVER_LEAK_REASONING' },
       { type: 'toolCall', id: 'c1', name: 'write', arguments: { path: 'a.md', content: 'W'.repeat(5_000) } },
       { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'cat big.log' } },
     ] }] },
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'write', isError: false, content: 'ok' }] },
-    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c2', toolName: 'bash', isError: false, truncated: true, totalChars: 10_000, content: [{ type: 'text', text: longLog }] }] },
-    { id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'orphan', toolName: 'grep', isError: true, content: 'no match' }] },
-    { id: '6', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done' }] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'write', isError: false, content: 'ok' }] },
+    { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c2', toolName: 'bash', isError: false, truncated: true, totalChars: 10_000, content: [{ type: 'text', text: longLog }] }] },
+    { id: 5, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'orphan', toolName: 'grep', isError: true, content: 'no match' }] },
+    { id: 6, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done' }] }] },
   ]
   const sel = selectConversationEvidence({ entries, redact: (s) => s, includeToolEvidence: true })
   const tools = byRole(sel, 'tool')
@@ -146,10 +146,10 @@ test('tool evidence: kernel truncation marker is rewritten, args are clipped, un
 
 test('review regressions: rendered budget holds for dense short entries, parallel unanswered calls, out-of-order results, and pre-serialization redaction', () => {
   // Dense short entries: the budget is spent on what is rendered (headers included), not only on body text.
-  const dense: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'run all' } }]
+  const dense: ConversationEntry[] = [{ id: 1, kind: 'helmx.input', data: { text: 'run all' } }]
   for (let i = 1; i <= 5_000; i += 1) {
-    dense.push({ id: String(i * 2), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `c${i}`, name: 'bash', arguments: { command: `step ${i}` } }] }] })
-    dense.push({ id: String(i * 2 + 1), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', isError: false, content: 'ok' }] })
+    dense.push({ id: i * 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `c${i}`, name: 'bash', arguments: { command: `step ${i}` } }] }] })
+    dense.push({ id: i * 2 + 1, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c${i}`, toolName: 'bash', isError: false, content: 'ok' }] })
   }
   const denseSel = selectConversationEvidence({ entries: dense, redact: (t) => t, includeToolEvidence: true, maxChars: 48_000 })
   const denseRendered = prepareConversationTranscriptForCapture(dense).transcript
@@ -159,9 +159,9 @@ test('review regressions: rendered budget holds for dense short entries, paralle
   const turnwise: ConversationEntry[] = []
   for (let i = 1; i <= 1_666; i += 1) {
     const base = (i - 1) * 3 + 1
-    turnwise.push({ id: String(base), kind: 'helmx.input', data: { text: `question ${i}` } })
-    turnwise.push({ id: String(base + 1), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `t${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
-    turnwise.push({ id: String(base + 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `t${i}`, toolName: 'bash', isError: false, content: `out ${i}` }] })
+    turnwise.push({ id: base, kind: 'helmx.input', data: { text: `question ${i}` } })
+    turnwise.push({ id: base + 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `t${i}`, name: 'bash', arguments: { command: `echo ${i}` } }] }] })
+    turnwise.push({ id: base + 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `t${i}`, toolName: 'bash', isError: false, content: `out ${i}` }] })
   }
   for (const budget of [48_000, 6_000, 1_200]) {
     const turnwiseRendered = prepareConversationTranscriptForCapture(turnwise, { maxChars: budget }).transcript
@@ -173,11 +173,11 @@ test('review regressions: rendered budget holds for dense short entries, paralle
 
   // Parallel calls where only the later one returns: the earlier one is still pending (with and without tool evidence).
   const parallel: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'go' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
+    { id: 1, kind: 'helmx.input', data: { text: 'go' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [
       { type: 'toolCall', id: 'a', name: 'ask_user', arguments: { question: 'A?' } }, { type: 'toolCall', id: 'b', name: 'bash', arguments: { command: 'echo B' } },
     ] }] },
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
   ]
   for (const includeToolEvidence of [true, false]) {
     const sel = selectConversationEvidence({ entries: parallel, redact: (t) => t, includeToolEvidence })
@@ -186,8 +186,8 @@ test('review regressions: rendered budget holds for dense short entries, paralle
   // Out-of-order results: merged units render where their result appears, anchors stay chronological, call association is kept.
   const reordered: ConversationEntry[] = [
     ...parallel.slice(0, 2),
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
-    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'a', toolName: 'ask_user', isError: false, content: 'A' }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
+    { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'a', toolName: 'ask_user', isError: false, content: 'A' }] },
   ]
   const ro = selectConversationEvidence({ entries: reordered, redact: (t) => t, includeToolEvidence: true })
   assert.deepEqual(ro.units.map((u) => [u.role, u.entryId, u.callEntryId, u.toolName]), [['user', 1, undefined, undefined], ['tool', 3, 2, 'bash'], ['tool', 4, 2, 'ask_user']])
@@ -197,26 +197,26 @@ test('review regressions: rendered budget holds for dense short entries, paralle
   // Secrets containing quotes / backslashes are redacted on the raw value, before JSON escaping; tool names are redacted too.
   const quotedSecret = 'pa"ss\\word\'x'
   const leaky: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'deploy' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'k1', name: `tool_${quotedSecret}`, arguments: { [`key_${quotedSecret}`]: quotedSecret, nested: { token: quotedSecret } } }] }] },
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'k1', toolName: 'bash', isError: false, content: 'done' }] },
+    { id: 1, kind: 'helmx.input', data: { text: 'deploy' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'k1', name: `tool_${quotedSecret}`, arguments: { [`key_${quotedSecret}`]: quotedSecret, nested: { token: quotedSecret } } }] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'k1', toolName: 'bash', isError: false, content: 'done' }] },
   ]
   const redactExact = (t: string): string => t.split(quotedSecret).join('[R]')
   const leakySel = selectConversationEvidence({ entries: leaky, redact: redactExact, includeToolEvidence: true })
   assert.ok(!JSON.stringify(leakySel.units).includes('pa\"ss') && leakySel.units[1]!.text.includes('[R]') && leakySel.units[1]!.toolName === 'tool_[R]')
-  assert.deepEqual(selectConversationEvidence({ entries: [{ id: '1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'z', name: 'x', arguments: undefined }] }] }], redact: (t) => t, includeToolEvidence: true }).units[0]!.text, 'x')
+  assert.deepEqual(selectConversationEvidence({ entries: [{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'z', name: 'x', arguments: undefined }] }] }], redact: (t) => t, includeToolEvidence: true }).units[0]!.text, 'x')
 
   // A pre-call announcement is not the final reply: the turn is unanswered once the result is in, with or without tool evidence.
   const announcement: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'is it green?' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'I will check first.' }, { type: 'toolCall', id: 'c', name: 'bash', arguments: { command: 'make test' } }] }] },
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', toolName: 'bash', isError: false, content: 'ok' }] },
+    { id: 1, kind: 'helmx.input', data: { text: 'is it green?' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'I will check first.' }, { type: 'toolCall', id: 'c', name: 'bash', arguments: { command: 'make test' } }] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', toolName: 'bash', isError: false, content: 'ok' }] },
   ]
   for (const includeToolEvidence of [true, false]) {
     const sel = selectConversationEvidence({ entries: announcement, redact: (t) => t, includeToolEvidence })
     assert.deepEqual(sel.pending, { kind: 'unanswered_input' }, `includeToolEvidence=${includeToolEvidence}: announcement + result is not a final reply`)
     assert.equal(sel.units.find((u) => u.text === 'I will check first.')?.interim, true)
-    const done = selectConversationEvidence({ entries: [...announcement, { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Yes, it is green.' }] }] }], redact: (t) => t, includeToolEvidence })
+    const done = selectConversationEvidence({ entries: [...announcement, { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Yes, it is green.' }] }] }], redact: (t) => t, includeToolEvidence })
     assert.equal(done.pending, undefined)
     assert.equal(done.units.find((u) => u.text === 'Yes, it is green.')?.interim, undefined)
   }
@@ -225,8 +225,8 @@ test('review regressions: rendered budget holds for dense short entries, paralle
   // maxTurns window is anchored at the latest user turn, not at a late result of an older call.
   const steer: ConversationEntry[] = [
     ...parallel.slice(0, 2), // input(1) + assistant with calls a (ask_user) and b (bash)
-    { id: '3', kind: 'helmx.input', data: { text: 'also check CI', whenBusy: 'steer' } },
-    { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
+    { id: 3, kind: 'helmx.input', data: { text: 'also check CI', whenBusy: 'steer' } },
+    { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'b', toolName: 'bash', isError: false, content: 'B' }] },
   ]
   for (const includeToolEvidence of [true, false]) {
     assert.deepEqual(selectConversationEvidence({ entries: steer, redact: (t) => t, includeToolEvidence }).pending, { kind: 'pending_tool_call', toolName: 'ask_user' }, `steer keeps the open call (tools=${includeToolEvidence})`)
@@ -234,15 +234,15 @@ test('review regressions: rendered budget holds for dense short entries, paralle
   const steerWindow = selectConversationEvidence({ entries: steer, redact: (t) => t, includeToolEvidence: true, maxTurns: 1 })
   assert.deepEqual(steerWindow.units.map((u) => [u.role, u.turn]), [['user', 2]], 'only the latest user turn is in the window')
   const steerResolved = selectConversationEvidence({
-    entries: [...steer, { id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'a', toolName: 'ask_user', isError: false, content: 'A' }] }], redact: (t) => t, includeToolEvidence: true,
+    entries: [...steer, { id: 5, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'a', toolName: 'ask_user', isError: false, content: 'A' }] }], redact: (t) => t, includeToolEvidence: true,
   })
   assert.deepEqual(steerResolved.pending, { kind: 'unanswered_input' }, 'every call returned but the latest input has no final reply')
   const abandoned = selectConversationEvidence({
     entries: [
-      { id: '1', kind: 'helmx.input', data: { text: 'go' } },
-      { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'x', name: 'bash', arguments: {} }, { type: 'toolCall', id: 'y', name: 'bash', arguments: {} }] }] },
-      { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'y', toolName: 'bash', isError: false, content: 'ok' }] },
-      { id: '4', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done with what I have.' }] }] },
+      { id: 1, kind: 'helmx.input', data: { text: 'go' } },
+      { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'x', name: 'bash', arguments: {} }, { type: 'toolCall', id: 'y', name: 'bash', arguments: {} }] }] },
+      { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'y', toolName: 'bash', isError: false, content: 'ok' }] },
+      { id: 4, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done with what I have.' }] }] },
     ],
     redact: (t) => t, includeToolEvidence: true,
   })
@@ -259,13 +259,13 @@ test('latest user constraint wins over tool floods; tiny budgets keep the latest
   const flood: ConversationEntry[] = []
   let id = 1
   for (let i = 1; i <= 100; i += 1) {
-    flood.push({ id: String(id++), kind: 'helmx.input', data: { text: `context question ${i} ${'q'.repeat(230)}` } })
-    flood.push({ id: String(id++), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `context answer ${i} ${'a'.repeat(230)}` }] }] })
+    flood.push({ id: id++, kind: 'helmx.input', data: { text: `context question ${i} ${'q'.repeat(230)}` } })
+    flood.push({ id: id++, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `context answer ${i} ${'a'.repeat(230)}` }] }] })
   }
-  flood.push({ id: String(id++), kind: 'helmx.input', data: { text: `LATEST_CORRECTION: withdraw the earlier migration. Keep the original database. ${'constraint '.repeat(28)}` } })
+  flood.push({ id: id++, kind: 'helmx.input', data: { text: `LATEST_CORRECTION: withdraw the earlier migration. Keep the original database. ${'constraint '.repeat(28)}` } })
   for (let i = 1; i <= 80; i += 1) {
-    flood.push({ id: String(id++), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `f${i}`, name: 'bash', arguments: { command: `diag ${i}` } }] }] })
-    flood.push({ id: String(id++), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `f${i}`, toolName: 'bash', isError: false, content: `diagnostic output ${i} ${'d'.repeat(580)}` }] })
+    flood.push({ id: id++, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: `f${i}`, name: 'bash', arguments: { command: `diag ${i}` } }] }] })
+    flood.push({ id: id++, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `f${i}`, toolName: 'bash', isError: false, content: `diagnostic output ${i} ${'d'.repeat(580)}` }] })
   }
   const flooded = prepareConversationTranscriptForCapture(flood)
   assert.ok(flooded.transcript.length <= 48_000 && flooded.transcript.includes('LATEST_CORRECTION: withdraw the earlier migration'), 'the latest user constraint survives a tool flood')
@@ -279,20 +279,20 @@ test('latest user constraint wins over tool floods; tiny budgets keep the latest
   // Tiny budgets: the fallback keeps the latest input (clipped, flagged), counts the leading omission marker, and
   // never prefers a short old input over the long latest one.
   const twoLong: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: `OLD_INPUT_HEAD ${'o'.repeat(1_000)}` } },
-    { id: '2', kind: 'helmx.input', data: { text: `NEW_INPUT_HEAD ${'n'.repeat(1_000)}` } },
+    { id: 1, kind: 'helmx.input', data: { text: `OLD_INPUT_HEAD ${'o'.repeat(1_000)}` } },
+    { id: 2, kind: 'helmx.input', data: { text: `NEW_INPUT_HEAD ${'n'.repeat(1_000)}` } },
   ]
   const tiny = prepareConversationTranscriptForCapture(twoLong, { maxChars: 200 })
   assert.ok(tiny.transcript.length <= 200 && tiny.transcript.includes('NEW_INPUT_HEAD') && !tiny.transcript.includes('OLD_INPUT_HEAD'), `rendered ${tiny.transcript.length}: the latest long input wins over the old one`)
   const tinySel = selectConversationEvidence({ entries: twoLong, redact: (t) => t, maxChars: 200 })
   assert.ok(tinySel.units.length === 1 && tinySel.units[0]!.truncated === true && tinySel.chars <= 200)
-  const mixed = prepareConversationTranscriptForCapture([twoLong[0]!, { id: '2', kind: 'helmx.input', data: { text: 'short old' } }, twoLong[1]!], { maxChars: 200 })
+  const mixed = prepareConversationTranscriptForCapture([twoLong[0]!, { id: 2, kind: 'helmx.input', data: { text: 'short old' } }, twoLong[1]!], { maxChars: 200 })
   assert.ok(mixed.transcript.length <= 200 && mixed.transcript.includes('NEW_INPUT_HEAD') && !mixed.transcript.includes('OLD_INPUT_HEAD'), 'a short older input may share a tiny budget, the latest input is never dropped')
   // #52: a window holding only a tool result must still produce a usable (clipped) unit instead of an empty selection.
   const toolOnly: ConversationEntry[] = [
-    { id: '5', kind: 'pi.reset' },
-    { id: '6', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 's', name: 'bash', arguments: { command: 'late' } }] }] },
-    { id: '7', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 's', toolName: 'bash', isError: false, content: 'x'.repeat(100) }] },
+    { id: 5, kind: 'pi.reset' },
+    { id: 6, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 's', name: 'bash', arguments: { command: 'late' } }] }] },
+    { id: 7, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 's', toolName: 'bash', isError: false, content: 'x'.repeat(100) }] },
   ]
   const toolOnlySel = selectConversationEvidence({ entries: toolOnly, redact: (t) => t, includeToolEvidence: true, maxChars: 200 })
   assert.ok(toolOnlySel.totalUnits === 1 && toolOnlySel.units.length === 1 && toolOnlySel.chars <= 200 && toolOnlySel.units[0]!.truncated === true)
@@ -303,8 +303,8 @@ test('latest user constraint wins over tool floods; tiny budgets keep the latest
   // #52: the latest block's dialogue is not pinned — 15 final replies of 4,310 chars after one input (as `continue`
   // without new input produces) must fit the budget by keeping the end of the block, and a short turn with interim
   // announcements at 200 must fit too.
-  const continued: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'continue please' } }]
-  for (let i = 1; i <= 15; i += 1) continued.push({ id: String(i + 1), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `final reply ${i} ${'r'.repeat(4_290)}` }] }] })
+  const continued: ConversationEntry[] = [{ id: 1, kind: 'helmx.input', data: { text: 'continue please' } }]
+  for (let i = 1; i <= 15; i += 1) continued.push({ id: i + 1, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `final reply ${i} ${'r'.repeat(4_290)}` }] }] })
   for (const budget of [48_000, 6_000]) {
     const continuedRendered = prepareConversationTranscriptForCapture(continued, { maxChars: budget }).transcript
     assert.ok(continuedRendered.length <= budget, `${continuedRendered.length} > ${budget}`)
@@ -312,11 +312,11 @@ test('latest user constraint wins over tool floods; tiny budgets keep the latest
     assert.equal(continuedRendered.includes('final reply 1 '), false, 'the over-budget head of the latest block is dropped')
   }
 
-  const shortTurn: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'do it' } }]
+  const shortTurn: ConversationEntry[] = [{ id: 1, kind: 'helmx.input', data: { text: 'do it' } }]
   let sid = 2
   for (let i = 1; i <= 3; i += 1) {
-    shortTurn.push({ id: String(sid++), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: `announcement ${i} ${'a'.repeat(180)}` }, { type: 'toolCall', id: `st${i}`, name: 'bash', arguments: { command: `c${i}` } }] }] })
-    shortTurn.push({ id: String(sid++), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `st${i}`, toolName: 'bash', isError: false, content: 'ok' }] })
+    shortTurn.push({ id: sid++, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: `announcement ${i} ${'a'.repeat(180)}` }, { type: 'toolCall', id: `st${i}`, name: 'bash', arguments: { command: `c${i}` } }] }] })
+    shortTurn.push({ id: sid++, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `st${i}`, toolName: 'bash', isError: false, content: 'ok' }] })
   }
   const shortRendered = prepareConversationTranscriptForCapture(shortTurn, { maxChars: 200 }).transcript
   assert.ok(shortRendered.length <= 200 && shortRendered.includes('do it'), `short interim turn rendered ${shortRendered.length}`)
@@ -324,16 +324,16 @@ test('latest user constraint wins over tool floods; tiny budgets keep the latest
   // Abandoned calls: the run closed with a final reply, so the open call is neither pending nor citable; a late
   // result renders as its own unit instead of merging into the abandoned call.
   const abandoned: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'go' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'k', name: 'bash', arguments: { command: 'never-returns' } }] }] },
-    { id: '3', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done without it.' }] }] },
+    { id: 1, kind: 'helmx.input', data: { text: 'go' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'k', name: 'bash', arguments: { command: 'never-returns' } }] }] },
+    { id: 3, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'done without it.' }] }] },
   ]
   const ab = selectConversationEvidence({ entries: abandoned, redact: (t) => t, includeToolEvidence: true })
   assert.equal(ab.pending, undefined)
   assert.deepEqual(ab.units.map((u) => [u.role, u.pending === true, u.abandoned === true]), [['user', false, false], ['tool', false, true], ['assistant', false, false]])
   const abRendered = prepareConversationTranscriptForCapture(abandoned)
   assert.ok(abRendered.transcript.includes('[Turn 1 - Tool bash (abandoned) | entry 2]') && !abRendered.transcript.includes('no result yet') && abRendered.evidenceEntryIds.length === 0)
-  const late = selectConversationEvidence({ entries: [...abandoned, { id: '4', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'k', toolName: 'bash', isError: false, content: 'late' }] }], redact: (t) => t, includeToolEvidence: true })
+  const late = selectConversationEvidence({ entries: [...abandoned, { id: 4, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'k', toolName: 'bash', isError: false, content: 'late' }] }], redact: (t) => t, includeToolEvidence: true })
   assert.deepEqual(late.units.filter((u) => u.role === 'tool').map((u) => [u.abandoned === true, u.text]), [[true, 'bash {"command":"never-returns"}'], [false, 'bash → late']])
 })
 
@@ -344,14 +344,14 @@ test('trim never drops the latest user constraint when it forms an isolated inne
     const out: ConversationEntry[] = []
     let id = 1
     for (const t of ts) {
-      out.push({ id: String(id++), kind: 'helmx.input', data: { text: `user feedback ${t} ${'字'.repeat((613 + 138 * t) % 1_500)}` } })
+      out.push({ id: id++, kind: 'helmx.input', data: { text: `user feedback ${t} ${'字'.repeat((613 + 138 * t) % 1_500)}` } })
       const j0 = t === 13 ? 0 : 2
       const j1 = t === 0 ? 0 : t === 13 ? 5 : 10
       for (let j = j0; j <= j1; j += 1) {
-        out.push({ id: String(id++), kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: `preliminary progress ${j} ${'字'.repeat((613 + t * j) % 1_500)}` }, { type: 'toolCall', id: `t${t}j${j}`, name: 'bash', arguments: { command: 'test' } }] }] })
-        out.push({ id: String(id++), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `t${t}j${j}`, toolName: 'bash', isError: false, content: `output ${j} ${'字'.repeat((613 + 105 * j) % 1_500)}` }] })
+        out.push({ id: id++, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: `preliminary progress ${j} ${'字'.repeat((613 + t * j) % 1_500)}` }, { type: 'toolCall', id: `t${t}j${j}`, name: 'bash', arguments: { command: 'test' } }] }] })
+        out.push({ id: id++, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `t${t}j${j}`, toolName: 'bash', isError: false, content: `output ${j} ${'字'.repeat((613 + 105 * j) % 1_500)}` }] })
       }
-      out.push({ id: String(id++), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `final ${t} ${'字'.repeat((613 + 272 * (t + 1)) % 1_500)}` }] }] })
+      out.push({ id: id++, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: `final ${t} ${'字'.repeat((613 + 272 * (t + 1)) % 1_500)}` }] }] })
     }
     return out
   }
@@ -380,7 +380,7 @@ test('maxTurns window, byte budgets and empty input', () => {
 
   const empty = selectConversationEvidence({ entries: [], redact })
   assert.deepEqual({ units: empty.units.length, total: empty.totalUnits, gaps: empty.gaps.length, pending: empty.pending }, { units: 0, total: 0, gaps: 0, pending: undefined })
-  const resetOnly = selectConversationEvidence({ entries: [{ id: '1', kind: 'helmx.input', data: { text: 'x' } }, { id: '2', kind: 'pi.reset' }], redact })
+  const resetOnly = selectConversationEvidence({ entries: [{ id: 1, kind: 'helmx.input', data: { text: 'x' } }, { id: 2, kind: 'pi.reset' }], redact })
   assert.equal(resetOnly.totalUnits, 0)
-  assert.equal(selectConversationEvidence({ entries: [{ id: '1', kind: 'helmx.input', data: { text: 'y'.repeat(5_000) } }], redact, maxChars: 300 }).units[0]!.text.length <= 300, true)
+  assert.equal(selectConversationEvidence({ entries: [{ id: 1, kind: 'helmx.input', data: { text: 'y'.repeat(5_000) } }], redact, maxChars: 300 }).units[0]!.text.length <= 300, true)
 })

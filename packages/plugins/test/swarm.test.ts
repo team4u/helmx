@@ -430,11 +430,11 @@ test('swarm-unit8: recovery metadata validation, authoritative classifyInflightI
     [[inp('10', 'swarm-wakeup:grp_test_1:author:1-2'), stop('11', 'forgot post')], { status: 'idle', completionSeq: 1 }, { kind: 'completed' }],
     [[inp('10', 'swarm-wakeup:grp_test_1:author:1-2:r1'), stop('11', 'retry reply')], { status: 'idle', completionSeq: 1 }, { kind: 'completed' }],
     [[inp('12', 'swarm-nudge:grp_test_1:author:2:r1'), stop('13', 'nudge retry reply')], { status: 'idle', completionSeq: 1 }, { kind: 'completed' }],
-    [[inp('10', 'swarm-wakeup:grp_test_1:author:1-2'), { id: '11', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [] }] }], { status: 'idle', completionSeq: 2 }, { kind: 'aborted' }],
+    [[inp('10', 'swarm-wakeup:grp_test_1:author:1-2'), { id: 11, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [] }] }], { status: 'idle', completionSeq: 2 }, { kind: 'aborted' }],
     [[
       inp('10', 'swarm-wakeup:grp_test_1:author:1-2'),
-      { id: '11', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'tc_1', name: 'bash', arguments: {} }] }] },
-      { id: '12', kind: 'pi.toolResult', model: [{ role: 'toolResult', toolCallId: 'tc_1', isError: true, content: [{ type: 'text', text: 'aborted' }] }] },
+      { id: 11, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'tc_1', name: 'bash', arguments: {} }] }] },
+      { id: 12, kind: 'pi.toolResult', model: [{ role: 'toolResult', toolCallId: 'tc_1', isError: true, content: [{ type: 'text', text: 'aborted' }] }] },
     ], { status: 'idle', completionSeq: 2 }, { kind: 'aborted' }],
     [[inp('8', 'swarm-wakeup:grp_test_1:author:1-1'), stop('9', 'old')], { status: 'idle', completionSeq: 1 }, { kind: 'pending_queue' }],
   ] as const) {
@@ -1059,7 +1059,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
   const submittedWorkers: Array<{ id: number; requestId?: string; text: string }> = []
   const submissions = new Map<string, { id: string; requestId: string; status: 'queued' | 'placed' | 'done' | 'unanswered' }>()
   const existingConvs = new Map<number, { id: number; status: 'idle' | 'working' | 'error'; completionSeq: number }>()
-  const detailEntriesByConv = new Map<number, Array<{ id: string; kind: string; data?: unknown; model?: unknown }>>()
+  const detailEntriesByConv = new Map<number, Array<{ id: number; kind: string; data?: unknown; model?: unknown }>>()
   const subKey = (cid: number, reqId: string) => `${cid}:${reqId}`
 
   const makeHarness = () =>
@@ -1141,8 +1141,8 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
     [33, 'swarm-nudge:grp_wk:w3:3'], [34, 'swarm-nudge:grp_wk:w4:4:r1'],
   ] as const) submissions.set(subKey(cid, reqId), { id: reqId, requestId: reqId, status: 'unanswered' })
   detailEntriesByConv.set(33, [
-    { id: '1', kind: 'helmx.input', data: { id: 'swarm-nudge:grp_wk:w3:3' } },
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [] }] },
+    { id: 1, kind: 'helmx.input', data: { id: 'swarm-nudge:grp_wk:w3:3' } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [] }] },
   ])
   writeGroupFixture(dataDir, makeGroup({
     id: 'grp_wk', coordinatorConversationId: 30, headSeq: 4, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0,
@@ -1346,14 +1346,14 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, resolveNon
   const parsedReport = parseBoardReportMeta({
     conversationId: 1,
     entry: {
-      id: 'e-1', kind: 'helmx.input',
+      id: 1, kind: 'helmx.input',
       data: { meta: { renderer: 'swarm:board-report', groupId: 'grp_1', fromSeq: 2, toSeq: 3, postCount: 2, truncatedPostsCount: 1, activeWorkingMembers: ['slow', '', 42], idleCatchup: true, posts: [rp(2, { bodyTruncated: true }), { seq: 0, bad: true }] } },
     },
   })
   assert.deepEqual([parsedReport.activeWorkingMembers, parsedReport.idleCatchup, parsedReport.posts.length, parsedReport.posts[0]!.bodyTruncated], [['slow'], true, 1, true])
   const parsedWakeup = parseBoardWakeupMeta({
     conversationId: 2,
-    entry: { id: 'e-2', kind: 'helmx.input', data: { meta: { renderer: 'swarm:board-wakeup', workerName: 'verifier', fromSeq: 4, toSeq: 4, postCount: 1, posts: [rp(4, { kind: 'handoff', wake: true, to: ['verifier'] })] } } },
+    entry: { id: 2, kind: 'helmx.input', data: { meta: { renderer: 'swarm:board-wakeup', workerName: 'verifier', fromSeq: 4, toSeq: 4, postCount: 1, posts: [rp(4, { kind: 'handoff', wake: true, to: ['verifier'] })] } } },
   })
   assert.deepEqual([parsedWakeup.workerName, parsedWakeup.posts.length], ['verifier', 1])
 })

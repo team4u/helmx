@@ -4,6 +4,7 @@ import { type TSchema } from 'typebox'
 import {
   COMPOSER_COMPLETION_ITEM_SCHEMA,
   CONVERSATION_DTO_SCHEMAS,
+  CONVERSATION_READ_OUTPUT_SCHEMAS,
   CONVERSATION_STATUSES,
   CORE_WORKSPACE_REF_PROVIDER,
   MAX_CONTEXT_REFERENCES_PER_INPUT,
@@ -50,12 +51,12 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     assert.deepEqual(CONVERSATION_DTO_SCHEMAS.summary.properties.status.enum, [...CANONICAL_STATUSES])
     assert.equal('not' in querySchema, false)
     assert.equal('allOf' in querySchema, false)
-    const props = querySchema.properties as Record<string, { description?: string }>
-    assert.match(props.parentConversationId?.description ?? '', /mutually exclusive.*topLevelOnly.*all/i)
-    assert.match(props.topLevelOnly?.description ?? '', /mutually exclusive.*parentConversationId.*all/i)
-    assert.match(props.all?.description ?? '', /mutually exclusive.*parentConversationId.*topLevelOnly/i)
-
     const queryCheck = checker(querySchema)
+    accepts(queryCheck, { level: 'all', ownedBy: 'all', parentConversationId: 1 }, 'independent filters')
+    accepts(queryCheck, { level: 'top', ownedBy: 'helmx', parentConversationId: 1 }, 'filter intersection')
+    for (const value of [{ all: true }, { topLevelOnly: true }, { ownedBy: 'bot' }, { parentConversationId: 0 }]) {
+      rejects(queryCheck, value, 'invalid list filter')
+    }
     const summaryCheck = checker(CONVERSATION_DTO_SCHEMAS.summary)
     for (const status of CANONICAL_STATUSES) {
       accepts(queryCheck, { status }, `query status=${status}`)
@@ -66,6 +67,20 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
 
     accepts(summaryCheck, makeSummary({ extraInProcessField: { ok: true } } as never), 'extra summary fields')
     rejects(summaryCheck, makeSummary({ contextUsage: { tokens: 10, compacting: true, stray: 1 } as never }), 'extra contextUsage keys')
+  })
+
+  it('validates list, detail and single-entry outputs', () => {
+    const { list, get, entry } = CONVERSATION_READ_OUTPUT_SCHEMAS
+    const summary = makeSummary()
+    const fullEntry = { id: 1, kind: 'pi.assistant', model: [{ arbitrary: true }] }
+    accepts(checker(list), { conversations: [summary], nextCursor: 'next' }, 'list page')
+    accepts(checker(get), summary, 'summary view')
+    accepts(checker(get), { ...summary, entries: [fullEntry], nextCursor: 'next' }, 'timeline view')
+    accepts(checker(entry), fullEntry, 'complete entry')
+    for (const id of ['1', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      rejects(checker(entry), { ...fullEntry, id }, 'invalid entry ID')
+      rejects(checker(get), { ...summary, entries: [{ ...fullEntry, id }] }, 'invalid timeline entry ID')
+    }
   })
 
   it('summary: accepts full/minimal DTO and rejects historical drift matrix', () => {
@@ -172,18 +187,10 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
 })
 
 describe('shared core-input-rules (@helmx/protocol/browser)', () => {
-  const { isValidForwardId, validateConversationListFilterInput, validateConversationPaginationInput, validateConversationRuntimeModelInput } = browserExports
+  const { isValidForwardId, validateConversationPaginationInput, validateConversationRuntimeModelInput } = browserExports
   const fail = (message: string, code: string): never => { throw Object.assign(new Error(message), { code }) }
 
-  it('validates list filters, pagination, runtime model overrides, and forward IDs', () => {
-    assert.deepEqual(validateConversationListFilterInput({ all: false, ownedBy: 'helmx' }, fail), { ownedBy: 'helmx' })
-    for (const [bad, re] of [
-      [{ all: true, parentConversationId: 1 }, /mutually exclusive/],
-      [{ topLevelOnly: true, parentConversationId: 1 }, /mutually exclusive/],
-      [{ topLevelOnly: true, all: true }, /mutually exclusive/],
-      [{ parentConversationId: 0 }, /positive integer/],
-    ] as const) assert.throws(() => validateConversationListFilterInput(bad, fail), re)
-
+  it('validates pagination, runtime model overrides, and forward IDs', () => {
     assert.deepEqual(validateConversationPaginationInput({ limit: 50, view: 'compact' }, fail), { limit: 50, view: 'compact' })
     for (const [bad, re] of [[{ limit: 10, turns: 5 }, /mutually exclusive/], [{ limit: 501 }, /1 and 500/], [{ turns: 51 }, /1 and 50/]] as const) {
       assert.throws(() => validateConversationPaginationInput(bad, fail), re)

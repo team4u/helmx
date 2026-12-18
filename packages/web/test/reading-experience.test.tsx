@@ -43,9 +43,9 @@ const e = React.createElement
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: '长文本阅读测试', cwd: '/workspace/demo', model: 'faux/model', completionSeq: 2, ...overrides })
-const humanEntry = (id: string, text: string, extra: Record<string, unknown> = {}): ConversationEntry =>
+const humanEntry = (id: number, text: string, extra: Record<string, unknown> = {}): ConversationEntry =>
   ({ id, kind: 'helmx.input', data: { id: `in-${id}`, text, origin: 'human', ...extra }, createdAt: 1000 })
-const assistantEntry = (id: string, text: string): ConversationEntry =>
+const assistantEntry = (id: number, text: string): ConversationEntry =>
   ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text }] }] })
 
 class FakeIO {
@@ -81,10 +81,10 @@ describe('reading-experience', () => {
 
   test('pure models: unread tail counting, code-block-model, table-export, and changes capability guard', () => {
     const items = buildTimelineItems([
-      humanEntry('1', '请先解释微内核与插件边界，再给出迁移方案。'),
-      assistantEntry('2', '# 架构概览\n\n第一段\n\n## 扩展机制\n\n第二段'),
+      humanEntry(1, '请先解释微内核与插件边界，再给出迁移方案。'),
+      assistantEntry(2, '# 架构概览\n\n第一段\n\n## 扩展机制\n\n第二段'),
     ])
-    const nextItems = buildTimelineItems([humanEntry('1', '请先解释微内核与插件边界，再给出迁移方案。'), assistantEntry('2', '# 架构概览\n\n第一段\n\n## 扩展机制\n\n第二段'), humanEntry('3', '追问细节'), assistantEntry('4', '补充说明')])
+    const nextItems = buildTimelineItems([humanEntry(1, '请先解释微内核与插件边界，再给出迁移方案。'), assistantEntry(2, '# 架构概览\n\n第一段\n\n## 扩展机制\n\n第二段'), humanEntry(3, '追问细节'), assistantEntry(4, '补充说明')])
     assert.equal(countNewTimelineMessages(items, nextItems), 2)
 
     const mkLines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
@@ -124,9 +124,9 @@ describe('reading-experience', () => {
     assert.equal(extractTableMetrics(table).csv, 'Col A,"""Quoted"", B"\nbefore after next last,"a, b"')
 
     // Tail counting with prepend/compaction/steer rekey
-    const prevEntries = [humanEntry('ask', 'Current question'), assistantEntry('reply', 'Answer')]
-    const older = [humanEntry('earlier', 'Earlier question'), assistantEntry('earlier-reply', 'Earlier answer')]
-    const newInput = humanEntry('steer', 'New context', { origin: 'agent' })
+    const prevEntries = [humanEntry(3, 'Current question'), assistantEntry(4, 'Answer')]
+    const older = [humanEntry(1, 'Earlier question'), assistantEntry(2, 'Earlier answer')]
+    const newInput = humanEntry(5, 'New context', { origin: 'agent' })
     const prevItems = buildTimelineItems(prevEntries, { compacting: true })
     const settled = prevItems.find((i) => i.kind === 'assistant')!
     const [question] = prevItems
@@ -149,7 +149,7 @@ describe('reading-experience', () => {
     try {
       // Unread pill ignores loadEarlier prepend, counts real appends in 33..240px zone, error notice fallback & card reveal
       const conv2 = makeConv(202, { status: 'error' })
-      const [e1, e2, e3, e4] = [humanEntry('10', '最早一问'), assistantEntry('11', '较早回答'), humanEntry('12', '当前提问'), assistantEntry('13', '当前回答')]
+      const [e1, e2, e3, e4] = [humanEntry(10, '最早一问'), assistantEntry(11, '较早回答'), humanEntry(12, '当前提问'), assistantEntry(13, '当前回答')]
       const store2 = makeTestStore({ conversations: [conv2], conversationDetails: { [conv2.id]: { ...conv2, entries: [e3, e4] } } })
       const renderTl = (detailEntries: ConversationEntry[], outlineScrollRequest?: OutlineScrollRequest) =>
         e(HostStoreProviders, { value: store2 }, e(ConversationTimeline, { conversation: conv2, detailEntries, outlineScrollRequest, onRequestEdit: () => {} }))
@@ -172,14 +172,14 @@ describe('reading-experience', () => {
         await m2.rerender(renderTl(prepended))
         assert.ok(m2.host.querySelector('.timeline-scroll-bottom-btn') === null)
 
-        const appended = [...prepended, { id: '14', kind: 'helmx.input' as const, data: { id: 'in-14', text: '定时触发更新', origin: 'trigger' as const }, createdAt: 1000 }, assistantEntry('15', '新回复')]
+        const appended = [...prepended, { id: 14, kind: 'helmx.input' as const, data: { id: 'in-14', text: '定时触发更新', origin: 'trigger' as const }, createdAt: 1000 }, assistantEntry(15, '新回复')]
         await m2.rerender(renderTl(appended))
         const pill = m2.host.querySelector<HTMLButtonElement>('.timeline-scroll-bottom-btn--pill')!
         assert.match(pill.textContent ?? '', /2/)
         await actClick(pill)
         assert.ok(m2.host.querySelector('.timeline-scroll-bottom-btn') === null)
 
-        await act(async () => { store2.actions.openTarget({ kind: 'conversation', conversationId: conv2.id }, { highlightEntryId: 'missing-error-entry' }) })
+        await act(async () => { store2.actions.openTarget({ kind: 'conversation', conversationId: conv2.id }, { highlightEntryId: 99999 }) })
         await flushMacrotask(10)
         assert.ok(scrolledEls.includes(m2.host.querySelector<HTMLElement>('.timeline-error-notice-wrap')!))
 
@@ -330,7 +330,7 @@ describe('reading-experience', () => {
       uiContributions: [{ pluginId: 'builtin:mentions', surface: 'screen', spec: { id: 'ok-screen', label: 'OK', client: { module: 's.tsx', export: 'S' } } }],
     })
     assert.deepEqual(resolveContextReferenceAction(refs[1]!, refStore.getSnapshot().plugins, refStore.getSnapshot().groupedUi), { kind: 'artifact', artifactId: 'art-42' })
-    const item = buildTimelineItems([humanEntry('901', '请参考上下文', { references: refs })])[0]!
+    const item = buildTimelineItems([humanEntry(901, '请参考上下文', { references: refs })])[0]!
     assert.equal(item.kind, 'human')
     const mm = mockMatchMedia((q) => q.includes('min-width'))
     const mRef = await mountDomRoot(e(HostStoreProviders, { value: refStore }, e('div', { 'data-helmx-panel': 'split' }, e(TimelineHumanMessage, { conversation: conv, item, onRequestEdit: () => {}, onForkFromHere: async () => {}, onWithdrawQueuedEdit: async () => {} }))))

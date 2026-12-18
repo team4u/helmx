@@ -2,7 +2,7 @@
  * Async asset, plugin-sync, conversation detail/artifact, and plugin-doc
  * request actions for HelmxExternalStore.
  */
-import type { ArtifactMetadata, ConversationDetail, ConversationEntry, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
+import type { PublicArtifactMetadata, ConversationDetail, ConversationEntry, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../../i18n/catalog.js'
 import { assetsApi, conversationsApi, coreRpc, pluginsApi } from '../api.js'
 import { errorText } from '../error-text.js'
@@ -219,7 +219,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     })
   }
 
-  const loadConversationArtifacts = async (id: number, opts?: { silent?: boolean }): Promise<ArtifactMetadata[] | undefined> => {
+  const loadConversationArtifacts = async (id: number, opts?: { silent?: boolean }): Promise<PublicArtifactMetadata[] | undefined> => {
     const key = `artifacts:${id}`
     const existing = requests.inFlight.get(key)
     if (existing) {
@@ -228,7 +228,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
       if (latest && !isConversationStatusActive(latest.status) && (!inFlight || inFlight.active || !inFlight.watermark || inFlight.watermark.stateChangeSeq !== latest.stateChangeSeq || inFlight.watermark.lastEntryId !== latest.lastEntryId)) {
         requests.dirtyArtifacts.add(id)
       }
-      return existing as Promise<ArtifactMetadata[] | undefined>
+      return existing as Promise<PublicArtifactMetadata[] | undefined>
     }
     const silent = opts?.silent === true
     const hasCached = store.getConversationArtifactsMap()[id] !== undefined

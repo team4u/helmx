@@ -557,7 +557,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     if (!ports.isMemoryEnabled(profileId)) return finish('memory_disabled', baseOpts)
 
     const modelConv = ports
-      .listConversations({ profileId, topLevelOnly: true })
+      .listConversations({ profileId, level: 'top' })
       .filter((c) => isTopLevelHumanConversation(c))
       .reduce<ConversationSummary | undefined>((best, c) => (!best || c.updatedAt > best.updatedAt || (c.updatedAt === best.updatedAt && c.id > best.id) ? c : best), undefined)
     if (!modelConv) return finish('no_conversation_for_model', baseOpts)

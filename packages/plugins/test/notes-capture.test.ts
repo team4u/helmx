@@ -38,13 +38,13 @@ test('capture: parseCaptureArgs, pure Markdown builder with validated evidence, 
   })
   assert.ok(withEvidence.endsWith('> 来源：[对话 #88](conversation:88) · 验证证据：entry 120（pnpm test 12 passed）、entry 145（lint 失败 后修复）\n'))
 
-  const entries: ConversationEntry[] = [{ id: '1', kind: 'helmx.input', data: { text: 'pre-reset', origin: 'human' } }, { id: '2', kind: 'pi.reset' }]
+  const entries: ConversationEntry[] = [{ id: 1, kind: 'helmx.input', data: { text: 'pre-reset', origin: 'human' } }, { id: 2, kind: 'pi.reset' }]
   for (let i = 1; i <= 24; i += 1) {
     const m = i === 12 ? 'MIDDLE_KEY_DECISION_QUORUM_3' : `turn-${i}`
-    entries.push({ id: String(i * 2 + 1), kind: 'helmx.input', data: { text: `Question ${i}: ${m} token=TOP_SECRET ${'x'.repeat(80)}`, origin: 'human' } })
-    entries.push({ id: String(i * 2 + 2), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'SECRET_THINKING_MUST_NOT_LEAK' }, { type: 'text', text: `Answer ${i}: confirmed ${m}` }] }] })
+    entries.push({ id: i * 2 + 1, kind: 'helmx.input', data: { text: `Question ${i}: ${m} token=TOP_SECRET ${'x'.repeat(80)}`, origin: 'human' } })
+    entries.push({ id: i * 2 + 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'SECRET_THINKING_MUST_NOT_LEAK' }, { type: 'text', text: `Answer ${i}: confirmed ${m}` }] }] })
   }
-  entries.push({ id: '100', kind: 'helmx.input', data: { text: '/capture focus', origin: 'human' } })
+  entries.push({ id: 100, kind: 'helmx.input', data: { text: '/capture focus', origin: 'human' } })
 
   const full = prepareConversationTranscriptForCapture(entries, { redact })
   assert.ok(full.turnCount === 24 && full.lastEntryId === 50 && !full.transcript.includes('pre-reset') && !full.transcript.includes('/capture') && !full.transcript.includes('TOP_SECRET') && !full.transcript.includes('SECRET_THINKING') && full.transcript.includes('[REDACTED]') && full.transcript.includes('MIDDLE_KEY_DECISION_QUORUM_3'))
@@ -114,7 +114,7 @@ test('capture transcript over evaluation samples: reversals keep final state, ro
   const long = prepareConversationTranscriptForCapture(longTrimSample().entries, { redact, maxChars: 6_000, olderEntriesNotLoaded: true })
   assert.ok(long.transcript.includes('[truncated]') && long.evidenceEntryIds.length > 0 && long.materialNotes.some((n) => n.startsWith('Older history before the loaded window was not loaded')))
 
-  const empty = prepareConversationTranscriptForCapture([{ id: '1', kind: 'helmx.input', data: { text: '/capture' } }, { id: '2', kind: 'pi.reset' }], { redact })
+  const empty = prepareConversationTranscriptForCapture([{ id: 1, kind: 'helmx.input', data: { text: '/capture' } }, { id: 2, kind: 'pi.reset' }], { redact })
   assert.deepEqual(empty, { transcript: '', turnCount: 0, evidenceEntryIds: [], materialNotes: [] })
   const selection = selectConversationEvidence({ entries: multiReversalSample().entries, redact, includeToolEvidence: true })
   assert.equal(renderEvidenceTranscript(selection), prepareConversationTranscriptForCapture(multiReversalSample().entries, { redact }).transcript)

@@ -20,7 +20,7 @@ import {
 import { pageVisibleEntries } from '../src/runtime/conversation-pagination.js'
 
 const toolEntry = (content: unknown, extra: Record<string, unknown> = {}): ConversationEntry => ({
-  id: '5',
+  id: 5,
   kind: 'pi.tool-result',
   model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, ...extra }],
 })
@@ -28,15 +28,15 @@ const msgOf = (entry: ConversationEntry | undefined) => entry!.model![0] as Reco
 const textOf = (msg: Record<string, unknown>) => (msg['content'] as Array<{ text: string }>)[0]!.text
 
 test('filters pi.system, preserves other kinds, and strips model signatures without mutating input', () => {
-  assert.equal(projectDetailEntry({ id: '1', kind: 'pi.system', data: { pos: 1 } }), undefined)
-  const input: ConversationEntry = { id: '2', kind: 'helmx.input', data: { id: 'i', text: 'hi' } }
+  assert.equal(projectDetailEntry({ id: 1, kind: 'pi.system', data: { pos: 1 } }), undefined)
+  const input: ConversationEntry = { id: 2, kind: 'helmx.input', data: { id: 'i', text: 'hi' } }
   assert.deepEqual(projectDetailEntry(input), input)
 
-  const noSig: ConversationEntry = { id: '1', kind: 'pi.assistant', model: [{ role: 'assistant' }] }
+  const noSig: ConversationEntry = { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant' }] }
   assert.equal(stripEntrySignatures(noSig), noSig)
 
   const entry: ConversationEntry = {
-    id: '3',
+    id: 3,
     kind: 'pi.assistant',
     model: [{
       role: 'assistant',
@@ -97,7 +97,7 @@ test('truncates oversized plaintext (keeping head/tail/markers/details) and hand
   }
 
   // Raw string content truncates; binary image block replaced without mutating input.
-  const strMsg = msgOf(projectDetailEntry({ id: '6', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', toolName: 'bash', content: 'z'.repeat(4000) }] }))
+  const strMsg = msgOf(projectDetailEntry({ id: 6, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c', toolName: 'bash', content: 'z'.repeat(4000) }] }))
   assert.ok(strMsg['truncated'] === true && typeof strMsg['content'] === 'string' && strMsg['content'].length < 4000)
 
   const binary = toolEntry([{ type: 'image', data: 'a'.repeat(4000), mimeType: 'image/png' }], { toolName: 'read' })
@@ -109,16 +109,17 @@ test('truncates oversized plaintext (keeping head/tail/markers/details) and hand
 })
 
 test('projectCompactDetailEntry strips thinking/details/long bodies while keeping timing/usage/tool names/[Artifact]', () => {
-  assert.equal(projectCompactDetailEntry({ id: '1', kind: 'pi.system', data: {} }), undefined)
+  assert.equal(projectCompactDetailEntry({ id: 1, kind: 'pi.system', data: {} }), undefined)
 
-  const longIn: ConversationEntry = { id: '2', kind: 'helmx.input', data: { id: 'in-1', text: 'U'.repeat(900), origin: 'human' } }
+  const longIn: ConversationEntry = { id: 2, kind: 'helmx.input', data: { id: 'in-1', text: 'U'.repeat(900), origin: 'human' }, model: [{ role: 'user', content: 'U'.repeat(900) }] }
   const inSnap = structuredClone(longIn)
   const inData = projectCompactDetailEntry(longIn)!.data as Record<string, unknown>
   assert.deepEqual(longIn, inSnap)
+  assert.equal(projectCompactDetailEntry(longIn)!.model, undefined)
   assert.ok(inData['truncated'] === true && inData['totalChars'] === 900 && (inData['text'] as string).length < 420)
 
   const assistant: ConversationEntry = {
-    id: '3',
+    id: 3,
     kind: 'pi.assistant',
     model: [{
       role: 'assistant', provider: 'anthropic', model: 'claude-sonnet', timestamp: 1700000001000, durationMs: 2450,
@@ -135,6 +136,8 @@ test('projectCompactDetailEntry strips thinking/details/long bodies while keepin
   const aMsg = msgOf(projectCompactDetailEntry(assistant))
   assert.deepEqual(assistant, aSnap)
   assert.ok(aMsg['durationMs'] === 2450 && aMsg['timestamp'] === 1700000001000)
+  assert.equal(aMsg['provider'], undefined)
+  assert.equal(aMsg['model'], undefined)
   assert.deepEqual(aMsg['usage'], { input: 100, output: 50, totalTokens: 150 })
   const blocks = aMsg['content'] as Array<Record<string, unknown>>
   assert.ok(!blocks.some((b) => b['type'] === 'thinking') && blocks[0]!['type'] === 'text' && blocks[0]!['truncated'] === true && blocks[0]!['totalChars'] === 1000)
@@ -155,15 +158,14 @@ test('public input keeps attachment and context references within the timeline b
   const references = [{ provider: 'builtin:mentions', id: 'path:a.ts', target: 'path:a.ts', label: 'a.ts' }]
   const data = { id: 'in-1', text: '', origin: 'human', attachments, references }
   const entry: ConversationEntry = {
-    id: '11', kind: 'helmx.input', data,
+    id: 11, kind: 'helmx.input', data,
     model: [{ role: 'user', content: [{ type: 'text', text: '[Attached Files]' }, { type: 'image', mimeType: 'image/jpeg', data: 'A'.repeat(554_520) }] }],
   }
-  for (const view of ['full', 'compact'] as const) {
-    assert.deepEqual(projectPublicEntry(entry, view), {
-      id: '11', kind: 'helmx.input', data,
-      model: [{ role: 'user', content: [{ type: 'text', text: '[Attached Files]' }] }],
-    })
-  }
+  assert.deepEqual(projectPublicEntry(entry, 'full'), {
+    id: 11, kind: 'helmx.input', data,
+    model: [{ role: 'user', content: [{ type: 'text', text: '[Attached Files]' }] }],
+  })
+  assert.deepEqual(projectPublicEntry(entry, 'compact'), { id: 11, kind: 'helmx.input', data })
   assert.equal((entry.model![0] as { content: Array<{ data: string }> }).content[1]!.data.length, 554_520)
 
   const text = '字'.repeat(MAX_PUBLIC_ENTRY_BYTES)

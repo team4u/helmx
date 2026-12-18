@@ -57,7 +57,7 @@ function formatDiffSelectionPrompt(filePath: string, sel: DiffTextSelection, loc
   return `${intro}\n${fence}diff\n${sel.text}\n${fence}\n`
 }
 
-function ChangesSummaryBadges({ model, onLocateTurn }: { model: ChangesInspectorModel; onLocateTurn?: (turnEntryId: string) => void }): ReactNode {
+function ChangesSummaryBadges({ model, onLocateTurn }: { model: ChangesInspectorModel; onLocateTurn?: (turnEntryId: number) => void }): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const { currentWorktree: wt, currentWorkspace: ws, isTurnScope, selectedTurnGroup } = model
@@ -158,7 +158,7 @@ export function ChangesInspectorStage({
     }
   }
 
-  const handleLocateTurn = (entryId: string): void => {
+  const handleLocateTurn = (entryId: number): void => {
     if (scopedConversationId !== undefined && !dispatchHostEvent(WORKBENCH_LOCATE_ENTRY_EVENT, { conversationId: scopedConversationId, entryId })) {
       ctx.openScreen(`conversation:${scopedConversationId}`)
     }

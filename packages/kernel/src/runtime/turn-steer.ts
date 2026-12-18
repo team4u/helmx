@@ -120,7 +120,7 @@ export async function consumeQueuedTurnSteers(options: ConsumeQueuedTurnSteersOp
       const fallbackContent = cloneSteerContent(contentCopy) ?? ''
       consumed.push(Object.freeze({
         ...(parsed ?? { submissionId: Number(item.id), content: fallbackContent, text: extractSteerText(fallbackContent), origin: 'human' as const, createdAt: ts }),
-        entryId: Number(entry.id), timestamp: ts,
+        entryId: entry.id, timestamp: ts,
       }))
     }
     for (let i = selectedIndexes.length - 1; i >= 0; i -= 1) inbox.items.splice(selectedIndexes[i]!, 1)

@@ -5,11 +5,9 @@
 export {
   assertNotSelfConversationId,
   assertValidConversationOwnership,
-  normalizeConversationListFilter,
   normalizeConversationSearchInput,
   resolveConversationMutationAccess,
   type ConversationGuardDeps,
-  type ConversationListQueryInput,
   type ConversationMutationAccess,
 } from './conversation-guards.js'
 export {

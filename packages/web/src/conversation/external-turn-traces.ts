@@ -19,9 +19,9 @@ const nonNegativeSafeInt = (v: unknown): number | undefined => (typeof v === 'nu
 
 export function parseExternalTurnSteeredInput(raw: unknown): ExternalTurnSteeredInput | null {
   if (!isStringRecord(raw)) return null
-  const entryId = nonEmptyTrimmed(raw['entryId'])
+  const entryId = positiveFinite(raw['entryId'])
   const afterContentIndex = nonNegativeSafeInt(raw['afterContentIndex'])
-  return entryId !== undefined && afterContentIndex !== undefined ? { entryId, afterContentIndex } : null
+  return entryId !== undefined && Number.isSafeInteger(entryId) && afterContentIndex !== undefined ? { entryId, afterContentIndex } : null
 }
 
 export function parseExternalTurnToolStep(raw: unknown): ExternalTurnToolStep | null {

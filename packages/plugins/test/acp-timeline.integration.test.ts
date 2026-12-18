@@ -20,7 +20,7 @@ test('T15 E2E native timeline: interleaved [thinking -> execute -> text -> read 
     assert.deepEqual([asstMsg.content?.[0]?.thinking, asstMsg.content?.[1]?.text, asstMsg.content?.[2]?.text], ['Checking git status...', 'Now reading the modified file.', 'All done.'])
 
     const archived = getTurns(conv.id)!.turns[0]!
-    assert.equal(archived.assistantEntryId, String(assistants[0]!.id))
+    assert.equal(archived.assistantEntryId, assistants[0]!.id)
     assert.deepEqual(
       archived.toolSteps.map((s) => ({ toolName: s.toolName, afterContentIndex: s.afterContentIndex, input: s.input, resultText: s.resultText, meta: s.presentationMeta })),
       [

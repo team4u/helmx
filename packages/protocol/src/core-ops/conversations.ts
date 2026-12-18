@@ -1,10 +1,12 @@
 /** Core Operation specifications for `conversations` (incl. `search` and `artifacts_list`). */
+import { ARTIFACT_KINDS } from '../artifact.js'
+import { CONVERSATION_DETAIL_VIEWS, MAX_CONVERSATION_DETAIL_CURSOR_LENGTH, MAX_CONVERSATION_DETAIL_LIMIT, MAX_CONVERSATION_DETAIL_TURNS } from '../conversation.js'
+import { CONVERSATION_READ_OUTPUT_SCHEMAS } from '../conversation-schemas.js'
 import type { JsonSchema } from '../plugin-contract-types.js'
 import { CONVERSATION_DTO_SCHEMAS } from '../conversation-schemas.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import {
-  CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_CONV_ID_INPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
@@ -47,31 +49,35 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.list', {
     description:
-      'List conversations with optional filters (defaults to top-level human conversations unless all/parentConversationId/tag/ownedBy/topLevelOnly=false is specified; supports optional q, nodeId, cwd, sort, limit, offset)',
+      'List conversation summaries with independent level, ownedBy and direct parent filters. Defaults to all owners and levels, newest updated first, 50 per page. Pass nextCursor as cursor to fetch the next page.',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationListQuery),
-    outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
+    outputSchema: cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.list),
     http: { methodNotAllowed: true },
     cli: {
       command: ['conversations', 'list'],
-      description:
-        'List conversations (top-level human conversations by default; --owned-by helmx lists automated sessions, --all includes everything, --parent filters direct children; supports --q, --node, --cwd, --sort, --limit, --offset)',
-      flagAliases: { profileId: 'profile', parentConversationId: 'parent', topLevelOnly: 'top-level', nodeId: 'node' },
+      flagAliases: { profileId: 'profile', parentConversationId: 'parent', nodeId: 'node' },
     },
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.get', {
     description:
-      'Get conversation summary and paginated timeline entries (limit 1..500 or turn-aligned turns 1..50, mutually exclusive; view "full" [default] or "compact" for timing/tool metadata; use nextCursor for older pages)',
+      'Read a conversation summary or its timeline. summary returns metadata only. compact (default) returns up to 30 recent entries by default and omits thinking and provider metadata. full returns the timeline display projection. Use limit or turns and pass nextCursor as cursor for older pages.',
     inputSchema: s.object(
       {
         conversationId: POS_INT,
-        limit: s.optional(s.integer({ minimum: 1, maximum: 500 })),
-        turns: s.optional(s.integer({ minimum: 1, maximum: 50 })),
-        cursor: s.optional(NON_EMPTY),
-        view: s.optional(s.enum(['full', 'compact'] as const)),
+        limit: s.optional(s.integer({ minimum: 1, maximum: MAX_CONVERSATION_DETAIL_LIMIT })),
+        turns: s.optional(s.integer({ minimum: 1, maximum: MAX_CONVERSATION_DETAIL_TURNS })),
+        cursor: s.optional(s.string({ minLength: 1, maxLength: MAX_CONVERSATION_DETAIL_CURSOR_LENGTH })),
+        view: s.optional(s.enum(CONVERSATION_DETAIL_VIEWS)),
       },
-      { not: { type: 'object', required: ['limit', 'turns'] } },
+      { not: { anyOf: [
+        { required: ['limit', 'turns'] },
+        { required: ['view'], properties: { view: { const: 'summary' } }, anyOf: [
+          { required: ['limit'] }, { required: ['turns'] }, { required: ['cursor'] },
+        ] },
+      ] } },
     ),
+    outputSchema: cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.get),
     http: { ...CONV_PATH, methodNotAllowed: true },
     cli: { command: ['conversations', 'get'], positional: CONV_POS },
     action: { idempotent: true, readOnly: true },
@@ -79,6 +85,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.entry', {
     description: 'Read a single untruncated timeline entry from a conversation',
     inputSchema: s.object({ conversationId: POS_INT, entryId: POS_INT }),
+    outputSchema: cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.entry),
     http: { pathValidators: { id: 'positiveInt', entryId: 'positiveInt' } },
     cli: { command: ['conversations', 'entry'], positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'entryId', required: true, label: 'entryId' }] },
     action: { idempotent: true, readOnly: true },
@@ -202,7 +209,15 @@ export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.artifacts_list', {
     description: 'List conversation artifacts metadata (GET /api/conversations/:id/artifacts)',
     inputSchema: CORE_CONV_ID_INPUT_SCHEMA,
-    outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
+    outputSchema: s.array(s.object({
+      id: NON_EMPTY,
+      conversationId: POS_INT,
+      kind: s.enum(ARTIFACT_KINDS),
+      name: s.string(),
+      mimeType: s.string(),
+      size: NON_NEG_INT,
+      createdAt: NON_NEG_INT,
+    })),
     http: CONV_PATH,
     cli: { command: ['artifacts', 'list'], positional: CONV_POS },
     action: { idempotent: true, readOnly: true },

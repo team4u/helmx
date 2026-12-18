@@ -12,7 +12,7 @@ import { loadFullEditTarget } from './history-edit.js'
 import type { EditRequestTarget } from './timeline-model.js'
 
 export interface TimelineEntryActions {
-  forkFromHere: (entryId: string) => Promise<void>
+  forkFromHere: (entryId: number) => Promise<void>
   withdrawQueuedForEdit: (subId: number, target: EditRequestTarget) => Promise<void>
   discardQueued: (subId: number) => Promise<void>
   promoteQueued: (subId: number) => Promise<void>
@@ -43,7 +43,7 @@ export function useTimelineEntryActions(
   }
   const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-  const forkFromHere = useStableCallback(async (entryId: string): Promise<void> => {
+  const forkFromHere = useStableCallback(async (entryId: number): Promise<void> => {
     try {
       const forked = await conversationsApi.fork(conversation.id, entryId)
       openTarget({ kind: 'conversation', conversationId: forked.id }, { split: rightStage.tabs.length === 0 && !isNarrowViewportForSplit() })

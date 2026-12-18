@@ -149,8 +149,8 @@ export function PluginCard({
   const subId = item.queuedSubmissionId
   return (
     <div className={`plugin-card timeline-plugin-card${isQueued ? ' timeline-plugin-card-queued' : ''}`}>
-      {isQueued && subId !== undefined && conversation !== undefined ? (
-        <TimelineQueuedHead mode={item.queuedMode!} submissionId={subId} conversation={conversation} onPromoteQueued={onPromoteQueued} />
+      {item.queuedMode !== undefined && subId !== undefined && conversation !== undefined ? (
+        <TimelineQueuedHead mode={item.queuedMode} submissionId={subId} conversation={conversation} onPromoteQueued={onPromoteQueued} />
       ) : null}
       <PluginUiView
         pluginId={item.renderer.pluginId}

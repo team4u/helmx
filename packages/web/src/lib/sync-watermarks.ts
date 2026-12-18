@@ -1,7 +1,7 @@
 /**
  * Pure watermark and activity predicates for conversation artifact syncing.
  */
-import type { ArtifactMetadata, ConversationSummary } from '@helmx/protocol/browser'
+import type { PublicArtifactMetadata, ConversationSummary } from '@helmx/protocol/browser'
 
 export interface ArtifactsSyncWatermark {
   stateChangeSeq: number
@@ -15,7 +15,7 @@ export function isConversationStatusActive(status: ConversationSummary['status']
 
 /** 判定当前缓存的产物列表是否已对齐会话最新非活跃水位（stateChangeSeq + lastEntryId）。 */
 export function isArtifactsWatermarkCurrent(
-  cachedArtifacts: ReadonlyArray<ArtifactMetadata> | undefined,
+  cachedArtifacts: ReadonlyArray<PublicArtifactMetadata> | undefined,
   summary: Pick<ConversationSummary, 'status' | 'stateChangeSeq' | 'lastEntryId'> | undefined,
   watermark: ArtifactsSyncWatermark | undefined,
 ): boolean {

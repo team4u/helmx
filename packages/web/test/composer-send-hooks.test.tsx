@@ -165,7 +165,7 @@ test('editing a history preview loads the original draft and preserves newer typ
     conversationsApi.getEntry = async (id, entryId) => {
       assert.equal(id, 1)
       await gate.promise
-      return { id: String(entryId), kind: 'helmx.input', data: { text: full, origin: 'human', attachments: [attachment] } }
+      return { id: entryId, kind: 'helmx.input', data: { text: full, origin: 'human', attachments: [attachment] } }
     }
     await h.rerender({ prefill: { text: '预览…', entryId: 7, truncated: true, tick: 1 } })
     assert.equal(h.api().text, '')

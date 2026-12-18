@@ -4,7 +4,7 @@
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { extractSchemaFormFields, formatModelShortName } from '@helmx/plugin-client'
-import type { ConversationEntry, ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
+import type { ConversationSummary, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import type { SavedWorkflowDetail, SavedWorkflowSummary } from '../../contracts.js'
 import type { WorkflowPresetHealthStatus, WorkflowPresetLastRun, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
 import { buildWorkflowEditRequestLines, libArgsInvalidJson } from './copy.js'
@@ -163,18 +163,18 @@ const TERMINAL_STATUSES = new Set<BackgroundReportStatus>(['completed', 'failed'
 const VALID_RUN_STATUSES = new Set<WorkflowRunStatus>(['running', 'completed', 'failed', 'aborted'])
 const VALID_PRESET_HEALTH = new Set<WorkflowPresetHealthStatus>(['ok', 'missing_workflow', 'metadata_error', 'invalid_args'])
 
-const entryCreatedAt = (entry: ConversationEntry, data: Rec | undefined): number | undefined => {
+const entryCreatedAt = (entry: TimelineRendererProps['entry'], data: Rec | undefined): number | undefined => {
   for (const raw of [entry.createdAt, data?.['createdAt']]) if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw
   return undefined
 }
-const invalidTraceEntry = (entry: ConversationEntry): BackgroundReportInvalidView => {
+const invalidTraceEntry = (entry: TimelineRendererProps['entry']): BackgroundReportInvalidView => {
   const d = rec(entry.data)
   return { invalid: true, ...opt('createdAt', entryCreatedAt(entry, d)), rawText: d ? (rawStr(d, 'text') ?? '') : '' }
 }
 const optionalPosInt = (r: Rec, k: string): { ok: true; value?: number } | { ok: false } =>
   r[k] === undefined ? { ok: true } : posInt(r[k]) !== undefined ? { ok: true, value: posInt(r[k]) } : { ok: false }
 
-export function parseBackgroundReportEntry(entry: ConversationEntry): BackgroundReportParse {
+export function parseBackgroundReportEntry(entry: TimelineRendererProps['entry']): BackgroundReportParse {
   const d = rec(entry.data), text = d ? rawStr(d, 'text') : undefined, m = d ? rec(d['meta']) : undefined
   const kind = m ? enm(m['kind'], REPORT_KINDS) : undefined, runId = m ? str(m, 'backgroundRunId') : undefined
   const r = m ? rec(m['report']) : undefined, status = r ? enm(r['status'], TERMINAL_STATUSES) : undefined
@@ -209,7 +209,7 @@ export interface SubagentSteerView {
 export interface SubagentSteerInvalidView { invalid: true; createdAt?: number; rawText: string }
 export type SubagentSteerParse = SubagentSteerView | SubagentSteerInvalidView
 
-export function parseSubagentSteerEntry(entry: ConversationEntry): SubagentSteerParse {
+export function parseSubagentSteerEntry(entry: TimelineRendererProps['entry']): SubagentSteerParse {
   const d = rec(entry.data), text = d ? rawStr(d, 'text') : undefined, m = d ? rec(d['meta']) : undefined
   const runId = m && m['kind'] === 'subagent_steer' ? str(m, 'runId') : undefined
   const steer = m ? rec(m['steer']) : undefined, guidance = steer && steer['runId'] === runId ? str(steer, 'guidance') : undefined

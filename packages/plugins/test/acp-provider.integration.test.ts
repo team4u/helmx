@@ -368,10 +368,10 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const persisted = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_TURNS_DOC, conv1.id) as AcpTurnsSessionDoc
       assert.deepEqual([persisted.lastBinding?.contextUsed, persisted.lastBinding?.contextSize], [34000, 1_000_000])
 
-      await kernel.events.dispatchInternalOnly('conversation.entry', { type: 'conversation.entry', conversationId: conv1.id, entry: { id: 'rw1', kind: 'helmx.rewind' } })
+      await kernel.events.dispatchInternalOnly('conversation.entry', { type: 'conversation.entry', conversationId: conv1.id, entry: { id: 901, kind: 'helmx.rewind' } })
       assert.deepEqual([getRuntime(conv1.id)?.contextUsed, getRuntime(conv1.id)?.contextSize, getTurns(conv1.id)?.lastBinding?.contextUsed, getTurns(conv1.id)?.lastBinding?.contextSize], [undefined, 1_000_000, undefined, 1_000_000])
 
-      await kernel.events.dispatchInternalOnly('conversation.entry', { type: 'conversation.entry', conversationId: conv1.id, entry: { id: 'rs1', kind: 'pi.reset' } })
+      await kernel.events.dispatchInternalOnly('conversation.entry', { type: 'conversation.entry', conversationId: conv1.id, entry: { id: 902, kind: 'pi.reset' } })
       assert.deepEqual([getRuntime(conv1.id)?.contextUsed, getRuntime(conv1.id)?.contextSize, getTurns(conv1.id)?.lastBinding?.contextUsed, getTurns(conv1.id)?.lastBinding?.contextSize, getTurns(conv1.id)?.turns], [undefined, undefined, undefined, undefined, []])
 
       // T14.2: Idle usage_update + turn 2+ soft error
@@ -496,7 +496,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const forkAtT1 = await kernel.conversations.forkConversation(conv.id, { entryId: turn1EntryId })
       const forkAtLatest = await kernel.conversations.forkConversation(conv.id)
       await waitFor(() => getTurns(forkAtT1.id)?.turns.length === 1 && getTurns(forkAtLatest.id)?.turns.length === 2)
-      assert.deepEqual([getTurns(forkAtT1.id)!.turns[0]!.assistantEntryId, getTurns(forkAtT1.id)!.lastBinding, readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, forkAtT1.id)], [String(turn1EntryId), undefined, undefined])
+      assert.deepEqual([getTurns(forkAtT1.id)!.turns[0]!.assistantEntryId, getTurns(forkAtT1.id)!.lastBinding, readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, forkAtT1.id)], [turn1EntryId, undefined, undefined])
 
       await kernel.profiles.save({ id: 'acp-arch', name: 'ACP Architect', skills: ['notes'] })
       const notifBefore = notifications.length

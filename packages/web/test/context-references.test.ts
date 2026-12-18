@@ -119,7 +119,7 @@ describe('context-references & grouped @ completion & timeline/outline propagati
     const ref: ContextReference = { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'docs/plan.md#L1-L20', label: 'plan.md', hint: 'docs/plan.md', icon: 'file-text' }
     assert.deepEqual(parseHelmxInputData({ id: 'in-1', text: '', origin: 'human', references: [ref, { provider: '', id: 'bad', label: 'bad' }] })?.references, [ref])
 
-    const entries: ConversationEntry[] = [{ id: '10', kind: 'helmx.input', data: { id: 'in-1', text: '', origin: 'human', references: [ref] }, createdAt: 1000 }]
+    const entries: ConversationEntry[] = [{ id: 10, kind: 'helmx.input', data: { id: 'in-1', text: '', origin: 'human', references: [ref] }, createdAt: 1000 }]
     const items = buildTimelineItems(entries, {
       live: { conversationId: 1, text: '', updatedAt: 2000, queuedInputs: [{ id: 'in-2', submissionId: 2, text: 'check queued', origin: 'human', mode: 'followUp', createdAt: 2000, references: [ref] }], tools: [] },
     })

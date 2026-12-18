@@ -60,8 +60,8 @@ describe('compaction-ui', () => {
 
     const conv = makeConv({ status: 'idle', contextUsage: { tokens: 50_000, contextWindow: 100_000, compacting: true } })
     const entries: ConversationEntry[] = [
-      { id: '1', kind: 'helmx.input', data: { text: '先查一下日志', origin: 'human' } },
-      { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '已查看' }] }] },
+      { id: 1, kind: 'helmx.input', data: { text: '先查一下日志', origin: 'human' } },
+      { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '已查看' }] }] },
     ]
     const live: ConversationLive = {
       conversationId: 1, text: '', tools: [], updatedAt: 10,

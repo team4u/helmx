@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
-import { describe, it, test } from 'vitest'
-import { CONVERSATION_STATUSES, HelmxError } from '@helmx/protocol'
+import { test } from 'vitest'
+import { HelmxError } from '@helmx/protocol'
 import type { ConvMeta, HelmxStore } from '../src/runtime/store.js'
 import { assertGuardedMutationTarget, assertGuardShape } from '../src/runtime/conversation-service/guarded-mutations.js'
-import { normalizeConversationListFilter } from '../src/runtime/guards/index.js'
 
 function makeHost(opts: { ownership: 'human' | 'helmx'; seq?: number; deleted?: boolean; pendingAsks?: number }) {
   const meta = { stateChangeSeq: opts.seq ?? 7 } as ConvMeta
@@ -72,24 +71,4 @@ test('assertGuardShape & assertGuardedMutationTarget: shape, human ownership, CA
   assert.deepEqual(blocked.details, { conversationId: 8 })
   assert.doesNotThrow(() => assertGuardedMutationTarget(makeHost({ ownership: 'helmx', seq: 4, pendingAsks: 0 }), 8, { expectedOwnership: 'helmx', rejectIfPendingAsk: true }, { action: 'mutation' }))
   assert.doesNotThrow(() => assertGuardedMutationTarget(makeHost({ ownership: 'helmx', seq: 4, pendingAsks: 2 }), 8, { expectedOwnership: 'helmx' }, { action: 'mutation' }))
-})
-
-describe('normalizeConversationListFilter', () => {
-  it('accepts all protocol statuses and rejects unknown statuses & mutually exclusive combinations', () => {
-    for (const status of CONVERSATION_STATUSES) assert.deepEqual(normalizeConversationListFilter({ status, all: true }), { status })
-    assert.deepEqual(normalizeConversationListFilter({ status: 'idle' }), { status: 'idle', ownedBy: 'human', topLevelOnly: true })
-
-    for (const bad of ['paused', 'Working', 'idle ', '']) {
-      const err = capture(() => normalizeConversationListFilter({ status: bad }))
-      assert.ok(err.code === 'validation_error' && err.status === 400 && err.message === `status must be ${CONVERSATION_STATUSES.join('|')}`)
-    }
-    for (const [input, expectedMsg] of [
-      [{ all: true, parentConversationId: 1 }, 'all and parentConversationId are mutually exclusive: cannot specify both full listing and parent conversation filter'],
-      [{ topLevelOnly: true, parentConversationId: 1 }, 'topLevelOnly and parentConversationId are mutually exclusive'],
-      [{ topLevelOnly: true, all: true }, 'topLevelOnly and all are mutually exclusive'],
-    ] as const) {
-      const err = capture(() => normalizeConversationListFilter(input))
-      assert.ok(err.code === 'validation_error' && err.status === 400 && err.message === expectedMsg)
-    }
-  })
 })

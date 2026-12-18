@@ -343,7 +343,7 @@ describe('sse-resume', () => {
           detailCalls++
           return failNextDetail ? docErr('transient 500', 500) : jsonOk({
             ...snapConv(),
-            entries: [{ id: '1', kind: 'helmx.input', data: { text: 'hello' } }, ...(serverLastEntryId > 10 ? [{ id: String(serverLastEntryId), kind: 'pi.assistant' }] : [])],
+            entries: [{ id: 1, kind: 'helmx.input', data: { text: 'hello' } }, ...(serverLastEntryId > 10 ? [{ id: serverLastEntryId, kind: 'pi.assistant' }] : [])],
           })
         }
         if (path === '/api/conversations/1/artifacts') {
@@ -397,7 +397,7 @@ describe('sse-resume', () => {
       failNextDetail = false
       const s4 = await reconnectSnap(s3, 'b4')
       await h.waitFor(() => h.store().conversationDetails[1]?.entries.length === 2)
-      assert.deepEqual([detailCalls, h.store().conversationDetails[1]?.entries[1]?.id], [3, '11'])
+      assert.deepEqual([detailCalls, h.store().conversationDetails[1]?.entries[1]?.id], [3, 11])
       s4.end()
       await flushMacrotask(30)
     })

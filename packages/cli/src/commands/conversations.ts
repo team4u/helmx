@@ -4,11 +4,11 @@ import {
   MODEL_THINKING_LEVELS,
   PROMPT_MODEL_SCOPES,
   REQUEST_SCHEMA_PATTERNS,
-  validateConversationListFilterInput,
   validateConversationPaginationInput,
   validateConversationRuntimeModelInput,
   type ConversationBulkDeleteResponse,
   type ConversationGrepResponse,
+  type ConversationListPage,
   type ConversationSummary,
   type CoreHttpRequestTarget,
 } from '@helmx/protocol'
@@ -140,6 +140,18 @@ function readNullableModelFlags(ctx: CommandContext): Record<string, string | nu
   }
 }
 
+const formatConversationList = formatTableHuman<ConversationSummary>(() => {
+  const nowMs = Date.now()
+  return [
+    { label: 'id', value: (c) => String(c.id) },
+    { label: 'status', value: (c) => c.status ?? '' },
+    { label: 'timing', value: (c) => formatConversationTiming(c, nowMs) },
+    { label: 'profile', value: (c) => c.profileId ?? '' },
+    { label: 'node', value: (c) => c.nodeId ?? 'local' },
+    { label: 'title', value: (c) => c.title ?? '' },
+  ]
+})
+
 const CONVERSATIONS_CONFIG = {
   description: {
     'conversations.entry': 'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
@@ -159,8 +171,8 @@ const CONVERSATIONS_CONFIG = {
   },
   flagHelp: {
     'conversations.list': {
-      'owned-by': 'filter by ownership (human|helmx; defaults to human unless --all, --parent, --tag, or --top-level=false is given)',
-      'top-level': 'filter top-level conversations only (pass --top-level=false to include child conversations)',
+      'owned-by': 'filter by ownership (human|helmx|all, default all)',
+      level: 'filter by hierarchy (top|all, default all)',
     },
     'conversations.fork': {
       'entry-id': 'entry ID to fork from (defaults to latest clean anchor)',
@@ -199,7 +211,6 @@ const CONVERSATIONS_CONFIG = {
   },
   skipSchemaValidation: new Set<ConversationDomainOp['key']>(['conversations.send']),
   validateInput: {
-    'conversations.list': (input: Record<string, unknown>) => validateConversationListFilterInput(input, failCli),
     'conversations.get': (input: Record<string, unknown>) => ({ ...input, ...validateConversationPaginationInput(input, failCli) }),
     'conversations.create': (input: Record<string, unknown>, ctx: CommandContext) =>
       ctx.flags.has('tags') ? { ...input, tags: coerceTags(ctx.flags.get('tags')) } : input,
@@ -278,17 +289,11 @@ const CONVERSATIONS_CONFIG = {
     'conversations.continue': (input: Record<string, unknown>) => (input['wait'] === true ? 0 : undefined),
   },
   formatHuman: {
-    'conversations.list': formatTableHuman<ConversationSummary>(() => {
-      const nowMs = Date.now()
-      return [
-        { label: 'id', value: (c) => String(c.id) },
-        { label: 'status', value: (c) => c.status ?? '' },
-        { label: 'timing', value: (c) => formatConversationTiming(c, nowMs) },
-        { label: 'profile', value: (c) => c.profileId ?? '' },
-        { label: 'node', value: (c) => c.nodeId ?? 'local' },
-        { label: 'title', value: (c) => c.title ?? '' },
-      ]
-    }),
+    'conversations.list': (ctx: CommandContext, result: unknown) => {
+      const page = result as ConversationListPage
+      formatConversationList(ctx, page.conversations)
+      if (page.nextCursor !== undefined) ctx.io.out(`more: --cursor ${page.nextCursor}\n`)
+    },
     'conversations.get': printConversationRecord,
     'conversations.create': printConversationRecord,
     'conversations.update': printConversationRecord,

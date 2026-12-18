@@ -23,14 +23,14 @@ afterEach(() => { vi.useRealTimers() })
 
 const T0 = new Date(2026, 10, 10, 14, 28, 30).getTime()
 const conv = (overrides: Partial<ConversationSummary> = {}) => makeConversation(1, { title: '页脚降噪', profileId: 'default', model: '', thinkingLevel: '', status: 'idle', createdAt: 1, updatedAt: 2, ...overrides })
-const aiEntry = (id: string, text: string, spec: { at: number; durationMs?: number; model?: string; content?: unknown[] } = { at: T0 }): ConversationEntry => ({
+const aiEntry = (id: number, text: string, spec: { at: number; durationMs?: number; model?: string; content?: unknown[] } = { at: T0 }): ConversationEntry => ({
   id, kind: 'pi.assistant',
   model: [{ role: 'assistant', stopReason: 'stop', timestamp: spec.at, ...(spec.durationMs !== undefined ? { durationMs: spec.durationMs } : {}), ...(spec.model !== undefined ? { provider: 'faux', model: spec.model } : {}), content: spec.content ?? [{ type: 'text', text }] }],
 })
-const humanAt = (id: string, text: string, at: number) => makeUserEntry(text, { id, createdAt: at })
+const humanAt = (id: number, text: string, at: number) => makeUserEntry(text, { id, createdAt: at })
 const twoTurns = () => [
-  humanAt('1', '第一问', T0 - 5_000), aiEntry('2', '第一答', { at: T0, durationMs: 3_200, model: 'glm-4.6' }),
-  humanAt('3', '第二问', T0 + 60_000), aiEntry('4', '第二答', { at: T0 + 61_500, durationMs: 1_500, model: 'glm-4.6' }),
+  humanAt(1, '第一问', T0 - 5_000), aiEntry(2, '第一答', { at: T0, durationMs: 3_200, model: 'glm-4.6' }),
+  humanAt(3, '第二问', T0 + 60_000), aiEntry(4, '第二答', { at: T0 + 61_500, durationMs: 1_500, model: 'glm-4.6' }),
 ]
 const tree = (c: ConversationSummary, entries: ConversationEntry[], storeOverrides: Parameters<typeof makeTestStore>[0] = {}) =>
   e(HostStoreProviders, { value: makeTestStore({ conversations: [c], ...storeOverrides }) }, e(ConversationTimeline, { conversation: c, detailEntries: entries, onRequestEdit: () => {} }))
@@ -70,9 +70,9 @@ const expectMenuSoon = async () => { await waitForCondition(() => document.body.
 
 test('selectModelTagTurnKeys：仅首个已知模型轮（分隔线后重新计数），未知模型不占位', () => {
   const entries = [
-    humanAt('1', 'q', T0), { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '旧格式' }] }] },
-    humanAt('3', 'q', T0 + 1), aiEntry('4', 'A', { at: T0, model: 'm-a' }), aiEntry('5', 'B', { at: T0 + 1, model: 'm-a' }),
-    { id: '6', kind: 'pi.reset', data: { handoff: 'h' } }, aiEntry('7', 'C', { at: T0 + 2, model: 'm-b' }), aiEntry('8', 'D', { at: T0 + 3, model: 'm-b' }),
+    humanAt(1, 'q', T0), { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '旧格式' }] }] },
+    humanAt(3, 'q', T0 + 1), aiEntry(4, 'A', { at: T0, model: 'm-a' }), aiEntry(5, 'B', { at: T0 + 1, model: 'm-a' }),
+    { id: 6, kind: 'pi.reset', data: { handoff: 'h' } }, aiEntry(7, 'C', { at: T0 + 2, model: 'm-b' }), aiEntry(8, 'D', { at: T0 + 3, model: 'm-b' }),
   ]
   const items = buildTimelineItems(entries)
   const turns = items.filter((i) => i.kind === 'assistant')
@@ -81,8 +81,8 @@ test('selectModelTagTurnKeys：仅首个已知模型轮（分隔线后重新计�
 })
 
 test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/分叉/发送时间），不再常驻图标排', async () => {
-  const item = { kind: 'human' as const, key: 'h:1', entryId: '1', text: '请检查 staged diff', origin: 'human' as const, fallback: false, createdAt: T0 }
-  const edits: unknown[] = [], forks: string[] = []
+  const item = { kind: 'human' as const, key: 'h:1', entryId: 1, text: '请检查 staged diff', origin: 'human' as const, fallback: false, createdAt: T0 }
+  const edits: unknown[] = [], forks: number[] = []
   await withMockClipboard(async ({ copied }) => {
     const store = makeTestStore({ conversations: [conv()] })
     await withMountedRoot(e(HostStoreProviders, { value: store }, e(TimelineHumanMessage, {
@@ -104,7 +104,7 @@ test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/
       await openMore(footer); await actClick(menuItem('Edit and resend')); await flushMacrotask(0)
       assert.deepEqual(edits, [{ text: '请检查 staged diff', entryId: 1 }])
       await openMore(footer); await actClick(menuItem('Fork a new conversation from this message')); await flushMacrotask(0)
-      assert.deepEqual(forks, ['1'])
+      assert.deepEqual(forks, [1])
       assert.ok(host.querySelector('[role="menu"]') === null)
       // Trigger stays a single keyboard stop that reveals the row on focus.
       const trigger = footer.querySelector<HTMLButtonElement>('.msg-more-trigger')!
@@ -116,7 +116,7 @@ test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/
     const reportStore = makeTestStore({ conversations: [conv()] })
     await withMountedRoot(e(HostStoreProviders, { value: reportStore }, e('div', null,
       ...(['agent', 'trigger'] as const).map((origin) => e(TimelineHumanMessage, {
-        key: origin, item: { kind: 'human', key: `h:${origin}`, entryId: '9', text: `${origin} 报告`, origin, fallback: false }, conversation: conv(), onRequestEdit: () => {}, onForkFromHere: async () => {}, onWithdrawQueuedEdit: async () => {},
+        key: origin, item: { kind: 'human', key: `h:${origin}`, entryId: 9, text: `${origin} 报告`, origin, fallback: false }, conversation: conv(), onRequestEdit: () => {}, onForkFromHere: async () => {}, onWithdrawQueuedEdit: async () => {},
       })))), async ({ host }) => {
       for (const row of host.querySelectorAll('.msg-human-row')) {
         assert.ok(row.querySelector('[data-msg-menu-surface].msg-origin-tag') !== null)
@@ -160,11 +160,11 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
 
     // Multi-segment history turn offers the same two copy options as the latest-turn copy menu.
     const multi: ConversationEntry[] = [
-      humanAt('1', 'q', T0 - 5_000),
-      aiEntry('2', '', { at: T0, durationMs: 3_000, model: 'glm-4.6', content: [{ type: 'text', text: '先看配置' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
-      { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: 'ok', isError: false }] },
-      aiEntry('4', '最终结论', { at: T0 + 4_000, durationMs: 1_000, model: 'glm-4.6' }),
-      humanAt('5', 'q2', T0 + 60_000), aiEntry('6', '最新', { at: T0 + 61_000, durationMs: 800, model: 'glm-4.6' }),
+      humanAt(1, 'q', T0 - 5_000),
+      aiEntry(2, '', { at: T0, durationMs: 3_000, model: 'glm-4.6', content: [{ type: 'text', text: '先看配置' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+      { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: 'ok', isError: false }] },
+      aiEntry(4, '最终结论', { at: T0 + 4_000, durationMs: 1_000, model: 'glm-4.6' }),
+      humanAt(5, 'q2', T0 + 60_000), aiEntry(6, '最新', { at: T0 + 61_000, durationMs: 800, model: 'glm-4.6' }),
     ]
     await withMockClipboard(async ({ copied }) => {
       await withMountedRoot(tree(conv(), multi), async ({ host }) => {
@@ -177,7 +177,7 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
     })
 
     // Model switch: boundary announces the new model, no repeated tag on that turn.
-    const switched: ConversationEntry[] = [humanAt('1', 'q', T0 - 5_000), aiEntry('2', 'A', { at: T0, durationMs: 1_000, model: 'glm-4.6' }), humanAt('3', 'q2', T0 + 60_000), aiEntry('4', 'B', { at: T0 + 61_000, durationMs: 1_000, model: 'glm-4.7' })]
+    const switched: ConversationEntry[] = [humanAt(1, 'q', T0 - 5_000), aiEntry(2, 'A', { at: T0, durationMs: 1_000, model: 'glm-4.6' }), humanAt(3, 'q2', T0 + 60_000), aiEntry(4, 'B', { at: T0 + 61_000, durationMs: 1_000, model: 'glm-4.7' })]
     await withMountedRoot(tree(conv(), switched), async ({ host }) => {
       const [, latest] = turnBlocks(host)
       assert.ok(host.querySelector('.model-boundary-label .mono')?.textContent === 'glm-4.7')
@@ -257,7 +257,7 @@ test('长按仅限消息外围（页脚）：正文/已有选区不触发；同�
 test('等待审批秒表只认会话自身状态：本会话待决时照常显示（输入区重复计时由 Composer 侧去重），子会话待决不误标父会话', async () => {
   const now = serverNow()
   const blocked = conv({ status: 'blocked', pendingAskCount: 1, pendingAskSince: now - 15_400 })
-  const entries = [humanAt('1', 'q', now - 20_000), aiEntry('2', '请确认后继续', { at: now - 16_000, durationMs: 500 })]
+  const entries = [humanAt(1, 'q', now - 20_000), aiEntry(2, '请确认后继续', { at: now - 16_000, durationMs: 500 })]
   // #16/#23：当前会话自身的等待计时单处保留在尾轮，AskDock 卡片可见时也不隐藏。
   await withMountedRoot(tree(blocked, entries, { pendingAsks: [makeAsk({ id: 'ask-1', conversationId: 1, createdAt: now - 15_400 })] }), async ({ host }) => {
     assert.match(host.querySelector('.msg-live-indicator-warn')?.textContent ?? '', /Waiting for approval · 15s/)

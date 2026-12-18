@@ -1,5 +1,5 @@
 /** Pure parsers and attention-gated view-model helpers for `builtin:btw` (zero React/DOM deps). */
-import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
+import type { ConversationDetail, ConversationEntry, ConversationSummary, TimelineRendererProps } from '@helmx/protocol/browser'
 import type { HelmxLocale } from '@helmx/ui'
 import { BTW_COPY, resolveBtwCopy } from './copy.ts'
 import { BTW_TAG, type BtwSessionState } from './types.ts'
@@ -42,7 +42,8 @@ export function parseBtwSessionState(raw: unknown): BtwSessionState | null {
   ) return null
   const profileId = trimmedStr(raw, 'profileId')
   const parentProfileId = trimmedStr(raw, 'parentProfileId')
-  const baselineEntryId = typeof raw['baselineEntryId'] === 'string' && raw['baselineEntryId'] !== '' ? raw['baselineEntryId'] : undefined
+  const rawBaseline = raw['baselineEntryId']
+  const baselineEntryId = typeof rawBaseline === 'number' && Number.isSafeInteger(rawBaseline) && rawBaseline > 0 ? rawBaseline : undefined
   return {
     id, parentConversationId: raw['parentConversationId'], btwConversationId: raw['btwConversationId'],
     question, readOnly: raw['readOnly'], startedAt: raw['startedAt'],
@@ -138,7 +139,7 @@ export interface BtwJoinReportView {
   note?: string; selected: string[]; excerpt: string; summary: string; dismissed: boolean
 }
 
-export function parseBtwJoinReportEntry(entry: ConversationEntry): BtwJoinReportView {
+export function parseBtwJoinReportEntry(entry: TimelineRendererProps['entry']): BtwJoinReportView {
   const data = isPlainObject(entry.data) ? entry.data : undefined
   const meta = data && isPlainObject(data['meta']) ? data['meta'] : undefined
   const rawText = data && typeof data['text'] === 'string' ? data['text'] : ''

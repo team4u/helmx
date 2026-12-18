@@ -18,7 +18,7 @@ const { ConversationPaneError } = await import('../src/conversation/conversation
 const e = React.createElement
 
 const makeTurn = (segments: AssistantTurn['segments'], overrides: Partial<AssistantTurn> = {}): AssistantTurn => ({
-  kind: 'assistant', key: 'turn:1', entryIds: ['1'], segments, live: false, ...overrides,
+  kind: 'assistant', key: 'turn:1', entryIds: [1], segments, live: false, ...overrides,
 })
 const makeConv = (overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(1, { profileId: 'default', model: '', thinkingLevel: '', completionSeq: 0, createdAt: 100, updatedAt: 200, ...overrides })
@@ -38,7 +38,7 @@ test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、act
   assert.equal(isAssistantTurnBusy(textTurn, { id: 1, status: 'working' }, { isLatestTurn: false }), false)
 
   assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'tool', key: 't:1', tool: { key: 't:1', toolName: 'bash', status: 'running', isError: false } }]), { id: 1, status: 'idle' }), true)
-  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'step-group', key: 'g:1', stepCount: 1, active: true, steps: [{ kind: 'thinking', thinking: { key: 'th:1', text: '思考中' } }] }], { key: 'turn:2', entryIds: ['2'] }), { id: 1, status: 'idle' }), true)
+  assert.equal(isAssistantTurnBusy(makeTurn([{ kind: 'step-group', key: 'g:1', stepCount: 1, active: true, steps: [{ kind: 'thinking', thinking: { key: 'th:1', text: '思考中' } }] }], { key: 'turn:2', entryIds: [2] }), { id: 1, status: 'idle' }), true)
 
   const bgTurn = makeTurn([{ kind: 'tool', key: 't:wf', tool: { key: 't:wf', toolName: 'background_job', callId: 'call_bg_1', status: 'done', isError: false } }])
   assert.equal(isAssistantTurnBusy(bgTurn, { id: 1, status: 'idle' }, { activeToolCallIds: new Set(['call_bg_1']) }), true)
@@ -68,16 +68,16 @@ test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、act
 
 test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制菜单（末段/全文）与单段直复制', async () => {
   const convWorking = makeConv({ title: '工作流演示', status: 'working' })
-  const simpleEntries = [makeUserEntry('简单演示下工作流编排', { id: '1' }), makeAssistantEntry('正在进行工作流编排…', { id: '2' })]
+  const simpleEntries = [makeUserEntry('简单演示下工作流编排', { id: 1 }), makeAssistantEntry('正在进行工作流编排…', { id: 2 })]
   assert.doesNotMatch(renderToString(renderTimelineTree(convWorking, simpleEntries, { live: { conversationId: 1, text: '正在进行工作流编排…', tools: [], updatedAt: 210 } })), /Fork a new conversation from here/)
   assert.match(renderToString(renderTimelineTree({ ...convWorking, status: 'idle' }, simpleEntries)), /Fork a new conversation from here/)
 
   const convIdle = makeConv({ title: '多段回复复制', status: 'idle', completionSeq: 1 })
   const entries: ConversationEntry[] = [
-    makeUserEntry('帮我查一下配置', { id: '1' }),
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '我先读取配置文件看一下。' }, { type: 'toolCall', id: 'call_1', name: 'read', arguments: { path: 'config.json' } }] }] },
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call_1', toolName: 'read', content: [{ type: 'text', text: '{"port":3202}' }] }] },
-    makeAssistantEntry('端口配置为 3202，运行正常。', { id: '4' }),
+    makeUserEntry('帮我查一下配置', { id: 1 }),
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '我先读取配置文件看一下。' }, { type: 'toolCall', id: 'call_1', name: 'read', arguments: { path: 'config.json' } }] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call_1', toolName: 'read', content: [{ type: 'text', text: '{"port":3202}' }] }] },
+    makeAssistantEntry('端口配置为 3202，运行正常。', { id: 4 }),
   ]
   await withMockClipboard(async ({ copied }) => {
     await withMountedRoot(renderTimelineTree(convIdle, entries), async ({ host, rerender }) => {
@@ -106,13 +106,13 @@ test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制菜
 
 test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状态', async () => {
   const working = makeConv({ status: 'working' })
-  const user = makeUserEntry('看命令输出', { id: '1' })
+  const user = makeUserEntry('看命令输出', { id: 1 })
   const call = (index: number): ConversationEntry => ({
-    id: String(index * 2), kind: 'pi.assistant',
+    id: index * 2, kind: 'pi.assistant',
     model: [{ role: 'assistant', content: [{ type: 'toolCall', id: `cmd-${index}`, name: 'bash', arguments: { command: `echo cmd-${index}` } }] }],
   })
   const result = (index: number): ConversationEntry => ({
-    id: String(index * 2 + 1), kind: 'pi.tool-result',
+    id: index * 2 + 1, kind: 'pi.tool-result',
     model: [{ role: 'toolResult', toolCallId: `cmd-${index}`, toolName: 'bash', durationMs: 250, content: [{ type: 'text', text: `finished-${index}` }] }],
   })
   const live = (partial: string) => ({ conversationId: 1, text: '', updatedAt: 1, tools: [
@@ -183,8 +183,8 @@ test.each([
 ] as const)('执行分组结算按当前阅读状态收起 ($action)', async ({ action, staysOpen }) => {
   const working = makeConv({ status: 'working' })
   const entries: ConversationEntry[] = [
-    makeUserEntry('检查步骤', { id: '1' }),
-    { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'bash', arguments: { command: 'echo ok' } }] }] },
+    makeUserEntry('检查步骤', { id: 1 }),
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'bash', arguments: { command: 'echo ok' } }] }] },
   ]
   const liveTree = (updatedAt: number) => renderTimelineTree(working, entries, { live: {
     conversationId: 1, text: '', updatedAt,
@@ -226,7 +226,7 @@ test.each([
       }
     }
 
-    const result: ConversationEntry = { id: '3', kind: 'pi.tool-result', model: [{
+    const result: ConversationEntry = { id: 3, kind: 'pi.tool-result', model: [{
       role: 'toolResult', toolCallId: 'call', toolName: 'bash', content: [{ type: 'text', text: 'ok' }],
     }] }
     await rerender(renderTimelineTree({ ...working, status: 'idle' }, [...entries, result]))
@@ -246,13 +246,13 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
   observeServerEpoch(now - 5_000)
   const waitingConv = makeConv({ title: '首 token 等待', status: 'working', runStartedAt: now - 5_000 - 12_400 })
   try {
-    await withMountedRoot(renderTimelineTree(waitingConv, [makeUserEntry('开始', { id: '1' })], { locale: 'zh-CN' }), async ({ host, rerender }) => {
+    await withMountedRoot(renderTimelineTree(waitingConv, [makeUserEntry('开始', { id: 1 })], { locale: 'zh-CN' }), async ({ host, rerender }) => {
       assert.match(host.querySelector('.msg-live-waiting')?.textContent ?? '', /生成中 · 12s/)
       const toolStartedAt = now - 5_000 - 7_200
-      const userEntry = makeUserEntry('执行命令', { id: '1' })
+      const userEntry = makeUserEntry('执行命令', { id: 1 })
       const liveEntries: ConversationEntry[] = [
         userEntry,
-        { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: toolStartedAt - 2_000, durationMs: 2_000, content: [{ type: 'toolCall', id: 'call_run', name: 'bash', arguments: { command: 'sleep 10' } }] }] },
+        { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', timestamp: toolStartedAt - 2_000, durationMs: 2_000, content: [{ type: 'toolCall', id: 'call_run', name: 'bash', arguments: { command: 'sleep 10' } }] }] },
       ]
       const initialThinking = { conversationId: 1, text: '', thinking: '先检查配置。', tools: [], updatedAt: toolStartedAt }
       await rerender(renderTimelineTree(waitingConv, [userEntry], { locale: 'zh-CN', live: initialThinking }))
@@ -279,8 +279,8 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
       const completedEntries: ConversationEntry[] = [userEntry, ...actions.flatMap((command, index): ConversationEntry[] => {
         const callId = `recent_${index}`
         return [
-          { id: String(2 + index * 2), kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command } }] }] },
-          { id: String(3 + index * 2), kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: 'done' }], isError: false, ...(index >= 2 ? { durationMs: 1_300 + (index - 2) * 600 } : {}) }] },
+          { id: 2 + index * 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'bash', arguments: { command } }] }] },
+          { id: 3 + index * 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: callId, toolName: 'bash', content: [{ type: 'text', text: 'done' }], isError: false, ...(index >= 2 ? { durationMs: 1_300 + (index - 2) * 600 } : {}) }] },
         ]
       })]
       const finalLive = { conversationId: 1, text: '正在总结', tools: [], updatedAt: now - 5_000 }
@@ -304,7 +304,7 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
   } finally { resetServerClock() }
 
   const errConv = makeConv({ title: '尺码对齐检查', status: 'error', lastError: 'model_error: timeout' })
-  await withMountedRoot(renderTimelineTree(errConv, [makeUserEntry('请重试一次', { id: '1' })]), async ({ host, rerender }) => {
+  await withMountedRoot(renderTimelineTree(errConv, [makeUserEntry('请重试一次', { id: 1 })]), async ({ host, rerender }) => {
     assert.ok(host.querySelector<HTMLButtonElement>('.msg-human-footer .msg-hover-bar button[aria-label="Message actions"]')?.classList.contains('btn-icon-xs'))
     const failBtns = [...host.querySelectorAll<HTMLButtonElement>('.callout.callout-error button')]
     assert.ok(failBtns.length === 4 && failBtns.every((b) => b.classList.contains('btn-xs')))

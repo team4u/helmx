@@ -57,9 +57,9 @@ test('attachmentsOfEditTarget, isHistoricalEdit, draftVersionOf/sameDraftVersion
 
 test('SSR 行为：human/agent/trigger 历史消息都只渲染单个「更多」入口，编辑/复制收进菜单不再内联', () => {
   const entries: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } },
-    { id: '2', kind: 'helmx.input', data: { text: 'Worker 已完成', origin: 'agent' } },
-    { id: '3', kind: 'helmx.input', data: { text: 'cron 触发', origin: 'trigger' } },
+    { id: 1, kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } },
+    { id: 2, kind: 'helmx.input', data: { text: 'Worker 已完成', origin: 'agent' } },
+    { id: 3, kind: 'helmx.input', data: { text: 'cron 触发', origin: 'trigger' } },
   ]
   const conversation = makeConversation(1, { title: '测试会话', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: 'off', createdAt: 1, updatedAt: 1 })
   const store = makeTestStore({ conversations: [conversation], conversationDetails: { 1: { ...conversation, entries } } })

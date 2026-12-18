@@ -158,20 +158,20 @@ test('update_steps tool, actions, redaction, scope guards & lifecycle convergenc
     assert.equal(h.readSessionDoc(1), null)
 
     await h.updateSteps([{ title: 'Active', status: 'in_progress' }])
-    await h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: '10', kind: 'pi.reset' } })
+    await h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: 10, kind: 'pi.reset' } })
     assert.equal(h.readSessionDoc(1), null)
 
     await h.updateSteps([{ title: 'Future', status: 'in_progress' }])
     const targetMeta = buildStepsPresentationMeta([{ title: 'R1', status: 'done' }, { title: 'R2', status: 'in_progress' }], 1)
     h.detailPages.set(1, [
-      [{ id: '20', kind: 'helmx.rewind' }, { id: '21', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: true, details: { version: 99, steps: [{ title: 'Bad', status: 'done' }] } }] }],
-      [{ id: '5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: false, details: targetMeta }] }],
+      [{ id: 20, kind: 'helmx.rewind' }, { id: 21, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: true, details: { version: 99, steps: [{ title: 'Bad', status: 'done' }] } }] }],
+      [{ id: 5, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: false, details: targetMeta }] }],
     ])
-    await h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: '20', kind: 'helmx.rewind' } })
+    await h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: 20, kind: 'helmx.rewind' } })
     assert.equal(h.readSessionDoc(1)?.steps[1]?.title, 'R2')
 
-    h.detailPages.set(1, [[{ id: '15', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: false, details: targetMeta }] }, { id: '18', kind: 'pi.reset' }, { id: '25', kind: 'helmx.rewind' }]])
-    await h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: '25', kind: 'helmx.rewind' } })
+    h.detailPages.set(1, [[{ id: 15, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: false, details: targetMeta }] }, { id: 18, kind: 'pi.reset' }, { id: 25, kind: 'helmx.rewind' }]])
+    await h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: 25, kind: 'helmx.rewind' } })
     assert.equal(h.readSessionDoc(1), null)
     await h.updateSteps([{ title: 'Survive restart', status: 'in_progress' }])
   } finally { await h.close() }
@@ -193,8 +193,8 @@ test('update_steps tool, actions, redaction, scope guards & lifecycle convergenc
     assert.deepEqual([corruptDocs.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 1), corruptDocs.get(STEPS_PLUGIN_ID, STEPS_RECORD_DOC, 999), h3.readSessionDoc(1)], [undefined, undefined, null])
     await h3.updateSteps([{ title: 'Stale', status: 'in_progress' }])
     const deepMeta = buildStepsPresentationMeta([{ title: 'D1', status: 'done' }, { title: 'D2', status: 'in_progress' }], 1)
-    h3.detailPages.set(1, [[{ id: '100', kind: 'helmx.rewind' }], ...['90', '80', '70', '60', '50'].map((id) => [{ id, kind: 'pi.assistant' }]), [{ id: '40', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: false, details: deepMeta }] }]])
-    await h3.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: '100', kind: 'helmx.rewind' } })
+    h3.detailPages.set(1, [[{ id: 100, kind: 'helmx.rewind' }], ...[90, 80, 70, 60, 50].map((id) => [{ id, kind: 'pi.assistant' }]), [{ id: 40, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: STEPS_TOOL_UPDATE, isError: false, details: deepMeta }] }]])
+    await h3.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: 100, kind: 'helmx.rewind' } })
     assert.equal(h3.readSessionDoc(1)?.steps[1]?.title, 'D2')
   } finally { await h3.close() }
 
@@ -204,12 +204,12 @@ test('update_steps tool, actions, redaction, scope guards & lifecycle convergenc
     seedConversations: [conv1],
     getConversationDetail: async (_id, o) => {
       cycleCalls += 1
-      return { ...structuredClone(conv1), entries: [{ id: String(100 - cycleCalls), kind: 'pi.assistant' }], nextCursor: o?.cursor === undefined ? 'c1' : o.cursor === 'c1' ? 'c2' : 'c1' }
+      return { ...structuredClone(conv1), entries: [{ id: 100 - cycleCalls, kind: 'pi.assistant' }], nextCursor: o?.cursor === undefined ? 'c1' : o.cursor === 'c1' ? 'c2' : 'c1' }
     },
   })
   try {
     await cyclic.updateSteps([{ title: 'Active', status: 'in_progress' }])
-    await cyclic.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: '200', kind: 'helmx.rewind' } })
+    await cyclic.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: 200, kind: 'helmx.rewind' } })
     assert.deepEqual([cycleCalls, cyclic.readSessionDoc(1)], [3, null])
   } finally { await cyclic.close() }
 })

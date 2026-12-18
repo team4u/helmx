@@ -105,7 +105,7 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   conversationSearchQuery: { command: ['search'], aliases: { conversationId: 'conversation', profileId: 'profile', topLevelOnly: 'top-level' }, positionals: { q: '<query>' } },
   omniboxSearchQuery: { command: ['omnibox', 'search'], aliases: OMNIBOX_ALIASES, positionals: { q: '<query>' } },
   omniboxSuggestQuery: { command: ['omnibox', 'suggest'], aliases: OMNIBOX_ALIASES },
-  conversationListQuery: { command: ['conversations', 'list'], aliases: { profileId: 'profile', parentConversationId: 'parent', topLevelOnly: 'top-level', nodeId: 'node' } },
+  conversationListQuery: { command: ['conversations', 'list'], aliases: { profileId: 'profile', parentConversationId: 'parent', nodeId: 'node' } },
   profileCreate: { command: ['profiles', 'create'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' }, positionals: { id: '[id]' }, exempt: PROFILE_EXEMPT },
   profileUpdate: { command: ['profiles', 'update'], aliases: { nodeId: 'node', thinkingLevel: 'thinking' }, positionals: { id: '<id>' }, exempt: PROFILE_EXEMPT },
   skillSave: { command: ['skills', 'save'] },

@@ -40,7 +40,7 @@ export interface AcpTurnTrace extends ExternalTurnTrace {
   /** Exact `AssistantMessage.timestamp` emitted by the ACP provider (for timeline correlation). */
   assistantTimestamp: number
   /** Committed `pi.assistant` entry ID stamped on `conversation.entry` (used for `helmx.rewind` pruning). */
-  assistantEntryId?: string
+  assistantEntryId?: number
   /** Normalized native-aligned tool steps spliced into the conversation timeline by `afterContentIndex`. */
   toolSteps: ExternalTurnToolStep[]
   /** Mid-turn steered user entries absorbed during this turn, anchored by `afterContentIndex`. */

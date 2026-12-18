@@ -132,7 +132,7 @@ async function openPlugin(options?: { now?: () => number }) {
 }
 
 const convOf = (id: number, status: ConversationSummary['status']) => makeConversationSummary({ id, status })
-const markerEvent = (conversationId: number, kind: 'pi.reset' | 'pi.compaction' | 'helmx.rewind') => ({ type: 'conversation.entry', conversationId, entry: { id: '10', kind } })
+const markerEvent = (conversationId: number, kind: 'pi.reset' | 'pi.compaction' | 'helmx.rewind') => ({ type: 'conversation.entry', conversationId, entry: { id: 10, kind } })
 
 test('插件装配：节流/尾帧补写/取消定时器、终态对账、失效 marker、热更新、删除 404 防护与停用/重启用', async () => {
   const { host, deleted, sessionDocs, dispatch, stream, docOf, writesOf, close } = await openPlugin()

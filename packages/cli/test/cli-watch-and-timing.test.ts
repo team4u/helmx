@@ -243,7 +243,7 @@ test('conversations list/get/watch & asks list: honest human timing and verbatim
   const settledConv = { ...activeConv, status: 'done' as const, runStartedAt: undefined, runDurationMs: 155_000 }
 
   const { ok, json } = await openMockHubCli(t, {
-    'GET /api/conversations': () => ({ body: [blockedWaitOnly, blockedWithHistory, workingFresh, workingWithHistory, doneWithHistory, idleEmpty, workingNoAnchor] }),
+    'GET /api/conversations': () => ({ body: { conversations: [blockedWaitOnly, blockedWithHistory, workingFresh, workingWithHistory, doneWithHistory, idleEmpty, workingNoAnchor] } }),
     'GET /api/conversations/1': () => ({ body: { ...blockedWaitOnly, entries: [] } }),
     'GET /api/conversations/4': () => ({ body: { ...workingWithHistory, entries: [], nextCursor: 'cur-4' } }),
     'GET /api/conversations/5': () => ({ body: { ...doneWithHistory, entries: [] } }),
@@ -273,7 +273,7 @@ test('conversations list/get/watch & asks list: honest human timing and verbatim
   assert.match(rowOf('Audit logs'), /done\s+total 2m15s\s+/)
   for (const title of ['Fresh chat', 'Missing start anchor']) assert.doesNotMatch(rowOf(title), /\b0s\b|\b0ms\b|waiting|running|total/)
 
-  const parsedList = await json<Array<Record<string, unknown>>>(['conversations', 'list'])
+  const { conversations: parsedList } = await json<{ conversations: Array<Record<string, unknown>> }>(['conversations', 'list'])
   assert.deepEqual([parsedList[0]?.['pendingAskSince'], parsedList[0]?.['runDurationMs'], parsedList[1]?.['runStartedAt'], parsedList[1]?.['runDurationMs'], parsedList[3]?.['runDurationMs']],
     [blockedWaitOnly.pendingAskSince, 0, blockedWithHistory.runStartedAt, 240_000, 200_000])
 

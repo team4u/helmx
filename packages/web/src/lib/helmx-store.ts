@@ -5,7 +5,7 @@
  */
 import { UiStateStore, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate } from '@helmx/ui'
 import type {
-  ArtifactMetadata,
+  PublicArtifactMetadata,
   AskSpec,
   ConversationDetail,
   ConversationLive,
@@ -321,7 +321,7 @@ export class HelmxExternalStore {
   getHostProfilesSlice = (): HostProfilesSlice | undefined => this.getStateInternal().hostProfilesSlice
   getLiveState = (): LiveState => this.getStateInternal().live
   getConversations = (): ConversationSummary[] => this.getStateInternal().live.conversations
-  getConversationArtifactsMap = (): Record<number, ArtifactMetadata[]> => this.getStateInternal().conversationArtifacts
+  getConversationArtifactsMap = (): Record<number, PublicArtifactMetadata[]> => this.getStateInternal().conversationArtifacts
   getPlugins = (): PluginSummary[] => this.getStateInternal().live.plugins
   getGroupedUi = (): GroupedUiSpecs => this.getStateInternal().groupedUi
   getPluginsSnapshot = (): UsePluginsResult => this.getStateInternal().pluginsSnapshot
@@ -407,7 +407,7 @@ export class HelmxExternalStore {
     this.runInBatch(() => { this.commitInternal(derived); this.cache.onLiveDetailsChanged(prevDetails, nextLive.conversationDetails) })
   }
 
-  setConversationArtifacts = (u: StoreUpdater<Record<number, ArtifactMetadata[]>>): void => this.cache.setConversationArtifacts(u)
+  setConversationArtifacts = (u: StoreUpdater<Record<number, PublicArtifactMetadata[]>>): void => this.cache.setConversationArtifacts(u)
   setLoadErrors = (u: StoreUpdater<Record<string, string>>): void => this.cache.setLoadErrors(u)
   reportLoad = (key: string, error?: unknown): void => this.cache.reportLoad(key, error)
   setNotices = (u: StoreUpdater<ToastNotice[]>): void => {

@@ -106,7 +106,7 @@ export interface NavSlice extends LocationTargetsSlice, WorkbenchSlice {
   focusModeSnapshot: FocusModeLayoutSnapshot | null
   pendingEscAbortConversationId: number | null
   activeModal: ActiveModal
-  highlightedEntry: { conversationId: number; entryId: string } | null
+  highlightedEntry: { conversationId: number; entryId: number } | null
   searchFocusAnchor: SearchFocusAnchor | null
 }
 

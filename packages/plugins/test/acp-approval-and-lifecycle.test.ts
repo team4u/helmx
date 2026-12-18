@@ -183,7 +183,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(await handoffFor(1, 8), undefined)
     failWith = null
 
-    await env.emitHostEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { kind: 'helmx.rewind', data: { omittedEntryIds: [] } } })
+    await env.emitHostEvent('conversation.entry', { type: 'conversation.entry', conversationId: 1, entry: { id: 901, kind: 'helmx.rewind', data: { omittedEntryIds: [] } } })
     assert.equal(await handoffFor(1, 8), undefined)
 
     // Non-413 write failure does NOT hide behind in-memory fallback

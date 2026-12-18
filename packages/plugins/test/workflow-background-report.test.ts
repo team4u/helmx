@@ -20,7 +20,7 @@ beforeAll(async () => {
 
 interface ReportOverrides { kind?: 'subagent_report' | 'workflow_report'; runId?: string; report?: Record<string, unknown>; omitReport?: boolean; meta?: Record<string, unknown>; text?: string }
 
-function makeReportEntry(o: ReportOverrides = {}, entryId = '51'): ConversationEntry {
+function makeReportEntry(o: ReportOverrides = {}, entryId = 51): ConversationEntry {
   const runId = o.runId ?? 'wf_abc123'
   const report = { runId, status: 'completed', otherRunningTasks: [], ...o.report }
   return {
@@ -170,7 +170,7 @@ test('card: 子会话导航、具名任务与 MarkdownView 渲染（subagent/wor
 
 test('SubagentSteerCard: 解析与渲染父会话插话纠偏（折叠/复制/跳转/Markdown 与损坏态）', async () => {
   const validEntry: ConversationEntry = {
-    id: '91', kind: 'helmx.input',
+    id: 91, kind: 'helmx.input',
     data: {
       id: 'steer-1', text: '父会话插话纠偏（后台运行 wf_steer_1）：\n先跑 `pnpm test:unit` 验证', origin: 'agent', createdAt: 1_700_000_000_000,
       meta: { kind: 'subagent_steer', runId: 'wf_steer_1', renderer: 'workflow:subagent-steer', steer: { runId: 'wf_steer_1', guidance: '先跑 `pnpm test:unit` 验证', parentConversationId: 12, callerConversationId: 12 } },
@@ -200,7 +200,7 @@ test('SubagentSteerCard: 解析与渲染父会话插话纠偏（折叠/复制/�
     assert.ok(toggle.getAttribute('aria-expanded') === 'true' && /wf_steer_1/.test(ui.container.querySelector('.wf-report-expanded')?.textContent ?? '') && ui.container.querySelector('.wf-report-expanded [data-testid="markdown-view"].msg-ai-body') !== null)
   })
 
-  const badEntry: ConversationEntry = { id: '92', kind: 'helmx.input', data: { id: 'steer-bad', text: 'raw steer fallback text', origin: 'agent', meta: { kind: 'subagent_steer', runId: 'wf_bad', renderer: 'workflow:subagent-steer' } } }
+  const badEntry: ConversationEntry = { id: 92, kind: 'helmx.input', data: { id: 'steer-bad', text: 'raw steer fallback text', origin: 'agent', meta: { kind: 'subagent_steer', runId: 'wf_bad', renderer: 'workflow:subagent-steer' } } }
   await h.withMounted(e(SubagentSteerCard, { entry: badEntry, conversationId: 42 }), (ui) => {
     assert.ok(ui.container.querySelector('.helmx-timeline-row[data-error]') !== null && expandedAttr(ui.container) === 'true' && /raw steer fallback text/.test(ui.container.querySelector('.wf-report-expanded')?.textContent ?? ''))
   })

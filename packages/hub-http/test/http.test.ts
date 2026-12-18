@@ -64,7 +64,7 @@ const submitted: Array<{ id: number; text: string; opts?: Record<string, unknown
 const aborted: number[] = []
 const withdrawn: Array<{ id: number; submissionId: number }> = []
 const promoted: Array<{ id: number; submissionId: number }> = []
-const detailCalls: Array<{ id: number; opts?: { limit?: number; turns?: number; cursor?: string } }> = []
+const detailCalls: Array<{ id: number; opts?: { limit?: number; turns?: number; cursor?: string; view?: string } }> = []
 const updateCalls: Array<{ id: number; patch: ConversationPatch }> = []
 const entryCalls: Array<{ id: number; entryId: number }> = []
 const waitForInputCalls: Array<{ id: number; submissionId: number }> = []
@@ -86,8 +86,8 @@ const requireConv = (id: number): ConversationSummary => {
 const detailOf = (overrides: Partial<ConversationDetail> = {}): ConversationDetail => ({
   ...summary(1, 'Personal Assistant'),
   entries: [
-    { id: 'e2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer' }] }], createdAt: 2 },
-    { id: 'e1', kind: 'helmx.input', data: { id: 'i1', text: 'question', origin: 'human', createdAt: 1 } },
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer' }] }], createdAt: 2 },
+    { id: 1, kind: 'helmx.input', data: { id: 'i1', text: 'question', origin: 'human', createdAt: 1 } },
   ],
   nextCursor: '{"order":"descending","after":5}',
   ...overrides,
@@ -99,17 +99,19 @@ function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
     setHubUrl: (url: string) => setHubUrlCalls.push(url),
     conversations: {
       alignProfileConversations: async () => {},
-      listConversations(f?: { profileId?: string; tag?: string; status?: string; ownedBy?: string; parentConversationId?: number; topLevelOnly?: boolean }) {
-        return [...conversations.values()].filter((c) =>
+      listConversations: () => [...conversations.values()],
+      getConversation: requireConv,
+      listConversationPage(f?: { profileId?: string; tag?: string; status?: string; ownedBy?: string; parentConversationId?: number; level?: string }) {
+        return { conversations: [...conversations.values()].filter((c) =>
           (!f?.profileId || c.profileId === f.profileId) &&
           (!f?.tag || c.tags.includes(f.tag)) &&
           (!f?.status || c.status === f.status) &&
-          (!f?.ownedBy || (c.ownedBy ?? 'human') === f.ownedBy) &&
+          (!f?.ownedBy || f.ownedBy === 'all' || (c.ownedBy ?? 'human') === f.ownedBy) &&
           (f?.parentConversationId === undefined || c.parentConversationId === f.parentConversationId) &&
-          (!f?.topLevelOnly || c.parentConversationId === undefined),
-        )
+          (f?.level !== 'top' || c.parentConversationId === undefined),
+        ) }
       },
-      async getConversationDetail(id: number, opts?: { limit?: number; turns?: number; cursor?: string }) {
+      async getConversationDetail(id: number, opts?: { limit?: number; turns?: number; cursor?: string; view?: string }) {
         detailCalls.push({ id, opts })
         const found = requireConv(id)
         return detailFixture !== undefined ? { ...detailFixture, id } : { ...found, entries: [] }
@@ -117,7 +119,7 @@ function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
       async getConversationEntry(id: number, entryId: number) {
         entryCalls.push({ id, entryId })
         requireConv(id)
-        if (entryFixture !== undefined) return { ...entryFixture, id: String(entryId) }
+        if (entryFixture !== undefined) return { ...entryFixture, id: entryId }
         throw new HelmxError('not_found', `entry ${entryId} not found in conversation ${id}`, 404, { conversationId: id, entryId })
       },
       async createConversation(init?: { title?: string; profileId?: string; model?: string }) {
@@ -147,7 +149,6 @@ function makeKernel(overrides: Record<string, unknown> = {}): KernelHttpTarget {
         }
         return { deleted, failures }
       },
-      getConversation: requireConv,
       async submitInput(id: number, text: string, opts?: Record<string, unknown>) { requireConv(id); submitted.push({ id, text, opts }); return { status: 'accepted', submissionId: 10 } },
       async withdrawQueuedInput(id: number, opts: { submissionId: number }) { requireConv(id); withdrawn.push({ id, submissionId: opts.submissionId }); return { status: 'withdrawn' } },
       async promoteQueuedInput(id: number, opts: { submissionId: number }) { requireConv(id); promoted.push({ id, submissionId: opts.submissionId }); return { status: 'promoted' } },
@@ -284,7 +285,7 @@ test('auth lifecycle: pre-setup 401/status, setup, login, weak password, repeat 
 
   assert.equal((await call(handler, 'GET', '/api/conversations', { auth: false })).status, 401)
   assert.equal((await callHubHandler(handler, 'GET', '/api/conversations', { token: 'deadbeef'.repeat(8) })).status, 401)
-  assert.ok(Array.isArray((await call(handler, 'GET', '/api/conversations')).body))
+  assert.ok(Array.isArray((await call(handler, 'GET', '/api/conversations')).body.conversations))
 })
 
 test('prevents cross-site pre-setup hijack (403 origin / 415 content-type) and CORS fencing', async (t) => {
@@ -416,29 +417,24 @@ test('conversations CRUD, bulk-delete, model validation, list filters (parent/al
     assert.equal((await call(handler, bad[0], bad[1], bad[2] ? { body: bad[2] } : undefined)).status, 400)
   }
 
-  // List filters + noise-reduction contract
-  assert.deepEqual((await call(handler, 'GET', '/api/conversations?profileId=worker')).body.map((c: ConversationSummary) => c.id), [2])
-  assert.deepEqual((await call(handler, 'GET', '/api/conversations?profileId=nobody')).body, [])
-  assert.ok((await call(handler, 'GET', '/api/conversations')).body.every((c: ConversationSummary) => c.parentConversationId === undefined))
-  const allIds = (await call(handler, 'GET', '/api/conversations?all=1')).body.map((c: ConversationSummary) => c.id)
+  const list = async (query = '') => (await call(handler, 'GET', `/api/conversations${query}`)).body.conversations as ConversationSummary[]
+  assert.deepEqual((await list('?profileId=worker')).map((c) => c.id), [2])
+  assert.deepEqual(await list('?profileId=nobody'), [])
+  assert.ok((await list('?level=top')).every((c) => c.parentConversationId === undefined))
+  const allIds = (await list()).map((c) => c.id)
   assert.ok(allIds.includes(3) && allIds.includes(4))
-  assert.deepEqual((await call(handler, 'GET', `/api/conversations?parent=${ROOT_ID}`)).body.map((c: ConversationSummary) => c.id), [3])
-  assert.deepEqual((await call(handler, 'GET', '/api/conversations?parent=999')).body, [])
-  assert.deepEqual((await call(handler, 'GET', '/api/conversations?parent=2&profileId=assistant')).body.map((c: ConversationSummary) => c.id), [4])
-  assert.deepEqual((await call(handler, 'GET', `/api/conversations?all=0&parent=${ROOT_ID}`)).body.map((c: ConversationSummary) => c.id), [3])
+  assert.deepEqual((await list(`?parentConversationId=${ROOT_ID}`)).map((c) => c.id), [3])
+  assert.deepEqual(await list('?parentConversationId=999'), [])
+  assert.deepEqual((await list('?parentConversationId=2&profileId=assistant')).map((c) => c.id), [4])
 
   conversations.set(50, { ...summary(50, '[cron] daily'), ownedBy: 'helmx', tags: ['trigger', 'cron:daily'] })
   try {
-    assert.equal((await call(handler, 'GET', '/api/conversations')).body.some((c: ConversationSummary) => c.id === 50), false)
-    assert.deepEqual((await call(handler, 'GET', '/api/conversations?ownedBy=helmx')).body.map((c: ConversationSummary) => c.id), [50])
-    assert.deepEqual((await call(handler, 'GET', '/api/conversations?tag=cron:daily')).body.map((c: ConversationSummary) => c.id), [50])
-    assert.equal((await call(handler, 'GET', '/api/conversations?all=1')).body.some((c: ConversationSummary) => c.id === 50), true)
-    const topFalse = (await call(handler, 'GET', '/api/conversations?topLevelOnly=false')).body.map((c: ConversationSummary) => c.id)
-    assert.ok(topFalse.includes(3) && topFalse.includes(50))
-    const topZero = (await call(handler, 'GET', '/api/conversations?topLevelOnly=0&ownedBy=human')).body.map((c: ConversationSummary) => c.id)
-    assert.ok(topZero.includes(4) && !topZero.includes(3) && !topZero.includes(50))
-    assert.ok((await call(handler, 'GET', '/api/conversations?topLevelOnly=1')).body.every((c: ConversationSummary) => c.parentConversationId === undefined))
-    for (const bad of ['parent=abc', 'parent=0', 'parent=-1', 'parent=1.5', 'parent=999999999999999999999', 'all=1&parent=1', 'all=yes', 'topLevelOnly=maybe', 'topLevelOnly=1&all=1', 'topLevelOnly=true&parent=1', 'ownedBy=bot']) {
+    assert.ok((await list()).some((c) => c.id === 50))
+    assert.deepEqual((await list('?ownedBy=helmx&level=top')).map((c) => c.id), [50])
+    assert.deepEqual((await list('?tag=cron:daily')).map((c) => c.id), [50])
+    const human = (await list('?level=all&ownedBy=human')).map((c) => c.id)
+    assert.ok(human.includes(4) && !human.includes(3) && !human.includes(50))
+    for (const bad of ['parentConversationId=abc', 'parentConversationId=0', 'parentConversationId=1.5', 'all=true', 'topLevelOnly=true', 'level=children', 'ownedBy=bot']) {
       assert.equal((await call(handler, 'GET', `/api/conversations?${bad}`)).status, 400, bad)
     }
   } finally {
@@ -451,9 +447,9 @@ test('conversations CRUD, bulk-delete, model validation, list filters (parent/al
   assert.equal(detail.body.entries.length, 2)
   assert.equal(typeof detail.body.nextCursor, 'string')
   assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?limit=10&cursor=${encodeURIComponent('{"a":1}')}`)).status, 200)
-  assert.deepEqual(detailCalls.at(-1)?.opts, { limit: 10, cursor: '{"a":1}' })
+  assert.deepEqual(detailCalls.at(-1)?.opts, { limit: 10, cursor: '{"a":1}', view: 'compact' })
   assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?turns=10&cursor=${encodeURIComponent('{"a":2}')}`)).status, 200)
-  assert.deepEqual(detailCalls.at(-1)?.opts, { turns: 10, cursor: '{"a":2}' })
+  assert.deepEqual(detailCalls.at(-1)?.opts, { turns: 10, cursor: '{"a":2}', view: 'compact' })
   for (const bad of ['limit=0', 'limit=-1', 'limit=abc', 'limit=501', 'turns=0', 'turns=-1', 'turns=abc', 'turns=51', 'turns=1.5', 'limit=10&turns=2', 'cursor=']) {
     assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?${bad}`)).status, 400, bad)
   }
@@ -461,7 +457,7 @@ test('conversations CRUD, bulk-delete, model validation, list filters (parent/al
   assert.equal((await call(handler, 'GET', '/api/conversations/999')).status, 404)
   assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries`)).status, 404)
 
-  entryFixture = { id: '7', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'x'.repeat(4000) }] }] }
+  entryFixture = { id: 7, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'x'.repeat(4000) }] }] }
   const ent = await call(handler, 'GET', `/api/conversations/${ROOT_ID}/entries/7`)
   assert.equal(ent.status, 200)
   assert.equal(ent.body.model[0].content[0].text.length, 4000)
@@ -475,7 +471,7 @@ test('conversations CRUD, bulk-delete, model validation, list filters (parent/al
 })
 
 test('JSON response gzip negotiation, Vary merge, Content-Length, and SSE/HEAD bypass', async () => {
-  detailFixture = detailOf({ entries: [{ id: 'big', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'bash', content: [{ type: 'text', text: 'y'.repeat(8192) }] }] }] })
+  detailFixture = detailOf({ entries: [{ id: 12, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c9', toolName: 'bash', content: [{ type: 'text', text: 'y'.repeat(8192) }] }] }] })
   const { handler } = makeHandlers()
   const authHdr = { authorization: `Bearer ${token}` }
 
@@ -488,10 +484,10 @@ test('JSON response gzip negotiation, Vary merge, Content-Length, and SSE/HEAD b
   assert.equal(JSON.parse(gunzipSync(compressed).toString('utf8')).entries[0].model[0].content[0].text, 'y'.repeat(8192))
 
   // Small (<1KiB), identity, q=0, SSE, HEAD stay uncompressed
-  const small = await handler(new Request('http://127.0.0.1:3202/api/conversations', { headers: { ...authHdr, 'accept-encoding': 'gzip' } }))
+  const small = await handler(new Request('http://127.0.0.1:3202/api/conversations?profileId=nobody', { headers: { ...authHdr, 'accept-encoding': 'gzip' } }))
   assert.equal(small.headers.get('content-encoding'), null)
   assert.ok((small.headers.get('vary') ?? '').toLowerCase().includes('accept-encoding'))
-  assert.ok(Array.isArray(JSON.parse(await small.text())))
+  assert.ok(Array.isArray(JSON.parse(await small.text()).conversations))
 
   assert.equal((await call(handler, 'GET', `/api/conversations/${ROOT_ID}?limit=50`)).headers.get('content-encoding'), null)
   const q0 = await handler(new Request(`http://127.0.0.1:3202/api/conversations/${ROOT_ID}?limit=50`, { headers: { ...authHdr, 'accept-encoding': 'gzip;q=0, br' } }))

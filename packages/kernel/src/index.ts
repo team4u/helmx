@@ -16,7 +16,6 @@ export { formatUrlHost, type HubListenInfo } from './runtime/index.js';
 export * from './shared/request-validation.js';
 export { stripUndefinedProperties, type StripUndefinedOptions } from './shared/json.js';
 export { parseSearchTerms, type ParsedSearchQuery } from './runtime/fts-search.js';
-export { normalizeConversationListFilter } from './runtime/guards/index.js';
 export { readSanitizedPluginConfig, resolvePluginDoctorTarget } from './runtime/guards/index.js';
 export {
   createAskCommands,

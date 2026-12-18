@@ -322,12 +322,12 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const turnOptions = useMemo<SelectOption<string>[]>(
     () => (!isTurnScope || turnChanges.length === 0 ? [] : [...turnChanges].reverse().map((g) => ({
-      value: g.turnEntryId, label: chgTurnOptionLabel(g.turnNumber, g.additions, g.deletions, locale), icon: 'history',
+      value: String(g.turnEntryId), label: chgTurnOptionLabel(g.turnNumber, g.additions, g.deletions, locale), icon: 'history',
       ...(g.promptPreview !== undefined ? { meta: g.promptPreview } : {}),
     }))),
     [isTurnScope, turnChanges, locale],
   )
-  const turnSelectValue = selectedTurnGroup?.turnEntryId ?? ''
+  const turnSelectValue = selectedTurnGroup !== undefined ? String(selectedTurnGroup.turnEntryId) : ''
   const showCommitSelector = !isTurnScope && activeCommits.length > 0 && ((stableSelection?.kind === 'worktree' && worktreeScope === 'committed') || (stableSelection?.kind === 'workspace' && effectiveWorkspaceScope === 'commit'))
 
   const commitOptions = useMemo<SelectOption<string>[]>(() => {

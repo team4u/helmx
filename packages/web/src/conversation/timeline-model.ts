@@ -7,6 +7,7 @@ import type {
   ContextReference,
   ConversationAttachmentRef,
   ConversationEntry,
+  TimelineRendererProps,
   ConversationInputChannel,
   ConversationLive,
   ExternalTurnSteeredInput,
@@ -48,7 +49,7 @@ export interface ToolTrace {
   isError: boolean
   resultText?: string
   resultTruncation?: ToolResultTruncation
-  resultEntryId?: string
+  resultEntryId?: number
   startedAt?: number
   endedAt?: number
   durationMs?: number
@@ -88,7 +89,7 @@ export interface AssistantTurn {
   kind: 'assistant'
   key: string
   turnKey?: string
-  entryIds: string[]
+  entryIds: number[]
   segments: AssistantSegment[]
   live: boolean
   /** 输出以中止/失败收尾且保留了截断文本：未闭合代码块据此与「仍在生成」区分（闭合代码块不受影响）。 */
@@ -105,7 +106,7 @@ export interface AssistantTurn {
 export interface HumanInputItem {
   kind: 'human'
   key: string
-  entryId: string
+  entryId?: number
   text: string
   truncated?: true
   origin: InputOrigin
@@ -122,7 +123,7 @@ export interface HumanInputItem {
 export interface DividerItem {
   kind: 'divider'
   key: string
-  entryId: string
+  entryId?: number
   divider: 'reset' | 'compaction'
   pending?: boolean
   handoff?: string
@@ -131,8 +132,8 @@ export interface DividerItem {
 export interface PluginCardItem {
   kind: 'plugin-card'
   key: string
-  entryId: string
-  entry: ConversationEntry
+  entryId?: number
+  entry: TimelineRendererProps['entry']
   entries?: ConversationEntry[]
   renderer: QualifiedRenderer
   queuedMode?: 'steer' | 'followUp'
@@ -168,7 +169,7 @@ export interface SettledTimelinePrefix {
   readonly seenInputIds: ReadonlySet<string>
   readonly lastItemKey: string
   readonly consumedExternalTraces?: ReadonlySet<ExternalTurnTrace>
-  readonly tailSteeredItems?: ReadonlyArray<readonly [string, HumanInputItem | PluginCardItem]>
+  readonly tailSteeredItems?: ReadonlyArray<readonly [number, HumanInputItem | PluginCardItem]>
 }
 
 // ============================================================================
@@ -212,13 +213,13 @@ export function readResultTruncation(message: unknown): ToolResultTruncation | u
 }
 
 export function filterRewoundEntries(entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] {
-  const rewindIds = new Set<string>()
+  const rewindIds = new Set<number>()
   const ranges: Array<readonly [number, number]> = []
   for (const entry of entries) {
     if (entry.kind !== 'helmx.rewind') continue
     rewindIds.add(entry.id)
     const data = isStringRecord(entry.data) ? entry.data : undefined
-    const markerId = Number(entry.id)
+    const markerId = entry.id
     const fromId = Number(data?.fromEntryId)
     const throughId = Number(data?.throughEntryId)
     if (isSafePositiveInt(fromId) && isSafePositiveInt(throughId) && throughId >= fromId && isSafePositiveInt(markerId) && markerId > throughId) {
@@ -229,7 +230,7 @@ export function filterRewoundEntries(entries: ReadonlyArray<ConversationEntry>):
   return entries.filter((e) => {
     if (rewindIds.has(e.id)) return false
     if (ranges.length === 0) return true
-    const id = Number(e.id)
+    const id = e.id
     return !Number.isFinite(id) || !ranges.some(([from, through]) => id >= from && id <= through)
   })
 }
@@ -290,7 +291,7 @@ export function extractUserMessageText(entry: ConversationEntry): string {
 }
 
 export function editableInputTarget(entry: ConversationEntry): EditRequestTarget | undefined {
-  const entryId = Number(entry.id)
+  const entryId = entry.id
   if (!isSafePositiveInt(entryId)) return undefined
   const truncated = isStringRecord(entry.data) && entry.data.truncated === true ? { truncated: true as const } : {}
   if (entry.kind === 'helmx.input') {
@@ -317,7 +318,7 @@ export function lastEditableHumanInput(
   for (let i = active.length - 1; i >= 0; i--) {
     const entry = active[i]!
     if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
-    const numericId = Number(entry.id)
+    const numericId = entry.id
     if (afterId !== undefined && isSafePositiveInt(numericId) && numericId <= afterId) return undefined
     const target = editableInputTarget(entry)
     if (target !== undefined) return target
@@ -332,7 +333,7 @@ export function sortByPriorityDescStable<T extends { spec: { priority?: number }
     .map((e) => e.item)
 }
 
-function matchSortedTimelineRenderer(entry: ConversationEntry, sorted: ReadonlyArray<QualifiedRenderer> | undefined): QualifiedRenderer | undefined {
+function matchSortedTimelineRenderer(entry: TimelineRendererProps['entry'], sorted: ReadonlyArray<QualifiedRenderer> | undefined): QualifiedRenderer | undefined {
   if (!sorted?.length) return undefined
   const data = isStringRecord(entry.data) ? entry.data : undefined
   const meta = data && isStringRecord(data.meta) ? data.meta : undefined
@@ -527,10 +528,10 @@ export function buildToolViewProps(tool: ToolTrace, conversationId: number): Too
   }
 }
 
-export const buildActiveEntryIndex = (entries: ReadonlyArray<ConversationEntry>): Map<string, ConversationEntry> =>
+export const buildActiveEntryIndex = (entries: ReadonlyArray<ConversationEntry>): Map<number, ConversationEntry> =>
   new Map(filterRewoundEntries(entries).map((e) => [e.id, e]))
 
-export function resolveAssistantAnchorEntry(entryIds: ReadonlyArray<string>, entriesById: ReadonlyMap<string, ConversationEntry>): ConversationEntry | undefined {
+export function resolveAssistantAnchorEntry(entryIds: ReadonlyArray<number>, entriesById: ReadonlyMap<number, ConversationEntry>): ConversationEntry | undefined {
   let lastAssistant: ConversationEntry | undefined
   let lastTextEntry: ConversationEntry | undefined
   for (const id of entryIds) {
@@ -637,9 +638,9 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
 interface FailedAttemptTiming { readonly durationMs?: number }
 type SteeredTimelineItem = HumanInputItem | PluginCardItem
 type TurnRawItem = RawSegment | { readonly kind: 'steered-input'; readonly key: string; readonly item: SteeredTimelineItem }
-interface ResolvedSteeredAnchor { readonly entryId: string; readonly afterContentIndex: number; readonly item: SteeredTimelineItem; readonly placementTs?: number }
+interface ResolvedSteeredAnchor { readonly entryId: number; readonly afterContentIndex: number; readonly item: SteeredTimelineItem; readonly placementTs?: number }
 interface TurnAcc {
-  entryIds: string[]
+  entryIds: number[]
   segments: TurnRawItem[]
   toolsByCallId: Map<string, ToolTrace[]>
   model?: { provider: string; model: string }
@@ -660,7 +661,7 @@ interface TurnAcc {
   settledResponseIds: Set<string>
   settledTaskIds: Set<number>
   matchedExternalTraces: ExternalTurnTrace[]
-  consumedSteeredItems: Array<readonly [string, SteeredTimelineItem]>
+  consumedSteeredItems: Array<readonly [number, SteeredTimelineItem]>
 }
 
 const newTurn = (): TurnAcc => ({
@@ -675,7 +676,7 @@ const newTurn = (): TurnAcc => ({
   consumedSteeredItems: [],
 })
 
-const liftedPrefixEntryIdsByTail = new WeakMap<ReadonlyArray<TimelineItem>, ReadonlySet<string>>()
+const liftedPrefixEntryIdsByTail = new WeakMap<ReadonlyArray<TimelineItem>, ReadonlySet<number>>()
 const entryCreatedAtByItem = new WeakMap<TimelineItem, number>()
 
 const recordItemCreatedAt = (item: TimelineItem, entry: ConversationEntry) => {
@@ -683,11 +684,11 @@ const recordItemCreatedAt = (item: TimelineItem, entry: ConversationEntry) => {
   if (ts !== undefined) entryCreatedAtByItem.set(item, ts)
 }
 
-function resolveSteeredAnchors(steered: ReadonlyArray<ExternalTurnSteeredInput> | undefined, available: Map<string, SteeredTimelineItem> | undefined): ResolvedSteeredAnchor[] {
+function resolveSteeredAnchors(steered: ReadonlyArray<ExternalTurnSteeredInput> | undefined, available: Map<number, SteeredTimelineItem> | undefined): ResolvedSteeredAnchor[] {
   if (!steered?.length || !available?.size) return []
   const out: ResolvedSteeredAnchor[] = []
   for (const raw of steered) {
-    const entryId = typeof raw?.entryId === 'string' ? raw.entryId.trim() : ''
+    const entryId = raw?.entryId
     const idx = raw?.afterContentIndex
     if (!entryId || typeof idx !== 'number' || !Number.isSafeInteger(idx) || idx < 0) continue
     const item = available.get(entryId)
@@ -997,7 +998,7 @@ function appendAssistantEntry(
   modelIdentity: AssistantModelIdentity | undefined,
   settledExternalTraces?: ReadonlyArray<ExternalTurnTrace>,
   usedExternalTraces?: Set<ExternalTurnTrace>,
-  deferredSteeredItems?: Map<string, SteeredTimelineItem>,
+  deferredSteeredItems?: Map<number, SteeredTimelineItem>,
 ): void {
   acc.entryIds.push(entry.id)
   pruneFailedAttemptSegments(acc)
@@ -1161,7 +1162,7 @@ function mergeLiveIntoTurn(
   live: ConversationLive | undefined,
   toolViewByName: ReadonlyMap<string, QualifiedToolView> | undefined,
   externalLive?: ExternalTurnTrace | null,
-  liveSteeredItems?: Map<string, SteeredTimelineItem>,
+  liveSteeredItems?: Map<number, SteeredTimelineItem>,
 ): void {
   const persisted = acc.segments.slice()
   const persistedLastThinking = persisted.findLast((s): s is RawSegment => s.kind === 'thinking')?.text
@@ -1222,12 +1223,12 @@ function mergeLiveIntoTurn(
   }
 }
 
-const isLiftablePrefixSteered = (item: TimelineItem): item is SteeredTimelineItem =>
-  item.kind === 'human' || (item.kind === 'plugin-card' && !(item.entries && item.entries.length > 1))
+const isLiftablePrefixSteered = (item: TimelineItem): item is SteeredTimelineItem & { entryId: number } =>
+  (item.kind === 'human' || (item.kind === 'plugin-card' && (item.entries?.length ?? 0) <= 1)) && item.entryId !== undefined
 
-function collectSettledSteeredEntryIds(entries: ReadonlyArray<ConversationEntry>, traces: ReadonlyArray<ExternalTurnTrace> | undefined): Set<string> | undefined {
+function collectSettledSteeredEntryIds(entries: ReadonlyArray<ConversationEntry>, traces: ReadonlyArray<ExternalTurnTrace> | undefined): Set<number> | undefined {
   if (!traces?.some((t) => t.steeredInputs?.length)) return undefined
-  const used = new Set<ExternalTurnTrace>(), eligible = new Set<string>(), claimed = new Set<string>()
+  const used = new Set<ExternalTurnTrace>(), eligible = new Set<number>(), claimed = new Set<number>()
   for (const entry of entries) {
     if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') { eligible.clear(); continue }
     if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') { eligible.add(entry.id); continue }
@@ -1240,7 +1241,7 @@ function collectSettledSteeredEntryIds(entries: ReadonlyArray<ConversationEntry>
       if (!matched) continue
       used.add(matched)
       for (const s of matched.steeredInputs ?? []) {
-        const id = typeof s?.entryId === 'string' ? s.entryId.trim() : ''
+        const id = s?.entryId
         if (id && typeof s.afterContentIndex === 'number' && Number.isSafeInteger(s.afterContentIndex) && s.afterContentIndex >= 0 && eligible.has(id)) claimed.add(id)
       }
     }
@@ -1249,15 +1250,15 @@ function collectSettledSteeredEntryIds(entries: ReadonlyArray<ConversationEntry>
   return claimed.size > 0 ? claimed : undefined
 }
 
-function extractLiveSteeredCandidates(prefix: SettledTimelinePrefix, steered: ReadonlyArray<ExternalTurnSteeredInput> | undefined): Map<string, SteeredTimelineItem> | undefined {
+function extractLiveSteeredCandidates(prefix: SettledTimelinePrefix, steered: ReadonlyArray<ExternalTurnSteeredInput> | undefined): Map<number, SteeredTimelineItem> | undefined {
   if (!steered?.length || !prefix.items.length) return undefined
-  const wanted = new Set<string>()
+  const wanted = new Set<number>()
   for (const r of steered) {
-    const id = typeof r?.entryId === 'string' ? r.entryId.trim() : ''
+    const id = r?.entryId
     if (id && typeof r.afterContentIndex === 'number' && Number.isSafeInteger(r.afterContentIndex) && r.afterContentIndex >= 0) wanted.add(id)
   }
   if (wanted.size === 0) return undefined
-  const available = new Map<string, SteeredTimelineItem>()
+  const available = new Map<number, SteeredTimelineItem>()
   for (let i = prefix.items.length - 1; i >= 0; i--) {
     const item = prefix.items[i]!
     if (item.kind === 'assistant' || item.kind === 'divider') break
@@ -1296,7 +1297,7 @@ export function buildSettledTimelinePrefix(
   const settledTraces = options.externalTraces?.settled
   const activeEntries = filterRewoundEntries(entries)
   const steeredIds = collectSettledSteeredEntryIds(activeEntries, settledTraces)
-  const deferredSteered = steeredIds ? new Map<string, SteeredTimelineItem>() : undefined
+  const deferredSteered = steeredIds ? new Map<number, SteeredTimelineItem>() : undefined
   const usedTraces = settledTraces?.length ? new Set<ExternalTurnTrace>() : undefined
   const closedTraces = usedTraces ? new Set<ExternalTurnTrace>() : undefined
   const items: TimelineItem[] = []
@@ -1331,7 +1332,7 @@ export function buildSettledTimelinePrefix(
       const prevLen = items.length
       closeTurn()
       const prev = items.at(-1)
-      if (renderer.spec.coalesceAdjacent === true && items.length === prevLen && prev?.kind === 'plugin-card' && prev.renderer.pluginId === renderer.pluginId && prev.renderer.spec.id === renderer.spec.id) {
+      if (renderer.spec.coalesceAdjacent === true && items.length === prevLen && prev?.kind === 'plugin-card' && prev.entry.id !== undefined && prev.renderer.pluginId === renderer.pluginId && prev.renderer.spec.id === renderer.spec.id) {
         prev.entries = prev.entries ? [...prev.entries, entry] : [prev.entry, entry]
       } else items.push(makeCard())
       continue
@@ -1397,7 +1398,7 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
   const toolViewByName = buildToolViewIndex(options.toolViews)
   const settledTraces = options.externalTraces?.settled
   const usedTraces = settledTraces?.length ? new Set<ExternalTurnTrace>(prefix.consumedExternalTraces) : undefined
-  const settledSteered = prefix.tailSteeredItems?.length ? new Map<string, SteeredTimelineItem>(prefix.tailSteeredItems) : undefined
+  const settledSteered = prefix.tailSteeredItems?.length ? new Map<number, SteeredTimelineItem>(prefix.tailSteeredItems) : undefined
   const tailItems: TimelineItem[] = []
   let turn: TurnAcc | null = null
 
@@ -1411,7 +1412,7 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
 
   const isLive = options.working ?? options.live !== undefined
   const extLive = options.externalTraces?.live
-  const liftedIds = new Set<string>()
+  const liftedIds = new Set<number>()
   if (isLive && turn) pruneFailedAttemptSegments(turn)
   if (options.live !== undefined || (isLive && extLive != null)) {
     const liveModel = parseLiveModelIdentity(options.live)
@@ -1439,7 +1440,7 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
   flushTurn(turn, tailItems, isLive, fallbackPrevKey)
 
   if (options.compacting === true) {
-    tailItems.push({ kind: 'divider', key: 'divider:compacting', entryId: 'compacting:live', divider: 'compaction', pending: true })
+    tailItems.push({ kind: 'divider', key: 'divider:compacting', divider: 'compaction', pending: true })
   }
 
   const queuedInputs = options.live?.queuedInputs
@@ -1452,7 +1453,6 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
       const origin = q.origin === 'agent' || q.origin === 'trigger' ? q.origin : 'human'
       const parsedRefs = parseContextReferences(q.references)
       const createdAt = readPositiveTs(q.createdAt)
-      const entryId = `queued:${q.submissionId}`
       const shared = {
         ...(isStringRecord(q.meta) ? { meta: q.meta } : {}),
         ...(Array.isArray(q.attachments) && q.attachments.length > 0 ? { attachments: q.attachments } : {}),
@@ -1461,14 +1461,14 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
         ...(createdAt !== undefined ? { createdAt } : {}),
       }
       if (sortedRenderers) {
-        const synthetic: ConversationEntry = { id: entryId, kind: 'helmx.input', data: { id: q.id, text: q.text, origin, whenBusy: q.mode, ...shared }, ...(createdAt !== undefined ? { createdAt } : {}) }
+        const synthetic: TimelineRendererProps['entry'] = { kind: 'helmx.input', data: { id: q.id, text: q.text, origin, whenBusy: q.mode, ...shared }, ...(createdAt !== undefined ? { createdAt } : {}) }
         const renderer = matchSortedTimelineRenderer(synthetic, sortedRenderers)
         if (renderer) {
-          tailItems.push({ kind: 'plugin-card', key: `card:id:${q.id}`, entryId, entry: synthetic, renderer, queuedMode: q.mode, origin, queuedSubmissionId: q.submissionId })
+          tailItems.push({ kind: 'plugin-card', key: `card:id:${q.id}`, entry: synthetic, renderer, queuedMode: q.mode, origin, queuedSubmissionId: q.submissionId })
           continue
         }
       }
-      tailItems.push({ kind: 'human', key: `human:id:${q.id}`, entryId, inputId: q.id, text: q.text, origin, ...shared, fallback: false, queuedMode: q.mode, queuedSubmissionId: q.submissionId })
+      tailItems.push({ kind: 'human', key: `human:id:${q.id}`, queuedSubmissionId: q.submissionId, inputId: q.id, text: q.text, origin, ...shared, fallback: false, queuedMode: q.mode })
     }
   }
   if (liftedIds.size > 0) liftedPrefixEntryIdsByTail.set(tailItems, liftedIds)

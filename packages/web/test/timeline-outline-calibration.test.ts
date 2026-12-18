@@ -16,7 +16,7 @@ interface RenderOpts {
   entries: ConversationEntry[]
   convId?: number
   outlineScrollRequest?: OutlineScrollRequest | null
-  highlightedEntry?: { conversationId: number; entryId: string } | null
+  highlightedEntry?: { conversationId: number; entryId: number } | null
 }
 
 describe('timeline-outline-calibration', () => {
@@ -94,7 +94,7 @@ describe('timeline-outline-calibration', () => {
   }
 
   const resetMount = () => { mounted?.unmount(); mounted = undefined }
-  const HEADING_ENTRIES = [makeUserEntry('问', { id: '1', createdAt: 1000 }), makeAssistantEntry('# 一级\n正文A\n## 二级目标\n正文B', { id: '2' })]
+  const HEADING_ENTRIES = [makeUserEntry('问', { id: 1, createdAt: 1000 }), makeAssistantEntry('# 一级\n正文A\n## 二级目标\n正文B', { id: 2 })]
   const REQUEST: OutlineScrollRequest = { entryId: '2', headingIndex: 1, tick: 1 }
   const nonZero = (writes: number[]) => writes.filter((w) => w !== 0)
 
@@ -167,12 +167,12 @@ describe('timeline-outline-calibration', () => {
     const row1 = h1.querySelector<HTMLElement>('[data-entry-id="1"]')!
     installDynamicRects(sc1, new Map<Element, number>([[row1, 40], [sc1, 800]])).set(row1, () => -60)
     const w1 = interceptScrollTop(sc1)
-    await renderTimeline({ entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 10, entryId: '1' } })
+    await renderTimeline({ entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 10, entryId: 1 } })
     raf.flush(10); assert.deepEqual(nonZero(w1), [-440])
 
     // 2. 初始挂载携带高亮：晚发位移二次校正
     resetMount()
-    const h2 = await renderTimeline({ entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 10, entryId: '2' } })
+    const h2 = await renderTimeline({ entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 10, entryId: 2 } })
     const sc2 = h2.querySelector<HTMLElement>('.timeline-scroll')!
     const w2 = interceptScrollTop(sc2)
     let shifted = false
@@ -186,13 +186,13 @@ describe('timeline-outline-calibration', () => {
 
     // 3. 换会话取消旧校准，新会话校准不被误杀
     resetMount()
-    const h3 = await renderTimeline({ entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 10, entryId: '2' } })
+    const h3 = await renderTimeline({ entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 10, entryId: 2 } })
     const sc3 = h3.querySelector<HTMLElement>('.timeline-scroll')!
     const w3 = interceptScrollTop(sc3)
     const r3 = installDynamicRects(sc3)
     r3.set(h3.querySelector<HTMLElement>('[data-entry-id="2"]')!, () => -30)
     raf.flush(2); assert.deepEqual(nonZero(w3), [])
-    await renderTimeline({ convId: 11, entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 11, entryId: '2' } })
+    await renderTimeline({ convId: 11, entries: HEADING_ENTRIES, highlightedEntry: { conversationId: 11, entryId: 2 } })
     r3.set(h3.querySelector<HTMLElement>('[data-entry-id="2"]')!, () => -49.625)
     raf.flush(8); assert.deepEqual(nonZero(w3), [-49.625])
     const s3 = w3.length; raf.flush(80); assert.equal(w3.length, s3)

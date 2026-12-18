@@ -10,7 +10,7 @@ import {
   type ModelThinkingLevel,
   formatModelShortName,
   parseModelTierRef,
-  type ArtifactMetadata,
+  type PublicArtifactMetadata,
   type ComposerController,
   type ContextReference,
   type ConversationEntry,
@@ -853,7 +853,7 @@ export function buildStandbyCreateInit(
 export interface StandbySendDeps {
   create: (init: ConversationInit) => Promise<ConversationSummary>
   patchThinkingLevel: (conversationId: number, thinkingLevel: string) => Promise<unknown>
-  upload: (conversationId: number, file: File) => Promise<ArtifactMetadata>
+  upload: (conversationId: number, file: File) => Promise<PublicArtifactMetadata>
   submit: (
     conversationId: number,
     payload: {

@@ -337,36 +337,34 @@
       "key": "conversations.list",
       "http": "GET /api/conversations",
       "queryParams": [
-        "all",
+        "cursor",
         "cwd",
+        "level",
         "limit",
         "nodeId",
-        "offset",
-        "ownedBy",
-        "parent",
-        "profileId",
-        "q",
-        "sort",
-        "status",
-        "tag",
-        "topLevelOnly"
-      ],
-      "cliCommand": "conversations list",
-      "cliPositionals": [],
-      "inputFields": [
-        "all",
-        "cwd",
-        "limit",
-        "nodeId",
-        "offset",
         "ownedBy",
         "parentConversationId",
         "profileId",
         "q",
         "sort",
         "status",
-        "tag",
-        "topLevelOnly"
+        "tag"
+      ],
+      "cliCommand": "conversations list",
+      "cliPositionals": [],
+      "inputFields": [
+        "cursor",
+        "cwd",
+        "level",
+        "limit",
+        "nodeId",
+        "ownedBy",
+        "parentConversationId",
+        "profileId",
+        "q",
+        "sort",
+        "status",
+        "tag"
       ]
     },
     {
@@ -2921,19 +2919,18 @@
       "qualifiedId": "core:conversations:list",
       "visibility": "public",
       "inputFields": [
-        "all",
+        "cursor",
         "cwd",
+        "level",
         "limit",
         "nodeId",
-        "offset",
         "ownedBy",
         "parentConversationId",
         "profileId",
         "q",
         "sort",
         "status",
-        "tag",
-        "topLevelOnly"
+        "tag"
       ]
     },
     {

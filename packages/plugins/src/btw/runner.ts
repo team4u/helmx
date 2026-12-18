@@ -38,7 +38,7 @@ const MAX_DETAIL_BACKFILL_PAGES = 5
 interface ActiveBtwRun {
   readonly runId: string
   readonly startedAt: number
-  baselineEntryId: string | undefined
+  baselineEntryId: number | undefined
   timer: ReturnType<typeof setTimeout> | undefined
   toolCalls: BtwToolCallSummary[]
   forcedOutcome: 'aborted' | 'timeout' | undefined
@@ -62,7 +62,7 @@ interface ManagedBtwSession {
   readonly prefixInherited: boolean
   readonly startedAt: number
   readonly initialTempTitle: string
-  initialBaselineEntryId: string | undefined
+  initialBaselineEntryId: number | undefined
   lastActivityAt: number
   idleTimer: ReturnType<typeof setTimeout> | undefined
   resumedTurnTimer: ReturnType<typeof setTimeout> | undefined
@@ -391,7 +391,7 @@ export class BtwRunner {
     })
   }
 
-  private async fetchTurnEntries(btwId: number, baselineEntryId: string | undefined): Promise<ConversationEntry[]> {
+  private async fetchTurnEntries(btwId: number, baselineEntryId: number | undefined): Promise<ConversationEntry[]> {
     try {
       const firstPage = await this.deps.ctx.host.getConversationDetail(btwId, { limit: 200 })
       const chunks: ConversationEntry[][] = [firstPage.entries]

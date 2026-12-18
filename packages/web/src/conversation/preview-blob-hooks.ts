@@ -3,7 +3,7 @@
  * workspace prefetch/opener, and artifact/workspace preview controllers.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
-import type { ArtifactMetadata } from '@helmx/protocol/browser'
+import type { PublicArtifactMetadata } from '@helmx/protocol/browser'
 import {
   useKeepAliveBoundary,
   useKeepAliveCleanup as useUiKeepAliveCleanup,
@@ -678,7 +678,7 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
     if (conversationId !== undefined && !artifactsLoaded) void loadArtifactsRef.current(conversationId)
   }, [conversationId, artifactsLoaded])
 
-  const meta: ArtifactMetadata | undefined = useMemo(
+  const meta: PublicArtifactMetadata | undefined = useMemo(
     () => (conversationId === undefined ? undefined : (convArtifacts ?? []).find((a) => a.id === artifactId)),
     [convArtifacts, conversationId, artifactId],
   )

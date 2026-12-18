@@ -6,7 +6,7 @@ import { useEffect } from 'react'
 import {
   createEventSnapshotAssembler,
   parseUiPreferencesOrNull,
-  type ArtifactMetadata,
+  type PublicArtifactMetadata,
   type ConversationLive,
   type ConversationSummary,
   type HelmxEvent,
@@ -196,7 +196,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
 
   store.setConversationArtifacts((prev) => {
     let changed = false
-    const next: Record<number, ArtifactMetadata[]> = {}
+    const next: Record<number, PublicArtifactMetadata[]> = {}
     for (const [k, list] of Object.entries(prev)) {
       const numId = Number(k)
       if (nextConvIds.has(numId)) next[numId] = list

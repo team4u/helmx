@@ -2,7 +2,7 @@
 import { Type, type Static } from 'typebox'
 import type { ConversationAttachmentRef } from './artifact.js'
 import { MAX_CONTEXT_REFERENCES_PER_INPUT, type ContextReference } from './context-reference.js'
-import { CONVERSATION_STATUSES, type ConversationInput, type ConversationSummary } from './conversation.js'
+import { CONVERSATION_STATUSES, type ConversationDetail, type ConversationEntry, type ConversationInput, type ConversationListPage, type ConversationSummary } from './conversation.js'
 import { TB, type AssertExact } from './typebox-primitives.js'
 
 const BoundedNonWhitespace = Type.String({ pattern: /\S/.source, maxLength: 256 })
@@ -19,8 +19,18 @@ const contextReference = TB.strictObj({
   target: TB.opt(TB.pattern(NoControlChars, { maxLength: 512 })),
 })
 
+const entry = TB.strictObj({
+  id: TB.safePosInt,
+  kind: TB.str,
+  data: TB.opt(TB.unk),
+  model: TB.opt(TB.arr(TB.unk)),
+  taskId: TB.optPosInt,
+  createdAt: TB.optNonNegInt,
+})
+
 /** Validated runtime shapes of the conversation DTOs. */
 export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
+  entry,
   attachmentRef,
   contextReference,
   input: TB.obj({
@@ -60,6 +70,7 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     status: TB.en(CONVERSATION_STATUSES),
     doing: TB.optStr,
     lastError: TB.optStr,
+    failureTaskId: TB.optPosInt,
     stateChangeSeq: TB.safeNonNegInt,
     completionSeq: TB.safeNonNegInt,
     lastEntryId: TB.optNonNegInt,
@@ -79,11 +90,24 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
   }),
 })
 
+const summary = TB.strictObj(CONVERSATION_DTO_SCHEMAS.summary.properties)
+const detail = TB.strictObj({ ...summary.properties, entries: TB.arr(entry), nextCursor: TB.optNonEmpty })
+const listPage = TB.strictObj({ conversations: TB.arr(summary), nextCursor: TB.optNonEmpty })
+
+export const CONVERSATION_READ_OUTPUT_SCHEMAS = Object.freeze({
+  list: listPage,
+  get: TB.union([summary, detail]),
+  entry,
+})
+
 type _DtoLocks = [
+  AssertExact<Static<typeof entry>, ConversationEntry>,
+  AssertExact<Static<typeof detail>, ConversationDetail>,
+  AssertExact<Static<typeof listPage>, ConversationListPage>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.attachmentRef>, ConversationAttachmentRef>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.contextReference>, ContextReference>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.input>, ConversationInput>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.summary>, ConversationSummary>,
 ]
-const _assertDtoLocks: _DtoLocks = [true, true, true, true]
+const _assertDtoLocks: _DtoLocks = [true, true, true, true, true, true, true]
 void _assertDtoLocks

@@ -19,7 +19,7 @@ const makeConv = (overrides: Partial<ConversationSummary> = {}): ConversationSum
   makeConversation(1, { title: 'Retry Test Conversation', cwd: '/tmp/work', model: 'faux/faux-1', thinkingLevel: 'off', ...overrides })
 
 const assistantEntry = (
-  id: string, provider: string, model: string, blocks: unknown[],
+  id: number, provider: string, model: string, blocks: unknown[],
   stopReason: 'stop' | 'toolUse' | 'error' | 'aborted' | 'deferred' = 'stop',
 ): ConversationEntry => ({
   id, kind: 'pi.assistant', createdAt: 2000,
@@ -56,9 +56,9 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
 
   const errorConv = makeConv({ status: 'error', lastError: 'model_error: network reset' })
   const entriesWithHuman: ConversationEntry[] = [
-    { id: '10', kind: 'helmx.input', data: { text: 'Investigate bug', origin: 'human' } },
-    assistantEntry('11', 'faux', 'm1', [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }], 'toolUse'),
-    { id: '12', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'file.ts' }], isError: false }] },
+    { id: 10, kind: 'helmx.input', data: { text: 'Investigate bug', origin: 'human' } },
+    assistantEntry(11, 'faux', 'm1', [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } }], 'toolUse'),
+    { id: 12, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text: 'file.ts' }], isError: false }] },
   ]
   const editRequests: EditRequestTarget[] = []
 
@@ -76,9 +76,9 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
       assert.ok(editRequests.length === 1 && editRequests[0]!.entryId === 10 && editRequests[0]!.text === 'Investigate bug' && continueCalls.length === 1)
 
       const view2 = timelineEl(errorConv, [
-        { id: '10', kind: 'helmx.input', data: { text: 'Old pre-compaction msg', origin: 'human' } },
-        { id: '20', kind: 'pi.compaction', data: { summary: 'compacted' } },
-        { id: '21', kind: 'helmx.input', data: { text: 'Agent trigger', origin: 'agent' } },
+        { id: 10, kind: 'helmx.input', data: { text: 'Old pre-compaction msg', origin: 'human' } },
+        { id: 20, kind: 'pi.compaction', data: { summary: 'compacted' } },
+        { id: 21, kind: 'helmx.input', data: { text: 'Agent trigger', origin: 'agent' } },
       ])
       await rerender(view2.element)
       const retryNoEdit = host.querySelector<HTMLButtonElement>('button[aria-label="Continue retrying from the current progress"]')!
@@ -92,8 +92,8 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
       assert.ok(n1.level === 'error' && n1.title === 'Retry failed' && n1.body?.includes('503 service unavailable'))
 
       const view3 = timelineEl(makeConv({ status: 'done' }), [
-        { id: '30', kind: 'helmx.input', data: { text: 'Summarize', origin: 'human' } },
-        assistantEntry('31', 'faux', 'm1', [{ type: 'text', text: 'Done reply' }], 'stop'),
+        { id: 30, kind: 'helmx.input', data: { text: 'Summarize', origin: 'human' } },
+        assistantEntry(31, 'faux', 'm1', [{ type: 'text', text: 'Done reply' }], 'stop'),
       ])
       await rerender(view3.element)
       await actClick(host.querySelector<HTMLButtonElement>('button[aria-label="Regenerate response"]')!)
@@ -104,7 +104,7 @@ test('TurnErrorNotice: continue/edit/regenerate + Ignore clearError CAS & reject
     // Ignore button CAS clearError + pending state + 409 conflict notice
     const gate = deferred<void>()
     conversationsApi.patch = (async (id: number, body: unknown) => { patchCalls.push({ id, body }); await gate.promise; return makeConv({ status: 'idle' }) }) as typeof conversationsApi.patch
-    const viewIgnore = timelineEl(makeConv({ status: 'error', lastError: 'model_error: subagent timeout', stateChangeSeq: 7 }), [{ id: '10', kind: 'helmx.input', data: { text: 'Investigate bug', origin: 'human' } }])
+    const viewIgnore = timelineEl(makeConv({ status: 'error', lastError: 'model_error: subagent timeout', stateChangeSeq: 7 }), [{ id: 10, kind: 'helmx.input', data: { text: 'Investigate bug', origin: 'human' } }])
     await withMountedRoot(viewIgnore.element, async ({ host }) => {
       const callout = host.querySelector<HTMLElement>('.callout.callout-error')!
       assert.ok(callout !== null && callout.querySelectorAll('button.btn-primary').length === 0)
@@ -134,16 +134,16 @@ test('the active failure becomes an expandable history row at the same point dur
   const originalContinue = conversationsApi.continue
   conversationsApi.continue = (async () => ({ status: 'accepted', submissionId: 701 })) as typeof conversationsApi.continue
   const taskId = 42
-  const appendError = (id: string, errorMessage: string, attemptTaskId: number): ConversationEntry => ({
+  const appendError = (id: number, errorMessage: string, attemptTaskId: number): ConversationEntry => ({
     id, taskId: attemptTaskId, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', errorMessage, timestamp: Number(id) * 1000, durationMs: 500, content: [] }],
   })
   const quota = 'Compaction failed: provider quota exhausted'
   const failed: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'Inspect files', origin: 'human' } },
-    assistantEntry('2', 'faux', 'm1', [{ type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'a.ts' } }], 'toolUse'),
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'read-1', toolName: 'read', content: [{ type: 'text', text: 'file read' }] }] },
-    appendError('4', 'GPT 502: empty reply', 40), appendError('5', 'GPT 502: empty reply', 41),
-    { id: '6', kind: TURN_FAILURE_ENTRY_KIND, data: { taskId, reason: 'model_error', detail: quota, createdAt: 6000 } },
+    { id: 1, kind: 'helmx.input', data: { text: 'Inspect files', origin: 'human' } },
+    assistantEntry(2, 'faux', 'm1', [{ type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'a.ts' } }], 'toolUse'),
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'read-1', toolName: 'read', content: [{ type: 'text', text: 'file read' }] }] },
+    appendError(4, 'GPT 502: empty reply', 40), appendError(5, 'GPT 502: empty reply', 41),
+    { id: 6, kind: TURN_FAILURE_ENTRY_KIND, data: { taskId, reason: 'model_error', detail: quota, createdAt: 6000 } },
   ]
   try {
     const active = timelineEl(makeConv({ status: 'error', failureTaskId: taskId, lastError: `model_error: ${quota}` }), failed)
@@ -157,7 +157,7 @@ test('the active failure becomes an expandable history row at the same point dur
       assert.ok(host.querySelector('[role="alert"]') === null)
       assert.ok(host.querySelector('button[aria-label="Continue retrying from the current progress"]') === null)
       assert.ok(getErrorRows()[1]?.textContent?.includes(quota))
-      await rerender(timelineEl(makeConv({ status: 'done' }), [...failed, assistantEntry('7', 'faux', 'm2', [{ type: 'text', text: 'Recovered successfully' }])]).element)
+      await rerender(timelineEl(makeConv({ status: 'done' }), [...failed, assistantEntry(7, 'faux', 'm2', [{ type: 'text', text: 'Recovered successfully' }])]).element)
       const text = host.textContent ?? ''
       const order = ['GPT 502: empty reply', quota, 'Recovered successfully'].map((part) => text.indexOf(part))
       assert.ok(order.every((value, index) => value >= 0 && (index === 0 || value > order[index - 1]!)), text)
@@ -172,10 +172,10 @@ test('the active failure becomes an expandable history row at the same point dur
 
 test('buildTimelineItems: suppresses un-executed toolCalls on failed messages and prunes superseded partial attempts', () => {
   const preRetry: ConversationEntry[] = [
-    { id: '1', kind: 'helmx.input', data: { text: 'Inspect files', origin: 'human' } },
-    assistantEntry('2', 'faux', 'm1', [{ type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.ts' } }], 'toolUse'),
-    { id: '3', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'ok' }], isError: false }] },
-    assistantEntry('4', 'faux', 'm1', [
+    { id: 1, kind: 'helmx.input', data: { text: 'Inspect files', origin: 'human' } },
+    assistantEntry(2, 'faux', 'm1', [{ type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.ts' } }], 'toolUse'),
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'ok' }], isError: false }] },
+    assistantEntry(4, 'faux', 'm1', [
       { type: 'thinking', thinking: 'truncated failed thinking' },
       { type: 'text', text: 'truncated partial answer' },
       { type: 'toolCall', id: 'c2-ghost', name: 'bash', arguments: { command: 'rm -rf' } },
@@ -187,23 +187,23 @@ test('buildTimelineItems: suppresses un-executed toolCalls on failed messages an
   assert.deepEqual(collectTurn(turns(preRetry)[0]!), { toolNames: ['read'], texts: ['truncated partial answer'], thinking: ['truncated failed thinking'] })
   assert.deepEqual(collectTurn(turns(preRetry, { working: true })[0]!), { toolNames: ['read'], texts: [], thinking: [] })
 
-  const recovered = turns([...preRetry, assistantEntry('5', 'faux', 'm1', [{ type: 'text', text: 'Final verified answer.' }], 'stop')])
+  const recovered = turns([...preRetry, assistantEntry(5, 'faux', 'm1', [{ type: 'text', text: 'Final verified answer.' }], 'stop')])
   assert.equal(recovered.length, 1)
   assert.deepEqual(collectTurn(recovered[0]!), { toolNames: ['read'], texts: ['Final verified answer.'], thinking: [] })
   assert.deepEqual(recovered[0]!.model, { provider: 'faux', model: 'm1' })
 
   const switched = turns([
-    { id: '1', kind: 'helmx.input', data: { text: 'Switch model', origin: 'human' } },
-    assistantEntry('2', 'faux', 'model-A', [{ type: 'text', text: 'failed on A' }], 'aborted'),
-    assistantEntry('3', 'faux', 'model-B', [{ type: 'text', text: 'succeeded on B' }], 'stop'),
+    { id: 1, kind: 'helmx.input', data: { text: 'Switch model', origin: 'human' } },
+    assistantEntry(2, 'faux', 'model-A', [{ type: 'text', text: 'failed on A' }], 'aborted'),
+    assistantEntry(3, 'faux', 'model-B', [{ type: 'text', text: 'succeeded on B' }], 'stop'),
   ])
   assert.ok(switched.length === 1 && switched[0]!.model?.model === 'model-B')
   assert.deepEqual(collectTurn(switched[0]!).texts, ['succeeded on B'])
 
   const doubleFail = turns([
-    { id: '1', kind: 'helmx.input', data: { text: 'Double fail', origin: 'human' } },
-    assistantEntry('2', 'faux', 'model-A', [{ type: 'text', text: 'first fail partial' }], 'deferred'),
-    assistantEntry('3', 'faux', 'model-B', [{ type: 'text', text: 'second fail partial' }], 'error'),
+    { id: 1, kind: 'helmx.input', data: { text: 'Double fail', origin: 'human' } },
+    assistantEntry(2, 'faux', 'model-A', [{ type: 'text', text: 'first fail partial' }], 'deferred'),
+    assistantEntry(3, 'faux', 'model-B', [{ type: 'text', text: 'second fail partial' }], 'error'),
   ])
   assert.equal(doubleFail.length, 1)
   assert.deepEqual(collectTurn(doubleFail[0]!).texts, ['second fail partial'])

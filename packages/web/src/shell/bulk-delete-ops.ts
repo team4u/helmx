@@ -1,5 +1,5 @@
 import type {
-  ArtifactMetadata,
+  PublicArtifactMetadata,
   AskSpec,
   ConversationBulkDeleteResponse,
   ConversationSummary,
@@ -34,7 +34,7 @@ export function computeDeletionImpact(
   targetIds: readonly number[],
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'status' | 'pendingAskCount'>>,
   pendingAsks?: ReadonlyArray<Pick<AskSpec, 'conversationId' | 'status'>>,
-  artifactsByConv?: Readonly<Record<number, ReadonlyArray<ArtifactMetadata>>>,
+  artifactsByConv?: Readonly<Record<number, ReadonlyArray<PublicArtifactMetadata>>>,
 ): DeletionImpactSummary {
   const targetSet = new Set(targetIds)
   const convById = new Map(conversations.map((c) => [c.id, c]))

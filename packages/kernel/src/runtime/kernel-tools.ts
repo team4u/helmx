@@ -104,10 +104,8 @@ export function createRunActionTool(host: KernelToolHost): ToolRegistration<type
             ...(args.pluginId !== undefined ? { pluginId: args.pluginId } : {}),
             ...(trimmedQuery !== undefined ? { query: trimmedQuery } : {}),
           })
-          const serialized =
-            actions.length === 0 ? '[]' : `[\n${actions.map((item) => JSON.stringify(item)).join(',\n')}\n]`
           return {
-            output: [{ type: 'text', text: host.redact(serialized) }],
+            output: [{ type: 'text', text: host.redact(JSON.stringify(actions)) }],
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)

@@ -29,7 +29,7 @@ describe('turn settlement unread governance', () => {
     const cs = settled.find((p) => p.conversation.id === child.id)!
     assert.deepEqual([cs.outcome, cs.conversation.unread, cs.conversation.status, k.conversations.getConversation(1).unread], ['completed', false, 'idle', false])
     assert.ok(k.conversations.listConversations().some((c) => c.id === child.id))
-    assert.ok(k.conversations.listConversations({ topLevelOnly: true }).every((c) => c.parentConversationId === undefined))
+    assert.ok(k.conversations.listConversations({ level: 'top' }).every((c) => c.parentConversationId === undefined))
     assert.deepEqual(k.conversations.listConversations({ parentConversationId: 1 }).map((c) => c.id), [child.id])
 
     await k.conversations.submitInput(1, 'top-level question')

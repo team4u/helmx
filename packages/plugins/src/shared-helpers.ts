@@ -78,18 +78,18 @@ export function asDeletedConversationId(payload: unknown): number | undefined {
   return isPositiveInt(payload['conversationId']) ? payload['conversationId'] : undefined
 }
 
-/** Strictly parse a `conversation.entry` event payload into `{ conversationId, kind }`. */
+/** Strictly parse a `conversation.entry` event payload into `{ conversationId, entryId, kind }`. */
 export function asConversationEntryEvent(
   payload: unknown,
-): { conversationId: number; kind: string } | undefined {
+): { conversationId: number; entryId: number; kind: string } | undefined {
   if (!isJsonObject(payload) || payload['type'] !== 'conversation.entry') return undefined
   const conversationId = payload['conversationId']
   if (!isPositiveInt(conversationId)) return undefined
   const entry = payload['entry']
-  if (!isJsonObject(entry) || typeof entry['kind'] !== 'string' || entry['kind'] === '') {
+  if (!isJsonObject(entry) || !isPositiveInt(entry['id']) || typeof entry['kind'] !== 'string' || entry['kind'] === '') {
     return undefined
   }
-  return { conversationId, kind: entry['kind'] }
+  return { conversationId, entryId: entry['id'], kind: entry['kind'] }
 }
 
 export interface KeyedQueue<K = string> {

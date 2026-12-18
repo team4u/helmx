@@ -24,11 +24,11 @@ const { ConversationPane } = await import('../src/conversation/ConversationPane.
 const { ConversationOutlinePopover } = await import('../src/conversation/ConversationOutlinePopover.js')
 const e = React.createElement
 
-const qEntry = (id: string, text: string, createdAt = 1000, extra: Record<string, unknown> = {}): ConversationEntry =>
+const qEntry = (id: number, text: string, createdAt = 1000, extra: Record<string, unknown> = {}): ConversationEntry =>
   ({ id, kind: 'helmx.input', data: { id: `in-${id}`, text, origin: 'human', ...extra }, createdAt })
-const aEntry = (id: string, content: unknown[], extra: Record<string, unknown> = {}): ConversationEntry =>
+const aEntry = (id: number, content: unknown[], extra: Record<string, unknown> = {}): ConversationEntry =>
   ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', ...extra, content }] })
-const trEntry = (id: string, toolCallId: string, toolName: string, text = '完成'): ConversationEntry =>
+const trEntry = (id: number, toolCallId: string, toolName: string, text = '完成'): ConversationEntry =>
   ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId, toolName, content: [{ type: 'text', text }] }] })
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation(id, { title: '长对话压测', cwd: '/tmp', model: 'faux/model', completionSeq: 2, ...overrides })
@@ -83,8 +83,8 @@ describe('conversation-outline', () => {
     assert.deepEqual(extractMarkdownHeadingLines(md2), [1, 12, 15])
 
     const nodes = buildConversationOutline(buildTimelineItems([
-      qEntry('1', '帮我分析数据库慢查询\n附上日志', 1000), aEntry('2', [{ type: 'text', text: '# 慢查询根因\n\n## 索引缺失分析\n正文' }]),
-      { id: '3', kind: 'pi.reset', data: { handoff: '已重置' } }, qEntry('4', '接下来优化 Redis 缓存策略', 2000), aEntry('5', [{ type: 'text', text: '## 缓存过期与淘汰策略' }]),
+      qEntry(1, '帮我分析数据库慢查询\n附上日志', 1000), aEntry(2, [{ type: 'text', text: '# 慢查询根因\n\n## 索引缺失分析\n正文' }]),
+      { id: 3, kind: 'pi.reset', data: { handoff: '已重置' } }, qEntry(4, '接下来优化 Redis 缓存策略', 2000), aEntry(5, [{ type: 'text', text: '## 缓存过期与淘汰策略' }]),
     ]), undefined, enT)
     assert.equal(countOutlineTurns(nodes), 2)
     assert.deepEqual(nodes.map((n) => n.kind === 'human' ? `Q#${n.turnIndex}:${n.label}` : n.kind === 'heading' ? `H${n.level}:${n.text}` : n.kind === 'divider' ? `D:${n.divider}` : n.kind),
@@ -95,8 +95,8 @@ describe('conversation-outline', () => {
     assert.deepEqual(filterOutlineNodes(nodes, { query: '附上日志' }).map((n) => [n.kind, n.entryId]), [['human', '1']])
     assert.deepEqual(filterOutlineNodes(nodes, { query: '#2' }).map((n) => n.entryId), ['4'])
 
-    const divs = buildConversationOutline(buildTimelineItems([qEntry('1', '旧'), { id: '2', kind: 'pi.compaction', model: [{ role: 'user', content: '摘' }] }], { compacting: true }), undefined, enT).filter((n) => n.kind === 'divider')
-    assert.deepEqual(divs.map((d) => [d.label, d.entryId]), [['Context compacted', '2'], ['Compacting context…', 'compacting:live']])
+    const divs = buildConversationOutline(buildTimelineItems([qEntry(1, '旧'), { id: 2, kind: 'pi.compaction', model: [{ role: 'user', content: '摘' }] }], { compacting: true }), undefined, enT).filter((n) => n.kind === 'divider')
+    assert.deepEqual(divs.map((d) => [d.label, d.entryId]), [['Context compacted', '2'], ['Compacting context…', 'divider:compacting']])
     assert.deepEqual([
       resolveActiveOutlineEntryId([]),
       resolveActiveOutlineEntryId([{ entryId: '1', top: 120 }, { entryId: '2', top: 400 }], 96),
@@ -106,8 +106,8 @@ describe('conversation-outline', () => {
 
   test('ConversationPane 大纲滚动定位、业务卡二级锚与三态模式切换', async () => {
     await withPane(makeConv(10), [
-      qEntry('101', '第一个问题：如何配置节点隧道？', 1000), aEntry('102', [{ type: 'text', text: '# 隧道配置指南\n正文一\n## 端口转发命令\n正文二' }]),
-      qEntry('103', '第二个问题：如何排查插件加载失败？', 2000), aEntry('104', [{ type: 'text', text: '排查步骤如下。' }]),
+      qEntry(101, '第一个问题：如何配置节点隧道？', 1000), aEntry(102, [{ type: 'text', text: '# 隧道配置指南\n正文一\n## 端口转发命令\n正文二' }]),
+      qEntry(103, '第二个问题：如何排查插件加载失败？', 2000), aEntry(104, [{ type: 'text', text: '排查步骤如下。' }]),
     ], {}, async (host) => {
       const trigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
       assert.equal(trigger.textContent, 'Outline')
@@ -126,10 +126,10 @@ describe('conversation-outline', () => {
       BackgroundReportCard: () => e('div', { className: 'stub-report-card' }, 'report stub'),
     })
     const cardEntries: ConversationEntry[] = [
-      qEntry('201', '派子代理调研Outline现状', 1000),
-      aEntry('202', [{ type: 'toolCall', id: 'call-1', name: 'subagent', arguments: { prompt: '调研Outline现状' } }]),
-      trEntry('203', 'call-1', 'subagent'),
-      qEntry('204', '后台子代理任务已结算。以下为运行 abc123 的结果数据。', 3000, { origin: 'agent', whenBusy: 'followUp', meta: { renderer: 'workflow:background-report', backgroundRunId: 'abc123', kind: 'subagent_report' } }),
+      qEntry(201, '派子代理调研Outline现状', 1000),
+      aEntry(202, [{ type: 'toolCall', id: 'call-1', name: 'subagent', arguments: { prompt: '调研Outline现状' } }]),
+      trEntry(203, 'call-1', 'subagent'),
+      qEntry(204, '后台子代理任务已结算。以下为运行 abc123 的结果数据。', 3000, { origin: 'agent', whenBusy: 'followUp', meta: { renderer: 'workflow:background-report', backgroundRunId: 'abc123', kind: 'subagent_report' } }),
     ]
     const uiContributions = [subagentToolView, { pluginId: 'builtin:workflow', surface: 'timeline.renderer', spec: { id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: 'workflow:background-report' }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } } }]
     await withFetchStub(seededFetch, async () => {
@@ -155,8 +155,8 @@ describe('conversation-outline', () => {
 
     // Popover 三态 + showModeToggle=false
     const popNodes = buildConversationOutline(buildTimelineItems([
-      qEntry('1', '人类第一问'), aEntry('2', [{ type: 'text', text: '# 一级结论\n详情' }, { type: 'toolCall', id: 'c1', name: 'subagent', arguments: { prompt: '巡检' } }]),
-      trEntry('2r', 'c1', 'subagent'), qEntry('3', '后台代理触发输入', 2000, { origin: 'agent' }), { id: '4', kind: 'pi.compaction', model: [{ role: 'user', content: '摘要' }] },
+      qEntry(1, '人类第一问'), aEntry(2, [{ type: 'text', text: '# 一级结论\n详情' }, { type: 'toolCall', id: 'c1', name: 'subagent', arguments: { prompt: '巡检' } }]),
+      trEntry(21, 'c1', 'subagent'), qEntry(3, '后台代理触发输入', 2000, { origin: 'agent' }), { id: 4, kind: 'pi.compaction', model: [{ role: 'user', content: '摘要' }] },
     ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true } }] }), undefined, enT)
     const store = makeTestStore()
     const renderPop = (showModeToggle: boolean) => e(HelmxExternalStoreContext.Provider, { value: store }, e(ConversationOutlinePopover, { nodes: popNodes, showModeToggle, portalled: false, forceMount: true, onSelectTarget: () => {} }))
@@ -186,8 +186,8 @@ describe('conversation-outline', () => {
     const headingTops = new Map<Element, number>()
     try {
       await withPane(makeConv(12), [
-        qEntry('101', '内核架构'), aEntry('102', [{ type: 'text', text: '# 微内核\n一\n## 插件宿主\n二\n## 编排引擎\n三' }]),
-        qEntry('103', '深入'), aEntry('104', [{ type: 'text', text: '后续回答\n'.repeat(600) }]),
+        qEntry(101, '内核架构'), aEntry(102, [{ type: 'text', text: '# 微内核\n一\n## 插件宿主\n二\n## 编排引擎\n三' }]),
+        qEntry(103, '深入'), aEntry(104, [{ type: 'text', text: '后续回答\n'.repeat(600) }]),
       ], {}, async (host) => {
         const sc = host.querySelector<HTMLElement>('.timeline-scroll')!
         const hs = [...host.querySelectorAll<HTMLElement>('[data-entry-id="102"] .msg-ai-body h1, [data-entry-id="102"] .msg-ai-body h2')]
@@ -212,7 +212,7 @@ describe('conversation-outline', () => {
     // 实时计时 + 单轮耗时
     const createdAt = new Date(2026, 10, 10, 14, 0, 0).getTime(), now = Date.now()
     const timeConv = makeConv(20, { status: 'working', runDurationMs: 65_000, runStartedAt: now - 10_100, completionSeq: 2, createdAt, updatedAt: now })
-    await withPane(timeConv, [qEntry('1', '第一轮', createdAt), aEntry('2', [{ type: 'text', text: '回答。' }], { timestamp: createdAt + 1000, durationMs: 4200 }), qEntry('3', '第二轮', createdAt + 10_000)], { storeOpts: { locale: 'zh-CN' } }, async (host) => {
+    await withPane(timeConv, [qEntry(1, '第一轮', createdAt), aEntry(2, [{ type: 'text', text: '回答。' }], { timestamp: createdAt + 1000, durationMs: 4200 }), qEntry(3, '第二轮', createdAt + 10_000)], { storeOpts: { locale: 'zh-CN' } }, async (host) => {
       const titleBtn = host.querySelector<HTMLButtonElement>('.pane-title-btn')!
       await actClick(titleBtn)
       const meta = document.querySelector<HTMLElement>('.pane-title-popover-meta')?.textContent ?? ''
@@ -231,7 +231,7 @@ describe('conversation-outline', () => {
     seedPluginClientModule('builtin:workflow', 'index.tsx', { SubagentToolView: () => e('div', { className: 'stub-nested-md-card' }, e('div', { className: 'msg-ai-body' }, e('h1', null, '嵌套H1'), e('h2', null, '嵌套H2'))) })
     await withFetchStub(seededFetch, async () => {
       await withScrollSpy(async (scrolled) => {
-        await withPane(makeConv(21), [qEntry('301', '嵌套'), aEntry('302', [{ type: 'toolCall', id: 'cn', name: 'subagent', arguments: { prompt: 'n' } }, { type: 'text', text: '# 回合主标题\n## 回合子标题' }]), trEntry('303', 'cn', 'subagent')], { storeOpts: { uiContributions: [subagentToolView] } }, async (host) => {
+        await withPane(makeConv(21), [qEntry(301, '嵌套'), aEntry(302, [{ type: 'toolCall', id: 'cn', name: 'subagent', arguments: { prompt: 'n' } }, { type: 'text', text: '# 回合主标题\n## 回合子标题' }]), trEntry(303, 'cn', 'subagent')], { storeOpts: { uiContributions: [subagentToolView] } }, async (host) => {
           assert.ok(host.querySelector('.stub-nested-md-card h1'))
           await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
           await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('回合子标题'))!)
@@ -242,7 +242,7 @@ describe('conversation-outline', () => {
     const media = mockMatchMedia((q) => q === '(hover: none) and (pointer: coarse)')
     try {
       await withFetchStub(async () => new Response('[]', { status: 200 }), async () => {
-        await withPane(makeConv(22), [qEntry('401', '触控测试')], {}, async (host) => {
+        await withPane(makeConv(22), [qEntry(401, '触控测试')], {}, async (host) => {
           await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
           const pop = document.querySelector<HTMLElement>('.conversation-outline-popover')!
           assert.ok(document.activeElement === pop && document.activeElement !== pop.querySelector('input'))
@@ -253,10 +253,10 @@ describe('conversation-outline', () => {
 
   test('键盘导航：Mod+G、IME 保护、loadEarlier 不劫持 Enter、Home/End、Esc 先清搜索、跳转聚焦与重命名 Esc 隔离', async () => {
     const entries: ConversationEntry[] = [
-      qEntry('501', '第一问：网络排查', 1000),
-      aEntry('502', [{ type: 'thinking', thinking: '思考' }, { type: 'text', text: '# 诊断结论\n\n[详细表格](#详细表格)\n\n## 详细表格\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```ts\nconst x = 1\n```' }]),
-      { id: '503', kind: 'pi.compaction', model: [{ role: 'user', content: '精简摘要' }] },
-      qEntry('504', '第二问：性能分析', 2000),
+      qEntry(501, '第一问：网络排查', 1000),
+      aEntry(502, [{ type: 'thinking', thinking: '思考' }, { type: 'text', text: '# 诊断结论\n\n[详细表格](#详细表格)\n\n## 详细表格\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```ts\nconst x = 1\n```' }]),
+      { id: 503, kind: 'pi.compaction', model: [{ role: 'user', content: '精简摘要' }] },
+      qEntry(504, '第二问：性能分析', 2000),
     ]
     let loadEarlierCalls = 0
     await withPane(makeConv(23), entries, { detailExtra: { nextCursor: 'older' }, panel: 'primary', storeOpts: { actionOverrides: { loadEarlierEntries: async () => { loadEarlierCalls += 1 } } } }, async (host) => {
@@ -317,12 +317,12 @@ describe('conversation-outline', () => {
   })
 
   test('大纲投影：单笔工具失败只有左侧 --err ×（读屏可知名义），文字保持中性；回合最终失败徽标保留', async () => {
-    const failedToolResult: ConversationEntry = { id: '702r', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c-err', toolName: 'subagent', isError: true, content: [{ type: 'text', text: 'boom' }] }] }
+    const failedToolResult: ConversationEntry = { id: 7021, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c-err', toolName: 'subagent', isError: true, content: [{ type: 'text', text: 'boom' }] }] }
     // Turn 1 ends with a failed tool call that still has a final answer (only the card is marked);
     // turn 2 fails as a whole without any content (the turn-level badge path).
     const nodes = buildConversationOutline(buildTimelineItems([
-      qEntry('701', '巡检'), aEntry('702', [{ type: 'toolCall', id: 'c-err', name: 'subagent', arguments: { prompt: '检查' } }, { type: 'text', text: '最终回答' }]), failedToolResult,
-      qEntry('703', '重试'), aEntry('704', [{ type: 'toolCall', id: 'c-last', name: 'bash', arguments: { command: 'ls' } }]), trEntry('704r', 'c-last', 'bash'),
+      qEntry(701, '巡检'), aEntry(702, [{ type: 'toolCall', id: 'c-err', name: 'subagent', arguments: { prompt: '检查' } }, { type: 'text', text: '最终回答' }]), failedToolResult,
+      qEntry(703, '重试'), aEntry(704, [{ type: 'toolCall', id: 'c-last', name: 'bash', arguments: { command: 'ls' } }]), trEntry(7041, 'c-last', 'bash'),
     ], { toolViews: [{ pluginId: 'builtin:workflow', spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true } }] }), { latestAssistantTurnFailed: true }, enT)
     const failedCard = nodes.find((n) => n.kind === 'card' && n.status === 'error')
     assert.ok(failedCard !== null, 'fixture yields an error tool card')
@@ -344,8 +344,8 @@ describe('conversation-outline', () => {
 
   test('大纲在工作台左侧直接打开，保留 Mod+G 与关闭后的焦点', async () => {
     const entries: ConversationEntry[] = [
-      qEntry('601', '第一问：编排排查', 1000),
-      aEntry('602', [{ type: 'text', text: '## 诊断结论\n\n回答正文' }]),
+      qEntry(601, '第一问：编排排查', 1000),
+      aEntry(602, [{ type: 'text', text: '## 诊断结论\n\n回答正文' }]),
     ]
     await withPane(makeConv(24), entries, { panel: 'primary' }, async (host) => {
       const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!

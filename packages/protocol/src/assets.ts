@@ -129,7 +129,7 @@ export interface ExternalTurnToolStep {
 }
 
 export interface ExternalTurnSteeredInput {
-  readonly entryId: string
+  readonly entryId: number
   readonly afterContentIndex: number
 }
 

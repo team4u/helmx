@@ -35,7 +35,7 @@ const waitingCount = (html: string) => (html.match(/class="msg-origin-tag msg-li
 const transitionQueued: NonNullable<ConversationLive['queuedInputs']>[number] = {
   id: 'queued-1', submissionId: 10, text: '补充说明', mode: 'followUp', origin: 'human', createdAt: 1,
 }
-const transitionEntry: ConversationEntry = { id: '11', kind: 'helmx.input', data: { ...transitionQueued } }
+const transitionEntry: ConversationEntry = { id: 11, kind: 'helmx.input', data: { ...transitionQueued } }
 
 test('排队转正、去重、插件接管与稳定 key 契约', () => {
   const withLive = renderTimeline('working', { live: { conversationId: 1, text: '当前回复', tools: [], queuedInputs: [transitionQueued], updatedAt: 1 } })
@@ -51,7 +51,7 @@ test('排队转正、去重、插件接管与稳定 key 契约', () => {
   assert.ok(pluginItems.filter((i) => i.kind === 'plugin-card').length === 1 && pluginItems.filter((i) => i.kind === 'human').length === 0)
 
   const failedItems = buildTimelineItems(
-    [{ id: '9', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '此前回答' }] }] }],
+    [{ id: 9, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '此前回答' }] }] }],
     { working: false, live: { conversationId: 1, text: '', tools: [], queuedInputs: [transitionQueued], updatedAt: 1 } },
   )
   assert.ok(failedItems.find((i) => i.kind === 'assistant')?.live === false && failedItems.filter((i) => i.kind === 'human').length === 1)
@@ -71,16 +71,16 @@ test('排队转正、去重、插件接管与稳定 key 契约', () => {
       ],
     },
   }).filter((i): i is HumanInputItem => i.kind === 'human')
-  assert.ok(queuedItems.length === 2 && queuedItems[0]!.queuedMode === 'followUp' && queuedItems[0]!.key === 'human:id:fu-1' && queuedItems[0]!.entryId === 'queued:31' && queuedItems[0]!.inputId === 'fu-1' && !queuedItems[0]!.fallback)
+  assert.ok(queuedItems.length === 2 && queuedItems[0]!.queuedMode === 'followUp' && queuedItems[0]!.key === 'human:id:fu-1' && queuedItems[0]!.entryId === undefined && queuedItems[0]!.queuedSubmissionId === 31 && queuedItems[0]!.inputId === 'fu-1' && !queuedItems[0]!.fallback)
   assert.ok(queuedItems[1]!.queuedMode === 'steer' && queuedItems[1]!.origin === 'trigger')
 
   const promoted = buildTimelineItems(
-    [{ id: '41', kind: 'helmx.input', data: { id: 'q-1', text: '已转正的排队消息', origin: 'human', createdAt: 2 } }],
+    [{ id: 41, kind: 'helmx.input', data: { id: 'q-1', text: '已转正的排队消息', origin: 'human', createdAt: 2 } }],
     { live: { conversationId: 1, text: '', tools: [], updatedAt: 99, queuedInputs: [{ id: 'q-1', submissionId: 40, text: '已转正的排队消息', mode: 'steer', origin: 'human', createdAt: 2 }] } },
   ).filter((i): i is HumanInputItem => i.kind === 'human')
-  assert.ok(promoted.length === 1 && promoted[0]!.key === 'human:id:q-1' && promoted[0]!.queuedMode === undefined && promoted[0]!.entryId === '41')
+  assert.ok(promoted.length === 1 && promoted[0]!.key === 'human:id:q-1' && promoted[0]!.queuedMode === undefined && promoted[0]!.entryId === 41)
 
-  const legacy = buildTimelineItems([{ id: '7', kind: 'helmx.input', data: { text: '旧输入', origin: 'human' } }], {}).filter((i): i is HumanInputItem => i.kind === 'human')
+  const legacy = buildTimelineItems([{ id: 7, kind: 'helmx.input', data: { text: '旧输入', origin: 'human' } }], {}).filter((i): i is HumanInputItem => i.kind === 'human')
   assert.ok(legacy.length === 1 && legacy[0]!.key === 'human:7' && legacy[0]!.inputId === undefined)
 })
 
@@ -93,8 +93,8 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
   for (const s of ['idle', 'done', 'error'] as const) assert.equal(waitingCount(renderTimeline(s, { sending: false })), 0, s)
 
   const toolEntries: ConversationEntry[] = [
-    { id: '1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }] }] },
-    { id: '2', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: '/tmp' }], isError: false }] },
+    { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } }] }] },
+    { id: 2, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: '/tmp' }], isError: false }] },
   ]
   assert.ok(waitingCount(renderTimeline('working', { sending: false, entries: toolEntries })) === 1 && waitingCount(renderTimeline('done', { sending: false, entries: toolEntries })) === 0)
 
@@ -112,14 +112,14 @@ test('发送等待态、流式正文、胶囊文案、外部来源与空闲暂�
   })
   assert.ok(/Steer · injected at the next step boundary/.test(queuedHtml) && /Queued · sent after the current turn ends/.test(queuedHtml) && /msg-human-pill-queued/.test(queuedHtml) && /先看这个报错/.test(queuedHtml) && /顺便再跑一次测试/.test(queuedHtml) && !/Fork a new conversation from this message/.test(queuedHtml))
 
-  const normalHtml = renderTimeline('idle', { entries: [{ id: '9', kind: 'helmx.input', data: { id: 'k-1', text: '正式消息', origin: 'human', createdAt: 1 } }] })
+  const normalHtml = renderTimeline('idle', { entries: [{ id: 9, kind: 'helmx.input', data: { id: 'k-1', text: '正式消息', origin: 'human', createdAt: 1 } }] })
   // 正式历史消息只有「更多」入口（分叉在菜单内），排队消息才保留内联按钮。
   assert.ok(!/msg-human-pill-queued|msg-human-row-external/.test(normalHtml) && /正式消息/.test(normalHtml) && /aria-label="Message actions"/.test(normalHtml) && !/Fork a new conversation from this message/.test(normalHtml))
 
   const extHtml = renderTimeline('idle', {
     entries: [
-      { id: '10', kind: 'helmx.input', data: { id: 't-1', text: '定时任务触发', origin: 'trigger', createdAt: 1 } },
-      { id: '11', kind: 'helmx.input', data: { id: 'a-1', text: '智能体汇报内容', origin: 'agent', createdAt: 2 } },
+      { id: 10, kind: 'helmx.input', data: { id: 't-1', text: '定时任务触发', origin: 'trigger', createdAt: 1 } },
+      { id: 11, kind: 'helmx.input', data: { id: 'a-1', text: '智能体汇报内容', origin: 'agent', createdAt: 2 } },
     ],
   })
   assert.ok((extHtml.match(/msg-human-row-external/g) ?? []).length === 2 && /From trigger/.test(extHtml) && /From agent report/.test(extHtml) && /msg-human-pill/.test(extHtml) && /msg-human-footer/.test(extHtml) && /msg-origin-tag/.test(extHtml))

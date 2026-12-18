@@ -70,7 +70,7 @@ const closePickerMenu = async (el: HTMLElement | null | undefined) => {
 
 const makeTimelineWithProcessTurns = (p: string): TimelineItem[] => [
   {
-    kind: 'assistant', key: `${p}:turn:1`, entryIds: [`${p}:1`], live: false,
+    kind: 'assistant', key: `${p}:turn:1`, entryIds: [1], live: false,
     segments: [
       {
         kind: 'step-group', key: `${p}:steps:1`, stepCount: 2,
@@ -83,7 +83,7 @@ const makeTimelineWithProcessTurns = (p: string): TimelineItem[] => [
     ],
   },
   {
-    kind: 'assistant', key: `${p}:turn:2`, entryIds: [`${p}:2`], live: false,
+    kind: 'assistant', key: `${p}:turn:2`, entryIds: [2], live: false,
     segments: [
       {
         kind: 'step-group', key: `${p}:steps:2`, stepCount: 2,
@@ -95,7 +95,7 @@ const makeTimelineWithProcessTurns = (p: string): TimelineItem[] => [
       { kind: 'text', key: `${p}:txt:2`, text: `${p} 最新一轮答复` },
     ],
   },
-  { kind: 'assistant', key: `${p}:turn:3-plain`, entryIds: [`${p}:3`], live: false, segments: [{ kind: 'text', key: `${p}:txt:3`, text: `${p} 纯文本无过程步骤答复` }] },
+  { kind: 'assistant', key: `${p}:turn:3-plain`, entryIds: [3], live: false, segments: [{ kind: 'text', key: `${p}:txt:3`, text: `${p} 纯文本无过程步骤答复` }] },
 ]
 
 function mountNode() {
@@ -128,7 +128,7 @@ describe('timeline-workbench-ux', () => {
   test('ConversationTimeline Ctrl+O 仅作用于目标面板最新含过程回合且与手动点击不冲突', async () => {
     const [convPrimary, convSplit, convDrawer] = [makeConv(1), makeConv(2), makeConv(3)]
     const drawerItems: TimelineItem[] = [{
-      kind: 'assistant', key: 'drawer:turn:only-think', entryIds: ['drawer:1'], live: false,
+      kind: 'assistant', key: 'drawer:turn:only-think', entryIds: [1], live: false,
       segments: [{ kind: 'step-group', key: 'drawer:steps:1', stepCount: 1, steps: [{ kind: 'thinking', thinking: { key: 'drawer:think:1', text: '抽屉内单条思考' } }] }],
     }]
     const store = makeTestStore({ conversations: [convPrimary, convSplit, convDrawer], conversationDetails: detailsMap([convPrimary, convSplit, convDrawer]) })
@@ -750,8 +750,8 @@ describe('timeline-workbench-ux', () => {
       const detail1 = {
         ...parentConv,
         entries: [
-          { id: '10', createdAt: 1000, kind: 'helmx.input' as const, data: { text: 'analyze', attachments: [{ artifactId: 'art-u1', name: 'input-spec.txt' }] }, model: [] },
-          { id: '11', createdAt: 1001, kind: 'pi.assistant' as const, data: {}, model: [{ role: 'assistant', content: [{ type: 'text', text: 'saved artifact://art-r1' }] }] },
+          { id: 10, createdAt: 1000, kind: 'helmx.input' as const, data: { text: 'analyze', attachments: [{ artifactId: 'art-u1', name: 'input-spec.txt' }] }, model: [] },
+          { id: 11, createdAt: 1001, kind: 'pi.assistant' as const, data: {}, model: [{ role: 'assistant', content: [{ type: 'text', text: 'saved artifact://art-r1' }] }] },
         ],
       }
       const store = makeTestStore({
@@ -788,7 +788,7 @@ describe('timeline-workbench-ux', () => {
       const rowReg1 = ui.host.querySelector<HTMLElement>('[data-artifact-id="art-r1"]')!
       assert.match(rowReg1.textContent ?? '', /Turn #1/)
       await actClick(rowReg1.querySelector<HTMLButtonElement>('button[aria-label="Locate in conversation"]'))
-      assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: '10' })
+      assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: 10 })
 
       await actClick(rowReg1.querySelector<HTMLButtonElement>('button[aria-label="Reference in composer"]'))
       assert.equal(delivered.length, 1)

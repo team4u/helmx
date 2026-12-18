@@ -1,7 +1,7 @@
 /** Pure workbench tab, badge, artifact organization, and workspace-changes discovery logic. */
 import {
   DEFAULT_HELMX_LOCALE, isPluginSummaryActive, parseLocalizedText, resolveLocalizedText,
-  type ArtifactKind, type ArtifactMetadata, type ConversationEntry, type ConversationSummary,
+  type ArtifactKind, type PublicArtifactMetadata, type ConversationEntry, type ConversationSummary,
   type HelmxLocale, type PluginSummary, type WorkbenchPanelBadgeSpec, type WorkbenchPanelSpec,
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
@@ -16,9 +16,9 @@ export interface WorkbenchTab {
   id: string; label: string; order: number; count: number; tone: WorkbenchBadgeTone
   footerText?: string; pluginId?: string; spec?: WorkbenchPanelSpec
 }
-export interface PartitionedArtifacts { readonly deliverables: ReadonlyArray<ArtifactMetadata>; readonly spills: ReadonlyArray<ArtifactMetadata> }
-export interface ArtifactTurnCorrelation { readonly turnNumber: number; readonly entryId: string }
-export interface CorrelatedArtifactItem { readonly artifact: ArtifactMetadata; readonly turn?: ArtifactTurnCorrelation }
+export interface PartitionedArtifacts { readonly deliverables: ReadonlyArray<PublicArtifactMetadata>; readonly spills: ReadonlyArray<PublicArtifactMetadata> }
+export interface ArtifactTurnCorrelation { readonly turnNumber: number; readonly entryId: number }
+export interface CorrelatedArtifactItem { readonly artifact: PublicArtifactMetadata; readonly turn?: ArtifactTurnCorrelation }
 export interface OrganizedArtifacts {
   readonly counts: { readonly all: number; readonly registered: number; readonly upload: number; readonly spill: number }
   readonly deliverables: ReadonlyArray<CorrelatedArtifactItem>
@@ -26,7 +26,7 @@ export interface OrganizedArtifacts {
   readonly uploads: ReadonlyArray<CorrelatedArtifactItem>
   readonly spills: ReadonlyArray<CorrelatedArtifactItem>
 }
-export interface SubtaskArtifactGroup { readonly conversation: ConversationSummary; readonly artifacts: ReadonlyArray<ArtifactMetadata> }
+export interface SubtaskArtifactGroup { readonly conversation: ConversationSummary; readonly artifacts: ReadonlyArray<PublicArtifactMetadata> }
 export interface ResolveWorkspaceChangesTabInput {
   readonly groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'> | undefined
   readonly plugins: ReadonlyArray<PluginSummary> | undefined
@@ -91,14 +91,14 @@ export const resolveActiveWorkbenchTab = (requestedTab: string | undefined, tabs
 export const buildWorkbenchFooter = (tabs: ReadonlyArray<WorkbenchTab>): string[] =>
   tabs.map((tab) => tab.footerText).filter((f): f is string => typeof f === 'string' && f !== '')
 
-export function partitionArtifactsByKind(artifacts: ReadonlyArray<ArtifactMetadata> | undefined): PartitionedArtifacts {
+export function partitionArtifactsByKind(artifacts: ReadonlyArray<PublicArtifactMetadata> | undefined): PartitionedArtifacts {
   if (!Array.isArray(artifacts) || artifacts.length === 0) return { deliverables: [], spills: [] }
-  const deliverables: ArtifactMetadata[] = [], spills: ArtifactMetadata[] = []
+  const deliverables: PublicArtifactMetadata[] = [], spills: PublicArtifactMetadata[] = []
   for (const a of artifacts) (a.kind === 'spill' ? spills : deliverables).push(a)
   return { deliverables, spills }
 }
 
-export const countDeliverableArtifacts = (artifacts: ReadonlyArray<ArtifactMetadata> | undefined): number =>
+export const countDeliverableArtifacts = (artifacts: ReadonlyArray<PublicArtifactMetadata> | undefined): number =>
   Array.isArray(artifacts) ? artifacts.reduce((n, a) => n + (a.kind !== 'spill' ? 1 : 0), 0) : 0
 
 export const artifactKindLabel = (kind: ArtifactKind, t: WebMessageTranslator): string =>
@@ -184,7 +184,7 @@ function collectArtifactIds(value: unknown, found: Set<string>, depth: number): 
 export function buildArtifactTurnCorrelationMap(entries: ReadonlyArray<ConversationEntry> | undefined): Map<string, ArtifactTurnCorrelation> {
   const map = new Map<string, ArtifactTurnCorrelation>()
   if (!Array.isArray(entries) || entries.length === 0) return map
-  let turnNumber = 0, currentTurnEntryId: string | undefined
+  let turnNumber = 0, currentTurnEntryId: number | undefined
   for (const entry of filterRewoundEntries(entries)) {
     if (entry.kind === 'helmx.input') { turnNumber += 1; currentTurnEntryId = entry.id }
     else if (turnNumber === 0) { turnNumber = 1; currentTurnEntryId = entry.id }
@@ -198,7 +198,7 @@ export function buildArtifactTurnCorrelationMap(entries: ReadonlyArray<Conversat
 }
 
 export function organizeConversationArtifacts(input: {
-  readonly artifacts: ReadonlyArray<ArtifactMetadata> | undefined; readonly entries?: ReadonlyArray<ConversationEntry>
+  readonly artifacts: ReadonlyArray<PublicArtifactMetadata> | undefined; readonly entries?: ReadonlyArray<ConversationEntry>
   readonly filter?: WorkbenchArtifactFilter; readonly query?: string
 }): OrganizedArtifacts {
   const list = Array.isArray(input.artifacts) ? input.artifacts : []
@@ -223,7 +223,7 @@ export function organizeConversationArtifacts(input: {
 
 export function collectRelatedSubtaskArtifacts({ rootConversationId, conversations, artifactsByConversation }: {
   readonly rootConversationId: number | undefined; readonly conversations: ReadonlyArray<ConversationSummary>
-  readonly artifactsByConversation: Readonly<Record<number, ArtifactMetadata[] | undefined>>
+  readonly artifactsByConversation: Readonly<Record<number, PublicArtifactMetadata[] | undefined>>
 }): SubtaskArtifactGroup[] {
   if (rootConversationId === undefined) return []
   const byParent = new Map<number, ConversationSummary[]>()

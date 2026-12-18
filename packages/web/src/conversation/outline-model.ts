@@ -1,5 +1,5 @@
 /** Conversation outline pure-function layer (zero React/DOM deps). */
-import type { ContextReference, ConversationEntry, InputOrigin } from '@helmx/protocol/browser'
+import type { ContextReference, InputOrigin, TimelineRendererProps } from '@helmx/protocol/browser'
 import { extractMarkdownFrontmatter } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { extractAstHeadingsUpToH3 } from './markdown-model.js'
@@ -105,7 +105,7 @@ export const extractMarkdownHeadings = (markdown: string): ExtractedHeading[] =>
 export const extractMarkdownHeadingLines = (markdown: string): number[] =>
   scanAstHeadings(markdown, true).map((h) => h.line)
 
-export function summarizePluginCardEntry(entry: ConversationEntry, t: WebMessageTranslator): { label: string; searchText: string } {
+export function summarizePluginCardEntry(entry: TimelineRendererProps['entry'], t: WebMessageTranslator): { label: string; searchText: string } {
   if (entry.kind === 'helmx.input') {
     const data = parseHelmxInputData(entry.data)
     if (data !== undefined && (data.text.trim() !== '' || (data.references?.length ?? 0) > 0)) {
@@ -164,7 +164,7 @@ function makeAssistantNode(
 function appendAssistantNodes(
   turn: AssistantTurn, parentHumanKey: string | undefined, failed: boolean, out: OutlineNode[], tt: WebMessageTranslator,
 ): void {
-  const anchorId = turn.entryIds[0] ?? turn.key
+  const anchorId = String(turn.entryIds[0] ?? turn.key)
   const { textSegments, scannedPerSegment, allHeadings } = scanAssistantTurnTextHeadings(turn)
   const totalHeadings = allHeadings.length
   const hasText = textSegments.some((seg) => seg.text.trim() !== '')
@@ -225,7 +225,7 @@ export function buildConversationOutline(
       const h: HumanInputItem = item
       const attachmentCount = h.attachments?.length ?? 0
       const node: OutlineHumanNode = {
-        kind: 'human', key: `outline:human:${h.key}`, entryId: h.entryId, turnIndex: ++humanTurnCount,
+        kind: 'human', key: `outline:human:${h.key}`, entryId: String(h.entryId ?? h.key), turnIndex: ++humanTurnCount,
         label: summarizeOutlineText(h.text, attachmentCount, t, h.references), fullText: h.text, origin: h.origin,
         ...(h.createdAt !== undefined ? { createdAt: h.createdAt } : {}),
         ...(h.queuedMode !== undefined ? { queuedMode: h.queuedMode } : {}),
@@ -242,14 +242,14 @@ export function buildConversationOutline(
         ? p.entries.map((entry) => summarizePluginCardEntry(entry, t).searchText).filter(Boolean).join('\n')
         : primary.searchText
       nodes.push({
-        kind: 'card', key: `outline:card:${p.key}`, entryId: p.entryId, label: primary.label, searchText,
+        kind: 'card', key: `outline:card:${p.key}`, entryId: String(p.entryId ?? p.key), label: primary.label, searchText,
         ...(lastHumanKey !== undefined ? { parentHumanKey: lastHumanKey } : {}),
       })
     } else if (item.kind === 'divider') {
       const d: DividerItem = item
       lastHumanKey = undefined
       nodes.push({
-        kind: 'divider', key: `outline:divider:${d.key}`, entryId: d.entryId, divider: d.divider,
+        kind: 'divider', key: `outline:divider:${d.key}`, entryId: String(d.entryId ?? d.key), divider: d.divider,
         label: t(d.divider === 'reset' ? 'conv.context.resetDone' : d.pending === true ? 'conv.divider.compacting' : 'conv.divider.compacted'),
       })
     }

@@ -18,7 +18,6 @@ import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineAuxRows.js'
 import { parseHelmxInputData, queuedAgentTextCollapse, shouldClampSettledHumanText, type EditRequestTarget, type HumanInputItem } from './timeline-model.js'
 
-
 function SkillInvocationChip({ skillId, conversationId }: { skillId: string; conversationId: number }): ReactNode {
   const skills = useOptionalSkills()
   const { setActiveModal } = useStoreActions()
@@ -39,7 +38,7 @@ export interface TimelineHumanMessageProps {
   isEditing?: boolean
   isHighlighted?: boolean
   onRequestEdit: (target: EditRequestTarget) => void
-  onForkFromHere: (entryId: string) => Promise<void>
+  onForkFromHere: (entryId: number) => Promise<void>
   onWithdrawQueuedEdit: (subId: number, target: EditRequestTarget) => Promise<void>
   onDiscardQueued?: (subId: number) => Promise<void>
   onPromoteQueued?: (subId: number) => Promise<void>
@@ -67,9 +66,9 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const [loadingFullMessage, setLoadingFullMessage] = useState(false)
-  const [fullMessage, setFullMessage] = useState<{ entryId: string; data: NonNullable<ReturnType<typeof parseHelmxInputData>> }>()
+  const [fullMessage, setFullMessage] = useState<{ entryId: number; data: NonNullable<ReturnType<typeof parseHelmxInputData>> }>()
   const copyWithNotice = useMessageCopyNotice()
-  const item = preview.truncated && fullMessage?.entryId === preview.entryId
+  const item = preview.truncated && fullMessage && fullMessage.entryId === preview.entryId
     ? { ...preview, ...fullMessage.data, truncated: false }
     : preview
 
@@ -101,6 +100,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const isClamped = canClampSettled && !clampExpanded && !isHighlighted && !isEditing
 
   const loadFullMessage = async () => {
+    if (item.entryId === undefined) return
     setLoadingFullMessage(true)
     try {
       const entry = await conversationsApi.getEntry(conversation.id, item.entryId)
@@ -117,22 +117,24 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
 
   const isQueued = item.queuedMode !== undefined
   const canEdit = item.origin === 'human' || isQueued
-  const canDiscardQueued = isQueued && onDiscardQueued !== undefined
+  const queuedSubmissionId = item.queuedSubmissionId
+  const canDiscardQueued = isQueued && queuedSubmissionId !== undefined && onDiscardQueued !== undefined
 
   const editRequest = async () => {
     if (!canEdit) return
     const extra = { ...(hasAttachments ? { attachments: item.attachments } : {}), ...(references.length > 0 ? { references } : {}) }
     if (!isQueued) {
-      const numericId = Number(item.entryId)
-      if (!Number.isSafeInteger(numericId) || numericId <= 0) {
-        pushNotice({ type: 'notification', level: 'error', title: t('conv.human.cannotEditTitle'), body: t('conv.human.cannotEditBody', { entryId: item.entryId }), target: { kind: 'conversation', conversationId: conversation.id } })
+      const numericId = item.entryId
+      if (numericId === undefined) {
+        pushNotice({ type: 'notification', level: 'error', title: t('conv.human.cannotEditTitle'), body: t('conv.human.cannotEditBody', { entryId: item.entryId ?? '' }), target: { kind: 'conversation', conversationId: conversation.id } })
         return
       }
       onRequestEdit({ text: item.text, entryId: numericId, ...(item.truncated ? { truncated: true } : {}), ...extra })
       return
     }
+    if (queuedSubmissionId === undefined) return
     setWithdrawing(true)
-    try { await onWithdrawQueuedEdit(item.queuedSubmissionId!, { text: item.text, ...extra }) } finally { setWithdrawing(false) }
+    try { await onWithdrawQueuedEdit(queuedSubmissionId, { text: item.text, ...extra }) } finally { setWithdrawing(false) }
   }
 
   const markdownBody = hasBodyText ? <MarkdownView text={displayBodyText} conversationId={conversation.id} breaks /> : null
@@ -148,7 +150,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const touchMenu = useTouchContextMenu({ enabled: !isQueued, isMenuOpen: contextMenu.open, onContextMenu: contextMenu.triggerProps.onContextMenu })
 
   const forkFromHere = async () => {
-    if (forkingRef.current) return
+    if (item.entryId === undefined || forkingRef.current) return
     forkingRef.current = true
     setForking(true)
     try { await onForkFromHere(item.entryId) } finally { forkingRef.current = false; setForking(false) }
@@ -179,8 +181,8 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
           {t('conv.origin.channel', { channel: channelDisplay })}
         </span>
       ) : null}
-      {item.queuedMode !== undefined ? (
-        <TimelineQueuedHead mode={item.queuedMode} submissionId={item.queuedSubmissionId!} conversation={conversation} onPromoteQueued={onPromoteQueued} />
+      {item.queuedMode !== undefined && queuedSubmissionId !== undefined ? (
+        <TimelineQueuedHead mode={item.queuedMode} submissionId={queuedSubmissionId} conversation={conversation} onPromoteQueued={onPromoteQueued} />
       ) : item.origin !== 'human' ? (
         <span className="msg-origin-tag" data-msg-menu-surface="true">
           <HelmxIcon name={item.origin === 'trigger' ? 'webhook' : 'bot'} size={11} />
@@ -252,7 +254,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
           <span className="msg-hover-bar">
             {hasText ? <CopyButton text={item.text} className="btn btn-ghost btn-icon-xs" /> : null}
             <IconButton icon={<HelmxIcon name="edit" size={12} />} variant="ghost" size="xs" pending={withdrawing} disabled={discarding} label={t('conv.human.withdrawQueueAndEdit')} onClick={() => void editRequest()} />
-            {canDiscardQueued ? <IconButton icon={<HelmxIcon name="x" size={12} />} variant="ghost" size="xs" pending={discarding} disabled={withdrawing} label={t('conv.human.discardQueued')} onClick={() => { setDiscarding(true); void onDiscardQueued(item.queuedSubmissionId!).finally(() => setDiscarding(false)) }} /> : null}
+            {canDiscardQueued ? <IconButton icon={<HelmxIcon name="x" size={12} />} variant="ghost" size="xs" pending={discarding} disabled={withdrawing} label={t('conv.human.discardQueued')} onClick={() => { setDiscarding(true); void onDiscardQueued(queuedSubmissionId).finally(() => setDiscarding(false)) }} /> : null}
           </span>
         ) : (
           <span className="msg-hover-bar">

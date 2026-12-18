@@ -97,8 +97,8 @@ test('hover preview, cached snippet extraction, resolveLocateConversationTarget,
   const detail = {
     ...targetConv,
     entries: [
-      { id: '1', kind: 'helmx.input', data: { text: 'Please audit JWT verification' } },
-      { id: '2', kind: 'pi.message', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Checked signature verification and expiry checks.' }] }] },
+      { id: 1, kind: 'helmx.input', data: { text: 'Please audit JWT verification' } },
+      { id: 2, kind: 'pi.message', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Checked signature verification and expiry checks.' }] }] },
     ],
   } as unknown as ConversationDetail
   const live: ConversationLive = { conversationId: 42, text: 'Streaming latest token...', tools: [], updatedAt: 1700000001000 }

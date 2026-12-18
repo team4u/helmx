@@ -61,9 +61,9 @@ export function entryDigestText(entry: { kind: string; data?: unknown; model?: u
 /** 时间线条目受控摘要：assistant 取真实文本，其余取 JSON 概要（脱敏 + 截断）。 */
 export function recentEntrySummaries(
   host: Pick<HelmxHostApi, 'redact'>,
-  entries: Array<{ id: string; kind: string; data?: unknown; model?: unknown }>,
+  entries: Array<{ id: number; kind: string; data?: unknown; model?: unknown }>,
   maxEntries = 20,
-): Array<{ id: string; kind: string; text: string }> {
+): Array<{ id: number; kind: string; text: string }> {
   const redacted = redactJsonValue(entries.slice(-maxEntries), (t) => host.redact(t)) as typeof entries
   return redacted.map((e) => ({
     id: e.id,

@@ -67,10 +67,10 @@ test('宿主派发、queuedAgentTextCollapse 与 coalesceAdjacent 纯模型契�
   const renderers = groupUiContributions([makeRendererUi('sample:report', 'sample-report', 'sample:report-card', 'SampleReportCard', { kinds: ['helmx.input'] })]).timelineRenderers
   assert.ok(renderers.length === 1 && renderers[0]!.pluginId === 'sample:report')
   const dispatched = buildTimelineItems([
-    { id: '51', kind: 'helmx.input', data: { id: 'sample:report:1', text: '后台任务已结算', origin: 'agent', createdAt: 100, meta: { renderer: 'sample:report-card' } } },
-    { id: '52', kind: 'helmx.input', data: { text: '普通输入', origin: 'human' } },
+    { id: 51, kind: 'helmx.input', data: { id: 'sample:report:1', text: '后台任务已结算', origin: 'agent', createdAt: 100, meta: { renderer: 'sample:report-card' } } },
+    { id: 52, kind: 'helmx.input', data: { text: '普通输入', origin: 'human' } },
   ], { timelineRenderers: renderers })
-  assert.ok(dispatched[0]!.kind === 'plugin-card' && dispatched[0]!.renderer.pluginId === 'sample:report' && dispatched[0]!.entryId === '51' && dispatched[1]!.kind === 'human')
+  assert.ok(dispatched[0]!.kind === 'plugin-card' && dispatched[0]!.renderer.pluginId === 'sample:report' && dispatched[0]!.entryId === 51 && dispatched[1]!.kind === 'human')
 
   assert.ok(!queuedAgentTextCollapse('短文本').collapsed && !queuedAgentTextCollapse('a'.repeat(600)).collapsed)
   const long = queuedAgentTextCollapse(`引导语\n${'a'.repeat(700)}`)
@@ -80,20 +80,20 @@ test('宿主派发、queuedAgentTextCollapse 与 coalesceAdjacent 纯模型契�
     makeRendererUi('ext:reports', 'coalesced-report', 'ext:coalesced-report', 'Card', { coalesceAdjacent: true }),
     makeRendererUi('ext:reports', 'plain-report', 'ext:plain-report', 'Card'),
   ])
-  const report = (id: string, renderer: string, text: string): ConversationEntry => ({ id, kind: 'helmx.input', data: { origin: 'agent', text, meta: { renderer } } })
+  const report = (id: number, renderer: string, text: string): ConversationEntry => ({ id, kind: 'helmx.input', data: { origin: 'agent', text, meta: { renderer } } })
   const items = buildTimelineItems([
-    report('e1', 'ext:coalesced-report', 'Alpha report'), report('e2', 'ext:coalesced-report', 'Beta report'),
-    { id: 'a1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Coordinator reply' }] }] },
-    report('e3', 'ext:coalesced-report', 'Gamma report'), report('e4', 'ext:plain-report', 'Plain one'), report('e5', 'ext:plain-report', 'Plain two'),
+    report(1, 'ext:coalesced-report', 'Alpha report'), report(2, 'ext:coalesced-report', 'Beta report'),
+    { id: 3, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'Coordinator reply' }] }] },
+    report(4, 'ext:coalesced-report', 'Gamma report'), report(5, 'ext:plain-report', 'Plain one'), report(6, 'ext:plain-report', 'Plain two'),
   ], { timelineRenderers: grouped.timelineRenderers })
   assert.deepEqual(items.map((it) => it.kind), ['plugin-card', 'assistant', 'plugin-card', 'plugin-card', 'plugin-card'])
   const firstCard = items[0]!
   assert.ok(firstCard.kind === 'plugin-card' && items[2]!.kind === 'plugin-card' && items[2]!.entries === undefined)
-  assert.deepEqual(firstCard.entries?.map((x) => x.id), ['e1', 'e2'])
+  assert.deepEqual(firstCard.entries?.map((x) => x.id), [1, 2])
 
-  const outlineCard = buildConversationOutline(items, {}, (_k, vars) => String(vars?.text ?? '')).find((n) => n.kind === 'card' && n.entryId === 'e1')
+  const outlineCard = buildConversationOutline(items, {}, (_k, vars) => String(vars?.text ?? '')).find((n) => n.kind === 'card' && n.entryId === '1')
   assert.ok(outlineCard?.kind === 'card' && outlineCard.searchText.includes('Alpha report') && outlineCard.searchText.includes('Beta report'))
-  assert.equal(resolveContainmentClass(firstCard, { releasedEntryIds: new Set(['e2']), containerWidthPx: 800 }, true), '')
+  assert.equal(resolveContainmentClass(firstCard, { releasedEntryIds: new Set(['2']), containerWidthPx: 800 }, true), '')
   assert.notEqual(resolveContainmentClass(firstCard, { releasedEntryIds: new Set(), containerWidthPx: 800 }, true), '')
 })
 
@@ -212,7 +212,7 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
   const grouped = groupUiContributions(rendererUi)
   seedCard('QueuedReportCard', 'queued-report-card')
 
-  const settledEntry: ConversationEntry = { id: '80', kind: 'helmx.input', data: { id: 'req-settled', text: 'settled report', origin: 'agent', createdAt: 1, meta: { renderer: 'ext:queued-report', title: 'Settled Card' } } }
+  const settledEntry: ConversationEntry = { id: 80, kind: 'helmx.input', data: { id: 'req-settled', text: 'settled report', origin: 'agent', createdAt: 1, meta: { renderer: 'ext:queued-report', title: 'Settled Card' } } }
   const qSteer = { id: 'req-steer', submissionId: 91, text: 'steer report raw', mode: 'steer' as const, origin: 'agent' as const, createdAt: 2, meta: { renderer: 'ext:queued-report', title: 'Steer Card' } }
   const qFollow1 = { id: 'req-fu-1', submissionId: 92, text: 'followup report 1', mode: 'followUp' as const, origin: 'agent' as const, createdAt: 3, meta: { renderer: 'ext:queued-report', title: 'FollowUp Card 1' } }
   const qFollow2 = { id: 'req-fu-2', submissionId: 93, text: 'followup report 2', mode: 'followUp' as const, origin: 'agent' as const, createdAt: 4, meta: { renderer: 'ext:queued-report', title: 'FollowUp Card 2' } }
@@ -221,7 +221,7 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
   assert.deepEqual(queuedItems.map((it) => it.kind), ['plugin-card', 'plugin-card', 'plugin-card', 'plugin-card'])
   assert.ok(queuedItems[0]!.key === 'card:id:req-settled' && queuedItems[1]!.key === 'card:id:req-steer' && queuedItems[1]!.kind === 'plugin-card' && queuedItems[1]!.queuedMode === 'steer' && queuedItems[1]!.origin === 'agent' && queuedItems[1]!.queuedSubmissionId === 91)
   assert.equal(resolveContainmentClass(queuedItems[1]!, { releasedEntryIds: new Set() }, true), '')
-  const settledSteer: ConversationEntry = { id: '81', kind: 'helmx.input', data: { id: 'req-steer', text: qSteer.text, origin: 'agent', createdAt: 2, meta: qSteer.meta } }
+  const settledSteer: ConversationEntry = { id: 81, kind: 'helmx.input', data: { id: 'req-steer', text: qSteer.text, origin: 'agent', createdAt: 2, meta: qSteer.meta } }
   assert.ok(buildTimelineItems([settledEntry, settledSteer], { timelineRenderers: grouped.timelineRenderers }).length === 1 && buildTimelineItems([settledSteer], { timelineRenderers: grouped.timelineRenderers })[0]!.key === queuedItems[1]!.key)
 
   const reportsPlugin = makePlugin({ id: 'ext:reports', name: 'Reports', version: '0.1.0', status: 'active', clientHashes: { 'index.tsx': 'seeded' } })
@@ -252,7 +252,7 @@ test('queuedInputs 插件卡渲染（含禁用回退）与 ConversationPane 时�
     const workingConv = makeConv({ title: '时间线唯一排队表达', status: 'working' })
     const store = makeTestStore({
       conversations: [workingConv],
-      conversationDetails: { 1: { ...workingConv, entries: [{ id: '1', kind: 'helmx.input', data: { text: '初始任务', origin: 'human' } }] } },
+      conversationDetails: { 1: { ...workingConv, entries: [{ id: 1, kind: 'helmx.input', data: { text: '初始任务', origin: 'human' } }] } },
       conversationLives: { 1: makeLive([
         { id: 'pane-q-human-1', submissionId: 701, text: '人类排队跟进消息', mode: 'followUp', origin: 'human', createdAt: 10 },
         { id: 'pane-q-agent-card', submissionId: 702, text: '子代理完成汇报', mode: 'followUp', origin: 'agent', createdAt: 20, meta: { renderer: 'ext:pane-queued-report', title: 'Subagent Report Card' } },

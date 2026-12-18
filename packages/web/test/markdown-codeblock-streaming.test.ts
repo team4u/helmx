@@ -231,7 +231,7 @@ describe('MarkdownView → markdown.codeBlock 扩展：streaming / interrupted �
 })
 
 describe('timeline-model：AssistantTurn.interrupted 推导', () => {
-  const assistantEntry = (id: string, text: string, stopReason: string): ConversationEntry => ({
+  const assistantEntry = (id: number, text: string, stopReason: string): ConversationEntry => ({
     id,
     kind: 'pi.assistant',
     model: [{ role: 'assistant', content: [{ type: 'text', text }], timestamp: 1731234510000, stopReason }],
@@ -241,8 +241,8 @@ describe('timeline-model：AssistantTurn.interrupted 推导', () => {
 
   test('中止/失败收尾且保留截断文本 → interrupted=true（非 live）', () => {
     const items = turns([
-      { id: 'h1', kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
-      assistantEntry('a1', '```ui\n{"component":"Card"', 'aborted'),
+      { id: 1, kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
+      assistantEntry(1, '```ui\n{"component":"Card"', 'aborted'),
     ])
     assert.equal(items.length, 1)
     assert.equal(items[0]!.live, false)
@@ -251,17 +251,17 @@ describe('timeline-model：AssistantTurn.interrupted 推导', () => {
 
   test('正常结束 → 无 interrupted 标志', () => {
     const items = turns([
-      { id: 'h1', kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
-      assistantEntry('a1', '```ui\n{"component":"Card"}\n```', 'stop'),
+      { id: 1, kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
+      assistantEntry(1, '```ui\n{"component":"Card"}\n```', 'stop'),
     ])
     assert.equal(items[0]!.interrupted, undefined)
   })
 
   test('失败尝试后重试成功：被取代的失败文本已剪除，turn 不标 interrupted', () => {
     const items = turns([
-      { id: 'h1', kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
-      assistantEntry('a1', '```ui\n{"component":"Card"', 'error'),
-      assistantEntry('a2', '```ui\n{"component":"Card"}\n```', 'stop'),
+      { id: 1, kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
+      assistantEntry(1, '```ui\n{"component":"Card"', 'error'),
+      assistantEntry(2, '```ui\n{"component":"Card"}\n```', 'stop'),
     ])
     assert.equal(items.length, 1)
     assert.equal(items[0]!.interrupted, undefined)
@@ -270,8 +270,8 @@ describe('timeline-model：AssistantTurn.interrupted 推导', () => {
 
   test('仍 live 的 turn（失败尝试后正在重试）不标 interrupted', () => {
     const items = buildTimelineItems([
-      { id: 'h1', kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
-      assistantEntry('a1', '```ui\n{"component":"Card"', 'error'),
+      { id: 1, kind: 'helmx.input', data: { text: '继续', origin: 'human' } },
+      assistantEntry(1, '```ui\n{"component":"Card"', 'error'),
     ], { working: true })
     const live = items.filter((i): i is AssistantTurn => i.kind === 'assistant' && i.live)
     for (const turn of live) assert.equal(turn.interrupted, undefined)

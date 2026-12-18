@@ -109,64 +109,84 @@ function summarizeUnknownContent(content: unknown): string {
 
 function projectCompactAssistantMessage(message: unknown): unknown {
   if (!isObj(message) || message['role'] !== 'assistant' || !Array.isArray(message['content'])) return message
-  let changed = false
-  const out: unknown[] = []
+  const content: unknown[] = []
   for (const block of message['content']) {
-    if (!isObj(block)) { out.push(block); continue }
-    if (block['type'] === 'thinking') { changed = true; continue }
-    if (block['type'] === 'text' && typeof block['text'] === 'string' && block['text'].length > COMPACT_TEXT_MAX_CHARS) {
-      changed = true
-      out.push({ ...block, text: `${block['text'].slice(0, COMPACT_TEXT_MAX_CHARS)}…`, truncated: true, totalChars: block['text'].length })
-      continue
+    if (!isObj(block)) continue
+    if (block['type'] === 'text' && typeof block['text'] === 'string') {
+      const text = block['text']
+      content.push(text.length > COMPACT_TEXT_MAX_CHARS
+        ? { type: 'text', text: `${text.slice(0, COMPACT_TEXT_MAX_CHARS)}…`, truncated: true, totalChars: text.length }
+        : { type: 'text', text })
+    } else if (block['type'] === 'toolCall') {
+      const { id, name, arguments: args } = block
+      const json = args === undefined ? undefined : JSON.stringify(args)
+      content.push({
+        type: 'toolCall',
+        ...(id !== undefined ? { id } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(json === undefined ? {} : {
+          arguments: json.length > COMPACT_TOOL_ARGS_MAX_CHARS
+            ? { _summary: `${json.slice(0, COMPACT_TOOL_ARGS_MAX_CHARS)}…`, _truncated: true, _totalChars: json.length }
+            : args,
+        }),
+      })
     }
-    if (block['type'] === 'toolCall' && 'arguments' in block) {
-      let argsJson: string | undefined
-      try { argsJson = JSON.stringify(block['arguments']) } catch { argsJson = undefined }
-      if (argsJson !== undefined && argsJson.length > COMPACT_TOOL_ARGS_MAX_CHARS) {
-        changed = true
-        out.push({ ...block, arguments: { _summary: `${argsJson.slice(0, COMPACT_TOOL_ARGS_MAX_CHARS)}…`, _truncated: true, _totalChars: argsJson.length } })
-        continue
-      }
-    }
-    out.push(block)
   }
-  return changed ? { ...message, content: out } : message
+  const { role, timestamp, durationMs, stopReason, errorMessage, usage } = message
+  const tokens = isObj(usage) ? Object.fromEntries(
+    ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'].flatMap((key) =>
+      typeof usage[key] === 'number' ? [[key, usage[key]]] : []),
+  ) : undefined
+  return {
+    role, content,
+    ...(timestamp !== undefined ? { timestamp } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(stopReason !== undefined ? { stopReason } : {}),
+    ...(errorMessage !== undefined ? { errorMessage } : {}),
+    ...(tokens !== undefined ? { usage: tokens } : {}),
+  }
 }
 
 function projectCompactToolResultMessage(message: unknown): unknown {
   if (!isObj(message) || (message['role'] !== 'toolResult' && message['role'] !== 'tool')) return message
-  const out: Record<string, unknown> = {}
-  let changed = false
-  for (const [k, v] of Object.entries(message)) { if (k === 'details') changed = true; else out[k] = v }
-  const content = message['content'], isPlain = isPlainTextContent(content)
+  const { role, toolCallId, toolName, isError, timestamp, durationMs, content } = message
+  const isPlain = isPlainTextContent(content)
   const rawText = isPlain ? combinedTextOf(content) : summarizeUnknownContent(content)
-  const totalChars = rawText.length, totalLines = rawText === '' ? 0 : rawText.split('\n').length
+  const totalChars = rawText.length
   const truncated = totalChars > COMPACT_TOOL_RESULT_MAX_CHARS
+  const result = {
+    role,
+    ...(toolCallId !== undefined ? { toolCallId } : {}),
+    ...(toolName !== undefined ? { toolName } : {}),
+    ...(isError !== undefined ? { isError } : {}),
+    ...(timestamp !== undefined ? { timestamp } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  }
+  if (isPlain && !truncated) return { ...result, content }
   let previewText = truncated ? `${rawText.slice(0, COMPACT_TOOL_RESULT_MAX_CHARS)}…` : rawText
   if (truncated) {
-    const m = ARTIFACT_LINE_RE.exec(rawText)
-    if (m && !previewText.includes(m[0])) previewText = `${previewText}\n${m[0]}`
+    const marker = ARTIFACT_LINE_RE.exec(rawText)?.[0]
+    if (marker && !previewText.includes(marker)) previewText = `${previewText}\n${marker}`
   }
-  if (!isPlain || truncated) {
-    changed = true
-    out['content'] = typeof content === 'string' ? previewText : [{ type: 'text', text: previewText }]
-    out['truncated'] = true
-    out['totalChars'] = totalChars
-    out['totalLines'] = totalLines
+  return {
+    ...result,
+    content: typeof content === 'string' ? previewText : [{ type: 'text', text: previewText }],
+    truncated: true, totalChars, totalLines: rawText === '' ? 0 : rawText.split('\n').length,
   }
-  return changed ? out : message
 }
 
 export function projectCompactDetailEntry(entry: ConversationEntry): ConversationEntry | undefined {
   if (entry.kind === 'pi.system') return undefined
-  const stripped = stripEntrySignatures(entry)
-  if (stripped.kind === 'helmx.input' && isObj(stripped.data) && typeof stripped.data['text'] === 'string' && stripped.data['text'].length > COMPACT_TEXT_MAX_CHARS) {
-    const t = stripped.data['text']
-    return { ...stripped, data: { ...stripped.data, text: `${t.slice(0, COMPACT_TEXT_MAX_CHARS)}…`, truncated: true, totalChars: t.length } }
+  if (entry.kind === 'helmx.input' && isObj(entry.data) && typeof entry.data['text'] === 'string') {
+    const { model: _model, ...input } = entry
+    const text = entry.data['text']
+    return text.length > COMPACT_TEXT_MAX_CHARS
+      ? { ...input, data: { ...entry.data, text: `${text.slice(0, COMPACT_TEXT_MAX_CHARS)}…`, truncated: true, totalChars: text.length } }
+      : input
   }
-  if (stripped.kind === 'pi.assistant') return mapModel(stripped, projectCompactAssistantMessage)
-  if (stripped.kind === 'pi.tool-result') return mapModel(stripped, projectCompactToolResultMessage)
-  return stripped
+  if (entry.kind === 'pi.assistant') return mapModel(entry, projectCompactAssistantMessage)
+  if (entry.kind === 'pi.tool-result') return mapModel(entry, projectCompactToolResultMessage)
+  return stripEntrySignatures(entry)
 }
 
 export const MAX_PUBLIC_ENTRY_BYTES = 64 * 1024
@@ -180,8 +200,7 @@ function stripUserImages(message: unknown): unknown {
 
 function projectPublicInput(entry: ConversationEntry, view: 'full' | 'compact'): ConversationEntry {
   // Attachments are already addressable by artifact ID in the input record.
-  const visible = mapModel(entry, stripUserImages)
-  const projected = (view === 'compact' ? projectCompactDetailEntry(visible) : projectDetailEntry(visible))!
+  const projected = (view === 'compact' ? projectCompactDetailEntry(entry) : projectDetailEntry(mapModel(entry, stripUserImages)))!
   const totalBytes = entryBytes(projected)
   if (totalBytes <= MAX_PUBLIC_ENTRY_BYTES) return projected
 

@@ -76,19 +76,19 @@ describe('btw-plugin pure helpers & client models', () => {
     }
 
     // sliceEntriesAfterBaseline + extractBtwTurnSnapshot
-    const entries: ConversationEntry[] = [{ id: 'e1', kind: 'helmx.input' }, { id: 'e2', kind: 'pi.assistant' }, { id: 'e3', kind: 'helmx.input' }, { id: 'e4', kind: 'pi.assistant' }]
-    assert.deepEqual(sliceEntriesAfterBaseline(entries, 'e2'), { found: true, entries: [entries[2]!, entries[3]!] })
-    assert.equal(sliceEntriesAfterBaseline(entries, 'missing').found, false)
+    const entries: ConversationEntry[] = [{ id: 1, kind: 'helmx.input' }, { id: 2, kind: 'pi.assistant' }, { id: 3, kind: 'helmx.input' }, { id: 4, kind: 'pi.assistant' }]
+    assert.deepEqual(sliceEntriesAfterBaseline(entries, 2), { found: true, entries: [entries[2]!, entries[3]!] })
+    assert.equal(sliceEntriesAfterBaseline(entries, 999).found, false)
 
     const sec = 'sk-secret-999'; const redact = (s: string) => s.replaceAll(sec, '[REDACTED]')
     const turnEntries: ConversationEntry[] = [
-      { id: 'e3', kind: 'helmx.input', data: { text: 'inspect' } },
-      { id: 'e4', kind: 'pi.assistant', model: [
+      { id: 3, kind: 'helmx.input', data: { text: 'inspect' } },
+      { id: 4, kind: 'pi.assistant', model: [
         { role: 'assistant', stopReason: 'error', errorMessage: `key=${sec}`, content: [{ type: 'text', text: 'abandoned' }] },
         { role: 'assistant', stopReason: 'toolUse', usage: { input: 100, cacheRead: 90, output: 15, totalTokens: 205 }, content: [{ type: 'text', text: `Check ${sec}` }, { type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'p.json' } }] },
       ] },
-      { id: 'e5', kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'read', isError: false, content: [{ type: 'text', text: `tok=${sec}` }] }] },
-      { id: 'e6', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', usage: { input: 20, cacheRead: 110, output: 30, totalTokens: 160 }, content: [{ type: 'text', text: '0.8.0' }] }] },
+      { id: 5, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'read', isError: false, content: [{ type: 'text', text: `tok=${sec}` }] }] },
+      { id: 6, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', usage: { input: 20, cacheRead: 110, output: 30, totalTokens: 160 }, content: [{ type: 'text', text: '0.8.0' }] }] },
     ]
     const snap = extractBtwTurnSnapshot(turnEntries, redact)
     assert.deepEqual({ ans: snap.answer, err: snap.error, usage: snap.usage, tc: snap.toolCalls }, {
@@ -112,17 +112,17 @@ describe('btw-plugin pure helpers & client models', () => {
     assert.equal(resolveBtwCrossProfileId({ ...ptr, profileId: 'reviewer', parentProfileId: 'assistant' }), 'reviewer')
     assert.equal(resolveBtwCrossProfileId({ ...ptr, profileId: 'assistant', parentProfileId: 'assistant' }), undefined)
     assert.deepEqual(extractMarkdownChecklistItems('- A\n* [x] B\n1. C\n```ts\n- nope\n```\n- D'), ['A', 'B', 'C', 'D'])
-    assert.equal(extractLatestBtwReplyFromDetail({ ...makeConv(88), entries: [{ id: 'p1', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Old' }] }] }] }, { ...ptr, baselineEntryId: 'p1' }), '')
-    assert.deepEqual(parseBtwJoinReportEntry({ id: 'j1', kind: 'helmx.input', data: { text: '<peer_assist>B</peer_assist>', meta: { renderer: BTW_JOIN_REPORT_RENDERER, fromProfileId: 'reviewer', btwConversationId: 88, question: 'Q', selected: ['A'], dismissed: false } } }).selected, ['A'])
+    assert.equal(extractLatestBtwReplyFromDetail({ ...makeConv(88), entries: [{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Old' }] }] }] }, { ...ptr, baselineEntryId: 1 }), '')
+    assert.deepEqual(parseBtwJoinReportEntry({ id: 1, kind: 'helmx.input', data: { text: '<peer_assist>B</peer_assist>', meta: { renderer: BTW_JOIN_REPORT_RENDERER, fromProfileId: 'reviewer', btwConversationId: 88, question: 'Q', selected: ['A'], dismissed: false } } }).selected, ['A'])
 
     // Cross-profile prompt & join payload
     const plan = parseUpstreamPlanView({ mode: 'planning', awaitingApproval: false, draft: { title: `Mig ${sec}`, markdown: `Tok ${sec}`, version: 2, updatedAt: 1 }, approved: { title: 'Prev', version: 1, artifactId: 'a1', artifactName: 'p.md', approvedAt: 1, handoffUsed: false } })!
     const prompt = buildCrossProfileBtwPrompt({
       parentConversationId: 10, parentProfileId: 'assistant', targetProfileId: 'reviewer', plan, question: 'Safe?', redact,
-      parentEntries: [{ id: 'o1', kind: 'helmx.input', data: { origin: 'human', text: 'PRE_RESET' } }, { id: 'r1', kind: 'pi.reset' }, { id: 'u1', kind: 'helmx.input', data: { origin: 'human', text: `Key ${sec}` } }, { id: 'a1', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `Safe ${sec}` }] }] }],
+      parentEntries: [{ id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'PRE_RESET' } }, { id: 2, kind: 'pi.reset' }, { id: 1, kind: 'helmx.input', data: { origin: 'human', text: `Key ${sec}` } }, { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `Safe ${sec}` }] }] }],
     })
     assert.ok(prompt.includes('parent_conversation_id="10"') && prompt.includes('Migration [REDACTED]'.replace('Migration', 'Mig')) && prompt.includes('artifact_id="a1"') && !prompt.includes('PRE_RESET') && !prompt.includes(sec) && prompt.endsWith('\n\nSafe?'))
-    assert.equal(extractLatestSettledAssistantReply([{ id: 'e1', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `Ok ${sec}` }] }] }, { id: 'e2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'bad' }] }] }], redact), 'Ok [REDACTED]')
+    assert.equal(extractLatestSettledAssistantReply([{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `Ok ${sec}` }] }] }, { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'bad' }] }] }], redact), 'Ok [REDACTED]')
     const jp = formatBtwJoinPayload({ fromProfileId: 'reviewer', btwConversationId: 88, question: 'Q', body: 'B', note: 'N', selected: ['S1', 'S2'] })
     assert.ok(jp.includes('<peer_assist from="@reviewer" btw_conversation_id="88"') && jp.includes('<human_note>\nN\n</human_note>') && jp.includes('<selected_points count="2">\n- S1\n- S2\n</selected_points>'))
   })
@@ -253,7 +253,7 @@ describe('BtwRunner lifecycle & guards', () => {
     await new Promise((r) => setImmediate(r))
     const t1 = h.fakeTimers.activeTimers().find((t) => t.ms === 30_000)!
     h.setNow(15_000)
-    h.runner.handleConversationEntry({ type: 'conversation.entry', conversationId: b5, entry: { id: 'e-f', kind: 'helmx.input' } })
+    h.runner.handleConversationEntry({ type: 'conversation.entry', conversationId: b5, entry: { id: 10, kind: 'helmx.input' } })
     assert.ok(t1.cleared && h.kvMap.get(String(b5))?.lastActivityAt === 15_000)
 
     h.setParentReadOnly(true)
@@ -270,12 +270,12 @@ describe('BtwRunner lifecycle & guards', () => {
     const sec = 'sk-secret-btw-kv'
     const h = createRunnerHarness({ idleTtlMs: 30_000, config: { timeoutMs: 45_000 }, redact: (s) => s.replaceAll(sec, '[REDACTED]') })
     h.convs.set(20, makeConv(20, { title: 'Parent 20' }))
-    h.entriesByConv.set(10, [{ id: 'parent-a1', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Pre-fork' }] }] }])
+    h.entriesByConv.set(10, [{ id: 10, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Pre-fork' }] }] }])
 
     // Persists redacted question & initialBaselineEntryId BEFORE submitInputGuarded
     const res = await h.runner.ask(10, { question: `Inspect ${sec}`, keepOpen: true, wait: false })
     const bId = res.btwConversationId!
-    assert.deepEqual({ q: h.submitted.at(-1)?.kvSnapshotAtSubmit?.question, base: h.submitted.at(-1)?.kvSnapshotAtSubmit?.initialBaselineEntryId }, { q: 'Inspect [REDACTED]', base: 'parent-a1' })
+    assert.deepEqual({ q: h.submitted.at(-1)?.kvSnapshotAtSubmit?.question, base: h.submitted.at(-1)?.kvSnapshotAtSubmit?.initialBaselineEntryId }, { q: 'Inspect [REDACTED]', base: 10 })
     h.convs.set(bId, { ...h.convs.get(bId)!, status: 'idle' })
     h.runner.handleTurnSettled(bId, 'completed', undefined, 'ok')
     await new Promise((r) => setImmediate(r))
@@ -307,8 +307,8 @@ describe('BtwRunner lifecycle & guards', () => {
       h.kvMap.set(String(id), { runId: `r-${id}`, parentConversationId: 20, btwConversationId: id, question: `q-${id}`, readOnly: false, keepOpen: true, startedAt: 1_000, lastActivityAt: 4_500, initialTempTitle: `btw: q-${id}`, ...over })
     }
     seedKv(901, { parentConversationId: 10, lastActivityAt: 2_000 })
-    seedKv(902, { parentConversationId: 10, lastActivityAt: 12_000, readOnly: true, profileId: 'reviewer', parentProfileId: 'assistant', initialBaselineEntryId: 'parent-a1' }, { profileId: 'reviewer' })
-    h.entriesByConv.set(902, [{ id: 'parent-a1', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Pre-fork' }] }] }])
+    seedKv(902, { parentConversationId: 10, lastActivityAt: 12_000, readOnly: true, profileId: 'reviewer', parentProfileId: 'assistant', initialBaselineEntryId: 10 }, { profileId: 'reviewer' })
+    h.entriesByConv.set(902, [{ id: 10, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Pre-fork' }] }] }])
     seedKv(903, { keepOpen: false })
     seedKv(904, { question: '   ' })
     seedKv(905, { parentConversationId: 999 })
@@ -349,7 +349,7 @@ describe('BtwRunner lifecycle & guards', () => {
       plugins: [{ id: BTW_PLUGIN_ID, enabled: true }, { id: 'builtin:plan', enabled: true }, { id: 'ext:disabled', enabled: false }],
       planView: { mode: 'planning', awaitingApproval: false, draft: { title: 'Lock Refactor', markdown: '1. A->B', version: 1, updatedAt: 100 } },
     })
-    h.entriesByConv.set(10, [{ id: 'u1', kind: 'helmx.input', data: { origin: 'human', text: 'Plan locks' } }, { id: 'a1', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Lock B then A.' }] }] }])
+    h.entriesByConv.set(10, [{ id: 1, kind: 'helmx.input', data: { origin: 'human', text: 'Plan locks' } }, { id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Lock B then A.' }] }] }])
 
     // Same-profile fast path + validation failures don't destroy existing #btw
     const same = await h.runner.ask(10, { question: 'same', profileId: 'assistant', keepOpen: true, wait: false })
@@ -374,7 +374,7 @@ describe('BtwRunner lifecycle & guards', () => {
     h.convs.set(btwId, { ...h.convs.get(btwId)!, status: 'idle' })
     h.runner.handleTurnSettled(btwId, 'aborted'); await new Promise((r) => setImmediate(r))
     await assertRejectsCode(() => h.runner.join(btwId), 'btw_no_reply', 409)
-    h.entriesByConv.set(btwId, [{ id: 'a1', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '- Fix lock\n- Add test' }] }] }])
+    h.entriesByConv.set(btwId, [{ id: 1, kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '- Fix lock\n- Add test' }] }] }])
     const j1 = await h.runner.join(10, { note: 'Review' })
     assert.ok(j1.joined && !j1.dismissed && h.convs.has(btwId) && h.deliveredReports[0]!.text.includes('<peer_assist from="@reviewer"'))
     const j2 = await h.runner.join(btwId, { selected: ['Fix lock'], dismiss: true })

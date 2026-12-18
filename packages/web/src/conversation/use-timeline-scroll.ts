@@ -132,7 +132,7 @@ export interface UseTimelineScrollOptions {
   renderedTailFingerprint: string
   lastHumanKey: string | undefined
   anchorSignature: string
-  highlightedEntry: { conversationId: number; entryId: string } | null
+  highlightedEntry: { conversationId: number; entryId: number } | null
   outlineScrollRequest?: TimelineOutlineScrollRequest | null
   outlineOpen?: boolean
   onActiveOutlineChange?: (anchor: OutlineAnchor | undefined) => void
@@ -578,7 +578,7 @@ export function useTimelineScroll({
 
   const highlightScrollRef = useCallback((node: HTMLDivElement | null): void => {
     if (node === null || highlightedEntry?.conversationId !== conversationId) return
-    if (!matchesElementEntryId(node, highlightedEntry.entryId)) return
+    if (!matchesElementEntryId(node, String(highlightedEntry.entryId))) return
     node.scrollIntoView({ behavior: 'smooth', block: 'center' })
     armScrollCalibration(node, 'center')
   }, [conversationId, highlightedEntry?.conversationId, highlightedEntry?.entryId, armScrollCalibration])
@@ -683,7 +683,7 @@ export function useTimelineScroll({
     if (highlightedEntry?.conversationId !== conversationId) return
     stopFollowingBottom()
     if (!detailsReady) return
-    if (findEntryElement(innerRef.current, highlightedEntry.entryId) === null && isError) {
+    if (findEntryElement(innerRef.current, String(highlightedEntry.entryId)) === null && isError) {
       errorNoticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
   }, [highlightedEntry, conversationId, detailsReady, isError, anchorSignature, stopFollowingBottom])

@@ -460,7 +460,7 @@ test('ConversationOverview：实时秒表/0-1共享定时器门控、长耗时�
     const autoSec = container.querySelector<HTMLElement>('.overview-automation-partition')!
     assert.ok(autoSec.textContent?.includes('后台自动化') && autoSec.textContent?.includes('Cron · nightly'))
     await actClick(autoSec.querySelector<HTMLButtonElement>('.overview-error-jump-btn')!)
-    assert.deepEqual([partStore.getNavSlice().primaryTarget, partStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 3 }, { conversationId: 3, entryId: '77' }])
+    assert.deepEqual([partStore.getNavSlice().primaryTarget, partStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 3 }, { conversationId: 3, entryId: 77 }])
 
     await runAct(() => partStore.actions.openTarget({ kind: 'overview', params: { source: 'automated' } }))
     assert.ok(container.querySelector('.overview-automation-partition') === null && cardById(container, 3) !== undefined)

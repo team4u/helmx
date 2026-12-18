@@ -18,8 +18,8 @@ import {
 } from '../src/conversation/timeline-model.js'
 
 const trace = (overrides?: Partial<ToolTrace>): ToolTrace => ({ key: 'tool:1', toolName: 'bash', status: 'done', isError: false, ...overrides })
-const entry = (id: string, kind: string, extra?: Partial<ConversationEntry>): ConversationEntry => ({ id, kind, ...extra })
-const aEntry = (id: string, text?: string) => entry(id, 'pi.assistant', text !== undefined ? { model: [{ role: 'assistant', content: [{ type: 'text', text }] }] } : undefined)
+const entry = (id: number, kind: string, extra?: Partial<ConversationEntry>): ConversationEntry => ({ id, kind, ...extra })
+const aEntry = (id: number, text?: string) => entry(id, 'pi.assistant', text !== undefined ? { model: [{ role: 'assistant', content: [{ type: 'text', text }] }] } : undefined)
 
 test('toolStatusIcon 与 buildToolViewProps 映射及可选字段省略', () => {
   const iconCases: Array<[Partial<ToolTrace>, string]> = [
@@ -53,30 +53,30 @@ test('toolStatusIcon 与 buildToolViewProps 映射及可选字段省略', () => 
 
 test('buildActiveEntryIndex 与 resolveAssistantAnchorEntry', () => {
   const rewound = buildActiveEntryIndex([
-    entry('1', 'helmx.input', { data: { text: 'a', origin: 'human' } }),
-    entry('2', 'pi.assistant'), entry('3', 'pi.assistant'),
-    entry('9', 'helmx.rewind', { data: { fromEntryId: 2, throughEntryId: 3 } }),
+    entry(1, 'helmx.input', { data: { text: 'a', origin: 'human' } }),
+    entry(2, 'pi.assistant'), entry(3, 'pi.assistant'),
+    entry(9, 'helmx.rewind', { data: { fromEntryId: 2, throughEntryId: 3 } }),
   ])
-  assert.deepEqual([...rewound.keys()], ['1'])
-  assert.deepEqual([...buildActiveEntryIndex([entry('1', 'pi.assistant'), entry('2', 'pi.tool-result')]).keys()], ['1', '2'])
+  assert.deepEqual([...rewound.keys()], [1])
+  assert.deepEqual([...buildActiveEntryIndex([entry(1, 'pi.assistant'), entry(2, 'pi.tool-result')]).keys()], [1, 2])
 
-  const a1 = aEntry('1', '第一段'), a2 = aEntry('2'), a3 = aEntry('3', '收尾'), tr = entry('4', 'pi.tool-result'), empty = aEntry('5', '')
-  assert.equal(resolveAssistantAnchorEntry(['1', '2', '3'], new Map([['1', a1], ['2', a2], ['3', a3]])), a3)
-  assert.equal(resolveAssistantAnchorEntry(['1', '2', '4'], new Map([['1', aEntry('1')], ['2', a2], ['4', tr]])), a2)
-  assert.equal(resolveAssistantAnchorEntry(['5'], new Map([['5', empty]])), empty)
-  assert.equal(resolveAssistantAnchorEntry(['4'], new Map([['4', tr]])), undefined)
-  assert.equal(resolveAssistantAnchorEntry(['404'], new Map()), undefined)
+  const a1 = aEntry(1, '第一段'), a2 = aEntry(2), a3 = aEntry(3, '收尾'), tr = entry(4, 'pi.tool-result'), empty = aEntry(5, '')
+  assert.equal(resolveAssistantAnchorEntry([1, 2, 3], new Map([[1, a1], [2, a2], [3, a3]])), a3)
+  assert.equal(resolveAssistantAnchorEntry([1, 2, 4], new Map([[1, aEntry(1)], [2, a2], [4, tr]])), a2)
+  assert.equal(resolveAssistantAnchorEntry([5], new Map([[5, empty]])), empty)
+  assert.equal(resolveAssistantAnchorEntry([4], new Map([[4, tr]])), undefined)
+  assert.equal(resolveAssistantAnchorEntry([404], new Map()), undefined)
 })
 
 test('buildSettledTimelinePrefix + buildLiveTimelineTail：历史项与 ToolTrace 保持 === 稳定且与 buildTimelineItems 严格等价', () => {
   const entries: ConversationEntry[] = [
-    entry('1', 'helmx.input', { data: { id: 'in-1', text: '第一轮', origin: 'human', createdAt: 10 } }),
-    entry('2', 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call_hist', name: 'edit', arguments: { path: 'a.ts' } }] }] }),
-    entry('3', 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call_hist', toolName: 'edit', isError: false, content: [{ type: 'text', text: 'edited a.ts' }] }] }),
-    aEntry('4', '第一轮完成'),
-    entry('5', 'helmx.input', { data: { id: 'in-2', text: '第二轮', origin: 'human', createdAt: 20 } }),
-    entry('6', 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call_mid', name: 'bash', arguments: { command: 'ls' } }] }] }),
-    entry('7', 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call_mid', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'src\npackage.json' }] }] }),
+    entry(1, 'helmx.input', { data: { id: 'in-1', text: '第一轮', origin: 'human', createdAt: 10 } }),
+    entry(2, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call_hist', name: 'edit', arguments: { path: 'a.ts' } }] }] }),
+    entry(3, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call_hist', toolName: 'edit', isError: false, content: [{ type: 'text', text: 'edited a.ts' }] }] }),
+    aEntry(4, '第一轮完成'),
+    entry(5, 'helmx.input', { data: { id: 'in-2', text: '第二轮', origin: 'human', createdAt: 20 } }),
+    entry(6, 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call_mid', name: 'bash', arguments: { command: 'ls' } }] }] }),
+    entry(7, 'pi.tool-result', { model: [{ role: 'toolResult', toolCallId: 'call_mid', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'src\npackage.json' }] }] }),
   ]
   const prefix = buildSettledTimelinePrefix(entries)
   assert.deepEqual([prefix.items.length, prefix.tailTurnEntries.length], [3, 2])

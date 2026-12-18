@@ -44,7 +44,7 @@ describe('host event single-delivery contract', () => {
       id: 'test:entry-listener',
       definePlugin(ctx) {
         ctx.host.onEvent('conversation.entry', async (raw) => {
-          assert.ok((raw as { entry?: { id?: string } }).entry?.id !== undefined)
+          assert.ok((raw as { entry?: { id?: number } }).entry?.id !== undefined)
           entered += 1
           await gate.promise
           completed += 1
@@ -57,7 +57,7 @@ describe('host event single-delivery contract', () => {
     let settled = false
     const emit = kernel.emitHostEvent('conversation.entry', {
       conversationId: 1,
-      entry: { id: 'manual-e1', kind: 'helmx.note', createdAt: 1, data: { n: 1 } },
+      entry: { id: 1, kind: 'helmx.note', createdAt: 1, data: { n: 1 } },
     })
     assert.ok(emit instanceof Promise)
     void emit.then(() => { settled = true })
@@ -72,8 +72,8 @@ describe('host event single-delivery contract', () => {
     assert.equal(completed, 1)
     assert.equal(entered, 1)
     assert.equal(frames.filter((f) => {
-      const ev = f.event as { conversationId?: number; entry?: { id?: string } }
-      return ev.conversationId === 1 && ev.entry?.id === 'manual-e1'
+      const ev = f.event as { conversationId?: number; entry?: { id?: number } }
+      return ev.conversationId === 1 && ev.entry?.id === 1
     }).length, 1)
   })
 

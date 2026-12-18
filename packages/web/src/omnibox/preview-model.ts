@@ -2,7 +2,7 @@ import type { ConversationEntry } from '@helmx/protocol/browser'
 import { shouldDecodeText } from '../conversation/artifact-preview-text.js'
 import { coreRpc } from '../lib/api.js'
 
-export interface OmniboxPreviewTurn { readonly id: string; readonly role: 'user' | 'assistant'; readonly text: string }
+export interface OmniboxPreviewTurn { readonly id: number; readonly role: 'user' | 'assistant'; readonly text: string }
 export const OMNIBOX_PREVIEW_MAX_FILE_BYTES = 64 * 1024
 export const OMNIBOX_PREVIEW_MAX_FILE_LINES = 120
 

@@ -79,7 +79,7 @@ describe('composer experience upgrades', () => {
         11: [makeArt('art-self', 11, 'chart.png', 'image/png', 2048), makeArt('art-oversized', 11, 'huge.bin', 'application/octet-stream', HELMX_MAX_ATTACHMENT_BYTES + 1)],
         99: [makeArt('art-other', 99, 'secret.txt', 'text/plain', 10)],
       },
-      conversationDetails: { 11: { ...convChild, entries: [{ id: 'e1', kind: 'helmx.input', createdAt: 1, data: { text: 'hi', origin: 'human' } }] as unknown as ConversationDetail['entries'] } },
+      conversationDetails: { 11: { ...convChild, entries: [{ id: 1, kind: 'helmx.input', createdAt: 1, data: { text: 'hi', origin: 'human' } }] as unknown as ConversationDetail['entries'] } },
       primaryTarget: { kind: 'conversation', conversationId: 11 },
     })
 

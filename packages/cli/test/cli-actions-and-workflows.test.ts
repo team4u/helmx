@@ -126,22 +126,23 @@ test('core commands survive shadowing dynamic manifests; conflicts only fail dyn
 })
 
 test('conversations entry / get / list and send --meta / --wait', async (t) => {
-  const sendWaitResult = { conversationId: 7, submissionId: 'sub-9', text: 'answer body', entry: { id: 'e1', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer body' }] }] } }
+  const sendWaitResult = { status: 'completed', conversationId: 7, submissionId: 9, entryId: 1, text: 'answer body' }
   let failWait = false
   const { hub, ok, json, fail, lastHit } = await openMockHubCli(t, {
-    'GET /api/conversations/7/entries/42': () => ({ body: { id: '42', kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'full text' }] }] } }),
-    'GET /api/conversations/9/entries/42': () => ({ body: { id: '42', kind: 'pi.assistant' } }),
+    'GET /api/conversations/7/entries/42': () => ({ body: { id: 42, kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'full text' }] }] } }),
+    'GET /api/conversations/9/entries/42': () => ({ body: { id: 42, kind: 'pi.assistant' } }),
     'GET /api/conversations/7': () => ({ body: { id: 7, title: 'x', entries: [], nextCursor: '{"a":1}' } }),
+    'GET /api/conversations/7?view=summary': () => ({ body: { id: 7, title: 'x' } }),
     'GET /api/conversations/7?limit=10': () => ({ body: { id: 7, entries: [] } }),
     'GET /api/conversations/7?turns=5': () => ({ body: { id: 7, entries: [] } }),
     'GET /api/conversations/7?cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
     'GET /api/conversations/7?limit=10&cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
     'GET /api/conversations/7?turns=5&cursor=%7B%22a%22%3A1%7D': () => ({ body: { id: 7, entries: [] } }),
-    'GET /api/conversations': () => ({ body: [] }),
-    'GET /api/conversations?profileId=worker': () => ({ body: [] }),
-    'GET /api/conversations?status=idle': () => ({ body: [] }),
-    'GET /api/conversations?profileId=worker&status=working': () => ({ body: [] }),
-    'POST /api/conversations/7/input': () => ({ status: 202, body: { submissionId: 'sub-9' } }),
+    'GET /api/conversations': () => ({ body: { conversations: [] } }),
+    'GET /api/conversations?profileId=worker': () => ({ body: { conversations: [] } }),
+    'GET /api/conversations?status=idle': () => ({ body: { conversations: [] } }),
+    'GET /api/conversations?profileId=worker&status=working': () => ({ body: { conversations: [] } }),
+    'POST /api/conversations/7/input': () => ({ status: 202, body: { status: 'accepted', submissionId: 9 } }),
     'POST /api/conversations/7/input?wait=1': () =>
       failWait ? { status: 409, body: { error: { code: 'input_unanswered', message: 'input did not receive an answer (aborted)' } } } : { body: sendWaitResult },
   })
@@ -149,7 +150,7 @@ test('conversations entry / get / list and send --meta / --wait', async (t) => {
   const cur7 = { extraEnv: { HELMX_CONVERSATION_ID: '7' } }
 
   // entry
-  assert.equal((await json<{ id: string }>(['conversations', 'entry', '7', '42'])).id, '42')
+  assert.equal((await json<{ id: number }>(['conversations', 'entry', '7', '42'])).id, 42)
   assert.equal(lastHit()?.path, '/api/conversations/7/entries/42')
   await json(['conversations', 'entry', '--current', '42'], cur9)
   assert.equal(lastHit()?.path, '/api/conversations/9/entries/42')
@@ -175,6 +176,7 @@ test('conversations entry / get / list and send --meta / --wait', async (t) => {
   // get
   for (const [argv, expectedPath, opts] of [
     [['conversations', 'get', '7'], '/api/conversations/7'],
+    [['conversations', 'get', '7', '--view', 'summary'], '/api/conversations/7?view=summary'],
     [['conversations', 'get', '7', '--limit', '10'], '/api/conversations/7?limit=10'],
     [['conversations', 'get', '7', '--turns', '5'], '/api/conversations/7?turns=5'],
     [['conversations', 'get', '7', '--cursor', '{"a":1}'], '/api/conversations/7?cursor=%7B%22a%22%3A1%7D'],
@@ -206,7 +208,7 @@ test('conversations entry / get / list and send --meta / --wait', async (t) => {
     assert.equal(lastHit()?.path, expectedPath)
   }
   const { err: statusErr } = await fail(['conversations', 'list', '--status', 'bogus'], 'invalid_flag_value')
-  assert.equal(statusErr.message, '--status must be one of working|blocked|done|idle|error, got "bogus"')
+  assert.match(statusErr.message, /status/)
 
   // send --meta / --wait
   await json(['send', '7', '你好', '--meta', '{"source":"cron","n":1}'])

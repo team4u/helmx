@@ -160,8 +160,8 @@ describe('conversation.live generation event boundary validation', () => {
       assert.equal(hub.seq, 0)
       assert.deepEqual(received, [1, 1, 2])
 
-      hub.publish('conversation.entry', { conversationId: 1, entry: { id: '9', kind: 'pi.assistant', taskId: 3, model: [] } })
-      hub.publish('conversation.entry', { conversationId: 1, entry: { id: '10', kind: 'pi.assistant', model: [] } })
+      hub.publish('conversation.entry', { conversationId: 1, entry: { id: 9, kind: 'pi.assistant', taskId: 3, model: [] } })
+      hub.publish('conversation.entry', { conversationId: 1, entry: { id: 10, kind: 'pi.assistant', model: [] } })
       assert.equal(hub.seq, 2)
     } finally {
       hub.close()
@@ -190,7 +190,7 @@ describe('conversation.live generation event boundary validation', () => {
       for (const generation of rejects) {
         assert.throws(() => hub.publishTransientLive({ ...baseLive, generation } as never), HelmxError, `must reject ${JSON.stringify(generation)}`)
       }
-      assert.throws(() => hub.publish('conversation.entry', { conversationId: 1, entry: { id: '9', kind: 'pi.assistant', taskId: 0, model: [] } }), HelmxError)
+      assert.throws(() => hub.publish('conversation.entry', { conversationId: 1, entry: { id: 9, kind: 'pi.assistant', taskId: 0, model: [] } }), HelmxError)
       assert.equal(hub.seq, 0)
     } finally {
       hub.close()

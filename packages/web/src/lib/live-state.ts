@@ -246,8 +246,6 @@ export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): Liv
   }
 }
 
-export const entryMatchesReference = (entry: ConversationEntry, reference: string): boolean => entry.id === reference
-
 export interface MergeConversationDetailOptions {
   /** The page was fetched with the current head cursor and is older than the window. */
   readonly olderPage?: boolean
@@ -255,10 +253,7 @@ export interface MergeConversationDetailOptions {
   readonly cursor?: string
 }
 
-const compareEntries = (a: ConversationEntry, b: ConversationEntry): number => {
-  const l = Number(a.id), r = Number(b.id)
-  return Number.isSafeInteger(l) && Number.isSafeInteger(r) ? l - r : (a.createdAt ?? 0) - (b.createdAt ?? 0)
-}
+const compareEntries = (a: ConversationEntry, b: ConversationEntry): number => a.id - b.id
 
 const sortEntries = (entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] => [...entries].sort(compareEntries)
 
@@ -277,9 +272,9 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   const prevWindow = readEntryWindow(current)
   const detailIds = new Set(detail.entries.map((e) => e.id))
   const preserveWindow = olderPage || (current !== undefined && current.entries.some((e) => detailIds.has(e.id)) && detail.nextCursor !== undefined)
-  const pageEntries = new Map<string, ConversationEntry>()
+  const pageEntries = new Map<number, ConversationEntry>()
   for (const e of [...detail.entries, ...pending]) pageEntries.set(e.id, e)
-  const entries = new Map<string, ConversationEntry>()
+  const entries = new Map<number, ConversationEntry>()
   for (const e of preserveWindow ? [...detail.entries, ...(current?.entries ?? []), ...pending] : pageEntries.values()) entries.set(e.id, e)
   const sorted = sortEntries([...entries.values()])
   let nextEntries = sorted
