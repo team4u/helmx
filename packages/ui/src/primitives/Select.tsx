@@ -43,6 +43,7 @@ export interface BaseSelectProps<T extends string = string> {
 
 export interface SingleSelectProps<T extends string = string> extends BaseSelectProps<T> {
   multiple?: false
+  searchable?: boolean
   value: T
   onChange: (event: SelectChangeEvent<T>) => void
 }
@@ -196,7 +197,7 @@ function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T
   )
 }
 
-function MultiSelectInner<T extends string = string>(props: MultiSelectProps<T>) {
+function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T> & { single?: boolean }) {
   const {
     value,
     options,
@@ -212,6 +213,7 @@ function MultiSelectInner<T extends string = string>(props: MultiSelectProps<T>)
     inline = false,
     showActions = true,
     searchable = true,
+    single = false,
     renderTriggerLabel,
     popoverClassName,
   } = props
@@ -253,6 +255,11 @@ function MultiSelectInner<T extends string = string>(props: MultiSelectProps<T>)
 
   const toggleValue = (val: T) => {
     if (disabled) return
+    if (single) {
+      commitChange([val])
+      s.handleOpenChange(false)
+      return
+    }
     commitChange(selectedSet.has(val) ? selectedValues.filter((v) => v !== val) : [...selectedValues, val])
   }
 
@@ -356,7 +363,7 @@ function MultiSelectInner<T extends string = string>(props: MultiSelectProps<T>)
           />
         </div>
       )}
-      {showActions && (
+      {showActions && !single && (
         <div className="helmx-select-actions" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
@@ -384,7 +391,7 @@ function MultiSelectInner<T extends string = string>(props: MultiSelectProps<T>)
           </button>
         </div>
       )}
-      <div id={listboxId} role="listbox" aria-multiselectable="true" aria-label={ariaLabel} aria-activedescendant={activeOptionId} tabIndex={0}>
+      <div id={listboxId} role="listbox" aria-multiselectable={single ? undefined : true} aria-label={ariaLabel} aria-activedescendant={activeOptionId} tabIndex={0}>
         {filteredOptions.length === 0 ? (
           <div className="helmx-select-empty">{s.t(uiCopy.noMatchingOptions)}</div>
         ) : (
@@ -405,7 +412,7 @@ function MultiSelectInner<T extends string = string>(props: MultiSelectProps<T>)
                 data-highlighted={idx === activeIndex && !opt.disabled ? '' : undefined}
                 className={joinClass(
                   'helmx-select-option',
-                  'helmx-select-multi-option',
+                  single ? undefined : 'helmx-select-multi-option',
                   isSelected ? 'selected' : undefined,
                   opt.disabled ? 'is-disabled' : undefined,
                 )}
@@ -439,7 +446,7 @@ function MultiSelectInner<T extends string = string>(props: MultiSelectProps<T>)
   )
 
   return (
-    <div className={joinClass('helmx-select', 'helmx-select-multi', size ? `helmx-select-${size}` : undefined, className)} style={style}>
+    <div className={joinClass('helmx-select', single ? undefined : 'helmx-select-multi', size ? `helmx-select-${size}` : undefined, className)} style={style}>
       <Popover open={s.isOpen} onOpenChange={s.handleOpenChange}>
         <PopoverTrigger asChild>
           <button
@@ -493,7 +500,15 @@ function MultiSelectInner<T extends string = string>(props: MultiSelectProps<T>)
 }
 
 export function Select<T extends string = string>(props: SelectProps<T>) {
-  return props.multiple === true ? <MultiSelectInner<T> {...props} /> : <SingleSelectInner {...props} />
+  if (props.multiple === true) return <SearchSelectInner<T> {...props} />
+  if (props.searchable === true) {
+    const { onChange, value, ...rest } = props
+    const selected = value === '' && !props.options.some((option) => option.value === value) ? [] : [value]
+    return <SearchSelectInner<T> {...rest} multiple single value={selected} onValuesChange={([next]) => {
+      if (next !== undefined) onChange({ target: { value: next, name: props.name } })
+    }} />
+  }
+  return <SingleSelectInner {...props} />
 }
 
 export function MultiSelect<T extends string = string>(props: Omit<MultiSelectProps<T>, 'multiple'>) {

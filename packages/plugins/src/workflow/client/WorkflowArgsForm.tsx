@@ -3,7 +3,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useMemo, type ReactNode } from 'react'
-import { Callout, Field, Input, SegmentedControl, Select } from '@helmx/ui'
+import { Callout, Field, SegmentedControl, Select, Textarea } from '@helmx/ui'
 import { DirectoryInput, SchemaForm, usePluginContext } from '@helmx/plugin-client'
 import { COPY } from './copy.js'
 import { useT, useWorkflowTargetOptions, type WorkflowArgsStateResult } from './hooks.js'
@@ -39,7 +39,7 @@ export function WorkflowArgsForm({ state, inline, browseNodeId }: WorkflowArgsFo
       ) : (
         <div className="wf-args-json-wrap flex-col gap-1">
           {!hasFields ? <div className="text-muted">{t(COPY.libArgsNoSchemaHint)}</div> : null}
-          <Input type="text" mono className="wf-lib-args-input w-full" invalid={error !== undefined} placeholder={t(COPY.replayArgsPlaceholder)} value={jsonDraft} onChange={(e) => onJsonDraftChange(e.target.value)} />
+          <Textarea rows={5} mono className="wf-lib-args-input w-full" invalid={error !== undefined} placeholder={t(COPY.replayArgsPlaceholder)} value={jsonDraft} onChange={(e) => onJsonDraftChange(e.target.value)} />
         </div>
       )}
       {error ? <Callout tone="err">{error}</Callout> : null}

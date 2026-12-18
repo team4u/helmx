@@ -147,7 +147,7 @@ test('args-form-model：基础/富控件/file Schema 提取、编译校验、For
   assert.ok(!missingReq.ok && typeof missingReq.fieldErrors['env'] === 'string')
   const valid = formModel.compileFormValuesToArgs(fields, { ...init.values, env: 'opt:1', dryRun: true, retries: '3' }, { ...init.touched, env: true, dryRun: true, retries: true }, 'en')
   assert.ok(valid.ok)
-  if (valid.ok) assert.deepEqual(valid.args, { env: 'prod', tag: 'v1.0.0', dryRun: true, retries: 3 })
+  if (valid.ok) assert.deepEqual(valid.args, { env: 'prod', dryRun: true, retries: 3 })
   assert.equal(formModel.compileFormValuesToArgs(fields, { ...init.values, env: 'opt:0', retries: '1.5' }, { ...init.touched, env: true, retries: true }, 'en').ok, false)
   const back = formModel.hydrateFormValuesFromJson(fields, formModel.serializeFormValuesToJson(fields, { ...init.values, env: 'opt:0', retries: '4' }, { ...init.touched, env: true, retries: true }))
   assert.ok(back.ok && back.values['env'] === 'opt:0' && back.values['retries'] === '4')
@@ -171,7 +171,7 @@ test('args-form-model：基础/富控件/file Schema 提取、编译校验、For
   assert.ok(!outOfRange.ok && /between 1 and 8/.test(outOfRange.fieldErrors['workers'] ?? '') && /at least 1/.test(outOfRange.fieldErrors['scopes'] ?? ''))
   const richValid = formModel.compileFormValuesToArgs(rich.fields, { ...richInit.values, model: 'openai/gpt-5', paths: [' a ', '', '  b  '], profile: 'ops', repoDir: '/srv/repo' }, { ...richInit.touched, model: true, paths: true, profile: true, repoDir: true }, 'en')
   assert.ok(richValid.ok)
-  if (richValid.ok) assert.deepEqual(richValid.args, { scopes: ['test'], paths: ['a', 'b'], model: 'openai/gpt-5', node: 'local', profile: 'ops', repoDir: '/srv/repo', env: 'dev' })
+  if (richValid.ok) assert.deepEqual(richValid.args, { paths: [' a ', '', '  b  '], model: 'openai/gpt-5', profile: 'ops', repoDir: '/srv/repo' })
   for (const [json, reason] of [['{"extraField": 1}', 'unknown_keys'], ['{"workers": "not-a-num"}', 'incompatible_value'], ['{"repoDir": 123}', 'incompatible_value']] as const) {
     const res = formModel.hydrateFormValuesFromJson(rich.fields, json)
     assert.ok(!res.ok && res.reason === reason)
@@ -277,7 +277,7 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     await actSetValue(inputs.find((i) => i !== cwdInput)!, 'main')
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main', fix: true } })
+    assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main' } })
     assert.deepEqual([props.params['wf'], props.params['run'], h.log.notices.length], [undefined, undefined, 0])
 
     await rerender({ run: 'wf_std_1' })

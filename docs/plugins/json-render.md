@@ -138,6 +138,8 @@
 
 ### 示例 4：JSON Schema 表单（`SchemaForm`）收集结构化参数
 
+表单复用 Helmx 的共享 `SchemaForm`。`object.properties` 自动分组，数组可增删和排序，简单字典可编辑键值。`format: "date"` 产生日期控件，`"date-time"` 和 `"time"` 保留时区偏移。内联和绑定的 Schema 都限制字段总数和嵌套深度。
+
 ````markdown
 ```ui
 {

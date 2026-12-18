@@ -58,6 +58,7 @@ export const SPEC_LIMITS = Object.freeze({
   maxListItems: 500,
   /** SchemaForm 字段数上限。 */
   maxSchemaFields: 64,
+  maxSchemaDepth: 6,
   /** 表格批量动作上限（与 client/table-model.ts MAX_BATCH_ACTIONS 同值）。 */
   maxBatchActions: 8,
   /** 表格行展开字段列表上限（与 table-model.ts MAX_EXPAND_FIELDS 同值）。 */
@@ -145,7 +146,7 @@ export interface PropRule {
   /** 数组专属预算规则（按声明顺序校验；存在时跳过通用 maxListItems）。 */
   arrayLimits?: readonly ArrayLimitRule[]
   /** 嵌套对象键数上限（如 `SchemaForm.schema.properties` 字段数 <= maxSchemaFields）。 */
-  maxNestedKeys?: { key: string; max: number; unit: string }
+  schemaFields?: boolean
   /** 动作属性仅允许本地状态指令（`state:set` / `state:reset`）；否则 warning。 */
   localActionOnly?: boolean
   /** 数组元素为嵌套 Spec 子树，统一计入 SpecBudget；`displayOnly` 同时拒绝子树内动作属性。 */
@@ -414,7 +415,7 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   SchemaForm: {
     category: 'form', description: 'JSON Schema driven form.',
     props: {
-      schema: { kind: ['object', 'expr'], required: true, maxNestedKeys: { key: 'properties', max: SPEC_LIMITS.maxSchemaFields, unit: 'fields' } },
+      schema: { kind: ['object', 'expr'], required: true, schemaFields: true },
       title: STRING, description: STRING, initialValues: EXPR, submitLabel: STRING, browseNodeId: STRING, action: ACTION, bind: STRING,
     },
     required: ['schema'],
@@ -843,6 +844,32 @@ function checkChildEntries(
 }
 
 /** 校验单个属性值；返回 `true` 表示值合法（或为表达式，运行时再查）。 */
+function checkSchemaFieldTree(ctx: ValidationCtx, schema: Record<string, unknown>, path: string): boolean {
+  let remaining = SPEC_LIMITS.maxSchemaFields
+  const walk = (node: Record<string, unknown>, here: string, depth: number): boolean => {
+    if (depth > SPEC_LIMITS.maxSchemaDepth || (depth > 0 && --remaining < 0)) {
+      return ctx.report({ path: here, code: 'list_limit_exceeded', message: 'SchemaForm exceeds its field count or nesting limit', severity: 'error' })
+    }
+    if (asRecord(node['x-helmx'])?.['secret'] === true || node['writeOnly'] === true) {
+      return ctx.report({ path: here, code: 'invalid_prop_type', message: 'SchemaForm fields cannot hold secrets; use a secret TextInput with a secret action', severity: 'error' })
+    }
+    for (const [key, value] of Object.entries(asRecord(node['properties']) ?? {})) {
+      const childPath = joinPath(joinPath(here, 'properties'), key)
+      if (key === '' || ['__proto__', 'constructor', 'prototype'].includes(key)) {
+        return ctx.report({ path: childPath, code: 'invalid_prop_type', message: 'Invalid SchemaForm property name', severity: 'error' })
+      }
+      const child = asRecord(value)
+      if (child !== null && !walk(child, childPath, depth + 1)) return false
+    }
+    for (const key of ['items', 'additionalProperties']) {
+      const child = asRecord(node[key])
+      if (child !== null && !walk(child, joinPath(here, key), depth + 1)) return false
+    }
+    return true
+  }
+  return walk(schema, path, 0)
+}
+
 function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined, value: unknown, component: string, depth = 1): boolean {
   if (rule === undefined) {
     if (value !== undefined) pushWarning(ctx, path, 'unknown_prop', `Component ${component} does not declare prop "${path.split('/').pop() ?? ''}"`)
@@ -903,13 +930,7 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
         if (!rule.itemKeys.includes(subKey)) pushWarning(ctx, joinPath(path, subKey), 'unknown_prop', `"${subKey}" is not a recognized field (expected ${rule.itemKeys.join('|')})`)
       }
     }
-    if (!ctx.budget.skip && rule.maxNestedKeys) {
-      const nested = asRecord(rec[rule.maxNestedKeys.key])
-      const count = nested ? Object.keys(nested).length : 0
-      if (count > rule.maxNestedKeys.max) {
-        return ctx.report({ path: joinPath(path, rule.maxNestedKeys.key), code: 'list_limit_exceeded', message: `${component} declares ${count} ${rule.maxNestedKeys.unit} (max ${rule.maxNestedKeys.max})`, severity: 'error' })
-      }
-    }
+    if (rule.schemaFields && !checkSchemaFieldTree(ctx, rec, path)) return false
     if (rule.nestedProps) {
       let nestedOk = true
       for (const [subKey, subRule] of Object.entries(rule.nestedProps)) {

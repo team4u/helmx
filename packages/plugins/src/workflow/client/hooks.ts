@@ -15,7 +15,7 @@ import type { WorkflowNodeState, WorkflowRunStatus, WorkflowRunSummary, Workflow
 import { COPY, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeAllSkipped, workbenchResumeInvalidResult, workbenchResumeStarted } from './copy.js'
 import {
   buildInitialFormState, compileFormValuesToArgs, extractSchemaFormFields, hydrateFormValuesFromJson,
-  serializeFormValuesToJson, type ArgsFormFieldSpec, type ArgsFormValue,
+  type ArgsFormFieldSpec, type ArgsFormValue,
 } from './models.js'
 import {
   asPlainRecord, extractWorkflowRunId, parseResumeFailedResult, parseSavedWorkflowList,
@@ -280,7 +280,7 @@ export interface WorkflowArgsStateResult {
   fields: ReadonlyArray<ArgsFormFieldSpec>; supported: boolean; mode: 'form' | 'json'; jsonDraft: string
   formValues: Record<string, ArgsFormValue>; fieldErrors: Record<string, string>; error: string | undefined
   setError: (error: string | undefined) => void; onModeChange: (next: 'form' | 'json') => void
-  onJsonDraftChange: (next: string) => void; onFieldChange: (key: string, value: ArgsFormValue) => void
+  onJsonDraftChange: (next: string) => void; onFieldChange: (key: string, value: ArgsFormValue | undefined) => void
   reset: (schema: Record<string, unknown> | undefined, initialArgs?: Record<string, unknown>) => void
   mergeDefaults: (schema: Record<string, unknown> | undefined) => void
   resolveArgs: (opts?: { objectOnly?: boolean }) => { ok: true; args: unknown } | { ok: false }
@@ -303,7 +303,7 @@ function hydrateArgsInit(schema: Record<string, unknown> | undefined, initialArg
 
 export function useWorkflowArgsState(schema: Record<string, unknown> | undefined, initialArgs?: Record<string, unknown>): WorkflowArgsStateResult {
   const { locale, t } = useT()
-  const extracted = useMemo(() => extractSchemaFormFields(schema), [schema])
+  const extracted = useMemo(() => extractSchemaFormFields(schema, { locale }), [schema, locale])
   const [state, setState] = useState(() => hydrateArgsInit(schema, initialArgs))
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | undefined>(undefined)
@@ -335,7 +335,13 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
     setError(undefined)
     setFieldErrors({})
     if (next === 'json' && state.mode === 'form') {
-      return setState((p) => ({ ...p, mode: 'json', jsonDraft: serializeFormValuesToJson(extracted.fields, p.formValues, p.touched) }))
+      const result = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true)
+      if (!result.ok) {
+        setFieldErrors(result.fieldErrors)
+        setError(t(COPY.libArgsCannotSwitchToJson))
+        return
+      }
+      return setState((p) => ({ ...p, mode: 'json', jsonDraft: Object.keys(result.args).length === 0 ? '' : JSON.stringify(result.args, null, 2) }))
     }
     if (next === 'form' && state.mode === 'json') {
       const h = hydrateFormValuesFromJson(extracted.fields, state.jsonDraft)
@@ -343,18 +349,21 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
       return setState((p) => ({ ...p, mode: 'form', formValues: h.values, touched: h.touched }))
     }
     setState((p) => ({ ...p, mode: next }))
-  }, [extracted.fields, locale, state.jsonDraft, state.mode])
+  }, [extracted.fields, locale, state, t])
   const onJsonDraftChange = useCallback((next: string) => {
     setState((p) => ({ ...p, jsonDraft: next }))
     setError(undefined)
   }, [])
-  const onFieldChange = useCallback((key: string, value: ArgsFormValue) => {
-    setState((p) => ({ ...p, formValues: { ...p.formValues, [key]: value }, touched: { ...p.touched, [key]: true } }))
+  const onFieldChange = useCallback((key: string, value: ArgsFormValue | undefined) => {
+    setState((p) => {
+      const formValues = { ...p.formValues }
+      if (value === undefined) delete formValues[key]
+      else formValues[key] = value
+      return { ...p, formValues, touched: { ...p.touched, [key]: true } }
+    })
     setFieldErrors((p) => {
-      if (!Object.hasOwn(p, key)) return p
-      const n = { ...p }
-      delete n[key]
-      return n
+      const prefix = `/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`
+      return Object.fromEntries(Object.entries(p).filter(([path]) => path !== key && path !== prefix && !path.startsWith(`${prefix}/`)))
     })
     setError(undefined)
   }, [])
