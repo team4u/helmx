@@ -165,7 +165,7 @@ sequenceDiagram
 
 ### 配置补丁与来源
 
-固定对象按字段递归更新。用 `null` 重置叶子，数组和标量字典整值替换。`helmx plugins config <id> --json` 返回 `schema`、嵌套生效值 `values` 和嵌套 `sources`。叶子来源为 `configured`、`default` 或 `unset`。Catalog 与 manifest 提供静态叶子路径，供搜索和契约自省使用。
+固定对象按字段递归更新。用 `null` 重置字段或整个对象组，数组和标量字典整值替换。`helmx plugins config <id> --json` 返回 `schema`、嵌套生效值 `values` 和嵌套 `sources`。叶子来源为 `configured`、`default` 或 `unset`。Catalog 与 manifest 提供静态叶子路径，供搜索和契约自省使用。
 
 ```bash
 helmx plugins config release-notifier --input '{"delivery":{"timeoutMs":8000}}'

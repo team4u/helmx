@@ -271,7 +271,7 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   assert.deepEqual(host.getConfig('ext:cfg'), { ...persisted, ui: { theme: 'light', zoom: 1 }, apiKey: 'sk-123' })
   assert.deepEqual(host.getConfigSources('ext:cfg').network, { url: 'configured', enabled: 'configured', attempts: 'configured' })
   for (const bad of [
-    { network: { url: null } }, { network: null }, { network: { hostname: 'unknown' } },
+    { network: { url: null } }, { network: { hostname: 'unknown' } },
     { tasks: [{ name: 'x', ignored: true }] }, { flags: { keep: null } }, { unknown: null },
     JSON.parse('{"flags":{"__proto__":true}}'), JSON.parse('{"tasks":[{"name":"x","constructor":1}]}'),
   ]) {
@@ -284,7 +284,10 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   })
   assert.deepEqual(host.getConfig('ext:cfg'), { timeout: 5000, network: { url: 'https://example.test', attempts: 3, enabled: false }, ui: { theme: 'system', zoom: 1 } })
   assert.deepEqual(host.getConfigSources('ext:cfg').network, { url: 'configured', enabled: 'configured', attempts: 'default' })
-  assert.deepEqual(readConfigFile(), { network: { url: 'https://example.test', enabled: false }, ui: {} })
+  assert.deepEqual(readConfigFile(), { network: { url: 'https://example.test', enabled: false } })
+  await host.setConfig('ext:cfg', { network: null })
+  assert.deepEqual(host.getConfig('ext:cfg'), { timeout: 5000, ui: { theme: 'system', zoom: 1 } })
+  assert.equal(readConfigFile(), undefined)
   assert.equal((JSON.parse(readFileSync(join(credDir, 'credentials.json'), 'utf8')) as { pluginSecrets?: Record<string, unknown> }).pluginSecrets?.['ext:cfg'], undefined)
   assert.deepEqual(host.getConfig('ext:unknown'), {})
 
@@ -292,6 +295,15 @@ test('插件配置分层：磁盘不固化 default、sources 三态溯源、null
   await rejectsCode(store.set('ext:req', {}, reqSchema), 'validation_error', 400)
   await store.set('ext:req', { token: 't1' }, reqSchema)
   assert.equal(store.get('ext:req').token, 't1')
+  await host.register({ id: 'ext:enum-cfg', definePlugin(ctx) {
+    ctx.configSchema(s.object({
+      mode: s.string({ default: 'safe', oneOf: [s.literal('safe', { title: 'Safe' }), s.literal('fast', { title: 'Fast' })] }),
+    }))
+  } })
+  await host.setConfig('ext:enum-cfg', { mode: 'fast' })
+  assert.deepEqual(host.getConfig('ext:enum-cfg'), { mode: 'fast' })
+  await rejectsCode(host.setConfig('ext:enum-cfg', { mode: 'unknown' }), 'validation_error', 400)
+
   for (const bad of [{ token: null }, { nope: 'x' }, { token: 42 }]) await rejectsCode(store.set('ext:req', bad, reqSchema), 'validation_error', 400)
 })
 

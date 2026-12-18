@@ -11,7 +11,7 @@ const MAX_DATA_DEPTH = 24
 const MAX_ENTRIES = 8_192
 const MAX_STRING_UNITS = 256 * 1024
 const SCALAR_TYPES = new Set(['string', 'number', 'integer', 'boolean'])
-const STRING_FORMATS = new Set(['date', 'date-time', 'time', 'uri', 'model', 'node', 'profile', 'directory', 'file'])
+const STRING_FORMATS = new Set(['date', 'date-time', 'time', 'uri', 'email', 'model', 'node', 'profile', 'directory', 'file'])
 const COMMON_KEYS = ['type', 'title', 'description', 'default', 'x-helmx']
 const TYPE_KEYS: Record<string, readonly string[]> = {
   string: ['minLength', 'maxLength', 'pattern', 'format', 'enum', 'const'],
@@ -110,7 +110,7 @@ export function normalizePluginConfigSchema(pluginId: string, input: unknown): J
     const type = node['type']
     if (typeof type !== 'string' || !Object.hasOwn(TYPE_KEYS, type === 'integer' ? 'number' : type)) return invalid('has an unsupported type')
     if (depth > MAX_SCHEMA_DEPTH) invalid('exceeds the schema depth limit')
-    const allowed = new Set([...COMMON_KEYS, ...TYPE_KEYS[type === 'integer' ? 'number' : type]!, ...(type === 'integer' ? ['format'] : [])])
+    const allowed = new Set([...COMMON_KEYS, ...TYPE_KEYS[type === 'integer' ? 'number' : type]!, ...(type === 'integer' ? ['format'] : []), ...(SCALAR_TYPES.has(type) ? ['oneOf'] : [])])
     if (Object.keys(node).some((key) => !allowed.has(key))) invalid('contains an unsupported keyword')
     for (const key of ['title', 'description']) {
       if (node[key] !== undefined && typeof node[key] !== 'string') invalid(`${key} must be a string`)
@@ -127,7 +127,7 @@ export function normalizePluginConfigSchema(pluginId: string, input: unknown): J
       }
       if (meta['collapsed'] !== undefined && typeof meta['collapsed'] !== 'boolean') invalid('x-helmx.collapsed must be boolean')
       if (meta['secret'] !== undefined && (meta['secret'] !== true || depth !== 1 || type !== 'string' || collectionItem ||
-          ['default', 'format', 'enum', 'const'].some((key) => Object.hasOwn(node, key)))) {
+          ['default', 'format', 'enum', 'const', 'oneOf'].some((key) => Object.hasOwn(node, key)))) {
         invalid('x-helmx.secret must be true on a top-level string without default, format, enum or const')
       }
     }
@@ -177,6 +177,29 @@ export function normalizePluginConfigSchema(pluginId: string, input: unknown): J
 
     // Reuse the shared JSON Schema validator, without including values in diagnostics.
     try {
+      if (Object.hasOwn(node, 'oneOf')) {
+        const choices = node['oneOf']
+        if (!Array.isArray(choices) || choices.length === 0 || Object.hasOwn(node, 'enum') || Object.hasOwn(node, 'const')) invalid('oneOf must declare labeled choices without enum or const on the field')
+        const baseSchema = { ...out }
+        delete baseSchema['oneOf']
+        const base = compileValidator(baseSchema)
+        const seen = new Set<unknown>()
+        out['oneOf'] = (choices as unknown[]).map((choice) => {
+          if (!isPlainObject(choice) || !Object.hasOwn(choice, 'const') || !base.check(choice['const']) || seen.has(choice['const']) ||
+            Object.keys(choice).some((key) => !['type', 'const', 'title', 'description', 'x-helmx'].includes(key)) ||
+            (choice['type'] !== undefined && choice['type'] !== type && !(type === 'integer' && choice['type'] === 'number'))) return invalid('oneOf choices must have distinct matching const values')
+          for (const key of ['title', 'description']) {
+            if (choice[key] !== undefined && typeof choice[key] !== 'string') invalid(`oneOf choice ${key} must be a string`)
+          }
+          const hints = choice['x-helmx']
+          if (hints !== undefined && (!isPlainObject(hints) || Object.keys(hints).some((key) => !['title', 'description'].includes(key) || parseNonEmptyLocalizedText(hints[key]) === undefined))) {
+            invalid('oneOf choice metadata supports localized title and description')
+          }
+          seen.add(choice['const'])
+          return choice
+        })
+      }
+
       const validator = compileValidator(out)
       const enumValues = node['enum']
       if (enumValues !== undefined && (!Array.isArray(enumValues) || new Set(enumValues).size !== enumValues.length ||

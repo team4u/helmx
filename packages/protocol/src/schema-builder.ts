@@ -46,6 +46,7 @@ export interface StringSchemaOptions extends SchemaMeta {
   readonly maxLength?: number
   readonly pattern?: string | RegExp
   readonly format?: string
+  readonly oneOf?: readonly JsonSchema[]
 }
 
 export interface NumberSchemaOptions extends SchemaMeta {
@@ -55,6 +56,7 @@ export interface NumberSchemaOptions extends SchemaMeta {
   readonly exclusiveMinimum?: number
   readonly exclusiveMaximum?: number
   readonly multipleOf?: number
+  readonly oneOf?: readonly JsonSchema[]
 }
 
 export interface ArraySchemaOptions extends SchemaMeta {

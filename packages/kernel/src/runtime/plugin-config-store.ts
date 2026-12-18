@@ -38,17 +38,17 @@ function patchObject(
     const fieldPath = `${path}/${key}`
     if (!Object.hasOwn(properties, key)) fail(`unknown config field '${fieldPath}'`)
     const field = properties[key]!
-    if (pluginConfigProperties(field)) {
+    if (value === null) {
+      delete next[key]
+    } else if (pluginConfigProperties(field)) {
       if (!isPlainObject(value)) return fail(`field '${fieldPath}' must be an object patch`)
       const previous = ownValue(stored, key)
       const merged = patchObject(field, isPlainObject(previous) ? previous : {}, value, fieldPath, fail)
-      if (Object.keys(merged).length > 0 || Object.keys(value).length === 0 || isPlainObject(previous)) {
+      if (Object.keys(merged).length > 0 || Object.keys(value).length === 0 || (isPlainObject(previous) && Object.keys(previous).length === 0)) {
         next[key] = merged
       } else {
         delete next[key]
       }
-    } else if (value === null) {
-      delete next[key]
     } else {
       next[key] = structuredClone(value)
     }

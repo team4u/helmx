@@ -78,7 +78,6 @@ const SCHEMA_FORM_COPY_ENTRIES = {
   fieldInvalidString: ['{label} does not match the required format', '“{label}” 的格式不符合要求'],
   fieldInvalidLength: ['{label} does not match the required length', '“{label}” 的长度不符合要求'],
   fieldDuplicate: ['{label} contains duplicate values', '“{label}” 包含重复值'],
-  fieldDateOrder: ['The start date must be on or before the end date', '开始日期必须早于或等于结束日期'],
   jsonPlaceholder: ['JSON', 'JSON'],
   fieldRequired: ['{label} is required', '“{label}” 为必填项'],
   fieldInteger: ['{label} must be an integer', '“{label}” 必须为整数'],
@@ -127,7 +126,7 @@ function classifyFieldKind(propSchema: Record<string, unknown>, locale?: HelmxLo
     const options = alternatives.map((option, index) => {
       const entry = asPlainRecord(option)
       const raw = entry?.['const']
-      if (entry === undefined || !isPrimitiveEnumItem(raw) || Object.keys(entry).some((key) => !['const', 'title', 'description', 'x-helmx'].includes(key))) return undefined
+      if (entry === undefined || !isPrimitiveEnumItem(raw) || Object.keys(entry).some((key) => !['type', 'const', 'title', 'description', 'x-helmx'].includes(key))) return undefined
       return { value: `opt:${index}`, raw, label: localizedMeta(entry, 'title', locale) ?? String(raw) }
     })
     if (options.every((option) => option !== undefined) && new Set(options.map((option) => option.raw)).size === options.length) return { kind: 'enum', options }
@@ -476,11 +475,7 @@ export function validateAndBuildSchemaFormPayload(
     }
     if (field.kind === 'object') {
       if (!isStructuredDraft(raw) || raw.kind !== 'object') return missing()
-      const result = compileRecord(field.fields ?? [], raw.values, raw.touched, path)
-      if (field.widget === 'date-range' && typeof result.start === 'string' && typeof result.end === 'string' && result.start > result.end) {
-        putError(schemaFormPath(path, 'end'), copy.fieldDateOrder)
-      }
-      return result
+      return compileRecord(field.fields ?? [], raw.values, raw.touched, path)
     }
     if (field.kind === 'array' || field.kind === 'dictionary') {
       if (!isStructuredDraft(raw) || raw.kind !== field.kind || field.item === undefined) return missing()
