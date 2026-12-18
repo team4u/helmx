@@ -37,7 +37,7 @@ import {
   type RightStageTabMode,
 } from '../right-stage-model.js'
 import { applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, type SpaceTargetInput } from '../space-navigation.js'
-import { isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget, type SidebarSpace } from '../types.js'
+import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget, type SidebarSpace } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import type { NavSlice, StoreUpdater } from './types.js'
 import { rightStageNavPatch, type StoreWorkspaceTabsController } from './workspace-tabs-controller.js'
@@ -75,6 +75,7 @@ export interface PublicStoreNavActions {
   setActiveModal: (update: StoreUpdater<ActiveModal>) => void
   focusSearchAnchor: (anchorId: string) => void
   clearSearchFocusAnchor: () => void
+  /** `highlightEntryId` is sugar for a conversation `entryId` anchor: the highlight jump also lands in the shareable `?entry=` hash. */
   openTarget: (
     target: string | ResolvedTarget,
     opts?: { split?: boolean; focus?: boolean; highlightEntryId?: number; history?: 'push' | 'replace'; tabMode?: 'preview' | 'pinned'; replaceTarget?: string | ResolvedTarget },
@@ -122,7 +123,8 @@ export function createStoreNavActions(
     return fallback?.kind === 'conversation' ? fallback.conversationId : undefined
   }
 
-  const primaryRevealPatch = (nav: NavSlice, shouldFocus: boolean, highlightedEntry?: NavSlice['highlightedEntry']): Partial<NavSlice> => {
+  /** `anchor` carries a conversation entry deep link that resolved to the already-primary conversation: the live target adopts it so the hash stays shareable. */
+  const primaryRevealPatch = (nav: NavSlice, shouldFocus: boolean, anchor?: { target: ResolvedTarget; highlightedEntry: NavSlice['highlightedEntry'] }): Partial<NavSlice> => {
     const patch: Partial<NavSlice> = {}
     if (nav.rightStage.tabs.length > 0 && !nav.rightCollapsed && (!isInlineRightStageViewport() || nav.rightMaximized)) {
       patch.rightCollapsed = true
@@ -130,12 +132,12 @@ export function createStoreNavActions(
       patch.workbenchParams = null
     }
     if (shouldFocus || patch.rightCollapsed === true) patch.focusedPanel = 'primary'
-    if (highlightedEntry !== undefined) patch.highlightedEntry = highlightedEntry
+    if (anchor) { patch.primaryTarget = anchor.target; patch.highlightedEntry = anchor.highlightedEntry }
     return patch
   }
 
-  const revealPrimaryTargetFromSplit = (nav: NavSlice, shouldFocus = true, highlightedEntry?: NavSlice['highlightedEntry']): void => {
-    const patch = primaryRevealPatch(nav, shouldFocus, highlightedEntry)
+  const revealPrimaryTargetFromSplit = (nav: NavSlice, shouldFocus = true, anchor?: { target: ResolvedTarget; highlightedEntry: NavSlice['highlightedEntry'] }): void => {
+    const patch = primaryRevealPatch(nav, shouldFocus, anchor)
     if (Object.keys(patch).length > 0) patchNav(patch)
   }
 
@@ -373,48 +375,49 @@ export function createStoreNavActions(
         return
       }
       if (opts?.history !== undefined) store.pendingHistoryMode = opts.history
-      if (resolved.kind !== 'agent') clearStandbyFocusRequest()
+      // `highlightEntryId` is sugar for the conversation entry anchor so every highlight jump also lands in the shareable hash.
+      const anchored: ResolvedTarget = resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined ? { ...resolved, entryId: opts.highlightEntryId } : resolved
+      if (anchored.kind !== 'agent') clearStandbyFocusRequest()
       const nav = store.getNavSlice()
       const resolvedReplace = opts?.replaceTarget === undefined ? undefined : typeof opts.replaceTarget === 'string' ? (resolveTargetString(opts.replaceTarget, convs) ?? undefined) : opts.replaceTarget
-      const highlightedEntry = resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined ? { conversationId: resolved.conversationId, entryId: opts.highlightEntryId } : undefined
+      const highlightedEntry = conversationEntryHighlight(anchored)
 
       if (!opts?.split) {
-        if (!resolvedReplace && tabs.revealRightDraft(resolved)) return
-        if (!resolvedReplace && opts?.tabMode === 'pinned' && isSameResolvedTarget(nav.primaryTarget, resolved)) {
-          tabs.pinTab(targetToWorkspaceTabKey(resolved, store.getGroupedUi().screens))
-          patchNav({ ...(opts.focus !== false ? { focusedPanel: 'primary' as const } : {}), ...(highlightedEntry ? { highlightedEntry } : {}) })
+        if (!resolvedReplace && tabs.revealRightDraft(anchored)) return
+        if (!resolvedReplace && opts?.tabMode === 'pinned' && isSameResolvedTarget(nav.primaryTarget, anchored)) {
+          tabs.pinTab(targetToWorkspaceTabKey(anchored, store.getGroupedUi().screens))
+          patchNav({ primaryTarget: anchored, ...(opts.focus !== false ? { focusedPanel: 'primary' as const } : {}), ...(highlightedEntry ? { highlightedEntry } : {}) })
           return
         }
-        tabs.openPrimary(resolved, {
+        tabs.openPrimary(anchored, {
           ...(opts?.tabMode ? { mode: opts.tabMode } : {}),
           ...(resolvedReplace ? { replaceTarget: resolvedReplace } : {}),
           ...(opts?.focus === false ? { focus: false } : {}),
-          ...(highlightedEntry ? { highlightedEntry } : {}),
         })
         return
       }
 
       const screens = store.getGroupedUi().screens
-      if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget, screens)) {
-        if (resolved.kind === 'screen' && !isSameResolvedTarget(resolved, nav.primaryTarget)) {
-          tabs.openPrimary(resolved, { ...(opts.focus === false ? { focus: false } : {}) })
+      if (isDuplicateOfPrimaryTarget(anchored, nav.primaryTarget, screens)) {
+        const anchor = highlightedEntry ? { target: anchored, highlightedEntry } : undefined
+        if (anchored.kind === 'screen' && !isSameResolvedTarget(anchored, nav.primaryTarget)) {
+          tabs.openPrimary(anchored, { ...(opts.focus === false ? { focus: false } : {}) })
         }
+        const current = store.getNavSlice()
         if (resolvedReplace) {
           const replaceKey = rightStageFrameKey(annotateRightStageFrame(resolvedReplace, screens))
-          const withoutFrom = getRightStageDirtyKeys().includes(replaceKey) ? nav.rightStage : closeRightStageTab(nav.rightStage, replaceKey)
-          if (withoutFrom !== nav.rightStage) {
-            const p = rightStageNavPatch(rightStagePlacementAfterDroppingFrames(nav, withoutFrom))
-            patchNav({ ...p, ...primaryRevealPatch({ ...nav, ...p }, true, highlightedEntry) })
+          const withoutFrom = getRightStageDirtyKeys().includes(replaceKey) ? current.rightStage : closeRightStageTab(current.rightStage, replaceKey)
+          if (withoutFrom !== current.rightStage) {
+            const p = rightStageNavPatch(rightStagePlacementAfterDroppingFrames(current, withoutFrom))
+            patchNav({ ...p, ...primaryRevealPatch({ ...current, ...p }, true, anchor) })
             return
           }
         }
-        revealPrimaryTargetFromSplit(store.getNavSlice(), opts.focus !== false, highlightedEntry)
+        revealPrimaryTargetFromSplit(current, opts.focus !== false, anchor)
         return
       }
 
-      const existingConv = resolved.kind === 'conversation' ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === rightStageFrameKey(resolved)) : undefined
-      const baseFrame: RightStageFrame = existingConv?.kind === 'conversation' ? existingConv : resolved
-      const frame = annotateRightStageFrame(baseFrame, screens)
+      const frame = annotateRightStageFrame<RightStageFrame>(anchored, screens)
       const replaceKey = resolvedReplace === undefined
         ? undefined
         : (() => {

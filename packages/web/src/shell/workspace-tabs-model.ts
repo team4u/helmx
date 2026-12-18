@@ -45,6 +45,7 @@ import {
   isSameResolvedTarget,
   parseScreenTargetQuery,
   resolveTargetString,
+  withoutConversationEntryAnchor,
   type GroupedUiSpecs,
   type QualifiedUiSpec,
   type ResolvedTarget,
@@ -1134,7 +1135,8 @@ export function syncWorkspacePrimaryTarget(
     }
   }
 
-  const nextTargets: Record<string, ResolvedTarget> = { ...state.targetByKey, [key]: target }
+  // Tab identity never stores a conversation entry anchor: re-activating the tab must not replay a consumed highlight.
+  const nextTargets: Record<string, ResolvedTarget> = { ...state.targetByKey, [key]: withoutConversationEntryAnchor(target) }
   let nextSuppressed = baseSuppressed
   if (replacedKey && replacedKey !== key) {
     delete nextTargets[replacedKey]

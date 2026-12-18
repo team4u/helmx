@@ -10,6 +10,10 @@ describe('navigation-target pure codec', () => {
       ['screen:builtin:terminal/main', { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'main' }],
       ['screen:builtin:terminal/main?', { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'main' }],
       ['  conversation:42  ', { kind: 'conversation', conversationId: 42 }],
+      ['conversation:42?', { kind: 'conversation', conversationId: 42 }],
+      ['conversation:42?entry=7', { kind: 'conversation', conversationId: 42, entryId: 7 }],
+      ['  conversation:42?entry=7  ', { kind: 'conversation', conversationId: 42, entryId: 7 }],
+      ['conversation:9007199254740991?entry=9007199254740991', { kind: 'conversation', conversationId: Number.MAX_SAFE_INTEGER, entryId: Number.MAX_SAFE_INTEGER }],
       ['conversation:profile:notes', { kind: 'conversation_profile', profileId: 'notes' }],
       ['conversation:tag:worker', { kind: 'conversation_tag', tag: 'worker' }],
       ['agent:assistant', { kind: 'agent', profileId: 'assistant' }],
@@ -28,6 +32,12 @@ describe('navigation-target pure codec', () => {
       'screen:p/main?k=a%00b', 'screen:p/main\n', 'conversation:0', 'conversation:-1',
       'conversation:1.5', 'conversation:abc', 'conversation:profile:', 'conversation:profile:a/b',
       'conversation:tag:', 'agent:', 'agent:a/b', 'artifact:', 'artifact:../escape',
+      // Entry anchor must be the sole query key and a positive safe integer.
+      'conversation:0?entry=7', 'conversation:42?entry', 'conversation:42?entry=', 'conversation:42?=7',
+      'conversation:42?entry=0', 'conversation:42?entry=-1', 'conversation:42?entry=1.5', 'conversation:42?entry=abc',
+      'conversation:42?entry= 7', 'conversation:42?entry=+7', 'conversation:42?entry=0x10', 'conversation:42?entry=9007199254740992',
+      'conversation:42?entry=7&entry=8', 'conversation:42?entry=7&foo=1', 'conversation:42?foo=1', 'conversation:42?entries=7',
+      'conversation:42?entry=%37', 'conversation:42?Entry=7', 'conversation:42?entry=7\n',
     ]
     for (const raw of invalid) assert.equal(parseNavigationTarget(raw), null, `expected null for '${raw}'`)
     assert.equal(parseScreenTargetQuery(''), undefined)
@@ -41,12 +51,19 @@ describe('navigation-target pure codec', () => {
       ['screen:@acme/custom/view?tab=all', '#/views/%40acme%2Fcustom/view?sp.tab=all'],
       ['screen:builtin:terminal/main', '#/views/builtin:terminal/main'],
       ['conversation:12', '#/c/12'],
+      ['conversation:12?', '#/c/12'],
+      ['conversation:12?entry=345', '#/c/12?entry=345'],
       ['agent:notes', '#/a/notes'],
       ['conversation:profile:notes', null],
       ['conversation:tag:worker', null],
       ['artifact:art_1', null],
       ['javascript:alert(1)', null],
+      ['conversation:12?entry=0', null],
     ]
     for (const [raw, expected] of cases) assert.equal(formatNavigationTargetHash(raw), expected)
+    // Typed targets round-trip through the same formatter; a malformed anchor is refused, not silently dropped.
+    assert.equal(formatNavigationTargetHash({ kind: 'conversation', conversationId: 12, entryId: 345 }), '#/c/12?entry=345')
+    assert.equal(formatNavigationTargetHash({ kind: 'conversation', conversationId: 12 }), '#/c/12')
+    assert.equal(formatNavigationTargetHash({ kind: 'conversation', conversationId: 12, entryId: 0 }), null)
   })
 })

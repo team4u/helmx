@@ -39,7 +39,7 @@ import {
   type RightStageScreenFrame, type RightStageState,
 } from '../right-stage-model.js'
 import { getStoredLocalePreference, getStoredPreference, getStoredQuietNotify, resolveLocale, resolveTheme } from '../theme-preferences.js'
-import { groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ToastNotice } from '../types.js'
+import { conversationEntryHighlight, groupUiContributions, isSameResolvedTarget, modalConversationId, type GroupedUiSpecs, type ToastNotice } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import type {
   AuthSlice,
@@ -173,7 +173,8 @@ export function createHelmxZustandStore(options: {
     workbenchTab: (initialRightOpen ? activeRightWorkbenchTab(initialRightStage) : undefined) ?? DEFAULT_WORKBENCH_TAB,
     workbenchParams: null,
     activeModal: options.bootLocation.activeModal,
-    highlightedEntry: null,
+    // Boot (refresh / new tab) applies the entry anchors of the booted location: primary `?entry=` first, else the active right conversation frame.
+    highlightedEntry: conversationEntryHighlight(options.bootLocation.primaryTarget) ?? conversationEntryHighlight(initialRightOpen ? activeRightStageFrame(initialRightStage) : null) ?? null,
     searchFocusAnchor: null,
   }
   const initialState: HelmxZustandState = {

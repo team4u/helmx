@@ -1,6 +1,11 @@
 /** Pure explicit-scheme navigation target parser and canonical Web hash formatter (browser-safe). */
 export const SCREEN_PARAM_KEY_PATTERN = /^[A-Za-z0-9._-]+$/
 export const PRIMARY_SCREEN_PARAM_PREFIX = 'sp.' as const
+/**
+ * Query key of the conversation entry anchor: `conversation:<id>?entry=<entryId>` deep-links one timeline entry
+ * (`#/c/<id>?entry=<entryId>`), e.g. a note citing the message it was captured from.
+ */
+export const CONVERSATION_ENTRY_QUERY_KEY = 'entry' as const
 
 const PROTOTYPE_PARAM_KEY_RE = /^(?:__proto__|constructor|prototype)$/
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
@@ -37,9 +42,23 @@ export function parseScreenTargetQuery(rawQuery: string): Record<string, string>
   return Object.keys(params).length === 0 ? undefined : params
 }
 
+/**
+ * Strictly parse the single optional `entry=<id>` conversation anchor query
+ * (`undefined` when absent, `null` for any other key, duplicate key or non-positive-integer value).
+ */
+function parseConversationEntryQuery(rawQuery: string): number | undefined | null {
+  if (rawQuery === '') return undefined
+  const eqIdx = rawQuery.indexOf('=')
+  if (eqIdx !== CONVERSATION_ENTRY_QUERY_KEY.length || rawQuery.slice(0, eqIdx) !== CONVERSATION_ENTRY_QUERY_KEY) return null
+  const entryId = parsePositiveSafeInt(rawQuery.slice(eqIdx + 1))
+  return entryId === null ? null : entryId
+}
+
+const isPositiveSafeInt = (value: number): boolean => Number.isSafeInteger(value) && value > 0
+
 export type ParsedNavigationTarget =
   | { kind: 'screen'; pluginId: string; screenId: string; params?: Record<string, string> }
-  | { kind: 'conversation'; conversationId: number }
+  | { kind: 'conversation'; conversationId: number; entryId?: number }
   | { kind: 'conversation_profile'; profileId: string }
   | { kind: 'conversation_tag'; tag: string }
   | { kind: 'agent'; profileId: string }
@@ -71,8 +90,12 @@ export function parseNavigationTarget(raw: string | undefined): ParsedNavigation
     return tag && !WHITESPACE_RE.test(tag) ? { kind: 'conversation_tag', tag } : null
   }
   if (target.startsWith('conversation:')) {
-    const conversationId = parsePositiveSafeInt(target.slice(13))
-    return conversationId === null ? null : { kind: 'conversation', conversationId }
+    const rest = target.slice(13)
+    const qIdx = rest.indexOf('?')
+    const conversationId = parsePositiveSafeInt(qIdx === -1 ? rest : rest.slice(0, qIdx))
+    if (conversationId === null) return null
+    const entryId = qIdx === -1 ? undefined : parseConversationEntryQuery(rest.slice(qIdx + 1))
+    return entryId === null ? null : { kind: 'conversation', conversationId, ...(entryId !== undefined ? { entryId } : {}) }
   }
   if (target.startsWith('agent:')) {
     const profileId = target.slice(6)
@@ -89,7 +112,10 @@ export function parseNavigationTarget(raw: string | undefined): ParsedNavigation
 export function formatNavigationTargetHash(target: ParsedNavigationTarget | string): string | null {
   const parsed = typeof target === 'string' ? parseNavigationTarget(target) : target
   if (!parsed) return null
-  if (parsed.kind === 'conversation') return `#/c/${parsed.conversationId}`
+  if (parsed.kind === 'conversation') {
+    if (parsed.entryId === undefined) return `#/c/${parsed.conversationId}`
+    return isPositiveSafeInt(parsed.entryId) ? `#/c/${parsed.conversationId}?${CONVERSATION_ENTRY_QUERY_KEY}=${parsed.entryId}` : null
+  }
   if (parsed.kind === 'agent') return `#/a/${encodeNavigationSegment(parsed.profileId)}`
   if (parsed.kind === 'screen') {
     const base = `#/views/${encodeNavigationSegment(parsed.pluginId)}/${encodeNavigationSegment(parsed.screenId)}`
