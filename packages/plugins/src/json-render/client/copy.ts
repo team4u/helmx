@@ -31,6 +31,7 @@ export const JR_COPY = {
   slotNoHost: { en: 'Slot primitive is only available inside plugin views (chat code blocks have no plugin host)', 'zh-CN': 'Slot 原语仅在插件视图内可用（聊天代码块无插件宿主）' },
   schemaFormErrorTitle: { en: 'Invalid SchemaForm declaration', 'zh-CN': 'SchemaForm 声明无效' },
   schemaFormInvalid: { en: 'SchemaForm requires a valid JSON Schema object with type: "object".', 'zh-CN': 'SchemaForm 需要合法的 JSON Schema 对象（type 必须为 "object"）。' },
+  schemaFormUnsupported: { en: 'SchemaForm exceeds the supported nesting or field count, or declares a secret field.', 'zh-CN': 'SchemaForm 超出嵌套或字段数量限制，或声明了机密字段。' },
   schemaFormNoFields: { en: 'SchemaForm schema declares no supported fields in properties.', 'zh-CN': 'SchemaForm 的 schema 未在 properties 中声明任何受支持字段。' },
   // Interactive controls: bind / numeric / confirm / diagnostics
   bindInvalid: { en: 'Invalid bind key', 'zh-CN': 'bind 键无效' },

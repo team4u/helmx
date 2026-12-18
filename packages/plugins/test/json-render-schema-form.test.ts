@@ -195,8 +195,8 @@ test('SchemaForm: validation blocks invalid submit, highlights errors, and dispa
 
   const retriesInput = container.querySelector('input[type="number"]') as HTMLInputElement
   assert.equal(retriesInput.value, '2')
-  const textInputs = [...container.querySelectorAll('input[type="text"]')] as HTMLInputElement[]
-  const [tagInput, metaInput] = [textInputs[0]!, textInputs.at(-1)!]
+  const tagInput = container.querySelector<HTMLInputElement>('input[aria-label="Release Tag"]')!
+  const metaInput = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Extra JSON"]')!
   React.act(() => { setReactInputValue(retriesInput, '9'); setReactInputValue(metaInput, '{not-json}') })
 
   const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement

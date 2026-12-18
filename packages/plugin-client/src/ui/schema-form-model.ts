@@ -2,14 +2,15 @@
  * Pure JSON Schema form extraction, initial-value hydration, validation, and JSON round-trip helpers.
  * Zero React/DOM/Radix dependencies; safe for `@helmx/plugin-client/pure`.
  */
-import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/protocol/browser'
+import { DEFAULT_HELMX_LOCALE, parseNonEmptyLocalizedText, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/protocol/browser'
 import { asPlainRecord, dFiniteNumber, dNonNegInt, dOptionalTrimmedString, formatErrorMessage } from '../internal/decode.js'
 import { createScopedCopy, formatCopyTemplate, type ScopedCopyStrings } from '../internal/scoped-copy.js'
-import { cleanStringListValues, type SchemaFieldDraftValue, type SchemaFieldSpec } from './schema-field-model.js'
+import type { SchemaFieldDraftValue, SchemaFieldSpec } from './schema-field-model.js'
 
 export type SchemaFormFieldKind =
   | 'string' | 'number' | 'integer' | 'boolean' | 'enum' | 'multi-enum'
-  | 'string-list' | 'model' | 'node' | 'profile' | 'directory' | 'file' | 'json'
+  | 'string-list' | 'model' | 'node' | 'profile' | 'conversation' | 'directory' | 'file' | 'json'
+  | 'object' | 'array' | 'dictionary'
 
 export interface SchemaFormEnumOption { value: string; raw: string | number | boolean; label: string }
 
@@ -26,13 +27,58 @@ export interface SchemaFormFieldSpec {
   maximum?: number
   minItems?: number
   maxItems?: number
+  fields?: SchemaFormFieldSpec[]
+  item?: SchemaFormFieldSpec
+  format?: string
+  minLength?: number
+  maxLength?: number
+  pattern?: RegExp
+  uniqueItems?: boolean
+  widget?: 'textarea' | 'json' | 'duration' | 'month' | 'date-range' | 'tags'
+  unit?: 'ms' | 's' | 'min' | 'h'
+  placeholder?: string
+  collapsed?: boolean
+  nodeRef?: string
+  secret?: boolean
 }
 
-export interface ExtractedSchemaForm { supported: boolean; fields: SchemaFormFieldSpec[] }
+export interface SchemaFormObjectDraft { kind: 'object'; values: SchemaFormValues; touched: Record<string, boolean> }
+export interface SchemaFormRow { id: number; name?: string; value: SchemaFormDraftValue }
+export interface SchemaFormCollectionDraft { kind: 'array' | 'dictionary'; rows: SchemaFormRow[] }
+export type SchemaFormDraftValue = SchemaFieldDraftValue | SchemaFormObjectDraft | SchemaFormCollectionDraft
+export type SchemaFormValues = Record<string, SchemaFormDraftValue>
+export interface ExtractSchemaFormOptions {
+  locale?: HelmxLocale
+  maxDepth?: number
+  maxFields?: number
+  allowSecrets?: boolean
+}
+
+export const schemaFormPath = (parent: string, key: string | number): string =>
+  `${parent}/${String(key).replaceAll('~', '~0').replaceAll('/', '~1')}`
+export const isSchemaFormKey = (key: string): boolean => key !== '' && !FORBIDDEN_FIELD_KEYS.has(key)
+const errorKey = (parent: string, key: string): string => parent === '' && !key.startsWith('/') ? key : schemaFormPath(parent, key)
+export function schemaFormFieldError(errors: Readonly<Record<string, string | undefined>> | undefined, parent: string, key: string): string | undefined {
+  return errors?.[errorKey(parent, key)]
+}
+
+export interface ExtractedSchemaForm { supported: boolean; fields: SchemaFormFieldSpec[]; issue?: 'unsupported_field_tree' }
 export const SCHEMA_FORM_ENUM_UNSET_VALUE = '__unset__'
 
 const SCHEMA_FORM_COPY_ENTRIES = {
   unsetLabel: ['(unset)', '（不指定）'],
+  add: ['Add', '添加'],
+  remove: ['Remove', '移除'],
+  moveUp: ['Move up', '上移'],
+  moveDown: ['Move down', '下移'],
+  entryKey: ['Key', '键'],
+  entryValue: ['Value', '值'],
+  timezone: ['Time offset', '时区偏移'],
+  fieldInvalidKey: ['Enter a unique, valid key', '请填写有效且不重复的键'],
+  fieldInvalidString: ['{label} does not match the required format', '“{label}” 的格式不符合要求'],
+  fieldInvalidLength: ['{label} does not match the required length', '“{label}” 的长度不符合要求'],
+  fieldDuplicate: ['{label} contains duplicate values', '“{label}” 包含重复值'],
+  fieldDateOrder: ['The start date must be on or before the end date', '开始日期必须早于或等于结束日期'],
   jsonPlaceholder: ['JSON', 'JSON'],
   fieldRequired: ['{label} is required', '“{label}” 为必填项'],
   fieldInteger: ['{label} must be an integer', '“{label}” 必须为整数'],
@@ -63,10 +109,12 @@ const STRING_FORMATS: Readonly<Record<string, SchemaFormFieldKind>> = {
   model: 'model', node: 'node', profile: 'profile', directory: 'directory', file: 'file',
 }
 const PLAIN_STRING_KINDS = new Set<SchemaFormFieldKind>(['string', 'model', 'node', 'profile', 'directory', 'file'])
+const NUMERIC_KINDS = new Set<SchemaFormFieldKind>(['number', 'integer', 'conversation'])
+const has = (record: object | undefined, key: string): boolean => record !== undefined && Object.hasOwn(record, key)
 const isPrimitiveEnumItem = (v: unknown): v is string | number | boolean =>
   typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
 
-function classifyFieldKind(propSchema: Record<string, unknown>): { kind: SchemaFormFieldKind; options?: SchemaFormEnumOption[] } {
+function classifyFieldKind(propSchema: Record<string, unknown>, locale?: HelmxLocale): { kind: SchemaFormFieldKind; options?: SchemaFormEnumOption[] } {
   const rawEnum = propSchema['enum']
   if (Array.isArray(rawEnum) && rawEnum.length > 0 && rawEnum.every(isPrimitiveEnumItem)) {
     return {
@@ -74,6 +122,18 @@ function classifyFieldKind(propSchema: Record<string, unknown>): { kind: SchemaF
       options: rawEnum.map((raw, idx) => ({ value: `opt:${idx}`, raw, label: typeof raw === 'string' ? (raw === '' ? '""' : raw) : String(raw) })),
     }
   }
+  const alternatives = propSchema['oneOf']
+  if (Array.isArray(alternatives) && alternatives.length > 0) {
+    const options = alternatives.map((option, index) => {
+      const entry = asPlainRecord(option)
+      const raw = entry?.['const']
+      if (entry === undefined || !isPrimitiveEnumItem(raw) || Object.keys(entry).some((key) => !['const', 'title', 'description', 'x-helmx'].includes(key))) return undefined
+      return { value: `opt:${index}`, raw, label: localizedMeta(entry, 'title', locale) ?? String(raw) }
+    })
+    if (options.every((option) => option !== undefined) && new Set(options.map((option) => option.raw)).size === options.length) return { kind: 'enum', options }
+    return { kind: 'json' }
+  }
+  if (['$ref', 'anyOf', 'allOf', 'if', 'not'].some((key) => has(propSchema, key))) return { kind: 'json' }
   const typeVal = propSchema['type']
   if (typeVal === 'array') {
     const items = asPlainRecord(propSchema['items'])
@@ -82,14 +142,18 @@ function classifyFieldKind(propSchema: Record<string, unknown>): { kind: SchemaF
       if (Array.isArray(itemEnum) && itemEnum.length > 0 && itemEnum.every((v): v is string => typeof v === 'string')) {
         return { kind: 'multi-enum', options: itemEnum.map((raw) => ({ value: raw, raw, label: raw === '' ? '""' : raw })) }
       }
-      if (!Object.hasOwn(items, 'enum')) return { kind: 'string-list' }
+      if (Object.keys(items).every((key) => key === 'type')) return { kind: 'string-list' }
     }
-    return { kind: 'json' }
+    return { kind: items === undefined ? 'json' : 'array' }
   }
+  if (typeVal === 'object' && asPlainRecord(propSchema['properties']) !== undefined && !asPlainRecord(propSchema['additionalProperties'])) return { kind: 'object' }
+  const dictionary = asPlainRecord(propSchema['additionalProperties'])
+  if (typeVal === 'object' && !has(propSchema, 'properties') && ['string', 'integer', 'number', 'boolean'].includes(String(dictionary?.['type']))) return { kind: 'dictionary' }
+  if (typeVal === 'integer' && propSchema['format'] === 'conversation') return { kind: 'conversation' }
   if (typeVal === 'boolean' || typeVal === 'integer' || typeVal === 'number') return { kind: typeVal }
   if (typeVal === 'string') {
     const fmt = propSchema['format']
-    return { kind: typeof fmt === 'string' && fmt in STRING_FORMATS ? STRING_FORMATS[fmt]! : 'string' }
+    return { kind: typeof fmt === 'string' && has(STRING_FORMATS, fmt) ? STRING_FORMATS[fmt]! : 'string' }
   }
   return { kind: 'json' }
 }
@@ -108,25 +172,33 @@ export function toSchemaFieldSpec(field: SchemaFormFieldSpec, unsetLabel?: strin
         allowUnset, unsetValue: SCHEMA_FORM_ENUM_UNSET_VALUE, ...unsetOpt,
       }
     case 'multi-enum': return { kind: 'multi-select', options: (field.options ?? []).map(({ value, label }) => ({ value, label })) }
-    case 'string-list': return { kind: 'string-list', rows: 3 }
+    case 'string-list': return { kind: 'string-list', rows: 3, tags: field.widget === 'tags' }
     case 'number':
     case 'integer':
       return {
-        kind: 'number', integer: field.kind === 'integer',
+        kind: 'number', ...(field.widget === 'duration' ? { unit: field.unit ?? 'ms', duration: true } : field.unit ? { unit: field.unit } : {}), integer: field.kind === 'integer',
         ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
         ...(field.maximum !== undefined ? { maximum: field.maximum } : {}),
       }
+    case 'conversation': return { kind: 'conversation', allowUnset, ...unsetOpt }
     case 'model': return { kind: 'model', allowReset: allowUnset }
     case 'node':
     case 'profile': return { kind: field.kind, allowUnset, ...unsetOpt }
     case 'directory':
     case 'file': return { kind: field.kind, ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}) }
-    case 'json':
-    case 'string': return { kind: 'text', mono: field.kind === 'json' }
+    case 'json': return { kind: 'text', multiline: true, mono: true }
+    case 'string': return {
+      kind: 'text', multiline: field.widget === 'textarea', secret: field.secret, maxLength: field.maxLength,
+      inputType: field.widget === 'month' ? 'month'
+        : field.format === 'date' || field.format === 'date-time' || field.format === 'time' ? field.format
+          : field.format === 'uri' || field.format === 'url' ? 'url' : field.format === 'email' ? 'email' : undefined,
+    }
+    default: throw new Error(`Structured field ${field.key} has no scalar control`)
   }
 }
 
 export function resolveSchemaFieldPlaceholder(field: SchemaFormFieldSpec, unsetLabel: string, jsonPlaceholder = 'JSON'): string | undefined {
+  if (field.placeholder !== undefined) return field.placeholder
   if (field.kind === 'boolean' || field.kind === 'multi-enum' || field.kind === 'model') return undefined
   if (field.kind === 'enum' || field.kind === 'node' || field.kind === 'profile') return allowsUnsetChoice(field) ? unsetLabel : undefined
   if (field.hasDefault) {
@@ -137,40 +209,92 @@ export function resolveSchemaFieldPlaceholder(field: SchemaFormFieldSpec, unsetL
   return field.kind === 'json' ? jsonPlaceholder : undefined
 }
 
-export function extractSchemaFormFields(schema: unknown): ExtractedSchemaForm {
-  const rec = asPlainRecord(schema)
-  const properties = rec?.['type'] === 'object' ? asPlainRecord(rec['properties']) : undefined
-  if (rec === undefined || properties === undefined) return { supported: false, fields: [] }
-  const requiredSet = new Set<string>(
-    Array.isArray(rec['required']) ? rec['required'].filter((i): i is string => typeof i === 'string' && i !== '') : [],
-  )
-  const fields: SchemaFormFieldSpec[] = []
-  for (const [key, rawProp] of Object.entries(properties)) {
-    if (key === '' || FORBIDDEN_FIELD_KEYS.has(key)) continue
-    const prop = asPlainRecord(rawProp)
-    if (prop === undefined) continue
-    const description = dOptionalTrimmedString(prop['description'])
-    const hasDefault = Object.hasOwn(prop, 'default') && prop['default'] !== undefined
-    const minimum = dFiniteNumber(prop['minimum'])
-    const maximum = dFiniteNumber(prop['maximum'])
-    const minItems = dNonNegInt(prop['minItems'])
-    const maxItems = dNonNegInt(prop['maxItems'])
-    const { kind, options } = classifyFieldKind(prop)
-    fields.push({
-      key, label: dOptionalTrimmedString(prop['title']) ?? key, required: requiredSet.has(key), hasDefault, kind,
-      ...(description !== undefined ? { description } : {}),
-      ...(hasDefault ? { defaultValue: prop['default'] } : {}),
-      ...(options !== undefined ? { options } : {}),
-      ...(minimum !== undefined ? { minimum } : {}),
-      ...(maximum !== undefined ? { maximum } : {}),
-      ...(minItems !== undefined ? { minItems } : {}),
-      ...(maxItems !== undefined ? { maxItems } : {}),
-    })
-  }
-  return { supported: fields.length > 0, fields }
+function localizedMeta(schema: Record<string, unknown>, key: 'title' | 'description', locale?: HelmxLocale): string | undefined {
+  const metadata = asPlainRecord(schema['x-helmx'])
+  const text = parseNonEmptyLocalizedText(metadata?.[key]) as LocalizedText | undefined
+  return (text === undefined ? undefined : resolveLocalizedText(text, locale ?? DEFAULT_HELMX_LOCALE)) ?? dOptionalTrimmedString(schema[key])
 }
 
-function hydrateFieldValue(field: SchemaFormFieldSpec, rawValue: unknown): { ok: true; draft: SchemaFieldDraftValue } | { ok: false } {
+export function extractSchemaFormFields(schema: unknown, options: ExtractSchemaFormOptions = {}): ExtractedSchemaForm {
+  let budget = options.maxFields ?? 256
+  let exceeded = false
+  const fieldsFor = (record: Record<string, unknown>, depth: number): SchemaFormFieldSpec[] => {
+    const properties = asPlainRecord(record['properties'])
+    if (properties === undefined) return []
+    const required = Array.isArray(record['required']) ? new Set(record['required']) : new Set()
+    return Object.entries(properties).flatMap(([key, raw]) => {
+      const prop = asPlainRecord(raw)
+      if (!isSchemaFormKey(key) || prop === undefined || exceeded) return []
+      const field = extract(prop, key, required.has(key), depth)
+      return field === undefined ? [] : [field]
+    })
+  }
+  const extract = (prop: Record<string, unknown>, key: string, required: boolean, depth: number): SchemaFormFieldSpec | undefined => {
+    if (--budget < 0 || depth > (options.maxDepth ?? 8)) { exceeded = true; return undefined }
+    const metadata = asPlainRecord(prop['x-helmx'])
+    const secret = metadata?.['secret'] === true || prop['writeOnly'] === true
+    if (secret && (!options.allowSecrets || depth !== 1 || prop['type'] !== 'string')) { exceeded = true; return undefined }
+    const widget = metadata?.['widget']
+    const unit = metadata?.['unit']
+    const placeholder = parseNonEmptyLocalizedText(metadata?.['placeholder'])
+    const { kind, options: choices } = widget === 'json' && !secret ? { kind: 'json' as const } : classifyFieldKind(prop, options.locale)
+    const itemSchema = kind === 'array' ? asPlainRecord(prop['items']) : kind === 'dictionary' ? asPlainRecord(prop['additionalProperties']) : undefined
+    let pattern: RegExp | undefined
+    // Only the server executes arbitrary patterns. Forms give immediate feedback for bounded built-in formats.
+    if (widget === 'month') pattern = /^\d{4}-(0[1-9]|1[0-2])$/
+    return {
+      key, label: localizedMeta(prop, 'title', options.locale) ?? key, description: localizedMeta(prop, 'description', options.locale),
+      required, kind, hasDefault: !secret && has(prop, 'default'), defaultValue: secret ? undefined : prop['default'], options: choices,
+      minimum: dFiniteNumber(prop['minimum']), maximum: dFiniteNumber(prop['maximum']),
+      minItems: dNonNegInt(prop[kind === 'dictionary' ? 'minProperties' : 'minItems']),
+      maxItems: dNonNegInt(prop[kind === 'dictionary' ? 'maxProperties' : 'maxItems']),
+      minLength: dNonNegInt(prop['minLength']), maxLength: dNonNegInt(prop['maxLength']),
+      format: dOptionalTrimmedString(prop['format']), pattern, uniqueItems: prop['uniqueItems'] === true,
+      fields: kind === 'object' ? fieldsFor(prop, depth + 1) : undefined,
+      item: itemSchema === undefined ? undefined : extract(itemSchema, '', true, depth + 1),
+      widget: !secret && (widget === 'textarea' || widget === 'json' || widget === 'duration' || widget === 'month' || widget === 'date-range' || widget === 'tags') ? widget : undefined,
+      unit: unit === 'ms' || unit === 's' || unit === 'min' || unit === 'h' ? unit : undefined,
+      placeholder: placeholder === undefined ? undefined : resolveLocalizedText(placeholder, options.locale ?? DEFAULT_HELMX_LOCALE),
+      collapsed: metadata?.['collapsed'] === true, nodeRef: dOptionalTrimmedString(metadata?.['nodeRef']), secret,
+    }
+  }
+  const root = asPlainRecord(schema)
+  const fields = root?.['type'] === 'object' ? fieldsFor(root, 1) : []
+  return exceeded ? { supported: false, fields: [], issue: 'unsupported_field_tree' } : { supported: fields.length > 0, fields }
+}
+
+export const isStructuredDraft = (draft: SchemaFormDraftValue | undefined): draft is SchemaFormObjectDraft | SchemaFormCollectionDraft =>
+  typeof draft === 'object' && !Array.isArray(draft)
+
+export function emptySchemaFormDraft(field: SchemaFormFieldSpec): SchemaFormDraftValue {
+  if (field.kind === 'object') return { kind: 'object', ...buildSchemaFormInitialState(field.fields ?? []) }
+  if (field.kind === 'array' || field.kind === 'dictionary') return { kind: field.kind, rows: [] }
+  if (field.kind === 'boolean') return false
+  if (field.kind === 'multi-enum' || field.kind === 'string-list') return []
+  return ''
+}
+
+function hydrateFieldValue(field: SchemaFormFieldSpec, rawValue: unknown): { ok: true; draft: SchemaFormDraftValue } | { ok: false } {
+  if (field.kind === 'object') {
+    const record = asPlainRecord(rawValue)
+    if (record === undefined) return { ok: false }
+    const hydrated = hydrateRecord(field.fields ?? [], record)
+    return hydrated.ok ? { ok: true, draft: { kind: 'object', values: hydrated.values, touched: hydrated.touched } } : { ok: false }
+  }
+  if (field.kind === 'array' || field.kind === 'dictionary') {
+    const item = field.item
+    const record = field.kind === 'dictionary' ? asPlainRecord(rawValue) : undefined
+    const entries = record !== undefined ? Object.entries(record)
+      : field.kind === 'array' && Array.isArray(rawValue) ? rawValue.map((v) => [undefined, v] as const) : undefined
+    if (item === undefined || entries === undefined || entries.length > MAX_SCHEMA_FORM_ROWS) return { ok: false }
+    const rows: SchemaFormRow[] = []
+    for (const [name, value] of entries) {
+      const row = hydrateFieldValue(item, value)
+      if (!row.ok || (name !== undefined && !isSchemaFormKey(name))) return { ok: false }
+      rows.push({ id: rows.length, name, value: row.draft })
+    }
+    return { ok: true, draft: { kind: field.kind, rows } }
+  }
   if (field.kind === 'boolean') return typeof rawValue === 'boolean' ? { ok: true, draft: rawValue } : { ok: false }
   if (field.kind === 'enum') {
     const matched = field.options?.find((o) => o.raw === rawValue)
@@ -184,8 +308,8 @@ function hydrateFieldValue(field: SchemaFormFieldSpec, rawValue: unknown): { ok:
     return Array.isArray(rawValue) && rawValue.every((e): e is string => typeof e === 'string') ? { ok: true, draft: [...rawValue] } : { ok: false }
   }
   if (PLAIN_STRING_KINDS.has(field.kind)) return typeof rawValue === 'string' ? { ok: true, draft: rawValue } : { ok: false }
-  if (field.kind === 'number' || field.kind === 'integer') {
-    return typeof rawValue === 'number' && Number.isFinite(rawValue) && (field.kind !== 'integer' || Number.isInteger(rawValue))
+  if (NUMERIC_KINDS.has(field.kind)) {
+    return typeof rawValue === 'number' && Number.isFinite(rawValue) && (field.kind === 'number' || Number.isInteger(rawValue))
       ? { ok: true, draft: String(rawValue) }
       : { ok: false }
   }
@@ -195,48 +319,37 @@ function hydrateFieldValue(field: SchemaFormFieldSpec, rawValue: unknown): { ok:
   } catch { return { ok: false } }
 }
 
+export const MAX_SCHEMA_FORM_ROWS = 128
+
 export function buildSchemaFormInitialState(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
   initialValues?: unknown,
-): { values: Record<string, SchemaFieldDraftValue>; touched: Record<string, boolean> } {
-  const values: Record<string, SchemaFieldDraftValue> = {}
+): { values: SchemaFormValues; touched: Record<string, boolean> } {
+  const values: SchemaFormValues = {}
   const touched: Record<string, boolean> = {}
-  const initRec = asPlainRecord(initialValues)
-
+  const initial = asPlainRecord(initialValues)
   for (const field of fields) {
-    if (initRec !== undefined && Object.hasOwn(initRec, field.key) && initRec[field.key] !== undefined) {
-      const hydrated = hydrateFieldValue(field, initRec[field.key])
-      if (hydrated.ok) { values[field.key] = hydrated.draft; touched[field.key] = true; continue }
+    const explicit = !field.secret && has(initial, field.key) && initial?.[field.key] !== undefined
+    const incoming = explicit ? initial?.[field.key] : field.defaultValue
+    if (incoming !== undefined) {
+      const hydrated = hydrateFieldValue(field, incoming)
+      if (hydrated.ok) { values[field.key] = hydrated.draft; if (explicit) touched[field.key] = true; continue }
     }
-    if (field.kind === 'boolean') {
-      const hasBool = typeof field.defaultValue === 'boolean'
-      values[field.key] = hasBool ? (field.defaultValue as boolean) : false
-      if (hasBool || field.required) touched[field.key] = true
-    } else if (field.kind === 'enum') {
-      const matched = field.hasDefault ? field.options?.find((o) => o.raw === field.defaultValue) : undefined
-      if (field.hasDefault && (matched !== undefined || typeof field.defaultValue === 'string')) {
-        values[field.key] = matched !== undefined ? matched.value : (field.defaultValue as string)
-        touched[field.key] = true
-      } else values[field.key] = ''
-    } else if (field.kind === 'multi-enum' || field.kind === 'string-list') {
-      if (Array.isArray(field.defaultValue)) {
-        values[field.key] = field.defaultValue.filter((e): e is string => typeof e === 'string')
-        touched[field.key] = true
-      } else values[field.key] = []
-    } else if (field.hasDefault) {
-      values[field.key] = field.kind === 'json' ? (JSON.stringify(field.defaultValue) ?? '') : String(field.defaultValue)
-      touched[field.key] = true
-    } else values[field.key] = ''
+    if (field.kind !== 'object' && field.kind !== 'array' && field.kind !== 'dictionary') values[field.key] = emptySchemaFormDraft(field)
   }
   return { values, touched }
 }
 
 export const buildSchemaFormInitialValues = (
-  fields: ReadonlyArray<SchemaFormFieldSpec>,
-  initialValues?: unknown,
-): Record<string, SchemaFieldDraftValue> => buildSchemaFormInitialState(fields, initialValues).values
+  fields: ReadonlyArray<SchemaFormFieldSpec>, initialValues?: unknown,
+): SchemaFormValues => buildSchemaFormInitialState(fields, initialValues).values
 
-export interface ValidateSchemaFormOptions { touched?: Readonly<Record<string, boolean>>; copy?: Partial<SchemaFormCopy> }
+export interface ValidateSchemaFormOptions {
+  touched?: Readonly<Record<string, boolean>>
+  copy?: Partial<SchemaFormCopy>
+  omitDefaults?: boolean
+  partial?: boolean
+}
 export type ValidateSchemaFormResult =
   | { ok: true; payload: Record<string, unknown> }
   | { ok: false; fieldErrors: Record<string, string>; summary: string }
@@ -254,14 +367,14 @@ function validateField(
     case 'multi-enum':
     case 'string-list': {
       const rawList = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []
-      const normalized = field.kind === 'string-list' ? cleanStringListValues(rawList) : [...rawList]
+      const normalized = [...rawList]
       if (normalized.length === 0) {
-        if (field.required) return reqErr()
-        if (!field.hasDefault && !isTouched) return {}
+        if (!field.required && !field.hasDefault && !isTouched) return {}
       }
       if (field.minItems !== undefined && normalized.length < field.minItems) {
         return { error: formatCopyTemplate(field.minItems === 1 ? copy.fieldMinItemsOne : copy.fieldMinItemsMany, { label: field.label, minItems: field.minItems }) }
       }
+      if (field.uniqueItems && new Set(normalized).size !== normalized.length) return { error: formatCopyTemplate(copy.fieldDuplicate, { label: field.label }) }
       if (field.maxItems !== undefined && normalized.length > field.maxItems) {
         return { error: formatCopyTemplate(field.maxItems === 1 ? copy.fieldMaxItemsOne : copy.fieldMaxItemsMany, { label: field.label, maxItems: field.maxItems }) }
       }
@@ -271,15 +384,16 @@ function validateField(
       const strVal = typeof raw === 'string' ? raw : ''
       if (strVal === '' || strVal === SCHEMA_FORM_ENUM_UNSET_VALUE) return field.required ? reqErr() : {}
       const opt = field.options?.find((o) => o.value === strVal)
-      return { hasValue: true, value: opt !== undefined ? opt.raw : strVal }
+      return opt === undefined ? { error: formatCopyTemplate(copy.fieldInvalidString, { label: field.label }) } : { hasValue: true, value: opt.raw }
     }
     case 'number':
-    case 'integer': {
+    case 'integer':
+    case 'conversation': {
       const trimmed = typeof raw === 'string' ? raw.trim() : ''
       if (trimmed === '') return field.required ? reqErr() : {}
       const num = Number(trimmed)
-      if (!Number.isFinite(num) || (field.kind === 'integer' && !Number.isInteger(num))) {
-        return { error: formatCopyTemplate(field.kind === 'integer' ? copy.fieldInteger : copy.fieldNumber, { label: field.label }) }
+      if (!Number.isFinite(num) || (field.kind !== 'number' && !Number.isInteger(num))) {
+        return { error: formatCopyTemplate(field.kind !== 'number' ? copy.fieldInteger : copy.fieldNumber, { label: field.label }) }
       }
       if ((field.minimum !== undefined && num < field.minimum) || (field.maximum !== undefined && num > field.maximum)) {
         const tmpl = field.minimum !== undefined && field.maximum !== undefined
@@ -296,73 +410,146 @@ function validateField(
     }
     default: {
       const strVal = typeof raw === 'string' ? raw : ''
-      if (strVal === '') return field.required ? reqErr() : field.hasDefault && field.defaultValue === '' ? { hasValue: true, value: '' } : {}
+      if (strVal === '' && (field.secret || field.format !== undefined || !(isTouched || field.hasDefault && field.defaultValue === ''))) return field.required ? reqErr() : {}
+      const length = [...strVal].length
+      if ((field.minLength !== undefined && length < field.minLength) || (field.maxLength !== undefined && length > field.maxLength)) {
+        return { error: formatCopyTemplate(copy.fieldInvalidLength, { label: field.label }) }
+      }
+      if (!validStringFormat(strVal, field.format) || field.pattern?.test(strVal) === false) {
+        return { error: formatCopyTemplate(copy.fieldInvalidString, { label: field.label }) }
+      }
       return { hasValue: true, value: strVal }
     }
   }
 }
 
+function validStringFormat(value: string, format: string | undefined): boolean {
+  if (format === 'date' || format === 'date-time') {
+    const date = value.slice(0, 10)
+    const parsed = new Date(`${date}T00:00:00Z`)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) return false
+    return format === 'date' ? value.length === 10 : /^[Tt]/.test(value.slice(10)) && validStringFormat(value.slice(11), 'time')
+  }
+  if (format === 'time') return /^(?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60)(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)
+  if (format === 'uri' || format === 'url') {
+    try { new URL(value); return !/\s/.test(value) } catch { return false }
+  }
+  if (format === 'email') return /^[^\s@]+@[^\s@]+$/.test(value)
+  return true
+}
+
 export function validateAndBuildSchemaFormPayload(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
-  formValues: Readonly<Record<string, SchemaFieldDraftValue | undefined>>,
+  formValues: Readonly<Record<string, SchemaFormDraftValue | undefined>>,
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-  options?: ValidateSchemaFormOptions,
+  options: ValidateSchemaFormOptions = {},
 ): ValidateSchemaFormResult {
-  const copy = mergeSchemaFormCopy(resolveSchemaFormCopy(locale), options?.copy)
-  const payload: Record<string, unknown> = {}
+  const copy = mergeSchemaFormCopy(resolveSchemaFormCopy(locale), options.copy)
   const fieldErrors: Record<string, string> = {}
-
-  for (const field of fields) {
-    const outcome = validateField(field, formValues[field.key], options?.touched?.[field.key] === true, copy)
-    if (outcome.error !== undefined) fieldErrors[field.key] = outcome.error
-    else if (outcome.hasValue === true) payload[field.key] = outcome.value
-  }
-
-  const errorCount = Object.keys(fieldErrors).length
-  if (errorCount > 0) {
-    return {
-      ok: false,
-      fieldErrors,
-      summary: formatCopyTemplate(errorCount === 1 ? copy.validationSummaryOne : copy.validationSummaryMany, { count: errorCount }),
+  const putError = (path: string, message: string): void => { fieldErrors[path] = message }
+  const compileRecord = (specs: ReadonlyArray<SchemaFormFieldSpec>, values: Readonly<Record<string, SchemaFormDraftValue | undefined>>, touched: Readonly<Record<string, boolean>> | undefined, parent: string): Record<string, unknown> => {
+    const out: Record<string, unknown> = {}
+    for (const field of specs) {
+      const result = compileField(field, values[field.key], touched?.[field.key] === true, errorKey(parent, field.key), schemaFormPath(parent, field.key))
+      if (result !== undefined) out[field.key] = result
     }
+    return out
   }
-  return { ok: true, payload }
+  const compileField = (field: SchemaFormFieldSpec, raw: SchemaFormDraftValue | undefined, touched: boolean, reportAt: string, path: string): unknown => {
+    const required = field.required && !options.partial
+    if (field.hasDefault && options.omitDefaults && (!touched || raw === undefined)) return undefined
+    const missing = () => {
+      if (required) putError(reportAt, formatCopyTemplate(copy.fieldRequired, { label: field.label }))
+      return undefined
+    }
+    const range = (size: number): boolean => {
+      const { minItems, maxItems } = field
+      if (!options.partial && minItems !== undefined && size < minItems) {
+        putError(reportAt, formatCopyTemplate(minItems === 1 ? copy.fieldMinItemsOne : copy.fieldMinItemsMany, { label: field.label, minItems }))
+        return false
+      }
+      if (size > (maxItems ?? MAX_SCHEMA_FORM_ROWS)) {
+        putError(reportAt, formatCopyTemplate(copy.fieldMaxItemsMany, { label: field.label, maxItems: maxItems ?? MAX_SCHEMA_FORM_ROWS }))
+        return false
+      }
+      return true
+    }
+    if (field.kind === 'object') {
+      if (!isStructuredDraft(raw) || raw.kind !== 'object') return missing()
+      const result = compileRecord(field.fields ?? [], raw.values, raw.touched, path)
+      if (field.widget === 'date-range' && typeof result.start === 'string' && typeof result.end === 'string' && result.start > result.end) {
+        putError(schemaFormPath(path, 'end'), copy.fieldDateOrder)
+      }
+      return result
+    }
+    if (field.kind === 'array' || field.kind === 'dictionary') {
+      if (!isStructuredDraft(raw) || raw.kind !== field.kind || field.item === undefined) return missing()
+      if (!range(raw.rows.length)) return undefined
+      const array: unknown[] = []
+      const dictionary: Record<string, unknown> = {}
+      const seen = new Set<string>()
+      for (const [index, row] of raw.rows.entries()) {
+        const rowPath = schemaFormPath(path, index)
+        const name = row.name ?? ''
+        if (raw.kind === 'dictionary' && (!isSchemaFormKey(name) || seen.has(name))) { putError(rowPath, copy.fieldInvalidKey); continue }
+        seen.add(name)
+        const rowValue = compileField({ ...field.item, label: raw.kind === 'dictionary' ? name : `${field.label} ${index + 1}` }, row.value, true, rowPath, rowPath)
+        if (rowValue === undefined) {
+          if (options.partial) putError(rowPath, formatCopyTemplate(copy.fieldRequired, { label: field.label }))
+          continue
+        }
+        if (raw.kind === 'array') array.push(rowValue)
+        else dictionary[name] = rowValue
+      }
+      if (field.uniqueItems && new Set(array.map((item) => JSON.stringify(item))).size !== array.length) putError(reportAt, formatCopyTemplate(copy.fieldDuplicate, { label: field.label }))
+      return raw.kind === 'array' ? array : dictionary
+    }
+    if (isStructuredDraft(raw)) return missing()
+    const result = validateField(required === field.required ? field : { ...field, required }, raw, touched, copy)
+    if (result.error !== undefined) putError(reportAt, result.error)
+    return result.hasValue ? result.value : undefined
+  }
+  const payload = compileRecord(fields, formValues, options.touched, '')
+  const count = Object.keys(fieldErrors).length
+  return count === 0 ? { ok: true, payload } : {
+    ok: false, fieldErrors, summary: formatCopyTemplate(count === 1 ? copy.validationSummaryOne : copy.validationSummaryMany, { count }),
+  }
 }
 
 export function serializeSchemaFormValuesToJson(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
-  values: Readonly<Record<string, SchemaFieldDraftValue | undefined>>,
+  values: Readonly<Record<string, SchemaFormDraftValue | undefined>>,
   touched?: Readonly<Record<string, boolean>>,
 ): string {
-  const compiled = validateAndBuildSchemaFormPayload(fields, values, DEFAULT_HELMX_LOCALE, touched !== undefined ? { touched } : undefined)
-  if (!compiled.ok) return '{}'
+  const compiled = validateAndBuildSchemaFormPayload(fields, values, DEFAULT_HELMX_LOCALE, { touched, partial: true })
+  if (!compiled.ok) throw new Error(compiled.summary)
   return Object.keys(compiled.payload).length === 0 ? '' : JSON.stringify(compiled.payload, null, 2)
 }
 
 export type HydrateSchemaFormErrorReason = 'invalid_json' | 'not_object' | 'unknown_keys' | 'incompatible_value'
 export type HydrateSchemaFormResult =
-  | { ok: true; values: Record<string, SchemaFieldDraftValue>; touched: Record<string, boolean> }
+  | { ok: true; values: SchemaFormValues; touched: Record<string, boolean> }
   | { ok: false; reason: HydrateSchemaFormErrorReason; detail?: string }
 
-export function hydrateSchemaFormValuesFromJson(fields: ReadonlyArray<SchemaFormFieldSpec>, jsonText: string): HydrateSchemaFormResult {
-  const trimmed = jsonText.trim()
-  if (trimmed === '') return { ok: true, ...buildSchemaFormInitialState(fields) }
-  let parsed: unknown
-  try { parsed = JSON.parse(trimmed) } catch { return { ok: false, reason: 'invalid_json' } }
-  const rec = asPlainRecord(parsed)
-  if (rec === undefined) return { ok: false, reason: 'not_object' }
-
-  const fieldKeys = new Set(fields.map((f) => f.key))
-  const unknownKeys = Object.keys(rec).filter((k) => !fieldKeys.has(k))
-  if (unknownKeys.length > 0) return { ok: false, reason: 'unknown_keys', detail: unknownKeys.join(', ') }
-
-  const { values, touched } = buildSchemaFormInitialState(fields)
+function hydrateRecord(fields: ReadonlyArray<SchemaFormFieldSpec>, record: Record<string, unknown>): HydrateSchemaFormResult {
+  const known = new Set(fields.map((field) => field.key))
+  const unknown = Object.keys(record).filter((key) => !known.has(key))
+  if (unknown.length > 0) return { ok: false, reason: 'unknown_keys', detail: unknown.join(', ') }
+  const initial = buildSchemaFormInitialState(fields)
   for (const field of fields) {
-    if (!Object.hasOwn(rec, field.key)) continue
-    const hydrated = hydrateFieldValue(field, rec[field.key])
+    if (!has(record, field.key)) continue
+    const hydrated = hydrateFieldValue(field, record[field.key])
     if (!hydrated.ok) return { ok: false, reason: 'incompatible_value', detail: field.label }
-    values[field.key] = hydrated.draft
-    touched[field.key] = true
+    initial.values[field.key] = hydrated.draft
+    initial.touched[field.key] = true
   }
-  return { ok: true, values, touched }
+  return { ok: true, ...initial }
+}
+
+export function hydrateSchemaFormValuesFromJson(fields: ReadonlyArray<SchemaFormFieldSpec>, jsonText: string): HydrateSchemaFormResult {
+  if (jsonText.trim() === '') return { ok: true, ...buildSchemaFormInitialState(fields) }
+  let parsed: unknown
+  try { parsed = JSON.parse(jsonText) } catch { return { ok: false, reason: 'invalid_json' } }
+  const record = asPlainRecord(parsed)
+  return record === undefined ? { ok: false, reason: 'not_object' } : hydrateRecord(fields, record)
 }

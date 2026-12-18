@@ -15,14 +15,15 @@ export type SchemaFieldSpec =
   | { kind: 'boolean'; switchLabel?: string }
   | { kind: 'select'; options: ReadonlyArray<SchemaFieldSelectOption>; allowUnset?: boolean; unsetValue?: string; unsetLabel?: string }
   | { kind: 'multi-select'; options: ReadonlyArray<SchemaFieldSelectOption> }
-  | { kind: 'string-list'; rows?: number }
-  | { kind: 'number'; minimum?: number; maximum?: number; integer?: boolean }
+  | { kind: 'string-list'; rows?: number; tags?: boolean }
+  | { kind: 'number'; minimum?: number; maximum?: number; integer?: boolean; unit?: 'ms' | 's' | 'min' | 'h'; duration?: boolean }
   | { kind: 'model'; allowReset?: boolean; placeholderLabel?: string; resetLabel?: string; resetTitle?: string }
   | { kind: 'node'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'profile'; allowUnset?: boolean; unsetLabel?: string }
+  | { kind: 'conversation'; allowUnset?: boolean; unsetLabel?: string }
   | { kind: 'directory'; nodeId?: string }
   | { kind: 'file'; nodeId?: string }
-  | { kind: 'text'; secret?: boolean; mono?: boolean }
+  | { kind: 'text'; secret?: boolean; mono?: boolean; multiline?: boolean; maxLength?: number; inputType?: 'date' | 'date-time' | 'time' | 'month' | 'url' | 'email' }
 
 const SCHEMA_FIELD_COPY_ENTRIES = {
   switchOn: ['On', '开启'],
