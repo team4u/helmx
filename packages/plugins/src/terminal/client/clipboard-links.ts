@@ -3,7 +3,8 @@
  * multi-line soft-wrapped URL extractor, and xterm `ILinkProvider` for `builtin:terminal`.
  * Zero React exports (Fast Refresh safe) and zero private xterm `_core` access.
  */
-import { copyToClipboard } from '@helmx/ui'
+import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
+import { copyToClipboard, isImeComposingEvent } from '@helmx/ui'
 import type { IBufferRange, ILink, ILinkProvider, Terminal } from '@xterm/xterm'
 
 export const COPY_ON_SELECT_DRAG_THRESHOLD_PX = 4
@@ -356,8 +357,15 @@ export function createTerminalKeyEventHandler(options: TerminalKeyHandlerOptions
     })
   }
 
+  const commands = [
+    [TERMINAL_SHORTCUTS['search-terminal'], options.onOpenSearch],
+    [TERMINAL_SHORTCUTS['toggle-sendbox'], options.onToggleSendBox],
+    [TERMINAL_SHORTCUTS['open-macros'], options.onOpenShortcuts],
+    [TERMINAL_SHORTCUTS['clear-terminal'], options.onClearTerminal],
+  ] as const
+
   return (e: KeyboardEvent): boolean => {
-    if (e.type !== 'keydown' || e.isComposing) return true
+    if (e.type !== 'keydown' || isImeComposingEvent(e)) return true
     const lowerKey = e.key.toLowerCase(), isMac = options.isMac ?? isMacPlatform(), mod = e.ctrlKey || e.metaKey
     const isUiPrimary = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
     const isUiShift = isUiPrimary && e.shiftKey && !e.altKey
@@ -371,20 +379,25 @@ export function createTerminalKeyEventHandler(options: TerminalKeyHandlerOptions
       if (!e.shiftKey && (ALT_PASS.has(lowerKey) || ALT_PASS.has(e.key) || ALT_PASS.has(e.code))) return false
       if (e.shiftKey && (ALT_SHIFT_PASS.has(lowerKey) || ALT_SHIFT_PASS.has(e.code))) return false
     }
-    if (isUiPrimary && e.altKey && !e.shiftKey && (lowerKey === 't' || e.code === 'KeyT')) return false
-    if (isUiShift && (lowerKey === 'a' || e.code === 'KeyA')) return false
+    const matchesKey = (shortcut: string): boolean => {
+      const key = shortcut.at(-1)!
+      return lowerKey === key.toLowerCase() || e.code === `Key${key}`
+    }
+    if (isUiPrimary && e.altKey && !e.shiftKey && matchesKey(TERMINAL_SHORTCUTS['new-terminal'])) return false
+    if (isUiShift && matchesKey(TERMINAL_SHORTCUTS['next-attention-terminal'])) return false
 
     const isUiViewport = !e.altKey && ((isMac && isUiPrimary) || (!isMac && isUiShift))
-    if (isUiViewport && lowerKey === 'f' && options.onOpenSearch) return consumeKey(e, options.onOpenSearch)
+    if (isUiShift) {
+      for (const [shortcut, run] of commands) {
+        if (run && matchesKey(shortcut)) return consumeKey(e, run)
+      }
+    }
+    if (isMac && isUiViewport && lowerKey === 'f' && options.onOpenSearch) return consumeKey(e, options.onOpenSearch)
     if (isUiViewport && options.onZoom) {
       const dir: TerminalZoomDirection | null = e.key === '=' || e.key === '+' ? 'in' : e.key === '-' || e.key === '_' ? 'out' : e.key === '0' || e.code === 'Digit0' ? 'reset' : null
       if (dir) return consumeKey(e, () => options.onZoom!(dir))
     }
-    if (isUiShift) {
-      if (lowerKey === 'e' && options.onToggleSendBox) return consumeKey(e, options.onToggleSendBox)
-      if (lowerKey === 'm' && options.onOpenShortcuts) return consumeKey(e, options.onOpenShortcuts)
-      if (lowerKey === 'l' && options.onClearTerminal) return consumeKey(e, options.onClearTerminal)
-    }
+
 
     const term = options.getTerminal()
     if (mod && !e.altKey && lowerKey === 'c') {

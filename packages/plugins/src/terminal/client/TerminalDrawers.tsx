@@ -131,23 +131,25 @@ export function CreateTerminalDrawer({
   const selectedPreset = useMemo(() => presets.find((p) => p.id === presetId), [presets, presetId])
   const hasModelFlag = Boolean(selectedPreset?.modelFlag?.trim())
 
+  const choosePreset = useCallback((preset: TerminalPreset, model = lastUsedModelByPreset[preset.id]): void => {
+    setPresetId(preset.id)
+    userTouchedModelRef.current = model !== undefined
+    setModelChoice(model === undefined ? preset.defaultModel ?? MODEL_DEFAULT_SENTINEL : model || MODEL_DEFAULT_SENTINEL)
+    setCustomModel('')
+    setModelFilter('')
+  }, [lastUsedModelByPreset])
+
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current
     prevOpenRef.current = open
     if (!justOpened) return
     const templatePreset = initialPresetId?.trim() ? presets.find((p) => p.id === initialPresetId.trim()) : undefined
     const targetPreset = templatePreset ?? (lastUsedPresetId ? presets.find((p) => p.id === lastUsedPresetId) : undefined) ?? presets[0]
-    const resolvedPresetId = targetPreset?.id ?? 'shell'
-    let resolvedModel = targetPreset?.defaultModel ?? MODEL_DEFAULT_SENTINEL
-    let touched = false
-    if (templatePreset) { resolvedModel = initialModel?.trim() || MODEL_DEFAULT_SENTINEL; touched = true }
-    else if (lastUsedModelByPreset[resolvedPresetId] !== undefined) { resolvedModel = lastUsedModelByPreset[resolvedPresetId]! || MODEL_DEFAULT_SENTINEL; touched = true }
     openingTargetNodeRef.current = defaultNodeId
     setNodeId(defaultNodeId); setCwd(initialCwd ?? ''); setTitle(''); setEnvText(''); setSubmitError(null)
-    setPresetId(resolvedPresetId); setModelChoice(resolvedModel); setCustomModel(''); setModelFilter('')
+    if (targetPreset) choosePreset(targetPreset, templatePreset ? initialModel?.trim() || MODEL_DEFAULT_SENTINEL : undefined)
     resetModelsReq(); resetProbeReq()
-    userTouchedModelRef.current = touched
-  }, [open, defaultNodeId, initialCwd, initialPresetId, initialModel, presets, lastUsedPresetId, lastUsedModelByPreset, resetModelsReq, resetProbeReq])
+  }, [open, defaultNodeId, initialCwd, initialPresetId, initialModel, presets, lastUsedPresetId, choosePreset, resetModelsReq, resetProbeReq])
 
   useEffect(() => {
     if (!open) { invalidateWorkspacesReq(); return }
@@ -155,8 +157,8 @@ export function CreateTerminalDrawer({
   }, [open, ctx, runWorkspacesReq, invalidateWorkspacesReq])
 
   useEffect(() => {
-    if (open && presets.length > 0 && !presets.some((p) => p.id === presetId)) setPresetId(presets[0]!.id)
-  }, [open, presets, presetId])
+    if (open && presets[0] && !selectedPreset) choosePreset(presets[0])
+  }, [open, presets, selectedPreset, choosePreset])
 
   const loadPresetModels = useCallback(async (targetPresetId: string, targetNodeId: string, refresh: boolean): Promise<void> => {
     await runModelsReq(
@@ -248,7 +250,7 @@ export function CreateTerminalDrawer({
   const resolvedModel = !hasModelFlag ? '' : modelChoice === MODEL_CUSTOM_SENTINEL ? customModel.trim() : modelChoice === MODEL_DEFAULT_SENTINEL ? '' : modelChoice.trim()
   const nodeBlocked = probeResult !== null && isProbeBlocked(probeResult)
   const installable = probeResult !== null && isProbeInstallable(probeResult)
-  const canCreate = !submitting && nodeId.trim() !== '' && cwd.trim() !== '' && !nodeBlocked
+  const canCreate = !submitting && selectedPreset !== undefined && nodeId.trim() !== '' && cwd.trim() !== '' && !nodeBlocked
   const isWindowsNode = resolveIsWindowsNode(nodes?.find((n) => n.id === nodeId)?.platform, probeResult)
 
   const handleSubmit = async (): Promise<void> => {
@@ -366,14 +368,7 @@ export function CreateTerminalDrawer({
                         <Badge tone={probed ? 'ok' : 'warn'}>{t(probed ? TERMINAL_COPY.presetInstalled : TERMINAL_COPY.presetNotFound)}</Badge>
                       ) : preset.builtin ? <Badge tone="neutral">{t(TERMINAL_COPY.builtinTag)}</Badge> : undefined
                     }
-                    onSelect={() => {
-                      if (submitting) return
-                      setPresetId(preset.id)
-                      const saved = lastUsedModelByPreset[preset.id]
-                      userTouchedModelRef.current = saved !== undefined
-                      setModelChoice(saved !== undefined ? saved || MODEL_DEFAULT_SENTINEL : (preset.defaultModel ?? MODEL_DEFAULT_SENTINEL))
-                      setCustomModel(''); setModelFilter('')
-                    }}
+                    onSelect={() => { if (!submitting) choosePreset(preset) }}
                   />
                 )
               })}

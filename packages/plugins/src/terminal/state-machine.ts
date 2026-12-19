@@ -4,7 +4,6 @@
  * OSC/BEL & Hook signal parsers, `PendingIdle` confirmation, `send` startup
  * grace, and low-frequency `TerminalSummaryDoc` projector.
  */
-import type { LocalizedText, WorkspaceTabStatusTone } from '@helmx/protocol'
 import {
   MAX_SUMMARY_LENGTH,
   PENDING_IDLE_CONFIRM_MS,
@@ -19,6 +18,7 @@ import {
   type TerminalSummaryDoc,
   type TerminalSummaryEntry,
 } from './contracts.js'
+import { resolveTerminalStatus, TERMINAL_OFFLINE_DETAIL, TERMINAL_STATUS } from './terminal-status.js'
 import { stripAnsiAndControl } from './ring-buffer.js'
 
 export type DetectedAgentKind = 'agy' | 'claude' | 'codex'
@@ -994,34 +994,12 @@ export interface TerminalSummarySourceItem {
   signalKind: TerminalAgentSignalKind; unreadAttention: boolean; attachedClients: number; exitCode?: number | null
 }
 
-const SUMMARY_STATUS_LABELS: Record<string, LocalizedText> = {
-  offline: { en: 'Node offline', 'zh-CN': '节点离线' },
-  error: { en: 'Error', 'zh-CN': '错误' },
-  exited: { en: 'Exited', 'zh-CN': '已退出' },
-  starting: { en: 'Starting', 'zh-CN': '启动中' },
-  blocked: { en: 'Needs Attention', 'zh-CN': '待确认' },
-  working: { en: 'Working', 'zh-CN': '工作中' },
-  done: { en: 'Done', 'zh-CN': '已完成' },
-}
-
-function resolveSummaryStatusLight(item: TerminalSummarySourceItem): { statusTone: WorkspaceTabStatusTone | null; statusLabel?: LocalizedText } {
-  if (item.processState === 'offline') return { statusTone: 'idle', statusLabel: SUMMARY_STATUS_LABELS.offline }
-  if (item.processState === 'error') return { statusTone: 'failed', statusLabel: SUMMARY_STATUS_LABELS.error }
-  if (item.processState === 'exited') {
-    if (!item.unreadAttention) return { statusTone: null }
-    return { statusTone: item.exitCode !== undefined && item.exitCode !== null && item.exitCode !== 0 ? 'failed' : 'done', statusLabel: SUMMARY_STATUS_LABELS.exited }
-  }
-  if (item.processState === 'starting') return { statusTone: 'working', statusLabel: SUMMARY_STATUS_LABELS.starting }
-  if (item.signalKind === 'needs_attention') return { statusTone: 'blocked', statusLabel: SUMMARY_STATUS_LABELS.blocked }
-  if (item.signalKind === 'working') return { statusTone: 'working', statusLabel: SUMMARY_STATUS_LABELS.working }
-  if (item.unreadAttention) return { statusTone: 'done', statusLabel: SUMMARY_STATUS_LABELS.done }
-  return { statusTone: null }
-}
-
 export function projectTerminalSummary(items: ReadonlyArray<TerminalSummarySourceItem>): TerminalSummaryDoc {
   let attentionCount = 0, hasError = false, hasNeedsAttention = false, hasWorking = false
   const terminals: TerminalSummaryEntry[] = items.map((item) => {
-    const { statusTone, statusLabel } = resolveSummaryStatusLight(item)
+    const status = resolveTerminalStatus(item)
+    const { tone: statusTone, label } = TERMINAL_STATUS[status]
+    const statusLabel = status === 'offline' ? TERMINAL_OFFLINE_DETAIL : label
     if (statusTone === 'failed') { hasError = true; attentionCount += 1 }
     else if (statusTone === 'blocked') { hasNeedsAttention = true; attentionCount += 1 }
     else if (statusTone === 'done') attentionCount += 1
@@ -1032,7 +1010,7 @@ export function projectTerminalSummary(items: ReadonlyArray<TerminalSummarySourc
       id: item.id, ...(title ? { title } : {}), ...(subtitle ? { subtitle } : {}),
       processState: item.processState, signalKind: item.signalKind,
       unreadAttention: item.unreadAttention, attachedClients: item.attachedClients,
-      statusTone, ...(statusLabel ? { statusLabel } : {}),
+      statusTone, ...(statusTone !== null ? { statusLabel } : {}),
     }
   })
   const attentionTone: TerminalAttentionTone = hasError ? 'error' : hasNeedsAttention ? 'warn' : attentionCount > 0 ? 'ok' : hasWorking ? 'accent' : 'neutral'

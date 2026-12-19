@@ -148,7 +148,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
 
         const popover = mustQuery(document.body, '.pane-title-popover')
         assertTextPresence(popover.textContent ?? '', [
-          'API Server', 'term-1', 'gpu-1', '/srv/app', 'Antigravity (agy)', 'gemini-4-neon-high',
+          'API Server', 'term-1', 'gpu-1', '/srv/app', 'Agy', 'gemini-4-neon-high',
           'pnpm test', 'vitest watch', '120 × 36', 'helmx_api_1',
           formatTerminalFullTimestamp(createdAt), formatTerminalFullTimestamp(lastActivityAt),
         ], ['gpu-box (gpu-1)'])

@@ -5,6 +5,10 @@
  * Pure TypeScript module (zero React components; Fast Refresh safe).
  */
 import type { HelmxIconName, LocalizedText } from '@helmx/ui'
+import {
+  DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, MAX_STEP_TEXT_LENGTH,
+  TERMINAL_PREFERENCES_DOC, cloneDefaultKeybindings, isAllowedNamedKey,
+} from '../shortcuts.js'
 import type {
   TerminalKeybinding, TerminalKeybindingStep, TerminalKeybindingTarget,
   TerminalPreferencesDoc, TerminalWorkspaceFileItem,
@@ -12,14 +16,12 @@ import type {
 import { decodeKeySequenceInput } from './mobile-helpers.ts'
 import { asRecord, opt, parseRecordList, readFiniteNum, readStr, readTrimmed, readUniqueStringList } from './parse-helpers.ts'
 
-export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
+export { DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_PREFERENCES_DOC, cloneDefaultKeybindings }
 export const DEFAULT_SHORTCUT_STEP_DELAY_MS = 40
 export const DEFAULT_SENDBOX_SUBMIT_DELAY_MS = 40
 export const MIN_SENDBOX_HEIGHT = 30
 export const MAX_SENDBOX_HEIGHT = 120
 export const MODIFIER_DOUBLE_TAP_MS = 350
-export const MAX_KEYBINDING_STEPS = 32
-export const MAX_STEP_TEXT_LENGTH = 4000
 export const TERMINAL_TEMPLATE_SLOT_FORMATS = ['directory', 'file'] as const
 export const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 export const CLIENT_INTERACTIVE_SHELLS: ReadonlySet<string> = new Set(
@@ -55,13 +57,6 @@ const FN_SEQS = [
   '\x1bOP', '\x1bOQ', '\x1bOR', '\x1bOS', '\x1b[15~', '\x1b[17~',
   '\x1b[18~', '\x1b[19~', '\x1b[20~', '\x1b[21~', '\x1b[23~', '\x1b[24~',
 ] as const
-
-export const ALLOWED_NAMED_KEYS: ReadonlySet<string> = new Set([
-  ...BASE_KEY_SPECS.map((s) => s[0]),
-  ...Array.from({ length: 26 }, (_, i) => String.fromCharCode(97 + i)).flatMap((c) => [`C-${c}`, `M-${c}`]),
-  ...FN_SEQS.map((_, i) => `F${i + 1}`),
-])
-export function isAllowedNamedKey(key: string): boolean { return ALLOWED_NAMED_KEYS.has(key) }
 
 export type { TerminalKeybinding, TerminalKeybindingStep, TerminalKeybindingTarget, TerminalPreferencesDoc }
 export type MobileBottomPanel = 'none' | 'sendbox' | 'virtual-keyboard' | 'shortcuts'
@@ -131,19 +126,11 @@ export function extractSendBoxModifiedInput(prevText: string, nextText: string):
   return prevText.slice(p + 1) === nextText.slice(p) ? '\x7f' : null
 }
 
-// --- Built-in Agent Macros & Mobile Toolbar Catalog ---
 const delayEnter = (first: TerminalKeybindingStep): TerminalKeybindingStep[] => [
   first, { kind: 'delay', value: '40', delayMs: 40 }, { kind: 'key', value: 'Enter' },
 ]
-export const DEFAULT_AGENT_KEYBINDINGS: readonly TerminalKeybinding[] = [
-  { id: 'kb-shift-tab', label: 'Shift+Tab', icon: 'zap', steps: [{ kind: 'key', value: 'BTab' }], showInDesktop: true, builtin: true },
-  { id: 'kb-yes-enter', label: 'y+↵', icon: 'check', showInDesktop: true, builtin: true, steps: delayEnter({ kind: 'text', value: 'y' }) },
-  { id: 'kb-down-enter', label: '↓+↵', icon: 'arrow-down', showInDesktop: true, builtin: true, steps: delayEnter({ kind: 'key', value: 'Down' }) },
-  { id: 'kb-esc', label: 'Esc', icon: 'shield', steps: [{ kind: 'key', value: 'Escape' }], showInDesktop: true, builtin: true },
-  { id: 'kb-compact', label: '/compact', icon: 'sparkles', showInDesktop: true, builtin: true, steps: delayEnter({ kind: 'text', value: '/compact' }) },
-  { id: 'kb-enter', label: 'Enter', icon: 'corner-down-left', steps: [{ kind: 'key', value: 'Enter' }], showInDesktop: false, builtin: true },
-]
 
+// --- Mobile Toolbar Catalog ---
 export type BuiltinMobileToolbarSpecialAction = 'sendbox' | 'keyboard' | 'shortcuts' | 'select'
 export type MobileToolbarDisplayMode = 'icon' | 'text'
 export interface BuiltinMobileToolbarItem {
@@ -170,11 +157,6 @@ export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] =
     ] as ReadonlyArray<readonly [string, string, string, Partial<BuiltinMobileToolbarItem>?]>
   ).map(([id, label, sequence, extra]): BuiltinMobileToolbarItem => ({ id, label, sequence, category: 'key', ...extra })),
 ]
-export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
-  'shortcuts', 'sendbox', 'esc', 'tab', 'ctrl', 'alt', 'shift',
-  'arrow-left', 'arrow-down', 'arrow-up', 'arrow-right', 'enter', 'shift-tab', 'ctrl-c',
-])
-
 export interface MobileDeckKeySpec { id: string; label: string; sequence: string; direct?: boolean }
 const mapSpecs = (rows: readonly (readonly [string, string, string, boolean?])[]): readonly MobileDeckKeySpec[] =>
   Object.freeze(rows.map(([id, label, sequence, direct]) => (direct ? { id, label, sequence, direct } : { id, label, sequence })))
@@ -256,7 +238,6 @@ function parseKeybindingStep(raw: unknown): TerminalKeybindingStep | null {
   if (kind === 'key') { const t = val.trim(); return isAllowedNamedKey(t) ? { kind: 'key', value: t } : null }
   return val === '' ? null : { kind, value: val.slice(0, MAX_STEP_TEXT_LENGTH) }
 }
-const cloneDefaultKeybindings = (): TerminalKeybinding[] => DEFAULT_AGENT_KEYBINDINGS.map((kb) => ({ ...kb, steps: kb.steps.map((s) => ({ ...s })) }))
 
 export function normalizeProcessScope(raw: string | undefined): string {
   const trimmed = raw?.trim() ?? ''

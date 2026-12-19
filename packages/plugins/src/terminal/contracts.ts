@@ -14,6 +14,13 @@ import {
   type WorkspaceTabStatusTone,
 } from '@helmx/protocol/browser'
 
+import { MAX_KEYBINDING_STEPS } from './shortcuts.js'
+
+export {
+  ALLOWED_NAMED_KEYS, DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_TERMINAL_PREFERENCES_DOC, DEFAULT_MOBILE_TOOLBAR_IDS,
+  MAX_KEYBINDING_STEPS, MAX_STEP_TEXT_LENGTH, TERMINAL_PREFERENCES_DOC, isAllowedNamedKey,
+} from './shortcuts.js'
+
 type ObjectSchemaWithProperties<S extends Schema<unknown>> = S & { readonly properties: Record<string, JsonSchema> }
 const asObj = <S extends Schema<unknown>>(schema: S): ObjectSchemaWithProperties<S> => schema as ObjectSchemaWithProperties<S>
 
@@ -42,7 +49,6 @@ export const TERMINAL_PRESETS_DOC = 'presets' as const
 /** Private durable doc (`public: false`) holding per-session / per-preset launch config (command, args, env). */
 export const TERMINAL_LAUNCH_DOC = 'launch' as const
 export const TERMINAL_SUMMARY_DOC = 'summary' as const
-export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 
 export const MAX_TERMINALS = 100
 export const MAX_PRESETS = 50
@@ -102,10 +108,8 @@ export const MIN_TERMINAL_ROWS = 4
 export const MAX_TERMINAL_ROWS = 200
 
 export const MAX_KEYBINDINGS = 64
-export const MAX_KEYBINDING_STEPS = 32
 export const MAX_MOBILE_TOOLBAR_IDS = 32
 export const MAX_STEP_DELAY_MS = 5_000
-export const MAX_STEP_TEXT_LENGTH = 4000
 
 export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
 export const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
@@ -115,22 +119,6 @@ export const RESERVED_ENV_KEYS: ReadonlySet<string> = new Set([
   'HELMX_TOKEN', 'HELMX_EXECUTION_SCOPE', 'HELMX_TERMINAL_ID', 'HELMX_TMUX_SOCKET',
   'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'PSMUX_DATA_DIR', 'PSMUX_NO_WARM',
 ])
-
-/** Strict allowlist of named keys permitted in `terminal.send` (`keys`) and WS `{ type: 'keys' }`. */
-export const ALLOWED_NAMED_KEYS: ReadonlySet<string> = (() => {
-  const keys = new Set<string>([
-    'Enter', 'Escape', 'Tab', 'BTab', 'BSpace', 'Up', 'Down', 'Left', 'Right', 'Home', 'End', 'PageUp', 'PageDown',
-  ])
-  for (let c = 97; c <= 122; c += 1) {
-    const ch = String.fromCharCode(c)
-    keys.add(`C-${ch}`)
-    keys.add(`M-${ch}`)
-  }
-  for (let n = 1; n <= 12; n += 1) keys.add(`F${n}`)
-  return keys
-})()
-
-export const isAllowedNamedKey = (key: string): boolean => ALLOWED_NAMED_KEYS.has(key)
 
 // ---------------------------------------------------------------------------
 // Shared JSON Schemas & Single-Source Inferred Domain Types
@@ -681,27 +669,6 @@ export type SendTerminalInput = Infer<typeof SEND_INPUT_SCHEMA>
 export type WaitTerminalInput = Infer<typeof WAIT_INPUT_SCHEMA>
 export type PresetSaveInput = Infer<typeof PRESET_SAVE_INPUT_SCHEMA>
 export type TerminalPreferencesSaveInput = Infer<typeof PREFERENCES_SAVE_INPUT_SCHEMA>
-
-const delay40: TerminalKeybindingStep = { kind: 'delay', value: '', delayMs: 40 }
-export const DEFAULT_TERMINAL_KEYBINDINGS: readonly TerminalKeybinding[] = Object.freeze([
-  Object.freeze({ id: 'kb-shift-tab', label: 'Shift+Tab', icon: 'zap', steps: [{ kind: 'key' as const, value: 'BTab' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-yes-enter', label: 'y+↵', icon: 'check', steps: [{ kind: 'text' as const, value: 'y' }, delay40, { kind: 'key' as const, value: 'Enter' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-down-enter', label: '↓+↵', icon: 'arrow-down', steps: [{ kind: 'key' as const, value: 'Down' }, delay40, { kind: 'key' as const, value: 'Enter' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-esc', label: 'Esc', icon: 'shield', steps: [{ kind: 'key' as const, value: 'Escape' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-compact', label: '/compact', icon: 'sparkles', steps: [{ kind: 'text' as const, value: '/compact' }, delay40, { kind: 'key' as const, value: 'Enter' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-enter', label: 'Enter', icon: 'corner-down-right', steps: [{ kind: 'key' as const, value: 'Enter' }], showInDesktop: false, builtin: true }),
-])
-
-export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
-  'shortcuts', 'sendbox', 'esc', 'tab', 'ctrl', 'alt', 'shift',
-  'arrow-left', 'arrow-down', 'arrow-up', 'arrow-right', 'enter', 'shift-tab', 'ctrl-c',
-])
-
-export const DEFAULT_TERMINAL_PREFERENCES_DOC: TerminalPreferencesDoc = {
-  keybindings: DEFAULT_TERMINAL_KEYBINDINGS.map((kb) => ({ ...kb, steps: kb.steps.map((step) => ({ ...step })) })),
-  mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS],
-  updatedAt: 0,
-}
 
 export interface TerminalSessionsDoc { items: TerminalSession[] }
 

@@ -5,7 +5,7 @@
  * Exports only PascalCase React components and TS types (strict Fast Refresh).
  */
 import './terminal-input.css'
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { useKeepAliveBoundary, usePersistedState, useScreenTabHost } from '@helmx/ui'
 import { useHostProfiles, usePanelShortcut, usePluginContext, usePluginTranslator, usePlugins, useScreenParams, type HelmxPanel } from '@helmx/plugin-client'
 import {
@@ -19,7 +19,7 @@ import {
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import { isTerminalElementVisible } from './parse-helpers.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
-import { isMobileViewport } from './mobile-helpers.ts'
+import { useIsMobileLayout } from './live-docs.ts'
 import type { TerminalPreferencesDoc } from './keybindings.ts'
 import {
   DEFAULT_RECONNECT_GRACE_MS, TerminalViewportSession, deriveViewportStatusPill, resolveMobileLinkMeta, type ViewportSessionHost,
@@ -112,7 +112,7 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   const keepAliveBoundary = useKeepAliveBoundary()
 
   const portForwardActive = useMemo(() => isPluginActive(plugins, 'builtin:port-forward'), [plugins])
-  const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() => isMobileViewport())
+  const isMobileLayout = useIsMobileLayout()
   const [desktopFontSize, setDesktopFontSize] = usePersistedState<number>(TERMINAL_DESKTOP_FONT_SIZE_KEY, TERMINAL_DESKTOP_DEFAULT_FONT_SIZE, { tier: 'local', parse: parsePersistedFontSize })
   const [mobileFontSize, setMobileFontSize] = usePersistedState<number>(TERMINAL_MOBILE_FONT_SIZE_KEY, TERMINAL_MOBILE_DEFAULT_FONT_SIZE, { tier: 'local', parse: parsePersistedFontSize })
   const [copyOnSelect] = usePersistedState<boolean>('copy-on-select', true, { tier: 'local', parse: parsePersistedBoolean })
@@ -183,20 +183,6 @@ export function TerminalViewport(props: TerminalViewportProps): ReactNode {
   useEffect(() => { session.syncTextareaLock() }, [session, xtermNativeKeyboardDisabled, snap.mobileActivePanel, keybarChecked, terminal.id, compact])
   useEffect(() => session.syncWsFocus(isViewportVisible), [session, isViewportVisible, terminal.id, compact])
   useEffect(() => { session.syncOptions() }, [session, effectiveTerminalTheme, fontSize, copyOnSelect])
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const update = (): void => setIsMobileLayout(isMobileViewport())
-    update()
-    window.addEventListener('resize', update)
-    const mqs: MediaQueryList[] = []
-    if (typeof window.matchMedia === 'function') {
-      for (const q of ['(max-width: 860px)', '(pointer: coarse)']) {
-        try { const mq = window.matchMedia(q); if (typeof mq.addEventListener === 'function') { mq.addEventListener('change', update); mqs.push(mq) } } catch { /* ignore */ }
-      }
-    }
-    return () => { window.removeEventListener('resize', update); for (const mq of mqs) mq.removeEventListener('change', update) }
-  }, [])
 
   useIsomorphicLayoutEffect(() => session.attachStageHost(canvasHostRef.current, active), [session, isMobileLayout, active])
   useEffect(() => session.attachVisualViewport(stageRef.current), [session])

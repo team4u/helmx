@@ -2,6 +2,7 @@
  * Shared terminal row/card action menu, status light, toolbar shortcut controls, drawer footer,
  * and close/rename modals. Exports only React components and TS types (Fast Refresh compliant).
  */
+import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import type { ReactNode, RefObject } from 'react'
 import {
   Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
@@ -133,7 +134,7 @@ export function TerminalViewportToolbarControls({
         variant="ghost" size="sm" icon="message-square"
         active={viewportState.desktopSendBoxOpen} aria-pressed={viewportState.desktopSendBoxOpen}
         label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
-        title={`${t(TERMINAL_INPUT_COPY.toggleSendBox)} (${formatShortcutDisplay('Mod+Shift+E')})`}
+        title={`${t(TERMINAL_INPUT_COPY.toggleSendBox)} (${formatShortcutDisplay(TERMINAL_SHORTCUTS['toggle-sendbox'])})`}
         className={sendBoxDesktopOnly ? 'term-topbar-desktop-only' : undefined}
         data-testid="terminal-desktop-sendbox-toggle"
         onClick={() => controllerRef.current?.toggleSendBox()}

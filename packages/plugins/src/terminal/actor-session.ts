@@ -112,17 +112,20 @@ function isRetryableAttachError(err: unknown): boolean {
 
 type ActorTimerSlot = 'resize' | 'reconnect' | 'inspectThrottle' | 'inspectSettle' | 'pendingIdle' | 'sendRecheck' | 'bgWatch'
 
+interface ClientHydration {
+  queue: Array<{ seq: number; bytes: Uint8Array }>
+  bytes: number
+}
+
 interface ClientAttachment {
-  readonly clientId: string
+  readonly id: string
   readonly conn: TerminalChannelClient
-  phase: 'hydrating' | 'live' | 'desynced'
   focused: boolean
   cols?: number
   rows?: number
-  hydrationQueue: Array<{ seq: number; bytes: Uint8Array }>
-  hydrationQueueBytes: number
-  rehydrateTimer: ReturnType<typeof setTimeout> | undefined
-  closed: boolean
+  // undefined before attach or after desync, null while live, a queue during each distinct replay.
+  hydration?: ClientHydration | null
+  rehydrateTimer?: ReturnType<typeof setTimeout>
 }
 
 export interface TerminalActorOptions {
@@ -477,26 +480,23 @@ export class TerminalActor {
     if (!this.#disposeController.signal.aborted) this.#disposeController.abort()
     this.detach()
     this.#stateMachine.dispose()
-    for (const c of this.#clients.values()) this.#cleanupClient(c, wsCloseCode, wsCloseReason)
-    this.#clients.clear(); this.#notifyWaiters(); this.#stateListeners.clear(); this.#outputListeners.clear()
+    this.#releaseClients(wsCloseCode, wsCloseReason)
+    this.#notifyWaiters(); this.#stateListeners.clear(); this.#outputListeners.clear()
   }
 
   attachClient(conn: TerminalChannelClient, initialSize?: { cols: number; rows: number }): string {
-    const clientId = randomUUID()
+    const id = randomUUID()
     const validSize = initialSize && Number.isFinite(initialSize.cols) && Number.isFinite(initialSize.rows) && initialSize.cols > 0 && initialSize.rows > 0
     const attachment: ClientAttachment = {
-      clientId, conn, phase: 'hydrating', focused: false,
+      id, conn, focused: false,
       ...(validSize ? { cols: clampCols(initialSize.cols), rows: clampRows(initialSize.rows) } : {}),
-      hydrationQueue: [], hydrationQueueBytes: 0, rehydrateTimer: undefined, closed: false,
     }
-    this.#clients.set(clientId, attachment)
+    this.#clients.set(id, attachment)
     this.#onClientCountChange(this)
     conn.onMessage((data) => this.#handleClientMessage(attachment, data))
     conn.onClose(() => {
-      if (attachment.closed) return
-      attachment.closed = true
-      this.#clearClientRehydrateTimer(attachment)
-      this.#clients.delete(clientId)
+      if (!this.#clients.delete(id)) return
+      this.#releaseClientHydration(attachment)
       this.#syncFocusedCount()
       this.#onClientCountChange(this)
     })
@@ -508,22 +508,28 @@ export class TerminalActor {
       this.#sendJsonToClient(attachment, { type: 'runtime', detail: this.getDetailedRuntime() })
       if (online) void this.attach().catch(() => undefined)
     }
-    return clientId
+    return id
   }
 
   closeAllClients(code: number, reason: string): void {
-    for (const c of [...this.#clients.values()]) this.#cleanupClient(c, code, reason)
-    this.#clients.clear(); this.#syncFocusedCount(); this.#onClientCountChange(this)
+    this.#releaseClients(code, reason)
+    this.#syncFocusedCount()
+    this.#onClientCountChange(this)
   }
 
-  #cleanupClient(c: ClientAttachment, code: number, reason: string): void {
-    if (c.closed) return
-    c.closed = true; this.#clearClientRehydrateTimer(c); c.hydrationQueue = []; c.hydrationQueueBytes = 0
-    try { c.conn.close(code, reason) } catch { /* ignore */ }
+  #releaseClients(code: number, reason: string): void {
+    const clients = [...this.#clients.values()]
+    this.#clients.clear()
+    for (const client of clients) {
+      this.#releaseClientHydration(client)
+      try { client.conn.close(code, reason) } catch { /* Transport may already be closed. */ }
+    }
   }
 
-  #clearClientRehydrateTimer(c: ClientAttachment): void {
-    if (c.rehydrateTimer !== undefined) { clearTimeout(c.rehydrateTimer); c.rehydrateTimer = undefined }
+  #releaseClientHydration(client: ClientAttachment): void {
+    clearTimeout(client.rehydrateTimer)
+    client.rehydrateTimer = undefined
+    client.hydration = undefined
   }
 
   async refreshMetadata(): Promise<void> {
@@ -733,7 +739,7 @@ export class TerminalActor {
     const cols = this.#cols, rows = this.#rows
     if (cols > 11) await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols - 1, rows)).catch(() => undefined)
     await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols, rows)).catch(() => undefined)
-    if (client && !client.closed) this.#beginClientHydration(client)
+    if (client && this.#clients.has(client.id)) this.#beginClientHydration(client)
     else this.#rehydrateAllClients()
   }
 
@@ -779,10 +785,11 @@ export class TerminalActor {
     if (this.#outputListeners.size > 0 && completed.length > 0) this.#notifyOutputListeners(completed)
     this.#scheduleThrottledScreenInspect()
     for (const c of this.#clients.values()) {
-      if (c.closed || c.phase === 'desynced') continue
-      if (c.phase === 'hydrating') {
-        if (c.hydrationQueueBytes + data.length > MAX_HYDRATION_QUEUE_BYTES) this.#markClientDesynced(c, 'hydration_queue_overflow')
-        else { c.hydrationQueue.push({ seq, bytes: data }); c.hydrationQueueBytes += data.length }
+      const hydration = c.hydration
+      if (hydration === undefined) continue
+      if (hydration !== null) {
+        if (hydration.bytes + data.length > MAX_HYDRATION_QUEUE_BYTES) this.#markClientDesynced(c, 'hydration_queue_overflow')
+        else { hydration.queue.push({ seq, bytes: data }); hydration.bytes += data.length }
         continue
       }
       if (c.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) { this.#markClientDesynced(c, 'client_backpressure'); continue }
@@ -791,9 +798,12 @@ export class TerminalActor {
   }
 
   #beginClientHydration(client: ClientAttachment): void {
-    if (client.closed || !this.#pipe) return
-    this.#clearClientRehydrateTimer(client)
-    client.phase = 'hydrating'; client.hydrationQueue = []; client.hydrationQueueBytes = 0
+    const pipe = this.#pipe
+    if (!pipe || !this.#clients.has(client.id)) return
+    this.#releaseClientHydration(client)
+    const hydration: ClientHydration = { queue: [], bytes: 0 }
+    client.hydration = hydration
+    const isCurrent = () => client.hydration === hydration && this.#pipe === pipe
     this.#sendJsonToClient(client, { type: 'status', phase: 'hydrating' })
     const target = this.#paneTarget()
     void (async () => {
@@ -803,12 +813,12 @@ export class TerminalActor {
           if (tc !== this.#cols || tr !== this.#rows) {
             this.#clearTimer('resize'); this.#pendingResize = undefined
             await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(tc, tr))
-            if (client.closed || client.phase !== 'hydrating') return
+            if (!isCurrent()) return
             this.#cols = tc; this.#rows = tr
           }
         }
         const metaRes = await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(target))
-        if (client.closed || client.phase !== 'hydrating') return
+        if (!isCurrent()) return
         const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
         if (meta?.paneId) this.#paneId = meta.paneId
         if (meta?.panePid !== undefined) this.#setPanePid(meta.panePid)
@@ -823,7 +833,7 @@ export class TerminalActor {
           this.#adapter.buildControlCapturePaneCommand(target, { ansi: true, startLine: alternateOn ? undefined : -2000 }),
           () => { snapshotSeq = this.#seq },
         )
-        if (client.closed || client.phase !== 'hydrating') return
+        if (!isCurrent()) return
 
         const snapLines = boundLinesToByteBudget(capRes.lines, MAX_HYDRATION_SNAPSHOT_BYTES)
         const snapBytes = utf8Encoder.encode(buildHydrationSnapshotPayload({ lines: snapLines, rows, alternateOn, cursorX, cursorY, cursorVisible }))
@@ -836,30 +846,29 @@ export class TerminalActor {
         }
         this.#sendJsonToClient(client, { type: 'reset', seq: snapshotSeq, cols, rows, alternateOn, cursorX, cursorY, cursorVisible })
         if (snapBytes.length > 0) client.conn.send(snapBytes)
-        const queued = client.hydrationQueue; client.hydrationQueue = []; client.hydrationQueueBytes = 0
-        for (const item of queued) {
+        for (const item of hydration.queue) {
           if (item.seq <= snapshotSeq) continue
           if (client.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) { this.#markClientDesynced(client, 'client_backpressure'); return }
           client.conn.send(item.bytes)
         }
-        client.phase = 'live'
+        client.hydration = null
         this.#sendJsonToClient(client, { type: 'seq', seq: this.#seq, sync: true })
         this.#sendJsonToClient(client, { type: 'status', phase: 'ready' })
         this.#sendJsonToClient(client, { type: 'runtime', detail: this.getDetailedRuntime() })
       } catch {
-        if (!client.closed && this.#pipe) this.#markClientDesynced(client, 'hydration_failed')
+        if (isCurrent()) this.#markClientDesynced(client, 'hydration_failed')
       }
     })()
   }
 
   #markClientDesynced(client: ClientAttachment, reason: string): void {
-    if (client.closed) return
-    client.phase = 'desynced'; client.hydrationQueue = []; client.hydrationQueueBytes = 0
+    if (!this.#clients.has(client.id)) return
+    client.hydration = undefined
     this.#sendJsonToClient(client, { type: 'desynced', reason, seq: this.#seq })
     if (client.rehydrateTimer !== undefined) return
     client.rehydrateTimer = setTimeout(() => {
       client.rehydrateTimer = undefined
-      if (client.closed || this.#disposed || !this.#pipe) return
+      if (!this.#clients.has(client.id) || this.#disposed || !this.#pipe) return
       if (client.conn.bufferedAmount() > MAX_CLIENT_BUFFERED_BYTES) { this.#markClientDesynced(client, 'client_backpressure'); return }
       this.#beginClientHydration(client)
     }, REHYDRATE_DEBOUNCE_MS)
@@ -867,7 +876,7 @@ export class TerminalActor {
   }
 
   #handleClientMessage(client: ClientAttachment, raw: string | Uint8Array): void {
-    if (client.closed) return
+    if (!this.#clients.has(client.id)) return
     if (raw instanceof Uint8Array) { void this.sendInput({ text: raw, bracketedPaste: false, humanInteraction: true }).catch(() => undefined); return }
     let msg: TerminalClientControlMessage
     try { msg = JSON.parse(raw) as TerminalClientControlMessage } catch { return }
@@ -903,7 +912,7 @@ export class TerminalActor {
   #paneTarget(): string { return this.#paneId ?? this.#session.tmuxSessionName }
   #rehydrateAllClients(): void { for (const c of this.#clients.values()) this.#beginClientHydration(c) }
   #syncFocusedCount(): void { this.#stateMachine.setFocusedClients(this.#focusedClientCount()) }
-  #focusedClientCount(): number { let n = 0; for (const c of this.#clients.values()) if (!c.closed && c.focused) n += 1; return n }
+  #focusedClientCount(): number { let n = 0; for (const c of this.#clients.values()) if (c.focused) n += 1; return n }
 
   #armNamedKeySettle(): void {
     if (this.#adapter.kind !== 'psmux' || this.#psmuxNamedKeySettleMs <= 0) return
@@ -951,7 +960,7 @@ export class TerminalActor {
     })
   }
 
-  #writeRawToClient(c: ClientAttachment, payload: string): void { if (!c.closed) try { c.conn.send(payload) } catch { /* closing */ } }
+  #writeRawToClient(c: ClientAttachment, payload: string): void { if (this.#clients.has(c.id)) try { c.conn.send(payload) } catch { /* closing */ } }
   #sendJsonToClient(c: ClientAttachment, msg: TerminalServerControlMessage): void { this.#writeRawToClient(c, JSON.stringify(msg)) }
   #broadcastControl(msg: TerminalServerControlMessage): void {
     if (!this.#clients.size) return

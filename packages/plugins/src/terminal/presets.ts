@@ -46,6 +46,8 @@ import {
   type TerminalStatusStrategy,
 } from './contracts.js'
 
+import { isBuiltinPreset, resolvePublicPresets, toPublicPreset } from './public-presets.js'
+
 export type { PresetSaveInput, TerminalPreferencesSaveInput } from './contracts.js'
 
 const PRESET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
@@ -58,54 +60,14 @@ const MOBILE_TOOLBAR_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,79}$/
 const MAX_PRESET_MODELS = 64
 const STATUS_STRATEGIES: ReadonlySet<string> = new Set(['shell', 'agent-hook', 'agent-heuristic'])
 
-export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = Object.freeze([
-  Object.freeze({ id: 'shell', name: 'Shell', icon: 'terminal', statusStrategy: 'shell' as const, builtin: true }),
-  Object.freeze({
-    id: 'agy', name: 'Agy', icon: 'sparkles', command: 'agy', args: [], probeBinary: 'agy',
-    statusStrategy: 'agent-heuristic' as const,
-    blockedPatterns: ['Do you want to proceed?', '(y/n)', '[y/N]', '[Y/n]'],
-    workingPatterns: ['esc to interrupt'], modelFlag: '--model',
-    models: [
-      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-      { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
-      { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
-      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
-      { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
-    ],
-    builtin: true,
-  }),
-  Object.freeze({
-    id: 'claude', name: 'Claude Code', icon: 'bot', command: 'claude', args: [], probeBinary: 'claude',
-    statusStrategy: 'agent-hook' as const,
-    blockedPatterns: ['Do you want to proceed?', 'Yes, allow', 'Allow once', '(y/n)'],
-    workingPatterns: ['esc to interrupt'], modelFlag: '--model', defaultModel: 'claude-sonnet-4-6',
-    models: [
-      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
-      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
-      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
-      { id: 'sonnet', label: 'Sonnet (Alias)' },
-      { id: 'opus', label: 'Opus (Alias)' },
-      { id: 'haiku', label: 'Haiku (Alias)' },
-    ],
-    builtin: true,
-  }),
-  Object.freeze({
-    id: 'codex', name: 'Codex', icon: 'code', command: 'codex', args: [], probeBinary: 'codex',
-    statusStrategy: 'agent-heuristic' as const,
-    blockedPatterns: ['Allow command?', '(y/n)', '[y/N]'],
-    workingPatterns: ['esc to interrupt'], modelFlag: '--model', defaultModel: 'gpt-5.4',
-    models: [
-      { id: 'gpt-5.4', label: 'GPT-5.4' },
-      { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' },
-      { id: 'o3', label: 'o3' },
-      { id: 'o4-mini', label: 'o4-mini' },
-    ],
-    builtin: true,
-  }),
+const BUILTIN_LAUNCH = new Map<string, TerminalLaunchConfig>([
+  ['agy', { command: 'agy', args: [] }],
+  ['claude', { command: 'claude', args: [] }],
+  ['codex', { command: 'codex', args: [] }],
 ])
 
-const BUILTIN_PRESET_MAP = new Map<string, TerminalPreset>(BUILTIN_TERMINAL_PRESETS.map((p) => [p.id, p]))
+export const BUILTIN_TERMINAL_PRESETS: readonly TerminalPreset[] = mergePresets({ items: [] })
+
 const validationError = (message: string, details?: Record<string, unknown>) =>
   new HelmxError('validation_error', message, 400, details)
 
@@ -116,43 +78,12 @@ function assertValidDelayMs(delayMs: unknown, label: string): number {
   return delayMs
 }
 
-function clonePreset(p: TerminalPreset): TerminalPreset {
+function cloneLaunchConfig({ command, args, env }: TerminalLaunchConfig): TerminalLaunchConfig {
   return {
-    id: p.id, name: p.name,
-    ...(p.icon !== undefined ? { icon: p.icon } : {}),
-    ...(p.command !== undefined ? { command: p.command } : {}),
-    ...(p.args !== undefined ? { args: [...p.args] } : {}),
-    ...(p.env !== undefined ? { env: { ...p.env } } : {}),
-    ...(p.probeBinary !== undefined ? { probeBinary: p.probeBinary } : {}),
-    ...(p.statusStrategy !== undefined ? { statusStrategy: p.statusStrategy } : {}),
-    ...(p.blockedPatterns !== undefined ? { blockedPatterns: [...p.blockedPatterns] } : {}),
-    ...(p.workingPatterns !== undefined ? { workingPatterns: [...p.workingPatterns] } : {}),
-    ...(p.modelFlag !== undefined ? { modelFlag: p.modelFlag } : {}),
-    ...(p.defaultModel !== undefined ? { defaultModel: p.defaultModel } : {}),
-    ...(p.models !== undefined ? { models: p.models.map((m) => ({ ...m })) } : {}),
-    ...(p.builtin !== undefined ? { builtin: p.builtin } : {}),
+    ...(command !== undefined ? { command } : {}),
+    ...(args !== undefined ? { args: [...args] } : {}),
+    ...(env !== undefined ? { env: { ...env } } : {}),
   }
-}
-
-function cloneLaunchConfig(launch: TerminalLaunchConfig | undefined): TerminalLaunchConfig | undefined {
-  if (launch === undefined) return undefined
-  return {
-    ...(launch.command !== undefined ? { command: launch.command } : {}),
-    ...(launch.args !== undefined ? { args: [...launch.args] } : {}),
-    ...(launch.env !== undefined ? { env: { ...launch.env } } : {}),
-  }
-}
-
-export const builtinPresetLaunch = (presetId: string): TerminalLaunchConfig | undefined =>
-  cloneLaunchConfig(BUILTIN_PRESET_MAP.get(presetId))
-
-const hasLaunchConfig = (l: TerminalLaunchConfig | undefined): boolean =>
-  l !== undefined && (l.command !== undefined || l.args !== undefined || l.env !== undefined)
-
-export function toPublicPreset(preset: TerminalPreset): TerminalPublicPreset {
-  const { command: _c, args: _a, env: _e, ...rest } = clonePreset(preset)
-  void _c; void _a; void _e
-  return rest
 }
 
 // ---------------------------------------------------------------------------
@@ -404,36 +335,19 @@ export function validatePresetSaveInput(input: PresetSaveInput): TerminalPreset 
     ...(modelFlag !== undefined ? { modelFlag } : {}),
     ...(defaultModel !== undefined ? { defaultModel } : {}),
     ...(models !== undefined ? { models } : {}),
-    builtin: BUILTIN_PRESET_MAP.has(id),
+    builtin: isBuiltinPreset(id),
   }
 }
 
 export function mergePresets(doc: TerminalPresetsDoc, launch?: Readonly<Record<string, TerminalLaunchConfig>>): TerminalPreset[] {
-  const hidden = new Set(doc.hiddenBuiltinIds ?? [])
-  const customById = new Map<string, TerminalPublicPreset>((doc.items ?? []).map((item) => [item.id, item]))
-  const joinLaunch = (presetId: string, preset: TerminalPreset): TerminalPreset => {
-    const cfg = launch?.[presetId]
-    if (cfg === undefined) return preset
-    return clonePreset({
-      ...preset,
-      ...(cfg.command !== undefined ? { command: cfg.command } : {}),
-      ...(cfg.args !== undefined ? { args: cfg.args } : {}),
-      ...(cfg.env !== undefined ? { env: cfg.env } : {}),
-    })
-  }
-  const result: TerminalPreset[] = []
-  for (const builtin of BUILTIN_TERMINAL_PRESETS) {
-    if (hidden.has(builtin.id)) continue
-    const override = customById.get(builtin.id)
-    if (override !== undefined) {
-      result.push(joinLaunch(builtin.id, clonePreset({ ...override, builtin: true })))
-      customById.delete(builtin.id)
-    } else {
-      result.push(joinLaunch(builtin.id, clonePreset(builtin)))
-    }
-  }
-  for (const custom of customById.values()) result.push(joinLaunch(custom.id, clonePreset({ ...custom, builtin: false })))
-  return result
+  const overrides = new Set(doc.items.map((preset) => preset.id))
+  return resolvePublicPresets(doc).map((preset) => ({
+    ...preset,
+    ...cloneLaunchConfig({
+      ...(overrides.has(preset.id) ? undefined : BUILTIN_LAUNCH.get(preset.id)),
+      ...launch?.[preset.id],
+    }),
+  }))
 }
 
 export function savePresetInDoc(
@@ -444,27 +358,20 @@ export function savePresetInDoc(
   const validated = validatePresetSaveInput(input)
   const items = [...(doc.items ?? [])]
   const existingIdx = items.findIndex((p) => p.id === validated.id)
-  const exists = existingIdx !== -1 || BUILTIN_PRESET_MAP.has(validated.id)
   if (existingIdx === -1 && items.length >= MAX_PRESETS) throw validationError(`Maximum of ${MAX_PRESETS} custom presets reached`)
-  const prev = launch[validated.id] ?? builtinPresetLaunch(validated.id)
-  const pick = <K extends keyof TerminalLaunchConfig>(k: K) =>
-    validated[k] ?? (exists ? prev?.[k] : undefined)
-  const resolvedLaunch = cloneLaunchConfig({
-    ...(pick('command') !== undefined ? { command: pick('command') } : {}),
-    ...(pick('args') !== undefined ? { args: pick('args') } : {}),
-    ...(pick('env') !== undefined ? { env: pick('env') } : {}),
-  })
+  const prev = launch[validated.id] ?? BUILTIN_LAUNCH.get(validated.id)
+  const resolvedLaunch = cloneLaunchConfig({ ...prev, ...cloneLaunchConfig(validated) })
   const publicItem = toPublicPreset(validated)
   if (existingIdx === -1) items.push(publicItem)
   else items[existingIdx] = publicItem
   const hiddenBuiltinIds = (doc.hiddenBuiltinIds ?? []).filter((id) => id !== validated.id)
   const nextLaunch: Record<string, TerminalLaunchConfig> = { ...launch }
-  if (hasLaunchConfig(resolvedLaunch)) nextLaunch[validated.id] = resolvedLaunch!
+  if (Object.keys(resolvedLaunch).length > 0) nextLaunch[validated.id] = resolvedLaunch
   else delete nextLaunch[validated.id]
   return {
     nextDoc: { items, ...(hiddenBuiltinIds.length > 0 ? { hiddenBuiltinIds } : {}) },
     nextLaunch,
-    saved: toPublicPreset(validated),
+    saved: publicItem,
   }
 }
 
@@ -476,7 +383,7 @@ export function deletePresetFromDoc(
   const id = presetId.trim()
   const items = [...(doc.items ?? [])]
   const existingIdx = items.findIndex((p) => p.id === id)
-  const isBuiltin = BUILTIN_PRESET_MAP.has(id)
+  const isBuiltin = isBuiltinPreset(id)
   if (existingIdx !== -1) {
     items.splice(existingIdx, 1)
     const nextLaunch = { ...launch }
