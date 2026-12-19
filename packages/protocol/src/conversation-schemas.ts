@@ -91,7 +91,7 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
 })
 
 const summary = TB.strictObj(CONVERSATION_DTO_SCHEMAS.summary.properties)
-const detail = TB.strictObj({ ...summary.properties, entries: TB.arr(entry), nextCursor: TB.optNonEmpty })
+const detail = TB.strictObj({ ...summary.properties, entries: TB.arr(entry), nextCursor: TB.optNonEmpty, newerCursor: TB.optNonEmpty, latestResetEntryId: TB.optPosInt })
 const listPage = TB.strictObj({ conversations: TB.arr(summary), nextCursor: TB.optNonEmpty })
 
 const queuedInput = TB.strictObj({

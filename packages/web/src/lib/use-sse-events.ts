@@ -340,6 +340,11 @@ function dispatchFrameSideEffects(
     const parsed = parseUiPreferencesOrNull(event.preferences)
     if (parsed !== null) store.applyServerUiPreferences(parsed)
   }
+  if (event.type === 'conversation.entry' && 'entry' in event && event.entry.kind === 'pi.reset') {
+    const id = event.conversationId
+    store.uiState.clear({ owner: 'host', key: 'reading-position', scopeKey: `conv:${id}` })
+    if (unreadSync.visibleConversationIds().includes(id)) void store.actions.loadConversationDetail(id, true, { silent: true, latest: true })
+  }
   if (event.type === 'conversation.upsert' && 'conversation' in event) {
     const conv = event.conversation
     if (isAnchoredConversationProgressed(conv)) detachAnchoredStandbyDraft(conv.id)

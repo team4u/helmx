@@ -101,7 +101,7 @@ export function SkillPreviewModal({
     >
       <div className="skill-preview-modal-body flex-1 flex-col gap-2">
         <SkillProvenance skill={skill} scope={scope} onOpenOwner={navigateAndCloseIfForeground} className="skill-preview-modal-provenance flex-col gap-1 shrink-0 text-sm text-subtle" />
-        <SkillReaderView skill={skill} open inline={inline} readSkill={reader} catalogLoading={catalogLoading} catalogError={catalogError} />
+        <SkillReaderView skill={skill} open inline={inline} nodeScope={scope} readSkill={reader} catalogLoading={catalogLoading} catalogError={catalogError} />
       </div>
     </ModalDialog>
   )

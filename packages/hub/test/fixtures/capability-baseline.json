@@ -296,6 +296,7 @@
       "key": "conversations.get",
       "http": "GET /api/conversations/:id",
       "queryParams": [
+        "aroundEntryId",
         "cursor",
         "limit",
         "turns",
@@ -306,6 +307,7 @@
         "conversationId:opt"
       ],
       "inputFields": [
+        "aroundEntryId",
         "conversationId",
         "cursor",
         "limit",
@@ -2910,6 +2912,7 @@
       "qualifiedId": "core:conversations:get",
       "visibility": "public",
       "inputFields": [
+        "aroundEntryId",
         "conversationId",
         "cursor",
         "limit",

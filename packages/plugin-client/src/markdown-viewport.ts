@@ -1,0 +1,151 @@
+/** Markdown reading positions use text blocks and viewport-relative geometry. */
+export interface MarkdownViewportBlockAnchor {
+  readonly tag: string
+  readonly textKey: string
+  readonly occurrence: number
+  readonly blockIndex: number
+  readonly totalBlocks: number
+  readonly offsetFromVisibleTop: number
+}
+export interface MarkdownViewport {
+  readonly scrollTop: number
+  readonly scrollRatio: number
+  readonly contentHeight: number
+  readonly block: MarkdownViewportBlockAnchor | null
+}
+export interface MarkdownViewportBlock {
+  readonly el: HTMLElement; readonly rectEl: HTMLElement; readonly tag: string
+  readonly textKey: string; readonly occurrence: number; readonly blockIndex: number
+}
+
+const PROSE_BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, li, pre, table'
+
+const EXCLUDED_ANCESTOR_SELECTOR = '.md-frontmatter-card, .helmx-md-frontmatter, .helmx-md-codeblock-header'
+const TOP_EPS_PX = 4
+const VISIBLE_MARGIN_PX = 4
+
+const normalizeBlockTag = (el: Element): string => {
+  const tag = el.tagName.toLowerCase()
+  return tag === 'p' || tag === 'li' ? 'text' : tag
+}
+
+function extractBlockText(el: Element): string {
+  if (el.tagName.toLowerCase() === 'li') {
+    let acc = ''
+    for (const child of el.childNodes) {
+      if (child.nodeType === 1 && ((child as Element).tagName.toLowerCase() === 'ul' || (child as Element).tagName.toLowerCase() === 'ol')) continue
+      acc += child.textContent ?? ''
+    }
+    return acc.replace(/\s+/g, ' ').trim().slice(0, 120)
+  }
+  return (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
+export function collectMarkdownBlocks(proseRoot: HTMLElement | null, options?: { exclude?: string; source?: boolean }): MarkdownViewportBlock[] {
+  if (!proseRoot) return []
+  const blocks: MarkdownViewportBlock[] = []
+  const occByKey = new Map<string, number>()
+  for (const el of proseRoot.querySelectorAll<HTMLElement>(options?.source ? '[data-line]' : PROSE_BLOCK_SELECTOR)) {
+    if (el.closest(EXCLUDED_ANCESTOR_SELECTOR) || (options?.exclude && el.closest(options.exclude))) continue
+    const lowerTag = el.tagName.toLowerCase()
+    if (el.hidden || el.closest('[hidden]')) continue
+    if (lowerTag === 'li' && Array.from(el.children).some((c) => c.tagName.toLowerCase() === 'p')) continue
+    if (lowerTag === 'p' && el.closest('table, pre')) continue
+    const tag = normalizeBlockTag(el)
+    const textKey = extractBlockText(el)
+    const key = `${tag}\0${textKey}`
+    const occurrence = occByKey.get(key) ?? 0
+    occByKey.set(key, occurrence + 1)
+    const rectEl = lowerTag === 'pre' && el.getBoundingClientRect().height === 0 ? (el.closest<HTMLElement>('.helmx-md-codeblock') ?? el) : el
+    blocks.push({ el, rectEl, tag, textKey, occurrence, blockIndex: blocks.length })
+  }
+  return blocks
+}
+
+const hasVerticalGeometry = (blocks: readonly MarkdownViewportBlock[]): boolean =>
+  blocks.some((b) => { const r = b.rectEl.getBoundingClientRect(); return r.height > 0 || r.top !== 0 || r.bottom !== 0 })
+
+function pickClosest(candidates: readonly MarkdownViewportBlock[], targetIdx: number): MarkdownViewportBlock | null {
+  let best = candidates[0] ?? null
+  let bestDist = best ? Math.abs(best.blockIndex - targetIdx) : Infinity
+  for (let i = 1; i < candidates.length; i += 1) {
+    const d = Math.abs(candidates[i]!.blockIndex - targetIdx)
+    if (d < bestDist) { best = candidates[i]!; bestDist = d }
+  }
+  return best
+}
+
+function findMatchingBlock(blocks: readonly MarkdownViewportBlock[], anchor: MarkdownViewportBlockAnchor | null): MarkdownViewportBlock | null {
+  if (!anchor || blocks.length === 0) return null
+  const exact = blocks.filter((b) => b.tag === anchor.tag && b.textKey === anchor.textKey)
+  if (exact.length > 0) return exact[anchor.occurrence] ?? pickClosest(exact, anchor.blockIndex)
+  if (anchor.textKey) {
+    const sameText = blocks.filter((b) => b.textKey === anchor.textKey)
+    if (sameText.length > 0) return sameText[anchor.occurrence] ?? pickClosest(sameText, anchor.blockIndex)
+    if (anchor.textKey.length >= 8) {
+      const pref = anchor.textKey.slice(0, 40)
+      const prefMatches = blocks.filter((b) => b.textKey.length >= 8 && (b.textKey.startsWith(pref) || anchor.textKey.startsWith(b.textKey.slice(0, 40))))
+      if (prefMatches.length > 0) return pickClosest(prefMatches, anchor.blockIndex)
+    }
+  }
+  return anchor.totalBlocks > 0 && blocks.length === anchor.totalBlocks ? (blocks[anchor.blockIndex] ?? null) : null
+}
+
+export function parseMarkdownViewport(raw: unknown): MarkdownViewport | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const value = raw as Partial<MarkdownViewport>
+  const finite = (item: unknown): item is number => typeof item === 'number' && Number.isFinite(item)
+  if (!finite(value.scrollTop) || !finite(value.scrollRatio) || !finite(value.contentHeight)) return undefined
+  const b = value.block
+  const block = b && typeof b === 'object' && typeof b.tag === 'string' && typeof b.textKey === 'string'
+    && finite(b.occurrence) && finite(b.blockIndex) && finite(b.totalBlocks) && finite(b.offsetFromVisibleTop) ? b : null
+  return { scrollTop: value.scrollTop, scrollRatio: value.scrollRatio, contentHeight: value.contentHeight, block }
+}
+
+export function captureMarkdownViewport(scroller: HTMLElement, blocks: readonly MarkdownViewportBlock[], inset = 0): MarkdownViewport {
+  const scrollTop = Math.max(0, scroller.scrollTop)
+  const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+  const scrollRatio = maxScrollTop > 0 ? Math.max(0, Math.min(1, scrollTop / maxScrollTop)) : 0
+  const contentHeight = Math.max(scroller.scrollHeight, scrollTop + scroller.clientHeight)
+  const visibleTop = scroller.getBoundingClientRect().top + (scrollTop > TOP_EPS_PX ? inset : 0)
+
+  let block: MarkdownViewportBlockAnchor | null = null
+  if (scrollTop > TOP_EPS_PX && hasVerticalGeometry(blocks)) {
+    const first = blocks.find((b) => {
+      const r = b.rectEl.getBoundingClientRect()
+      return (r.height > 0 || r.top !== 0 || r.bottom !== 0) && r.bottom > visibleTop + VISIBLE_MARGIN_PX
+    })
+    if (first) {
+      block = {
+        tag: first.tag, textKey: first.textKey, occurrence: first.occurrence,
+        blockIndex: first.blockIndex, totalBlocks: blocks.length,
+        offsetFromVisibleTop: first.rectEl.getBoundingClientRect().top - visibleTop,
+      }
+    }
+  }
+  return { scrollTop, scrollRatio, contentHeight, block }
+}
+
+export function restoreMarkdownViewport(scroller: HTMLElement, blocks: readonly MarkdownViewportBlock[], snapshot: MarkdownViewport, inset = 0): HTMLElement | null {
+  const scrollerRect = scroller.getBoundingClientRect()
+  const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+  if (snapshot.scrollTop <= TOP_EPS_PX) {
+    scroller.scrollTop = 0
+    return null
+  }
+
+  const matched = findMatchingBlock(blocks, snapshot.block)
+  if (matched && snapshot.block && hasVerticalGeometry(blocks)) {
+    const desired = inset + snapshot.block.offsetFromVisibleTop
+    const rawNext = scroller.scrollTop + (matched.rectEl.getBoundingClientRect().top - scrollerRect.top) - desired
+    const nextScrollTop = Math.max(0, Math.min(maxScrollTop > 0 ? maxScrollTop : Math.max(0, rawNext), Math.round(rawNext)))
+    scroller.scrollTop = nextScrollTop
+    return matched.rectEl
+  }
+
+  const fallbackTop = maxScrollTop > 0
+    ? (snapshot.scrollRatio > 0 ? Math.round(snapshot.scrollRatio * maxScrollTop) : Math.min(maxScrollTop, Math.round(snapshot.scrollTop)))
+    : Math.round(snapshot.scrollTop)
+  scroller.scrollTop = fallbackTop
+  return matched?.rectEl ?? null
+}

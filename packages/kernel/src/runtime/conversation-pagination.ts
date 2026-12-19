@@ -104,3 +104,31 @@ export async function pageVisibleTurns(
   }
   return { collected, nextCursor: undefined }
 }
+
+/** The forward page starts just after its cursor. Its first run of entries may complete the preceding turn. */
+export async function pageNewerEntries(
+  conversation: DetailConversationHandle, cursor: DetailCursor, rewindCuts: RewindInterval[],
+  options: { limit: number; turns?: number },
+): Promise<PageEntriesResult> {
+  const collected: RawDetailEntry[] = []
+  let turns = 0
+  let inHead = false
+  let sdkCursor: unknown = cursor
+  for (;;) {
+    const page = await scanSdkEntries(conversation, 'ascending', TURN_SCAN_BATCH_SIZE, sdkCursor, BACKGROUND_CONTEXT)
+    for (const raw of page.items) {
+      if (classifyDescendingEntry(raw, rewindCuts, false) === 'hidden') continue
+      const head = raw.kind === 'helmx.input' || raw.kind === 'pi.user' || raw.kind === 'pi.reset' || raw.kind === 'pi.compaction'
+      if (collected.length >= options.limit || (head && !inHead && options.turns !== undefined && turns >= options.turns)) {
+        return { collected, nextCursor: { after: collected.at(-1)?.id ?? cursor.after, order: 'ascending' } }
+      }
+      if (head && !inHead) turns += 1
+      inHead = head
+      collected.push(raw)
+    }
+    if (page.next === undefined) return { collected, nextCursor: undefined }
+    sdkCursor = page.next
+  }
+}
+
+export type DetailCursor = { after: number; order: 'ascending' | 'descending' }

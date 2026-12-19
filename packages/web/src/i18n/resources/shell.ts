@@ -417,6 +417,7 @@ export const shellMessages = defineMessages({
   'shell.assets.artifactsLoadFailed': ['Conversation artifacts failed to load', '会话产物加载失败'],
   'shell.assets.pluginStateLoadFailed': ['Plugin state failed to load', '插件状态读取失败'],
   'shell.assets.pluginStateLoadFailedBody': ['{pluginId}/{name}: {error}', '{pluginId}/{name}：{error}'],
+  'shell.history.entryLoadFailed': ['Could not load the message', '无法加载这条消息'],
   'shell.history.earlierStepsLoadedTitle': ['Loaded earlier steps of current turn', '已加载当前长回合的更早过程步骤'],
   'shell.history.earlierStepsLoadedBody': ['Earlier tool and process steps for this turn were added above. Click Load earlier again to reach the previous turn.', '已将本回合更早的工具与过程步骤加载到上方；再次点击“加载更早”可继续加载上一回合。'],
   'shell.nav.invalidScreenParamTitle': ['Ignored invalid Screen parameter key', '已忽略非法 Screen 参数键'],

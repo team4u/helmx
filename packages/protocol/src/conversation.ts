@@ -218,12 +218,15 @@ export interface ConversationDetailOptions {
   limit?: number
   turns?: number
   cursor?: string
+  aroundEntryId?: number
   view?: 'full' | 'compact'
 }
 
 export interface ConversationDetail extends ConversationSummary {
   entries: ConversationEntry[]
   nextCursor?: string
+  newerCursor?: string
+  latestResetEntryId?: number
 }
 
 export interface ConversationSubmissionAccepted {

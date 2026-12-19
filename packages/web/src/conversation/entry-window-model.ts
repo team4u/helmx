@@ -247,7 +247,8 @@ export function fitEntryWindow(input: FitEntryWindowInput): FitEntryWindowResult
     const bytes = sumEntryBytes(entries)
     // A page without visible entries still advances past its (empty) range so the cursor never stalls.
     const nextCursor = input.pageAnchor !== undefined ? resolveHeadCursor(input.anchors, entries, input.pageCursor) : input.pageCursor
-    return { entries, anchors: input.anchors, bytes, nextCursor, newerTrimmed: input.newerTrimmed || trimmed !== undefined, overflow: false }
+    const anchors = trimmed ? input.anchors.filter((anchor) => anchor.first <= entries.at(-1)!.id) : input.anchors
+    return { entries, anchors, bytes, nextCursor, newerTrimmed: input.newerTrimmed || trimmed !== undefined, overflow: false }
   }
   const live = fitLiveEntryWindow(input.entries, input.anchors)
   if (!live.overflow) {

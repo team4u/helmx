@@ -80,7 +80,7 @@ export function SkillDetailDrawer({
       aria-label={skill ? t('skills.drawer.detailsTitle', { name: skill.name || skill.id }) : t('skills.drawer.detailsFallback')}
       closeLabel={t('common.close')}
     >
-      <SkillReaderView skill={skill} open={open} inline={inline} initialContent={initialContent} readSkill={readSkill} />
+      <SkillReaderView skill={skill} open={open} inline={inline} initialContent={initialContent} nodeScope={nodeScope} readSkill={readSkill} />
     </DetailDrawer>
   )
 }

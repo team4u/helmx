@@ -462,6 +462,20 @@ test('核心闭环 3 & 4：CLI --meta -> turn_settled、游标分页、SSE 增�
   assert.equal(new Set(collected).size, collected.length)
   assert.deepEqual([...collected].sort(), full.entries.map((e) => e.id).sort())
 
+  const anchorId = full.entries[0]!.id
+  const anchored = await call('GET', `/api/conversations/${metaConv.id}?aroundEntryId=${anchorId}&limit=1`)
+  assert.equal(anchored.status, 200)
+  const anchorPage = anchored.body as { entries: Array<{ id: string }>; newerCursor?: string }
+  assert.deepEqual(anchorPage.entries.map((entry) => entry.id), [anchorId])
+  assert.ok(anchorPage.newerCursor)
+  const newer = await call('GET', `/api/conversations/${metaConv.id}?limit=2&cursor=${encodeURIComponent(anchorPage.newerCursor)}`)
+  assert.ok((newer.body as typeof full).entries.every((entry) => Number(entry.id) > Number(anchorId)))
+  const cliAnchor = await runCliInProcess(['conversations', 'get', String(metaConv.id), '--around-entry-id', String(anchorId), '--limit', '1', '--json'], cliEnv)
+  assert.equal(cliAnchor.code, 0, cliAnchor.err)
+  assert.deepEqual((JSON.parse(cliAnchor.out) as typeof full).entries.map((entry) => entry.id), [anchorId])
+  assert.equal((await call('GET', `/api/conversations/${metaConv.id}?aroundEntryId=${anchorId}&view=summary`)).status, 400)
+
+
   await host.register({ id: 'test:ui-probe', definePlugin(ctx) { ctx.ui.sidebarItem({ id: 'ui-probe', label: 'probe', target: 'conversation:1' }) } })
   await host.disable('test:ui-probe')
   const changed = (await subB.frames).filter((f) => f.includes('event: plugin.changed'))
