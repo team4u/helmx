@@ -8,9 +8,7 @@ import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/sh
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
-import { isConversationTailTrimmed } from '../../conversation/entry-window-model.js'
 import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
-import type { ConversationDetail } from '@helmx/protocol/browser'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
@@ -96,11 +94,6 @@ export interface StoreNavActions extends PublicStoreNavActions {
   confirmOrArmEscAbort: (conversationId: number) => void
 }
 
-const precedesWindowHead = (detail: ConversationDetail, entryId: number): boolean => {
-  const head = detail.entries[0]?.id
-  return head !== undefined && entryId < head
-}
-
 export function createStoreNavActions(
   store: HelmxExternalStore,
   tabs: StoreWorkspaceTabsController,
@@ -108,6 +101,7 @@ export function createStoreNavActions(
 ): { navActions: StoreNavActions; publicNavActions: PublicStoreNavActions } {
   let escAbortTimer: ReturnType<typeof setTimeout> | null = null
   let searchFocusSeq = 0
+  let entryLookup: NavSlice['highlightedEntry'] = null
 
   const patchNav = (patch: Partial<NavSlice>): void => store.patchNav(patch)
 
@@ -536,15 +530,16 @@ export function createStoreNavActions(
       const matched = detail.entries.some((e) => e.id === cur.entryId)
       if (matched) {
         store.requests.delay(() => { if (store.getNavSlice().highlightedEntry === cur) patchNav({ highlightedEntry: null }) }, 5000)
-      } else if (isConversationTailTrimmed(detail) && !precedesWindowHead(detail, cur.entryId)) {
-        // The entry may be newer than the trimmed live end: reload the latest page first (deduped while in flight);
-        // this watcher re-runs on the resulting detail change and pages older only if the entry is still missing.
-        void store.requestActions.loadConversationDetail(detail.id, true, { silent: true })
-      } else if (detail.nextCursor && !store.getLoadErrorsMap()[`history:${detail.id}`]) {
-        void store.requestActions.loadEarlierEntries(detail.id, { quiet: true })
-      } else if (!detail.nextCursor) {
-        store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal('shell.nav.searchEntryGone'), target: { kind: 'conversation', conversationId: detail.id } })
-        patchNav({ highlightedEntry: null })
+      } else if (entryLookup !== cur) {
+        entryLookup = cur
+        const isCurrent = () => store.getNavSlice().highlightedEntry === cur
+        void store.requestActions.loadConversationAroundEntry(cur.conversationId, cur.entryId, { isCurrent }).then((result) => {
+          if (entryLookup === cur) entryLookup = null
+          if (!isCurrent() || result === 'ready') return
+          const title = result === 'missing' ? 'shell.nav.searchEntryGone' : 'shell.history.entryLoadFailed'
+          store.pushNotice({ type: 'notification', level: 'warning', title: store.ttInternal(title), target: { kind: 'conversation', conversationId: cur.conversationId } })
+          patchNav({ highlightedEntry: null })
+        })
       }
     },
 

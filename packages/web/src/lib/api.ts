@@ -130,9 +130,9 @@ function decodeOptionalHeaderPath(value: string | null): string | undefined {
 }
 
 export const conversationsApi = {
-  async getDetail(id: number, opts?: { limit?: number; turns?: number; cursor?: string; signal?: AbortSignal }): Promise<ConversationDetail> {
+  async getDetail(id: number, opts?: { limit?: number; turns?: number; cursor?: string; aroundEntryId?: number; signal?: AbortSignal }): Promise<ConversationDetail> {
     const detail = await coreRpc.call('conversations.get', {
-      conversationId: id, ...compact({ limit: opts?.limit, turns: opts?.turns, cursor: opts?.cursor || undefined }), view: 'full',
+      conversationId: id, ...compact({ limit: opts?.limit, turns: opts?.turns, cursor: opts?.cursor || undefined, aroundEntryId: opts?.aroundEntryId }), view: 'full',
     }, sigOpt(opts?.signal))
     if (!('entries' in detail)) throw new CoreRpcError('invalid_response', 'Expected a conversation timeline', 502)
     return detail

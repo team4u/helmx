@@ -19,7 +19,7 @@ export function captureTimelineScrollAnchor(scroller: HTMLElement): TimelineScro
   const v = scroller.getBoundingClientRect()
   const x = v.left + v.width / 2
   for (const y of [v.top + Math.min(48, v.height / 4), v.top + v.height / 2, v.bottom - Math.min(24, v.height / 8)]) {
-    const hit = document.elementFromPoint(x, y)
+    const hit = scroller.ownerDocument.elementFromPoint?.(x, y)
     const row = hit instanceof HTMLElement ? hit.closest<HTMLElement>('[data-entry-id]') : null
     if (row !== null && scroller.contains(row)) {
       const rect = row.getBoundingClientRect()

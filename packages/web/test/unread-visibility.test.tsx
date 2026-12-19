@@ -226,7 +226,7 @@ describe('unread-visibility', () => {
     } finally { artGate.resolve() }
   })
 
-  test('narrow viewport turns=5 vs desktop turns=10; giant turn bounded fallback, notices, search jump, and error preservation', async (t) => {
+  test('narrow viewport turns=5 vs desktop turns=10; giant turn bounded fallback, direct search jumps, and error preservation', async (t) => {
     const happyDom = (window as unknown as { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }).happyDOM
     const [origW, origH] = [window.innerWidth, window.innerHeight]
     const setW = (width: number) => happyDom?.setViewport?.({ width, height: origH || 768 })
@@ -262,6 +262,7 @@ describe('unread-visibility', () => {
 
     setW(1024)
     const cursors: Record<number, Array<string | null>> = { 1: [], 2: [], 3: [], 4: [], 5: [] }
+    const seeks: Array<[number, string]> = []
     const tc = (id: number) => ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'thinking...' }, { type: 'toolCall', id: `c-${id}`, name: 'bash', arguments: {} }] }] })
     const tr = (id: number) => ({ id, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: `c-${id}`, content: [{ type: 'text', text: 'ok' }] }] })
     const pages: Record<number, Record<string, { entries?: unknown[]; nextCursor?: string | null; status?: number; err?: string; lastEntryId: number }>> = {
@@ -277,7 +278,14 @@ describe('unread-visibility', () => {
         if (path.endsWith('/artifacts')) return jsonOk([])
         const m = /^\/api\/conversations\/(\d+)/.exec(path)
         if (!m) return undefined
-        const id = Number(m[1]); const cursor = qParam(path, 'cursor'); cursors[id]?.push(cursor)
+        const id = Number(m[1])
+        const anchor = qParam(path, 'aroundEntryId')
+        if (anchor !== null) {
+          seeks.push([id, anchor])
+          if (id === 2) return detailJson(id, [makeUserEntry('target', { id: 5 }), tc(6)], null, { lastEntryId: 10 })
+          return jsonOk({ error: { message: 'history lookup failed' } }, 500)
+        }
+        const cursor = qParam(path, 'cursor'); cursors[id]?.push(cursor)
         const spec = pages[id]?.[cursor ?? 'init']
         return !spec ? undefined : spec.status ? jsonOk({ error: { message: spec.err } }, spec.status) : detailJson(id, spec.entries ?? [], spec.nextCursor ?? null, { lastEntryId: spec.lastEntryId })
       },
@@ -298,7 +306,7 @@ describe('unread-visibility', () => {
 
       await h.open(2, { highlightEntryId: 5 })
       await h.waitFor((st) => st.conversationDetails[2]?.entries.some((e) => e.id === 5) === true)
-      assert.deepEqual(cursors[2], [null, 'c1', 'c2', 'c3']); assert.equal(infoFor(2), 0)
+      assert.deepEqual([cursors[2], seeks], [[null], [[2, '5']]]); assert.equal(infoFor(2), 0)
 
       await h.open(3); await h.waitFor((st) => st.conversationDetails[3] !== undefined)
       await act(async () => { await h.store().loadEarlierEntries(3) })
@@ -307,10 +315,10 @@ describe('unread-visibility', () => {
       assert.ok(h.store().conversationDetails[3]?.nextCursor === 'p2' && h.store().loadErrors['history:3'] !== undefined)
 
       await h.open(5, { highlightEntryId: 999 })
-      await h.waitFor((st) => st.loadErrors['history:5'] !== undefined)
-      assert.deepEqual(cursors[5], [null, 'p1', 'p2'])
-      assert.deepEqual(h.store().conversationDetails[5]?.entries.map((e) => e.id), [19, 20])
-      assert.equal(h.store().conversationDetails[5]?.nextCursor, 'p2')
+      await h.waitFor((st) => seeks.some(([id]) => id === 5) && st.highlightedEntry === null)
+      assert.deepEqual([cursors[5], seeks.at(-1)], [[null], [5, '999']])
+      assert.deepEqual(h.store().conversationDetails[5]?.entries.map((e) => e.id), [20])
+      assert.equal(h.store().conversationDetails[5]?.nextCursor, 'p1')
     })
   })
 

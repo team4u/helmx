@@ -96,18 +96,20 @@ export function rewindIntervalOf(entry: { id: number | string; kind: string; dat
 export const coveredByRewind = (entryId: number, intervals: ReadonlyArray<RewindInterval>): boolean =>
   intervals.some((cut) => entryId >= cut.from && entryId <= cut.through)
 
-export async function collectRewindIntervals(conversation: SdkConv): Promise<RewindInterval[]> {
-  const intervals: RewindInterval[] = []
+export async function collectHistoryBoundaries(conversation: SdkConv): Promise<{ cuts: RewindInterval[]; latestResetEntryId?: number }> {
+  const cuts: RewindInterval[] = []
+  const resets: number[] = []
   for (let cursor: Cursor | undefined = undefined; ;) {
     const page = await conversation.entries({ order: 'ascending' }, 100, cursor, BACKGROUND_CONTEXT)
     for (const raw of page.items) {
       const iv = rewindIntervalOf(raw)
-      if (iv !== undefined) intervals.push(iv)
+      if (iv !== undefined) cuts.push(iv)
+      if (raw.kind === 'pi.reset') resets.push(raw.id)
     }
     if (page.next === undefined) break
     cursor = page.next
   }
-  return intervals
+  return { cuts, latestResetEntryId: resets.findLast((id) => !coveredByRewind(id, cuts)) }
 }
 
 function buildInputEntryData(input: ConversationInput, whenBusy: WhenBusy) {

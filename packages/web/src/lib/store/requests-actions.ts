@@ -2,7 +2,7 @@
  * Async asset, plugin-sync, conversation detail/artifact, and plugin-doc
  * request actions for HelmxExternalStore.
  */
-import type { PublicArtifactMetadata, ConversationDetail, ConversationEntry, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
+import { CoreRpcError, type PublicArtifactMetadata, type ConversationDetail, type ConversationEntry, type NodeInfo, type PluginSummary } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../../i18n/catalog.js'
 import { assetsApi, conversationsApi, coreRpc, pluginsApi } from '../api.js'
 import { errorText } from '../error-text.js'
@@ -17,6 +17,7 @@ import {
   sortNodes,
 } from '../live-state.js'
 import { reconcilePluginClientCache } from '../plugin-client.js'
+import { isConversationTailTrimmed } from '../../conversation/entry-window-model.js'
 import { isAbortError } from '../request-manager.js'
 import { evictSessionDocSubscriptions, restoreSessionDocSubscriptions } from '../session-docs.js'
 import { isConversationStatusActive } from '../sync-watermarks.js'
@@ -61,7 +62,7 @@ const CATALOG_READS = [
 export type StoreRequestActions = Pick<
   HelmxStoreValue,
   | 'refreshAssets' | 'syncPlugins' | 'refreshNodes'
-  | 'loadConversationDetail' | 'loadEarlierEntries' | 'backfillConversationEntry' | 'loadConversationArtifacts'
+  | 'loadConversationDetail' | 'loadConversationAroundEntry' | 'loadEarlierEntries' | 'loadNewerEntries' | 'backfillConversationEntry' | 'loadConversationArtifacts'
   | 'ensurePluginDoc' | 'retryPluginDoc' | 'getPluginSessionDoc' | 'invokePluginAction'
 >
 
@@ -158,13 +159,16 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
   const loadConversationDetail = async (
     id: number,
     force = false,
-    opts?: { silent?: boolean; limit?: number; turns?: number },
+    opts?: { silent?: boolean; limit?: number; turns?: number; latest?: boolean },
   ): Promise<ConversationDetail | undefined> => {
     const key = `conversation:${id}`
     const existing = requests.inFlight.get(key)
-    if (existing) return existing as Promise<ConversationDetail | undefined>
     const cached = store.getLiveState().conversationDetails[id]
-    if (!force && cached) return cached
+    if (existing) {
+      if (!isConversationTailTrimmed(cached) || opts?.latest !== true) return existing as Promise<ConversationDetail | undefined>
+      requests.abortRequestKey(key)
+    }
+    if (cached && (!force || (isConversationTailTrimmed(cached) && opts?.latest !== true))) return cached
     const silent = opts?.silent === true
     const query = opts?.limit !== undefined ? { limit: opts.limit } : { turns: opts?.turns ?? defaultConversationDetailTurns() }
     return requests.runControlled({
@@ -175,8 +179,53 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
         const detail = await conversationsApi.getDetail(id, { ...query, signal })
         if (isStale()) return undefined
         release()
-        store.runInBatch(() => { store.reportLoad(key); store.updateLive((s) => mergeConversationDetail(s, detail)) })
+        store.runInBatch(() => {
+          store.reportLoad(key)
+          store.updateLive((s) => opts?.latest !== true && isConversationTailTrimmed(s.conversationDetails[id])
+            ? s : mergeConversationDetail(s, detail, { replaceWindow: opts?.latest === true }))
+        })
         return detail
+      },
+    })
+  }
+
+  const loadConversationAroundEntry: HelmxStoreValue['loadConversationAroundEntry'] = async (id, entryId, opts) => {
+    const current = () => !opts?.signal?.aborted && opts?.isCurrent?.() !== false
+      && (store.getConversationSummary(id) !== undefined || store.getConversationDetail(id) !== undefined)
+    for (let attempt = 0; attempt < 2 && current(); attempt += 1) {
+      const epoch = requests.sessionEpoch
+      try {
+        const page = await conversationsApi.getDetail(id, { turns: defaultConversationDetailTurns(), aroundEntryId: entryId, signal: opts?.signal })
+        if (!current()) break
+        // The initial SSE snapshot can replace the catalog while history is loading.
+        if (epoch !== requests.sessionEpoch) continue
+        if (opts?.savedAtEntryId !== undefined && (page.latestResetEntryId ?? 0) > opts.savedAtEntryId) return 'missing'
+        if (!page.entries.some((entry) => entry.id === entryId)) return 'missing'
+        store.updateLive((s) => mergeConversationDetail(s, page, { replaceWindow: true }))
+        return 'ready'
+      } catch (error) {
+        if (!current()) break
+        if (epoch !== requests.sessionEpoch) continue
+        if (error instanceof CoreRpcError && error.status === 404) return 'missing'
+        break
+      }
+    }
+    return 'unavailable'
+  }
+
+  const loadNewerEntries = async (id: number): Promise<void> => {
+    const detail = store.getLiveState().conversationDetails[id]
+    const tail = detail?.entries.at(-1)?.id
+    if (!detail || !tail || !isConversationTailTrimmed(detail)) return
+    const cursor = detail.newerCursor
+    await requests.runControlled<void>({
+      key: `history:${id}`,
+      onStart: () => store.reportLoad(`history:${id}`),
+      onError: (error) => store.reportLoad(`history:${id}`, error),
+      exec: async ({ signal, isStale }) => {
+        const page = await conversationsApi.getDetail(id, { turns: defaultConversationDetailTurns(), ...(cursor ? { cursor } : { aroundEntryId: tail }), signal })
+        if (isStale() || store.getLiveState().conversationDetails[id]?.entries.at(-1)?.id !== tail) return
+        store.updateLive((s) => mergeConversationDetail(s, page, { newerPage: true }))
       },
     })
   }
@@ -193,7 +242,7 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
       onError: (err) => store.reportLoad(key, err),
       exec: async ({ signal, isStale, release }) => {
         const page1 = await conversationsApi.getDetail(id, { turns, cursor, signal })
-        if (isStale()) return undefined
+        if (isStale() || store.getConversationDetail(id)?.nextCursor !== cursor) return undefined
         let pages: ConversationDetail[] = [page1]
         if (!hasTurnBoundaryEntry(page1.entries) && Boolean(page1.nextCursor)) {
           try {
@@ -201,10 +250,11 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
             if (isStale()) return undefined
             pages = [page1, page2]
           } catch (error) {
-            if (!isAbortError(error) && !isStale()) store.updateLive((s) => mergeConversationDetail(s, page1, { olderPage: true, cursor }))
+            if (!isAbortError(error) && !isStale() && store.getConversationDetail(id)?.nextCursor === cursor) store.updateLive((s) => mergeConversationDetail(s, page1, { olderPage: true, cursor }))
             throw error
           }
         }
+        if (store.getConversationDetail(id)?.nextCursor !== cursor) return undefined
         release()
         // Each page is merged with the cursor it was fetched with so head trims keep `nextCursor` exact.
         store.updateLive((s) => pages.reduce((acc, p, i) => mergeConversationDetail(acc, p, { olderPage: true, cursor: i === 0 ? cursor : pages[i - 1]!.nextCursor }), s))
@@ -320,7 +370,9 @@ export function createStoreRequestActions(store: HelmxExternalStore): StoreReque
     syncPlugins,
     refreshNodes,
     loadConversationDetail,
+    loadConversationAroundEntry,
     loadEarlierEntries,
+    loadNewerEntries,
     backfillConversationEntry: (conversationId, entry) => store.updateLive((s) => applyConversationEntry(s, conversationId, entry)),
     loadConversationArtifacts,
     ensurePluginDoc,

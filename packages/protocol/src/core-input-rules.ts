@@ -24,12 +24,15 @@ function checkEnum<T extends string>(value: unknown, allowed: readonly T[], flag
 }
 
 export function validateConversationPaginationInput(
-  input: { limit?: unknown; turns?: unknown; view?: unknown; cursor?: unknown },
+  input: { limit?: unknown; turns?: unknown; view?: unknown; cursor?: unknown; aroundEntryId?: unknown },
   fail: InputRuleFail,
 ): { limit?: number; turns?: number; view?: (typeof CONVERSATION_DETAIL_VIEWS)[number] } {
-  const { limit, turns, view } = input
-  if (view === 'summary' && (limit !== undefined || turns !== undefined || input.cursor !== undefined)) {
-    fail('--view summary cannot be combined with --limit, --turns, or --cursor', 'invalid_flag_value')
+  const { limit, turns, view, aroundEntryId, cursor } = input
+  if (view === 'summary' && (limit !== undefined || turns !== undefined || cursor !== undefined || aroundEntryId !== undefined)) {
+    fail('--view summary cannot be combined with timeline pagination flags', 'invalid_flag_value')
+  }
+  if (aroundEntryId !== undefined && (cursor !== undefined || typeof aroundEntryId !== 'number' || !Number.isSafeInteger(aroundEntryId) || aroundEntryId < 1)) {
+    fail('--around-entry-id requires a positive integer and cannot be combined with --cursor', 'invalid_flag_value')
   }
   if (limit !== undefined && turns !== undefined) {
     fail('--limit and --turns are mutually exclusive', 'invalid_flag_value')

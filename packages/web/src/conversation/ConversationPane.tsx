@@ -174,7 +174,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
       </header>
       <ConversationVisibilityContext.Provider value={visibility}>
         <ConversationTimeline
-          conversation={conversation} detailEntries={detailEntries} timelineItems={timelineItems}
+          conversation={conversation} detailEntries={detailEntries} timelineItems={timelineItems} readingActive={staged}
           editingEntryId={editingEntryId} sendingPending={visibleSendingPending} outlineOpen={outline.open}
           outlineScrollRequest={outline.scrollRequest} onActiveOutlineChange={outline.onActiveAnchorChange}
           {...(live !== undefined ? { live } : {})} starters={pinnedStarters.length > 0 ? pinnedStarters : undefined}

@@ -6,6 +6,7 @@ import { act } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { useConversationDetail } from '../src/lib/store-context.js'
 import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
+import { useTimelineScroll } from '../src/conversation/use-timeline-scroll.js'
 import { actClick, makeRect, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { deferred, makeAssistantEntry, makeConversation, makeUserEntry, stubStoreActions } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -103,6 +104,37 @@ describe('timeline-scroll', () => {
       setEntries: (entries: ConversationEntry[]) => store.updateLive((s) => ({ ...s, conversationDetails: { ...s.conversationDetails, [conv.id]: { ...conv, entries, nextCursor: 'earlier-page' } } })),
     }
   }
+
+  test('a newly mounted timeline preserves a saved anchor already in its history window', async () => {
+    const raf = installManualRaf()
+    const conv = makeConv(10)
+    const entries = [hEntry(1, 'earlier'), aEntry(2, 'resume here')]
+    const store = makeTestStore({ conversations: [conv], conversationDetails: { 10: { ...conv, entries } } })
+    store.uiState.set({ owner: 'host', key: 'reading-position', scopeKey: 'conv:10' }, { entryId: 2, offset: -16, savedAtEntryId: 2 })
+    let scroller: HTMLElement | null = null
+    function CachedTimeline() {
+      const scroll = useTimelineScroll({ conversationId: 10, detailEntries: entries, visibleItems: [], detailsReady: true,
+        contentFingerprint: '', renderedTailFingerprint: '', lastHumanKey: undefined, anchorSignature: '1\n2', highlightedEntry: null,
+        onConversationSwitch: () => {}, fetchEarlierEntries: async () => {}, readingActive: true, tailTrimmed: true,
+      })
+      return e('div', { ref: (el: HTMLDivElement | null) => {
+        scroll.scrollRef.current = el
+        if (el && el !== scroller) {
+          scroller = el
+          setupClampedScroll(el, { scrollHeight: 2400, clientHeight: 400, scrollTop: 0 })
+          el.getBoundingClientRect = () => makeRect({ top: 100, height: 400 })
+        }
+      } }, e('div', { ref: scroll.innerRef, className: 'timeline-inner' }, e('div', { 'data-entry-id': '2', ref: (row: HTMLDivElement | null) => {
+        if (row) row.getBoundingClientRect = () => makeRect({ top: 760 - (scroller?.scrollTop ?? 0), height: 220 })
+      } }, 'resume here')))
+    }
+    mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(CachedTimeline)))
+    const viewport = mounted.host.firstElementChild as HTMLElement
+    await act(() => { raf.flush(12); innerRO().trigger() })
+    assert.equal(viewport.scrollTop, 676)
+    assert.ok(!viewport.hasAttribute('data-following-bottom'))
+    store.dispose()
+  })
 
   test('跟底、脱离、收缩 clamp、视口 resize 与回到底部按钮/SWR 静默替换', async () => {
     const raf = installManualRaf(), base = [hEntry(1, '问'), aEntry(2, '答')], workConv = makeConv(10, { status: 'working' })

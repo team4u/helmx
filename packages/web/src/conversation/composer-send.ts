@@ -139,7 +139,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const activeConvIdRef = useRef(conversationId)
   // A submitted input lands at the live end; a window trimmed by deep paging must reload the latest page to show it.
   const revealSubmittedInput = useStableCallback((targetId: number): void => {
-    if (isConversationTailTrimmed(externalStore?.getConversationDetail(targetId))) void loadConversationDetail(targetId, true, { silent: true })
+    if (isConversationTailTrimmed(externalStore?.getConversationDetail(targetId))) void loadConversationDetail(targetId, true, { silent: true, latest: true })
   })
   const workingRef = useRef(working); workingRef.current = working
   const pendingAskCountRef = useRef(conversation.pendingAskCount); pendingAskCountRef.current = conversation.pendingAskCount

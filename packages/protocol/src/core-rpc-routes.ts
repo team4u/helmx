@@ -135,7 +135,7 @@ export const CORE_HTTP_ROUTES = {
   'conversations.list': get('/api/conversations', {
     queryParams: ['profileId', 'status', 'tag', 'ownedBy', 'parentConversationId', 'level', 'q', 'nodeId', 'cwd', 'sort', 'limit', 'cursor'] as const,
   }),
-  'conversations.get': get('/api/conversations/:id', { pathParams: CONV_P, queryParams: ['limit', 'turns', 'cursor', 'view'] as const }),
+  'conversations.get': get('/api/conversations/:id', { pathParams: CONV_P, queryParams: ['limit', 'turns', 'cursor', 'aroundEntryId', 'view'] as const }),
   'conversations.entry': get('/api/conversations/:id/entries/:entryId', { pathParams: { id: 'conversationId', entryId: 'entryId' } as const }),
   'conversations.queued_input': get('/api/conversations/:id/queued-input/:submissionId', { pathValidators: { id: 'positiveInt', submissionId: 'positiveInt' }, pathParams: { id: 'conversationId', submissionId: 'submissionId' } as const }),
   'conversations.grep': post('/api/conversations/grep', { bodyMode: 'required' }),

@@ -1,3 +1,4 @@
+export { useReadingPosition, type ReadingPositionOptions } from './use-reading-position.js'
 export { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect.js'
 export { UiScopeContext, useUiScopeId } from './ui-scope-context.js'
 export { UiScope, type UiScopeProps } from './UiScope.js'

@@ -3,7 +3,7 @@
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react'
-import { HelmxIcon, usePersistedState, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
+import { HelmxIcon, useReadingPosition, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
@@ -84,38 +84,6 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
   const t = usePluginTranslator()
   const readerBodyRef = useRef<HTMLDivElement | null>(null)
   const paperRef = useRef<HTMLDivElement | null>(null)
-  const [readingPosition, setReadingPosition] = usePersistedState<NoteViewportSnapshot | null>('reading-position', null, {
-    tier: 'local', scopeKey: `note:${vaultId}:${notePath}`, parse: parseStoredNoteViewport,
-  })
-  const readingPositionRef = useRef(readingPosition)
-  readingPositionRef.current = readingPosition
-  useEffect(() => {
-    const scroller = readerBodyRef.current
-    if (editing || !isActiveTab || !scroller || activeNote === undefined) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let pendingPosition: NoteViewportSnapshot | null = null
-    const persist = (): void => {
-      if (!pendingPosition) return
-      const position = scroller.isConnected && scroller.clientHeight > 0
-        ? captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true })
-        : pendingPosition
-      pendingPosition = null
-      if (position) setReadingPosition(position)
-    }
-    const handleScroll = (): void => {
-      const scrollTop = scroller.scrollTop
-      const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-      pendingPosition = { sourceMode: 'read', scrollTop, scrollRatio: maxScrollTop > 0 ? scrollTop / maxScrollTop : 0, contentHeight: scroller.scrollHeight, block: null }
-      clearTimeout(timer)
-      timer = setTimeout(persist, 200)
-    }
-    scroller.addEventListener('scroll', handleScroll, { passive: true })
-    return () => {
-      scroller.removeEventListener('scroll', handleScroll)
-      clearTimeout(timer)
-      persist()
-    }
-  }, [editing, isActiveTab, activeNote?.path, setReadingPosition])
   const onReaderBodyRefRef = useRef(onReaderBodyRef)
   onReaderBodyRefRef.current = onReaderBodyRef
   const consumeSnapshotRef = useRef(consumePendingViewportSnapshot)
@@ -196,7 +164,6 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
         restoredInitialReadRef.current = true
         const initialSnap = consumeSnapshotRef.current?.() ?? null
         if (initialSnap !== null && initialSnap.sourceMode === 'edit') restoreReadViewport(initialSnap)
-        else if (!anchor && readingPositionRef.current) restoreReadViewport(readingPositionRef.current)
       }
       return
     }
@@ -224,6 +191,17 @@ export function NoteReaderPane(props: NoteReaderPaneProps): ReactNode {
   }, [activeNote, anchor, editing, initialFocus, isActiveTab, notePath, sessionKey, cancelPendingReadRestoreRaf, releaseHeightLock, restoreReadViewport])
 
   useEffect(() => () => { cancelPendingReadRestoreRaf(); releaseHeightLock() }, [cancelPendingReadRestoreRaf, releaseHeightLock])
+
+  useReadingPosition<NoteViewportSnapshot>({
+    scopeKey: `note:${vaultId}:${notePath}`,
+    scroller: readerBodyRef,
+    active: isActiveTab && !editing,
+    ready: activeNote !== undefined,
+    skipRestore: anchor ? `${anchor}:${props.anchorRequest ?? 0}` : editing,
+    parse: parseStoredNoteViewport,
+    capture: (scroller) => scroller.scrollTop <= 4 ? null : captureNoteViewportSnapshot(scroller, 'read', { viewportOnly: true }),
+    restore: (_scroller, snapshot) => restoreReadViewport(snapshot),
+  })
 
   const handleBodyEditorReady = useCallback(
     (editor: MarkdownEditorHandle): void => {

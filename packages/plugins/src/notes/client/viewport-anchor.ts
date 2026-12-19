@@ -2,20 +2,13 @@
  * DOM block-level viewport anchor capture & restoration for seamless
  * Reading <-> Editing transitions in `builtin:notes`.
  */
-export interface NoteViewportBlockAnchor {
-  readonly tag: string
-  readonly textKey: string
-  readonly occurrence: number
-  readonly blockIndex: number
-  readonly totalBlocks: number
-  readonly offsetFromVisibleTop: number
-}
-export interface NoteViewportSnapshot {
+import {
+  captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport,
+  type MarkdownViewport, type MarkdownViewportBlock,
+} from '@helmx/plugin-client'
+
+export interface NoteViewportSnapshot extends MarkdownViewport {
   readonly sourceMode: 'read' | 'edit'
-  readonly scrollTop: number
-  readonly scrollRatio: number
-  readonly contentHeight: number
-  readonly block: NoteViewportBlockAnchor | null
   readonly selection?: NoteViewportSelection
 }
 interface NoteSelectionPoint {
@@ -39,34 +32,11 @@ export interface NoteViewportFocusTarget {
   readonly point: { readonly clientX: number; readonly clientY: number }
   readonly avoidCodeBlockPreview: boolean
 }
-interface CollectedProseBlock {
-  readonly el: HTMLElement; readonly rectEl: HTMLElement; readonly tag: string
-  readonly textKey: string; readonly occurrence: number; readonly blockIndex: number
-}
-
-const PROSE_BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, li, pre, table'
 const lastReadingCaret = new WeakMap<HTMLElement, Range>()
 const EXCLUDED_ANCESTOR_SELECTOR = '.md-frontmatter-card, .helmx-md-frontmatter, .helmx-md-codeblock-header, .notes-attachments-strip, .notes-backlinks, .notes-outline-popover, [data-note-block-controls]'
 const TOP_EPS_PX = 4
 const VISIBLE_MARGIN_PX = 4
 const FOCUS_PROBE_PAD_PX = 12
-
-const normalizeBlockTag = (el: Element): string => {
-  const tag = el.tagName.toLowerCase()
-  return tag === 'p' || tag === 'li' ? 'text' : tag
-}
-
-function extractBlockText(el: Element): string {
-  if (el.tagName.toLowerCase() === 'li') {
-    let acc = ''
-    for (const child of el.childNodes) {
-      if (child.nodeType === 1 && ((child as Element).tagName.toLowerCase() === 'ul' || (child as Element).tagName.toLowerCase() === 'ol')) continue
-      acc += child.textContent ?? ''
-    }
-    return acc.replace(/\s+/g, ' ').trim().slice(0, 120)
-  }
-  return (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
-}
 
 const resolveProseRoot = (scroller: HTMLElement, mode: 'read' | 'edit'): HTMLElement | null =>
   scroller.querySelector<HTMLElement>(mode === 'read' ? '.notes-reader-prose-host' : '.helmx-md-prosemirror')
@@ -79,54 +49,7 @@ export function getEditingToolbarHeight(scroller: HTMLElement): number {
   return bounds.top <= top + 4 ? Math.max(0, bounds.bottom - top) : 0
 }
 
-function collectProseBlocks(proseRoot: HTMLElement | null): CollectedProseBlock[] {
-  if (!proseRoot) return []
-  const blocks: CollectedProseBlock[] = []
-  const occByKey = new Map<string, number>()
-  for (const el of proseRoot.querySelectorAll<HTMLElement>(PROSE_BLOCK_SELECTOR)) {
-    if (el.closest(EXCLUDED_ANCESTOR_SELECTOR)) continue
-    const lowerTag = el.tagName.toLowerCase()
-    if (lowerTag === 'li' && Array.from(el.children).some((c) => c.tagName.toLowerCase() === 'p')) continue
-    if (lowerTag === 'p' && el.closest('table, pre')) continue
-    const tag = normalizeBlockTag(el)
-    const textKey = extractBlockText(el)
-    const key = `${tag}\0${textKey}`
-    const occurrence = occByKey.get(key) ?? 0
-    occByKey.set(key, occurrence + 1)
-    const rectEl = lowerTag === 'pre' && el.getBoundingClientRect().height === 0 ? (el.closest<HTMLElement>('.helmx-md-codeblock') ?? el) : el
-    blocks.push({ el, rectEl, tag, textKey, occurrence, blockIndex: blocks.length })
-  }
-  return blocks
-}
-
-const hasVerticalGeometry = (blocks: readonly CollectedProseBlock[]): boolean =>
-  blocks.some((b) => { const r = b.rectEl.getBoundingClientRect(); return r.height > 0 || r.top !== 0 || r.bottom !== 0 })
-
-function pickClosest(candidates: readonly CollectedProseBlock[], targetIdx: number): CollectedProseBlock | null {
-  let best = candidates[0] ?? null
-  let bestDist = best ? Math.abs(best.blockIndex - targetIdx) : Infinity
-  for (let i = 1; i < candidates.length; i += 1) {
-    const d = Math.abs(candidates[i]!.blockIndex - targetIdx)
-    if (d < bestDist) { best = candidates[i]!; bestDist = d }
-  }
-  return best
-}
-
-function findMatchingBlock(blocks: readonly CollectedProseBlock[], anchor: NoteViewportBlockAnchor | null): CollectedProseBlock | null {
-  if (!anchor || blocks.length === 0) return null
-  const exact = blocks.filter((b) => b.tag === anchor.tag && b.textKey === anchor.textKey)
-  if (exact.length > 0) return exact[anchor.occurrence] ?? pickClosest(exact, anchor.blockIndex)
-  if (anchor.textKey) {
-    const sameText = blocks.filter((b) => b.textKey === anchor.textKey)
-    if (sameText.length > 0) return sameText[anchor.occurrence] ?? pickClosest(sameText, anchor.blockIndex)
-    if (anchor.textKey.length >= 8) {
-      const pref = anchor.textKey.slice(0, 40)
-      const prefMatches = blocks.filter((b) => b.textKey.length >= 8 && (b.textKey.startsWith(pref) || anchor.textKey.startsWith(b.textKey.slice(0, 40))))
-      if (prefMatches.length > 0) return pickClosest(prefMatches, anchor.blockIndex)
-    }
-  }
-  return anchor.totalBlocks > 0 && blocks.length === anchor.totalBlocks ? (blocks[anchor.blockIndex] ?? null) : null
-}
+const collectProseBlocks = (root: HTMLElement | null) => collectMarkdownBlocks(root, { exclude: EXCLUDED_ANCESTOR_SELECTOR })
 
 const textNodes = (element: HTMLElement): Text[] => {
   const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
@@ -140,8 +63,8 @@ const textNodes = (element: HTMLElement): Text[] => {
   return nodes
 }
 
-function selectionPoint(blocks: readonly CollectedProseBlock[], node: Node, offset: number): NoteSelectionPoint | null {
-  const block = blocks.reduce<CollectedProseBlock | undefined>((nearest, candidate) =>
+function selectionPoint(blocks: readonly MarkdownViewportBlock[], node: Node, offset: number): NoteSelectionPoint | null {
+  const block = blocks.reduce<MarkdownViewportBlock | undefined>((nearest, candidate) =>
     candidate.el.contains(node) && (!nearest || nearest.el.contains(candidate.el)) ? candidate : nearest, undefined)
   if (!block?.textKey) return null
   let textOffset = 0
@@ -180,7 +103,7 @@ export function recordNoteAnchorCaret(element: HTMLElement): void {
   lastReadingCaret.set(scroller, range)
 }
 
-function captureNoteSelection(scroller: HTMLElement, sourceMode: 'read' | 'edit', blocks: readonly CollectedProseBlock[]): NoteViewportSelection | undefined {
+function captureNoteSelection(scroller: HTMLElement, sourceMode: 'read' | 'edit', blocks: readonly MarkdownViewportBlock[]): NoteViewportSelection | undefined {
   const selection = scroller.ownerDocument.getSelection()
   const live = selection?.rangeCount && (sourceMode === 'edit' || !selection.isCollapsed) ? selection.getRangeAt(0) : null
   const range = live ?? (sourceMode === 'read' ? lastReadingCaret.get(scroller) : null)
@@ -221,43 +144,17 @@ export function resolveNoteEditorSelection(scroller: HTMLElement, selection: Not
 }
 
 export function parseStoredNoteViewport(raw: unknown): NoteViewportSnapshot | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined
-  const value = raw as Partial<NoteViewportSnapshot>
-  const finite = (item: unknown): item is number => typeof item === 'number' && Number.isFinite(item)
-  if (value.sourceMode !== 'read' || !finite(value.scrollTop) || !finite(value.scrollRatio) || !finite(value.contentHeight)) return undefined
-  const b = value.block
-  const block = b && typeof b === 'object' && typeof b.tag === 'string' && typeof b.textKey === 'string'
-    && finite(b.occurrence) && finite(b.blockIndex) && finite(b.totalBlocks) && finite(b.offsetFromVisibleTop) ? b : null
-  return { sourceMode: 'read', scrollTop: value.scrollTop, scrollRatio: value.scrollRatio, contentHeight: value.contentHeight, block }
+  const snapshot = parseMarkdownViewport(raw)
+  return snapshot && (raw as NoteViewportSnapshot).sourceMode === 'read' ? { ...snapshot, sourceMode: 'read' } : undefined
 }
 
 export function captureNoteViewportSnapshot(scroller: HTMLElement | null, sourceMode: 'read' | 'edit', options?: { viewportOnly: boolean }): NoteViewportSnapshot | null {
   if (!scroller) return null
-  const scrollTop = Math.max(0, scroller.scrollTop)
-  const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-  const scrollRatio = maxScrollTop > 0 ? Math.max(0, Math.min(1, scrollTop / maxScrollTop)) : 0
-  const contentHeight = Math.max(scroller.scrollHeight, scrollTop + scroller.clientHeight)
   const blocks = collectProseBlocks(resolveProseRoot(scroller, sourceMode))
-  const scrollerRect = scroller.getBoundingClientRect()
-  const toolbarHeight = sourceMode === 'edit' ? getEditingToolbarHeight(scroller) : 0
-  const visibleTop = sourceMode === 'edit' && scrollTop > TOP_EPS_PX ? scrollerRect.top + toolbarHeight : scrollerRect.top
-
-  let block: NoteViewportBlockAnchor | null = null
-  if (scrollTop > TOP_EPS_PX && hasVerticalGeometry(blocks)) {
-    const first = blocks.find((b) => {
-      const r = b.rectEl.getBoundingClientRect()
-      return (r.height > 0 || r.top !== 0 || r.bottom !== 0) && r.bottom > visibleTop + VISIBLE_MARGIN_PX
-    })
-    if (first) {
-      block = {
-        tag: first.tag, textKey: first.textKey, occurrence: first.occurrence,
-        blockIndex: first.blockIndex, totalBlocks: blocks.length,
-        offsetFromVisibleTop: first.rectEl.getBoundingClientRect().top - visibleTop,
-      }
-    }
-  }
+  const inset = sourceMode === 'edit' ? getEditingToolbarHeight(scroller) : 0
+  const snapshot = captureMarkdownViewport(scroller, blocks, inset)
   const selection = options?.viewportOnly ? undefined : captureNoteSelection(scroller, sourceMode, blocks)
-  return { sourceMode, scrollTop, scrollRatio, contentHeight, block, selection }
+  return { ...snapshot, sourceMode, selection }
 }
 
 export function restoreNoteViewportSnapshot(scroller: HTMLElement | null, targetMode: 'read' | 'edit', snapshot: NoteViewportSnapshot): NoteViewportRestoreResult {
@@ -266,27 +163,8 @@ export function restoreNoteViewportSnapshot(scroller: HTMLElement | null, target
   }
   const scrollerRect = scroller.getBoundingClientRect()
   const toolbarHeight = targetMode === 'edit' ? getEditingToolbarHeight(scroller) : 0
-  const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-  if (snapshot.scrollTop <= TOP_EPS_PX) {
-    scroller.scrollTop = 0
-    return { matchedBlockEl: null, scrollerRect, toolbarHeight, appliedScrollTop: 0 }
-  }
-
-  const blocks = collectProseBlocks(resolveProseRoot(scroller, targetMode))
-  const matched = findMatchingBlock(blocks, snapshot.block)
-  if (matched && snapshot.block && hasVerticalGeometry(blocks)) {
-    const desired = targetMode === 'edit' ? toolbarHeight + snapshot.block.offsetFromVisibleTop : snapshot.block.offsetFromVisibleTop
-    const rawNext = scroller.scrollTop + (matched.rectEl.getBoundingClientRect().top - scrollerRect.top) - desired
-    const nextScrollTop = Math.max(0, Math.min(maxScrollTop > 0 ? maxScrollTop : Math.max(0, rawNext), Math.round(rawNext)))
-    scroller.scrollTop = nextScrollTop
-    return { matchedBlockEl: matched.rectEl, scrollerRect, toolbarHeight, appliedScrollTop: nextScrollTop }
-  }
-
-  const fallbackTop = maxScrollTop > 0
-    ? (snapshot.scrollRatio > 0 ? Math.round(snapshot.scrollRatio * maxScrollTop) : Math.min(maxScrollTop, Math.round(snapshot.scrollTop)))
-    : Math.round(snapshot.scrollTop)
-  scroller.scrollTop = fallbackTop
-  return { matchedBlockEl: matched?.rectEl ?? null, scrollerRect, toolbarHeight, appliedScrollTop: fallbackTop }
+  const matchedBlockEl = restoreMarkdownViewport(scroller, collectProseBlocks(resolveProseRoot(scroller, targetMode)), snapshot, toolbarHeight)
+  return { matchedBlockEl, scrollerRect, toolbarHeight, appliedScrollTop: scroller.scrollTop }
 }
 
 export function computeEditorFocusTarget(restoreResult: NoteViewportRestoreResult, snapshot: NoteViewportSnapshot): NoteViewportFocusTarget | null {

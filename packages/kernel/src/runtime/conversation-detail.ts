@@ -20,7 +20,7 @@ import { grepConversationEntries } from './conversation-grep.js'
 import { assistantTextOfModel, entryModelText, toConversationEntry } from './entries.js'
 import { projectPublicEntry, stripEntrySignatures } from './entry-projection.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-service/input-rewind.js'
-import { pageVisibleEntries, pageVisibleTurns } from './conversation-pagination.js'
+import { classifyDescendingEntry, pageNewerEntries, pageVisibleEntries, pageVisibleTurns, TURN_HARD_ENTRY_CAP, type DetailCursor, type RawDetailEntry } from './conversation-pagination.js'
 import { getSdkConversation, readSdkEntryPage, scanSdkEntries } from './sdk-ids.js'
 import type { HelmxStore } from './store.js'
 
@@ -29,13 +29,14 @@ export const FULL_DETAIL_MAX_BYTES = 2 * 1024 * 1024
 const REWIND_CACHE_MAX_ENTRIES = 256
 const FTS_SKIP_KINDS: ReadonlySet<string> = new Set(['pi.system', 'pi.tool-result', 'pi.compaction', 'pi.reset'])
 
-interface RewindCacheEntry { readonly stateChangeSeq: number; readonly lastEntryId: number; readonly cuts: RewindInterval[] }
+interface HistoryBoundaries { cuts: RewindInterval[]; latestResetEntryId?: number }
+interface RewindCacheEntry extends HistoryBoundaries { readonly stateChangeSeq: number; readonly lastEntryId: number }
 interface ConversationDetailHost {
   readonly harness: Harness
   readonly store: HelmxStore
   readonly stash: SecretStash
   readonly getConversation: (id: number) => ConversationSummary
-  readonly collectRewindIntervals: (conversation: NonNullable<Awaited<ReturnType<Harness['conversation']>>>) => Promise<RewindInterval[]>
+  readonly collectHistoryBoundaries: (conversation: NonNullable<Awaited<ReturnType<Harness['conversation']>>>) => Promise<HistoryBoundaries>
   readonly scheduleContextUsage?: (id: number) => void
   readonly ensureContextUsage?: (id: number) => Promise<void>
 }
@@ -50,24 +51,24 @@ export class ConversationDetailService {
 
   constructor(private readonly host: ConversationDetailHost) {}
 
-  private putRewindCache(id: number, stateChangeSeq: number, lastEntryId: number, cuts: RewindInterval[]): void {
+  private putRewindCache(id: number, stateChangeSeq: number, lastEntryId: number, boundaries: HistoryBoundaries): void {
     if (lastEntryId <= 0) return
     if (!this.rewindCache.has(id) && this.rewindCache.size >= REWIND_CACHE_MAX_ENTRIES) {
       const oldest = this.rewindCache.keys().next().value
       if (oldest !== undefined) this.rewindCache.delete(oldest)
     }
-    this.rewindCache.set(id, { stateChangeSeq, lastEntryId, cuts })
+    this.rewindCache.set(id, { stateChangeSeq, lastEntryId, ...boundaries })
   }
 
-  private async resolveRewindIntervals(
+  private async resolveHistoryBoundaries(
     id: number, summary: ConversationSummary, conversation: NonNullable<Awaited<ReturnType<Harness['conversation']>>>,
-  ): Promise<RewindInterval[]> {
+  ): Promise<HistoryBoundaries> {
     const lastEntryId = summary.lastEntryId ?? 0
     const cached = lastEntryId > 0 ? this.rewindCache.get(id) : undefined
-    if (cached && cached.stateChangeSeq === summary.stateChangeSeq && cached.lastEntryId === lastEntryId) return cached.cuts
-    const cuts = await this.host.collectRewindIntervals(conversation)
-    if (lastEntryId > 0) this.putRewindCache(id, summary.stateChangeSeq, lastEntryId, cuts)
-    return cuts
+    if (cached && cached.stateChangeSeq === summary.stateChangeSeq && cached.lastEntryId === lastEntryId) return cached
+    const boundaries = await this.host.collectHistoryBoundaries(conversation)
+    if (lastEntryId > 0) this.putRewindCache(id, summary.stateChangeSeq, lastEntryId, boundaries)
+    return boundaries
   }
 
   async getConversationDetail(
@@ -91,14 +92,36 @@ export class ConversationDetailService {
     const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
     if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
 
+    const anchorId = options?.aroundEntryId
+    if (anchorId !== undefined && (!Number.isSafeInteger(anchorId) || anchorId < 1 || options?.cursor !== undefined)) {
+      throw new HelmxError('validation_error', 'aroundEntryId must be a positive safe integer and cannot be combined with cursor', 400)
+    }
     const sdkCursor = options?.cursor !== undefined ? this.decodeDetailCursor(id, options.cursor) : undefined
-    const collectInline = sdkCursor === undefined
-    const rewindCuts = collectInline ? [] : await this.resolveRewindIntervals(id, summary, conversation)
-    const { collected, nextCursor } = turns !== undefined
-      ? await pageVisibleTurns(conversation, turns, sdkCursor, rewindCuts, collectInline)
-      : await pageVisibleEntries(conversation, limit!, sdkCursor, rewindCuts, collectInline)
-    if (collectInline && nextCursor === undefined && (summary.lastEntryId ?? 0) > 0) {
-      this.putRewindCache(id, summary.stateChangeSeq, summary.lastEntryId!, [...rewindCuts])
+    const collectInline = sdkCursor === undefined && anchorId === undefined
+    const boundaries: HistoryBoundaries = collectInline ? { cuts: [] } : await this.resolveHistoryBoundaries(id, summary, conversation)
+    const older = (cursor: DetailCursor | undefined, entryLimit = limit, turnLimit = turns) => turnLimit !== undefined
+      ? pageVisibleTurns(conversation, turnLimit, cursor, boundaries.cuts, collectInline)
+      : pageVisibleEntries(conversation, entryLimit!, cursor, boundaries.cuts, collectInline)
+    const newer = (after: number, entryLimit = limit ?? TURN_HARD_ENTRY_CAP, turnLimit = turns) =>
+      pageNewerEntries(conversation, { after, order: 'ascending' }, boundaries.cuts, { limit: entryLimit, turns: turnLimit })
+    let anchor: RawDetailEntry | undefined
+    if (anchorId !== undefined) {
+      anchor = (await readSdkEntryPage(conversation, anchorId, BACKGROUND_CONTEXT)).items[0]
+      if (anchor?.id !== anchorId || classifyDescendingEntry(anchor, boundaries.cuts, false) === 'hidden' || !projectPublicEntry(toConversationEntry(anchor), view)) {
+        throw new HelmxError('not_found', `entry ${anchorId} is not visible in conversation ${id}`, 404, { conversationId: id, entryId: anchorId })
+      }
+    }
+    const olderCount = Math.floor((limit ?? TURN_HARD_ENTRY_CAP) / 2)
+    const [olderPage, newerPage] = await Promise.all([
+      anchor !== undefined ? (limit === 1 ? { collected: [], nextCursor: { after: anchor.id, order: 'descending' } }
+        : older({ after: anchor.id, order: 'descending' }, olderCount, turns === undefined ? undefined : Math.ceil(turns / 2)))
+        : sdkCursor?.order === 'ascending' ? undefined : older(sdkCursor),
+      anchor !== undefined ? newer(anchor.id, Math.max(0, (limit ?? TURN_HARD_ENTRY_CAP) - olderCount - 1), turns === undefined ? undefined : Math.ceil(turns / 2))
+        : sdkCursor?.order === 'ascending' ? newer(sdkCursor.after) : undefined,
+    ])
+    if (collectInline && olderPage?.nextCursor === undefined && (summary.lastEntryId ?? 0) > 0) {
+      const latestResetEntryId = olderPage?.collected.find((raw) => raw.kind === 'pi.reset')?.id
+      this.putRewindCache(id, summary.stateChangeSeq, summary.lastEntryId!, { cuts: boundaries.cuts, latestResetEntryId })
     }
 
     if (this.host.scheduleContextUsage) this.host.scheduleContextUsage(id)
@@ -108,30 +131,42 @@ export class ConversationDetailService {
 
     const latestSummary = { ...summary, ...this.host.getConversation(id) }
     const maxBytes = view === 'compact' ? COMPACT_DETAIL_MAX_BYTES : FULL_DETAIL_MAX_BYTES
-    let cursor = nextCursor !== undefined ? this.encodeDetailCursor(id, nextCursor as Readonly<Record<string, unknown>>) : undefined
-    const entries: ConversationEntry[] = []
     const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(
       redactJsonValue(value, (text) => this.host.stash.redact(text), { stripUndefined: 'plain' }),
     ))
-    // Reserve room for the continuation even when this was the last SDK page.
-    let bytes = bytesOf({ ...latestSummary, entries, nextCursor: cursor ?? this.encodeDetailCursor(id, { after: Number.MAX_SAFE_INTEGER, order: 'descending' }) })
-    for (const raw of collected) {
-      const projected = projectPublicEntry(toConversationEntry(raw), view)
-      if (projected === undefined) continue
-      const size = bytesOf(projected) + (entries.length > 0 ? 1 : 0)
-      if (bytes + size > maxBytes) {
-        const after = entries.at(-1)?.id
-        if (after === undefined) {
-          throw new HelmxError('conversation_detail_too_large', `Conversation ${id} timeline page exceeds ${maxBytes} bytes`, 413, { conversationId: id, maxBytes })
+    const oldestCursor = (after: number) => this.encodeDetailCursor(id, { after, order: 'descending' })
+    const newestCursor = (after: number) => this.encodeDetailCursor(id, { after, order: 'ascending' })
+    const latestResetEntryId = anchor !== undefined ? boundaries.latestResetEntryId : undefined
+    const reset = latestResetEntryId !== undefined ? { latestResetEntryId } : {}
+    const anchorEntry = anchor !== undefined ? projectPublicEntry(toConversationEntry(anchor), view)! : undefined
+    let budget = maxBytes - bytesOf({ ...latestSummary, ...reset, entries: anchorEntry ? [anchorEntry] : [],
+      nextCursor: oldestCursor(Number.MAX_SAFE_INTEGER), newerCursor: newestCursor(Number.MAX_SAFE_INTEGER) })
+    const tooLarge = () => new HelmxError('conversation_detail_too_large', `Conversation ${id} timeline page exceeds ${maxBytes} bytes`, 413, { conversationId: id, maxBytes })
+    if (budget < 0) throw tooLarge()
+    const fitPage = (page: typeof olderPage, edge?: number, reserved = 0) => {
+      const entries: ConversationEntry[] = []
+      for (const raw of page?.collected ?? []) {
+        const entry = projectPublicEntry(toConversationEntry(raw), view)
+        if (entry === undefined) continue
+        const size = bytesOf(entry) + 1
+        if (budget - reserved < size) {
+          const after = entries.at(-1)?.id ?? edge
+          if (after === undefined) throw tooLarge()
+          return { entries, after }
         }
-        cursor = this.encodeDetailCursor(id, { after, order: 'descending' })
-        break
+        entries.push(entry)
+        budget -= size
       }
-      entries.push(projected)
-      bytes += size
+      return { entries, after: (page?.nextCursor as DetailCursor | undefined)?.after }
     }
-    if (bytes > maxBytes) throw new HelmxError('conversation_detail_too_large', `Conversation ${id} timeline page exceeds ${maxBytes} bytes`, 413, { conversationId: id, maxBytes })
-    return { ...latestSummary, entries: entries.reverse(), ...(cursor !== undefined ? { nextCursor: cursor } : {}) }
+    const left = fitPage(olderPage, anchor?.id, anchor ? Math.floor(budget / 2) : 0)
+    const right = fitPage(newerPage, anchor?.id)
+    const entries = [...left.entries.reverse(), ...(anchorEntry ? [anchorEntry] : []), ...right.entries]
+    const before = left.after ?? (anchor === undefined && sdkCursor?.order === 'ascending' ? entries[0]?.id ?? sdkCursor.after : undefined)
+    return { ...latestSummary, ...reset, entries,
+      ...(before !== undefined ? { nextCursor: oldestCursor(before) } : {}),
+      ...(right.after !== undefined ? { newerCursor: newestCursor(right.after) } : {}),
+    }
   }
 
   async getConversationEntry(id: number, entryId: number): Promise<ConversationEntry> {
@@ -148,7 +183,7 @@ export class ConversationDetailService {
     if (raw.kind === 'pi.system') {
       throw new HelmxError('not_found', `entry ${entryId} is an internal model record (pi.system) and not visible`, 404, { conversationId: id, entryId })
     }
-    const rewindCuts = await this.resolveRewindIntervals(id, summary, conversation)
+    const { cuts: rewindCuts } = await this.resolveHistoryBoundaries(id, summary, conversation)
     if (raw.kind !== 'helmx.rewind' && coveredByRewind(entryId, rewindCuts)) {
       throw new HelmxError('not_found', `entry ${entryId} was hidden by in-place overwrite & resend`, 404, { conversationId: id, entryId })
     }
@@ -168,7 +203,7 @@ export class ConversationDetailService {
     return Buffer.from(JSON.stringify({ conversationId, cursor: sdkCursor }), 'utf8').toString('base64url')
   }
 
-  decodeDetailCursor(conversationId: number, encoded: string): unknown {
+  decodeDetailCursor(conversationId: number, encoded: string): DetailCursor {
     if (encoded.length > MAX_CONVERSATION_DETAIL_CURSOR_LENGTH || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
       throw new HelmxError('validation_error', 'cursor must be a bounded base64url string', 400)
     }
@@ -180,7 +215,7 @@ export class ConversationDetailService {
       throw new HelmxError('validation_error', `cursor does not belong to conversation ${conversationId} or has invalid structure`, 400)
     }
     const { after, order } = decoded['cursor']
-    if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 1 || order !== 'descending') {
+    if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 1 || (order !== 'descending' && order !== 'ascending')) {
       throw new HelmxError('validation_error', 'cursor does not contain a valid timeline position', 400)
     }
     return { after, order }
