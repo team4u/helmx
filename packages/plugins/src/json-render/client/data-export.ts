@@ -176,7 +176,7 @@ export function csvQuote(text: string): string {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
-/** UTF-8 BOM so Excel opens CJK/CSV text correctly; `parseCsv` strips it. */
+/** UTF-8 BOM so Excel opens CJK/CSV text correctly. */
 export const CSV_BOM = '\uFEFF'
 
 export function toCsv(
@@ -200,29 +200,6 @@ export function toCsv(
   const csv = `${options.bom === false ? '' : CSV_BOM}${lines.join('\r\n')}`
   assertExportSize(csv)
   return csv
-}
-
-export interface CsvParseOptions { formulaGuard?: boolean }
-/** Minimal RFC 4180 parser for tests and the workbench "paste CSV" path; returns rows of strings. */
-export function parseCsv(text: string, _options: CsvParseOptions = {}): string[][] {
-  const rows: string[][] = []
-  let row: string[] = []
-  let cell = ''
-  let inQuotes = false
-  const src = text.startsWith(CSV_BOM) ? text.slice(1) : text
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i]!
-    if (inQuotes) {
-      if (ch === '"') { if (src[i + 1] === '"') { cell += '"'; i++ } else inQuotes = false }
-      else cell += ch
-    } else if (ch === '"') inQuotes = true
-    else if (ch === ',') { row.push(cell); cell = '' }
-    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = '' }
-    else if (ch === '\r') { if (src[i + 1] !== '\n') { row.push(cell); rows.push(row); row = []; cell = '' } }
-    else cell += ch
-  }
-  if (cell !== '' || row.length > 0) { row.push(cell); rows.push(row) }
-  return rows
 }
 
 // ---------------------------------------------------------------------------

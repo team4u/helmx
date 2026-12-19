@@ -1,5 +1,5 @@
 /**
- * builtin:json-render Table 原语渲染行为测试（真实 esbuild 编译的 table.tsx）：
+ * builtin:json-render Table 原语渲染行为测试（真实 esbuild 编译的原语注册表）：
  * 排序/搜索/列筛选/外部联动、跨页选择与批量动作、分页、汇总行、懒导出、行展开（fields/children/true）、
  * rowActions 的 $row 派发与危险确认、只读预览禁交互、数据集变化清理索引态、双语与窄屏 CSS。
  * DOM 值断言一律用 assert.ok，避免 util.inspect 遍历 DOM（hygiene 红线 #238）。
@@ -37,11 +37,13 @@ g['IS_REACT_ACT_ENVIRONMENT'] = true
 const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
 const cacheDir = await makeTempDir('helmx-jr-table-')
 afterAll(() => cleanupDir(cacheDir))
-const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'table.tsx', cacheDir)
+const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'spec-primitives.tsx', cacheDir)
 const modPath = join(cacheDir, 'table.mjs')
 writeFileSync(modPath, compiled.code, 'utf8')
-interface TableImplProps { node: NormalizedSpecNode; ctx: Record<string, unknown> }
-const tableMod = (await import(pathToFileURL(modPath).href)) as { TableImpl: React.ComponentType<TableImplProps> }
+interface TableImplProps { nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }
+const { SpecNodeList, __helmxClientCss: css } = (await import(pathToFileURL(modPath).href)) as {
+  SpecNodeList: React.ComponentType<TableImplProps>; __helmxClientCss?: string
+}
 
 interface Dispatch { raw: unknown; scope: EvalScope; key: string }
 interface CtxOptions {
@@ -100,7 +102,7 @@ function mount(t: TestContext): Mounted {
         assert.ok(normalized.root)
         assert.ok(normalized.degraded === false)
         const key = ++serial
-        React.act(() => { root.render(React.createElement('div', { key }, React.createElement(tableMod.TableImpl, { node: normalized.root!, ctx }))) })
+        React.act(() => { root.render(React.createElement('div', { key }, React.createElement(SpecNodeList, { nodes: [normalized.root!], ctx }))) })
       },
       unmount() { root.unmount() },
     },
@@ -494,7 +496,7 @@ test('稳定行键：同一实例刷新保留仍存在的选中/展开并剔除�
   const update = (spec: Record<string, unknown>) => {
     const normalized = normalizeSpec(spec)
     assert.ok(normalized.root)
-    React.act(() => { root.render(React.createElement(tableMod.TableImpl, { node: normalized.root!, ctx })) })
+    React.act(() => { root.render(React.createElement(SpecNodeList, { nodes: [normalized.root!], ctx })) })
   }
   const checkedKeys = () => [...container.querySelectorAll('tbody tr.jr-row')].filter((tr) => tr.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true').map((tr) => tr.getAttribute('data-row-key'))
   update({ component: 'Table', rowKey: 'id', rows, columns, selectable: true, expandable: true })
@@ -585,8 +587,6 @@ test('只读：搜索/过滤/选择/展开/导出全部禁用或隐藏，但内�
 })
 
 test('编译产物：CSS 被作用域化且含窄屏容器查询', () => {
-  const tableModWithCss = tableMod as unknown as Record<string, unknown>
-  const css = tableModWithCss['__helmxClientCss'] as string | undefined
   assert.ok(typeof css === 'string' && css.length > 0, 'table.css 被编译进产物')
   assert.match(css, /@container \(max-width: 680px\)/)
   assert.match(css, /data-plugin-id="builtin:json-render"/)

@@ -6,13 +6,12 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, BatchBar, Button, Callout, Checkbox, ConfirmDialog, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard,
+  Badge, BatchBar, Button, Callout, Checkbox, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, Input, KvGrid, LoadingState, SearchBox, Select, copyToClipboard,
   type BadgeTone,
 } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
-import { evaluateComputedValue } from './data-expr.ts'
 import { JR_COPY, jrCopy, jrTr } from './copy.ts'
-import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
+import { ActionConfirmation, InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import { resolveActionDescriptor } from './prop-resolver.ts'
 import { normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
 import { asPlainObject, bool, propStr, str, tr, type SpecRenderContext } from './primitive-context.ts'
@@ -24,9 +23,9 @@ import {
   toggleSelection, toNumber, toDateMs,
   type CellFormat, type ColumnFilter, type ColumnSpec, type ExportFormat, type SortOrder, type TableLimitsNotice,
 } from './table-model.ts'
+import type { SpecImplProps } from './spec-primitives.tsx'
 import './table.css'
 
-interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 type Row = Record<string, unknown>
 
 const LOCAL_DIRECTIVE_TYPES = new Set(['state:set', 'state:reset'])
@@ -86,25 +85,6 @@ const fill = (text: string, vars: Record<string, string | number>): string => {
   for (const [k, v] of Object.entries(vars)) out = out.replaceAll(`{${k}}`, String(v))
   return out
 }
-
-/**
- * Evaluate a prop once per (raw prop, scope) identity. `evaluateSpecValue` deep-clones arrays/objects,
- * so evaluating on every render would hand the table a fresh `rows` identity each time and make the
- * dataset-change effect loop; memoizing on the raw spec value keeps identity stable until the spec or scope changes.
- */
-function useStableProp<T = unknown>(node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): T {
-  const raw = node.props[key]
-  const scope = ctx.scope
-  const cache = useRef<{ raw: unknown; scope: EvalScope; value: unknown }>({ raw: undefined, scope: undefined as unknown as EvalScope, value: undefined })
-  if (cache.current.raw !== raw || cache.current.scope !== scope) {
-    cache.current = { raw, scope, value: evaluateComputedValue(raw, scope) }
-  }
-  return cache.current.value as T
-}
-
-/* --------------------------------------------------------------------------- */
-/* Small building blocks (each a component so hook counts stay stable)          */
-/* --------------------------------------------------------------------------- */
 
 function LimitNotices({ notices }: { notices: TableLimitsNotice[] }): ReactNode {
   if (notices.length === 0) return null
@@ -275,39 +255,38 @@ function RowDetails({ row, expandNode, detailFields, ctx }: { row: Row; expandNo
 /* Main Table                                                                   */
 /* --------------------------------------------------------------------------- */
 
-export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const tableId = useId()
   const locale: 'en' | 'zh-CN' = ctx.locale === 'zh-CN' ? 'zh-CN' : 'en'
   const readOnly = ctx.readOnly === true
   const copyCtx = useMemo<SpecRenderContext>(() => ({ ...ctx, locale }), [ctx, locale])
 
   // ---- props (evaluated so bindings like {$data.items} work) ----
-  const rawRows = useStableProp<unknown>(node, ctx, 'rows')
-  const rowKeyProp = propStr(node, ctx, 'rowKey')
+  const rawRows = resolved['rows']
+  const rowKeyProp = str(resolved['rowKey'])
   const { rows, total, notices: rowNotices } = useMemo(() => parseRows(rawRows, locale), [rawRows, locale])
-  const columnsRaw = useStableProp<unknown>(node, ctx, 'columns')
+  const columnsRaw = resolved['columns']
   const { columns, notices: colNotices } = useMemo(() => parseColumns(columnsRaw, rows[0], locale), [columnsRaw, rows[0], locale])
-  const tableSortable = bool(useStableProp(node, ctx, 'sortable'))
-  const defaultSortRaw = asPlainObject(useStableProp(node, ctx, 'defaultSort'))
-  const searchable = bool(useStableProp(node, ctx, 'searchable'))
-  const searchKeysRaw = useStableProp<unknown>(node, ctx, 'searchKeys')
+  const tableSortable = bool(resolved['sortable'])
+  const defaultSortRaw = asPlainObject(resolved['defaultSort'])
+  const searchable = bool(resolved['searchable'])
+  const searchKeysRaw = resolved['searchKeys']
   const searchKeys = Array.isArray(searchKeysRaw) ? searchKeysRaw.map((k) => str(k)).filter((k) => k !== '') : []
-  const selectable = bool(useStableProp(node, ctx, 'selectable'))
-  const paginationRaw = useStableProp<unknown>(node, ctx, 'pagination')
+  const selectable = bool(resolved['selectable'])
+  const paginationRaw = resolved['pagination']
   const pagination = useMemo(() => parsePagination(paginationRaw), [paginationRaw])
-  const rawSummary = useStableProp<unknown>(node, ctx, 'summary')
+  const rawSummary = resolved['summary']
   // Action descriptors keep their raw JSON: their `{$selection.*}` / `{$row.*}` templates only resolve at dispatch time.
   const rawBatchActions = node.props['batchActions']
   const batchActions = (Array.isArray(rawBatchActions) ? rawBatchActions.map(asPlainObject).filter((a): a is Record<string, unknown> => a !== null) : []).slice(0, MAX_BATCH_ACTIONS)
-  const expandablePropRaw = node.props['expandable']
-  const expandableProp = asPlainObject(expandablePropRaw) ?? expandablePropRaw
+  const expandableProp = node.props['expandable']
   const expandable = expandableProp !== undefined && expandableProp !== false && expandableProp !== null
-  const exportRaw = useStableProp<unknown>(node, ctx, 'exportable')
-  const exportFormats: ExportFormat[] = exportRaw === true ? ['csv', 'json', 'markdown'] : Array.isArray(exportRaw) ? exportRaw.filter(isExportFormat) : exportRaw === false || exportRaw === undefined ? [] : []
-  const dense = bool(useStableProp(node, ctx, 'dense'))
-  const loading = bool(useStableProp(node, ctx, 'loading'))
+  const exportRaw = resolved['exportable']
+  const exportFormats: ExportFormat[] = exportRaw === true ? ['csv', 'json', 'markdown'] : Array.isArray(exportRaw) ? exportRaw.filter(isExportFormat) : []
+  const dense = bool(resolved['dense'])
+  const loading = bool(resolved['loading'])
   const empty = propStr(node, ctx, 'empty')
-  const externalFilterRaw = asPlainObject(useStableProp(node, ctx, 'filter'))
+  const externalFilterRaw = asPlainObject(resolved['filter'])
   const externalFilter = externalFilterRaw
     ? { field: str(externalFilterRaw['field']), value: externalFilterRaw['value'], allValue: externalFilterRaw['allValue'] ?? 'all' }
     : null
@@ -315,9 +294,9 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const onSelectionChangeRaw = node.props['onSelectionChange']
   const rawRowActions = node.props['rowActions']
   const rowActions = Array.isArray(rawRowActions) ? rawRowActions.map(asPlainObject).filter((ra): ra is Record<string, unknown> => ra !== null) : []
-  const rowActionsExpanded = bool(useStableProp(node, ctx, 'rowActionsExpanded'))
-  const selectedBindRaw = useStableProp<unknown>(node, ctx, 'selectedKeys')
-  const filtersRaw = useStableProp<unknown>(node, ctx, 'filters')
+  const rowActionsExpanded = bool(resolved['rowActionsExpanded'])
+  const selectedBindRaw = resolved['selectedKeys']
+  const filtersRaw = resolved['filters']
   const initialFilters = useMemo(() => parseFilters(filtersRaw, columns), [filtersRaw, columns])
 
   // ---- expansion spec: `expandable: true | { fields?: [{key,label?}] } | { children?: display nodes[] }`
@@ -326,19 +305,15 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   const expandSpec = useMemo(() => {
     if (!expandable) return { fields: [] as Array<{ key: string; label: string }>, node: null as NormalizedSpecNode | null }
     const expandObj = asPlainObject(expandableProp)
-    if (expandObj && Array.isArray(expandObj['fields'])) {
-      const fields = expandObj['fields'].map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '')
+    const fieldsRaw = Array.isArray(expandableProp) ? expandableProp : expandObj?.['fields']
+    if (Array.isArray(fieldsRaw)) {
+      const fields = fieldsRaw.map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '')
         .slice(0, MAX_EXPAND_FIELDS).map((f) => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
       return { fields, node: null as NormalizedSpecNode | null }
     }
     if (expandObj && Array.isArray(expandObj['children']) && expandObj['children'].length > 0) {
       const normalized = normalizeSpec({ component: 'Stack', gap: 'xs', children: expandObj['children'] }, locale)
       return { fields: [] as Array<{ key: string; label: string }>, node: normalized.degraded ? null : normalized.root }
-    }
-    if (Array.isArray(expandableProp)) {
-      const fields = expandableProp.map(asPlainObject).filter((f): f is Record<string, unknown> => f !== null && str(f['key']) !== '')
-        .slice(0, MAX_EXPAND_FIELDS).map((f) => ({ key: str(f['key']), label: str(f['label'], str(f['key'])) }))
-      return { fields, node: null as NormalizedSpecNode | null }
     }
     return { fields: [] as Array<{ key: string; label: string }>, node: null as NormalizedSpecNode | null }
   }, [expandable, expandableProp, locale])
@@ -377,10 +352,9 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
   }
 
   // Reset transient per-dataset state when rows identity changes (no stable keys → drop everything index-bound).
-  const datasetRef = useRef<{ rows: unknown; keys: string; stable: boolean }>({ rows: rawRows, keys: keys.join('\u0000'), stable: stableKeys })
+  const datasetRef = useRef<{ rows: unknown; stable: boolean }>({ rows: rawRows, stable: stableKeys })
   useEffect(() => {
     const prev = datasetRef.current
-    const keysSig = keys.join('\u0000')
     if (prev.rows !== rawRows) {
       if (!prev.stable || !stableKeys) {
         // Index-derived keys would silently point at a different row after a refresh: drop everything row-bound.
@@ -394,7 +368,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
         setExpanded((s) => pruneSelection(s, valid))
       }
       setPage((p) => (p === 1 ? p : Math.min(p, Math.max(1, Math.ceil(rows.length / pageSize)))))
-      datasetRef.current = { rows: rawRows, keys: keysSig, stable: stableKeys }
+      datasetRef.current = { rows: rawRows, stable: stableKeys }
     }
   }, [rawRows, keys, stableKeys, rows.length, pageSize])
 
@@ -516,7 +490,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
 
   // ---- export ----
   const exportColumns = columns.map((c) => ({ key: c.key, label: c.label, format: c.format, decimals: c.decimals }))
-  const filename = propStr(node, ctx, 'exportFilename') || 'table'
+  const filename = str(resolved['exportFilename']) || 'table'
   // Export serialization is deferred to the click (CopyButton options are only labels here): never pre-build
   // large outputs during render. Errors are surfaced inline after the user invokes export.
   const [exportErrorText, setExportErrorText] = useState<string | null>(null)
@@ -561,7 +535,7 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
       {showToolbar && (
         <div className="jr-table-toolbar" role="toolbar" aria-label={tableLabel ?? 'Table'}>
           {searchable && (
-            <SearchBox size="sm" value={search} onChange={onSearchChange} disabled={readOnly} placeholder={propStr(node, ctx, 'searchPlaceholder') || tc(copyCtx, 'searchPlaceholder')} ariaLabel={tc(copyCtx, 'searchPlaceholder')} />
+            <SearchBox size="sm" value={search} onChange={onSearchChange} disabled={readOnly} placeholder={str(resolved['searchPlaceholder']) || tc(copyCtx, 'searchPlaceholder')} ariaLabel={tc(copyCtx, 'searchPlaceholder')} />
           )}
           {columns.some((c) => c.filterable) && (
             <span className="jr-toolbar-meta">
@@ -774,14 +748,8 @@ export function TableImpl({ node, ctx }: PrimitiveProps): ReactNode {
           }
         />
       )}
-      <ConfirmDialog
-        open={confirmState !== null}
+      <ActionConfirmation locale={locale} open={confirmState !== null} confirm={confirmState ?? undefined}
         onOpenChange={(open) => { if (!open) setConfirmState(null) }}
-        title={confirmState?.title ?? jrCopy('confirmTitle', locale)}
-        description={confirmState?.description}
-        danger
-        confirmText={jrCopy('confirmOk', locale)}
-        cancelText={jrCopy('confirmCancel', locale)}
         onConfirm={() => { const run = confirmState?.run; setConfirmState(null); run?.() }}
         onCancel={() => setConfirmState(null)}
       />

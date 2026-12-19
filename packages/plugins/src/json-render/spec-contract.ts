@@ -512,6 +512,19 @@ export const SPEC_COMPONENTS: Readonly<Record<string, ComponentContract>> = Obje
   },
 })
 
+export function lookupPropRule(component: string, key: string): PropRule | undefined {
+  const contract = Object.hasOwn(SPEC_COMPONENTS, component) ? SPEC_COMPONENTS[component] : undefined
+  if (contract && Object.hasOwn(contract.props, key)) return contract.props[key]
+  return Object.hasOwn(COMMON_PROPS, key) ? COMMON_PROPS[key] : undefined
+}
+
+const ROOT_ONLY_KEYS: ReadonlySet<string> = new Set([...SPEC_ROOT_SCOPE_KEYS, ...SPEC_ROOT_REFRESH_KEYS])
+
+/** A component's declared prop (such as chart data) takes precedence over the card-level key. */
+export function isRootOnlyKey(component: string, key: string): boolean {
+  return ROOT_ONLY_KEYS.has(key) && lookupPropRule(component, key) === undefined
+}
+
 export const SPEC_COMPONENT_NAMES: readonly string[] = Object.freeze(Object.keys(SPEC_COMPONENTS).sort())
 export const isSpecComponentName = (name: string): boolean => Object.hasOwn(SPEC_COMPONENTS, name)
 
@@ -648,7 +661,7 @@ class SpecBudget {
   maxDepthSeen = 0
   readonly components = new Set<string>()
   constructor(readonly limits: typeof SPEC_LIMITS, readonly skip: boolean) {}
-  claim(path: string, depth: number, issues: SpecIssue[], report: (issue: SpecIssue) => boolean): boolean {
+  claim(path: string, depth: number, report: (issue: SpecIssue) => boolean): boolean {
     this.maxDepthSeen = Math.max(this.maxDepthSeen, depth)
     if (!this.skip && depth > this.limits.maxDepth) {
       return report({ path, code: 'depth_exceeded', message: `Spec exceeds the maximum nesting depth (${this.limits.maxDepth})`, severity: 'error' })
@@ -817,7 +830,7 @@ function checkChildEntries(
   arr.forEach((child, i) => {
     const childPath = joinPath(basePath, i)
     if (!opts.displayOnly && typeof child === 'string') {
-      if (ctx.budget.claim(childPath, depth, ctx.issues, ctx.report)) {
+      if (ctx.budget.claim(childPath, depth, ctx.report)) {
         opts.collect?.push({ component: 'Text', props: { variant: 'body', text: child }, children: [] })
       }
       return
@@ -828,7 +841,7 @@ function checkChildEntries(
       return
     }
     if (!opts.displayOnly || !ctx.budget.skip) {
-      const built = checkNode(ctx, childRec, childPath, depth, component)
+      const built = checkNode(ctx, childRec, childPath, depth)
       if (built) opts.collect?.push(built)
       else ok = false
     }
@@ -936,7 +949,7 @@ function checkProp(ctx: ValidationCtx, path: string, rule: PropRule | undefined,
     if (rule.max !== undefined && n > rule.max) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} is above maximum ${rule.max}`, severity: 'error' })
     if (rule.exclusiveMin !== undefined && n <= rule.exclusiveMin) return ctx.report({ path, code: 'invalid_prop_value', message: `Value ${n} must be greater than ${rule.exclusiveMin}`, severity: 'error' })
   }
-  if (actual === 'object' && !isBindingExpr(value)) {
+  if (actual === 'object') {
     const rec = value as Record<string, unknown>
     if (rule.localActionOnly && rec['type'] !== 'state:set' && rec['type'] !== 'state:reset') {
       pushWarning(ctx, joinPath(path, 'type'), 'invalid_action', `${path.split('/').pop() ?? ''} only accepts local state:set / state:reset directives (never a host action or conversation send)`)
@@ -1113,14 +1126,14 @@ function checkActionList(ctx: ValidationCtx, path: string, raw: unknown, rule: P
   return ok
 }
 
-function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: string, depth: number, parentComponent: string | undefined): SpecNormalizedNode | null {
+function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: string, depth: number): SpecNormalizedNode | null {
   const component = typeof node['component'] === 'string' ? node['component'] : typeof node['type'] === 'string' ? node['type'] : ''
   const contract = Object.hasOwn(SPEC_COMPONENTS, component) ? SPEC_COMPONENTS[component] : undefined
   if (!contract) {
     ctx.report({ path: joinPath(path, 'component'), code: 'unknown_component', message: `Unregistered component: ${component || '(empty)'}`, severity: 'error' })
     return null
   }
-  if (!ctx.budget.claim(path, depth, ctx.issues, ctx.report)) return null
+  if (!ctx.budget.claim(path, depth, ctx.report)) return null
   ctx.budget.components.add(component)
 
   const props: Record<string, unknown> = {}
@@ -1144,9 +1157,7 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
       continue
     }
     const propPath = joinPath(path, key)
-    const rule: PropRule | undefined = Object.hasOwn(contract.props, key)
-      ? contract.props[key]
-      : Object.hasOwn(COMMON_PROPS, key) ? COMMON_PROPS[key] : undefined
+    const rule = lookupPropRule(component, key)
     const valueOk = ACTION_LIST_PROPS.has(key)
       ? checkActionList(ctx, propPath, value, rule, component)
       : checkProp(ctx, propPath, rule, value, component, depth)
@@ -1184,7 +1195,6 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
       ok = false
     }
   }
-  void parentComponent
   if (!ok) return null
   return { component, props, children }
 }
@@ -1290,8 +1300,7 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
 
   let normalized: SpecNormalizedNode | null = null
   if (isFlatSpec(spec)) {
-    const rootId = record['root'] as string
-    const elements = asRecord(record['elements'])!
+    const { root: rootId, elements } = spec
     if (Object.keys(elements).length > SPEC_LIMITS.maxFlatElements && !ctx.budget.skip) {
       ctx.report({ path: '/elements', code: 'node_limit_exceeded', message: `Flat spec declares ${Object.keys(elements).length} elements (max ${SPEC_LIMITS.maxFlatElements})`, severity: 'error' })
     }
@@ -1334,7 +1343,7 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
         }
         const node: Record<string, unknown> = { ...flatProps, component: elem['component'] ?? elem['type'] }
         const childIds = Array.isArray(elem['children']) ? elem['children'] : elem['children'] !== undefined ? [elem['children']] : []
-        const built = flatTypeError ? null : checkNode(ctx, node, path, depth, undefined)
+        const built = flatTypeError ? null : checkNode(ctx, node, path, depth)
         if (built && childIds.length > 0) {
           built.children = []
           childIds.forEach((childId, i) => {
@@ -1357,14 +1366,9 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
     } else {
       // 根上 data/state/result 是作用域源（运行时注入 $data/$state/$result），refresh 是刷新声明；均不作为组件属性，
       // 但组件契约显式声明的同名属性（如图表 data）保留。
-      const rootContract = Object.hasOwn(SPEC_COMPONENTS, component) ? SPEC_COMPONENTS[component] : undefined
       const node: Record<string, unknown> = {}
-      for (const [k, v] of Object.entries(record)) {
-        const rootOnlyKey = (k === 'data' || k === 'state' || k === 'result' || k === 'refresh')
-        if (rootOnlyKey && !(rootContract && Object.hasOwn(rootContract.props, k))) continue
-        node[k] = v
-      }
-      normalized = checkNode(ctx, node, '', 1, undefined)
+      for (const [key, value] of Object.entries(record)) if (!isRootOnlyKey(component, key)) node[key] = value
+      normalized = checkNode(ctx, node, '', 1)
       checkScopeReferences(ctx, record, declared)
     }
   }
@@ -1379,7 +1383,7 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
 }
 
 /** 扁平形态判定（与客户端 `isFlatSpec` 同源）。 */
-export function isFlatSpec(spec: unknown): boolean {
+export function isFlatSpec(spec: unknown): spec is { root: string; elements: Record<string, unknown> } {
   const rec = asRecord(spec)
   return rec !== null && typeof rec['root'] === 'string' && rec['root'] !== '' && asRecord(rec['elements']) !== null
 }

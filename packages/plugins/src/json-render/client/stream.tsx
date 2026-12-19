@@ -7,7 +7,7 @@ import { Badge, Button, Callout, CopyButton, HelmxIcon, ViewBoundary } from '@he
 import { usePluginLocale } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { jrTr } from './copy.ts'
-import { isFlatSpec, isDegradedNode, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
+import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
 import type { SpecRenderContext } from './primitive-context.ts'
 import { SpecNodeList } from './spec-primitives.tsx'
 import { asPlainObject, evalIn, str } from './primitive-context.ts'
@@ -60,7 +60,6 @@ function buildPreview(result: PartialJsonResult, streaming: boolean): StreamPrev
   const componentName = typeof record['component'] === 'string' ? record['component'] : typeof record['type'] === 'string' ? record['type'] : ''
   const flatRoot = typeof record['root'] === 'string' ? record['root'] : ''
   if ((componentName === '' && flatRoot === '') || componentName.endsWith(PARTIAL_ELLIPSIS) || flatRoot.endsWith(PARTIAL_ELLIPSIS)) return { kind: 'arriving' }
-  if (isFlatSpec(record) && asPlainObject(record['elements']) === null) return { kind: 'arriving' }
   const normalized = normalizeSpec(record)
   if (normalized.root === null) return { kind: 'arriving' }
   if (isDegradedNode(normalized.root)) {

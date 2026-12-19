@@ -59,7 +59,7 @@ All form controls accept `bind: "<key>"` to read/write `$state.<key>` (key: `^[A
 - `rowActions?: [{ label, tone?: primary|danger, confirm?, action }]` -- per-row buttons (`xs`); `{$row.<field>}` is available inside `action`. Disabled in read-only previews.
 - `title?`.
 
-Limits (from `table-model.ts`, shared with the validator): `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `MAX_SEARCH_KEYS = 16`, `MAX_EXPAND_FIELDS = 24`, `MAX_BATCH_ACTIONS = 8`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`.
+Limits (from `spec-contract.ts`, shared with the renderer): `MAX_TABLE_ROWS = 500`, `MAX_TABLE_COLUMNS = 32`, `MAX_FILTER_ENUM_VALUES = 50`, `MAX_EXPAND_FIELDS = 24`, `MAX_BATCH_ACTIONS = 8`, `DEFAULT_PAGE_SIZE = 10`, `MAX_PAGE_SIZE = 200`.
 
 ## Charts (7)
 

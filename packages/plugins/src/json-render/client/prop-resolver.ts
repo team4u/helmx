@@ -6,7 +6,7 @@
  * contract/runtime drift (missing `computed` evaluation, diverged `confirm` parsing across Button/ActionBar/Table).
  */
 import type { ButtonVariant } from '@helmx/ui'
-import { COMMON_PROPS, SPEC_COMPONENTS, type PropRule } from '../spec-contract.js'
+import { lookupPropRule, type PropRule } from '../spec-contract.js'
 import { evaluateCondition, evaluateComputedValue, type ConditionExpr } from './data-expr.ts'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
 import { evalVisibleProp, resolveDangerConfirm } from './control-model.ts'
@@ -30,17 +30,18 @@ function ruleAcceptsComputed(rule: PropRule | undefined): boolean {
   return Array.isArray(rule.kind) ? rule.kind.includes('computed') : rule.kind === 'computed'
 }
 
-export function lookupPropRule(component: string, key: string): PropRule | undefined {
-  const contract = Object.hasOwn(SPEC_COMPONENTS, component) ? SPEC_COMPONENTS[component] : undefined
-  if (contract && Object.hasOwn(contract.props, key)) return contract.props[key]
-  return Object.hasOwn(COMMON_PROPS, key) ? COMMON_PROPS[key] : undefined
-}
+// These table parsers already accept computed values as a render-time recovery path.
+const TABLE_RECOVERABLE_PROPS = new Set([
+  'columns', 'sortable', 'defaultSort', 'searchable', 'searchKeys', 'selectable', 'pagination',
+  'summary', 'exportable', 'dense', 'loading', 'filter', 'rowActionsExpanded', 'selectedKeys', 'filters',
+])
 
 /** Evaluate a single prop value according to its `SPEC_COMPONENTS` contract (`computed` vs `expr` vs literal). */
 export function evalPropByContract(component: string, key: string, raw: unknown, scope: EvalScope): unknown {
   if (raw === undefined || raw === null) return raw
   const rule = lookupPropRule(component, key)
-  return ruleAcceptsComputed(rule) ? evaluateComputedValue(raw, scope) : evaluateSpecValue(raw, scope)
+  const computed = ruleAcceptsComputed(rule) || (component === 'Table' && TABLE_RECOVERABLE_PROPS.has(key))
+  return computed ? evaluateComputedValue(raw, scope) : evaluateSpecValue(raw, scope)
 }
 
 /**
@@ -51,14 +52,13 @@ export function resolveComponentProps(
   component: string,
   rawProps: Readonly<Record<string, unknown>>,
   scope: EvalScope,
+  previous?: { raw: Readonly<Record<string, unknown>>; resolved: Record<string, unknown> },
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, raw] of Object.entries(rawProps)) {
-    if (DEFERRED_PROPS.has(key)) {
-      out[key] = raw
-      continue
-    }
-    out[key] = evalPropByContract(component, key, raw, scope)
+    out[key] = DEFERRED_PROPS.has(key) ? raw
+      : previous && Object.hasOwn(previous.raw, key) && previous.raw[key] === raw ? previous.resolved[key]
+      : evalPropByContract(component, key, raw, scope)
   }
   return out
 }

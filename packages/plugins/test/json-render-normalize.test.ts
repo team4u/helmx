@@ -143,6 +143,15 @@ test('type 只作组件名别名：冲突值（含 number/text/password）整卡
   assert.equal(flat.degraded, true)
   assert.equal(flat.root!.component, '__degraded__')
   assert.match(String(flat.root!.props['reason']), /not a supported input prop/)
+  const flatChild = normalizeSpec({ root: 'r', elements: {
+    r: { type: 'Stack', children: ['field', 'text'] },
+    field: { type: 'TextInput', props: { type: 'password' } },
+    text: { type: 'Text', props: { text: 'sibling' } },
+  } })
+  assert.equal(flatChild.degraded, false)
+  assert.equal(flatChild.root?.children[0]?.component, '__degraded__')
+  assert.match(String(flatChild.root?.children[0]?.props['reason']), /secret: true/)
+  assert.equal(flatChild.root?.children[1]?.props['text'], 'sibling')
   // 子节点冲突局部降级，兄弟保留
   const child = normalizeSpec({ component: 'Stack', children: [{ component: 'TextInput', type: 'number', value: '' }, { component: 'TextInput', inputType: 'password', value: '' }, { component: 'Badge', text: 'x', tone: 'purple' }, { component: 'Text', text: 'sib' }] })
   assert.equal(child.degraded, false)

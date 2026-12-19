@@ -286,6 +286,12 @@ test('computed 表达式全展示原语平权渲染：KeyValueList（sum/div/for
           { label: '全部模型总用量', value: { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' } },
           { label: 'gpt-a 占比', value: { op: 'div', args: [{ $ref: '$data.used' }, { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' }] }, format: 'percent' },
           { label: '说明', value: '主模型用量 {$data.used}' },
+          { key: 'Plain key' },
+          { key: '/$data/rows/length', label: 'Pointer row count' },
+          { key: '{$data.rows.length}', label: 'Brace row count' },
+          { key: '/$data/missing/path', label: 'Missing path' },
+          { key: '/$data/used', label: 'Pointer value' },
+          { key: 3, label: 'Pre-evaluated key' },
         ],
       },
       {
@@ -313,6 +319,11 @@ test('computed 表达式全展示原语平权渲染：KeyValueList（sum/div/for
   assert.match(text, /2000/)
   assert.match(text, /60\.0%/)
   assert.match(text, /主模型用量 1200/)
+  for (const [label, value] of [['档位', 'paid'], ['Plain key', 'Plain key'], ['Pointer row count', '2'],
+    ['Brace row count', '2'], ['Missing path', '—'], ['Pointer value', '1200'], ['Pre-evaluated key', '3']]) {
+    const entry = [...h.container.querySelectorAll('.kv-key')].find((node) => node.textContent === label)
+    assert.equal(entry?.nextElementSibling?.textContent, value, label)
+  }
   assert.equal(text.includes('"op":"sum"') || text.includes('"op":"div"'), false, 'KeyValueList must never dump raw computed JSON')
   assert.equal(text.includes('NaN'), false, 'BarList must never render NaN for missing computed values')
   assert.match(text, /Aggregate/)
