@@ -44,7 +44,6 @@ export interface CachedDiskHit {
 interface MemoryCompiledEntry {
   result: PluginClientBundle;
   stats: Array<[string, number, number | undefined]>;
-  root: string;
 }
 
 const memoryCompiledCache = new Map<string, MemoryCompiledEntry>();
@@ -65,9 +64,9 @@ function tryFs<T>(fn: () => T): T | undefined {
   }
 }
 
-export function lookupMemoryCache(memKey: string, rootReal: string): PluginClientBundle | undefined {
+export function lookupMemoryCache(memKey: string): PluginClientBundle | undefined {
   const entry = memoryCompiledCache.get(memKey);
-  if (!entry || entry.root !== rootReal) return undefined;
+  if (!entry) return undefined;
   for (const [abs, mtimeMs, size] of entry.stats) {
     const cur = tryFs(() => statSync(abs));
     if (!cur || cur.mtimeMs !== mtimeMs || (size !== undefined && cur.size !== size)) {
@@ -99,7 +98,7 @@ export function recordMemoryCache(memKey: string, rootReal: string, list: DepsLi
     if (oldest === undefined) break;
     memoryCompiledCache.delete(oldest);
   }
-  memoryCompiledCache.set(memKey, { result, stats, root: rootReal });
+  memoryCompiledCache.set(memKey, { result, stats });
 }
 
 function isDepsListValid(list: DepsListFile, moduleRef: string, rootReal: string, npmRoots: ReadonlyArray<PluginClientNpmRoot>): boolean {
@@ -119,8 +118,11 @@ function isDepsListValid(list: DepsListFile, moduleRef: string, rootReal: string
   for (const dep of list.dependencies) {
     if (!isJsonObject(dep) || typeof dep.path !== 'string' || !dep.path || isAbsolute(dep.path) || typeof dep.sha256 !== 'string' || !dep.sha256) return false;
     const abs = resolve(rootReal, dep.path);
-    const real = isInside(rootReal, abs) ? realpathOrNull(abs) : null;
-    const src = real && isInside(rootReal, real) ? tryFs(() => readFileSync(abs, 'utf8')) : undefined;
+    const inside = isInside(rootReal, abs);
+    if (!inside && !isPluginSharedContract(rootReal, abs)) return false;
+    const real = realpathOrNull(abs);
+    if (real === null || !(inside ? isInside(rootReal, real) : isPluginSharedContract(rootReal, real))) return false;
+    const src = tryFs(() => readFileSync(real, 'utf8'));
     if (src === undefined || sha256(src) !== dep.sha256) return false;
   }
   const now = Date.now();
@@ -188,38 +190,24 @@ export function readCachedResult(
   return { result: { ...bundle, chunks }, list };
 }
 
-function collectMetafileInputs(metafile: { inputs: Record<string, unknown> } | undefined, rootReal: string, wantInside: boolean): string[] {
-  if (!metafile) return [];
-  const out = new Set<string>();
-  for (const inputKey of Object.keys(metafile.inputs)) {
-    const real = realpathOrNull(isAbsolute(inputKey) ? inputKey : join(rootReal, inputKey));
-    if (real !== null && isInside(rootReal, real) === wantInside) out.add(real);
-  }
-  return [...out].sort();
-}
-
-/**
- * Local content-hashed inputs: everything inside `clientRoot` plus plugin-level shared contract files
- * (`<pluginDir>/<file>.ts|.js`, see `isPluginSharedContract`) so editing a contract invalidates the bundle cache
- * in source mode too (they live outside `clientRoot`, so the plain "inside root" pass would miss them).
- */
-export const collectLocalDependencies = (metafile: { inputs: Record<string, unknown> } | undefined, rootReal: string): string[] => {
-  if (!metafile) return [];
-  const out = new Set<string>(collectMetafileInputs(metafile, rootReal, true));
-  for (const inputKey of Object.keys(metafile.inputs)) {
-    const real = realpathOrNull(isAbsolute(inputKey) ? inputKey : join(rootReal, inputKey));
-    if (real !== null && isPluginSharedContract(rootReal, real)) out.add(real);
-  }
-  return [...out].sort();
-};
-
-export function collectNpmDependencies(
-  metafile: { inputs: Record<string, unknown> } | undefined,
+export function collectDependencies(
+  metafile: { inputs: Record<string, unknown> },
   rootReal: string,
   npmRoots: ReadonlyArray<PluginClientNpmRoot>,
-): Array<{ root: string; files: string[] }> {
-  const files = metafile && npmRoots.length > 0 ? collectMetafileInputs(metafile, rootReal, false) : [];
-  return files.length ? [{ root: 'authorized-npm-closure', files }] : [];
+): { dependencies: string[]; npmDeps: Array<{ root: string; files: string[] }> } {
+  const dependencies = new Set<string>();
+  const npmFiles = new Set<string>();
+  for (const input of Object.keys(metafile.inputs)) {
+    const real = realpathOrNull(resolve(rootReal, input));
+    if (real === null) continue;
+    const inside = isInside(rootReal, real);
+    if (inside || isPluginSharedContract(rootReal, real)) dependencies.add(real);
+    if (!inside && npmRoots.length > 0) npmFiles.add(real);
+  }
+  return {
+    dependencies: [...dependencies].sort(),
+    npmDeps: npmFiles.size ? [{ root: 'authorized-npm-closure', files: [...npmFiles].sort() }] : [],
+  };
 }
 
 export function buildDepsList(options: {

@@ -16,7 +16,7 @@ import {
   findEntryOutput,
   type ChunkGraphNode,
 } from './client-chunk-graph.js';
-import { buildDepsList, collectLocalDependencies, collectNpmDependencies, type DepsListFile } from './client-cache.js';
+import { buildDepsList, collectDependencies, type DepsListFile } from './client-cache.js';
 import { appendCssExport, containmentPlugin, cssPolicyPlugin, sharedShimPlugin } from './client-containment.js';
 import { describeError } from './client-paths.js';
 import { scopePluginCss } from './plugin-css-scope.js';
@@ -103,8 +103,7 @@ export async function compileClientBundle(params: {
   const rawCss = cssFiles.join('\n');
   const css = rawCss ? scopePluginCss(rawCss, pluginId) : '';
   const hasCss = css.length > 0;
-  const dependencies = collectLocalDependencies(metafile, rootReal);
-  const npmDeps = collectNpmDependencies(metafile, rootReal, npmRoots);
+  const { dependencies, npmDeps } = collectDependencies(metafile, rootReal, npmRoots);
   const baseClosure = collectStaticImportClosure(metaByBase, entryBaseName);
   const dynamicTargets = collectDynamicUnits(metaByBase, entryBaseName);
   const entryExports = [...(metaByBase.get(entryBaseName)?.exports ?? []), ...(hasCss ? [PLUGIN_CLIENT_CSS_EXPORT] : [])];
