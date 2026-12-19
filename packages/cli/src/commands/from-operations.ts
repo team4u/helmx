@@ -10,6 +10,7 @@ import {
   type CoreHttpRequestTarget,
   type CoreHttpRouteKey,
   type CoreOperationKey,
+  type CoreOperationPositionalSpec,
   type CoreOperationSpec,
 } from '@helmx/protocol'
 import type { FlagSpec } from '../args.js'
@@ -43,6 +44,7 @@ export type CoreCliFormatHuman<TInput = Record<string, unknown>, TResult = unkno
 export type CoreCliFormatResult<TInput = Record<string, unknown>, TResult = unknown> = (ctx: CommandContext, result: TResult, input: TInput) => Promise<void | number> | void | number
 export type CoreCliValidateInput<TInput = Record<string, unknown>> = (input: TInput, ctx: CommandContext) => Promise<TInput | void> | TInput | void
 export type CoreCliValidateResponse<TResult = unknown, TInput = Record<string, unknown>> = (result: TResult, input: TInput, ctx: CommandContext) => void
+export type CoreCliCoercePositional = (raw: string, pos: CoreOperationPositionalSpec, ctx: CommandContext) => unknown
 export type CoreCliParsePositionals = (input: Record<string, unknown>, ctx: CommandContext) => void
 
 export interface CoreCliCustomCommandHandler {
@@ -69,6 +71,7 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
   readonly extraFlags?: Partial<Record<CoreOperationKey<TOps>, readonly FlagSpec[]>>
   readonly flagHelp?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, string>>>>
   readonly flagOrder?: Partial<Record<CoreOperationKey<TOps>, readonly string[]>>
+  readonly coercePositionals?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, CoreCliCoercePositional>>>>
   readonly parsePositionals?: Partial<Record<CoreOperationKey<TOps>, CoreCliParsePositionals>>
   readonly customHandlers?: Readonly<Record<string, CoreCliCustomCommandHandler>>
   readonly extraCommands?: readonly CommandSpec[]
@@ -206,6 +209,7 @@ function buildStandardCommand(
       if (customParse) {
         customParse(input, ctx)
       } else {
+        const coercers = options.coercePositionals?.[spec.key]
         for (const [index, pos] of positionals.entries()) {
           const raw = ctx.positionals[index]
           const label = pos.label ?? pos.field
@@ -214,7 +218,9 @@ function buildStandardCommand(
             continue
           }
           let coerced: unknown
-          if (isCurrentTarget && pos.field === 'conversationId') {
+          const coerce = coercers?.[pos.field]
+          if (coerce !== undefined) coerced = coerce(raw, pos, ctx)
+          else if (isCurrentTarget && pos.field === 'conversationId') {
             if (ctx.flags.get('current') === true) throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
             coerced = parsePositiveInt(raw, 'conversation ID')
           } else {
