@@ -63,6 +63,7 @@ import {
   sanitizeModelOptions,
   settleAcpUsage,
 } from '../src/acp/dialects.js'
+import { AcpProcessPool } from '../src/acp/pool.js'
 import { AcpJsonRpcTransport } from '../src/acp/protocol.js'
 import { assertRejectsCode, cleanupDir, deferred, makeTempDir } from './helpers/plugin-test-env.js'
 
@@ -103,6 +104,31 @@ function createMemoryPipe() {
 }
 
 describe('acp JSON-RPC 2.0 transport', () => {
+  test('a transport error after the response frame wins before the prompt settles', async () => {
+    const mem = createMemoryPipe()
+    const agent = makeAgent({ command: 'fake-acp' })
+    const pool = new AcpProcessPool({
+      ctx: { host: { openPipeProcess: async () => mem.pipe, redact: (text: string) => text } } as never,
+      getAgent: () => agent, getAgents: () => [agent], statusDoc: { set() {} } as never,
+    })
+    mem.pipe.stdin.on('data', (chunk) => {
+      const { id, method } = JSON.parse(chunk.toString())
+      const result = method === 'session/new' ? { sessionId: 'session' } : { text: 'successful response' }
+      mem.pushStdout(`${JSON.stringify({ id, result })}\n`)
+      if (method === 'session/prompt') mem.pipe.stdout.emit('error', new Error('stream closed in the same read'))
+    })
+    const slot = await pool.openFreshSlot({
+      agent, executionId: 'conv_1', conversationId: 1, parentConversationId: 1, nodeId: 'local', cwd: process.cwd(),
+      modelOption: agent.selectedModels[0]!, dedicated: false, mcpServers: [],
+    })
+    try {
+      await assertRejectsCode(() => pool.runSessionPrompt({ slot, agent, parentConversationId: 1, promptBlocks: [] }), 'acp_transport_error')
+      assert.equal(pool.getConversationSlot(1), undefined)
+    } finally {
+      await pool.stop()
+    }
+  })
+
   test('correlates newline/CRLF frames, notifications, inbound requests; enforces frame ceiling and redacts crash stderr', async () => {
     const mem = createMemoryPipe()
     const notifications: Array<{ method: string; params: unknown }> = []

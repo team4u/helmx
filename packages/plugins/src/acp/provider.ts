@@ -1120,9 +1120,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         updatedAt: startedAt,
       }
 
-      const publishLiveRuntime = (patch?: Partial<AcpTurnTrace>, explicitState?: 'awaiting_ask' | 'running'): void => {
+      const publishLiveRuntime = (
+        patch?: Partial<AcpTurnTrace>, explicitState?: 'awaiting_ask' | 'running', occupancy = slot.contextOccupancy ?? latestObservedOccupancy,
+      ): void => {
         const processState = explicitState ?? (slot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running')
-        const occupancy = slot.contextOccupancy ?? latestObservedOccupancy
         if (activeTrace && patch) activeTrace = { ...activeTrace, ...patch, updatedAt: Date.now() }
         if (activeTrace && occupancy && occupancy.size === undefined) delete activeTrace.contextSize
         docs.setRuntimeState(conversationId, {
@@ -1140,7 +1141,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       publishLiveRuntime()
       docs.activeTurnOccupancyHandlers.set(conversationId, (occupancy) => {
         latestObservedOccupancy = occupancy
-        publishLiveRuntime(occupancyFields(occupancy))
+        publishLiveRuntime(occupancyFields(occupancy), undefined, occupancy)
       })
 
       stream.push({ type: 'start', partial })

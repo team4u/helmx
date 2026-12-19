@@ -896,6 +896,7 @@ export class AcpProcessPool {
     const cancellation = new Promise<void>((resolve) => { signalCancellation = resolve })
     let cancelKind: 'abort' | 'steer' | undefined
     let promptSettled = false
+    let closeError: Error | undefined
     const abortError = () => new HelmxError('aborted', `ACP execution '${slot.executionId}' aborted`, 499, { executionId: slot.executionId })
     const requestCancellation = (kind: 'abort' | 'steer'): void => {
       if (kind === 'steer' && (cancelKind || promptSettled)) return
@@ -1011,7 +1012,11 @@ export class AcpProcessPool {
           },
         })
       },
-      onClose: () => this.retireClosedSlot(slot),
+      onClose: (error) => {
+        this.retireClosedSlot(slot)
+        // The response frame can precede a fatal frame in the same read.
+        if (!cancelKind && !promptSettled) closeError = error ?? new HelmxError('acp_transport_closed', 'ACP process closed during turn', 502)
+      },
     })
 
     try {
@@ -1030,6 +1035,7 @@ export class AcpProcessPool {
       )
       opts.onPromptDispatched?.()
       let outcome = await Promise.race([prompt, cancellation])
+      if (closeError) throw closeError
       let slotSurvived: boolean | undefined
       if (cancelKind) {
         slot.transport.notify('session/cancel', { sessionId: slot.acpSessionId })
