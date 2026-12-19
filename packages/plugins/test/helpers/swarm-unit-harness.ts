@@ -244,11 +244,16 @@ export function makeFakeHealingPair(
   opts: {
     resolveMemberLive?: (member: GroupMemberState) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
     onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
+    beforeMemberUpdate?: () => Promise<void>
     updateHeadSeqOnAppend?: boolean
   } = {},
 ) {
   const updateGroupMeta = async (_id: string, fn: (draft: CollabGroupRecord) => void | false) => fn(group) !== false
-  const updateMember = fakeMemberUpdate(group)
+  const applyMemberUpdate = fakeMemberUpdate(group)
+  const updateMember: CollabGroupRuntime['updateMember'] = async (...args) => {
+    if (opts.beforeMemberUpdate) await opts.beforeMemberUpdate()
+    return applyMemberUpdate(...args)
+  }
   const dispatcher = createWakeDispatcher({
     ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
     getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,

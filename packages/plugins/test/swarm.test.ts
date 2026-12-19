@@ -2082,6 +2082,91 @@ test.each([
   }
 })
 
+test('a recovered completion cannot consume an online nudge while reading the reply summary', async () => {
+  const groupId = 'grp_recovered_completion'
+  const member = makeMember({ readCursorSeq: 1, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastWakeCompletionSeq: 6 })
+  const group = makeGroup({ id: groupId, headSeq: 1, members: [member] })
+  const posts = [makePost(1, { groupId })]
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { status: 'idle', completionSeq: 2 }], [member.conversationId, { status: 'idle', completionSeq: 7 }],
+  ])
+  const readingReply = deferred<void>()
+  const releaseReply = deferred<void>()
+  const submittingNudge = deferred<string>()
+  const releaseNudge = deferred<void>()
+  const entries = [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }]
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    getConversationDetail: async (_id: number, { limit }: { limit: number }) => {
+      if (limit === 10) {
+        readingReply.resolve()
+        await releaseReply.promise
+      }
+      return { entries }
+    },
+    submitInputGuarded: async (_id: number, _text: string, { requestId }: { requestId: string }) => {
+      submittingNudge.resolve(requestId)
+      await releaseNudge.promise
+    },
+  } })
+  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts)
+  const settled = {
+    groupId, memberName: member.name, memberKey: `conv:${member.conversationId}`, conversationId: member.conversationId,
+    completionSeq: 7, outcome: 'completed' as const, lastReplySummary: 'No board post',
+  }
+  const recovery = healing.reconcileSingleRecoveredGroup(groupId)
+  await Promise.race([readingReply.promise, recovery.then(() => { throw new Error('expected startup to read the reply') })])
+  const online = healing.onMemberTurnSettled(settled)
+  const requestId = await Promise.race([submittingNudge.promise, online.then(() => { throw new Error('expected online nudge') })])
+  try {
+    releaseReply.resolve()
+    await recovery
+    assert.equal(member.inflightNudge?.requestId, requestId)
+    assert.equal(posts.length, 1)
+  } finally {
+    releaseNudge.resolve()
+    await Promise.all([recovery, online])
+  }
+  assert.equal(member.inflightNudge, undefined)
+  assert.equal(member.lastWakeRequestId, requestId)
+  assert.equal(member.lastWakeCompletionSeq, 7)
+  assert.equal(member.silentExitNudgeSeq, 1)
+
+  convs.set(member.conversationId, { status: 'idle', completionSeq: 8 })
+  await healing.onMemberTurnSettled({ ...settled, completionSeq: 8 })
+  assert.equal(posts.filter((post) => post.kind === 'blocker').length, 1)
+  assert.match(posts.at(-1)?.body ?? '', /exited silently twice/)
+  assert.equal(member.lastWakeRequestId, undefined)
+})
+
+test('recovered settlement rechecks the classified task after waiting for its write lock', async () => {
+  const groupId = 'grp_recovered_settlement_lock'
+  const member = makeMember({ readCursorSeq: 1, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, silentExitNudgeSeq: 1 })
+  const group = makeGroup({ id: groupId, headSeq: 1, members: [member] })
+  const posts = [makePost(1, { groupId })]
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { status: 'idle', completionSeq: 2 }], [member.conversationId, { status: 'idle', completionSeq: 7 }],
+  ])
+  const writing = deferred<void>()
+  const release = deferred<void>()
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    getConversationDetail: async () => ({ entries: [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }] }),
+  } })
+  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts, {
+    beforeMemberUpdate: async () => { writing.resolve(); await release.promise },
+  })
+  const recovered = healing.reconcileSingleRecoveredGroup(groupId)
+  await Promise.race([writing.promise, recovered.then(() => { throw new Error('expected recovery to enter the member write') })])
+  member.readCursorSeq = 2
+  member.pendingWakeupSeq = 2
+  member.lastWakeTaskSeq = 2
+  posts.push(makePost(2, { groupId }))
+  group.headSeq = 2
+  release.resolve()
+  await recovered
+  assert.equal(member.lastWakeTaskSeq, 2)
+  assert.equal(posts.some((post) => post.kind === 'blocker'), false)
+})
+
 test('startup reconciles only the wake intent it classified', async () => {
   const first = { requestId: 'swarm-wakeup:grp_stale_intent:w1:1-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0 }
   const next = { requestId: 'swarm-wakeup:grp_stale_intent:w1:1-2', fromSeq: 1, toSeq: 2, baseCompletionSeq: 1 }

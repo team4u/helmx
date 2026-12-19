@@ -36,6 +36,16 @@ export interface MemberHealingPorts {
   readonly store: MemberHealingStorePort; readonly logDiagnostic: (message: string) => void; readonly dispatcher: WakeDispatcher
 }
 
+type SettlementGuard = (member: GroupMemberState) => boolean
+
+function memberSettlementState(member: GroupMemberState): string {
+  return JSON.stringify([
+    member.readCursorSeq, member.pendingWakeupSeq, member.lastPostSeq, member.lastWakeTaskSeq,
+    member.silentExitNudgeSeq, member.lastWakeCompletionSeq, member.lastWakeRequestId,
+    member.inflightWakeup, member.inflightNudge, member.wakeupRecovery, member.nudgeRecovery,
+  ])
+}
+
 function applyWakeCompletionSeq(
   target: GroupMemberState, status: InflightIntentStatus, intent: { baseCompletionSeq: number; requestId: string }, liveCompletionSeq?: number,
 ): void {
@@ -212,16 +222,18 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     }
   }
 
-  const handleFailedOrAbortedMemberTurn = async (input: MemberTurnSettledInput, prevMember: GroupMemberState): Promise<void> => {
+  const handleFailedOrAbortedMemberTurn = async (
+    input: MemberTurnSettledInput, prevMember: GroupMemberState, isCurrent?: SettlementGuard,
+  ): Promise<void> => {
     const coord = ports.getCoordinator()
     if (prevMember.inflightWakeup !== undefined && dispatcher.hasInflightWakeup(input.groupId, input.memberName)) {
       await dispatcher.awaitInflightWakeup(input.groupId, input.memberName)
     }
 
     let deliveredTaskSeq: number | undefined
-    await store.updateGroupMeta(input.groupId, (draft) => {
+    const applied = await store.updateGroupMeta(input.groupId, (draft) => {
       const target = findActiveMember(draft, input.memberName)
-      if (!target) return
+      if (target?.conversationId !== input.conversationId || isCurrent?.(target) === false) return false
       deliveredTaskSeq = resolveDeliveredTaskSeq(target, store.scanPosts(input.groupId, { beforeSeq: target.readCursorSeq + 1, descending: true, target: target.name }))
       clearMemberTaskFields(target)
       target.pendingWakeupSeq = Math.min(target.pendingWakeupSeq, target.readCursorSeq)
@@ -244,6 +256,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       }
     })
 
+    if (!applied) return
     if (input.outcome === 'failed') {
       const summary = coord.readMemberRuntime(prevMember)
       const safeErr = truncateUtf8(ports.ctx.host.redact(input.error ?? summary?.lastError ?? 'unknown turn failure'), 4096)
@@ -255,7 +268,9 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     await flushCoordinatorIfReady(input.groupId, input.memberKey)
   }
 
-  const handleSilentExitNudge = async (input: MemberTurnSettledInput, member: GroupMemberState, taskSeq: number, prompt: string): Promise<void> => {
+  const handleSilentExitNudge = async (
+    input: MemberTurnSettledInput, member: GroupMemberState, taskSeq: number, prompt: string, isCurrent?: SettlementGuard,
+  ): Promise<void> => {
     const coord = ports.getCoordinator()
     const attempt = member.nudgeRecovery !== undefined && !member.nudgeRecovery.exhausted && member.nudgeRecovery.toSeq === taskSeq ? member.nudgeRecovery.nextAttempt : 0
     const requestId = withRetryAttemptSuffix(`swarm-nudge:${input.groupId}:${input.memberName}:${taskSeq}`, attempt)
@@ -264,7 +279,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       for (let casAttempt = 0; casAttempt <= MAX_STATE_SEQ_CONFLICT_RETRIES; casAttempt += 1) {
         if (!ports.isAlive()) return
         const currentGroup = store.getGroup(input.groupId), currentMember = findActiveMember(currentGroup, input.memberName)
-        if (!currentGroup || !currentMember || hasPendingDeliverableWakeup(currentMember)) return
+        if (currentMember?.conversationId !== input.conversationId || hasPendingDeliverableWakeup(currentMember)) return
         if (currentMember.lastWakeTaskSeq === undefined || (currentMember.lastPostSeq ?? 0) >= taskSeq) return
         const summary = coord.readMemberRuntime(currentMember)
         if (casAttempt > 0 && (summary === undefined || isStatusActiveRun(summary.status))) return
@@ -272,6 +287,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
 
         const intent = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
         if (!await store.updateMember(input.groupId, currentMember, (t) => {
+          if (isCurrent?.(t) === false) return false
           if (t.lastWakeTaskSeq !== currentMember.lastWakeTaskSeq || (t.lastPostSeq ?? 0) >= taskSeq || hasPendingDeliverableWakeup(t)) return false
           t.silentExitNudgeSeq = taskSeq
           t.inflightNudge = intent
@@ -315,33 +331,46 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     })
   }
 
-  const settleCompletedInflightWakeup = async (input: MemberTurnSettledInput, member: GroupMemberState): Promise<GroupMemberState> => {
+  const settleCompletedInflightWakeup = async (
+    input: MemberTurnSettledInput, member: GroupMemberState, isCurrent?: SettlementGuard,
+  ): Promise<GroupMemberState> => {
     const inf = member.inflightWakeup
     if (!inf) return member
     const summary = ports.getCoordinator().readConversationOrUndefined(member.conversationId)
     const status = await classifyInflightIntent(ports.ctx.host, member.conversationId, summary, inf)
     if (status !== 'settled') return member
-    await store.updateMember(input.groupId, member, (t) => {
-      if (t.inflightWakeup?.requestId !== inf.requestId) return false
+    const applied = await store.updateMember(input.groupId, member, (t) => {
+      if (t.inflightWakeup?.requestId !== inf.requestId || isCurrent?.(t) === false) return false
       applyRecoveredWakeup(t, status, summary?.completionSeq, input.groupId, ports.logDiagnostic, store.scanPosts)
     })
-    if (dispatcher.hasInflightWakeup(input.groupId, input.memberName)) await dispatcher.deliverWorkerWakeup(input.groupId, input.memberName)
+    if (applied && dispatcher.hasInflightWakeup(input.groupId, input.memberName)) await dispatcher.deliverWorkerWakeup(input.groupId, input.memberName)
     return findActiveMember(store.getGroup(input.groupId), input.memberName) ?? member
   }
 
-  const onMemberTurnSettled = async (input: MemberTurnSettledInput): Promise<void> => {
+  const onMemberTurnSettled = async (input: MemberTurnSettledInput, isCurrent?: SettlementGuard): Promise<void> => {
     if (!ports.isAlive()) return
     const group = store.getGroup(input.groupId), member = findActiveMember(group, input.memberName)
-    if (!group || member?.conversationId !== input.conversationId) return
-    if (input.outcome === 'failed' || input.outcome === 'aborted') { await handleFailedOrAbortedMemberTurn(input, member); return }
+    if (!group || member?.conversationId !== input.conversationId || isCurrent?.(member) === false) return
+    if (input.outcome === 'failed' || input.outcome === 'aborted') {
+      await handleFailedOrAbortedMemberTurn(input, member, isCurrent)
+      return
+    }
 
-    const settledMember = await settleCompletedInflightWakeup(input, member)
+    const settledMember = await settleCompletedInflightWakeup(input, member, isCurrent)
+    if (isCurrent?.(settledMember) === false) return
     if (hasPendingDeliverableWakeup(settledMember)) { await dispatcher.deliverWorkerWakeup(input.groupId, input.memberName, { fromTurnSettled: true }); return }
 
     const silentAction = evaluateSilentExit(group, settledMember, input.lastReplySummary)
-    if (silentAction.kind === 'nudge') { await handleSilentExitNudge(input, settledMember, silentAction.taskSeq, silentAction.prompt); return }
+    if (silentAction.kind === 'nudge') {
+      await handleSilentExitNudge(input, settledMember, silentAction.taskSeq, silentAction.prompt, isCurrent)
+      return
+    }
     if (silentAction.kind === 'fallback_blocker') {
-      if (!await store.updateMember(input.groupId, member, (t) => clearMemberTaskFields(t))) return
+      const applied = await store.updateMember(input.groupId, member, (t) => {
+        if (isCurrent?.(t) === false) return false
+        clearMemberTaskFields(t)
+      })
+      if (!applied) return
       await postSystemBlocker(input.groupId, silentAction.body, silentAction.taskSeq)
       await flushCoordinatorIfReady(input.groupId, input.memberKey)
       return
@@ -390,18 +419,24 @@ export function createMemberHealing(ports: MemberHealingPorts) {
 
   const resumePendingRecoveredMember = async (groupId: string, member: GroupMemberState): Promise<void> => {
     if (hasLiveMemberDelivery(member)) return
-    const convId = member.conversationId, summary = ports.getCoordinator().readConversationOrUndefined(convId)
+    const convId = member.conversationId
+    const coord = ports.getCoordinator()
+    const summary = coord.readConversationOrUndefined(convId)
+    // Timeline reads can overlap a live settlement or a newly delivered board task.
+    const classifiedState = memberSettlementState(member)
+    const isCurrent: SettlementGuard = (target) => {
+      if (target.conversationId !== convId || hasLiveMemberDelivery(target) || memberSettlementState(target) !== classifiedState) return false
+      const live = coord.readConversationOrUndefined(convId)
+      return live?.completionSeq === summary?.completionSeq && live?.stateChangeSeq === summary?.stateChangeSeq && live?.status === summary?.status
+    }
     const inactive = summary !== undefined && !isStatusActiveRun(summary.status)
     const completionLatch = member.lastWakeCompletionSeq
     const staleLatch = inactive && completionLatch !== undefined && summary.completionSeq <= completionLatch
     if (staleLatch && (await isWakeCompletionLatchInFlight(ports.ctx.host, member, summary) || !ports.isAlive())) return
     const flushPending = async (): Promise<void> => {
       const current = findActiveMember(store.getGroup(groupId), member.name)
-      if (current?.conversationId !== member.conversationId || hasLiveMemberDelivery(current)) return
-      if (staleLatch && !await store.updateMember(groupId, member, (target) => {
-        if (hasLiveMemberDelivery(target)) return false
-        return clearWakeLatch(target, member)
-      })) return
+      if (!current || !isCurrent(current)) return
+      if (staleLatch && !await store.updateMember(groupId, member, (target) => isCurrent(target) ? clearWakeLatch(target, member) : false)) return
       if (hasPendingDeliverableWakeup(member)) await dispatcher.deliverWorkerWakeup(groupId, member.name)
     }
 
@@ -426,13 +461,12 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       classified = classifyMemberDetailOutcome(entries, summary, groupId, { ...member, lastWakeTaskSeq: delivered })
       if (classified.kind === 'pending_queue') return flushPending()
     }
-    const current = findActiveMember(store.getGroup(groupId), member.name)
-    if (current?.conversationId !== convId || hasLiveMemberDelivery(current)) return
+    const lastReplySummary = classified.kind === 'completed' ? await collectMemberLastReplySummary(ports.ctx.host, convId) : ''
     await onMemberTurnSettled({
       groupId, memberName: member.name, memberKey: memberRuntimeKeyOf(member), conversationId: convId, completionSeq: summary.completionSeq,
       outcome: classified.kind, ...(classified.kind === 'failed' && classified.error !== undefined ? { error: classified.error } : {}),
-      lastReplySummary: classified.kind === 'completed' ? await collectMemberLastReplySummary(ports.ctx.host, convId) : '',
-    })
+      lastReplySummary,
+    }, isCurrent)
   }
 
   const forEachActiveMember = async (groupId: string, fn: (m: GroupMemberState) => Promise<void>): Promise<void> => {
