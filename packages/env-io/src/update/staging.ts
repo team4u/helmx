@@ -102,15 +102,16 @@ async function validateInstalledPackage(spec: NpmPackageSpec, stagingDir: string
   }
 }
 
-async function resolveLayoutEntries(root: string, layout: ReleaseLayout): Promise<Record<string, string>> {
-  const raw = await layout.resolveEntries(root);
+function resolveEntries(root: string, raw: Record<string, string>, source: 'stageExtractor' | 'resolveEntries'): Record<string, string> {
+  const label = source === 'stageExtractor' ? source : 'release layout resolveEntries';
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('release layout resolveEntries must return an object of relative entry paths');
+    throw new Error(`${label} must return an object of relative entry paths`);
   }
-  const entries: Record<string, string> = {};
-  for (const [k, rel] of Object.entries(raw)) entries[k] = resolveRelativeInside(root, rel, `resolveEntries entries.${k}`);
-  if (Object.keys(entries).length === 0) throw new Error('release layout resolveEntries must return at least one entry path');
-  return entries;
+  const entries = Object.entries(raw).map(([key, rel]) => [key, resolveRelativeInside(root, rel, `${source} entries.${key}`)]);
+  if (entries.length === 0) {
+    throw new Error(`${label} must return at least one entry path`);
+  }
+  return Object.fromEntries(entries);
 }
 
 async function revalidateCachedRelease(
@@ -139,7 +140,7 @@ async function revalidateCachedRelease(
     return { version: targetVersion, releaseDir: candidateDir, entries, reused: true };
   }
   for (const spec of layout.packages) await validateInstalledPackage(spec, candidateDir, targetVersion);
-  const resolved = await resolveLayoutEntries(candidateDir, layout);
+  const resolved = resolveEntries(candidateDir, await layout.resolveEntries(candidateDir), 'resolveEntries');
   for (const key of Object.keys(resolved)) {
     if (entries[key] !== resolved[key]) {
       throw new Error(`.complete cache reuse failed: entries.${key} disagrees with layout resolution (marker ${entries[key]}, resolved ${resolved[key]})`);
@@ -171,21 +172,13 @@ export async function stageRelease(
 
   await fs.mkdir(versionRoot, { recursive: true });
   const stagingDir = path.join(versionRoot, `.staging-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`);
+  let unpublishedDir = stagingDir;
   try {
     await fs.mkdir(stagingDir, { recursive: true });
-    let relativeEntries: Record<string, string>;
-    if (options?.stageExtractor) {
-      const extracted = await options.stageExtractor(stagingDir, targetVersion);
-      if (extracted === null || typeof extracted !== 'object' || Array.isArray(extracted)) {
-        throw new Error('stageExtractor must return an object of relative entry paths');
-      }
-      relativeEntries = {};
-      for (const [key, rel] of Object.entries(extracted)) {
-        const abs = resolveRelativeInside(stagingDir, rel, `stageExtractor entries.${key}`);
-        if (!(await fileExists(abs))) throw new Error(`stageExtractor entries.${key} target missing: ${abs}`);
-        relativeEntries[key] = path.relative(stagingDir, abs);
-      }
-      if (Object.keys(relativeEntries).length === 0) throw new Error('stageExtractor must return at least one entry path');
+    const extractor = options?.stageExtractor;
+    let stagedEntries: Record<string, string>;
+    if (extractor) {
+      stagedEntries = resolveEntries(stagingDir, await extractor(stagingDir, targetVersion), 'stageExtractor');
     } else {
       const registryUrl = resolveRegistryUrl(options?.registryUrl);
       const downloads = path.join(stagingDir, '.downloads');
@@ -203,31 +196,30 @@ export async function stageRelease(
         NPM_INSTALL_TIMEOUT_MS,
       );
       for (const spec of layout!.packages) await validateInstalledPackage(spec, stagingDir, targetVersion);
-      const absEntries = await resolveLayoutEntries(stagingDir, layout!);
-      relativeEntries = {};
-      for (const [key, abs] of Object.entries(absEntries)) {
-        const rel = path.relative(stagingDir, abs);
-        const verified = resolveRelativeInside(stagingDir, rel, `stageViaNpm entries.${key}`);
-        if (!(await fileExists(verified))) throw new Error(`staged entries.${key} target missing after npm staging: ${verified}`);
-        relativeEntries[key] = rel;
-      }
+      stagedEntries = resolveEntries(stagingDir, await layout!.resolveEntries(stagingDir), 'resolveEntries');
     }
 
     const candidateDir = path.join(versionRoot, randomUUID());
-    await fs.rename(stagingDir, candidateDir);
     const entries: Record<string, string> = {};
-    for (const [key, rel] of Object.entries(relativeEntries)) entries[key] = path.join(candidateDir, rel);
+    for (const [key, abs] of Object.entries(stagedEntries)) {
+      if (!(await fileExists(abs))) {
+        throw new Error(extractor ? `stageExtractor entries.${key} target missing: ${abs}` : `staged entries.${key} target missing after npm staging: ${abs}`);
+      }
+      entries[key] = path.join(candidateDir, path.relative(stagingDir, abs));
+    }
+    await fs.rename(stagingDir, candidateDir);
+    unpublishedDir = candidateDir;
     await atomicWriteJson(completePath, {
       version: targetVersion, candidateDir, entries, completedAt: new Date().toISOString(),
-      origin: options?.stageExtractor ? 'extractor' : 'npm',
+      origin: extractor ? 'extractor' : 'npm',
     } satisfies CompleteMarker, { mode: 0o600 });
     return { version: targetVersion, releaseDir: candidateDir, entries, reused: false };
   } catch (error) {
     try {
-      await fs.rm(stagingDir, { recursive: true, force: true });
+      await fs.rm(unpublishedDir, { recursive: true, force: true });
     } catch (rmError) {
       if (error instanceof Error) {
-        error.message += `; staging cleanup failed (${rmError instanceof Error ? rmError.message : String(rmError)}), leftover directory requires manual removal: ${stagingDir}`;
+        error.message += `; staging cleanup failed (${rmError instanceof Error ? rmError.message : String(rmError)}), leftover directory requires manual removal: ${unpublishedDir}`;
       }
     }
     throw error;

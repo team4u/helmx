@@ -4,7 +4,7 @@
 import { build as esbuildBundle } from 'esbuild';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { resolveDepRealDir } from './dep-closure.mjs';
+import { resolveInstalledExactVersion } from './dep-closure.mjs';
 
 const SHEBANG = '#!/usr/bin/env node';
 const REPO_META = { type: 'git', url: 'git+https://github.com/team4u/helmx.git', directory: 'packages/payload' };
@@ -84,19 +84,9 @@ export async function assembleSingleFileArtifact({
   }
   const binName = binEntries[0][0];
 
-  const dependencies = {};
-  for (const name of externalDeps) {
-    const resolved = resolveDepRealDir(pkgDir, name, false);
-    if (resolved.error) {
-      console.error(`[payload] ${label} external dependency ${name} not installed or unresolvable (${path.relative(repoRoot, pkgDir)}/node_modules/${name}): ${resolved.error}. Run pnpm install at the repository root first.`);
-      process.exit(1);
-    }
-    if (typeof resolved.pkgJson.version !== 'string' || resolved.pkgJson.version.length === 0) {
-      console.error(`[payload] package.json of ${label} external dependency ${name} is missing a version`);
-      process.exit(1);
-    }
-    dependencies[name] = resolved.pkgJson.version;
-  }
+  const dependencies = Object.fromEntries(externalDeps.map((name) => [
+    name, resolveInstalledExactVersion(repoRoot, pkgDir, name, `${label} external dependency`),
+  ]));
 
   const bundleFile = path.join(stagingDir, outRel);
   rmSync(stagingDir, { recursive: true, force: true });

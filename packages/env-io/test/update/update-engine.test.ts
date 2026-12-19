@@ -310,6 +310,14 @@ describe('update-engine', { concurrent: true }, () => {
     assert.deepEqual([cached6.releaseDir, cached6.reused, c6.state.runs], [fresh6.releaseDir, true, 1]);
   });
 
+  test('stageRelease removes unpublished candidate if the completion marker cannot be written', async (t) => {
+    const dir = useTempDir(t, 'helmx-update-unpublished-');
+    const versionRoot = path.join(dir, 'releases', '1.2.3');
+    await fs.mkdir(path.join(versionRoot, '.complete'), { recursive: true });
+    await assert.rejects(stageRelease(dir, '1.2.3', undefined, { stageExtractor: fakeExtractor, force: true }));
+    assert.deepEqual(await fs.readdir(versionRoot), ['.complete']);
+  });
+
   test('stageRelease: rejects escaping/absolute extractor, layout, .complete, and npm metadata/integrity violations', async (t) => {
     const dir = useTempDir(t, 'helmx-update-');
     for (const [entryPath, pattern] of [[path.join('..', '..', 'escape.js'), /escapes/], ['/etc/passwd', /expected relative/]] as const) {
