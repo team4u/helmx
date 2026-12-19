@@ -8,8 +8,8 @@ import type { ProfileDetailSlotProps } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, Card, HelperText, HelmxIcon, List, ListRow, LoadingState, Stack, StatusLight, formatTime } from '@helmx/ui'
 import { useConversations, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
-  asAlertingRunStatus, parseCronJobs, parseWebhooks, selectProfileCronJobs, selectProfileWebhooks,
-  selectTriggerRuns, summarizeTriggerRunHealth, triggerHealthTone, triggerManagerScreenTarget, triggerRunStatusLabel,
+  alertingRunStatus, indexTriggerRuns, parseCronJobs, parseWebhooks, selectProfileCronJobs, selectProfileWebhooks,
+  triggerHealthTone, triggerManagerScreenTarget, triggerRunStatusLabel,
 } from './models.ts'
 import { TRIGGERS_COPY, triggersActionFailed, triggersCronTriggeredNotice, triggersProfileLastRun } from './copy.ts'
 
@@ -20,6 +20,7 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
   const crons = usePluginDoc<{ jobs?: unknown }>('crons')
   const webhooks = usePluginDoc<{ webhooks?: unknown }>('webhooks')
   const conversations = useConversations()
+  const runsByTrigger = useMemo(() => indexTriggerRuns(conversations), [conversations])
   const actions = usePluginAction({
     formatError: (err, actionId) => triggersActionFailed(actionId, err instanceof Error ? err.message : String(err), locale),
   })
@@ -56,7 +57,7 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
       ) : (
         <List density="compact" label={t(TRIGGERS_COPY.profileSection)}>
           {profileJobs.map((job) => {
-            const alerting = asAlertingRunStatus(summarizeTriggerRunHealth(selectTriggerRuns(conversations, 'cron', job.id)).status)
+            const alerting = alertingRunStatus(runsByTrigger.get(`cron:${job.id}`) ?? [])
             const lastRunTime = formatTime(job.lastRunAt)
             return (
               <ListRow
@@ -89,8 +90,8 @@ function ProfileTriggersSectionBody({ profileId, disabled }: { profileId: string
           })}
 
           {profileHooks.map((hook) => {
-            const runs = selectTriggerRuns(conversations, 'webhook', hook.id)
-            const alerting = asAlertingRunStatus(summarizeTriggerRunHealth(runs).status)
+            const runs = runsByTrigger.get(`webhook:${hook.id}`) ?? []
+            const alerting = alertingRunStatus(runs)
             const latestRun = runs[0]
             const lastRunTime = formatTime(latestRun?.createdAt)
             return (

@@ -21,7 +21,7 @@ import {
 import { PortForwardManager } from './port-forward/forward-manager.js'
 import {
   assertListenHostAllowed, assertNoListenConflict, defaultRuleName, formatEndpoint,
-  normalizeHost, normalizeNodeId, normalizePort, normalizeRuleName, sanitizeRulesDoc,
+  normalizeHost, normalizeNodeId, normalizePort, normalizeRuleName, sameForwardingEndpoints, sanitizeRulesDoc,
 } from './port-forward/validation.js'
 
 export {
@@ -56,8 +56,6 @@ const UPDATE_INPUT_SCHEMA = s.object({
 })
 
 const DELETE_INPUT_SCHEMA = idSchema('Rule ID to delete')
-const START_INPUT_SCHEMA = idSchema('Rule ID to start')
-const STOP_INPUT_SCHEMA = idSchema('Rule ID to stop')
 
 const SEARCH_KEYWORDS = ['port', 'forward', 'forwarding', 'tunnel', 'tcp', 'proxy', 'mapping', '端口转发', '端口映射', '隧道']
 const STATE_PRIORITY: Record<PortForwardListenerState, number> = { error: 0, listening: 1, stopped: 2 }
@@ -93,10 +91,6 @@ function normalizeRuleFields(
   return { name, nodeId, listenHost, listenPort, targetHost, targetPort, enabled }
 }
 
-const endpointChanged = (a: PortForwardRule, b: PortForwardRule): boolean =>
-  a.nodeId !== b.nodeId || a.listenHost !== b.listenHost || a.listenPort !== b.listenPort ||
-  a.targetHost !== b.targetHost || a.targetPort !== b.targetPort
-
 export function createPortForwardPlugin(): PluginDefinition {
   return {
     id: PORT_FORWARD_PLUGIN_ID,
@@ -128,14 +122,10 @@ export function createPortForwardPlugin(): PluginDefinition {
         PORT_FORWARD_ACTIVITY_DOC, { errorCount: 0, tone: 'neutral', items: [] }, { public: true, durable: false },
       )
       const writeQueue = createSerialQueue()
-      let cachedRules: PortForwardRule[] | undefined
-
-      const readRules = (): PortForwardRule[] => (cachedRules ??= sanitizeRulesDoc(rulesDoc.get()).items)
+      const readRules = (): PortForwardRule[] => sanitizeRulesDoc(rulesDoc.get()).items
       const persistRules = async (items: PortForwardRule[]): Promise<void> => {
-        const sanitized = sanitizeRulesDoc({ items })
-        rulesDoc.set(sanitized)
-        cachedRules = sanitized.items
-        try { await rulesDoc.flush() } catch (err) { cachedRules = undefined; throw err }
+        rulesDoc.set({ items })
+        await rulesDoc.flush()
       }
       const getAllowPublicBind = (): boolean => (ctx.getConfig() as PortForwardPluginConfig).allowPublicBind === true
       const manager = new PortForwardManager({ host: ctx.host, runtimeDoc, activityDoc, getRules: readRules, getAllowPublicBind })
@@ -157,10 +147,7 @@ export function createPortForwardPlugin(): PluginDefinition {
 
       ctx.service({
         id: 'port-forward-runtime',
-        prepare() {
-          manager.resetForStart()
-          cachedRules = sanitizeRulesDoc(rulesDoc.get()).items
-        },
+        prepare: () => manager.resetForStart(),
         async start() {
           await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
             pluginId: PORT_FORWARD_PLUGIN_ID, skillId: PORT_FORWARD_SKILL_ID,
@@ -171,7 +158,6 @@ export function createPortForwardPlugin(): PluginDefinition {
         async stop() {
           await manager.stop()
           await writeQueue.drain()
-          cachedRules = undefined
         },
         inUse: () => manager.inUseItems(),
       })
@@ -221,7 +207,7 @@ export function createPortForwardPlugin(): PluginDefinition {
             if (fields.enabled || input.listenHost !== undefined) assertListenHostAllowed(fields.listenHost, getAllowPublicBind())
             assertNoListenConflict(fields, items, prev.id)
             const nextRule: PortForwardRule = { ...prev, ...fields, updatedAt: Date.now() }
-            const changed = endpointChanged(prev, nextRule)
+            const changed = !sameForwardingEndpoints(prev, nextRule)
             if (!nextRule.enabled) {
               await manager.stopRule(prev.id)
             } else {
@@ -249,33 +235,31 @@ export function createPortForwardPlugin(): PluginDefinition {
           }),
       })
 
-      ctx.action<Infer<typeof START_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
-        id: 'start',
-        description: 'Start listening on a port-forward rule and persist enabled=true',
-        exposeToPrompt: false, inputSchema: START_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
-        handler: (input) =>
-          withRule(input.id, async (items, index, rule) => {
-            assertListenHostAllowed(rule.listenHost, getAllowPublicBind())
-            assertNoListenConflict(rule, items, rule.id)
-            const nextRule = rule.enabled ? rule : { ...rule, enabled: true, updatedAt: Date.now() }
-            await manager.startRule(nextRule)
-            if (!rule.enabled) await persistRules(replaceAt(items, index, nextRule))
+      for (const [id, description, enabled] of [
+        ['start', 'Start listening on a port-forward rule and persist enabled=true', true],
+        ['stop', 'Stop listening on a port-forward rule, close active tunnels, and persist enabled=false', false],
+      ] as const) {
+        ctx.action<Infer<ReturnType<typeof idSchema>>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
+          id, description, exposeToPrompt: false,
+          inputSchema: idSchema(`Rule ID to ${id}`), outputSchema: MUTATION_OUTPUT_SCHEMA,
+          handler: (input) => withRule(input.id, async (items, index, rule) => {
+            const changed = rule.enabled !== enabled
+            const withDesiredState = () => changed ? { ...rule, enabled, updatedAt: Date.now() } : rule
+            let nextRule: PortForwardRule
+            if (enabled) {
+              assertListenHostAllowed(rule.listenHost, getAllowPublicBind())
+              assertNoListenConflict(rule, items, rule.id)
+              nextRule = withDesiredState()
+              await manager.startRule(nextRule)
+            } else {
+              await manager.stopRule(rule.id)
+              nextRule = withDesiredState()
+            }
+            if (changed) await persistRules(replaceAt(items, index, nextRule))
             return { item: toViewItem(nextRule) }
           }),
-      })
-
-      ctx.action<Infer<typeof STOP_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
-        id: 'stop',
-        description: 'Stop listening on a port-forward rule, close active tunnels, and persist enabled=false',
-        exposeToPrompt: false, inputSchema: STOP_INPUT_SCHEMA, outputSchema: MUTATION_OUTPUT_SCHEMA,
-        handler: (input) =>
-          withRule(input.id, async (items, index, rule) => {
-            await manager.stopRule(rule.id)
-            const nextRule = rule.enabled ? { ...rule, enabled: false, updatedAt: Date.now() } : rule
-            if (rule.enabled) await persistRules(replaceAt(items, index, nextRule))
-            return { item: toViewItem(nextRule) }
-          }),
-      })
+        })
+      }
 
       ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, Infer<typeof STOP_ALL_OUTPUT_SCHEMA>>({
         id: 'stop_all',

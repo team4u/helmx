@@ -11,6 +11,7 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
   const doc = ctx.doc<CronDoc>(CRON_DOC_NAME, { version: 1, jobs: [] }, { public: true })
   const readDoc = (): CronDoc => parseCronDoc(doc.get())
 
+  // Release the next writer before a claimed tick checks the current generation and delivers.
   let locked = false
   const lockWaiters: Array<() => void> = []
   const drainWaiters: Array<() => void> = []
@@ -29,17 +30,14 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
     }
   }
 
-  const rollbackJobRev = (fallback: CronDoc, id: string, rev: string, prevJob: CronJob): void => {
+  // The queue owns all doc mutations, including rollback before the next writer reads.
+  const commitJobs = async (previous: CronDoc, jobs: CronJob[]): Promise<void> => {
+    doc.set({ version: 1, jobs })
     try {
-      const latest = readDoc()
-      const curIdx = latest.jobs.findIndex((j) => j.id === id && j.rev === rev)
-      if (curIdx >= 0) {
-        const rolledBack = [...latest.jobs]
-        rolledBack[curIdx] = prevJob
-        doc.set({ version: 1, jobs: rolledBack })
-      }
-    } catch {
-      doc.set(fallback)
+      await doc.flush()
+    } catch (err) {
+      doc.set(previous)
+      throw err
     }
   }
 
@@ -51,13 +49,7 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
       if (prevJob === undefined || prevJob.rev !== rev) return false
       const jobs = [...current.jobs]
       jobs[index] = mutate(prevJob)
-      doc.set({ version: 1, jobs })
-      try {
-        await doc.flush()
-      } catch (err) {
-        rollbackJobRev(current, id, rev, prevJob)
-        throw err
-      }
+      await commitJobs(current, jobs)
       return true
     })
 
@@ -95,13 +87,7 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
           ...(redactedDescription !== undefined ? { description: redactedDescription } : {}),
           nextRunAt,
         }
-        doc.set({ version: 1, jobs: [...current.jobs, created] })
-        try {
-          await doc.flush()
-        } catch (err) {
-          doc.set(current)
-          throw err
-        }
+        await commitJobs(current, [...current.jobs, created])
         return created
       })
     },
@@ -116,11 +102,9 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
         onBeforeFlush()
         const jobs = [...current.jobs]
         jobs[index] = updated
-        doc.set({ version: 1, jobs })
         try {
-          await doc.flush()
+          await commitJobs(current, jobs)
         } catch (err) {
-          rollbackJobRev(current, input.id, updated.rev, prevJob)
           onRollback(prevJob)
           throw err
         }
@@ -134,16 +118,10 @@ export function createCronStore(ctx: HelmxPluginContext, clock: CronClock) {
         const deletedJob = current.jobs.find((j) => j.id === id)
         if (!deletedJob) throw new HelmxError('not_found', `cron job does not exist: ${id}`, 404, { id })
         onBeforeFlush()
-        doc.set({ version: 1, jobs: current.jobs.filter((j) => j.id !== id) })
+        const remaining = current.jobs.filter((job) => job.id !== id)
         try {
-          await doc.flush()
+          await commitJobs({ version: 1, jobs: [...remaining, deletedJob] }, remaining)
         } catch (err) {
-          try {
-            const latest = readDoc()
-            if (!latest.jobs.some((j) => j.id === id)) doc.set({ version: 1, jobs: [...latest.jobs, deletedJob] })
-          } catch {
-            doc.set(current)
-          }
           onRollback(deletedJob)
           throw err
         }
