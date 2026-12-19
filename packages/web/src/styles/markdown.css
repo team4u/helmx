@@ -69,7 +69,8 @@
 .msg-md-table-actions { position: absolute; top: 0; right: 0; height: var(--md-table-head-h); padding: 0 var(--md-table-copy-right) 0 12px; z-index: 2; display: inline-flex; align-items: center; background: linear-gradient(90deg, transparent 0%, var(--bg-subtle) 36%); opacity: 0; transition: opacity var(--dur-fast) ease; }
 .msg-md-table-actions .btn { width: var(--md-table-copy-w); height: var(--md-table-copy-h); padding: 0; }
 .msg-md-table-actions .btn:not([data-copied='true']):not([data-copy-failed='true']) { color: var(--fg-muted); }
-.msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > thead > tr:first-child > th { box-sizing: border-box; height: calc(var(--md-table-head-h) + 1px); vertical-align: middle; }
+/* 表头高度与触屏末列留白只绑定静态 data-table-copy，不随 data-wide-table / 悬浮条挂卸载切换，避免 ResizeObserver 往返抖动。 */
+.msg-md-table-wrap[data-table-copy='true'] .msg-md-table-scroll > table > thead > tr:first-child > th { box-sizing: border-box; height: calc(var(--md-table-head-h) + 1px); vertical-align: middle; }
 @media (hover: hover) {
   .msg-md-table-wrap:hover .msg-md-table-actions, .msg-md-table-wrap:focus-within .msg-md-table-actions { opacity: 1; }
   .msg-md-table-bar .btn-ghost:hover:not(:disabled):not([data-copied='true']):not([data-copy-failed='true']),
@@ -77,8 +78,8 @@
 }
 @media (hover: none) {
   .msg-md-table-actions { opacity: 1; background: none; padding-left: 0; }
-  .msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > thead > tr:first-child > th:last-child,
-  .msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > tbody > tr > td:last-child { padding-right: calc(var(--md-table-copy-w) + var(--md-table-copy-right) + 6px); }
+  .msg-md-table-wrap[data-table-copy='true'] .msg-md-table-scroll > table > thead > tr:first-child > th:last-child,
+  .msg-md-table-wrap[data-table-copy='true'] .msg-md-table-scroll > table > tbody > tr > td:last-child { padding-right: calc(var(--md-table-copy-w) + var(--md-table-copy-right) + 6px); }
 }
 @media (pointer: coarse) {
   .msg-md-table-wrap { --md-table-copy-w: var(--control-h-sm); --md-table-copy-h: var(--control-h-sm); --md-table-copy-right: 6px; --md-table-head-h: 30px; --md-table-bar-h: 31px; }

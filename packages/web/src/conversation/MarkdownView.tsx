@@ -360,7 +360,7 @@ function MarkdownTableWrap({ node, children, conversationId }: { node?: unknown;
   useEffect(() => { syncOverflow.current() }, [children])
 
   return (
-    <div className="msg-md-table-wrap" data-overflow-left={overflow.left ? 'true' : undefined} data-overflow-right={overflow.right ? 'true' : undefined} data-wide-table={overflow.wide ? 'true' : undefined}>
+    <div className="msg-md-table-wrap" data-overflow-left={overflow.left ? 'true' : undefined} data-overflow-right={overflow.right ? 'true' : undefined} data-wide-table={overflow.wide ? 'true' : undefined} data-table-copy={markdownSource !== null ? 'true' : undefined}>
       {overflow.wide ? (
         <div className="msg-md-table-bar">
           {markdownSource !== null ? <CopyButton text={markdownSource} label={copySourceLabel} title={copySourceLabel} className="btn btn-ghost btn-xs" /> : null}

@@ -203,7 +203,9 @@ describe('reading-experience', () => {
       // 整篇路径（从未流式）按正文切片；悬浮入口为图标态，aria-label / title 具名
       const whole = await mountDomRoot(tree(md))
       try {
+        const wrap = whole.host.querySelector<HTMLElement>('.msg-md-table-wrap')!
         const chip = whole.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!
+        assert.ok(wrap.getAttribute('data-table-copy') === 'true')
         assert.ok(chip.classList.contains('btn-ghost') && chip.classList.contains('btn-icon-xs') && chip.getAttribute('aria-label') === 'Copy source' && chip.getAttribute('title') === 'Copy source')
         assert.ok(whole.host.querySelector('.msg-md-table-bar') === null)
         await actClick(chip); await flushMicrotasks()
@@ -213,8 +215,10 @@ describe('reading-experience', () => {
       // 流式末块仍在生成时不提供复制；流式结束后留在分块路径，仍按块原文切片
       const live = await mountDomRoot(tree(md, true))
       try {
+        assert.ok(live.host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === null)
         assert.ok(live.host.querySelector('.msg-md-table-actions') === null && live.host.querySelector('.msg-md-table-bar') === null)
         await live.rerender(tree(md, false))
+        assert.ok(live.host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === 'true')
         await actClick(live.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!); await flushMicrotasks()
         assert.equal(clipboard.lastText(), md)
       } finally { live.unmount() }
@@ -236,6 +240,7 @@ describe('reading-experience', () => {
         await act(async () => { window.dispatchEvent(new Event('resize')) })
         const bar = wide.host.querySelector<HTMLElement>('.msg-md-table-bar')!
         assert.ok(bar !== null && wide.host.querySelector('.msg-md-table-actions') === null)
+        assert.ok(wide.host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === 'true')
         const barCopy = [...bar.querySelectorAll('button')].find((b) => b.textContent === 'Copy source')!
         const barExpand = wide.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!
         assert.ok(barCopy !== null && barCopy.classList.contains('btn-ghost') && barExpand.classList.contains('btn-ghost'))
