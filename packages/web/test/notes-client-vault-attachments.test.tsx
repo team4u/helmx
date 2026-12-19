@@ -429,18 +429,38 @@ describe('notes-client-vault-attachments', () => {
       assert.ok(crud.addedCalls.length === 1 && crud.addedCalls[0]!['autoCommit'] === true)
 
       await openSwitcherAndPick(sidebarSlot!, 'Own Repo'); await clickAndSettle(findCardMain(stageHost, 'Vault Note'))
-      await clickTabMenuItem(stageHost, 'Version History'); await settle()
-      assert.ok((stageHost.textContent ?? '').includes('No recorded revisions yet') && !(stageHost.textContent ?? '').includes('Auto-commit is off for this vault'))
-      assert.equal([...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Enable auto-commit')), false)
+      const menuTrigger = queryTabMenuBtn(stageHost)
+      const waitForHistory = async (): Promise<HTMLElement> => {
+        await waitForCondition(() => stageHost.querySelector('.notes-history-panel')?.textContent?.includes('No recorded revisions yet') === true)
+        return stageHost.querySelector<HTMLElement>('.notes-history-panel')!
+      }
+      const openHistoryFromMenu = async (): Promise<HTMLElement> => {
+        await openDropdownMenu(menuTrigger)
+        await waitForCondition(() => menuTrigger.getAttribute('aria-expanded') === 'true' && stageHost.querySelector('[role="menu"]') !== null)
+        await clickMenuItemByText(stageHost, 'Version History')
+        return waitForHistory()
+      }
+      const closeHistory = async (panel: HTMLElement, focusTarget: HTMLElement): Promise<void> => {
+        await actClick(panel.querySelector('button[aria-label="Close"]'))
+        await waitForCondition(() => !panel.isConnected && document.activeElement === focusTarget)
+        assert.equal(menuTrigger.getAttribute('aria-expanded'), 'false')
+      }
 
-      await actClick(stageHost.querySelector('button[aria-label="Close"]'))
-      await waitForCondition(() => !stageHost.querySelector('[role="dialog"]') && document.body.style.pointerEvents !== 'none')
+      const ownHistory = await openHistoryFromMenu()
+      assert.ok(!ownHistory.textContent?.includes('Auto-commit is off for this vault'))
+      assert.ok(![...ownHistory.querySelectorAll('button')].some((b) => b.textContent?.includes('Enable auto-commit')))
+      await closeHistory(ownHistory, menuTrigger)
+
       historyScenario = 'parent-off'
-      assert.ok(stageHost.querySelector('.notes-history-panel') === null)
-      await act(async () => dispatchNotesCommand('note-history'))
-      await waitForCondition(() => (stageHost.textContent ?? '').includes('No recorded revisions yet'))
-      assert.equal((stageHost.textContent ?? '').includes('inside a parent Git repository'), false)
-      assert.equal([...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Enable auto-commit')), false)
+      const parentHistory = await openHistoryFromMenu()
+      assert.ok(!parentHistory.textContent?.includes('inside a parent Git repository'))
+      assert.ok(![...parentHistory.querySelectorAll('button')].some((b) => b.textContent?.includes('Enable auto-commit')))
+      await closeHistory(parentHistory, menuTrigger)
+
+      const edit = buttonByText(stageHost, 'Edit')
+      await act(async () => { edit.focus(); dispatchNotesCommand('note-history') })
+      await closeHistory(await waitForHistory(), edit)
+      assert.equal(harness.logs.actions.filter((action) => action.actionId === 'history').length, 3)
     })
   })
 })

@@ -125,6 +125,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const activeReaderContainerRef = useRef<HTMLDivElement | null>(null)
   const editorHandleRef = useRef<MarkdownEditorHandle | null>(null)
   const skipDocMenuCloseAutoFocusRef = useRef(false)
+  const historyMenuAnchor = useRef<HTMLButtonElement | null>(null)
   const pendingViewportRef = useRef<NoteViewportSnapshot | null>(null)
 
   const openFind = (): void => {
@@ -213,7 +214,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   )
   usePluginCommand(
     'note-history',
-    () => { if (!docEditing && hasActiveNote && isNotesShortcutScopeActive(workspaceRef.current)) store.openHistoryForTab(activeNoteTabKey) },
+    () => {
+      if (docEditing || !hasActiveNote || !isNotesShortcutScopeActive(workspaceRef.current)) return
+      historyMenuAnchor.current = null
+      void store.openHistoryForTab(activeNoteTabKey)
+    },
     { containerRef: workspaceRef, enabled: !docEditing && hasActiveNote },
   )
 
@@ -261,6 +266,23 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   ) : null
   const foldersPopover = foldersPopoverFor()
   const noteActionsButtonRef = useRef<HTMLButtonElement | null>(null)
+  const openHistoryFromMenu = (): void => {
+    historyMenuAnchor.current = noteActionsButtonRef.current
+    void store.openHistoryForTab(activeNoteTabKey)
+  }
+  const returnHistoryFocus = (event: Event): void => {
+    const anchor = historyMenuAnchor.current
+    historyMenuAnchor.current = null
+    if (!model.hostTabActive || !anchor?.isConnected) return
+    event.preventDefault()
+    // The menu item unmounts on selection. If focus has already moved to a live
+    // element since the drawer closed, leave it there.
+    const { activeElement, body, documentElement } = anchor.ownerDocument
+    if (!activeElement?.isConnected || activeElement === body || activeElement === documentElement) {
+      anchor.focus({ preventScroll: true })
+    }
+  }
+
 
   const hasNote = activeNote !== undefined
   const noteTitle = readerTitle ?? readingPath
@@ -283,7 +305,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           {t(NOTES_COPY.askAi)}
         </DropdownMenuItem>
       )}
-      <DropdownMenuItem icon="history" shortcut={!docEditing ? <Kbd size="sm" desktopOnly>H</Kbd> : undefined} disabled={!hasNote} onSelect={() => store.openHistoryForTab(activeNoteTabKey)}>
+      <DropdownMenuItem icon="history" shortcut={!docEditing ? <Kbd size="sm" desktopOnly>H</Kbd> : undefined} disabled={!hasNote} onSelect={openHistoryFromMenu}>
         {t(NOTES_COPY.versionHistory)}
       </DropdownMenuItem>
       <DropdownMenuSeparator />
@@ -645,7 +667,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           onToggleAutoCommit={store.setVaultAutoCommit} onRemoveVault={store.removeVault}
         />
         <NoteHistoryDrawer
-          open={historyDrawer.open} onClose={store.closeHistory} locale={model.locale}
+          open={historyDrawer.open} onClose={store.closeHistory} onCloseAutoFocus={returnHistoryFocus} locale={model.locale}
           noteTitle={historyDrawer.noteTitle} notePath={historyDrawer.notePath}
           gitAvailable={historyDrawer.gitAvailable} canInitGit={historyDrawer.canInitGit}
           initializingGit={historyDrawer.initializingGit} entries={historyDrawer.entries}
