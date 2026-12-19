@@ -243,7 +243,7 @@ describe('terminal workspace cwd normalization, folder extraction & Windows comm
     for (const sh of ['pwsh.exe', 'powershell.exe', 'cmd.exe', 'CMD', '-cmd', 'C:\\Windows\\System32\\cmd.exe', 'powershell']) {
       assert.equal(isInteractiveShellCommand(sh), true, sh)
     }
-    for (const proc of ['claude.exe', 'codex.cmd', 'agy.exe', 'vim.exe', 'node.exe', 'pnpm.cmd']) {
+    for (const proc of ['claude.exe', 'codex.cmd', 'agy.exe', 'vim.exe', 'node.exe', 'pnpm.cmd', '/usr/bin/xonsh']) {
       assert.equal(isInteractiveShellCommand(proc), false, proc)
     }
     for (const [cmd, exp] of [

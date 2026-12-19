@@ -19,15 +19,14 @@ import {
   type TerminalSummaryEntry,
 } from './contracts.js'
 import { resolveTerminalStatus, TERMINAL_OFFLINE_DETAIL, TERMINAL_STATUS } from './terminal-status.js'
+import { isInteractiveShellCommand, normalizeCommandName } from './terminal-input.js'
 import { stripAnsiAndControl } from './ring-buffer.js'
+
+export { INTERACTIVE_SHELL_COMMANDS, isInteractiveShellCommand, normalizeCommandName } from './terminal-input.js'
 
 export type DetectedAgentKind = 'agy' | 'claude' | 'codex'
 
 const HOOK_ALLOWED_KINDS: ReadonlySet<string> = new Set(['working', 'needs_attention', 'idle_hint'])
-export const INTERACTIVE_SHELL_COMMANDS: ReadonlySet<string> = new Set([
-  'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'nushell', 'elvish', 'pwsh', 'powershell', 'cmd',
-])
-const WINDOWS_EXECUTABLE_SUFFIX_RE = /\.(?:exe|cmd|bat)$/i
 const RUNTIME_WRAPPER_COMMANDS: ReadonlySet<string> = new Set(['node', 'nodejs', 'bun', 'deno', 'python', 'python3'])
 
 export const DEFAULT_BLOCKED_PATTERNS: readonly string[] = [
@@ -90,17 +89,6 @@ export function findEphemeralDescendantPids(current: ReadonlySet<number>, baseli
   for (const pid of current) if (!baseline.has(pid)) out.push(pid)
   return out.sort((a, b) => a - b)
 }
-
-export function normalizeCommandName(raw: string | undefined): string {
-  const trimmed = raw?.trim() ?? ''
-  if (!trimmed) return ''
-  const withoutDash = trimmed.startsWith('-') ? trimmed.slice(1) : trimmed
-  const slashIdx = Math.max(withoutDash.lastIndexOf('/'), withoutDash.lastIndexOf('\\'))
-  const base = slashIdx >= 0 ? withoutDash.slice(slashIdx + 1) : withoutDash
-  return base.replace(WINDOWS_EXECUTABLE_SUFFIX_RE, '').toLowerCase()
-}
-
-export const isInteractiveShellCommand = (raw: string | undefined): boolean => INTERACTIVE_SHELL_COMMANDS.has(normalizeCommandName(raw))
 
 export function isRuntimeWrapperCommand(raw: string | undefined): boolean {
   const norm = normalizeCommandName(raw)

@@ -8,10 +8,11 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent, type React
 import { HelmxIcon } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import {
-  TERMINAL_INPUT_COPY, applyMobileModifiersToInput, hasActiveMobileModifier,
+  BUILTIN_MOBILE_TOOLBAR_ITEMS, MOBILE_DECK_FN_KEYS, MOBILE_DECK_NAV_KEYS, TERMINAL_INPUT_COPY,
+  advanceMobileModifierMode, applyMobileModifiersToInput, encodeNamedKeyToAnsi, hasActiveMobileModifier,
   type MobileModifierMode, type MobileModifierName, type MobileModifierState,
 } from './keybindings.ts'
-import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent } from './mobile-helpers.ts'
+import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent, startMobileKeyRepeat } from './mobile-helpers.ts'
 
 export type VirtualKeyboardLayout = 'abc' | '123' | 'sym' | 'fn'
 export type VirtualKeyboardShiftState = 'off' | 'once' | 'locked'
@@ -30,19 +31,22 @@ export interface MobileVirtualKeyboardProps {
 }
 
 interface PointerTracker { startX: number; startY: number; slotId: string; value: string; isChar: boolean; cancelled: boolean }
-type FnKeyTuple = readonly [id: string, label: string, sequence: string]
 
 const CHAR_ROWS: Record<Exclude<VirtualKeyboardLayout, 'fn'>, readonly (readonly string[])[]> = {
   abc: ['qwertyuiop'.split(''), 'asdfghjkl'.split(''), 'zxcvbnm'.split('')],
   '123': ['1234567890'.split(''), ['-', '/', ':', ';', '(', ')', '$', '&', '@', '"'], ['.', ',', '?', '!', "'"]],
   sym: [['[', ']', '{', '}', '#', '%', '^', '*', '+', '='], ['_', '\\', '|', '~', '<', '>', '`', '$', '/', ':'], ['.', ',', '?', '!', "'"]],
 }
-const FN_ROWS: readonly (readonly FnKeyTuple[])[] = [
-  [['f1', 'F1', '\x1bOP'], ['f2', 'F2', '\x1bOQ'], ['f3', 'F3', '\x1bOR'], ['f4', 'F4', '\x1bOS'], ['f5', 'F5', '\x1b[15~'], ['f6', 'F6', '\x1b[17~']],
-  [['f7', 'F7', '\x1b[18~'], ['f8', 'F8', '\x1b[19~'], ['f9', 'F9', '\x1b[20~'], ['f10', 'F10', '\x1b[21~'], ['f11', 'F11', '\x1b[23~'], ['f12', 'F12', '\x1b[24~']],
-  [['esc', 'ESC', '\x1b'], ['tab', 'TAB', '\t'], ['home', 'Home', '\x1b[H'], ['end', 'End', '\x1b[F'], ['pgup', 'PgUp', '\x1b[5~'], ['pgdn', 'PgDn', '\x1b[6~'], ['ins', 'Ins', '\x1b[2~'], ['del', 'Del', '\x1b[3~']],
+const FN_ROWS = [
+  MOBILE_DECK_FN_KEYS.slice(0, 6),
+  MOBILE_DECK_FN_KEYS.slice(6),
+  [
+    { id: 'esc', label: 'ESC', sequence: encodeNamedKeyToAnsi('Escape')! },
+    { id: 'tab', label: 'TAB', sequence: encodeNamedKeyToAnsi('Tab')! },
+    ...MOBILE_DECK_NAV_KEYS,
+  ],
 ]
-const FN_ARROWS: readonly FnKeyTuple[] = [['arrow-left', '←', '\x1b[D'], ['arrow-down', '↓', '\x1b[B'], ['arrow-up', '↑', '\x1b[A'], ['arrow-right', '→', '\x1b[C']]
+const FN_ARROWS = BUILTIN_MOBILE_TOOLBAR_ITEMS.filter(({ id }) => id.startsWith('arrow-'))
 const SLIDE_CANCEL_PX = 20
 
 export function MobileVirtualKeyboard({
@@ -60,15 +64,15 @@ export function MobileVirtualKeyboard({
   const trackersRef = useRef<Map<number, PointerTracker>>(new Map())
   const lastShiftTapRef = useRef(0)
   const lastPointerRef = useRef<{ slotId: string; at: number } | null>(null)
-  const bsState = useRef<{ start: { pointerId: number; x: number; y: number; cancelled: boolean } | null; delay: ReturnType<typeof setTimeout> | null; interval: ReturnType<typeof setInterval> | null; onBackspace: () => void }>({
-    start: null, delay: null, interval: null, onBackspace,
+  const bsState = useRef<{ start: { pointerId: number; x: number; y: number } | null; cancelRepeat?: () => void; onBackspace: () => void }>({
+    start: null, onBackspace,
   })
   bsState.current.onBackspace = onBackspace
 
   const clearBs = useCallback((): void => {
     const b = bsState.current
-    if (b.delay !== null) { clearTimeout(b.delay); b.delay = null }
-    if (b.interval !== null) { clearInterval(b.interval); b.interval = null }
+    b.cancelRepeat?.()
+    b.cancelRepeat = undefined
     b.start = null
     setBackspacePressed(false)
   }, [])
@@ -97,7 +101,7 @@ export function MobileVirtualKeyboard({
     if (modifiers && onModifierTap) { onModifierTap('shift'); return }
     const now = Date.now(), elapsed = now - lastShiftTapRef.current
     lastShiftTapRef.current = now
-    setInternalShift((p) => (p === 'off' ? 'once' : p === 'once' && elapsed <= 300 ? 'locked' : 'off'))
+    setInternalShift((mode) => advanceMobileModifierMode(mode, elapsed <= 300))
   }, [disabled, modifiers, onModifierTap])
 
   const modAria = (label: string, mode: MobileModifierMode): string =>
@@ -144,15 +148,10 @@ export function MobileVirtualKeyboard({
     if (disabled) return
     clearBs()
     const b = bsState.current
-    b.start = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, cancelled: false }
+    b.start = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
     setBackspacePressed(true); b.onBackspace()
     lastPointerRef.current = { slotId: 'vk-backspace', at: Date.now() }
-    b.delay = setTimeout(() => {
-      b.delay = null
-      if (!b.start || b.start.cancelled) return
-      b.onBackspace()
-      b.interval = setInterval(() => { if (!b.start || b.start.cancelled) clearBs(); else b.onBackspace() }, 70)
-    }, 350)
+    b.cancelRepeat = startMobileKeyRepeat(() => b.onBackspace(), 70)
   }
 
   const renderCharBtn = (ch: string, r: number, c: number): ReactNode => {
@@ -177,7 +176,7 @@ export function MobileVirtualKeyboard({
     <div className={`term-vk-root${embedded ? ' term-vk-root--embedded' : ''}${className ? ` ${className}` : ''}`} role="group" aria-label={t(TERMINAL_INPUT_COPY.vkLabel)} data-testid="terminal-virtual-keyboard" data-layout={layout} {...NO_FOCUS_EVENT_HANDLERS}>
       {layout === 'fn' ? FN_ROWS.map((row, r) => (
         <div key={r} className="term-vk-row">
-          {row.map(([id, label, seq]) => {
+          {row.map(({ id, label, sequence: seq }) => {
             const slotId = `vk-fn-${id}`
             return (
               <button
@@ -211,7 +210,7 @@ export function MobileVirtualKeyboard({
               className={`term-vk-key term-vk-key--mod ${layout === 'abc' ? 'term-vk-key--side-abc' : 'term-vk-key--side-sym'}${backspacePressed ? ' term-vk-key--pressed' : ''}`}
               aria-label={t(TERMINAL_INPUT_COPY.vkBackspace)} data-testid="vk-backspace-key"
               onPointerDown={onBsDown}
-              onPointerMove={(e) => { const s = bsState.current.start; if (s && s.pointerId === e.pointerId && !s.cancelled && (Math.abs(e.clientX - s.x) > SLIDE_CANCEL_PX || Math.abs(e.clientY - s.y) > SLIDE_CANCEL_PX)) { s.cancelled = true; clearBs() } }}
+              onPointerMove={(e) => { const s = bsState.current.start; if (s && s.pointerId === e.pointerId && (Math.abs(e.clientX - s.x) > SLIDE_CANCEL_PX || Math.abs(e.clientY - s.y) > SLIDE_CANCEL_PX)) clearBs() }}
               onPointerUp={clearBs} onPointerCancel={clearBs} onPointerLeave={clearBs} onMouseDown={preventFocusEvent} onTouchStart={preventFocusEvent}
               onClick={() => { if (!disabled && !isRecentPtr('vk-backspace')) bsState.current.onBackspace() }}
             >
@@ -230,7 +229,7 @@ export function MobileVirtualKeyboard({
         ) : null}
         {layout === 'fn' ? (
           <div className="term-vk-arrow-group" data-testid="vk-fn-arrows">
-            {FN_ARROWS.map(([id, label, seq]) => (
+            {FN_ARROWS.map(({ id, label, sequence: seq }) => (
               <button key={id} type="button" disabled={disabled} className="term-vk-key" aria-label={label} {...NO_FOCUS_EVENT_HANDLERS} onClick={() => { if (!disabled) onInput(seq) }}>{label}</button>
             ))}
           </div>

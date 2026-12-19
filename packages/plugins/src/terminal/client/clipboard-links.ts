@@ -3,13 +3,13 @@
  * multi-line soft-wrapped URL extractor, and xterm `ILinkProvider` for `builtin:terminal`.
  * Zero React exports (Fast Refresh safe) and zero private xterm `_core` access.
  */
+import { MAX_TERMINAL_ATTACHMENT_BYTES } from '../terminal-values.js'
 import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import { copyToClipboard, isImeComposingEvent } from '@helmx/ui'
 import type { IBufferRange, ILink, ILinkProvider, Terminal } from '@xterm/xterm'
 
 export const COPY_ON_SELECT_DRAG_THRESHOLD_PX = 4
 export const OSC52_MAX_BYTES = 1024 * 1024 // 1 MiB safety cap
-export const MAX_TERMINAL_ATTACHMENT_BYTES = 50 * 1024 * 1024 // 50 MiB
 
 const CLIPBOARD_IMAGE_EXT: Readonly<Record<string, string>> = {
   'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp',

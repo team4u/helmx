@@ -10,22 +10,25 @@ import type {
   TerminalPresetsDoc, TerminalProcessState, TerminalProbePresetAvailability, TerminalPublicPreset, TerminalRecentWorkspaceItem,
   TerminalServerControlMessage, TerminalSession, TerminalStatusStrategy, TerminalSummaryEntry as TerminalSummaryEntryContract, TerminalViewItem,
 } from '../contracts.js'
+import {
+  AGENT_SIGNAL_CONFIDENCE_VALUES, AGENT_SIGNAL_KIND_VALUES, AGENT_SIGNAL_SOURCE_VALUES, PROCESS_STATE_VALUES,
+  STATUS_STRATEGY_VALUES, TERMINAL_BACKEND_STATUS_VALUES, TERMINAL_BACKEND_VALUES, TERMINAL_PLUGIN_ID,
+  TERMINAL_SCREEN_ID,
+} from '../terminal-values.js'
 import { resolveTerminalStatus, TERMINAL_OFFLINE_DETAIL, TERMINAL_STATUS } from '../terminal-status.js'
 import { BUILTIN_DEFAULT_PRESETS, resolvePublicPresets } from '../public-presets.js'
 import {
-  asRecord, compactObj, parseRecordList, readBool, readEnum, readFiniteNum, readNonBlank, readNonNegInt,
+  asRecord, compactObj, parseRecordList, readEnum, readFiniteNum, readNonBlank, readNonNegInt,
   readOptBool, readOptEnum, readOptFiniteNum, readSafeInt, readStr, readTrimmed, readTrimmedFields,
 } from './parse-helpers.ts'
-import { extractClientFolderName, extractClientParentAndFolder, normalizeClientWorkspaceCwd, type ProbeCapabilitiesSummary } from './backend-guide.ts'
+import { normalizeWorkspaceCwd, terminalFolderName, terminalParentAndFolder } from '../terminal-paths.js'
+import type { ProbeCapabilitiesSummary } from './backend-guide.ts'
 
 export { BUILTIN_DEFAULT_PRESETS }
 
-export const TERMINAL_PLUGIN_ID = 'builtin:terminal' as const
-export const TERMINAL_SCREEN_ID = 'workspace' as const
-export const TERMINAL_SESSIONS_DOC = 'sessions' as const
-export const TERMINAL_PRESETS_DOC = 'presets' as const
-export const TERMINAL_SUMMARY_DOC = 'summary' as const
-export const TERMINAL_CHANNEL_ID = 'attach' as const
+export {
+  TERMINAL_CHANNEL_ID, TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SCREEN_ID, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC,
+} from '../terminal-values.js'
 
 export const TERMINAL_DESKTOP_DEFAULT_FONT_SIZE = 14
 export const TERMINAL_MOBILE_DEFAULT_FONT_SIZE = 13
@@ -71,12 +74,13 @@ export const nextTerminalThemeMode = (prev: TerminalThemeMode): TerminalThemeMod
 
 // Defensive doc & payload parsers
 
-const VALID_PROCESS_STATES = new Set<TerminalProcessState>(['starting', 'running', 'exited', 'offline', 'error'])
-const VALID_SIGNAL_KINDS = new Set<TerminalAgentSignalKind>(['unknown', 'working', 'needs_attention', 'idle_hint'])
-const VALID_SIGNAL_SOURCES = new Set<TerminalAgentSignalSource>(['none', 'hook', 'osc_bell', 'tmux_meta', 'output_heuristic'])
-const VALID_SIGNAL_CONFIDENCES = new Set<TerminalAgentSignalConfidence>(['high', 'medium', 'low'])
-const VALID_STRATEGIES = new Set<TerminalStatusStrategy>(['shell', 'agent-hook', 'agent-heuristic'])
-const VALID_WORKSPACE_SOURCES = new Set<'terminal' | 'profile'>(['terminal', 'profile'])
+const VALID_PROCESS_STATES = new Set(PROCESS_STATE_VALUES)
+const VALID_SIGNAL_KINDS = new Set(AGENT_SIGNAL_KIND_VALUES)
+const VALID_SIGNAL_SOURCES = new Set(AGENT_SIGNAL_SOURCE_VALUES)
+const VALID_SIGNAL_CONFIDENCES = new Set(AGENT_SIGNAL_CONFIDENCE_VALUES)
+const VALID_STRATEGIES = new Set(STATUS_STRATEGY_VALUES)
+const BACKENDS = new Set(TERMINAL_BACKEND_VALUES)
+const BACKEND_STATUSES = new Set(TERMINAL_BACKEND_STATUS_VALUES)
 const PROBE_TRIMMED_KEYS = ['arch', 'buildCommit', 'buildDate', 'defaultShell', 'managedBinDir', 'installHint', 'errorCode', 'errorMessage'] as const
 
 export const defaultAgentSignal = (kind: TerminalAgentSignalKind = 'unknown'): TerminalAgentSignal => ({
@@ -211,42 +215,20 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
     const id = readStr(p, 'id')
     return id !== undefined ? { id, available: p['available'] === true } : undefined
   })
-  const rawBackend = caps['backend']
-  const knownBackend = rawBackend === 'tmux' || rawBackend === 'psmux'
-  const rawStatus = caps['status']
-  const knownStatus = rawStatus === 'ready' || rawStatus === 'missing' || rawStatus === 'incompatible' || rawStatus === 'error'
-  const supported = knownBackend && caps['supported'] === true
-  const status: ProbeCapabilitiesSummary['status'] = supported && knownStatus ? rawStatus : 'error'
+  const backend = readOptEnum(caps, 'backend', BACKENDS)
+  const supported = backend !== undefined && caps['supported'] === true
+  const status = supported ? readEnum(caps, 'status', BACKEND_STATUSES, 'error') : 'error'
   return {
     nodeId: readStr(rec, 'nodeId') || nodeId,
     online: rec['online'] === true,
     capabilities: compactObj({
       platform: readStr(caps, 'platform') ?? '', supported,
-      backend: rawBackend === 'psmux' ? ('psmux' as const) : ('tmux' as const),
+      backend: backend ?? 'tmux',
       status, available: supported && status === 'ready' && caps['available'] === true,
       version: readStr(caps, 'version'), ...readTrimmedFields(caps, PROBE_TRIMMED_KEYS),
     }),
     presets,
   }
-}
-
-export function parsePresetModelsResult(presetId: string, raw: unknown): TerminalPresetModelsResult {
-  const rec = asRecord(raw)
-  if (!rec) return { presetId, supported: false, probed: false, items: [] }
-  const seen = new Set<string>()
-  const items = parseRecordList(rec, 'items', (entry) => {
-    const id = readTrimmed(entry, 'id')
-    if (!id || seen.has(id)) return undefined
-    seen.add(id)
-    return { id, label: readTrimmed(entry, 'label') ?? id, source: entry['source'] === 'cli' ? ('cli' as const) : ('static' as const) }
-  })
-  return compactObj({
-    presetId: readTrimmed(rec, 'presetId') ?? presetId,
-    supported: rec['supported'] === true || items.length > 0,
-    ...readTrimmedFields(rec, ['modelFlag', 'defaultModel', 'probeReason']),
-    probed: readBool(rec, 'probed', false),
-    items,
-  })
 }
 
 export function synthesizeTerminalList(
@@ -355,9 +337,9 @@ export function parsePersistedRecentCwds(raw: unknown): Record<string, string[]>
 
 export function recordRecentCwd(prev: Readonly<Record<string, string[]>>, nodeId: string, cwd: string): Record<string, string[]> {
   const cleanNode = nodeId.trim()
-  const cleanCwd = normalizeClientWorkspaceCwd(cwd)
+  const cleanCwd = normalizeWorkspaceCwd(cwd)
   if (cleanNode === '' || cleanCwd === '') return { ...prev }
-  return { ...prev, [cleanNode]: [cleanCwd, ...(prev[cleanNode] ?? []).filter((i) => normalizeClientWorkspaceCwd(i) !== cleanCwd)].slice(0, MAX_RECENT_CWDS_PER_NODE) }
+  return { ...prev, [cleanNode]: [cleanCwd, ...(prev[cleanNode] ?? []).filter((i) => normalizeWorkspaceCwd(i) !== cleanCwd)].slice(0, MAX_RECENT_CWDS_PER_NODE) }
 }
 
 export const parsePersistedPresetId = (raw: unknown): string | undefined => (typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined)
@@ -370,24 +352,6 @@ export function parsePersistedModelByPreset(raw: unknown): Record<string, string
   return out
 }
 
-export function parseRecentWorkspacesResult(raw: unknown): TerminalRecentWorkspaceItem[] {
-  return parseRecordList(raw, 'items', (item) => {
-    const nodeId = readTrimmed(item, 'nodeId')
-    const rawCwd = readStr(item, 'cwd')
-    const cwd = rawCwd !== undefined ? normalizeClientWorkspaceCwd(rawCwd) : ''
-    if (!nodeId || cwd === '') return undefined
-    const sources = (Array.isArray(item['sources']) ? item['sources'] : []).filter(
-      (s): s is 'terminal' | 'profile' => typeof s === 'string' && VALID_WORKSPACE_SOURCES.has(s as 'terminal' | 'profile'),
-    )
-    return {
-      nodeId, cwd, folder: readTrimmed(item, 'folder') ?? extractClientFolderName(cwd),
-      sources: sources.length > 0 ? sources : ['terminal'],
-      lastUsedAt: readFiniteNum(item, 'lastUsedAt', 0),
-      activeTerminalCount: Math.max(0, readFiniteNum(item, 'activeTerminalCount', 0)),
-    }
-  })
-}
-
 export interface ProjectWorkspaceChip { key: string; nodeId: string; cwd: string; label: string; title: string }
 
 export function buildProjectWorkspaceSuggestions(params: {
@@ -398,12 +362,12 @@ export function buildProjectWorkspaceSuggestions(params: {
   let seq = 0
   const add = (nodeIdRaw: string, cwdRaw: string, rank: number): void => {
     const nodeId = nodeIdRaw.trim()
-    const cwd = normalizeClientWorkspaceCwd(cwdRaw)
+    const cwd = normalizeWorkspaceCwd(cwdRaw)
     if (!nodeId || !cwd) return
     const key = `${nodeId}\0${cwd}`
     const existing = byKey.get(key)
     if (existing) { if (rank > existing.rank) existing.rank = rank; return }
-    byKey.set(key, { key, nodeId, cwd, folder: extractClientFolderName(cwd), rank, order: seq++ })
+    byKey.set(key, { key, nodeId, cwd, folder: terminalFolderName(cwd), rank, order: seq++ })
   }
   for (const i of params.serverItems) add(i.nodeId, i.cwd, i.lastUsedAt > 0 ? i.lastUsedAt : 1)
   for (const s of params.sessions ?? []) if (s.desiredState !== 'closing') add(s.nodeId, s.cwd, s.createdAt > 0 ? s.createdAt : 1)
@@ -417,7 +381,7 @@ export function buildProjectWorkspaceSuggestions(params: {
   const folderCounts = new Map<string, number>()
   for (const item of ordered) folderCounts.set(item.folder, (folderCounts.get(item.folder) ?? 0) + 1)
   return ordered.map((item) => {
-    const base = (folderCounts.get(item.folder) ?? 0) > 1 ? extractClientParentAndFolder(item.cwd) : item.folder
+    const base = (folderCounts.get(item.folder) ?? 0) > 1 ? terminalParentAndFolder(item.cwd) : item.folder
     const nodeLabel = params.nodeNames.get(item.nodeId) ?? item.nodeId
     return { key: item.key, nodeId: item.nodeId, cwd: item.cwd, label: item.nodeId !== params.activeNodeId ? `${base} @ ${nodeLabel}` : base, title: `${nodeLabel} · ${item.cwd}` }
   })
@@ -458,23 +422,27 @@ export const resolveTerminalRecencyTimestamp = (item: Pick<TerminalListItem, 'la
 export const sortTerminalsByCreatedAt = (items: readonly TerminalListItem[]): TerminalListItem[] =>
   [...items].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
 
-export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDetail[] {
-  return parseRecordList(raw, 'items', (e) => {
-    const id = readTrimmed(e, 'id')
-    if (!id) return undefined
-    const clients = readOptFiniteNum(e, 'attachedClients')
-    const exitCodeValid = e['exitCode'] === null || (typeof e['exitCode'] === 'number' && Number.isFinite(e['exitCode']))
-    return compactObj({
-      id, processState: normalizeProcessState(e['processState']),
-      agentSignal: e['agentSignal'] !== undefined ? parseAgentSignal(e['agentSignal']) : undefined,
-      unreadAttention: readOptBool(e, 'unreadAttention'),
-      attachedClients: clients !== undefined ? Math.max(0, Math.floor(clients)) : undefined,
-      foregroundCommand: readNonBlank(e, 'foregroundCommand'), activeProcess: readNonBlank(e, 'activeProcess'),
-      paneTitle: readNonBlank(e, 'paneTitle'), cols: readOptFiniteNum(e, 'cols'), rows: readOptFiniteNum(e, 'rows'),
-      ...(exitCodeValid ? { exitCode: e['exitCode'] as number | null } : {}),
-      lastActivityAt: readOptFiniteNum(e, 'lastActivityAt'), errorMessage: readNonBlank(e, 'errorMessage'), nodeOnline: readOptBool(e, 'nodeOnline'),
-    })
+export function parseTerminalRuntimeDetail(raw: unknown): TerminalRuntimeDetail | undefined {
+  const e = asRecord(raw)
+  if (!e) return undefined
+  const id = readTrimmed(e, 'id')
+  if (!id) return undefined
+  const clients = readOptFiniteNum(e, 'attachedClients')
+  const exitCodeValid = e['exitCode'] === null || (typeof e['exitCode'] === 'number' && Number.isFinite(e['exitCode']))
+  return compactObj({
+    id, processState: normalizeProcessState(e['processState']),
+    agentSignal: e['agentSignal'] !== undefined ? parseAgentSignal(e['agentSignal']) : undefined,
+    unreadAttention: readOptBool(e, 'unreadAttention'),
+    attachedClients: clients !== undefined ? Math.max(0, Math.floor(clients)) : undefined,
+    foregroundCommand: readNonBlank(e, 'foregroundCommand'), activeProcess: readNonBlank(e, 'activeProcess'),
+    paneTitle: readNonBlank(e, 'paneTitle'), cols: readOptFiniteNum(e, 'cols'), rows: readOptFiniteNum(e, 'rows'),
+    ...(exitCodeValid ? { exitCode: e['exitCode'] as number | null } : {}),
+    lastActivityAt: readOptFiniteNum(e, 'lastActivityAt'), errorMessage: readNonBlank(e, 'errorMessage'), nodeOnline: readOptBool(e, 'nodeOnline'),
   })
+}
+
+export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDetail[] {
+  return parseRecordList(raw, 'items', parseTerminalRuntimeDetail)
 }
 
 export function formatRelativeActivityTime(ts: number | undefined, locale: HelmxLocale, now = Date.now()): string {

@@ -2,6 +2,7 @@
  * Shared test harness for `builtin:terminal` backend & frontend tests.
  * Does NOT register happy-dom at module top-level so Node-pool backend tests stay DOM-free.
  */
+import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { registerHooks } from 'node:module'
@@ -9,7 +10,7 @@ import { PassThrough } from 'node:stream'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { createMemoryDoc, createProxyMock, waitFor } from '@helmx/test-kit'
+import { createMemoryDoc, createProxyMock, createReactivePort, waitFor } from '@helmx/test-kit'
 import {
   createReactDomHarness, ensureHappyDom, mockMatchMedia as stubMatchMedia,
   mustQuery, setNativeControlValue as sharedSetNativeControlValue, stubResizeObserver,
@@ -26,7 +27,7 @@ import type {
   NodeTmuxCapabilities, TerminalIdentityDoc, TerminalKeybinding, TerminalLaunchDoc,
   TerminalPresetsDoc, TerminalServerControlMessage, TerminalSession, TerminalSessionsDoc, TerminalSummaryDoc,
 } from '../../src/terminal/contracts.js'
-import { TERMINAL_PLUGIN_ID } from '../../src/terminal/contracts.js'
+import { TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC } from '../../src/terminal/contracts.js'
 import { tmuxSocketName } from '../../src/terminal/tmux-commands.js'
 import type { TerminalListItem } from '../../src/terminal/client/types.ts'
 import type { TerminalWsClientOptions, WebSocketLike } from '../../src/terminal/client/ws-client.ts'
@@ -37,6 +38,62 @@ export { createMemoryDoc, mustQuery, stubMatchMedia, stubResizeObserver }
 const utf8Decoder = new TextDecoder('utf-8')
 let cssStubRegistered = false
 const domHarness = createReactDomHarness<Root, React.ReactElement>({ react: React, act, loadCreateRoot: async () => createRoot })
+
+export const EMOJI_RE =
+  /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|[\u{1F1E6}-\u{1F1FF}]{2}|[0-9#*]\uFE0F?\u20E3|[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2764}])/u
+
+export const byTestId = <T extends HTMLElement = HTMLElement>(root: ParentNode, id: string): T =>
+  mustQuery<T>(root, `[data-testid="${id}"]`)
+export const hasTestId = (root: ParentNode, id: string): boolean => root.querySelector(`[data-testid="${id}"]`) !== null
+export const clickTestId = (root: ParentNode, id: string, flushMs = 0) => actClick(byTestId<HTMLButtonElement>(root, id), flushMs)
+
+export function mustButtonByText(
+  root: ParentNode,
+  text: string,
+  opts?: { includes?: boolean; selector?: string },
+): HTMLButtonElement {
+  const btn = [...root.querySelectorAll<HTMLButtonElement>(opts?.selector ?? 'button')].find((b) =>
+    opts?.includes ? (b.textContent ?? '').includes(text) : (b.textContent ?? '').trim() === text,
+  )
+  assert.ok(btn !== undefined, `Expected button matching "${text}"`)
+  return btn
+}
+
+export function assertTextMatches(text: string, present: readonly string[], absent: readonly string[] = []): void {
+  for (const needle of present) assert.ok(text.includes(needle), `expected text to include "${needle}"`)
+  for (const needle of absent) assert.equal(text.includes(needle), false, `expected text to omit "${needle}"`)
+}
+
+export function assertTaLocked(ta: HTMLTextAreaElement, locked: boolean, checkAttr = false): void {
+  assert.equal(ta.readOnly, locked)
+  assert.equal(ta.inputMode, locked ? 'none' : 'text')
+  if (checkAttr) assert.equal(ta.getAttribute('inputmode'), locked ? 'none' : null)
+}
+
+export function patchDescriptors(patches: Array<[object, string, PropertyDescriptor]>): () => void {
+  const saved = patches.map(([obj, key]) => [obj, key, Object.getOwnPropertyDescriptor(obj, key)] as const)
+  for (const [obj, key, desc] of patches) Object.defineProperty(obj, key, desc)
+  return () => {
+    for (const [obj, key, prev] of saved.reverse()) {
+      if (prev) Object.defineProperty(obj, key, prev)
+      else Reflect.deleteProperty(obj, key)
+    }
+  }
+}
+
+export function makeScreenDocs(
+  sessions: Array<Partial<Parameters<typeof makeTerminalSession>[0]>>,
+  summary?: Record<string, unknown>,
+  presets: unknown[] = [],
+): Record<string, unknown> {
+  return {
+    [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: { items: sessions.map((s) => makeTerminalSession(s)) },
+    [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: summary ?? {
+      attentionCount: 0, attentionTone: 'neutral', hasWorking: false, terminals: [],
+    },
+    [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: presets },
+  }
+}
 
 export function registerTerminalCssStub(): void {
   if (cssStubRegistered) return
@@ -182,6 +239,9 @@ export function createFakeTerminalPipeProvider(opts?: {
   }
 }
 
+export const isHelmxErr = (code: string, status?: number, msgIncludes?: string) => (err: unknown) =>
+  err instanceof HelmxError && err.code === code && (status === undefined || err.status === status) && (msgIncludes === undefined || err.message.includes(msgIncludes))
+
 export interface CreateTestTerminalManagerOptions
   extends Omit<Partial<TerminalManagerOptions>, 'provider' | 'identityDoc' | 'sessionsDoc' | 'presetsDoc' | 'launchDoc' | 'summaryDoc'> {
   ownerId?: string
@@ -222,6 +282,16 @@ export function makeNodeTmuxCapabilities(overrides: Partial<NodeTmuxCapabilities
     supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: true,
     installedBinaries: {}, probedAt: Date.now(), ...overrides,
   }
+}
+
+export async function withManager<T>(
+  provider: TerminalPipeProvider,
+  opts: CreateTestTerminalManagerOptions | undefined,
+  fn: (ctx: ReturnType<typeof createTestTerminalManager>) => Promise<T>,
+): Promise<T> {
+  const ctx = createTestTerminalManager(provider, opts)
+  await ctx.manager.start()
+  try { return await fn(ctx) } finally { await ctx.manager.stop() }
 }
 
 export function makeProbeStdout(opts?: {
@@ -500,6 +570,7 @@ export interface TerminalHostHarness {
   openScreenCalls: string[]; openSplitCalls: string[]
   standbyCalls: Array<{ profileId: string; options: unknown }>; closeScreenCalls: string[]
   notifications: Array<{ message: string; tone: string }>
+  setDoc: (key: string, value: unknown) => void
 }
 
 export interface TerminalHostHarnessOptions {
@@ -519,7 +590,8 @@ const TERMINAL_OPTIONAL_HOST_CAPS = new Set([
 export function createTerminalHostPort(options?: TerminalHostHarnessOptions): TerminalHostHarness {
   const locale = options?.locale ?? 'zh-CN'
   const theme = options?.theme ?? 'dark'
-  const docs = new Map<string, unknown>(Object.entries(options?.docs ?? {}))
+  const docs = createReactivePort(new Map<string, unknown>(Object.entries(options?.docs ?? {})))
+  const setDoc = (key: string, value: unknown): void => { docs.set((current) => new Map(current).set(key, value)) }
   const nodes: NodeInfo[] = options?.nodes ?? [
     { id: 'local', kind: 'local', online: true, hostname: 'dev-host', platform: 'linux' },
     { id: 'gpu-1', kind: 'byom', online: true, hostname: 'gpu-box', platform: 'linux' },
@@ -575,7 +647,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
     openSplitScreen: (t: string) => openSplitCalls.push(t),
     openAgentStandby: (profileId: string, o?: unknown) => standbyCalls.push({ profileId, options: o }),
     notify: (message: string, tone = 'info') => notifications.push({ message, tone }),
-    getPluginDoc: async (docName: string) => docs.get(`${TERMINAL_PLUGIN_ID}/${docName}`),
+    getPluginDoc: async (docName: string) => docs.get().get(`${TERMINAL_PLUGIN_ID}/${docName}`),
     getPluginSessionDoc: ASYNC_NOOP, theme, locale, translate,
   }, () => NOOP) as unknown as PluginClientContextType
 
@@ -583,8 +655,9 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
     getAuthenticated: () => true, getTheme: () => theme, getLocale: () => locale, getTranslate: () => translate,
     getConversations: () => [], getConversationPendingAsks: () => [], getPluginsSnapshot: () => pluginsSnapshot,
     getNodes: () => nodes, listNodeDirs: async () => ({ path: '/workspace', entries: [] }), getProfiles: () => profiles,
-    getPluginDocValue: (k: string) => docs.get(k), hasPluginDoc: (k: string) => docs.has(k),
-    ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
+    getPluginDocValue: (k: string) => docs.get().get(k), hasPluginDoc: (k: string) => docs.get().has(k),
+    subscribePluginDoc: (_key: string, listener: () => void) => docs.subscribe(listener),
+    ensurePluginDoc: async (pid: string, name: string) => docs.get().get(`${pid}/${name}`),
     getSessionDocState: () => ({ hasValue: false, deleted: false, connected: true }),
     invokePluginAction: (_pid: string, actionId: string, input: unknown) => invokeAction(actionId, input),
     openTarget: (t: string, opts?: { split?: boolean }) => { (opts?.split ? openSplitCalls : openScreenCalls).push(t) },
@@ -602,7 +675,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
   }) as unknown as PluginClientHostPort
 
   const uiStore = new UiStateStore({ localStorage: null, sessionStorage: null })
-  return { ctx, hostPort, uiStore, locale, actionCalls, openScreenCalls, openSplitCalls, standbyCalls, closeScreenCalls, notifications }
+  return { ctx, hostPort, uiStore, locale, actionCalls, openScreenCalls, openSplitCalls, standbyCalls, closeScreenCalls, notifications, setDoc }
 }
 
 export async function mountTerminalTestUi(
@@ -656,6 +729,10 @@ export function makeWsOptions(opts?: { ticket?: string; sockets?: FakeTerminalWs
     sockets,
     wsOptionsOverride: { requestTicket: async () => ticket, webSocketFactory: (url) => { const ws = new FakeTerminalWs(url); sockets.push(ws); return ws }, ...extra },
   }
+}
+
+export function makeViewportFixture(options?: Parameters<typeof makeWsOptions>[0]) {
+  return { ...createFakeXtermAddonConstructors(), ...makeWsOptions(options) }
 }
 
 export function makeTouchEvent(type: string, touches: Array<{ clientX: number; clientY: number }>, changedTouches = touches): TouchEvent {

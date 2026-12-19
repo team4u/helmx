@@ -9,6 +9,11 @@ import {
   targetPathShape,
   type TargetPlatform,
 } from '@helmx/protocol'
+import {
+  WINDOWS_UNC_ABSOLUTE_RE, WINDOWS_UNC_SHARE_ROOT_RE, isWindowsRootPath, normalizeWorkspaceCwd,
+  stripNonRootTrailingSep, terminalFolderName, terminalPathBasename,
+} from './terminal-paths.js'
+import { PROBE_BINARY_PATTERN, STATUS_STRATEGY_VALUES } from './terminal-values.js'
 import { hasControlChar } from '../shared-helpers.js'
 import {
   DEFAULT_MOBILE_TOOLBAR_IDS,
@@ -48,17 +53,17 @@ import {
 
 import { isBuiltinPreset, resolvePublicPresets, toPublicPreset } from './public-presets.js'
 
+export { isWindowsRootPath, normalizeWorkspaceCwd } from './terminal-paths.js'
 export type { PresetSaveInput, TerminalPreferencesSaveInput } from './contracts.js'
 
 const PRESET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
-const PROBE_BINARY_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
 const MODEL_FLAG_PATTERN = /^--?[A-Za-z0-9][A-Za-z0-9-]{0,31}$/
 const KEYBINDING_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/
 const KEYBINDING_ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
 const MOBILE_TOOLBAR_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,79}$/
 const MAX_PRESET_MODELS = 64
-const STATUS_STRATEGIES: ReadonlySet<string> = new Set(['shell', 'agent-hook', 'agent-heuristic'])
+const STATUS_STRATEGIES: ReadonlySet<string> = new Set(STATUS_STRATEGY_VALUES)
 
 const BUILTIN_LAUNCH = new Map<string, TerminalLaunchConfig>([
   ['agy', { command: 'agy', args: [] }],
@@ -99,44 +104,15 @@ export function validateTerminalTitle(raw: string): string {
   return trimmed
 }
 
-const WINDOWS_DRIVE_ONLY_RE = /^[a-zA-Z]:$/
-const WINDOWS_DRIVE_ROOT_RE = /^[a-zA-Z]:\\$/
-const WINDOWS_UNC_ABSOLUTE_RE = /^\\\\[^\\/?#]+\\[^\\/?#]+(?:\\|$)/
-const WINDOWS_UNC_SHARE_ROOT_RE = /^\\\\[^\\/?#]+\\[^\\/?#]+\\$/
 const WINDOWS_DRIVE_ABSOLUTE_RE = /^[a-zA-Z]:\\/
 const WINDOWS_DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/])/
 const WINDOWS_NT_DEVICE_PREFIX_RE = /^\\\\[?.]/
 const WINDOWS_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 const WINDOWS_RESERVED_DEVICE_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 
-const isPathSeparator = (ch: string): boolean => ch === '/' || ch === '\\'
-const hasWindowsPathShape = (p: string): boolean => p.startsWith('\\\\') || /^[a-zA-Z]:[\\/]/.test(p)
-
-export function isWindowsRootPath(p: string): boolean {
-  return p === '\\' || p === '\\\\' || WINDOWS_DRIVE_ROOT_RE.test(p) || WINDOWS_UNC_SHARE_ROOT_RE.test(p)
-}
-
-export function normalizeWorkspaceCwd(rawCwd: string): string {
-  const trimmed = rawCwd.trim()
-  const isWin = hasWindowsPathShape(trimmed)
-  const isSep = isWin ? isPathSeparator : (ch: string): boolean => ch === '/'
-  if (trimmed.length <= 1 || (isWin && isWindowsRootPath(trimmed)) || trimmed === '/') return trimmed
-  let end = trimmed.length
-  while (end > 1 && isSep(trimmed[end - 1]!)) end -= 1
-  const stripped = trimmed.slice(0, end)
-  if (end === trimmed.length) return stripped
-  if (WINDOWS_DRIVE_ONLY_RE.test(stripped)) return `${stripped}\\`
-  if (WINDOWS_UNC_ABSOLUTE_RE.test(stripped) && stripped.slice(2).split('\\').length === 2) return `${stripped}\\`
-  return stripped
-}
-
 export function extractTerminalFolderName(cwd: string): string {
-  const normalized = normalizeWorkspaceCwd(cwd)
-  const parts = normalized.split(hasWindowsPathShape(normalized) ? /[\\/]/ : '/').filter(Boolean)
-  let leaf = parts.pop() ?? normalized
-  if (WINDOWS_DRIVE_ONLY_RE.test(leaf) && normalized.endsWith('\\')) leaf = `${leaf}\\`
-  const sanitized = Array.from(leaf).filter((ch) => !hasControlChar(ch)).join('').trim()
-  return sanitized.length > 0 ? sanitized : '/'
+  const leaf = terminalFolderName(cwd)
+  return Array.from(leaf).filter((ch) => !hasControlChar(ch)).join('').trim() || '/'
 }
 
 function truncateWithEllipsis(text: string, maxChars: number): string {
@@ -407,13 +383,6 @@ export function pruneSessionLaunch(launch: TerminalLaunchDoc, keep: ReadonlySet<
 // Server-synced preferences validation & sanitization
 // ---------------------------------------------------------------------------
 
-function normalizeProcessScopeInput(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return ''
-  const slashIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
-  return (slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed).toLowerCase()
-}
-
 function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
   return {
     id: kb.id, label: kb.label,
@@ -503,7 +472,7 @@ export function validateKeybindingsList(raw: readonly TerminalKeybindingInput[])
       const seenProc = new Set<string>()
       const validProc: string[] = []
       for (const rawProc of item.processes) {
-        const norm = typeof rawProc === 'string' ? normalizeProcessScopeInput(rawProc) : ''
+        const norm = typeof rawProc === 'string' ? terminalPathBasename(rawProc.trim()).toLowerCase() : ''
         if (!PROCESS_SCOPE_PATTERN.test(norm)) {
           throw validationError(`keybindings[${i}].processes contains invalid process name '${String(rawProc)}'`)
         }
@@ -643,14 +612,6 @@ export function normalizeWindowsRealPath(rawPath: string): string {
   }
   assertValidWindowsPathSegments(path)
   return path
-}
-
-function stripNonRootTrailingSep(p: string, isWin: boolean): string {
-  if (p.length <= 1 || (isWin ? isWindowsRootPath(p) : p === '/')) return p
-  const isSep = isWin ? isPathSeparator : (ch: string): boolean => ch === '/'
-  let end = p.length
-  while (end > 1 && isSep(p[end - 1]!)) end -= 1
-  return p.slice(0, end)
 }
 
 export function isEqualOrInsideDirectory(target: string, root: string, shape: 'posix' | 'win32'): boolean {

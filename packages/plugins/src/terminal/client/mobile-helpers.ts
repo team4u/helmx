@@ -609,3 +609,12 @@ export function shouldAutoFocusTerminalCanvas(input: AutoFocusTerminalGuardInput
   if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return false
   return !(typeof active.closest === 'function' && active.closest('[role="menu"], [role="listbox"]'))
 }
+
+export function startMobileKeyRepeat(repeat: () => void, intervalMs: number): () => void {
+  let interval: ReturnType<typeof setInterval> | undefined
+  const delay = setTimeout(() => {
+    interval = setInterval(repeat, intervalMs)
+    repeat()
+  }, 350)
+  return () => { clearTimeout(delay); clearInterval(interval) }
+}

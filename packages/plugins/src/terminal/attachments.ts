@@ -9,7 +9,8 @@ import { HelmxError, type ScopedFsTarget, type ScopedNodeFs } from '@helmx/proto
 import type { TerminalExecResult, TerminalNodeDescriptor } from './actor.js'
 import type { TerminalSession } from './contracts.js'
 
-export const MAX_TERMINAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
+import { MAX_TERMINAL_ATTACHMENT_BYTES } from './terminal-values.js'
+export { MAX_TERMINAL_ATTACHMENT_BYTES } from './terminal-values.js'
 export const TERMINAL_ATTACHMENT_ROUTE_PATH = '/terminals/:id/attachments' as const
 export const TERMINAL_ATTACHMENT_LOCAL_SUBDIR = 'attachments' as const
 export const TERMINAL_ATTACHMENT_RESTRICTED_SUBDIR = '.helmx/terminal-attachments' as const
