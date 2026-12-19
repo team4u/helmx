@@ -9,13 +9,20 @@ export function useRetainedConversationWindows(
   enabled = true,
 ): void {
   const store = useHelmxExternalStore()
-  const token = useRef(Symbol(`${kind}-conversation-windows`)).current
+  const stageToken = useRef<symbol | null>(null)
   useIsomorphicLayoutEffect(() => {
     if (!enabled || !store) return
+    const token = Symbol(`${kind}-conversation-windows`)
+    stageToken.current = token
     store.attachWindowStage(token, kind)
-    return () => store.detachWindowStage(token)
-  }, [enabled, kind, store, token])
+    return () => {
+      stageToken.current = null
+      store.detachWindowStage(token)
+    }
+  }, [enabled, kind, store])
   useIsomorphicLayoutEffect(() => {
-    if (enabled && store) store.syncRetainedConversationWindows(token, windows.map((window) => window.conversationId))
-  }, [enabled, kind, store, token, windows])
+    if (store && stageToken.current !== null) {
+      store.syncRetainedConversationWindows(stageToken.current, windows.map((window) => window.conversationId))
+    }
+  }, [enabled, kind, store, windows])
 }
