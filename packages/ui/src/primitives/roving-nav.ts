@@ -458,7 +458,7 @@ function resolveRowActionOwner(
   if (primaryTrigger === null) return null
   const actions = collectRowActions(row, container, rowActionSelector, primaryTrigger)
   const actionIndex = actions.indexOf(action)
-  return actionIndex < 0 ? null : { row, action, primaryTrigger, actions, actionIndex }
+  return actionIndex < 0 ? null : { primaryTrigger, actions, actionIndex }
 }
 
 export function applyRovingTabIndex(items: ReadonlyArray<HTMLElement>, preferred?: HTMLElement | null): HTMLElement | null {
@@ -574,40 +574,34 @@ export function useArrowItemNavigation<T extends HTMLElement = HTMLDivElement>(
       if (items.length === 0) return
 
       const current = resolveArrowNavigationOwner(container, itemSelector, event.target)
-      if (current !== null) {
-        if (key === 'ArrowRight' && hasRowActions && (orientation === 'vertical' || orientation === 'grid')) {
-          const row = current.closest<HTMLElement>(rowSelector)
-          const rowActions = row !== null && container.contains(row) ? collectRowActions(row, container, rowActionSelector, current) : []
-          if (rowActions.length > 0) {
-            focusItem(event, container, items, rowActions[0]!, current)
-            return
-          }
-          if (orientation === 'vertical') return
-        }
-        if (key === 'ArrowLeft' && orientation === 'vertical') return
-        const next = resolveNextItem(items, current, key)
-        if (next !== null && next !== current) focusItem(event, container, items, next)
-        return
-      }
+      const actionOwner = current === null && hasRowActions && !isTextEditableTarget(event.target)
+        ? resolveRowActionOwner(container, itemSelector, rowSelector, rowActionSelector, event.target)
+        : null
+      const origin = current ?? actionOwner?.primaryTrigger
+      if (!origin) return
 
-      if (!hasRowActions || isTextEditableTarget(event.target)) return
-      const actionOwner = resolveRowActionOwner(container, itemSelector, rowSelector, rowActionSelector, event.target)
-      if (actionOwner === null) return
-
-      if (key === 'ArrowRight') {
-        const nextAction = actionOwner.actions[actionOwner.actionIndex + 1]
-        if (nextAction !== undefined) {
-          focusItem(event, container, items, nextAction, actionOwner.primaryTrigger)
-        } else if (orientation === 'grid') {
-          const nextCard = resolveNextItem(items, actionOwner.primaryTrigger, 'ArrowRight')
-          if (nextCard !== null && nextCard !== actionOwner.primaryTrigger) focusItem(event, container, items, nextCard)
+      if (key === 'ArrowRight' && hasRowActions) {
+        const row = origin.closest<HTMLElement>(rowSelector)
+        const followingAction = actionOwner
+          ? actionOwner.actions[actionOwner.actionIndex + 1]
+          : orientation !== 'horizontal' && row && container.contains(row)
+            ? collectRowActions(row, container, rowActionSelector, origin)[0]
+            : undefined
+        if (followingAction) {
+          focusItem(event, container, items, followingAction, origin)
+          return
         }
-      } else if (key === 'ArrowLeft') {
-        focusItem(event, container, items, actionOwner.actions[actionOwner.actionIndex - 1] ?? actionOwner.primaryTrigger, actionOwner.primaryTrigger)
-      } else if (isJumpKey || (isVerticalKey && allowsVertical)) {
-        const next = resolveNextItem(items, actionOwner.primaryTrigger, key)
-        if (next !== null && (isJumpKey || next !== actionOwner.primaryTrigger)) focusItem(event, container, items, next)
+        if (orientation === 'vertical' || (actionOwner && orientation !== 'grid')) return
       }
+      if (key === 'ArrowLeft') {
+        if (actionOwner) {
+          focusItem(event, container, items, actionOwner.actions[actionOwner.actionIndex - 1] ?? origin, origin)
+          return
+        }
+        if (orientation === 'vertical') return
+      }
+      const next = resolveNextItem(items, origin, key)
+      if (next !== null && (next !== origin || (actionOwner && isJumpKey))) focusItem(event, container, items, next)
     },
     [enabled, orientation, hasRowActions, itemSelector, rowSelector, rowActionSelector, focusItem],
   )

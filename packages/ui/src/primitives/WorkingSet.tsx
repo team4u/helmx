@@ -1,10 +1,10 @@
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
-import { assignRef, hasRenderable } from '../has-renderable.js'
+import { hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { isSplitOpenKey } from './navigation-gestures.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
-import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
+import { useRovingListProps } from './use-roving-list-props.js'
 import {
   WORKING_SET_ROW_ACTION_SELECTOR,
   WORKING_SET_ROW_SELECTOR,
@@ -204,27 +204,17 @@ export const WorkingSetList = React.forwardRef<HTMLDivElement, WorkingSetListPro
   },
   ref,
 ) {
-  const nav = useArrowItemNavigation<HTMLDivElement>({
+  const navProps = useRovingListProps(ref, { onKeyDown, onFocusCapture }, {
     itemSelector,
     rowSelector,
     rowActionSelector,
     orientation: 'vertical',
-    roving: true,
     enabled: keyboardNav,
   })
-  const mergedRef = React.useCallback(
-    (node: HTMLDivElement | null) => {
-      ;(nav.containerRef as React.MutableRefObject<HTMLDivElement | null>).current = node
-      assignRef(ref, node)
-    },
-    [nav.containerRef, ref],
-  )
   return (
     <div
-      ref={mergedRef}
+      {...navProps}
       className={joinClass('helmx-working-set-list', variant === 'sections' ? 'helmx-working-set-sections' : undefined, className)}
-      onKeyDown={(e) => { onKeyDown?.(e); nav.onKeyDown(e) }}
-      onFocusCapture={(e) => { onFocusCapture?.(e); nav.onFocusCapture(e) }}
       {...rest}
     >
       {children}

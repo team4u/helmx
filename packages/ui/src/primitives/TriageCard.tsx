@@ -1,11 +1,11 @@
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
-import { assignRef, hasRenderable } from '../has-renderable.js'
+import { hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { isSplitOpenKey } from './navigation-gestures.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 import { TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR } from './triage-card-selectors.js'
-import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
+import { useRovingListProps } from './use-roving-list-props.js'
 
 export type TriageCardTone = 'default' | 'running' | 'attention' | 'danger'
 
@@ -83,27 +83,17 @@ export const TriageCardGrid = React.forwardRef<HTMLDivElement, TriageCardGridPro
   },
   ref,
 ) {
-  const nav = useArrowItemNavigation<HTMLDivElement>({
+  const navProps = useRovingListProps(ref, { onKeyDown, onFocusCapture }, {
     itemSelector,
     rowSelector,
     rowActionSelector,
     orientation: 'grid',
-    roving: true,
     enabled: keyboardNav,
   })
-  const mergedRef = React.useCallback(
-    (node: HTMLDivElement | null) => {
-      ;(nav.containerRef as React.MutableRefObject<HTMLDivElement | null>).current = node
-      assignRef(ref, node)
-    },
-    [nav.containerRef, ref],
-  )
   return (
     <div
-      ref={mergedRef}
+      {...navProps}
       className={joinClass('helmx-triage-grid', className)}
-      onKeyDown={(e) => { onKeyDown?.(e); nav.onKeyDown(e) }}
-      onFocusCapture={(e) => { onFocusCapture?.(e); nav.onFocusCapture(e) }}
       {...rest}
     >
       {children}
