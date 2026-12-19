@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, it } from 'vitest'
@@ -8,7 +8,7 @@ import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createBackgroundReporter } from '../src/workflow/background.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import { createTempDir, deferred, makeConversationSummary } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost, readRunDetail } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 
 interface SettledCall {
   summary: WorkflowRunSummary
@@ -104,6 +104,53 @@ describe('后台 workflow run 通知与恢复', () => {
     const node = service.getRun(run.id).nodes?.[0]
     assert.deepEqual(node, detail.nodes?.[0])
     assert.deepEqual([node?.agentType, node?.output, node?.outputPreview], [agentType, { text: 'full result' }, undefined])
+  })
+
+  it('终态详情写入失败后，父通知与终态一同提交，重开不恢复已完成任务', async (t) => {
+    const dataDir = createTempDir(t, 'wf-bgnotify-detail-io-')
+    const kv = createMemoryKvStore<RunHeader>()
+    const host = makeHost()
+    const result = deferred<string>()
+    let spawns = 0
+    host.spawnAgent = async (request) => {
+      spawns += 1
+      request.onResolved?.({ conversationId: 42 })
+      return result.promise
+    }
+    const service = new WorkflowService({ dataDir, host, kv })
+    t.onTestFinished(async () => {
+      result.resolve('finished')
+      await service.close()
+    })
+    const { id } = await service.run({ conversationId: 1, script: AGENT_SCRIPT }, { notifyParentOnSettle: true })
+    const detailPath = runDetailPath(dataDir, id)
+    const previousPath = `${detailPath}.previous`
+    renameSync(detailPath, previousPath)
+    mkdirSync(detailPath)
+    try {
+      const waiting = service.wait(id)
+      result.resolve('finished')
+      await assert.rejects(waiting, (error) => error instanceof HelmxError && error.code === 'io_error')
+    } finally {
+      rmdirSync(detailPath)
+      renameSync(previousPath, detailPath)
+    }
+
+    assert.deepEqual(host.settledCalls.map(({ summary }) => [summary.status, summary.result]), [['completed', 'finished']])
+    const header = readHeader(kv, id)
+    assert.deepEqual([header.status, header.phase, header.resultPreview, header.nodes?.[0]?.status], ['completed', 'settled', 'finished', 'done'])
+    assert.equal(typeof header.notifiedAt, 'number')
+    assert.ok((header.snapshotSeq ?? 0) > (readRunDetail(dataDir, id).snapshotSeq ?? 0))
+    await service.close()
+
+    const reopened = new WorkflowService({ dataDir, host, kv })
+    t.onTestFinished(() => reopened.close())
+    await reopened.init()
+    const run = reopened.getRun(id)
+    assert.deepEqual([run.status, run.result, run.nodes?.[0]?.status], ['completed', undefined, 'done'])
+    assert.equal(host.settledCalls.length, 1)
+    assert.equal(readHeader(kv, id).notifiedAt, header.notifiedAt)
+    assert.deepEqual({ spawns, guardedAborts: host.guardedAborts }, { spawns: 1, guardedAborts: [] })
   })
 
   it('同步 run（无 notify）：不创建通知义务，onBackgroundAgentSettled 绝不触发', async () => {

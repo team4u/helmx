@@ -569,14 +569,19 @@ export class RunCoordinatorCore {
     }
     if (!this.closed && !this.isHostClosing()) {
       try {
-        if (await this.notifyParent(run.header, run.detail, getSummary)) await repo.flush()
+        if (await this.notifyParent(run.header, run.detail, getSummary, () => this.headerWithProgress(run))) await repo.flush()
       } catch (error) {
         writeRedactedStderr(redact, `workflow ${run.runId}: onBackgroundAgentSettled failed`, error)
       }
     }
   }
 
-  async notifyParent(header: RunHeader, detail: RunDetail, getSummary: () => WorkflowRunSummary): Promise<boolean> {
+  async notifyParent(
+    header: RunHeader,
+    detail: RunDetail,
+    getSummary: () => WorkflowRunSummary,
+    getSettledHeader?: () => RunHeader,
+  ): Promise<boolean> {
     const { conversationId, notifyParentOnSettle } = header
     const { host: { onBackgroundAgentSettled }, repo } = this.deps
     if (conversationId === undefined || notifyParentOnSettle !== true || onBackgroundAgentSettled === undefined) return false
@@ -587,7 +592,7 @@ export class RunCoordinatorCore {
       agentType: subagent?.agentType,
       execution: subagent !== undefined ? subagentExecutionOf(subagent, detail) : undefined,
     }))
-    repo.confirmParentNotification(header.id)
+    repo.confirmParentNotification(header.id, getSettledHeader)
     return true
   }
 }

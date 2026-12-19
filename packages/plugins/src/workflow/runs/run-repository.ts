@@ -632,9 +632,17 @@ export class RunRepository {
     return this.commitHeader(compactHeader(header, this.redact))
   }
 
-  confirmParentNotification(runId: string): void {
+  confirmParentNotification(runId: string, getSettledHeader?: () => RunHeader): void {
     const header = this.tryGetHeader(runId)
-    if (header !== undefined && header.notifiedAt === undefined) this.commitHeader({ ...header, notifiedAt: Date.now() })
+    if (header === undefined || header.notifiedAt !== undefined) return
+    const notifiedAt = Date.now()
+    if (header.status !== 'running') {
+      this.commitHeader({ ...header, notifiedAt })
+      return
+    }
+    // If detail I/O failed, commit the terminal facts with the acknowledgement so recovery cannot restart the run.
+    const settled = getSettledHeader?.()
+    if (settled !== undefined && settled.status !== 'running') this.checkpointHeader({ ...settled, notifiedAt })
   }
 
   private commitHeader(compact: RunHeader): RunHeader {
