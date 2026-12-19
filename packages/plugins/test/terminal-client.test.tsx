@@ -713,6 +713,33 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
+  test('an open create drawer adds a model from a preset doc update while retaining the live result', async () => {
+    const preset = { id: 'agy', name: 'Agy', modelFlag: '--model', models: [{ id: 'shared-model', label: 'Shared static label' }] }
+    const key = `${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`
+    const harness = createHarness({
+      locale: 'en', docs: { [key]: { items: [preset] } },
+      onAction: (id) => id === 'preset_models' ? {
+        presetId: 'agy', supported: true, probed: true,
+        items: [{ id: 'shared-model', label: 'Shared live label', source: 'cli' }],
+      } : id === 'probe_node' ? {
+        nodeId: 'local', online: true, capabilities: { platform: 'linux', backend: 'tmux', supported: true, status: 'ready', available: true }, presets: [],
+      } : { items: [] },
+    })
+    const screen = makeWorkspaceEl({ create: '1', preset: 'agy', cwd: '/workspace/proj' })
+    await withMountedTerminal(screen, harness, async ({ container }) => {
+      const modelSelect = mustQuery(byTestId(container, 'terminal-model-picker'), '[role="combobox"]')
+      await actKey(modelSelect, 'Enter')
+      assertTextMatches(container.textContent ?? '', ['Shared live label'], ['Shared static label', 'New static model'])
+      await act(async () => harness.setDoc(key, { items: [{ ...preset, models: [...preset.models, { id: 'new-static', label: 'New static model' }] }] }))
+      assertTextMatches(container.textContent ?? '', ['Shared live label', 'New static model'], ['Shared static label'])
+      const newOption = [...container.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.includes('New static model'))
+      assert.ok(newOption)
+      await actClick(newOption)
+      assert.match(modelSelect.textContent ?? '', /New static model/)
+      assert.equal(harness.actionCalls.filter(({ actionId }) => actionId === 'preset_models').length, 1)
+    })
+  })
+
   test('CreateTerminalDrawer retains the static model choices and reports a failed live request', async () => {
     const presets = types.parsePresetsDoc(undefined)
     const harness = createHarness({ locale: 'en', onAction: async (actionId) => {

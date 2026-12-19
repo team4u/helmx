@@ -10,7 +10,7 @@ import { PassThrough } from 'node:stream'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { createMemoryDoc, createProxyMock, waitFor } from '@helmx/test-kit'
+import { createMemoryDoc, createProxyMock, createReactivePort, waitFor } from '@helmx/test-kit'
 import {
   createReactDomHarness, ensureHappyDom, mockMatchMedia as stubMatchMedia,
   mustQuery, setNativeControlValue as sharedSetNativeControlValue, stubResizeObserver,
@@ -570,6 +570,7 @@ export interface TerminalHostHarness {
   openScreenCalls: string[]; openSplitCalls: string[]
   standbyCalls: Array<{ profileId: string; options: unknown }>; closeScreenCalls: string[]
   notifications: Array<{ message: string; tone: string }>
+  setDoc: (key: string, value: unknown) => void
 }
 
 export interface TerminalHostHarnessOptions {
@@ -589,7 +590,8 @@ const TERMINAL_OPTIONAL_HOST_CAPS = new Set([
 export function createTerminalHostPort(options?: TerminalHostHarnessOptions): TerminalHostHarness {
   const locale = options?.locale ?? 'zh-CN'
   const theme = options?.theme ?? 'dark'
-  const docs = new Map<string, unknown>(Object.entries(options?.docs ?? {}))
+  const docs = createReactivePort(new Map<string, unknown>(Object.entries(options?.docs ?? {})))
+  const setDoc = (key: string, value: unknown): void => { docs.set((current) => new Map(current).set(key, value)) }
   const nodes: NodeInfo[] = options?.nodes ?? [
     { id: 'local', kind: 'local', online: true, hostname: 'dev-host', platform: 'linux' },
     { id: 'gpu-1', kind: 'byom', online: true, hostname: 'gpu-box', platform: 'linux' },
@@ -645,7 +647,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
     openSplitScreen: (t: string) => openSplitCalls.push(t),
     openAgentStandby: (profileId: string, o?: unknown) => standbyCalls.push({ profileId, options: o }),
     notify: (message: string, tone = 'info') => notifications.push({ message, tone }),
-    getPluginDoc: async (docName: string) => docs.get(`${TERMINAL_PLUGIN_ID}/${docName}`),
+    getPluginDoc: async (docName: string) => docs.get().get(`${TERMINAL_PLUGIN_ID}/${docName}`),
     getPluginSessionDoc: ASYNC_NOOP, theme, locale, translate,
   }, () => NOOP) as unknown as PluginClientContextType
 
@@ -653,8 +655,9 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
     getAuthenticated: () => true, getTheme: () => theme, getLocale: () => locale, getTranslate: () => translate,
     getConversations: () => [], getConversationPendingAsks: () => [], getPluginsSnapshot: () => pluginsSnapshot,
     getNodes: () => nodes, listNodeDirs: async () => ({ path: '/workspace', entries: [] }), getProfiles: () => profiles,
-    getPluginDocValue: (k: string) => docs.get(k), hasPluginDoc: (k: string) => docs.has(k),
-    ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
+    getPluginDocValue: (k: string) => docs.get().get(k), hasPluginDoc: (k: string) => docs.get().has(k),
+    subscribePluginDoc: (_key: string, listener: () => void) => docs.subscribe(listener),
+    ensurePluginDoc: async (pid: string, name: string) => docs.get().get(`${pid}/${name}`),
     getSessionDocState: () => ({ hasValue: false, deleted: false, connected: true }),
     invokePluginAction: (_pid: string, actionId: string, input: unknown) => invokeAction(actionId, input),
     openTarget: (t: string, opts?: { split?: boolean }) => { (opts?.split ? openSplitCalls : openScreenCalls).push(t) },
@@ -672,7 +675,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
   }) as unknown as PluginClientHostPort
 
   const uiStore = new UiStateStore({ localStorage: null, sessionStorage: null })
-  return { ctx, hostPort, uiStore, locale, actionCalls, openScreenCalls, openSplitCalls, standbyCalls, closeScreenCalls, notifications }
+  return { ctx, hostPort, uiStore, locale, actionCalls, openScreenCalls, openSplitCalls, standbyCalls, closeScreenCalls, notifications, setDoc }
 }
 
 export async function mountTerminalTestUi(

@@ -227,8 +227,14 @@ export function CreateTerminalDrawer({
     [nodeId, workspacesReq.data, sessions, recentCwds, nodeNames],
   )
   const probeAvailabilityByPreset = useMemo(() => new Map((probeResult?.presets ?? []).map((p) => [p.id, p.available])), [probeResult])
-  const availableModels = useMemo<TerminalPresetModelsResult['items']>(() => modelsResult?.items
-    ?? (selectedPreset?.models ?? []).map((model) => ({ ...model, source: 'static' })), [modelsResult, selectedPreset])
+  const availableModels = useMemo(() => {
+    const byId = new Map(modelsResult?.items.map((model) => [model.id, model]))
+    // The public preset can change while a node's model response is displayed.
+    for (const model of selectedPreset?.models ?? []) {
+      if (!byId.has(model.id)) byId.set(model.id, { ...model, source: 'static' })
+    }
+    return [...byId.values()]
+  }, [modelsResult, selectedPreset])
 
   const modelSelectOptions = useMemo<SelectOption<string>[]>(() => {
     const q = modelFilter.trim().toLowerCase()
