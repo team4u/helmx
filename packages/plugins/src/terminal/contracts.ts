@@ -15,6 +15,14 @@ import {
 } from '@helmx/protocol/browser'
 
 import { MAX_KEYBINDING_STEPS } from './shortcuts.js'
+import {
+  AGENT_SIGNAL_CONFIDENCE_VALUES, AGENT_SIGNAL_KIND_VALUES, AGENT_SIGNAL_SOURCE_VALUES, PROCESS_STATE_VALUES,
+  STATUS_STRATEGY_VALUES, TERMINAL_BACKEND_STATUS_VALUES, TERMINAL_BACKEND_VALUES, TERMINAL_PLUGIN_ID,
+} from './terminal-values.js'
+
+export {
+  TERMINAL_CHANNEL_ID, TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SCREEN_ID, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC,
+} from './terminal-values.js'
 
 export {
   ALLOWED_NAMED_KEYS, DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_TERMINAL_PREFERENCES_DOC, DEFAULT_MOBILE_TOOLBAR_IDS,
@@ -37,18 +45,12 @@ const optBool = (description: string) => s.optional(bool(description))
 const num = (description: string) => s.number({ description })
 const optNum = (description: string) => s.optional(num(description))
 
-export const TERMINAL_PLUGIN_ID = 'builtin:terminal' as const
-export const TERMINAL_SCREEN_ID = 'workspace' as const
 export const TERMINAL_PANEL_ID = 'terminal' as const
-export const TERMINAL_CHANNEL_ID = 'attach' as const
 export const TERMINAL_SKILL_ID = 'terminal' as const
 
 export const TERMINAL_IDENTITY_DOC = 'identity' as const
-export const TERMINAL_SESSIONS_DOC = 'sessions' as const
-export const TERMINAL_PRESETS_DOC = 'presets' as const
 /** Private durable doc (`public: false`) holding per-session / per-preset launch config (command, args, env). */
 export const TERMINAL_LAUNCH_DOC = 'launch' as const
-export const TERMINAL_SUMMARY_DOC = 'summary' as const
 
 export const MAX_TERMINALS = 100
 export const MAX_PRESETS = 50
@@ -125,16 +127,14 @@ export const RESERVED_ENV_KEYS: ReadonlySet<string> = new Set([
 // ---------------------------------------------------------------------------
 
 const DESIRED_STATE_SCHEMA = s.enum(['open', 'closing'] as const, { description: 'Persisted desired lifecycle state' })
-const PROCESS_STATE_VALUES = ['starting', 'running', 'exited', 'offline', 'error'] as const
-const STATUS_STRATEGY_VALUES = ['shell', 'agent-hook', 'agent-heuristic'] as const
 
-const AGENT_SIGNAL_KIND_SCHEMA = s.enum(['unknown', 'working', 'needs_attention', 'idle_hint'] as const, {
+const AGENT_SIGNAL_KIND_SCHEMA = s.enum(AGENT_SIGNAL_KIND_VALUES, {
   description: 'Observed agent signal classification',
 })
-const AGENT_SIGNAL_SOURCE_SCHEMA = s.enum(['none', 'hook', 'osc_bell', 'tmux_meta', 'output_heuristic'] as const, {
+const AGENT_SIGNAL_SOURCE_SCHEMA = s.enum(AGENT_SIGNAL_SOURCE_VALUES, {
   description: 'Origin channel of the observed signal',
 })
-const AGENT_SIGNAL_CONFIDENCE_SCHEMA = s.enum(['high', 'medium', 'low'] as const, {
+const AGENT_SIGNAL_CONFIDENCE_SCHEMA = s.enum(AGENT_SIGNAL_CONFIDENCE_VALUES, {
   description: 'Confidence level of the observed signal',
 })
 const AGENT_SIGNAL_SCHEMA = s.object({
@@ -222,8 +222,8 @@ export const PROBE_NODE_INPUT_SCHEMA = s.object({
   nodeId: str('Target compute node ID to probe'),
   refresh: optBool('Force re-running the probe instead of returning cached results'),
 })
-const TERMINAL_BACKEND_SCHEMA = s.enum(['tmux', 'psmux'] as const, { description: 'Terminal multiplexer backend used on the target node' })
-const TERMINAL_BACKEND_STATUS_SCHEMA = s.enum(['ready', 'missing', 'incompatible', 'error'] as const, {
+const TERMINAL_BACKEND_SCHEMA = s.enum(TERMINAL_BACKEND_VALUES, { description: 'Terminal multiplexer backend used on the target node' })
+const TERMINAL_BACKEND_STATUS_SCHEMA = s.enum(TERMINAL_BACKEND_STATUS_VALUES, {
   description: 'Availability and compatibility status of the terminal multiplexer backend',
 })
 const NODE_TMUX_CAPABILITIES_SCHEMA = s.object({
@@ -637,6 +637,7 @@ export interface TerminalPresetsDoc { items: TerminalPublicPreset[]; hiddenBuilt
 export type TerminalSession = Infer<typeof TERMINAL_SESSION_SCHEMA>
 export type TerminalViewItem = Infer<typeof TERMINAL_VIEW_ITEM_SCHEMA>
 export type TerminalWorkspaceFileItem = Infer<typeof WORKSPACE_FILE_ITEM_SCHEMA>
+export type TerminalWorkspaceFilesResult = Infer<typeof LIST_WORKSPACE_FILES_OUTPUT_SCHEMA>
 export type TerminalKeybindingStepKind = Infer<typeof KEYBINDING_STEP_KIND_SCHEMA>
 export type TerminalKeybindingStepInput = Infer<typeof KEYBINDING_STEP_INPUT_SCHEMA>
 export type TerminalKeybindingStep = Infer<typeof KEYBINDING_STEP_SCHEMA>

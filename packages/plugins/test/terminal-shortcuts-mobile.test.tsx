@@ -11,8 +11,10 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { UiStateStore, type UiStateStorageLike } from '@helmx/ui'
+import { deferred, waitFor } from '@helmx/test-kit'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import {
+  EMOJI_RE, assertTaLocked, byTestId, clickTestId, hasTestId, mustButtonByText, patchDescriptors,
   actClick, actFlush, actKey, actType, createTerminalHostPort as createHarness,
   makeKeybindingItem, mustQuery, registerTerminalCssStub, setNativeControlValue, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
@@ -29,30 +31,13 @@ const { MobileControls, MobileShortcutDeck } = await import('../src/terminal/cli
 const { SendBox } = await import('../src/terminal/client/SendBox.tsx')
 const { DesktopMacroStrip, DesktopShortcutPopover, TerminalShortcutsDrawer } = await import('../src/terminal/client/ShortcutDrawers.tsx')
 
-const EMOJI_RE = /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|[\u{1F1E6}-\u{1F1FF}]{2}|[0-9#*]\uFE0F?\u20E3|[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2764}])/u
 const PREFS_DOC_KEY = `${TERMINAL_PLUGIN_ID}/${kb.TERMINAL_PREFERENCES_DOC}`
-
-const byTestId = <T extends HTMLElement = HTMLElement>(root: ParentNode, id: string): T => mustQuery<T>(root, `[data-testid="${id}"]`)
-const hasTestId = (root: ParentNode, id: string): boolean => root.querySelector(`[data-testid="${id}"]`) !== null
-const clickTestId = (root: ParentNode, id: string, flushMs = 0) => actClick(byTestId<HTMLButtonElement>(root, id), flushMs)
-
-function mustButtonByText(root: ParentNode, text: string, selector = 'button'): HTMLButtonElement {
-  const btn = [...root.querySelectorAll<HTMLButtonElement>(selector)].find((b) => (b.textContent ?? '').trim() === text)
-  assert.ok(btn !== undefined, `Expected button with text "${text}"`)
-  return btn
-}
 
 async function openPointerTrigger(btn: HTMLElement, withClick = false): Promise<void> {
   await act(async () => {
     btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     if (withClick) btn.click()
   })
-}
-
-function assertTaLocked(ta: HTMLTextAreaElement, locked: boolean, checkAttr = false): void {
-  assert.equal(ta.readOnly, locked)
-  assert.equal(ta.inputMode, locked ? 'none' : 'text')
-  if (checkAttr) assert.equal(ta.getAttribute('inputmode'), locked ? 'none' : null)
 }
 
 function assertPanelState(
@@ -88,17 +73,6 @@ function makeWorkspaceFilesHarness(files: Array<{ path: string; name: string; di
         ? { items: files.filter((item) => item.path.includes((input as { query?: string }).query ?? '')) }
         : { ok: true },
   })
-}
-
-function patchDescriptors(patches: Array<[object, string, PropertyDescriptor]>): () => void {
-  const saved = patches.map(([obj, key]) => [obj, key, Object.getOwnPropertyDescriptor(obj, key)] as const)
-  for (const [obj, key, desc] of patches) Object.defineProperty(obj, key, desc)
-  return () => {
-    for (const [obj, key, prev] of saved.reverse()) {
-      if (prev) Object.defineProperty(obj, key, prev)
-      else Reflect.deleteProperty(obj, key)
-    }
-  }
 }
 
 const mountSendBox = (
@@ -220,7 +194,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           ].map((id) => byTestId<HTMLButtonElement>(root, id)) as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
 
           await actClick(shiftBtn); assert.equal(shiftBtn.getAttribute('data-modifier-mode'), 'once')
-          await actClick(mustButtonByText(keysWrap, 'Tab', 'button.term-keycap'))
+          await actClick(mustButtonByText(keysWrap, 'Tab', { selector: 'button.term-keycap' }))
           assert.deepEqual(sent.splice(0), ['\x1b[Z']); assert.equal(shiftBtn.getAttribute('data-modifier-mode'), 'off')
 
           await actClick(shortcutsToggle)
@@ -229,7 +203,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           assert.deepEqual(lockTransitions, [true])
 
           const deckEl = byTestId(container, 'terminal-mobile-shortcut-deck')
-          await actClick(mustButtonByText(deckEl, '功能键', '.term-deck-tabs button'))
+          await actClick(mustButtonByText(deckEl, '功能键', { selector: '.term-deck-tabs button' }))
           assert.equal(hasTestId(deckEl, 'terminal-deck-fn-panel'), true)
           const fnModAlt = byTestId<HTMLButtonElement>(deckEl, 'terminal-deck-fn-mod-alt')
           byTestId(deckEl, 'terminal-deck-fn-mod-ctrl')
@@ -243,7 +217,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           await clickTestId(deckEl, 'terminal-deck-fn-ctrl-z'); await clickTestId(deckEl, 'terminal-deck-fn-sym-pipe')
           assert.deepEqual(sent.splice(0), ['\x1a', '|'])
 
-          await actClick(mustButtonByText(deckEl, '裸键', '.term-deck-tabs button'))
+          await actClick(mustButtonByText(deckEl, '裸键', { selector: '.term-deck-tabs button' }))
           assertPanelState(root, container, 'virtual-keyboard', { present: ['terminal-virtual-keyboard'], absent: ['terminal-sendbox'] })
           const vkSynced = byTestId(container, 'terminal-virtual-keyboard')
           const vkAltBtn = byTestId<HTMLButtonElement>(vkSynced, 'vk-alt-key')
@@ -264,7 +238,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           assert.deepEqual(sent.splice(0), ['\x01', '\x03']); assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'locked')
           await actClick(ctrlBtn); assert.equal(ctrlBtn.getAttribute('data-ctrl-mode'), 'off')
 
-          await actClick(mustButtonByText(deckEl, '快捷宏', '.term-deck-tabs button'))
+          await actClick(mustButtonByText(deckEl, '快捷宏', { selector: '.term-deck-tabs button' }))
           assertPanelState(root, container, 'shortcuts', { ta, locked: true, checkAttr: true, present: ['terminal-shortcut-deck-grid'], absent: ['terminal-virtual-keyboard', 'terminal-sendbox'] })
           assert.equal(panelTransitions.at(-1), 'shortcuts')
 
@@ -357,6 +331,10 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         const arrowButtons = [...byTestId(vk, 'vk-fn-arrows').querySelectorAll('button')]
         assert.deepEqual(arrowButtons.map((b) => b.textContent), ['←', '↓', '↑', '→'])
         const beforeArrows = inputs.length; await actClick(arrowButtons[1]!); assert.equal(inputs[beforeArrows], '\x1b[B')
+        for (const [label, sequence] of [['ESC', '\x1b'], ['TAB', '\t'], ['Home', '\x1b[H'], ['F1', '\x1bOP'], ['F12', '\x1b[24~']] as const) {
+          await actClick(mustButtonByText(vk, label))
+          assert.equal(inputs.at(-1), sequence, label)
+        }
       },
     )
   })
@@ -520,6 +498,24 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         assert.equal(kb.applyAtMentionSelection('fix @src/in', ctx!, 'src/index.ts').nextValue, 'fix @src/index.ts ')
       },
     )
+  })
+
+  test('SendBox keeps newer file results when an older search settles last', async () => {
+    const fileResult = (basename: string) => ({ items: [{ path: `src/${basename}`, name: basename, dir: 'src', icon: 'file-code' }] })
+    const older = deferred<ReturnType<typeof fileResult>>()
+    const harness = createHarness({ onAction: (_action, input) =>
+      (input as { query: string }).query === 'old' ? older.promise : fileResult('new.ts'),
+    })
+    await mountSendBox({ terminalId: 'term-search', onSendSequence: () => {}, mentionDebounceMs: 0 }, harness, async ({ textarea }) => {
+      await actType(textarea, '@old')
+      await waitFor(() => harness.actionCalls.length === 1)
+      await actType(textarea, '@new')
+      await waitFor(() => byTestId(document.body, 'terminal-sendbox-mentions').textContent?.includes('new.ts') === true)
+      await act(async () => older.resolve(fileResult('old.ts')))
+      const results = byTestId(document.body, 'terminal-sendbox-mentions')
+      assert.match(results.textContent ?? '', /new\.ts/)
+      assert.doesNotMatch(results.textContent ?? '', /old\.ts/)
+    })
   })
 
   test('SendBox unified [+] add menu opens on real pointerdown+click, triggers hidden image input without stealing focus, restores focus on dismiss, and inserts @ mention', async () => {
@@ -715,7 +711,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     await mountDrawer({ initialTab: 'keybar', onClose: () => { closedToolbar += 1 } }, harness, async ({ container }) => {
       const tbDrawer = byTestId(container, 'terminal-toolbar-manager-drawer')
       assert.equal(EMOJI_RE.test(tbDrawer.textContent ?? ''), false)
-      await actClick(mustButtonByText(tbDrawer, '^L', 'button.helmx-toggle-chip'))
+      await actClick(mustButtonByText(tbDrawer, '^L', { selector: 'button.helmx-toggle-chip' }))
       await actClick(mustButtonByText(container, 'Save'))
       assert.equal(closedToolbar, 1)
       assert.ok((harness.actionCalls.filter((c) => c.actionId === 'preferences_save').at(-1)?.input as { mobileToolbarIds: string[] }).mobileToolbarIds.includes('ctrl-l'))
@@ -852,9 +848,9 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await clickTestId(container, 'terminal-shortcuts-tab-keybar')
       const activeChips = container.querySelectorAll('button.helmx-toggle-chip--selected')
       assert.ok(activeChips.length > 0 && [...activeChips].every((c) => c.querySelector('svg.lucide-check') === null && c.querySelector('svg.lucide-plus') === null))
-      const quickInput = mustButtonByText(container, '快捷输入', 'button.helmx-toggle-chip')
+      const quickInput = mustButtonByText(container, '快捷输入', { selector: 'button.helmx-toggle-chip' })
       assert.ok(quickInput.classList.contains('helmx-toggle-chip--selected') && quickInput.querySelector('svg.lucide-message-square') !== null)
-      const altChip = mustButtonByText(container, 'Alt', 'button.helmx-toggle-chip')
+      const altChip = mustButtonByText(container, 'Alt', { selector: 'button.helmx-toggle-chip' })
       assert.ok(altChip.classList.contains('helmx-toggle-chip--selected') && altChip.querySelector('svg') === null)
     })
   })

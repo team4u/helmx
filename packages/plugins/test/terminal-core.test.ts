@@ -18,7 +18,7 @@ import {
   FakePipeHandle,
   createLocalPosixProvider,
   createMemoryDoc,
-  createTestTerminalManager,
+  createTestTerminalManager, isHelmxErr, withManager,
   killTestTmuxServer,
   makeFakeTmuxProvider,
   makeNodeTmuxCapabilities,
@@ -27,7 +27,6 @@ import {
   tmuxCmdReply,
   tmuxPaneMetaLine,
   waitForCondition,
-  type CreateTestTerminalManagerOptions,
 } from './helpers/terminal-test-harness.js'
 import {
   MAX_STORED_ATTACHMENT_FILENAME_BYTES,
@@ -119,9 +118,6 @@ import { ByteLineFramer, TmuxCommandError, TmuxControlParser, decodeTmuxOctalByt
 
 const enc = new TextEncoder()
 const dec = new TextDecoder('utf-8')
-const isHelmxErr = (code: string, status?: number, msgIncludes?: string) => (err: unknown) =>
-  err instanceof HelmxError && err.code === code && (status === undefined || err.status === status) && (msgIncludes === undefined || err.message.includes(msgIncludes))
-
 function createFakeClock(initialNow = 10_000) {
   let nowMs = initialNow
   const scheduled = new Map<number, { fn: () => void; at: number }>()
@@ -177,16 +173,6 @@ function makeTestActor(
     onStateChange: () => undefined,
     onClientCountChange: () => undefined,
   })
-}
-
-async function withManager<T>(
-  provider: TerminalPipeProvider,
-  opts: CreateTestTerminalManagerOptions | undefined,
-  fn: (ctx: ReturnType<typeof createTestTerminalManager>) => Promise<T>,
-): Promise<T> {
-  const ctx = createTestTerminalManager(provider, opts)
-  await ctx.manager.start()
-  try { return await fn(ctx) } finally { await ctx.manager.stop() }
 }
 
 const decodeHexSends = (cmds: string[]): string => {

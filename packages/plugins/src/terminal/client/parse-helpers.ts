@@ -43,14 +43,11 @@ export const readNonNegInt = (rec: Record<string, unknown>, key: string, fallbac
 export const readSafeInt = (rec: Record<string, unknown>, key: string): number | undefined =>
   typeof rec[key] === 'number' && Number.isSafeInteger(rec[key]) ? (rec[key] as number) : undefined
 
-export const readBool = (rec: Record<string, unknown>, key: string, fallback = false): boolean =>
-  typeof rec[key] === 'boolean' ? (rec[key] as boolean) : fallback
-
 export const readOptBool = (rec: Record<string, unknown>, key: string): boolean | undefined =>
   typeof rec[key] === 'boolean' ? (rec[key] as boolean) : undefined
 
 export const readEnum = <T extends string>(rec: Record<string, unknown>, key: string, allowed: ReadonlySet<T>, fallback: T): T =>
-  typeof rec[key] === 'string' && allowed.has(rec[key] as T) ? (rec[key] as T) : fallback
+  readOptEnum(rec, key, allowed) ?? fallback
 
 export const readOptEnum = <T extends string>(rec: Record<string, unknown>, key: string, allowed: ReadonlySet<T>): T | undefined =>
   typeof rec[key] === 'string' && allowed.has(rec[key] as T) ? (rec[key] as T) : undefined

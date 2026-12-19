@@ -6,6 +6,7 @@
  */
 import type { HelmxIconName, LocalizedText } from '@helmx/ui'
 import {
+  BASE_KEY_SPECS, FN_SEQS, encodeNamedKeyToAnsi,
   DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, MAX_STEP_TEXT_LENGTH,
   TERMINAL_PREFERENCES_DOC, cloneDefaultKeybindings, isAllowedNamedKey,
 } from '../shortcuts.js'
@@ -13,9 +14,11 @@ import type {
   TerminalKeybinding, TerminalKeybindingStep, TerminalKeybindingTarget,
   TerminalPreferencesDoc, TerminalWorkspaceFileItem,
 } from '../contracts.js'
+import { INTERACTIVE_SHELL_COMMANDS, bracketedPasteFrame, normalizeCommandName, sanitizeBracketedPasteText } from '../terminal-input.js'
 import { decodeKeySequenceInput } from './mobile-helpers.ts'
-import { asRecord, opt, parseRecordList, readFiniteNum, readStr, readTrimmed, readUniqueStringList } from './parse-helpers.ts'
+import { asRecord, opt, readFiniteNum, readStr, readTrimmed, readUniqueStringList } from './parse-helpers.ts'
 
+export { INTERACTIVE_SHELL_COMMANDS as CLIENT_INTERACTIVE_SHELLS, sanitizeBracketedPasteText, encodeNamedKeyToAnsi }
 export { DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_PREFERENCES_DOC, cloneDefaultKeybindings }
 export const DEFAULT_SHORTCUT_STEP_DELAY_MS = 40
 export const DEFAULT_SENDBOX_SUBMIT_DELAY_MS = 40
@@ -24,10 +27,6 @@ export const MAX_SENDBOX_HEIGHT = 120
 export const MODIFIER_DOUBLE_TAP_MS = 350
 export const TERMINAL_TEMPLATE_SLOT_FORMATS = ['directory', 'file'] as const
 export const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
-export const CLIENT_INTERACTIVE_SHELLS: ReadonlySet<string> = new Set(
-  'sh bash zsh fish dash ash ksh csh tcsh nu nushell elvish xonsh pwsh powershell cmd'.split(' '),
-)
-const WINDOWS_EXECUTABLE_SUFFIX_RE = /\.(?:exe|cmd|bat)$/i
 export const MIN_DELAY_MS = 10
 export const MAX_DELAY_MS = 5000
 const MAX_SENDBOX_HISTORY = 30
@@ -42,21 +41,6 @@ export const SHORTCUT_ICON_OPTIONS: readonly HelmxIconName[] = [
 export function resolveShortcutIcon(icon: string | undefined): HelmxIconName {
   return icon && (SHORTCUT_ICON_OPTIONS as readonly string[]).includes(icon) ? (icon as HelmxIconName) : 'zap'
 }
-
-// Single source of truth for named keys: [key, chordLabel, displayLabel, ansi, browserKey?]
-const BASE_KEY_SPECS: ReadonlyArray<readonly [string, string | null, string, string, string?]> = [
-  ['Tab', 'Tab', 'Tab', '\t', 'Tab'], ['Escape', 'Esc', 'Esc', '\x1b', 'Escape'],
-  ['Enter', 'Enter', '↵', '\r', 'Enter'], ['BTab', null, 'Shift+Tab', '\x1b[Z'],
-  ['BSpace', 'BS', 'BS', '\x7f', 'Backspace'], ['Up', '↑', '↑', '\x1b[A', 'ArrowUp'],
-  ['Down', '↓', '↓', '\x1b[B', 'ArrowDown'], ['Left', '←', '←', '\x1b[D', 'ArrowLeft'],
-  ['Right', '→', '→', '\x1b[C', 'ArrowRight'], ['Home', 'Home', 'Home', '\x1b[H', 'Home'],
-  ['End', 'End', 'End', '\x1b[F', 'End'], ['PageUp', 'PgUp', 'PgUp', '\x1b[5~', 'PageUp'],
-  ['PageDown', 'PgDn', 'PgDn', '\x1b[6~', 'PageDown'],
-]
-const FN_SEQS = [
-  '\x1bOP', '\x1bOQ', '\x1bOR', '\x1bOS', '\x1b[15~', '\x1b[17~',
-  '\x1b[18~', '\x1b[19~', '\x1b[20~', '\x1b[21~', '\x1b[23~', '\x1b[24~',
-] as const
 
 export type { TerminalKeybinding, TerminalKeybindingStep, TerminalKeybindingTarget, TerminalPreferencesDoc }
 export type MobileBottomPanel = 'none' | 'sendbox' | 'virtual-keyboard' | 'shortcuts'
@@ -144,29 +128,30 @@ export const BUILTIN_MOBILE_TOOLBAR_ITEMS: readonly BuiltinMobileToolbarItem[] =
   ...(['ctrl', 'alt', 'shift'] as const).map((id): BuiltinMobileToolbarItem => ({ id, label: id[0]!.toUpperCase() + id.slice(1), sequence: '', category: 'modifier', modifier: id })),
   ...(
     [
-      ['esc', 'Esc', '\x1b'], ['tab', 'Tab', '\t'],
-      ['shift-tab', 'S-Tab', '\x1b[Z', { direct: true }], ['ctrl-c', '^C', '\x03', { direct: true }],
-      ['ctrl-d', '^D', '\x04', { direct: true }], ['ctrl-l', '^L', '\x0c', { direct: true }],
-      ['arrow-left', '←', '\x1b[D', { repeatable: true, icon: 'arrow-left', displayMode: 'icon' }],
-      ['arrow-down', '↓', '\x1b[B', { repeatable: true, icon: 'arrow-down', displayMode: 'icon' }],
-      ['arrow-up', '↑', '\x1b[A', { repeatable: true, icon: 'arrow-up', displayMode: 'icon' }],
-      ['arrow-right', '→', '\x1b[C', { repeatable: true, icon: 'arrow-right', displayMode: 'icon' }],
-      ['enter', '↵', '\r', { icon: 'corner-down-left', displayMode: 'icon' }],
-      ['backspace', 'BS', '\x7f', { repeatable: true, icon: 'delete', displayMode: 'icon' }],
+      ['esc', 'Esc', 'Escape'], ['tab', 'Tab', 'Tab'],
+      ['shift-tab', 'S-Tab', 'BTab', { direct: true }], ['ctrl-c', '^C', 'C-c', { direct: true }],
+      ['ctrl-d', '^D', 'C-d', { direct: true }], ['ctrl-l', '^L', 'C-l', { direct: true }],
+      ['arrow-left', '←', 'Left', { repeatable: true, icon: 'arrow-left', displayMode: 'icon' }],
+      ['arrow-down', '↓', 'Down', { repeatable: true, icon: 'arrow-down', displayMode: 'icon' }],
+      ['arrow-up', '↑', 'Up', { repeatable: true, icon: 'arrow-up', displayMode: 'icon' }],
+      ['arrow-right', '→', 'Right', { repeatable: true, icon: 'arrow-right', displayMode: 'icon' }],
+      ['enter', '↵', 'Enter', { icon: 'corner-down-left', displayMode: 'icon' }],
+      ['backspace', 'BS', 'BSpace', { repeatable: true, icon: 'delete', displayMode: 'icon' }],
       ['space', 'Spc', ' '], ['slash', '/', '/'], ['pipe', '|', '|'], ['tilde', '~', '~'], ['minus', '-', '-'],
     ] as ReadonlyArray<readonly [string, string, string, Partial<BuiltinMobileToolbarItem>?]>
-  ).map(([id, label, sequence, extra]): BuiltinMobileToolbarItem => ({ id, label, sequence, category: 'key', ...extra })),
+  ).map(([id, label, key, extra]): BuiltinMobileToolbarItem => ({ id, label, sequence: encodeNamedKeyToAnsi(key) ?? key, category: 'key', ...extra })),
 ]
 export interface MobileDeckKeySpec { id: string; label: string; sequence: string; direct?: boolean }
-const mapSpecs = (rows: readonly (readonly [string, string, string, boolean?])[]): readonly MobileDeckKeySpec[] =>
-  Object.freeze(rows.map(([id, label, sequence, direct]) => (direct ? { id, label, sequence, direct } : { id, label, sequence })))
-export const MOBILE_DECK_CONTROL_KEYS = mapSpecs([
-  ['ctrl-c', '^C', '\x03', true], ['ctrl-d', '^D', '\x04', true], ['ctrl-z', '^Z', '\x1a', true],
-  ['ctrl-r', '^R', '\x12', true], ['ctrl-l', '^L', '\x0c', true], ['shift-tab', 'S-Tab', '\x1b[Z', true],
-])
-export const MOBILE_DECK_NAV_KEYS = mapSpecs([
-  ['home', 'Home', '\x1b[H'], ['end', 'End', '\x1b[F'], ['pgup', 'PgUp', '\x1b[5~'],
-  ['pgdn', 'PgDn', '\x1b[6~'], ['ins', 'Ins', '\x1b[2~'], ['del', 'Del', '\x1b[3~'],
+const deckKeys = (rows: readonly (readonly [string, string, string])[], direct?: true): readonly MobileDeckKeySpec[] =>
+  rows.map(([id, label, key]) => ({ id, label, sequence: encodeNamedKeyToAnsi(key) ?? key, ...(direct ? { direct } : {}) }))
+
+export const MOBILE_DECK_CONTROL_KEYS = deckKeys([
+  ['ctrl-c', '^C', 'C-c'], ['ctrl-d', '^D', 'C-d'], ['ctrl-z', '^Z', 'C-z'],
+  ['ctrl-r', '^R', 'C-r'], ['ctrl-l', '^L', 'C-l'], ['shift-tab', 'S-Tab', 'BTab'],
+], true)
+export const MOBILE_DECK_NAV_KEYS = deckKeys([
+  ['home', 'Home', 'Home'], ['end', 'End', 'End'], ['pgup', 'PgUp', 'PageUp'],
+  ['pgdn', 'PgDn', 'PageDown'], ['ins', 'Ins', '\x1b[2~'], ['del', 'Del', '\x1b[3~'],
 ])
 export const MOBILE_DECK_FN_KEYS: readonly MobileDeckKeySpec[] = Object.freeze(FN_SEQS.map((sequence, i) => ({ id: `f${i + 1}`, label: `F${i + 1}`, sequence })))
 export const MOBILE_DECK_SYMBOL_KEYS: readonly MobileDeckKeySpec[] = Object.freeze(
@@ -240,11 +225,7 @@ function parseKeybindingStep(raw: unknown): TerminalKeybindingStep | null {
 }
 
 export function normalizeProcessScope(raw: string | undefined): string {
-  const trimmed = raw?.trim() ?? ''
-  if (trimmed === '') return ''
-  const noDash = trimmed.startsWith('-') ? trimmed.slice(1) : trimmed
-  const slashIdx = Math.max(noDash.lastIndexOf('/'), noDash.lastIndexOf('\\'))
-  const base = (slashIdx >= 0 ? noDash.slice(slashIdx + 1) : noDash).replace(WINDOWS_EXECUTABLE_SUFFIX_RE, '').toLowerCase()
+  const base = normalizeCommandName(raw)
   return PROCESS_SCOPE_PATTERN.test(base) ? base : ''
 }
 function collectUniqueScopes(items: Iterable<unknown>, max = Infinity): string[] {
@@ -373,7 +354,7 @@ export interface ResolvedTerminalProcessContext { mode: 'auto' | 'manual'; detec
 export function resolveTerminalProcessContext(options?: TerminalProcessContextOptions): ResolvedTerminalProcessContext {
   const normPreset = normalizeProcessScope(options?.activePresetId), normActive = normalizeProcessScope(options?.activeProcess)
   const rawFg = normalizeProcessScope(options?.foregroundCommand)
-  const normFg = rawFg !== '' ? (CLIENT_INTERACTIVE_SHELLS.has(rawFg) ? 'shell' : rawFg) : ''
+  const normFg = rawFg !== '' ? (INTERACTIVE_SHELL_COMMANDS.has(rawFg) ? 'shell' : rawFg) : ''
   const detectedProcess = normActive || normFg || normPreset || undefined
   const manual = normalizeProcessScope(options?.processOverride ?? undefined)
   if (manual !== '') return { mode: 'manual', ...opt('detectedProcess', detectedProcess), effectiveProcess: manual, activeScopes: [manual] }
@@ -402,17 +383,7 @@ export function partitionKeybindingsByProcess(bindings: readonly TerminalKeybind
   }
   return { matched, common, recommended: [...matched, ...common], others, hasScoped, availableProcesses, context }
 }
-export function parseWorkspaceFileList(raw: unknown): WorkspaceFileItem[] {
-  return parseRecordList(raw, 'items', (item) => {
-    const path = readTrimmed(item, 'path')
-    return path ? { path, name: readTrimmed(item, 'name') ?? path.split('/').at(-1) ?? path, dir: readStr(item, 'dir') ?? '', icon: readTrimmed(item, 'icon') ?? 'file' } : undefined
-  })
-}
-
 // --- Named Key Encoder, Chord Recorder, Step Formatting & Macro Runner ---
-const NAMED_KEY_ANSI_MAP: Readonly<Record<string, string>> = Object.fromEntries([
-  ...BASE_KEY_SPECS.map(([k, , , ansi]) => [k, ansi]), ...FN_SEQS.map((seq, i) => [`F${i + 1}`, seq]),
-])
 const NAMED_KEY_DISPLAY: Readonly<Record<string, string>> = Object.fromEntries(BASE_KEY_SPECS.map(([k, , disp]) => [k, disp]))
 const BROWSER_SPECIAL_KEY_MAP: Readonly<Record<string, string>> = Object.fromEntries([
   ['Esc', 'Escape'], ...BASE_KEY_SPECS.filter((s) => s[4] !== undefined).map(([k, , , , browser]) => [browser!, k]),
@@ -420,15 +391,6 @@ const BROWSER_SPECIAL_KEY_MAP: Readonly<Record<string, string>> = Object.fromEnt
 ])
 const IGNORED_MODIFIER_KEYS = new Set('Control Shift Alt Meta CapsLock NumLock ScrollLock Dead Process Unidentified OS AltGraph Fn FnLock'.split(' '))
 
-export function encodeNamedKeyToAnsi(key: string): string | null {
-  if (!isAllowedNamedKey(key)) return null
-  if (Object.hasOwn(NAMED_KEY_ANSI_MAP, key)) return NAMED_KEY_ANSI_MAP[key]!
-  if (key.length === 3) {
-    const code = key.charCodeAt(2)
-    if (code >= 97 && code <= 122) return key.startsWith('C-') ? String.fromCharCode(code - 96) : key.startsWith('M-') ? `\x1b${key[2]!}` : null
-  }
-  return null
-}
 export function encodeKeybindingStep(step: TerminalKeybindingStep): string {
   return step.kind === 'key' ? encodeNamedKeyToAnsi(step.value) ?? '' : step.kind === 'text' ? step.value : step.kind === 'raw' ? decodeKeySequenceInput(step.value) : ''
 }
@@ -528,9 +490,6 @@ export function createKeybindingRunner(sendSequence: (sequence: string) => void,
 }
 
 // --- Paste Sanitizer, SendBox Dispatcher, Mobile Lock & `@`/`/` Helpers ---
-export function sanitizeBracketedPasteText(text: string): string {
-  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x9b]/g, '')
-}
 export interface DispatchSendBoxTextOptions {
   term?: XtermSendBoxTarget | null; text: string; submit: boolean; sendSequence: (sequence: string) => void
   delayMs?: number; confirmMultiLine?: boolean; sleep?: (ms: number) => Promise<void>
@@ -544,7 +503,7 @@ export async function dispatchSendBoxText({
   if (sanitized === '') return { dispatched: false, multiLineNoBracketedWarning: false }
   const bracketed = term?.modes?.bracketedPasteMode !== false
   if (sanitized.includes('\n') && !bracketed && !confirmMultiLine) return { dispatched: false, multiLineNoBracketedWarning: true }
-  sendSequence(bracketed ? `\x1b[200~${sanitized}\x1b[201~` : sanitized)
+  sendSequence(bracketed ? bracketedPasteFrame(sanitized) : sanitized)
   if (submit) { if (delayMs > 0) await sleep(delayMs); sendSequence('\r') }
   return { dispatched: true, multiLineNoBracketedWarning: false }
 }

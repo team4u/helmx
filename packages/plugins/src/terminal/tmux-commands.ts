@@ -15,11 +15,12 @@ import {
   isAllowedNamedKey,
   type NodeTmuxCapabilities,
 } from './contracts.js'
+import { probeBinaryNames } from './terminal-values.js'
+export { sanitizeBracketedPasteText, wrapBracketedPaste } from './terminal-input.js'
 
 const OWNER_ID_PATTERN = /^[A-Za-z0-9_-]{4,48}$/
 const SESSION_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 const PANE_TARGET_PATTERN = /^(%\d+|[a-zA-Z0-9_-]{1,64})$/
-const PROBE_BINARY_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
 
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder('utf-8', { fatal: false })
@@ -220,12 +221,6 @@ export function buildControlSendNamedKeyCommand(paneTarget: string, key: string)
   return `send-keys -t ${target} ${key}`
 }
 
-export function sanitizeBracketedPasteText(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x9b]/g, '')
-}
-export const wrapBracketedPaste = (text: string): string => `\x1b[200~${sanitizeBracketedPasteText(text)}\x1b[201~`
-
 export function buildControlCapturePaneCommand(paneTarget: string, options?: { ansi?: boolean; startLine?: number | '-'; endLine?: number | '-' }): string {
   const parts = ['capture-pane', '-p']
   if (options?.ansi) parts.push('-e')
@@ -324,12 +319,7 @@ const POSIX_PROBE_SCRIPT = [
 ].join('\n')
 
 export function buildProbeCommandArgs(probeBinaries: readonly string[]): { command: string; args: string[] } {
-  const seen = new Set<string>()
-  const safe: string[] = []
-  for (const bin of probeBinaries) {
-    const t = bin.trim()
-    if (PROBE_BINARY_PATTERN.test(t) && !seen.has(t)) { seen.add(t); safe.push(t) }
-  }
+  const safe = probeBinaryNames(probeBinaries)
   return { command: '/bin/sh', args: ['-c', POSIX_PROBE_SCRIPT, '--', ...safe] }
 }
 

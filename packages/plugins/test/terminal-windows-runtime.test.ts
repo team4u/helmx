@@ -19,7 +19,7 @@ import { PSMUX_DEFAULT_UNSET_ENV, PsmuxAdapter, type NodeTerminalRuntimeContext 
 import { BUILTIN_TERMINAL_PRESETS } from '../src/terminal/presets.js'
 import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 import {
-  FakeChannelClient,
+  FakeChannelClient, isHelmxErr, withManager,
   FakePipeHandle,
   createMemoryDoc,
   createTestTerminalManager,
@@ -29,11 +29,9 @@ import {
   tmuxCmdReply,
   tmuxPaneMetaLine,
   waitForCondition,
-  type CreateTestTerminalManagerOptions,
   type FakeTmuxProviderOptions,
 } from './helpers/terminal-test-harness.js'
 
-const isHelmxErr = (code: string, status: number) => (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
 
 const WIN_BIN_DIR = 'C:\\Users\\dev\\.helmx\\terminal\\bin'
 const WIN_DATA_DIR = 'C:\\Users\\dev\\.helmx\\terminal\\psmux-data'
@@ -101,20 +99,6 @@ function makeWinProvider(opts: FakeTmuxProviderOptions & { nodeId?: string; getP
   })
 }
 
-async function withWinManager<T>(
-  provider: ReturnType<typeof makeWinProvider>['provider'],
-  opts: CreateTestTerminalManagerOptions,
-  fn: (ctx: ReturnType<typeof createTestTerminalManager>) => Promise<T>,
-): Promise<T> {
-  const ctx = createTestTerminalManager(provider, opts)
-  await ctx.manager.start()
-  try {
-    return await fn(ctx)
-  } finally {
-    await ctx.manager.stop()
-  }
-}
-
 function makeWinActor(
   provider: ReturnType<typeof makeWinProvider>['provider'],
   overrides: {
@@ -169,7 +153,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
 
-    await withWinManager(provider, { ownerId: 'winprobe01' }, async ({ manager }) => {
+    await withManager(provider, { ownerId: 'winprobe01' }, async ({ manager }) => {
       // 1. Missing psmux -> not cached
       const missing = await manager.probeNode({ nodeId: 'win-1' })
       assert.equal(missing.capabilities.platform, 'win32')
@@ -247,7 +231,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
 
-    await withWinManager(provider, { ownerId: 'wincreate01' }, async ({ manager, sessionsDoc }) => {
+    await withManager(provider, { ownerId: 'wincreate01' }, async ({ manager, sessionsDoc }) => {
       for (const badReq of [
         { nodeId: 'win-1', cwd: 'C:\\work\\app', env: { PSMUX_DATA_DIR: 'C:\\evil' } as Record<string, string> },
         { nodeId: 'win-1', cwd: 'C:\\work\\app', env: { psmux_no_warm: '0' } as Record<string, string> },
@@ -323,7 +307,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
 
-    await withWinManager(provider, { ownerId: 'winatt01' }, async ({ manager }) => {
+    await withManager(provider, { ownerId: 'winatt01' }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       assert.equal(created.item.processState, 'error')
       assert.ok(created.item.errorMessage?.includes('server-startup.log:') && created.item.errorMessage?.includes('[REDACTED]') && !created.item.errorMessage?.includes('ATTACH_SECRET_123'))
@@ -356,7 +340,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return makeReplyPipe({ captureBody: 'PS C:\\work> ' })
       },
     })
-    await withWinManager(retryProv, { ownerId: 'winretry01', reconnectBackoffMs: [20, 40] }, async ({ manager }) => {
+    await withManager(retryProv, { ownerId: 'winretry01', reconnectBackoffMs: [20, 40] }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       assert.equal(openAttempts, 1)
       assert.equal(created.item.processState, 'error')
@@ -430,7 +414,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     assert.equal(openedInputs.length, beforeCanon)
     assert.equal(canonicalCalls.length, 1)
 
-    await withWinManager(provider, { ownerId: 'winjunc01' }, async ({ manager }) => {
+    await withManager(provider, { ownerId: 'winjunc01' }, async ({ manager }) => {
       await assert.rejects(
         manager.create({ nodeId: 'win-remote', cwd: 'C:\\workspace\\escape-junction' }, { restricted: true, conversationNodeId: 'win-remote', conversationCwd: 'C:\\workspace', platform: 'win32' }),
         isHelmxErr('path_outside_workspace', 403),
@@ -496,7 +480,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         getProbe: () => makeWinProbeJson({ dataDir: dir }),
         onExec: (_nid, cmd, args) => (cmd === WIN_PSMUX_EXE && args.includes('new-session') ? { stdout: '', stderr: 'conpty startup failed', exitCode: 1 } : undefined),
       })
-      await withWinManager(failProv, { ownerId: 'winbiglog01' }, async ({ manager }) => {
+      await withManager(failProv, { ownerId: 'winbiglog01' }, async ({ manager }) => {
         await assert.rejects(manager.create({ nodeId: 'win-biglog', cwd: 'C:\\work' }), (err: unknown) => {
           assert.ok(err instanceof HelmxError && err.code === 'terminal_create_failed')
           assert.ok(err.message.includes('server-startup.log:') && err.message.includes('FINAL_CONPTY_ERR token=[REDACTED] 诊断尾部'))
@@ -514,7 +498,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
   it('routes psmux clear() via CLI exec, enforces control timeout circuit breaker, and classifies list-sessions empty vs error', async () => {
     // 1. CLI clear-history
     const { provider: clearProv, execCalls: clearExecs, lastPipe } = makeWinProvider()
-    await withWinManager(clearProv, { ownerId: 'winclear01' }, async ({ manager }) => {
+    await withManager(clearProv, { ownerId: 'winclear01' }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       const pipe = lastPipe()!
       pipe.writtenCommands.length = 0
@@ -566,7 +550,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return undefined
       },
     })
-    await withWinManager(listProv, { ownerId: 'winlist01', sessionsDoc }, async ({ manager }) => {
+    await withManager(listProv, { ownerId: 'winlist01', sessionsDoc }, async ({ manager }) => {
       const first = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       listMode = 'empty'
       const closedEmpty = await manager.close({ id: first.item.id })
@@ -597,7 +581,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
 
-    await withWinManager(provider, { ownerId: 'winrec01', sessionsDoc }, async ({ manager, identityDoc, presetsDoc, launchDoc, summaryDoc }) => {
+    await withManager(provider, { ownerId: 'winrec01', sessionsDoc }, async ({ manager, identityDoc, presetsDoc, launchDoc, summaryDoc }) => {
       const claude = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work', presetId: 'claude' })
       const agy = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work', presetId: 'agy' })
       remoteAlive.set(claude.item.id, { sessionName: claude.item.tmuxSessionName, ownerId: claude.item.ownerId, terminalId: claude.item.id })
@@ -612,7 +596,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
 
       const openBefore = openCalls.length
-      await withWinManager(provider, { identityDoc, sessionsDoc, presetsDoc, launchDoc, summaryDoc }, async ({ manager: m2 }) => {
+      await withManager(provider, { identityDoc, sessionsDoc, presetsDoc, launchDoc, summaryDoc }, async ({ manager: m2 }) => {
         await m2.reconcile('win-1')
         const listed = m2.list({ nodeId: 'win-1' }).items
         assert.equal(listed.find((x) => x.id === claude.item.id)?.processState, 'running')
@@ -635,7 +619,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return `\\\\?\\${p.replace(/\//g, '\\')}`
       },
     })
-    await withWinManager(provider, { ownerId: 'wincwd01' }, async ({ manager, sessionsDoc }) => {
+    await withManager(provider, { ownerId: 'wincwd01' }, async ({ manager, sessionsDoc }) => {
       for (const bad of ['work\\app', '\\rooted-without-drive', '/posix/only', 'C:drive-rel', '\\\\?\\C:\\work']) {
         await assert.rejects(manager.create({ nodeId: 'win-1', cwd: bad }), isHelmxErr('validation_error', 400))
       }
@@ -662,7 +646,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       },
     })
     const rScope = { restricted: true, conversationNodeId: 'win-1', conversationCwd: 'C:\\links\\proj', platform: 'win32' as const }
-    await withWinManager(jProv, { ownerId: 'winjunc02' }, async ({ manager }) => {
+    await withManager(jProv, { ownerId: 'winjunc02' }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'c:/links/proj//sub/' }, rScope)
       assert.deepEqual(jCalls, ['C:\\links\\proj', 'C:\\links\\proj\\sub'])
       const sp = jExecs.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'))!
@@ -687,7 +671,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
 
     // 3. Missing canonicalizePath -> 501 not_supported
     const { provider: noCanonProv, execCalls: noCanonExecs } = makeWinProvider({ canonicalizePath: null })
-    await withWinManager(noCanonProv, { ownerId: 'winnocanon' }, async ({ manager }) => {
+    await withManager(noCanonProv, { ownerId: 'winnocanon' }, async ({ manager }) => {
       await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work' }), isHelmxErr('not_supported', 501))
       await assert.rejects(manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\sub' }, { restricted: true, conversationNodeId: 'win-1', conversationCwd: 'C:\\work', platform: 'win32' }), isHelmxErr('not_supported', 501))
       assert.equal(noCanonExecs.some((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')), false)
@@ -709,7 +693,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return undefined
       },
     })
-    await withWinManager(staleProv, { ownerId: 'winstale01', reconnectBackoffMs: [15, 15] }, async ({ manager }) => {
+    await withManager(staleProv, { ownerId: 'winstale01', reconnectBackoffMs: [15, 15] }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       assert.equal(staleOpens[0]!.input.command, WIN_PSMUX_EXE)
       nodeOnline = false
@@ -744,7 +728,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return new Promise((r) => { if (probeMode === 'defer-old') resolveOld = r; else resolveStop = r })
       },
     })
-    await withWinManager(epochProv, { ownerId: 'winepoch01' }, async ({ manager }) => {
+    await withManager(epochProv, { ownerId: 'winepoch01' }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       await manager.onNodeChanged('win-1', false)
       probeMode = 'defer-old'
@@ -792,7 +776,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return undefined
       },
     })
-    await withWinManager(prov3, { ownerId: 'winstamp01', sessionsDoc: sDoc3 }, async ({ manager, identityDoc, presetsDoc, launchDoc, summaryDoc }) => {
+    await withManager(prov3, { ownerId: 'winstamp01', sessionsDoc: sDoc3 }, async ({ manager, identityDoc, presetsDoc, launchDoc, summaryDoc }) => {
       const cp = manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       await waitForCondition(() => resolveStamp !== undefined, 1_000)
       p3 = INCOMPATIBLE_PROBE
@@ -808,7 +792,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       await manager.stop()
 
-      await withWinManager(prov3, { identityDoc, sessionsDoc: sDoc3, presetsDoc, launchDoc, summaryDoc }, async ({ manager: mRec }) => {
+      await withManager(prov3, { identityDoc, sessionsDoc: sDoc3, presetsDoc, launchDoc, summaryDoc }, async ({ manager: mRec }) => {
         const before = opens3.length
         holdRecOpen = true
         const recP = mRec.reconcile('win-1')
@@ -841,7 +825,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return undefined
       },
     })
-    await withWinManager(prov4, { ownerId: 'winrst01' }, async ({ manager }) => {
+    await withManager(prov4, { ownerId: 'winrst01' }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       deferCanon = true
       const rp1 = manager.restart({ id: created.item.id })
@@ -883,7 +867,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
         return pipe
       },
     })
-    await withWinManager(bootProv, { ownerId: 'winboot01', reconnectBackoffMs: [40, 160, 320] }, async ({ manager }) => {
+    await withManager(bootProv, { ownerId: 'winboot01', reconnectBackoffMs: [40, 160, 320] }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       assert.equal(created.item.processState, 'error')
       assert.ok(created.item.errorMessage?.includes('server-startup.log:') && created.item.errorMessage?.includes('[REDACTED]') && !created.item.errorMessage?.includes('ghp_earlyexit123456'))
@@ -904,7 +888,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       redactText: (t) => t.replace(/ghp_[a-zA-Z0-9]+/g, '[REDACTED]'),
       onOpenPipe: () => { permCalls += 1; throw new HelmxError('terminal_psmux_incompatible', 'psmux rejected token=ghp_nolog999', 409) },
     })
-    await withWinManager(noLogProv, { ownerId: 'winnolog01', reconnectBackoffMs: [15, 30] }, async ({ manager }) => {
+    await withManager(noLogProv, { ownerId: 'winnolog01', reconnectBackoffMs: [15, 30] }, async ({ manager }) => {
       const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       assert.equal(created.item.processState, 'error')
       assert.ok(created.item.errorMessage?.includes('Failed to attach psmux control pipe:') && created.item.errorMessage?.includes('[REDACTED]') && !created.item.errorMessage?.includes('ghp_nolog999') && !created.item.errorMessage?.includes('server-startup.log:'))
@@ -919,7 +903,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       readTextFileTail: () => new Promise((r) => { resolveSlow = r }),
       onOpenPipe: () => (++slowAttempts === 1 ? new FakePipeHandle((_c, p) => p.emitExited(1)) : makeReplyPipe()),
     })
-    await withWinManager(slowProv, { ownerId: 'winslowtail', reconnectBackoffMs: [20, 40] }, async ({ manager }) => {
+    await withManager(slowProv, { ownerId: 'winslowtail', reconnectBackoffMs: [20, 40] }, async ({ manager }) => {
       const cp = manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
       await waitForCondition(() => resolveSlow !== undefined, 1_000)
       await waitForCondition(() => slowAttempts >= 2 && manager.list({ nodeId: 'win-1' }).items[0]?.processState === 'running', 1_500)

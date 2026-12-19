@@ -12,19 +12,20 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act } from 'react'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { ensureHappyDom, makeRect, resetHappyDom } from '@helmx/test-kit/dom'
 import { deferred, waitFor } from '@helmx/test-kit'
 import { buildPluginClientBundleDir } from '@helmx/plugin-build'
 import type { ConversationSummary, PluginSummary } from '@helmx/protocol/browser'
 import { KeepAliveBoundary, type ScreenHostState, type ScreenTabMetaUpdate } from '@helmx/ui'
 import {
+  EMOJI_RE, assertTaLocked, assertTextMatches, byTestId, clickTestId, hasTestId, makeScreenDocs, mustButtonByText, patchDescriptors,
   FakeTerminal,
   FakeTerminalWs as FakeWebSocket,
   actClick, actFlush, actKey, actType,
   createFakeXtermAddonConstructors as createFakeXtermCtors,
   createTerminalHostPort as createHarness,
   makeKeybindingItem, makeTerminalSession, makeTerminalViewItem,
-  makeTouchEvent, makeWsOptions, mountTerminalTestUi as mountInHost,
+  makeTouchEvent, makeViewportFixture, makeWsOptions, mountTerminalTestUi as mountInHost,
   mustQuery, registerTerminalCssStub, setNativeControlValue,
   stubMatchMedia, stubResizeObserver, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
@@ -52,66 +53,6 @@ const { NodeTerminalsSection, TerminalSettingsPanel } = await import('../src/ter
 
 const PLUGINS_PKG_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const TERMINAL_CLIENT_ROOT = join(PLUGINS_PKG_ROOT, 'src', 'terminal', 'client')
-const EMOJI_RE =
-  /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|[\u{1F1E6}-\u{1F1FF}]{2}|[0-9#*]\uFE0F?\u20E3|[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2764}])/u
-
-const byTestId = <T extends HTMLElement = HTMLElement>(root: ParentNode, id: string): T =>
-  mustQuery<T>(root, `[data-testid="${id}"]`)
-const hasTestId = (root: ParentNode, id: string): boolean => root.querySelector(`[data-testid="${id}"]`) !== null
-const clickTestId = (root: ParentNode, id: string, flushMs = 0) => actClick(byTestId<HTMLButtonElement>(root, id), flushMs)
-
-function mustButtonByText(
-  root: ParentNode,
-  text: string,
-  opts?: { includes?: boolean; selector?: string },
-): HTMLButtonElement {
-  const btn = [...root.querySelectorAll<HTMLButtonElement>(opts?.selector ?? 'button')].find((b) =>
-    opts?.includes ? (b.textContent ?? '').includes(text) : (b.textContent ?? '').trim() === text,
-  )
-  assert.ok(btn !== undefined, `Expected button matching "${text}"`)
-  return btn
-}
-
-function assertTextMatches(text: string, present: readonly string[], absent: readonly string[] = []): void {
-  for (const needle of present) assert.ok(text.includes(needle), `expected text to include "${needle}"`)
-  for (const needle of absent) assert.equal(text.includes(needle), false, `expected text to omit "${needle}"`)
-}
-
-function assertTaLocked(ta: HTMLTextAreaElement, locked: boolean, checkAttr = false): void {
-  assert.equal(ta.readOnly, locked)
-  assert.equal(ta.inputMode, locked ? 'none' : 'text')
-  if (checkAttr) assert.equal(ta.getAttribute('inputmode'), locked ? 'none' : null)
-}
-
-function makeRect(width: number, height: number, extra?: Partial<DOMRect>): DOMRect {
-  return { width, height, top: 0, left: 0, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}), ...extra } as DOMRect
-}
-
-function patchDescriptors(patches: Array<[object, string, PropertyDescriptor]>): () => void {
-  const saved = patches.map(([obj, key]) => [obj, key, Object.getOwnPropertyDescriptor(obj, key)] as const)
-  for (const [obj, key, desc] of patches) Object.defineProperty(obj, key, desc)
-  return () => {
-    for (const [obj, key, prev] of saved.reverse()) {
-      if (prev) Object.defineProperty(obj, key, prev)
-      else Reflect.deleteProperty(obj, key)
-    }
-  }
-}
-
-function makeScreenDocs(
-  sessions: Array<Partial<Parameters<typeof makeTerminalSession>[0]>>,
-  summary?: Record<string, unknown>,
-  presets: unknown[] = [],
-): Record<string, unknown> {
-  return {
-    [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: { items: sessions.map((s) => makeTerminalSession(s)) },
-    [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: summary ?? {
-      attentionCount: 0, attentionTone: 'neutral', hasWorking: false, terminals: [],
-    },
-    [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: presets },
-  }
-}
-
 const readWsFrames = (ws: FakeWebSocket): Array<Record<string, unknown>> =>
   ws.sent.filter((f): f is string => typeof f === 'string').map((f) => JSON.parse(f) as Record<string, unknown>)
 
@@ -445,8 +386,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport renders node-restarting banner, search bar, TextSelectionOverlay with Ask Helmx, and MobileControls + VirtualKeyboard', async () => {
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-vp' })
-    const { ctors, tracker } = createFakeXtermCtors()
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-vp' })
     const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
     const terminal = makeTerminalViewItem({
       title: 'agy @ app', presetId: 'agy', unreadAttention: true,
@@ -521,8 +461,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport enforces native keyboard mutual exclusion for mobile SendBox, VirtualKeyboard, selectMode, and inactive state', async () => {
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-mobile-lock' })
-    const { ctors, tracker } = createFakeXtermCtors()
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-mobile-lock' })
     const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
     const terminal = makeTerminalViewItem({ id: 'term-mobile-lock', title: 'shell @ mobile' })
     const controllerRef = React.createRef<TerminalViewportController>()
@@ -771,6 +710,20 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(harness.actionCalls.some((c) => c.actionId === 'preset_models' && (c.input as { refresh?: boolean }).refresh === true))
       await actClick(mustButtonByText(container, '创建'))
       assert.equal((harness.actionCalls.find((c) => c.actionId === 'create')?.input as { model?: string } | undefined)?.model, 'gemini-3-pro')
+    })
+  })
+
+  test('CreateTerminalDrawer retains the static model choices and reports a failed live request', async () => {
+    const presets = types.parsePresetsDoc(undefined)
+    const harness = createHarness({ locale: 'en', onAction: async (actionId) => {
+      if (actionId === 'preset_models') throw new Error('Model service unavailable')
+      return { items: [] }
+    } })
+    await mountCreateDrawer({ nodes: harness.hostPort.getNodes(), presets, initialPresetId: 'codex', initialNodeId: 'local', initialCwd: '/workspace/proj' }, harness, async ({ container }) => {
+      await waitFor(() => container.textContent?.includes('Model service unavailable') === true)
+      const picker = byTestId(container, 'terminal-model-picker')
+      await actKey(mustQuery(picker, '[role="combobox"]'), 'Enter')
+      assert.match(container.textContent ?? '', /GPT-5.4 Mini/)
     })
   })
 
@@ -1778,8 +1731,7 @@ describe('builtin:terminal client frontend', () => {
 
   test('TerminalViewport coalesces multi-click mobile touch synthetic wheel batches into ONE WebSocket data frame', async () => {
     ensureHappyDom({ react: React })
-    const { ctors, tracker } = createFakeXtermCtors()
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-coalesce' })
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-coalesce' })
     await withMountedTerminal(
       React.createElement(TerminalViewport, { terminal: makeTerminalViewItem({ id: 'term_coalesce_sgr', title: 'TUI Coalesce', cwd: '/repo' }), active: true, wsOptionsOverride, xtermCtors: ctors }),
       createHarness({ locale: 'en', theme: 'dark' }),
@@ -1919,8 +1871,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport rendered outside any KeepAliveBoundary disposes WS and XtermManager immediately on unmount', async () => {
-    const { ctors, tracker } = createFakeXtermCtors()
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-no-boundary' })
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-no-boundary' })
     const mounted = await mountInHost(
       React.createElement(TerminalViewport, {
         terminal: makeTerminalViewItem({ id: 'term_no_boundary', title: 'No Boundary', cwd: '/repo', agentSignal: { kind: 'idle_hint', confidence: 'medium', source: 'tmux_meta', updatedAt: 1000 } }),
@@ -1940,8 +1891,7 @@ describe('builtin:terminal client frontend', () => {
   test('simultaneous non-compact TerminalViewport instances for the same terminalId isolate WebGL leases across handoff, hide, and unmount', async () => {
     xm.resetWebglLeaseRegistryForTest()
     let ticketSeq = 0
-    const { ctors, tracker } = createFakeXtermCtors()
-    const { sockets, wsOptionsOverride } = makeWsOptions({ requestTicket: async () => `tkt-dual-${++ticketSeq}` })
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ requestTicket: async () => `tkt-dual-${++ticketSeq}` })
     const sharedTerminal = makeTerminalViewItem({ id: 'term_dual_view', title: 'Dual Primary + Split', cwd: '/repo', attachedClients: 2 })
     const renderDual = (s: { activeA: boolean; showB: boolean; activeB: boolean }) =>
       React.createElement(
@@ -2444,8 +2394,7 @@ describe('builtin:terminal client frontend', () => {
     }
     assert.equal(undoCount, 3)
     for (const [presetId, expectedByte] of [['agy', '\x1f'], ['shell', '\x1a']] as const) {
-      const { ctors, tracker } = createFakeXtermCtors()
-      const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: `tkt-${presetId}` })
+      const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: `tkt-${presetId}` })
       const controllerRef = React.createRef<TerminalViewportController>()
       await withMountedTerminal(
         React.createElement(TerminalViewport, {
@@ -2549,8 +2498,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport hides transient reconnect pill within grace window, reveals immediately on blocked input, preserves SendBox textarea focus, escalates after 3 failures, and dismisses exited pill', async () => {
-    const { ctors, tracker } = createFakeXtermCtors()
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-pill', reconnectDelaysMs: [25, 25, 200] })
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-pill', reconnectDelaysMs: [25, 25, 200] })
     let restartCount = 0
     const controllerRef = React.createRef<TerminalViewportController>()
     const renderVp = (overrides?: Partial<Parameters<typeof makeTerminalViewItem>[0]>) =>
@@ -2597,8 +2545,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport performs atomic hydration on reset+snapshot+ready and repaints canvas on document visibilitychange hidden -> visible', async () => {
-    const { ctors, tracker } = createFakeXtermCtors()
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-vis-restore' })
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-vis-restore' })
     const origGetBcr = Element.prototype.getBoundingClientRect
     Element.prototype.getBoundingClientRect = () => makeRect(800, 400)
     let visState: DocumentVisibilityState = 'visible'
@@ -2788,8 +2735,7 @@ describe('builtin:terminal client frontend', () => {
   })
 
   test('TerminalViewport synchronously locks height and freezes fit across repeated Shortcuts, VirtualKeyboard, and SendBox toggles on desktop and mobile with zero tmux resizes', async () => {
-    const { ctors, tracker } = createFakeXtermCtors()
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'ticket-panel-lock', heartbeatIntervalMs: 0 })
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'ticket-panel-lock', heartbeatIntervalMs: 0 })
     const ro = stubResizeObserver()
     const terminalItem = makeTerminalViewItem({ id: 'term-height-lock', title: 'HeightLock', agentSignal: { kind: 'idle_hint', source: 'tmux_meta', confidence: 'medium', updatedAt: 1000 } })
     const harness = createHarness({ locale: 'zh-CN' })
@@ -3192,8 +3138,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
   })
 
   test('TerminalViewport claims host Mod+I focus-composer shortcut on matching active panel and gates inactive/blocked/split states', async () => {
-    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-mod-i' })
-    const { ctors, tracker } = createFakeXtermCtors()
+    const { ctors, tracker, sockets, wsOptionsOverride } = makeViewportFixture({ ticket: 'tkt-mod-i' })
     const terminal = makeTerminalViewItem({ id: 'term-mod-i', title: 'shell @ mod-i' })
     const fire = (panel: 'primary' | 'split') => {
       const ev = new CustomEvent('helmx:shortcut', { detail: { action: 'focus-composer', panel }, cancelable: true })
@@ -3335,55 +3280,57 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     ])
     assert.ok((blocked.capabilities.installHint ?? '').includes('psmux-bfa1503-x64\\psmux.exe') && (blocked.capabilities.errorMessage ?? '').includes('20aa1d7'))
     assert.deepEqual(types.parseProbeNodeResult('n1', null).capabilities, { platform: '', supported: false, backend: 'tmux', status: 'error', available: false })
-    const bogus = types.parseProbeNodeResult('n2', { capabilities: { backend: 'psmux', status: 'weird', available: true }, presets: [] })
-    assert.ok(bogus.capabilities.backend === 'psmux' && bogus.capabilities.status === 'error' && !bogus.capabilities.available && bg.isProbeBlocked(bogus) && !bg.isProbeInstallable(bogus))
-    for (const raw of [undefined, null, 7, '', 'READY', 'ok']) {
-      const p = types.parseProbeNodeResult('n3', { capabilities: { backend: 'tmux', status: raw, available: true }, presets: [] })
-      assert.ok(p.capabilities.status === 'error' && !p.capabilities.available && bg.isProbeBlocked(p))
+    const probe = (capabilities: Record<string, unknown>) => types.parseProbeNodeResult('n2', { capabilities, presets: [] })
+    const readyCapabilities = { backend: 'tmux', status: 'ready', available: true, supported: true }
+    const psmuxCapabilities = { ...readyCapabilities, backend: 'psmux' }
+    const bogus = probe({ ...psmuxCapabilities, status: 'weird', supported: undefined })
+    assert.equal(bogus.capabilities.backend, 'psmux')
+    assert.ok(bogus.capabilities.status === 'error' && !bogus.capabilities.available && bg.isProbeBlocked(bogus) && !bg.isProbeInstallable(bogus))
+    for (const status of [undefined, null, 7, '', 'READY', 'ok']) {
+      const result = probe({ ...readyCapabilities, status })
+      assert.ok(result.capabilities.status === 'error' && !result.capabilities.available && bg.isProbeBlocked(result), `status=${String(status)}`)
     }
     for (const status of ['missing', 'incompatible', 'error'] as const) {
-      const p = types.parseProbeNodeResult('n4', { capabilities: { backend: 'psmux', status, available: true, supported: true }, presets: [] })
-      assert.ok(p.capabilities.status === status && !p.capabilities.available && bg.isProbeBlocked(p) && bg.isProbeInstallable(p) === (status !== 'error'))
+      const result = probe({ ...psmuxCapabilities, status })
+      assert.ok(result.capabilities.status === status && !result.capabilities.available && bg.isProbeBlocked(result))
+      assert.equal(bg.isProbeInstallable(result), status !== 'error')
     }
-    const readyP = types.parseProbeNodeResult('n5', { capabilities: { backend: 'tmux', status: 'ready', available: true, supported: true }, presets: [] })
-    assert.ok(readyP.capabilities.available && !bg.isProbeBlocked(readyP))
-    for (const status of ['ready', 'missing', 'incompatible', 'error'] as const) {
-      const p = types.parseProbeNodeResult('n6', { capabilities: { backend: 'tmux', status, available: true, supported: false, version: 'tmux 3.5a', platform: 'freebsd' }, presets: [] })
-      assert.ok(!p.capabilities.supported && p.capabilities.status === 'error' && !p.capabilities.available && bg.isProbeBlocked(p) && !bg.isProbeInstallable(p))
-      assert.deepEqual([bg.resolveBackendBadgeLabel(p, 'en'), bg.resolveBackendBadgeLabel(p, 'zh-CN')], ['Platform unsupported', '平台不支持'])
+    for (const patch of [
+      ...['ready', 'missing', 'incompatible', 'error'].map((status) => ({ status, supported: false, version: 'tmux 3.5a', platform: 'freebsd' })),
+      { backend: 'psmux', supported: undefined, platform: 'win32' },
+      ...['unknown', 'TMUX', 'Psmux', 'tmux.exe', '', null, 7, true, undefined].map((backend) => ({ backend, platform: 'linux', version: 'tmux 3.5a' })),
+      { backend: 'weird', status: 'missing', available: false, installHint: 'x' },
+    ]) {
+      const result = probe({ ...readyCapabilities, ...patch })
+      assert.ok(!result.capabilities.supported && result.capabilities.status === 'error' && !result.capabilities.available && bg.isProbeBlocked(result) && !bg.isProbeInstallable(result), JSON.stringify(patch))
+      assert.deepEqual((['en', 'zh-CN'] as const).map((locale) => bg.resolveBackendBadgeLabel(result, locale)), ['Platform unsupported', '平台不支持'])
+      if (patch.backend !== 'psmux') assert.ok(!bg.resolveIsWindowsNode(undefined, result))
     }
-    const noSup = types.parseProbeNodeResult('n7', { capabilities: { backend: 'psmux', status: 'ready', available: true, platform: 'win32' }, presets: [] })
-    assert.ok(!noSup.capabilities.supported && noSup.capabilities.status === 'error' && !noSup.capabilities.available && bg.isProbeBlocked(noSup))
-    assert.equal(bg.resolveBackendBadgeLabel({ capabilities: { ...readyP.capabilities, supported: false, status: 'ready', available: true } }, 'en'), 'Platform unsupported')
-    for (const raw of ['unknown', 'TMUX', 'Psmux', 'tmux.exe', '', null, 7, true]) {
-      const p = types.parseProbeNodeResult('nb', { capabilities: { backend: raw, status: 'ready', available: true, supported: true, platform: 'linux', version: 'tmux 3.5a' }, presets: [] })
-      assert.ok(!p.capabilities.supported && p.capabilities.status === 'error' && !p.capabilities.available && bg.isProbeBlocked(p) && !bg.isProbeInstallable(p) && bg.resolveBackendBadgeLabel(p, 'en') === 'Platform unsupported' && !bg.resolveIsWindowsNode(undefined, p))
+    for (const caps of [readyCapabilities, psmuxCapabilities]) {
+      const result = probe(caps)
+      assert.ok(result.capabilities.available && !bg.isProbeBlocked(result))
+      assert.equal(result.capabilities.backend, caps.backend)
     }
-    const noBackend = types.parseProbeNodeResult('nb2', { capabilities: { status: 'ready', available: true, supported: true }, presets: [] })
-    assert.ok(!noBackend.capabilities.supported && noBackend.capabilities.status === 'error' && bg.isProbeBlocked(noBackend))
-    const unkMiss = types.parseProbeNodeResult('nb3', { capabilities: { backend: 'weird', status: 'missing', available: false, supported: true, installHint: 'x' }, presets: [] })
-    assert.ok(unkMiss.capabilities.status === 'error' && bg.resolveBackendBadgeLabel(unkMiss, 'en') === 'Platform unsupported')
-    assert.ok(types.parseProbeNodeResult('nb4', { capabilities: { backend: 'tmux', status: 'ready', available: true, supported: true }, presets: [] }).capabilities.available)
-    assert.equal(types.parseProbeNodeResult('nb5', { capabilities: { backend: 'psmux', status: 'ready', available: true, supported: true }, presets: [] }).capabilities.backend, 'psmux')
+    assert.equal(bg.resolveBackendBadgeLabel({ capabilities: { ...probe(readyCapabilities).capabilities, supported: false } }, 'en'), 'Platform unsupported')
   })
 
-  test('normalizeClientWorkspaceCwd / extractClientFolderName / extractClientParentAndFolder keep POSIX backslashes literal and treat Windows drive & UNC roots as directories', async () => {
-    const bg = await import('../src/terminal/client/backend-guide.ts')
+  test('normalizeWorkspaceCwd / terminalFolderName / terminalParentAndFolder keep POSIX backslashes literal and treat Windows drive & UNC roots as directories', async () => {
+    const bg = await import('../src/terminal/terminal-paths.ts')
     for (const [input, expected] of [
       ['  /work/app/', '/work/app'], ['/work/app///', '/work/app'], ['/', '/'], ['proj\\', 'proj\\'], ['/work/proj\\', '/work/proj\\'],
       ['C:\\Users\\dev\\repo\\', 'C:\\Users\\dev\\repo'], ['C:/Users/dev/repo/', 'C:/Users/dev/repo'], ['C:\\', 'C:\\'],
       ['C:\\\\\\', 'C:\\'], ['C:/', 'C:\\'], ['C:/Users/dev/repo', 'C:/Users/dev/repo'],
       ['\\\\srv\\share\\sub\\', '\\\\srv\\share\\sub'], ['\\\\srv\\share\\', '\\\\srv\\share\\'], ['\\\\srv\\share\\\\', '\\\\srv\\share\\'],
       ['//server/share/', '//server/share'], ['\\\\srv/share/', '\\\\srv/share'], ['C:', 'C:'],
-    ] as const) assert.equal(bg.normalizeClientWorkspaceCwd(input), expected)
+    ] as const) assert.equal(bg.normalizeWorkspaceCwd(input), expected)
     for (const [input, expected] of [
       ['/work/proj\\', 'proj\\'], ['/work/app/', 'app'], ['C:\\Users\\dev\\repo', 'repo'], ['C:\\', 'C:\\'],
       ['\\\\srv\\share\\sub', 'sub'], ['\\\\srv\\share\\', 'share'], ['//server/share/', 'share'], ['\\\\srv/share/', 'share'],
-    ] as const) assert.equal(bg.extractClientFolderName(input), expected)
+    ] as const) assert.equal(bg.terminalFolderName(input), expected)
     for (const [input, expected] of [
       ['/work/app-a/web/', 'app-a/web'], ['C:\\Users\\dev\\repo', 'dev\\repo'], ['C:\\Users', 'C:\\Users'],
       ['\\\\srv\\share\\sub', 'share\\sub'], ['\\\\srv\\share\\', 'srv\\share'], ['//server/share/sub', 'share/sub'],
-    ] as const) assert.equal(bg.extractClientParentAndFolder(input), expected)
+    ] as const) assert.equal(bg.terminalParentAndFolder(input), expected)
   })
 
   test('buildProjectWorkspaceSuggestions labels Windows drive and UNC project chips with parent\\folder and dedupes trailing separators', () => {

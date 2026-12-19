@@ -5,7 +5,7 @@
  */
 import type { PluginClientContext } from '@helmx/protocol/browser'
 import {
-  TERMINAL_CHANNEL_ID, TERMINAL_PLUGIN_ID,
+  TERMINAL_CHANNEL_ID, TERMINAL_PLUGIN_ID, parseTerminalRuntimeDetail,
   type TerminalClientControlFrame, type TerminalConnectionPhase, type TerminalResetFrame,
   type TerminalRuntimeDetail, type TerminalServerControlFrame, type TerminalStatusFrame,
 } from './types.ts'
@@ -315,9 +315,11 @@ export class TerminalWsClient {
           this.setPhase(frame.phase === 'reconnecting' ? 'reconnecting' : frame.phase === 'error' ? 'error' : 'connected', frame.reason ?? frame.message)
         }
         break
-      case 'runtime':
-        if (frame.detail) this.options.onRuntime?.(frame.detail)
+      case 'runtime': {
+        const detail = parseTerminalRuntimeDetail(frame.detail)
+        if (detail) this.options.onRuntime?.(detail)
         break
+      }
       case 'error':
         this.options.onError?.(frame.code ?? 'channel_error', frame.message ?? 'Terminal channel error')
         break
