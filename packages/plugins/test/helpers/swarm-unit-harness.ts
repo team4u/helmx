@@ -222,12 +222,18 @@ export function makeFakeGroupCoordinator(
       admitPost: async <T>(_id: string, _bytes: number, fn: () => Promise<T>): Promise<T> => fn(),
       hasInflightWakeup: () => false, awaitInflightWakeup: async () => {},
       addMemberWithBrief: opts.addMemberWithBrief ?? (async (_gid: string, member: GroupMemberState) => { group.members.push(member); return { post: { seq: 1 } } }),
-      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) => fn(group, posts).result,
+      updateGroupMeta: async (_id: string, fn: (draft: CollabGroupRecord) => void) => { fn(group) },
+      updateMember: fakeMemberUpdate(group),
       ...(opts.appendPost ? { appendPost: opts.appendPost } : {}),
       afterMemberArchived: async () => {}, syncProjections: () => {}, syncCoordinatorProjection: () => {},
       ...opts.groups,
     },
   } as never
+}
+
+const fakeMemberUpdate = (group: CollabGroupRecord) => async (_id: string, member: Pick<GroupMemberState, 'name' | 'conversationId'>, fn: (m: GroupMemberState) => void | false) => {
+  const target = group.members.find((m) => m.name === member.name && m.conversationId === member.conversationId && m.lifecycle === 'active')
+  return group.status === 'active' && target !== undefined ? fn(target) !== false : false
 }
 
 export function makeFakeHealingPair(
@@ -238,11 +244,16 @@ export function makeFakeHealingPair(
   opts: {
     resolveMemberLive?: (member: GroupMemberState) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
     onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
+    beforeMemberUpdate?: () => Promise<void>
     updateHeadSeqOnAppend?: boolean
   } = {},
 ) {
-  const updateGroupMeta = async (_id: string, fn: (draft: CollabGroupRecord) => void) => { fn(group) }
-  const updateMember = async (_id: string, name: string, fn: (m: GroupMemberState) => void) => { const t = group.members.find((m) => m.name === name); if (t) fn(t) }
+  const updateGroupMeta = async (_id: string, fn: (draft: CollabGroupRecord) => void | false) => fn(group) !== false
+  const applyMemberUpdate = fakeMemberUpdate(group)
+  const updateMember: CollabGroupRuntime['updateMember'] = async (...args) => {
+    if (opts.beforeMemberUpdate) await opts.beforeMemberUpdate()
+    return applyMemberUpdate(...args)
+  }
   const dispatcher = createWakeDispatcher({
     ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
     getGroup: (id) => (id === group.id ? group : undefined), scanPosts: scanFixturePosts(posts), updateGroupMeta, updateMember,

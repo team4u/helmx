@@ -79,7 +79,6 @@ import {
   type AcpMcpStatus,
   type AcpProcessState,
   type AcpSessionRuntimeDoc,
-  type AcpTurnStatus,
   type AcpTurnTrace,
   type AcpTurnsSessionDoc,
 } from './session-doc-types.js'
@@ -264,8 +263,12 @@ export function formatNonRetryablePostDispatchError(err: unknown, redact: (s: st
 const occupancyFields = (occ: AcpContextOccupancy | undefined): { contextUsed?: number; contextSize?: number } =>
   occ ? { contextUsed: occ.used, ...(occ.size !== undefined ? { contextSize: occ.size } : {}) } : {}
 
-function stripBindingOccupancy(binding: AcpBindingSummary, clearSize: boolean): AcpBindingSummary {
-  const next: AcpBindingSummary = { ...binding }
+function hasOccupancy(summary: { contextUsed?: number; contextSize?: number } | undefined, clearSize: boolean): boolean {
+  return summary?.contextUsed !== undefined || (clearSize && summary?.contextSize !== undefined)
+}
+
+function clearOccupancy<T extends { contextUsed?: number; contextSize?: number; updatedAt: number }>(summary: T, clearSize: boolean): T {
+  const next = { ...summary, updatedAt: Date.now() }
   delete next.contextUsed
   if (clearSize) delete next.contextSize
   return next
@@ -487,20 +490,7 @@ class AcpSessionDocHelper {
     if (needsFlush) void this.turnsDoc.flush().catch(() => {})
   }
 
-  setRuntimeState(
-    conversationId: number,
-    info: {
-      agentId: string
-      agentName: string
-      nodeId: string
-      cwd: string
-      processState: AcpProcessState
-      mcpStatus: AcpMcpStatus
-      contextUsed?: number
-      contextSize?: number
-      activeTurn: AcpTurnTrace | null
-    },
-  ): void {
+  setRuntimeState(conversationId: number, info: Omit<AcpSessionRuntimeDoc, 'updatedAt'>): void {
     try {
       this.runtimeDoc.set(conversationId, compactAcpRuntimeDoc({ ...info, updatedAt: Date.now() }))
     } catch {
@@ -511,22 +501,23 @@ class AcpSessionDocHelper {
   clearStaleRuntimeOccupancy(conversationId: number, clearSize: boolean): void {
     ignoreConversationNotFound(() => {
       const prev = this.runtimeDoc.get(conversationId)
-      if (!prev || (prev.contextUsed === undefined && (!clearSize || prev.contextSize === undefined))) return
-      const next: AcpSessionRuntimeDoc = { ...prev, updatedAt: Date.now() }
-      delete next.contextUsed
-      if (clearSize) delete next.contextSize
-      this.runtimeDoc.set(conversationId, next)
+      if (prev && hasOccupancy(prev, clearSize)) this.runtimeDoc.set(conversationId, clearOccupancy(prev, clearSize))
     })
   }
 
   invalidateConversationContextOccupancy(conversationId: number, opts: { clearSize: boolean }): void {
+    this.invalidateProjection(conversationId, opts.clearSize)
+  }
+
+  private invalidateProjection(conversationId: number, clearSize: boolean, selectTurns?: (turns: AcpTurnTrace[]) => AcpTurnTrace[]): void {
     const slot = this.pool.getConversationSlot(conversationId)
     if (slot) slot.contextOccupancy = undefined
-    this.clearStaleRuntimeOccupancy(conversationId, opts.clearSize)
+    this.clearStaleRuntimeOccupancy(conversationId, clearSize)
     this.mutateTurnsDoc(conversationId, (prev) => {
-      const b = prev?.lastBinding
-      if (!prev || !b || (b.contextUsed === undefined && (!opts.clearSize || b.contextSize === undefined))) return undefined
-      return { ...prev, lastBinding: { ...stripBindingOccupancy(b, opts.clearSize), updatedAt: Date.now() } }
+      if (!prev) return undefined
+      const turns = selectTurns?.(prev.turns) ?? prev.turns
+      if (turns.length === prev.turns.length && !hasOccupancy(prev.lastBinding, clearSize)) return undefined
+      return { turns, ...(prev.lastBinding ? { lastBinding: clearOccupancy(prev.lastBinding, clearSize) } : {}) }
     })
   }
 
@@ -546,30 +537,12 @@ class AcpSessionDocHelper {
   handleConversationReset(conversationId: number): void {
     this.forkInheritedIds.add(conversationId)
     this.volatileHandover.delete(conversationId)
-    const slot = this.pool.getConversationSlot(conversationId)
-    if (slot) slot.contextOccupancy = undefined
-    this.clearStaleRuntimeOccupancy(conversationId, true)
-    this.mutateTurnsDoc(conversationId, (prev) => {
-      if (!prev) return undefined
-      const hadOccupancy = prev.lastBinding?.contextUsed !== undefined || prev.lastBinding?.contextSize !== undefined
-      if (prev.turns.length === 0 && !hadOccupancy) return undefined
-      const nextBinding = prev.lastBinding ? { ...stripBindingOccupancy(prev.lastBinding, true), updatedAt: Date.now() } : undefined
-      return { turns: [], ...(nextBinding ? { lastBinding: nextBinding } : {}) }
-    })
+    this.invalidateProjection(conversationId, true, () => [])
   }
 
   handleConversationRewind(conversationId: number, omittedEntryIds: readonly number[]): void {
-    const slot = this.pool.getConversationSlot(conversationId)
-    if (slot) slot.contextOccupancy = undefined
-    this.clearStaleRuntimeOccupancy(conversationId, false)
-    const omittedSet = new Set(omittedEntryIds)
-    this.mutateTurnsDoc(conversationId, (prev) => {
-      if (!prev) return undefined
-      const nextTurns = omittedSet.size > 0 ? prev.turns.filter((t) => !t.assistantEntryId || !omittedSet.has(t.assistantEntryId)) : prev.turns
-      if (nextTurns.length === prev.turns.length && prev.lastBinding?.contextUsed === undefined) return undefined
-      const nextBinding = prev.lastBinding ? { ...stripBindingOccupancy(prev.lastBinding, false), updatedAt: Date.now() } : undefined
-      return { turns: nextTurns, ...(nextBinding ? { lastBinding: nextBinding } : {}) }
-    })
+    const omitted = new Set(omittedEntryIds)
+    this.invalidateProjection(conversationId, false, (turns) => turns.filter((t) => !t.assistantEntryId || !omitted.has(t.assistantEntryId)))
   }
 
   async inheritForkedTurns(childId: number, sourceId: number, forkEntryId?: number): Promise<void> {
@@ -971,6 +944,16 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         nonSystem,
       })
 
+      const observeSlotOccupancy = (getSlot: () => AcpSessionSlot | undefined) => docs.makeSlotOccupancyObserver(conversationId, {
+        agentId: agent.id,
+        agentName: agent.name,
+        nodeId,
+        cwd,
+        getSlot,
+        fallbackMcpStatus,
+        onObserve: (occupancy) => { latestObservedOccupancy = occupancy },
+      })
+
       const openConversationSlot = async (resumeBinding?: AcpConversationBinding): Promise<AcpSessionSlot> => {
         if (!resumeBinding) {
           openedFreshSession = true
@@ -982,17 +965,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           existingSlot = undefined
         }
         const slotRef: { current?: AcpSessionSlot } = {}
-        const onContextOccupancyUpdate = docs.makeSlotOccupancyObserver(conversationId, {
-          agentId: agent.id,
-          agentName: agent.name,
-          nodeId,
-          cwd,
-          getSlot: () => slotRef.current,
-          fallbackMcpStatus,
-          onObserve: (occ) => {
-            latestObservedOccupancy = occ
-          },
-        })
         const minted = pool.mintConversationMcpSpec(conversationId, nodeId, mcpPlan)
         const baseOpts = {
           agent,
@@ -1011,7 +983,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           allowActionsKey: mcpAllowKey,
           hadExtraMcpActions: mcpPlan.hadExtraMcpActions,
           enableFormElicitation,
-          onContextOccupancyUpdate,
+          onContextOccupancyUpdate: observeSlotOccupancy(() => slotRef.current),
           signal: options?.signal,
         }
         const opened = resumeBinding
@@ -1021,97 +993,52 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         return opened
       }
 
-      const buildFreshPromptBlocks = async (
-        targetSlot: AcpSessionSlot,
-        users: UserMessage[],
-        prior: readonly NonSystemMessage[],
-        includeSessionOpen: boolean,
-        interruptionNotice?: string,
-      ) => {
-        const ext = await buildExternalPromptContext(targetSlot, includeSessionOpen, readOnlyActive)
-        return buildAcpPromptBlocksFromUsers(users, {
+      const buildInitialPrompt = async (targetSlot: AcpSessionSlot, users: UserMessage[], prior: readonly NonSystemMessage[] = [], interruptionNotice?: string) =>
+        buildAcpPromptBlocksFromUsers(users, {
           supportsImages: targetSlot.initInfo.supportsImages,
-          ...ext,
-          ...(includeSessionOpen || interruptionNotice ? { handoffPrefix: prior.length > 0 ? buildHandoff(prior) : undefined } : {}),
-          ...(interruptionNotice ? { interruptionNotice } : {}),
+          ...await buildExternalPromptContext(targetSlot, openedFreshSession, readOnlyActive),
+          handoffPrefix: buildHandoff(prior),
+          interruptionNotice,
         })
-      }
 
       let slot: AcpSessionSlot
       let currentSegmentUsers: UserMessage[]
       let promptBlocks: Array<Record<string, unknown>>
       let recoveredViaCrashResume = false
+      const notifyRebuild = (body: string) => docs.emitConversationNotice(conversationId, 'info', `ACP 会话已重建（${agent.name}）`, body)
 
       if (route.kind === 'incremental_warm') {
-        slot = existingSlot!
-        activeSlot = slot
+        slot = activeSlot = existingSlot!
         pool.claimWarmSlot(slot)
         const warmSlot = slot
-        warmSlot.onContextOccupancyUpdate = docs.makeSlotOccupancyObserver(conversationId, {
-          agentId: agent.id,
-          agentName: agent.name,
-          nodeId,
-          cwd,
-          getSlot: () => warmSlot,
-          fallbackMcpStatus,
-          onObserve: (occ) => {
-            latestObservedOccupancy = occ
-          },
-        })
+        slot.onContextOccupancyUpdate = observeSlotOccupancy(() => warmSlot)
         await pool.applyModelAndThinking(slot, modelOption, currentThinkingLevel, options?.signal, isSyntheticDefault)
         currentSegmentUsers = route.tailUsers
-        promptBlocks = await buildFreshPromptBlocks(slot, route.tailUsers, [], false)
+        promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers)
       } else if (route.kind === 'incremental_cold_resume') {
+        currentSegmentUsers = route.tailUsers
         try {
-          slot = await openConversationSlot(bindingBeforePrompt!)
-          activeSlot = slot
-          currentSegmentUsers = route.tailUsers
-          promptBlocks = await buildFreshPromptBlocks(slot, route.tailUsers, [], false)
+          slot = activeSlot = await openConversationSlot(bindingBeforePrompt!)
+          promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers)
         } catch (err) {
           if (!(err instanceof HelmxError && err.code === 'acp_session_unresumable')) throw err
-          slot = await openConversationSlot()
-          activeSlot = slot
-          currentSegmentUsers = route.tailUsers
-          promptBlocks = await buildFreshPromptBlocks(slot, route.tailUsers, nonSystem.slice(0, nonSystem.length - route.tailUsers.length), true)
-          await docs.emitConversationNotice(
-            conversationId,
-            'info',
-            `ACP 会话已重建（${agent.name}）`,
-            '该 ACP 代理会话已失效或无法跨进程恢复，已基于当前会话历史重建新进程会话。',
-          )
+          slot = activeSlot = await openConversationSlot()
+          promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers, nonSystem.slice(0, nonSystem.length - currentSegmentUsers.length))
+          await notifyRebuild('该 ACP 代理会话已失效或无法跨进程恢复，已基于当前会话历史重建新进程会话。')
         }
-      } else if (route.kind === 'unresumable_rebuild') {
-        slot = await openConversationSlot()
-        activeSlot = slot
-        currentSegmentUsers = route.currentUsers
-        promptBlocks = await buildFreshPromptBlocks(slot, route.currentUsers, route.prior, true)
-        await docs.emitConversationNotice(
-          conversationId,
-          'info',
-          `ACP 会话已重建（${agent.name}）`,
-          '该 ACP 代理不支持跨进程恢复，已基于当前会话历史重建新进程会话。',
-        )
       } else if (route.kind === 'crash_recovery') {
+        let recovered: AcpSessionSlot | undefined
         if (route.canAttemptColdResume && bindingBeforePrompt !== null) {
           try {
-            slot = await openConversationSlot(bindingBeforePrompt)
-            recoveredViaCrashResume = true
+            recovered = await openConversationSlot(bindingBeforePrompt)
           } catch (err) {
             if (options?.signal?.aborted || (err instanceof HelmxError && err.code === 'aborted')) throw err
-            slot = await openConversationSlot()
           }
-        } else {
-          slot = await openConversationSlot()
         }
-        activeSlot = slot
+        recoveredViaCrashResume = recovered !== undefined
+        slot = activeSlot = recovered ?? await openConversationSlot()
         currentSegmentUsers = recoveredViaCrashResume && route.prefixMatched ? route.tailUsers : route.currentUsers
-        const ext = await buildExternalPromptContext(slot, openedFreshSession, readOnlyActive)
-        promptBlocks = buildAcpPromptBlocksFromUsers(currentSegmentUsers, {
-          supportsImages: slot.initInfo.supportsImages,
-          ...ext,
-          ...(!recoveredViaCrashResume ? { handoffPrefix: buildHandoff(route.prior) } : {}),
-          interruptionNotice: INTERRUPTION_RECOVERY_NOTICE,
-        })
+        promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers, recovered ? [] : route.prior, INTERRUPTION_RECOVERY_NOTICE)
         await docs.emitConversationNotice(
           conversationId,
           'warning',
@@ -1121,21 +1048,16 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             : '检测到上次 ACP 回合在执行中意外中断，已基于当前会话历史重建新 ACP 会话。',
         )
       } else {
-        slot = await openConversationSlot()
-        activeSlot = slot
+        slot = activeSlot = await openConversationSlot()
         currentSegmentUsers = route.currentUsers
-        promptBlocks = await buildFreshPromptBlocks(slot, route.currentUsers, route.prior, true)
-        if (route.reason === 'mcp_allow_changed' && route.prior.length > 0) {
-          await docs.emitConversationNotice(
-            conversationId,
-            'info',
-            `ACP 会话已重建（${agent.name}）`,
-            'MCP 工具权限配置已变更，已重建 ACP 会话并交接近期对话历史以应用最新权限。',
-          )
+        promptBlocks = await buildInitialPrompt(slot, currentSegmentUsers, route.prior)
+        if (route.kind === 'unresumable_rebuild') {
+          await notifyRebuild('该 ACP 代理不支持跨进程恢复，已基于当前会话历史重建新进程会话。')
+        } else if (route.reason === 'mcp_allow_changed' && route.prior.length > 0) {
+          await notifyRebuild('MCP 工具权限配置已变更，已重建 ACP 会话并交接近期对话历史以应用最新权限。')
         }
       }
 
-      activeSlot = slot
       await pool.syncReadOnlyMode(slot, readOnlyActive, options?.signal)
       resolvedMcpStatus = slot.mcpStatus ?? fallbackMcpStatus
 
@@ -1198,7 +1120,12 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         updatedAt: startedAt,
       }
 
-      const publishLiveRuntime = (trace: AcpTurnTrace, processState: AcpProcessState, occupancy?: AcpContextOccupancy): void => {
+      const publishLiveRuntime = (
+        patch?: Partial<AcpTurnTrace>, explicitState?: 'awaiting_ask' | 'running', occupancy = slot.contextOccupancy ?? latestObservedOccupancy,
+      ): void => {
+        const processState = explicitState ?? (slot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running')
+        if (activeTrace && patch) activeTrace = { ...activeTrace, ...patch, updatedAt: Date.now() }
+        if (activeTrace && occupancy && occupancy.size === undefined) delete activeTrace.contextSize
         docs.setRuntimeState(conversationId, {
           agentId: agent.id,
           agentName: agent.name,
@@ -1206,26 +1133,22 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           cwd,
           processState,
           mcpStatus: resolvedMcpStatus,
-          ...occupancyFields(occupancy ?? slot.contextOccupancy ?? latestObservedOccupancy),
-          activeTurn: trace,
+          ...occupancyFields(occupancy),
+          activeTurn: activeTrace ?? null,
         })
       }
 
-      publishLiveRuntime(activeTrace, 'running', initialOccupancy)
+      publishLiveRuntime()
       docs.activeTurnOccupancyHandlers.set(conversationId, (occupancy) => {
         latestObservedOccupancy = occupancy
-        if (!activeTrace) return
-        activeTrace = { ...activeTrace, ...occupancyFields(occupancy), updatedAt: Date.now() }
-        if (occupancy.size === undefined) delete activeTrace.contextSize
-        publishLiveRuntime(activeTrace, slot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running', occupancy)
+        publishLiveRuntime(occupancyFields(occupancy), undefined, occupancy)
       })
 
       stream.push({ type: 'start', partial })
 
       // === Phase 2: Prompt & in-run steer relay loop ===
-      let steerRelayCount = 0
       const triggerSteerCancelIfPossible = (): void => {
-        if (options?.signal?.aborted || steerRelayCount >= MAX_STEER_RELAYS_PER_TURN) return
+        if (options?.signal?.aborted || currentSegmentIndex >= MAX_STEER_RELAYS_PER_TURN) return
         if (activeSteerCancelController && !activeSteerCancelController.signal.aborted) activeSteerCancelController.abort()
       }
       unsubscribeSteer = turnCtx.onSteerAvailable?.(triggerSteerCancelIfPossible)
@@ -1250,7 +1173,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           onPromptDispatched: () => {
             promptDispatched = true
             recordDispatchedTask(turnCtx.taskId)
-            if (steerRelayCount < MAX_STEER_RELAYS_PER_TURN && !options?.signal?.aborted && (turnCtx.peekQueuedSteers?.().length ?? 0) > 0) {
+            if (currentSegmentIndex < MAX_STEER_RELAYS_PER_TURN && !options?.signal?.aborted && (turnCtx.peekQueuedSteers?.().length ?? 0) > 0) {
               triggerSteerCancelIfPossible()
             }
           },
@@ -1261,40 +1184,19 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             emitter.pushText(delta)
           },
           onPermissionToolCall: (toolCallId) => emitter.anchorToolCall(scopeSegmentToolCallId(segIndex, toolCallId)),
-          onToolCallUpdate: (_toolCalls, _activeTool, rawToolCalls) => {
-            if (!activeTrace) return
-            latestSegmentRawToolCalls = rawToolCalls ?? []
-            const allSteps = [...priorSegmentToolSteps, ...buildSegmentToolSteps(segIndex, latestSegmentRawToolCalls, nodeId)].slice(
-              -MAX_STORED_TOOL_CALLS_PER_TURN,
-            )
-            activeTrace = { ...activeTrace, toolSteps: allSteps, updatedAt: Date.now() }
-            publishLiveRuntime(activeTrace, segSlot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running')
+          onToolCallUpdate: (rawToolCalls) => {
+            latestSegmentRawToolCalls = rawToolCalls
+            const toolSteps = [...priorSegmentToolSteps, ...buildSegmentToolSteps(segIndex, rawToolCalls, nodeId)].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
+            publishLiveRuntime({ toolSteps })
           },
           onUsageUpdate: (usage) => {
             const combined = addAcpUsage(accumulatedUsage, usage)
             partial.usage = mapAcpUsageToPiUsage(combined)
-            if (activeTrace && combined) {
-              activeTrace = { ...activeTrace, usage: combined, updatedAt: Date.now() }
-              publishLiveRuntime(activeTrace, segSlot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running')
-            }
+            publishLiveRuntime({ usage: combined })
           },
           onAskStateChange: (awaitingAsk) => {
-            const nextState: AcpProcessState = awaitingAsk ? 'awaiting_ask' : 'running'
-            if (activeTrace) {
-              activeTrace = { ...activeTrace, status: nextState as AcpTurnStatus, updatedAt: Date.now() }
-              publishLiveRuntime(activeTrace, nextState)
-            } else {
-              docs.setRuntimeState(conversationId, {
-                agentId: agent.id,
-                agentName: agent.name,
-                nodeId,
-                cwd,
-                processState: nextState,
-                mcpStatus: resolvedMcpStatus,
-                ...occupancyFields(segSlot.contextOccupancy ?? latestObservedOccupancy),
-                activeTurn: null,
-              })
-            }
+            const status = awaitingAsk ? 'awaiting_ask' : 'running'
+            publishLiveRuntime({ status }, status)
           },
         })
 
@@ -1308,19 +1210,23 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         }
         accumulatedUsage = addAcpUsage(accumulatedUsage, result.usage)
 
-        const finishSegmentAndSettle = (shouldIdle: boolean): void => {
-          const finalSegSteps = buildSegmentToolSteps(segIndex, result.rawToolCalls, nodeId, result.cancelledForSteer === true)
-          priorSegmentToolSteps = [...priorSegmentToolSteps, ...finalSegSteps].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
+        const finishSegment = (interrupted: boolean) => {
+          const steps = buildSegmentToolSteps(segIndex, result.rawToolCalls, nodeId, interrupted)
+          priorSegmentToolSteps = [...priorSegmentToolSteps, ...steps].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
           latestSegmentRawToolCalls = []
+          return steps
+        }
+        const finishWithoutRelay = (shouldIdle: boolean) => {
+          finishSegment(result.cancelledForSteer === true)
           if (shouldIdle && !segSlot.transport.isClosed) pool.markSlotIdle(segSlot)
         }
 
         const shouldCheckSteers =
-          steerRelayCount < MAX_STEER_RELAYS_PER_TURN &&
+          currentSegmentIndex < MAX_STEER_RELAYS_PER_TURN &&
           typeof turnCtx.consumeQueuedSteers === 'function' &&
           (result.cancelledForSteer === true || (turnCtx.peekQueuedSteers?.().length ?? 0) > 0)
         if (!shouldCheckSteers) {
-          finishSegmentAndSettle(result.cancelledForSteer === true && result.slotSurvived === true)
+          finishWithoutRelay(result.cancelledForSteer === true && result.slotSurvived === true)
           break
         }
 
@@ -1328,7 +1234,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         const latestSummary = readLatestConv()
         const nextModel = latestSummary?.model?.trim() ?? ''
         if (nextModel !== '' && nextModel !== canonicalModelRef) {
-          finishSegmentAndSettle(warmSlotUsable)
+          finishWithoutRelay(warmSlotUsable)
           break
         }
 
@@ -1338,7 +1244,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           throw new HelmxError('aborted', `ACP execution '${slotExecId}' aborted`, 499, { executionId: slotExecId })
         }
         if (!consumed?.length) {
-          finishSegmentAndSettle(warmSlotUsable)
+          finishWithoutRelay(warmSlotUsable)
           break
         }
 
@@ -1366,9 +1272,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           }
         }
 
-        const finishedSegSteps = buildSegmentToolSteps(segIndex, result.rawToolCalls, nodeId, true)
-        priorSegmentToolSteps = [...priorSegmentToolSteps, ...finishedSegSteps].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
-        latestSegmentRawToolCalls = []
+        const finishedSegSteps = finishSegment(true)
 
         emitter.closeAll()
         const anchorIndex = partial.content.length
@@ -1384,7 +1288,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           updatedAt: Date.now(),
         }
         if (currentThinkingLevel === undefined) delete activeTrace.thinkingLevel
-        publishLiveRuntime(activeTrace, 'running')
+        publishLiveRuntime(undefined, 'running')
 
         const newSteerUsers = consumed.map(consumedSteerToUserMessage)
         const priorConsumedSteers = [...consumedSteerUsers]
@@ -1435,7 +1339,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
         currentSegmentUsers = newSteerUsers
         currentSegmentIndex += 1
-        steerRelayCount += 1
       }
 
       // === Phase 3: Settle completed turn ===

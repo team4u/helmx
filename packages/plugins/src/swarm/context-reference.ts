@@ -15,6 +15,7 @@ import {
   type ConversationSummary,
   type ResolvedContextReferenceContent,
 } from '@helmx/protocol'
+import { boundMentionContent, buildMentionCompletion, parseMentionReferenceId } from '../mention-reference.js'
 import {
   SWARM_PLUGIN_ID,
   isMemberStandby,
@@ -29,11 +30,6 @@ import { SWARM_WORKBENCH_PANEL_ID } from './ui.js'
 export const SWARM_MEMBER_REF_PREFIX = 'member:' as const
 export const SWARM_WORKBENCH_TARGET = `plugin:${SWARM_PLUGIN_ID}/${SWARM_WORKBENCH_PANEL_ID}` as const
 
-const MAX_LABEL_LENGTH = 256
-const MAX_HINT_LENGTH = 512
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-const WHITESPACE_RE = /\s/
-
 export interface SwarmMemberCompletionItem {
   id: string
   label: string
@@ -47,67 +43,9 @@ export interface SwarmMemberCompletionItem {
   }
 }
 
-function sanitizeSingleLine(raw: string, fallback: string, maxLength: number): string {
-  const cleaned = raw.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim()
-  const base = cleaned !== '' ? cleaned : fallback
-  if (base.length <= maxLength) return base
-  return `${base.slice(0, maxLength - 3)}...`
-}
-
-function truncateUtf8Safe(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || text.length === 0) return ''
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  let bytes = 0
-  let cutIndex = 0
-  for (let i = 0; i < text.length; ) {
-    const cp = text.codePointAt(i)!
-    const charLen = cp > 0xffff ? 2 : 1
-    const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
-    if (bytes + utf8Len > maxBytes) break
-    bytes += utf8Len
-    i += charLen
-    cutIndex = i
-  }
-  return text.slice(0, cutIndex)
-}
-
-/**
- * Strictly parse a `builtin:swarm` board member reference ID (`member:<target>`).
- */
+/** Parse the structured ID used by the Swarm member completion provider. */
 export function parseSwarmMemberReferenceId(rawId: string): string {
-  if (typeof rawId !== 'string' || CONTROL_CHAR_RE.test(rawId)) {
-    throw new HelmxError(
-      'validation_error',
-      `invalid swarm member reference id '${String(rawId)}': expected 'member:<name|coordinator|all>'`,
-      400,
-      { id: rawId },
-    )
-  }
-  const trimmed = rawId.trim()
-  if (!trimmed.startsWith(SWARM_MEMBER_REF_PREFIX)) {
-    throw new HelmxError(
-      'validation_error',
-      `invalid swarm member reference id '${rawId}': expected 'member:<name|coordinator|all>'`,
-      400,
-      { id: rawId },
-    )
-  }
-  const target = trimmed.slice(SWARM_MEMBER_REF_PREFIX.length)
-  if (
-    target === '' ||
-    WHITESPACE_RE.test(target) ||
-    target.includes('/') ||
-    target.includes('\\') ||
-    target.includes('..')
-  ) {
-    throw new HelmxError(
-      'validation_error',
-      `invalid swarm member reference id '${rawId}': target must be non-empty without whitespace or path segments`,
-      400,
-      { id: rawId },
-    )
-  }
-  return target
+  return parseMentionReferenceId(rawId, SWARM_MEMBER_REF_PREFIX, 'swarm member', 'member:<name|coordinator|all>', 'target')
 }
 
 export function buildSwarmMemberCompletionItem(input: {
@@ -118,25 +56,7 @@ export function buildSwarmMemberCompletionItem(input: {
   target: string
   redact?: (text: string) => string
 }): SwarmMemberCompletionItem {
-  const redact = input.redact ?? ((text: string) => text)
-  const safeId = input.id.trim()
-  const label = sanitizeSingleLine(redact(input.label), `@${safeId}`, MAX_LABEL_LENGTH)
-  const hint = sanitizeSingleLine(redact(input.hint), safeId, MAX_HINT_LENGTH)
-  return {
-    id: safeId,
-    label,
-    insertText: '',
-    hint,
-    icon: input.icon,
-    reference: {
-      provider: SWARM_PLUGIN_ID,
-      id: `${SWARM_MEMBER_REF_PREFIX}${safeId}`,
-      label,
-      hint,
-      icon: input.icon,
-      target: input.target,
-    },
-  }
+  return buildMentionCompletion({ ...input, provider: SWARM_PLUGIN_ID, prefix: SWARM_MEMBER_REF_PREFIX })
 }
 
 function describeMemberStatus(
@@ -285,14 +205,5 @@ export function resolveSwarmMemberContextReference(options: {
     )
   }
 
-  const fullContent = redact(lines.join('\n'))
-  const totalBytes = Buffer.byteLength(fullContent, 'utf8')
-  if (totalBytes <= maxBytes) {
-    return { content: fullContent, totalBytes, readMoreHint }
-  }
-  return {
-    content: truncateUtf8Safe(fullContent, maxBytes),
-    totalBytes,
-    readMoreHint,
-  }
+  return boundMentionContent(redact(lines.join('\n')), maxBytes, readMoreHint)
 }

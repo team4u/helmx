@@ -1,12 +1,13 @@
 /**
  * builtin:swarm worker wakeup delivery & micro-batched coordinator report dispatcher.
  */
+import { setImmediate as retryAfterIo, setTimeout as delay } from 'node:timers/promises'
 import type { ScanPosts } from './board-storage.js'
 import type { HelmxPluginContext } from '@helmx/protocol'
 import {
   BOARD_REPORT_RENDERER, BOARD_WAKEUP_RENDERER, MAX_STATE_SEQ_CONFLICT_RETRIES,
-  hasPendingDeliverableWakeup, isIdleCatchupExhausted, isLifecycleTeardownError, isMemberStandby,
-  isPendingReportExhausted, isStateSeqConflictError, memberRuntimeKeyOf, withRetryAttemptSuffix,
+  findActiveMember, hasPendingDeliverableWakeup, isIdleCatchupExhausted, isLifecycleTeardownError, isMemberStandby,
+  isPendingReportExhausted, isStateSeqConflictError, isStatusActiveRun, memberRuntimeKeyOf, withRetryAttemptSuffix,
   type CollabGroupRecord, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
   type SwarmCoordinator,
 } from './contracts.js'
@@ -14,13 +15,13 @@ import {
   buildReceiptPostSnapshots, findIdleCatchupAnchorPost, formatCoordinatorReportEnvelope, formatWorkerWakeupEnvelope,
   shouldFlushCoordinatorReport, summarizeDelivery,
 } from './board-router.js'
-import { isWakeCompletionLatchInFlight } from './recovery.js'
+import { advanceWakeCursor, clearWakeLatch, completeCoordinatorReport, isWakeCompletionLatchInFlight, noteWakeLatch, submitWorkerInput } from './recovery.js'
 
 export interface WakeDispatcherPorts {
   readonly ctx: HelmxPluginContext; readonly getCoordinator: () => SwarmCoordinator; readonly isAlive: () => boolean
   readonly getGroup: (groupId: string) => CollabGroupRecord | undefined; readonly scanPosts: ScanPosts
-  readonly updateGroupMeta: (groupId: string, fn: (draft: CollabGroupRecord) => void) => Promise<void>
-  readonly updateMember: (groupId: string, memberName: string, fn: (member: GroupMemberState) => void) => Promise<void>
+  readonly updateGroupMeta: SwarmCoordinator['groups']['updateGroupMeta']
+  readonly updateMember: SwarmCoordinator['groups']['updateMember']
   readonly reportLockPath: (groupId: string) => string; readonly wakeupLockPath: (groupId: string, memberName: string) => string
   readonly resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
   readonly getBusyActiveMemberNames: (group: CollabGroupRecord, excludeMemberKey?: MemberRuntimeKey) => Set<string>
@@ -36,6 +37,21 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
   const inflightWakeups = new Map<string, { promise: Promise<void>; requestRetry: (fromTurnSettled?: boolean) => void }>()
   const scheduledReports = new Map<string, { promise: Promise<void>; trigger: (delayMs: number, excludeMemberKey?: MemberRuntimeKey) => void; cancel: () => void }>()
   const lastCoordReportCompletionSeq = new Map<string, number>()
+
+  const liveDeliveries = new Set<string>()
+  const ownsDelivery = (intent: { requestId: string } | undefined): boolean =>
+    intent !== undefined && liveDeliveries.has(intent.requestId)
+
+  // Recovery may see a persisted intent before the host commits its submission.
+  async function withLiveDelivery<T>(requestId: string, deliver: () => Promise<T>): Promise<T | undefined> {
+    if (liveDeliveries.has(requestId)) return undefined
+    liveDeliveries.add(requestId)
+    try {
+      return await deliver()
+    } finally {
+      liveDeliveries.delete(requestId)
+    }
+  }
 
   const hasInflightWakeupsForGroup = (groupId: string): boolean => {
     const prefix = `${groupId}:`
@@ -66,19 +82,16 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
   ): Promise<'cas_retry' | void> => {
     if (!ports.isAlive()) return
     const coord = ports.getCoordinator(), group = ports.getGroup(groupId)
-    const member = group?.status === 'active' ? group.members.find((m) => m.name === memberName && m.lifecycle === 'active') : undefined
+    const member = findActiveMember(group, memberName)
     if (!group || !member || !hasPendingDeliverableWakeup(member)) return
 
     const summary = coord.readMemberRuntime(member), memberKey = memberRuntimeKeyOf(member)
-    if (!summary || summary.status === 'working' || summary.status === 'blocked' || (!fromTurnSettled && coord.settlingWorkers.has(memberKey))) return
+    if (!summary || isStatusActiveRun(summary.status) || (!fromTurnSettled && coord.settlingWorkers.has(memberKey))) return
 
     if (member.lastWakeCompletionSeq !== undefined && summary.completionSeq <= member.lastWakeCompletionSeq) {
       if (await isWakeCompletionLatchInFlight(ports.ctx.host, member, summary)) return
       if (!ports.isAlive()) return
-      const staleSeq = member.lastWakeCompletionSeq, staleReqId = member.lastWakeRequestId
-      await ports.updateMember(groupId, memberName, (t) => {
-        if (t.lastWakeCompletionSeq === staleSeq && t.lastWakeRequestId === staleReqId) { delete t.lastWakeCompletionSeq; delete t.lastWakeRequestId }
-      })
+      if (!await ports.updateMember(groupId, member, (target) => clearWakeLatch(target, member))) return
       if (!ports.isAlive()) return
     }
 
@@ -88,7 +101,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       (p) => p.from !== member.name, member.briefPostSeq,
     )
     if (selected.count === 0) {
-      await ports.updateMember(groupId, memberName, (t) => { t.readCursorSeq = Math.max(t.readCursorSeq, toSeq); delete t.wakeupRecovery })
+      await ports.updateMember(groupId, member, (t) => advanceWakeCursor(t, toSeq))
       return
     }
 
@@ -98,46 +111,40 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const requestId = withRetryAttemptSuffix(`swarm-wakeup:${groupId}:${memberName}:${fromSeq}-${toSeq}`, attempt)
     const baseCompletionSeq = summary.completionSeq
 
-    await ports.updateMember(groupId, memberName, (t) => {
-      t.inflightWakeup = { requestId, fromSeq, toSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
-    })
+    const intent = { requestId, fromSeq, toSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
+    return withLiveDelivery(requestId, async (): Promise<'cas_retry' | void> => {
+      if (!await ports.updateMember(groupId, member, (t) => { t.inflightWakeup = intent })) return
 
-    try {
-      await ports.ctx.host.submitInputGuarded(
-        member.conversationId, envelope,
-        {
-          origin: 'agent', whenBusy: 'followUp', requestId,
-          meta: {
-            renderer: BOARD_WAKEUP_RENDERER, groupId, workerName: memberName, fromSeq, toSeq, postCount: selected.count, posts: receipt.posts,
-            ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
-          },
-        },
-        { expectedOwnership: 'helmx', ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
-      )
-      const maxActionableSeq = selected.actionableSeq
-      await ports.updateMember(groupId, memberName, (t) => {
-        t.readCursorSeq = Math.max(t.readCursorSeq, toSeq)
-        if (maxActionableSeq !== undefined) t.lastWakeTaskSeq = Math.max(t.lastWakeTaskSeq ?? 0, maxActionableSeq)
-        t.lastWakeCompletionSeq = baseCompletionSeq; t.lastWakeRequestId = requestId
-        delete t.inflightWakeup; delete t.wakeupRecovery
-      })
-    } catch (err) {
-      const teardown = isLifecycleTeardownError(err), casConflict = isStateSeqConflictError(err)
-      await ports.updateMember(groupId, memberName, (t) => {
-        if (t.inflightWakeup?.requestId === requestId) delete t.inflightWakeup
-        if (t.lastWakeCompletionSeq === baseCompletionSeq && t.lastWakeRequestId === requestId) { delete t.lastWakeCompletionSeq; delete t.lastWakeRequestId }
-        if (!teardown && !casConflict && attempt > 0) t.wakeupRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
-      }).catch(() => {})
-      if (!teardown && casConflict) {
-        if (ports.isAlive() && casConflictCount < MAX_STATE_SEQ_CONFLICT_RETRIES) return 'cas_retry'
-        coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递状态水位冲突`, err)
-        return
+      try {
+        await submitWorkerInput(ports.ctx.host, member.conversationId, envelope, requestId, summary.stateChangeSeq, {
+          renderer: BOARD_WAKEUP_RENDERER, groupId, workerName: memberName, fromSeq, toSeq, postCount: selected.count, posts: receipt.posts,
+          ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
+        })
+        await ports.updateMember(groupId, member, (t) => {
+          if (t.inflightWakeup?.requestId !== requestId) return false
+          advanceWakeCursor(t, toSeq, selected.actionableSeq)
+          noteWakeLatch(t, intent)
+          delete t.inflightWakeup
+        })
+      } catch (err) {
+        const teardown = isLifecycleTeardownError(err), casConflict = isStateSeqConflictError(err)
+        await ports.updateMember(groupId, member, (t) => {
+          if (t.inflightWakeup?.requestId !== requestId) return false
+          delete t.inflightWakeup
+          clearWakeLatch(t, { lastWakeCompletionSeq: baseCompletionSeq, lastWakeRequestId: requestId })
+          if (!teardown && !casConflict && attempt > 0) t.wakeupRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
+        }).catch(() => {})
+        if (!teardown && casConflict) {
+          if (ports.isAlive() && casConflictCount < MAX_STATE_SEQ_CONFLICT_RETRIES) return 'cas_retry'
+          coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递状态水位冲突`, err)
+          return
+        }
+        if (!teardown) {
+          coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递失败`, err)
+          if (attempt > 0) await ports.onWakeupRecoveryFailed?.(groupId, memberName, fromSeq, toSeq, err).catch(() => {})
+        }
       }
-      if (!teardown) {
-        coord.reportError(`协作组 ${groupId} 成员 @${memberName} 唤醒投递失败`, err)
-        if (attempt > 0) await ports.onWakeupRecoveryFailed?.(groupId, memberName, fromSeq, toSeq, err).catch(() => {})
-      }
-    }
+    })
   }
 
   const deliverWorkerWakeup = (groupId: string, memberName: string, opts?: { fromTurnSettled?: boolean }): Promise<void> => {
@@ -146,30 +153,25 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const existing = inflightWakeups.get(lockKey)
     if (existing) { existing.requestRetry(opts?.fromTurnSettled); return existing.promise }
 
-    let retryRequested = false, retryFromSettled = opts?.fromTurnSettled === true
-    let entryRef!: { promise: Promise<void>; requestRetry: (fromTurnSettled?: boolean) => void }
-    const promise = coord
-      .track(`board-wakeup:${lockKey}`, () =>
-        ports.ctx.host.withFileLock(ports.wakeupLockPath(groupId, memberName), async () => {
-          let curFromSettled = retryFromSettled, casConflictCount = 0
-          for (;;) {
-            retryRequested = false; retryFromSettled = false
-            const outcome = await executeSingleMemberWakeup(groupId, memberName, curFromSettled, casConflictCount)
-            if (!ports.isAlive()) break
-            if (outcome === 'cas_retry') {
-              casConflictCount += 1; await new Promise<void>((r) => setImmediate(r))
-              curFromSettled = retryFromSettled || curFromSettled; continue
-            }
-            casConflictCount = 0
-            if (!retryRequested) break
-            curFromSettled = retryFromSettled
-          }
-        }),
-      )
-      .catch((err) => { if (!isLifecycleTeardownError(err)) coord.reportError(`协作组 ${groupId} 唤醒任务异常`, err) })
-      .finally(() => { if (inflightWakeups.get(lockKey) === entryRef) inflightWakeups.delete(lockKey) })
+    let requestedFromSettled: boolean | undefined = opts?.fromTurnSettled ?? false
+    const promise = coord.track(`board-wakeup:${lockKey}`, () =>
+      ports.ctx.host.withFileLock(ports.wakeupLockPath(groupId, memberName), async () => {
+        let conflicts = 0
+        while (requestedFromSettled !== undefined && ports.isAlive()) {
+          const fromSettled: boolean = requestedFromSettled
+          requestedFromSettled = undefined
+          if (await executeSingleMemberWakeup(groupId, memberName, fromSettled, conflicts) === 'cas_retry') {
+            conflicts += 1
+            await retryAfterIo()
+            requestedFromSettled = requestedFromSettled || fromSettled
+          } else conflicts = 0
+        }
+      }),
+    ).catch((err) => {
+      if (!isLifecycleTeardownError(err)) coord.reportError(`协作组 ${groupId} 唤醒任务异常`, err)
+    }).finally(() => { inflightWakeups.delete(lockKey) })
+    const entryRef = { promise, requestRetry: (fromSettled = false) => { requestedFromSettled ||= fromSettled } }
 
-    entryRef = { promise, requestRetry(fromSettled) { retryRequested = true; if (fromSettled) retryFromSettled = true } }
     inflightWakeups.set(lockKey, entryRef)
     return promise
   }
@@ -188,7 +190,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const coordSummary = coord.readConversationOrUndefined(group.coordinatorConversationId)
     if (!coordSummary) { await ports.updateGroupMeta(groupId, (d) => { d.coordinatorDetached = true; d.updatedAt = Date.now() }); return }
     const prevCompletion = lastCoordReportCompletionSeq.get(groupId)
-    if (coordSummary.status === 'working' || coordSummary.status === 'blocked' || (prevCompletion !== undefined && coordSummary.completionSeq <= prevCompletion)) return
+    if (isStatusActiveRun(coordSummary.status) || (prevCompletion !== undefined && coordSummary.completionSeq <= prevCompletion)) return
 
     const fromSeq = anchor?.seq ?? group.coordinatorNotifiedSeq + 1
     const toSeq = anchor ? group.headSeq : group.coordinatorPendingSeq
@@ -213,36 +215,39 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const envelope = formatCoordinatorReportEnvelope({ group, posts: selected.posts, postCount: selected.count, fromSeq, toSeq, preferredSeq: selected.preferredSeq, activeWorkingMembers, idleMembers, maxWorkersPerGroup: cfg.maxWorkersPerGroup })
     const baseCompletionSeq = coordSummary.completionSeq, hadActiveWorkers = activeWorkingMembers.length > 0
 
-    await ports.updateGroupMeta(groupId, (d) => {
-      d.inflightReport = { requestId, fromSeq, toSeq, baseCompletionSeq, hadActiveWorkers, ...(attempt > 0 ? { attempt } : {}) }
-    })
-    lastCoordReportCompletionSeq.set(groupId, baseCompletionSeq)
+    const intent = { requestId, fromSeq, toSeq, baseCompletionSeq, hadActiveWorkers, ...(attempt > 0 ? { attempt } : {}) }
+    await withLiveDelivery(requestId, async () => {
+      if (!await ports.updateGroupMeta(groupId, (d) => {
+        if (d.status !== 'active' || d.coordinatorDetached) return false
+        d.inflightReport = intent
+      })) return
+      lastCoordReportCompletionSeq.set(groupId, baseCompletionSeq)
 
-    try {
-      await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
-        whenBusy: 'followUp', requestId,
-        meta: {
-          renderer: BOARD_REPORT_RENDERER, groupId, fromSeq, toSeq, postCount: selected.count, posts: receipt.posts,
-          ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
-          ...(activeWorkingMembers.length > 0 ? { activeWorkingMembers: activeWorkingMembers } : {}),
-          ...(isIdleCatchup ? { idleCatchup: true } : {}),
-        },
-      })
-      await ports.updateGroupMeta(groupId, (d) => {
-        if (canFlushPending) d.coordinatorNotifiedSeq = Math.max(d.coordinatorNotifiedSeq, toSeq)
-        if (hadActiveWorkers) d.lastReportHadActiveWorkers = true
-        else delete d.lastReportHadActiveWorkers
-        delete d.inflightReport; delete d.reportRecovery
-      })
-    } catch (err) {
-      const teardown = isLifecycleTeardownError(err)
-      if (lastCoordReportCompletionSeq.get(groupId) === baseCompletionSeq) lastCoordReportCompletionSeq.delete(groupId)
-      await ports.updateGroupMeta(groupId, (d) => {
-        if (d.inflightReport?.requestId === requestId) delete d.inflightReport
-        if (!teardown && attempt > 0) d.reportRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
-      }).catch(() => {})
-      if (!teardown) coord.reportError(`协作组 ${groupId} 主控汇总投递失败`, err)
-    }
+      try {
+        await ports.ctx.host.deliverAgentReport(group.coordinatorConversationId, envelope, {
+          whenBusy: 'followUp', requestId,
+          meta: {
+            renderer: BOARD_REPORT_RENDERER, groupId, fromSeq, toSeq, postCount: selected.count, posts: receipt.posts,
+            ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
+            ...(activeWorkingMembers.length > 0 ? { activeWorkingMembers: activeWorkingMembers } : {}),
+            ...(isIdleCatchup ? { idleCatchup: true } : {}),
+          },
+        })
+        await ports.updateGroupMeta(groupId, (d) => {
+          if (d.inflightReport?.requestId !== requestId) return false
+          completeCoordinatorReport(d, intent)
+        })
+      } catch (err) {
+        const teardown = isLifecycleTeardownError(err)
+        if (lastCoordReportCompletionSeq.get(groupId) === baseCompletionSeq) lastCoordReportCompletionSeq.delete(groupId)
+        await ports.updateGroupMeta(groupId, (d) => {
+          if (d.inflightReport?.requestId !== requestId) return false
+          delete d.inflightReport
+          if (!teardown && attempt > 0) d.reportRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
+        }).catch(() => {})
+        if (!teardown) coord.reportError(`协作组 ${groupId} 主控汇总投递失败`, err)
+      }
+    })
   }
 
   const scheduleCoordinatorReport = (groupId: string, delayMs: number, excludeMemberKey?: MemberRuntimeKey): Promise<void> => {
@@ -250,56 +255,62 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const coord = ports.getCoordinator(), existing = scheduledReports.get(groupId)
     if (existing) { existing.trigger(delayMs, excludeMemberKey); return existing.promise }
 
-    let state: 'waiting' | 'flushing' | 'cancelled' = delayMs > 0 ? 'waiting' : 'flushing'
-    let timer: NodeJS.Timeout | undefined, resolveWait: ((mode: 'flush' | 'cancel') => void) | undefined
-    let activeExclude = excludeMemberKey, pendingDelay: number | undefined, pendingExclude: MemberRuntimeKey | undefined
-
-    const readState = () => state
-    const isStopped = () => readState() === 'cancelled' || !ports.isAlive()
-    const wakeWaiter = (mode: 'flush' | 'cancel'): void => { if (timer) { clearTimeout(timer); timer = undefined }; resolveWait?.(mode); resolveWait = undefined }
-    const waitDelay = (ms: number): Promise<'flush' | 'cancel'> =>
-      ms <= 0 || readState() !== 'waiting' || !ports.isAlive()
-        ? Promise.resolve(isStopped() ? 'cancel' : 'flush')
-        : new Promise<'flush' | 'cancel'>((resolve) => { resolveWait = resolve; timer = setTimeout(() => { timer = undefined; wakeWaiter('flush') }, ms); timer.unref?.() })
-
-    let entryRef!: { promise: Promise<void>; trigger: (d: number, e?: MemberRuntimeKey) => void; cancel: () => void }
-    const promise = coord
-      .track(`board-report:${groupId}`, () =>
-        ports.ctx.host.withFileLock(ports.reportLockPath(groupId), async () => {
-          let nextDelay: number | undefined = delayMs
-          while (nextDelay !== undefined) {
-            if (isStopped()) return
-            if (nextDelay > 0 && readState() === 'waiting' && ((await waitDelay(nextDelay)) === 'cancel' || isStopped())) return
-            state = 'flushing'; pendingDelay = undefined; pendingExclude = undefined
-            await executeCoordinatorReportFlush(groupId, activeExclude)
-            if (isStopped() || pendingDelay === undefined) return
-            const reqDelay = pendingDelay, reqExclude = pendingExclude
-            pendingDelay = undefined; pendingExclude = undefined
-            const current = ports.getGroup(groupId)
-            if (!current || !canFlushCoordinator(current, reqExclude)) return
-            activeExclude = reqExclude; state = reqDelay > 0 ? 'waiting' : 'flushing'; nextDelay = reqDelay
-          }
-        }),
-      )
-      .catch((err) => { if (!isLifecycleTeardownError(err)) coord.reportError(`协作组 ${groupId} 汇总任务异常`, err) })
-      .finally(() => { if (timer) { clearTimeout(timer); timer = undefined }; if (scheduledReports.get(groupId) === entryRef) scheduledReports.delete(groupId) })
-
-    entryRef = {
-      promise,
-      trigger(reqDelay, nextExclude) {
-        if (readState() === 'cancelled') return
-        if (readState() === 'waiting') { if (nextExclude !== undefined) activeExclude = nextExclude; if (reqDelay <= 0) { state = 'flushing'; wakeWaiter('flush') }; return }
-        pendingDelay = pendingDelay === undefined ? reqDelay : Math.min(pendingDelay, reqDelay)
-        if (nextExclude !== undefined) pendingExclude = nextExclude
-      },
-      cancel() { state = 'cancelled'; pendingDelay = undefined; pendingExclude = undefined; wakeWaiter('cancel') },
+    type ReportSchedule = { delayMs: number; excludeMemberKey?: MemberRuntimeKey }
+    let current: ReportSchedule = { delayMs, excludeMemberKey }
+    let pending: ReportSchedule | undefined
+    const takePending = (): ReportSchedule | undefined => {
+      const next = pending
+      pending = undefined
+      return next
     }
-    scheduledReports.set(groupId, entryRef)
+    let waiting = delayMs > 0 ? new AbortController() : undefined
+    let cancelled = false
+    const stopped = () => cancelled || !ports.isAlive()
+    const expedite = () => {
+      waiting?.abort()
+      waiting = undefined
+    }
+
+    const promise = coord.track(`board-report:${groupId}`, () =>
+      ports.ctx.host.withFileLock(ports.reportLockPath(groupId), async () => {
+        while (!stopped()) {
+          const signal = waiting?.signal
+          if (signal) await delay(current.delayMs, undefined, { signal, ref: false }).catch((err) => {
+            if (!signal.aborted) throw err
+          })
+          if (stopped()) return
+          waiting = undefined
+          takePending()
+          await executeCoordinatorReportFlush(groupId, current.excludeMemberKey)
+          const next = takePending()
+          const group = ports.getGroup(groupId)
+          if (stopped() || !next || !group || !canFlushCoordinator(group, next.excludeMemberKey)) return
+          current = next
+          waiting = next.delayMs > 0 ? new AbortController() : undefined
+        }
+      }),
+    ).catch((err) => {
+      if (!isLifecycleTeardownError(err)) coord.reportError(`协作组 ${groupId} 汇总任务异常`, err)
+    }).finally(() => { scheduledReports.delete(groupId) })
+
+    scheduledReports.set(groupId, {
+      promise,
+      trigger(delayMs, excludeMemberKey) {
+        if (cancelled) return
+        if (waiting) {
+          current.excludeMemberKey = excludeMemberKey ?? current.excludeMemberKey
+          if (delayMs <= 0) expedite()
+        } else {
+          pending = { delayMs: Math.min(delayMs, pending?.delayMs ?? delayMs), excludeMemberKey: excludeMemberKey ?? pending?.excludeMemberKey }
+        }
+      },
+      cancel() { cancelled = true; expedite() },
+    })
     return promise
   }
 
   return {
-    deliverWorkerWakeup, scheduleCoordinatorReport,
+    deliverWorkerWakeup, scheduleCoordinatorReport, ownsDelivery, withLiveDelivery,
     flushCoordinatorReport: (groupId: string, excludeMemberKey?: MemberRuntimeKey) => scheduleCoordinatorReport(groupId, 0, excludeMemberKey),
     canFlushPendingReport, canFlushCoordinator,
     hasInflightWakeup: (groupId: string, memberName: string) => inflightWakeups.has(`${groupId}:${memberName}`),
@@ -309,7 +320,6 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     getLastCoordReportCompletionSeq: (groupId: string) => lastCoordReportCompletionSeq.get(groupId),
     noteCoordReportInflight: (groupId: string, seq: number) => void lastCoordReportCompletionSeq.set(groupId, seq),
     forgetCoordReportCompletion: (groupId: string) => void lastCoordReportCompletionSeq.delete(groupId),
-    forgetGroupReportState: (groupId: string) => void lastCoordReportCompletionSeq.delete(groupId),
     resetWatermarks: () => lastCoordReportCompletionSeq.clear(),
     async drain() {
       const reports = [...scheduledReports.values()]

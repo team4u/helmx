@@ -74,7 +74,7 @@ function makeHarness(options: HarnessOptions = {}) {
       getGroup: (id: string) => (id !== group.id ? undefined : options.getGroup ? options.getGroup(group, ++getGroupCalls) : (++getGroupCalls, group)),
       findActiveGroupByCoordinator: () => undefined, findLatestGroupForConversation: () => undefined,
       hasInflightWakeup: (_gid: string, name: string) => inflight.has(name),
-      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, posts: never[]) => { group: CollabGroupRecord; result: T }) => { calls.push('mutate'); return fn(group, []).result },
+      updateGroupMeta: async (_id: string, fn: (draft: CollabGroupRecord) => void) => { calls.push('mutate'); fn(group) },
       syncCoordinatorProjection: (cid: number) => { calls.push(`sync:${cid}`) },
     },
   })

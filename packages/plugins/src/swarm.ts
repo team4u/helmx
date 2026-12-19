@@ -17,8 +17,8 @@ import {
   type PlanningOrchestrationToolsCapability,
 } from './contracts.js'
 import {
-  ACTIVE_SWARM_GROUP_SECTION_ID, BOARD_BADGES_DOC_NAME, BOARD_STATE_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
-  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
+  ACTIVE_SWARM_GROUP_SECTION_ID, BOARD_BADGES_DOC_NAME, BOARD_STATE_DOC_NAME, DEFAULT_SWARM_CONFIG, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
+  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, isStatusActiveRun, memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
   type BoardBadgesDoc, type BoardStateDoc, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
@@ -45,7 +45,9 @@ export function createSwarmPlugin(): PluginDefinition {
     icon: 'network', version: '0.1.0',
     ...resolvePluginClientAssets(SWARM_PLUGIN_ID, 'swarm', 'swarm_plugin_client_missing'),
     definePlugin(ctx) {
-      let active = false, shutdown = false
+      let lifecycle: 'inactive' | 'active' | 'stopped' = 'inactive'
+      const isActive = () => lifecycle === 'active'
+      const isShutdown = () => lifecycle === 'stopped'
       const dispatchQueue = createKeyedQueue()
       const admitDispatch = createSwarmAdmission({ count: 128, bytes: 1024 * 1024, groupCount: 24, groupBytes: 128 * 1024 })
       const liveTasks = new Map<string, number>()
@@ -55,14 +57,11 @@ export function createSwarmPlugin(): PluginDefinition {
       let upsertUnsub: (() => void) | undefined, deletedUnsub: (() => void) | undefined, reconcilePromise: Promise<void> | undefined
 
       const notifySettleWaiters = (memberKey?: MemberRuntimeKey): void => {
-        if (memberKey === undefined) {
+        if (memberKey !== undefined) {
+          for (const wake of settleWaiters.get(memberKey) ?? []) wake()
+        } else {
           for (const waiters of settleWaiters.values()) for (const wake of waiters) wake()
-          settleWaiters.clear(); return
         }
-        const waiters = settleWaiters.get(memberKey)
-        if (!waiters) return
-        settleWaiters.delete(memberKey)
-        for (const wake of waiters) wake()
       }
 
       const noteTurnSettled = (memberKey: MemberRuntimeKey, completionSeq: number): void => {
@@ -72,7 +71,7 @@ export function createSwarmPlugin(): PluginDefinition {
       }
 
       async function track<T>(label: string, task: () => MaybePromise<T>): Promise<T> {
-        if (shutdown) throw new HelmxError('plugin_disabled', `${SWARM_PLUGIN_ID} 已停用，拒绝后台任务 ${label}`, 409, { pluginId: SWARM_PLUGIN_ID })
+        if (isShutdown()) throw new HelmxError('plugin_disabled', `${SWARM_PLUGIN_ID} 已停用，拒绝后台任务 ${label}`, 409, { pluginId: SWARM_PLUGIN_ID })
         liveTasks.set(label, (liveTasks.get(label) ?? 0) + 1)
         try { return await task() } finally {
           const next = (liveTasks.get(label) ?? 1) - 1
@@ -93,32 +92,18 @@ export function createSwarmPlugin(): PluginDefinition {
       const readConversationOrUndefined = (id: number | undefined): ConversationSummary | undefined =>
         id === undefined ? undefined : getConversationOrUndefined(ctx.host, id)
 
-      let coordinatorRef!: SwarmCoordinator
-      const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinatorRef)
+      const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinator)
 
-      const readMemberRuntime = (member: Pick<GroupMemberState, 'conversationId'>): MemberRuntimeSummary | undefined => {
-        const s = readConversationOrUndefined(member.conversationId)
-        if (!s) return undefined
-        return {
-          status: s.status, completionSeq: s.completionSeq, model: s.model, doing: s.doing ?? null,
-          ...(s.stateChangeSeq !== undefined ? { stateChangeSeq: s.stateChangeSeq } : {}),
-          ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
-          ...(s.lastError !== undefined ? { lastError: s.lastError } : {}),
-          ...(s.failureTaskId !== undefined ? { failureTaskId: s.failureTaskId } : {}),
-          ...(s.runDurationMs !== undefined ? { runDurationMs: s.runDurationMs } : {}),
-          ...(s.runStartedAt !== undefined ? { runStartedAt: s.runStartedAt } : {}),
-          ...(s.pendingAskSince !== undefined ? { pendingAskSince: s.pendingAskSince } : {}),
-          ...(s.pendingAskCount !== undefined ? { pendingAskCount: s.pendingAskCount } : {}),
-        }
-      }
+      const readMemberRuntime = (member: Pick<GroupMemberState, 'conversationId'>): MemberRuntimeSummary | undefined =>
+        readConversationOrUndefined(member.conversationId)
 
       const isWorkerSettledFor = (input: WaitForWorkerSettledInput, requireActive: boolean): boolean => {
-        if (requireActive && (!active || shutdown)) return true
+        if (requireActive && !isActive()) return true
         const member = groupsRuntime.getGroup(input.groupId)?.members.find((m) => m.name === input.memberName)
         if (!member) return true
         const summary = readMemberRuntime(member)
         if (!summary) return true
-        if (isWorkerBusy(coordinatorRef, member, summary.status, input.groupId)) return false
+        if (isWorkerBusy(coordinator, member, summary.status, input.groupId)) return false
         return input.minCompletionSeq === undefined || (settledCompletionSeq.get(input.memberKey) ?? -1) >= input.minCompletionSeq
       }
 
@@ -150,12 +135,11 @@ export function createSwarmPlugin(): PluginDefinition {
       }
 
       const coordinator: SwarmCoordinator = {
-        isActive: () => active, isShutdown: () => shutdown, getConfig, getDocs: () => docs,
+        isActive, isShutdown, getConfig, getDocs: () => docs,
         readIndex, writeIndex, readConversationOrUndefined, readMemberRuntime, reportError,
         enqueueDispatch: (key, task) => admitDispatch(key, 4096, () => dispatchQueue.enqueue(key, task)), track, noteTurnSettled, waitForWorkerSettled,
         groups: groupsRuntime, settlingWorkers,
       }
-      coordinatorRef = coordinator
 
       registerSwarmActions(ctx, coordinator)
       ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
@@ -176,27 +160,27 @@ export function createSwarmPlugin(): PluginDefinition {
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, { toolNames: [...SWARM_TOOL_NAMES] })
       ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID, {
         depthOf(conversationId) {
-          if (!active) return undefined
+          if (!isActive()) return undefined
           const found = groupsRuntime.findWorkerMember(conversationId)
           return found ? { depth: 1, ...(found.member.forked === true ? { leaf: true } : {}) } : undefined
         },
       })
       ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
         assertCanSpawn(conversationId) {
-          if (!active) return
+          if (!isActive()) return
           const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(conversationId)
           if (activeCoordGroup) throw coordinatorActiveSpawnError(conversationId, activeCoordGroup.id)
         },
       })
       ctx.provide<ExternalMcpExtraActionsCapability>(EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, {
         resolveExtraActions({ conversationId }) {
-          if (!active) return []
+          if (!isActive()) return []
           return groupsRuntime.findGroupByParticipant(conversationId)?.role === 'worker' ? SWARM_WORKER_EXTRA_MCP_ACTIONS : []
         },
       })
       ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
         buildContext(input) {
-          if (!active) return []
+          if (!isActive()) return []
           const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(input.conversation.id)
           if (activeCoordGroup !== undefined) {
             return [{
@@ -233,21 +217,21 @@ export function createSwarmPlugin(): PluginDefinition {
 
       ctx.configSchema(s.object({
         maxWorkersPerGroup: s.optional(s.number({
-          default: 12,
+          default: DEFAULT_SWARM_CONFIG.maxWorkersPerGroup,
           'x-helmx': {
             title: { en: 'Max workers per group', 'zh-CN': '单组最大成员数' },
             description: { en: 'Maximum active peer members allowed in a single collaboration group (integer 2..32)', 'zh-CN': '单个协作组同时处于活跃生命周期的对等成员上限（整数 2..32）' },
           },
         })),
         boardPreviewLimit: s.optional(s.number({
-          default: 80,
+          default: DEFAULT_SWARM_CONFIG.boardPreviewLimit,
           'x-helmx': {
             title: { en: 'Board preview limit', 'zh-CN': '看板预览消息上限' },
             description: { en: 'Maximum recent board posts returned in board_status snapshots (integer 20..200)', 'zh-CN': 'board_status 状态查询返回的最大最近流转消息条数上限（整数 20..200）' },
           },
         })),
         maxPeerHopsWithoutCoordinator: s.optional(s.number({
-          default: 16,
+          default: DEFAULT_SWARM_CONFIG.maxPeerHopsWithoutCoordinator,
           'x-helmx': {
             title: { en: 'Max peer hops without coordinator', 'zh-CN': '主控未介入最大互唤跳数' },
             description: { en: 'Maximum consecutive peer-to-peer wakeups allowed before tripping a blocker circuit breaker to the coordinator (integer 2..100)', 'zh-CN': '自上次主控介入起允许的连续对等成员互唤上限，超限自动熔断并向主控上报受阻（整数 2..100）' },
@@ -260,7 +244,7 @@ export function createSwarmPlugin(): PluginDefinition {
         reconcileAfter: [WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID],
         liveTasks() {
           const labels = [...liveTasks.keys(), ...groupsRuntime.liveTaskLabels()]
-          if (!active) return labels
+          if (!isActive()) return labels
           const seenKeys = new Set<string>()
           for (const g of groupsRuntime.activeGroups()) {
             if (g.status !== 'active') continue
@@ -270,42 +254,42 @@ export function createSwarmPlugin(): PluginDefinition {
               if (seenKeys.has(key)) continue
               seenKeys.add(key)
               const s = readMemberRuntime(m)
-              if (s?.status === 'working' || s?.status === 'blocked') labels.push(`worker-run:${key}`)
+              if (isStatusActiveRun(s?.status)) labels.push(`worker-run:${key}`)
             }
           }
           for (const [key, count] of settlingWorkers) if (count > 0) labels.push(`worker-settle:${key}`)
           return labels
         },
-        inUse: () => (active ? groupsRuntime.inUseItems() : []),
-        async prepare() { shutdown = false; getConfig(); readIndex(); await groupsRuntime.hydrateFromDisk() },
+        inUse: () => (isActive() ? groupsRuntime.inUseItems() : []),
+        async prepare() { lifecycle = 'inactive'; getConfig(); readIndex(); await groupsRuntime.hydrateFromDisk() },
         recoveryNodeIds: () => groupsRuntime.collectRecoveryNodeIds(),
         async start() {
-          shutdown = false; getConfig(); readIndex()
+          lifecycle = 'inactive'; getConfig(); readIndex()
           await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
             pluginId: SWARM_PLUGIN_ID, skillId: SWARM_SKILL_ID, relativeDir: `swarm/assets/${SWARM_SKILL_ID}`, missingErrorCode: 'swarm_asset_missing',
           }))
           upsertUnsub = ctx.host.onEvent('conversation.upsert', (p) => {
-            if (!active || shutdown) return
+            if (!isActive()) return
             const ev = asConversationUpsertEvent(p)
             if (ev) { groupsRuntime.onConversationUpsert(ev.id); notifySettleWaiters(nativeRuntimeKey(ev.id)) }
           })
           deletedUnsub = ctx.host.onEvent('conversation.deleted', async (p) => {
-            if (!active || shutdown) return
+            if (!isActive()) return
             const id = asDeletedConversationId(p)
             if (id !== undefined) { const key = nativeRuntimeKey(id); settledCompletionSeq.delete(key); notifySettleWaiters(key); await groupsRuntime.onConversationDeleted(id) }
           })
-          active = true
+          lifecycle = 'active'
           await groupsRuntime.loadAllFromDisk()
           await groupsRuntime.reconcileOrphansOnBoot()
         },
         async reconcile() {
-          if (!active || shutdown) return
-          const task = track('reconcile-recovered-groups', () => groupsRuntime.reconcileRecoveredGroups()).catch((err) => { if (!shutdown) reportError('Swarm 启动恢复对账失败', err) })
+          if (!isActive()) return
+          const task = track('reconcile-recovered-groups', () => groupsRuntime.reconcileRecoveredGroups()).catch((err) => { if (!isShutdown()) reportError('Swarm 启动恢复对账失败', err) })
           reconcilePromise = task
           try { await task } finally { if (reconcilePromise === task) reconcilePromise = undefined }
         },
         async stop() {
-          shutdown = true; active = false
+          lifecycle = 'stopped'
           upsertUnsub?.(); upsertUnsub = undefined; deletedUnsub?.(); deletedUnsub = undefined
           await groupsRuntime.stopAndClear()
           if (reconcilePromise) { await Promise.allSettled([reconcilePromise]); reconcilePromise = undefined }

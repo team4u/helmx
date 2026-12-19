@@ -916,9 +916,10 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   assert.ok(sessionDocCalls.length >= 1 && sessionDocCalls.every((id) => id === 101))
 
   const closeGate = deferred<void>()
-  const closingPromise = store.mutateGroup(created.id, async (draft: CollabGroupRecord) => {
+  const closingPromise = store.updateGroupMeta(created.id, async (draft: CollabGroupRecord) => {
     await closeGate.promise
-    return { group: { ...draft, status: 'closed' as const, closedAt: 2000 }, result: true }
+    draft.status = 'closed'
+    draft.closedAt = 2000
   })
   const racingPost = store.appendPost(created.id, { from: 'author', kind: 'comment', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, refs: [], body: 'late post' })
   closeGate.resolve()
@@ -1008,12 +1009,11 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
   // C) Post-commit release failure reports error without failing commit
   faults.manage = 'release'
   reported.length = 0
-  await store.mutateGroup(id, (draft) => {
+  await store.updateGroupMeta(id, (draft) => {
     const carol = draft.members.find((m) => m.name === 'carol')!
     carol.lifecycle = 'archived'
     carol.archivedAt = 3000
     draft.updatedAt = 3000
-    return { group: draft, result: undefined }
   })
   assert.equal(store.findMember(store.getGroup(id)!, 'carol')?.lifecycle, 'archived')
   assert.equal(readDisk(id).meta.archivedMemberCount, 1)
@@ -1999,14 +1999,251 @@ test('large persisted unread ranges deliver bounded wake and report receipts, wi
     archivedBefore = view.nextArchivedBefore
   } while (archivedBefore !== undefined)
   assert.deepEqual(archivedNames, archived.toReversed().map((m) => m.name))
-  await runtime.mutateGroup(id, (draft) => {
+  await runtime.updateGroupMeta(id, (draft) => {
     draft.members[0]!.readCursorSeq = 1; draft.members[0]!.pendingWakeupSeq = 1
-    return { group: draft, result: undefined }
   })
   const paused = await handlers.boardStatus({ groupId: id }, 100)
   assert.equal(paused.members.find((m) => m.name === 'verifier')?.pausedWakeupCount, 2)
   assert.ok(!paused.posts.some((p) => p.seq === 2))
   await runtime.stopAndClear()
+})
+
+test.each([
+  { kind: 'wakeup', classifyBeforeClaim: false }, { kind: 'nudge', classifyBeforeClaim: false },
+  { kind: 'report', classifyBeforeClaim: false }, { kind: 'report', classifyBeforeClaim: true },
+] as const)('startup reconciles around online $kind delivery (classification already started: $classifyBeforeClaim)', async ({ kind, classifyBeforeClaim }) => {
+  const groupId = 'grp_live_delivery'
+  const member = makeMember({ readCursorSeq: kind === 'nudge' ? 1 : 0, pendingWakeupSeq: 1, lastWakeTaskSeq: 1 })
+  const group = makeGroup({
+    id: groupId, headSeq: 1, members: kind === 'report' ? [] : [member], coordinatorPendingSeq: kind === 'report' ? 1 : 0,
+  })
+  if (classifyBeforeClaim) {
+    group.inflightReport = { requestId: `swarm-report:${groupId}:1-1`, fromSeq: 1, toSeq: 1, baseCompletionSeq: 2, hadActiveWorkers: false }
+  }
+  const posts = [kind === 'report'
+    ? makePost(1, { groupId, from: 'system', kind: 'blocker', to: ['coordinator'], resolvedTargets: ['coordinator'] })
+    : makePost(1, { groupId })]
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { status: 'idle', completionSeq: 2 }], [member.conversationId, { status: 'idle', completionSeq: 7 }],
+  ])
+  const entered = deferred<string>()
+  const release = deferred<void>()
+  const ledgerRead = deferred<'ledger-read'>()
+  const finishClassification = deferred<void>()
+  const submissions = new Set<string>()
+  const submit = async (_id: number, _text: string, { requestId }: { requestId: string }) => {
+    entered.resolve(requestId)
+    await release.promise
+    submissions.add(requestId)
+  }
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    submitInputGuarded: submit,
+    deliverAgentReport: submit,
+    getConversationSubmission: async (_id: number, requestId: string) => {
+      ledgerRead.resolve('ledger-read')
+      if (classifyBeforeClaim) await finishClassification.promise
+      return submissions.has(requestId) ? { status: 'queued' } : undefined
+    },
+  } })
+  const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts)
+  const startRecovery = () => kind === 'report' ? healing.prepareGroupRecovery(groupId) : healing.reconcileSingleRecoveredGroup(groupId)
+  const earlyRecovery = classifyBeforeClaim ? startRecovery() : undefined
+  if (earlyRecovery) await Promise.race([ledgerRead.promise, earlyRecovery.then(() => { throw new Error('expected to classify the persisted intent') })])
+  const online = kind === 'report' ? dispatcher.flushCoordinatorReport(groupId)
+    : kind === 'wakeup' ? dispatcher.deliverWorkerWakeup(groupId, member.name)
+    : healing.onMemberTurnSettled({
+        groupId, memberName: member.name, memberKey: `conv:${member.conversationId}`, conversationId: member.conversationId,
+        completionSeq: 7, outcome: 'completed', lastReplySummary: 'Reply without a board post',
+      })
+  const requestId = await Promise.race([entered.promise, online.then(() => { throw new Error('expected an online delivery') })])
+  const intent = () => kind === 'report' ? group.inflightReport : kind === 'wakeup' ? member.inflightWakeup : member.inflightNudge
+  const recover = earlyRecovery ?? startRecovery()
+  try {
+    if (earlyRecovery) {
+      finishClassification.resolve()
+      await recover
+    } else assert.equal(await Promise.race([recover.then(() => 'recovered'), ledgerRead.promise]), 'recovered')
+    assert.equal(intent()?.requestId, requestId)
+    assert.deepEqual([...submissions], [])
+  } finally {
+    release.resolve()
+    await Promise.all([online, recover])
+  }
+
+  assert.deepEqual([...submissions], [requestId])
+  assert.equal(intent(), undefined)
+  assert.equal(posts.length, 1)
+  if (kind === 'report') assert.equal(group.coordinatorNotifiedSeq, 1)
+  else {
+    assert.equal(member.readCursorSeq, 1)
+    assert.equal(member.lastWakeRequestId, requestId)
+    assert.equal(member.lastWakeCompletionSeq, 7)
+    if (kind === 'nudge') assert.equal(member.silentExitNudgeSeq, 1)
+  }
+})
+
+test('a recovered completion cannot consume an online nudge while reading the reply summary', async () => {
+  const groupId = 'grp_recovered_completion'
+  const member = makeMember({ readCursorSeq: 1, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastWakeCompletionSeq: 6 })
+  const group = makeGroup({ id: groupId, headSeq: 1, members: [member] })
+  const posts = [makePost(1, { groupId })]
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { status: 'idle', completionSeq: 2 }], [member.conversationId, { status: 'idle', completionSeq: 7 }],
+  ])
+  const readingReply = deferred<void>()
+  const releaseReply = deferred<void>()
+  const submittingNudge = deferred<string>()
+  const releaseNudge = deferred<void>()
+  const entries = [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }]
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    getConversationDetail: async (_id: number, { limit }: { limit: number }) => {
+      if (limit === 10) {
+        readingReply.resolve()
+        await releaseReply.promise
+      }
+      return { entries }
+    },
+    submitInputGuarded: async (_id: number, _text: string, { requestId }: { requestId: string }) => {
+      submittingNudge.resolve(requestId)
+      await releaseNudge.promise
+    },
+  } })
+  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts)
+  const settled = {
+    groupId, memberName: member.name, memberKey: `conv:${member.conversationId}`, conversationId: member.conversationId,
+    completionSeq: 7, outcome: 'completed' as const, lastReplySummary: 'No board post',
+  }
+  const recovery = healing.reconcileSingleRecoveredGroup(groupId)
+  await Promise.race([readingReply.promise, recovery.then(() => { throw new Error('expected startup to read the reply') })])
+  const online = healing.onMemberTurnSettled(settled)
+  const requestId = await Promise.race([submittingNudge.promise, online.then(() => { throw new Error('expected online nudge') })])
+  try {
+    releaseReply.resolve()
+    await recovery
+    assert.equal(member.inflightNudge?.requestId, requestId)
+    assert.equal(posts.length, 1)
+  } finally {
+    releaseNudge.resolve()
+    await Promise.all([recovery, online])
+  }
+  assert.equal(member.inflightNudge, undefined)
+  assert.equal(member.lastWakeRequestId, requestId)
+  assert.equal(member.lastWakeCompletionSeq, 7)
+  assert.equal(member.silentExitNudgeSeq, 1)
+
+  convs.set(member.conversationId, { status: 'idle', completionSeq: 8 })
+  await healing.onMemberTurnSettled({ ...settled, completionSeq: 8 })
+  assert.equal(posts.filter((post) => post.kind === 'blocker').length, 1)
+  assert.match(posts.at(-1)?.body ?? '', /exited silently twice/)
+  assert.equal(member.lastWakeRequestId, undefined)
+})
+
+test.each([
+  { change: 'pin while reading the summary', patch: { pinned: true }, firstSubmitConflicts: false, expectedGuards: [21], accepted: true },
+  { change: 'unread while reading the summary', patch: { unread: true, status: 'done' }, firstSubmitConflicts: false, expectedGuards: [21], accepted: true },
+  { change: 'history while reading the summary', patch: { lastEntryId: 31 }, firstSubmitConflicts: false, expectedGuards: [], accepted: false },
+  { change: 'completion while reading the summary', patch: { completionSeq: 8 }, firstSubmitConflicts: false, expectedGuards: [], accepted: false },
+  { change: 'pin before the initial submit commits', patch: { pinned: true }, firstSubmitConflicts: true, expectedGuards: [20, 21], accepted: true },
+  { change: 'history before the initial submit commits', patch: { lastEntryId: 31 }, firstSubmitConflicts: true, expectedGuards: [20], accepted: false },
+])('recovered nudge handles $change', async ({ patch, firstSubmitConflicts, expectedGuards, accepted }) => {
+  const groupId = 'grp_recovered_nudge_cas'
+  const member = makeMember({ readCursorSeq: 1, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastWakeCompletionSeq: 6 })
+  const group = makeGroup({ id: groupId, headSeq: 1, members: [member] })
+  const posts = [makePost(1, { groupId })]
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { status: 'idle', completionSeq: 2 }],
+    [member.conversationId, { status: 'idle', completionSeq: 7, stateChangeSeq: 20, lastEntryId: 30, pinned: false, unread: false }],
+  ])
+  const readingReply = deferred<void>()
+  const releaseReply = deferred<void>()
+  const updateConversation = () => {
+    convs.set(member.conversationId, { ...convs.get(member.conversationId), ...patch, stateChangeSeq: 21 })
+  }
+  const guards: number[] = []
+  const requests: string[] = []
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    getConversationDetail: async (_id: number, { limit }: { limit: number }) => {
+      if (limit === 10 && !firstSubmitConflicts) {
+        readingReply.resolve()
+        await releaseReply.promise
+      }
+      return { entries: [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }] }
+    },
+    submitInputGuarded: async (_id: number, _body: string, { requestId }: { requestId: string }, guard: { expectedStateSeq: number }) => {
+      guards.push(guard.expectedStateSeq)
+      requests.push(requestId)
+      if (firstSubmitConflicts && guards.length === 1) updateConversation()
+      if (guard.expectedStateSeq !== convs.get(member.conversationId)?.['stateChangeSeq']) {
+        throw new HelmxError('state_seq_conflict', 'conversation changed before commit', 409)
+      }
+    },
+  } })
+  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts)
+  const recovery = healing.reconcileSingleRecoveredGroup(groupId)
+  if (!firstSubmitConflicts) {
+    await Promise.race([readingReply.promise, recovery.then(() => { throw new Error('expected startup to read the reply') })])
+    updateConversation()
+    releaseReply.resolve()
+  }
+  await recovery
+  const requestId = `swarm-nudge:${groupId}:${member.name}:1`
+  assert.deepEqual(guards, expectedGuards)
+  assert.deepEqual(requests, expectedGuards.map(() => requestId))
+  assert.equal(member.inflightNudge, undefined)
+  assert.equal(member.lastWakeRequestId, accepted ? requestId : undefined)
+  assert.equal(member.lastWakeCompletionSeq, accepted ? 7 : 6)
+  assert.equal(member.silentExitNudgeSeq, accepted ? 1 : undefined)
+})
+
+test('recovered settlement rechecks the classified task after waiting for its write lock', async () => {
+  const groupId = 'grp_recovered_settlement_lock'
+  const member = makeMember({ readCursorSeq: 1, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, silentExitNudgeSeq: 1 })
+  const group = makeGroup({ id: groupId, headSeq: 1, members: [member] })
+  const posts = [makePost(1, { groupId })]
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { status: 'idle', completionSeq: 2 }], [member.conversationId, { status: 'idle', completionSeq: 7 }],
+  ])
+  const writing = deferred<void>()
+  const release = deferred<void>()
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    getConversationDetail: async () => ({ entries: [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }] }),
+  } })
+  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts, {
+    beforeMemberUpdate: async () => { writing.resolve(); await release.promise },
+  })
+  const recovered = healing.reconcileSingleRecoveredGroup(groupId)
+  await Promise.race([writing.promise, recovered.then(() => { throw new Error('expected recovery to enter the member write') })])
+  member.readCursorSeq = 2
+  member.pendingWakeupSeq = 2
+  member.lastWakeTaskSeq = 2
+  posts.push(makePost(2, { groupId }))
+  group.headSeq = 2
+  release.resolve()
+  await recovered
+  assert.equal(member.lastWakeTaskSeq, 2)
+  assert.equal(posts.some((post) => post.kind === 'blocker'), false)
+})
+
+test('startup reconciles only the wake intent it classified', async () => {
+  const first = { requestId: 'swarm-wakeup:grp_stale_intent:w1:1-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0 }
+  const next = { requestId: 'swarm-wakeup:grp_stale_intent:w1:1-2', fromSeq: 1, toSeq: 2, baseCompletionSeq: 1 }
+  const member = makeMember({ name: 'w1', conversationId: 11, readCursorSeq: 0, pendingWakeupSeq: 2, inflightWakeup: first })
+  const group = makeGroup({ id: 'grp_stale_intent', coordinatorConversationId: 1, headSeq: 2, members: [member] })
+  const convs = new Map<number, Record<string, unknown>>([[11, { status: 'working', completionSeq: 1 }]])
+  const queried = deferred<string>()
+  const result = deferred<{ status: 'done' }>()
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    getConversationSubmission: (_id: number, requestId: string) => { queried.resolve(requestId); return result.promise },
+  } })
+  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, [])
+  const reconciliation = healing.reconcileSingleRecoveredGroup(group.id)
+  const classified = await queried.promise
+  member.inflightWakeup = next
+  result.resolve({ status: 'done' })
+  await reconciliation
+  assert.equal(classified, first.requestId)
+  assert.equal(member.readCursorSeq, 0)
+  assert.deepEqual(member.inflightWakeup, next)
 })
 
 test('group write admission rejects queued bytes and releases capacity after a blocked write', async (t) => {
@@ -2015,7 +2252,7 @@ test('group write admission rejects queued bytes and releases capacity after a b
   const { runtime } = makeMockCollabRuntime(dir)
   await runtime.loadAllFromDisk()
   const group = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Pending writes' })
-  const mutation = runtime.mutateGroup(group.id, async (draft) => { await gate.promise; return { group: draft, result: undefined } })
+  const mutation = runtime.updateGroupMeta(group.id, async () => { await gate.promise })
   const comment = (i: number) => runtime.appendPost(group.id, {
     from: 'coordinator', kind: 'comment', to: ['coordinator'], resolvedTargets: [], wake: false, refs: [],
     body: 'a'.repeat(96 * 1024), idempotencyKey: `admission-${i}`,
@@ -2098,7 +2335,7 @@ test('a committed close stays readable when the catalog write fails and is repai
   try {
     catalog.exec(`CREATE TRIGGER reject_close BEFORE INSERT ON groups WHEN NEW.status = 'closed'
       BEGIN SELECT RAISE(FAIL, 'test catalog write failure'); END`)
-    await runtime.mutateGroup(group.id, (draft) => ({ group: { ...draft, status: 'closed', closedAt: Date.now() }, result: undefined }))
+    await runtime.updateGroupMeta(group.id, (draft) => { draft.status = 'closed'; draft.closedAt = Date.now() })
     assert.equal(runtime.getGroup(group.id)?.status, 'closed')
     assertThrowsCode(() => [...runtime.listGroups()], 'swarm_catalog_unavailable', 503)
     catalog.exec('DROP TRIGGER reject_close')

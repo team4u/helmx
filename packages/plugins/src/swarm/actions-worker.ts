@@ -431,14 +431,10 @@ export function createWorkerHandlers(
         { expectedOwnership: 'helmx', ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}) },
       )
       const nextModel = updated.model?.trim(), nextThinkingLevel = normalizeThinkingLevel(updated.thinkingLevel)
-      await groups.mutateGroup(group.id, (draft) => {
-        const target = draft.members.find((m) => m.name === member.name)
-        if (target) {
-          if (nextModel) target.model = nextModel
-          if (nextThinkingLevel !== undefined) target.thinkingLevel = nextThinkingLevel
-          else delete target.thinkingLevel
-        }
-        return { group: draft, result: undefined }
+      await groups.updateMember(group.id, member, (target) => {
+        if (nextModel) target.model = nextModel
+        if (nextThinkingLevel !== undefined) target.thinkingLevel = nextThinkingLevel
+        else delete target.thinkingLevel
       })
 
       const effectiveBrief = prompt ?? (appliedMode === 'restarted'
@@ -510,7 +506,7 @@ export function createWorkerHandlers(
         retainedEntry = settled.retained; uncleanedWorktree = settled.uncleaned
       }
 
-      await groups.mutateGroup(group.id, (draft) => {
+      await groups.updateGroupMeta(group.id, (draft) => {
         const preActive = draft.members.filter((m) => m.lifecycle === 'active')
         const matchedWatermark = draft.lastStallWatermark !== undefined && draft.lastStallWatermark === computeActiveStallWatermark(draft.headSeq, preActive, readMemberRuntime)
         const target = draft.members.find((m) => m.name === freshMember.name)
@@ -528,7 +524,6 @@ export function createWorkerHandlers(
         }
         if (retainedEntry) draft.retainedWorktrees = [...(draft.retainedWorktrees ?? []).filter((i) => i.worktreeId !== retainedEntry.worktreeId), retainedEntry]
         draft.updatedAt = now
-        return { group: draft, result: undefined }
       })
 
       const freshSummary = readConversationOrUndefined(workerConversationId)
