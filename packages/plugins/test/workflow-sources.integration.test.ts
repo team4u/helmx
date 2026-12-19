@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { describe, it, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -148,6 +148,43 @@ async function openTestKernel(t: TestContext, prefix: string, cwdDirName = 'ws')
   const { kernel, faux, close } = await open([createWorkflowPlugin()], true)
   return { kernel, faux, root, dataDir, cwd, close, reopen: async () => (await open([], false)).kernel }
 }
+
+it('最小内核夹具传播关闭失败、清理自管目录并保留原始启动错误', async () => {
+  const shutdownError = new HelmxError('teardown_failed', 'test close failure', 500)
+  const startupError = new Error('test startup failure')
+  const injectCloseFailure = (kernel: KernelRuntime) => {
+    const close = kernel.close.bind(kernel)
+    kernel.close = async () => {
+      await close()
+      throw shutdownError
+    }
+  }
+  let cleanup: (() => void | Promise<void>) | undefined
+  const runtime = await openMinimalRuntime([], {
+    autoStart: false,
+    t: { onTestFinished: (fn) => { cleanup = fn } },
+    beforeStart: injectCloseFailure,
+  })
+  assert.ok(cleanup)
+  const isShutdownError = (error: unknown) => error === shutdownError
+  await assert.rejects(runtime.close(), isShutdownError)
+  assert.ok(existsSync(runtime.dataDir))
+  const dispose = cleanup
+  await assert.rejects(async () => { await dispose() }, isShutdownError)
+  assert.equal(existsSync(runtime.dataDir), false)
+
+  let rolledBackDir: string | undefined
+  await assert.rejects(() => openMinimalRuntime([], {
+    autoStart: false,
+    beforeStart(kernel) {
+      rolledBackDir = kernel.dataDir
+      injectCloseFailure(kernel)
+      throw startupError
+    },
+  }), (error) => error === startupError)
+  assert.ok(rolledBackDir)
+  assert.equal(existsSync(rolledBackDir), false)
+})
 
 describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () => {
   it('workflows.save 支持三源互斥（script / 本地与远端 scriptPath / skill）、权限边界与离线 409', async (t) => {

@@ -12,7 +12,7 @@ import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
 import { openMinimalRuntime, type FauxProviderHandle } from './plugin-test-env.js'
 
-import { makePluginSeeder, nodeInvocation, pluginsDir, repoRoot } from './plugin-seeder.js'
+import { makePluginSeeder, nodeInvocation, pluginsDir, repoRoot, sourceTsconfig } from './plugin-seeder.js'
 import { readRunDetail } from './workflow-plugin-host-harness.js'
 export { PI_AI_FAUX_URL } from './plugin-seeder.js'
 
@@ -37,8 +37,13 @@ export function readPersistedHeader(kernel: KernelRuntime, runId: string): RunHe
   return JSON.parse(row.valueJson) as RunHeader
 }
 
+export function workflowCliInvocation(args: string[], env: NodeJS.ProcessEnv, useDist = CLI_USE_DIST) {
+  return nodeInvocation(useDist ? CLI_DIST_ENTRY : CLI_SRC_ENTRY, args, useDist,
+    useDist ? env : { ...env, TSX_TSCONFIG_PATH: sourceTsconfig })
+}
+
 export async function runCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; out: string; err: string }> {
-  const invocation = nodeInvocation(CLI_USE_DIST ? CLI_DIST_ENTRY : CLI_SRC_ENTRY, args, CLI_USE_DIST, env)
+  const invocation = workflowCliInvocation(args, env)
   return await new Promise((resolvePromise, reject) => {
     const child = spawn(process.execPath, invocation.args, { env: invocation.env, stdio: ['ignore', 'pipe', 'pipe'] })
     let out = ''

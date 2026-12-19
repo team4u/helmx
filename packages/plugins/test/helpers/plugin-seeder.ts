@@ -8,6 +8,7 @@ import { sanitizedHostEnv, type CleanupRegistrar } from './plugin-test-env.js'
 
 export const pluginsDir = fileURLToPath(new URL('../../', import.meta.url))
 export const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
+export const sourceTsconfig = join(repoRoot, 'tsconfig.dev.json')
 export const PI_AI_FAUX_URL = import.meta.resolve('@earendil-works/pi-ai/providers/faux')
 
 const require = createRequire(import.meta.url)
@@ -18,7 +19,7 @@ export function nodeInvocation(path: string, args: string[], useDist: boolean, e
   tsxArgs ??= ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href]
   return {
     args: [...tsxArgs, path, ...args],
-    env: sanitizedHostEnv({ TSX_TSCONFIG_PATH: join(repoRoot, 'tsconfig.dev.json'), ...env }),
+    env: sanitizedHostEnv({ TSX_TSCONFIG_PATH: sourceTsconfig, ...env }),
   }
 }
 

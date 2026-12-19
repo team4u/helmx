@@ -530,7 +530,7 @@ export async function openMinimalRuntime(
   let closing: Promise<void> | undefined
   const dispose = async () => {
     try {
-      await runtime?.close().catch(() => {})
+      await runtime?.close()
     } finally {
       if (ownedTempDir && options.t === undefined) await cleanupDir(dataDir)
     }
@@ -554,13 +554,16 @@ export async function openMinimalRuntime(
     await options.beforeStart?.(runtime)
     if (options.autoStart !== false) await runtime.start()
   } catch (error) {
-    await close()
-    if (ownedTempDir && options.t !== undefined) await cleanupDir(dataDir)
+    await close().catch(() => {})
+    if (ownedTempDir && options.t !== undefined) await cleanupDir(dataDir).catch(() => {})
     throw error
   }
   options.t?.onTestFinished(async () => {
-    await close()
-    if (ownedTempDir) await cleanupDir(dataDir)
+    try {
+      await close()
+    } finally {
+      if (ownedTempDir) await cleanupDir(dataDir)
+    }
   })
   return { dataDir, kernel: runtime, faux, close }
 }
