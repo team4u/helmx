@@ -33,6 +33,49 @@ export function formatCompactFilePath(path: string): string {
   return normalized.startsWith('~/') ? `~/…/${tail}` : `…/${tail}`
 }
 
+export function splitFilePathParts(path: string): { fileName: string; dirPath: string } {
+  const normalized = path.replace(/\\/g, '/')
+  const slash = normalized.lastIndexOf('/')
+  if (slash < 0) return { fileName: path, dirPath: '' }
+  return { fileName: normalized.slice(slash + 1) || path, dirPath: normalized.slice(0, slash) || '/' }
+}
+
+/**
+ * Returns basename labels, adding the minimal trailing parent directory segments needed
+ * to disambiguate colliding names (bounded by segment count so identical paths terminate).
+ */
+export function computeCompactFileLabels(paths: ReadonlyArray<string>): string[] {
+  const segmentsList = paths.map((raw) => raw.replace(/\\/g, '/').split('/').filter(Boolean))
+  const depths = paths.map(() => 1)
+  const labelAt = (i: number): string => {
+    const segs = segmentsList[i]!
+    if (segs.length === 0) return paths[i]!
+    return segs.slice(-depths[i]!).join('/')
+  }
+
+  for (let changed = true; changed;) {
+    changed = false
+    const groups = new Map<string, number[]>()
+    for (let i = 0; i < paths.length; i++) {
+      const label = labelAt(i)
+      const list = groups.get(label)
+      if (list) list.push(i)
+      else groups.set(label, [i])
+    }
+    for (const indices of groups.values()) {
+      if (indices.length < 2) continue
+      for (const i of indices) {
+        if (depths[i]! < segmentsList[i]!.length) {
+          depths[i] = depths[i]! + 1
+          changed = true
+        }
+      }
+    }
+  }
+
+  return paths.map((_, i) => labelAt(i))
+}
+
 export function extractTurnTouchedFiles(turn: AssistantTurn, opts: ExtractTurnTouchedFilesOptions): TurnTouchedFile[] {
   const tools: ToolTrace[] = []
   for (const seg of turn.segments) {

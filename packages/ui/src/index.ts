@@ -256,6 +256,10 @@ export {
   type HorizontalSwipeTarget, type UseHorizontalSwipeOptions, type UseTabSwipeOptions,
 } from './primitives/use-horizontal-swipe.js'
 export {
+  useHorizontalOverflow,
+  type HorizontalOverflowState, type UseHorizontalOverflowOptions,
+} from './primitives/use-horizontal-overflow.js'
+export {
   TimelineRow, TimelineRowAction,
   type TimelineRowProps, type TimelineRowDisclosure, type TimelineRowNavigation, type TimelineRowActionProps,
 } from './primitives/TimelineRow.js'

@@ -7,7 +7,7 @@ import {
   resolveBatchableTaskKind, shouldFlattenSingleToolRun, summarizeToolCollection,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
-import type { TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
+import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
 
 const enT = createWebTranslator('en')
 const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't', toolName: 'read', status: 'done', isError: false, ...overrides })
@@ -139,4 +139,28 @@ test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched f
     segments: [{ kind: 'step-group', key: 'g0', stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: 't1', status: 'error', isError: true }) }] }, { kind: 'text', key: 'x0', text: 'Final summary' }],
   }
   assert.deepEqual(summarizeTurnExecution(turn), { hasExecutionSteps: true, toolCount: 1, errorCount: 1, runningCount: 0, hasFinalText: true })
+
+  // computeCompactFileLabels & splitFilePathParts
+  assert.deepEqual(computeCompactFileLabels([
+    'packages/ui/src/primitives/roving-nav.ts',
+    'packages/ui/src/index.ts',
+    'packages/web/src/index.ts',
+    'README.md',
+  ]), [
+    'roving-nav.ts',
+    'ui/src/index.ts',
+    'web/src/index.ts',
+    'README.md',
+  ])
+  assert.deepEqual(computeCompactFileLabels([
+    'src\\ui\\button.tsx',
+    'src\\web\\button.tsx',
+  ]), [
+    'ui/button.tsx',
+    'web/button.tsx',
+  ])
+  assert.deepEqual(computeCompactFileLabels(['a/same.ts', 'a/same.ts']), ['a/same.ts', 'a/same.ts'])
+  assert.deepEqual(splitFilePathParts('packages/ui/src/index.ts'), { fileName: 'index.ts', dirPath: 'packages/ui/src' })
+  assert.deepEqual(splitFilePathParts('/root.conf'), { fileName: 'root.conf', dirPath: '/' })
+  assert.deepEqual(splitFilePathParts('README.md'), { fileName: 'README.md', dirPath: '' })
 })

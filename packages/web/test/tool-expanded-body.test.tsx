@@ -1017,3 +1017,93 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
     resetPluginClientCache()
   }
 })
+
+test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 MobileSheet 列表/详情往返', async () => {
+  const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
+  const store = makeTestStore({
+    locale: 'en',
+    plugins: [makePlugin({ id: 'builtin:changes', actions: ['inspect_workspace', 'inspect_workspace_file'] })],
+    uiContributions: [{ pluginId: 'builtin:changes', surface: 'workbench.panel', spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'index.tsx', export: 'X' } } }],
+    actionOverrides: { openRightWorkbench: (opts) => { if (opts) workbenchCalls.push(opts) } },
+  })
+  const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
+  const paths = [
+    '/repo/packages/ui/src/primitives/roving-nav.ts',
+    '/repo/packages/ui/src/index.ts',
+    '/repo/packages/web/src/index.ts',
+    '/repo/packages/ui/src/primitives/use-disclosure.ts',
+    '/repo/packages/ui/src/primitives/TimelineRow.tsx',
+    '/repo/packages/ui/src/primitives/ExecutionCard.tsx',
+    '/repo/packages/web/src/conversation/AssistantTurn.tsx',
+    '/repo/packages/web/src/styles/timeline.css',
+  ]
+  const multiTurn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
+    kind: 'assistant', key: 'turn:multi-compact', entryIds: [1201], live: false,
+    segments: [
+      {
+        kind: 'step-group', key: 'g-multi', stepCount: paths.length,
+        steps: paths.map((p, idx) => ({
+          kind: 'tool',
+          tool: trace({
+            key: `tool:e${idx}`, toolName: 'edit', input: { path: p },
+            presentationMeta: { ...validEditMeta([{ kind: 'add', newLine: 1, text: `change-${idx}` }]), path: p },
+          }),
+        })),
+      },
+      { kind: 'text', key: 't-multi', text: 'Done.' },
+    ],
+  }
+
+  await withStoreRoot(store, e(AssistantTurnView, { turn: multiTurn, conversation: conv, onForkFromHere: async () => {} }), async ({ host }) => {
+    const wrap = host.querySelector<HTMLDivElement>('.turn-touched-files-wrap')!
+    assert.equal(wrap.hasAttribute('data-single'), false)
+
+    const chips = [...host.querySelectorAll<HTMLButtonElement>('button.turn-touched-file-chip')]
+    assert.equal(chips.length, 8)
+    assert.deepEqual(chips.map((c) => c.hasAttribute('data-overflow-chip')), [false, false, false, false, false, false, true, true])
+    assert.equal(chips[0]!.querySelector('.turn-touched-path-compact')?.textContent, 'roving-nav.ts')
+    assert.equal(chips[1]!.querySelector('.turn-touched-path-compact')?.textContent, 'ui/src/index.ts')
+    assert.equal(chips[2]!.querySelector('.turn-touched-path-compact')?.textContent, 'web/src/index.ts')
+
+    // 点击「全部」打开 MobileSheet，列出全部 8 个文件（主文件名 + 目录副行）
+    const allBtn = host.querySelector<HTMLButtonElement>('.turn-touched-head-all-btn')!
+    await actClick(allBtn)
+    const sheet = document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')!
+    assert.ok(sheet !== null)
+    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')]
+    assert.equal(rows.length, 8)
+    assert.equal(rows[1]!.querySelector('.turn-touched-sheet-row-name')?.textContent, 'index.ts')
+    assert.equal(rows[1]!.querySelector('.turn-touched-sheet-row-dir')?.textContent, 'packages/ui/src')
+
+    // 点击文件行原地切入单文件 diff 详情，返回按钮回到列表
+    await actClick(rows[1]!)
+    assert.ok(sheet.querySelector('.turn-touched-sheet-detail') !== null)
+    assert.match(sheet.textContent ?? '', /change-1/)
+    const backBtn = sheet.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!
+    await actClick(backBtn)
+    assert.ok(sheet.querySelector('.turn-touched-sheet-list') !== null)
+
+    // 详情态按 Esc 返回列表而非关闭抽屉
+    await actClick(sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')[2]!)
+    assert.ok(sheet.querySelector('.turn-touched-sheet-detail') !== null)
+    await act(async () => { sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') !== null)
+    assert.ok(sheet.querySelector('.turn-touched-sheet-list') !== null)
+
+    // 从列表点 View changes 关闭抽屉并跳转变更检查器
+    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="View changes"]')!)
+    assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+    assert.deepEqual(workbenchCalls[0], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201' } })
+
+    // 窄容器宽度下直接点文件 chip：打开 MobileSheet 直达该文件 diff（而非拉长时间线）
+    Object.defineProperty(wrap, 'clientWidth', { configurable: true, value: 390 })
+    await actClick(chips[0]!)
+    const directSheet = document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')!
+    assert.ok(directSheet !== null)
+    assert.ok(host.querySelector('.turn-touched-diff-panel') === null)
+    assert.match(directSheet.textContent ?? '', /change-0/)
+    await actClick(directSheet.querySelector<HTMLButtonElement>('button[aria-label="View changes"]')!)
+    assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+    assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201', file: 'packages/ui/src/primitives/roving-nav.ts' } })
+  })
+})

@@ -33,7 +33,7 @@ const UI_HOST_EXPORTS = [
   'ModalWindowRegistry', 'ModalWindowManagerContext', 'useModalWindowRegistry', 'useModalWindowSnapshot',
   'useHasDockedModalWindow', 'ModalWindowProvider', 'ModalDockStageSlot', 'ModalMinimizedBar',
   'MarkdownEditorHostContext', 'MarkdownEditorHostProvider', 'useMarkdownEditorHost',
-  'scrollListItemIntoView', 'useListHoverGuard', 'DISCLOSURE_SCROLLING_ATTR',
+  'scrollListItemIntoView', 'useListHoverGuard', 'useHorizontalOverflow', 'DISCLOSURE_SCROLLING_ATTR',
 ] as const
 
 const UI_SEMANTIC_CLASS_ALLOWLIST: Readonly<Record<string, string>> = {

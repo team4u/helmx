@@ -1,13 +1,13 @@
 import { memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PaneToolbar, PopoverContent, PopoverRoot, PopoverTrigger,
+  CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
   useContextMenuTrigger, type CopyOption,
 } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatMessageTime, resolveConversationTiming } from '../lib/format.js'
-import { useConversationTreeWorkspaces, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
+import { useConversationTreeWorkspaces } from '../lib/store-context.js'
 import { TurnFailureHistoryRow } from './TimelineAuxRows.js'
 import { TimelineMessageActions } from './TimelineMessageActions.js'
 import { ignoreNonMessageMenuSurfaceTarget } from './timeline-message-meta.js'
@@ -17,8 +17,7 @@ import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
 import { TurnLiveIndicator } from './TurnLiveIndicator.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
-import { AppliedDiffView } from './ToolExpandedBody.js'
-import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
+import { TurnTouchedFilesBar } from './TurnTouchedFilesBar.js'
 import {
   assistantModelFullLabel,
   assistantModelShortLabel,
@@ -27,10 +26,9 @@ import {
   type AssistantTurn,
   type ProcessShortcutCommand,
 } from './timeline-model.js'
-import { groupTurnRenderSegments, summarizeTurnTouchedFiles } from './tool-execution-model.js'
-import { extractTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
+import { groupTurnRenderSegments } from './tool-execution-model.js'
+import { extractTurnTouchedFiles } from './turn-touched-files.js'
 import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
-import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
 
 export function AssistantModelBoundary({ model, label }: { model: AssistantModelIdentity; label?: string }) {
   const { t } = useWebLocale()
@@ -66,144 +64,6 @@ export interface AssistantTurnViewProps {
 export const AssistantTurnView = memo(function AssistantTurnView(props: AssistantTurnViewProps) {
   return <ToolActivityProvider><AssistantTurnContent {...props} /></ToolActivityProvider>
 })
-
-const MAX_VISIBLE_TOUCHED_FILES = 6
-function DiffCounts({ added, removed }: { added?: number; removed?: number }) {
-  return (
-    <>
-      {added !== undefined && added > 0 ? <span className="trace-row-stats-add">+{added}</span> : null}
-      {removed !== undefined && removed > 0 ? <span className="trace-row-stats-remove">−{removed}</span> : null}
-    </>
-  )
-}
-
-function TurnTouchedFilesBar({ files, conversation, turnEntryId }: { files: readonly TurnTouchedFile[]; conversation: ConversationSummary; turnEntryId?: number }) {
-  const { t } = useWebLocale()
-  const groupedUi = useGroupedUi()
-  const plugins = usePlugins()
-  const conversationId = conversation.id
-  const { openArtifactPreview, openRightWorkbench } = useStoreActions()
-  const { openFile, openingKey } = useWorkspaceFileOpener()
-  const [expanded, setExpanded] = useState(false)
-  const [activeKey, setActiveKey] = useState<string | null>(null)
-  if (files.length === 0) return null
-
-  const changesTabId = findWorkspaceChangesWorkbenchTab({ groupedUi, plugins, targetConversationId: conversationId, conversation })
-  const hiddenCount = expanded ? 0 : Math.max(0, files.length - MAX_VISIBLE_TOUCHED_FILES)
-  const visible = expanded ? files : files.slice(0, MAX_VISIBLE_TOUCHED_FILES)
-  const agg = summarizeTurnTouchedFiles(files)
-  const activeFile = activeKey ? files.find((f) => `${f.conversationId}:${f.path}` === activeKey && f.edits?.length) : undefined
-  const activeOpening = Boolean(activeFile && openingKey === workspaceFileRequestKey({ conversationId: activeFile.conversationId, path: activeFile.path }))
-  const viewChangesLabel = t('conv.turn.viewInChanges')
-  const openFileLabel = t('conv.turn.openFullFile')
-
-  const openTouched = (file: TurnTouchedFile) => {
-    if (file.artifactId) openArtifactPreview({ artifactId: file.artifactId, conversationId: file.conversationId })
-    else void openFile({ conversationId: file.conversationId, path: file.path, ...(file.startLine !== undefined ? { startLine: file.startLine } : {}) })
-  }
-
-  return (
-    <div className="turn-touched-files-wrap" onKeyDown={(ev) => { if (ev.key === 'Escape' && activeFile) { ev.stopPropagation(); setActiveKey(null) } }}>
-      <div className="turn-touched-files-head">
-        <span className="turn-touched-files-title">
-          <HelmxIcon name="file-diff" size={11} aria-hidden="true" />
-          <span>{t('conv.turn.modifiedFilesTitle', { count: agg.fileCount })}</span>
-        </span>
-        {agg.hasDiffStats && (agg.totalAddedLines > 0 || agg.totalRemovedLines > 0) ? (
-          <span className="turn-touched-file-stats mono tabular-nums"><DiffCounts added={agg.totalAddedLines} removed={agg.totalRemovedLines} /></span>
-        ) : null}
-        {changesTabId && turnEntryId ? (
-          <Button variant="inline" size="xs" icon="git-compare" onClick={() => openRightWorkbench({ tab: changesTabId, conversationId, params: { scope: 'turn', turnEntryId: String(turnEntryId) } })}>
-            {viewChangesLabel}
-          </Button>
-        ) : null}
-      </div>
-      <div className="turn-touched-files" aria-label={t('conv.turn.modifiedFilesAria')}>
-        {visible.map((file) => {
-          const key = `${file.conversationId}:${file.path}`
-          const hasInlineDiff = Boolean(file.edits?.length)
-          const isActive = activeFile !== undefined && key === activeKey
-          const isOpening = !hasInlineDiff && openingKey === workspaceFileRequestKey({ conversationId: file.conversationId, path: file.path })
-          const hasDiffStats = file.addedLines !== undefined || file.removedLines !== undefined
-          const titlePath = file.outsideCwd ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})` : file.path
-          const title = hasInlineDiff
-            ? (file.edits!.length > 1 ? t('conv.turn.clickToInspectDiffMulti', { count: file.edits!.length, path: titlePath }) : t('conv.turn.clickToInspectDiff', { path: titlePath }))
-            : t('conv.attachment.clickToPreviewWorkspaceFile', { path: titlePath })
-          return (
-            <button
-              key={key}
-              type="button"
-              className={isActive ? 'turn-touched-file-chip is-active' : 'turn-touched-file-chip'}
-              aria-busy={isOpening || undefined}
-              aria-expanded={hasInlineDiff ? isActive : undefined}
-              title={title}
-              onClick={() => (hasInlineDiff ? setActiveKey((p) => (p === key ? null : key)) : openTouched(file))}
-            >
-              <HelmxIcon name={isOpening ? 'loader' : hasInlineDiff || file.kind === 'edit' ? 'file-diff' : 'file-text'} size={11} className={isOpening ? 'spin' : undefined} aria-hidden="true" />
-              <span className="turn-touched-file-path mono">{file.displayPath}</span>
-              {hasDiffStats ? (
-                <span className="turn-touched-file-stats mono tabular-nums"><DiffCounts added={file.addedLines} removed={file.removedLines} /></span>
-              ) : file.kind === 'write' && file.lineCount !== undefined ? (
-                <span className="turn-touched-file-stats mono tabular-nums">{t('common.linesCount', { count: file.lineCount })}</span>
-              ) : null}
-            </button>
-          )
-        })}
-        {hiddenCount > 0 ? (
-          <Button variant="inline" size="xs" onClick={() => setExpanded(true)}>{t('conv.turn.moreModifiedFiles', { count: hiddenCount })}</Button>
-        ) : expanded && files.length > MAX_VISIBLE_TOUCHED_FILES ? (
-          <Button variant="inline" size="xs" onClick={() => setExpanded(false)}>{t('common.collapse')}</Button>
-        ) : null}
-      </div>
-      {activeFile?.edits ? (
-        <div className="turn-touched-diff-panel" role="region" aria-label={t('conv.turn.diffPreviewAria', { path: activeFile.path })}>
-          <PaneToolbar
-            density="compact"
-            label={t('conv.turn.diffPreviewAria', { path: activeFile.path })}
-            meta={(
-              <>
-                <span className="helmx-pane-toolbar-title turn-touched-diff-path mono" dir="rtl" title={activeFile.path}><bdi dir="ltr">{activeFile.path}</bdi></span>
-                {activeFile.outsideCwd ? <Badge tone="warn">{t('conv.workspaceFile.outsideCwdBadge')}</Badge> : null}
-                {activeFile.edits.length > 1 ? <Badge tone="neutral">{t('conv.turn.editStepsCount', { count: activeFile.edits.length })}</Badge> : null}
-              </>
-            )}
-            actions={(
-              <>
-                {changesTabId ? (
-                  <Button
-                    variant="ghost" size="sm" icon="git-compare" aria-label={viewChangesLabel} title={viewChangesLabel}
-                    onClick={() => openRightWorkbench({ tab: changesTabId, conversationId: activeFile.conversationId, params: { scope: 'turn', ...(turnEntryId ? { turnEntryId: String(turnEntryId) } : {}), file: activeFile.path } })}
-                  >
-                    <span className="pane-action-label">{viewChangesLabel}</span>
-                  </Button>
-                ) : null}
-                <Button variant="secondary" size="sm" icon="external-link" pending={activeOpening} aria-label={openFileLabel} title={openFileLabel} onClick={() => openTouched(activeFile)}>
-                  <span className="pane-action-label">{openFileLabel}</span>
-                </Button>
-                <IconButton variant="ghost" size="sm" icon="x" label={t('common.close')} onClick={() => setActiveKey(null)} />
-              </>
-            )}
-          />
-          <div className="turn-touched-diff-body">
-            {activeFile.edits.length === 1 ? (
-              <AppliedDiffView diff={activeFile.edits[0]!.diff} />
-            ) : (
-              activeFile.edits.map((entry, idx) => (
-                <div key={idx} className="turn-touched-diff-step">
-                  <div className="turn-touched-diff-step-head mono tabular-nums">
-                    <span>{t('conv.turn.editStepHeading', { index: idx + 1 })}</span>
-                    <DiffCounts added={entry.diff.addedLines} removed={entry.diff.removedLines} />
-                  </div>
-                  <AppliedDiffView diff={entry.diff} />
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      ) : null}
-    </div>
-  )
-}
 
 function AssistantTurnContent({
   turn,

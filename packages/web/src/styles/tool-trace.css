@@ -51,8 +51,6 @@
 .trace-expanded-body .trace-section-label, .trace-tool-body .trace-section-label { font-family: var(--font-sans); font-size: 11.5px; font-weight: 500; color: var(--fg-secondary); text-transform: none; letter-spacing: normal; overflow-wrap: anywhere; }
 .trace-tool-note { font-size: 11.5px; color: var(--fg-muted); overflow-wrap: anywhere; }
 .trace-tool-meta-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.turn-touched-files-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--fg-muted); font-size: 11px; }
-.turn-touched-files-title { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
 .trace-path-link { display: inline; padding: 0; margin: 0; border: none; border-radius: var(--radius-xs); background: transparent; font-family: var(--font-mono); font-size: inherit; font-weight: 500; color: var(--prose-link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--prose-link) 45%, transparent); text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
 .trace-path-link:focus-visible { outline: none; background: var(--bg-hover); box-shadow: 0 0 0 1px var(--border-focus); }
 @media (hover: hover) { .trace-path-link:hover { color: var(--accent); text-decoration-color: var(--accent); } }
@@ -106,5 +104,4 @@
 }
 @media (pointer: coarse) {
   .trace-raw .btn-inline, .trace-diff-more, .trace-out-foot .btn-inline { min-height: var(--control-h-md); }
-  .turn-touched-file-chip { min-height: var(--control-h-md); padding-inline: 10px; }
 }
