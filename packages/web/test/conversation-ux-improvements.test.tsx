@@ -33,7 +33,7 @@ import {
   type TestStoreOverrides,
 } from './helpers/fixtures.js'
 import { firstChangedDiffLine } from '../src/conversation/tool-body-model.js'
-import { EMPTY_STANDBY_DRAFT, resetStandbyDrafts, type StandbyDraftState } from '../src/conversation/standby-model.js'
+import { EMPTY_STANDBY_DRAFT, resetStandbyDrafts, type StandbyDraftState } from '../src/conversation/conversation-stores.js'
 import {
   lastEditableHumanInput,
   shouldClampSettledHumanText,
@@ -51,7 +51,7 @@ const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { StandardCodeBlock } = await import('../src/conversation/StandardCodeBlock.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { ThinkingRow } = await import('../src/conversation/TimelineRows.js')
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
 const { ComposerInputShell } = await import('../src/conversation/ComposerInputShell.js')

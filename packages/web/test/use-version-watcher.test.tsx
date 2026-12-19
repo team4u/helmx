@@ -27,10 +27,10 @@ import {
   versionWatchTimings,
   type VersionReloadLocation,
 } from '../src/shell/version-watch-model.js'
-import { clearComposerDirty, clearConversationFormDirty, setComposerDirty, setConversationFormDirty, type ComposerDirtySnapshot } from '../src/conversation/composer-dirty.js'
-import { resetRightStageDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
+import { clearComposerDirty, clearConversationFormDirty, setComposerDirty, setConversationFormDirty, type ComposerDirtySnapshot } from '../src/conversation/conversation-stores.js'
+import { resetRightStageDirty, setRightStageTabDirty } from '../src/conversation/conversation-stores.js'
 import { useComposerSend, type ComposerSendApi } from '../src/conversation/composer-send.js'
-import { clearStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
+import { clearStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 
 const CURRENT_ENTRY = '/assets/index-current.js'
 const NEW_ENTRY = '/assets/index-newhash.js'

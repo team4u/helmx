@@ -18,7 +18,6 @@ ensureHappyDom()
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
-const { clearWorkspaceFilePrefetch } = await import('../src/conversation/preview-modal/workspace-file-prefetch.js')
 const { parseWorkspaceFileRef } = await import('../src/conversation/workspace-file-url.js')
 const { extractTurnTouchedFiles } = await import('../src/conversation/turn-touched-files.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -42,7 +41,6 @@ const refreshViaMenu = async () => {
 }
 
 afterEach(() => {
-  clearWorkspaceFilePrefetch()
   setStoredToken(null)
   for (const node of [...document.body.children]) if (node.tagName !== 'SCRIPT' && node.tagName !== 'STYLE') node.remove()
 })
@@ -51,18 +49,13 @@ async function withFilePreviewFetch<T>(
   fn: (calls: Array<{ url: string; scope: string | null }>) => Promise<T>,
   handler?: (url: string, headers: Headers) => Response | Promise<Response>,
 ): Promise<T> {
-  clearWorkspaceFilePrefetch()
   const calls: Array<{ url: string; scope: string | null }> = []
-  try {
-    return await withFetchStub(async (input, init) => {
-      const url = String(input)
-      const headers = new Headers(init?.headers)
-      calls.push({ url, scope: headers.get('x-helmx-file-scope') })
-      return handler ? await handler(url, headers) : new Response(new Blob(['ok\n'], { type: 'text/plain; charset=utf-8' }), { status: 200 })
-    }, () => fn(calls))
-  } finally {
-    clearWorkspaceFilePrefetch()
-  }
+  return withFetchStub(async (input, init) => {
+    const url = String(input)
+    const headers = new Headers(init?.headers)
+    calls.push({ url, scope: headers.get('x-helmx-file-scope') })
+    return handler ? handler(url, headers) : new Response(new Blob(['ok\n'], { type: 'text/plain; charset=utf-8' }), { status: 200 })
+  }, () => fn(calls))
 }
 
 async function withObjectUrlShim<T>(fn: (shim: { active: () => string[]; created: () => string[] }) => Promise<T>): Promise<T> {

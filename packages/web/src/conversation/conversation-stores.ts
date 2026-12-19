@@ -3,7 +3,7 @@
  * store, composer controller, session draft/history persistence, and slash prefs.
  * Pure .ts module (hooks + pure functions + TS types; Fast Refresh & SSR safe).
  */
-import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   MODEL_TIER_PREFIX,
   MODEL_THINKING_LEVELS,
@@ -21,7 +21,8 @@ import {
   type WhenBusy,
 } from '@helmx/protocol/browser'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
-import { UiStateStoreContext, usePersistedState } from '@helmx/ui'
+import { usePersistedState, useUiStateStore } from '@helmx/ui'
+import { createStore } from 'zustand/vanilla'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { SlashMenuItem } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
@@ -77,60 +78,43 @@ export const EMPTY_COMPOSER_DIRTY_SUMMARY: ComposerDirtySummary = {
   hasUnscopedDirty: false,
 }
 
-const dirtyReports = new Map<string, { snapshot: ComposerDirtySnapshot; conversationId?: number }>()
-const formDirtyReports = new Map<string, { dirty: boolean; conversationId?: number }>()
-const composerDirtyEmitter = createEmitter()
-let cachedDirtySummary: ComposerDirtySummary = EMPTY_COMPOSER_DIRTY_SUMMARY
+const dirtyReports = new Map<string, number | null>()
+const composerDirty = createStore<ComposerDirtySummary>(() => EMPTY_COMPOSER_DIRTY_SUMMARY)
+export const getComposerDirtySummary = composerDirty.getState
+export const subscribeComposerDirty = composerDirty.subscribe
 
 export const isComposerDirtySnapshot = (s: ComposerDirtySnapshot): boolean =>
   s.hasDraftText || s.editingEntry || s.hasAttachments || s.hasReferences === true || s.busy
 
-function syncComposerDirty(): void {
-  const ids = new Set<number>()
-  let anyDirty = false
-  let hasUnscopedDirty = false
-  const record = (convId: number | undefined): void => {
-    anyDirty = true
-    if (convId !== undefined) ids.add(convId)
-    else hasUnscopedDirty = true
-  }
-  for (const r of dirtyReports.values()) if (isComposerDirtySnapshot(r.snapshot)) record(r.conversationId)
-  for (const r of formDirtyReports.values()) if (r.dirty) record(r.conversationId)
-  const next: ComposerDirtySummary = anyDirty
-    ? { anyDirty, conversationIds: Array.from(ids).sort((a, b) => a - b), hasUnscopedDirty }
-    : EMPTY_COMPOSER_DIRTY_SUMMARY
-  if (
-    cachedDirtySummary.anyDirty === next.anyDirty &&
-    cachedDirtySummary.hasUnscopedDirty === next.hasUnscopedDirty &&
-    sameList(cachedDirtySummary.conversationIds, next.conversationIds)
-  ) return
-  cachedDirtySummary = next
-  composerDirtyEmitter.emit()
+function updateDirtyReport(key: string, scope: number | null | undefined): void {
+  if (dirtyReports.get(key) === scope) return
+  if (scope === undefined) dirtyReports.delete(key)
+  else dirtyReports.set(key, scope)
+
+  const scopes = new Set(dirtyReports.values())
+  const hasUnscopedDirty = scopes.delete(null)
+  const conversationIds = [...scopes].filter((id) => id !== null).sort((a, b) => a - b)
+  const previous = composerDirty.getState()
+  if (hasUnscopedDirty === previous.hasUnscopedDirty && sameList(conversationIds, previous.conversationIds)) return
+  composerDirty.setState(dirtyReports.size > 0
+    ? { anyDirty: true, conversationIds, hasUnscopedDirty }
+    : EMPTY_COMPOSER_DIRTY_SUMMARY, true)
 }
 
-export const getComposerDirtySummary = (): ComposerDirtySummary => cachedDirtySummary
-export const subscribeComposerDirty = composerDirtyEmitter.subscribe
-
 export function setComposerDirty(key: string, snapshot: ComposerDirtySnapshot, conversationId?: number): void {
-  dirtyReports.set(key, conversationId !== undefined ? { snapshot, conversationId } : { snapshot })
-  syncComposerDirty()
+  updateDirtyReport(`composer:${key}`, isComposerDirtySnapshot(snapshot) ? conversationId ?? null : undefined)
 }
 
 export function clearComposerDirty(key: string): void {
-  if (dirtyReports.delete(key)) syncComposerDirty()
+  updateDirtyReport(`composer:${key}`, undefined)
 }
 
 export function setConversationFormDirty(key: string, dirty: boolean, conversationId?: number): void {
-  if (!dirty) {
-    clearConversationFormDirty(key)
-    return
-  }
-  formDirtyReports.set(key, conversationId !== undefined ? { dirty: true, conversationId } : { dirty: true })
-  syncComposerDirty()
+  updateDirtyReport(`form:${key}`, dirty ? conversationId ?? null : undefined)
 }
 
 export function clearConversationFormDirty(key: string): void {
-  if (formDirtyReports.delete(key)) syncComposerDirty()
+  updateDirtyReport(`form:${key}`, undefined)
 }
 
 // ============================================================================
@@ -178,51 +162,46 @@ export interface RecoverableComposerDraft {
   kind: 'failed' | 'withdrawn'
 }
 
-const recoverableDrafts = new Map<number, RecoverableComposerDraft>()
-const recoverableEmitter = createEmitter()
+const recoverableDrafts = createStore<ReadonlyMap<number, RecoverableComposerDraft>>(() => new Map())
 
-export const subscribeRecoverableDrafts = recoverableEmitter.subscribe
 export const getRecoverableDraft = (conversationId: number): RecoverableComposerDraft | null =>
-  recoverableDrafts.get(conversationId) ?? null
+  recoverableDrafts.getState().get(conversationId) ?? null
 
 export function setRecoverableDraft(draft: RecoverableComposerDraft): void {
-  recoverableDrafts.set(draft.conversationId, {
-    conversationId: draft.conversationId,
-    text: draft.text,
-    ...(draft.templateSession !== undefined
-      ? { templateSession: { template: draft.templateSession.template, values: { ...draft.templateSession.values } } }
-      : {}),
-    ...(draft.entryId !== undefined ? { entryId: draft.entryId } : {}),
-    attachments: [...draft.attachments],
-    ...(draft.references !== undefined && draft.references.length > 0 ? { references: [...draft.references] } : {}),
-    kind: draft.kind,
+  const { templateSession, references, attachments, ...details } = draft
+  const next = new Map(recoverableDrafts.getState())
+  next.set(draft.conversationId, {
+    ...details,
+    ...(templateSession !== undefined ? { templateSession: { ...templateSession, values: { ...templateSession.values } } } : {}),
+    attachments: [...attachments],
+    ...(references !== undefined && references.length > 0 ? { references: [...references] } : {}),
   })
-  recoverableEmitter.emit()
-}
-
-export function clearRecoverableDraft(conversationId: number): void {
-  if (recoverableDrafts.delete(conversationId)) recoverableEmitter.emit()
+  recoverableDrafts.setState(next, true)
 }
 
 export function consumeRecoverableDraft(conversationId: number): RecoverableComposerDraft | null {
-  const existing = recoverableDrafts.get(conversationId) ?? null
-  if (existing === null) return null
-  recoverableDrafts.delete(conversationId)
-  recoverableEmitter.emit()
-  return existing
+  const draft = getRecoverableDraft(conversationId)
+  if (draft !== null) {
+    const next = new Map(recoverableDrafts.getState())
+    next.delete(conversationId)
+    recoverableDrafts.setState(next, true)
+  }
+  return draft
+}
+
+export function clearRecoverableDraft(conversationId: number): void {
+  consumeRecoverableDraft(conversationId)
 }
 
 export function resetRecoverableDrafts(): void {
-  if (recoverableDrafts.size === 0) return
-  recoverableDrafts.clear()
-  recoverableEmitter.emit()
+  if (recoverableDrafts.getState().size > 0) recoverableDrafts.setState(new Map(), true)
 }
 
 const nullSnapshot = (): null => null
 
 export function useRecoverableDraft(conversationId: number): RecoverableComposerDraft | null {
   const getSnapshot = useCallback(() => getRecoverableDraft(conversationId), [conversationId])
-  return useSyncExternalStore(subscribeRecoverableDrafts, getSnapshot, nullSnapshot)
+  return useSyncExternalStore(recoverableDrafts.subscribe, getSnapshot, nullSnapshot)
 }
 
 export function formatRecoverableDraftSummary(
@@ -244,15 +223,10 @@ export function formatRecoverableDraftSummary(
     if (label !== '') parts.push(label)
   }
   const attachmentList = parts.join(', ')
-  if (kind === 'failed') {
-    if (preview && attachmentList) return t('composer.send.unsentContentBoth', { text: preview, attachments: attachmentList })
-    if (preview) return t('composer.send.unsentContentText', { text: preview })
-    if (attachmentList) return t('composer.send.unsentContentAttachments', { attachments: attachmentList })
-    return ''
-  }
-  if (preview && attachmentList) return t('composer.send.withdrawnContentBoth', { text: preview, attachments: attachmentList })
-  if (preview) return t('composer.send.withdrawnContentText', { text: preview })
-  if (attachmentList) return t('composer.send.withdrawnContentAttachments', { attachments: attachmentList })
+  const failed = kind === 'failed'
+  if (preview && attachmentList) return t(failed ? 'composer.send.unsentContentBoth' : 'composer.send.withdrawnContentBoth', { text: preview, attachments: attachmentList })
+  if (preview) return t(failed ? 'composer.send.unsentContentText' : 'composer.send.withdrawnContentText', { text: preview })
+  if (attachmentList) return t(failed ? 'composer.send.unsentContentAttachments' : 'composer.send.withdrawnContentAttachments', { attachments: attachmentList })
   return ''
 }
 
@@ -478,8 +452,7 @@ const STANDBY_FILE_MAX_BYTES = 15 * 1024 * 1024
 const FORBIDDEN_META_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const standbyDrafts = new Map<string, StandbyDraftState>()
 const standbyEmitter = createEmitter()
-const standbyFocusEmitter = createEmitter()
-let pendingStandbyFocus: StandbyFocusRequest | null = null
+const standbyFocus = createStore<StandbyFocusRequest | null>(() => null)
 let standbyFocusSeq = 0
 let localFileSeq = 0
 export const EMPTY_STANDBY_DIRTY_KEYS: ReadonlyArray<string> = []
@@ -488,24 +461,21 @@ let standbyDraftEpoch = 0
 
 export function requestStandbyFocus(input: { panel: 'primary' | 'split'; profileId: string; explicit?: boolean; caret?: 'start' | 'end' }): number {
   standbyFocusSeq += 1
-  pendingStandbyFocus = {
+  standbyFocus.setState({
     seq: standbyFocusSeq,
     panel: input.panel,
     profileId: input.profileId,
     explicit: input.explicit !== false,
     ...(input.caret !== undefined ? { caret: input.caret } : {}),
-  }
-  standbyFocusEmitter.emit()
+  }, true)
   return standbyFocusSeq
 }
-export const getStandbyFocusRequest = (): StandbyFocusRequest | null => pendingStandbyFocus
+export const getStandbyFocusRequest = standbyFocus.getState
 export function clearStandbyFocusRequest(seq?: number): void {
-  if (pendingStandbyFocus === null || (seq !== undefined && pendingStandbyFocus.seq !== seq)) return
-  pendingStandbyFocus = null
-  standbyFocusEmitter.emit()
+  if (seq === undefined || standbyFocus.getState()?.seq === seq) standbyFocus.setState(null, true)
 }
 export const useStandbyFocusRequest = (): StandbyFocusRequest | null =>
-  useSyncExternalStore(standbyFocusEmitter.subscribe, getStandbyFocusRequest, nullSnapshot)
+  useSyncExternalStore(standbyFocus.subscribe, getStandbyFocusRequest, nullSnapshot)
 
 const hasStandbyUserContent = (d: StandbyDraftState): boolean =>
   d.text.trim() !== '' || d.templateSession !== undefined || d.references.length > 0 || d.localFiles.length > 0
@@ -518,12 +488,11 @@ export function isStandbyDraftDirty(key: string): boolean {
   return d !== undefined && isStandbyRecordDirty(d)
 }
 
-function notifyStandbyDrafts(): void {
-  const keys = Array.from(standbyDrafts.entries())
-    .filter(([, d]) => isStandbyRecordDirty(d))
-    .map(([k]) => k)
-    .sort()
-  if (!sameList(keys, standbyDirtyCache)) standbyDirtyCache = keys.length === 0 ? EMPTY_STANDBY_DIRTY_KEYS : keys
+function notifyStandbyDrafts(dirtyKeysChanged = true): void {
+  if (dirtyKeysChanged) {
+    const keys = [...standbyDrafts.keys()].filter(isStandbyDraftDirty).sort()
+    if (!sameList(keys, standbyDirtyCache)) standbyDirtyCache = keys.length === 0 ? EMPTY_STANDBY_DIRTY_KEYS : keys
+  }
   standbyEmitter.emit()
 }
 
@@ -547,9 +516,10 @@ export function standbyDraftKey(c: StandbyCoordinate): string {
 export const getStandbyDraft = (key: string): StandbyDraftState => standbyDrafts.get(key) ?? EMPTY_STANDBY_DRAFT
 
 export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState>): StandbyDraftState {
-  const next: StandbyDraftState = { ...getStandbyDraft(key), ...patch }
+  const previous = getStandbyDraft(key)
+  const next = { ...previous, ...patch }
   standbyDrafts.set(key, next)
-  notifyStandbyDrafts()
+  notifyStandbyDrafts(isStandbyRecordDirty(previous) !== isStandbyRecordDirty(next))
   return next
 }
 
@@ -579,10 +549,7 @@ export function setStandbyDraftInputMeta(key: string, metaKey: string, value: un
 }
 
 function patchStandbyDraftIfPresent(key: string, patch: Partial<StandbyDraftState>): void {
-  const current = standbyDrafts.get(key)
-  if (current === undefined) return
-  standbyDrafts.set(key, { ...current, ...patch })
-  notifyStandbyDrafts()
+  if (standbyDrafts.has(key)) updateStandbyDraft(key, patch)
 }
 
 export function clearStandbyDraft(key: string): void {
@@ -610,29 +577,26 @@ export function releaseStandbyAnchor(key: string): boolean {
   return true
 }
 
-export function detachAnchoredStandbyDraft(conversationId: number): boolean {
+function detachStandbyDraftsWhere(shouldDetach: (conversationId: number) => boolean): boolean {
   let changed = false
-  for (const [key, draft] of [...standbyDrafts.entries()]) {
-    if (draft.conversationId === conversationId && detachAnchoredRecord(key, draft)) changed = true
+  for (const [key, draft] of standbyDrafts) {
+    if (draft.conversationId !== undefined && shouldDetach(draft.conversationId) && detachAnchoredRecord(key, draft)) changed = true
   }
   if (changed) notifyStandbyDrafts()
   return changed
 }
 
+export const detachAnchoredStandbyDraft = (conversationId: number): boolean =>
+  detachStandbyDraftsWhere((id) => id === conversationId)
+
 export function reconcileAnchoredStandbyDrafts(
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'completionSeq' | 'status' | 'pendingAskCount'>>,
 ): boolean {
   const byId = new Map(conversations.map((c) => [c.id, c] as const))
-  let changed = false
-  for (const [key, draft] of [...standbyDrafts.entries()]) {
-    if (draft.conversationId === undefined || draft.sending) continue
-    const summary = byId.get(draft.conversationId)
-    if (summary === undefined || isAnchoredConversationProgressed(summary)) {
-      if (detachAnchoredRecord(key, draft)) changed = true
-    }
-  }
-  if (changed) notifyStandbyDrafts()
-  return changed
+  return detachStandbyDraftsWhere((id) => {
+    const summary = byId.get(id)
+    return summary === undefined || isAnchoredConversationProgressed(summary)
+  })
 }
 
 export function resetStandbyDrafts(): void {
@@ -1183,7 +1147,7 @@ export interface InputHistoryItem {
 }
 
 export const conversationDraftScopeKey = (conversationId: number): string => `conv:${conversationId}`
-export const standbyDraftScopeKey = (profileId: string): string => `standby:${profileId}`
+export const standbyDraftScopeKey = (draftKey: string): string => `standby:${draftKey}`
 
 export function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -1282,83 +1246,58 @@ export function buildMergedInputHistory(
   })
 }
 
-export interface ComposerDraftPersistence {
-  readonly readSavedDraft: (scopeKey: string) => PersistedSessionDraft | null
-  readonly writeSavedDraft: (scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference> }) => void
-  readonly clearSavedDraft: (scopeKey: string) => void
-  readonly recordInputHistory: (scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>) => void
+export function recallComposerHistory(
+  draft: { text: string; references: ContextReference[] },
+  recalledText: string,
+  recalledReferences: ReadonlyArray<ContextReference> | undefined,
+  mode: 'replace' | 'append',
+): { text: string; references: ContextReference[]; templateSession: undefined } {
+  const append = mode === 'append'
+  const text = append && draft.text.trim() !== '' ? `${draft.text.trimEnd()}\n\n${recalledText}` : recalledText
+  const baseRefs = append ? draft.references : []
+  const references = recalledReferences?.length ? mergeContextReferences(baseRefs, recalledReferences).references : baseRefs
+  return { text, references, templateSession: undefined }
 }
 
 const EMPTY_HISTORY: InputHistoryItem[] = []
+const SESSION_DRAFT_OPTIONS = { tier: 'session', parse: (value: unknown) => parsePersistedSessionDraft(value) ?? undefined } as const
+const SESSION_HISTORY_OPTIONS = { tier: 'session', parse: parsePersistedInputHistory } as const
+const draftAddress = (scopeKey: string) => ({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey })
 
-export function useComposerDraftPersistence(): ComposerDraftPersistence {
-  const store = useContext(UiStateStoreContext)
-  const readSavedDraft = useCallback(
-    (scopeKey: string): PersistedSessionDraft | null =>
-      store && scopeKey
-        ? store.get<PersistedSessionDraft | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey }, null, {
-            tier: 'session',
-            parse: (v: unknown) => parsePersistedSessionDraft(v) ?? undefined,
-          })
-        : null,
-    [store],
-  )
-  const writeSavedDraft = useCallback(
-    (scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference> }): void => {
-      if (!store || !scopeKey) return
-      const validRefs = mergeContextReferences([], draft.references).references
-      if ((draft.text.trim() === '' && validRefs.length === 0) || containsSensitiveCredentialPattern(draft.text)) {
-        store.clear({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey }, { tier: 'session' })
-        return
-      }
-      store.set<PersistedSessionDraft>(
-        { owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey },
-        { text: draft.text.slice(0, MAX_PERSISTED_DRAFT_CHARS), references: validRefs, updatedAt: Date.now() },
-        { tier: 'session', debounceMs: 250 },
-      )
-    },
-    [store],
-  )
-  const clearSavedDraft = useCallback(
-    (scopeKey: string): void => { if (store && scopeKey) store.clear({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey }, { tier: 'session' }) },
-    [store],
-  )
-  const recordInputHistory = useCallback(
-    (scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void => {
-      if (!store || !scopeKey || text.trim() === '' || containsSensitiveCredentialPattern(text)) return
-      const existing = store.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey }, EMPTY_HISTORY, {
-        tier: 'session',
-        parse: parsePersistedInputHistory,
-      })
-      store.set<InputHistoryItem[]>(
-        { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey },
-        pushSessionInputHistory(existing, text, references),
-        { tier: 'session' },
-      )
-    },
-    [store],
-  )
-  return useMemo(() => ({ readSavedDraft, writeSavedDraft, clearSavedDraft, recordInputHistory }), [readSavedDraft, writeSavedDraft, clearSavedDraft, recordInputHistory])
+export function useComposerDraftPersistence() {
+  const store = useUiStateStore()
+  return useMemo(() => {
+    const clearSavedDraft = (scopeKey: string): void => {
+      if (scopeKey) store?.clear(draftAddress(scopeKey), SESSION_DRAFT_OPTIONS)
+    }
+    return {
+      clearSavedDraft,
+      readSavedDraft: (scopeKey: string): PersistedSessionDraft | null =>
+        scopeKey ? store?.get(draftAddress(scopeKey), null, SESSION_DRAFT_OPTIONS) ?? null : null,
+      writeSavedDraft(scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference> }): void {
+        if (!store || !scopeKey) return
+        const references = mergeContextReferences([], draft.references).references
+        if ((draft.text.trim() === '' && references.length === 0) || containsSensitiveCredentialPattern(draft.text)) {
+          clearSavedDraft(scopeKey)
+          return
+        }
+        store.set(draftAddress(scopeKey), { text: draft.text.slice(0, MAX_PERSISTED_DRAFT_CHARS), references, updatedAt: Date.now() }, {
+          tier: 'session', debounceMs: 250,
+        })
+      },
+      recordInputHistory(scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void {
+        if (!store || !scopeKey || text.trim() === '' || containsSensitiveCredentialPattern(text)) return
+        const address = { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey }
+        const existing = store.get(address, EMPTY_HISTORY, SESSION_HISTORY_OPTIONS)
+        store.set(address, pushSessionInputHistory(existing, text, references), SESSION_HISTORY_OPTIONS)
+      },
+    }
+  }, [store])
 }
 
-export function useComposerInputHistory(scopeKey: string): {
-  readonly sessionHistory: InputHistoryItem[]
-  readonly recordSubmitted: (text: string, references?: ReadonlyArray<ContextReference>) => void
-} {
-  const parse = useCallback((raw: unknown) => parsePersistedInputHistory(raw), [])
-  const [sessionHistory, setSessionHistory] = usePersistedState<InputHistoryItem[]>(COMPOSER_INPUT_HISTORY_KEY, EMPTY_HISTORY, {
-    tier: 'session',
-    scopeKey,
-    parse,
-  })
-  const recordSubmitted = useCallback(
-    (text: string, references?: ReadonlyArray<ContextReference>): void => {
-      if (text.trim() === '' || containsSensitiveCredentialPattern(text)) return
-      setSessionHistory((prev) => pushSessionInputHistory(prev, text, references))
-    },
-    [setSessionHistory],
-  )
-  return useMemo(() => ({ sessionHistory, recordSubmitted }), [sessionHistory, recordSubmitted])
+export function useComposerInputHistory(scopeKey: string): InputHistoryItem[] {
+  const [history] = usePersistedState(COMPOSER_INPUT_HISTORY_KEY, EMPTY_HISTORY, { ...SESSION_HISTORY_OPTIONS, scopeKey, owner: 'host' })
+  return history
 }
 
 // ============================================================================

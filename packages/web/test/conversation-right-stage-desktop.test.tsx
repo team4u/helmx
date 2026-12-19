@@ -10,7 +10,7 @@ import { jsonOk } from './helpers/fetch-stub.js'
 import { makeAssistantEntry, makeUserEntry } from './helpers/fixtures.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
 import { isApplePlatform } from '../src/shell/shortcuts-model.js'
-import { clearRightStageTabDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
+import { clearRightStageTabDirty, setRightStageTabDirty } from '../src/conversation/conversation-stores.js'
 import {
   WIDE_PANEL, conversations, doAndSettle, host, mockViewportWidth, mount, mountMemory, mountReal,
   navHash, observed, originalMatchMedia, reset, sendSseEvent, settle, storeHandle, summary,

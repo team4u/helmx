@@ -7,7 +7,7 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
-import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
+import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { summarizeTurnTouchedFiles } from './tool-execution-model.js'
 import { isCompactTimelineContainer } from './compact-timeline.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from './turn-touched-files.js'

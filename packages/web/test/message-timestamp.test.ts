@@ -12,7 +12,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 
 const processEntry = (spec: { id: number; content: unknown[]; durationMs?: number; timestamp?: number; stopReason?: string; errorMessage?: string; provider?: string; model?: string }): ConversationEntry => ({
   id: spec.id, kind: 'pi.assistant',

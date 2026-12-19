@@ -14,7 +14,7 @@ import { makeAssistantEntry, makeAsk, makeConversation, makeTestStore, makeUserE
 ensureHappyDom()
 const e = React.createElement
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
 const { selectModelTagTurnKeys } = await import('../src/conversation/timeline-message-meta.js')
 const { buildTimelineItems } = await import('../src/conversation/timeline-model.js')

@@ -13,8 +13,8 @@ import { HostStoreProviders } from './helpers/host-store.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { conversationsApi } from '../src/lib/api.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
-import { useConversationPaneActions, type ConversationPaneActions } from '../src/conversation/conversation-pane/use-conversation-pane-actions.js'
-import { useConversationPaneOutline, type ConversationPaneOutline } from '../src/conversation/conversation-pane/use-conversation-pane-outline.js'
+import { useConversationPaneActions, type ConversationPaneActions } from '../src/conversation/conversation-pane/pane-hooks.js'
+import { useConversationPaneOutline, type ConversationPaneOutline } from '../src/conversation/conversation-pane/pane-hooks.js'
 import { ConversationPaneActions as PaneActionsBar } from '../src/conversation/conversation-pane/ConversationPaneActions.js'
 
 afterEach(() => resetHappyDom())

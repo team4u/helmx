@@ -3,7 +3,7 @@ import { resolveLocalizedText, type OmniboxPluginHit, type OmniboxSurfaceContext
 import type { StatusLightTone } from '@helmx/ui'
 import { buildAsyncMessageItems, type OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
-import { openWorkspaceFileVerified } from '../conversation/preview-modal/workspace-file-opener.js'
+import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { useLastCreatedProfileId } from '../profiles/last-created-profile.js'
 import { openNewTopic } from '../shell/new-topic-navigation.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'

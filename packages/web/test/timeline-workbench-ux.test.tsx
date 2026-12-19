@@ -24,16 +24,16 @@ import { withFetchStub } from './helpers/fetch-stub.js'
 import { jsonResponse, makeConversation as makeBaseConv, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { resetSessionDocSubscriptions } from '../src/lib/session-docs.js'
-import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
-import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-insert-bridge.js'
+import { resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import type { NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
 
 ensureHappyDom()
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
-const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/composer-insert-bridge.js')
+const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/conversation-stores.js')
 const { HELMX_ARTIFACT_DRAG_MIME } = await import('../src/conversation/composer-drag-drop.js')
 
 const e = React.createElement

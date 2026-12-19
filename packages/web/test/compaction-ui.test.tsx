@@ -16,7 +16,7 @@ import { getComposerPlaceholder, parseCompactSlashCommand } from '../src/convers
 import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
-import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
+import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { Composer } from '../src/conversation/Composer.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 

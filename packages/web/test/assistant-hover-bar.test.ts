@@ -13,7 +13,7 @@ const { renderToString } = await import('react-dom/server')
 const { isAssistantTurnBusy } = await import('../src/conversation/timeline-model.js')
 type AssistantTurn = import('../src/conversation/timeline-model.js').AssistantTurn
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { ConversationPaneError } = await import('../src/conversation/conversation-pane/ConversationPaneStates.js')
 const e = React.createElement
 

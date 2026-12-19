@@ -11,8 +11,8 @@ import type { ActionManifest, ArtifactMetadata, ConversationSummary, PluginSumma
 import { conversationsApi } from '../src/lib/api.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { CommandPopover } from '../src/conversation/CommandPopover.js'
-import { CompletionPopover } from '../src/conversation/CompletionPopover.js'
+import { CommandPopover } from '../src/conversation/ComposerPopover.js'
+import { CompletionPopover } from '../src/conversation/ComposerPopover.js'
 import type { CompletionSourceSnapshot } from '../src/conversation/use-composer-completion.js'
 import {
   COMPLETION_VISIBLE_LIMIT,

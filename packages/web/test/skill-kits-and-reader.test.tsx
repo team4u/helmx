@@ -12,7 +12,7 @@ import { makePlugin, makeSkill as makeBaseSkill } from './helpers/fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { formatLocationHash } from '../src/lib/url-hash-model.js'
-import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey } from '../src/conversation/standby-model.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey } from '../src/conversation/conversation-stores.js'
 import {
   SKILL_FILE_PICKER_FLAT_MAX_FILES, buildSkillFileGroups, buildSkillFileList,
   filterSkillFileEntries, shouldUseGroupedSkillFilePicker, skillFileGroupItemMeta, summarizeSkillReferences,

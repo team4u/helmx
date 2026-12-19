@@ -23,7 +23,7 @@ import {
   detachAnchoredStandbyDraft,
   isAnchoredConversationProgressed,
   reconcileAnchoredStandbyDrafts,
-} from '../conversation/standby-model.js'
+} from '../conversation/conversation-stores.js'
 import { isPageActive, readBrowserNotificationPermission, showBrowserNotification } from './browser-notification.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'

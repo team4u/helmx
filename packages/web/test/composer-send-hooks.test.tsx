@@ -11,7 +11,7 @@ import { conversationsApi, pluginsApi } from '../src/lib/api.js'
 import type { QualifiedCommand } from '../src/lib/commands-model.js'
 import type { NextTurnModelOverride } from '../src/conversation/composer-model.js'
 import { useComposerSend, type ComposerPrefill, type ComposerSendApi } from '../src/conversation/composer-send.js'
-import { getRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/composer-send/recoverable-draft.js'
+import { getRecoverableDraft, resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
 import { useTimelineEntryActions } from '../src/conversation/timeline-actions.js'
 import type { EditRequestTarget } from '../src/conversation/timeline-model.js'
 import { ensureHappyDom, flushAct, mountDomRoot, resetHappyDom } from './helpers/dom-harness.js'
@@ -128,6 +128,28 @@ test('prefill/cancelEdit/insertTextState, send success/rollback, slash commands,
     await act(async () => { await assert.rejects(() => h.api().sendExplicit('再试'), /nope/) })
     assert.equal(h.notices().at(-1)!.level, 'error')
   } finally { api.restore(); h.unmount() }
+})
+
+test('send captures the text, attachment and reference staged in the same editor event', async () => {
+  const api = stubApi()
+  const h = await mount({ conversation: conv(1), prefill: null })
+  const reference = { provider: 'core:workspace-file', id: 'spec.md', label: 'Spec' }
+  try {
+    await act(async () => {
+      const composer = h.api()
+      composer.setDraftState('Review the spec')
+      composer.stageAttachment({ artifactId: 'attachment', name: 'spec.pdf', mimeType: 'application/pdf', size: 200 })
+      composer.stageReference(reference)
+      const pending = composer.send()
+      await assert.rejects(() => composer.send('steer', true), /already in flight|正在进行中/)
+      await pending
+    })
+    assert.deepEqual(api.submits, [{ id: 1, payload: { text: 'Review the spec', attachments: ['attachment'], references: [reference] } }])
+    assert.deepEqual([h.api().text, h.api().attachments, h.api().references], ['', [], []])
+  } finally {
+    api.restore()
+    h.unmount()
+  }
 })
 
 test('nextTurnOverride: idle/helmx/history-edit consume on success; failure/busy/ask preserve without consuming', async () => {
