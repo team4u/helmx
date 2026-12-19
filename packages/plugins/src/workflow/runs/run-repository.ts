@@ -236,6 +236,7 @@ function compactHeader(header: RunHeader, redact?: (text: string) => string): Ru
   return compactObj({
     ...header,
     ...compactRunPresentation(header, MAX_HEADER_TEXT_CHARS, redact),
+    progressIndexes: header.progressIndexes?.slice(-MAX_HEADER_PROGRESS),
     childConversationIds: childIds.length > 0 ? childIds : undefined,
     ...(header.kind === 'subagent' ? {
       execution: slimExecution(header.execution),
@@ -401,10 +402,14 @@ export function childIdsOfHeader(header: RunHeader): number[] {
 }
 
 function validSnapshot(record: Record<string, unknown>): boolean {
-  return ['snapshotSeq', 'nodeEpoch', 'progressEpoch', 'progressCount'].every((key) => {
-    const value = record[key]
-    return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
-  })
+  const coordinates = ['snapshotSeq', 'nodeEpoch', 'progressEpoch', 'progressCount']
+  if (!coordinates.every((key) => record[key] === undefined || (Number.isSafeInteger(record[key]) && (record[key] as number) >= 0))) return false
+  const indexes = record['progressIndexes']
+  if (indexes === undefined) return true
+  const count = record['progressCount']
+  const progress = record['progress']
+  return typeof count === 'number' && Array.isArray(progress) && Array.isArray(indexes) && indexes.length === progress.length &&
+    indexes.every((index, i) => Number.isSafeInteger(index) && index >= 0 && index < count && (i === 0 || index > indexes[i - 1]))
 }
 
 function compareSnapshots(header: RunHeader, detail: RunDetail): number {
@@ -423,18 +428,39 @@ function restoreNode(summary: WorkflowNodeState, detail: WorkflowNodeState | und
       (detail.conversationId !== undefined && detail.conversationId !== summary.conversationId) ||
       (detail.executionId !== undefined && detail.executionId !== summary.executionId)) return node
   const gate = summary.gate
+  const output = summary.status === 'done' && detail.status === 'done' ? detail.output : undefined
   return compactObj({
     ...node,
     label: fullText(detail.label, summary.label, MAX_HEADER_TEXT_CHARS),
     phaseTitle: fullText(detail.phaseTitle, summary.phaseTitle, MAX_HEADER_TEXT_CHARS),
     gateCommand: fullText(detail.gateCommand, summary.gateCommand, MAX_HEADER_TEXT_CHARS),
+    agentType: fullText(detail.agentType, summary.agentType, MAX_HEADER_TEXT_CHARS),
+    model: fullText(detail.model, summary.model, MAX_HEADER_TEXT_CHARS),
+    thinkingLevel: fullText(detail.thinkingLevel, summary.thinkingLevel, MAX_HEADER_TEXT_CHARS),
     prompt: fullText(detail.prompt, summary.prompt, MAX_HEADER_PROMPT_CHARS),
     error: detail.settledAt === summary.settledAt ? fullText(detail.error, summary.error, MAX_HEADER_TEXT_CHARS) : summary.error,
     gate: gate === undefined ? undefined : { ...gate, output: fullText(detail.gate?.output, gate.output, MAX_HEADER_TEXT_CHARS) ?? gate.output },
     // A result belongs to a completed attempt. A preview alone never supplies a result.
-    output: summary.status === 'done' && detail.status === 'done' ? detail.output : undefined,
+    output,
+    outputPreview: output === undefined ? summary.outputPreview : detail.outputPreview,
     streamOutput: detail.streamOutput,
   })
+}
+
+function mergeProgress(header: RunHeader, detail: RunDetail): Pick<RunProgressSnapshot, 'progress' | 'progressIndexes'> {
+  const entries = new Map<number, WorkflowProgressEntry>()
+  // Within one epoch, an index identifies an immutable entry. The detail supplies the full text.
+  for (const snapshot of [header, detail]) {
+    const progress = snapshot.progress ?? []
+    const start = (snapshot.progressCount ?? progress.length) - progress.length
+    progress.forEach((entry, index) => entries.set(snapshot.progressIndexes?.[index] ?? start + index, entry))
+  }
+  const indexes = [...entries.keys()].sort((a, b) => a - b)
+  const end = header.progressCount ?? header.progress?.length ?? 0
+  return {
+    progress: indexes.map((index) => entries.get(index)!),
+    progressIndexes: indexes.every((index, i) => index === end - indexes.length + i) ? undefined : indexes,
+  }
 }
 
 export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSnapshot {
@@ -442,25 +468,16 @@ export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSna
   const ordering = compareSnapshots(header, detail)
   const latest = ordering > 0 || (ordering === 0 && detail.snapshotSeq === undefined && detail.nodes === undefined && detail.progress === undefined)
     ? header : detail
-  let { nodes, progress } = latest
+  let { nodes } = latest
   if (latest === header && (header.nodeEpoch ?? 0) === (detail.nodeEpoch ?? 0) && detail.nodes?.length) {
     const byId = new Map(detail.nodes.map((node) => [node.id, node]))
     for (const node of header.nodes ?? []) byId.set(node.id, restoreNode(node, byId.get(node.id)))
     const indexOf = (node: WorkflowNodeState) => Number(/-(\d+)$/.exec(node.id)?.[1] ?? Infinity)
     nodes = [...byId.values()].sort((a, b) => indexOf(a) - indexOf(b))
   }
-  if (latest === header && (header.progressEpoch ?? 0) === (detail.progressEpoch ?? 0) && progress?.length && detail.progress?.length) {
-    const detailEnd = detail.progressCount ?? detail.progress.length
-    const detailStart = detailEnd - detail.progress.length
-    const headerEnd = header.progressCount ?? progress.length
-    const headerStart = headerEnd - progress.length
-    if (headerStart <= detailEnd) {
-      // Within an epoch a log index describes the same immutable entry in either projection.
-      progress = [...detail.progress.slice(0, Math.max(0, headerStart - detailStart)),
-        ...progress.map((entry, index) => detail.progress?.[headerStart + index - detailStart] ?? entry)]
-    }
-  }
-  return { nodes, progress, nodeEpoch: latest.nodeEpoch, progressEpoch: latest.progressEpoch, progressCount: latest.progressCount }
+  const { progress, progressIndexes } = latest === header && (header.progressEpoch ?? 0) === (detail.progressEpoch ?? 0) && detail.progress?.length
+    ? mergeProgress(header, detail) : latest
+  return { nodes, progress, progressIndexes, nodeEpoch: latest.nodeEpoch, progressEpoch: latest.progressEpoch, progressCount: latest.progressCount }
 }
 
 export function subagentExecutionOf(header: SubagentRunHeader, detail: RunDetail): AgentExecutionInfo | undefined {
@@ -615,10 +632,16 @@ export class RunRepository {
     return this.commitHeader(compactHeader(header, this.redact))
   }
 
+  confirmParentNotification(runId: string): void {
+    const header = this.tryGetHeader(runId)
+    if (header !== undefined && header.notifiedAt === undefined) this.commitHeader({ ...header, notifiedAt: Date.now() })
+  }
+
   private commitHeader(compact: RunHeader): RunHeader {
     this.ensureHydrated()
     const current = this.headers.get(compact.id)
     if (current !== undefined && (current.snapshotSeq ?? 0) > (compact.snapshotSeq ?? 0)) return current
+    if (current?.notifiedAt !== undefined) compact = { ...compact, notifiedAt: current.notifiedAt }
     this.kv.set(compact.id, compact)
     this.headers.set(compact.id, compact)
     if (compact.replayedFrom !== undefined) {
@@ -873,6 +896,7 @@ export class RunRepository {
       nodeEpoch: snapshot.nodeEpoch,
       progressEpoch: snapshot.progressEpoch,
       progressCount: snapshot.progressCount,
+      progressIndexes: snapshot.progressIndexes,
       nodes: snapshot.nodes?.map((node) => redactNodeForDetail(node, this.redact)),
       progress: snapshot.progress?.map((entry) => redactProgressEntry(entry, this.redact)),
     }

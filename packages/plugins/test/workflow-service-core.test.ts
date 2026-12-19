@@ -320,6 +320,52 @@ test('详情先写的检查点不会覆盖较新的 KV 检查点或持有可变�
   assert.equal(repo.fullSummaryOf(newest).nodes?.[0]?.model, 'provider/new')
 })
 
+test('检查点与通知确认的两种写入顺序都保留确认和最新节点', async (t) => {
+  const dataDir = createTempDir(t, 'helmx-wf-ack-checkpoint-')
+  const kv = createMemoryKvStore<RunHeader>()
+  const repo = new RunRepository({ dataDir, kv, redact: (text) => text })
+  for (const confirmationFirst of [true, false]) {
+    const header: RunHeader = {
+      id: `wf_ack_${confirmationFirst}`, kind: 'subagent', name: 'ack', conversationId: 1,
+      status: 'completed', phase: 'settled', createdAt: 1, updatedAt: 1, notifyParentOnSettle: true,
+      nodes: [{ id: 'subagent-0', kind: 'agent', status: 'done', model: 'provider/old' }],
+    }
+    await repo.checkpointRun(header, { id: header.id, nodes: header.nodes })
+    const updated = { ...header, nodes: [{ ...header.nodes![0]!, model: 'provider/new' }] }
+    const saved = repo.checkpointRun(updated, { id: header.id, nodes: updated.nodes })
+    if (!confirmationFirst) await saved
+    repo.confirmParentNotification(header.id)
+    assert.equal(typeof kv.get(header.id)?.notifiedAt, 'number')
+    const confirmed = kv.get(header.id)?.notifiedAt
+    await saved
+    const current = kv.get(header.id)
+    assert.ok(current)
+    assert.deepEqual([current.notifiedAt, current.nodes?.[0]?.model, current.snapshotSeq],
+      [confirmed, 'provider/new', readRunDetail(dataDir, header.id).snapshotSeq])
+  }
+})
+
+test('日志跨 KV 保留窗口仍能合并早期详情，重复检查点保留原始位置', async (t) => {
+  const dataDir = createTempDir(t, 'helmx-wf-progress-gap-')
+  const kv = createMemoryKvStore<RunHeader>()
+  const repo = new RunRepository({ dataDir, kv, redact: (text) => text })
+  const header: RunHeader = {
+    id: 'wf_progress_gap', kind: 'workflow', name: 'progress', journalPath: 'ledger',
+    createdAt: 1, updatedAt: 1, status: 'running', phase: 'running',
+  }
+  const entries = Array.from({ length: 68 }, (_, index) => ({ at: 1, kind: 'log' as const, message: `log ${index + 1}` }))
+  await repo.checkpointRun(header, { id: header.id, progress: entries.slice(0, 2), progressCount: 2 })
+  const recent = repo.checkpointHeader({ ...header, progress: entries.slice(0, 67), progressCount: 67 })
+  const merged = progressOf(recent, repo.loadDetail(recent))
+  assert.deepEqual(merged.progress, [...entries.slice(0, 2), ...entries.slice(3, 67)])
+  assert.deepEqual(merged.progressIndexes?.slice(0, 4), [0, 1, 3, 4])
+  await repo.checkpointRun({ ...header, ...merged }, { id: header.id, ...merged })
+
+  const reopened = new RunRepository({ dataDir, kv, redact: (text) => text })
+  const next = reopened.checkpointHeader({ ...reopened.getHeader(header.id), progress: entries.slice(4), progressCount: 68, progressIndexes: undefined })
+  assert.deepEqual(reopened.fullSummaryOf(next).progress, [...entries.slice(0, 2), ...entries.slice(3)])
+})
+
 test('resumeFromRunId：replayedFrom 单键派生 resumedByRunId，重复 resume 409 且跨重启持久', async (t) => {
   const notifications: Array<{ id: string; resumedByRunId?: string }> = []
   const dataDir = createTempDir(t, 'helmx-wf-takeover-')

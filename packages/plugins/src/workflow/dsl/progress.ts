@@ -6,6 +6,8 @@ export interface RunProgressSnapshot {
   nodeEpoch?: number
   progressEpoch?: number
   progressCount?: number
+  /** Present when recovery retained progress on both sides of a gap. */
+  progressIndexes?: number[]
 }
 
 export class RunProgress {
@@ -35,6 +37,7 @@ export class RunProgress {
       this.progressEpoch++
       this.progressCount = 0
       delete this.recovered.progress
+      delete this.recovered.progressIndexes
     }
     this.progressCount++
     this.timeline[this.nextEntry] = entry
@@ -56,6 +59,7 @@ export class RunProgress {
       nodeEpoch: this.nodeEpoch,
       progressEpoch: this.progressEpoch,
       progressCount: this.progressCount,
+      progressIndexes: this.recovered.progressIndexes?.slice(-this.timelineCap),
     }
   }
 

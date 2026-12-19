@@ -569,28 +569,26 @@ export class RunCoordinatorCore {
     }
     if (!this.closed && !this.isHostClosing()) {
       try {
-        await this.notifyParent(run.header, run.detail, getSummary, () => {
-          this.saveLiveHeader(run)
-          return repo.flush()
-        })
+        if (await this.notifyParent(run.header, run.detail, getSummary)) await repo.flush()
       } catch (error) {
         writeRedactedStderr(redact, `workflow ${run.runId}: onBackgroundAgentSettled failed`, error)
       }
     }
   }
 
-  async notifyParent(header: RunHeader, detail: RunDetail, getSummary: () => WorkflowRunSummary, saveHeader: () => void | Promise<void>): Promise<void> {
-    const { conversationId, notifiedAt, notifyParentOnSettle } = header
-    const { onBackgroundAgentSettled } = this.deps.host
-    if (conversationId === undefined || notifiedAt !== undefined || notifyParentOnSettle !== true || onBackgroundAgentSettled === undefined) return
+  async notifyParent(header: RunHeader, detail: RunDetail, getSummary: () => WorkflowRunSummary): Promise<boolean> {
+    const { conversationId, notifyParentOnSettle } = header
+    const { host: { onBackgroundAgentSettled }, repo } = this.deps
+    if (conversationId === undefined || notifyParentOnSettle !== true || onBackgroundAgentSettled === undefined) return false
+    if ((repo.tryGetHeader(header.id)?.notifiedAt ?? header.notifiedAt) !== undefined) return false
     const subagent = header.kind === 'subagent' ? header : undefined
     await onBackgroundAgentSettled(getSummary(), compactObj({
       parentConversationId: conversationId,
       agentType: subagent?.agentType,
       execution: subagent !== undefined ? subagentExecutionOf(subagent, detail) : undefined,
     }))
-    header.notifiedAt = Date.now()
-    await saveHeader()
+    repo.confirmParentNotification(header.id)
+    return true
   }
 }
 

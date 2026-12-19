@@ -8,7 +8,7 @@ import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createBackgroundReporter } from '../src/workflow/background.js'
 import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import { createTempDir, deferred, makeConversationSummary } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost, readRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
 interface SettledCall {
   summary: WorkflowRunSummary
@@ -82,6 +82,28 @@ describe('后台 workflow run 通知与恢复', () => {
     await reopened.init()
     assert.equal(host.settledCalls.length, 1)
     await reopened.close()
+  })
+
+  it('父通知只确认已保存的检查点，inspect 保留完整节点形状', async (t) => {
+    const kv = createMemoryKvStore<RunHeader>()
+    const host = makeHost()
+    const agentType = 'a'.repeat(600)
+    host.spawnAgent = async (request) => {
+      request.onResolved?.({ conversationId: 2 })
+      return { text: 'full result' }
+    }
+    const service = new WorkflowService({ dataDir, host, kv })
+    t.onTestFinished(() => service.close())
+    const { run } = await service.startBackgroundAgent({ parentConversationId: 1, prompt: 'work', agentType })
+    await service.wait(run.id)
+    const detail = readRunDetail(dataDir, run.id)
+    const header = readHeader(kv, run.id)
+    assert.equal(header.snapshotSeq, detail.snapshotSeq)
+    assert.equal(typeof header.notifiedAt, 'number')
+    assert.equal(host.settledCalls.length, 1)
+    const node = service.getRun(run.id).nodes?.[0]
+    assert.deepEqual(node, detail.nodes?.[0])
+    assert.deepEqual([node?.agentType, node?.output, node?.outputPreview], [agentType, { text: 'full result' }, undefined])
   })
 
   it('同步 run（无 notify）：不创建通知义务，onBackgroundAgentSettled 绝不触发', async () => {

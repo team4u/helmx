@@ -722,10 +722,7 @@ export class StartupRecoveryCoordinator {
       writeRedactedStderr(this.core.deps.redact, `workflow ${header.id}: outbox detail unavailable`, error)
       detail = { id: header.id }
     }
-    await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail), () => {
-      const latest = repo.tryGetHeader(header.id)
-      if (latest !== undefined) repo.saveHeader({ ...latest, notifiedAt: header.notifiedAt })
-    })
+    await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail))
   }
 
   private async flushOutboxNotifies(): Promise<void> {
