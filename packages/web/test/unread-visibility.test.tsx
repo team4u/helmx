@@ -6,11 +6,11 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, describe, test } from 'vitest'
-import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
-import { controlledEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
-import { flushMacrotask, mountDomRoot } from './helpers/dom-harness.js'
+import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { mountLiveStore } from './helpers/live-store-harness.js'
+import { createQueuedEventStreams } from './helpers/queued-sse.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { deferred, makeAssistantEntry, makeConversation, makeSnapshotFrame, makeUserEntry } from './helpers/fixtures.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
@@ -50,23 +50,18 @@ function setVisibilityAndFocus(initial: { hidden: boolean; focused: boolean }) {
 
 async function mountProvider(options: MountOpts = {}) {
   if (options.hash !== undefined) window.history.replaceState(null, '', options.hash)
-  const [{ HelmxStoreProvider }, { useHelmxStore }] = await Promise.all([import('../src/lib/HelmxStoreProvider.js'), import('../src/lib/store-context.js')])
   const patchCalls: Array<{ id: number; body: Record<string, unknown> }> = []
   const pendingPatches: Array<{ id: number; body: Record<string, unknown>; resolve: (u?: Partial<ConversationSummary>) => void }> = []
   let manualPatch = options.manualPatch ?? false
   let patchStatus = options.patchStatus ?? 200
-  const factories: Array<(sig: AbortSignal | null) => ControlledEventStream> = []
-  const waiting: Array<{ sig: AbortSignal | null; resolve: (r: ControlledEventStream) => void }> = []
-  const takeStream = (sig: AbortSignal | null) => { const f = factories.shift(); return f ? Promise.resolve(f(sig)) : new Promise<ControlledEventStream>((resolve) => waiting.push({ sig, resolve })) }
-
+  const events = createQueuedEventStreams()
   let storeRef: HelmxStoreValue | undefined
-  const Probe = () => { storeRef = useHelmxStore(); return null }
   const restoreFetch = stubFetch(async (input, init) => {
     const path = String(input); const method = (init?.method ?? 'GET').toUpperCase()
     if (path === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
     if (path === '/api/models') return jsonOk({ models: [] })
     if (path === '/api/events' || path.startsWith('/api/events?')) {
-      return new Response((await takeStream(init?.signal ?? null)).stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      return events.respond(path, init?.signal)
     }
     const patchMatch = /^\/api\/conversations\/(\d+)$/.exec(path)
     if (patchMatch && method === 'PATCH') {
@@ -85,26 +80,17 @@ async function mountProvider(options: MountOpts = {}) {
     return jsonOk([])
   })
 
-  const mounted = await mountDomRoot(React.createElement(HelmxStoreProvider, null, React.createElement(Probe)))
-  const waitFor = async (pred: (s: HelmxStoreValue) => boolean, ms = 15_000) => {
-    const deadline = Date.now() + ms
-    while (storeRef === undefined || !pred(storeRef)) {
-      if (Date.now() > deadline) throw new Error(`waitFor timeout sseConnected=${String(storeRef?.sseConnected)} patches=${JSON.stringify(patchCalls)}`)
-      await flushMacrotask(15)
-    }
-  }
+  const mounted = await mountLiveStore({ onRender: (store) => { storeRef = store } })
+  const waitFor = (pred: (store: HelmxStoreValue) => boolean, ms = 15_000) => waitForCondition(() => pred(mounted.store()), ms, 15)
   const pushSnapshot = (conversations: ConversationSummary[], bootId = 'boot-1') => {
-    let stream!: ControlledEventStream
-    const factory = (sig: AbortSignal | null) => { stream = controlledEventStream(sig); stream.send(makeSnapshotFrame({ bootId, seq: 1, conversations })); return stream }
-    const p = waiting.shift()
-    if (p) p.resolve(factory(p.sig)); else factories.push(factory)
-    return () => stream
+    const queued = events.queue(makeSnapshotFrame({ bootId, seq: 1, conversations }))
+    return () => queued.stream!
   }
 
   return {
     patchCalls, pendingPatches, pushSnapshot, waitFor, flush: (ms = 40) => flushMacrotask(ms),
-    store: () => { assert.ok(storeRef !== undefined); return storeRef },
-    open: (id: number, opts?: Parameters<HelmxStoreValue['openTarget']>[1]) => act(async () => storeRef!.openTarget({ kind: 'conversation', conversationId: id }, opts)),
+    store: mounted.store,
+    open: (id: number, opts?: Parameters<HelmxStoreValue['openTarget']>[1]) => act(async () => mounted.store().openTarget({ kind: 'conversation', conversationId: id }, opts)),
     setPatchBehavior: (opts: { manualPatch?: boolean; patchStatus?: number }) => { if (opts.manualPatch !== undefined) manualPatch = opts.manualPatch; if (opts.patchStatus !== undefined) patchStatus = opts.patchStatus },
     close: async () => { mounted.unmount(); restoreFetch(); localStorage.removeItem('helmx:token'); window.history.replaceState(null, '', '#/') },
   }

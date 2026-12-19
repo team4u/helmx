@@ -1,17 +1,14 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import * as React from 'react'
 import { act } from 'react'
-import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
-import { useHelmxStore } from '../src/lib/store-context.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
-import { flushMacrotask, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeSnapshotFrame } from './helpers/fixtures.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { withLiveStore } from './helpers/live-store-harness.js'
+import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 
-const e = React.createElement
 const encoder = new TextEncoder()
 
 interface FetchPlan { authFailMessage?: string; skillsFailMessage?: string; nodesFailMessage?: string }
@@ -25,16 +22,14 @@ async function withLocaleProvider(
 
   const fetchStub = stubFetchJson([
     { match: '/api/auth/status', respond: () => plan.authFailMessage ? jsonOk({ error: { code: 'unavailable', message: plan.authFailMessage } }, 500) : { configured: true, authenticated: true } },
-    { match: '/api/events', respond: ({ signal }: RecordedFetchCall) => new Response(hangingEventStream((send) => { send(encoder.encode(makeSnapshotFrame({ bootId: 'locale-test-boot', seq: 1 }))) }, { signal }), { status: 200, headers: { 'content-type': 'text/event-stream' } }) },
+    { match: '/api/events', respond: ({ signal }: RecordedFetchCall) => eventStreamResponse(hangingEventStream((send) => send(encoder.encode(makeSnapshotFrame({ bootId: 'locale-test-boot', seq: 1 }))), { signal })) },
     { match: '/api/skills', respond: () => plan.skillsFailMessage ? jsonOk({ error: { code: 'skills_down', message: plan.skillsFailMessage } }, 503) : [] },
     { match: '/api/nodes', respond: () => plan.nodesFailMessage ? jsonOk({ error: { code: 'nodes_down', message: plan.nodesFailMessage } }, 503) : [] },
   ], { fallback: [] })
 
-  let current: HelmxStoreValue | undefined
-  const Probe = (): React.ReactNode => { current = useHelmxStore(); return e('div', { 'data-probe': 'locale' }) }
   const getCount = (path: string) => fetchStub.calls.filter((c) => c.method === 'GET' && c.url === path).length
   try {
-    await withMountedRoot(e(HelmxStoreProvider, null, e(Probe)), async () => { await fn({ store: () => current!, getCount }) })
+    await withLiveStore(({ store }) => fn({ store, getCount }))
   } finally { fetchStub.restore(); localStorage.removeItem('helmx:locale') }
 }
 

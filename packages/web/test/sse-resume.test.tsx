@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { actClick, flushMacrotask, mountDomRoot } from './helpers/dom-harness.js'
+import { actClick, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeConversation, makePlugin, makeSnapshotFrame } from './helpers/fixtures.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
@@ -28,9 +28,10 @@ import {
   subscribeSessionDoc,
 } from '../src/lib/session-docs.js'
 import { artifactsApi, conversationsApi, coreRpc, setStoredToken } from '../src/lib/api.js'
-import { controlledEventStream, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
+import { eventStreamResponse, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
+import { mountLiveStore } from './helpers/live-store-harness.js'
+import { createQueuedEventStreams } from './helpers/queued-sse.js'
 import type { HelmxSnapshot } from '@helmx/protocol/browser'
-import type { HelmxStoreValue } from '../src/lib/types.js'
 
 const e = React.createElement
 
@@ -55,91 +56,42 @@ describe('sse-resume', () => {
     spec: { id, target: 'builtin:composer/status', client: { module: 'index.tsx', export: 'Panel' } },
   })
 
-  type StreamFactory = (url: string, signal: AbortSignal | null) => ControlledEventStream
-  interface Observed { authenticated: boolean; sseConnected: boolean; connectionError: string | null; conversations: number }
-  interface QueuedStream { readonly stream: ControlledEventStream | undefined; readonly url: string; connected: () => Promise<{ url: string; stream: ControlledEventStream }> }
-  interface Harness {
-    observed: Observed; host: HTMLElement; eventsUrls: string[]; fetchedUrls: string[]
-    nextEvents: (f: StreamFactory) => void; queueStream: () => QueuedStream
-    openSnapshot: (overrides?: Record<string, unknown>) => Promise<ControlledEventStream>
-    store: () => HelmxStoreValue; waitFor: (pred: (o: Observed) => boolean, ms?: number) => Promise<void>
-    close: () => Promise<void>
-  }
-
   async function mountProvider(options?: {
     hash?: string; token?: string | null; children?: React.ReactNode
     onFetch?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined
-  }): Promise<Harness> {
+  }) {
     if (options?.token === null) localStorage.removeItem('helmx:token')
     else localStorage.setItem('helmx:token', options?.token ?? 't1')
     window.history.replaceState(null, '', options?.hash ?? '#/')
-    const [{ HelmxStoreProvider }, { useHelmxStore }] = await Promise.all([
-      import('../src/lib/HelmxStoreProvider.js'),
-      import('../src/lib/store-context.js'),
-    ])
-    const observed: Observed = { authenticated: false, sseConnected: false, connectionError: null, conversations: 0 }
-    const eventsUrls: string[] = []
+    const observed = { authenticated: false, sseConnected: false, connectionError: null as string | null, conversations: 0 }
+    const events = createQueuedEventStreams()
     const fetchedUrls: string[] = []
-    const factories: StreamFactory[] = []
-    const waiting: Array<{ url: string; signal: AbortSignal | null; resolve: (r: ControlledEventStream) => void }> = []
-    const takeStream = (url: string, signal: AbortSignal | null) => {
-      const f = factories.shift()
-      return f ? Promise.resolve(f(url, signal)) : new Promise<ControlledEventStream>((resolve) => waiting.push({ url, signal, resolve }))
-    }
-    const nextEvents = (f: StreamFactory) => {
-      const p = waiting.shift()
-      if (p) p.resolve(f(p.url, p.signal))
-      else factories.push(f)
-    }
     const restoreFetch = stubFetch(async (input, init) => {
       const path = String(input)
       fetchedUrls.push(path)
       if (path === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
-      if (path === '/api/events' || path.startsWith('/api/events?')) {
-        eventsUrls.push(path)
-        const { stream } = await takeStream(path, init?.signal ?? null)
-        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
-      }
+      if (path === '/api/events' || path.startsWith('/api/events?')) return events.respond(path, init?.signal)
       return (await options?.onFetch?.(path, init)) ?? jsonOk([])
     })
 
-    let storeRef: HelmxStoreValue | undefined
-    const Probe = (): React.ReactNode => {
-      const s = useHelmxStore()
-      storeRef = s
-      observed.authenticated = s.authenticated
-      observed.sseConnected = s.sseConnected
-      observed.connectionError = s.connectionError
-      observed.conversations = s.conversations.length
-      return null
-    }
-    const mounted = await mountDomRoot(e(HelmxStoreProvider, null, e(Probe), options?.children ?? null))
-    const waitFor = async (pred: (o: Observed) => boolean, ms = 15_000) => {
-      const deadline = Date.now() + ms
-      while (!pred(observed)) {
-        if (Date.now() > deadline) throw new Error(`waitFor timeout: ${JSON.stringify(observed)} urls=${JSON.stringify(eventsUrls)}`)
-        await flushMacrotask(4)
-      }
-    }
-    const queueStream = (): QueuedStream => {
-      let url = ''
-      let stream: ControlledEventStream | undefined
-      nextEvents((u, sig) => { url = u; stream = controlledEventStream(sig); return stream })
-      return {
-        get stream() { return stream },
-        get url() { return url },
-        connected: async () => { await waitFor(() => stream !== undefined); return { url, stream: stream! } },
-      }
-    }
+    const mounted = await mountLiveStore({
+      children: options?.children,
+      onRender: (store) => {
+        observed.authenticated = store.authenticated
+        observed.sseConnected = store.sseConnected
+        observed.connectionError = store.connectionError
+        observed.conversations = store.conversations.length
+      },
+    })
+    const waitFor = (pred: (snapshot: typeof observed) => boolean, ms = 15_000) => waitForCondition(() => pred(observed), ms, 4)
     const openSnapshot = async (overrides: Record<string, unknown> = {}) => {
-      let handle: ControlledEventStream | undefined
-      nextEvents((_u, sig) => { handle = controlledEventStream(sig); handle.send(snapFrame(overrides)); return handle })
-      await waitFor((o) => o.sseConnected)
-      return handle!
+      const queued = events.queue(snapFrame(overrides))
+      await waitFor((snapshot) => snapshot.sseConnected)
+      return queued.stream!
     }
     return {
-      observed, host: mounted.host, eventsUrls, fetchedUrls, nextEvents, queueStream, openSnapshot,
-      store: () => { assert.ok(storeRef); return storeRef },
+      observed, host: mounted.host, eventsUrls: events.urls, fetchedUrls,
+      queueStream: events.queue, openSnapshot, store: mounted.store,
       waitFor,
       close: async () => {
         mounted.unmount(); restoreFetch(); localStorage.removeItem('helmx:token')
@@ -147,6 +99,8 @@ describe('sse-resume', () => {
       },
     }
   }
+
+  type Harness = Awaited<ReturnType<typeof mountProvider>>
 
   async function withSseHarness<T>(options: Parameters<typeof mountProvider>[0], fn: (h: Harness) => Promise<T>): Promise<T> {
     const h = await mountProvider(options)
@@ -259,9 +213,9 @@ describe('sse-resume', () => {
 
   const protocolFailureScenarios: Array<{ name: string; poison: (h: Harness) => Promise<void> }> = [
     { name: 'handshake mismatch', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); const q = h.queueStream(); f.end(); const { url, stream } = await q.connected(); assert.equal(url, '/api/events?afterSeq=2&bootId=b1'); stream.send(resumedFrame({ bootId: 'b2', seq: 2, headSeq: 1 })) } },
-    { name: 'corrupted snapshot apply failure', async poison(h) { h.nextEvents((_u, sig) => { const c = controlledEventStream(sig); c.send(snapFrame({ seq: 4, conversations: 'corrupted' })); return c }) } },
+    { name: 'corrupted snapshot apply failure', async poison(h) { h.queueStream(snapFrame({ seq: 4, conversations: 'corrupted' })) } },
     { name: 'invalid JSON delta frame', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); f.send('event: notification\ndata: {"seq":3,"broken\n\n') } },
-    { name: 'null-payload snapshot first frame', async poison(h) { h.nextEvents((_u, sig) => { const c = controlledEventStream(sig); c.send('event: snapshot\ndata: null\n\n'); return c }); await h.waitFor(() => h.eventsUrls.length >= 2) } },
+    { name: 'null-payload snapshot first frame', async poison(h) { h.queueStream('event: snapshot\ndata: null\n\n'); await h.waitFor(() => h.eventsUrls.length >= 2) } },
     { name: 'null-payload resumed control frame', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); const q = h.queueStream(); f.end(); const { url, stream } = await q.connected(); assert.equal(url, '/api/events?afterSeq=2&bootId=b1'); stream.send('event: resumed\ndata: null\n\n') } },
     { name: 'delta frame missing event field', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); f.send(`event: notification\ndata: ${JSON.stringify({ seq: 3 })}\n\n`) } },
     { name: 'frame sequence gap', async poison(h) { const f = await h.openSnapshot({ seq: 2 }); f.send(eventFrame(4, { type: 'notification', level: 'info', title: 'skip 3' })) } },
@@ -654,7 +608,7 @@ describe('sse-resume', () => {
       await withSseHarness({
         children: e(PluginSlot, { ownerPluginId: 'builtin:composer', name: 'status' }),
         onFetch: (path, init) => {
-          if (path.startsWith('/api/session-docs/events')) return new Response(hangingEventStream(() => {}, { signal: init?.signal ?? null }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+          if (path.startsWith('/api/session-docs/events')) return eventStreamResponse(hangingEventStream(() => {}, { signal: init?.signal }))
           if (path === '/api/plugins/hash%3Ap/client.mjs?module=index.tsx&hash=h-new') return new Response(hashV2Code, { status: 200, headers: { 'x-helmx-client-hash': 'h-new' } })
           if (path === '/api/plugins/hash%3Ap/docs/missing') { hashErrCalls++; return hashRecovers ? jsonOk({ value: { recovered: true } }) : docErr('missing') }
           if (path === '/api/plugins/keep%3Ap/docs/missing') { keepErrCalls++; return docErr('missing') }
