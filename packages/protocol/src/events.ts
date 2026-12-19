@@ -1,12 +1,11 @@
 /** `GET /api/events` SSE and multiplexed SessionDoc stream contracts (browser-safe). */
-import type { AskAnswers, AskSpec } from './ask.js'
-import type { Profile, PromptTemplate } from './assets.js'
-import type { ConversationEntry, ConversationLive, ConversationSummary } from './conversation.js'
+import type { AskSpec } from './ask.js'
+import type { ConversationLive, ConversationSummary } from './conversation.js'
 import type { NodeInfo } from './env-rpc.js'
 import { HelmxError } from './error.js'
 import { isPlainObject } from './utils.js'
 import type { ConversationLiveDelta } from './live-delta.js'
-import type { LocalizedText } from './locale.js'
+import type { CoreEventPayloadMap } from './event-payloads.js'
 import type { PluginSummary, PublicPluginDoc, PublicPluginSessionDoc } from './plugin-dto.js'
 import type { PluginUiContribution } from './ui.js'
 import type { UiPreferences } from './ui-preferences.js'
@@ -69,37 +68,11 @@ export function createEventSnapshotAssembler(): (event: string, payload: unknown
   }
 }
 
-export type HelmxEventType =
-  | 'conversation.upsert'
-  | 'conversation.deleted'
-  | 'conversation.entry'
-  | 'ask.upsert'
-  | 'ask.resolved'
-  | 'plugin.changed'
-  | 'plugin.doc.updated'
-  | 'plugin.session_doc.updated'
-  | 'models.changed'
-  | 'node.changed'
-  | 'profile.changed'
-  | 'templates.changed'
-  | 'ui_preferences.changed'
-  | 'notification'
+type CoreEvent<K extends keyof CoreEventPayloadMap> = CoreEventPayloadMap[K]
 
-export interface ConversationUpsertEvent {
-  type: 'conversation.upsert'
-  conversation: ConversationSummary
-}
-
-export interface ConversationDeletedEvent {
-  type: 'conversation.deleted'
-  conversationId: number
-}
-
-export interface ConversationEntryEvent {
-  type: 'conversation.entry'
-  conversationId: number
-  entry: ConversationEntry
-}
+export interface ConversationUpsertEvent extends CoreEvent<'conversation.upsert'> {}
+export interface ConversationDeletedEvent extends CoreEvent<'conversation.deleted'> {}
+export interface ConversationEntryEvent extends CoreEvent<'conversation.entry'> {}
 
 export interface HelmxTransientLiveFrame {
   live: ConversationLive
@@ -154,28 +127,10 @@ export interface ConversationTurnContextEvent {
   readonly totalEstimatedTokens: number
 }
 
-export interface AskUpsertEvent {
-  type: 'ask.upsert'
-  ask: AskSpec
-}
-
-export interface AskResolvedEvent {
-  type: 'ask.resolved'
-  askId: string
-  status: 'answered' | 'cancelled' | 'superseded'
-  answers?: AskAnswers
-}
-
-export interface PluginChangedEvent {
-  type: 'plugin.changed'
-  plugin: PluginSummary
-  ui: PluginUiContribution[]
-}
-
-export interface PluginDocUpdatedEvent {
-  type: 'plugin.doc.updated'
-  doc: PublicPluginDoc
-}
+export interface AskUpsertEvent extends CoreEvent<'ask.upsert'> {}
+export interface AskResolvedEvent extends CoreEvent<'ask.resolved'> {}
+export interface PluginChangedEvent extends CoreEvent<'plugin.changed'> {}
+export interface PluginDocUpdatedEvent extends CoreEvent<'plugin.doc.updated'> {}
 
 export interface PluginSessionDocUpdatedEvent {
   type: 'plugin.session_doc.updated'
@@ -192,88 +147,32 @@ export interface ModelsChangedEvent {
   payload: { providers: string[] }
 }
 
-export interface NodeChangedEvent {
-  type: 'node.changed'
-  node: NodeInfo
-  removed?: boolean
-}
-
-export interface ProfileChangedEvent {
-  type: 'profile.changed'
-  profile: Profile
-  removed?: boolean
-}
-
-export interface TemplatesChangedEvent {
-  type: 'templates.changed'
-  template: PromptTemplate
-  removed?: boolean
-}
-
-export interface UiPreferencesChangedEvent {
-  type: 'ui_preferences.changed'
-  preferences: UiPreferences
-}
-
-export interface NotificationEvent {
-  type: 'notification'
-  level: 'info' | 'warning' | 'error'
-  title: LocalizedText
-  body?: LocalizedText
-  conversationId?: number
-  view?: string
-  tag?: string
-  browser?: boolean
-  suppressWhenViewing?: boolean
-}
+export interface NodeChangedEvent extends CoreEvent<'node.changed'> {}
+export interface ProfileChangedEvent extends CoreEvent<'profile.changed'> {}
+export interface TemplatesChangedEvent extends CoreEvent<'templates.changed'> {}
+export interface UiPreferencesChangedEvent extends CoreEvent<'ui_preferences.changed'> {}
+export interface NotificationEvent extends CoreEvent<'notification'> {}
 
 export interface CustomHelmxEvent {
   type: string
   payload: unknown
 }
 
-export type HelmxEvent =
-  | ConversationUpsertEvent
-  | ConversationDeletedEvent
-  | ConversationEntryEvent
-  | AskUpsertEvent
-  | AskResolvedEvent
-  | PluginChangedEvent
-  | PluginDocUpdatedEvent
-  | PluginSessionDocUpdatedEvent
-  | ModelsChangedEvent
-  | NodeChangedEvent
-  | ProfileChangedEvent
-  | TemplatesChangedEvent
-  | UiPreferencesChangedEvent
-  | NotificationEvent
-  | CustomHelmxEvent
+type DurableEventMap = CoreEventPayloadMap & {
+  'models.changed': ModelsChangedEvent
+  'plugin.session_doc.updated': PluginSessionDocUpdatedEvent
+}
 
-export interface HostEventMap {
-  'conversation.upsert': ConversationUpsertEvent
-  'conversation.deleted': ConversationDeletedEvent
-  'conversation.entry': ConversationEntryEvent
+export type HelmxEventType = keyof DurableEventMap
+export type HelmxEvent = DurableEventMap[HelmxEventType] | CustomHelmxEvent
+
+export interface HostEventMap extends DurableEventMap {
   'conversation.live': ConversationLiveEvent
   'conversation.stream': ConversationStreamEvent
   'conversation.turn_context': ConversationTurnContextEvent
-  'ask.upsert': AskUpsertEvent
-  'ask.resolved': AskResolvedEvent
-  'plugin.changed': PluginChangedEvent
-  'plugin.doc.updated': PluginDocUpdatedEvent
-  'plugin.session_doc.updated': PluginSessionDocUpdatedEvent
-  'models.changed': ModelsChangedEvent
-  'node.changed': NodeChangedEvent
-  'profile.changed': ProfileChangedEvent
-  'templates.changed': TemplatesChangedEvent
-  'ui_preferences.changed': UiPreferencesChangedEvent
-  notification: NotificationEvent
 }
 
 export type HostEventEmitPayload<K extends keyof HostEventMap> = HostEventMap[K] | Omit<HostEventMap[K], 'type'>
-
-type _AssertAllCoreEventsInHostEventMap = Exclude<HelmxEventType, keyof HostEventMap> extends never ? true : never
-const _assertAllCoreEventsInHostEventMap: _AssertAllCoreEventsInHostEventMap = true
-void _assertAllCoreEventsInHostEventMap
 
 export interface HelmxEventFrame {
   seq: HelmxEventSeq

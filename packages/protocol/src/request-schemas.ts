@@ -17,7 +17,7 @@ import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
 import { CONVERSATION_GREP_ROLES, CONVERSATION_GREP_TOOL_PHASES, type ConversationGrepOptions, type ConversationRuntimeModelRequest, type ConversationSearchOptions, type SkillSaveRequest } from './http.js'
 import { HELMX_LOCALES } from './locale.js'
-import { OMNIBOX_SURFACE_KINDS, type OmniboxSearchQuery, type OmniboxSuggestQuery } from './search.js'
+import { OMNIBOX_MAX_QUERY_LIMIT, OMNIBOX_MAX_SURFACE_PARAMS_LENGTH, OMNIBOX_SURFACE_KINDS, type OmniboxSearchQuery, type OmniboxSuggestQuery } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
 import { SKILL_KIT_PLUGIN_MODES, type SkillKitExportInput, type SkillKitRecordInput } from './skill-kits.js'
 import { MAX_SAFE_INT, SIDEBAR_VIEWS_PREFERENCE_SCHEMA, TB, type AssertExact } from './typebox-primitives.js'
@@ -72,14 +72,14 @@ const CONVERSATION_INPUT_PROPS = {
 }
 
 const OMNIBOX_CONTEXT_PROPS = {
-  limit: TB.opt(Type.Integer({ minimum: 1, maximum: 100 })),
+  limit: TB.opt(Type.Integer({ minimum: 1, maximum: OMNIBOX_MAX_QUERY_LIMIT })),
   locale: TB.opt(TB.en(HELMX_LOCALES)),
   conversationId: TB.optPosInt,
   pluginId: TB.opt(OmniboxSurfaceIdSchema),
   screenId: TB.opt(OmniboxEntityIdSchema),
   profileId: TB.opt(OmniboxSurfaceIdSchema),
   entityId: TB.opt(OmniboxEntityIdSchema),
-  surfaceParams: TB.opt(TB.pattern(REQUEST_SCHEMA_PATTERNS.nonWhitespace, { minLength: 1, maxLength: 4096 })),
+  surfaceParams: TB.opt(TB.pattern(REQUEST_SCHEMA_PATTERNS.nonWhitespace, { minLength: 1, maxLength: OMNIBOX_MAX_SURFACE_PARAMS_LENGTH })),
 }
 
 const ProfileStarterSchema = TB.strictObj({

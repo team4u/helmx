@@ -194,6 +194,21 @@ test('GET /api/omnibox/search: E2E FTS5 + providers, disable lifecycle, current-
     const r = await apiJson(kernel, 'GET', url)
     assert.equal(r.status, 400, url); assert.equal(r.code, 'validation_error', url)
   }
+  const invalidContext = { surface: 'models', screenId: '😀'.repeat(129), surfaceParams: '{invalid' } as const
+  for (const [endpoint, fields] of [['search', { q: 'ok', ...invalidContext }], ['suggest', invalidContext]] as const) {
+    const query = new URLSearchParams(fields)
+    const r = await apiJson<{ error: { message: string } }>(kernel, 'GET', `/api/omnibox/${endpoint}?${query}`)
+    assert.equal(r.status, 400)
+    assert.equal(r.code, 'validation_error')
+    assert.equal(r.body.error.message, 'surfaceParams must be valid JSON')
+  }
+  const screenIdError = {
+    code: 'validation_error',
+    message: 'screenId must be a trimmed non-empty single-line string (max 256 chars)',
+  }
+  await assert.rejects(() => runOmniboxSearch(kernel, { q: 'ok', ...invalidContext }), screenIdError)
+  await assert.rejects(() => runOmniboxSuggest(kernel, invalidContext), screenIdError)
+
   for (const path of ['/api/omnibox/search?q=ok', '/api/omnibox/suggest?surface=models']) {
     const r = await apiJson(kernel, 'POST', path)
     assert.equal(r.status, 405); assert.equal(r.code, 'method_not_allowed')

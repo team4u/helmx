@@ -87,7 +87,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginDisable),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { ...ID_PATH, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginDisable) },
-    cli: { command: ['plugins', 'disable'], positional: ID_POS },
+    cli: { command: ['plugins', 'disable'], positional: ID_POS, http: { queryParams: [] } },
   }),
   defineCoreOp('plugins.reload', {
     description: 'Hot-reload an external plugin with doctor preflight',
@@ -109,7 +109,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     description: 'Update an installed external plugin package and reload when files changed',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginUpdate),
     http: { ...ID_PATH, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginUpdate) },
-    cli: { command: ['plugins', 'update'], positional: optPos('id', 'id'), sharedCommand: true },
+    cli: { command: ['plugins', 'update'], positional: optPos('id', 'id'), sharedCommand: true, http: { bodyMode: 'required' } },
     action: false,
   }),
   defineCoreOp('plugins.remove', {

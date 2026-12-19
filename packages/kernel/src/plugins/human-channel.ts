@@ -20,6 +20,7 @@ import {
   type HumanChannelSubmitOptions,
   type PluginHumanChannelInfo,
 } from '@helmx/protocol';
+import { pickDefined } from '../shared/json.js';
 import type { HostApiDependencies } from './host-api.js';
 import { jsonClone } from './shared.js';
 import type { PluginHostHumanChannelBackend, PluginState } from './types.js';
@@ -38,8 +39,6 @@ const failVal = (message: string, details?: Record<string, unknown>): never => {
 const assertVal = (cond: unknown, message: string, details?: Record<string, unknown>): void => {
   if (!cond) failVal(message, details);
 };
-const pickDefined = <T extends Record<string, unknown>>(obj: T): T =>
-  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T;
 
 function ignoreNotFound<T>(fn: () => T): T | undefined {
   try {

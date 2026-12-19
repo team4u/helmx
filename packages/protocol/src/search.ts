@@ -1,9 +1,12 @@
 /** Global Omnibox search, plugin config catalog, and keyword filtering contracts (browser-safe). */
 import type { ModelCatalog, SkillSummary } from './assets.js'
+import { HelmxError } from './error.js'
 import type { SearchHit } from './http.js'
+import { assertNoForbiddenJsonKeys, definePlainJsonProperty } from './json-safe.js'
 import type { HelmxLocale, LocalizedText } from './locale.js'
 import type { MaybePromise } from './plugin-dto.js'
 import type { PluginManifestConfigField } from './plugin-manifest.js'
+import { isPlainObject } from './utils.js'
 
 export const HELMX_SEARCH_CAPABILITY_ID = 'helmx.search' as const
 export const PLUGIN_SEARCH_ITEM_KINDS = ['page', 'setting', 'resource', 'command'] as const
@@ -17,6 +20,50 @@ export type OmniboxSurfaceKind = (typeof OMNIBOX_SURFACE_KINDS)[number]
 const OMNIBOX_SURFACE_KIND_SET: ReadonlySet<string> = new Set(OMNIBOX_SURFACE_KINDS)
 export const isOmniboxSurfaceKind = (value: unknown): value is OmniboxSurfaceKind =>
   typeof value === 'string' && OMNIBOX_SURFACE_KIND_SET.has(value)
+
+export const OMNIBOX_MAX_QUERY_LIMIT = 100
+export const OMNIBOX_MAX_SURFACE_PARAMS_LENGTH = 4096
+const MAX_SURFACE_PARAM_KEYS = 8
+const MAX_SURFACE_PARAM_LENGTH = 128
+const SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
+
+export function parseOmniboxSurfaceParams(raw: string): Record<string, string> {
+  function fail(message: string, details?: Record<string, unknown>): never {
+    throw new HelmxError('validation_error', message, 400, details)
+  }
+  if (typeof raw !== 'string' || raw.trim().length === 0 || raw.length > OMNIBOX_MAX_SURFACE_PARAMS_LENGTH) {
+    fail(`surfaceParams must be a non-empty JSON object string (max ${OMNIBOX_MAX_SURFACE_PARAMS_LENGTH} chars)`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    fail('surfaceParams must be valid JSON')
+  }
+  if (!isPlainObject(parsed)) fail('surfaceParams must be a plain JSON object of string values')
+  assertNoForbiddenJsonKeys(parsed, 'surfaceParams', {
+    makeError: (reason, extra) => new HelmxError('validation_error', `surfaceParams ${reason}`, 400, extra),
+  })
+  const keys = Object.keys(parsed)
+  if (keys.length > MAX_SURFACE_PARAM_KEYS) {
+    fail(`surfaceParams exceeds maximum of ${MAX_SURFACE_PARAM_KEYS} keys`, {
+      maxKeys: MAX_SURFACE_PARAM_KEYS,
+      count: keys.length,
+    })
+  }
+  const out: Record<string, string> = {}
+  for (const key of keys) {
+    if (key.length === 0 || key.length > MAX_SURFACE_PARAM_LENGTH || SINGLE_LINE_CONTROL_RE.test(key)) {
+      fail(`surfaceParams key must be a non-empty single-line string (max ${MAX_SURFACE_PARAM_LENGTH} chars)`)
+    }
+    const val = parsed[key]
+    if (typeof val !== 'string' || val.length > MAX_SURFACE_PARAM_LENGTH || SINGLE_LINE_CONTROL_RE.test(val)) {
+      fail(`surfaceParams.${key} must be a single-line string (max ${MAX_SURFACE_PARAM_LENGTH} chars)`, { key })
+    }
+    definePlainJsonProperty(out, key, val)
+  }
+  return out
+}
 
 export interface OmniboxSurfaceContext {
   kind: OmniboxSurfaceKind

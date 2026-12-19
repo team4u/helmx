@@ -30,7 +30,7 @@ export const MODEL_CORE_OPERATIONS = [
   defineCoreOp('models.refresh', {
     description: 'Refresh dynamic model catalogs for all or specified providers',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.modelsRefresh),
-    cli: { command: ['models', 'refresh'], description: 'Refresh dynamic model catalog (POST /api/models/refresh; supports --provider, --providers, --force)' },
+    cli: { command: ['models', 'refresh'], http: { bodyMode: 'required' }, description: 'Refresh dynamic model catalog (POST /api/models/refresh; supports --provider, --providers, --force)' },
   }),
   defineCoreOp('models.test', {
     description: 'Run a read-only connection, authentication, and model catalog availability check for a configured provider (never probes arbitrary URLs or modifies config)',

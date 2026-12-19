@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import { HelmxError, type ConversationSummary, type PluginSummary, type SkillSummary } from '@helmx/protocol'
+import { HelmxError, SKILL_CORE_OPERATIONS, type ConversationSummary, type PluginSummary, type SkillSummary } from '@helmx/protocol'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { FileError, type BinaryReader, type ExecutionEnv, type FileInfo, type Result } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
@@ -29,7 +29,7 @@ import {
 import { ScopedSkillService } from '../src/runtime/scoped-skills.js'
 import { TurnContextAssembler } from '../src/runtime/turn-context.js'
 import { createLoadSkillTool } from '../src/runtime/tools/skill-tools.js'
-import { registerSkillCoreActions } from '../src/runtime/core-actions/skill.js'
+import { createSkillCommands, registerCoreActionsFromOperations } from '../src/runtime/core-actions/index.js'
 import type { PluginHost } from '../src/plugins/index.js'
 
 const makeConv = (id: number, over: Partial<ConversationSummary> = {}) => makeConversationSummary({ id, ...over })
@@ -99,7 +99,7 @@ async function createSkillEnv(t: CleanupRegistrar, opts: {
     listPlugins: () => [...pluginsSnapshot, ...host.list()],
   })
   const assembler = new TurnContextAssembler({ profiles, scopedSkills, executionEnv, isNodeOnline, redact, notifyWarning: () => {} })
-  registerSkillCoreActions({ skills, scopedSkills } as never, host)
+  registerCoreActionsFromOperations(host, SKILL_CORE_OPERATIONS, createSkillCommands({ skills, scopedSkills }))
   const loadSkillTool = createLoadSkillTool({ redact, loadSkillForConversation: (cid, inp) => scopedSkills.loadSkillForConversation(cid, inp) })
   return { dataDir, homeDir, profiles, skills, scopedSkills, assembler, host, conversations, envCalls, pluginsSnapshot, loadSkillTool }
 }
