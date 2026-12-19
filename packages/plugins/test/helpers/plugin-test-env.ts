@@ -503,6 +503,9 @@ export interface OpenMinimalRuntimeOptions {
   /** Default `true`; pass `false` to register additional test plugins before calling `kernel.start()`. */
   autoStart?: boolean
   providers?: KernelRuntimeOptions['providers']
+  execution?: KernelRuntimeOptions['execution']
+  hubPlatform?: KernelRuntimeOptions['hubPlatform']
+  nodeJoinGraceMs?: KernelRuntimeOptions['nodeJoinGraceMs']
   /** Optional hook before `start()` (e.g., to disable `builtin:title` autoTitle if registered). */
   beforeStart?: (kernel: KernelRuntime) => Promise<void> | void
 }
@@ -521,46 +524,44 @@ export async function openMinimalRuntime(
   close: () => Promise<void>
 }> {
   const ownedTempDir = options.dataDir === undefined
-  const dataDir =
-    options.dataDir ??
-    (options.t !== undefined
-      ? createTempDir(options.t, options.prefix ?? 'helmx-min-rt-')
-      : await makeTempDir(options.prefix ?? 'helmx-min-rt-'))
+  const dataDir = options.dataDir ?? await makeTempDir(options.prefix ?? 'helmx-min-rt-')
   const faux = options.faux ?? fauxProvider(options.fauxOptions)
-  const runtime = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    cwd: options.cwd ?? dataDir,
-    ...(options.hubUrl !== undefined ? { hubUrl: options.hubUrl } : {}),
-    model: options.model ?? 'faux/faux-1',
-    providers: options.providers ?? [faux.provider],
-    autoResume: options.autoResume ?? false,
-  })
+  let runtime: KernelRuntime | undefined
+  let closing: Promise<void> | undefined
+  const dispose = async () => {
+    try {
+      await runtime?.close().catch(() => {})
+    } finally {
+      if (ownedTempDir && options.t === undefined) await cleanupDir(dataDir)
+    }
+  }
+  const close = () => closing ??= dispose()
   try {
-    for (const plugin of plugins) {
-      await runtime.plugins.register(plugin)
-    }
-    if (options.beforeStart !== undefined) {
-      await options.beforeStart(runtime)
-    }
-    if (options.autoStart !== false) {
-      await runtime.start()
-    }
+    runtime = await KernelRuntime.open({
+      execution: options.execution ?? createEnvFabric,
+      platform: createPlatform,
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: options.cwd ?? dataDir,
+      ...(options.hubUrl !== undefined ? { hubUrl: options.hubUrl } : {}),
+      ...(options.hubPlatform !== undefined ? { hubPlatform: options.hubPlatform } : {}),
+      ...(options.nodeJoinGraceMs !== undefined ? { nodeJoinGraceMs: options.nodeJoinGraceMs } : {}),
+      model: options.model ?? 'faux/faux-1',
+      providers: options.providers ?? [faux.provider],
+      autoResume: options.autoResume ?? false,
+    })
+    for (const plugin of plugins) await runtime.plugins.register(plugin)
+    await options.beforeStart?.(runtime)
+    if (options.autoStart !== false) await runtime.start()
   } catch (error) {
-    await runtime.close().catch(() => {})
-    if (ownedTempDir && options.t === undefined) await cleanupDir(dataDir)
+    await close()
+    if (ownedTempDir && options.t !== undefined) await cleanupDir(dataDir)
     throw error
   }
-  let closed = false
-  const close = async () => {
-    if (closed) return
-    closed = true
-    await runtime.close().catch(() => {})
-    if (ownedTempDir && options.t === undefined) await cleanupDir(dataDir)
-  }
-  options.t?.onTestFinished(close)
+  options.t?.onTestFinished(async () => {
+    await close()
+    if (ownedTempDir) await cleanupDir(dataDir)
+  })
   return { dataDir, kernel: runtime, faux, close }
 }
 

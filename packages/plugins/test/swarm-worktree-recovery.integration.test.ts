@@ -49,7 +49,7 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       writeSync(1, 'SEED_RESULT=' + JSON.stringify({ coordId: coord.id, groupId, workerId: worker.workerConversationId }) + '\\n')
       process.kill(process.pid, 'SIGKILL')
     `
-    const { stdout } = await spawnSigkillSeeder(t, root, 'seed-worker-kill.mjs', seederScript, /^SEED_RESULT=/m)
+    const { stdout } = await spawnSigkillSeeder(t, root, 'seed-worker-kill', seederScript, /^SEED_RESULT=/m)
     const seeded = parseSeedLine<{ coordId: number; groupId: string; workerId: number }>(stdout, 'SEED_RESULT=')
 
     const metaPath = join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', seeded.groupId, 'meta.json')

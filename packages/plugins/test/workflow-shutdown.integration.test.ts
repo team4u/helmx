@@ -26,7 +26,7 @@ test.for([
   assert.equal(header.id, run.id)
   assert.equal(header.status, expectedStatus, JSON.stringify(header))
   assert.equal(header.phase, expectedPhase)
-  const detail = readPersistedDetail(dataDir, 1, run.id)
+  const detail = readPersistedDetail(dataDir, run.id)
   assert.equal(detail.id, run.id)
   assert.ok(typeof detail.script === 'string' && detail.script.includes('shutdown-persistence'))
   await reopened.close()

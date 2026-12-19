@@ -5,18 +5,16 @@ import { describe, it, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 import { testRegistryOf } from '@helmx/envfabric/testing'
-import { KernelRuntime } from '@helmx/kernel'
-import { createPlatform } from '@helmx/platform'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
+import type { KernelRuntime, EnvFabricFactory } from '@helmx/kernel'
 import { HelmxError } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type WorkflowRunSummary, type WorkflowSaveResult } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
 import {
-  assertRejectsCode, createTempDir, deferred, fauxToolMsg, makeFauxProvider, waitFor, type FauxProviderHandle,
+  assertRejectsCode, createTempDir, deferred, fauxToolMsg, openMinimalRuntime, waitFor, type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
 
-let createdFabric: EnvFabric | undefined
+const fabricByKernel = new WeakMap<KernelRuntime, EnvFabric>()
 
 function writeSkillFiles(baseDir: string, skillId: string, files: Record<string, string>): void {
   const dir = join(baseDir, skillId)
@@ -92,8 +90,9 @@ async function registerVirtualRemoteNode(
   let nextReaderId = 1
   const readers = new Map<string, { path: string; bytes: Buffer }>()
   const issued = await kernel.nodes.issueNodeToken(nodeId)
-  if (!createdFabric) throw new Error('kernel did not create its EnvFabric')
-  const reg = await testRegistryOf(createdFabric).register(
+  const fabric = fabricByKernel.get(kernel)
+  assert.ok(fabric, 'kernel did not create its EnvFabric')
+  const reg = await testRegistryOf(fabric).register(
     fakeSocket as never,
     { nodeId, token: issued.token, hostname: `${nodeId}.test`, platform: 'linux' },
     () => ({
@@ -138,18 +137,16 @@ async function openTestKernel(t: TestContext, prefix: string, cwdDirName = 'ws')
   const root = createTempDir(t, prefix)
   const dataDir = join(root, 'data'), cwd = join(root, cwdDirName)
   mkdirSync(dataDir, { recursive: true }); mkdirSync(cwd, { recursive: true })
-  const live: KernelRuntime[] = []
-  t.onTestFinished(async () => { for (const k of live) await k.close().catch(() => {}) })
-  const open = (provider: FauxProviderHandle['provider']) => KernelRuntime.open({
-    execution: (ports) => { const f = createEnvFabric(ports); createdFabric = f; return f },
-    platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd, model: 'faux/faux-1', providers: [provider], autoResume: false,
-  })
-  const faux = makeFauxProvider()
-  const kernel = await open(faux.provider)
-  live.push(kernel)
-  await kernel.plugins.register(createWorkflowPlugin())
-  await kernel.start()
-  return { kernel, faux, root, dataDir, cwd, reopen: async () => { const k = await open(makeFauxProvider().provider); live.push(k); return k } }
+  const open = async (plugins: Parameters<typeof openMinimalRuntime>[0], autoStart: boolean) => {
+    let fabric: EnvFabric | undefined
+    const execution: EnvFabricFactory = (ports) => (fabric = createEnvFabric(ports))
+    const runtime = await openMinimalRuntime(plugins, { t, dataDir, cwd, execution, autoStart })
+    assert.ok(fabric)
+    fabricByKernel.set(runtime.kernel, fabric)
+    return runtime
+  }
+  const { kernel, faux, close } = await open([createWorkflowPlugin()], true)
+  return { kernel, faux, root, dataDir, cwd, close, reopen: async () => (await open([], false)).kernel }
 }
 
 describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () => {
@@ -185,20 +182,26 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
 
     const savedInline = await wfSave(kernel, { script: 'export const meta = { name: "inline-one", description: "inline" }\nreturn 1' })
     assert.deepEqual({ created: savedInline.created, name: savedInline.workflow.name }, { created: true, name: 'inline-one' })
-    assert.equal((await wfSave(kernel, { scriptPath: 'local-save.js' }, { conversationId: localConv.id })).workflow.name, 'local-file')
-    assert.equal((await wfSave(kernel, { scriptPath: 'scripts/deploy.js' }, { conversationId: remoteConv.id })).workflow.name, 'remote-deploy')
+    for (const [input, conversationId, expectedName] of [
+      [{ scriptPath: 'local-save.js' }, localConv.id, 'local-file'],
+      [{ scriptPath: 'scripts/deploy.js' }, remoteConv.id, 'remote-deploy'],
+      [{ skill: { skillId: 'review-pack', path: 'workflows/review.js' } }, localConv.id, 'skill-review'],
+      [{ skill: { skillId: 'remote-kit', path: 'workflows/sync.js' } }, remoteConv.id, 'remote-skill-wf'],
+    ] as const) {
+      assert.equal((await wfSave(kernel, input, { conversationId })).workflow.name, expectedName)
+    }
     assert.ok(remote.readPaths.includes('/remote-only/repo/scripts/deploy.js'))
     const savedRemoteStandalone = await wfSave(kernel, { scriptPath: '/remote-only/repo/scripts/deploy.js', nodeId: 'remote-box', overwrite: true })
     assert.deepEqual({ created: savedRemoteStandalone.created, name: savedRemoteStandalone.workflow.name }, { created: false, name: 'remote-deploy' })
 
-    await assertRejectsCode(() => wfSave(kernel, { scriptPath: '/remote-only/repo/scripts/missing.js', nodeId: 'remote-box' }), 'not_found', 404)
-    await assertRejectsCode(() => wfSave(kernel, { scriptPath: '/remote-only/repo/scripts/huge.js', nodeId: 'remote-box' }), 'validation_error', 400)
-
-    assert.equal((await wfSave(kernel, { skill: { skillId: 'review-pack', path: 'workflows/review.js' } }, { conversationId: localConv.id })).workflow.name, 'skill-review')
-    assert.equal((await wfSave(kernel, { skill: { skillId: 'remote-kit', path: 'workflows/sync.js' } }, { conversationId: remoteConv.id })).workflow.name, 'remote-skill-wf')
-
-    await assertRejectsCode(() => wfSave(kernel, { skill: { skillId: 'review-pack', path: 'workflows/review.js' } }, { conversationId: limitedConv.id }), 'skill_not_available', 403)
-    await assertRejectsCode(() => wfSave(kernel, { skill: { skillId: 'disabled-pack', path: 'workflows/hidden.js' } }), 'skill_not_available', 403)
+    for (const [input, context, code, status] of [
+      [{ scriptPath: '/remote-only/repo/scripts/missing.js', nodeId: 'remote-box' }, undefined, 'not_found', 404],
+      [{ scriptPath: '/remote-only/repo/scripts/huge.js', nodeId: 'remote-box' }, undefined, 'validation_error', 400],
+      [{ skill: { skillId: 'review-pack', path: 'workflows/review.js' } }, { conversationId: limitedConv.id }, 'skill_not_available', 403],
+      [{ skill: { skillId: 'disabled-pack', path: 'workflows/hidden.js' } }, undefined, 'skill_not_available', 403],
+    ] as const) {
+      await assertRejectsCode(() => wfSave(kernel, input, context), code, status)
+    }
 
     remote.disconnect()
     assert.equal(kernel.envFabric.isOnline('remote-box'), false)
@@ -215,7 +218,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
   })
 
   it('workflows.run 支持 skill 直连：meta.inputSchema 校验、展示名回退、优先级、Profile.skills 403、断点续跑与重启恢复', async (t) => {
-    const { kernel, dataDir, cwd, reopen } = await openTestKernel(t, 'helmx-wf-sources-skill-run-')
+    const { kernel, dataDir, cwd, close, reopen } = await openTestKernel(t, 'helmx-wf-sources-skill-run-')
     writeSkillFiles(join(dataDir, 'skills'), 'pr-review', {
       'SKILL.md': skillMd('PR Review'),
       'workflows/review.js': 'export const meta = { name: "PR Review Flow", description: "Review", inputSchema: { type: "object", required: ["branch"], properties: { branch: { type: "string" }, strict: { type: "boolean", default: true } } } }\nreturn { source: "hub", branch: args.branch, strict: args.strict }',
@@ -285,7 +288,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () =
     const persisted = JSON.parse(readFileSync(join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', `${inFlight.id}.detail.json`), 'utf8')) as Record<string, unknown>
     assert.equal(typeof persisted['script'], 'string')
 
-    await kernel.close()
+    await close()
     rmSync(join(dataDir, 'skills', 'pr-review', 'workflows', 'restartable.js'))
     const reopened = await reopen()
     await registerGate(reopened, false)

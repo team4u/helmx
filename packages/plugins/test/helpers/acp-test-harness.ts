@@ -48,6 +48,7 @@ import {
   makeConversationSummary,
   makeTempDir,
   waitFor,
+  type CleanupRegistrar,
 } from './plugin-test-env.js'
 
 export const FAKE_ACP_CLI_PATH = join(dirname(fileURLToPath(import.meta.url)), '../acp-fake-cli.mjs')
@@ -182,6 +183,7 @@ export async function waitForConvIdle(
 }
 
 export interface AcpHostHarnessOptions {
+  t?: CleanupRegistrar
   prefix?: string
   onAsk?: (spec: AskCreateSpec) => Promise<AskResult>
   pluginOpts?: Parameters<typeof createAcpPlugin>[0]
@@ -340,35 +342,49 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
     host: hostBackend as never,
   })
 
-  if (opts.isReadOnly) {
-    const checkRo = opts.isReadOnly
-    await host.register({
-      id: 'test:ro-guard',
-      definePlugin(ctx) {
-        ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
-          assertActionAllowed: (req) => {
-            if (checkRo() && req.idempotent !== true) {
-              throw new HelmxError('action_read_only_violation', `blocked ${req.pluginId}.${req.actionId}`, 403)
-            }
-          },
-        })
-      },
-    }, { enabled: true })
+  const dispose = async () => {
+    try {
+      await host.dispose()
+    } finally {
+      pipes.cleanupAll()
+      await cleanupDir(tmp)
+    }
   }
-  if (opts.parentProfile) {
-    const stubAction = (id: string, idempotent: boolean, res: Record<string, unknown>) => ({
-      id, description: id, idempotent,
-      inputSchema: { type: 'object' as const, properties: {}, additionalProperties: false },
-      outputSchema: { type: 'object' as const, properties: {}, additionalProperties: true },
-      handler: () => res,
-    })
-    await host.register({ id: 'builtin:notes', definePlugin(ctx) { ctx.action(stubAction('list_vaults', true, { vaults: [] })); ctx.action(stubAction('create_note', false, { created: true })) } }, { enabled: true })
-    await host.register({ id: 'builtin:workflow', definePlugin(ctx) { ctx.action(stubAction('run', false, { ok: true })) } }, { enabled: true })
+  try {
+    if (opts.isReadOnly) {
+      const checkRo = opts.isReadOnly
+      await host.register({
+        id: 'test:ro-guard',
+        definePlugin(ctx) {
+          ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
+            assertActionAllowed: (req) => {
+              if (checkRo() && req.idempotent !== true) {
+                throw new HelmxError('action_read_only_violation', `blocked ${req.pluginId}.${req.actionId}`, 403)
+              }
+            },
+          })
+        },
+      }, { enabled: true })
+    }
+    if (opts.parentProfile) {
+      const stubAction = (id: string, idempotent: boolean, res: Record<string, unknown>) => ({
+        id, description: id, idempotent,
+        inputSchema: { type: 'object' as const, properties: {}, additionalProperties: false },
+        outputSchema: { type: 'object' as const, properties: {}, additionalProperties: true },
+        handler: () => res,
+      })
+      await host.register({ id: 'builtin:notes', definePlugin(ctx) { ctx.action(stubAction('list_vaults', true, { vaults: [] })); ctx.action(stubAction('create_note', false, { created: true })) } }, { enabled: true })
+      await host.register({ id: 'builtin:workflow', definePlugin(ctx) { ctx.action(stubAction('run', false, { ok: true })) } }, { enabled: true })
+    }
+    for (const plugin of opts.extraPlugins ?? []) await host.register(plugin, { enabled: true })
+    await host.register(createAcpPlugin(opts.pluginOpts), { enabled: true })
+    await host.start()
+    if (opts.reconcile !== false) await host.reconcile()
+  } catch (error) {
+    await dispose().catch(() => {})
+    throw error
   }
-  for (const plugin of opts.extraPlugins ?? []) await host.register(plugin, { enabled: true })
-  await host.register(createAcpPlugin(opts.pluginOpts), { enabled: true })
-  await host.start()
-  if (opts.reconcile !== false) await host.reconcile()
+  opts.t?.onTestFinished(dispose)
 
   const emitHostEvent = async (type: string, payload: unknown): Promise<void> => {
     for (const listener of [...(eventListeners.get(type) ?? [])]) await listener(payload)
@@ -452,6 +468,6 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
     getTurns: (id = 1) => host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, id).value as AcpTurnsSessionDoc | null,
     getBinding: (id = 1) => sessionDocs.getParsed<AcpConversationBinding | null>(ACP_PLUGIN_ID, ACP_SESSION_DOC, id) ?? null,
     listStatus: () => host.invokeAction(ACP_PLUGIN_ID, 'list', {}) as Promise<AcpListOutput>,
-    dispose: async () => { await host.dispose(); pipes.cleanupAll(); await cleanupDir(tmp) },
+    dispose,
   }
 }
