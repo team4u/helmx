@@ -133,13 +133,15 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     for (const over of invalid) rejects(check, makeInput(over as never), `input ${JSON.stringify(over)}`)
 
     const refCheck = checker(CONVERSATION_DTO_SCHEMAS.attachmentRef)
-    accepts(refCheck, { id: 'art-1', name: 'note.txt', mimeType: 'text/plain', size: 0 }, 'attachment ref')
-    accepts(refCheck, { id: ' art-1 ', name: 'note.txt', mimeType: 'text/plain', size: 12 }, 'untrimmed non-blank id')
+    const ref = { id: 'art-1', name: 'note.txt', mimeType: 'text/plain', size: 0 }
+    accepts(refCheck, ref, 'attachment ref')
+    accepts(refCheck, { ...ref, id: ' art-1 ', size: 12 }, 'untrimmed non-blank id')
+    const invalidBase = { ...ref, name: 'a', size: 1 }
     for (const [label, bad] of [
       ['null ref', null], ['array ref', ['art-1']],
-      ['empty id', { id: '', name: 'a', mimeType: 'text/plain', size: 1 }],
-      ['whitespace id', { id: '\t', name: 'a', mimeType: 'text/plain', size: 1 }],
-      ['unsafe size', { id: 'art-1', name: 'a', mimeType: 'text/plain', size: Number.MAX_SAFE_INTEGER + 1 }],
+      ['empty id', { ...invalidBase, id: '' }],
+      ['whitespace id', { ...invalidBase, id: '\t' }],
+      ['unsafe size', { ...invalidBase, size: Number.MAX_SAFE_INTEGER + 1 }],
     ] as const) rejects(refCheck, bad, label)
   })
 
@@ -160,23 +162,24 @@ describe('CONVERSATION_DTO_SCHEMAS & CONVERSATION_STATUSES', () => {
     accepts(reqCheck, { text: '', references: [validRef] }, 'HTTP input with references')
     accepts(completionCheck, { id: 'c1', label: 'index.ts', insertText: '@index.ts', reference: validRef }, 'completion item')
 
-    for (const [label, bad] of [
-      ['empty provider', { provider: '', id: 'a', label: 'A' }],
-      ['untrimmed provider', { provider: ' core:workspace', id: 'a', label: 'A' }],
-      ['overlong provider', { provider: 'p'.repeat(129), id: 'a', label: 'A' }],
-      ['control char in provider', { provider: 'a\nb', id: 'a', label: 'A' }],
-      ['empty id', { provider: 'p', id: '', label: 'A' }],
-      ['whitespace id', { provider: 'p', id: '   ', label: 'A' }],
-      ['overlong id', { provider: 'p', id: 'x'.repeat(1025), label: 'A' }],
-      ['control char in id', { provider: 'p', id: 'a\u0000b', label: 'A' }],
-      ['multiline label', { provider: 'p', id: 'a', label: 'line1\nline2' }],
-      ['overlong label', { provider: 'p', id: 'a', label: 'l'.repeat(257) }],
-      ['control char in hint', { provider: 'p', id: 'a', label: 'A', hint: 'a\tb' }],
-      ['overlong hint', { provider: 'p', id: 'a', label: 'A', hint: 'h'.repeat(513) }],
-      ['overlong icon', { provider: 'p', id: 'a', label: 'A', icon: 'i'.repeat(65) }],
-      ['overlong target', { provider: 'p', id: 'a', label: 'A', target: 't'.repeat(513) }],
-      ['extra property', { provider: 'p', id: 'a', label: 'A', extra: true }],
-    ] as const) rejects(refCheck, bad, label)
+    const minimalRef = { provider: 'p', id: 'a', label: 'A' }
+    for (const [label, fields] of [
+      ['empty provider', { provider: '' }],
+      ['untrimmed provider', { provider: ' core:workspace' }],
+      ['overlong provider', { provider: 'p'.repeat(129) }],
+      ['control char in provider', { provider: 'a\nb' }],
+      ['empty id', { id: '' }],
+      ['whitespace id', { id: '   ' }],
+      ['overlong id', { id: 'x'.repeat(1025) }],
+      ['control char in id', { id: 'a\u0000b' }],
+      ['multiline label', { label: 'line1\nline2' }],
+      ['overlong label', { label: 'l'.repeat(257) }],
+      ['control char in hint', { hint: 'a\tb' }],
+      ['overlong hint', { hint: 'h'.repeat(513) }],
+      ['overlong icon', { icon: 'i'.repeat(65) }],
+      ['overlong target', { target: 't'.repeat(513) }],
+      ['extra property', { extra: true }],
+    ] as const) rejects(refCheck, { ...minimalRef, ...fields }, label)
 
     const tooMany = Array.from({ length: MAX_CONTEXT_REFERENCES_PER_INPUT + 1 }, (_, i) => ({
       provider: CORE_WORKSPACE_REF_PROVIDER, id: `f-${i}.ts`, label: `f-${i}.ts`,

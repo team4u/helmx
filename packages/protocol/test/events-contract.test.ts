@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { test } from 'vitest'
 import {
   EVENT_PAYLOAD_SCHEMAS, applyConversationLiveDelta, applyTextPrefix, checkSchema, diffConversationLive,
@@ -7,7 +8,7 @@ import {
   type ConversationLiveModelIdentity, type ConversationStreamEvent, type ConversationSummary, type ConversationTurnContextEvent,
   type HelmxEvent, type HelmxEventType, type HelmxHostApi, type HelmxHostNodeIpcPort, type HelmxPluginContext,
   type HelmxResumedFrame, type HelmxTransientLiveDeltaFrame, type HelmxTransientLiveFrame, type HostEventEmitPayload,
-  type HostEventMap, type HostNodesSlice, type HostProfilesSlice, type MaybePromise, type NodeInfo,
+  type HostEventMap, type HostNodesSlice, type HostProfilesSlice, type NodeInfo,
   type PluginClientContext, type PluginDocOptions, type PluginServiceSpec, type PluginSummary, type Profile,
   type PublicPluginSessionDoc, type SessionDocMultiplexAction, type SessionDocMultiplexFrame, type SessionDocSubscription,
 } from '../src/index.js'
@@ -55,18 +56,14 @@ test('encodeSessionDocSubParam / parseSessionDocSubParam: round-trip, strip stra
   }
 
   const secretPayload = 'secret_payload_token_456'
-  for (const bad of [
-    null, undefined, 'p/n/1', 42, [],
-    { pluginId: '', name: 'n', conversationId: 1 }, { pluginId: `.${secretPayload}`, name: 'n', conversationId: 1 },
-    { pluginId: `a..${secretPayload}`, name: 'n', conversationId: 1 }, { pluginId: 'a/b', name: 'n', conversationId: 1 },
-    { pluginId: 'a'.repeat(129), name: 'n', conversationId: 1 }, { pluginId: 'p', name: '', conversationId: 1 },
-    { pluginId: 'p', name: 'bad:colon', conversationId: 1 }, { pluginId: 'p', name: `n?token=${secretPayload}`, conversationId: 1 },
-    { pluginId: 'p', name: 'n..m', conversationId: 1 }, { pluginId: 'p', name: 'b'.repeat(129), conversationId: 1 },
-    { pluginId: 'p', name: 'n', conversationId: 0 }, { pluginId: 'p', name: 'n', conversationId: -1 },
-    { pluginId: 'p', name: 'n', conversationId: 1.5 }, { pluginId: 'p', name: 'n', conversationId: Number.NaN },
-    { pluginId: 'p', name: 'n', conversationId: Number.POSITIVE_INFINITY },
-    { pluginId: 'p', name: 'n', conversationId: Number.MAX_SAFE_INTEGER + 1 }, { pluginId: 'p', name: 'n', conversationId: '1' },
-  ]) {
+  const base = { pluginId: 'p', name: 'n', conversationId: 1 }
+  const invalidFields = [
+    { pluginId: '' }, { pluginId: `.${secretPayload}` }, { pluginId: `a..${secretPayload}` },
+    { pluginId: 'a/b' }, { pluginId: 'a'.repeat(129) },
+    { name: '' }, { name: 'bad:colon' }, { name: `n?token=${secretPayload}` }, { name: 'n..m' }, { name: 'b'.repeat(129) },
+    ...[0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '1'].map((conversationId) => ({ conversationId })),
+  ]
+  for (const bad of [null, undefined, 'p/n/1', 42, [], ...invalidFields.map((fields) => ({ ...base, ...fields }))]) {
     assertHelmxError(() => encodeSessionDocSubParam(bad as SessionDocSubscription), 'validation_error', { status: 400, notInclude: [secretPayload] })
   }
 })
@@ -125,18 +122,16 @@ test('HostEventMap, typed onEvent/emitEvent overloads, and plugin/client contrac
   ] = [true, true, true, true, true, true, true, true, true, true]
   assert.equal(locks.every(Boolean), true)
 
-  const dispatched: Array<{ type: string; payload: unknown }> = []
-  const listeners = new Map<string, Set<(payload: unknown) => MaybePromise<void>>>()
+  const bus = new EventEmitter()
+  let dispatched = 0
   const hostEvents: Pick<HelmxHostApi, 'onEvent' | 'emitEvent'> = {
-    onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void {
-      const set = listeners.get(type) ?? new Set()
-      listeners.set(type, set)
-      set.add(listener)
-      return () => { set.delete(listener) }
+    onEvent(type: string, listener: (payload: unknown) => unknown) {
+      bus.on(type, listener)
+      return () => { bus.off(type, listener) }
     },
-    emitEvent(type: string, payload: unknown, _options?: { broadcast?: boolean }): MaybePromise<void> {
-      dispatched.push({ type, payload })
-      for (const fn of listeners.get(type) ?? []) void fn(payload)
+    emitEvent(type: string, payload: unknown) {
+      dispatched++
+      bus.emit(type, payload)
     },
   }
 
@@ -155,7 +150,7 @@ test('HostEventMap, typed onEvent/emitEvent overloads, and plugin/client contrac
   void hostEvents.emitEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 42 })
   void hostEvents.emitEvent('conversation.live', { type: 'conversation.live', live: { conversationId: 9, text: 'hi', tools: [], updatedAt: 1000 } })
   void hostEvents.emitEvent('acme:custom', { ok: true }, { broadcast: false })
-  assert.deepEqual([deletedId, liveConvId, customPayload, dispatched.length], [42, 9, { ok: true }, 5])
+  assert.deepEqual([deletedId, liveConvId, customPayload, dispatched], [42, 9, { ok: true }, 5])
   for (const unsub of unsubs) unsub()
 
   const serviceSpec: PluginServiceSpec = { id: 'svc', reconcileAfter: ['builtin:workflow'], start() {}, reconcile() {}, stop() {} }

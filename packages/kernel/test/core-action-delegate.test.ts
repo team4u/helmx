@@ -1,29 +1,43 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type PluginActionContext } from '@helmx/protocol'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { ActionRegistry } from '../src/plugins/capability-registry/action-registry.js'
-import { PluginHost } from '../src/plugins/plugin-host.js'
-import { assertRejectsCode, createPluginHostBackendFixture, MemoryDocStore, useTempDir } from './helpers.js'
+import { assertRejectsCode, cleanupDir, createPluginHostBackendFixture, makeTempDir, type CleanupRegistrar } from './helpers.js'
+import { createTestPluginHost, makeTestPlugin } from './helpers/plugins-fixture.js'
 
 const ECHO_INPUT = { type: 'object', properties: { value: { type: 'number' } }, required: ['value'], additionalProperties: false }
 const ECHO_OUTPUT = { type: 'object', properties: { value: { type: 'number' }, by: { type: 'string' } }, required: ['value', 'by'] }
 const coreEchoSpec = (id: string) => ({ id, description: `Delegated ${id}`, exposeToPrompt: false, idempotent: true, cli: { hidden: true }, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT })
 
+async function openDelegationHost(t: CleanupRegistrar, prefix: string) {
+  const dataDir = await makeTempDir(prefix)
+  const bundle = createTestPluginHost({
+    dataDir,
+    host: { ...createPluginHostBackendFixture(), onEvent: () => () => {}, emitEvent: () => {} },
+  })
+  t.onTestFinished(async () => {
+    try {
+      await bundle.host.dispose()
+    } finally {
+      await cleanupDir(dataDir)
+    }
+  })
+  return bundle
+}
+
+const recordPlanModeGuard = (calls: unknown[]) => makeTestPlugin('test:guard', (ctx) => {
+  ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
+    assertActionAllowed(input: unknown) { calls.push(input) },
+  })
+})
+
 test('delegated core actions: catalog/visibility/guard/missing-target/disable-enable lifecycle and live-task tracking', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-core-delegate-')
   const seen: Array<{ input: unknown; context: PluginActionContext }> = []
   const guardCalls: unknown[] = []
   let release!: () => void
   const gate = new Promise<void>((r) => { release = r })
 
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    host: Object.assign(createPluginHostBackendFixture(), { onEvent: () => () => {}, emitEvent: () => {} }),
-    docs: new MemoryDocStore(),
-  })
-  t.onTestFinished(() => host.dispose())
+  const { host } = await openDelegationHost(t, 'helmx-core-delegate-')
 
   await host.register({
     id: 'test:impl',
@@ -34,10 +48,7 @@ test('delegated core actions: catalog/visibility/guard/missing-target/disable-en
       })
     },
   }, { enabled: true })
-  await host.register({
-    id: 'test:guard',
-    definePlugin(ctx) { ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, { assertActionAllowed(input: unknown) { guardCalls.push(input) } }) },
-  }, { enabled: true })
+  await host.register(recordPlanModeGuard(guardCalls), { enabled: true })
   await host.register({
     id: 'test:slow',
     definePlugin(ctx) {
@@ -83,10 +94,10 @@ test('delegated core actions: catalog/visibility/guard/missing-target/disable-en
   assert.equal(seen.at(-1)!.context.callerPluginId, 'core:demo')
 
   // 4. Missing delegate targets -> 404
-  await assertRejectsCode(async () => host.prepareAction('core:demo', 'missing_plugin', { value: 1 }, {}), 'unknown_plugin', 404)
-  await assertRejectsCode(() => host.invokeAction('core:demo', 'missing_plugin', { value: 1 }, {}, { surface: 'http' }), 'unknown_plugin', 404)
-  await assertRejectsCode(async () => host.prepareAction('core:demo', 'missing_action', { value: 1 }, {}), 'unknown_action', 404)
-  await assertRejectsCode(() => host.invokeAction('core:demo', 'missing_action', { value: 1 }, {}, { surface: 'http' }), 'unknown_action', 404)
+  for (const [action, code] of [['missing_plugin', 'unknown_plugin'], ['missing_action', 'unknown_action']] as const) {
+    await assertRejectsCode(async () => host.prepareAction('core:demo', action, { value: 1 }, {}), code, 404)
+    await assertRejectsCode(() => host.invokeAction('core:demo', action, { value: 1 }, {}, { surface: 'http' }), code, 404)
+  }
 
   // 5. Disable hides identity & rejects with 409 plugin_disabled; enable restores
   await host.disable('test:impl')
@@ -130,17 +141,10 @@ test('ActionRegistry rejects handler + delegate together without registering eit
 })
 
 test('readOnly declaration + intent:query gate: server-side, re-checked on the final delegate target, never borrowed from Plan Mode', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-readonly-gate-')
   const executed: string[] = []
   const guardCalls: unknown[] = []
 
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    host: Object.assign(createPluginHostBackendFixture(), { onEvent: () => () => {}, emitEvent: () => {} }),
-    docs: new MemoryDocStore(),
-  })
-  t.onTestFinished(() => host.dispose())
+  const { host } = await openDelegationHost(t, 'helmx-readonly-gate-')
 
   await host.register({
     id: 'test:ro',
@@ -161,10 +165,7 @@ test('readOnly declaration + intent:query gate: server-side, re-checked on the f
       })
     },
   }, { enabled: true })
-  await host.register({
-    id: 'test:guard',
-    definePlugin(ctx) { ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, { assertActionAllowed(input: unknown) { guardCalls.push(input) } }) },
-  }, { enabled: true })
+  await host.register(recordPlanModeGuard(guardCalls), { enabled: true })
 
   // A delegating core action: its own metadata is irrelevant to the gate — the *final* target decides.
   host.registerCoreAction('core:demo', { ...coreEchoSpec('to_pure'), readOnly: false }, { delegate: { pluginId: 'test:ro', actionId: 'pure_read' } })
@@ -185,8 +186,9 @@ test('readOnly declaration + intent:query gate: server-side, re-checked on the f
 
   // 3. intent:query — only `readOnly: true` runs; idempotent writes and undeclared actions are refused 403 before any handler runs
   assert.deepEqual(await host.invokeAction('test:ro', 'pure_read', { value: 2 }, {}, { surface: 'http', intent: 'query' }), { value: 2, by: 'plugin' })
-  await assertRejectsCode(() => host.invokeAction('test:ro', 'idempotent_write', { value: 2 }, {}, { surface: 'http', intent: 'query' }), 'action_not_read_only', 403)
-  await assertRejectsCode(() => host.invokeAction('test:ro', 'plain', { value: 2 }, {}, { surface: 'http', intent: 'query' }), 'action_not_read_only', 403)
+  for (const action of ['idempotent_write', 'plain']) {
+    await assertRejectsCode(() => host.invokeAction('test:ro', action, { value: 2 }, {}, { surface: 'http', intent: 'query' }), 'action_not_read_only', 403)
+  }
   assert.deepEqual(executed, ['pure_read'])
 
   // 4. Delegation: intent survives the hop and is re-verified against the FINAL action, not the delegating entry's metadata
@@ -234,17 +236,10 @@ test('readOnly declaration + intent:query gate: server-side, re-checked on the f
 })
 
 test('intent=query delegate hop: invocable range is preserved per hop (liveness, visibility, scope) and the guard runs on the true caller exactly once', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-readonly-hop-')
   const executed: string[] = []
   const guardCalls: unknown[] = []
 
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    host: Object.assign(createPluginHostBackendFixture(), { onEvent: () => () => {}, emitEvent: () => {} }),
-    docs: new MemoryDocStore(),
-  })
-  t.onTestFinished(() => host.dispose())
+  const { host } = await openDelegationHost(t, 'helmx-readonly-hop-')
 
   await host.register({
     id: 'test:leaf',
@@ -259,10 +254,7 @@ test('intent=query delegate hop: invocable range is preserved per hop (liveness,
       })
     },
   }, { enabled: true })
-  await host.register({
-    id: 'test:guard',
-    definePlugin(ctx) { ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, { assertActionAllowed(input: unknown) { guardCalls.push(input) } }) },
-  }, { enabled: true })
+  await host.register(recordPlanModeGuard(guardCalls), { enabled: true })
 
   // Production shape of a delegate: core action → plugin action (a 2nd hop is impossible by construction, asserted below)
   host.registerCoreAction('core:chain', { ...coreEchoSpec('read'), visibility: 'public' }, { delegate: { pluginId: 'test:leaf', actionId: 'read' } })

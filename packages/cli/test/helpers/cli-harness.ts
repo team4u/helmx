@@ -156,6 +156,9 @@ export interface MockHubCliFixture extends CliBoundRunner {
   readonly hits: MockHttpHit[]
   readonly url: string
   lastHit(pred?: (hit: MockHttpHit) => boolean): MockHttpHit | undefined
+  jsonRequest<T = unknown>(
+    argv: readonly string[], expected: Pick<MockHttpHit, 'method' | 'path' | 'body'>, options?: CliRunOpts,
+  ): Promise<T>
 }
 
 export interface OpenMockHubCliOptions {
@@ -206,6 +209,14 @@ export function assertNotMatches(text: string, patterns: readonly (RegExp | stri
   for (const p of patterns) {
     if (typeof p === 'string') assert.ok(!text.includes(p), label ?? `unexpected ${JSON.stringify(p)} in:\n${text}`)
     else assert.doesNotMatch(text, p, label)
+  }
+}
+
+export function sseRoute(send: (res: Parameters<MockRouteHandler>[2]) => void): MockRouteHandler {
+  return (_body, _request, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    send(res)
+    return null
   }
 }
 
@@ -303,5 +314,14 @@ export async function openMockHubCli(
     hits: hub.hits,
     url: hub.url,
     lastHit: (pred) => (pred ? hub.hits.filter(pred).at(-1) : hub.hits.at(-1)),
+    async jsonRequest<T>(argv: readonly string[], expected: Pick<MockHttpHit, 'method' | 'path' | 'body'>, opts?: CliRunOpts) {
+      const before = hub.hits.length
+      const result = await runner.json<T>(argv, opts)
+      const hit = hub.hits.at(-1)
+      const label = argv.join(' ')
+      assert.ok(hit && hub.hits.length > before, `no HTTP request for ${label}`)
+      assert.deepEqual({ method: hit.method, path: hit.path, body: hit.body }, { body: undefined, ...expected }, label)
+      return result
+    },
   }
 }

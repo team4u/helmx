@@ -5,15 +5,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ConversationInput, TurnSettledPayload } from '@helmx/protocol'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { ConversationTracker } from '../src/runtime/conversations.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
-import { deferred, makeFauxModels, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { collectSettled, holdNextTurn, makeConvMeta } from './helpers/conv-fixture.js'
+import { deferred, sleep, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { collectSettled, holdNextTurn, makeConvMeta, openTrackerHarness } from './helpers/conv-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 function trackerOf(kernel: KernelRuntime) {
@@ -32,11 +29,9 @@ function trackerOf(kernel: KernelRuntime) {
 const openNoResume = (t: CleanupRegistrar, prefix = 'helmx-tracker-') => openTestRuntime(t, { prefix, autoResume: false })
 
 async function openRawHarness(dir: string) {
-  const database = await openHelmxDatabase(dir)
-  const store = new HelmxStore(database)
-  await store.load()
-  const { models, faux } = makeFauxModels()
-  const harness = await Harness.open(database.storage, { models: () => models, registry: createRegistry(), settings: { followUpMode: 'all' } }, BACKGROUND_CONTEXT)
+  const { database, store, harness, faux, makeTracker } = await openTrackerHarness(dir, {
+    autoResume: false, settings: { followUpMode: 'all' },
+  })
   const trackers: ConversationTracker[] = []
   return {
     database,
@@ -44,11 +39,7 @@ async function openRawHarness(dir: string) {
     harness,
     faux,
     makeTracker: (onSettled?: (p: TurnSettledPayload) => void) => {
-      const tr = new ConversationTracker({
-        harness,
-        store,
-        events: { onSummaryChanged: () => {}, onInputCommitted: () => {}, onAssistantText: () => {}, onTurnSettled: (p) => { onSettled?.(p as TurnSettledPayload) } },
-      })
+      const tr = makeTracker({ onTurnSettled: (p) => { onSettled?.(p as TurnSettledPayload) } })
       trackers.push(tr)
       return tr
     },

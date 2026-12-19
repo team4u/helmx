@@ -20,12 +20,11 @@ test('conversations list (protocol-driven): queryParams mapping and client-side 
     [['conversations', 'list', '--level', 'all', '--parent', '3', '--limit', '2', '--cursor', 'page2'], '/api/conversations?parentConversationId=3&level=all&limit=2&cursor=page2'],
   ] as const
   const page = { conversations: [makeConversationSummary({ id: 9, title: 'Example' })], nextCursor: 'page2' }
-  const { hub, json, fail, run, lastHit } = await openMockHubCli(t,
+  const { hub, jsonRequest, fail, run } = await openMockHubCli(t,
     Object.fromEntries(routes.map(([, path]) => [`GET ${path}`, () => ({ body: page })])),
   )
   for (const [argv, path] of routes) {
-    assert.deepEqual(await json(argv), page)
-    assert.equal(lastHit()?.path, path)
+    assert.deepEqual(await jsonRequest(argv, { method: 'GET', path }), page)
   }
   const human = await run(['conversations', 'list'])
   assert.equal(human.code, 0)
@@ -70,7 +69,7 @@ test('thinkingLevel CLI passthrough: global default, per-model, conversation ove
 })
 
 test('conversations create/send/abort/update/delete paths, bodies, validation, and --current', async (t) => {
-  const { hub, ok, json, fail, run, lastHit } = await openMockHubCli(t, {
+  const { hub, ok, json, jsonRequest, fail, run, lastHit } = await openMockHubCli(t, {
     'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
     'POST /api/conversations/7/input': (body) => ({ body: { ok: true, echo: body } }),
     'POST /api/conversations/7/abort': () => ({ body: { ok: true } }),
@@ -88,10 +87,13 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
   })
   const cur7 = { extraEnv: { HELMX_CONVERSATION_ID: '7' } }
 
-  assert.equal((await json<{ id: number }>(['conversations', 'create', '--title', 'task', '--tags', 'a,b', '--model', 'openai/gpt'])).id, 7)
-  assert.deepEqual(lastHit()?.body, { title: 'task', tags: ['a', 'b'], model: 'openai/gpt' })
-  await json(['conversations', 'create', '--title', 'child', '--parent-conversation-id', '7'])
-  assert.deepEqual(lastHit()?.body, { title: 'child', parentConversationId: 7 })
+  for (const [args, body] of [
+    [['--title', 'task', '--tags', 'a,b', '--model', 'openai/gpt'], { title: 'task', tags: ['a', 'b'], model: 'openai/gpt' }],
+    [['--title', 'child', '--parent-conversation-id', '7'], { title: 'child', parentConversationId: 7 }],
+  ] as const) {
+    const created = await jsonRequest<{ id: number }>(['conversations', 'create', ...args], { method: 'POST', path: '/api/conversations', body })
+    assert.equal(created.id, 7)
+  }
   const hitsBeforeBad = hub.hits.length
   for (const bad of ['0', '-1', '1.5', 'abc', '9007199254740992']) await fail(['conversations', 'create', '--parent-conversation-id', bad], 'invalid_flag_value')
   assert.equal(hub.hits.length, hitsBeforeBad)
@@ -101,8 +103,7 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
     [['send', '7', 'think once', '--model', 'tier/deep', '--thinking', 'high'], { text: 'think once', model: 'tier/deep', thinkingLevel: 'high' }],
     [['send', '7', 'switch session', '--model', 'tier/deep', '--model-scope', 'session'], { text: 'switch session', model: 'tier/deep', modelScope: 'session' }],
   ] as const) {
-    await json(argv)
-    assert.deepEqual(lastHit()?.body, expectedBody)
+    await jsonRequest(argv, { method: 'POST', path: '/api/conversations/7/input', body: expectedBody })
   }
   for (const argv of [
     ['send', '7', 'x', '--model-scope', 'session'],
@@ -111,10 +112,8 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
     ['send', '7', 'x', '--thinking', 'ultra'],
   ]) await fail(argv, 'invalid_flag_value')
 
-  await json(['send', '--current', 'hi'], cur7)
-  assert.equal(lastHit()?.path, '/api/conversations/7/input')
-  await json(['abort', '--current'], cur7)
-  assert.equal(lastHit()?.path, '/api/conversations/7/abort')
+  await jsonRequest(['send', '--current', 'hi'], { method: 'POST', path: '/api/conversations/7/input', body: { text: 'hi' } }, cur7)
+  await jsonRequest(['abort', '--current'], { method: 'POST', path: '/api/conversations/7/abort' }, cur7)
 
   for (const [argv, expectedBody] of [
     [['conversations', 'update', '7', '--pinned', '--unread=false'], { pinned: true, unread: false }],
@@ -123,11 +122,9 @@ test('conversations create/send/abort/update/delete paths, bodies, validation, a
     [['conversations', 'update', '7', '--tags', 'archived, review'], { tags: ['archived', 'review'] }],
     [['conversations', 'update', '7', '--tags', '[]'], { tags: [] }],
     [['conversations', 'update', '7', '--model', 'null'], { model: null }],
-    [['conversations', 'update', '7', '--model', 'null'], { model: null }],
     [['conversations', 'update', '7', '--model', 'openai/gpt-4o'], { model: 'openai/gpt-4o' }],
   ] as const) {
-    await json(argv)
-    assert.deepEqual(lastHit()?.body, expectedBody)
+    await jsonRequest(argv, { method: 'PATCH', path: '/api/conversations/7', body: expectedBody })
   }
 
   assert.deepEqual(await json(['conversations', 'delete', '7']), { deleted: [7], failures: [] })

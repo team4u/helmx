@@ -17,10 +17,11 @@ import type {
 import { ConversationTracker, type TrackerEvents } from '../../src/runtime/conversations.js'
 import type { KernelRuntime } from '../../src/runtime/index.js'
 import { getSdkConversation } from '../../src/runtime/sdk-ids.js'
-import { openHelmxDatabase, type HelmxDatabase } from '../../src/runtime/sqlite.js'
-import { HelmxStore, type ConvMeta } from '../../src/runtime/store.js'
+import type { HelmxDatabase } from '../../src/runtime/sqlite.js'
+import type { HelmxStore, ConvMeta } from '../../src/runtime/store.js'
 import { deferred, makeFauxModels, type CleanupRegistrar } from '../helpers.js'
 import type { TestRuntime } from './runtime-fixture.js'
+import { openStoreAt } from './store-fixture.js'
 
 export const FULL_THINKING_MAP: Record<string, string | null> = {
   off: null,
@@ -287,23 +288,33 @@ export interface RawTrackerHandle {
   close: () => Promise<void>
 }
 
-/** Opens a real SQLite + `HelmxStore` + `Harness` + `ConversationTracker` with one observed conversation. */
-export async function openRawTracker(
-  dir: string,
-  events: Partial<TrackerEvents> = {},
-  options: { registry?: ReturnType<typeof createRegistry>; observe?: boolean; autoResume?: boolean } = {},
-): Promise<RawTrackerHandle> {
-  const database = await openHelmxDatabase(dir)
-  const store = new HelmxStore(database)
-  await store.load()
-  const { models, faux } = makeFauxModels()
-  const harness = await Harness.open(
-    database.storage,
-    { models: () => models, registry: options.registry ?? createRegistry() },
-    BACKGROUND_CONTEXT,
-  )
+interface TrackerHarnessOptions {
+  registry?: ReturnType<typeof createRegistry>
+  settings?: Parameters<typeof Harness.open>[1]['settings']
+  fauxOptions?: Parameters<typeof makeFauxModels>[0]
+  autoResume?: boolean
+}
+
+interface TrackerHarnessHandle {
+  database: HelmxDatabase
+  store: HelmxStore
+  harness: Harness
+  faux: ReturnType<typeof makeFauxModels>['faux']
+  models: ReturnType<typeof makeFauxModels>['models']
+  makeTracker: (events?: Partial<TrackerEvents>) => ConversationTracker
+}
+
+/** Opens the real SDK and store before the test creates or recovers its own conversation. */
+export async function openTrackerHarness(dir: string, options: TrackerHarnessOptions = {}): Promise<TrackerHarnessHandle> {
+  const { database, store } = await openStoreAt(dir)
+  const { models, faux } = makeFauxModels(options.fauxOptions)
+  const harness = await Harness.open(database.storage, {
+    models: () => models,
+    registry: options.registry ?? createRegistry(),
+    ...(options.settings !== undefined ? { settings: options.settings } : {}),
+  }, BACKGROUND_CONTEXT)
   if (options.autoResume !== false) harness.resume()
-  const tracker = new ConversationTracker({
+  const makeTracker = (events: Partial<TrackerEvents> = {}) => new ConversationTracker({
     harness,
     store,
     events: {
@@ -311,10 +322,20 @@ export async function openRawTracker(
       onInputCommitted: () => {},
       onAssistantText: () => {},
       onTurnSettled: () => {},
-      onLiveChanged: () => {},
       ...events,
     },
   })
+  return { database, store, harness, faux, models, makeTracker }
+}
+
+/** Opens a real tracker with one seeded conversation. */
+export async function openRawTracker(
+  dir: string,
+  events: Partial<TrackerEvents> = {},
+  options: TrackerHarnessOptions & { observe?: boolean } = {},
+): Promise<RawTrackerHandle> {
+  const { database, store, harness, faux, models, makeTracker } = await openTrackerHarness(dir, options)
+  const tracker = makeTracker({ onLiveChanged: () => {}, ...events })
   const conv = await harness.createConversation(
     { ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } },
     BACKGROUND_CONTEXT,

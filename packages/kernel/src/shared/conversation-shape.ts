@@ -1,6 +1,6 @@
 /**
  * Compiled conversation DTO shape checkers shared by hook boundaries (`plugins/hooks.ts`) and
- * post-transform input defense-in-depth (`runtime/conversation-input.ts`).
+ * input preparation after hook transforms.
  */
 import {
   CONVERSATION_DTO_SCHEMAS,
