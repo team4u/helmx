@@ -1,8 +1,9 @@
-import { useId, type ReactNode } from 'react'
+import { useId, useRef, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 import { Tooltip } from './Tooltip.js'
+import { useDisclosureReveal } from './use-disclosure-reveal.js'
 
 export interface TimelineRowDisclosure {
   open: boolean
@@ -51,6 +52,7 @@ export function TimelineRow({
   title, icon, spinning, error, errorLabel, summary, badges, secondary, status, statusLight, stacked, trailing, actions,
   disclosure, navigation, tooltip, 'data-process-toggle': processToggle,
 }: TimelineRowProps): ReactNode {
+  const rowRef = useRef<HTMLDivElement>(null)
   const baseId = useId()
   const titleId = `${baseId}-title`
   const errorId = `${baseId}-error`
@@ -62,8 +64,9 @@ export function TimelineRow({
   const labelledBy = [titleId, hasErrorLabel ? errorId : undefined, summary ? summaryId : undefined, status != null ? statusId : undefined, statusLight != null ? lightId : undefined, trailing != null ? trailingId : undefined]
     .filter(Boolean)
     .join(' ')
+  const handleDisclosureToggle = useDisclosureReveal(rowRef, disclosure)
   const split = disclosure !== undefined && navigation !== undefined
-  const primaryAction = navigation?.onClick ?? disclosure?.onToggle
+  const primaryAction = navigation?.onClick ?? (disclosure !== undefined ? handleDisclosureToggle : undefined)
   const leading = (
     <span className="helmx-timeline-row-leading">
       {disclosure !== undefined ? <HelmxIcon name={disclosure.open ? 'chevron-down' : 'chevron-right'} size={11} className="helmx-timeline-row-chevron" /> : null}
@@ -113,6 +116,7 @@ export function TimelineRow({
   return (
     <div className="helmx-timeline-row-container">
       <div
+        ref={rowRef}
         className="helmx-timeline-row"
         data-error={error ? '' : undefined}
         data-split={split ? '' : undefined}
@@ -128,7 +132,7 @@ export function TimelineRow({
             aria-labelledby={labelledBy}
             title={disclosure.label}
             data-process-toggle={processToggle}
-            onClick={disclosure.onToggle}
+            onClick={handleDisclosureToggle}
           >
             {leading}
           </button>

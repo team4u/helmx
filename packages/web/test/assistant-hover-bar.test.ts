@@ -141,18 +141,26 @@ test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状�
     height = 600
     await update('latest output')
     assert.equal(top, 80)
-    await actClick(latest())
+    // A programmatic disclosure reveal reaching the bottom must not re-enable auto-follow.
+    viewport.setAttribute('data-disclosure-scrolling', '')
+    top = 400
+    await act(async () => { viewport.dispatchEvent(new Event('scroll')) })
+    viewport.removeAttribute('data-disclosure-scrolling')
+    height = 640
+    await update('after disclosure scroll')
     assert.equal(top, 400)
+    await actClick(latest())
+    assert.equal(top, 440)
     assert.ok(latest() === null)
 
     const first = tool()
     await actClick(first)
     assert.equal(first.getAttribute('aria-expanded'), 'true')
     assert.match(viewport.querySelector('.trace-cmd-head')?.textContent ?? '', /echo cmd-1/)
-    assert.match(viewport.querySelector('pre')?.textContent ?? '', /latest output/)
+    assert.match(viewport.querySelector('pre')?.textContent ?? '', /after disclosure scroll/)
     height = 700
-    await update('latest output\nnew line')
-    assert.equal(top, 400)
+    await update('after disclosure scroll\nnew line')
+    assert.equal(top, 440)
     assert.match(viewport.querySelector('pre')?.textContent ?? '', /new line/)
 
     await actClick(host.querySelector('button[aria-label="Show full execution list"]'))

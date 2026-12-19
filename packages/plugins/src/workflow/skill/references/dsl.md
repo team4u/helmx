@@ -66,11 +66,51 @@ export default async function ({ args, cwd, platform, signal, log, exec, sh, pol
 
 The runtime input is available as `args`. It may be an object, array, scalar, or `undefined`. When `meta.inputSchema` is declared, omitted `args` coerces to `{}`, missing properties with `default` are filled recursively (only into provided objects or object properties that themselves declare `default`, never fabricating omitted optional sub-objects or array elements. Missing values in supplied array elements also receive their declared defaults. Default expansion is skipped on `inPlaceResume` replay so journaled `args` stay deterministic), and the result is validated before entering the VM. Tool-side JSON strings representing objects or arrays are normalized before entering the VM. The Workflow Library and preset editor share the `meta.inputSchema` form. It renders nested `object.properties`, arrays, dictionaries with scalar values, labeled enums (`oneOf` with `const` and `title`), and the usual scalar inputs. CLI and Agent input use the same server-side validation. Unedited defaults are filled when the workflow starts. A preset override recursively updates declared object properties and replaces arrays and dictionaries as whole values.
 
-- Use string formats `date`, `date-time`, and `time` for calendar dates and offset-bearing times. Use an object with `start` and `end` date properties for a range.
+- Use string formats `date`, `date-time`, and `time` for calendar dates and offset-bearing times. For a range, declare an object whose `start` and `end` properties share one of those formats and set `"x-helmx": { "widget": "date-range" }` (or `time-range` / `date-time-range`); the form renders one paired control and reports a reversed range on `end`. `"x-helmx": { "widget": "timezone" }` turns a string into a searchable IANA time zone picker.
 - Use `model` for model and tier IDs, `node` for a node ID, and `profile` for a profile ID. `format: "conversation"` on an integer provides a conversation selector.
 - `directory` and `file` browse the execution node by default. Use `"x-helmx": { "nodeRef": "/target/nodeId" }` to browse a specified node argument, or `"nodeRef": "./nodeId"` to refer to a sibling inside each row of an object array.
-- Use `x-helmx.widget` for `textarea`, `tags`, `json`, `month`, `date-range`, or `duration`. Set `x-helmx.unit` to the stored unit (`ms`, `s`, `min`, `h`) for numeric durations. Use a `pattern` for a server-validated month string. `x-helmx.collapsed` controls the initial visibility of an object group.
+- Use `x-helmx.widget` for `textarea`, `tags`, `json`, `month`, or `duration`. Set `x-helmx.unit` to the stored unit (`ms`, `s`, `min`, `h`) for numeric durations. Use a `pattern` for a server-validated month string. `x-helmx.collapsed` controls the initial visibility of an object group.
+- Conditional fields: one boolean or enum property of the same object may drive `if` / `then` / `else`. `if.properties` matches it with `const` and `if.required` names it; `then` and `else` may list `required` fields or forbid the other branch's fields with `properties: { field: false }`. The form keeps the inactive draft and submits only the active branch; the server validates the active branch and rejects explicit values for forbidden fields.
 - Keep JSON editing available for schemas outside the form's supported subset. Declare parameter constraints in the Schema and use the workflow itself for business validation across fields.
+
+## Relative date rules
+
+Presets and new launches can fill declared `format: "date"` endpoints from the launch day instead of hard-coded dates. The script stays deterministic (no clock access): the Hub resolves every rule once per launch with a single timestamp, validates the completed `args`, and records them so `resumeFromRunId` and `rerunFromRunId` reuse the same dates.
+
+```javascript
+export const meta = {
+  name: "monthly-report",
+  description: "Build a report for a date range",
+  inputSchema: {
+    type: "object",
+    required: ["period"],
+    properties: {
+      period: {
+        type: "object", title: "Period", "x-helmx": { widget: "date-range" }, required: ["start", "end"],
+        properties: { start: { type: "string", format: "date" }, end: { type: "string", format: "date" } },
+      },
+    },
+  },
+}
+
+// Dates arrive already resolved; pass them on to queries, APIs, or agent prompts.
+return { from: args.period.start, to: args.period.end }
+```
+
+Save the moving window with the preset:
+
+```json
+{
+  "name": "Last month",
+  "workflowName": "monthly-report",
+  "dateRules": [{ "preset": "lastMonth", "timezone": "Asia/Shanghai", "start": "/period/start", "end": "/period/end" }]
+}
+```
+
+- `preset`: `today`, `yesterday`, `thisWeek`, `lastWeek`, `thisMonth`, `lastMonth`, or `lastNDays` (with `days`, including today). `timezone` is an IANA zone such as `Asia/Shanghai` or `UTC`.
+- `start` and `end` are JSON Pointers (`~` → `~0`, `/` → `~1`) to fixed `format: "date"` string properties declared in `meta.inputSchema`. Array items and dynamic dictionary keys cannot be endpoints, and each endpoint belongs to at most one rule.
+- Omitted `dateRules` inherit the preset's rules; passing them replaces the whole list (`[]` clears). Explicit `args` for a rule's endpoints must provide both dates. Inherited rules whose endpoints are forbidden by the selected conditional branch are skipped; explicitly passed rules with such endpoints are rejected.
+- `rerunFromRunId` and `resumeFromRunId` never re-resolve rules; to move the window, start a fresh run from the preset.
 
 ## Injected APIs
 
@@ -180,7 +220,7 @@ When the target script declares `runtime: "node"`, `options` supports `{ nodeId?
 
 ## Determinism and boundaries
 
-- Do not use `Date.now()`, `Math.random()`, argument-less `new Date()`, `eval`, or `Function` constructors. Pass timestamps through `args` or add them after the workflow returns.
+- Do not use `Date.now()`, `Math.random()`, argument-less `new Date()`, `eval`, or `Function` constructors. Pass timestamps through `args` or add them after the workflow returns; for launch-relative date windows use relative date rules instead of reading the clock.
 - Values crossing the VM boundary must satisfy the strict JSON contract. The boundary rejects cycles, symbols, functions, BigInt, sparse arrays, non-finite numbers, and class instances.
 - A workflow may return `undefined` at the root to indicate no result. The boundary rejects `undefined` in object properties and array elements.
 - Every agent/action/workflow call must be awaited or returned. Unsettled calls at script completion are fatal.

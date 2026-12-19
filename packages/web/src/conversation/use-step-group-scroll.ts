@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type UIEvent, type WheelEvent } from 'react'
-import { useIsomorphicLayoutEffect } from '@helmx/ui'
+import { DISCLOSURE_SCROLLING_ATTR, useIsomorphicLayoutEffect } from '@helmx/ui'
 import type { FoldableStep } from './timeline-model.js'
 
 const BOTTOM_TOLERANCE = 8
@@ -45,12 +45,13 @@ export function useStepGroupScroll({ enabled, live, steps, onInspect, onReadingC
     const element = event.currentTarget
     const top = element.scrollTop
     const moved = top - lastTop.current
+    const programmatic = element.hasAttribute(DISCLOSURE_SCROLLING_ATTR)
     lastTop.current = top
     if (distanceFromBottom(element) <= BOTTOM_TOLERANCE) {
-      if (moved > 0) following.current = true
+      if (moved > 0 && !programmatic) following.current = true
       onReadingChange(false)
       setShowLatest(false)
-    } else if (moved < 0) {
+    } else if (moved < 0 && !programmatic) {
       inspect()
       onReadingChange(true)
     }

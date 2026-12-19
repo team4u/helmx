@@ -4,7 +4,7 @@
  * for ConversationTimeline.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useReadingPosition } from '@helmx/ui'
+import { DISCLOSURE_SCROLLING_ATTR, useReadingPosition } from '@helmx/ui'
 import type * as React from 'react'
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import type { HelmxStoreValue } from '../lib/types.js'
@@ -573,8 +573,10 @@ export function useTimelineScroll({
     skipRestore: highlightedEntry ? `link:${highlightedEntry.entryId}` : outlineScrollRequest ? `outline:${outlineScrollRequest.tick}` : sendingPending,
     canSave: canSaveReadingPosition,
     parse: parseTimelineReadingPosition,
-    capture: (el) => stickToBottomRef.current && !tailTrimmed && el.scrollHeight - el.scrollTop - el.clientHeight <= 32
-      ? null : captureTimelineReadingPosition(el, latestEntryId),
+    capture: (el) => {
+      if (el.hasAttribute(DISCLOSURE_SCROLLING_ATTR)) return undefined
+      return stickToBottomRef.current && !tailTrimmed ? null : captureTimelineReadingPosition(el, latestEntryId)
+    },
     restore: (el, position) => {
       if (latestReset > position.savedAtEntryId) return false
       const target = findEntryElement(innerRef.current, String(position.entryId))
@@ -710,11 +712,12 @@ export function useTimelineScroll({
       }
       const maxTop = el.scrollHeight - el.clientHeight
       const distanceFromBottom = maxTop - top
+      const disclosureScrolling = el.hasAttribute(DISCLOSURE_SCROLLING_ATTR)
       // A layout change can clamp scrollTop before the scroll event is delivered.
       if (top < lastScrollTopRef.current && distanceFromBottom > 1 && maxTop === lastScrollMaxRef.current) {
-        stopFollowingBottom()
-      } else if (!inspectionPausedRef.current && distanceFromBottom <= 32 && top > lastScrollTopRef.current) {
-        if (!tailTrimmed) setFollowingBottom(true)
+        if (!disclosureScrolling) stopFollowingBottom()
+      } else if (!tailTrimmed && !inspectionPausedRef.current && !disclosureScrolling && distanceFromBottom <= 32 && top > lastScrollTopRef.current) {
+        setFollowingBottom(true)
       }
       lastScrollTopRef.current = top
       syncScrollBottomVisibility(el)
