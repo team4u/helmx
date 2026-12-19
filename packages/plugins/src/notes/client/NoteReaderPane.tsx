@@ -11,6 +11,7 @@ import {
   splitFolderSegments, type NoteReadResult,
 } from './models.ts'
 import type { UploadedVaultAsset } from './asset-cache.ts'
+import type { NotePreviewResources } from './NoteInternalLinkPreview.tsx'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { NOTES_COPY } from './copy.ts'
@@ -54,6 +55,7 @@ export interface NoteReaderPaneProps {
   onSelectFolder: (dirPath: string) => void
   onAskSelection?: (selectionText: string) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string, anchor?: string, revision?: string) => void
+  previewResources?: NotePreviewResources
   readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
   onCopySection?: (anchor: string) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>

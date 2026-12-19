@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom'
 import { Callout, EmptyState, IconButton, useIsomorphicLayoutEffect, usePersistedState } from '@helmx/ui'
 import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import { parseNoteLineAnchor, resolveNoteLink, type NoteLinkTarget, type NoteReadResult } from './models.ts'
-import { DOCUMENT_HEADING_SELECTOR, findNoteDocumentTarget, SOURCE_BLOCK_SELECTOR } from './note-document-position.ts'
-import { NoteInternalLinkPreview, type NotePreviewRequest } from './NoteInternalLinkPreview.tsx'
+import { DOCUMENT_HEADING_SELECTOR, resolveNoteDocumentTarget, SOURCE_BLOCK_SELECTOR } from './note-document-position.ts'
+import { NoteInternalLinkPreview, type NotePreviewRequest, type NotePreviewResources } from './NoteInternalLinkPreview.tsx'
 import { recordNoteAnchorCaret } from './viewport-anchor.ts'
 import { NOTES_COPY } from './copy.ts'
 
@@ -44,7 +44,7 @@ function anchorElement(target: EventTarget | null): HTMLAnchorElement | null {
   return target instanceof Element ? target.closest('a[href]:not([data-footnote-ref]):not([data-footnote-backref])') : null
 }
 
-export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRequest, rootRef, onLinkClick, resolveImage, onCopySection, onOpenNoteTarget, readNotePreview, portalContainer }: {
+export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRequest, rootRef, onLinkClick, resolveImage, onCopySection, onOpenNoteTarget, readNotePreview, previewResources, portalContainer }: {
   note: NoteReadResult
   vaultId: string
   active: boolean
@@ -57,6 +57,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
   onCopySection?: (anchor: string) => void
   onOpenNoteTarget?: (vault: string, path: string, anchor?: string, revision?: string) => void
   readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
+  previewResources?: NotePreviewResources
   portalContainer?: HTMLElement | null
 }): ReactNode {
   const t = usePluginTranslator()
@@ -70,6 +71,8 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
   const [preview, setPreview] = useState<NotePreviewRequest | null>(null)
   const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const previewFocusRef = useRef<HTMLDivElement>(null)
+  const restoringLinkFocus = useRef(false)
   const touchLink = useRef<HTMLAnchorElement | null>(null)
   const lastJump = useRef<{ anchor: string; request?: number; revision?: string } | null>(null)
   const clearPreviewTimer = useCallback(() => { clearTimeout(previewTimer.current); previewTimer.current = undefined }, [])
@@ -92,8 +95,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
     if (!anchor) { lastJump.current = null; setMissingAnchor(false); return }
     if (!active || !rendered) return
     const range = parseNoteLineAnchor(anchor)
-    const valid = (!revision || revision === note.sha256) && (!range || range.endLine <= note.totalLines)
-    const target = valid ? findNoteDocumentTarget(rendered, anchor) : undefined
+    const target = resolveNoteDocumentTarget(rendered, note, anchor, revision)
     setMissingAnchor(!target)
     if (!target) {
       lastJump.current = null
@@ -137,7 +139,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
   }
   const hoverLink = (link: HTMLAnchorElement): void => {
     const target = previewTarget(link)
-    if (!target) return
+    if (!target || preview?.mobile) return
     clearPreviewTimer()
     if (preview?.link === link) return
     previewTimer.current = setTimeout(() => setPreview({ link, target, mobile: false }), 340)
@@ -154,6 +156,11 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
     onLinkClick(href, event)
   }
   const openPreviewed = (target: NoteLinkTarget): void => onOpenNoteTarget?.(target.vaultId, target.relPath, target.anchor, target.revision)
+  const returnToLink = (link: HTMLAnchorElement): void => {
+    if (!link.isConnected || !link.getClientRects().length || link.closest('[inert], [aria-hidden="true"]')) return
+    restoringLinkFocus.current = true
+    try { link.focus({ preventScroll: true }) } finally { restoringLinkFocus.current = false }
+  }
   const skipFoldPointer = (event: MouseEvent): void => event.preventDefault()
 
   return (
@@ -161,10 +168,17 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
       {missingAnchor ? <Callout tone="warn">{t(NOTES_COPY.noAnchor)}</Callout> : null}
       <div ref={setRendered}
         onPointerOver={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !(event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) hoverLink(link) }}
-        onPointerOut={(event) => { const link = anchorElement(event.target); if (link && event.pointerType === 'mouse' && !(event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) scheduleClose() }}
+        onPointerOut={(event) => { const link = anchorElement(event.target); if (link && !preview?.mobile && event.pointerType === 'mouse' && !(event.relatedTarget instanceof Node && link.contains(event.relatedTarget))) scheduleClose() }}
         onPointerDown={(event) => { touchLink.current = event.pointerType === 'touch' ? anchorElement(event.target) : null }}
-        onFocus={(event) => { const link = anchorElement(event.target); if (link && !touchLink.current && link.matches(':focus-visible')) hoverLink(link) }}
-        onBlur={(event) => { if (!preview?.mobile && anchorElement(event.target)) scheduleClose() }}>
+        onFocus={(event) => { const link = anchorElement(event.target); if (link && !restoringLinkFocus.current && !touchLink.current && link.matches(':focus-visible')) hoverLink(link) }}
+        onBlur={(event) => {
+          if (!preview?.mobile && anchorElement(event.target) && !previewFocusRef.current?.contains(event.relatedTarget)) scheduleClose()
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Tab' || event.shiftKey || event.target !== preview?.link || preview.mobile || !previewFocusRef.current) return
+          event.preventDefault()
+          previewFocusRef.current.focus({ preventScroll: true })
+        }}>
         {note.content.trim() === '' ? <EmptyState compact title={t(NOTES_COPY.emptyBody)} /> : (
           <MarkdownView text={note.content} sourcePositions className="notes-markdown-body" onLinkClick={clickLink} resolveImage={resolveImage} />
         )}
@@ -188,6 +202,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
       })}
       {preview && readNotePreview ? (
         <NoteInternalLinkPreview request={preview} read={readNotePreview} onOpen={openPreviewed} onClose={closePreview}
+          resources={previewResources} focusRef={previewFocusRef} onReturnFocus={returnToLink}
           onEnter={clearPreviewTimer} onLeave={scheduleClose} portalContainer={portalContainer ?? rootRef.current} />
       ) : null}
     </>

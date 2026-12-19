@@ -71,6 +71,7 @@ export const NOTES_COPY = {
   deleteOrphanScanIncomplete: { en: 'Vault scan was incomplete; attachments will remain on disk to avoid accidental deletion.', 'zh-CN': '笔记库引用扫描未完整完成，为避免误删，本次将保留磁盘附件。' },
   noteActions: { en: 'Note actions', 'zh-CN': '笔记操作' },
   findAndReplace: { en: 'Find & replace', 'zh-CN': '查找与替换' },
+  closePreview: { en: 'Close preview', 'zh-CN': '关闭预览' },
   previewLink: { en: 'Note preview', 'zh-CN': '笔记预览' },
   openPreviewedNote: { en: 'Open note', 'zh-CN': '打开笔记' },
   noAnchor: { en: 'This position is no longer available in the note.', 'zh-CN': '笔记中的这个位置已不可用。' },

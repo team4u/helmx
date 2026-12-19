@@ -16,6 +16,7 @@ import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
 import { NoteChangesDialog } from './NoteChangesDialog.tsx'
+import type { NotePreviewResources } from './NoteInternalLinkPreview.tsx'
 import { NoteDocument } from './NoteDocument.tsx'
 import { NOTES_COPY } from './copy.ts'
 
@@ -61,6 +62,7 @@ export interface NoteBodySurfaceProps {
   onReloadFromDisk: () => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string, anchor?: string, revision?: string) => void
+  previewResources?: NotePreviewResources
   readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
   onCopySection?: (anchor: string) => void
   onAskSelection?: (selectionText: string) => void
@@ -83,7 +85,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     onComposingChange, onSave, onOverwriteSave, onCompleteEdit, onRetryRead, onCloseTab,
     onReloadFromDisk, onLinkClick, onOpenNoteTarget, onAskSelection, onBodyEditorReady,
     onEditorHandleChange, onSearchNotes, resolveImage, onDownloadAsset,
-    onUploadAsset, onStageRemoveAsset, editorLoader, anchor, revision, anchorRequest, readNotePreview, onCopySection, previousDiskContent, showExternalChanges, onCloseExternalChanges,
+    onUploadAsset, onStageRemoveAsset, editorLoader, anchor, revision, anchorRequest, readNotePreview, previewResources, onCopySection, previousDiskContent, showExternalChanges, onCloseExternalChanges,
   } = props
 
   const t = usePluginTranslator()
@@ -190,7 +192,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
       <div ref={readerProseRef} className="notes-reader-prose-host min-w-0" {...selectionAsk.containerProps}>
         <NoteDocument key={`${vaultId}:${note.path}`} note={note} vaultId={vaultId} active={isActiveTab} rootRef={readerProseRef}
           anchor={anchor} revision={revision} anchorRequest={anchorRequest} onLinkClick={onLinkClick} resolveImage={resolveImage}
-          onOpenNoteTarget={onOpenNoteTarget} readNotePreview={readNotePreview} onCopySection={onCopySection} portalContainer={portalContainer} />
+          onOpenNoteTarget={onOpenNoteTarget} readNotePreview={readNotePreview} previewResources={previewResources} onCopySection={onCopySection} portalContainer={portalContainer} />
       </div>
       {onAskSelection !== undefined ? (
         <SelectionAskBar

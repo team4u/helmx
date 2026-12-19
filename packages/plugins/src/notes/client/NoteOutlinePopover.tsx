@@ -18,6 +18,7 @@ export interface NoteOutlinePopoverProps {
   documentTitle?: string
   locale: HelmxLocale
   minHeadings?: number
+  enableShortcut?: boolean
   containerRef?: RefObject<HTMLElement | null>
   onSelectHeading?: (heading: MarkdownHeadingItem) => boolean | void
   align?: 'start' | 'center' | 'end'
@@ -185,7 +186,7 @@ function resolveActiveHeadingFromDom(
 }
 
 export function NoteOutlinePopover({
-  headings, activeHeadingId = null, documentTitle, locale, minHeadings = 2,
+  headings, activeHeadingId = null, documentTitle, locale, minHeadings = 2, enableShortcut = true,
   containerRef, onSelectHeading, align = 'end', portalContainer, className,
 }: NoteOutlinePopoverProps): ReactNode {
   const [open, setOpen] = useState(false)
@@ -211,7 +212,7 @@ export function NoteOutlinePopover({
     'toggle-outline',
     () => {
       const triggerEl = triggerRef.current
-      if (!hostActive || headingsRef.current.length < minHeadings || triggerEl === null || !isVisibleElement(triggerEl, { checkInert: true, checkVisibilityStyle: true })) {
+      if (!enableShortcut || !hostActive || headingsRef.current.length < minHeadings || triggerEl === null || !isVisibleElement(triggerEl, { checkInert: true, checkVisibilityStyle: true })) {
         return false
       }
       setOpen((prev) => {
@@ -384,7 +385,7 @@ export function NoteOutlinePopover({
           ref={triggerRef} variant="secondary" size="sm" icon="outline"
           className={['notes-outline-trigger shrink-0', open ? 'is-open' : '', className ?? ''].filter(Boolean).join(' ')}
           aria-label={t(OUTLINE_COPY.accessibilityLabel)}
-          title={locale === 'zh-CN' ? `大纲（${outlineShortcut}）` : `Outline (${outlineShortcut})`}
+          title={enableShortcut ? (locale === 'zh-CN' ? `大纲（${outlineShortcut}）` : `Outline (${outlineShortcut})`) : t(OUTLINE_COPY.triggerLabel)}
           data-notes-outline-trigger="true"
         >
           <span className="pane-action-label">{t(OUTLINE_COPY.triggerLabel)}</span>

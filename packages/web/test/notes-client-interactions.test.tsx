@@ -51,6 +51,42 @@ describe('notes-client-interactions', () => {
     })
   })
 
+  test('Touch link preview reads the whole note, preserves navigation, and resolves links and images from the target directory', async () => {
+    const sourcePath = 'inbox/2026/source.md'
+    const targetPath = 'topics/preview.md'
+    const linkedPath = 'topics/linked.md'
+    const title = 'Preview title that should stay on one line'
+    const content = `## Start\n\n${'Long paragraph for preview. '.repeat(120)}\n\n${'Another paragraph.\n\n'.repeat(20)}## Last chapter\n\n![Local diagram](../assets/local.png)\n\n[Open linked note](./linked.md)\n\nEnd of the note.`
+    const mem = createNotesMemoryActions({
+      notes: {
+        [sourcePath]: makeNoteFixture(sourcePath, 'Source', 'Read [Preview](../../topics/preview.md#last-chapter).'),
+        [targetPath]: makeNoteFixture(targetPath, title, content),
+        [linkedPath]: makeNoteFixture(linkedPath, 'Linked', 'Linked note body.'),
+      },
+    })
+    await withBlobUrlMock('preview-asset', async ({ created }) => {
+      await withNotesMounted({ locale: 'en', onAction: mem.onAction, onFetchRoute: async (path) => {
+        assert.equal(new URL(path, 'http://localhost').searchParams.get('path'), 'assets/local.png')
+        return makePngResponse('local.png')
+      } }, { path: sourcePath }, async ({ stageHost, getParams }) => {
+        const sourceLink = stageHost.querySelector('.notes-markdown-body a')!
+        await act(async () => sourceLink.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })))
+        await clickAndSettle(sourceLink)
+        const preview = document.querySelector('.notes-link-preview-sheet')!
+        const prose = preview.querySelector('.notes-markdown-body')!
+        assert.ok(prose.textContent?.includes('End of the note.') && prose.textContent?.includes('Long paragraph for preview.'))
+        assert.equal(preview.querySelector(`[title="${title}"]`)?.textContent, title)
+        assert.ok(preview.querySelector('[aria-label="Document outline"]') !== null)
+        assert.ok(preview.querySelector('img[alt="Local diagram"]') !== null && created.length === 1)
+        assert.equal(getParams()['path'], sourcePath)
+
+        await clickAndSettle(prose.querySelector('a[href="./linked.md"]'))
+        assert.ok(document.querySelector('.notes-link-preview-sheet') === null)
+        assert.equal(getParams()['path'], linkedPath)
+      })
+    })
+  })
+
   test('Screen sidebar Portal takeover: collapsed-by-default tree, iconless file rows, data-sidebar-nav-close mobile gating, roving arrow nav, and split-pane Folders Popover fallback', async () => {
     const mem = createNotesMemoryActions()
     let primaryLogs!: ReturnType<typeof createHarness>['logs']

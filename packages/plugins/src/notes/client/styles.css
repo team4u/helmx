@@ -219,8 +219,7 @@
 .notes-editor-wrap { gap: 10px; min-height: 100%; }
 .notes-editor-wrap .helmx-md-loading:has(.notes-hydrating-preview) { padding: 0; }
 
-.notes-markdown-body, .notes-link-preview-prose { font-size: var(--reading-font-size); }
-.notes-markdown-body { line-height: var(--reading-line-height); text-wrap: wrap; }
+.notes-markdown-body { font-size: var(--reading-font-size); line-height: var(--reading-line-height); text-wrap: wrap; }
 .notes-markdown-body a.attachment-chip.helmx-target-link {
   display: inline; padding: 0; background: transparent; border: none; border-radius: 0; font-size: inherit;
   color: var(--prose-link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--prose-link) 38%, transparent);
@@ -301,5 +300,10 @@
   .notes-markdown-body :is(h1, h2, h3, h4, h5, h6, li):hover > .notes-document-controls,
   .notes-markdown-body :is(h1, h2, h3, h4, h5, h6, li):focus-within > .notes-document-controls { opacity: 1; }
 }
-.notes-link-preview { width: min(400px, calc(100vw - 24px)); max-height: min(420px, var(--radix-popover-content-available-height)); overflow: auto; }
-.notes-link-preview-head { gap: 8px; padding-bottom: 8px; }
+.notes-link-preview {
+  display: flex; flex-direction: column; width: min(560px, calc(100vw - 24px)); padding: 0;
+  max-height: min(580px, var(--radix-popover-content-available-height));
+}
+.notes-link-preview-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.notes-link-preview-scroll:focus-visible { outline: none; box-shadow: inset 2px 0 0 var(--border-focus); }
+.notes-link-preview-sheet .helmx-mobile-sheet-body { padding-inline: 0; padding-top: 0; }
