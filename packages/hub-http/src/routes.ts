@@ -10,8 +10,6 @@ import {
   type NodeIssuedToken,
   type OmniboxSearchQuery,
   type OmniboxSuggestQuery,
-  type OmniboxSurfaceKind,
-  type PluginManagementPort,
   type ProcessTokenScope,
   type ProviderConfig,
   type SkillKitExportInput,
@@ -23,6 +21,7 @@ import {
   createConversationCommands,
   createModelCommands,
   createNodeCommands,
+  createPluginCommands,
   createPreferenceCommands,
   createProfileCommands,
   createProfileReplaceCommand,
@@ -30,16 +29,13 @@ import {
   createTemplateCommands,
   ForwardSessionNotFoundError,
   parseAskAnswerBody,
-  parseCredentialBody,
-  parseDocNameParam,
   parseIdParam,
-  parseProvidersBody,
   parseSearchTerms,
   parseSurfaceParams,
-  readSanitizedPluginConfig,
   requireHttpUrl,
   requireIdParam,
-  resolvePluginDoctorTarget,
+  requireUtf16LengthAtMost,
+  requirePluginManagement,
   runOmniboxSearch,
   runOmniboxSuggest,
   ValidationError,
@@ -70,7 +66,7 @@ import {
   coreOperationResponse,
   createCoreOperationRouter,
   httpOperationCaller,
-  type CoreOperationHttpHandler,
+  type CoreOperationHttpHandlerFn,
   type CoreOperationHttpHandlerObject,
 } from './core-operation-router.js'
 import {
@@ -135,22 +131,9 @@ export type CoreRoutesTarget = AuthRoutesTarget & ConversationRoutesTarget & Ass
   PluginRoutesTarget & SessionDocRoutesTarget & { readonly events: HttpEventHub }
 export interface HandleApiOptions { readonly authKind?: 'user' | 'process'; readonly processScope?: ProcessTokenScope; readonly sse?: Partial<SseTransportOptions> }
 
-const OMNIBOX_CONTEXT_KEYS = ['limit', 'locale', 'conversationId', 'surface', 'pluginId', 'screenId', 'profileId', 'entityId', 'surfaceParams'] as const
-
-function pickDefined(src: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const k of keys) if (src[k] !== undefined) out[k] = src[k]
-  return out
-}
-
 function requireAccount(kernel: AuthRoutesTarget): AccountPort {
   assertPort(kernel.auth, 'account service is not bound on this host; inject the default platform implementation (createPlatform) through KernelRuntimeOptions.platform', 'platform_unavailable')
   return kernel.auth
-}
-
-function requireManagement(kernel: Pick<PluginRoutesTarget, 'pluginManagement'>): PluginManagementPort {
-  assertPort(kernel.pluginManagement, 'Current kernel has not wired external plugin management (doctor / reload / rescan / package install, update, remove unavailable)', 'unsupported_plugin_management')
-  return kernel.pluginManagement
 }
 
 export async function verifyBearerToken(kernel: AuthRoutesTarget, token: string): Promise<VerifiedTokenAuth | null> {
@@ -174,9 +157,9 @@ function strictWaitHandler(command: CoreOperationCommand): CoreOperationHttpHand
   }
 }
 
-function forwardNotFoundAsResponse(handler: CoreOperationHttpHandler): CoreOperationHttpHandler {
+function forwardNotFoundAsResponse(handler: CoreOperationHttpHandlerFn): CoreOperationHttpHandlerFn {
   return async (input, ctx) => {
-    try { return await (typeof handler === 'function' ? handler : handler.handle)(input, ctx) } catch (error) {
+    try { return await handler(input, ctx) } catch (error) {
       if (error instanceof ForwardSessionNotFoundError) return errorResponse(ctx.redactor, 404, 'not_found', 'forwarding session not found or already stopped')
       throw error
     }
@@ -187,6 +170,10 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
   const convCommands = createConversationCommands(kernel)
   const askCommands = createAskCommands(kernel)
   const nodeCommands = bindCoreOperationCommands(createNodeCommands(kernel))
+  const pluginCommands = createPluginCommands(kernel, {
+    doctorAllowsTarget: false,
+    redact: kernel.stash ? (text) => kernel.stash!.redact(text) : undefined,
+  })
   const profileReplace = createProfileReplaceCommand(kernel)
   const invokeSkillAction = (actionId: string, input: unknown) =>
     kernel.plugins.invokeAction('core:skills', actionId, input, undefined, { surface: 'http' })
@@ -223,15 +210,18 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     ...bindCoreOperationCommands(createModelCommands(kernel)),
 
     'providers.list': () => kernel.providers.list(),
-    'providers.set': {
-      validate: (input) => ({ providers: parseProvidersBody(input) }),
-      handle: async (input) => { const saved = await kernel.providers.save(input.providers as ProviderConfig[]); await kernel.models.reloadModels(); return saved },
+    'providers.set': async ({ providers }) => {
+      const saved = await kernel.providers.save(providers as ProviderConfig[])
+      await kernel.models.reloadModels()
+      return saved
     },
 
     'credentials.list': async () => (await kernel.credentials.list()).map((id) => ({ id, configured: true })),
-    'credentials.set': {
-      validate: (_input, ctx) => ({ id: ctx.path.id as string, value: parseCredentialBody(ctx.body) }),
-      handle: async (input) => { await kernel.credentials.set(input.id as string, input.value as string); await kernel.models.reloadModels(); return { ok: true } },
+    'credentials.set': async ({ id, value }) => {
+      requireUtf16LengthAtMost('value', value as string, 64 * 1024)
+      await kernel.credentials.set(id as string, value as string)
+      await kernel.models.reloadModels()
+      return { ok: true }
     },
     'credentials.delete': async (input) => { await kernel.credentials.delete(input.id as string); await kernel.models.reloadModels(); return { ok: true } },
 
@@ -249,7 +239,7 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     'auth.login': async (input) => ({ token: (await requireAccount(kernel).login(input.password as string)).token }),
 
     ...bindCoreOperationCommands(createSkillCommands(kernel)),
-    'skills.kits_status': (input) => invokeSkillAction('kits_status', pickDefined(input, ['nodeId', 'cwd'])) as Promise<SkillKitsStatusResponse>,
+    'skills.kits_status': (input) => invokeSkillAction('kits_status', input) as Promise<SkillKitsStatusResponse>,
     'skills.kits_record': (input) => invokeSkillAction('kits_record', input as unknown as SkillKitRecordInput),
     'skills.kits_export': (input) => invokeSkillAction('kits_export', input as unknown as SkillKitExportInput),
 
@@ -259,42 +249,28 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
         if (input.surfaceParams !== undefined) parseSurfaceParams(input.surfaceParams as string)
       },
       handle: (input, { route }) => runOmniboxSearch(
-        { conversations: kernel.conversations, plugins: kernel.plugins },
-        { q: input.q as string, ...pickDefined(input, [...OMNIBOX_CONTEXT_KEYS, 'contextOnly']) } as OmniboxSearchQuery,
+        kernel,
+        input as unknown as OmniboxSearchQuery,
         { signal: route.request.signal, ...redactOpt() },
       ),
     },
     'omnibox.suggest': {
       validate: (input) => { if (input.surfaceParams !== undefined) parseSurfaceParams(input.surfaceParams as string) },
       handle: (input, { route }) => runOmniboxSuggest(
-        { plugins: kernel.plugins },
-        { ...pickDefined(input, OMNIBOX_CONTEXT_KEYS), surface: input.surface as OmniboxSurfaceKind } as OmniboxSuggestQuery,
+        kernel,
+        input as unknown as OmniboxSuggestQuery,
         { signal: route.request.signal, ...redactOpt() },
       ),
     },
 
-    'plugins.list': () => kernel.plugins.list(),
-    'plugins.config_catalog': () => kernel.plugins.listConfigCatalog(),
-    'plugins.manifest': (input) => kernel.plugins.getManifest(input.id as string),
-    'plugins.doc': {
-      validate: (input) => { parseDocNameParam(input.name as string) },
-      handle: (input) => input.conversationId === undefined
-        ? kernel.plugins.getPublicDoc(input.pluginId as string, input.name as string)
-        : kernel.plugins.getPublicSessionDoc(input.pluginId as string, input.name as string, input.conversationId as number),
-    },
-    'plugins.config_get': (input) => readSanitizedPluginConfig(kernel.plugins, input.id as string, kernel.stash ? (t) => kernel.stash!.redact(t) : undefined),
-    'plugins.doctor': {
-      validate: (input) => { resolvePluginDoctorTarget(input as { path?: string; id?: string }, { allowTarget: false }) },
-      handle: (input) => requireManagement(kernel).doctor(resolvePluginDoctorTarget(input as { path?: string; id?: string }, { allowTarget: false })),
-    },
-    'plugins.config_set': async (input) => { await kernel.plugins.setConfig(input.id as string, input.values as Record<string, unknown>); return { ok: true } },
-    'plugins.enable': async (input) => { await kernel.plugins.enable(input.id as string); return kernel.plugins.list() },
-    'plugins.disable': async (input, { body, query }) => { await kernel.plugins.disable(input.id as string, body.force === true || query.force === true ? { force: true } : undefined); return kernel.plugins.list() },
-    'plugins.reload': (input) => requireManagement(kernel).reload(input.id as string),
-    'plugins.rescan': () => requireManagement(kernel).rescan(),
-    'plugins.install': (input) => requireManagement(kernel).install(input.source as string, input.enable !== undefined ? { enable: input.enable as boolean } : {}),
-    'plugins.update': (input) => requireManagement(kernel).update(input.id as string, input.source !== undefined ? { source: input.source as string } : {}),
-    'plugins.remove': (input) => requireManagement(kernel).remove(input.id as string),
+    ...bindCoreOperationCommands(pluginCommands),
+    'plugins.disable': (input, ctx) => pluginCommands['plugins.disable']({
+      ...input,
+      force: ctx.body.force === true || ctx.query.force === true,
+    }, httpOperationCaller(ctx)),
+    'plugins.install': (input) => requirePluginManagement(kernel).install(input.source as string, input.enable !== undefined ? { enable: input.enable as boolean } : {}),
+    'plugins.update': (input) => requirePluginManagement(kernel).update(input.id as string, input.source !== undefined ? { source: input.source as string } : {}),
+    'plugins.remove': (input) => requirePluginManagement(kernel).remove(input.id as string),
   }
 })
 

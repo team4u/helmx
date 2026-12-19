@@ -2,11 +2,11 @@
  * `core:skills` commands shared by `core:skills.*` actions and `/api/skills*` JSON routes.
  */
 import { SKILL_CORE_OPERATIONS, filterSkillSummaries } from '@helmx/protocol'
+import { pickDefined } from '../../shared/json.js'
 import type { SkillStorePort } from '../../platform-ports.js'
 import { parseSkillSaveBody } from '../../shared/request-validation.js'
-import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { readSkillForOperation, type ScopedSkillService } from '../scoped-skills.js'
-import { pickDefined, registerCoreActionsFromOperations, type CoreActionRegistrar, type CoreOperationCommands } from './index.js'
+import type { CoreOperationCommands } from './index.js'
 
 export type SkillCommandsDeps = {
   readonly skills: Pick<SkillStorePort, 'list' | 'readFile' | 'saveCustomSkill' | 'deleteCustomSkill'>
@@ -38,8 +38,4 @@ export function createSkillCommands(deps: SkillCommandsDeps): CoreOperationComma
       return { ok: true }
     },
   }
-}
-
-export function registerSkillCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: CoreActionRegistrar): void {
-  registerCoreActionsFromOperations(pluginHost, SKILL_CORE_OPERATIONS, createSkillCommands(runtime))
 }

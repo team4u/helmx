@@ -35,6 +35,7 @@ import {
   type ProvidedCapability,
   type SearchHit,
 } from '@helmx/protocol'
+import { pickDefined } from '../shared/json.js'
 import type { PluginHost } from '../plugins/index.js'
 import type { ConversationService } from './conversation-service.js'
 import { DEFAULT_SEARCH_LIMIT, type SearchOptions } from './fts-search.js'
@@ -99,8 +100,6 @@ const identityRedact = (text: string): string => text
 function failVal(message: string, details?: Record<string, unknown>): never {
   throw new HelmxError('validation_error', message, 400, details)
 }
-const pickDefined = <T extends Record<string, unknown>>(obj: T): T =>
-  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T
 
 function parseBoundedSingleLine(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== 'string') return undefined

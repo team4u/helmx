@@ -19,6 +19,7 @@ import {
   type ProviderConfig,
   type ValidationIssue,
 } from '@helmx/protocol'
+import { pickDefined } from './json.js'
 
 export class ValidationError extends HelmxError {
   constructor(message: string, details?: unknown) {
@@ -26,8 +27,6 @@ export class ValidationError extends HelmxError {
   }
 }
 
-const pickDefined = <T extends Record<string, unknown>>(obj: T): T =>
-  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T
 
 export function assertBodySchema(schema: JsonSchema | TSchema, value: unknown, what: string): void {
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {

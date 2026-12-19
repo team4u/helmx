@@ -22,6 +22,8 @@ export {
   createConversationCommands,
   createModelCommands,
   createNodeCommands,
+  createPluginCommands,
+  requirePluginManagement,
   ForwardSessionNotFoundError,
   createProfileCommands,
   createProfileReplaceCommand,

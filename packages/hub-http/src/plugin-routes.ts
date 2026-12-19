@@ -15,7 +15,7 @@ import {
   findPluginRoute,
   jsonOk,
   markStreamingJsonBody,
-  parseOptionalJsonObjectBody,
+  readOptionalJsonBody,
   readBoundedChunks,
   readJsonBody,
   routeNotFound,
@@ -52,7 +52,7 @@ export async function handlePluginSpecialRoute(ctx: RouteContext, kernel: Plugin
   if (second === undefined) return undefined
   if (third === 'channels' && fourth !== undefined && fifth === 'ticket' && segments.length === 5 && method === 'POST') {
     if (ctx.authKind !== 'user') return errorResponse(redactor, 403, 'forbidden', 'channel ticket issuance requires user authentication')
-    const rawScope = await parseOptionalJsonObjectBody(ctx.request, (body) => body)
+    const rawScope = await readOptionalJsonBody(ctx.request)
     return jsonOk(redactor, await kernel.plugins.issueChannelTicket(requireIdParam(second, 'pluginId'), requireIdParam(fourth, 'channelId'), rawScope, { authKind: 'user' }))
   }
   if (third === 'docs' && fourth !== undefined && fifth === 'events' && segments.length === 5 && method === 'GET') {

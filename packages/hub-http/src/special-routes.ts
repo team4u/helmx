@@ -40,7 +40,7 @@ import {
   jsonOk,
   methodNotAllowed,
   parseOptionalBooleanFlag,
-  parseOptionalJsonObjectBody,
+  readOptionalJsonBody,
   readBinaryBodyWithLimit,
   readJsonBody,
   routeNotFound,
@@ -173,16 +173,17 @@ export async function postNodeForward(
   if (!isValidNodeId(nodeId)) {
     throw new ValidationError('nodeId must match /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/ (starts with an alphanumeric character, may contain . _ -)')
   }
-  const body = await parseOptionalJsonObjectBody(ctx.request, (raw) => {
-    assertBodySchema(REQUEST_SCHEMAS.nodeForward, raw, 'node forward body')
-    requireUtf16LengthAtMost('listenHost', raw.listenHost as string, 255)
-    if (raw.targetHost !== undefined) requireUtf16LengthAtMost('targetHost', raw.targetHost as string, 255)
-    return {
-      listenHost: raw.listenHost as string, listenPort: raw.listenPort as number, targetPort: raw.targetPort as number,
-      ...(raw.targetHost !== undefined ? { targetHost: raw.targetHost as string } : {}),
-    }
-  })
-  return jsonOk(redactor, await kernel.nodeForward.start(nodeId, body), { status: 201 })
+  const body = await readOptionalJsonBody(ctx.request)
+  assertBodySchema(REQUEST_SCHEMAS.nodeForward, body, 'node forward body')
+  const { listenHost, listenPort, targetHost, targetPort } = body as {
+    listenHost: string; listenPort: number; targetHost?: string; targetPort: number
+  }
+  requireUtf16LengthAtMost('listenHost', listenHost, 255)
+  if (targetHost !== undefined) requireUtf16LengthAtMost('targetHost', targetHost, 255)
+  return jsonOk(redactor, await kernel.nodeForward.start(nodeId, {
+    listenHost, listenPort, targetPort,
+    ...(targetHost !== undefined ? { targetHost } : {}),
+  }), { status: 201 })
 }
 
 export function getNodeForwardEvents(
