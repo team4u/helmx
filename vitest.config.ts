@@ -17,7 +17,7 @@ const usePrebuiltDist = process.env.VITEST_USE_DIST === '1'
 // alongside the Node fork pool instead of running after it. One worker or forced process
 // isolation keeps the single-pool behaviour.
 const domPool = forceIsolate || maxWorkers < 2 ? 'forks' : 'threads'
-const domThreads = Math.ceil(maxWorkers / 2)
+const domThreads = Math.ceil(maxWorkers * 0.625)
 
 const ISOLATED_FILES = [
   'packages/node/test/node-cli-sigint.test.ts',

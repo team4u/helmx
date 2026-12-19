@@ -26,13 +26,11 @@ import {
   createTerminalHostPort as createHarness,
   makeKeybindingItem, makeTerminalSession, makeTerminalViewItem,
   makeTouchEvent, makeViewportFixture, makeWsOptions, mountTerminalTestUi as mountInHost,
-  mustQuery, registerTerminalCssStub, setNativeControlValue,
+  mustQuery, setNativeControlValue,
   stubMatchMedia, stubResizeObserver, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
 import type { XtermAddonConstructors } from '../src/terminal/client/xterm-manager.ts'
 import { buildHydrationSnapshotPayload } from '../src/terminal/actor.js'
-
-registerTerminalCssStub()
 
 const types = await import('../src/terminal/client/types.ts')
 const { TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC } = types

@@ -10,10 +10,8 @@ import { resetHappyDom } from '@helmx/test-kit/dom'
 import { ScreenFrame, ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import {
   actClick, actFlush, assertTextMatches, makeScreenDocs, createFakeXtermAddonConstructors, createTerminalHostPort as createHarness,
-  makeTerminalViewItem, mustQuery, registerTerminalCssStub, withMountedTerminal,
+  makeTerminalViewItem, mustQuery, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
-
-registerTerminalCssStub()
 
 const {
   BUILTIN_DEFAULT_PRESETS, defaultAgentSignal, formatTerminalFullTimestamp,

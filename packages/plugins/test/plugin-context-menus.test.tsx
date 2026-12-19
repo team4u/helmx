@@ -22,9 +22,7 @@ import {
   type ScreenHostState,
 } from '@helmx/ui'
 import { PluginClientContext, PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
-import { createFakeXtermAddonConstructors, createTerminalHostPort, registerTerminalCssStub } from './helpers/terminal-test-harness.js'
-
-registerTerminalCssStub()
+import { createFakeXtermAddonConstructors, createTerminalHostPort } from './helpers/terminal-test-harness.js'
 
 const { NotesSidebar } = await import('../src/notes/client/NotesSidebar.tsx')
 const { NoteStreamView } = await import('../src/notes/client/NoteStreamView.tsx')

@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { registerHooks } from 'node:module'
 import { PassThrough } from 'node:stream'
 import * as React from 'react'
 import { act } from 'react'
@@ -37,7 +36,6 @@ import type { XtermAddonConstructors } from '../../src/terminal/client/xterm-man
 export { createMemoryDoc, mustQuery, stubMatchMedia, stubResizeObserver }
 
 const utf8Decoder = new TextDecoder('utf-8')
-let cssStubRegistered = false
 const domHarness = createReactDomHarness<Root, React.ReactElement>({ react: React, act, loadCreateRoot: async () => createRoot })
 
 export const EMOJI_RE =
@@ -94,16 +92,6 @@ export function makeScreenDocs(
     },
     [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: presets },
   }
-}
-
-export function registerTerminalCssStub(): void {
-  if (cssStubRegistered) return
-  cssStubRegistered = true
-  registerHooks({
-    load(url, context, nextLoad) {
-      return url.endsWith('.css') ? { format: 'module', shortCircuit: true, source: 'export default ""' } : nextLoad(url, context)
-    },
-  })
 }
 
 // ---------------------------------------------------------------------------

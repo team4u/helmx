@@ -27,9 +27,6 @@ import {
 } from '@helmx/ui'
 import { PluginClientContext, PluginClientHostContext, type PluginClientHostPort } from '@helmx/plugin-client'
 import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
-import { registerTerminalCssStub } from './helpers/terminal-test-harness.js'
-
-registerTerminalCssStub()
 
 const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
 const { AcpComposerStatus } = await import('../src/acp/client/composer-status.tsx')

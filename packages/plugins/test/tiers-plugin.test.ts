@@ -99,9 +99,7 @@ test('integration: default enabled, managed skill, client bundles, reserved name
   // Single navigation entry: the manager screen only (no summary settings panel duplicating "Open view").
   assert.deepEqual(manifest.ui.map((u) => u.surface).sort(), ['commandPalette', 'screen', 'sidebar.item'])
   const managerMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'manager.tsx')
-  const indexMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'index.tsx')
   assert.ok(/TiersManagerScreen/.test(managerMod.code) && !/TiersSettingsPanel/.test(managerMod.code))
-  assert.ok(/TiersManagerScreen/.test(indexMod.code) && !/TiersSettingsPanel/.test(indexMod.code))
 
   assert.deepEqual(kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC).value, { tiers: {}, templates: {} })
   assert.ok(kernel.plugins.listPublicDocs().some((d) => d.pluginId === TIERS_PLUGIN_ID && d.name === TIERS_STATE_DOC))
@@ -292,6 +290,13 @@ test('integration: cold restart recovery (live #1, tombstoned #1, force-disabled
     definePlugin(ctx) { ctx.service({ id: 'mount-only', prepare() { ctx.provide('helmx.model-tiers', { getTiers: () => ({ custom: { model: 'faux/fast', thinkingLevel: 'low' } }) }) }, start() {}, stop() {} }) },
   }], { t, prefix: 'helmx-tiers-custom-prepare-', faux: makeMultiModelFaux(), model: 'tier/custom', autoStart: true })
   assert.deepEqual([customK.conversations.getConversation(1).model, customK.conversations.getConversation(1).thinkingLevel], ['faux/fast', 'low'])
+})
+
+test('source host compiles the tiers barrel outside the declared manager entry', async (t) => {
+  const host = await openTiersPluginHost(t, 'helmx-tiers-source-', async () => ({ models: [] }))
+  const { code } = await host.getClientModule(TIERS_PLUGIN_ID, 'index.tsx')
+  assert.match(code, /TiersManagerScreen/)
+  assert.doesNotMatch(code, /TiersSettingsPanel/)
 })
 
 test('readState caching & T1 ACP target metadata propagation on ModelTierCatalogEntry', async (t) => {

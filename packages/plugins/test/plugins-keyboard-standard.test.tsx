@@ -29,11 +29,9 @@ import {
   type PluginClientHostPort,
 } from '@helmx/plugin-client'
 import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
-import { createFakeXtermAddonConstructors, registerTerminalCssStub } from './helpers/terminal-test-harness.js'
+import { createFakeXtermAddonConstructors } from './helpers/terminal-test-harness.js'
 
 ensureHappyDom()
-registerTerminalCssStub()
-
 const { createTerminalKeyEventHandler } = await import('../src/terminal/client/clipboard-links.ts')
 const { PresetManagerDrawer } = await import('../src/terminal/client/TerminalDrawers.tsx')
 const { TerminalShortcutsDrawer } = await import('../src/terminal/client/ShortcutDrawers.tsx')

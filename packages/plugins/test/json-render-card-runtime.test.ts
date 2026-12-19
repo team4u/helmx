@@ -5,13 +5,8 @@
  * 工作台 `initialState` 注入与 `onStateChange` 仅上报 `$state`。
  */
 import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
+import { test } from 'vitest'
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 import { deferred } from '@helmx/test-kit'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import { resolveRefreshDirective, resolveSpecAction } from '../src/json-render/client/spec-action.js'
@@ -20,45 +15,18 @@ import {
   applyDispatchOutcome, SequenceGate, buildInitialScope, redactSecrets, resetState, safeActionError, sanitizeStateObject, writeResult, writeState,
 } from '../src/json-render/client/card-runtime.js'
 
-ensureHappyDom()
-
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-card-runtime-')
-afterAll(() => cleanupDir(cacheDir))
+const { React, ReactDOMClient, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
 interface CardViewProps {
   spec: Record<string, unknown>; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean
   initialState?: Record<string, unknown>; onStateChange?: (state: Record<string, unknown>) => void
   onRefreshStateChange?: (state: { available: boolean; refreshing: boolean; error?: string }) => void
   refreshHandleRef?: React.MutableRefObject<(() => Promise<boolean>) | null>
 }
-/** Compile one client entry to an importable module (index.tsx = chat shell path, card-view.tsx = workbench path). */
-async function loadClientModule<T>(entry: string, outName: string): Promise<T> {
-  const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir)
-  const modPath = join(cacheDir, outName)
-  writeFileSync(modPath, compiled.code, 'utf8')
-  return (await import(pathToFileURL(modPath).href)) as T
-}
 // The chat shell (`index.tsx`) no longer re-exports the card (workspace owns it); the workbench mounts `JsonCardView` directly.
-const { JsonRenderCodeBlock } = await loadClientModule<{
+const { JsonRenderCodeBlock } = await loadBundle<{
   JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
-}>('index.tsx', 'index.mjs')
-const { JsonCardView } = await loadClientModule<{ JsonCardView: React.ComponentType<CardViewProps> }>('card-view.tsx', 'card-view.mjs')
+}>('index.tsx')
+const { JsonCardView } = await loadBundle<{ JsonCardView: React.ComponentType<CardViewProps> }>('card-view.tsx')
 
 /** `opts.intent` is forwarded by the host port (5th arg); captured so the refresh regression can assert it. */
 type ActionCall = { pluginId: string; actionId: string; input: unknown; conversationId?: number; opts?: { intent?: 'query' }; deferred: ReturnType<typeof deferred<unknown>> }

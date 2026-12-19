@@ -16,11 +16,9 @@ import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import {
   EMOJI_RE, assertTaLocked, byTestId, clickTestId, hasTestId, mustButtonByText, patchDescriptors,
   actClick, actFlush, actKey, actType, createTerminalHostPort as createHarness,
-  makeKeybindingItem, mustQuery, registerTerminalCssStub, setNativeControlValue, withMountedTerminal,
+  makeKeybindingItem, mustQuery, setNativeControlValue, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
 import type { TerminalKeybinding, TerminalPreferencesDoc } from '../src/terminal/contracts.js'
-
-registerTerminalCssStub()
 
 const { TERMINAL_PLUGIN_ID } = await import('../src/terminal/client/types.ts')
 const kb = await import('../src/terminal/client/keybindings.ts')
