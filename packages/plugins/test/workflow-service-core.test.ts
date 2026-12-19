@@ -6,7 +6,8 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { describe, test, type TestContext } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
-import type { WorkflowRunSummary } from '../src/contracts.js'
+import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
+import { progressOf } from '../src/workflow/runs/run-repository.js'
 import { assertNoUnhandledRejection, assertRejectsCode, createTempDir, makeConversationSummary } from './helpers/plugin-test-env.js'
 import { makeWorkflowServiceEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
@@ -225,7 +226,7 @@ test('启动收口保留 KV 已完成节点、详情输出及部分写入进度'
   const first = { id: 'agent-0', kind: 'agent', conversationId: 2, attempt: 1, startedAt: 10, model: 'provider/new' }
   seedRun(dataDir, kv, { runId, conversationId: 1, status: 'running' })
   kv.set(runId, {
-    ...kv.get(runId)!, modelRevision: 1,
+    ...kv.get(runId)!, snapshotSeq: 2, progressCount: 2,
     nodes: [
       { ...first, status: 'done', settledAt: 25, durationMs: 15, outputPreview: 'preview from KV' },
       { id: 'agent-1', kind: 'agent', status: 'running', conversationId: 3 },
@@ -233,7 +234,7 @@ test('启动收口保留 KV 已完成节点、详情输出及部分写入进度'
     progress: [{ kind: 'log', message: 'old log', at: 1 }, { kind: 'log', message: 'latest log', at: 1 }],
   })
   writeFileSync(runDetailPath(dataDir, runId), JSON.stringify({
-    id: runId, modelRevision: 1,
+    id: runId, snapshotSeq: 1, progressCount: 1,
     nodes: [
       { ...first, status: 'running', schema: { type: 'object' } },
       { id: 'agent-2', kind: 'agent', status: 'done', output: { text: 'complete payload' } },
@@ -264,6 +265,59 @@ test('启动收口保留 KV 已完成节点、详情输出及部分写入进度'
   }
   assert.deepEqual(progress?.map((entry) => entry.kind === 'log' && entry.message), ['old log', 'latest log'])
   assert.deepEqual(detail.progress, progress)
+})
+
+test('检查点以序号定先后，只为同一图和尝试补全详情字段', () => {
+  const fullA: WorkflowNodeState = {
+    id: 'agent-0', kind: 'agent', status: 'done', attempt: 1, conversationId: 2, startedAt: 30, settledAt: 35,
+    model: 'provider/old', thinkingLevel: 'high', output: { text: 'full payload' }, gate: { ok: true, output: 'G'.repeat(800) },
+  }
+  const compactA: WorkflowNodeState = {
+    id: fullA.id, kind: 'agent', status: 'done', attempt: 1, conversationId: 2, startedAt: 10, settledAt: 20,
+    model: 'provider/new', outputPreview: 'preview', gate: { ok: true, output: `${'G'.repeat(511)}…` },
+  }
+  const fullB: WorkflowNodeState = { id: 'agent-1', kind: 'agent', status: 'running', startedAt: 15 }
+  const compactB: WorkflowNodeState = { ...fullB, status: 'done', settledAt: 25, outputPreview: 'B preview' }
+  const cases = [
+    { name: 'header first', headerSeq: 2, detailSeq: 1, epoch: 0, headerA: compactA, headerB: compactB, expected: ['done', 20, 1, 'provider/new', undefined, fullA.output, 800, 'done'] },
+    { name: 'detail first', headerSeq: 1, detailSeq: 2, epoch: 0, headerA: compactA, headerB: compactB, expected: ['done', 35, 1, 'provider/old', 'high', fullA.output, 800, 'running'] },
+    { name: 'next attempt', headerSeq: 2, detailSeq: 1, epoch: 0, headerA: { ...compactA, attempt: 2, status: 'running' as const, settledAt: undefined, gate: undefined }, headerB: compactB,
+      expected: ['running', undefined, 2, 'provider/new', undefined, undefined, undefined, 'done'] },
+    { name: 'different execution', headerSeq: 2, detailSeq: 1, epoch: 0, headerA: { ...compactA, conversationId: 20 }, headerB: compactB,
+      expected: ['done', 20, 1, 'provider/new', undefined, undefined, 512, 'done'] },
+    { name: 'reconstructed graph', headerSeq: 2, detailSeq: 1, epoch: 1, headerA: compactA, headerB: undefined,
+      expected: ['done', 20, 1, 'provider/new', undefined, undefined, 512, undefined] },
+  ]
+  for (const { name, headerSeq, detailSeq, epoch, headerA, headerB, expected } of cases) {
+    const { nodes } = progressOf({
+      id: 'wf_1', kind: 'workflow', journalPath: 'ledger', name, createdAt: 1, updatedAt: 1, status: 'running', phase: 'running',
+      snapshotSeq: headerSeq, nodeEpoch: epoch, nodes: headerB === undefined ? [headerA] : [headerA, headerB],
+    }, { id: 'wf_1', snapshotSeq: detailSeq, nodeEpoch: 0, nodes: [fullA, fullB] })
+    const [a, b] = nodes ?? []
+    assert.deepEqual([a?.status, a?.settledAt, a?.attempt, a?.model, a?.thinkingLevel, a?.output, a?.gate?.output.length, b?.status], expected, name)
+  }
+})
+
+test('详情先写的检查点不会覆盖较新的 KV 检查点或持有可变节点引用', async (t) => {
+  const dataDir = createTempDir(t, 'helmx-wf-checkpoint-')
+  const kv = createMemoryKvStore<RunHeader>()
+  const repo = new RunRepository({ dataDir, kv, redact: (text) => text })
+  const a: WorkflowNodeState = { id: 'agent-0', kind: 'agent', status: 'running' }
+  const header: RunHeader = {
+    id: 'wf_checkpoint', kind: 'workflow', name: 'checkpoint', status: 'running', phase: 'running',
+    createdAt: 1, updatedAt: 1, journalPath: 'ledger', nodes: [a],
+  }
+  const first = repo.checkpointRun(header, { id: header.id, nodes: [a] })
+  a.status = 'done'
+  assert.equal((await first).nodes?.[0]?.status, 'running')
+
+  const second = repo.checkpointRun(header, { id: header.id, nodes: [a] })
+  const newest = repo.checkpointHeader({ ...header, nodes: [{ ...a, model: 'provider/new' }] })
+  assert.equal((await second).snapshotSeq, newest.snapshotSeq)
+  assert.equal(kv.get(header.id)?.nodes?.[0]?.model, 'provider/new')
+  const detail = readRunDetail(dataDir, header.id)
+  assert.ok((detail.snapshotSeq ?? 0) < (newest.snapshotSeq ?? 0))
+  assert.equal(repo.fullSummaryOf(newest).nodes?.[0]?.model, 'provider/new')
 })
 
 test('resumeFromRunId：replayedFrom 单键派生 resumedByRunId，重复 resume 409 且跨重启持久', async (t) => {

@@ -353,16 +353,17 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
     const newer = { model: latestModel }
     const headerFirst = write === 'header' || write === 'restart'
     const restart = write === 'restart'
+    const terminal = write === 'detail'
     records.set(id, {
       id, kind: 'subagent', name: id, conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 2,
-      modelRevision: headerFirst ? 2 : write === 'detail' ? 1 : undefined,
+      snapshotSeq: terminal ? 1 : 2,
+      modelSpec: headerFirst ? { model: latestModel } : undefined,
       execution, nodes: [{ ...node, ...execution, worktree, ...(headerFirst ? newer : write === 'detail' ? older : {}), ...(restart ? { attempt: 2 } : {}) }],
     })
-    const terminal = write === 'detail'
     writeRunDetail(dataDir, id, {
-      id, modelRevision: terminal ? 2 : headerFirst ? 1 : undefined,
+      id, snapshotSeq: terminal ? 2 : 1,
       nodes: [{
-        ...node, schema, ...(restart ? { attempt: 1 } : { output }),
+        ...node, schema, ...(terminal ? { output } : restart ? { attempt: 1 } : {}),
         ...(write === 'handle' ? { nodeId: 'launch-request' } : { ...execution, worktree }),
         ...(terminal ? { ...newer, status: 'done' as const, settledAt: 3, durationMs: 2 } : headerFirst ? older : {}),
       }],
@@ -386,7 +387,9 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
     const detail = readRunDetail(dataDir, id)
     const persisted = detail.nodes?.[0]
     if (write !== 'handle') {
-      assert.deepEqual([detail.modelRevision, records.get(id)?.modelRevision, detail.subagentSpec?.model, detail.subagentSpec?.effort], [2, 2, latestModel, undefined])
+      assert.equal(detail.snapshotSeq, records.get(id)?.snapshotSeq)
+      assert.ok((detail.snapshotSeq ?? 0) > 2)
+      assert.deepEqual([detail.subagentSpec?.model, detail.subagentSpec?.effort], [latestModel, undefined])
     }
     const summaryNodes = [
       records.get(id)?.nodes?.[0],
@@ -408,13 +411,13 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
       assert.deepEqual(node.worktree, { path: effectiveCwd, branch: 'helmx/spawn-test' })
     }
     for (const node of [inspected, persisted]) {
-      assert.deepEqual(node?.output, write === 'restart' ? undefined : output)
+      assert.deepEqual(node?.output, write === 'detail' ? output : undefined)
       assert.deepEqual(node?.schema, schema)
     }
     for (const node of summaryNodes) {
       assert.equal(node?.output, undefined)
       assert.equal(node?.schema, undefined)
-      assert.equal(node?.outputPreview, write === 'restart' ? undefined : JSON.stringify(output))
+      assert.equal(node?.outputPreview, write === 'detail' ? JSON.stringify(output) : undefined)
     }
   }
 
@@ -430,7 +433,8 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
   assert.equal(await reopened.wait(modelRunId), 'resumed')
   assert.equal(resumes[1]?.reattach?.conversationId, 103)
   const reattached = readRunDetail(reattachDir, modelRunId)
-  assert.deepEqual([reattached.modelRevision, reattached.subagentSpec?.model, reattached.subagentSpec?.effort], [2, latestModel, undefined])
+  assert.equal(reattached.snapshotSeq, reattachKv.get(modelRunId)?.snapshotSeq)
+  assert.deepEqual([reattached.subagentSpec?.model, reattached.subagentSpec?.effort], [latestModel, undefined])
   assert.deepEqual([reattached.nodes?.[0]?.model, reattached.nodes?.[0]?.thinkingLevel], [latestModel, undefined])
 })
 

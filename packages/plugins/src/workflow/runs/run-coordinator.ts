@@ -69,6 +69,7 @@ import {
   progressOf,
   recordCompletedResult,
   RunRepository,
+  subagentExecutionOf,
   type AnyWorkflowKvStore,
   type WorkflowKvStore,
 } from './run-repository.js'
@@ -319,18 +320,11 @@ export class RunCoordinatorCore {
   }
 
   createActiveRun(header: RunHeader, detail: RunDetail, releaseAdmission: () => void, writer?: JournalWriter): ActiveRun {
-    const { nodes, progress } = progressOf(header, detail)
+    const progress = progressOf(header, detail)
     const { nodes: _headerNodes, progress: _recentProgress, childConversationIds: _childIds, ...liveHeader } = header
-    const { nodes: _detailNodes, progress: _fullProgress, error: _detailError, modelRevision, subagentMeta, ...liveDetail } = detail
-    if (modelRevision !== undefined && modelRevision > (liveHeader.modelRevision ?? 0)) liveHeader.modelRevision = modelRevision
-    if (liveHeader.kind === 'subagent' && subagentMeta?.execution !== undefined) {
-      const handle = liveHeader.execution
-      const full = subagentMeta.execution
-      liveHeader.execution = handle === undefined ? full
-        : handle.conversationId === full.conversationId && handle.executionId === full.executionId
-          ? compactObj({ ...full, ...handle, meta: full.meta ?? handle.meta })
-          : handle
-    }
+    const { nodes: _detailNodes, progress: _fullProgress, error: _detailError, snapshotSeq, subagentMeta: _execution, ...liveDetail } = detail
+    if (snapshotSeq !== undefined && snapshotSeq > (liveHeader.snapshotSeq ?? 0)) liveHeader.snapshotSeq = snapshotSeq
+    if (liveHeader.kind === 'subagent' && header.kind === 'subagent') liveHeader.execution = subagentExecutionOf(header, detail)
     let resolveDone!: () => void
     const done = new Promise<void>((resolve) => { resolveDone = resolve })
     const now = Date.now()
@@ -345,7 +339,7 @@ export class RunCoordinatorCore {
       done,
       resolveDone,
       writer,
-      progress: new RunProgress(this.deps.caps.timelineCap, { nodes: nodes?.map((node) => ({ ...node })), progress }),
+      progress: new RunProgress(this.deps.caps.timelineCap, { ...progress, nodes: progress.nodes?.map((node) => ({ ...node })) }),
       pendingAborts: new Set(),
       pendingExecs: new Set(),
       pendingWork: new Set(),
@@ -370,16 +364,11 @@ export class RunCoordinatorCore {
     const run = this.createActiveRun(header, detail, releaseAdmission, options?.writer)
     if (options?.initialNode !== undefined) run.progress.setNode(0, options.initialNode)
     this.active.set(run.runId, run)
-    let headerSaved = false
     try {
-      const projected = this.runRecords(run)
-      await this.deps.repo.saveDetail(projected.detail)
-      this.deps.repo.saveHeader(projected.header)
-      headerSaved = true
-      await this.deps.repo.flush()
+      await this.persistRun(run)
       return run
     } catch (error) {
-      try { await options?.onRollback?.(headerSaved) } finally {
+      try { await options?.onRollback?.(this.deps.repo.tryGetHeader(run.runId) !== undefined) } finally {
         this.active.delete(run.runId)
         this.resolveActiveDone(run)
       }
@@ -388,11 +377,16 @@ export class RunCoordinatorCore {
   }
 
   headerWithProgress(run: ActiveRun, progress = run.progress.snapshot()): RunHeader {
-    return compactObj({ ...run.header, ...progress, childConversationIds: [...run.childConversations] })
+    const header = compactObj({ ...run.header, ...progress, childConversationIds: [...run.childConversations] })
+    if (header.kind === 'subagent' && run.detail.subagentSpec !== undefined) {
+      const { model, effort } = run.detail.subagentSpec
+      header.modelSpec = compactObj({ model, effort })
+    }
+    return header
   }
 
   saveLiveHeader(run: ActiveRun): void {
-    this.deps.repo.saveHeader(this.headerWithProgress(run))
+    this.deps.repo.checkpointHeader(this.headerWithProgress(run))
   }
 
   runRecords(run: ActiveRun): { header: RunHeader; detail: RunDetail } {
@@ -406,7 +400,7 @@ export class RunCoordinatorCore {
       ...run.detail,
       ...progress,
       error: header.error,
-      modelRevision: header.modelRevision,
+      snapshotSeq: header.snapshotSeq,
       liveOutput: header.kind === 'workflow' && header.runtime === 'node' ? progress.nodes?.[0]?.streamOutput : undefined,
       subagentMeta: header.kind === 'subagent' && header.execution !== undefined
         ? compactObj({ agentType: header.agentType, execution: header.execution }) : undefined,
@@ -416,7 +410,6 @@ export class RunCoordinatorCore {
   setActiveNodeModel(run: ActiveRun, node: WorkflowNodeState, model: string | undefined, thinking: string | undefined): void {
     applyNodeModelSpec(node, model, thinking)
     patchSubagentModel(run.detail.subagentSpec, model, thinking)
-    run.header.modelRevision = (run.header.modelRevision ?? 0) + 1
     run.header.updatedAt = Date.now()
   }
 
@@ -424,11 +417,7 @@ export class RunCoordinatorCore {
     const { header, detail } = this.runRecords(run)
     const { repo } = this.deps
     // The execution handle must survive a failed detail write once a child has started.
-    if (headerFirst) repo.saveHeader(header)
-    return repo.saveDetail(detail).then(() => {
-      if (!headerFirst) this.saveLiveHeader(run)
-      return repo.flush()
-    })
+    return repo.checkpointRun(header, detail, headerFirst).then(() => repo.flush())
   }
 
   liveSummaryOf(run: ActiveRun, includeArgs = false): WorkflowRunSummary {
@@ -598,7 +587,7 @@ export class RunCoordinatorCore {
     await onBackgroundAgentSettled(getSummary(), compactObj({
       parentConversationId: conversationId,
       agentType: subagent?.agentType,
-      execution: subagent !== undefined ? (detail.subagentMeta?.execution ?? subagent.execution) : undefined,
+      execution: subagent !== undefined ? subagentExecutionOf(subagent, detail) : undefined,
     }))
     header.notifiedAt = Date.now()
     await saveHeader()
@@ -1026,9 +1015,7 @@ export class WorkflowService {
         detail.subagentSpec = { ...detail.subagentSpec }
         patchSubagentModel(detail.subagentSpec, model, thinking)
       }
-      const modelRevision = Math.max(header.modelRevision ?? 0, detail.modelRevision ?? 0) + 1
-      await this.repo.saveDetail({ ...detail, ...graph, modelRevision })
-      this.repo.saveHeader({ ...header, ...graph, modelRevision })
+      await this.repo.checkpointRun({ ...header, ...graph }, { ...detail, ...graph })
       await this.repo.flush()
     }
     const summary = active !== undefined ? this.core.liveSummaryOf(active) : this.getRun(runId)

@@ -16,14 +16,13 @@ import type {
 import type {
   WorkflowNodeState,
   WorkflowNonResumableCode,
-  WorkflowProgressEntry,
   WorkflowRunStatus,
   WorkflowRunSummary,
   WorkflowRuntimeKind,
   WorkflowSkillRef,
 } from '../../contracts.js'
 import type { JournalWriter, WorkflowPhaseMeta } from '../dsl/index.js'
-import type { RunProgress } from '../dsl/progress.js'
+import type { RunProgress, RunProgressSnapshot } from '../dsl/progress.js'
 
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
 export interface WorkflowServiceHost {
@@ -95,7 +94,7 @@ export interface PersistedSubagentSpec {
   resume?: string
 }
 
-interface RunHeaderBase {
+interface RunHeaderBase extends RunProgressSnapshot {
   id: string
   name: string
   conversationId?: number
@@ -104,8 +103,8 @@ interface RunHeaderBase {
   phase: RunPhase
   createdAt: number
   updatedAt: number
-  /** Advances when a model switch changes the effective model or clears its thinking level. */
-  modelRevision?: number
+  /** Sequence of the progress snapshot, shared by its KV and detail projections. */
+  snapshotSeq?: number
   settledAt?: number
   error?: string
   errorCode?: string
@@ -118,10 +117,6 @@ interface RunHeaderBase {
   notifiedAt?: number
   crashRecoveries?: number
   childConversationIds?: number[]
-  /** Compact slimmed nodes for zero-IO list/projection rendering (bounded prompt/error/gate; no schema/output). */
-  nodes?: WorkflowNodeState[]
-  /** Compact bounded phase/log timeline for zero-IO Workbench display. */
-  progress?: WorkflowProgressEntry[]
   journalIoErrors?: string[]
 }
 
@@ -130,6 +125,7 @@ export interface SubagentRunHeader extends RunHeaderBase {
   conversationId: number
   agentType?: string
   execution?: AgentExecutionInfo
+  modelSpec?: Pick<PersistedSubagentSpec, 'model' | 'effort'>
 }
 
 export interface DslWorkflowRunHeader extends RunHeaderBase {
@@ -153,9 +149,9 @@ export interface DslWorkflowRunHeader extends RunHeaderBase {
 export type RunHeader = SubagentRunHeader | DslWorkflowRunHeader
 
 /** Heavy per-run detail stored lazily on disk (`runs/<runId>.detail.json`). */
-export interface RunDetail {
+export interface RunDetail extends RunProgressSnapshot {
   id: string
-  modelRevision?: number
+  snapshotSeq?: number
   error?: string
   result?: unknown
   liveOutput?: string
@@ -165,8 +161,6 @@ export interface RunDetail {
   args?: unknown
   /** True when `args` contained registered secrets replaced with `[REDACTED]` during persistence. */
   argsRedacted?: boolean
-  nodes?: WorkflowNodeState[]
-  progress?: WorkflowProgressEntry[]
   subagentSpec?: PersistedSubagentSpec
   subagentMeta?: { agentType?: string; execution?: AgentExecutionInfo }
 }

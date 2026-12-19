@@ -214,7 +214,9 @@ it('保留 DSL 节点切换后的模型和关闭的推理等级，后续 Gate �
   assert.equal(before.nodes?.[0]?.thinkingLevel, 'low')
   child = { ...child, model: 'openai/gpt-5-mini', thinkingLevel: 'off' }
   await svc.syncNodeModel(id, 'agent-0', { model: child.model, thinkingLevel: child.thinkingLevel })
-  assert.deepEqual([kv.get(id)?.modelRevision, readRunDetail(dataDir, id).modelRevision], [1, 1])
+  const checkpoint = readRunDetail(dataDir, id).snapshotSeq
+  assert.ok(checkpoint !== undefined && checkpoint > 1)
+  assert.equal(kv.get(id)?.snapshotSeq, checkpoint)
   triggerGate.resolve()
   await gateReported.promise
 
