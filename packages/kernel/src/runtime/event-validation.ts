@@ -2,6 +2,7 @@
  * Event payload boundary validation (pure functions split out from events.ts for isolated unit testing).
  */
 import {
+  CORE_EVENT_PAYLOADS,
   EVENT_PAYLOAD_SCHEMAS,
   HelmxError,
   compileValidator,
@@ -9,24 +10,15 @@ import {
   parseLocalizedText,
   parseNonEmptyLocalizedText,
   redactJsonValue,
-  type AskAnswers,
   type AskSpec,
   type CompiledSchemaValidator,
-  type ConversationEntry,
   type ConversationLive,
   type ConversationStreamEvent,
   type ConversationSummary,
   type ConversationTurnContextEvent,
   type CustomHelmxEvent,
   type HelmxEvent,
-  type HelmxSnapshot,
-  type LocalizedText,
-  type NodeInfo,
-  type Profile,
-  type PromptTemplate,
-  type PublicPluginDoc,
   type PublicPluginSessionDoc,
-  type UiPreferences,
 } from '@helmx/protocol'
 import { stripUndefinedProperties } from '../shared/json.js'
 import { validateAskSpecCommon } from './ask-validation.js'
@@ -47,53 +39,20 @@ function failEvent(message: string): never {
   throw new HelmxError('invalid_event', message, 500)
 }
 
-function pickDefined<T extends Record<string, unknown>, K extends keyof T>(obj: T, keys: readonly K[]): Partial<Pick<T, K>> {
-  const out: Partial<Pick<T, K>> = {}
-  for (const key of keys) {
-    if (obj[key] !== undefined) out[key] = obj[key]
-  }
-  return out
-}
-
 const VALIDATORS = {
   conversationSummary: compileValidator<ConversationSummary>(EVENT_PAYLOAD_SCHEMAS.conversationSummary),
   conversationLive: compileValidator<ConversationLive>(EVENT_PAYLOAD_SCHEMAS.conversationLive),
   conversationStream: compileValidator<ConversationStreamEvent>(EVENT_PAYLOAD_SCHEMAS.conversationStream),
   conversationTurnContext: compileValidator<ConversationTurnContextEvent>(EVENT_PAYLOAD_SCHEMAS.conversationTurnContext),
   askSpec: compileValidator<AskSpec>(EVENT_PAYLOAD_SCHEMAS.askSpec),
-  conversationDeleted: compileValidator<{ conversationId: number }>(EVENT_PAYLOAD_SCHEMAS.conversationDeleted),
-  conversationEntry: compileValidator<{ conversationId: number; entry: ConversationEntry }>(
-    EVENT_PAYLOAD_SCHEMAS.conversationEntry,
-  ),
-  askResolved: compileValidator<{
-    askId: string
-    status: 'answered' | 'cancelled' | 'superseded'
-    answers?: AskAnswers
-  }>(EVENT_PAYLOAD_SCHEMAS.askResolved),
-  pluginChanged: compileValidator<{ plugin: HelmxSnapshot['plugins'][number]; ui: HelmxSnapshot['ui'] }>(
-    EVENT_PAYLOAD_SCHEMAS.pluginChanged,
-  ),
-  pluginDocUpdated: compileValidator<{ doc: PublicPluginDoc }>(EVENT_PAYLOAD_SCHEMAS.pluginDocUpdated),
-  nodeChanged: compileValidator<{ node: NodeInfo; removed?: boolean }>(EVENT_PAYLOAD_SCHEMAS.nodeChanged),
-  profileChanged: compileValidator<{ profile: Profile; removed?: boolean }>(EVENT_PAYLOAD_SCHEMAS.profileChanged),
-  templatesChanged: compileValidator<{ template: PromptTemplate; removed?: boolean }>(
-    EVENT_PAYLOAD_SCHEMAS.templatesChanged,
-  ),
-  uiPreferencesChanged: compileValidator<{ preferences: UiPreferences }>(
-    EVENT_PAYLOAD_SCHEMAS.uiPreferencesChanged,
-  ),
-  notification: compileValidator<{
-    level: 'info' | 'warning' | 'error'
-    title: LocalizedText
-    body?: LocalizedText
-    conversationId?: number
-    view?: string
-    tag?: string
-    browser?: boolean
-    suppressWhenViewing?: boolean
-  }>(EVENT_PAYLOAD_SCHEMAS.notification),
   sessionDocUpdate: compileValidator<PublicPluginSessionDoc>(EVENT_PAYLOAD_SCHEMAS.sessionDocUpdate),
 } as const
+
+const CORE_EVENT_VALIDATORS = new Map(Object.entries(CORE_EVENT_PAYLOADS).map(([type, { schema, message }]) => [type, {
+  validator: compileValidator<Record<string, unknown>>(schema),
+  fields: Object.keys(schema.properties),
+  message,
+}]))
 
 function assertAskSpecShape(value: unknown): AskSpec {
   const failAsk = (reason: string): never => failEvent(`ask.upsert: ${reason}`)
@@ -114,7 +73,7 @@ type CoreEventAssembler = (source: Record<string, unknown> | undefined) => Helmx
 const transientOnly = (eventType: string, method: string): CoreEventAssembler => () =>
   failEvent(`${eventType} is transient and cannot enter the durable EventHub.publish stream (use ${method})`)
 
-const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
+const SPECIAL_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
   'conversation.upsert': (source) => ({
     type: 'conversation.upsert',
     conversation: parseEventShape(
@@ -123,109 +82,39 @@ const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
       'conversation.upsert requires a ConversationSummary-shaped conversation',
     ),
   }),
-  'conversation.deleted': (source) => ({
-    type: 'conversation.deleted',
-    conversationId: parseEventShape(
-      VALIDATORS.conversationDeleted,
-      source,
-      'conversation.deleted requires numeric conversationId',
-    ).conversationId,
-  }),
-  'conversation.entry': (source) => {
-    const { conversationId, entry } = parseEventShape(
-      VALIDATORS.conversationEntry,
-      source,
-      'conversation.entry requires { conversationId: integer, entry: { id: positive integer, kind: string, taskId?: positive integer } }',
-    )
-    return { type: 'conversation.entry', conversationId, entry }
-  },
   'conversation.live': transientOnly('conversation.live', 'publishTransientLive'),
   'conversation.stream': transientOnly('conversation.stream', 'dispatchTransientStream'),
   'conversation.turn_context': transientOnly('conversation.turn_context', 'dispatchTransientTurnContext'),
   'ask.upsert': (source) => ({ type: 'ask.upsert', ask: assertAskSpecShape(source?.['ask'] ?? source) }),
-  'ask.resolved': (source) => {
-    const parsed = parseEventShape(VALIDATORS.askResolved, source, 'ask.resolved requires string askId and valid status')
-    return { type: 'ask.resolved', askId: parsed.askId, status: parsed.status, ...pickDefined(parsed, ['answers']) }
-  },
-  'plugin.changed': (source) => {
-    const { plugin, ui } = parseEventShape(
-      VALIDATORS.pluginChanged,
-      source,
-      'plugin.changed requires { plugin: PluginSummary; ui: PluginUiContribution[] } (ui is [] when disabled/uninstalled)',
-    )
-    return { type: 'plugin.changed', plugin, ui }
-  },
-  'plugin.doc.updated': (source) => ({
-    type: 'plugin.doc.updated',
-    doc: parseEventShape(
-      VALIDATORS.pluginDocUpdated,
-      source,
-      'plugin.doc.updated requires { pluginId: string; name: string; value }-shaped doc',
-    ).doc,
-  }),
   'plugin.session_doc.updated': () =>
     failEvent('plugin.session_doc.updated cannot enter the global event stream (dedicated session-doc SSE stream only)'),
-  'node.changed': (source) => {
-    const parsed = parseEventShape(
-      VALIDATORS.nodeChanged,
-      source,
-      "node.changed requires { node: { id: string; kind: 'local' | 'byom'; online: boolean }; removed?: boolean }",
-    )
-    return { type: 'node.changed', node: parsed.node, ...pickDefined(parsed, ['removed']) }
-  },
-  'profile.changed': (source) => {
-    const parsed = parseEventShape(
-      VALIDATORS.profileChanged,
-      source,
-      'profile.changed requires { profile: Profile (non-empty id); removed?: boolean }',
-    )
-    return { type: 'profile.changed', profile: parsed.profile, ...pickDefined(parsed, ['removed']) }
-  },
-  'templates.changed': (source) => {
-    const parsed = parseEventShape(
-      VALIDATORS.templatesChanged,
-      source,
-      'templates.changed requires { template: PromptTemplate (non-empty id/label); removed?: boolean }',
-    )
-    return { type: 'templates.changed', template: parsed.template, ...pickDefined(parsed, ['removed']) }
-  },
-  'ui_preferences.changed': (source) => ({
-    type: 'ui_preferences.changed',
-    preferences: parseEventShape(
-      VALIDATORS.uiPreferencesChanged,
-      source,
-      'ui_preferences.changed requires { preferences: UiPreferences }',
-    ).preferences,
-  }),
-  notification: (source) => {
-    const parsed = parseEventShape(
-      VALIDATORS.notification,
-      source,
-      "notification requires { level: 'info' | 'warning' | 'error'; title: non-empty LocalizedText; body?: LocalizedText; conversationId?: integer; view?: non-empty string; tag?: non-empty string; browser?: boolean; suppressWhenViewing?: boolean }",
-    )
-    if (parseNonEmptyLocalizedText(parsed.title) === undefined) {
-      failEvent('notification requires a non-empty LocalizedText title (no blank strings or blank locale entries)')
-    }
-    if (parsed.body !== undefined && parseLocalizedText(parsed.body) === undefined) {
-      failEvent('notification body must be a valid LocalizedText')
-    }
-    return {
-      type: 'notification',
-      level: parsed.level,
-      title: parsed.title,
-      ...pickDefined(parsed, ['body', 'conversationId', 'view', 'tag', 'browser', 'suppressWhenViewing']),
-    }
-  },
+}
+
+function validateNotification({ title, body }: Record<string, unknown>): void {
+  if (parseNonEmptyLocalizedText(title) === undefined) {
+    failEvent('notification requires a non-empty LocalizedText title (no blank strings or blank locale entries)')
+  }
+  if (body !== undefined && parseLocalizedText(body) === undefined) {
+    failEvent('notification body must be a valid LocalizedText')
+  }
 }
 
 export function assembleHelmxEvent(type: string, payload: unknown, redact: (text: string) => string): HelmxEvent {
   if (typeof type !== 'string' || type.length === 0) failEvent('event type must be a non-empty string')
-  const redacted = redactJsonValue(payload, (t) => redact(t), { stripUndefined: 'object-proto-only' })
-  const record = isPlainObject(redacted) ? redacted : undefined
-  const envelope = record !== undefined && record['type'] === type ? record : undefined
-  const assembler = Object.hasOwn(CORE_EVENT_ASSEMBLERS, type) ? CORE_EVENT_ASSEMBLERS[type] : undefined
-  if (assembler !== undefined) return assembler(envelope ?? record)
-  const custom: CustomHelmxEvent = { type: String(type), payload: redacted }
+  const redacted = redactJsonValue(payload, redact, { stripUndefined: 'object-proto-only' })
+  const source = isPlainObject(redacted) ? redacted : undefined
+  if (Object.hasOwn(SPECIAL_EVENT_ASSEMBLERS, type)) return SPECIAL_EVENT_ASSEMBLERS[type]!(source)
+  const core = CORE_EVENT_VALIDATORS.get(type)
+  if (core !== undefined) {
+    const parsed = parseEventShape(core.validator, source, core.message)
+    if (type === 'notification') validateNotification(parsed)
+    const event: Record<string, unknown> = { type }
+    for (const field of core.fields) {
+      if (parsed[field] !== undefined) event[field] = parsed[field]
+    }
+    return event as HelmxEvent
+  }
+  const custom: CustomHelmxEvent = { type, payload: redacted }
   return custom
 }
 
