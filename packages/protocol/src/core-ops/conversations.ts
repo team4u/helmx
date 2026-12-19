@@ -134,6 +134,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     http: { ...CONV_PATH, status: 202, bodySchema: extendCoreObjectSchema(REQUEST_SCHEMAS.conversationInput, { expectedStateSeq: NON_NEG_INT }) },
     cli: {
       command: ['send'],
+      waitForReply: true,
       positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'text', required: false, label: 'text' }],
       flagAliases: { attachments: 'attach', thinkingLevel: 'thinking' },
       jsonFileFields: ['references'],
@@ -146,6 +147,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     http: { ...CONV_PATH, status: 202, bodySchema: extendCoreObjectSchema(REQUEST_SCHEMAS.conversationRewrite, { expectedStateSeq: NON_NEG_INT }, ['expectedStateSeq']) },
     cli: {
       command: ['conversations', 'rewrite'],
+      waitForReply: true,
       positional: CONV_POS,
       flagAliases: { attachments: 'attach', thinkingLevel: 'thinking' },
       jsonFileFields: ['references'],
@@ -156,7 +158,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: convMutationInput(CORE_EMPTY_INPUT_SCHEMA, { wait: WAIT }),
     outputSchema: s.union([SUBMISSION_ACCEPTED, INPUT_COMPLETED]),
     http: { status: 202, ...CONV_PATH },
-    cli: { command: ['conversations', 'continue'], positional: CONV_POS },
+    cli: { command: ['conversations', 'continue'], positional: CONV_POS, waitForReply: true },
   }),
   defineCoreOp('conversations.withdraw', {
     description: 'Withdraw a queued input submission from a conversation',
@@ -184,14 +186,14 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationReset),
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH },
-    cli: { command: ['conversations', 'reset'], positional: CONV_POS },
+    cli: { command: ['conversations', 'reset'], positional: CONV_POS, http: { bodyMode: 'required' } },
   }),
   defineCoreOp('conversations.compact', {
     description: 'Enqueue manual context compaction for a conversation with optional instructions',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationCompact),
     outputSchema: { type: 'object', properties: { taskId: POS_INT, conversation: SUMMARY_OUTPUT }, required: ['taskId', 'conversation'], additionalProperties: false },
     http: { ...CONV_PATH, status: 202 },
-    cli: { command: ['conversations', 'compact'], positional: CONV_POS },
+    cli: { command: ['conversations', 'compact'], positional: CONV_POS, http: { bodyMode: 'required' } },
   }),
   defineCoreOp('conversations.fork', {
     description:
@@ -199,7 +201,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     inputSchema: withConvId(REQUEST_SCHEMAS.conversationFork),
     outputSchema: SUMMARY_OUTPUT,
     http: { ...CONV_PATH, status: 201 },
-    cli: { command: ['conversations', 'fork'], positional: CONV_POS },
+    cli: { command: ['conversations', 'fork'], positional: CONV_POS, http: { bodyMode: 'required' } },
   }),
   defineCoreOp('conversations.delete', {
     description: 'Delete another conversation and its derived child subtree (self-delete forbidden)',

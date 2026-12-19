@@ -60,10 +60,9 @@ export function askCommands(): CommandSpec[] {
 
         let result: ConversationInputResult
         try {
-          const raw = await hub.request<unknown>('POST', `/api/conversations/${conversationId}/input?wait=1`, {
-            body: { text: prompt, whenBusy: 'reject' },
-            timeoutMs: timeoutMs ?? 0,
-          })
+          const raw = await requestCoreRoute(hub, 'conversations.send', {
+            conversationId, text: prompt, whenBusy: 'reject', wait: true,
+          }, { timeoutMs: timeoutMs ?? 0 })
           if (
             !isPlainObject(raw) || raw['status'] !== 'completed' || raw['conversationId'] !== conversationId ||
             typeof raw['submissionId'] !== 'number' || !Number.isSafeInteger(raw['submissionId']) || raw['submissionId'] <= 0 ||

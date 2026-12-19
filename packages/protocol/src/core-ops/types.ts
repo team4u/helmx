@@ -1,7 +1,7 @@
 /** Declarative Core Operation Contract driving Hub HTTP API + `core:*` Actions + Static Core CLI (server/CLI-only). */
 import type { ConversationScope } from '../conversation.js'
 import { FORWARD_ID_PATTERN } from '../core-input-rules.js'
-import { CORE_HTTP_ROUTES, type CoreHttpRouteKey } from '../core-rpc-routes.js'
+import { CORE_HTTP_ROUTES, type CoreHttpRouteDescriptor, type CoreHttpRouteKey } from '../core-rpc-routes.js'
 import type { ExecutionText } from '../locale.js'
 import type { JsonSchema, PluginActionCliPositionalSpec, PluginActionVisibility } from '../plugin-contract-types.js'
 import { REQUEST_SCHEMA_PATTERNS } from '../request-schemas.js'
@@ -52,6 +52,8 @@ export interface CoreOperationCliSpec {
   readonly flagAliases?: Readonly<Record<string, string>>
   readonly jsonFileFields?: readonly string[]
   readonly timeoutMs?: number
+  readonly http?: Pick<CoreHttpRouteDescriptor, 'bodyMode' | 'queryParams'>
+  readonly waitForReply?: boolean
   readonly sharedCommand?: boolean
 }
 

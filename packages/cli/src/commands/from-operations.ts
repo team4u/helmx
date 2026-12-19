@@ -5,12 +5,11 @@
 import {
   buildCoreHttpRequestTarget,
   compileValidator,
-  CORE_HTTP_ROUTES,
+  CORE_OPERATIONS,
   formatValidationIssues,
   type CoreHttpRequestTarget,
   type CoreHttpRouteKey,
   type CoreOperationKey,
-  type CoreOperationPositionalSpec,
   type CoreOperationSpec,
 } from '@helmx/protocol'
 import type { FlagSpec } from '../args.js'
@@ -44,7 +43,6 @@ export type CoreCliFormatHuman<TInput = Record<string, unknown>, TResult = unkno
 export type CoreCliFormatResult<TInput = Record<string, unknown>, TResult = unknown> = (ctx: CommandContext, result: TResult, input: TInput) => Promise<void | number> | void | number
 export type CoreCliValidateInput<TInput = Record<string, unknown>> = (input: TInput, ctx: CommandContext) => Promise<TInput | void> | TInput | void
 export type CoreCliValidateResponse<TResult = unknown, TInput = Record<string, unknown>> = (result: TResult, input: TInput, ctx: CommandContext) => void
-export type CoreCliCoercePositional = (raw: string, pos: CoreOperationPositionalSpec, ctx: CommandContext) => unknown
 export type CoreCliParsePositionals = (input: Record<string, unknown>, ctx: CommandContext) => void
 
 export interface CoreCliCustomCommandHandler {
@@ -62,9 +60,7 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
   readonly skipSchemaValidation?: ReadonlySet<CoreOperationKey<TOps>>
   readonly currentTarget?: ReadonlySet<CoreOperationKey<TOps>>
   readonly validateResponse?: Partial<Record<CoreOperationKey<TOps>, CoreCliValidateResponse | string>>
-  readonly buildTarget?: Partial<Record<CoreOperationKey<TOps>, (input: Record<string, unknown>, ctx: CommandContext, target: CoreHttpRequestTarget) => CoreHttpRequestTarget>>
   readonly onError?: Partial<Record<CoreOperationKey<TOps>, (err: unknown, input: Record<string, unknown>, ctx: CommandContext) => unknown>>
-  readonly timeoutMs?: Partial<Record<CoreOperationKey<TOps>, number | ((input: Record<string, unknown>, ctx: CommandContext) => number | undefined)>>
   readonly auth?: Partial<Record<CoreOperationKey<TOps>, false | 'optional'>>
   readonly description?: Partial<Record<CoreOperationKey<TOps>, string>>
   readonly positional?: Partial<Record<CoreOperationKey<TOps>, string>>
@@ -73,7 +69,6 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
   readonly extraFlags?: Partial<Record<CoreOperationKey<TOps>, readonly FlagSpec[]>>
   readonly flagHelp?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, string>>>>
   readonly flagOrder?: Partial<Record<CoreOperationKey<TOps>, readonly string[]>>
-  readonly coercePositionals?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, CoreCliCoercePositional>>>>
   readonly parsePositionals?: Partial<Record<CoreOperationKey<TOps>, CoreCliParsePositionals>>
   readonly customHandlers?: Readonly<Record<string, CoreCliCustomCommandHandler>>
   readonly extraCommands?: readonly CommandSpec[]
@@ -88,18 +83,27 @@ const missingCliPathParam = (field: string): never => {
   throw new CliError(`missing required path parameter ${field}`, 'missing_id')
 }
 
+function shouldWait(spec: CoreOperationSpec, input: Readonly<Record<string, unknown>>): boolean {
+  return spec.cli.waitForReply === true && input.wait === true
+}
+
+function requestTarget(spec: CoreOperationSpec, input: Readonly<Record<string, unknown>>): CoreHttpRequestTarget {
+  return buildCoreHttpRequestTarget(
+    { ...spec.http, ...spec.cli.http },
+    spec.cli.waitForReply ? { ...input, wait: shouldWait(spec, input) ? 1 : undefined } : input,
+    missingCliPathParam,
+  )
+}
+
 export function requestCoreRoute<T = unknown>(
   hub: HubClient,
   key: CoreHttpRouteKey,
   input: Readonly<Record<string, unknown>> = {},
   opts?: { readonly timeoutMs?: number; readonly auth?: false | 'optional' },
 ): Promise<T> {
-  const { method, path, body } = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], input, missingCliPathParam)
-  return hub.request<T>(method, path, {
-    ...(body !== undefined ? { body } : {}),
-    ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
-    ...(opts?.auth !== undefined ? { auth: opts.auth } : {}),
-  })
+  const spec = CORE_OPERATIONS.find((operation) => operation.key === key)!
+  const { method, path, body } = requestTarget(spec, input)
+  return hub.request<T>(method, path, { body, ...opts })
 }
 
 function resolveFinalFlags(
@@ -186,6 +190,7 @@ function buildStandardCommand(
   )
   const positionalSynopsis = options.positional?.[spec.key] ?? formatPositionalSynopsis(spec.cli.positional)
   const exclusivePairs = options.mutuallyExclusive?.[spec.key]
+  const schemaValidator = options.skipSchemaValidation?.has(spec.key) ? undefined : compileValidator(spec.inputSchema)
 
   return {
     path: [...spec.cli.command],
@@ -201,7 +206,6 @@ function buildStandardCommand(
       if (customParse) {
         customParse(input, ctx)
       } else {
-        const coercers = options.coercePositionals?.[spec.key]
         for (const [index, pos] of positionals.entries()) {
           const raw = ctx.positionals[index]
           const label = pos.label ?? pos.field
@@ -210,8 +214,7 @@ function buildStandardCommand(
             continue
           }
           let coerced: unknown
-          if (coercers?.[pos.field]) coerced = coercers[pos.field]!(raw, pos, ctx)
-          else if (isCurrentTarget && pos.field === 'conversationId') {
+          if (isCurrentTarget && pos.field === 'conversationId') {
             if (ctx.flags.get('current') === true) throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
             coerced = parsePositiveInt(raw, 'conversation ID')
           } else {
@@ -230,23 +233,16 @@ function buildStandardCommand(
 
       const validator = options.validateInput?.[spec.key]
       const validatedInput = validator ? ((await validator(input, ctx)) ?? input) : input
-      if (!options.skipSchemaValidation?.has(spec.key)) {
-        const schemaValidator = compileValidator(spec.inputSchema)
-        if (!schemaValidator.check(validatedInput)) {
-          throw new CliError(formatValidationIssues(schemaValidator.errors(validatedInput)), 'invalid_flag_value')
-        }
+      if (schemaValidator !== undefined && !schemaValidator.check(validatedInput)) {
+        throw new CliError(formatValidationIssues(schemaValidator.errors(validatedInput)), 'invalid_flag_value')
       }
-      const rawTarget = buildCoreHttpRequestTarget(spec.http, validatedInput, missingCliPathParam)
-      const { method, path, body } = options.buildTarget?.[spec.key]?.(validatedInput, ctx, rawTarget) ?? rawTarget
-      const timeoutOpt = options.timeoutMs?.[spec.key]
-      const resolvedTimeout = typeof timeoutOpt === 'function' ? timeoutOpt(validatedInput, ctx) : (timeoutOpt ?? spec.cli.timeoutMs)
-      const authOpt = options.auth?.[spec.key]
+      const { method, path, body } = requestTarget(spec, validatedInput)
       let result: unknown
       try {
-        result = await (await ctx.hub()).request<unknown>(method, path, {
-          ...(body !== undefined ? { body } : {}),
-          ...(resolvedTimeout !== undefined ? { timeoutMs: resolvedTimeout } : {}),
-          ...(authOpt !== undefined ? { auth: authOpt } : {}),
+        result = await (await ctx.hub()).request(method, path, {
+          body,
+          timeoutMs: shouldWait(spec, validatedInput) ? 0 : spec.cli.timeoutMs,
+          auth: options.auth?.[spec.key],
         })
       } catch (err) {
         const onError = options.onError?.[spec.key]
@@ -277,32 +273,25 @@ export function commandsFromOperations<const TOps extends readonly CoreOperation
   for (const spec of operations) {
     const cmdPath = spec.cli.command.join(' ')
     const custom = opts.customHandlers?.[cmdPath]
-    if (spec.cli.sharedCommand === true) {
+    const shared = spec.cli.sharedCommand === true
+    if (shared) {
       if (seenShared.has(cmdPath)) continue
       seenShared.add(cmdPath)
       if (!custom) throw new CliError(`shared core CLI command "helmx ${cmdPath}" requires an entry in customHandlers`, 'command_table_conflict')
-      commands.push({
-        path: [...spec.cli.command],
-        description: custom.description ?? spec.cli.description ?? spec.description,
-        ...(custom.flags !== undefined ? { flags: custom.flags } : {}),
-        ...(custom.positional !== undefined ? { positional: custom.positional } : {}),
-        run: custom.run,
-      })
+    }
+    if (!custom) {
+      commands.push(buildStandardCommand(spec, opts))
       continue
     }
-    if (custom) {
-      const derivedFlags = custom.flags ?? schemaFlagsForOperation(spec)
-      const derivedPos = custom.positional ?? formatPositionalSynopsis(spec.cli.positional)
-      commands.push({
-        path: [...spec.cli.command],
-        description: custom.description ?? spec.cli.description ?? spec.description,
-        ...(derivedFlags.length > 0 ? { flags: derivedFlags } : {}),
-        ...(derivedPos !== undefined ? { positional: derivedPos } : {}),
-        run: custom.run,
-      })
-      continue
-    }
-    commands.push(buildStandardCommand(spec, opts))
+    const flags = custom.flags ?? (shared ? undefined : schemaFlagsForOperation(spec))
+    const positional = custom.positional ?? (shared ? undefined : formatPositionalSynopsis(spec.cli.positional))
+    commands.push({
+      path: [...spec.cli.command],
+      description: custom.description ?? spec.cli.description ?? spec.description,
+      ...(flags !== undefined && (shared || flags.length > 0) ? { flags } : {}),
+      ...(positional !== undefined ? { positional } : {}),
+      run: custom.run,
+    })
   }
   if (options.extraCommands) commands.push(...options.extraCommands)
   return commands

@@ -78,7 +78,6 @@ export function modelsCommands(): CommandSpec[] {
         }
       },
     },
-    buildTarget: { 'models.refresh': (_i, _c, t) => (t.body === undefined ? { ...t, body: {} } : t) },
     formatHuman: {
       'models.list': (ctx, result) => printResult(ctx, (result as ModelCatalog).models),
       'models.providers': formatTableHuman<ModelProviderSummary>([
