@@ -9,7 +9,7 @@ import {
 } from '../src/conversation/fork-context-model.js'
 import { lastEditableHumanInput, type TimelineItem } from '../src/conversation/timeline-model.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
-import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
+import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { actClick, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation as makeBaseConv } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'

@@ -13,7 +13,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 
 const enT = createWebTranslator('en')
 ;(globalThis as Record<string, unknown>).React = React
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 
 const conv = (overrides: Partial<ConversationSummary> = {}) =>
   makeConversation({ id: 1, title: '测试会话', profileId: 'assistant', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: 'off', ...overrides })

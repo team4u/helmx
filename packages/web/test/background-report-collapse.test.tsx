@@ -13,7 +13,7 @@ import { buildTimelineItems, queuedAgentTextCollapse } from '../src/conversation
 import { buildConversationOutline } from '../src/conversation/outline-model.js'
 import { resolveContainmentClass } from '../src/conversation/timeline-containment-model.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
-import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
+import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { conversationsApi } from '../src/lib/api.js'
 import { findVisibleComposerEditor, readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { actClick, buttonByText, flushAct, mustQuery, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'

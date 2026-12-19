@@ -8,7 +8,8 @@ import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeRect, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
-import { ConversationTimeline, type OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
+import type { OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
+import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 
 const e = React.createElement
 

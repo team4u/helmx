@@ -30,7 +30,7 @@ import type { NormalizedComposerInsertPayload } from '../src/conversation/conver
 ensureHappyDom()
 
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/conversation-stores.js')

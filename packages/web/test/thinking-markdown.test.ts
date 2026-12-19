@@ -11,7 +11,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { StepGroup, ThinkingRow } = await import('../src/conversation/TimelineRows.js')
 
 const render = (el: React.ReactElement, convs: ConversationSummary[] = []) =>

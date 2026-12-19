@@ -27,7 +27,7 @@ import {
 } from '../src/conversation/external-turn-traces.js'
 import { useConversationPaneTimeline } from '../src/conversation/conversation-pane/pane-hooks.js'
 import { AssistantTurnView } from '../src/conversation/AssistantTurn.js'
-import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
+import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'

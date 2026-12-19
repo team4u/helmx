@@ -15,7 +15,7 @@ import { actClick, mountDomRoot, type MountedDomRoot } from './helpers/dom-harne
 import { makeAssistantEntry, makeConversation, makeUserEntry } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
-import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
+import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { ENTRY_WINDOW_MAX_ENTRIES, readEntryWindow, type EntryWindowState, type WindowedConversationDetail } from '../src/conversation/entry-window-model.js'
 import { applyConversationEntry, type LiveState } from '../src/lib/live-state.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
