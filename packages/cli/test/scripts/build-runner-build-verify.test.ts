@@ -55,7 +55,7 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
 test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerifyArgs, planVerifyStages, and CLI exit 2', () => {
   assert.deepEqual(TYPECHECK_TARGETS.map((t) => t.project), [
     'tsconfig.check.json', 'packages/web/tsconfig.test.json', 'packages/plugins/tsconfig.client.json',
-    'packages/web/tsconfig.json', 'packages/ui/tsconfig.test.json', 'packages/plugin-client/tsconfig.json',
+    'packages/web/tsconfig.json', 'packages/ui/tsconfig.test.json', 'packages/plugin-client/tsconfig.test.json',
     'packages/ui/tsconfig.json', 'tsconfig.scripts.json',
   ])
   assert.deepEqual(EARLY_TYPECHECK_TARGETS.map((t) => t.project), ['packages/web/tsconfig.json'])

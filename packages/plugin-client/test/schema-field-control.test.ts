@@ -99,7 +99,7 @@ test('SchemaFieldControl: renders all 9 kinds, preserves blank number, and isola
     const numInput = mustQuery<HTMLInputElement>(host, 'input[type="number"]')
     assert.equal(numInput.value, '5')
     await actType(numInput, '')
-    assert.ok(numInput.value === '')
+    assert.equal(numInput.value, '')
     assert.deepEqual(changes.at(-1), { kind: 'number', value: '' })
 
     const textarea = mustQuery<HTMLTextAreaElement>(host, 'textarea')

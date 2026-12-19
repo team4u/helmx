@@ -70,7 +70,7 @@ function makeKeyed<K, V>(initial?: Iterable<[K, V]>) {
 function createReactiveHostPort(init: PortStateInit = {}) {
   const log = {
     actions: [] as Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number; opts?: { intent?: 'query' } }>,
-    inputs: [] as Array<{ conversationId: number; text: string; origin: string; whenBusy?: string }>,
+    inputs: [] as Array<{ conversationId: number } & Parameters<SDK.PluginClientHostPort['submitConversationInput']>[1]>,
     targets: [] as Array<{ target: string; split?: boolean }>,
     standbyCalls: [] as Array<{ profileId: string; options?: SDK.OpenAgentStandbyOptions }>,
     drawers: [] as number[], artifacts: [] as Array<{ artifactId: string; conversationId?: number }>,
@@ -109,7 +109,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     getPluginSessionDoc: (pluginId: string, docName: string, conversationId: number) => { log.docs.push({ pluginId, docName, conversationId }); return Promise.resolve({ session: true }) },
     getSessionDocState: (key: SDK.PluginSessionDocKey) => ({ hasValue: true, deleted: false, connected: true, value: { key: `${key.pluginId}/${key.docName}/${key.conversationId}` } }),
     invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }) => { log.actions.push({ pluginId, actionId, input, conversationId, ...(opts !== undefined ? { opts } : {}) }); return Promise.resolve({ done: true }) },
-    submitConversationInput: (conversationId: number, input: { text: string; origin: string; whenBusy?: string }) => { log.inputs.push({ conversationId, ...input }); return Promise.resolve() },
+    submitConversationInput: (conversationId, input) => { log.inputs.push({ conversationId, ...input }); return Promise.resolve() },
     openTarget: (target: string, options?: { split?: boolean }) => { log.targets.push({ target, split: options?.split }) },
     openAgentStandby: (profileId: string, options?: SDK.OpenAgentStandbyOptions) => { log.standbyCalls.push({ profileId, ...(options !== undefined ? { options } : {}) }) },
     openConversationDrawer: (id: number) => { log.drawers.push(id) },
@@ -231,7 +231,7 @@ test('useHostModels / useHostNodes / useHostProfiles: absent/SSR undefined, hone
 
   await withMountedRoot(withHost(reactive.port, e(ModelsProbe), e(NodesProbe), e(ProfilesProbe)), async () => {
     assert.deepEqual(renders, { models: 1, nodes: 1, profiles: 1 })
-    assert.ok(seen.models === undefined && seen.nodes === undefined && seen.profiles === undefined)
+    assert.deepEqual([seen.models, seen.nodes, seen.profiles], [undefined, undefined, undefined])
     await actRender(() => {
       reactive.setConversationLive(7, { conversationId: 7, text: 'streaming', tools: [], updatedAt: 10 } as ConversationLive)
       reactive.setPluginDoc('p1/state', { ok: 2 }); reactive.setTheme('light'); reactive.setLocale('en')
@@ -239,27 +239,28 @@ test('useHostModels / useHostNodes / useHostProfiles: absent/SSR undefined, hone
     assert.deepEqual(renders, { models: 1, nodes: 1, profiles: 1 })
 
     await actRender(() => { modelsCell.set(loading) })
-    assert.ok(reactive.port.getModels?.() === loading && seen.models === loading && seen.models.defaultModel === 'openai/gpt-4o')
+    assert.ok(reactive.port.getModels?.() === loading)
+    assert.deepEqual([seen.models === loading, seen.models?.defaultModel], [true, 'openai/gpt-4o'])
     await actRender(() => { modelsCell.set(loading) })
     assert.equal(renders.models, 2)
     await actRender(() => { modelsCell.set(loaded) })
-    assert.ok(renders.models === 3 && seen.models === loaded)
+    assert.deepEqual([renders.models, seen.models === loaded], [3, true])
     await actRender(() => { modelsCell.set(empty) })
-    assert.ok(seen.models === empty && seen.models.models.length === 0)
+    assert.deepEqual([seen.models === empty, seen.models?.models.length], [true, 0])
 
     const emptyNodes: SDK.HostNodesSlice = [], emptyProfiles: SDK.HostProfilesSlice = []
     await actRender(() => { nodesCell.set(emptyNodes) })
-    assert.ok(renders.nodes === 2 && renders.profiles === 1 && seen.nodes === emptyNodes)
+    assert.deepEqual([renders.nodes, renders.profiles, seen.nodes === emptyNodes], [2, 1, true])
     await actRender(() => { profilesCell.set(emptyProfiles) })
-    assert.ok(renders.profiles === 2 && renders.nodes === 2 && seen.profiles === emptyProfiles)
+    assert.deepEqual([renders.nodes, renders.profiles, seen.profiles === emptyProfiles], [2, 2, true])
     await actRender(() => { nodesCell.set(emptyNodes); profilesCell.set(emptyProfiles) })
     assert.deepEqual([renders.nodes, renders.profiles], [2, 2])
 
     const twoNodes: SDK.HostNodesSlice = [localNode, gpuNode], twoProfiles: SDK.HostProfilesSlice = [assistantProfile, coderProfile]
     await actRender(() => { nodesCell.set(twoNodes) })
-    assert.ok(renders.nodes === 3 && seen.nodes === twoNodes)
+    assert.deepEqual([renders.nodes, seen.nodes === twoNodes], [3, true])
     await actRender(() => { profilesCell.set(twoProfiles) })
-    assert.ok(renders.profiles === 3 && seen.profiles === twoProfiles)
+    assert.deepEqual([renders.profiles, seen.profiles === twoProfiles], [3, true])
   })
 })
 
@@ -344,7 +345,7 @@ test('createPluginClientContext: actions, input, nav, workbench, docs, validatio
   assert.equal(await fileCtx.openWorkspaceFile?.({ conversationId: 9, path: '/repo/a.ts', startLine: 3, endLine: 8 }), true)
   assert.deepEqual(opened, [{ conversationId: 7, path: 'src/app.ts', startLine: 12 }, { conversationId: 9, path: '/repo/a.ts', startLine: 3, endLine: 8 }])
   await assert.rejects(() => fileCtx.openWorkspaceFile!({ path: '   ' }), /openWorkspaceFile requires a non-empty path/)
-  await assert.rejects(() => SDK.createPluginClientContext(filePort, 'builtin:changes').openWorkspaceFile!({ path: 'src/app.ts' }), /openWorkspaceFile has no target conversation/)
+  await assert.rejects(() => SDK.createPluginClientContext(filePort, 'builtin:changes', undefined).openWorkspaceFile!({ path: 'src/app.ts' }), /openWorkspaceFile has no target conversation/)
 })
 
 test('createPluginClientContext.fetchRoute: validates paths, delegates to port, returns Response', async () => {
@@ -578,9 +579,11 @@ test('useSharedNowMs: SSR undefined, 20 consumers share interval, unmount clears
     const FastCard = ({ active }: { active: boolean }) => { fastValue = SDK.useSharedNowMs(active, 40); return null }
     const buildTree = (a20: boolean, aFast: boolean) => e('div', null, ...Array.from({ length: 20 }, (_, idx) => e(Card, { key: idx, idx, active: a20 })), e(FastCard, { active: aFast }))
     mounted = await mountDomRoot(buildTree(false, false))
-    assert.ok(setCount === 0 && activeTimers.size === 0 && latest.every((v) => v === undefined))
+    assert.deepEqual([setCount, activeTimers.size], [0, 0])
+    assert.ok(latest.every((v) => v === undefined))
     await mounted.rerender(buildTree(true, true))
-    assert.ok(setCount === 2 && activeTimers.size === 2 && latest.every((v) => typeof v === 'number') && typeof fastValue === 'number')
+    assert.deepEqual([setCount, activeTimers.size], [2, 2])
+    assert.ok(latest.every((v) => typeof v === 'number') && typeof fastValue === 'number')
     const initialSample = latest[0]!
     await flushMacrotask(70)
     assert.ok(latest[0]! > initialSample && latest.every((v) => v === latest[0]))
@@ -697,9 +700,11 @@ test('useTimelineToolCalls: frozen empty fallback, sharded updates, dynamic swit
 
   await withMountedRoot(e(SDK.TimelineToolCallsContext.Provider, { value: store }, e(SubProbe), e(BashProbe)), async () => {
     const initialSubRef = subSnaps[0]!
-    assert.ok(subRenders === 1 && bashRenders === 1 && initialSubRef.length === 1 && initialSubRef[0]!.callId === 'c1' && initialSubRef[0]!.index === 0 && Object.isFrozen(initialSubRef) && Object.isFrozen(initialSubRef[0]))
+    assert.deepEqual([subRenders, bashRenders], [1, 1])
+    assert.ok(initialSubRef.length === 1 && initialSubRef[0]!.callId === 'c1' && initialSubRef[0]!.index === 0 && Object.isFrozen(initialSubRef) && Object.isFrozen(initialSubRef[0]))
     await actRender(() => { assert.equal(store.update([sub1, bash1Done, read1]), true) })
-    assert.ok(subRenders === 1 && bashRenders === 2 && store.getSnapshot('subagent') === initialSubRef)
+    assert.deepEqual([subRenders, bashRenders], [1, 2])
+    assert.ok(store.getSnapshot('subagent') === initialSubRef)
     assert.deepEqual([bashSnaps.at(-1)?.[0]?.status, bashSnaps.at(-1)?.[0]?.presentationMeta], ['done', metaBash1])
     await actRender(() => { assert.equal(store.update(new Map([['subagent', [sub1]], ['bash', [bash1Done]], ['read', [read1]]])), false) })
     assert.deepEqual([subRenders, bashRenders], [1, 2])
@@ -743,12 +748,14 @@ test('useTimelineToolCalls: frozen empty fallback, sharded updates, dynamic swit
       ['invalid status', [{ ...base, status: 'unknown' }]], ['array presentationMeta', [{ ...base, presentationMeta: ['bad'] }]],
       ['null presentationMeta', [{ ...base, presentationMeta: null }]], ['mismatched map shard key', new Map([['bash', [base]]])],
     ] as Array<[string, unknown]>) assert.throws(() => strictStore.update(input as SDK.TimelineToolCallsInput), TypeError, label)
-    assert.ok(listenerCalls === 0 && strictStore.getSnapshot('subagent').length === 1 && strictStore.getSnapshot('subagent')[0]!.callId === 'keep-1')
+    assert.equal(listenerCalls, 0)
+    assert.ok(strictStore.getSnapshot('subagent').length === 1 && strictStore.getSnapshot('subagent')[0]!.callId === 'keep-1')
 
     strictStore.update([{ callId: 'c-clean', toolName: 'subagent', index: 0, status: 'done', extraLeak: 'ignored' } as unknown as SDK.TimelineToolCallSummary])
     const stored = strictStore.getSnapshot('subagent')[0]! as unknown as Record<string, unknown>
     assert.deepEqual(Object.keys(stored).sort(), ['callId', 'index', 'status', 'toolName'])
-    assert.ok(!('extraLeak' in stored) && listenerCalls === 1)
+    assert.ok(!('extraLeak' in stored))
+    assert.equal(listenerCalls, 1)
     for (const protoTool of ['__proto__', 'constructor', 'toString']) {
       assert.deepEqual(strictStore.getSnapshot(protoTool), [])
       strictStore.update([{ callId: `id-${protoTool}`, toolName: protoTool, index: 0, status: 'done' }])
@@ -770,15 +777,18 @@ test('composer command registry & useComposerCommand: LIFO stacking, yield, fres
 
     const calls: string[] = []
     const rel1 = registry.register('builtin:plan', 'toggle-plan', () => { calls.push('first') })
-    assert.ok(registry.getVersion() === 1 && listenerCalls === 1 && registry.has('builtin:plan', 'toggle-plan'))
+    assert.equal(listenerCalls, 1)
+    assert.ok(registry.getVersion() === 1 && registry.has('builtin:plan', 'toggle-plan'))
     const rel2 = registry.register('builtin:plan', 'toggle-plan', () => { calls.push('second') })
-    assert.ok(registry.getVersion() === 1 && listenerCalls === 1 && registry.invoke('builtin:plan', 'toggle-plan').handled)
+    assert.equal(listenerCalls, 1)
+    assert.ok(registry.getVersion() === 1 && registry.invoke('builtin:plan', 'toggle-plan').handled)
     assert.deepEqual(calls, ['second'])
     rel2(); rel2()
     assert.ok(registry.getVersion() === 1 && registry.has('builtin:plan', 'toggle-plan') && registry.invoke('builtin:plan', 'toggle-plan').handled)
     assert.deepEqual(calls, ['second', 'first'])
     rel1()
-    assert.ok(registry.getVersion() === 2 && listenerCalls === 2 && !registry.has('builtin:plan', 'toggle-plan'))
+    assert.equal(listenerCalls, 2)
+    assert.ok(registry.getVersion() === 2 && !registry.has('builtin:plan', 'toggle-plan'))
     assert.deepEqual(registry.invoke('builtin:plan', 'toggle-plan'), { handled: false })
 
     const relYield = registry.register('builtin:btw', 'btw', (meta) => {
