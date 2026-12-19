@@ -88,6 +88,7 @@ import {
   notesFolderRenameDirtyBlockedError,
   notesFolderRenamedNotice,
   notesGitInitializedNotice,
+  notesLinkOpenFailed,
   notesHistoryRestoredNotice,
   notesNoteMovedNotice,
   notesNoteRenamedNotice,
@@ -307,6 +308,7 @@ export class NotesWorkspaceStore {
   private pendingRemoteNote = new Map<string, { res: NoteReadResult; baseSha256: string | undefined }>()
   private pendingEditAfterFetch = new Set<string>()
   private readReqSeq = new Map<string, number>()
+  private linkOpenSeq = 0
   private selfSavesInFlight = 0
   private selfSaveAckTimestamps: number[] = []
   private selfSaveMetaRevConsumedInFlight = 0
@@ -377,6 +379,7 @@ export class NotesWorkspaceStore {
   private setState(patch: Partial<NotesWorkspaceState> | ((prev: NotesWorkspaceState) => NotesWorkspaceState)): void {
     const next = typeof patch === 'function' ? patch(this.state) : { ...this.state, ...patch }
     if (next === this.state) return
+    if (next.tabState.activeKey !== this.state.tabState.activeKey) this.linkOpenSeq += 1
     this.state = next
     if (this.mounted) {
       for (const l of [...this.listeners]) { try { l() } catch {} }
@@ -384,6 +387,9 @@ export class NotesWorkspaceStore {
   }
 
   syncHost(host: NotesWorkspaceHostBridge): void {
+    if (host.hostTabActive !== this.host.hostTabActive || host.selectedPath !== this.host.selectedPath || host.activeVaultId !== this.host.activeVaultId) {
+      this.linkOpenSeq += 1
+    }
     this.host = host
     if (host.ctx !== this.lastCtx) {
       this.lastCtx = host.ctx
@@ -398,6 +404,7 @@ export class NotesWorkspaceStore {
   markMounted(): void { this.mounted = true }
 
   handleEffectCleanup(): void {
+    this.linkOpenSeq += 1
     if (!this.hostDocumentTabs) this.mounted = false
     if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null }
@@ -538,11 +545,11 @@ export class NotesWorkspaceStore {
     const tabKey = selectedPath ? makeNoteTabKey(activeVaultId, selectedPath) : ''
     const applySeedOrFetch = (key: string): void => {
       const s = this.state.sessionsByPath[key]
+      const pending = consumePendingInitialEdit(key)
       if (s && (s.note !== undefined || s.loading || s.error !== undefined)) {
-        consumePendingInitialEdit(key)
+        if (pending.seedNote && !pending.shouldEdit && !s.editing) this.applyLinkedNote(key, pending.seedNote)
         return
       }
-      const pending = consumePendingInitialEdit(key)
       if (pending.seedNote) {
         const seeded = pending.seedNote
         const carriedDraft = pending.shouldEdit && pending.draftContent !== undefined ? pending.draftContent : seeded.content
@@ -1546,6 +1553,7 @@ export class NotesWorkspaceStore {
   }
 
   openNoteTarget = (targetVaultId: string, targetPath: string, anchor?: string, revision?: string): void => {
+    this.linkOpenSeq += 1
     if (targetVaultId === this.host.activeVaultId) { this.openNoteInternal(targetPath, 'pinned', { push: true, anchor, revision }); return }
     const nextTabKey = makeNoteTabKey(targetVaultId, targetPath)
     this.flushEditingTabIfDirty(this.state.tabState.activeKey, nextTabKey)
@@ -1560,17 +1568,58 @@ export class NotesWorkspaceStore {
     return await this.host.ctx.callAction('read', { ...vaultActionParam(target.vaultId), path: target.relPath }) as NoteReadResult
   }
 
-  handleMarkdownLinkClick = (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>): void => {
+  private applyLinkedNote(tabKey: string, note: NoteReadResult): void {
+    this.readReqSeq.set(tabKey, (this.readReqSeq.get(tabKey) ?? 0) + 1)
+    this.patchSession(tabKey, (session) => ({ ...session, note, loading: false, error: undefined }))
+    this.updateTabState((prev) => updateTabMeta(prev, tabKey, { label: note.title || getNoteBasenameTitle(note.path) }))
+  }
+
+  verifyNoteLink = async (
+    target: NoteLinkTarget, accept: (note: NoteReadResult) => void, preview?: { source: HTMLElement; note?: NoteReadResult },
+  ): Promise<boolean> => {
+    const seq = ++this.linkOpenSeq
+    const isCurrent = (): boolean => seq === this.linkOpenSeq && this.mounted && this.host.hostTabActive && (preview?.source.isConnected ?? true)
+    if (!isCurrent()) return false
+    let note: NoteReadResult
+    try {
+      note = preview?.note ?? await this.readNotePreview(target)
+    } catch (err) {
+      if (isCurrent()) this.host.ctx.notify(notesLinkOpenFailed(target.relPath, err, this.host.locale), 'error')
+      return false
+    }
+    if (!isCurrent()) return false
+    accept(note)
+    return true
+  }
+
+  openVerifiedNoteLink = async (target: NoteLinkTarget, preview?: { source: HTMLElement; note?: NoteReadResult }): Promise<boolean> => {
+    const { vaultId, relPath, anchor, revision } = target
+    const tabKey = makeNoteTabKey(vaultId, relPath)
+    if (tabKey === this.state.tabState.activeKey) {
+      this.openNoteTarget(vaultId, relPath, anchor, revision)
+      return true
+    }
+    return this.verifyNoteLink(target, (note) => {
+      if (this.hostDocumentTabs) {
+        markPendingInitialEdit(tabKey, note, { editing: false })
+      } else if (!this.state.sessionsByPath[tabKey]?.editing) {
+        this.applyLinkedNote(tabKey, note)
+      }
+      this.openNoteTarget(vaultId, relPath, anchor, revision)
+    }, preview)
+  }
+
+  handleMarkdownLinkClick = (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>): void | Promise<void> => {
+    this.linkOpenSeq += 1
     if (parseNavigationTarget(href)?.kind === 'conversation') { event.preventDefault(); this.host.ctx.openSplitScreen(href); return }
     const cur = parseNoteTabKey(tabKey)
     const noteLink = resolveNoteLink(cur, href)
     if (noteLink && !(href.startsWith('#') && (event.currentTarget.hasAttribute('data-footnote-ref') || event.currentTarget.hasAttribute('data-footnote-backref')))) {
       event.preventDefault()
-      this.openNoteTarget(noteLink.vaultId, noteLink.relPath, noteLink.anchor, noteLink.revision)
-      return
+      return this.openVerifiedNoteLink(noteLink).then(() => undefined)
     }
     const resolvedAsset = resolveRelativeAssetPath(cur.relPath, href, { allowAnyVaultFolder: cur.vaultId !== NOTES_DEFAULT_VAULT_ID })
-    if (resolvedAsset) { event.preventDefault(); void this.downloadAsset(resolvedAsset, undefined, cur.vaultId) }
+    if (resolvedAsset) { event.preventDefault(); return this.downloadAsset(resolvedAsset, undefined, cur.vaultId) }
   }
 
   private collectAssetsToReclaim(tabKey: string): string[] {

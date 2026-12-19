@@ -111,6 +111,49 @@ describe('notes-client-multidoc', () => {
     })
   })
 
+  test('Markdown note links verify before opening a host tab, discard stale reads, and seed content with its anchor', async () => {
+    const source = 'topics/overview.md'
+    const linked = 'topics/linked.md'
+    const missing = 'topics/missing.md'
+    const slowPath = 'topics/slow.md'
+    const slow = createDeferred<ReturnType<typeof makeNoteFixture>>()
+    const text = '[Missing](./missing.md) [Slow](./slow.md) [Linked](./linked.md#chapter)'
+    const mem = createNotesMemoryActions({
+      notes: {
+        [source]: makeNoteFixture(source, 'Source', text),
+        [linked]: makeNoteFixture(linked, 'Linked', '## Chapter\n\nVerified content.'),
+      },
+      onAction: (id, input) => {
+        if (id !== 'read') return
+        if (input['path'] === slowPath) return slow.promise
+        if (input['path'] === missing) throw Object.assign(new Error('Not found on disk'), { code: 'not_found', details: { path: missing } })
+      },
+    })
+    const harness = await createHarness({ locale: 'en', multiDocHosted: true, onAction: mem.onAction })
+    const current = await harness.mount({ path: source })
+    try {
+      const link = (label: string) => [...current.stageHost.querySelectorAll('.notes-markdown-body a')].find((el) => el.textContent === label)!
+      await clickAndSettle(link('Missing'))
+      assert.deepEqual(harness.logs.notices, [{ message: `File not found: ${missing}`, tone: 'error' }])
+      assert.ok(current.getParams()['path'] === source && harness.logs.openScreens.length === 0)
+
+      await actClick(link('Slow'))
+      await clickAndSettle(link('Linked'))
+      await act(async () => slow.resolve(makeNoteFixture(slowPath, 'Slow', 'Slow response.')))
+      assert.deepEqual(harness.logs.openScreens, [pinnedPush('screen:builtin:notes/library?path=topics%2Flinked.md&anchor=chapter')])
+
+      const target = await harness.mount({ path: linked, anchor: 'chapter' })
+      try {
+        assert.match(target.stageHost.textContent ?? '', /Verified content/)
+        assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read' && a.input['path'] === linked).length, 1)
+      } finally {
+        target.unmount()
+      }
+    } finally {
+      current.unmount()
+    }
+  })
+
   test('multiDocHosted onBeforeTabClose: flushes clean/savable edits, vetoes & confirms discard on 409 conflict, then forces closeTab', async () => {
     let fail409 = false
     const mem = createNotesMemoryActions({ beforeSave: () => { if (fail409) throw Object.assign(new Error('409 conflict'), { code: 'conflict', status: 409 }) } })

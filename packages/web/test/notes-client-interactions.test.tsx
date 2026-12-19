@@ -59,16 +59,26 @@ describe('notes-client-interactions', () => {
     const content = `## Start\n\n${'Long paragraph for preview. '.repeat(120)}\n\n${'Another paragraph.\n\n'.repeat(20)}## Last chapter\n\n![Local diagram](../assets/local.png)\n\n[Open linked note](./linked.md)\n\nEnd of the note.`
     const mem = createNotesMemoryActions({
       notes: {
-        [sourcePath]: makeNoteFixture(sourcePath, 'Source', 'Read [Preview](../../topics/preview.md#last-chapter).'),
+        [sourcePath]: makeNoteFixture(sourcePath, 'Source', 'Read [Preview](../../topics/preview.md#last-chapter) or [Missing](./missing.md).'),
         [targetPath]: makeNoteFixture(targetPath, title, content),
         [linkedPath]: makeNoteFixture(linkedPath, 'Linked', 'Linked note body.'),
+      },
+      onAction: (id, input) => {
+        if (id === 'read' && input['path'] === 'inbox/2026/missing.md') {
+          throw Object.assign(new Error('Not found on disk'), { code: 'not_found', details: { path: input['path'] } })
+        }
       },
     })
     await withBlobUrlMock('preview-asset', async ({ created }) => {
       await withNotesMounted({ locale: 'en', onAction: mem.onAction, onFetchRoute: async (path) => {
         assert.equal(new URL(path, 'http://localhost').searchParams.get('path'), 'assets/local.png')
         return makePngResponse('local.png')
-      } }, { path: sourcePath }, async ({ stageHost, getParams }) => {
+      } }, { path: sourcePath }, async ({ stageHost, getParams, harness }) => {
+        const missing = [...stageHost.querySelectorAll('.notes-markdown-body a')].find((el) => el.textContent === 'Missing')!
+        await act(async () => missing.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })))
+        await clickAndSettle(missing)
+        assert.ok(document.querySelector('.notes-link-preview-sheet') === null && getParams()['path'] === sourcePath)
+        assert.deepEqual(harness.logs.notices, [{ message: 'File not found: inbox/2026/missing.md', tone: 'error' }])
         const sourceLink = stageHost.querySelector('.notes-markdown-body a')!
         await act(async () => sourceLink.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })))
         await clickAndSettle(sourceLink)
@@ -83,6 +93,9 @@ describe('notes-client-interactions', () => {
         await clickAndSettle(prose.querySelector('a[href="./linked.md"]'))
         assert.ok(document.querySelector('.notes-link-preview-sheet') === null)
         assert.equal(getParams()['path'], linkedPath)
+        for (const path of [targetPath, linkedPath]) {
+          assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read' && a.input['path'] === path).length, 1)
+        }
       })
     })
   })

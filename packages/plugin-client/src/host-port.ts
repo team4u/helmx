@@ -28,7 +28,7 @@ export interface MarkdownViewProps {
   sourcePositions?: boolean
   /** Render matching navigation targets as prose links in this document. */
   isInlineNavigationLink?: (href: string) => boolean
-  onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void | Promise<void>
   resolveImage?: (src: string, signal: AbortSignal) => Promise<{ url: string; mime?: string; dispose?: () => void } | null>
   frontmatterTitle?: ReactNode
   frontmatterVariant?: CardVariant

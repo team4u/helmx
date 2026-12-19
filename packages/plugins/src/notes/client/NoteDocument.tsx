@@ -42,10 +42,10 @@ function applyFolds(regions: FoldRegion[], folded: ReadonlySet<string>): void {
 }
 
 function anchorElement(target: EventTarget | null): HTMLAnchorElement | null {
-  return target instanceof Element ? target.closest('a[href]:not([data-footnote-ref]):not([data-footnote-backref])') : null
+  return target instanceof Element ? target.closest('a:is([href], [data-helmx-link-target]):not([data-footnote-ref]):not([data-footnote-backref])') : null
 }
 
-export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRequest, rootRef, onLinkClick, resolveImage, onCopySection, onOpenNoteTarget, readNotePreview, previewResources, portalContainer }: {
+export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRequest, rootRef, onLinkClick, resolveImage, onCopySection, readNotePreview, previewResources, portalContainer }: {
   note: NoteReadResult
   vaultId: string
   active: boolean
@@ -56,7 +56,6 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
   onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']>
   resolveImage?: MarkdownViewProps['resolveImage']
   onCopySection?: (anchor: string) => void
-  onOpenNoteTarget?: (vault: string, path: string, anchor?: string, revision?: string) => void
   readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
   previewResources?: NotePreviewResources
   portalContainer?: HTMLElement | null
@@ -134,7 +133,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
   }, [active, note.path, clearPreviewTimer, closePreview])
 
   const previewTarget = (link: HTMLAnchorElement): NoteLinkTarget | null => {
-    if (!readNotePreview || !onOpenNoteTarget) return null
+    if (!readNotePreview || !previewResources) return null
     const target = resolveNoteLink({ vaultId, relPath: note.path }, link.dataset['helmxLinkTarget'] ?? link.getAttribute('href') ?? '')
     return target && (target.vaultId !== vaultId || target.relPath !== note.path) ? target : null
   }
@@ -151,12 +150,15 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
     touchLink.current = null
     if (touch && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       const target = previewTarget(link)
-      if (target) { event.preventDefault(); clearPreviewTimer(); setPreview({ link, target, mobile: true }); return }
+      if (target && previewResources) {
+        event.preventDefault()
+        closePreview()
+        return previewResources.verify(target, (note) => setPreview({ link, target, mobile: true, note }), { source: link }).then(() => undefined)
+      }
     }
     closePreview()
-    onLinkClick(href, event)
+    return onLinkClick(href, event)
   }
-  const openPreviewed = (target: NoteLinkTarget): void => onOpenNoteTarget?.(target.vaultId, target.relPath, target.anchor, target.revision)
   const returnToLink = (link: HTMLAnchorElement): void => {
     if (!link.isConnected || !link.getClientRects().length || link.closest('[inert], [aria-hidden="true"]')) return
     restoringLinkFocus.current = true
@@ -201,8 +203,8 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
           region.control, region.key,
         )
       })}
-      {preview && readNotePreview ? (
-        <NoteInternalLinkPreview request={preview} read={readNotePreview} onOpen={openPreviewed} onClose={closePreview}
+      {preview && readNotePreview && previewResources ? (
+        <NoteInternalLinkPreview request={preview} read={readNotePreview} onClose={closePreview}
           resources={previewResources} focusRef={previewFocusRef} onReturnFocus={returnToLink}
           onEnter={clearPreviewTimer} onLeave={scheduleClose} portalContainer={portalContainer ?? rootRef.current} />
       ) : null}

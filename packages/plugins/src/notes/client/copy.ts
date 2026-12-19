@@ -202,6 +202,13 @@ export const notesDeleteOrphanCheckboxLabel = (count: number, locale: HelmxLocal
   loc(locale, `Also delete ${count} orphan attachment(s) referenced only by this note`, `同时删除仅由本篇引用的 ${count} 个附件`)
 export const notesDeleteSharedAssetsNotice = (count: number, locale: HelmxLocale): string =>
   loc(locale, `${count} other attachment(s) are still referenced elsewhere and will be kept on disk.`, `另有 ${count} 个附件正被其他笔记或未保存草稿引用，将自动保留。`)
+export const notesLinkOpenFailed = (path: string, err: unknown, locale: HelmxLocale): string => {
+  if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'not_found' &&
+      'details' in err && typeof err.details === 'object' && err.details !== null && 'path' in err.details) {
+    return loc(locale, `File not found: ${path}`, `找不到文件：${path}`)
+  }
+  return loc(locale, `Cannot open ${path}: ${errMsg(err)}`, `无法打开 ${path}：${errMsg(err)}`)
+}
 export const notesActionFailed = (err: unknown, locale: HelmxLocale): string =>
   loc(locale, `Notes action failed: ${errMsg(err)}`, `笔记操作失败：${errMsg(err)}`)
 export const notesLoadMoreLabel = (remaining: number, locale: HelmxLocale): string =>

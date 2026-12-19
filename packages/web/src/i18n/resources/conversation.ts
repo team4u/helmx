@@ -414,6 +414,8 @@ export const conversationMessages = defineMessages({
   'conv.workspaceFile.loading': ['Loading file…', '正在加载文件…'],
   'conv.workspaceFile.loadFailed': ['File failed to load: {message}', '文件加载失败：{message}'],
   'conv.workspaceFile.openFailed': ['Cannot open file', '无法打开文件'],
+  'conv.workspaceFile.notFound': ['File not found', '找不到文件'],
+  'conv.workspaceFile.unresolvedLink': ['Cannot resolve file path', '无法解析文件路径'],
   'conv.workspaceFile.outsideCwdBadge': ['Outside cwd', '工作区外'],
   'conv.workspaceFile.refresh': ['Refresh file', '刷新文件'],
   'conv.workspaceFile.refreshFailed': ['Failed to refresh file', '刷新文件失败'],

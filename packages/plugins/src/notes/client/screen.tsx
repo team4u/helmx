@@ -533,7 +533,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onAskSelection={(selectedText) => askAiForSelectionWithViewport(tabKey, selectedText)}
         onOpenNoteTarget={model.openNoteTarget}
         readNotePreview={model.readNotePreview}
-        previewResources={{ resolveImage: model.getResolveImageForNote, onLinkClick: model.handleMarkdownLinkClick }}
+        previewResources={{ resolveImage: model.getResolveImageForNote, onLinkClick: model.handleMarkdownLinkClick, open: model.openVerifiedNoteLink, verify: model.verifyNoteLink }}
         onCopySection={(anchor) => copySectionLink(tabVaultId, parsedTab.relPath, anchor)}
         onSearchNotes={model.searchNotesForLink}
         onTitleDraftChange={(nextTitle) => model.setDraftTitle(tabKey, nextTitle)}

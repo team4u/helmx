@@ -1,7 +1,7 @@
 /**
  * Thin React bridge hook & Context over `NotesWorkspaceStore` for `NotesLibraryScreen`.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { HelmxLocale, ScreenProps } from '@helmx/protocol/browser'
 import {
   computeKeptAliveKeys,
@@ -121,6 +121,8 @@ export interface NotesLibraryModel {
   requestCloseTabsToRight: (pivotKey: string) => void; requestCloseAllTabs: () => void
   confirmPendingClose: () => void; cancelPendingClose: () => void; handleBeforeHostTabClose: () => Promise<boolean>
   refresh: () => void; openAssistant: () => void; openNoteTarget: (vaultId: string, relPath: string, anchor?: string, revision?: string) => void
+  verifyNoteLink: NotesWorkspaceStore['verifyNoteLink']
+  openVerifiedNoteLink: NotesWorkspaceStore['openVerifiedNoteLink']
   readNotePreview: (target: NoteLinkTarget) => Promise<NoteReadResult>
   askAiForNote: (tabKey: string) => void
   askAiForSelection: (tabKey: string, selectionText: string, options?: CompleteEditOptions) => Promise<void>
@@ -142,7 +144,7 @@ export interface NotesLibraryModel {
   renameFolder: (oldFolderPath: string, newFolderPath: string) => Promise<RenameFolderResult>
   deleteFolder: (folderPath: string, options?: { recursive?: boolean; deleteOrphanAssets?: boolean }) => Promise<DeleteFolderResult>
   moveOrRenameNoteByPath: (notePath: string, options: { title?: string; newFolder?: string }) => Promise<NoteRenameResult>
-  handleMarkdownLinkClick: (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  handleMarkdownLinkClick: NotesWorkspaceStore['handleMarkdownLinkClick']
   getResolveImageForNote: (tabKey: string) => NonNullable<MarkdownViewProps['resolveImage']>
   downloadAsset: (assetPath: string, filename?: string, vaultId?: string) => Promise<void>
   uploadAssetForNote: (tabKey: string, file: File) => Promise<UploadedVaultAsset>
@@ -315,7 +317,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [store, activeVaultNodeId, activeVaultInfo?.online, activeVaultId])
 
   useEffect(() => { if (!(multiDocHosted || isSplit) || !hostTabActive) return; return () => store.flushEditingTabIfDirty(store.state.tabState.activeKey) }, [store, multiDocHosted, isSplit, hostTabActive])
-  useEffect(() => { store.syncUrlSelection() }, [store, activeVaultId, selectedPath])
+  useEffect(() => { store.syncUrlSelection() }, [store, activeVaultId, selectedPath, hostTabActive])
   useEffect(() => { store.ensureActiveTabLoaded() }, [store, state.tabState.activeKey])
   useEffect(() => { store.handleMetaRevChange(metaRev) }, [store, metaRev])
   useEffect(() => { store.handleVaultSwitch() }, [store, activeVaultId, selectedPath])
@@ -451,7 +453,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     requestCloseTabsToRight: store.requestCloseTabsToRight, requestCloseAllTabs: store.requestCloseAllTabs,
     confirmPendingClose: store.confirmPendingClose, cancelPendingClose: store.cancelPendingClose,
     handleBeforeHostTabClose: store.handleBeforeHostTabClose, refresh: store.refresh,
-    openAssistant: store.openAssistant, openNoteTarget: store.openNoteTarget, readNotePreview: store.readNotePreview,
+    openAssistant: store.openAssistant, openNoteTarget: store.openNoteTarget, verifyNoteLink: store.verifyNoteLink, openVerifiedNoteLink: store.openVerifiedNoteLink, readNotePreview: store.readNotePreview,
     askAiForNote: store.askAiForNote, askAiForSelection: store.askAiForSelection,
     searchNotesForLink: store.searchNotesForLink,
     historyDrawer, createNote: store.createNote, startEdit: store.startEdit, completeEdit: store.completeEdit,

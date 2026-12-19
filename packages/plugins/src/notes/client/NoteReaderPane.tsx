@@ -2,7 +2,7 @@
  * Unified Note Reader & Editor pane (`NoteReaderPane`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { HelmxIcon, useReadingPosition, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
@@ -69,7 +69,7 @@ export interface NoteReaderPaneProps {
   onRetryRead: () => void
   onCloseTab?: () => void
   onReloadFromDisk: () => void
-  onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']>
   resolveImage?: MarkdownViewProps['resolveImage']
   onDownloadAsset?: (assetPath: string, filename?: string) => Promise<void>
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>

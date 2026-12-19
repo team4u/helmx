@@ -2,7 +2,7 @@
  * Shared reading & editing surface for a single Vault Markdown note (`NoteBodySurface`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button, Callout, LoadingState, SelectionAskBar, Stack, useSelectionAsk,
   type MarkdownEditorHandle, type MarkdownEditorLoader,
@@ -61,7 +61,7 @@ export interface NoteBodySurfaceProps {
   onRetryRead: () => void
   onCloseTab?: () => void
   onReloadFromDisk: () => void
-  onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
+  onLinkClick: NonNullable<MarkdownViewProps['onLinkClick']>
   onOpenNoteTarget?: (vaultId: string, relPath: string, anchor?: string, revision?: string) => void
   previewResources?: NotePreviewResources
   readNotePreview?: (target: NoteLinkTarget) => Promise<NoteReadResult>
@@ -193,7 +193,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
       <div ref={readerProseRef} className="notes-reader-prose-host min-w-0" {...selectionAsk.containerProps}>
         <NoteDocument key={`${vaultId}:${note.path}`} note={note} vaultId={vaultId} active={isActiveTab} rootRef={readerProseRef}
           anchor={anchor} revision={revision} anchorRequest={anchorRequest} onLinkClick={onLinkClick} resolveImage={resolveImage}
-          onOpenNoteTarget={onOpenNoteTarget} readNotePreview={readNotePreview} previewResources={previewResources} onCopySection={onCopySection} portalContainer={portalContainer} />
+          readNotePreview={readNotePreview} previewResources={previewResources} onCopySection={onCopySection} portalContainer={portalContainer} />
       </div>
       {onAskSelection !== undefined ? (
         <SelectionAskBar

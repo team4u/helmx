@@ -16,7 +16,7 @@ import {
 } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { artifactsApi, conversationsApi, type WorkspaceFileFetchResult } from '../lib/api.js'
+import { ApiClientError, artifactsApi, conversationsApi, type WorkspaceFileFetchResult } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
 import type { RightStageTabMode } from '../lib/right-stage-model.js'
 import { useConversationArtifacts, useConversationSummary, useStoreActions } from '../lib/store-context.js'
@@ -609,6 +609,7 @@ export interface OpenWorkspaceFileDeps {
   readonly openFilePreview: HelmxStoreValue['openFilePreview']
   readonly pushNotice: HelmxStoreValue['pushNotice']
   readonly t: WebMessageTranslator
+  readonly isCurrent?: () => boolean
 }
 export interface WorkspaceFileOpener {
   readonly openingKey: string | null
@@ -626,6 +627,7 @@ export async function openWorkspaceFileVerified(
     const result = await conversationsApi.fetchWorkspaceFile(req.conversationId, req.path, {
       inline: true, scope: 'node', ...(signal !== undefined ? { signal } : {}),
     })
+    if (signal?.aborted || deps.isCurrent?.() === false) return { ok: false }
     const canonicalPath = result.insideCwd === true && result.workspacePath !== undefined ? result.workspacePath : result.resolvedPath ?? req.path
     primeWorkspaceFilePrefetch(req.conversationId, canonicalPath, result)
     deps.openFilePreview({
@@ -636,8 +638,13 @@ export async function openWorkspaceFileVerified(
     })
     return { ok: true, path: canonicalPath }
   } catch (error: unknown) {
-    if (error instanceof Error && error.name === 'AbortError') return { ok: false }
-    deps.pushNotice({ type: 'notification', level: 'error', title: deps.t('conv.workspaceFile.openFailed'), body: `${req.path} — ${errorText(error)}` })
+    if (signal?.aborted || deps.isCurrent?.() === false || (error instanceof Error && error.name === 'AbortError')) return { ok: false }
+    const missing = error instanceof ApiClientError && error.code === 'file_not_found'
+    deps.pushNotice({
+      type: 'notification', level: 'error',
+      title: deps.t(missing ? 'conv.workspaceFile.notFound' : 'conv.workspaceFile.openFailed'),
+      body: missing ? req.path : `${req.path} — ${errorText(error)}`,
+    })
     return { ok: false }
   }
 }

@@ -4,6 +4,7 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
+import { deferred } from '@helmx/test-kit'
 import { ModalMinimizedBar, ModalWindowProvider, ModalWindowRegistry } from '@helmx/ui'
 import type { ActiveModal } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -98,6 +99,47 @@ const previewModalEl = (store: HelmxExternalStore, props: React.ComponentProps<t
   e(HostStoreProviders, { value: store }, e(WorkspaceFilePreviewModal, props))
 
 describe('MarkdownView workspace file links and inline images', () => {
+  test('relative links keep the reader in place on failure and only the latest visible request opens a preview', async () => {
+    const { store, opened } = makeStoreWithSpy([conv(1, '/repo'), conv(2, '/other')])
+    const slow = deferred<Response>()
+    const leaving = deferred<Response>()
+    const ok = () => new Response(new Blob(['ok'], { type: 'text/markdown' }))
+    await withFilePreviewFetch(async (calls) => {
+      const text = '[Outside](../../outside.md) [Missing](./missing.md) [First](./slow.md) [Second](./guide.md#L3) [Leaving](./leaving.md) [Web](https://example.com/)'
+      await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 1, workspaceBaseDir: 'docs' })), async ({ host }) => {
+        const chip = (label: string) => [...host.querySelectorAll('button.attachment-chip')].find((el) => el.textContent === label)
+        const origin = store.getNavSlice()
+        const outside = host.querySelector('a[data-helmx-link-target="../../outside.md"]')
+        assert.ok(outside && !outside.hasAttribute('href') && host.querySelector('a[href="https://example.com/"]')?.getAttribute('target') === '_blank')
+        await actKey(outside, 'Enter')
+        await clickAndFlush(chip('Missing'))
+        assert.deepEqual(store.getNotices().map(({ title, body }) => [title, body]), [
+          ['Cannot resolve file path', '../../outside.md'], ['File not found', 'docs/missing.md'],
+        ])
+        assert.ok(opened.length === 0 && calls.length === 1 && store.getNavSlice() === origin)
+
+        await actClick(chip('First'))
+        assert.equal(chip('First')?.getAttribute('aria-busy'), 'true')
+        await clickAndFlush(chip('Second'))
+        slow.resolve(ok())
+        await flush()
+        assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 1, path: 'docs/guide.md', startLine: 3 }])
+        assert.equal(chip('First')?.getAttribute('aria-busy'), null)
+
+        await actClick(chip('Leaving'))
+        await act(async () => store.actions.openTarget('conversation:2'))
+        leaving.resolve(ok())
+        await flush()
+        assert.equal(opened.length, 1)
+      })
+    }, async (url) => {
+      const path = new URL(url, 'http://localhost').searchParams.get('path')
+      if (path === 'docs/missing.md') return jsonOk({ error: { code: 'file_not_found', message: 'file not found' } }, 404)
+      if (path === 'docs/slow.md') return slow.promise
+      if (path === 'docs/leaving.md') return leaving.promise
+      return ok()
+    })
+  })
   test('relative, absolute (inside/outside cwd), worktree sibling, colon/file:///Windows, CommonMark <path>, and inline-code vs link boundary', async () => {
     await withFilePreviewFetch(async (calls) => {
       const { store, opened } = makeStoreWithSpy([
