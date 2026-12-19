@@ -2008,6 +2008,80 @@ test('large persisted unread ranges deliver bounded wake and report receipts, wi
   await runtime.stopAndClear()
 })
 
+test.each([
+  { kind: 'wakeup', classifyBeforeClaim: false }, { kind: 'nudge', classifyBeforeClaim: false },
+  { kind: 'report', classifyBeforeClaim: false }, { kind: 'report', classifyBeforeClaim: true },
+] as const)('startup reconciles around online $kind delivery (classification already started: $classifyBeforeClaim)', async ({ kind, classifyBeforeClaim }) => {
+  const groupId = 'grp_live_delivery'
+  const member = makeMember({ readCursorSeq: kind === 'nudge' ? 1 : 0, pendingWakeupSeq: 1, lastWakeTaskSeq: 1 })
+  const group = makeGroup({
+    id: groupId, headSeq: 1, members: kind === 'report' ? [] : [member], coordinatorPendingSeq: kind === 'report' ? 1 : 0,
+  })
+  if (classifyBeforeClaim) {
+    group.inflightReport = { requestId: `swarm-report:${groupId}:1-1`, fromSeq: 1, toSeq: 1, baseCompletionSeq: 2, hadActiveWorkers: false }
+  }
+  const posts = [kind === 'report'
+    ? makePost(1, { groupId, from: 'system', kind: 'blocker', to: ['coordinator'], resolvedTargets: ['coordinator'] })
+    : makePost(1, { groupId })]
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { status: 'idle', completionSeq: 2 }], [member.conversationId, { status: 'idle', completionSeq: 7 }],
+  ])
+  const entered = deferred<string>()
+  const release = deferred<void>()
+  const ledgerRead = deferred<'ledger-read'>()
+  const finishClassification = deferred<void>()
+  const submissions = new Set<string>()
+  const submit = async (_id: number, _text: string, { requestId }: { requestId: string }) => {
+    entered.resolve(requestId)
+    await release.promise
+    submissions.add(requestId)
+  }
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    submitInputGuarded: submit,
+    deliverAgentReport: submit,
+    getConversationSubmission: async (_id: number, requestId: string) => {
+      ledgerRead.resolve('ledger-read')
+      if (classifyBeforeClaim) await finishClassification.promise
+      return submissions.has(requestId) ? { status: 'queued' } : undefined
+    },
+  } })
+  const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts)
+  const startRecovery = () => kind === 'report' ? healing.prepareGroupRecovery(groupId) : healing.reconcileSingleRecoveredGroup(groupId)
+  const earlyRecovery = classifyBeforeClaim ? startRecovery() : undefined
+  if (earlyRecovery) await Promise.race([ledgerRead.promise, earlyRecovery.then(() => { throw new Error('expected to classify the persisted intent') })])
+  const online = kind === 'report' ? dispatcher.flushCoordinatorReport(groupId)
+    : kind === 'wakeup' ? dispatcher.deliverWorkerWakeup(groupId, member.name)
+    : healing.onMemberTurnSettled({
+        groupId, memberName: member.name, memberKey: `conv:${member.conversationId}`, conversationId: member.conversationId,
+        completionSeq: 7, outcome: 'completed', lastReplySummary: 'Reply without a board post',
+      })
+  const requestId = await Promise.race([entered.promise, online.then(() => { throw new Error('expected an online delivery') })])
+  const intent = () => kind === 'report' ? group.inflightReport : kind === 'wakeup' ? member.inflightWakeup : member.inflightNudge
+  const recover = earlyRecovery ?? startRecovery()
+  try {
+    if (earlyRecovery) {
+      finishClassification.resolve()
+      await recover
+    } else assert.equal(await Promise.race([recover.then(() => 'recovered'), ledgerRead.promise]), 'recovered')
+    assert.equal(intent()?.requestId, requestId)
+    assert.deepEqual([...submissions], [])
+  } finally {
+    release.resolve()
+    await Promise.all([online, recover])
+  }
+
+  assert.deepEqual([...submissions], [requestId])
+  assert.equal(intent(), undefined)
+  assert.equal(posts.length, 1)
+  if (kind === 'report') assert.equal(group.coordinatorNotifiedSeq, 1)
+  else {
+    assert.equal(member.readCursorSeq, 1)
+    assert.equal(member.lastWakeRequestId, requestId)
+    assert.equal(member.lastWakeCompletionSeq, 7)
+    if (kind === 'nudge') assert.equal(member.silentExitNudgeSeq, 1)
+  }
+})
+
 test('startup reconciles only the wake intent it classified', async () => {
   const first = { requestId: 'swarm-wakeup:grp_stale_intent:w1:1-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0 }
   const next = { requestId: 'swarm-wakeup:grp_stale_intent:w1:1-2', fromSeq: 1, toSeq: 2, baseCompletionSeq: 1 }

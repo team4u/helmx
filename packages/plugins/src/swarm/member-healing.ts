@@ -102,6 +102,8 @@ function applyRecoveredNudge(
 
 export function createMemberHealing(ports: MemberHealingPorts) {
   const { dispatcher, store } = ports
+  const hasLiveMemberDelivery = (member: GroupMemberState): boolean =>
+    dispatcher.ownsDelivery(member.inflightWakeup) || dispatcher.ownsDelivery(member.inflightNudge)
 
   const postSystemBlocker = (groupId: string, body: string, refSeq?: number, opts?: { deferDelivery?: boolean }): Promise<BoardPost> =>
     store.appendPost(groupId, {
@@ -138,7 +140,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
 
     const verdict = evaluateGroupQuiescence({
       group, posts: () => store.scanPosts(groupId, { beforeSeq: group.headSeq + 1, descending: true }),
-      hasInflightDeliveries: dispatcher.hasInflightDeliveriesForGroup(groupId),
+      hasInflightDeliveries: dispatcher.hasInflightDeliveriesForGroup(groupId) || group.members.some(hasLiveMemberDelivery),
       coordinatorState, memberSnapshots,
     })
     if (!verdict.shouldEmitStall) return
@@ -176,6 +178,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   }
 
   const reconcileMemberRecoveryState = async (groupId: string, m: GroupMemberState): Promise<void> => {
+    if (hasLiveMemberDelivery(m)) return
     const coord = ports.getCoordinator(), summary = coord.readConversationOrUndefined(m.conversationId)
     const wake = m.inflightWakeup, nudge = m.inflightNudge
     const classify = (intent: { requestId: string } | undefined) => intent && classifyInflightIntent(ports.ctx.host, m.conversationId, summary, intent)
@@ -188,6 +191,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
 
     let wakeupExhausted: { fromSeq: number; toSeq: number } | undefined, nudgeExhausted: { taskSeq: number } | undefined
     await store.updateMember(groupId, m, (target) => {
+      if (hasLiveMemberDelivery(target)) return false
       if (stale) return clearWakeLatch(target, m)
       const matchWake = wakeStatus && target.inflightWakeup?.requestId === wake?.requestId
       const matchNudge = nudgeStatus && target.inflightNudge?.requestId === nudge?.requestId
@@ -256,57 +260,59 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     const attempt = member.nudgeRecovery !== undefined && !member.nudgeRecovery.exhausted && member.nudgeRecovery.toSeq === taskSeq ? member.nudgeRecovery.nextAttempt : 0
     const requestId = withRetryAttemptSuffix(`swarm-nudge:${input.groupId}:${input.memberName}:${taskSeq}`, attempt)
 
-    for (let casAttempt = 0; casAttempt <= MAX_STATE_SEQ_CONFLICT_RETRIES; casAttempt += 1) {
-      if (!ports.isAlive()) return
-      const currentGroup = store.getGroup(input.groupId), currentMember = findActiveMember(currentGroup, input.memberName)
-      if (!currentGroup || !currentMember || hasPendingDeliverableWakeup(currentMember)) return
-      if (currentMember.lastWakeTaskSeq === undefined || (currentMember.lastPostSeq ?? 0) >= taskSeq) return
-      const summary = coord.readMemberRuntime(currentMember)
-      if (casAttempt > 0 && (summary === undefined || isStatusActiveRun(summary.status))) return
-      const baseCompletionSeq = summary?.completionSeq ?? input.completionSeq
+    await dispatcher.withLiveDelivery(requestId, async () => {
+      for (let casAttempt = 0; casAttempt <= MAX_STATE_SEQ_CONFLICT_RETRIES; casAttempt += 1) {
+        if (!ports.isAlive()) return
+        const currentGroup = store.getGroup(input.groupId), currentMember = findActiveMember(currentGroup, input.memberName)
+        if (!currentGroup || !currentMember || hasPendingDeliverableWakeup(currentMember)) return
+        if (currentMember.lastWakeTaskSeq === undefined || (currentMember.lastPostSeq ?? 0) >= taskSeq) return
+        const summary = coord.readMemberRuntime(currentMember)
+        if (casAttempt > 0 && (summary === undefined || isStatusActiveRun(summary.status))) return
+        const baseCompletionSeq = summary?.completionSeq ?? input.completionSeq
 
-      const intent = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
-      if (!await store.updateMember(input.groupId, currentMember, (t) => {
-        if (t.lastWakeTaskSeq !== currentMember.lastWakeTaskSeq || (t.lastPostSeq ?? 0) >= taskSeq || hasPendingDeliverableWakeup(t)) return false
-        t.silentExitNudgeSeq = taskSeq
-        t.inflightNudge = intent
-      })) return
-      try {
-        await submitWorkerInput(ports.ctx.host, currentMember.conversationId, prompt, requestId, summary?.stateChangeSeq, {
-          renderer: SILENT_EXIT_NUDGE_RENDERER, groupId: input.groupId, workerName: input.memberName, taskSeq, ...(attempt > 0 ? { attempt } : {}),
-        })
-        await store.updateMember(input.groupId, currentMember, (t) => {
-          if (t.inflightNudge?.requestId !== requestId) return false
-          delete t.inflightNudge
-          delete t.nudgeRecovery
-          noteWakeLatch(t, intent)
-        })
-        return
-      } catch (err) {
-        const teardown = isLifecycleTeardownError(err), casConflict = isStateSeqConflictError(err)
-        await store.updateMember(input.groupId, currentMember, (t) => {
-          if (t.inflightNudge?.requestId !== requestId) return false
-          if (!teardown && !casConflict && attempt > 0) clearMemberTaskFields(t)
-          else {
+        const intent = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
+        if (!await store.updateMember(input.groupId, currentMember, (t) => {
+          if (t.lastWakeTaskSeq !== currentMember.lastWakeTaskSeq || (t.lastPostSeq ?? 0) >= taskSeq || hasPendingDeliverableWakeup(t)) return false
+          t.silentExitNudgeSeq = taskSeq
+          t.inflightNudge = intent
+        })) return
+        try {
+          await submitWorkerInput(ports.ctx.host, currentMember.conversationId, prompt, requestId, summary?.stateChangeSeq, {
+            renderer: SILENT_EXIT_NUDGE_RENDERER, groupId: input.groupId, workerName: input.memberName, taskSeq, ...(attempt > 0 ? { attempt } : {}),
+          })
+          await store.updateMember(input.groupId, currentMember, (t) => {
+            if (t.inflightNudge?.requestId !== requestId) return false
             delete t.inflightNudge
-            if (t.silentExitNudgeSeq === taskSeq) delete t.silentExitNudgeSeq
-            clearWakeLatch(t, { lastWakeCompletionSeq: baseCompletionSeq, lastWakeRequestId: requestId })
+            delete t.nudgeRecovery
+            noteWakeLatch(t, intent)
+          })
+          return
+        } catch (err) {
+          const teardown = isLifecycleTeardownError(err), casConflict = isStateSeqConflictError(err)
+          await store.updateMember(input.groupId, currentMember, (t) => {
+            if (t.inflightNudge?.requestId !== requestId) return false
+            if (!teardown && !casConflict && attempt > 0) clearMemberTaskFields(t)
+            else {
+              delete t.inflightNudge
+              if (t.silentExitNudgeSeq === taskSeq) delete t.silentExitNudgeSeq
+              clearWakeLatch(t, { lastWakeCompletionSeq: baseCompletionSeq, lastWakeRequestId: requestId })
+            }
+          }).catch(() => {})
+          if (teardown) return
+          if (casConflict) {
+            if (ports.isAlive() && casAttempt < MAX_STATE_SEQ_CONFLICT_RETRIES) { await retryAfterIo(); continue }
+            coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催状态水位冲突`, err)
+            return
           }
-        }).catch(() => {})
-        if (teardown) return
-        if (casConflict) {
-          if (ports.isAlive() && casAttempt < MAX_STATE_SEQ_CONFLICT_RETRIES) { await retryAfterIo(); continue }
-          coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催状态水位冲突`, err)
+          coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催失败`, err)
+          if (attempt > 0) {
+            await postSystemBlocker(input.groupId, `Member @${input.memberName} silent-exit nudge recovery retry failed for task #${taskSeq}: ${truncateUtf8(ports.ctx.host.redact(errorMessageOf(err)), 4096)}`, taskSeq)
+            await flushCoordinatorIfReady(input.groupId, input.memberKey)
+          }
           return
         }
-        coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催失败`, err)
-        if (attempt > 0) {
-          await postSystemBlocker(input.groupId, `Member @${input.memberName} silent-exit nudge recovery retry failed for task #${taskSeq}: ${truncateUtf8(ports.ctx.host.redact(errorMessageOf(err)), 4096)}`, taskSeq)
-          await flushCoordinatorIfReady(input.groupId, input.memberKey)
-        }
-        return
       }
-    }
+    })
   }
 
   const settleCompletedInflightWakeup = async (input: MemberTurnSettledInput, member: GroupMemberState): Promise<GroupMemberState> => {
@@ -346,13 +352,20 @@ export function createMemberHealing(ports: MemberHealingPorts) {
 
   const reconcileInflightReportState = async (group: CollabGroupRecord): Promise<void> => {
     const inf = group.inflightReport
-    if (!inf) return
-    if (group.coordinatorDetached) { await store.updateGroupMeta(group.id, (d) => { delete d.inflightReport; delete d.reportRecovery }); return }
+    if (!inf || dispatcher.ownsDelivery(inf)) return
+    if (group.coordinatorDetached) {
+      await store.updateGroupMeta(group.id, (d) => {
+        if (d.inflightReport?.requestId !== inf.requestId || dispatcher.ownsDelivery(d.inflightReport)) return false
+        delete d.inflightReport
+        delete d.reportRecovery
+      })
+      return
+    }
     const coord = ports.getCoordinator(), coordSummary = coord.readConversationOrUndefined(group.coordinatorConversationId)
     const reportStatus = await classifyInflightIntent(ports.ctx.host, group.coordinatorConversationId, coordSummary, inf)
     let reportExhausted = false
     const applied = await store.updateGroupMeta(group.id, (d) => {
-      if (d.inflightReport?.requestId !== inf.requestId) return false
+      if (d.inflightReport?.requestId !== inf.requestId || dispatcher.ownsDelivery(d.inflightReport)) return false
       if (reportStatus === 'missing_conv') {
         d.coordinatorDetached = true
         d.updatedAt = Date.now()
@@ -376,13 +389,19 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   }
 
   const resumePendingRecoveredMember = async (groupId: string, member: GroupMemberState): Promise<void> => {
+    if (hasLiveMemberDelivery(member)) return
     const convId = member.conversationId, summary = ports.getCoordinator().readConversationOrUndefined(convId)
     const inactive = summary !== undefined && !isStatusActiveRun(summary.status)
     const completionLatch = member.lastWakeCompletionSeq
     const staleLatch = inactive && completionLatch !== undefined && summary.completionSeq <= completionLatch
     if (staleLatch && (await isWakeCompletionLatchInFlight(ports.ctx.host, member, summary) || !ports.isAlive())) return
     const flushPending = async (): Promise<void> => {
-      if (staleLatch && !await store.updateMember(groupId, member, (target) => clearWakeLatch(target, member))) return
+      const current = findActiveMember(store.getGroup(groupId), member.name)
+      if (current?.conversationId !== member.conversationId || hasLiveMemberDelivery(current)) return
+      if (staleLatch && !await store.updateMember(groupId, member, (target) => {
+        if (hasLiveMemberDelivery(target)) return false
+        return clearWakeLatch(target, member)
+      })) return
       if (hasPendingDeliverableWakeup(member)) await dispatcher.deliverWorkerWakeup(groupId, member.name)
     }
 
@@ -407,6 +426,8 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       classified = classifyMemberDetailOutcome(entries, summary, groupId, { ...member, lastWakeTaskSeq: delivered })
       if (classified.kind === 'pending_queue') return flushPending()
     }
+    const current = findActiveMember(store.getGroup(groupId), member.name)
+    if (current?.conversationId !== convId || hasLiveMemberDelivery(current)) return
     await onMemberTurnSettled({
       groupId, memberName: member.name, memberKey: memberRuntimeKeyOf(member), conversationId: convId, completionSeq: summary.completionSeq,
       outcome: classified.kind, ...(classified.kind === 'failed' && classified.error !== undefined ? { error: classified.error } : {}),
