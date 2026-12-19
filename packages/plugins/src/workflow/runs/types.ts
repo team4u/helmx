@@ -14,7 +14,6 @@ import type {
   JsonSchema,
 } from '@helmx/protocol'
 import type {
-  WorkflowNodeState,
   WorkflowNonResumableCode,
   WorkflowRunStatus,
   WorkflowRunSummary,

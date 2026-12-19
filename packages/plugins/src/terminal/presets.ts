@@ -10,7 +10,7 @@ import {
   type TargetPlatform,
 } from '@helmx/protocol'
 import {
-  WINDOWS_UNC_ABSOLUTE_RE, WINDOWS_UNC_SHARE_ROOT_RE, isWindowsRootPath, normalizeWorkspaceCwd,
+  WINDOWS_UNC_ABSOLUTE_RE, WINDOWS_UNC_SHARE_ROOT_RE, isWindowsRootPath,
   stripNonRootTrailingSep, terminalFolderName, terminalPathBasename,
 } from './terminal-paths.js'
 import { PROBE_BINARY_PATTERN, STATUS_STRATEGY_VALUES } from './terminal-values.js'

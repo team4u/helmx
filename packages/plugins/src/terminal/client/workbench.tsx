@@ -61,7 +61,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const hasShellPreset = presets.some((preset) => preset.id === 'shell')
   const preferences = useTerminalPreferences()
   const host = usePluginClientHost()
-  const runtimeStore = useMemo(createTerminalRuntimeStore, [host, conversationId])
+  const runtimeStore = useMemo(() => createTerminalRuntimeStore(), [host, conversationId])
   const runtimeById = useTerminalRuntimeDetails(runtimeStore, liveDocs, {
     enabled: tabHost.active && liveDocs.sessions.some((session) => session.desiredState !== 'closing'),
   })
