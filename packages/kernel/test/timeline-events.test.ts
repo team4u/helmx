@@ -10,16 +10,15 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { GenerationTask, Harness, createRegistry, defineExtension, hook } from '@earendil-works/pi-durable'
+import { GenerationTask, type Harness, defineExtension, hook } from '@earendil-works/pi-durable'
 import type { ConversationEntry, ConversationLive, HelmxEventFrame, HelmxSnapshot, HelmxTransientLiveFrame, TurnSettledPayload } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
+import type { ConversationTracker, TrackerEvents } from '../src/runtime/conversations.js'
 import { deriveConversationLive, toConversationEntry } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore, summaryOf } from '../src/runtime/store.js'
-import { deferred, makeFauxModels, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeConvMeta } from './helpers/conv-fixture.js'
+import { deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { makeConvMeta, openTrackerHarness } from './helpers/conv-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 import { MAX_PUBLIC_ENTRY_BYTES } from '../src/runtime/entry-projection.js'
 
@@ -169,17 +168,8 @@ describe('EventHub core event types', () => {
 
 describe('ConversationTracker real SDK timeline and live events', () => {
   async function openSdkHarness(dir: string, events: Partial<TrackerEvents> = {}) {
-    const db = await openHelmxDatabase(dir)
-    const store = new HelmxStore(db)
-    await store.load()
-    const { models, faux } = makeFauxModels()
-    const harness = await Harness.open(db.storage, { models: () => models, registry: createRegistry(), settings: { followUpMode: 'all' } }, BACKGROUND_CONTEXT)
-    harness.resume()
-    const tracker = new ConversationTracker({
-      harness,
-      store,
-      events: { onSummaryChanged: () => {}, onInputCommitted: () => {}, onAssistantText: () => {}, onTurnSettled: () => {}, ...events },
-    })
+    const { database: db, store, harness, faux, makeTracker } = await openTrackerHarness(dir, { settings: { followUpMode: 'all' } })
+    const tracker = makeTracker(events)
     return {
       db,
       store,

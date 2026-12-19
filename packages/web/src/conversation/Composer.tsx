@@ -6,7 +6,6 @@ import {
   COMPOSER_TOOLBAR_SLOT,
   type ComposerMenuSlotProps,
   type ComposerScopeProps,
-  type ContextReference,
   type ConversationSummary,
   type WhenBusy,
 } from '@helmx/protocol/browser'
@@ -71,7 +70,7 @@ import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } 
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import type { PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { lastEditableHumanInput } from './timeline-model.js'
-import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
+import { useLocalFilePreviewUrls } from './preview-blob-hooks.js'
 
 export interface ComposerProps {
   conversation: ConversationSummary
@@ -162,7 +161,7 @@ export const Composer = memo(function Composer({
   const composerDirtyKey = useId()
   const dirtySink = useConversationDirtySink()
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
-  const { sessionHistory, recordSubmitted } = useComposerInputHistory(conversationDraftScopeKey(conversation.id))
+  const sessionHistory = useComposerInputHistory(conversationDraftScopeKey(conversation.id))
   const mergedInputHistory = useMemo(() => buildMergedInputHistory(sessionHistory, detail?.entries), [sessionHistory, detail?.entries])
   const sendState = useComposerSend(
     {
@@ -181,7 +180,6 @@ export const Composer = memo(function Composer({
       onApplyNextTurnOverride: applyTemplateNextTurnOverride,
       onClearTemplatePreset: handleClearTemplatePreset,
       onConsumeNextTurnOverride: consumeNextTurnOverride,
-      onSubmittedInput: recordSubmitted,
     },
     t,
   )
@@ -218,10 +216,6 @@ export const Composer = memo(function Composer({
   )
 
   const handleUploadFiles = useCallback((files: File[]) => void sendState.uploadFiles(files), [sendState.uploadFiles])
-  const handleDropReferences = useCallback(
-    (refs: ReadonlyArray<ContextReference>) => { for (const ref of refs) sendState.stageReference(ref) },
-    [sendState.stageReference],
-  )
   const { handleDropArtifacts, handleDropRejectedArtifact } = useComposerArtifactDrop({
     targetConversationId: conversation.id,
     scopeIdentity: conversation.id,
@@ -265,7 +259,7 @@ export const Composer = memo(function Composer({
     onRemoveReference: sendState.removeReference,
     referencesDisabled: sendState.sending,
     onFiles: handleUploadFiles,
-    onDropReferences: handleDropReferences,
+    onDropReferences: sendState.stageReferences,
     onDropArtifacts: handleDropArtifacts,
     onDropRejectedArtifact: handleDropRejectedArtifact,
     commandsDisabled: sendState.runningCommand !== null,
@@ -308,12 +302,12 @@ export const Composer = memo(function Composer({
     panel,
     isActive: isComposerInsertVisible,
     apply: (payload) => {
-      if (payload.references.length > 0) handleDropReferences(payload.references)
+      if (payload.references.length > 0) sendState.stageReferences(payload.references)
       if (payload.attachments.length > 0) handleDropArtifacts(payload.attachments)
       if (payload.insertText) sendState.insertTextState(payload.insertText)
       if (payload.focus) wiring.returnFocusToTextarea()
     },
-  }), [conversation.id, panel, isComposerInsertVisible, handleDropReferences, handleDropArtifacts, sendState.insertTextState, wiring.returnFocusToTextarea])
+  }), [conversation.id, panel, isComposerInsertVisible, sendState.stageReferences, handleDropArtifacts, sendState.insertTextState, wiring.returnFocusToTextarea])
 
   useEffect(() => {
     const el = textareaRef.current

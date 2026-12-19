@@ -2,6 +2,7 @@
  * Pure grouping, filtering, and presentation helpers shared by the terminal sidebar
  * and `TerminalOverviewStage` (Fast Refresh safe — pure TS, no JSX).
  */
+import { resolveTerminalStatus } from '../terminal-status.js'
 import { formatProjectPathLabel, normalizeProjectPathKey, resolveLocalizedText, type HelmxLocale, type StatusLightTone } from '@helmx/ui'
 import {
   TERMINAL_COPY, formatRelativeActivityTime, resolveTerminalRecencyTimestamp, resolveTerminalStatusPresentation,
@@ -29,25 +30,17 @@ const STATUS_SECTION_ORDER: ReadonlyArray<readonly [TerminalStatusBucket, keyof 
 export const parsePersistedTerminalGroupBy = (raw: unknown): TerminalGroupBy | undefined =>
   typeof raw === 'string' && VALID_GROUP_BY.has(raw) ? (raw as TerminalGroupBy) : undefined
 
-export const isTerminalErrorTone = (item: TerminalListItem): boolean =>
-  item.processState === 'error' ||
-  item.processState === 'offline' ||
-  (item.processState === 'exited' && item.unreadAttention && item.exitCode !== undefined && item.exitCode !== null && item.exitCode !== 0)
+const statusForItem = (item: TerminalListItem) => resolveTerminalStatus({ ...item, signalKind: item.agentSignal.kind })
 
-export const isTerminalNeedsAttention = (item: TerminalListItem): boolean =>
-  isTerminalErrorTone(item) || (item.processState === 'running' && item.agentSignal.kind === 'needs_attention')
-
-export const isTerminalRunning = (item: TerminalListItem): boolean =>
-  item.processState === 'starting' || (item.processState === 'running' && item.agentSignal.kind === 'working')
-
-export const isTerminalUnread = (item: TerminalListItem): boolean =>
-  !isTerminalNeedsAttention(item) && !isTerminalRunning(item) && item.unreadAttention
+const isErrorStatus = (status: ReturnType<typeof statusForItem>): boolean =>
+  status === 'offline' || status === 'error' || status === 'exit-failed'
 
 export function resolveTerminalStatusBucket(item: TerminalListItem): TerminalStatusBucket {
-  if (isTerminalNeedsAttention(item)) return 'attention'
-  if (isTerminalRunning(item)) return 'running'
-  if (item.unreadAttention) return 'unread'
-  return item.processState === 'exited' ? 'exited' : 'idle'
+  const status = statusForItem(item)
+  if (isErrorStatus(status) || status === 'blocked') return 'attention'
+  if (status === 'starting' || status === 'working') return 'running'
+  if (status === 'done' || status === 'exit-ok') return 'unread'
+  return status === 'exited' ? 'exited' : 'idle'
 }
 
 export function isTerminalEmphasized(item: TerminalListItem): boolean {
@@ -70,8 +63,9 @@ export function resolveCollapsedTerminalGroupTone(groupItems: readonly TerminalL
   let hasBlocked = false
   let hasUnread = false
   for (const item of groupItems) {
-    if (isTerminalErrorTone(item)) return 'failed'
-    if (item.processState === 'running' && item.agentSignal.kind === 'needs_attention') hasBlocked = true
+    const status = statusForItem(item)
+    if (isErrorStatus(status)) return 'failed'
+    if (status === 'blocked') hasBlocked = true
     else if (item.unreadAttention) hasUnread = true
   }
   return hasBlocked ? 'blocked' : hasUnread ? 'done' : null
@@ -210,7 +204,7 @@ export function resolveTerminalItemDisplay(
   const recencyTs = resolveTerminalRecencyTimestamp(item)
   return {
     status: resolveTerminalStatusPresentation(item, opts.locale),
-    bucket, isAttention: bucket === 'attention', isErrorTone: isTerminalErrorTone(item),
+    bucket, isAttention: bucket === 'attention', isErrorTone: isErrorStatus(statusForItem(item)),
     presetName: opts.presetNameById.get(item.presetId) ?? item.presetId,
     nodeLabel: opts.nodeNames.get(item.nodeId) ?? (item.nodeId === 'local' ? opts.localNodeLabel : item.nodeId),
     projectKey, projectLabel: projectKey !== '' ? resolveTerminalProjectLabel(projectKey, opts.allProjectKeys, opts.locale) : '',

@@ -18,7 +18,7 @@ const { makeTestStore } = await import('./helpers/store.js')
 const { conversationsApi } = await import('../src/lib/api.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
-const { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } = await import('../src/conversation/standby-model.js')
+const { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } = await import('../src/conversation/conversation-stores.js')
 const e = React.createElement
 
 const BASE_MODELS = [

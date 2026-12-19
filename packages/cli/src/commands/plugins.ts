@@ -122,8 +122,7 @@ async function runPluginsUpdate(ctx: CommandContext): Promise<void> {
   const hub = await ctx.hub()
   const ver = (v: string): string => v || 'unknown version'
   if (!all) {
-    const reqPath = `/api/plugins/${encodeURIComponent(id!)}/update`
-    const result = source !== undefined ? await hub.post<PluginUpdateResult>(reqPath, { source }) : await hub.post<PluginUpdateResult>(reqPath)
+    const result = await requestCoreRoute<PluginUpdateResult>(hub, 'plugins.update', { id, source })
     if (ctx.json) return printResult(ctx, result)
     const line = result.changed
       ? `Updated ${result.record.pluginId}: ${ver(result.previousVersion)} -> ${ver(result.record.version)}\n`
@@ -141,7 +140,7 @@ async function runPluginsUpdate(ctx: CommandContext): Promise<void> {
   let updated = 0, unchanged = 0, failed = 0
   for (const [i, plugin] of managed.entries()) {
     try {
-      const result = await hub.post<PluginUpdateResult>(`/api/plugins/${encodeURIComponent(plugin.id)}/update`)
+      const result = await requestCoreRoute<PluginUpdateResult>(hub, 'plugins.update', { id: plugin.id })
       if (result.changed) updated += 1
       else unchanged += 1
       results.push({ pluginId: plugin.id, status: result.changed ? 'updated' : 'unchanged', result })
@@ -186,6 +185,7 @@ export function pluginsCommands(): CommandSpec[] {
     },
     skipSchemaValidation: new Set(['plugins.disable', 'plugins.install', 'plugins.remove', 'plugins.doctor']),
     validateInput: {
+      'plugins.disable': ({ id, force }) => force === true ? { id, force } : { id },
       'plugins.install': (input) => {
         if (typeof input['source'] !== 'string' || input['source'].trim() === '') {
           throw new CliError('<source> cannot be empty (npm:<spec> / git:<repo>@<ref> / HTTPS Git URL / local path; parsed by Hub)', 'invalid_flag_value')
@@ -196,9 +196,6 @@ export function pluginsCommands(): CommandSpec[] {
         await confirmRemove(ctx, ctx.flags.get('yes') === true, String(input['id']))
         return { id: input['id'] }
       },
-    },
-    buildTarget: {
-      'plugins.disable': (input, _ctx, target) => ({ method: target.method, path: target.path.split('?', 1)[0]!, body: input['force'] === true ? { force: true } : undefined }),
     },
     onError: { 'plugins.disable': (err, input) => (input['force'] === true ? err : enrichPluginInUseError(err)) },
     formatHuman: {

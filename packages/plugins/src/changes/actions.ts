@@ -13,8 +13,8 @@ import {
 import { GIT_DIFF_COMMIT_ENTRY_SCHEMA, GIT_DIFF_FILE_ENTRY_SCHEMA, GIT_DIFF_FILE_RESULT_SCHEMA, GIT_DIFF_SUMMARY_SCHEMA } from '../git-diff/git-diff-schemas.js'
 import { validateGitCommitSha } from '../git-diff/git-diff-parser.js'
 import { probeGitFileDiff, probeGitSummary, probeRepoRoot, type GitDiffNodePorts } from '../git-diff/git-diff-probe.js'
+import { NON_GIT_REASONS, WORKSPACE_DIFF_BASES, WORKSPACE_DIFF_SCOPES } from './git-diff-values.js'
 
-const WORKSPACE_DIFF_SCOPES = ['working', 'unpushed', 'commit', 'since'] as const
 const WORKSPACE_COMMON_PROPS = {
   conversationId: s.optional(s.integer({ minimum: 1, description: 'Conversation ID whose (nodeId, cwd) workspace will be inspected (defaults to current conversation context)' })),
   terminalId: s.optional(s.string({ minLength: 1, description: 'Registered persistent terminal ID whose (nodeId, cwd) workspace will be inspected' })),
@@ -31,7 +31,7 @@ const INSPECT_WORKSPACE_OUTPUT_SCHEMA = s.object({
   isGitRepo: s.boolean(),
   nodeId: s.string(),
   cwd: s.string(),
-  nonGitReason: s.optional(s.enum(['not_a_git_repo', 'bare_repository'] as const)),
+  nonGitReason: s.optional(s.enum(NON_GIT_REASONS)),
   repoRoot: s.optional(s.string()),
   currentBranch: s.optional(s.string()),
   currentHead: s.optional(s.string()),
@@ -39,7 +39,7 @@ const INSPECT_WORKSPACE_OUTPUT_SCHEMA = s.object({
   commitsAheadOfUpstream: s.optional(s.number()),
   commitsBehindUpstream: s.optional(s.number()),
   scope: s.optional(s.enum(WORKSPACE_DIFF_SCOPES)),
-  diffBase: s.optional(s.enum(['HEAD', 'upstream', 'commit', 'baseCommit'] as const)),
+  diffBase: s.optional(s.enum(WORKSPACE_DIFF_BASES)),
   selectedCommit: s.optional(s.string()),
   baseCommit: s.optional(s.string()),
   commits: s.optional(s.array(GIT_DIFF_COMMIT_ENTRY_SCHEMA)),
@@ -141,7 +141,7 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
         ...(res.upstream !== undefined ? { upstream: res.upstream } : {}),
         ...(res.commitsAheadOfUpstream !== undefined ? { commitsAheadOfUpstream: res.commitsAheadOfUpstream } : {}),
         ...(res.commitsBehindUpstream !== undefined ? { commitsBehindUpstream: res.commitsBehindUpstream } : {}),
-        scope, diffBase: res.diffBase as 'HEAD' | 'upstream' | 'commit' | 'baseCommit',
+        scope, diffBase: res.diffBase as (typeof WORKSPACE_DIFF_BASES)[number],
         ...(res.selectedCommit !== undefined ? { selectedCommit: res.selectedCommit } : {}),
         ...(res.baseCommit !== undefined ? { baseCommit: res.baseCommit } : {}),
         commits: res.commits, commitsTruncated: res.commitsTruncated, summary: res.summary, files: res.files, filesTruncated: res.filesTruncated,

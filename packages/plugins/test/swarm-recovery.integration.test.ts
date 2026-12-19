@@ -11,16 +11,13 @@ import { join } from 'node:path'
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 
-import { createEnvFabric } from '@helmx/envfabric'
 import { startHub } from '@helmx/hub-http'
-import { KernelRuntime } from '@helmx/kernel'
-import { createPlatform } from '@helmx/platform'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
+import type { KernelRuntime } from '@helmx/kernel'
 import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
 import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
-import { createGitTemplate, deferred, makeFauxProvider, useTempDir, waitFor, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { createGitTemplate, deferred, makeFauxProvider, openMinimalRuntime, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 import {
   PI_AI_FAUX_URL, WORKFLOW_ID, WORKTREE_ID, buildSwarmSeederOpenSnippet, captureRequestMeta, createSwarmSquad,
   fauxBash, fauxBoardPost, openSwarmEnv, openSwarmRuntime, parseSeedLine, readBoardPosts, setSwarmRoleResponses,
@@ -79,12 +76,6 @@ const assertOrphanWorktreeReclaimed = async (kernel: KernelRuntime, worktreeId: 
 
 const getInputEntries = async (kernel: KernelRuntime, convId: number, limit = 50) =>
   (await kernel.conversations.getConversationDetail(convId, { limit })).entries.filter((e) => e.kind === 'helmx.input')
-
-const openMinimalKernel = (dataDir: string, cwd: string, faux: FauxProviderHandle, extra: Record<string, unknown> = {}) =>
-  KernelRuntime.open({
-    execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
-    dataDir, cwd, model: 'faux/faux-1', providers: [faux.provider], autoResume: false, ...extra,
-  })
 
 describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true }, () => {
   const gitTemplate = createGitTemplate()
@@ -146,7 +137,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       await never()
     `
 
-    const res = await spawnSigkillSeeder(t, root, 'seed-replay-both-kill.mjs', seedBothScript, /^TRAPPED_POST=1\r?$/m)
+    const res = await spawnSigkillSeeder(t, root, 'seed-replay-both-kill', seedBothScript, /^TRAPPED_POST=1\r?$/m)
     assert.ok(res.stdout.includes('TRAPPED_DISPATCH=') && res.stdout.includes('TRAPPED_POST=1'), `unexpected stdout: ${res.stdout}`)
     const infoA = parseSeedLine<{ coordId: number; groupId: string }>(res.stdout, 'GROUP_INFO=')
     const infoB = parseSeedLine<{ coordId: number; groupId: string; workerId: number }>(res.stdout, 'POST_INFO=')
@@ -508,9 +499,6 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
 
     const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
     faux2.setResponses([])
-    const kernel = await openMinimalKernel(env1.dataDir, env1.repoDir, faux2)
-    t.onTestFinished(() => kernel.close())
-
     const reconcileOrder: string[] = []
     const wrapReconcile = (pluginDef: ReturnType<typeof createSwarmPlugin>) => ({
       ...pluginDef,
@@ -529,8 +517,9 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     })
 
     // Deliberately register swarm BEFORE workflow and worktree
-    for (const p of [createSwarmPlugin(), createWorkflowPlugin(), createWorktreePlugin()]) await kernel.plugins.register(wrapReconcile(p))
-    await kernel.start()
+    const { kernel } = await openMinimalRuntime([createSwarmPlugin(), createWorkflowPlugin(), createWorktreePlugin()].map(wrapReconcile), {
+      t, dataDir: env1.dataDir, cwd: env1.repoDir, faux: faux2,
+    })
     await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
 
     assert.deepEqual(reconcileOrder, ['builtin:workflow:begin', 'builtin:workflow:end', 'builtin:worktree:begin', 'builtin:worktree:end', 'builtin:swarm:begin', 'builtin:swarm:end'])
@@ -617,18 +606,16 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     for (const d of [dataDir, nodeDataDir, workDir]) mkdirSync(d, { recursive: true })
 
     // Phase 1: issue node token, create idle coord + remote worker, persist active group
-    const k1 = await openMinimalKernel(dataDir, workDir, makeFauxProvider({ models: [{ id: 'faux-1' }] }))
+    const { kernel: k1, close: closeSeed } = await openMinimalRuntime([createSwarmPlugin()], { t, dataDir, cwd: workDir, fauxOptions: { models: [{ id: 'faux-1' }] } })
     let nodeToken = '', groupId = '', coordConvId = 0, workerConvId = 0
     try {
-      await k1.plugins.register(createSwarmPlugin())
-      await k1.start()
       nodeToken = (await k1.nodes.issueNodeToken('swarm-grace-node')).token
       coordConvId = (await k1.conversations.createConversation({ title: 'Swarm Grace Coordinator', nodeId: 'local', cwd: workDir, tags: [COORDINATOR_TAG] })).id
       workerConvId = await createWorkerConv(k1, workDir, 'Swarm Grace Remote Worker', { nodeId: 'swarm-grace-node' })
       groupId = (await swarmInvoke<{ groupId: string }>(k1, 'create_group', { title: 'Remote Grace Group' }, coordConvId)).groupId
       await k1.documentStore.flush()
     } finally {
-      await k1.close()
+      await closeSeed()
     }
 
     const now = Date.now()
@@ -649,9 +636,10 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       fauxAssistantMessage('Coordinator received remote worker completion.'),
     ])
 
-    const k2 = await openMinimalKernel(dataDir, workDir, faux2, { nodeJoinGraceMs: 8_000 })
+    const { kernel: k2, close: closeRecovered } = await openMinimalRuntime([createSwarmPlugin()], {
+      t, dataDir, cwd: workDir, faux: faux2, autoStart: false, nodeJoinGraceMs: 8_000,
+    })
     k2Ref = k2
-    await k2.plugins.register(createSwarmPlugin())
     const hub = await startHub({ kernel: k2 as never, port: 0 })
     let daemon: NodeDaemon | undefined
     try {
@@ -678,7 +666,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     } finally {
       await daemon?.close()
       await hub.close()
-      await k2.close()
+      await closeRecovered()
     }
   })
 })

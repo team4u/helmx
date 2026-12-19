@@ -1,6 +1,8 @@
 /** Pure Table model for builtin:json-render: limits, column/row normalization, sorting, filtering, paging, summary and export serialization (no React). */
 import type { HelmxLocale } from '@helmx/ui'
-import { evaluateSpecValue, isSafeStateKey } from './evaluator.ts'
+import { SPEC_LIMITS } from '../spec-contract.js'
+import { readRowField } from './data-expr.ts'
+import { evaluateSpecValue } from './evaluator.ts'
 import { formatSpecValue, isSpecValueFormat, type SpecValueFormat } from './data-format.ts'
 import { serializeExport, EXPORT_FORMATS, type ExportFormat } from './data-export.ts'
 
@@ -8,18 +10,14 @@ import { serializeExport, EXPORT_FORMATS, type ExportFormat } from './data-expor
 export type CellFormat = SpecValueFormat
 export type { ExportFormat }
 
-// Single source: evaluator.ts (re-exported so table.tsx keeps its import path).
-export { isSafeStateKey }
-
-export const MAX_TABLE_ROWS = 500
-export const MAX_TABLE_COLUMNS = 32
-export const MAX_FILTER_ENUM_VALUES = 50
-export const MAX_SEARCH_KEYS = 16
-export const MAX_EXPAND_FIELDS = 24
+export const MAX_TABLE_ROWS = SPEC_LIMITS.maxTableRows
+export const MAX_TABLE_COLUMNS = SPEC_LIMITS.maxTableColumns
+export const MAX_FILTER_ENUM_VALUES = SPEC_LIMITS.maxFilterEnumValues
+export const MAX_EXPAND_FIELDS = SPEC_LIMITS.maxExpandFields
+export const MAX_PAGE_SIZE = SPEC_LIMITS.maxPageSize
+export const MAX_BATCH_ACTIONS = SPEC_LIMITS.maxBatchActions
 export const DEFAULT_PAGE_SIZE = 10
-export const MAX_PAGE_SIZE = 200
 const MAX_SUMMARY_ROWS = 8
-export const MAX_BATCH_ACTIONS = 8
 
 export type SortOrder = 'asc' | 'desc'
 export type BadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'err'
@@ -45,7 +43,6 @@ export interface ColumnSpec {
   progress: { max: number | undefined; tone: BadgeTone | undefined } | null
 }
 
-export interface SummarySpec { key: string; agg: AggKind; label: string; format: CellFormat | undefined; decimals: number | undefined }
 export interface ColumnFilter { op: FilterOp; value: unknown }
 export interface TableLimitsNotice { kind: 'rows' | 'columns' | 'rowKey'; message: string }
 
@@ -57,26 +54,8 @@ const asRecord = (v: unknown): Record<string, unknown> | null =>
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback)
 
 
-/** Read a possibly nested `a.b` path from a row, own-properties only. */
-export function readRowPath(row: Record<string, unknown>, path: string): unknown {
-  if (path === '') return undefined
-  let current: unknown = row
-  for (const seg of path.split('.')) {
-    if (current === null || current === undefined) return undefined
-    if (Array.isArray(current)) {
-      const idx = Number(seg)
-      if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) return undefined
-      current = current[idx]
-    } else if (typeof current === 'object') {
-      current = Object.prototype.hasOwnProperty.call(current, seg) ? (current as Record<string, unknown>)[seg] : undefined
-    } else {
-      return undefined
-    }
-  }
-  return current
-}
+export const readRowPath = (row: Record<string, unknown>, path: string): unknown => readRowField(row, path, false)
 
-export const isCellFormat = (v: unknown): v is CellFormat => isSpecValueFormat(v)
 export const isExportFormat = (v: unknown): v is ExportFormat => (EXPORT_FORMATS as readonly string[]).includes(String(v))
 
 const parseWidth = (v: unknown): string | undefined => {
@@ -103,7 +82,7 @@ export function parseColumns(raw: unknown, rowSample: Record<string, unknown> | 
     })
   }
   const columns = list.map((c) => {
-    const format: CellFormat = isCellFormat(c['format']) ? c['format'] : 'text'
+    const format: CellFormat = isSpecValueFormat(c['format']) ? c['format'] : 'text'
     const decimalsRaw = c['decimals']
     const decimals = typeof decimalsRaw === 'number' && Number.isInteger(decimalsRaw) && decimalsRaw >= 0 && decimalsRaw <= 6 ? decimalsRaw : undefined
     const alignRaw = str(c['align'])
@@ -493,5 +472,3 @@ export function pruneSelection(selected: ReadonlySet<string>, validKeys: Readonl
   for (const k of selected) if (validKeys.has(k)) next.add(k)
   return next
 }
-
-export interface BatchActionSpec { label: string; icon: string | undefined; variant: 'primary' | 'secondary' | 'danger' | 'ghost'; action: unknown; confirm: string | undefined }

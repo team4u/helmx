@@ -27,10 +27,9 @@ import {
   versionWatchTimings,
   type VersionReloadLocation,
 } from '../src/shell/version-watch-model.js'
-import { clearComposerDirty, clearConversationFormDirty, setComposerDirty, setConversationFormDirty, type ComposerDirtySnapshot } from '../src/conversation/composer-dirty.js'
-import { resetRightStageDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
+import { clearComposerDirty, clearConversationFormDirty, setComposerDirty, setConversationFormDirty, type ComposerDirtySnapshot } from '../src/conversation/conversation-stores.js'
 import { useComposerSend, type ComposerSendApi } from '../src/conversation/composer-send.js'
-import { clearStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
+import { clearStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 
 const CURRENT_ENTRY = '/assets/index-current.js'
 const NEW_ENTRY = '/assets/index-newhash.js'
@@ -142,7 +141,6 @@ describe('use-version-watcher', () => {
     setComposerDirty('watch-test-composer', CLEAN_COMPOSER)
     clearComposerDirty('watch-composer-instance')
     clearConversationFormDirty('ask-card:conv-5')
-    resetRightStageDirty()
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     document.body.innerHTML = ''
     document.head.innerHTML = ''
@@ -345,10 +343,11 @@ describe('use-version-watcher', () => {
       await bootUpgrade(h); assert.ok(h.view().deferReason === 'draft' && h.reloads() === 0)
       await actFlush(() => { h.store().actions.openRightWorkbench({ tab: 'plugin:plan/plan', conversationId: 1 }); h.store().actions.toggleRightMaximized() })
       assert.equal(h.view().deferReason, 'background-draft')
-      await actFlush(() => setRightStageTabDirty(h.store().getRightStage().activeKey, true)); assert.equal(h.view().deferReason, 'draft')
+      const rightKey = h.store().getRightStage().activeKey
+      await actFlush(() => h.store().setWorkspaceTabDynamicMeta(rightKey, { dirty: true }, 'split')); assert.equal(h.view().deferReason, 'draft')
       await actFlush(() => { h.store().setWorkspaceTabDynamicMeta(pKey, { dirty: false }); h.store().actions.collapseRightStage() })
       assert.ok(h.view().deferReason === 'background-draft' && h.reloads() === 0)
-      await actFlush(() => resetRightStageDirty()); assert.ok(h.view().deferReason === null && h.reloads() === 1)
+      await actFlush(() => h.store().setWorkspaceTabDynamicMeta(rightKey, null, 'split')); assert.ok(h.view().deferReason === null && h.reloads() === 1)
     } finally { mmWide.restore() }
   })
 

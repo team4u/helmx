@@ -61,7 +61,7 @@ test('artifacts put: binary upload, encoded filename, human tag, --name/--mime-t
 })
 
 test('send --attach, --references/--references-file, and conversations rewrite', async (t) => {
-  const { dir, json, run, lastHit } = await openMockHubCli(t, {
+  const { dir, jsonRequest, run } = await openMockHubCli(t, {
     'POST /api/conversations/5/rewrite': () => ({ status: 202, body: { status: 'accepted', submissionId: 1 } }),
     'POST /api/conversations/5/input': () => ({ status: 202, body: { submissionId: 's-1' } }),
   })
@@ -69,17 +69,16 @@ test('send --attach, --references/--references-file, and conversations rewrite',
   const refsFile = path.join(dir, 'refs.json')
   await fsp.writeFile(refsFile, JSON.stringify(refs))
 
-  await json(['send', '5', 'inspect', '--attach', 'art-a, art-b ,,art-c'])
-  assert.deepEqual(lastHit()?.body, { text: 'inspect', attachments: ['art-a', 'art-b', 'art-c'] })
-  await json(['send', '5', 'without attachment', '--attach', ' , ,'])
-  assert.deepEqual(lastHit()?.body, { text: 'without attachment' })
-
-  await json(['send', '5', '--references', JSON.stringify(refs)])
-  assert.deepEqual(lastHit()?.body, { text: '', references: refs })
-  await json(['send', '5', 'check this', '--references-file', refsFile])
-  assert.deepEqual(lastHit()?.body, { text: 'check this', references: refs })
-  await json(['send', '5', '--references-file', '-'], { stdin: { isTTY: false, readAll: async () => JSON.stringify(refs) } })
-  assert.deepEqual(lastHit()?.body, { text: '', references: refs })
+  const cases = [
+    [['inspect', '--attach', 'art-a, art-b ,,art-c'], { text: 'inspect', attachments: ['art-a', 'art-b', 'art-c'] }],
+    [['without attachment', '--attach', ' , ,'], { text: 'without attachment' }],
+    [['--references', JSON.stringify(refs)], { text: '', references: refs }],
+    [['check this', '--references-file', refsFile], { text: 'check this', references: refs }],
+    [['--references-file', '-'], { text: '', references: refs }, { stdin: { isTTY: false, readAll: async () => JSON.stringify(refs) } }],
+  ] as const
+  for (const [args, body, options] of cases) {
+    await jsonRequest(['send', '5', ...args], { method: 'POST', path: '/api/conversations/5/input', body }, options)
+  }
 
   for (const [argv, needle] of [
     [['send', '5', 'hi', '--references', '[]', '--references-file', refsFile], 'mutually exclusive'],
@@ -93,14 +92,14 @@ test('send --attach, --references/--references-file, and conversations rewrite',
     assert.ok(r.err.includes(needle), r.err)
   }
 
-  await json(['conversations', 'rewrite', '5', '--text', 'rewrite message', '--entry-id', '12', '--expected-state-seq', '3'])
-  assert.deepEqual(lastHit()?.body, { text: 'rewrite message', entryId: 12, expectedStateSeq: 3 })
-  await json(['send', '5', 'regular submission'])
-  assert.deepEqual(lastHit()?.body, { text: 'regular submission' })
+  await jsonRequest(['conversations', 'rewrite', '5', '--text', 'rewrite message', '--entry-id', '12', '--expected-state-seq', '3'], {
+    method: 'POST', path: '/api/conversations/5/rewrite', body: { text: 'rewrite message', entryId: 12, expectedStateSeq: 3 },
+  })
+  await jsonRequest(['send', '5', 'regular submission'], { method: 'POST', path: '/api/conversations/5/input', body: { text: 'regular submission' } })
 })
 
 test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => {
-  const { ok, json, run, lastHit } = await openMockHubCli(t, {
+  const { ok, jsonRequest, run, lastHit } = await openMockHubCli(t, {
     'POST /api/conversations/6/withdraw': () => ({ body: { status: 'withdrawn' } }),
     'POST /api/conversations/6/promote': () => ({ body: { status: 'promoted' } }),
     'POST /api/conversations/9/reset': () => ({ body: { id: 9, status: 'idle' } }),
@@ -112,11 +111,14 @@ test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => 
 
   // withdraw & promote
   for (const [verb, status] of [['withdraw', 'withdrawn'], ['promote', 'promoted']] as const) {
-    assert.equal((await json<{ status: string }>(['conversations', verb, '6', '--submission-id', '33'])).status, status)
-    assert.equal(lastHit()?.path, `/api/conversations/6/${verb}`)
-    assert.deepEqual(lastHit()?.body, { submissionId: 33 })
-    await json(['conversations', verb, '--current', '--submission-id', '8'], { extraEnv: { HELMX_CONVERSATION_ID: '6' } })
-    assert.deepEqual(lastHit()?.body, { submissionId: 8 })
+    const path = `/api/conversations/6/${verb}`
+    const explicit = await jsonRequest<{ status: string }>(['conversations', verb, '6', '--submission-id', '33'], {
+      method: 'POST', path, body: { submissionId: 33 },
+    })
+    assert.equal(explicit.status, status)
+    await jsonRequest(['conversations', verb, '--current', '--submission-id', '8'], {
+      method: 'POST', path, body: { submissionId: 8 },
+    }, { extraEnv: { HELMX_CONVERSATION_ID: '6' } })
     const miss = await run(['conversations', verb, '6'])
     assert.equal(miss.code, 1)
     assert.ok(miss.err.includes('missing required option --submission-id'))
@@ -127,27 +129,21 @@ test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => 
     }
   }
 
-  // reset & compact
-  await json(['conversations', 'reset', '9', '--handoff', 'handover text'])
-  assert.deepEqual(lastHit()?.body, { handoff: 'handover text' })
-  await json(['conversations', 'reset', '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '9' } })
-  assert.deepEqual(lastHit()?.body, {})
-
-  assert.equal((await json<{ taskId: number }>(['conversations', 'compact', '12', '--instructions', 'keep architectural decisions'])).taskId, 77)
-  assert.deepEqual(lastHit()?.body, { instructions: 'keep architectural decisions' })
-  await json(['conversations', 'compact', '--current'], { extraEnv: { HELMX_CONVERSATION_ID: '12' } })
-  assert.deepEqual(lastHit()?.body, {})
-
-  // fork
-  const cur4 = { extraEnv: { HELMX_CONVERSATION_ID: '4' } }
-  await json(['conversations', 'fork', '4', '--entry-id', '33', '--title', 'new fork'])
-  assert.deepEqual(lastHit()?.body, { entryId: 33, title: 'new fork' })
-  await json(['conversations', 'fork', '--current', '--entry-id', '8'], cur4)
-  assert.deepEqual(lastHit()?.body, { entryId: 8 })
-  await json(['conversations', 'fork', '--current'], cur4)
-  assert.deepEqual(lastHit()?.body, {})
-  await json(['conversations', 'fork', '4', '--title', 'clean title'])
-  assert.deepEqual(lastHit()?.body, { title: 'clean title' })
+  for (const [verb, id, args, body, current] of [
+    ['reset', '9', ['--handoff', 'handover text'], { handoff: 'handover text' }, false],
+    ['reset', '9', [], {}, true],
+    ['compact', '12', ['--instructions', 'keep architectural decisions'], { instructions: 'keep architectural decisions' }, false],
+    ['compact', '12', [], {}, true],
+    ['fork', '4', ['--entry-id', '33', '--title', 'new fork'], { entryId: 33, title: 'new fork' }, false],
+    ['fork', '4', ['--entry-id', '8'], { entryId: 8 }, true],
+    ['fork', '4', [], {}, true],
+    ['fork', '4', ['--title', 'clean title'], { title: 'clean title' }, false],
+  ] as const) {
+    const result = await jsonRequest<{ taskId?: number }>(['conversations', verb, current ? '--current' : id, ...args], {
+      method: 'POST', path: `/api/conversations/${id}/${verb}`, body,
+    }, current ? { extraEnv: { HELMX_CONVERSATION_ID: id } } : undefined)
+    if (verb === 'compact') assert.equal(result.taskId, 77)
+  }
   for (const bad of ['0', '-2', '1.5']) {
     const r = await run(['conversations', 'fork', '4', '--entry-id', bad])
     assert.equal(r.code, 1)
@@ -155,8 +151,8 @@ test('conversations withdraw/promote/reset/compact/fork/continue', async (t) => 
   }
 
   // continue
-  assert.deepEqual(await json(['conversations', 'continue', '3']), { submissionId: '55' })
-  assert.equal(lastHit()?.path, '/api/conversations/3/continue')
+  const continued = await jsonRequest(['conversations', 'continue', '3'], { method: 'POST', path: '/api/conversations/3/continue' })
+  assert.deepEqual(continued, { submissionId: '55' })
   assert.equal(lastHit()?.rawBody, undefined)
   assert.equal((await ok(['conversations', 'continue', '--current', '--wait'], { extraEnv: { HELMX_CONVERSATION_ID: '7' } })).out.trim(), 'continued reply text')
   assert.equal(lastHit()?.path, '/api/conversations/7/continue?wait=1')

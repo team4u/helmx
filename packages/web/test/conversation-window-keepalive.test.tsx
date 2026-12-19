@@ -21,7 +21,7 @@ const { DEFAULT_CONVERSATION_WINDOW_LIMIT, touchConversationWindows } = await im
 const { RIGHT_STAGE_INLINE_MIN_WIDTH } = await import('../src/lib/types.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { HelmxExternalStoreContext, useHasRememberedRightConversations, useHelmxStore, useRightStage } = await import('../src/lib/store-context.js')
-const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
+const { getComposerDirtySummary } = await import('../src/conversation/conversation-stores.js')
 const { App: HelmxApp } = await import('../src/App.js')
 const e = React.createElement
 

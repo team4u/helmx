@@ -88,16 +88,14 @@ export function createTiersPlugin(): PluginDefinition {
       const stateDoc = ctx.doc<TiersStateDoc>(TIERS_STATE_DOC, createEmptyTiersState(), { public: true })
       const tierChangeListeners = new Set<() => Promise<void> | void>()
       const writeQueue = createSerialQueue()
-      let cachedState: TiersStateDoc | undefined
-
-      const readState = (): TiersStateDoc => (cachedState ??= sanitizeStateDoc(stateDoc.get()))
+      let snapshot: TiersStateDoc | undefined
+      const readState = (): TiersStateDoc => (snapshot ??= sanitizeStateDoc(stateDoc.get()))
       const autoInjectEnabled = (): boolean => (ctx.getConfig() as Partial<TiersPluginConfig>).autoInjectCatalog !== false
       const notifyTiersChanged = async (): Promise<void> => { for (const listener of [...tierChangeListeners]) await listener() }
       const persist = async (next: TiersStateDoc, notifyTiers = true): Promise<void> => {
-        const sanitized = sanitizeStateDoc(next)
-        stateDoc.set(sanitized)
-        cachedState = sanitized
-        try { await stateDoc.flush() } catch (err) { cachedState = undefined; throw err }
+        stateDoc.set(next)
+        snapshot = next
+        try { await stateDoc.flush() } catch (err) { snapshot = undefined; throw err }
         if (notifyTiers) await notifyTiersChanged()
       }
 
@@ -129,13 +127,13 @@ export function createTiersPlugin(): PluginDefinition {
       ctx.service({
         id: 'tiers-runtime',
         async start() {
-          cachedState = sanitizeStateDoc(stateDoc.get())
+          snapshot = sanitizeStateDoc(stateDoc.get())
           await ctx.host.skills.ensureSkill(loadManagedSkillAsset({
             pluginId: TIERS_PLUGIN_ID, skillId: MODEL_TIERS_SKILL_ID, relativeDir: 'tiers/skill', missingErrorCode: 'tiers_skill_asset_missing',
           }))
           if (Object.keys(readState().tiers).length > 0) await notifyTiersChanged()
         },
-        async stop() { await writeQueue.drain(); cachedState = undefined },
+        async stop() { await writeQueue.drain(); snapshot = undefined },
         async inUse() {
           if (Object.keys(readState().tiers).length === 0) return []
           const [catalog, profiles] = await Promise.all([ctx.host.listModels(), ctx.host.profiles.list()])
@@ -144,8 +142,10 @@ export function createTiersPlugin(): PluginDefinition {
       })
 
       ctx.hook.onBeforeTurn(async (turn) => {
-        if (!autoInjectEnabled() || Object.keys(readState().tiers).length === 0) return { action: 'continue' }
-        const text = renderModelTiersCatalogSection(projectTierEntries(readState().tiers, await ctx.host.listModels()))
+        if (!autoInjectEnabled()) return { action: 'continue' }
+        const tiers = readState().tiers
+        if (Object.keys(tiers).length === 0) return { action: 'continue' }
+        const text = renderModelTiersCatalogSection(projectTierEntries(tiers, await ctx.host.listModels()))
         return text ? { action: 'transform', value: { ...turn, sections: [...turn.sections, { id: 'tiers.catalog', text }] } } : { action: 'continue' }
       })
 

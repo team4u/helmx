@@ -4,7 +4,7 @@
  */
 import React, { useEffect, useRef, useState, type ReactNode } from 'react'
 import { readSchemaValuePath, type HelmxLocale } from '@helmx/protocol/browser'
-import { Button, ErrorText, Field, HelperText, IconButton, Input, ScreenSection, Stack } from '@helmx/ui'
+import { Button, ErrorText, Field, HelperText, IconButton, Input, isImeComposingEvent, ScreenSection, Stack } from '@helmx/ui'
 import { usePluginLocale } from '../i18n.js'
 import { useResolvedCopy } from '../internal/hooks.js'
 import { SchemaFieldControl } from './SchemaFieldControl.js'
@@ -47,6 +47,15 @@ function focusFirstInvalidControl(container: HTMLElement | null): void {
   }
 }
 
+function shouldRevealErrors(
+  previous: { errorKeys: readonly string[]; submitFocusTick: number },
+  errorKeys: readonly string[],
+  submitFocusTick: number,
+): boolean {
+  return errorKeys.length > 0 && (previous.submitFocusTick !== submitFocusTick ||
+    errorKeys.some((path) => !previous.errorKeys.includes(path)))
+}
+
 function SchemaFormGroup({ title, actions, collapsed, errorKeys, submitFocusTick, containsErrors, children }: {
   title: ReactNode; actions?: ReactNode; collapsed?: boolean; errorKeys: readonly string[]
   submitFocusTick: number; containsErrors: string; children: ReactNode
@@ -54,7 +63,7 @@ function SchemaFormGroup({ title, actions, collapsed, errorKeys, submitFocusTick
   const [disclosure, setDisclosure] = useState({ open: !collapsed || errorKeys.length > 0, errorKeys, submitFocusTick })
   if (disclosure.submitFocusTick !== submitFocusTick || disclosure.errorKeys.length !== errorKeys.length ||
       errorKeys.some((path, index) => path !== disclosure.errorKeys[index])) {
-    const reveal = errorKeys.length > 0 && (disclosure.submitFocusTick !== submitFocusTick || errorKeys.some((path) => !disclosure.errorKeys.includes(path)))
+    const reveal = shouldRevealErrors(disclosure, errorKeys, submitFocusTick)
     setDisclosure({ open: disclosure.open || reveal, errorKeys, submitFocusTick })
   }
   return <ScreenSection collapsible open={disclosure.open} onOpenChange={(open) => setDisclosure({ ...disclosure, open })}
@@ -111,13 +120,12 @@ export function SchemaForm({
   const stackRef = useRef<HTMLDivElement | null>(null)
   const [submitFocusTick, setSubmitFocusTick] = useState(0)
   const renderedErrors: string[] = []
-  const lastFocus = useRef({ errorKeys: new Set<string>(), submitFocusTick: 0 })
+  const lastFocus = useRef({ errorKeys: [] as string[], submitFocusTick: 0 })
 
   useEffect(() => {
     if (disabled) return
-    const reveal = renderedErrors.length > 0 && (submitFocusTick !== lastFocus.current.submitFocusTick ||
-      renderedErrors.some((path) => !lastFocus.current.errorKeys.has(path)))
-    lastFocus.current = { errorKeys: new Set(renderedErrors), submitFocusTick }
+    const reveal = shouldRevealErrors(lastFocus.current, renderedErrors, submitFocusTick)
+    lastFocus.current = { errorKeys: renderedErrors, submitFocusTick }
     if (reveal) focusFirstInvalidControl(stackRef.current)
   }, [disabled, renderedErrors, submitFocusTick])
 
@@ -274,7 +282,7 @@ export function SchemaForm({
         id={id} noValidate
         onSubmit={(event) => { event.preventDefault(); triggerSubmit() }}
         onKeyDown={(event) => {
-          if (event.defaultPrevented || disabled || event.nativeEvent?.isComposing === true || event.keyCode === 229) return
+          if (event.defaultPrevented || disabled || isImeComposingEvent(event)) return
           if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
             event.preventDefault(); event.stopPropagation(); triggerSubmit()
           }

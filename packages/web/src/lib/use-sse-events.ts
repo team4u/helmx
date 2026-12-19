@@ -23,7 +23,7 @@ import {
   detachAnchoredStandbyDraft,
   isAnchoredConversationProgressed,
   reconcileAnchoredStandbyDrafts,
-} from '../conversation/standby-model.js'
+} from '../conversation/conversation-stores.js'
 import { isPageActive, readBrowserNotificationPermission, showBrowserNotification } from './browser-notification.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
@@ -120,7 +120,6 @@ function syncDeletedConversationNav(
   const modalHit = modalConversationId(store.getActiveModal()) === deletedId
   if (primaryHit || rightHit || modalHit) store.pendingHistoryMode = 'replace'
   if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
-  store.navActions.pruneConversationFromRightStage(deletedId)
   store.pruneDeletedConversation(deletedId)
   detachAnchoredStandbyDraft(deletedId)
   if (modalHit) store.actions.setActiveModal(null)

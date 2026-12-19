@@ -19,7 +19,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
 ;(globalThis as Record<string, unknown>).React = React
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 
 const att = (id: string, name: string, size = 100): PendingAttachment => ({ artifactId: id, name, size, mimeType: 'image/png' })
 

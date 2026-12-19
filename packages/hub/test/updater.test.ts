@@ -12,8 +12,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { hubControlRecordPath } from '../src/control.js'
-import { isBlockedVersionActive, resolveUpdaterConfig, startHubUpdater } from '../src/updater.js'
-import { createHubUpdateRoutes } from '../src/updater-routes.js'
+import { createHubUpdateRoutes, isBlockedVersionActive, resolveUpdaterConfig, startHubUpdater } from '../src/updater.js'
 import { emptyCounts, makeApply } from './helpers/hub-test-env.js'
 
 const EMPTY_CHANGELOG = { available: false, sourcePath: null, sections: [], version: '1.0.0' }

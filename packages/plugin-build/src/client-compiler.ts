@@ -49,7 +49,7 @@ async function compileUncached(
   npmRoots: ReadonlyArray<ClientNpmRoot>,
 ): Promise<ClientCompileResult> {
   const entryReal = assertEntryInsideRoot(pluginId, rootReal, moduleRef);
-  const memHit = lookupMemoryCache(memKey, rootReal);
+  const memHit = lookupMemoryCache(memKey);
   if (memHit) return memHit;
 
   const stagingDir = join(cacheDir, 'plugin-staging', safeDirName(pluginId));

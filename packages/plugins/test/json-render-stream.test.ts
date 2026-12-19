@@ -3,49 +3,22 @@
  * 覆盖：前缀树正确性、增量推进不重扫前缀、标题/指标/子树/表格完整行逐渐展示、
  * 未完成与中断可区分并保留源码、完成前零真实与本地交互、只读预览。
  */
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { test, type TestContext } from 'vitest'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import {
   createIncrementalPartialJson, createScanState, PARTIAL_ELLIPSIS, scanPartialJson, type PartialJsonScanState,
 } from '../src/json-render/client/stream-json.js'
 
-ensureHappyDom()
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-const ReactDOMServer = req('react-dom/server') as { renderToString: (n: import('react').ReactNode) => string }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const here = dirname(fileURLToPath(import.meta.url))
-const clientRoot = resolve(here, '../src/json-render/client')
-const cacheDir = resolve(here, '../../node_modules/.cache/helmx-test-plugin-clients')
-mkdirSync(cacheDir, { recursive: true })
-const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'stream.tsx', cacheDir)
-const modPath = join(cacheDir, 'json-render-stream.mjs')
-await import('node:fs/promises').then((fs) => fs.writeFile(modPath, compiled.code, 'utf8'))
-const { JsonStreamBlock } = await import(new URL(`file://${modPath}`).href) as {
+const { React, ReactDOMClient, ReactDOMServer, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
+const { JsonStreamBlock } = await loadBundle<{
   JsonStreamBlock: React.ComponentType<{
     code: string; language: string; chrome?: 'standalone' | 'embedded'; streaming?: boolean; interrupted?: boolean; onViewSource?: (code: string) => void
   }>
-}
+}>('stream.tsx')
 
 type StreamProps = React.ComponentProps<typeof JsonStreamBlock>
 type Locale = 'en' | 'zh-CN'

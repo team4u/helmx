@@ -7,17 +7,20 @@ import {
   HelmxError,
   NODE_CORE_OPERATIONS,
   isAbsoluteTargetPath,
+  isStrictSemver,
   pathRulesForShape,
+  stripSemverVPrefix,
   targetPathShape,
   type NodeForwardSession,
 } from '@helmx/protocol'
+import { pickDefined } from '../../shared/json.js'
 import type { ProfileReader } from '../../platform-ports.js'
 import { ValidationError, requireHttpUrl } from '../../shared/request-validation.js'
 import type { ConversationService } from '../conversation-service.js'
 import type { NodeManager } from '../node-manager.js'
 import { normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 import { isStrictlyInsideRoot } from '../tools/target-path.js'
-import { pickDefined, requireStrictSemverField, type CoreOperationCommands } from './index.js'
+import type { CoreOperationCommands } from './index.js'
 
 export type NodeCommandsDeps = {
   readonly nodes: Pick<
@@ -162,6 +165,14 @@ async function assertNodesDirsCwdScope(
     if (parent === probe) break
     probe = parent
   }
+}
+
+function requireStrictSemverField(raw: string): string {
+  if (raw.trim() === '') throw new ValidationError('targetVersion must be a non-empty version (omit to upgrade to latest)')
+  if (!isStrictSemver(stripSemverVPrefix(raw))) {
+    throw new ValidationError('targetVersion must be strict SemVer (optional single v prefix, e.g. 1.2.3 or v1.2.3)')
+  }
+  return raw
 }
 
 function requireForwardSession(deps: NodeCommandsDeps, id: string): NodeForwardSession {

@@ -38,6 +38,27 @@ const beforeTurn = (conversation: unknown) => assertHookPayload('before_turn', {
 const turnSettled = (conversation: unknown) => assertHookPayload('turn_settled', { conversation, inputs: [], outcome: 'completed', settledAt: 2_500 })
 
 describe('assembleHelmxEvent & notification validation', () => {
+  it('publishes only declared envelope fields while preserving nested DTOs and custom payloads', () => {
+    const cases = {
+      'conversation.deleted': { conversationId: 1 },
+      'conversation.entry': { conversationId: 1, entry: { id: 1, kind: 'message', taskId: 2 } },
+      'ask.resolved': { askId: 'ask', status: 'answered', answers: { choice: ['one'] } },
+      'plugin.changed': { plugin: { id: 'test:demo', nested: 'kept' }, ui: [] },
+      'plugin.doc.updated': { doc: { pluginId: 'test:demo', name: 'doc', value: { nested: 'kept' } } },
+      'node.changed': { node: { id: 'node', kind: 'byom', online: true }, removed: false },
+      'profile.changed': { profile: { id: 'profile' } },
+      'templates.changed': { template: { id: 'template', label: 'Template', prompt: '' }, removed: true },
+      'ui_preferences.changed': { preferences: { sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] } } },
+      notification: { level: 'info', title: 'title', browser: false },
+    }
+    for (const [type, payload] of Object.entries(cases)) {
+      assert.deepEqual(assembleHelmxEvent(type, { type: 'ignored', ...payload, stray: 'private' }, identity), { type, ...payload })
+    }
+    const payload = { providers: ['p'], extension: 'kept' }
+    assert.deepEqual(assembleHelmxEvent('models.changed', payload, identity), { type: 'models.changed', payload })
+    assert.deepEqual(assembleHelmxEvent('__proto__', payload, identity), { type: '__proto__', payload })
+  })
+
   it('handles custom/unwrapped events, rejects transient/invalid durable events, and validates timing/status/notification', () => {
     assert.deepEqual(assembleHelmxEvent('custom.thing', { a: 1 }, identity), { type: 'custom.thing', payload: { a: 1 } })
     assert.deepEqual(assembleHelmxEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 7 }, identity), { type: 'conversation.deleted', conversationId: 7 })

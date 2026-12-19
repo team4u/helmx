@@ -7,7 +7,7 @@ import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type ConversationSummary, 
 import { actClick, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-insert-bridge.js'
+import type { NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
 
 ensureHappyDom()
 
@@ -15,7 +15,7 @@ const { WorkspaceFileSurface } = await import('../src/conversation/WorkspaceFile
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
 const { ArtifactPreviewSurface } = await import('../src/conversation/ArtifactPreviewSurface.js')
 const { ArtifactPreviewModal } = await import('../src/conversation/ArtifactPreviewModal.js')
-const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/composer-insert-bridge.js')
+const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/conversation-stores.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 
@@ -129,6 +129,56 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           assert.deepEqual(shim.active(), [host.querySelector<HTMLImageElement>('img.preview-modal-image')!.getAttribute('src')!])
         })
         assert.equal(shim.active().length, 0)
+      })
+    })
+  })
+
+  test('latest workspace refresh wins and identical bytes retain the displayed URL', async () => {
+    const obsolete = deferred<Response>()
+    const current = deferred<Response>()
+    const signals: AbortSignal[] = []
+    const picture = (path: string, bytes = pngBytes) => new Response(new Blob([bytes], { type: 'image/png' }), {
+      headers: { 'x-helmx-inside-cwd': '0', 'x-helmx-resolved-path': encodeURIComponent(path) },
+    })
+    const store = makeTestStore({ conversations: [conv(18, '/repo')] })
+    const settleTurn = (completionSeq: number) => act(async () => {
+      store.updateLive((state) => ({ ...state, conversations: [conv(18, '/repo', { completionSeq })] }))
+    })
+    await withObjectUrlShim(async (shim) => {
+      await withFetchStub(async (_input, init) => {
+        signals.push(init!.signal!)
+        switch (signals.length) {
+          case 1: return picture('/external/original.png')
+          case 2: return obsolete.promise
+          case 3: return current.promise
+          default: return picture('/external/changed.png', new Uint8Array([137, 80, 78, 72]))
+        }
+      }, async () => {
+        await withStoreRoot(store, <WorkspaceFileSurface conversationId={18} path="chart.png" />, async ({ host }) => {
+          const image = () => host.querySelector('img.preview-modal-image')
+          await waitForCondition(() => image()?.getAttribute('alt') === 'original.png')
+          const firstUrl = image()?.getAttribute('src')
+
+          await settleTurn(1)
+          assert.equal(image()?.getAttribute('src'), firstUrl)
+          await settleTurn(2)
+          assert.equal(signals[1]?.aborted, true)
+          assert.equal(image()?.getAttribute('src'), firstUrl)
+          current.resolve(picture('/external/current.png'))
+          await waitForCondition(() => image()?.getAttribute('alt') === 'current.png')
+          assert.deepEqual(shim.active(), [firstUrl])
+
+          await act(async () => { obsolete.resolve(picture('/external/obsolete.png')) })
+          assert.equal(image()?.getAttribute('alt'), 'current.png')
+          assert.deepEqual(shim.active(), [firstUrl])
+
+          await settleTurn(3)
+          await waitForCondition(() => image()?.getAttribute('alt') === 'changed.png')
+          const secondUrl = image()?.getAttribute('src')
+          assert.notEqual(secondUrl, firstUrl)
+          assert.deepEqual(shim.active(), [secondUrl])
+        })
+        assert.deepEqual(shim.active(), [])
       })
     })
   })

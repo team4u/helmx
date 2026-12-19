@@ -7,7 +7,7 @@ type InteractOutsideHandler = React.ComponentPropsWithoutRef<typeof RadixDialog.
 type PointerDownOutsideEvent = Parameters<NonNullable<PointerDownOutsideHandler>>[0]
 type InteractOutsideEvent = Parameters<NonNullable<InteractOutsideHandler>>[0]
 import { joinClass } from '../join-class.js'
-import { hasRenderable } from '../has-renderable.js'
+import { assignRef, hasRenderable } from '../has-renderable.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { dispatchCloseWatcherEscape, isNonTooltipPopper, useCloseWatcher } from './close-watcher.js'
 import { FloatingPortalContainerContext } from './floating-portal-container.js'
@@ -172,11 +172,10 @@ export const DialogFrameContent = React.forwardRef<
   const focusReturn = useDialogFocusReturn({ onOpenAutoFocus, onCloseAutoFocus, focusContainerOnOpen, contentRef })
   useRegisterFloatingLayer(contentRef)
   useCloseWatcher(closeWatcherActive, () => { dispatchCloseWatcherEscape(contentRef.current) })
-  const assignRef = React.useCallback(
+  const attach = React.useCallback(
     (node: HTMLDivElement | null) => {
       contentRef.current = node
-      if (typeof ref === 'function') ref(node)
-      else if (ref !== null) (ref as React.MutableRefObject<HTMLDivElement | null>).current = node
+      assignRef(ref, node)
     },
     [ref],
   )
@@ -194,7 +193,7 @@ export const DialogFrameContent = React.forwardRef<
     : {}
   return (
     <Content
-      ref={assignRef}
+      ref={attach}
       tabIndex={tabIndex ?? -1}
       data-plugin-id={pluginScopeId}
       className={className ?? 'helmx-modal'}

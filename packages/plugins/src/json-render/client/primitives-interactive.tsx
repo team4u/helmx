@@ -4,7 +4,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, Callout, Checkbox, ConfirmDialog, Field, HelmxIcon, Input, Select, Stack, Switch, Tabs, TabsList, TabsTrigger,
+  Button, Callout, Checkbox, Field, HelmxIcon, Input, Select, Stack, Switch, Tabs, TabsList, TabsTrigger,
 } from '@helmx/ui'
 import { PluginSlot } from '@helmx/plugin-client'
 import { JR_COPY, jrCopy, jrFormat, jrTr, jsonRenderTabFallbackTitle } from './copy.ts'
@@ -17,12 +17,11 @@ import {
   useRemoteSyncedState,
 } from './primitive-context.ts'
 
-const setsEqualReadOnly = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && [...a].every((v) => b.has(v))
 import {
   parseNumericInput, resolveCheckboxSubmitMode,
   type NumericInputSpec,
 } from './control-model.ts'
-import { ControlDiagnostic, InlineActionError, bindDiagnostic, readOnlyTitle } from './control-feedback.tsx'
+import { ActionConfirmation, ControlDiagnostic, InlineActionError, bindDiagnostic, readOnlyTitle } from './control-feedback.tsx'
 import type { SpecRenderContext } from './primitive-context.ts'
 import { useControlController } from './use-control-controller.ts'
 
@@ -43,9 +42,7 @@ function useActionConfirm(ctx: SpecRenderContext, confirm: { title: string; desc
     setOpen(true)
   }
   const dialog = confirm === undefined ? null : (
-    <ConfirmDialog
-      open={open} onOpenChange={setOpen} title={confirm.title} description={confirm.description} danger
-      confirmText={jrCopy('confirmOk', ctx.locale)} cancelText={jrCopy('confirmCancel', ctx.locale)}
+    <ActionConfirmation locale={ctx.locale} open={open} onOpenChange={setOpen} confirm={confirm}
       onConfirm={() => { setOpen(false); const run = pendingConfirmRef.current; pendingConfirmRef.current = undefined; run?.() }}
       onCancel={() => { pendingConfirmRef.current = undefined }}
     />
@@ -240,29 +237,28 @@ export function SwitchImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
   )
 }
 
+const checkboxValues = (raw: unknown): string[] | undefined =>
+  Array.isArray(raw) ? [...new Set(raw.map(String))] : undefined
+const sameSelection = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((value) => b.includes(value))
+
 export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
   const p = propsOf(node, ctx, resolved)
   const options = parseSpecOptions(p['options'])
   const evaluatedValue = p['value']
   const bind = evalIn(node.props['bind'], ctx.scope)
   const submitMode = resolveCheckboxSubmitMode(p['submitOn'])
-  // Memoize the committed set on a stable primitive key so the controller's `shown` keeps identity
-  // across renders (a fresh Set per render would make the draft-sync effect loop forever).
-  const remoteKey = Array.isArray(evaluatedValue) ? JSON.stringify([...new Set(evaluatedValue.map((v) => String(v)))].sort()) : '[]'
-  const initial = useMemo<ReadonlySet<string>>(() => new Set<string>(JSON.parse(remoteKey) as string[]), [remoteKey])
+  const initial = useMemo(() => checkboxValues(evaluatedValue)?.sort() ?? [], [evaluatedValue])
   const pendingKey = useId()
-  const controller = useControlController<ReadonlySet<string>>({
-    ctx, bind, value: initial, areEqual: setsEqualReadOnly, pendingKey,
+  const controller = useControlController<string[]>({
+    ctx, bind, value: initial, areEqual: sameSelection, pendingKey, decodeBoundValue: checkboxValues,
   })
-  const [draft, setDraft] = useRemoteSyncedState<ReadonlySet<string>>(controller.shown, setsEqualReadOnly)
+  const [draft, setDraft] = useRemoteSyncedState(controller.shown, sameSelection)
   const [applied, setApplied] = useState(false)
   const descriptor = resolveActionDescriptor(node.props, ctx.scope, { fallbackLabel: readStr(p, 'label'), confirmFallbackTitle: jrCopy('confirmTitle', ctx.locale) })
   const { gate, dialog } = useActionConfirm(ctx, descriptor.confirm)
   const action = descriptor.action
 
-  // Re-sync the draft only when the committed *value* changes (SSE refresh / rollback), keyed by content.
-  const committedKey = JSON.stringify([...controller.committed].sort())
-  useEffect(() => { setDraft(controller.committed) }, [committedKey]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!applied) return
     const timer = setTimeout(() => setApplied(false), 1_500)
@@ -270,17 +266,16 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
   }, [applied])
 
   const toggle = (value: string, checked: boolean): void => {
-    const next = new Set(draft)
-    if (checked) next.add(value); else next.delete(value)
+    const next = checked ? (draft.includes(value) ? draft : [...draft, value]) : draft.filter((item) => item !== value)
     setDraft(next)
     if (submitMode === 'change' && action !== undefined) {
-      gate(() => controller.commit(next, action, (v) => ({ ...ctx.scope, $value: Array.from(v) }), (v) => Array.from(v)))
+      gate(() => controller.commit(next, action, (v) => ({ ...ctx.scope, $value: v })))
     }
   }
   const apply = (): void => {
     if (controller.pending || controller.readOnly || action === undefined) return
     gate(() => {
-      controller.commit(draft, action, (v) => ({ ...ctx.scope, $value: Array.from(v) }), (v) => Array.from(v))
+      controller.commit(draft, action, (v) => ({ ...ctx.scope, $value: v }))
       setApplied(true)
     })
   }
@@ -292,7 +287,7 @@ export function CheckboxGroupImpl({ node, ctx, resolved }: PrimitiveProps): Reac
         <Stack gap="xs">
           {options.map((o) => (
             <Checkbox
-              key={o.value} checked={draft.has(o.value)} label={o.label} disabled={controller.readOnly}
+              key={o.value} checked={draft.includes(o.value)} label={o.label} disabled={controller.readOnly}
               onChange={(checked) => toggle(o.value, checked)}
             />
           ))}
@@ -373,10 +368,8 @@ export function ActionBarImpl({ node, ctx }: PrimitiveProps): ReactNode {
           )
         })}
       </Stack>
-      <ConfirmDialog
+      <ActionConfirmation locale={ctx.locale} confirm={confirmed?.confirm}
         open={confirmIdx !== undefined} onOpenChange={(open) => { if (!open) setConfirmIdx(undefined) }}
-        title={confirmed?.confirm?.title ?? jrCopy('confirmTitle', ctx.locale)} description={confirmed?.confirm?.description} danger
-        confirmText={jrCopy('confirmOk', ctx.locale)} cancelText={jrCopy('confirmCancel', ctx.locale)}
         onConfirm={() => {
           const idx = confirmIdx
           setConfirmIdx(undefined)

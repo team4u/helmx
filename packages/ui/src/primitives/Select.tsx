@@ -6,7 +6,7 @@ import { uiCopy } from '../ui-copy.js'
 import { FieldContext, mergeAriaDescribedBy, useFieldContext } from './field-context.js'
 import { Popover, PopoverContent, PopoverTrigger } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
-import { findEdgeEnabledIndex, findSteppedEnabledIndex, scrollListItemIntoView, useListHoverGuard } from './roving-nav.js'
+import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 import {
   isImeComposingEvent,
   useOverlayChildStyle,
@@ -218,32 +218,14 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
     popoverClassName,
   } = props
   const [searchTerm, setSearchTerm] = useState('')
-  const [activeIndex, setActiveIndex] = useState(-1)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
-  const optionRefs = useRef<Map<number, HTMLDivElement>>(new Map())
-  const keyboardNavScrollRef = useRef(false)
-  const hoverGuard = useListHoverGuard()
   const s = useSharedSelectState(props, () => {
     setSearchTerm('')
-    setActiveIndex(-1)
+    nav.setActiveIndex(-1)
   })
   const listboxId = `${s.selectId}-listbox`
-
-  useEffect(() => {
-    if (!s.isOpen) {
-      keyboardNavScrollRef.current = false
-      hoverGuard.unlock()
-      setSearchTerm('')
-      setActiveIndex(-1)
-    }
-  }, [s.isOpen, hoverGuard])
-
-  useEffect(() => {
-    if (!s.isOpen || !keyboardNavScrollRef.current) return
-    keyboardNavScrollRef.current = false
-    if (activeIndex >= 0) scrollListItemIntoView(optionRefs.current.get(activeIndex), viewportRef.current)
-  }, [s.isOpen, activeIndex])
+  useEffect(() => { if (!s.isOpen) setSearchTerm('') }, [s.isOpen])
 
   const selectedValues = useMemo(() => Array.from(value ?? []), [value])
   const selectedSet = useMemo(() => new Set<T>(selectedValues), [selectedValues])
@@ -293,51 +275,37 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
     return <span className="helmx-select-label">{text}</span>
   }, [renderTriggerLabel, selectedValues, options, s])
 
-  const isDisabledAt = (i: number) => filteredOptions[i]?.disabled === true
+  const nav = useListKeyboardNav({
+    count: filteredOptions.length,
+    enabled: s.isOpen || inline,
+    resetKey: `${s.isOpen}:${searchTerm}`,
+    clearOutOfBounds: true,
+    isDisabled: (index) => filteredOptions[index]?.disabled === true,
+    onSelect: (index) => toggleValue(filteredOptions[index]!.value),
+    scrollActiveItem: s.isOpen,
+    scrollOnKeyboardOnly: true,
+    scrollContainerRef: viewportRef,
+  })
+  const { activeIndex } = nav
 
   const handlePopoverKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.defaultPrevented || isImeComposingEvent(e)) return
+    // Mod+Enter belongs to neither the option list nor the enclosing form.
     if (e.key === 'Enter' && e.metaKey !== e.ctrlKey && !e.altKey && !e.shiftKey) { e.preventDefault(); return }
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
     const tag = (e.target as HTMLElement | null)?.tagName
-    const inInput = tag === 'INPUT'
-    const inButton = tag === 'BUTTON'
-    const len = filteredOptions.length
-    const lockHoverForKeyboard = () => {
-      hoverGuard.lock((target) => {
-        if (!(target instanceof Node)) return
-        for (const [optIdx, el] of optionRefs.current.entries()) {
-          if (el.isConnected && el.contains(target)) {
-            if (!isDisabledAt(optIdx)) {
-              keyboardNavScrollRef.current = false
-              setActiveIndex(optIdx)
-            }
-            return
-          }
-        }
-      })
-    }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const { key } = e
+    if (tag === 'INPUT' && (key === 'Home' || key === 'End' || key === ' ')) return
+    if (tag === 'BUTTON' && (key === 'Enter' || key === ' ')) return
+    if (filteredOptions.length === 0 && (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End')) {
       e.preventDefault()
-      keyboardNavScrollRef.current = true
-      lockHoverForKeyboard()
-      const step = e.key === 'ArrowDown' ? 1 : -1
-      setActiveIndex((prev) => findSteppedEnabledIndex(len, prev, step, true, isDisabledAt))
-    } else if (!inInput && (e.key === 'Home' || e.key === 'End')) {
-      e.preventDefault()
-      keyboardNavScrollRef.current = true
-      lockHoverForKeyboard()
-      setActiveIndex(findEdgeEnabledIndex(len, e.key === 'End', isDisabledAt))
-    } else if ((e.key === 'Enter' && !inButton) || (e.key === ' ' && !inInput && !inButton)) {
-      const activeOpt = activeIndex >= 0 ? filteredOptions[activeIndex] : undefined
-      if (activeOpt && !activeOpt.disabled) {
-        e.preventDefault()
-        toggleValue(activeOpt.value)
-      }
+      return
     }
+    if (key === ' ') nav.onKeyDown({ key: 'Enter', preventDefault: () => e.preventDefault() })
+    else nav.onKeyDown(e)
   }
 
-  const activeOpt = activeIndex >= 0 && activeIndex < filteredOptions.length ? filteredOptions[activeIndex] : undefined
+  const activeOpt = filteredOptions[activeIndex]
   const activeOptionId = activeOpt && !activeOpt.disabled ? `${listboxId}-opt-${activeIndex}` : undefined
 
   const contentNode = (
@@ -355,11 +323,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
             ariaAutocomplete="list"
             ariaActiveDescendant={activeOptionId}
             value={searchTerm}
-            onChange={(nextValue) => {
-              hoverGuard.unlock()
-              setSearchTerm(nextValue)
-              setActiveIndex(-1)
-            }}
+            onChange={setSearchTerm}
             placeholder={s.t(uiCopy.searchPlaceholder)}
             ariaLabel={s.t(uiCopy.searchOptions)}
           />
@@ -402,10 +366,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
             return (
               <div
                 key={opt.value}
-                ref={(node) => {
-                  if (node) optionRefs.current.set(idx, node)
-                  else optionRefs.current.delete(idx)
-                }}
+                ref={nav.getItemRef(idx)}
                 id={`${listboxId}-opt-${idx}`}
                 role="option"
                 tabIndex={-1}
@@ -418,17 +379,11 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
                   isSelected ? 'selected' : undefined,
                   opt.disabled ? 'is-disabled' : undefined,
                 )}
-                onMouseEnter={(e) => {
-                  if (!opt.disabled && hoverGuard.allowHover(e)) {
-                    keyboardNavScrollRef.current = false
-                    setActiveIndex(idx)
-                  }
-                }}
+                onMouseEnter={(e) => { if (!opt.disabled) nav.hoverIndex(idx, e) }}
                 onClick={(e) => {
                   e.preventDefault()
                   if (!opt.disabled) {
-                    keyboardNavScrollRef.current = false
-                    setActiveIndex(idx)
+                    nav.setActiveIndex(idx)
                     toggleValue(opt.value)
                   }
                 }}
@@ -489,7 +444,6 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
               if (searchTerm !== '') {
                 event.preventDefault()
                 setSearchTerm('')
-                setActiveIndex(-1)
                 searchInputRef.current?.focus({ preventScroll: true })
               }
             }}

@@ -14,9 +14,7 @@ import {
   SKILL_CORE_OPERATIONS,
   TEMPLATE_CORE_OPERATIONS,
   filterModelCatalog,
-  isStrictSemver,
   redactJsonValue,
-  stripSemverVPrefix,
   type AskAnswers,
   type AskStatus,
   type CoreHandlerOperationKey,
@@ -26,8 +24,8 @@ import {
 } from '@helmx/protocol'
 import type { ProfileCatalogPort, ProfileMutationHooks, TemplateStorePort } from '../../platform-ports.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
-import { stripUndefinedProperties } from '../../shared/json.js'
-import { ValidationError, parseDocNameParam, parseProfileBody } from '../../shared/request-validation.js'
+import { pickDefined, stripUndefinedProperties } from '../../shared/json.js'
+import { parseDocNameParam, parseProfileBody } from '../../shared/request-validation.js'
 import type { AskService } from '../asks.js'
 import type { ConversationService } from '../conversation-service.js'
 import { assertNotSelfConversationId, readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
@@ -60,18 +58,6 @@ export type CoreOperationCommand<TIn = Record<string, unknown>, TOut = unknown> 
 
 export type CoreOperationCommands<TOps extends readonly CoreOperationSpec[]> = {
   readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationCommand
-}
-
-export function requireStrictSemverField(raw: string): string {
-  if (raw.trim() === '') throw new ValidationError('targetVersion must be a non-empty version (omit to upgrade to latest)')
-  if (!isStrictSemver(stripSemverVPrefix(raw))) {
-    throw new ValidationError('targetVersion must be strict SemVer (optional single v prefix, e.g. 1.2.3 or v1.2.3)')
-  }
-  return raw
-}
-
-export function pickDefined<T extends Record<string, unknown>>(obj: T): T {
-  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T
 }
 
 function actionCaller(context: PluginActionContext): CoreOperationCaller {
@@ -169,12 +155,21 @@ export type ModelCommandsDeps = {
   >
 }
 
-export function createModelCommands(deps: ModelCommandsDeps): CoreOperationCommands<typeof MODEL_CORE_OPERATIONS> {
+export function createModelCommands(
+  deps: ModelCommandsDeps,
+  redact?: (text: string) => string,
+): CoreOperationCommands<typeof MODEL_CORE_OPERATIONS> {
   return {
     'models.list': async (input) => filterModelCatalog(await deps.models.listModels(), input.q as string | undefined),
-    'models.providers': () => deps.models.listModelProviders(),
+    'models.providers': () => {
+      const providers = deps.models.listModelProviders()
+      return redact ? redactJsonValue(providers, redact) : providers
+    },
     'models.refresh': (input) => deps.models.refreshModels(normalizeModelRefreshInput(input as { provider?: string; providers?: string[]; force?: boolean })),
-    'models.test': (input) => deps.models.testProviderConnection(input.provider as string),
+    'models.test': async ({ provider }) => {
+      const result = await deps.models.testProviderConnection(provider as string)
+      return redact ? redactJsonValue(result, redact) : result
+    },
     'models.default_get': () => getModelDefaults(deps.models),
     'models.default': async (input) => ({ ok: true, ...(await updateModelDefaults(deps.models, input as ModelDefaultsPatch)) }),
     'models.filter': async (input) => ({
@@ -243,57 +238,75 @@ export function createTemplateCommands(deps: TemplateCommandsDeps): CoreOperatio
   }
 }
 
-function requirePluginManagement(runtime: CoreActionsRuntimeHost): PluginManagementPort {
-  if (!runtime.pluginManagement) {
+type PluginCommandsHost = Pick<PluginHost,
+  | 'list' | 'listConfigCatalog' | 'getManifest' | 'getPublicDoc' | 'getPublicSessionDoc'
+  | 'getConfig' | 'getConfigSchema' | 'getConfigSources' | 'setConfig' | 'enable' | 'disable'
+> & Partial<Pick<PluginHost, 'listManifests'>>
+
+export function requirePluginManagement(deps: { readonly pluginManagement?: PluginManagementPort }): PluginManagementPort {
+  if (!deps.pluginManagement) {
     throw new HelmxError(
       'unsupported_plugin_management',
       'Current kernel has not wired external plugin management (doctor / reload / rescan / package install, update, remove unavailable)',
       501,
     )
   }
-  return runtime.pluginManagement
+  return deps.pluginManagement
+}
+
+export function createPluginCommands(
+  deps: { readonly plugins: PluginCommandsHost; readonly pluginManagement?: PluginManagementPort },
+  options: {
+    readonly doctorAllowsTarget: boolean
+    readonly redact?: (text: string) => string
+  },
+): CoreOperationCommands<typeof PLUGIN_CORE_OPERATIONS> {
+  const { plugins } = deps
+  return {
+    'plugins.list': () => plugins.list(),
+    'plugins.config_catalog': () => plugins.listConfigCatalog(),
+    'plugins.manifest': (input) => input.id === undefined && plugins.listManifests ? plugins.listManifests() : plugins.getManifest(input.id as string),
+    'plugins.doc': (input) => {
+      const name = parseDocNameParam(input.name as string)
+      return input.conversationId !== undefined
+        ? plugins.getPublicSessionDoc(input.pluginId as string, name, input.conversationId as number)
+        : plugins.getPublicDoc(input.pluginId as string, name)
+    },
+    'plugins.config_get': (input) => readSanitizedPluginConfig(plugins, input.id as string, options.redact),
+    'plugins.doctor': async (input) => {
+      const target = resolvePluginDoctorTarget(input as { target?: string; path?: string; id?: string }, { allowTarget: options.doctorAllowsTarget })
+      return requirePluginManagement(deps).doctor(target)
+    },
+    'plugins.config_set': async (input) => {
+      await plugins.setConfig(input.id as string, input.values as Record<string, unknown>)
+      return { ok: true }
+    },
+    'plugins.enable': async (input) => {
+      await plugins.enable(input.id as string)
+      return plugins.list()
+    },
+    'plugins.disable': async (input) => {
+      await plugins.disable(input.id as string, input.force === true ? { force: true } : undefined)
+      return plugins.list()
+    },
+    'plugins.reload': (input) => requirePluginManagement(deps).reload(input.id as string),
+    'plugins.rescan': () => requirePluginManagement(deps).rescan(),
+  }
 }
 
 export function registerCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: PluginHost): void {
   const redact = (text: string) => runtime.stash.redact(text)
   registerCoreActionsFromOperations(pluginHost, CONVERSATION_CORE_OPERATIONS, createConversationCommands(runtime))
   registerCoreActionsFromOperations(pluginHost, PROFILE_CORE_OPERATIONS, createProfileCommands(runtime))
-  registerCoreActionsFromOperations(pluginHost, MODEL_CORE_OPERATIONS, {
-    ...createModelCommands(runtime),
-    'models.providers': () => redactJsonValue(runtime.models.listModelProviders(), redact),
-    'models.test': async (input) => redactJsonValue(await runtime.models.testProviderConnection(input.provider as string), redact),
-  })
+  registerCoreActionsFromOperations(pluginHost, MODEL_CORE_OPERATIONS, createModelCommands(runtime, redact))
   registerCoreActionsFromOperations(pluginHost, NODE_CORE_OPERATIONS, createNodeCommands(runtime))
-  registerCoreActionsFromOperations(pluginHost, PLUGIN_CORE_OPERATIONS, {
-    'plugins.list': () => pluginHost.list(),
-    'plugins.config_catalog': () => pluginHost.listConfigCatalog(),
-    'plugins.manifest': (input) => (input.id !== undefined ? pluginHost.getManifest(input.id as string) : pluginHost.listManifests()),
-    'plugins.doc': (input) => {
-      const name = parseDocNameParam(input.name as string)
-      return input.conversationId !== undefined
-        ? pluginHost.getPublicSessionDoc(input.pluginId as string, name, input.conversationId as number)
-        : pluginHost.getPublicDoc(input.pluginId as string, name)
-    },
-    'plugins.config_get': (input) => readSanitizedPluginConfig(pluginHost, input.id as string, redact),
-    'plugins.doctor': async (input) => {
-      const target = resolvePluginDoctorTarget(input as { target?: string; path?: string; id?: string }, { allowTarget: true })
-      return requirePluginManagement(runtime).doctor(target)
-    },
-    'plugins.config_set': async (input) => {
-      await pluginHost.setConfig(input.id as string, input.values as Record<string, unknown>)
-      return { ok: true }
-    },
-    'plugins.enable': async (input) => {
-      await pluginHost.enable(input.id as string)
-      return pluginHost.list()
-    },
-    'plugins.disable': async (input) => {
-      await pluginHost.disable(input.id as string, input.force === true ? { force: true } : undefined)
-      return pluginHost.list()
-    },
-    'plugins.reload': (input) => requirePluginManagement(runtime).reload(input.id as string),
-    'plugins.rescan': () => requirePluginManagement(runtime).rescan(),
-  })
+  registerCoreActionsFromOperations(pluginHost, PLUGIN_CORE_OPERATIONS, createPluginCommands({
+    plugins: pluginHost,
+    get pluginManagement() { return runtime.pluginManagement },
+  }, {
+    doctorAllowsTarget: true,
+    redact,
+  }))
   registerCoreActionsFromOperations(pluginHost, ASK_CORE_OPERATIONS, createAskCommands(runtime))
   registerCoreActionsFromOperations(pluginHost, SKILL_CORE_OPERATIONS, createSkillCommands(runtime))
   registerCoreActionsFromOperations(pluginHost, TEMPLATE_CORE_OPERATIONS, createTemplateCommands(runtime))

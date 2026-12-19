@@ -4,11 +4,11 @@
  */
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import { evaluateSpecValue, isSafeStateKey, type EvalScope } from './evaluator.ts'
+import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
 
 // Single source (#65 / #67-1): the key rule lives in evaluator.ts; re-exported here so existing importers keep working.
-export { STATE_KEY_RE, isSafeStateKey } from './evaluator.ts'
+export { isSafeStateKey } from './evaluator.ts'
 
 export type SpecNotifyTone = 'info' | 'warning' | 'error'
 
@@ -67,17 +67,8 @@ export const evalProp = <T = unknown,>(node: NormalizedSpecNode, ctx: SpecRender
   evaluateSpecValue<T>(node.props[key], ctx.scope)
 export const propStr = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string, fallback = ''): string =>
   str(evaluateSpecValue(node.props[key], ctx.scope), fallback)
-export const strictEquals = (a: unknown, b: unknown): boolean => a === b
-export const setsEqual = (a: Set<string>, b: Set<string>): boolean => a.size === b.size && [...a].every((v) => b.has(v))
 export const isComposingKey = (e: { keyCode?: number; nativeEvent?: { isComposing?: boolean; keyCode?: number } }): boolean =>
   Boolean(e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229)
-
-/** Read `bind` prop of a node: returns the key when present and safe, `null` when explicitly invalid, `undefined` when absent. */
-export function readBindProp(node: NormalizedSpecNode): string | null | undefined {
-  if (!Object.prototype.hasOwnProperty.call(node.props, 'bind')) return undefined
-  const raw = node.props['bind']
-  return isSafeStateKey(raw) ? raw : null
-}
 
 /** Preserves uncommitted local input across parent re-renders while re-syncing whenever `remote` changes. */
 export function useRemoteSyncedState<T>(remote: T, areEqual: (a: T, b: T) => boolean): [T, Dispatch<SetStateAction<T>>] {

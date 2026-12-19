@@ -6,11 +6,10 @@ import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { NodeDetailSlotProps, NodeInfo, PluginClientContext as PluginClientContextType, ScreenProps } from '@helmx/protocol/browser'
+import type { NodeDetailSlotProps, NodeInfo, ScreenProps } from '@helmx/protocol/browser'
 import type { HelmxLocale } from '@helmx/ui'
-import { PluginClientContext } from '@helmx/plugin-client'
-import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './helpers/builtin-clients.js'
-import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushAct, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
+import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import { makeSpyHost } from './helpers/fixtures.js'
 
 const e = React.createElement
@@ -59,9 +58,6 @@ const makeSpyCtx = (locale: HelmxLocale = 'en') =>
     },
   })
 
-const withCtx = <T,>(ctx: PluginClientContextType, element: React.ReactElement, fn: (host: HTMLElement) => T | Promise<T>) =>
-  withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, element), async ({ host }) => { await flushAct(1); return fn(host) })
-
 const screenEl = (extra: Partial<ScreenProps> & { inlineDrawer?: boolean } = {}) =>
   e(C.PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: () => {}, inlineDrawer: true, ...extra })
 
@@ -97,20 +93,7 @@ describe('port-forward-client-interactions', () => {
     const spy = makeSpyCtx()
     setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: SAMPLE_NODES, config: { allowPublicBind: false } })
 
-    const paramPatches: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }> = []
-    let screenParams: Record<string, string> = {}
-    const buildTree = () => e(PluginClientContext.Provider, { value: spy }, screenEl({
-      params: screenParams,
-      setParams: (patch, options) => {
-        paramPatches.push({ patch, options })
-        const next = { ...screenParams }
-        for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v }
-        screenParams = next
-      },
-    }))
-
-    await withMountedRoot(buildTree(), async ({ host, rerender }) => {
-      const renderPF = () => rerender(buildTree())
+    await withBuiltinScreen(spy, screenEl, async ({ host, patches: paramPatches }) => {
       const text = host.textContent ?? ''
       assert.ok(!EMOJI_RE.test(text) && !host.querySelector('.screen-subtitle') && host.querySelectorAll('.kv-grid').length === 0)
       for (const re of [/vllm-api/, /EADDRINUSE: already in use/, /2 active/]) assert.match(text, re)
@@ -144,16 +127,12 @@ describe('port-forward-client-interactions', () => {
 
       await actClick(host.querySelector('.helmx-list-row-trigger'))
       assert.deepEqual(paramPatches.at(-1), { patch: { edit: 'r-working', create: undefined }, options: { push: true } })
-      await renderPF()
       await actClick(host.querySelector('button[aria-label="Close"]'))
       assert.deepEqual(paramPatches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
-      await renderPF()
 
       await actClick(buttonByText(host, 'New mapping'))
       assert.deepEqual(paramPatches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
-      await renderPF()
       await actClick(buttonByText(host, 'Cancel'))
-      await renderPF()
 
       const deleteBtn = mustQuery<HTMLButtonElement>(host, 'button[aria-label="Delete"]')
       await actClick(deleteBtn)

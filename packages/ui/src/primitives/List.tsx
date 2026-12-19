@@ -1,8 +1,8 @@
 import * as React from 'react'
-import { assignRef, hasRenderable } from '../has-renderable.js'
+import { hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
-import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
+import { useRovingListProps } from './use-roving-list-props.js'
 
 export type ListDensity = 'default' | 'compact'
 export type ListRowTone = 'default' | 'warn' | 'danger'
@@ -47,29 +47,19 @@ export const List = React.forwardRef<HTMLDivElement, ListProps>(function List(
   { density = 'default', label, keyboardNav = true, 'aria-label': ariaLabel, role = 'list', className, onKeyDown, onFocusCapture, children, ...rest },
   ref,
 ) {
-  const nav = useArrowItemNavigation<HTMLDivElement>({
+  const navProps = useRovingListProps(ref, { onKeyDown, onFocusCapture }, {
     itemSelector: '.helmx-list-row-trigger',
     rowSelector: '.helmx-list-row',
     rowActionSelector: LIST_ROW_ACTION_SELECTOR,
     orientation: 'vertical',
-    roving: true,
     enabled: keyboardNav,
   })
-  const mergedRef = React.useCallback(
-    (node: HTMLDivElement | null) => {
-      ;(nav.containerRef as React.MutableRefObject<HTMLDivElement | null>).current = node
-      assignRef(ref, node)
-    },
-    [nav.containerRef, ref],
-  )
   return (
     <div
-      ref={mergedRef}
+      {...navProps}
       role={role}
       aria-label={ariaLabel ?? label}
       className={joinClass('helmx-list', density === 'compact' ? 'helmx-list-compact' : undefined, className)}
-      onKeyDown={(e) => { onKeyDown?.(e); nav.onKeyDown(e) }}
-      onFocusCapture={(e) => { onFocusCapture?.(e); nav.onFocusCapture(e) }}
       {...rest}
     >
       {children}

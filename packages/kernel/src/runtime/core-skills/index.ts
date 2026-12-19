@@ -52,7 +52,7 @@ import {
 import {
   HELMX_UI_HIG_BODY_MD,
   HELMX_UI_HIG_PATTERNS_MD,
-} from './ui-hig.js'
+} from './ui-hig.generated.js'
 
 export { renderSkillTemplate } from './template.js'
 export {

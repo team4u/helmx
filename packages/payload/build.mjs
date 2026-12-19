@@ -8,7 +8,7 @@ import { create as createTar } from 'tar';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scanPeerOverrides, resolveDepRealDir } from './src/dep-closure.mjs';
+import { scanPeerOverrides, resolveInstalledExactVersion } from './src/dep-closure.mjs';
 import { assembleSingleFileArtifact, cliPackageName, nodePackageName } from './src/assemble-single-file.mjs';
 import { compareAscii, hashDirectoryInto, hashFileInto } from '../../scripts/lib/fs-hash.mjs';
 import { resolveSharedCasRoot, restoreMultiDirFromCas, saveMultiDirToCas } from '../../scripts/lib/shared-cas.mjs';
@@ -154,42 +154,26 @@ if (!forceClean && casRoot) {
 const pkgJsonOf = Object.fromEntries(
   RUNTIME_DIRS.map((dir) => [dir, JSON.parse(readFileSync(path.join(repoRoot, 'packages', dir, 'package.json'), 'utf-8'))]),
 );
-function owningPkgDirOf(name, field = 'dependencies') {
+const owners = new Map();
+for (const field of ['dependencies', 'peerDependencies']) {
   for (const dir of RUNTIME_DIRS) {
-    if (name in (pkgJsonOf[dir][field] ?? {})) return path.join(repoRoot, 'packages', dir);
+    for (const name of Object.keys(pkgJsonOf[dir][field] ?? {})) {
+      if (!name.startsWith('@helmx/') && !owners.has(name)) {
+        owners.set(name, { fromPkgDir: path.join(repoRoot, 'packages', dir), field });
+      }
+    }
   }
-  return field === 'dependencies' ? owningPkgDirOf(name, 'peerDependencies') : null;
 }
-function resolveInstalledExactVersion(pkgDir, name) {
-  const resolved = resolveDepRealDir(pkgDir, name, false);
-  if (resolved.error) {
-    console.error(`[payload] dependency ${name} not installed or unresolvable (${path.relative(repoRoot, pkgDir)}/node_modules/${name}): ${resolved.error}. Run pnpm install at the repository root first.`);
-    process.exit(1);
-  }
-  if (typeof resolved.pkgJson.version !== 'string' || resolved.pkgJson.version.length === 0) {
-    console.error(`[payload] package.json of dependency ${name} is missing a version`);
-    process.exit(1);
-  }
-  return resolved.pkgJson.version;
-}
-
-const externalDeps = [...new Set(RUNTIME_DIRS.flatMap((dir) => Object.keys(pkgJsonOf[dir].dependencies ?? {})))]
-  .filter((name) => !name.startsWith('@helmx/'))
-  .sort();
-const rootDependencies = Object.fromEntries(
-  externalDeps.map((name) => [name, resolveInstalledExactVersion(owningPkgDirOf(name), name)]),
+const orderedOwners = [...owners].sort(([a, ownerA], [b, ownerB]) =>
+  compareAscii(ownerA.field, ownerB.field) || compareAscii(a, b),
 );
-const externalPeers = [...new Set(RUNTIME_DIRS.flatMap((dir) => Object.keys(pkgJsonOf[dir].peerDependencies ?? {})))]
-  .filter((name) => !name.startsWith('@helmx/') && !(name in rootDependencies))
-  .sort();
-for (const name of externalPeers) {
-  rootDependencies[name] = resolveInstalledExactVersion(owningPkgDirOf(name, 'peerDependencies'), name);
-}
+const installed = orderedOwners.map(([name, { fromPkgDir }]) => ({
+  name, fromPkgDir, version: resolveInstalledExactVersion(repoRoot, fromPkgDir, name),
+}));
+const peerCount = orderedOwners.filter(([, owner]) => owner.field === 'peerDependencies').length;
+const rootDependencies = Object.fromEntries(installed.map(({ name, version }) => [name, version]));
 for (const dir of RUNTIME_DIRS) rootDependencies[`@helmx/${dir}`] = `file:./${dir}.tgz`;
-
-const peerOverrides = scanPeerOverrides(
-  [...externalDeps, ...externalPeers].map((name) => ({ name, version: rootDependencies[name], fromPkgDir: owningPkgDirOf(name) })),
-);
+const peerOverrides = scanPeerOverrides(installed);
 
 const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf-8'));
 const payloadPkg = JSON.parse(readFileSync(path.join(payloadPkgRoot, 'package.json'), 'utf-8'));
@@ -374,6 +358,6 @@ if (outputSha256 !== null) {
 const stats = walkStats(stagingDir);
 console.log(`[payload] assembly complete: ${stagingDir}`);
 console.log(`[payload] publish package name: ${distPackageJson.name}@${distPackageJson.version} (overridable via HELMX_PAYLOAD_PACKAGE)`);
-console.log(`[payload] root dependencies: ${Object.keys(rootDependencies).length} entries (${externalDeps.length} exact external pins + ${externalPeers.length} peers + @helmx/* file:./<pkg>.tgz ×${RUNTIME_DIRS.length})`);
+console.log(`[payload] root dependencies: ${Object.keys(rootDependencies).length} entries (${installed.length - peerCount} exact external pins + ${peerCount} peers + @helmx/* file:./<pkg>.tgz ×${RUNTIME_DIRS.length})`);
 console.log(`[payload] ${stats.files} files, ${(stats.bytes / 1024 / 1024).toFixed(1)} MiB total`);
 console.log(`[payload] runtime asset directories packed into plugins.tgz: ${copiedAssets.length}: ${copiedAssets.join(', ')}`);

@@ -53,7 +53,7 @@ export const makeDirListing = (
   nodeId: 'local', platform: 'posix', home: '/srv', parent: '/srv', truncated: false, ...opts, path, entries,
 })
 
-export function makeStubHostPort(overrides: Record<string, unknown> = {}): PluginClientHostPort {
+export function makeStubHostPort(overrides: Partial<PluginClientHostPort> = {}): PluginClientHostPort {
   return createProxyMock(
     {
       getAuthenticated: () => true, getTheme: () => 'dark', getLocale: () => 'en',

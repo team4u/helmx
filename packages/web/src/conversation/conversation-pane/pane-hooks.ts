@@ -160,30 +160,45 @@ export function useConversationPaneTimeline(
 ): ConversationPaneTimeline {
   const streamedLive = useConversationLive(conversationId, staged)
   const summary = useConversationSummary(conversationId)
-  const groupedUi = useGroupedUi()
   const detailEntries = detail?.entries ?? EMPTY_ENTRIES
   const tailTrimmed = isConversationTailTrimmed(detail)
   const live = tailTrimmed ? undefined : streamedLive
-  const timelineWorking = tailTrimmed ? false : isWorking
+  const timelineItems = useTimelineItems({
+    conversationId, detailEntries, summary, detail, live,
+    working: !tailTrimmed && isWorking, compacting: !tailTrimmed && isCompacting, staged,
+  })
+  return { detailEntries, hasEarlierHistory: Boolean(detail?.nextCursor), tailTrimmed, timelineItems, live }
+}
+
+export function useTimelineItems({ conversationId, detailEntries, summary, detail, live, working, compacting, staged = false }: {
+  conversationId: number
+  detailEntries: ReadonlyArray<ConversationEntry>
+  summary?: ConversationSummary
+  detail?: ConversationDetail
+  live?: ConversationLive
+  working: boolean
+  compacting: boolean
+  staged?: boolean
+}): ReadonlyArray<TimelineItem> {
+  const { timelineRenderers, toolViews } = useGroupedUi()
   const { settled: settledExternalTraces, live: liveExternalTrace } = useExternalTurnTraces({
-    enabled: true, conversationId, detailEntries,
+    conversationId, detailEntries,
     modelRefs: [summary?.model, summary?.effectiveModelRef, summary?.modelOverride, detail?.model, detail?.effectiveModelRef, detail?.modelOverride],
-    liveActive: timelineWorking || live !== undefined || staged,
+    liveActive: working || live !== undefined || staged,
     liveTaskId: live?.generation?.taskId,
   })
   const settledPrefix = useMemo(() => buildSettledTimelinePrefix(detailEntries, {
-    timelineRenderers: groupedUi.timelineRenderers, toolViews: groupedUi.toolViews,
+    timelineRenderers, toolViews,
     ...(settledExternalTraces !== undefined ? { externalTraces: { settled: settledExternalTraces } } : {}),
-  }), [detailEntries, groupedUi.timelineRenderers, groupedUi.toolViews, settledExternalTraces])
+  }), [detailEntries, timelineRenderers, toolViews, settledExternalTraces])
 
   const timelineTail = useMemo(() => buildLiveTimelineTail(settledPrefix, {
-    ...(live !== undefined ? { live } : {}), working: timelineWorking, compacting: tailTrimmed ? false : isCompacting,
-    timelineRenderers: groupedUi.timelineRenderers, toolViews: groupedUi.toolViews,
+    ...(live !== undefined ? { live } : {}), working, compacting,
+    timelineRenderers, toolViews,
     ...(settledExternalTraces !== undefined || liveExternalTrace !== null
       ? { externalTraces: { ...(settledExternalTraces !== undefined ? { settled: settledExternalTraces } : {}), ...(liveExternalTrace !== null ? { live: liveExternalTrace } : {}) } }
       : {}),
-  }), [settledPrefix, live, timelineWorking, tailTrimmed, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews, settledExternalTraces, liveExternalTrace])
+  }), [settledPrefix, live, working, compacting, timelineRenderers, toolViews, settledExternalTraces, liveExternalTrace])
 
-  const timelineItems = useMemo(() => mergeTimelinePrefixAndTail(settledPrefix, timelineTail), [settledPrefix, timelineTail])
-  return { detailEntries, hasEarlierHistory: Boolean(detail?.nextCursor), tailTrimmed, timelineItems, live }
+  return useMemo(() => mergeTimelinePrefixAndTail(settledPrefix, timelineTail), [settledPrefix, timelineTail])
 }

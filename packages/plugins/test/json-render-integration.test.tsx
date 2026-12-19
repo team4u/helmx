@@ -4,42 +4,17 @@
  * 锁定聊天卡片里几种原语组合时的真实行为：Select / 图表经 `$state` 联动表格筛选、行操作与批量动作以真实
  * `$row` / `$selection` 作用域派发、只读预览禁掉表格与表单的全部交互入口、危险动作先经 ConfirmDialog。
  */
-import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import './helpers/register-happy-dom.js'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { resetHappyDom } from '@helmx/test-kit/dom'
 
-ensureHappyDom()
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-integration-')
-afterAll(() => cleanupDir(cacheDir))
-const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'index.tsx', cacheDir)
-const modPath = join(cacheDir, 'index.mjs')
-writeFileSync(modPath, compiled.code, 'utf8')
-const { JsonRenderCodeBlock } = (await import(pathToFileURL(modPath).href)) as {
+const { React, ReactDOMClient, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
+const { JsonRenderCodeBlock } = await loadBundle<{
   JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; readOnlyPreview?: boolean }>
-}
+}>('index.tsx')
 
 interface Dispatch { actionId: string; input: unknown; conversationId?: number; text?: string }
 
@@ -54,6 +29,8 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
       return { ok: true }
     },
     submitConversationInput: async (conversationId: number, input: { text: string }) => { dispatched.push({ actionId: 'helmx:send', input: undefined, conversationId, text: input.text }) },
+    setWorkbenchOpen: () => {},
+    setWorkbenchTab: () => {},
     notify: (message: string) => { notices.push(message) },
   } as unknown as Parameters<typeof HelmxPluginClient.createPluginClientContext>[0]
   const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 19)
@@ -286,6 +263,12 @@ test('computed 表达式全展示原语平权渲染：KeyValueList（sum/div/for
           { label: '全部模型总用量', value: { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' } },
           { label: 'gpt-a 占比', value: { op: 'div', args: [{ $ref: '$data.used' }, { data: { $ref: '$data.rows' }, op: 'sum', field: 'used' }] }, format: 'percent' },
           { label: '说明', value: '主模型用量 {$data.used}' },
+          { key: 'Plain key' },
+          { key: '/$data/rows/length', label: 'Pointer row count' },
+          { key: '{$data.rows.length}', label: 'Brace row count' },
+          { key: '/$data/missing/path', label: 'Missing path' },
+          { key: '/$data/used', label: 'Pointer value' },
+          { key: 3, label: 'Pre-evaluated key' },
         ],
       },
       {
@@ -313,6 +296,11 @@ test('computed 表达式全展示原语平权渲染：KeyValueList（sum/div/for
   assert.match(text, /2000/)
   assert.match(text, /60\.0%/)
   assert.match(text, /主模型用量 1200/)
+  for (const [label, value] of [['档位', 'paid'], ['Plain key', 'Plain key'], ['Pointer row count', '2'],
+    ['Brace row count', '2'], ['Missing path', '—'], ['Pointer value', '1200'], ['Pre-evaluated key', '3']]) {
+    const entry = [...h.container.querySelectorAll('.kv-key')].find((node) => node.textContent === label)
+    assert.equal(entry?.nextElementSibling?.textContent, value, label)
+  }
   assert.equal(text.includes('"op":"sum"') || text.includes('"op":"div"'), false, 'KeyValueList must never dump raw computed JSON')
   assert.equal(text.includes('NaN'), false, 'BarList must never render NaN for missing computed values')
   assert.match(text, /Aggregate/)

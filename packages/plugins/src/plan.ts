@@ -95,7 +95,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         id: 'plan-runtime',
         prepare() {
           state.setStopping(false)
-          state.hydrateRecords()
+          state.pruneRecords()
         },
         async start() {
           state.setStopping(false)

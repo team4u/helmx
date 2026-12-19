@@ -1,8 +1,7 @@
 /** Conversation commands: CRUD, turn/context lifecycle, file download, and SSE watchers. */
 import {
   CONVERSATION_CORE_OPERATIONS,
-  MODEL_THINKING_LEVELS,
-  PROMPT_MODEL_SCOPES,
+  REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
   validateConversationPaginationInput,
   validateConversationRuntimeModelInput,
@@ -10,7 +9,6 @@ import {
   type ConversationGrepResponse,
   type ConversationListPage,
   type ConversationSummary,
-  type CoreHttpRequestTarget,
 } from '@helmx/protocol'
 import { booleanPositionalHint, flagValue } from '../args.js'
 import { CliError } from '../errors.js'
@@ -36,9 +34,7 @@ import {
   validateEnum,
 } from './shared.js'
 
-const WHEN_BUSY = ['steer', 'followUp', 'reject'] as const
-const WHEN_PENDING_ASK = ['supersede', 'reject'] as const
-const THINKING_INPUT_VALUES = ['', ...MODEL_THINKING_LEVELS] as const
+const SEND_PROPERTIES = REQUEST_SCHEMAS.conversationInput.properties
 
 type ConversationDomainOp = Exclude<
   (typeof CONVERSATION_CORE_OPERATIONS)[number],
@@ -82,14 +78,6 @@ function validateSubmissionId(input: Record<string, unknown>): Record<string, un
   }
   return input
 }
-
-const buildWaitTarget = (input: Record<string, unknown>, _ctx: CommandContext, target: CoreHttpRequestTarget): CoreHttpRequestTarget => {
-  const basePath = target.path.split('?', 1)[0]!
-  return { ...target, path: input['wait'] === true ? `${basePath}?wait=1` : basePath }
-}
-
-const ensureObjectBody = (_input: Record<string, unknown>, _ctx: CommandContext, target: CoreHttpRequestTarget): CoreHttpRequestTarget =>
-  target.body === undefined ? { ...target, body: {} } : target
 
 function printTurnWaitOrSubmissionResult(ctx: CommandContext, result: unknown, input: Record<string, unknown>): void {
   if (input['wait'] === true) {
@@ -244,21 +232,16 @@ const CONVERSATIONS_CONFIG = {
         if (!REQUEST_SCHEMA_PATTERNS.modelRef.test(trimmed)) throw new CliError(`--model expects provider/model or tier/<id>, got "${model}"`, 'invalid_flag_value')
         next['model'] = trimmed
       }
-      for (const [flag, key, allowed] of [
-        ['thinking', 'thinkingLevel', THINKING_INPUT_VALUES],
-        ['when-busy', 'whenBusy', WHEN_BUSY],
-        ['when-pending-ask', 'whenPendingAsk', WHEN_PENDING_ASK],
+      for (const [field, flag] of [
+        ['thinkingLevel', 'thinking'], ['whenBusy', 'when-busy'], ['whenPendingAsk', 'when-pending-ask'],
       ] as const) {
-        const raw = flagValue<string>(ctx.flags, flag)
-        if (raw !== undefined) next[key] = validateEnum(raw, allowed, flag)
+        if (input[field] !== undefined) validateEnum(input[field], SEND_PROPERTIES[field].enum, flag)
       }
-      const modelScope = flagValue<string>(ctx.flags, 'model-scope')
-      if (modelScope !== undefined) {
-        const validated = validateEnum(modelScope, PROMPT_MODEL_SCOPES, 'model-scope')
+      if (input.modelScope !== undefined) {
+        validateEnum(input.modelScope, SEND_PROPERTIES.modelScope.enum, 'model-scope')
         if (next['model'] === undefined && next['thinkingLevel'] === undefined) {
           throw new CliError('--model-scope requires --model or --thinking', 'invalid_flag_value')
         }
-        next['modelScope'] = validated
       }
       if (ctx.flags.has('meta')) next['meta'] = coerceMetaFlag(ctx.flags.get('meta'), 'meta')
       const attachRaw = flagValue<string>(ctx.flags, 'attach')
@@ -276,19 +259,6 @@ const CONVERSATIONS_CONFIG = {
       next['text'] = input['text'] ?? (hasContext ? '' : requirePositional(ctx.positionals, ctx.flags.get('current') === true ? 0 : 1, 'text', 'missing_text'))
       return next
     },
-  },
-  buildTarget: {
-    'conversations.reset': ensureObjectBody,
-    'conversations.compact': ensureObjectBody,
-    'conversations.fork': ensureObjectBody,
-    'conversations.send': buildWaitTarget,
-    'conversations.rewrite': buildWaitTarget,
-    'conversations.continue': buildWaitTarget,
-  },
-  timeoutMs: {
-    'conversations.send': (input: Record<string, unknown>) => (input['wait'] === true ? 0 : undefined),
-    'conversations.rewrite': (input: Record<string, unknown>) => (input['wait'] === true ? 0 : undefined),
-    'conversations.continue': (input: Record<string, unknown>) => (input['wait'] === true ? 0 : undefined),
   },
   formatHuman: {
     'conversations.list': (ctx: CommandContext, result: unknown) => {

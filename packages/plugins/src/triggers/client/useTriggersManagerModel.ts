@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import { useConversations, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, useScreenDrawer } from '@helmx/plugin-client'
 import {
-  encodeTriggerSelection, filterCronJobs, filterWebhooks, parseCronJobs, parseTriggerSelection, parseWebhooks,
+  encodeTriggerSelection, filterCronJobs, filterWebhooks, indexTriggerRuns, parseCronJobs, parseTriggerSelection, parseWebhooks, triggerDeleteKey,
   type TriggerDetailSelection, type TriggersManagerTab,
 } from './models.ts'
 import { triggersActionFailed, triggersCronDeletedNotice, triggersCronTriggeredNotice, triggersWebhookDeletedNotice } from './copy.ts'
@@ -25,16 +25,14 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   const hooks = useMemo(() => parseWebhooks(webhooks), [webhooks])
   const docsLoading = crons === undefined && webhooks === undefined
 
-  const [activeTab, setActiveTabState] = useState<TriggersManagerTab>(() => (props.params?.['tab'] === 'webhook' ? 'webhook' : 'cron'))
-  const urlTab = props.params?.['tab']
-  useEffect(() => {
-    if (urlTab === 'webhook' || urlTab === 'cron') setActiveTabState(urlTab)
-  }, [urlTab])
-
+  const hosted = typeof props.setParams === 'function'
+  const [localTab, setLocalTab] = useState<TriggersManagerTab>('cron')
+  const activeTab = hosted ? (props.params['tab'] === 'webhook' ? 'webhook' : 'cron') : localTab
   const setActiveTab = (next: TriggersManagerTab): void => {
-    setActiveTabState(next)
-    props.setParams?.({ tab: next === 'cron' ? undefined : next })
+    if (hosted) props.setParams({ tab: next === 'cron' ? undefined : next })
+    else setLocalTab(next)
   }
+  const runs = useMemo(() => indexTriggerRuns(conversations), [conversations])
 
   const [query, setQuery] = useState('')
   const filteredJobs = useMemo(() => filterCronJobs(jobs, query), [jobs, query])
@@ -81,7 +79,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
       isCron ? 'cron_delete' : 'webhook_delete',
       { id: target.id },
       {
-        key: `${isCron ? 'delete' : 'webhook-delete'}:${target.id}`,
+        key: triggerDeleteKey(target),
         onSuccess: () => {
           ctx.notify((isCron ? triggersCronDeletedNotice : triggersWebhookDeletedNotice)(target.id, locale))
           if (selectionRef.current?.kind === target.kind && selectionRef.current.id === target.id) drawer.close()
@@ -92,10 +90,9 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
 
   return {
     actions, locale, cronsLoading: crons === undefined, webhooksLoading: webhooks === undefined,
-    jobs, hooks, conversations, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
-    selectedCron, selectedWebhook, drawerVisible,
-    openCron: (jobId: string) => drawer.openItem(encodeTriggerSelection({ kind: 'cron', id: jobId })),
-    openWebhook: (hookId: string) => drawer.openItem(encodeTriggerSelection({ kind: 'webhook', id: hookId })),
+    jobs, hooks, conversations, runs, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
+    selectedCron, selectedWebhook, drawerVisible, selectedRuns: drawer.itemId ? runs.get(drawer.itemId) : undefined,
+    openTrigger: (target: TriggerDetailSelection) => drawer.openItem(encodeTriggerSelection(target)),
     closeDrawer: () => drawer.close(),
     triggerNow, pendingDelete, requestDelete: setPendingDelete, confirmDelete,
   }

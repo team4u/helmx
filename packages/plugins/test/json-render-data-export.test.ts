@@ -9,7 +9,7 @@ import {
 } from '../src/json-render/client/data-format.js'
 import {
   CSV_BOM, ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, copyExportText, csvQuote, escapeCsvFormula, extensionFor,
-  flattenExportData, isExportFormat, mimeTypeFor, parseCsv, rawNumericCell, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown, type ExportColumn,
+  flattenExportData, isExportFormat, mimeTypeFor, rawNumericCell, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown, type ExportColumn,
 } from '../src/json-render/client/data-export.js'
 
 test('data-format: 数值/整数/紧凑/千分位与缺省占位', () => {
@@ -197,12 +197,8 @@ test('data-export: CSV 公式注入防护、引号转义、CRLF 与格式化列'
   assert.equal(toCsv(dirty).slice(1).split('\r\n')[1], '\'-1+1')
   assert.deepEqual([rawNumericCell(-2, {}), rawNumericCell('x', { format: 'number' }), rawNumericCell('-2', { format: 'text' }), rawNumericCell('5', { format: 'integer' })], [-2, null, null, 5])
   assert.equal(toCsv(table, { formulaGuard: false }).slice(1).split('\r\n')[1]!.startsWith('"=HYPERLINK'), true)
-  // parseCsv 往返一致
-  const parsed = parseCsv(csv)
-  assert.equal(parsed[0]!.length, 3)
-  assert.equal(parsed[1]![0], "'=HYPERLINK(\"http://evil\")")
-  assert.equal(parsed[1]![1], '1234.5')
-  assert.equal(parsed[2]![1], '-2')
+  const quoted = flattenExportData([{ note: 'a,"b"\nc', qty: 12 }, { note: '', qty: -2 }])
+  assert.equal(toCsv(quoted), `${CSV_BOM}note,qty\r\n"a,""b""\nc",12\r\n,-2`)
   // 超长单元格截断并追加省略号（不触发引号包裹）
   const long = flattenExportData([{ v: 'x'.repeat(MAX_EXPORT_CELL_LENGTH + 50) }])
   assert.equal(toCsv(long).split('\r\n')[1]!.length, MAX_EXPORT_CELL_LENGTH + 1)

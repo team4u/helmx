@@ -1,17 +1,18 @@
 /** Self-contained client models, safe parsers, formatters, usage resolver, and section sorters for builtin:context-receipt. */
 import type { ConversationContextUsage } from '@helmx/protocol/browser'
+import {
+  CONTEXT_RECEIPT_BASELINE_STATUSES, CONTEXT_RECEIPT_OUTCOMES, CONTEXT_RECEIPT_RESET_REASONS, CONTEXT_RECEIPT_SECTION_DIFFS,
+} from '../receipt-values.js'
 import type {
   ContextReceiptBaselineStatus, ContextReceiptChangeReason, ContextReceiptHistoryResult,
   ContextReceiptMeasuredUsage, ContextReceiptOutcome, ContextReceiptRecord,
   ContextReceiptResetReason, ContextReceiptSection, ContextReceiptSectionDiff, ContextReceiptSessionDoc,
 } from '../contracts.js'
 
-export const RECEIPT_DOC_NAME = 'receipt'
-
-const SECTION_DIFFS = new Set<string>(['unchanged', 'added', 'changed', 'reordered'])
-const OUTCOMES = new Set<string>(['pending', 'ok', 'error', 'aborted', 'deferred'])
-const BASELINE_STATUSES = new Set<string>(['reset', 'stable', 'drifted'])
-const RESET_REASONS = new Set<string>(['initial', 'model_changed', 'context_boundary'])
+const SECTION_DIFFS = new Set<string>(CONTEXT_RECEIPT_SECTION_DIFFS)
+const OUTCOMES = new Set<string>(CONTEXT_RECEIPT_OUTCOMES)
+const BASELINE_STATUSES = new Set<string>(CONTEXT_RECEIPT_BASELINE_STATUSES)
+const RESET_REASONS = new Set<string>(CONTEXT_RECEIPT_RESET_REASONS)
 
 const isPlainRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isNonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
@@ -83,12 +84,8 @@ export function parseReceiptRecord(raw: unknown): ContextReceiptRecord | null {
   const measuredUsage = raw['measuredUsage'] !== undefined ? parseMeasuredUsage(raw['measuredUsage']) : undefined
   if (raw['measuredUsage'] !== undefined && measuredUsage === null) return null
 
-  const sections: ContextReceiptSection[] = []
-  for (const item of raw['sections']) {
-    const parsed = parseReceiptSection(item)
-    if (!parsed) return null
-    sections.push(parsed)
-  }
+  const sections = parseReceiptList(raw['sections'], parseReceiptSection)
+  if (!sections) return null
 
   const resetReason = typeof rawReset === 'string' && RESET_REASONS.has(rawReset) ? (rawReset as ContextReceiptResetReason) : undefined
   return {
@@ -109,15 +106,20 @@ export function parseReceiptSessionDoc(raw: unknown): ContextReceiptSessionDoc |
   return latest && isNonNeg(raw['historyCount']) ? { latest, historyCount: raw['historyCount'] } : null
 }
 
+function parseReceiptList<T>(items: unknown[], parse: (item: unknown) => T | null): T[] | null {
+  const parsed: T[] = []
+  for (const item of items) {
+    const value = parse(item)
+    if (value === null) return null
+    parsed.push(value)
+  }
+  return parsed
+}
+
 export function parseReceiptHistoryResult(raw: unknown): ContextReceiptHistoryResult | null {
   if (!isPlainRecord(raw) || !isNonNeg(raw['conversationId']) || !Array.isArray(raw['receipts']) || !isNonNeg(raw['totalStored'])) return null
-  const receipts: ContextReceiptRecord[] = []
-  for (const item of raw['receipts']) {
-    const parsed = parseReceiptRecord(item)
-    if (!parsed) return null
-    receipts.push(parsed)
-  }
-  return { conversationId: raw['conversationId'], receipts, totalStored: raw['totalStored'] }
+  const receipts = parseReceiptList(raw['receipts'], parseReceiptRecord)
+  return receipts ? { conversationId: raw['conversationId'], receipts, totalStored: raw['totalStored'] } : null
 }
 
 export function formatCompactTokens(value: number): string {

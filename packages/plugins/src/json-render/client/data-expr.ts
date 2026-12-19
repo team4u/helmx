@@ -262,13 +262,13 @@ export function evalArith(expr: ArithExpr, scope: EvalScope, budget: Budget = ne
 // ---------------------------------------------------------------------------
 
 /** Dot path inside one row with own-property checks; `length` works on arrays like the main evaluator. */
-export function readRowField(row: unknown, path: string): unknown {
+export function readRowField(row: unknown, path: string, arrayLength = true): unknown {
   if (typeof path !== 'string' || path === '') return undefined
   let current: unknown = row
   for (const seg of path.split('.')) {
     if (current === null || current === undefined) return undefined
     if (Array.isArray(current)) {
-      if (seg === 'length') return current.length
+      if (arrayLength && seg === 'length') return current.length
       const idx = Number(seg)
       if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) return undefined
       current = current[idx]

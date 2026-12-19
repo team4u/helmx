@@ -382,7 +382,15 @@ class AgentCallRunner {
       }
       run.emitNode(cfg.index, node)
     }
+    const preserveLiveModel = (): void => {
+      const latest = run.nodeAt(cfg.index)
+      if (latest?.conversationId === undefined || latest.conversationId !== node.conversationId) return
+      if (latest.model !== undefined) node.model = latest.model
+      if (latest.thinkingLevel !== undefined) node.thinkingLevel = latest.thinkingLevel
+      else delete node.thinkingLevel
+    }
     const onGateResult = (gateResult: WorkflowGateResult): void => {
+      preserveLiveModel()
       node.gate = gateResult
       if (run.inflightAgents.has(agentId)) run.emitNode(cfg.index, node)
     }
@@ -420,6 +428,7 @@ class AgentCallRunner {
       }
 
       encodeBoundedJson(result, MAX_WORKER_MESSAGE_BYTES, 'workflow agent outcome')
+      preserveLiveModel()
       if (result.executionInfo !== undefined) {
         applyExecutionToNode(node, result.executionInfo, result.model, result.thinkingLevel)
       } else {

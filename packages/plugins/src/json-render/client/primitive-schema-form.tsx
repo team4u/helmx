@@ -2,12 +2,12 @@
 import { useId, useMemo, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Button, Callout, Card } from '@helmx/ui'
 import {
-  SchemaForm, buildSchemaFormInitialState, extractSchemaFormFields, validateAndBuildSchemaFormPayload,
+  SchemaForm, buildSchemaFormInitialState, extractSchemaFormFields, schemaValuePath, validateAndBuildSchemaFormPayload,
   type SchemaFormDraftValue, type SchemaFormValues,
 } from '@helmx/plugin-client'
 import { inspectSchemaFieldTree, SPEC_LIMITS } from '../spec-contract.js'
 import { JR_COPY } from './copy.ts'
-import { asPlainObject, evalIn, evalProp, isComposingKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
+import { asPlainObject, evalIn, evalProp, isComposingKey, isSafeStateKey, propStr, tr, useRemoteSyncedState, type SpecRenderContext } from './primitive-context.ts'
 import { InlineActionError, readOnlyTitle } from './control-feedback.tsx'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
 
@@ -57,7 +57,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
   const actionError = ctx.actionError?.(pendingKey)
   // `bind` stores the validated payload object under a safe top-level key (never for secret-bearing schemas).
   const bindRaw = evalProp(node, ctx, 'bind')
-  const bindKey = typeof bindRaw === 'string' && /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(bindRaw) && !['__proto__', 'constructor', 'prototype'].includes(bindRaw) ? bindRaw : undefined
+  const bindKey = isSafeStateKey(bindRaw) ? bindRaw : undefined
 
   if (!extracted.supported || draft.invalidSeed) {
     const reason = tr(ctx, draft.invalidSeed ? JR_COPY.schemaFormInvalidSeed : extracted.issue ? JR_COPY.schemaFormUnsupported : schemaRecord?.['type'] === 'object' ? JR_COPY.schemaFormNoFields : JR_COPY.schemaFormInvalid)
@@ -66,7 +66,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
 
   const handleFieldChange = (key: string, nextValue: SchemaFormDraftValue | undefined): void => {
     setDraft((prev) => {
-      const prefix = `/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`
+      const prefix = schemaValuePath('', key)
       const fieldErrors = Object.fromEntries(Object.entries(prev.fieldErrors).filter(([path]) => path !== key && path !== prefix && !path.startsWith(`${prefix}/`)))
       const values = { ...prev.values }
       if (nextValue === undefined) delete values[key]

@@ -64,6 +64,7 @@ export function NoteInternalLinkPreview({ request, read, onClose, onEnter, onLea
   const title = note?.title ?? t(NOTES_COPY.previewLink)
   const headings = useMemo(() => note ? extractMarkdownHeadings(note.content) : [], [note])
   const tabKey = makeNoteTabKey(request.target.vaultId, request.target.relPath)
+  const resolveImage = useMemo(() => resources.resolveImage(tabKey), [resources.resolveImage, tabKey])
 
   const jumpToAnchor = useCallback((anchor: string, revision?: string): void => {
     const prose = proseRef.current
@@ -106,7 +107,7 @@ export function NoteInternalLinkPreview({ request, read, onClose, onEnter, onLea
     : <div ref={proseRef} className="notes-reader-paper flex-col w-full min-w-0">
       {missingAnchor ? <Callout tone="warn">{t(NOTES_COPY.noAnchor)}</Callout> : null}
       {note?.content.trim() ? <NoteMarkdownView text={note.content} sourcePositions
-        resolveImage={resources.resolveImage(tabKey)} onLinkClick={clickLink} /> : <EmptyState compact title={t(NOTES_COPY.emptyBody)} />}
+        resolveImage={resolveImage} onLinkClick={clickLink} /> : <EmptyState compact title={t(NOTES_COPY.emptyBody)} />}
     </div>
   const titleText = <span className="truncate" title={title}>{title}</span>
   const restoreLinkFocus = () => onReturnFocus(request.link)

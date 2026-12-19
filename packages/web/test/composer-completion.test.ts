@@ -11,8 +11,8 @@ import type { ActionManifest, ArtifactMetadata, ConversationSummary, PluginSumma
 import { conversationsApi } from '../src/lib/api.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { CommandPopover } from '../src/conversation/CommandPopover.js'
-import { CompletionPopover } from '../src/conversation/CompletionPopover.js'
+import { CommandPopover } from '../src/conversation/ComposerPopover.js'
+import { CompletionPopover } from '../src/conversation/ComposerPopover.js'
 import type { CompletionSourceSnapshot } from '../src/conversation/use-composer-completion.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
@@ -299,6 +299,10 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       const slash = app.host.querySelector('.composer-popover')!
       assert.match(slash.textContent!, /\/new/)
       assert.match(slash.textContent!, /\/compact/)
+      assert.equal((await app.key('End')).defaultPrevented, false)
+      await app.key('ArrowDown')
+      const currentCommand = app.ta().getAttribute('aria-activedescendant')
+      assert.ok(currentCommand && document.getElementById(currentCommand)?.getAttribute('aria-selected') === 'true')
       await app.key('Escape')
       assert.ok(app.host.querySelector('.composer-popover') === null)
 
@@ -363,10 +367,30 @@ test('interaction: action source manifest check, late-response race, >50 cap cyc
     await app.type('@')
     assert.equal(app.completionItems().length, COMPLETION_VISIBLE_LIMIT)
     assert.match(app.completionPopover()!.textContent!, /showing the first 50/)
-    for (let i = 0; i < COMPLETION_VISIBLE_LIMIT + 1; i++) await app.key('ArrowDown')
-    await app.key('Enter')
+    assert.ok(app.ta().getAttribute('aria-activedescendant') === app.completionItems()[0]?.id)
+    const active = () => app.completionItems().findIndex((item) => item.getAttribute('aria-selected') === 'true')
+    for (const key of ['Home', 'End']) assert.equal((await app.key(key)).defaultPrevented, false)
+    assert.equal(active(), 0)
+    await app.key('ArrowUp')
+    assert.equal(active(), COMPLETION_VISIBLE_LIMIT - 1)
+    await app.key('ArrowDown')
+    await app.key('ArrowDown')
+    assert.equal(active(), 1)
+    const rows = app.completionItems()
+    const hover = (index: number, type: 'mouseover' | 'mousemove', x: number) => act(async () => {
+      rows[index]!.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 30 }))
+    })
+    await hover(4, 'mouseover', 40)
+    await hover(4, 'mousemove', 40)
+    assert.equal(active(), 1)
+    await hover(4, 'mousemove', 42)
+    assert.equal(active(), 4)
+    await app.key('ArrowUp')
+    assert.equal(active(), 3)
+    assert.equal((await app.key('Tab', { shiftKey: true })).defaultPrevented, false)
+    assert.equal((await app.key('Tab')).defaultPrevented, true)
     await flushAct(1)
-    assert.equal(readComposerText(app.ta()), '@候选1 ')
+    assert.equal(readComposerText(app.ta()), '@候选3 ')
   })
 
   // Multi-source @ category directory -> lock -> Backspace unlock -> query pick

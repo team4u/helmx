@@ -99,21 +99,8 @@ export async function openTestRuntimeCtx(
   t: CleanupRegistrar,
   opts: OpenRuntimeOpts & { dir?: string; prefix?: string } = {},
 ): Promise<TestRuntimeCtx> {
-  const { dir: explicitDir, prefix, ...runtimeOpts } = opts
-  const ownedDir = explicitDir === undefined
-  const dir = explicitDir ?? (await makeTempDir(prefix ?? 'helmx-rt-'))
-  let runtime: TestRuntime
-  try {
-    runtime = await openRuntime(dir, runtimeOpts)
-  } catch (err) {
-    if (ownedDir) await cleanupDir(dir).catch(() => {})
-    throw err
-  }
-  t.onTestFinished(async () => {
-    await runtime.close().catch(() => {})
-    if (ownedDir) await cleanupDir(dir)
-  })
-  return { runtime, dir, faux: runtime.__faux, fabric: runtime.__fabric }
+  const runtime = await openTestRuntime(t, opts)
+  return { runtime, dir: runtime.dataDir, faux: runtime.__faux, fabric: runtime.__fabric }
 }
 
 /** Runs `fn` against a fresh auto-cleaned `TestRuntime`, closing the runtime before removing `dir`. */

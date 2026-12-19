@@ -2,11 +2,14 @@
  * Pure data models, boundary parsers, and URL/path helpers for `builtin:changes`.
  * Zero React/DOM dependencies; self-contained inside `changes/client/` (Fast Refresh compliant).
  */
+import {
+  GIT_DIFF_FILE_KINDS, GIT_DIFF_FILE_STATUSES, GIT_DIFF_LIMIT_REASONS, GIT_DIFF_ROW_KINDS, GIT_DIFF_SUMMARY_COUNTS,
+  NON_GIT_REASONS, WORKSPACE_DIFF_BASES, WORKSPACE_DIFF_SCOPES,
+} from '../git-diff-values.js'
 import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
   GitDiffFileResult,
-  GitDiffFileStatus,
   GitDiffHunk,
   GitDiffHunkRow,
   GitDiffSummary,
@@ -50,19 +53,20 @@ const asInt: Decoder<number> = (v) => (typeof v === 'number' && Number.isSafeInt
 const asNum: Decoder<number> = (v) => (typeof v === 'number' ? v : undefined)
 const asBool: Decoder<boolean> = (v) => (typeof v === 'boolean' ? v : undefined)
 const asTrue: Decoder<true> = (v) => (v === true ? true : undefined)
-const oneOf = <T extends string>(...vals: readonly T[]): Decoder<T> => {
-  const set = new Set<string>(vals)
-  return (v) => (typeof v === 'string' && set.has(v) ? (v as T) : undefined)
+const oneOf = <T extends string>(...values: readonly T[]): Decoder<T> => {
+  const choices = new Set(values)
+  return (value) => typeof value === 'string' && choices.has(value as T) ? value as T : undefined
 }
-const listOf = <T>(item: Decoder<T>): Decoder<T[]> => (raw) => {
+
+function parseStrictArray<T>(raw: unknown, parse: Decoder<T>): T[] | undefined {
   if (!Array.isArray(raw)) return undefined
-  const out: T[] = []
-  for (const el of raw) {
-    const parsed = item(el)
+  const items: T[] = []
+  for (const item of raw) {
+    const parsed = parse(item)
     if (parsed === undefined) return undefined
-    out.push(parsed)
+    items.push(parsed)
   }
-  return out
+  return items
 }
 
 function decodeRecord<T>(
@@ -90,19 +94,22 @@ function decodeRecord<T>(
   return out as T
 }
 
-const asFileStatus = oneOf<GitDiffFileStatus>('M', 'A', 'D', 'R', 'C', 'U')
-const asWorktreeScope = oneOf<WorktreeDiffScope>('all', 'committed', 'uncommitted')
-const asWorkspaceScope = oneOf<WorkspaceDiffScope>('working', 'unpushed', 'commit', 'since')
-const asDiffBase = oneOf<'baseCommit' | 'HEAD' | 'upstream' | 'commit'>('baseCommit', 'HEAD', 'upstream', 'commit')
-const asRowKind = oneOf<'add' | 'remove' | 'context'>('add', 'remove', 'context')
+const asFileKind = oneOf(...GIT_DIFF_FILE_KINDS)
+const asFileStatus = oneOf(...GIT_DIFF_FILE_STATUSES)
+const asLimitReason = oneOf(...GIT_DIFF_LIMIT_REASONS)
+export const parseWorktreeDiffScope = oneOf<WorktreeDiffScope>('all', 'committed', 'uncommitted')
+export const parseWorkspaceDiffScope = oneOf(...WORKSPACE_DIFF_SCOPES)
+const asNonGitReason = oneOf(...NON_GIT_REASONS)
+const asDiffBase = oneOf(...WORKSPACE_DIFF_BASES)
+const asRowKind = oneOf(...GIT_DIFF_ROW_KINDS)
 
-const parseSummary: Decoder<GitDiffSummary> = (raw) =>
-  decodeRecord(raw, { totalFiles: asInt, additions: asInt, deletions: asInt, untrackedCount: asInt, dirtyFileCount: asInt })
-const parseFileEntries = listOf<GitDiffFileEntry>((raw) =>
-  decodeRecord(raw, { path: asNonEmptyRaw, status: asFileStatus, additions: asInt, deletions: asInt, binary: asBool, untracked: asBool }, { oldPath: asNonEmptyRaw }),
+const SUMMARY_COUNT_DECODERS = Object.fromEntries(GIT_DIFF_SUMMARY_COUNTS.map((key) => [key, asInt]))
+const parseSummary: Decoder<GitDiffSummary> = (raw) => decodeRecord(raw, SUMMARY_COUNT_DECODERS)
+const parseFileEntries: Decoder<GitDiffFileEntry[]> = (raw) => parseStrictArray(raw, (item) =>
+  decodeRecord(item, { path: asNonEmptyRaw, status: asFileStatus, additions: asInt, deletions: asInt, binary: asBool, untracked: asBool }, { oldPath: asNonEmptyRaw }),
 )
-const parseCommitEntries = listOf<GitDiffCommitEntry>((raw) =>
-  decodeRecord(raw, { oid: asNonEmpty, shortOid: asNonEmpty, subject: asStr, author: asStr, committedAt: asInt }, { unpushed: asTrue }),
+const parseCommitEntries: Decoder<GitDiffCommitEntry[]> = (raw) => parseStrictArray(raw, (item) =>
+  decodeRecord(item, { oid: asNonEmpty, shortOid: asNonEmpty, subject: asStr, author: asStr, committedAt: asInt }, { unpushed: asTrue }),
 )
 const parseHold: Decoder<NonNullable<ManagedWorktreeSummaryView['hold']>> = (raw) =>
   decodeRecord(raw, { pluginId: asNonEmpty, holdId: asNonEmpty, label: asNonEmpty, acquiredAt: asNum })
@@ -147,48 +154,63 @@ export function parseWorktreeInspectResult(raw: unknown): WorktreeInspectView | 
   if (rawUnavailable !== undefined && rawUnavailable !== 'removed' && rawUnavailable !== 'directory_missing') return undefined
   return decodeRecord<WorktreeInspectView>(
     o,
-    { record: parseWorktreeRecord, exists: asBool, scope: asWorktreeScope, ...COMMON_INSPECT_REQ },
+    { record: parseWorktreeRecord, exists: asBool, scope: parseWorktreeDiffScope, ...COMMON_INSPECT_REQ },
     { unavailableReason: oneOf('removed', 'directory_missing'), currentBranch: asNonEmpty, currentHead: asNonEmpty, branchChanged: asTrue, commitsAhead: asInt, unmergedCommits: asInt, selectedCommit: asNonEmpty },
     WT_STRICT_OPT,
   )
 }
 
 export function parseWorkspaceInspectResult(raw: unknown): WorkspaceInspectResult | undefined {
-  const o = asObj(raw)
-  const head = o ? decodeRecord<{ isGitRepo: boolean; nodeId: string; cwd: string }>(o, { isGitRepo: asBool, nodeId: asNonEmpty, cwd: asStr }) : undefined
-  if (!o || !head) return undefined
-  if (!head.isGitRepo) {
-    const nonGitReason = oneOf('not_a_git_repo', 'bare_repository')(o['nonGitReason'])
-    return nonGitReason ? { isGitRepo: false, nodeId: head.nodeId, cwd: head.cwd, nonGitReason } : undefined
+  const obj = asObj(raw)
+  if (!obj) return undefined
+  const { isGitRepo, cwd } = obj
+  const nodeId = asNonEmpty(obj['nodeId'])
+  if (typeof isGitRepo !== 'boolean' || typeof cwd !== 'string' || nodeId === undefined) return undefined
+  if (!isGitRepo) {
+    const nonGitReason = asNonGitReason(obj['nonGitReason'])
+    return nonGitReason ? { isGitRepo, nodeId, cwd, nonGitReason } : undefined
   }
-  return decodeRecord<WorkspaceInspectResult>(
-    o,
-    { isGitRepo: asTrue, nodeId: asNonEmpty, cwd: asStr, repoRoot: asNonEmpty, currentBranch: asNonEmpty, scope: asWorkspaceScope, ...COMMON_INSPECT_REQ },
+  type RepoFields = Omit<Extract<WorkspaceInspectResult, { isGitRepo: true }>, 'isGitRepo' | 'nodeId' | 'cwd'>
+  const repo = decodeRecord<RepoFields>(
+    raw,
+    { repoRoot: asNonEmpty, currentBranch: asNonEmpty, scope: parseWorkspaceDiffScope, ...COMMON_INSPECT_REQ },
     { currentHead: asNonEmpty, upstream: asNonEmpty, commitsAheadOfUpstream: asInt, commitsBehindUpstream: asInt, selectedCommit: asNonEmpty, baseCommit: asNonEmpty },
   )
+  return repo && { isGitRepo, nodeId, cwd, ...repo }
 }
 
 const parseHunkRow = (raw: unknown) => decodeRecord<GitDiffHunkRow>(raw, { kind: asRowKind, text: asStr }, { oldLine: asInt, newLine: asInt })
-const parseHunks = listOf<GitDiffHunk>((raw) =>
-  decodeRecord(raw, { oldStart: asInt, oldLines: asInt, newStart: asInt, newLines: asInt, header: asStr, rows: listOf(parseHunkRow) }),
+const parseHunks: Decoder<GitDiffHunk[]> = (raw) => parseStrictArray(raw, (item) =>
+  decodeRecord(item, { oldStart: asInt, oldLines: asInt, newStart: asInt, newLines: asInt, header: asStr, rows: (rows) => parseStrictArray(rows, parseHunkRow) }),
 )
 
 export function parseGitDiffFileResult(raw: unknown): GitDiffFileResult | undefined {
-  const o = asObj(raw)
-  const filePath = o ? asNonEmptyRaw(o['filePath']) : undefined
-  if (!o || !filePath) return undefined
-  const kind = o['kind']
+  const obj = asObj(raw)
+  if (!obj) return undefined
+  const filePath = asNonEmptyRaw(obj['filePath']), kind = asFileKind(obj['kind'])
+  if (filePath === undefined || kind === undefined) return undefined
   if (kind === 'unchanged' || kind === 'absent') return { kind, filePath }
-  if (kind === 'special_file') { const fileKind = asNonEmpty(o['fileKind']); return fileKind ? { kind, filePath, fileKind } : undefined }
-  const baseReq = { filePath: asNonEmptyRaw, status: asFileStatus }
-  if (kind === 'binary') return decodeRecord(o, { kind: oneOf('binary'), ...baseReq }, { oldPath: asNonEmptyRaw, size: asInt })
+  if (kind === 'special_file') {
+    const fileKind = asNonEmpty(obj['fileKind'])
+    return fileKind === undefined ? undefined : { kind, filePath, fileKind }
+  }
+
+  const status = asFileStatus(obj['status'])
+  if (status === undefined) return undefined
+  const oldPath = asNonEmptyRaw(obj['oldPath'])
+  const size = asInt(obj['size'])
+  const pathFields = oldPath === undefined ? {} : { oldPath }
+  const sizeFields = size === undefined ? {} : { size }
+  if (kind === 'binary') return { kind, filePath, status, ...pathFields, ...sizeFields }
+
+  const additions = asInt(obj['additions']), deletions = asInt(obj['deletions'])
+  if (additions === undefined || deletions === undefined) return undefined
   if (kind === 'too_large') {
-    return decodeRecord(o, { kind: oneOf('too_large'), ...baseReq, reason: oneOf('line_budget_exceeded', 'byte_limit_exceeded'), additions: asInt, deletions: asInt }, { oldPath: asNonEmptyRaw, size: asInt })
+    const reason = asLimitReason(obj['reason'])
+    return reason === undefined ? undefined : { kind, filePath, status, reason, additions, deletions, ...pathFields, ...sizeFields }
   }
-  if (kind === 'diff' || kind === 'untracked') {
-    return decodeRecord(o, { kind: oneOf('diff', 'untracked'), ...baseReq, additions: asInt, deletions: asInt, hunks: parseHunks }, { oldPath: asNonEmptyRaw })
-  }
-  return undefined
+  const hunks = parseHunks(obj['hunks'])
+  return hunks === undefined ? undefined : { kind, filePath, status, additions, deletions, hunks, ...pathFields }
 }
 
 export function buildChangesScreenTarget(params: { wt?: string; conv?: number; term?: string; scope?: string; commit?: string; base?: string; file?: string }): string {
@@ -205,10 +227,10 @@ export function buildChangesScreenTarget(params: { wt?: string; conv?: number; t
 }
 
 export const normalizeWorktreeScopeParam = (raw: string | undefined): WorktreeDiffScope =>
-  raw === 'committed' || raw === 'uncommitted' ? raw : 'all'
+  parseWorktreeDiffScope(raw) ?? 'all'
 
 export const normalizeWorkspaceScopeParam = (raw: string | undefined): WorkspaceDiffScope =>
-  raw === 'unpushed' || raw === 'commit' || raw === 'since' ? raw : 'working'
+  parseWorkspaceDiffScope(raw) ?? 'working'
 
 export const buildFileCacheKey = (p: { targetKey: string; head?: string; dirtyCount: number; scope: string; commit?: string; base?: string; filePath: string; refreshSeq: number }): string =>
   [p.targetKey, p.head ?? '', String(p.dirtyCount), p.scope, p.commit ?? '', p.base ?? '', p.filePath, String(p.refreshSeq)].join('\u0000')

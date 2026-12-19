@@ -4,7 +4,10 @@ node_modules
 **/dist-cli
 **/dist-node
 .git
-.helmx
+.helmx/*
+!.helmx/skills/
+.helmx/skills/*
+!.helmx/skills/helmx-ui/
 .actiondock
 .planning
 .claude

@@ -354,7 +354,7 @@ describe('builtin:terminal keyboard standard', () => {
 })
 
 describe('builtin:notes keyboard standard', () => {
-  test('commands, NotesSidebar roving/split/pin, hidden completer/selection, VaultManagerDrawer Esc/IME, and NoteStreamView roving', () => {
+  test('commands, NotesSidebar roving and navigation, hidden completer/selection, VaultManagerDrawer Esc/IME, and NoteStreamView roving', () => {
     const commands = collectRegisteredCommands(createNotesPlugin)
     assert.equal(commands.find((c) => c['id'] === 'create-note')?.['screenIds'], undefined)
     for (const [id, shortcut] of [['new-note', 'N'], ['edit-note', 'E'], ['ask-ai-note', 'A'], ['note-history', 'H']] as const) {
@@ -363,7 +363,7 @@ describe('builtin:notes keyboard standard', () => {
     }
 
     const toggled: string[] = []
-    const pinned: string[] = []
+    const primaryOpened: string[] = []
     const splitOpened: string[] = []
     const tree = [{ kind: 'dir' as const, name: 'inbox', path: 'inbox', count: 1, children: [{ kind: 'file' as const, name: 'hello.md', path: 'inbox/hello.md', title: 'Hello' }] }]
     const makeSidebar = (expanded: boolean) => (
@@ -372,8 +372,8 @@ describe('builtin:notes keyboard standard', () => {
         activeVaultId="default" tree={tree} totalNoteCount={1} folder="" selectedPath="" query=""
         expandedDirs={expanded ? new Set(['inbox']) : new Set()}
         onSelectVault={noop} onOpenLinkFolder={noop} onOpenManageVaults={noop} onQueryChange={noop}
-        onSelectAllNotes={noop} onToggleDir={(p) => toggled.push(p)} onSelectFolder={noop} onSelectNote={noop}
-        onOpenNotePinned={(p) => pinned.push(p)} onOpenNoteSplit={(p) => splitOpened.push(p)}
+        onSelectAllNotes={noop} onToggleDir={(p) => toggled.push(p)} onSelectFolder={noop}
+        onSelectNote={(p) => primaryOpened.push(p)} onOpenNoteSplit={(p) => splitOpened.push(p)}
         onResetFilters={noop} onRequestRenameFolder={noop} onRequestRenameNote={noop}
       />
     )
@@ -403,10 +403,18 @@ describe('builtin:notes keyboard standard', () => {
     dispatchKey(fileMore, { key: 'ArrowLeft' })
     assert.ok(document.activeElement === fileBtn)
     dispatchKey(fileBtn, { key: 'Enter', ctrlKey: true })
+    assert.deepEqual(splitOpened, ['inbox/hello.md'])
+    assert.deepEqual(primaryOpened, [])
+    assert.ok(document.activeElement === fileBtn)
+
     act(() => { fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })) })
-    act(() => { fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })) })
     assert.deepEqual(splitOpened, ['inbox/hello.md', 'inbox/hello.md'])
-    assert.deepEqual(pinned, ['inbox/hello.md'])
+    assert.deepEqual(primaryOpened, [])
+    assert.ok(document.activeElement === fileBtn)
+
+    act(() => { fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })) })
+    assert.deepEqual(primaryOpened, ['inbox/hello.md'])
+    assert.equal(splitOpened.length, 2)
     sb.unmount()
 
     // Hidden NoteLinkCompleter / SelectionAskBar + VaultManagerDrawer inline rename Esc/IME

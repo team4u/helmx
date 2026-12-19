@@ -16,6 +16,31 @@ export function useLatest<T>(value: T): RefObject<T> {
   return ref
 }
 
+function useHostStore<P extends object, T, Args extends unknown[]>(
+  port: P | null | undefined,
+  args: Args | undefined,
+  subscribe: ((this: P, ...args: [...Args, listener: () => void]) => () => void) | undefined,
+  getSnapshot: ((this: P, ...args: Args) => T) | undefined,
+  fallback: T,
+  serverSnapshot?: () => T,
+): T {
+  const hasPort = port != null
+  const portRef = useLatest(port)
+  const sub = useCallback((listener: () => void) =>
+    hasPort && portRef.current != null && args !== undefined && subscribe !== undefined
+      ? subscribe.call(portRef.current, ...args, listener)
+      : NOOP_UNSUBSCRIBE,
+  [hasPort, args, subscribe, portRef])
+  const get = useCallback(() =>
+    hasPort && portRef.current != null && args !== undefined && getSnapshot !== undefined
+      ? getSnapshot.call(portRef.current, ...args)
+      : fallback,
+  [hasPort, args, getSnapshot, fallback, portRef])
+  return useSyncExternalStore(sub, get, serverSnapshot ?? get)
+}
+
+const NO_ARGS: [] = []
+
 export function useHostSubscription<P extends object, T>(
   port: P | null | undefined,
   subscribe: ((this: P, listener: () => void) => () => void) | undefined,
@@ -23,20 +48,7 @@ export function useHostSubscription<P extends object, T>(
   fallback: T,
   serverSnapshot?: () => T,
 ): T {
-  const hasPort = port != null
-  const portRef = useLatest(port)
-  const sub = useCallback(
-    (listener: () => void) =>
-      hasPort && portRef.current != null && subscribe !== undefined
-        ? subscribe.call(portRef.current, listener)
-        : NOOP_UNSUBSCRIBE,
-    [hasPort, subscribe, portRef],
-  )
-  const get = useCallback(
-    () => (hasPort && portRef.current != null && getSnapshot !== undefined ? getSnapshot.call(portRef.current) : fallback),
-    [hasPort, getSnapshot, fallback, portRef],
-  )
-  return useSyncExternalStore(sub, get, serverSnapshot ?? get)
+  return useHostStore(port, NO_ARGS, subscribe, getSnapshot, fallback, serverSnapshot)
 }
 
 export function useKeyedHostSubscription<P extends object, K, T>(
@@ -47,23 +59,8 @@ export function useKeyedHostSubscription<P extends object, K, T>(
   fallback: T,
   serverSnapshot?: () => T,
 ): T {
-  const hasPort = port != null
-  const portRef = useLatest(port)
-  const sub = useCallback(
-    (listener: () => void) =>
-      hasPort && portRef.current != null && key !== undefined && subscribe !== undefined
-        ? subscribe.call(portRef.current, key, listener)
-        : NOOP_UNSUBSCRIBE,
-    [hasPort, key, subscribe, portRef],
-  )
-  const get = useCallback(
-    () =>
-      hasPort && portRef.current != null && key !== undefined && getSnapshot !== undefined
-        ? getSnapshot.call(portRef.current, key)
-        : fallback,
-    [hasPort, key, getSnapshot, fallback, portRef],
-  )
-  return useSyncExternalStore(sub, get, serverSnapshot ?? get)
+  const args = useMemo((): [K] | undefined => key === undefined ? undefined : [key], [key])
+  return useHostStore(port, args, subscribe, getSnapshot, fallback, serverSnapshot)
 }
 
 export function useAsyncRequest() {

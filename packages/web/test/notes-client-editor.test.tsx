@@ -14,7 +14,7 @@ import {
   findTabTrigger, flushAct, flushMacrotask, getWysiwygBody, makeNoteFixture, makePngResponse,
   makeRect, makeStandbyCall, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn, setWysiwygBody,
   actViaSelectionBar, settle, setupNotesTestSuite, toggleBoldViaSelectionBar, waitForCondition, waitForProseMirror, withBlobUrlMock,
-  withMockClipboard, withNotesMounted,
+  withMockClipboard, withNotesHost, withNotesMounted,
   type FocusCallRecord, type NotesHarness, type NotesHarnessOptions, type NotesMounted,
 } from './helpers/notes-client-harness.js'
 
@@ -97,16 +97,18 @@ describe('notes-client-editor', () => {
 
   test('WYSIWYG Mod+Click link navigation: plain click edits text without navigating, Mod+Click opens linked tab while keeping dirty draft alive in background tab', async () => {
     const mem = createNotesMemoryActions({ beforeSave: () => { throw new Error('offline') } })
-    await mountNote('topics/overview.md', { onAction: mem.onAction }, async ({ stageHost, getParams, harness }) => {
+    await withNotesHost({ onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ host, pane, getParams, harness }) => {
+      const stageHost = pane()
       const pm = await enterEdit(stageHost)
       const findLink = () => [...pm.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')!
       await actClick(findLink(), {}); assert.equal(getParams()['path'], 'topics/overview.md')
 
       await setWysiwygBody(stageHost, '# Vault Overview\n\nModified draft with [Linked Guide](./linked.md).')
       await actClick(findLink(), { ctrlKey: true }); await settle()
-      assert.ok(getParams()['path'] === 'topics/linked.md' && harness.logs.paramUpdates.at(-1)?.push === true && stageHost.querySelectorAll('.helmx-tab-strip-item').length === 2)
-      await actClick(findTabTrigger(stageHost, 'Vault Overview')); await flushAct(1)
-      assert.ok(findTabItem(stageHost, 'Vault Overview').classList.contains('is-dirty') && stageHost.querySelector('.notes-autosave-status') !== null)
+      assert.equal(getParams()['path'], 'topics/linked.md')
+      assert.equal(harness.logs.openScreens.at(-1)?.options?.history, 'push')
+      await actClick(findTabTrigger(host, 'Vault Overview')); await flushAct(1)
+      assert.ok(findTabItem(host, 'Vault Overview').classList.contains('is-dirty') && stageHost.querySelector('.notes-autosave-status') !== null)
     })
   })
 
@@ -183,7 +185,7 @@ describe('notes-client-editor', () => {
     })
   })
 
-  test('Ask AI shortcut: available in reading mode tabstrip & menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', async () => {
+  test('Ask AI shortcut: available in the reading menu, passes structured fileRefs with special paths/titles, hides while editing, and preserves split=true', async () => {
     const specialPath = 'inbox/2026-12/架构 & 方案 (v1) 100%.md'
     const mem = createNotesMemoryActions()
     mem.noteStore[specialPath] = makeNoteFixture(specialPath, '架构 [v1]\n草稿', '# 架构 [v1] 草稿\n\nBody.', { size: 64, sha256: 'sha-special-1' })
@@ -195,7 +197,7 @@ describe('notes-client-editor', () => {
 
       await enterEdit(stageHost); await openDropdownMenu(queryTabMenuBtn(stageHost))
       const items = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      assert.equal(items.find((el) => (el.textContent ?? '').includes('Ask AI'))?.getAttribute('aria-disabled'), 'true')
+      assert.ok(!items.some((el) => (el.textContent ?? '').includes('Ask AI')))
       assert.notEqual(items.find((el) => (el.textContent ?? '').includes('Reload from disk'))?.getAttribute('aria-disabled'), 'true')
       await actKey(document.activeElement, 'Escape')
     })
@@ -306,7 +308,8 @@ describe('notes-client-editor', () => {
     })
     mem.noteStore['inbox/2026-04/20260412-1030-idea.md'] = { ...mem.noteStore['inbox/2026-04/20260412-1030-idea.md']!, content: richIdea, ...noteLineMeta(richIdea), sha256: 'sha-0' }
 
-    await mountNote('inbox/2026-04/20260412-1030-idea.md', { autoSaveDelayMs: 25, editorLoader: createDomWysiwygLoader(c), onAction: mem.onAction }, async ({ stageHost, getParams, harness }) => {
+    await withNotesHost({ autoSaveDelayMs: 25, editorLoader: createDomWysiwygLoader(c), onAction: mem.onAction }, { path: 'inbox/2026-04/20260412-1030-idea.md' }, async ({ host, pane, getParams, harness, openNote }) => {
+      const stageHost = pane()
       const saves = () => harness.logs.actions.filter((a) => a.actionId === 'save')
       const pm = await enterEdit(stageHost)
       assert.ok(c.mounts === 1 && (pm.textContent ?? '').includes('Raw ramble preserved.'))
@@ -327,24 +330,25 @@ describe('notes-client-editor', () => {
       assert.ok(saves()[3]!.input['expectedSha256'] === 'sha-3' && saves()[4]!.input['expectedSha256'] === 'sha-4' && String(saves()[4]!.input['content']).includes('Coalesce V2'))
 
       await setWysiwygBody(stageHost, 'Flushed On Switch clean body')
-      await actClick(stageHost.querySelector('.notes-list-tab-btn')); await waitForCondition(() => saves().length === 6)
+      await openNote(); await waitForCondition(() => saves().length === 6)
       assert.ok(String(saves()[5]!.input['content']).includes('Flushed On Switch'))
 
-      await actClick(findTabTrigger(stageHost, 'Quick Architecture Idea')); await flushAct(1)
+      await actClick(findTabTrigger(host, 'Quick Architecture Idea')); await flushAct(1)
       fail409 = true; await setWysiwygBody(stageHost, 'Conflict body')
       await waitForCondition(() => (stageHost.textContent ?? '').includes('Modified on disk')); await flushMacrotask(60)
       assert.equal(saves().length, 7)
 
-      await actClick(findTabItem(stageHost, 'Quick Architecture Idea').querySelector('.helmx-tab-strip-close')); await flushAct(1)
+      await actClick(findTabItem(host, 'Quick Architecture Idea').querySelector('.helmx-tab-strip-close')); await flushAct(1)
       assert.ok((stageHost.textContent ?? '').includes('Discard unsaved changes?'))
       await actClick(buttonByText(stageHost, 'Discard changes')); await flushAct(1); assert.equal(getParams()['path'], undefined)
 
       fail409 = false
-      await clickAndSettle(findCardMain(stageHost, 'Vault Overview')); await enterEdit(stageHost)
-      await setWysiwygBody(stageHost, 'Auto flush before close!')
-      await actClick(findTabItem(stageHost, 'Vault Overview').querySelector('.helmx-tab-strip-close'))
+      await clickAndSettle(findCardMain(pane(), 'Vault Overview')); await enterEdit(pane())
+      await setWysiwygBody(pane(), 'Auto flush before close!')
+      await actClick(findTabItem(host, 'Vault Overview').querySelector('.helmx-tab-strip-close'))
       await waitForCondition(() => getParams()['path'] === undefined)
-      assert.ok(!(stageHost.textContent ?? '').includes('Discard unsaved changes?') && saves().length === 8 && String(saves()[7]!.input['content']).includes('Auto flush before close!'))
+      assert.ok(!host.querySelector('[role="alertdialog"]'))
+      assert.deepEqual(saves().slice(7).map((call) => call.input['content']), ['Auto flush before close!'])
     })
   })
 

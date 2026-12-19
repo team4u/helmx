@@ -219,3 +219,14 @@ export function listenUnauthorized(): { events: string[]; dispose: () => void } 
   window.addEventListener('helmx:unauthorized', listener)
   return { events, dispose: () => window.removeEventListener('helmx:unauthorized', listener) }
 }
+
+/** Scope method replacements, including methods reassigned by a scenario after setup. */
+export async function withApiStubs<Api extends object, T>(api: Api, stubs: Partial<Api>, run: () => T | Promise<T>): Promise<T> {
+  const methods = { ...api }
+  Object.assign(api, stubs)
+  try {
+    return await run()
+  } finally {
+    Object.assign(api, methods)
+  }
+}

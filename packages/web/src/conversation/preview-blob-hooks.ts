@@ -9,8 +9,7 @@ import {
   getOutlineReadingLine,
   listenForOutlineScrollInput,
   useKeepAliveBoundary,
-  useKeepAliveCleanup as useUiKeepAliveCleanup,
-  type KeepAliveBoundaryHandle,
+  useKeepAliveCleanup,
   type ModalWindowMode,
   type ZoomPanSize,
 } from '@helmx/ui'
@@ -21,6 +20,7 @@ import { errorText } from '../lib/error-text.js'
 import type { RightStageTabMode } from '../lib/right-stage-model.js'
 import { useConversationArtifacts, useConversationSummary, useStoreActions } from '../lib/store-context.js'
 import type { HelmxStoreValue } from '../lib/types.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
 import { decodePreviewText, isMarkdown, looksLikeText, shouldDecodeText } from './artifact-preview-text.js'
 import { detectLanguage } from './code-language.js'
 import {
@@ -30,167 +30,142 @@ import {
 import type { CodeLineRange } from './syntax-code-model.js'
 import { isOutsideCwdPath } from './workspace-file-url.js'
 
-// ── Shared ObjectURL & KeepAlive helpers ──────────────────────────────────────
-
-export function revokeObjectUrlSafely(url: string | null): void {
-  if (url !== null && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-    URL.revokeObjectURL(url)
-  }
+function revokeObjectUrl(url: string): void {
+  URL.revokeObjectURL?.(url)
 }
 
 const canCreateObjectUrl = (): boolean => typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-const canUseObjectUrl = (): boolean => canCreateObjectUrl() && typeof URL.revokeObjectURL === 'function'
 
-export interface KeepAliveCleanupBinding {
-  readonly boundary: KeepAliveBoundaryHandle | null
-  readonly registerOrTouch: (target: KeepAliveBoundaryHandle | null) => void
-  readonly unregister: () => void
+type BlobContent = { readonly blob: Blob }
+export type FilePreviewLoadState<T extends BlobContent = BlobContent> =
+  | { phase: 'loading' | 'empty' }
+  | { phase: 'error'; message: string }
+  | ({ phase: 'loaded'; blobUrl: string } & T)
+
+interface PreviewSnapshot<T extends BlobContent> {
+  state: FilePreviewLoadState<T>
+  refreshing: boolean
+  refreshError: string | null
 }
 
-export function useKeepAliveCleanup(onDispose: () => void): KeepAliveCleanupBinding {
+interface PreviewResource<T extends BlobContent> {
+  key: string
+  snapshot: PreviewSnapshot<T>
+  urls: Set<string>
+  request?: AbortController
+}
+
+const LOADING_PREVIEW = { state: { phase: 'loading' }, refreshing: false, refreshError: null } as const
+
+async function sameBlob(a: Blob, b: Blob): Promise<boolean> {
+  if (a === b) return true
+  if (a.type !== b.type || a.size !== b.size) return false
+  const read = (blob: Blob) => typeof blob.arrayBuffer === 'function' ? blob.arrayBuffer() : new Response(blob).arrayBuffer()
+  const [left, right] = await Promise.all([read(a), read(b)])
+  const rightBytes = new Uint8Array(right)
+  return new Uint8Array(left).every((byte, index) => byte === rightBytes[index])
+}
+
+export function usePreviewBlob<T extends BlobContent>(key: string, load: (signal: AbortSignal) => Promise<T | null>) {
   const boundary = useKeepAliveBoundary()
-  const disposeRef = useRef(onDispose)
-  disposeRef.current = onDispose
-  const regRef = useRef<{ boundary: KeepAliveBoundaryHandle; unregister: () => void; touch: () => void } | null>(null)
+  const resource = useRef<PreviewResource<T> | null>(null)
+  const [rendered, setRendered] = useState<{ resource: PreviewResource<T>; snapshot: PreviewSnapshot<T> }>()
+  const snapshot = rendered?.resource.key === key ? rendered.snapshot : LOADING_PREVIEW
+  const blobUrl = snapshot.state.phase === 'loaded' ? snapshot.state.blobUrl : null
 
-  const unregister = useCallback((): void => {
-    const reg = regRef.current
-    regRef.current = null
-    reg?.unregister()
-  }, [])
-
-  const registerOrTouch = useCallback((target: KeepAliveBoundaryHandle | null): void => {
-    if (target === null) { unregister(); return }
-    const existing = regRef.current
-    if (existing !== null && existing.boundary === target) { existing.touch(); return }
-    existing?.unregister()
-    const reg = target.registerCleanup(() => { regRef.current = null; disposeRef.current() })
-    regRef.current = { boundary: target, unregister: reg.unregister, touch: reg.touch }
-  }, [unregister])
-
-  return { boundary, registerOrTouch, unregister }
-}
-
-// ── Basic & Keep-Alive Blob Hooks ─────────────────────────────────────────────
-
-export type BlobResourceState =
-  | { readonly status: 'idle' | 'loading' }
-  | { readonly status: 'ready'; readonly blob: Blob; readonly objectUrl: string }
-  | { readonly status: 'error'; readonly error: string }
-
-export function useBlobResource(enabled: boolean, key: string, fetcher: (signal: AbortSignal) => Promise<Blob>): BlobResourceState {
-  const [state, setState] = useState<BlobResourceState>({ status: 'idle' })
-  const fetcherRef = useRef(fetcher)
-  fetcherRef.current = fetcher
-
-  useEffect(() => {
-    if (!enabled) { setState({ status: 'idle' }); return }
-    const controller = new AbortController()
-    let activeUrl: string | null = null
-    setState({ status: 'loading' })
-    void fetcherRef.current(controller.signal).then(
-      (blob) => {
-        if (controller.signal.aborted) return
-        activeUrl = URL.createObjectURL(blob)
-        setState({ status: 'ready', blob, objectUrl: activeUrl })
-      },
-      (err: unknown) => {
-        if (!controller.signal.aborted) setState({ status: 'error', error: errorText(err) })
-      },
-    )
-    return () => { controller.abort(); revokeObjectUrlSafely(activeUrl) }
-  }, [enabled, key])
-
-  return state
-}
-
-export interface KeepAliveBlobUrlOptions { readonly rejectEmpty?: boolean }
-export interface KeepAliveBlobUrlState {
-  readonly url: string | null
-  readonly mime: string
-  readonly loading: boolean
-  readonly error: string | null
-}
-const EMPTY_BLOB_URL_STATE: KeepAliveBlobUrlState = { url: null, mime: '', loading: false, error: null }
-
-export function useKeepAliveBlobUrl(
-  cacheKey: string,
-  load: (signal: AbortSignal) => Promise<Blob>,
-  options?: KeepAliveBlobUrlOptions,
-): KeepAliveBlobUrlState {
-  const [state, setState] = useState<KeepAliveBlobUrlState>({ url: null, mime: '', loading: true, error: null })
-  const loadRef = useRef(load)
-  loadRef.current = load
-  const rejectEmptyRef = useRef(options?.rejectEmpty === true)
-  rejectEmptyRef.current = options?.rejectEmpty === true
-  const stateRef = useRef(state)
-  stateRef.current = state
-
-  const genRef = useRef(0)
-  const activeUrlRef = useRef<string | null>(null)
-  const loadedKeyRef = useRef<string | null>(null)
-  const controllerRef = useRef<AbortController | null>(null)
-
+  const publish = (target: PreviewResource<T>, next: PreviewSnapshot<T>): void => {
+    target.snapshot = next
+    setRendered({ resource: target, snapshot: next })
+  }
   const dispose = useCallback((): void => {
-    genRef.current += 1
-    controllerRef.current?.abort()
-    controllerRef.current = null
-    revokeObjectUrlSafely(activeUrlRef.current)
-    activeUrlRef.current = null
-    loadedKeyRef.current = null
+    const target = resource.current
+    if (target === null) return
+    resource.current = null
+    target.request?.abort()
+    for (const url of target.urls) revokeObjectUrl(url)
   }, [])
+  useKeepAliveCleanup(dispose)
 
-  const { boundary, registerOrTouch, unregister } = useKeepAliveCleanup(dispose)
-
-  useEffect(() => {
-    if (!canUseObjectUrl()) {
-      setState((prev) => (prev.url === null && !prev.loading && prev.error === null ? prev : EMPTY_BLOB_URL_STATE))
-      return
-    }
-    registerOrTouch(boundary)
-    if (loadedKeyRef.current === cacheKey && activeUrlRef.current !== null && stateRef.current.url === activeUrlRef.current && !stateRef.current.loading) {
-      return () => { if (!boundary?.isHidden()) { unregister(); dispose() } }
-    }
-    if (activeUrlRef.current !== null) dispose()
-
-    const gen = ++genRef.current
-    let cancelled = false
+  const fetchBlob = useStableCallback(async (target: PreviewResource<T>, refreshing: boolean): Promise<string | undefined> => {
+    target.request?.abort()
     const controller = new AbortController()
-    controllerRef.current = controller
-    loadedKeyRef.current = null
-    setState({ url: null, mime: '', loading: true, error: null })
-    const isStale = () => cancelled || controller.signal.aborted || genRef.current !== gen
-
-    void loadRef.current(controller.signal).then(
-      (blob) => {
-        if (isStale()) return
-        if (controllerRef.current === controller) controllerRef.current = null
-        if (!blob || (rejectEmptyRef.current && blob.size === 0)) { setState(EMPTY_BLOB_URL_STATE); return }
-        const url = URL.createObjectURL(blob)
-        activeUrlRef.current = url
-        loadedKeyRef.current = cacheKey
-        setState({ url, mime: (blob.type || '').toLowerCase(), loading: false, error: null })
-      },
-      (err: unknown) => {
-        if (controllerRef.current === controller) controllerRef.current = null
-        if (!isStale()) setState({ url: null, mime: '', loading: false, error: errorText(err) })
-      },
-    )
-
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (controllerRef.current === controller) controllerRef.current = null
-      if (boundary?.isHidden()) {
-        if (loadedKeyRef.current !== cacheKey || activeUrlRef.current === null) loadedKeyRef.current = null
+    target.request = controller
+    const before = target.snapshot
+    const previous = before.state.phase === 'loaded' ? before.state : undefined
+    publish(target, { ...before, state: previous ?? LOADING_PREVIEW.state, refreshing })
+    try {
+      const content = await load(controller.signal)
+      if (controller.signal.aborted) return
+      if (content === null) {
+        publish(target, { state: { phase: 'empty' }, refreshing: false, refreshError: null })
         return
       }
-      unregister()
-      dispose()
+      const unchanged = previous !== undefined && await sameBlob(previous.blob, content.blob)
+      if (controller.signal.aborted) return
+      const blob = unchanged ? previous.blob : content.blob
+      const blobUrl = unchanged ? previous.blobUrl : URL.createObjectURL(blob)
+      target.urls.add(blobUrl)
+      publish(target, { state: { ...content, phase: 'loaded', blob, blobUrl }, refreshing: false, refreshError: null })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      const message = errorText(error)
+      publish(target, previous === undefined
+        ? { state: { phase: 'error', message }, refreshing: false, refreshError: null }
+        : { state: previous, refreshing: false, refreshError: message })
+      return message
+    } finally {
+      if (target.request === controller) target.request = undefined
     }
-  }, [cacheKey, boundary, dispose, registerOrTouch, unregister])
+  })
 
-  return state
+  useEffect(() => {
+    let target = resource.current
+    if (target?.key !== key) {
+      dispose()
+      target = { key, snapshot: LOADING_PREVIEW, urls: new Set() }
+      resource.current = target
+    }
+    if (target.snapshot.state.phase !== 'loaded') void fetchBlob(target, false)
+    else if (target.snapshot.refreshing) publish(target, { ...target.snapshot, refreshing: false })
+    return () => target.request?.abort()
+  }, [key, boundary, dispose, fetchBlob])
+
+  // Keep the rendered URL until its replacement commits. A newer response may already be queued.
+  useEffect(() => {
+    const target = resource.current
+    if (target?.key !== key) return
+    const queued = target.snapshot.state
+    for (const url of target.urls) {
+      if (url === blobUrl || (queued.phase === 'loaded' && url === queued.blobUrl)) continue
+      revokeObjectUrl(url)
+      target.urls.delete(url)
+    }
+  }, [key, blobUrl, snapshot])
+
+  const revalidate = useStableCallback(async (): Promise<string | undefined> => {
+    const target = resource.current
+    if (target?.key !== key || boundary?.isHidden() || target.snapshot.state.phase === 'loading') return
+    return fetchBlob(target, true)
+  })
+  return { ...snapshot, revalidate }
+}
+
+export function useKeepAliveBlobUrl(
+  key: string,
+  load: (signal: AbortSignal) => Promise<Blob>,
+  options?: { readonly rejectEmpty?: boolean },
+) {
+  const { state } = usePreviewBlob(key, async (signal) => {
+    if (!canCreateObjectUrl() || typeof URL.revokeObjectURL !== 'function') return null
+    const blob = await load(signal)
+    return options?.rejectEmpty === true && blob.size === 0 ? null : { blob }
+  })
+  return {
+    url: state.phase === 'loaded' ? state.blobUrl : null,
+    mime: state.phase === 'loaded' ? state.blob.type.toLowerCase() : '',
+    loading: state.phase === 'loading',
+    error: state.phase === 'error' ? state.message : null,
+  }
 }
 
 // ── Local File Image Preview URLs & Natural Size ──────────────────────────────
@@ -205,7 +180,7 @@ export function useLocalFilePreviewUrls(items: ReadonlyArray<ImagePreviewSourceI
   useEffect(() => {
     const cache = cacheRef.current
     if (!canCreateObjectUrl()) {
-      for (const entry of cache.values()) revokeObjectUrlSafely(entry.url)
+      for (const entry of cache.values()) revokeObjectUrl(entry.url)
       cache.clear()
       setUrlMap((prev) => (prev.size === 0 ? prev : EMPTY_PREVIEW_MAP))
       return
@@ -217,20 +192,20 @@ export function useLocalFilePreviewUrls(items: ReadonlyArray<ImagePreviewSourceI
       activeKeys.add(item.key)
       const prev = cache.get(item.key)
       if (prev !== undefined && prev.file === item.file) continue
-      if (prev !== undefined) revokeObjectUrlSafely(prev.url)
+      if (prev !== undefined) revokeObjectUrl(prev.url)
       cache.set(item.key, { file: item.file, url: URL.createObjectURL(item.file) })
       changed = true
     }
     for (const [key, entry] of cache.entries()) {
-      if (!activeKeys.has(key)) { revokeObjectUrlSafely(entry.url); cache.delete(key); changed = true }
+      if (!activeKeys.has(key)) { revokeObjectUrl(entry.url); cache.delete(key); changed = true }
     }
     if (!changed) return
     if (cache.size === 0) setUrlMap(EMPTY_PREVIEW_MAP)
     else setUrlMap(new Map(Array.from(cache.entries(), ([k, e]) => [k, e.url])))
   }, [items])
 
-  useUiKeepAliveCleanup(() => {
-    for (const entry of cacheRef.current.values()) revokeObjectUrlSafely(entry.url)
+  useKeepAliveCleanup(() => {
+    for (const entry of cacheRef.current.values()) revokeObjectUrl(entry.url)
     cacheRef.current.clear()
   })
 
@@ -296,240 +271,60 @@ export const shouldTriggerFocusRevalidate = (
   lastAttemptAtMs: number, nowMs: number, cooldownMs = DEFAULT_WORKSPACE_FOCUS_REFRESH_COOLDOWN_MS,
 ): boolean => lastAttemptAtMs <= 0 || nowMs - lastAttemptAtMs >= cooldownMs
 
-export function areBlobBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.byteLength !== b.byteLength) return false
-  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false
-  return true
+type PrefetchEntry = { readonly result: WorkspaceFileFetchResult; readonly expiresAt: number }
+const workspacePrefetch = new WeakMap<HelmxStoreValue['openFilePreview'], Map<string, PrefetchEntry>>()
+
+function primeWorkspaceFilePrefetch(open: HelmxStoreValue['openFilePreview'], key: string, result: WorkspaceFileFetchResult): void {
+  const now = Date.now()
+  const cache = workspacePrefetch.get(open) ?? new Map<string, PrefetchEntry>()
+  for (const [entryKey, entry] of cache) if (entry.expiresAt <= now) cache.delete(entryKey)
+  cache.delete(key)
+  const oldest = cache.keys().next().value
+  if (cache.size >= 8 && oldest !== undefined) cache.delete(oldest)
+  cache.set(key, { result, expiresAt: now + 5_000 })
+  workspacePrefetch.set(open, cache)
 }
 
-export async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
-  return new Uint8Array(await (typeof blob.arrayBuffer === 'function' ? blob.arrayBuffer() : new Response(blob).arrayBuffer()))
+function consumeWorkspaceFilePrefetch(open: HelmxStoreValue['openFilePreview'], key: string): WorkspaceFileFetchResult | undefined {
+  const cache = workspacePrefetch.get(open)
+  const entry = cache?.get(key)
+  cache?.delete(key)
+  return entry !== undefined && entry.expiresAt > Date.now() ? entry.result : undefined
 }
-
-const prefetchCache = new Map<string, { readonly result: WorkspaceFileFetchResult; readonly expiresAt: number }>()
-
-export function primeWorkspaceFilePrefetch(conversationId: number, path: string, result: WorkspaceFileFetchResult, now = Date.now()): void {
-  for (const [k, e] of prefetchCache) if (e.expiresAt <= now) prefetchCache.delete(k)
-  const key = `${conversationId}:${path}`
-  prefetchCache.delete(key)
-  if (prefetchCache.size >= 8) {
-    const oldest = prefetchCache.keys().next().value
-    if (oldest !== undefined) prefetchCache.delete(oldest)
-  }
-  prefetchCache.set(key, { result, expiresAt: now + 5_000 })
-}
-
-export function consumeWorkspaceFilePrefetch(conversationId: number, path: string, now = Date.now()): WorkspaceFileFetchResult | undefined {
-  const key = `${conversationId}:${path}`
-  const entry = prefetchCache.get(key)
-  if (entry === undefined) return undefined
-  prefetchCache.delete(key)
-  return entry.expiresAt <= now ? undefined : entry.result
-}
-
-export const clearWorkspaceFilePrefetch = (): void => { prefetchCache.clear() }
-
-// ── Refreshable Preview Blob Load & Text/Outline Sync ─────────────────────────
-
-export type FilePreviewLoadState =
-  | { phase: 'loading' }
-  | { phase: 'loaded'; blob: Blob; blobUrl: string }
-  | { phase: 'error'; message: string }
 
 export type FilePreviewTextState = 'idle' | 'decoding' | 'exceeded' | 'binary'
-export type PreviewBlobLoader = (signal: AbortSignal) => Promise<Blob>
-export interface PreviewRevalidateResult { readonly ok: boolean; readonly changed: boolean; readonly aborted?: boolean; readonly error?: string }
-export interface RefreshablePreviewBlobState {
-  readonly state: FilePreviewLoadState
-  readonly refreshing: boolean
-  readonly refreshError: string | null
-  readonly revalidate: () => Promise<PreviewRevalidateResult>
-}
 
-export function useRefreshablePreviewBlobLoad(resetKey: string, load: PreviewBlobLoader): RefreshablePreviewBlobState {
-  const [state, setState] = useState<FilePreviewLoadState>({ phase: 'loading' })
-  const [refreshing, setRefreshing] = useState(false)
-  const [refreshError, setRefreshError] = useState<string | null>(null)
-
-  const loadRef = useRef(load); loadRef.current = load
-  const stateRef = useRef(state); stateRef.current = state
-  const resetKeyRef = useRef(resetKey); resetKeyRef.current = resetKey
-  const genRef = useRef(0)
-  const activeUrlRef = useRef<string | null>(null)
-  const pendingUrlRef = useRef<string | null>(null)
-  const loadedKeyRef = useRef<string | null>(null)
-  const loadedBytesRef = useRef<Uint8Array | null>(null)
-  const loadedMimeRef = useRef('')
-  const loadCtrlRef = useRef<AbortController | null>(null)
-  const revalCtrlRef = useRef<AbortController | null>(null)
-  const mountedRef = useRef(true)
-
-  const abortCtrl = (ref: { current: AbortController | null }): void => { ref.current?.abort(); ref.current = null }
-  const stagePendingUrl = (blob: Blob): string => {
-    const url = URL.createObjectURL(blob)
-    if (pendingUrlRef.current !== null && pendingUrlRef.current !== activeUrlRef.current) revokeObjectUrlSafely(pendingUrlRef.current)
-    pendingUrlRef.current = url
-    return url
-  }
-  const disposeResources = useCallback((): void => {
-    genRef.current += 1
-    abortCtrl(loadCtrlRef); abortCtrl(revalCtrlRef)
-    if (pendingUrlRef.current !== activeUrlRef.current) revokeObjectUrlSafely(pendingUrlRef.current)
-    pendingUrlRef.current = null
-    revokeObjectUrlSafely(activeUrlRef.current)
-    activeUrlRef.current = null
-    loadedKeyRef.current = null
-    loadedBytesRef.current = null
-    loadedMimeRef.current = ''
-  }, [])
-
-  const { boundary, registerOrTouch, unregister } = useKeepAliveCleanup(disposeResources)
-  const boundaryRef = useRef(boundary); boundaryRef.current = boundary
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
-
-  const currentBlobUrl = state.phase === 'loaded' ? state.blobUrl : null
-  useEffect(() => {
-    if (pendingUrlRef.current === currentBlobUrl) pendingUrlRef.current = null
-    if (activeUrlRef.current !== currentBlobUrl) revokeObjectUrlSafely(activeUrlRef.current)
-    activeUrlRef.current = currentBlobUrl
-  }, [currentBlobUrl])
-
-  useEffect(() => {
-    registerOrTouch(boundary)
-    if (loadedKeyRef.current === resetKey && activeUrlRef.current !== null && stateRef.current.phase === 'loaded') {
-      setRefreshing(false)
-      return () => {
-        abortCtrl(revalCtrlRef)
-        if (!boundary?.isHidden()) { unregister(); disposeResources() }
-      }
-    }
-    if (activeUrlRef.current !== null || pendingUrlRef.current !== null) disposeResources()
-
-    const gen = ++genRef.current
-    let cancelled = false
-    const controller = new AbortController()
-    loadCtrlRef.current = controller
-    abortCtrl(revalCtrlRef)
-    loadedKeyRef.current = null; loadedBytesRef.current = null; loadedMimeRef.current = ''
-    setRefreshing(false); setRefreshError(null); setState({ phase: 'loading' })
-    const isStale = () => !mountedRef.current || cancelled || genRef.current !== gen
-
-    void loadRef.current(controller.signal).then(
-      (blob) => {
-        if (isStale()) return
-        if (loadCtrlRef.current === controller) loadCtrlRef.current = null
-        const blobUrl = stagePendingUrl(blob)
-        loadedKeyRef.current = resetKey
-        setState({ phase: 'loaded', blob, blobUrl })
-      },
-      (err: unknown) => {
-        if (loadCtrlRef.current === controller) loadCtrlRef.current = null
-        if (!isStale()) setState({ phase: 'error', message: errorText(err) })
-      },
-    )
-
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (loadCtrlRef.current === controller) loadCtrlRef.current = null
-      abortCtrl(revalCtrlRef)
-      const hasLoaded = loadedKeyRef.current === resetKey && (activeUrlRef.current !== null || pendingUrlRef.current !== null)
-      if (boundary?.isHidden()) { if (!hasLoaded) loadedKeyRef.current = null; return }
-      unregister()
-      disposeResources()
-    }
-  }, [resetKey, boundary, disposeResources, registerOrTouch, unregister])
-
-  const revalidate = useCallback(async (): Promise<PreviewRevalidateResult> => {
-    const current = stateRef.current
-    if (!mountedRef.current || boundaryRef.current?.isHidden() === true || current.phase === 'loading') {
-      return { ok: false, changed: false, aborted: true }
-    }
-    const gen = genRef.current
-    abortCtrl(revalCtrlRef)
-    const controller = new AbortController()
-    revalCtrlRef.current = controller
-    const isAborted = () => !mountedRef.current || controller.signal.aborted || genRef.current !== gen
-    const recovering = current.phase === 'error'
-    const prevBlob = current.phase === 'loaded' ? current.blob : undefined
-    setRefreshing(true)
-    if (recovering) setState({ phase: 'loading' })
-    try {
-      const nextBlob = await loadRef.current(controller.signal)
-      if (isAborted()) return { ok: false, changed: false, aborted: true }
-      const nextBytes = await readBlobBytes(nextBlob)
-      if (isAborted()) return { ok: false, changed: false, aborted: true }
-      if (!recovering && prevBlob !== undefined) {
-        const prevMime = loadedBytesRef.current !== null ? loadedMimeRef.current : prevBlob.type
-        const prevBytes = loadedBytesRef.current ?? (await readBlobBytes(prevBlob))
-        if (isAborted()) return { ok: false, changed: false, aborted: true }
-        loadedBytesRef.current = prevBytes; loadedMimeRef.current = prevMime
-        if (nextBlob.type === prevMime && areBlobBytesEqual(prevBytes, nextBytes)) {
-          setRefreshError((p) => (p === null ? p : null))
-          return { ok: true, changed: false }
-        }
-      }
-      const blobUrl = stagePendingUrl(nextBlob)
-      loadedKeyRef.current = resetKeyRef.current
-      loadedBytesRef.current = nextBytes; loadedMimeRef.current = nextBlob.type
-      setRefreshError((p) => (p === null ? p : null))
-      setState({ phase: 'loaded', blob: nextBlob, blobUrl })
-      return { ok: true, changed: true }
-    } catch (err: unknown) {
-      if (isAborted()) return { ok: false, changed: false, aborted: true }
-      const message = errorText(err)
-      if (recovering) setState({ phase: 'error', message })
-      else setRefreshError(message)
-      return { ok: false, changed: false, error: message }
-    } finally {
-      if (revalCtrlRef.current === controller) {
-        revalCtrlRef.current = null
-        if (mountedRef.current && genRef.current === gen) setRefreshing(false)
-      }
-    }
-  }, [])
-
-  return { state, refreshing, refreshError, revalidate }
-}
-
-export function useFilePreviewText(
+function useFilePreviewText(
   loadedBlob: Blob | undefined,
   meta: { name?: string } | undefined,
   mime: string,
   resetKey?: string,
 ): { text: string | null; textState: FilePreviewTextState } {
-  const [text, setText] = useState<string | null>(null)
-  const [textState, setTextState] = useState<FilePreviewTextState>('idle')
-  const textRef = useRef<string | null>(null); textRef.current = text
-  const prevResetKeyRef = useRef<string | undefined>(resetKey)
+  const [decoded, setDecoded] = useState<{ blob: Blob; key?: string; text: string | null; binary?: boolean }>()
   const wantDecode = loadedBlob !== undefined && shouldDecodeText(meta, mime)
 
   useEffect(() => {
-    const sameTargetRefresh = resetKey !== undefined && prevResetKeyRef.current === resetKey && textRef.current !== null
-    prevResetKeyRef.current = resetKey
-    if (loadedBlob === undefined) { setText(null); setTextState('idle'); return }
-    if (!wantDecode) { setText(null); setTextState('binary'); return }
+    if (!wantDecode) {
+      setDecoded(undefined)
+      return
+    }
     let cancelled = false
-    if (!sameTargetRefresh) { setText(null); setTextState('decoding') }
     void decodePreviewText(loadedBlob).then(
-      (value) => {
-        if (cancelled) return
-        if (value === null) { setText(null); setTextState('exceeded') }
-        else { setText((prev) => (prev === value ? prev : value)); setTextState('idle') }
-      },
-      () => { if (!cancelled) { setText(null); setTextState('binary') } },
+      (text) => { if (!cancelled) setDecoded({ blob: loadedBlob, key: resetKey, text }) },
+      () => { if (!cancelled) setDecoded({ blob: loadedBlob, key: resetKey, text: null, binary: true }) },
     )
     return () => { cancelled = true }
   }, [loadedBlob, wantDecode, resetKey])
 
-  return { text, textState }
+  if (!wantDecode) return { text: null, textState: loadedBlob === undefined ? 'idle' : 'binary' }
+  if (decoded?.key === resetKey && decoded?.blob === loadedBlob) {
+    return { text: decoded.text, textState: decoded.binary ? 'binary' : decoded.text === null ? 'exceeded' : 'idle' }
+  }
+  if (resetKey !== undefined && decoded?.key === resetKey && decoded.text !== null) return { text: decoded.text, textState: 'idle' }
+  return { text: null, textState: 'decoding' }
 }
 
-export function useMarkdownOutlineSync(opts: {
+function useMarkdownOutlineSync(opts: {
   markdown: boolean
   view: 'rich' | 'source'
   text: string | null
@@ -629,7 +424,7 @@ export async function openWorkspaceFileVerified(
     })
     if (signal?.aborted || deps.isCurrent?.() === false) return { ok: false }
     const canonicalPath = result.insideCwd === true && result.workspacePath !== undefined ? result.workspacePath : result.resolvedPath ?? req.path
-    primeWorkspaceFilePrefetch(req.conversationId, canonicalPath, result)
+    primeWorkspaceFilePrefetch(deps.openFilePreview, workspaceFileRequestKey({ ...req, path: canonicalPath }), result)
     deps.openFilePreview({
       conversationId: req.conversationId, path: canonicalPath,
       ...(req.startLine !== undefined ? { startLine: req.startLine } : {}),
@@ -679,7 +474,7 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
   const convArtifacts = useConversationArtifacts(conversationId)
   const { loadConversationArtifacts, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
-  const { state, refreshing, revalidate } = useRefreshablePreviewBlobLoad(artifactId, (signal) => artifactsApi.fetchBlob(artifactId, true, signal))
+  const { state, refreshing, revalidate } = usePreviewBlob(artifactId, async (signal) => ({ blob: await artifactsApi.fetchBlob(artifactId, true, signal) }))
   const [view, setView] = useState<'rich' | 'source'>('rich')
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
@@ -721,107 +516,85 @@ export function useWorkspaceFilePreview({
 }: {
   conversationId: number; path: string; startLine?: number; endLine?: number; active?: boolean; onWindowModeChange?: (mode: ModalWindowMode) => void
 }) {
-  const { pushNotice } = useStoreActions()
+  const { openFilePreview, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const isActive = active !== false
-  const resetKey = `${conversationId}:${path}`
-  const [fileMetaState, setFileMetaState] = useState<{ key: string; resolvedPath?: string; insideCwd?: boolean }>({ key: resetKey })
-
-  const loadWorkspaceFile = useCallback(async (signal: AbortSignal): Promise<Blob> => {
-    const result = consumeWorkspaceFilePrefetch(conversationId, path) ??
-      (await conversationsApi.fetchWorkspaceFile(conversationId, path, { inline: true, scope: 'node', signal }))
-    setFileMetaState({
-      key: resetKey,
-      ...(result.resolvedPath !== undefined ? { resolvedPath: result.resolvedPath } : {}),
-      ...(result.insideCwd !== undefined ? { insideCwd: result.insideCwd } : {}),
-    })
-    return result.blob
-  }, [conversationId, path, resetKey])
-
-  const { state, refreshing, refreshError, revalidate } = useRefreshablePreviewBlobLoad(resetKey, loadWorkspaceFile)
-  const [view, setView] = useState<'rich' | 'source'>(() => (startLine !== undefined ? 'source' : 'rich'))
+  const resetKey = workspaceFileRequestKey({ conversationId, path })
+  const { state, refreshing, refreshError, revalidate } = usePreviewBlob(resetKey, async (signal) =>
+    consumeWorkspaceFilePrefetch(openFilePreview, resetKey) ??
+    conversationsApi.fetchWorkspaceFile(conversationId, path, { inline: true, scope: 'node', signal }),
+  )
+  const initialView = startLine !== undefined ? 'source' : 'rich'
+  const viewKey = `${resetKey}:${startLine ?? ''}`
+  const [viewState, setViewState] = useState<{ key: string; view: 'rich' | 'source' }>({ key: viewKey, view: initialView })
+  if (viewState.key !== viewKey) setViewState({ key: viewKey, view: initialView })
+  const view = viewState.key === viewKey ? viewState.view : initialView
+  const setView = useStableCallback((next: 'rich' | 'source') => setViewState({ key: viewKey, view: next }))
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
   const keepAliveBoundary = useKeepAliveBoundary()
-  const windowModeRef = useRef<ModalWindowMode>('modal')
-  const isActiveRef = useRef(isActive); isActiveRef.current = isActive
-  const prevActiveRef = useRef(isActive)
-  const prevResetKeyRef = useRef(resetKey)
-  const lastFocusAttemptAtRef = useRef(0)
-  const prevConvSnapshotRef = useRef<WorkspaceConversationWatchSnapshot>({})
-  const prevViewIdentityRef = useRef({ conversationId, path, startLine })
-  const prevConvIdRef = useRef(conversationId)
+  const windowMode = useRef<ModalWindowMode>('modal')
+  const previousVisibility = useRef({ active: isActive, key: resetKey })
+  const lastFocusAttempt = useRef(0)
+  const previousSummary = useRef<WorkspaceConversationWatchSnapshot>({})
   const watchedSummary = useConversationSummary(conversationId)
-  const onWindowModeChangeRef = useRef(onWindowModeChange); onWindowModeChangeRef.current = onWindowModeChange
+
+  const refreshVisible = useStableCallback((afterFocus = false): void => {
+    if (!isActive || windowMode.current === 'minimized') return
+    if (afterFocus) lastFocusAttempt.current = Date.now()
+    void revalidate()
+  })
 
   useEffect(() => {
-    const prev = prevViewIdentityRef.current
-    if (prev.conversationId === conversationId && prev.path === path && prev.startLine === startLine) return
-    prevViewIdentityRef.current = { conversationId, path, startLine }
-    setView(startLine !== undefined ? 'source' : 'rich')
-  }, [conversationId, path, startLine])
-
-  useEffect(() => { lastFocusAttemptAtRef.current = 0 }, [resetKey])
-  useEffect(() => {
-    if (prevConvIdRef.current !== conversationId) { prevConvIdRef.current = conversationId; prevConvSnapshotRef.current = {} }
-  }, [conversationId])
-
-  const triggerBackgroundRevalidate = useCallback((): void => {
-    if (isActiveRef.current && windowModeRef.current !== 'minimized') void revalidate()
-  }, [revalidate])
-
-  useEffect(() => {
-    const wasActive = prevActiveRef.current, keyChanged = prevResetKeyRef.current !== resetKey
-    prevActiveRef.current = isActive; prevResetKeyRef.current = resetKey
-    if (!wasActive && isActive && !keyChanged && windowModeRef.current !== 'minimized') {
-      lastFocusAttemptAtRef.current = Date.now()
-      void revalidate()
+    const previous = previousVisibility.current
+    previousVisibility.current = { active: isActive, key: resetKey }
+    if (previous.key !== resetKey) lastFocusAttempt.current = 0
+    else if (!previous.active && isActive) refreshVisible(true)
+    return () => {
+      if (keepAliveBoundary?.isHidden()) previousVisibility.current.active = false
     }
-    return () => { if (keepAliveBoundary?.isHidden() === true) prevActiveRef.current = false }
-  }, [isActive, resetKey, revalidate, keepAliveBoundary])
+  }, [isActive, resetKey, refreshVisible, keepAliveBoundary])
 
   useEffect(() => {
-    if (watchedSummary === undefined) return
-    const nextSnap: WorkspaceConversationWatchSnapshot = { id: conversationId, status: watchedSummary.status, completionSeq: watchedSummary.completionSeq }
-    const settled = hasWorkspaceConversationSettled(prevConvSnapshotRef.current, nextSnap)
-    prevConvSnapshotRef.current = nextSnap
-    if (settled) triggerBackgroundRevalidate()
-  }, [conversationId, watchedSummary, triggerBackgroundRevalidate])
+    if (watchedSummary === undefined) {
+      if (previousSummary.current.id !== conversationId) previousSummary.current = { id: conversationId }
+      return
+    }
+    const next = { id: conversationId, status: watchedSummary.status, completionSeq: watchedSummary.completionSeq }
+    const settled = hasWorkspaceConversationSettled(previousSummary.current, next)
+    previousSummary.current = next
+    if (settled) refreshVisible()
+  }, [conversationId, watchedSummary?.status, watchedSummary?.completionSeq, refreshVisible])
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return
-    const onFocusOrVisible = (): void => {
-      if (document.visibilityState === 'hidden' || !isActiveRef.current || windowModeRef.current === 'minimized') return
-      const now = Date.now()
-      if (!shouldTriggerFocusRevalidate(lastFocusAttemptAtRef.current, now)) return
-      lastFocusAttemptAtRef.current = now
-      triggerBackgroundRevalidate()
+    const onFocus = (): void => {
+      if (document.visibilityState !== 'hidden' && shouldTriggerFocusRevalidate(lastFocusAttempt.current, Date.now())) refreshVisible(true)
     }
-    const onVis = (): void => { if (document.visibilityState === 'visible') onFocusOrVisible() }
-    window.addEventListener('focus', onFocusOrVisible)
-    document.addEventListener('visibilitychange', onVis)
-    return () => { window.removeEventListener('focus', onFocusOrVisible); document.removeEventListener('visibilitychange', onVis) }
-  }, [triggerBackgroundRevalidate])
+    const onVisibilityChange = (): void => { if (document.visibilityState === 'visible') onFocus() }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [refreshVisible])
 
-  const handleWindowModeChange = useCallback((mode: ModalWindowMode): void => {
-    const prevMode = windowModeRef.current
-    windowModeRef.current = mode
-    onWindowModeChangeRef.current?.(mode)
-    if (prevMode === 'minimized' && mode !== 'minimized' && isActiveRef.current) {
-      lastFocusAttemptAtRef.current = Date.now()
-      void revalidate()
-    }
-  }, [revalidate])
+  const handleWindowModeChange = useStableCallback((mode: ModalWindowMode): void => {
+    const restored = windowMode.current === 'minimized' && mode !== 'minimized'
+    windowMode.current = mode
+    onWindowModeChange?.(mode)
+    if (restored) refreshVisible(true)
+  })
 
   const handleManualRefresh = useCallback((): void => {
-    void revalidate().then((res) => {
-      if (!res.ok && res.aborted !== true && res.error !== undefined) {
-        pushNotice({ type: 'notification', level: 'error', title: t('conv.workspaceFile.refreshFailed'), body: res.error })
+    void revalidate().then((message) => {
+      if (message !== undefined) {
+        pushNotice({ type: 'notification', level: 'error', title: t('conv.workspaceFile.refreshFailed'), body: message })
       }
     })
   }, [revalidate, pushNotice, t])
 
-  const activeMeta = fileMetaState.key === resetKey ? fileMetaState : undefined
+  const activeMeta = state.phase === 'loaded' ? state : undefined
   const insideCwd = activeMeta?.insideCwd ?? !isOutsideCwdPath(path)
   const resolvedPath = activeMeta?.resolvedPath
   const nodeId = watchedSummary?.nodeId
@@ -829,9 +602,8 @@ export function useWorkspaceFilePreview({
   const sepIdx = Math.max(basePath.lastIndexOf('/'), basePath.lastIndexOf('\\'))
   const fileName = sepIdx === -1 ? basePath : basePath.slice(sepIdx + 1)
   const workspaceBaseDir = sepIdx > 0 ? basePath.slice(0, sepIdx) : sepIdx === 0 ? basePath[0] : undefined
-  const fileMeta = useMemo(() => ({ name: fileName }), [fileName])
   const mime = state.phase === 'loaded' ? state.blob.type : ''
-  const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, fileMeta, mime, resetKey)
+  const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, { name: fileName }, mime, resetKey)
   const { isTextLike, markdown, language } = deriveFilePreviewKind(fileName, mime)
   const { markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading } = useMarkdownOutlineSync({
     markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey,
@@ -840,11 +612,6 @@ export function useWorkspaceFilePreview({
     () => (startLine !== undefined ? { start: startLine, ...(endLine !== undefined ? { end: endLine } : {}) } : undefined),
     [startLine, endLine],
   )
-  const lineBadge = startLine !== undefined
-    ? endLine !== undefined && endLine > startLine
-      ? t('conv.workspaceFile.lineRange', { start: startLine, end: endLine })
-      : t('conv.workspaceFile.lineSingle', { line: startLine })
-    : null
   const download = useCallback((): void => {
     void conversationsApi.downloadWorkspaceFileToBrowser(conversationId, path, fileName).catch((error: unknown) =>
       pushNotice({ type: 'notification', level: 'error', title: t('conv.artifact.downloadFailed'), body: errorText(error) }),
@@ -855,6 +622,6 @@ export function useWorkspaceFilePreview({
     state, refreshing, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
     view, setView, fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, mime, text, textState,
     isTextLike, markdown, language, markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading,
-    highlightLines, lineBadge, modalBodyRef, markdownPreviewRef, handleWindowModeChange, handleManualRefresh, download,
+    highlightLines, modalBodyRef, markdownPreviewRef, handleWindowModeChange, handleManualRefresh, download,
   }
 }

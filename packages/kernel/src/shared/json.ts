@@ -1,5 +1,9 @@
 import { HelmxError } from '@helmx/protocol'
 
+export function pickDefined<T extends Record<string, unknown>>(obj: T): T {
+  return Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined)) as T
+}
+
 export interface StripUndefinedOptions {
   /**
    * Behavior when encountering a cycle on the active traversal path:

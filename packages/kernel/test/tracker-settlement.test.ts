@@ -7,14 +7,14 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { Harness, createRegistry } from '@earendil-works/pi-durable'
+import type { Harness } from '@earendil-works/pi-durable'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary } from '@helmx/protocol'
-import { ConversationTracker, isContinuedRun, type TrackerEvents } from '../src/runtime/conversations.js'
+import { isContinuedRun, type ConversationTracker, type TrackerEvents } from '../src/runtime/conversations.js'
 import { openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore } from '../src/runtime/store.js'
-import { deferred, makeFauxModels, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeConvMeta, openRawTracker } from './helpers/conv-fixture.js'
+import { deferred, sleep, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { makeConvMeta, openRawTracker, openTrackerHarness } from './helpers/conv-fixture.js'
 
 interface SettlementRecord { outcome: string; error: string | undefined; inputIds: string[]; settledAt: number; conversation: ConversationSummary }
 
@@ -38,17 +38,8 @@ async function submitBound(conv: NonNullable<Awaited<ReturnType<Harness['convers
 }
 
 async function openHarnessDir(dir: string, resume = false, events: Partial<TrackerEvents> = {}) {
-  const database = await openHelmxDatabase(dir)
-  const store = new HelmxStore(database)
-  await store.load()
-  const { models, faux } = makeFauxModels()
-  const harness = await Harness.open(database.storage, { models: () => models, registry: createRegistry() }, BACKGROUND_CONTEXT)
-  if (resume) harness.resume()
-  const tracker = new ConversationTracker({
-    harness,
-    store,
-    events: { onSummaryChanged: () => {}, onInputCommitted: () => {}, onAssistantText: () => {}, onTurnSettled: () => {}, ...events },
-  })
+  const { database, store, harness, faux, makeTracker } = await openTrackerHarness(dir, { autoResume: resume })
+  const tracker = makeTracker(events)
   return {
     database, store, harness, faux, tracker,
     close: async (cid?: number) => {

@@ -1,8 +1,10 @@
 /** Pure chart data model for builtin:json-render chart primitives: numeric coercion, limits, scales, formatting (no React). */
-export const MAX_CHART_POINTS = 500
-export const MAX_CHART_SERIES = 12
+import { SPEC_LIMITS } from '../spec-contract.js'
+
+export const MAX_CHART_POINTS = SPEC_LIMITS.maxChartPoints
+export const MAX_CHART_SERIES = SPEC_LIMITS.maxChartSeries
 export const MAX_HEATMAP_COLS = 40
-export const MAX_HEATMAP_ROWS = 24
+export const MAX_HEATMAP_ROWS = SPEC_LIMITS.maxHeatmapCells / MAX_HEATMAP_COLS
 
 /** Semantic tone closed set - identical to spec-contract CHART_TONE so validate_spec and rendering agree. */
 export type ChartTone = 'accent' | 'ok' | 'warn' | 'err'

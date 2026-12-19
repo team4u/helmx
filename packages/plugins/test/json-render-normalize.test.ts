@@ -4,34 +4,10 @@
  * 契约（spec-contract.ts）与客户端 normalizeSpec 同源：无效子树降级为 `__degraded__` 节点并保留有效兄弟，
  * 根级/预算级错误整卡降级；软性问题（未知组件、枚举不符等）保留给运行时安全回退，不在渲染期降级。
  */
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
-import { useTempDir } from './helpers/plugin-test-env.js'
-
-const g = globalThis as Record<string, unknown>
-
-async function loadNormalize() {
-  ensureHappyDom()
-  const { mkdirSync, writeFileSync } = await import('node:fs')
-  const { dirname, join, resolve } = await import('node:path')
-  const { fileURLToPath, pathToFileURL } = await import('node:url')
-  const { createRequire } = await import('node:module')
-  const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-  const React = createRequire(import.meta.url)('react') as typeof import('react')
-  g[CLIENT_SHARED_GLOBALS['react']!] = React
-  g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = createRequire(import.meta.url)('react/jsx-runtime')
-  g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = await import('@helmx/ui')
-  g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = await import('@helmx/plugin-client')
-  g[CLIENT_SHARED_GLOBALS['lucide-react']!] = await import('lucide-react')
-  const here = dirname(fileURLToPath(import.meta.url))
-  const cacheDir = resolve(here, '../../../node_modules/.cache/helmx-test-plugin-clients/json-render-normalize')
-  mkdirSync(cacheDir, { recursive: true })
-  const compiled = await compilePluginClientModule('builtin:json-render', resolve(here, '../src/json-render/client'), 'spec-normalize.ts', cacheDir)
-  const modPath = join(cacheDir, 'spec-normalize.test.mjs')
-  writeFileSync(modPath, compiled.code, 'utf8')
-  return await import(pathToFileURL(modPath).href) as NormalizeModule
-}
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
 interface NormalizedNode { component: string; props: Record<string, unknown>; children: NormalizedNode[] }
 
@@ -45,9 +21,10 @@ interface NormalizeModule {
   isDegradedNode(node: { component: string }): boolean
 }
 
-test('局部降级：无效子树变 __degraded__ 并保留有效兄弟，诊断路径与双语原因正确', async (t) => {
-  useTempDir(t, 'helmx-jr-normalize-')
-  const { normalizeSpec, isDegradedNode } = await loadNormalize()
+const { loadBundle } = await setupJsonRenderClient()
+const { normalizeSpec, isDegradedNode } = await loadBundle<NormalizeModule>('spec-normalize.ts')
+
+test('局部降级：无效子树变 __degraded__ 并保留有效兄弟，诊断路径与双语原因正确', () => {
 
   // 缺失必填 / 非法枚举（软性，不降级）/ 非法动作（硬性，降级）
   const res = normalizeSpec({
@@ -76,17 +53,16 @@ test('局部降级：无效子树变 __degraded__ 并保留有效兄弟，诊断
   assert.match(String(zh.root!.children[0]!.props['reason']), /危险输入已阻断/)
 })
 
-test('根 data/state/result/refresh 永不泄漏进根组件 props（#119-1）；根级未声明作用域引用保持 warning 不局部降级', async (t) => {
-  useTempDir(t, 'helmx-jr-normalize-')
-  const { normalizeSpec } = await loadNormalize()
+test('根 data/state/result/refresh 永不泄漏进根组件 props（#119-1）；根级未声明作用域引用保持 warning 不局部降级', () => {
 
   const res = normalizeSpec({
     component: 'Card', title: 'T', data: { rows: [1] }, state: { mode: 'a' },
     result: { jobs: { total: 3 } },
     refresh: { type: 'helmx:action', pluginId: 'p', actionId: 'q', resultKey: 'jobs' },
-    children: [{ component: 'Text', text: '{$result.jobs.total}' }, { component: 'Text', text: '{$data.rows.length}' }],
+    children: ['plain', { component: 'Text', text: '{$result.jobs.total}' }, { component: 'Text', text: '{$data.rows.length}' }],
   })
   assert.equal(res.degraded, false)
+  assert.deepEqual(res.root?.children[0], { component: 'Text', props: { variant: 'body', text: 'plain' }, children: [] })
   assert.deepEqual(res.root!.props, { title: 'T' }, JSON.stringify(res.root!.props))
   assert.equal(res.issues.some((i) => i.code === 'unknown_prop'), false)
   assert.equal(res.issues.some((i) => i.code === 'scope_not_declared'), false)
@@ -102,9 +78,13 @@ test('根 data/state/result/refresh 永不泄漏进根组件 props（#119-1）�
   assert.ok(send.issues.some((i) => i.code === 'scope_not_declared' && i.path === '/children/0/action/text' && i.severity === 'warning'))
 })
 
-test('不支持的输入类型渲染期局部降级（绝不回退为明文输入框）；软性枚举违规仍交组件默认值', async (t) => {
-  useTempDir(t, 'helmx-jr-normalize-')
-  const { normalizeSpec } = await loadNormalize()
+test('渲染 props 排除原型链键', () => {
+  const normalized = normalizeSpec(JSON.parse('{"component":"Text","text":"x","__proto__":{"polluted":true}}'))
+  assert.deepEqual(normalized.root?.props, { text: 'x' })
+  assert.equal(({} as Record<string, unknown>)['polluted'], undefined)
+})
+
+test('不支持的输入类型渲染期局部降级（绝不回退为明文输入框）；软性枚举违规仍交组件默认值', () => {
   const res = normalizeSpec({
     component: 'Stack',
     children: [
@@ -126,9 +106,7 @@ test('不支持的输入类型渲染期局部降级（绝不回退为明文输�
   assert.equal(res.root!.children[4]!.props['text'], 'sibling')
 })
 
-test('type 只作组件名别名：冲突值（含 number/text/password）整卡或局部降级并指导，不做迁移映射；根自身属性 error 整卡降级', async (t) => {
-  useTempDir(t, 'helmx-jr-normalize-')
-  const { normalizeSpec } = await loadNormalize()
+test('type 只作组件名别名：冲突值（含 number/text/password）整卡或局部降级并指导，不做迁移映射；根自身属性 error 整卡降级', () => {
 
   // #229 裁决：去掉 type→inputType 迁移映射。冲突值必须降级——否则剥掉 type 后控件按默认明文渲染（#222 静默文本化）。
   for (const [type, re] of [['number', /inputType": "number"/], ['text', /inputType/], ['password', /secret: true/]] as const) {
@@ -143,6 +121,15 @@ test('type 只作组件名别名：冲突值（含 number/text/password）整卡
   assert.equal(flat.degraded, true)
   assert.equal(flat.root!.component, '__degraded__')
   assert.match(String(flat.root!.props['reason']), /not a supported input prop/)
+  const flatChild = normalizeSpec({ root: 'r', elements: {
+    r: { type: 'Stack', children: ['field', 'text'] },
+    field: { type: 'TextInput', props: { type: 'password' } },
+    text: { type: 'Text', props: { text: 'sibling' } },
+  } })
+  assert.equal(flatChild.degraded, false)
+  assert.equal(flatChild.root?.children[0]?.component, '__degraded__')
+  assert.match(String(flatChild.root?.children[0]?.props['reason']), /secret: true/)
+  assert.equal(flatChild.root?.children[1]?.props['text'], 'sibling')
   // 子节点冲突局部降级，兄弟保留
   const child = normalizeSpec({ component: 'Stack', children: [{ component: 'TextInput', type: 'number', value: '' }, { component: 'TextInput', inputType: 'password', value: '' }, { component: 'Badge', text: 'x', tone: 'purple' }, { component: 'Text', text: 'sib' }] })
   assert.equal(child.degraded, false)
@@ -199,9 +186,7 @@ test('type 只作组件名别名：冲突值（含 number/text/password）整卡
   assert.equal(softChild.root!.children[0]!.component, 'Text')
 })
 
-test('根级与预算级错误整卡降级；扁平循环/重复引用在原位局部降级', async (t) => {
-  useTempDir(t, 'helmx-jr-normalize-')
-  const { normalizeSpec } = await loadNormalize()
+test('根级与预算级错误整卡降级；扁平循环/重复引用在原位局部降级', () => {
 
   assert.equal(normalizeSpec(null).degraded, true)
   assert.equal(normalizeSpec({ foo: 1 }).degraded, true)

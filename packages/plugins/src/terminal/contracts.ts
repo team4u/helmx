@@ -14,6 +14,21 @@ import {
   type WorkspaceTabStatusTone,
 } from '@helmx/protocol/browser'
 
+import { MAX_KEYBINDING_STEPS } from './shortcuts.js'
+import {
+  AGENT_SIGNAL_CONFIDENCE_VALUES, AGENT_SIGNAL_KIND_VALUES, AGENT_SIGNAL_SOURCE_VALUES, PROCESS_STATE_VALUES,
+  STATUS_STRATEGY_VALUES, TERMINAL_BACKEND_STATUS_VALUES, TERMINAL_BACKEND_VALUES, TERMINAL_PLUGIN_ID,
+} from './terminal-values.js'
+
+export {
+  TERMINAL_CHANNEL_ID, TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SCREEN_ID, TERMINAL_SESSIONS_DOC, TERMINAL_SUMMARY_DOC,
+} from './terminal-values.js'
+
+export {
+  ALLOWED_NAMED_KEYS, DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_TERMINAL_PREFERENCES_DOC, DEFAULT_MOBILE_TOOLBAR_IDS,
+  MAX_KEYBINDING_STEPS, MAX_STEP_TEXT_LENGTH, TERMINAL_PREFERENCES_DOC, isAllowedNamedKey,
+} from './shortcuts.js'
+
 type ObjectSchemaWithProperties<S extends Schema<unknown>> = S & { readonly properties: Record<string, JsonSchema> }
 const asObj = <S extends Schema<unknown>>(schema: S): ObjectSchemaWithProperties<S> => schema as ObjectSchemaWithProperties<S>
 
@@ -30,19 +45,12 @@ const optBool = (description: string) => s.optional(bool(description))
 const num = (description: string) => s.number({ description })
 const optNum = (description: string) => s.optional(num(description))
 
-export const TERMINAL_PLUGIN_ID = 'builtin:terminal' as const
-export const TERMINAL_SCREEN_ID = 'workspace' as const
 export const TERMINAL_PANEL_ID = 'terminal' as const
-export const TERMINAL_CHANNEL_ID = 'attach' as const
 export const TERMINAL_SKILL_ID = 'terminal' as const
 
 export const TERMINAL_IDENTITY_DOC = 'identity' as const
-export const TERMINAL_SESSIONS_DOC = 'sessions' as const
-export const TERMINAL_PRESETS_DOC = 'presets' as const
 /** Private durable doc (`public: false`) holding per-session / per-preset launch config (command, args, env). */
 export const TERMINAL_LAUNCH_DOC = 'launch' as const
-export const TERMINAL_SUMMARY_DOC = 'summary' as const
-export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 
 export const MAX_TERMINALS = 100
 export const MAX_PRESETS = 50
@@ -102,10 +110,8 @@ export const MIN_TERMINAL_ROWS = 4
 export const MAX_TERMINAL_ROWS = 200
 
 export const MAX_KEYBINDINGS = 64
-export const MAX_KEYBINDING_STEPS = 32
 export const MAX_MOBILE_TOOLBAR_IDS = 32
 export const MAX_STEP_DELAY_MS = 5_000
-export const MAX_STEP_TEXT_LENGTH = 4000
 
 export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
 export const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
@@ -116,37 +122,19 @@ export const RESERVED_ENV_KEYS: ReadonlySet<string> = new Set([
   'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'PSMUX_DATA_DIR', 'PSMUX_NO_WARM',
 ])
 
-/** Strict allowlist of named keys permitted in `terminal.send` (`keys`) and WS `{ type: 'keys' }`. */
-export const ALLOWED_NAMED_KEYS: ReadonlySet<string> = (() => {
-  const keys = new Set<string>([
-    'Enter', 'Escape', 'Tab', 'BTab', 'BSpace', 'Up', 'Down', 'Left', 'Right', 'Home', 'End', 'PageUp', 'PageDown',
-  ])
-  for (let c = 97; c <= 122; c += 1) {
-    const ch = String.fromCharCode(c)
-    keys.add(`C-${ch}`)
-    keys.add(`M-${ch}`)
-  }
-  for (let n = 1; n <= 12; n += 1) keys.add(`F${n}`)
-  return keys
-})()
-
-export const isAllowedNamedKey = (key: string): boolean => ALLOWED_NAMED_KEYS.has(key)
-
 // ---------------------------------------------------------------------------
 // Shared JSON Schemas & Single-Source Inferred Domain Types
 // ---------------------------------------------------------------------------
 
 const DESIRED_STATE_SCHEMA = s.enum(['open', 'closing'] as const, { description: 'Persisted desired lifecycle state' })
-const PROCESS_STATE_VALUES = ['starting', 'running', 'exited', 'offline', 'error'] as const
-const STATUS_STRATEGY_VALUES = ['shell', 'agent-hook', 'agent-heuristic'] as const
 
-const AGENT_SIGNAL_KIND_SCHEMA = s.enum(['unknown', 'working', 'needs_attention', 'idle_hint'] as const, {
+const AGENT_SIGNAL_KIND_SCHEMA = s.enum(AGENT_SIGNAL_KIND_VALUES, {
   description: 'Observed agent signal classification',
 })
-const AGENT_SIGNAL_SOURCE_SCHEMA = s.enum(['none', 'hook', 'osc_bell', 'tmux_meta', 'output_heuristic'] as const, {
+const AGENT_SIGNAL_SOURCE_SCHEMA = s.enum(AGENT_SIGNAL_SOURCE_VALUES, {
   description: 'Origin channel of the observed signal',
 })
-const AGENT_SIGNAL_CONFIDENCE_SCHEMA = s.enum(['high', 'medium', 'low'] as const, {
+const AGENT_SIGNAL_CONFIDENCE_SCHEMA = s.enum(AGENT_SIGNAL_CONFIDENCE_VALUES, {
   description: 'Confidence level of the observed signal',
 })
 const AGENT_SIGNAL_SCHEMA = s.object({
@@ -234,8 +222,8 @@ export const PROBE_NODE_INPUT_SCHEMA = s.object({
   nodeId: str('Target compute node ID to probe'),
   refresh: optBool('Force re-running the probe instead of returning cached results'),
 })
-const TERMINAL_BACKEND_SCHEMA = s.enum(['tmux', 'psmux'] as const, { description: 'Terminal multiplexer backend used on the target node' })
-const TERMINAL_BACKEND_STATUS_SCHEMA = s.enum(['ready', 'missing', 'incompatible', 'error'] as const, {
+const TERMINAL_BACKEND_SCHEMA = s.enum(TERMINAL_BACKEND_VALUES, { description: 'Terminal multiplexer backend used on the target node' })
+const TERMINAL_BACKEND_STATUS_SCHEMA = s.enum(TERMINAL_BACKEND_STATUS_VALUES, {
   description: 'Availability and compatibility status of the terminal multiplexer backend',
 })
 const NODE_TMUX_CAPABILITIES_SCHEMA = s.object({
@@ -649,6 +637,7 @@ export interface TerminalPresetsDoc { items: TerminalPublicPreset[]; hiddenBuilt
 export type TerminalSession = Infer<typeof TERMINAL_SESSION_SCHEMA>
 export type TerminalViewItem = Infer<typeof TERMINAL_VIEW_ITEM_SCHEMA>
 export type TerminalWorkspaceFileItem = Infer<typeof WORKSPACE_FILE_ITEM_SCHEMA>
+export type TerminalWorkspaceFilesResult = Infer<typeof LIST_WORKSPACE_FILES_OUTPUT_SCHEMA>
 export type TerminalKeybindingStepKind = Infer<typeof KEYBINDING_STEP_KIND_SCHEMA>
 export type TerminalKeybindingStepInput = Infer<typeof KEYBINDING_STEP_INPUT_SCHEMA>
 export type TerminalKeybindingStep = Infer<typeof KEYBINDING_STEP_SCHEMA>
@@ -681,27 +670,6 @@ export type SendTerminalInput = Infer<typeof SEND_INPUT_SCHEMA>
 export type WaitTerminalInput = Infer<typeof WAIT_INPUT_SCHEMA>
 export type PresetSaveInput = Infer<typeof PRESET_SAVE_INPUT_SCHEMA>
 export type TerminalPreferencesSaveInput = Infer<typeof PREFERENCES_SAVE_INPUT_SCHEMA>
-
-const delay40: TerminalKeybindingStep = { kind: 'delay', value: '', delayMs: 40 }
-export const DEFAULT_TERMINAL_KEYBINDINGS: readonly TerminalKeybinding[] = Object.freeze([
-  Object.freeze({ id: 'kb-shift-tab', label: 'Shift+Tab', icon: 'zap', steps: [{ kind: 'key' as const, value: 'BTab' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-yes-enter', label: 'y+↵', icon: 'check', steps: [{ kind: 'text' as const, value: 'y' }, delay40, { kind: 'key' as const, value: 'Enter' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-down-enter', label: '↓+↵', icon: 'arrow-down', steps: [{ kind: 'key' as const, value: 'Down' }, delay40, { kind: 'key' as const, value: 'Enter' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-esc', label: 'Esc', icon: 'shield', steps: [{ kind: 'key' as const, value: 'Escape' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-compact', label: '/compact', icon: 'sparkles', steps: [{ kind: 'text' as const, value: '/compact' }, delay40, { kind: 'key' as const, value: 'Enter' }], showInDesktop: true, builtin: true }),
-  Object.freeze({ id: 'kb-enter', label: 'Enter', icon: 'corner-down-right', steps: [{ kind: 'key' as const, value: 'Enter' }], showInDesktop: false, builtin: true }),
-])
-
-export const DEFAULT_MOBILE_TOOLBAR_IDS: readonly string[] = Object.freeze([
-  'shortcuts', 'sendbox', 'esc', 'tab', 'ctrl', 'alt', 'shift',
-  'arrow-left', 'arrow-down', 'arrow-up', 'arrow-right', 'enter', 'shift-tab', 'ctrl-c',
-])
-
-export const DEFAULT_TERMINAL_PREFERENCES_DOC: TerminalPreferencesDoc = {
-  keybindings: DEFAULT_TERMINAL_KEYBINDINGS.map((kb) => ({ ...kb, steps: kb.steps.map((step) => ({ ...step })) })),
-  mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS],
-  updatedAt: 0,
-}
 
 export interface TerminalSessionsDoc { items: TerminalSession[] }
 

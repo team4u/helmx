@@ -9,15 +9,14 @@ import { useCallback, useMemo, useState } from 'react'
 import { resetHappyDom } from '@helmx/test-kit/dom'
 import { ScreenFrame, ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import {
-  actClick, actFlush, createFakeXtermAddonConstructors, createTerminalHostPort as createHarness,
-  makeTerminalSession, makeTerminalViewItem, mustQuery, registerTerminalCssStub, withMountedTerminal,
+  actClick, actFlush, assertTextMatches, makeScreenDocs, createFakeXtermAddonConstructors, createTerminalHostPort as createHarness,
+  makeTerminalViewItem, mustQuery, registerTerminalCssStub, withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
 
 registerTerminalCssStub()
 
 const {
-  BUILTIN_DEFAULT_PRESETS, TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC, TERMINAL_SESSIONS_DOC,
-  TERMINAL_SUMMARY_DOC, defaultAgentSignal, formatTerminalFullTimestamp,
+  BUILTIN_DEFAULT_PRESETS, defaultAgentSignal, formatTerminalFullTimestamp,
 } = await import('../src/terminal/client/types.ts')
 const { TerminalTitlePopover } = await import('../src/terminal/client/TerminalTitlePopover.tsx')
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
@@ -55,11 +54,6 @@ function HostedScreenShell({ title, multiDocHosted = true, children }: { title: 
   )
 }
 
-function assertTextPresence(text: string, present: readonly string[], absent: readonly string[] = []): void {
-  for (const needle of present) assert.ok(text.includes(needle), `expected text to include "${needle}"`)
-  for (const needle of absent) assert.equal(text.includes(needle), false, `expected text to omit "${needle}"`)
-}
-
 afterEach(() => resetHappyDom())
 
 describe('TerminalTitlePopover & topbar title popover', () => {
@@ -80,8 +74,8 @@ describe('TerminalTitlePopover & topbar title popover', () => {
         const meta = mustQuery(host, '.kv-grid.pane-title-popover-meta')
         const statusVal = mustQuery(meta, '.term-title-popover-status')
         assert.ok(statusVal.classList.contains('pane-title-meta-warn') && statusVal.querySelector('.helmx-status-light') !== null)
-        assertTextPresence(statusVal.textContent ?? '', ['待确认', 'Approve git push'])
-        assertTextPresence(meta.textContent ?? '', [
+        assertTextMatches(statusVal.textContent ?? '', ['待确认', 'Approve git push'])
+        assertTextMatches(meta.textContent ?? '', [
           'term-42', 'gpu-box (gpu-1)', '离线', '/workspace/helmx', 'Claude Code', 'claude-sonnet-4-6',
           'claude', 'Claude Code — helmx', '140 × 42', 'helmx_term_42', '2', '#88',
           formatTerminalFullTimestamp(createdAt), formatTerminalFullTimestamp(lastActivityAt),
@@ -102,7 +96,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
         const statusVal = mustQuery(host, '.term-title-popover-status')
         assert.ok(!statusVal.classList.contains('pane-title-meta-warn') && statusVal.querySelector('.helmx-status-light') === null)
         assert.equal(statusVal.textContent, 'Running')
-        assertTextPresence(host.textContent ?? '', [], ['Pane title', 'Model', 'Size'])
+        assertTextMatches(host.textContent ?? '', [], ['Pane title', 'Model', 'Size'])
       },
     )
   })
@@ -111,16 +105,10 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     const createdAt = Date.UTC(2026, 4, 1, 8, 0, 0), lastActivityAt = Date.UTC(2026, 4, 1, 8, 30, 0)
     const harness = createHarness({
       locale: 'zh-CN',
-      docs: {
-        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
-          items: [makeTerminalSession({ id: 'term-1', nodeId: 'gpu-1', cwd: '/srv/app', title: 'API Server', presetId: 'agy', model: 'gemini-4-neon-high', tmuxSessionName: 'helmx_api_1', createdAt })],
-        },
-        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
-          attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
-          items: [{ id: 'term-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 1 }],
-        },
-        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
-      },
+      docs: makeScreenDocs([{ id: 'term-1', nodeId: 'gpu-1', cwd: '/srv/app', title: 'API Server', presetId: 'agy', model: 'gemini-4-neon-high', tmuxSessionName: 'helmx_api_1', createdAt }], {
+        attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
+        items: [{ id: 'term-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 1 }],
+      }),
       onAction: (actionId) =>
         actionId === 'list'
           ? { items: [{ id: 'term-1', processState: 'running', foregroundCommand: 'pnpm test', paneTitle: 'vitest watch', cols: 120, rows: 36, attachedClients: 3, lastActivityAt, nodeOnline: true, agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', summary: 'Running tests', updatedAt: lastActivityAt } }] }
@@ -147,8 +135,8 @@ describe('TerminalTitlePopover & topbar title popover', () => {
         assert.equal(harness.actionCalls.filter((c) => c.actionId === 'list').length, 1)
 
         const popover = mustQuery(document.body, '.pane-title-popover')
-        assertTextPresence(popover.textContent ?? '', [
-          'API Server', 'term-1', 'gpu-1', '/srv/app', 'Antigravity (agy)', 'gemini-4-neon-high',
+        assertTextMatches(popover.textContent ?? '', [
+          'API Server', 'term-1', 'gpu-1', '/srv/app', 'Agy', 'gemini-4-neon-high',
           'pnpm test', 'vitest watch', '120 × 36', 'helmx_api_1',
           formatTerminalFullTimestamp(createdAt), formatTerminalFullTimestamp(lastActivityAt),
         ], ['gpu-box (gpu-1)'])
@@ -181,16 +169,10 @@ describe('TerminalTitlePopover & topbar title popover', () => {
   test('split pane (hosted, multiDocHosted: false): header title follows the open terminal instead of the screen name', async () => {
     const harness = createHarness({
       locale: 'zh-CN',
-      docs: {
-        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
-          items: [makeTerminalSession({ id: 'term-1', nodeId: 'gpu-1', cwd: '/srv/app', title: 'API Server', presetId: 'agy', model: 'gemini-4-neon-high', tmuxSessionName: 'helmx_api_1', createdAt: 0 })],
-        },
-        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
-          attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
-          items: [{ id: 'term-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 1 }],
-        },
-        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
-      },
+      docs: makeScreenDocs([{ id: 'term-1', nodeId: 'gpu-1', cwd: '/srv/app', title: 'API Server', presetId: 'agy', model: 'gemini-4-neon-high', tmuxSessionName: 'helmx_api_1', createdAt: 0 }], {
+        attentionCount: 0, attentionTone: 'neutral', hasWorking: true,
+        items: [{ id: 'term-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 1 }],
+      }),
     })
 
     await withMountedTerminal(

@@ -19,7 +19,7 @@ import { HostStoreProviders } from './helpers/host-store.js'
 const enT = createWebTranslator('en')
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).React = React
-const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
+const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 
 const mEntry = (id: number, provider: string, model: string, blocks: unknown[], opts: { thinkingLevel?: string; providerThinkingLevel?: string } = {}): ConversationEntry =>
   ({ id, kind: 'pi.assistant', model: [{ role: 'assistant', provider, model, ...opts, content: blocks, timestamp: 1731234510000, stopReason: 'stop' }] })

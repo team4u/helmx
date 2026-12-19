@@ -6,13 +6,13 @@ import { useState, type ReactNode } from 'react'
 import { Button, HelmxIcon } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import type { NoteAssetLink } from './asset-cache.ts'
+import type { NoteAssetRef } from '../asset-refs.js'
 import { NOTES_COPY, notesRemoveAttachmentAria } from './copy.ts'
 
 export interface NoteAttachmentsStripProps {
   mode: 'read' | 'edit'
   locale: HelmxLocale
-  items: readonly NoteAssetLink[]
+  items: readonly NoteAssetRef[]
   disabled?: boolean
   className?: string
   onDownload?: (assetPath: string, filename?: string) => Promise<void>

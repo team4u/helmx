@@ -10,7 +10,7 @@ import { jsonOk } from './helpers/fetch-stub.js'
 import { makeAssistantEntry, makeUserEntry } from './helpers/fixtures.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
 import { isApplePlatform } from '../src/shell/shortcuts-model.js'
-import { clearRightStageTabDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
+import { clearConversationFormDirty, setConversationFormDirty } from '../src/conversation/conversation-stores.js'
 import {
   WIDE_PANEL, conversations, doAndSettle, host, mockViewportWidth, mount, mountMemory, mountReal,
   navHash, observed, originalMatchMedia, reset, sendSseEvent, settle, storeHandle, summary,
@@ -425,10 +425,10 @@ describe('conversation-right-stage-desktop', () => {
     assert.ok(c11Items.some((el) => /Open parent \(#1\)/.test(el.textContent ?? '')))
     await dismiss()
 
-    await act(async () => { setRightStageTabDirty('c:11', true) })
+    await act(async () => { setConversationFormDirty('right-stage-test:11', true, 11) })
     const dirtySwap = q<HTMLButtonElement>('.right-stage-swap-btn', host!)!
     assert.ok(dirtySwap.disabled && /unsaved edits/.test(dirtySwap.getAttribute('aria-label') ?? ''))
-    await act(async () => { clearRightStageTabDirty('c:11') })
+    await act(async () => { clearConversationFormDirty('right-stage-test:11') })
 
     const swapBtn = q<HTMLButtonElement>('.right-stage-swap-btn', host!)!
     assert.equal(swapBtn.disabled, false)

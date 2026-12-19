@@ -107,7 +107,7 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
 
   const first = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
   recordMemoryCache('missing-mem-key', clientRoot, { version: DEPS_LIST_VERSION, module: 'index.tsx', root: clientRoot, contentHash: first.contentHash, dependencies: [{ path: 'missing-dep.ts', sha256: 'abc' }] }, first)
-  assert.equal(lookupMemoryCache('missing-mem-key', clientRoot), undefined)
+  assert.equal(lookupMemoryCache('missing-mem-key'), undefined)
 
   const stagingDir = join(cacheDir, 'plugin-staging', safeDirName('test:mem-skip'))
   const baseName = safeFileName('index.tsx')
@@ -187,7 +187,7 @@ test('client-cache: missing stat skip, traversal containment, atomic republish u
   writeFileSync(join(clientRoot, 'lru.ts'), 'export const k = 1;\n')
   const lruList = { version: DEPS_LIST_VERSION as typeof DEPS_LIST_VERSION, module: 'lru.ts', root: clientRoot, contentHash: first.contentHash, dependencies: [{ path: 'lru.ts', sha256: 'abc' }] }
   for (let i = 0; i < 140; i += 1) recordMemoryCache(`lru-key-${i}`, clientRoot, lruList, first)
-  assert.equal(lookupMemoryCache('lru-key-0', clientRoot), undefined)
-  assert.ok(lookupMemoryCache('lru-key-139', clientRoot) !== undefined)
+  assert.equal(lookupMemoryCache('lru-key-0'), undefined)
+  assert.ok(lookupMemoryCache('lru-key-139') !== undefined)
   clearClientCompilerMemoryCache()
 })

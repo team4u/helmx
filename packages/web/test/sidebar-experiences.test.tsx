@@ -12,7 +12,7 @@ import {
   actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks,
   mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot,
 } from './helpers/dom-harness.js'
-import { resetStandbyDrafts } from '../src/conversation/standby-model.js'
+import { resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
 import { clickSidebarManageMenuItem, setSidebarBatchMode } from './helpers/overview-harness.js'

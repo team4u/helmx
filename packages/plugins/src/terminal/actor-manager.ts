@@ -4,6 +4,7 @@
  * `SendDedupCache` (`requestId` dedup), `expectedGeneration` CAS 409, and
  * lossless 5-step `stop()` (NEVER kills any node `tmux`/`psmux` server or session).
  */
+import { resolvePublicPresets } from './public-presets.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
@@ -42,7 +43,6 @@ import {
   type TerminalLaunchConfig,
   type TerminalLaunchDoc,
   type TerminalPreset,
-  type TerminalPresetModelItem,
   type TerminalPresetModelOption,
   type TerminalPresetModelsResult,
   type TerminalPresetsDoc,
@@ -71,7 +71,6 @@ import {
   normalizeWindowsRealPath,
   pruneSessionLaunch,
   savePresetInDoc,
-  toPublicPreset,
   validateCommandAndArgs,
   validateEnvMap,
   validateTerminalModel,
@@ -122,6 +121,12 @@ export type { CreateTerminalInput, DuplicateTerminalInput, ReadTerminalInput, Se
 
 const DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = ['needs_attention', 'idle_hint', 'exited', 'offline']
 const MATCH_TEXT_DEFAULT_WAIT_TARGETS: readonly TerminalWaitTarget[] = ['exited', 'offline']
+
+type AgyModelProbeResult = { items: TerminalPresetModelOption[] } | { probeReason: string }
+interface AgyModelProbe {
+  cached?: { items: TerminalPresetModelOption[]; expiresAt: number }
+  inFlight?: Promise<AgyModelProbeResult>
+}
 
 class SendDedupCache {
   readonly #ttlMs: number
@@ -270,8 +275,7 @@ export class TerminalManager {
   readonly #redact: TerminalRedact
   readonly #actors = new Map<string, TerminalActor>()
   readonly #nodeProbes = new NodeProbeCache()
-  readonly #modelProbeCache = new Map<string, { items: TerminalPresetModelItem[]; expiresAt: number }>()
-  readonly #modelProbeInFlight = new Map<string, Promise<{ items: TerminalPresetModelItem[]; probed: boolean; probeReason?: string }>>()
+  readonly #agyModelProbes = new Map<string, AgyModelProbe>()
   readonly #activeWaits = new Map<string, ActiveWaitRecord>()
   readonly #activeSends = new Map<string, ActiveSendRecord>()
   readonly #inFlightSends = new Map<string, Promise<SendResult>>()
@@ -282,7 +286,6 @@ export class TerminalManager {
   #provisioning = 0
   #ownerId!: string
   #stopController = new AbortController()
-  #lastPublishedSummary: TerminalSummaryDoc | undefined
   #stopped = false
 
   constructor(options: TerminalManagerOptions) {
@@ -316,7 +319,7 @@ export class TerminalManager {
 
   async onNodeChanged(nodeId: string, online: boolean): Promise<void> {
     this.#invalidateNodeRuntimeContext(nodeId)
-    for (const k of [...this.#modelProbeCache.keys()]) if (k.startsWith(`${nodeId}:`)) this.#modelProbeCache.delete(k)
+    this.#agyModelProbes.delete(nodeId)
     if (!online) {
       for (const actor of this.#actors.values()) {
         if (actor.session.nodeId === nodeId) { actor.detach(); actor.markProcessState('offline') }
@@ -855,7 +858,7 @@ export class TerminalManager {
     return s && s.cwd.trim() ? { id: s.id, nodeId: s.nodeId, cwd: s.cwd, title: s.title } : undefined
   }
 
-  presetsList(): { items: TerminalPublicPreset[] } { return { items: this.#effectivePresets().map(toPublicPreset) } }
+  presetsList(): { items: TerminalPublicPreset[] } { return { items: resolvePublicPresets(this.#opts.presetsDoc.get()) } }
   #effectivePresets(): TerminalPreset[] { return mergePresets(this.#opts.presetsDoc.get(), this.#getLaunch().presets) }
 
   async presetSave(input: PresetSaveInput): Promise<{ item: TerminalPublicPreset }> {
@@ -901,30 +904,31 @@ export class TerminalManager {
       throw new HelmxError('path_outside_workspace', `path_outside_workspace: probing models on node '${targetNodeId}' is outside conversation node '${scope.conversationNodeId}'`, 403, { nodeId: targetNodeId, conversationNodeId: scope.conversationNodeId })
     }
     if (!preset.modelFlag) return { presetId: preset.id, supported: false, probed: false, items: [] }
-    const staticItems: TerminalPresetModelItem[] = (preset.models ?? []).map((m) => ({ id: m.id, label: m.label, source: 'static' }))
-    const baseMeta = { presetId: preset.id, supported: true, modelFlag: preset.modelFlag, ...(preset.defaultModel !== undefined ? { defaultModel: preset.defaultModel } : {}) }
-    if (preset.id !== 'agy' || preset.command !== 'agy') return { ...baseMeta, probed: false, items: staticItems }
-    if (!this.#opts.provider.getNodeInfo(targetNodeId)?.online) return { ...baseMeta, probed: false, probeReason: 'node_offline', items: staticItems }
-
-    const cacheKey = `${targetNodeId}:${preset.id}`
-    if (input.refresh !== true) {
-      const cached = this.#modelProbeCache.get(cacheKey)
-      if (cached && cached.expiresAt > this.#now()) return { ...baseMeta, probed: true, items: cached.items.map((i) => ({ ...i })) }
-    }
-    let inFlight = this.#modelProbeInFlight.get(cacheKey)
-    if (!inFlight) {
-      inFlight = this.#runAgyModelsProbe(targetNodeId, preset.models, cacheKey).finally(() => {
-        if (this.#modelProbeInFlight.get(cacheKey) === inFlight) this.#modelProbeInFlight.delete(cacheKey)
-      })
-      this.#modelProbeInFlight.set(cacheKey, inFlight)
-    }
-    const res = await inFlight
-    return { ...baseMeta, probed: res.probed, ...(res.probeReason !== undefined ? { probeReason: res.probeReason } : {}), items: res.items.map((i) => ({ ...i })) }
+    const base = { presetId: preset.id, supported: true, modelFlag: preset.modelFlag, ...(preset.defaultModel !== undefined ? { defaultModel: preset.defaultModel } : {}) }
+    const probe = preset.id !== 'agy' || preset.command !== 'agy' ? undefined
+      : !this.#opts.provider.getNodeInfo(targetNodeId)?.online ? { probeReason: 'node_offline' }
+      : await this.#probeAgyModels(targetNodeId, input.refresh === true)
+    return probe && 'items' in probe
+      ? { ...base, probed: true, items: mergePresetModelItems(probe.items, preset.models) }
+      : { ...base, probed: false, ...(probe ?? {}), items: mergePresetModelItems([], preset.models) }
   }
 
-  async #runAgyModelsProbe(nodeId: string, staticModels: readonly TerminalPresetModelOption[] | undefined, cacheKey: string) {
-    const staticItems: TerminalPresetModelItem[] = (staticModels ?? []).map((m) => ({ id: m.id, label: m.label, source: 'static' }))
-    const fail = (probeReason: string) => ({ items: staticItems, probed: false, probeReason })
+  #probeAgyModels(nodeId: string, refresh: boolean): Promise<AgyModelProbeResult> {
+    const probe = this.#agyModelProbes.get(nodeId) ?? {}
+    this.#agyModelProbes.set(nodeId, probe)
+    if (!refresh && probe.cached && probe.cached.expiresAt > this.#now()) return Promise.resolve(probe.cached)
+    probe.inFlight ??= this.#runAgyModelsProbe(nodeId).then((result): AgyModelProbeResult => {
+      if (this.#agyModelProbes.get(nodeId) !== probe) {
+        return { probeReason: this.#stopped ? 'plugin_stopped' : 'node_changed' }
+      }
+      if ('items' in result) probe.cached = { items: result.items, expiresAt: this.#now() + PRESET_MODELS_CACHE_TTL_MS }
+      return result
+    }).finally(() => { probe.inFlight = undefined })
+    return probe.inFlight
+  }
+
+  async #runAgyModelsProbe(nodeId: string): Promise<AgyModelProbeResult> {
+    const fail = (probeReason: string) => ({ probeReason })
     if (!this.#opts.provider.execEnv) return fail('exec_env_unavailable')
     if (this.#stopped || this.#stopController.signal.aborted) return fail('plugin_stopped')
     try {
@@ -935,11 +939,8 @@ export class TerminalManager {
         const lo = res.output.toLowerCase()
         return fail(res.exitCode === 127 || lo.includes('enoent') || lo.includes('not found') || lo.includes('no such file') ? 'command_not_found' : `exit_${res.exitCode ?? 'error'}`)
       }
-      const parsed = parseAgyModelsOutput(res.output)
-      if (!parsed.length) return fail('empty_output')
-      const merged = mergePresetModelItems(parsed, staticModels)
-      this.#modelProbeCache.set(cacheKey, { items: merged, expiresAt: this.#now() + PRESET_MODELS_CACHE_TTL_MS })
-      return { items: merged, probed: true }
+      const items = parseAgyModelsOutput(res.output)
+      return items.length > 0 ? { items } : fail('empty_output')
     } catch (err) {
       if (err instanceof HelmxError) return fail(err.code)
       const msg = errorMessageOf(err).toLowerCase()
@@ -1044,7 +1045,7 @@ export class TerminalManager {
     this.#actors.clear()
     while (this.#unsubscribes.length > 0) try { this.#unsubscribes.pop()?.() } catch { /* ignore */ }
     this.#sendDedup.clear(); this.#inFlightSends.clear(); this.#nodeProbes.invalidateAll()
-    this.#modelProbeCache.clear(); this.#modelProbeInFlight.clear()
+    this.#agyModelProbes.clear()
     await this.#locks.drain()
     await Promise.all([this.#opts.sessionsDoc.flush(), this.#opts.presetsDoc.flush(), this.#opts.launchDoc.flush()])
   }
@@ -1250,29 +1251,21 @@ export class TerminalManager {
     }
   }
 
-  #toViewItem(session: TerminalSession): TerminalViewItem {
-    const node = this.#opts.provider.getNodeInfo(session.nodeId)
-    const rt: TerminalDetailedRuntime = this.#actors.get(session.id)?.getDetailedRuntime() ?? {
-      id: session.id, processState: node?.online ? 'starting' : 'offline',
+  #runtimeOf(session: TerminalSession, nodeOnline?: boolean): TerminalDetailedRuntime {
+    return this.#actors.get(session.id)?.getDetailedRuntime() ?? {
+      id: session.id, processState: (nodeOnline ?? this.#opts.provider.getNodeInfo(session.nodeId)?.online) ? 'starting' : 'offline',
       agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: session.createdAt },
       unreadAttention: false, attachedClients: 0, cols: DEFAULT_TERMINAL_COLS, rows: DEFAULT_TERMINAL_ROWS,
     }
-    return {
-      ...session, processState: rt.processState, agentSignal: rt.agentSignal, unreadAttention: rt.unreadAttention, attachedClients: rt.attachedClients,
-      ...(rt.foregroundCommand !== undefined ? { foregroundCommand: rt.foregroundCommand } : {}),
-      ...(rt.activeProcess !== undefined ? { activeProcess: rt.activeProcess } : {}),
-      ...(rt.paneTitle !== undefined ? { paneTitle: rt.paneTitle } : {}),
-      cols: rt.cols, rows: rt.rows,
-      ...(rt.exitCode !== undefined ? { exitCode: rt.exitCode } : {}),
-      ...(rt.lastActivityAt !== undefined ? { lastActivityAt: rt.lastActivityAt } : {}),
-      ...(rt.errorMessage !== undefined ? { errorMessage: rt.errorMessage } : {}),
-      nodeOnline: node?.online === true,
-    }
   }
 
-  #resolveSummarySubtitle(session: TerminalSession, rt?: TerminalDetailedRuntime): string | undefined {
+  #toViewItem(session: TerminalSession): TerminalViewItem {
+    const nodeOnline = this.#opts.provider.getNodeInfo(session.nodeId)?.online === true
+    return { ...session, ...this.#runtimeOf(session, nodeOnline), nodeOnline }
+  }
+
+  #resolveSummarySubtitle(session: TerminalSession, rt: TerminalDetailedRuntime): string | undefined {
     const remote = session.nodeId !== 'local' ? session.nodeId : undefined
-    if (!rt) return remote
     if (rt.processState === 'error' && rt.errorMessage !== undefined) return sanitizeSignalSummary(this.#redact(rt.errorMessage)) ?? remote
     if (rt.agentSignal.kind === 'needs_attention' && rt.agentSignal.summary !== undefined) return sanitizeSignalSummary(this.#redact(rt.agentSignal.summary)) ?? remote
     return remote
@@ -1281,17 +1274,15 @@ export class TerminalManager {
   #publishSummary(force = false): void {
     const next = projectTerminalSummary(
       this.#getSessions().filter((s) => s.desiredState === 'open').map((s) => {
-        const actor = this.#actors.get(s.id)
-        const rt = actor?.getDetailedRuntime()
-        const subtitle = this.#resolveSummarySubtitle(s, rt)
-        return rt
-          ? { id: s.id, title: s.title, ...(subtitle ? { subtitle } : {}), processState: rt.processState, signalKind: rt.agentSignal.kind, unreadAttention: rt.unreadAttention, attachedClients: rt.attachedClients, ...(rt.exitCode !== undefined ? { exitCode: rt.exitCode } : {}) }
-          : { id: s.id, title: s.title, ...(subtitle ? { subtitle } : {}), processState: this.#opts.provider.getNodeInfo(s.nodeId)?.online ? 'starting' : 'offline', signalKind: 'unknown', unreadAttention: false, attachedClients: 0 }
+        const rt = this.#runtimeOf(s)
+        return {
+          id: s.id, title: s.title, subtitle: this.#resolveSummarySubtitle(s, rt),
+          processState: rt.processState, signalKind: rt.agentSignal.kind, unreadAttention: rt.unreadAttention,
+          attachedClients: rt.attachedClients, exitCode: rt.exitCode,
+        }
       }),
     )
-    if (!force && this.#lastPublishedSummary && areTerminalSummariesEqual(this.#lastPublishedSummary, next)) return
-    this.#lastPublishedSummary = next
-    this.#opts.summaryDoc.set(next)
+    if (force || !areTerminalSummariesEqual(this.#opts.summaryDoc.get(), next)) this.#opts.summaryDoc.set(next)
   }
 
   async #stampSessionOptions(nodeId: string, sessionName: string, terminalId: string, ownerId: string, caps: NodeTmuxCapabilities, adapter: MultiplexerAdapter, ctx: NodeTerminalRuntimeContext): Promise<void> {

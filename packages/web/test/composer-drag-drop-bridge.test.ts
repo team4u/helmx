@@ -22,7 +22,7 @@ import {
   flushPendingComposerInserts,
   registerComposerInsertTarget,
   type NormalizedComposerInsertPayload,
-} from '../src/conversation/composer-insert-bridge.js'
+} from '../src/conversation/conversation-stores.js'
 
 afterEach(() => clearPendingComposerInserts())
 

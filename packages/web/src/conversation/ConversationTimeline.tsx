@@ -4,7 +4,7 @@ import { Button, HelmxIcon, LoadingState, useIsomorphicLayoutEffect } from '@hel
 import { createTimelineToolCallsStore, TimelineToolCallsContext } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { errorText } from '../lib/error-text.js'
-import { useConversationDetail, useGroupedUi, useHelmxExternalStore, useHighlightedEntryForConversation, useLoadError, useStoreActions } from '../lib/store-context.js'
+import { useConversationDetail, useHelmxExternalStore, useHighlightedEntryForConversation, useLoadError, useStoreActions } from '../lib/store-context.js'
 import { AssistantModelBoundary, AssistantTurnView } from './AssistantTurn.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import { ContextDivider, ForkContextBoundary, PluginCard, QueuedIdleNotice, TimelineLiveWaitingRow, TurnErrorNotice } from './TimelineAuxRows.js'
@@ -18,19 +18,15 @@ import { selectModelTagTurnKeys } from './timeline-message-meta.js'
 import { resolveContainmentClass, supportsTimelineContainment, timelineAnchorId, type ContainmentExclusions } from './timeline-containment-model.js'
 import {
   buildAssistantModelBoundaries,
-  buildLiveTimelineTail,
-  buildSettledTimelinePrefix,
   collectToolCallsByName,
   findLatestProcessTurnKey,
   isQueuedTimelineItem,
   lastEditableHumanInput,
-  mergeTimelinePrefixAndTail,
   type EditRequestTarget,
   type ProcessShortcutCommand,
   type TimelineItem,
   type TurnFailureSegment,
 } from './timeline-model.js'
-import { useExternalTurnTraces } from './use-external-turn-traces.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
 
 interface BeforeCommitProps {
@@ -55,7 +51,7 @@ export interface ConversationTimelineProps {
   conversation: ConversationSummary
   detailEntries: ReadonlyArray<ConversationEntry>
   live?: ConversationLive
-  timelineItems?: ReadonlyArray<TimelineItem>
+  timelineItems: ReadonlyArray<TimelineItem>
   editingEntryId?: number | null
   sendingPending?: boolean
   readingActive?: boolean
@@ -79,7 +75,7 @@ export function ConversationTimeline({
   conversation,
   detailEntries,
   live,
-  timelineItems,
+  timelineItems: items,
   editingEntryId = null,
   sendingPending = false,
   readingActive = false,
@@ -93,7 +89,6 @@ export function ConversationTimeline({
   forkContextCollapsed,
   onForkContextCollapsedChange,
 }: ConversationTimelineProps) {
-  const groupedUi = useGroupedUi()
   const store = useHelmxExternalStore()
   const highlightedEntry = useHighlightedEntryForConversation(conversation.id)
   const conversationDetail = useConversationDetail(conversation.id)
@@ -125,31 +120,6 @@ export function ConversationTimeline({
   const shownLive = tailTrimmed ? undefined : live
   const isWorking = !tailTrimmed && conversation.status === 'working'
   const isCompacting = !tailTrimmed && conversation.contextUsage?.compacting === true
-  const { settled: fbSettledExt, live: fbLiveExt } = useExternalTurnTraces({
-    enabled: timelineItems === undefined,
-    conversationId: conversation.id,
-    detailEntries,
-    modelRefs: [conversation.model, conversation.effectiveModelRef, conversation.modelOverride, conversationDetail?.model, conversationDetail?.effectiveModelRef, conversationDetail?.modelOverride],
-    liveActive: timelineItems === undefined && (isWorking || shownLive !== undefined),
-    liveTaskId: shownLive?.generation?.taskId,
-  })
-  const fbPrefix = useMemo(
-    () => (timelineItems !== undefined ? null : buildSettledTimelinePrefix(detailEntries, { timelineRenderers: groupedUi.timelineRenderers, toolViews: groupedUi.toolViews, ...(fbSettledExt ? { externalTraces: { settled: fbSettledExt } } : {}) })),
-    [timelineItems, detailEntries, groupedUi.timelineRenderers, groupedUi.toolViews, fbSettledExt],
-  )
-  const items = useMemo(() => {
-    if (timelineItems !== undefined) return timelineItems
-    const tail = buildLiveTimelineTail(fbPrefix!, {
-      ...(shownLive !== undefined ? { live: shownLive } : {}),
-      working: isWorking,
-      compacting: isCompacting,
-      timelineRenderers: groupedUi.timelineRenderers,
-      toolViews: groupedUi.toolViews,
-      ...(fbSettledExt || fbLiveExt !== null ? { externalTraces: { ...(fbSettledExt ? { settled: fbSettledExt } : {}), ...(fbLiveExt !== null ? { live: fbLiveExt } : {}) } } : {}),
-    })
-    return mergeTimelinePrefixAndTail(fbPrefix!, tail)
-  }, [timelineItems, fbPrefix, shownLive, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews, fbSettledExt, fbLiveExt])
-
   const forkPartition = useMemo(() => partitionForkTimelineItems(items, forkedFrom ?? conversation.forkedFrom ?? conversationDetail?.forkedFrom), [items, forkedFrom, conversation.forkedFrom, conversationDetail?.forkedFrom])
   const effectiveForkCollapsed = forkContextCollapsed ?? (uncontrolledFork.conversationId === conversation.id ? uncontrolledFork.collapsed : defaultForkContextCollapsed(conversation))
   const hasForkBoundary = forkPartition.anchorEntryId !== undefined && forkPartition.inheritedItems.length > 0

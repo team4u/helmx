@@ -1,68 +1,41 @@
 /** `builtin:swarm` 组合层集成测试共享环境基座。 */
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join } from 'node:path'
 import { afterAll, beforeAll } from 'vitest'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
-import { KernelRuntime, type EnvFabricFactory } from '@helmx/kernel'
-import { createPlatform } from '@helmx/platform'
+import type { KernelRuntime, EnvFabricFactory } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError } from '@helmx/protocol'
 import { disableMemoryDreamSchedule } from '@helmx/test-kit'
-import { isForcedKillExit, type CleanupRegistrar } from '@helmx/test-kit/node'
+import type { CleanupRegistrar } from '@helmx/test-kit/node'
 import { createHelmx } from '../../../hub/src/app.js'
 import { createMentionsPlugin } from '../../src/mentions.js'
 import { createSwarmPlugin, SWARM_PLUGIN_ID, type BoardPost, type BoardViewDoc } from '../../src/swarm.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
-import { cleanupWorktreeLikeUser, makeFauxProvider, sanitizedHostEnv, waitFor, type FauxProviderHandle, type GitTemplate } from './plugin-test-env.js'
+import { cleanupWorktreeLikeUser, fauxToolMsg, makeFauxProvider, openMinimalRuntime, waitFor, type FauxProviderHandle, type GitTemplate } from './plugin-test-env.js'
+
+import { makePluginSeeder } from './plugin-seeder.js'
+export { PI_AI_FAUX_URL } from './plugin-seeder.js'
 
 export const WORKFLOW_ID = 'builtin:workflow'
 export const WORKTREE_ID = 'builtin:worktree'
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
-const require = createRequire(import.meta.url)
-const DIST_DEPS = [
-  'packages/protocol/dist/index.js', 'packages/env-io/dist/index.js', 'packages/kernel/dist/index.js',
-  'packages/plugin-build/dist/index.js', 'packages/plugins/dist/mentions.js', 'packages/plugins/dist/workflow.js',
-  'packages/plugins/dist/worktree.js', 'packages/plugins/dist/swarm.js', 'packages/hub/dist/app.js',
-].map((p) => join(REPO_ROOT, p))
-
-export const SEEDER_USE_DIST = DIST_DEPS.every((p) => existsSync(p))
-const seederUrl = (relDist: string, relSrc: string): string => pathToFileURL(join(REPO_ROOT, SEEDER_USE_DIST ? relDist : relSrc)).href
-
-export const PI_AI_FAUX_URL = import.meta.resolve('@earendil-works/pi-ai/providers/faux')
-const SEEDER_URLS = {
-  kernel: seederUrl('packages/kernel/dist/index.js', 'packages/kernel/src/index.ts'),
-  platform: seederUrl('packages/platform/dist/index.js', 'packages/platform/src/index.ts'),
-  envfabric: seederUrl('packages/envfabric/dist/index.js', 'packages/envfabric/src/index.ts'),
-  pluginBuild: SEEDER_USE_DIST ? pathToFileURL(join(REPO_ROOT, 'packages/plugin-build/dist/index.js')).href : import.meta.resolve('@helmx/plugin-build'),
-  mentions: seederUrl('packages/plugins/dist/mentions.js', 'packages/plugins/src/mentions.ts'),
-  workflow: seederUrl('packages/plugins/dist/workflow.js', 'packages/plugins/src/workflow.ts'),
-  worktree: seederUrl('packages/plugins/dist/worktree.js', 'packages/plugins/src/worktree.ts'),
-  swarm: seederUrl('packages/plugins/dist/swarm.js', 'packages/plugins/src/swarm.ts'),
-}
-
-let cachedTsxLoaderArgs: readonly string[] | undefined
-const tsxDirectArgs = (): readonly string[] =>
-  (cachedTsxLoaderArgs ??= ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href])
+const seeder = makePluginSeeder(['mentions', 'workflow', 'worktree', 'swarm'])
 
 export function buildSwarmSeederOpenSnippet(): string {
   return `
-import { KernelRuntime } from ${JSON.stringify(SEEDER_URLS.kernel)}
-import { createEnvFabric } from ${JSON.stringify(SEEDER_URLS.envfabric)}
-import { createPlatform } from ${JSON.stringify(SEEDER_URLS.platform)}
-import { createPluginBuildProvider } from ${JSON.stringify(SEEDER_URLS.pluginBuild)}
-import { createMentionsPlugin } from ${JSON.stringify(SEEDER_URLS.mentions)}
-import { createWorkflowPlugin } from ${JSON.stringify(SEEDER_URLS.workflow)}
-import { createWorktreePlugin } from ${JSON.stringify(SEEDER_URLS.worktree)}
-import { createSwarmPlugin } from ${JSON.stringify(SEEDER_URLS.swarm)}
+import { KernelRuntime } from ${JSON.stringify(seeder.sourceUrl('kernel'))}
+import { createEnvFabric } from ${JSON.stringify(seeder.sourceUrl('envfabric'))}
+import { createPlatform } from ${JSON.stringify(seeder.sourceUrl('platform'))}
+import { createPluginBuildProvider } from ${JSON.stringify(seeder.sourceUrl('plugin-build'))}
+import { createMentionsPlugin } from ${JSON.stringify(seeder.sourceUrl('plugins', 'mentions'))}
+import { createWorkflowPlugin } from ${JSON.stringify(seeder.sourceUrl('plugins', 'workflow'))}
+import { createWorktreePlugin } from ${JSON.stringify(seeder.sourceUrl('plugins', 'worktree'))}
+import { createSwarmPlugin } from ${JSON.stringify(seeder.sourceUrl('plugins', 'swarm'))}
 async function openSwarmApp({ dataDir, cwd, model, providers }) {
   const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd, model, providers, autoResume: false })
   await kernel.plugins.register(createMentionsPlugin())
@@ -75,32 +48,11 @@ async function openSwarmApp({ dataDir, cwd, model, providers }) {
 `
 }
 
-export async function spawnSigkillSeeder(
-  t: CleanupRegistrar, root: string, scriptName: string, scriptBody: string, readyPattern: RegExp, extraEnv: Record<string, string> = {},
-): Promise<{ stdout: string; stderr: string }> {
-  const effectiveName = SEEDER_USE_DIST ? scriptName.replace(/\.mts$/i, '.mjs') : scriptName.replace(/\.mjs$/i, '.mts')
-  const scriptPath = join(root, effectiveName)
-  writeFileSync(scriptPath, scriptBody, 'utf8')
-  let child: ChildProcess | undefined
-  t.onTestFinished(() => { if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL') })
-  const spawnArgs = SEEDER_USE_DIST ? [scriptPath] : [...tsxDirectArgs(), scriptPath]
-  const spawnEnv = SEEDER_USE_DIST
-    ? sanitizedHostEnv({ ...extraEnv })
-    : sanitizedHostEnv({ TSX_TSCONFIG_PATH: join(REPO_ROOT, 'tsconfig.dev.json'), ...extraEnv })
-  return await new Promise((resolvePromise, reject) => {
-    child = spawn(process.execPath, spawnArgs, { cwd: root, env: spawnEnv, stdio: ['ignore', 'pipe', 'pipe'] })
-    let stdout = ''
-    let stderr = ''
-    child.stdout?.on('data', (c) => { stdout += String(c) })
-    child.stderr?.on('data', (c) => { stderr += String(c) })
-    const timer = setTimeout(() => { child?.kill('SIGKILL'); reject(new Error(`SIGKILL seeder ${effectiveName} timed out (30s):\n${stdout}\n${stderr}`)) }, 30_000)
-    child.once('error', (err) => { clearTimeout(timer); reject(err) })
-    child.once('close', (code, signal) => {
-      clearTimeout(timer)
-      if (isForcedKillExit({ code, signal }, { readySeen: readyPattern.test(stdout) })) resolvePromise({ stdout, stderr })
-      else reject(new Error(`Seeder ${effectiveName} did not exit via SIGKILL (code=${code}, signal=${signal}):\n${stdout}\n${stderr}`))
-    })
-  })
+export function spawnSigkillSeeder(
+  t: CleanupRegistrar, root: string, scriptName: string, scriptBody: string, readyPattern: RegExp,
+  env: Record<string, string> = {},
+) {
+  return seeder.start(root, scriptName, scriptBody, readyPattern, { t, env })
 }
 
 export function parseSeedLine<T>(stdout: string, prefix: string): T {
@@ -128,27 +80,24 @@ export async function openSwarmRuntime(options: OpenSwarmRuntimeOptions): Promis
       return { path: targetPath, processes: [], matchedTotal: 0, processesTruncated: false, complete: true, unobservable: 0, diagnostics: [] }
     }
   }
-  const common = {
-    execution, buildProvider: createPluginBuildProvider(), dataDir, cwd, model: 'faux/faux-1', providers: [faux.provider],
-    ...(hubPlatform !== undefined ? { hubPlatform } : {}),
-  }
+  const common = { dataDir, cwd, execution, hubPlatform, autoStart }
   if (fullHub) {
-    const app = await createHelmx({ ...common, autoStart })
-    installFastLocalPathUsage(app.kernel)
-    if (app.kernel.plugins.get('builtin:title')?.enabled) await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
-    await disableMemoryDreamSchedule(app.kernel)
-    return { kernel: app.kernel, fabric: fabricOf(), close: () => app.close() }
+    const app = await createHelmx({ ...common, buildProvider: createPluginBuildProvider(), model: 'faux/faux-1', providers: [faux.provider] })
+    try {
+      installFastLocalPathUsage(app.kernel)
+      if (app.kernel.plugins.get('builtin:title')?.enabled) await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
+      await disableMemoryDreamSchedule(app.kernel)
+      return { kernel: app.kernel, fabric: fabricOf(), close: () => app.close() }
+    } catch (error) {
+      await app.close().catch(() => {})
+      throw error
+    }
   }
-  const kernel = await KernelRuntime.open({ ...common, platform: createPlatform, autoResume: false })
-  installFastLocalPathUsage(kernel)
-  try {
-    for (const p of [createMentionsPlugin(), createWorkflowPlugin(), createWorktreePlugin(), createSwarmPlugin()]) await kernel.plugins.register(p)
-    if (autoStart) await kernel.start()
-    return { kernel, fabric: fabricOf(), close: () => kernel.close() }
-  } catch (err) {
-    await kernel.close().catch(() => {})
-    throw err
-  }
+  const { kernel, close } = await openMinimalRuntime(
+    [createMentionsPlugin(), createWorkflowPlugin(), createWorktreePlugin(), createSwarmPlugin()],
+    { ...common, faux, beforeStart: installFastLocalPathUsage },
+  )
+  return { kernel, fabric: fabricOf(), close }
 }
 
 export interface CloseGroupSettle {
@@ -172,8 +121,7 @@ export interface SwarmTestEnv {
   close(): Promise<void>
 }
 
-export const fauxToolMsg = (name: string, args: Record<string, unknown>) =>
-  fauxAssistantMessage([fauxToolCall(name, args as Parameters<typeof fauxToolCall>[1])], { stopReason: 'toolUse' })
+export { fauxToolMsg }
 export const fauxBash = (command: string) => fauxToolMsg('bash', { command })
 export const fauxBoardPost = (to: string[], kind: string, body: string, extra: Record<string, unknown> = {}) =>
   fauxToolMsg('swarm_board_post', { to, kind, body, ...extra })

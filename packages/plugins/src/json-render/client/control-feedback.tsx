@@ -2,7 +2,7 @@
  * Inline action feedback for builtin:json-render controls: error text with a retry button.
  * Fast Refresh compliant (component + typed props only).
  */
-import { Button, ErrorText, HelmxIcon } from '@helmx/ui'
+import { Button, ConfirmDialog, ErrorText, HelmxIcon } from '@helmx/ui'
 import type { SpecRenderContext } from './primitive-context.ts'
 import { jrCopy, jrTr } from './copy.ts'
 
@@ -45,3 +45,18 @@ export const bindDiagnostic = (ctx: SpecRenderContext, reason: string): React.Re
   <ControlDiagnostic title={jrCopy('bindInvalid', ctx.locale)} message={reason} />
 
 export const readOnlyTitle = (ctx: SpecRenderContext): string => jrTr(ctx.locale, 'Read-only preview: actions are disabled.', '只读预览：已禁用动作提交。')
+
+export function ActionConfirmation({ locale, open, confirm, onOpenChange, onConfirm, onCancel }: {
+  locale: SpecRenderContext['locale']
+  open: boolean
+  confirm?: { title: string; description?: string }
+  onOpenChange: (open: boolean) => void
+  onConfirm: () => void
+  onCancel?: () => void
+}): React.ReactNode {
+  return <ConfirmDialog
+    open={open} onOpenChange={onOpenChange} title={confirm?.title ?? jrCopy('confirmTitle', locale)}
+    description={confirm?.description} danger confirmText={jrCopy('confirmOk', locale)}
+    cancelText={jrCopy('confirmCancel', locale)} onConfirm={onConfirm} onCancel={onCancel}
+  />
+}

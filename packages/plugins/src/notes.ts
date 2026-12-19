@@ -198,9 +198,15 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         return fn(target)
       }
 
-      const syncIndexAfterUpsert = (vaultId: string, note: Idx.UpsertSingleNoteInput): void => {
-        indexSync.get().upsertSingleNote(vaultId, note)
-        autoCommit.schedule(vaultId, [note.path])
+      const publishVaultChanges = (vaultId: string, {
+        removed = [], upserted = [], commitPaths = [...removed, ...upserted.map((note) => note.path)],
+      }: { removed?: readonly string[]; upserted?: readonly Idx.UpsertSingleNoteInput[]; commitPaths?: readonly string[] }): void => {
+        if (removed.length > 0 || upserted.length > 0) {
+          const index = indexSync.get()
+          for (const path of removed) index.removeSingleNote(vaultId, path)
+          for (const note of upserted) index.upsertSingleNote(vaultId, note)
+        }
+        if (commitPaths.length > 0) autoCommit.schedule(vaultId, commitPaths)
         bumpMetaRev()
       }
 
@@ -563,7 +569,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         cli: { command: ['notes', 'edit'], description: 'Apply exact or versioned line edits, a batch, or a Markdown append', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const { content, ...result } = await editVaultNoteWithFs(target.fs, input, { redact, signal: context.signal })
-          if (result.replaced) syncIndexAfterUpsert(target.id, { ...result, content })
+          if (result.replaced) publishVaultChanges(target.id, { upserted: [{ ...result, content }] })
           return { ...result, vault: target.id, nodeId: target.nodeId, target: Src.buildNoteDeepLinkTarget(result.path, target.id) }
         },
       })
@@ -574,7 +580,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         cli: { command: ['notes', 'create'], description: 'Create a new Markdown note inside a Notes Vault' },
         async handler(input, target, context) {
           const r = await V.createVaultNoteWithFs(target.fs, input, { redact, defaultToRoot: !target.isDefault, signal: context.signal })
-          syncIndexAfterUpsert(target.id, { path: r.path, title: r.title, content: r.content, sha256: r.sha256, modifiedAt: r.modifiedAt, size: r.size })
+          publishVaultChanges(target.id, { upserted: [r] })
           return { vault: target.id, nodeId: target.nodeId, ...r, target: Src.buildNoteDeepLinkTarget(r.path, target.id), backlinks: [] }
         },
       })
@@ -590,7 +596,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           })
           return withResolvedVault(input.vault, async (target) => {
             const note = await importVaultNoteWithFs(target.fs, source, input, { redact, defaultToRoot: !target.isDefault, signal: context.signal })
-            syncIndexAfterUpsert(target.id, { path: note.path, title: note.title, content: note.content, sha256: note.sha256, modifiedAt: note.modifiedAt, size: note.size })
+            publishVaultChanges(target.id, { upserted: [note] })
             return {
               vault: target.id, nodeId: target.nodeId, path: note.path, title: note.title,
               target: Src.buildNoteDeepLinkTarget(note.path, target.id), sourceKind: source.sourceKind,
@@ -606,7 +612,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         cli: { command: ['notes', 'save'], description: 'Atomically save a Markdown note inside a Notes Vault with optional CAS digest check', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const r = await V.saveVaultNoteWithFs(target.fs, input, { redact, signal: context.signal })
-          syncIndexAfterUpsert(target.id, { path: r.path, content: r.content, sha256: r.sha256, modifiedAt: r.modifiedAt, size: r.size })
+          publishVaultChanges(target.id, { upserted: [r] })
           return { vault: target.id, nodeId: target.nodeId, ...r, target: Src.buildNoteDeepLinkTarget(r.path, target.id) }
         },
       })
@@ -618,11 +624,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         async handler(input, target, context) {
           const r = await V.renameVaultNoteWithFs(target.fs, input, { vaultId: target.id, redact, signal: context.signal })
           if (r.oldPath !== r.path) {
-            indexSync.get().removeSingleNote(target.id, r.oldPath)
-            if (r.renamedNote) indexSync.get().upsertSingleNote(target.id, r.renamedNote)
-            for (const u of r.updatedNotes) indexSync.get().upsertSingleNote(target.id, u)
-            autoCommit.schedule(target.id, [r.oldPath, r.path, ...r.updatedLinks])
-            bumpMetaRev()
+            publishVaultChanges(target.id, {
+              removed: [r.oldPath], upserted: [...(r.renamedNote ? [r.renamedNote] : []), ...r.updatedNotes],
+              commitPaths: [r.oldPath, r.path, ...r.updatedLinks],
+            })
           }
           return { vault: target.id, nodeId: target.nodeId, oldPath: r.oldPath, path: r.path, title: r.title, target: Src.buildNoteDeepLinkTarget(r.path, target.id), modifiedAt: r.modifiedAt, size: r.size, updatedLinks: r.updatedLinks }
         },
@@ -634,9 +639,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         cli: { command: ['notes', 'delete'], description: 'Delete a single Markdown note from a Notes Vault', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const r = await V.deleteVaultNoteWithFs(target.fs, input.path, makeDeleteDeps(target, context.signal), { deleteOrphanAssets: input.deleteOrphanAssets, excludeAssets: input.excludeAssets })
-          indexSync.get().removeSingleNote(target.id, r.path)
-          autoCommit.schedule(target.id, [r.path])
-          bumpMetaRev()
+          publishVaultChanges(target.id, { removed: [r.path] })
           return r
         },
       })
@@ -659,11 +662,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         async handler(input, target, context) {
           const r = await V.renameVaultFolderWithFs(target.fs, input, { vaultId: target.id, redact, signal: context.signal })
           if (r.oldPath !== r.path) {
-            for (const pair of r.movedNotes) indexSync.get().removeSingleNote(target.id, pair.oldPath)
-            for (const doc of [...r.movedNoteDocs, ...r.updatedNotes]) indexSync.get().upsertSingleNote(target.id, doc)
-            const commitPaths = [...r.movedNotes.flatMap((p) => [p.oldPath, p.path]), ...r.updatedLinks]
-            if (commitPaths.length > 0) autoCommit.schedule(target.id, commitPaths)
-            bumpMetaRev()
+            publishVaultChanges(target.id, {
+              removed: r.movedNotes.map((pair) => pair.oldPath), upserted: [...r.movedNoteDocs, ...r.updatedNotes],
+              commitPaths: [...r.movedNotes.flatMap((pair) => [pair.oldPath, pair.path]), ...r.updatedLinks],
+            })
           }
           return { vault: target.id, nodeId: target.nodeId, oldPath: r.oldPath, path: r.path, movedNotes: r.movedNotes, updatedLinks: r.updatedLinks }
         },
@@ -675,9 +677,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         cli: { command: ['notes', 'delete-folder'], description: 'Delete a folder from a Notes Vault (empty by default; pass --recursive for non-empty folders)', positional: [{ field: 'path', required: true }] },
         async handler(input, target, context) {
           const r = await V.deleteVaultFolderWithFs(target.fs, input.path, makeDeleteDeps(target, context.signal), { recursive: input.recursive, deleteOrphanAssets: input.deleteOrphanAssets })
-          for (const p of r.deletedNotes) indexSync.get().removeSingleNote(target.id, p)
-          if (r.deletedNotes.length > 0) autoCommit.schedule(target.id, r.deletedNotes)
-          bumpMetaRev()
+          publishVaultChanges(target.id, { removed: r.deletedNotes })
           return { vault: target.id, nodeId: target.nodeId, path: r.path, deleted: true as const, deletedNotes: r.deletedNotes, deletedOtherFiles: r.deletedOtherFiles, deletedAssets: r.deletedAssets, retainedAssets: r.retainedAssets }
         },
       })
@@ -729,7 +729,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               folder: target.isDefault ? Cap.formatDefaultInboxFolder(new Date()) : '',
               title: distilled.title, fullContent, emptySlugFallback: 'note',
             }, { redact, signal: context.signal })
-            syncIndexAfterUpsert(target.id, { path: created.path, title: created.title, content: created.content, sha256: created.sha256, modifiedAt: created.modifiedAt, size: created.size })
+            publishVaultChanges(target.id, { upserted: [created] })
             return { vault: target.id, nodeId: target.nodeId, path: created.path, title: created.title, target: Src.buildNoteDeepLinkTarget(created.path, target.id), conversationId }
           })
         },

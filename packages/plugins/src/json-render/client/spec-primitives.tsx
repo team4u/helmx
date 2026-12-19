@@ -1,5 +1,5 @@
 /** @json-render standard primitive dispatcher (29 built-in components, Fast Refresh compliant). */
-import { Component, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
+import { Component, useRef, type ComponentType, type ErrorInfo, type ReactNode } from 'react'
 import { Callout } from '@helmx/ui'
 import { jrTr, jsonRenderUnknownComponent } from './copy.ts'
 import { isDegradedNode, type NormalizedSpecNode } from './spec-normalize.ts'
@@ -22,7 +22,8 @@ import {
 
 export type { SpecRenderContext }
 
-interface SpecImplProps { node: NormalizedSpecNode; ctx: SpecRenderContext; resolved?: Record<string, unknown> }
+interface SpecNodeProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
+export interface SpecImplProps extends SpecNodeProps { resolved: Record<string, unknown> }
 
 /** Table-driven component registry guarded by `Object.hasOwn` so prototype keys degrade safely. */
 const SPEC_IMPLS: Readonly<Record<string, ComponentType<SpecImplProps>>> = {
@@ -37,7 +38,13 @@ const SPEC_IMPLS: Readonly<Record<string, ComponentType<SpecImplProps>>> = {
 
 /** Resolve props inside the per-node error boundary so a throwing computed expression degrades only this node. */
 function SpecResolvedNode({ Impl, node, ctx }: { Impl: ComponentType<SpecImplProps>; node: NormalizedSpecNode; ctx: SpecRenderContext }): ReactNode {
-  const resolved = resolveComponentProps(node.component, node.props, ctx.scope)
+  // Evaluation may clone arrays. Keep unaffected props stable so tables only reset row state on a dataset change.
+  const previous = useRef<{ component: string; scope: SpecRenderContext['scope']; raw: NormalizedSpecNode['props']; resolved: Record<string, unknown> } | null>(null)
+  const cached = node.component === 'Table' && previous.current?.component === node.component && previous.current.scope === ctx.scope
+    ? previous.current
+    : undefined
+  const resolved = cached?.raw === node.props ? cached.resolved : resolveComponentProps(node.component, node.props, ctx.scope, cached)
+  previous.current = { component: node.component, scope: ctx.scope, raw: node.props, resolved }
   return <Impl node={node} ctx={ctx} resolved={resolved} />
 }
 
@@ -70,7 +77,7 @@ class SpecNodeBoundary extends Component<{ locale: SpecRenderContext['locale']; 
   }
 }
 
-function SpecNodeView({ node, ctx }: SpecImplProps): ReactNode {
+function SpecNodeView({ node, ctx }: SpecNodeProps): ReactNode {
   // A predicate that throws degrades the node to a local diagnostic (#176): it must not be shown (it may be an
   // action meant to stay hidden) and must not vanish silently. Rendered in place — never `notify` — so a broken
   // predicate cannot fan out a notification on every render.

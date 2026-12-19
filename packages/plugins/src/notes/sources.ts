@@ -15,14 +15,15 @@ import {
 import { getConversationOrUndefined, hasControlChar } from '../shared-helpers.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
-  NOTES_PLUGIN_ID,
-  NOTES_SCREEN_ID,
   NOTES_VAULT_ID_RE,
   NOTES_VAULT_LABEL_MAX_LENGTH,
   type NotesSourcesDoc,
   type NotesVaultSource,
 } from './contracts.js'
 import { normalizeNoteRelPath } from './vault.js'
+import { buildNoteTarget, NOTE_LINE_FRAGMENT_RE, noteLineAnchor, readVaultSources as readSources, validateNoteRevision } from './navigation.js'
+
+export { buildVaultDeepLinkTarget, formatNoteReferenceId } from './navigation.js'
 
 const isErrnoCode = (err: unknown, code: string): boolean =>
   typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code
@@ -190,27 +191,8 @@ export async function assertNoVaultOverlapOnNode(
 }
 
 export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSource[] {
-  if (!doc || !Array.isArray(doc.vaults)) return []
-  const out: NotesVaultSource[] = []
-  const seen = new Set<string>()
-  for (const raw of doc.vaults) {
-    if (!raw || typeof raw !== 'object') continue
-    const partial = raw as Partial<NotesVaultSource>
-    const id = typeof partial.id === 'string' ? partial.id.trim() : ''
-    const label = typeof partial.label === 'string' ? partial.label.trim() : ''
-    const nodeId = (typeof partial.nodeId === 'string' ? partial.nodeId.trim() : '') || 'local'
-    const p = typeof partial.path === 'string' ? partial.path.trim() : ''
-    if (!id || id === NOTES_DEFAULT_VAULT_ID || !NOTES_VAULT_ID_RE.test(id) || seen.has(id) || !label || !p || hasControlChar(nodeId) || /\s/.test(nodeId) || hasControlChar(p) || targetPathShape(p) === undefined) {
-      continue
-    }
-    seen.add(id)
-    out.push({ id, label, nodeId, path: p, autoCommit: partial.autoCommit === true })
-  }
-  return out
+  return readSources(doc, (value) => targetPathShape(value) !== undefined)
 }
-
-export const formatNoteReferenceId = (vaultId: string, relPath: string): string =>
-  vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultId}:${relPath}`
 
 export function parseNoteReferenceId(rawRefId: string): { vaultId: string; relPath: string } {
   if (typeof rawRefId !== 'string' || !rawRefId.trim()) {
@@ -223,7 +205,6 @@ export function parseNoteReferenceId(rawRefId: string): { vaultId: string; relPa
     : { vaultId: normalizeVaultIdParam(trimmed.slice(0, colonIdx)), relPath: normalizeNoteRelPath(trimmed.slice(colonIdx + 1)) }
 }
 
-const NOTE_LINE_FRAGMENT_RE = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/
 export interface ParsedNoteReferenceWithLines { vaultId: string; relPath: string; lineRange?: { startLine: number; endLine: number } }
 
 export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteReferenceWithLines {
@@ -246,26 +227,10 @@ export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteRefer
   return { ...parseNoteReferenceId(trimmed.slice(0, hashIdx)), lineRange: { startLine, endLine } }
 }
 
-const NOTES_SCREEN_BASE = `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`
-export const buildVaultDeepLinkTarget = (vaultId: string = NOTES_DEFAULT_VAULT_ID): string =>
-  vaultId === NOTES_DEFAULT_VAULT_ID ? NOTES_SCREEN_BASE : `${NOTES_SCREEN_BASE}?vault=${encodeURIComponent(vaultId)}`
 export interface NoteDeepLinkLocation { line: number; endLine?: number }
-const NOTE_REVISION_PARAM_RE = /^[0-9a-f]{64}$/
 
-/**
- * `screen:builtin:notes/library?path=…[&vault=…][&anchor=L<start>[-L<end>]][&revision=<sha256>]`: `anchor` opens the
- * note at a raw line range and `revision` lets the UI detect that the location went stale before opening.
- */
-export const buildNoteDeepLinkTarget = (relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID, anchor?: NoteDeepLinkLocation, revision?: string): string => {
-  const base = `${NOTES_SCREEN_BASE}?${vaultId === NOTES_DEFAULT_VAULT_ID ? '' : `vault=${encodeURIComponent(vaultId)}&`}path=${encodeURIComponent(relPath)}`
-  const params: string[] = []
-  if (anchor !== undefined && Number.isSafeInteger(anchor.line) && anchor.line >= 1) {
-    const endLine = anchor.endLine !== undefined && Number.isSafeInteger(anchor.endLine) && anchor.endLine > anchor.line ? anchor.endLine : undefined
-    params.push(`anchor=L${anchor.line}${endLine !== undefined ? `-L${endLine}` : ''}`)
-  }
-  if (typeof revision === 'string' && NOTE_REVISION_PARAM_RE.test(revision)) params.push(`revision=${revision}`)
-  return params.length === 0 ? base : `${base}&${params.join('&')}`
-}
+export const buildNoteDeepLinkTarget = (relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID, anchor?: NoteDeepLinkLocation, revision?: string): string =>
+  buildNoteTarget(relPath, vaultId, noteLineAnchor(anchor?.line, anchor?.endLine), validateNoteRevision(revision))
 
 // Profile.restrictToCwd workspace containment guard
 export type ConversationCwdGuardHost = Pick<HelmxHostApi, 'getConversation' | 'profiles' | 'nodeIpc' | 'executionEnv'>

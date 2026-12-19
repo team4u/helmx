@@ -5,7 +5,7 @@ import './styles.css'
 import type { ReactNode } from 'react'
 import { Callout, ConfirmDialog, Screen, ScreenToolbar, SearchBox, SegmentedControl, TabCount } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
-import { TriggerCronList, TriggerWebhookList } from './list.tsx'
+import { TriggerRoster } from './list.tsx'
 import { TriggerDetailDrawer } from './drawer.tsx'
 import { useTriggersManagerModel, type TriggersManagerScreenProps } from './useTriggersManagerModel.ts'
 import { TRIGGERS_COPY, triggersConfirmDeleteBody } from './copy.ts'
@@ -15,6 +15,7 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
   const model = useTriggersManagerModel(props)
   const t = usePluginTranslator()
   const { actions, locale } = model
+  const isCron = model.activeTab === 'cron'
 
   return (
     <Screen
@@ -42,27 +43,21 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
     >
       {actions.error !== undefined ? <Callout tone="err"><span className="callout-text">{actions.error}</span></Callout> : null}
 
-      {model.activeTab === 'cron' ? (
-        <TriggerCronList
-          loading={model.cronsLoading} jobs={model.jobs} filteredJobs={model.filteredJobs}
-          conversations={model.conversations} selectedId={model.selectedCron?.id}
-          busy={actions.pending} pendingKey={actions.pendingKey}
-          onTrigger={model.triggerNow} onRequestDelete={(job) => model.requestDelete({ kind: 'cron', id: job.id })}
-          onOpen={model.openCron} onResetQuery={() => model.setQuery('')}
-        />
-      ) : (
-        <TriggerWebhookList
-          loading={model.webhooksLoading} hooks={model.hooks} filteredHooks={model.filteredHooks}
-          conversations={model.conversations} selectedId={model.selectedWebhook?.id}
-          busy={actions.pending} pendingKey={actions.pendingKey}
-          onRequestDelete={(hook) => model.requestDelete({ kind: 'webhook', id: hook.id })}
-          onOpen={model.openWebhook} onResetQuery={() => model.setQuery('')}
-        />
-      )}
+      <TriggerRoster
+        kind={model.activeTab} loading={isCron ? model.cronsLoading : model.webhooksLoading}
+        hasItems={(isCron ? model.jobs : model.hooks).length > 0}
+        rows={isCron
+          ? model.filteredJobs.map((job) => ({ kind: 'cron', job }))
+          : model.filteredHooks.map((hook) => ({ kind: 'webhook', hook }))}
+        runs={model.runs} selectedId={isCron ? model.selectedCron?.id : model.selectedWebhook?.id}
+        busy={actions.pending} pendingKey={actions.pendingKey}
+        onTrigger={model.triggerNow} onRequestDelete={model.requestDelete}
+        onOpen={model.openTrigger} onResetQuery={() => model.setQuery('')}
+      />
 
       {model.drawerVisible && (
         <TriggerDetailDrawer
-          cronJob={model.selectedCron} webhook={model.selectedWebhook} conversations={model.conversations}
+          cronJob={model.selectedCron} webhook={model.selectedWebhook} conversations={model.conversations} runs={model.selectedRuns}
           inline={props.inlineDrawer} busy={actions.pending} pendingKey={actions.pendingKey} error={actions.error}
           onTrigger={model.triggerNow} onClose={model.closeDrawer} onRequestDelete={model.requestDelete}
         />

@@ -8,9 +8,11 @@ import type {
   GIT_DIFF_SUMMARY_SCHEMA,
 } from './git-diff-schemas.js'
 
-export type GitDiffFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U'
+import type { GIT_DIFF_FILE_STATUSES, GIT_DIFF_LIMIT_REASONS, NON_GIT_REASONS, WORKSPACE_DIFF_BASES, WORKSPACE_DIFF_SCOPES } from '../changes/git-diff-values.js'
+
+export type GitDiffFileStatus = (typeof GIT_DIFF_FILE_STATUSES)[number]
 export type WorktreeDiffScope = 'all' | 'committed' | 'uncommitted'
-export type WorkspaceDiffScope = 'working' | 'unpushed' | 'commit' | 'since'
+export type WorkspaceDiffScope = (typeof WORKSPACE_DIFF_SCOPES)[number]
 
 export type GitDiffFileEntry = Infer<typeof GIT_DIFF_FILE_ENTRY_SCHEMA>
 export type GitDiffCommitEntry = Infer<typeof GIT_DIFF_COMMIT_ENTRY_SCHEMA>
@@ -34,7 +36,7 @@ export type GitDiffFileResult =
       filePath: string
       oldPath?: string
       status: GitDiffFileStatus
-      reason: 'line_budget_exceeded' | 'byte_limit_exceeded'
+      reason: (typeof GIT_DIFF_LIMIT_REASONS)[number]
       additions: number
       deletions: number
       size?: number
@@ -43,7 +45,7 @@ export type GitDiffFileResult =
   | { kind: 'unchanged' | 'absent'; filePath: string }
 
 export type WorkspaceInspectResult =
-  | { isGitRepo: false; nodeId: string; cwd: string; nonGitReason: 'not_a_git_repo' | 'bare_repository' }
+  | { isGitRepo: false; nodeId: string; cwd: string; nonGitReason: (typeof NON_GIT_REASONS)[number] }
   | {
       isGitRepo: true
       nodeId: string
@@ -55,7 +57,7 @@ export type WorkspaceInspectResult =
       commitsAheadOfUpstream?: number
       commitsBehindUpstream?: number
       scope: WorkspaceDiffScope
-      diffBase: 'HEAD' | 'upstream' | 'commit' | 'baseCommit'
+      diffBase: (typeof WORKSPACE_DIFF_BASES)[number]
       selectedCommit?: string
       baseCommit?: string
       commits: GitDiffCommitEntry[]

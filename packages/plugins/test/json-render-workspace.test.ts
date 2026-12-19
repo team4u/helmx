@@ -4,47 +4,22 @@
  * reopening renders a fresh snapshot with saved `$state` params (no automatic actions), deep link
  * via `params.entryId`, and "Save parameters" persisting only safe scalars.
  */
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
+import { useTempDir } from '@helmx/test-kit/node'
+import { test } from 'vitest'
 import { makeConversationSummary } from '@helmx/test-kit'
 import type { ConversationSummary } from '@helmx/protocol'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import type { UiStateStorageLike } from '@helmx/ui'
 import { PINNED_CARDS_PERSIST_KEY, type PinnedCardEntry } from '../src/json-render/client/workspace/pinned-model.js'
 
-ensureHappyDom()
+import { jsonRenderClientRoot, setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-workspace-')
-afterAll(() => cleanupDir(cacheDir))
-const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'workspace/workbench.tsx', cacheDir)
-const modPath = join(cacheDir, 'workbench.mjs')
-writeFileSync(modPath, compiled.code, 'utf8')
-const { JsonRenderWorkbenchPanel } = (await import(pathToFileURL(modPath).href)) as {
+const { React, ReactDOMClient, HelmxUi, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
+const { JsonRenderWorkbenchPanel } = await loadBundle<{
   JsonRenderWorkbenchPanel: React.ComponentType<{ conversation?: ConversationSummary; params?: Record<string, unknown> }>
-}
+}>('workspace/workbench.tsx')
 
 // Tree shorthand form: props sit inline on the node (not nested under a `props` key).
 test('workbench panel and chat entry compile inside the plugin containment boundary (production client bundle)', async (t) => {
@@ -53,7 +28,7 @@ test('workbench panel and chat entry compile inside the plugin containment bound
   const cacheDir2 = useTempDir(t, 'helmx-jr-workspace-contain-')
   const { compilePluginClientModule } = await import('@helmx/plugin-build')
   for (const entry of ['index.tsx', 'workspace/workbench.tsx']) {
-    const built = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir2)
+    const built = await compilePluginClientModule('builtin:json-render', jsonRenderClientRoot, entry, cacheDir2)
     assert.ok(built.code.length > 0, `${entry} compiles into a non-empty bundle`)
   }
 })

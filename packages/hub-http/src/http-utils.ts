@@ -202,20 +202,31 @@ export function stitchRemainingStream(chunks: Uint8Array[], reader: ReadableStre
   })
 }
 
-export async function readJsonValue(request: Request, maxBytes: number = DEFAULT_MAX_BODY_BYTES): Promise<unknown> {
-  const raw = await readBody(request, maxBytes)
-  if (raw.length === 0) throw new BodyError('invalid_json', 'request body cannot be empty')
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) } catch {
-    throw new BodyError('invalid_json', 'request body is not valid JSON')
+function parseJsonBytes(raw: Uint8Array, invalid: (message: string) => Error): unknown {
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw))
+  } catch {
+    throw invalid('request body is not valid JSON')
   }
 }
 
-export async function readJsonBody(request: Request, maxBytes: number = DEFAULT_MAX_BODY_BYTES): Promise<Record<string, unknown>> {
-  const parsed = await readJsonValue(request, maxBytes)
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new BodyError('invalid_json', 'request body must be a JSON object')
+function requireJsonObject(value: unknown, invalid: (message: string) => Error): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw invalid('request body must be a JSON object')
   }
-  return parsed as Record<string, unknown>
+  return value as Record<string, unknown>
+}
+
+const invalidJson = (message: string) => new BodyError('invalid_json', message)
+
+export async function readJsonValue(request: Request, maxBytes: number = DEFAULT_MAX_BODY_BYTES): Promise<unknown> {
+  const raw = await readBody(request, maxBytes)
+  if (raw.length === 0) throw invalidJson('request body cannot be empty')
+  return parseJsonBytes(raw, invalidJson)
+}
+
+export async function readJsonBody(request: Request, maxBytes: number = DEFAULT_MAX_BODY_BYTES): Promise<Record<string, unknown>> {
+  return requireJsonObject(await readJsonValue(request, maxBytes), invalidJson)
 }
 
 export async function readBinaryBodyWithLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
@@ -343,17 +354,11 @@ export function parseOptionalBooleanFlag(url: URL, param: string): boolean | und
   throw new ValidationError(`${param} must be 1/0 or true/false`)
 }
 
-export async function parseOptionalJsonObjectBody<T>(request: Request, parse: (body: Record<string, unknown>) => T): Promise<T> {
+export async function readOptionalJsonBody(request: Request): Promise<Record<string, unknown>> {
   const raw = await readBinaryBodyWithLimit(request, DEFAULT_MAX_BODY_BYTES)
-  if (raw.length === 0) return parse({})
-  let parsed: unknown
-  try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) } catch {
-    throw new ValidationError('request body is not valid JSON')
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new ValidationError('request body must be a JSON object')
-  }
-  return parse(parsed as Record<string, unknown>)
+  if (raw.length === 0) return {}
+  const invalid = (message: string) => new ValidationError(message)
+  return requireJsonObject(parseJsonBytes(raw, invalid), invalid)
 }
 
 export async function dispatchOrNotFound<TTarget>(

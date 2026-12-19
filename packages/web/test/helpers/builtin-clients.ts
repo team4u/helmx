@@ -15,8 +15,9 @@ import type {
   OpenWorkspaceFileOptions,
   PluginClientContext as PluginClientContextType,
   PluginSummary,
+  ScreenProps,
 } from '@helmx/protocol/browser'
-import { flushMacrotask } from './dom-harness.js'
+import { actClick, flushMacrotask, withMountedRoot } from './dom-harness.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './plugin-namespace.js'
 
 export async function loadTestActivityLine() {
@@ -153,6 +154,96 @@ export async function importBuiltinClientModule(
   const root = CLIENT_ROOTS[pluginId]
   if (root === undefined) throw new Error(`未知内置插件 clientRoot：${pluginId}`)
   return importCompiledPluginClient(pluginId, root, moduleRef)
+}
+
+type ScreenPatch = Parameters<ScreenProps['setParams']>[0]
+type ScreenPatchOptions = Parameters<ScreenProps['setParams']>[1]
+
+function useTestScreenParams(
+  initial: Readonly<Record<string, string>>,
+  recordPatch: (patch: ScreenPatch, options: ScreenPatchOptions) => void,
+) {
+  const [params, setParamsState] = useState(() => ({ ...initial }))
+  const setParams: ScreenProps['setParams'] = (patch, options) => {
+    recordPatch(patch, options)
+    setParamsState((previous) => {
+      const next = { ...previous }
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined || value === '') delete next[key]
+        else next[key] = value
+      }
+      return next
+    })
+  }
+  return { params, setParams, setParamsState, isSplit: false }
+}
+
+export function withBuiltinContext<T>(
+  ctx: PluginClientContextType,
+  element: React.ReactElement,
+  run: (host: HTMLElement) => T | Promise<T>,
+): Promise<T> {
+  const tree = React.createElement(HelmxPluginClient.PluginClientContext.Provider, { value: ctx }, element)
+  return withMountedRoot(tree, async ({ host }) => {
+    await flushMacrotask(0)
+    return run(host)
+  })
+}
+
+interface BuiltinScreenTestHandle {
+  host: HTMLElement
+  readonly params: Record<string, string>
+  patches: ReadonlyArray<{ patch: ScreenPatch; options: ScreenPatchOptions }>
+  setParams: (next: Record<string, string>) => void
+}
+
+type BuiltinScreenScope = Pick<ScreenProps, 'params' | 'setParams' | 'isSplit'>
+
+export function withBuiltinScreen<T>(
+  ctx: PluginClientContextType,
+  render: (scope: BuiltinScreenScope) => React.ReactElement,
+  run: (handle: BuiltinScreenTestHandle) => T | Promise<T>,
+  initialParams: Record<string, string> = {},
+): Promise<T> {
+  const patches: Array<{ patch: ScreenPatch; options: ScreenPatchOptions }> = []
+  let latest: ReturnType<typeof useTestScreenParams>
+  function Harness() {
+    latest = useTestScreenParams(initialParams, (patch, options) => patches.push({ patch, options }))
+    const { params, setParams, isSplit } = latest
+    return render({ params, setParams, isSplit })
+  }
+  return withBuiltinContext(ctx, React.createElement(Harness), (host) => run({
+    host, patches,
+    get params() { return latest.params },
+    setParams: (next) => { act(() => latest.setParamsState(next)) },
+  }))
+}
+
+export function createBuiltinModelHarness<Model>(screenId: string, useModel: (props: ScreenProps, hosted: boolean) => Model) {
+  return function withModel<T>(
+    ctx: PluginClientContextType,
+    run: (handle: Pick<BuiltinScreenTestHandle, 'patches' | 'setParams'> & { readonly model: Model }) => T | Promise<T>,
+    initialParams: Record<string, string> = {},
+    hosted = true,
+  ): Promise<T> {
+    let latest: Model
+    function Probe(props: ScreenProps) {
+      latest = useModel(props, hosted)
+      return null
+    }
+    return withBuiltinScreen(ctx, (scope) => React.createElement(Probe, { ...scope, screenId, pluginId: ctx.pluginId }),
+      ({ patches, setParams }) => run({ get model() { return latest }, patches, setParams }), initialParams)
+  }
+}
+
+export async function clickBuiltinControl(element: Element | null | undefined): Promise<void> {
+  await actClick(element)
+  await flushMacrotask(0)
+}
+
+export async function runBuiltinAction(run: () => void | Promise<void>): Promise<void> {
+  await act(async () => { await run() })
+  await flushMacrotask(0)
 }
 
 export interface BuiltinHostHarnessLogs {
@@ -349,25 +440,12 @@ export function createBuiltinHostHarness(options: {
     let setExternalElement: ((next: React.ReactElement) => void) | undefined
 
     function Wrapper() {
-      const [params, setParamsState] = useState<Record<string, string>>(() => ({ ...(initialParams ?? {}) }))
+      const scope = useTestScreenParams(initialParams ?? {}, (patch, opts) => {
+        logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
+      })
       const [currentElement, setCurrentElement] = useState<React.ReactElement>(element)
-      setExternalParams = setParamsState
+      setExternalParams = scope.setParamsState
       setExternalElement = setCurrentElement
-      const scope = {
-        params,
-        isSplit: false,
-        setParams: (patch: Record<string, string | undefined>, opts?: { push?: boolean }) => {
-          logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
-          setParamsState((prev) => {
-            const next = { ...prev }
-            for (const [k, v] of Object.entries(patch)) {
-              if (v === undefined || v === '') delete next[k]
-              else next[k] = v
-            }
-            return next
-          })
-        },
-      }
       return e(
         HelmxPluginClient.PluginClientHostContext.Provider,
         { value: port },

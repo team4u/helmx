@@ -55,8 +55,12 @@ export interface CoreHttpRequestTarget {
   readonly body: Record<string, unknown> | undefined
 }
 
-const queryEntriesOf = (qp: CoreHttpRouteDescriptor['queryParams']): Array<readonly [string, string]> =>
+export const coreHttpQueryEntries = (qp: CoreHttpRouteDescriptor['queryParams']): Array<readonly [string, string]> =>
   !qp ? [] : Array.isArray(qp) ? (qp as readonly string[]).map((n) => [n, n] as const) : Object.entries(qp as Readonly<Record<string, string>>)
+
+export function coreHttpBodyMode(route: CoreHttpRouteDescriptor): NonNullable<CoreHttpRouteDescriptor['bodyMode']> {
+  return route.bodyMode ?? (route.method === 'GET' || route.method === 'DELETE' ? 'none' : 'required')
+}
 
 /** Serialize a `CoreHttpRouteDescriptor` + input record into an HTTP `{ method, path, body }` request target. */
 export function buildCoreHttpRequestTarget(
@@ -77,7 +81,7 @@ export function buildCoreHttpRequestTarget(
   })
 
   const qs = new URLSearchParams()
-  for (const [queryKey, field] of queryEntriesOf(route.queryParams)) {
+  for (const [queryKey, field] of coreHttpQueryEntries(route.queryParams)) {
     const val = input[field]
     if (val !== undefined) qs.set(queryKey, String(val))
     consumed.add(field)
@@ -85,7 +89,7 @@ export function buildCoreHttpRequestTarget(
   const queryStr = qs.toString()
   const path = queryStr.length > 0 ? `${interpolated}?${queryStr}` : interpolated
 
-  const bodyMode = route.bodyMode ?? (route.method === 'GET' || route.method === 'DELETE' ? 'none' : 'required')
+  const bodyMode = coreHttpBodyMode(route)
   if (bodyMode === 'none') {
     const controlFields = route.controlBodyFields
     if (!controlFields?.length) return { method: route.method, path, body: undefined }

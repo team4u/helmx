@@ -1,7 +1,7 @@
 /**
  * Build-time helper for pnpm installed dependency closure (read-only).
  */
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 export function resolveDepRealDir(fromPkgDir, name, optional) {
@@ -23,6 +23,20 @@ export function resolveDepRealDir(fromPkgDir, name, optional) {
   } catch {
     return optional ? null : { error: `dependency ${name} is not installed at ${fromPkgDir} (run pnpm install first)` };
   }
+}
+
+export function resolveInstalledExactVersion(repoRoot, pkgDir, name, description = 'dependency') {
+  const resolved = resolveDepRealDir(pkgDir, name, false);
+  if (resolved.error) {
+    console.error(`[payload] ${description} ${name} not installed or unresolvable (${path.relative(repoRoot, pkgDir)}/node_modules/${name}): ${resolved.error}. Run pnpm install at the repository root first.`);
+    process.exit(1);
+  }
+  const { version } = resolved.pkgJson;
+  if (typeof version !== 'string' || version.length === 0) {
+    console.error(`[payload] package.json of ${description} ${name} is missing a version`);
+    process.exit(1);
+  }
+  return version;
 }
 
 export function prodDepEntries(pkgJson) {
@@ -73,5 +87,3 @@ export function scanPeerOverrides(rootEntries) {
   }
   return overrides;
 }
-
-export { existsSync };

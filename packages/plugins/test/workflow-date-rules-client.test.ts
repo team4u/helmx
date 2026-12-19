@@ -226,9 +226,15 @@ test('工作流启动抽屉：添加/改选/移除日期规则，必填日期由
 
     await actClick(buttonByText(rulesEditor(fresh)!, 'Add rule'))
     await actClick(buttonByText(fresh, 'JSON'))
-    const json = fresh.querySelector<HTMLTextAreaElement>('textarea.wf-lib-args-input')!
-    assert.deepEqual(JSON.parse(json.value), { label: 'fresh' })
-    await actSetValue(json, '{"label":"q4","startDate":"2026-05-01"}')
+    assert.deepEqual(JSON.parse(fresh.querySelector<HTMLTextAreaElement>('textarea.wf-lib-args-input')!.value), { label: 'fresh' })
+    await actClick(buttonByText(fresh, 'Form'))
+    assert.equal(fresh.querySelector<HTMLInputElement>('input[aria-label="Label"]')!.value, 'fresh')
+    await actClick(buttonByText(fresh, 'JSON'))
+    await actSetValue(fresh.querySelector<HTMLTextAreaElement>('textarea.wf-lib-args-input')!, '{"label":"from JSON"}')
+    await actClick(buttonByText(fresh, 'Form'))
+    assert.equal(fresh.querySelector<HTMLInputElement>('input[aria-label="Label"]')!.value, 'from JSON')
+    await actClick(buttonByText(fresh, 'JSON'))
+    await actSetValue(fresh.querySelector<HTMLTextAreaElement>('textarea.wf-lib-args-input')!, '{"label":"q4","startDate":"2026-05-01"}')
     await actClick(submitRunButton(fresh))
     await flushAct()
     assert.deepEqual(runInputs(h).at(-1), {
@@ -375,6 +381,9 @@ test('启动与预设保存失败时将服务端错误定位到参数字段', as
       await flushAct()
       assert.equal(label.getAttribute('aria-invalid'), 'true')
       assert.ok(drawer.textContent?.includes('Report label is unavailable'))
+      await actSetValue(label, 'valid')
+      assert.ok(label.getAttribute('aria-invalid') !== 'true')
+      assert.ok(!drawer.textContent?.includes('Report label is unavailable'))
     })
   }
 })

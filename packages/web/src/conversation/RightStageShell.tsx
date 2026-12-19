@@ -19,23 +19,23 @@ import {
   HelmxExternalStoreContext, useConversationArtifacts, useConversationBackgroundSlice,
   useConversationDetail, useConversations, useConversationSummary, useFocusedPanel, useGroupedUi,
   useLocationTargets, usePlugins, useRememberedRightDrafts, useRememberedRightConversationIds, useRightLocked,
-  useRightMaximized, useRightStage, useStoreActions, useUiPreferences, useWorkbenchState, useWorkspaceTabs,
+  useRightMaximized, useRightStage, useRightTabMeta, useStoreActions, useUiPreferences, useWorkbenchState, useWorkspaceTabs,
 } from '../lib/store-context.js'
+import { useRetainedConversationWindows } from '../lib/store/use-retained-conversation-windows.js'
 import { isSameResolvedTarget, RIGHT_STAGE_OVERLAY_COMPACT_MAX_WIDTH, type ResolvedTarget } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { useScreenTabBinding } from '../screens/use-screen-tab-binding.js'
 import { buildCanonicalScreenSidebarEntries, partitionSidebarViewEntries } from '../shell/rail-views-preference.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import {
-  clearRightStageTabDirty, EMPTY_COMPOSER_DIRTY_SUMMARY, EMPTY_RIGHT_STAGE_DIRTY_KEYS,
-  getComposerDirtySummary, getRightStageDirtyKeys, setRightStageTabDirty,
-  subscribeComposerDirty, subscribeRightStageDirty,
+  EMPTY_COMPOSER_DIRTY_SUMMARY, getComposerDirtySummary, subscribeComposerDirty,
 } from './conversation-stores.js'
 import { ConversationPane } from './ConversationPane.js'
 import {
-  ConversationDirtySinkContext, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
+  ConversationDirtySinkContext, busyConversationIds, pruneConversationWindows, touchConversationWindows, type ConversationWindowEntry,
 } from './conversation-window-model.js'
 import {
   buildRightStageTabStripItems, resolveEffectiveRightWorkbenchConvId, resolveRightFrameParentInfo,
@@ -64,10 +64,6 @@ export interface RightStageShellProps {
 
 const EMPTY_WORKBENCH_ROUTE_PARAMS: Readonly<Record<string, string>> = Object.freeze({})
 const EMPTY_TOPBAR_NAVIGATION: ScreenTopbarNavigationState = Object.freeze({})
-
-const sameScreenTabMeta = (a: ScreenTabMetaUpdate | undefined, b: ScreenTabMetaUpdate): boolean =>
-  a !== undefined && a.title === b.title && a.icon === b.icon && a.tooltip === b.tooltip &&
-  a.dirty === b.dirty && a.statusTone === b.statusTone && a.statusLabel === b.statusLabel
 
 /**
  * `active` keeps the subtree's `<Activity>` mounted; `visible` only hides the box. They differ for
@@ -268,44 +264,17 @@ function RightStageConversationFrameHost({ frameKey, conversationId, isActive, o
  */
 function RightStageAuxiliaryFrameHost({
   frameKey, frame, isActive, isVisible, primaryConversationId, rightLocked, lockedWorkbenchConversationId,
-  onResetInvalidTab, onScreenTabMetaChange, registerBeforeTabClose, renderTargetPane, onPinTab, onCloseTab,
+  onResetInvalidTab, renderTargetPane, onPinTab, onCloseTab,
 }: {
   frameKey: string; frame: Exclude<RightStageFrame, { kind: 'conversation' }>; isActive: boolean; isVisible: boolean
   primaryConversationId: number | undefined; rightLocked: boolean; lockedWorkbenchConversationId: number | undefined
-  onResetInvalidTab: (tab: string) => void; onScreenTabMetaChange: (frameKey: string, meta: ScreenTabMetaUpdate | null) => void
-  registerBeforeTabClose: (frameKey: string, handler: ScreenBeforeTabCloseHandler | null) => void
+  onResetInvalidTab: (tab: string) => void
   renderTargetPane: (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => ReactNode
   onPinTab: () => void
   onCloseTab: (options?: { force?: boolean }) => void
 }): ReactNode {
-  const dirtyRef = useRef(false)
-  const tabMetaRef = useRef<ScreenTabMetaUpdate | null>(null)
-  const mountedRef = useRef(true)
-
-  const handleDirtyChange = useCallback((dirty: boolean) => {
-    if (!mountedRef.current) return
-    dirtyRef.current = dirty
-    setRightStageTabDirty(frameKey, dirty)
-  }, [frameKey])
-  const handleTabMetaChange = useCallback((meta: ScreenTabMetaUpdate) => {
-    if (!mountedRef.current) return
-    dirtyRef.current = meta.dirty === true
-    tabMetaRef.current = meta
-    setRightStageTabDirty(frameKey, dirtyRef.current)
-    onScreenTabMetaChange(frameKey, meta)
-  }, [frameKey, onScreenTabMetaChange])
-
-  useEffect(() => {
-    mountedRef.current = true
-    if (dirtyRef.current) setRightStageTabDirty(frameKey, true)
-    if (tabMetaRef.current !== null) onScreenTabMetaChange(frameKey, tabMetaRef.current)
-    return () => {
-      mountedRef.current = false
-      registerBeforeTabClose(frameKey, null)
-      clearRightStageTabDirty(frameKey)
-      onScreenTabMetaChange(frameKey, null)
-    }
-  }, [frameKey, onScreenTabMetaChange, registerBeforeTabClose])
+  const { onTabMetaChange, setBeforeTabClose } = useScreenTabBinding('split', frameKey)
+  const handleDirtyChange = useCallback((dirty: boolean) => onTabMetaChange({ dirty }), [onTabMetaChange])
 
   const body: ReactNode = frame.kind === 'workbench' ? (
     <FlattenedWorkbenchFrame frame={frame} primaryConversationId={primaryConversationId} rightLocked={rightLocked} lockedWorkbenchConversationId={lockedWorkbenchConversationId} isVisible={isVisible} onResetInvalidTab={onResetInvalidTab} onDirtyChange={handleDirtyChange} />
@@ -320,8 +289,7 @@ function RightStageAuxiliaryFrameHost({
   ) : (
     <div className="right-stage-target-frame">
       {renderTargetPane(frame, {
-        visible: isVisible, tabKey: frameKey, onTabMetaChange: handleTabMetaChange,
-        setBeforeTabClose: (handler) => registerBeforeTabClose(frameKey, handler),
+        visible: isVisible, tabKey: frameKey, onTabMetaChange, setBeforeTabClose,
         onPinTab, onCloseTab,
       })}
     </div>
@@ -385,37 +353,20 @@ export function RightStageShell({
   const [convWindows, setConvWindows] = useState<ReadonlyArray<ConversationWindowEntry>>(() =>
     activeInlineConvId !== null ? [{ conversationId: activeInlineConvId, lastUsedAt: 1 }] : [],
   )
-  const stageTokenRef = useRef<symbol | null>(null)
-  const prevActiveInlineConvIdRef = useRef<number | null>(activeInlineConvId)
-  const busyIdsRef = useRef<ReadonlySet<number>>(new Set())
-  busyIdsRef.current = new Set(conversations.filter((c) => c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0).map((c) => c.id))
-
+  const busyIdsRef = useRef(busyConversationIds(conversations))
+  busyIdsRef.current = busyConversationIds(conversations)
   const eligibleConvIds = useMemo(() => new Set<number>([...rememberedRightConversationIds, ...collectRightStageConversationFrameIds(rightStage)]), [rightStage, rememberedRightConversationIds])
 
   useIsomorphicLayoutEffect(() => {
-    if (!inline || !externalStore) return
-    const token = Symbol('right-stage-conversation-windows')
-    stageTokenRef.current = token
-    externalStore.attachWindowStage(token, 'right')
-    return () => { if (stageTokenRef.current === token) stageTokenRef.current = null; externalStore.detachWindowStage(token) }
-  }, [inline, externalStore])
-
-  useIsomorphicLayoutEffect(() => {
-    const prevActive = prevActiveInlineConvIdRef.current
-    prevActiveInlineConvIdRef.current = activeInlineConvId
-    if (!inline) { setConvWindows((cur) => (cur.length === 0 ? cur : [])); return }
     setConvWindows((current) => {
+      if (!inline) return current.length === 0 ? current : []
       const pruned = pruneConversationWindows(current, eligibleConvIds)
-      const needsTouch = activeInlineConvId !== null && eligibleConvIds.has(activeInlineConvId) &&
-        (prevActive !== activeInlineConvId || !pruned.some((w) => w.conversationId === activeInlineConvId) || pruned.length > conversationWindowLimit)
-      return needsTouch ? touchConversationWindows(pruned, activeInlineConvId, conversationWindowLimit, busyIdsRef.current) : pruned
+      return activeInlineConvId !== null && eligibleConvIds.has(activeInlineConvId)
+        ? touchConversationWindows(pruned, activeInlineConvId, conversationWindowLimit, busyIdsRef.current)
+        : pruned
     })
   }, [inline, eligibleConvIds, activeInlineConvId, conversationWindowLimit])
-
-  useIsomorphicLayoutEffect(() => {
-    const token = stageTokenRef.current
-    if (inline && externalStore && token !== null) externalStore.syncRetainedConversationWindows(token, convWindows.map((w) => w.conversationId))
-  }, [inline, externalStore, convWindows])
+  useRetainedConversationWindows(convWindows, 'right', inline)
 
   const activeConvDetail = useConversationDetail(activeFrame?.kind === 'conversation' ? activeFrame.conversationId : undefined)
   const workbenchScopeConvId = useMemo(
@@ -476,8 +427,8 @@ export function RightStageShell({
     return names
   }, [scopedArtifacts, primaryArtifacts])
 
-  const rightDirtyKeys = useSyncExternalStore(subscribeRightStageDirty, getRightStageDirtyKeys, () => EMPTY_RIGHT_STAGE_DIRTY_KEYS)
-  const dirtyTabKeySet = useMemo(() => new Set(rightDirtyKeys), [rightDirtyKeys])
+  const screenDynamicMetaByKey = useRightTabMeta()
+  const dirtyTabKeySet = useMemo(() => new Set([...screenDynamicMetaByKey].filter(([, meta]) => meta.dirty === true).map(([key]) => key)), [screenDynamicMetaByKey])
   const composerDirtySummary = useSyncExternalStore(subscribeComposerDirty, getComposerDirtySummary, () => EMPTY_COMPOSER_DIRTY_SUMMARY)
   const dirtyConvIds = useMemo(() => new Set(composerDirtySummary.conversationIds), [composerDirtySummary.conversationIds])
   const primaryDirty = useMemo(() => {
@@ -485,16 +436,6 @@ export function RightStageShell({
     return activeTab?.dirty === true || (activeConversationId !== undefined && dirtyConvIds.has(activeConversationId))
   }, [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, activeConversationId, dirtyConvIds])
   const swapHandler = useMemo(() => onSwapWithPrimary ?? ((key: string) => { actions.swapPrimaryAndRightTarget(key) }), [onSwapWithPrimary, actions])
-
-  const [screenDynamicMetaByKey, setScreenDynamicMetaByKey] = useState<ReadonlyMap<string, ScreenTabMetaUpdate>>(() => new Map())
-  const handleScreenTabMetaChange = useCallback((frameKey: string, meta: ScreenTabMetaUpdate | null) => {
-    setScreenDynamicMetaByKey((prev) => {
-      const existing = prev.get(frameKey)
-      if (meta === null) { if (existing === undefined) return prev; const next = new Map(prev); next.delete(frameKey); return next }
-      if (sameScreenTabMeta(existing, meta)) return prev
-      const next = new Map(prev); next.set(frameKey, meta); return next
-    })
-  }, [])
 
   const tabItems = useMemo(() => buildRightStageTabStripItems({
     rightStage, conversations, background: backgroundSnapshot.byConversation, activeConversationDetailTitle: activeConvDetail?.title,
@@ -517,23 +458,11 @@ export function RightStageShell({
   const [stageSwitcherOpen, setStageSwitcherOpen] = useState(false)
   useEffect(() => { if (!mergedNavigation && stageSwitcherOpen) setStageSwitcherOpen(false) }, [mergedNavigation, stageSwitcherOpen])
 
-  // Close guards live in the store: every close path (tab `×`, strip menus, `Alt+W` / `Esc`,
-  // omnibox, `ctx.closeScreen`) funnels through the same guarded navigation actions.
-  const registerBeforeTabClose = useCallback(
-    (frameKey: string, handler: ScreenBeforeTabCloseHandler | null): void => externalStore?.registerRightStageTabCloseGuard(frameKey, handler),
-    [externalStore],
-  )
-  useEffect(() => {
-    const previewKey = rightStage.previewKey
-    if (previewKey !== undefined && dirtyTabKeySet.has(previewKey)) externalStore?.pinDirtyRightStagePreview(previewKey)
-  }, [externalStore, rightStage.previewKey, dirtyTabKeySet])
-
   const renderAuxFrame = (frame: Exclude<RightStageFrame, { kind: 'conversation' }>, key: string) => (
     <RightStageAuxiliaryFrameHost
       key={key} frameKey={key} frame={frame} isActive={key === rightStage.activeKey} isVisible={isVisibleStage && key === rightStage.activeKey}
       primaryConversationId={activeConversationId} rightLocked={rightLocked} lockedWorkbenchConversationId={lockedWorkbenchConversationId}
-      onResetInvalidTab={actions.setWorkbenchTab} onScreenTabMetaChange={handleScreenTabMetaChange}
-      registerBeforeTabClose={registerBeforeTabClose} renderTargetPane={renderTargetPane}
+      onResetInvalidTab={actions.setWorkbenchTab} renderTargetPane={renderTargetPane}
       onPinTab={() => actions.pinRightTab(key)} onCloseTab={(options) => actions.closeRightTab(key, options)}
     />
   )
@@ -645,6 +574,7 @@ export function RightStageShell({
   // host that only moves between the inline pane and the overlay dialog, so collapsing, reopening
   // or crossing the inline/overlay breakpoint never remounts an editor.
   const overlayOpen = !inline && isVisibleStage
+  const stagePointerDowns = useRef(new WeakSet<Event>())
   const inlineSlotRef = useRef<HTMLDivElement | null>(null)
   const overlaySlotRef = useRef<HTMLDivElement | null>(null)
   const placeStageHost = useCallback((preferred: HTMLElement | null): void => {
@@ -696,7 +626,10 @@ export function RightStageShell({
   // overlay's DOM for hit testing and focus, and use the default body portal in the inline pane.
   const stageContent = (
     <FloatingPortalContainerHost active={!inline}>
-      <div className="right-stage-stage-content">
+      <div
+        className="right-stage-stage-content"
+        onPointerDownCapture={overlayOpen ? (event) => stagePointerDowns.current.add(event.nativeEvent) : undefined}
+      >
         <FloatingLayerRegistryContext.Provider value={floatingLayerRegistry}>
           <ScreenTopbarNavigationContext.Provider value={navigationValue ?? EMPTY_TOPBAR_NAVIGATION}>{stageInner}</ScreenTopbarNavigationContext.Provider>
         </FloatingLayerRegistryContext.Provider>
@@ -724,6 +657,11 @@ export function RightStageShell({
             <DialogContent
               className="right-stage-overlay-dialog" data-helmx-panel="split" data-right-mode="overlay" data-right-tab-count={rightStage.tabs.length}
               aria-label={activeAriaLabel} aria-describedby={undefined}
+              onPointerDownOutside={(event) => {
+                // The stage is a React portal sibling of the overlay. Its floating layers
+                // can disappear on click before Radix settles the original pointerdown.
+                if (stagePointerDowns.current.has(event.detail.originalEvent)) event.preventDefault()
+              }}
               onEscapeKeyDown={(event) => {
                 // The overlay owns Escape: a layer opened from the stage closes first, then a
                 // single-slot preview tab, then the stage itself.

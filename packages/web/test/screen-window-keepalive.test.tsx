@@ -5,9 +5,10 @@ import * as React from 'react'
 import { act, useState } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import type { StatusLightTone } from '@helmx/ui'
-import { actClick, ensureHappyDom, flushMacrotask, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
-import { stubFetch } from './helpers/fetch-stub.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
+import { actClick, ensureHappyDom, flushMacrotask, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
+import { makePlugin, makeSnapshotFrame, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
+import { eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { DEFAULT_SCREEN_WINDOW_LIMIT, pruneScreenWindows, touchScreenWindows, type ScreenWindowEntry } from '../src/screens/screen-window-model.js'
 
@@ -22,7 +23,9 @@ const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { ScreenWindowStage } = await import('../src/screens/ScreenWindowStage.js')
 const { ScreenHost } = await import('../src/screens/ScreenHost.js')
-const { useLocationTargets } = await import('../src/lib/store-context.js')
+const { useHelmxExternalStore, useLocationTargets } = await import('../src/lib/store-context.js')
+const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
+const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 
 let mounted: MountedDomRoot | undefined
 let activeStore: HelmxExternalStore | undefined
@@ -409,6 +412,70 @@ describe('screen-window-keepalive', () => {
     assert.equal(mountCount, 2)
     const freshOldFrame = host.querySelector<HTMLElement>(`.screen-window-frame[data-screen-tab-key="${oldKey}"]`)!
     assert.ok(freshOldFrame !== reboundFrame)
+  })
+
+  test('a real StrictMode Provider retains host metadata and close guards until it unmounts', async () => {
+    const hash = 'notes-strict-provider-hash'
+    const [keyA, keyB] = [noteKey('a.md'), 'views:ext:notes/library?path=b.md&vault=default']
+    const guardCalls: string[] = []
+    seedPluginClientModule('ext:notes', 'index.tsx', {
+      NotesScreen() {
+        const path = useScreenParams()?.params.path ?? ''
+        return <Screen title={path} tabTitle={`Editing ${path}`} tabDirty onBeforeTabClose={() => { guardCalls.push(path); return false }}>{path}</Screen>
+      },
+    }, hash)
+    const snapshot = new TextEncoder().encode(makeSnapshotFrame({
+      plugins: [makePlugin({ id: 'ext:notes', name: 'Notes', clientHashes: { 'index.tsx': hash } })],
+      ui: MULTI_DOC_NOTES_UI,
+    }))
+    restoreFetch = stubFetch(async (input, init) => {
+      const url = String(input)
+      if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
+      if (url === '/api/events') return eventStreamResponse(hangingEventStream((send) => send(snapshot), { signal: init?.signal }))
+      if (url.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': hash } })
+      return jsonOk([])
+    })
+    window.history.replaceState(null, '', '#/views/ext:notes/library?sp.path=a.md&sp.vault=default&right=views%2Fext%3Anotes%2Flibrary&ssp.path=b.md&ssp.vault=default')
+    const stores = new Set<HelmxExternalStore>()
+    function StageProbe() {
+      const store = useHelmxExternalStore()
+      React.useEffect(() => { if (store) stores.add(store) }, [store])
+      return (
+        <TooltipProvider>
+          <ScreenStageHarness />
+          <RightStageShell inline activeConversationId={undefined} renderTargetPane={(target, options) => target.kind === 'screen' ? (
+            <ScreenHost pluginId={target.pluginId} screenId={target.screenId} targetOverride={target} isSplit {...options} />
+          ) : null} />
+        </TooltipProvider>
+      )
+    }
+    const provider = (key: string) => <React.StrictMode><HelmxStoreProvider key={key}><StageProbe /></HelmxStoreProvider></React.StrictMode>
+    await mount(provider('first'))
+    assert.equal(stores.size, 1)
+    const [first] = stores
+    assert.ok(first)
+    await waitForCondition(() => first.getWorkspaceTabs().strip.tabs.some((tab) => tab.key === keyA && tab.label === 'Editing a.md' && tab.dirty === true))
+    await waitForCondition(() => first.getStateInternal().rightTabMeta.get(keyB)?.title === 'Editing b.md')
+    assert.equal(first.getStateInternal().rightTabMeta.get(keyB)?.dirty, true)
+    assert.equal(first.isDisposed(), false)
+    await act(async () => first.actions.closeRightTab(keyB))
+    assert.deepEqual(guardCalls, ['b.md'])
+    assert.equal(first.getRightStage().activeKey, keyB)
+
+    // Clear the right draft so the owner can reach its own close guard.
+    await act(async () => first.actions.closeRightTab(keyB, { force: true }))
+    await act(async () => first.actions.closeWorkspaceTab(keyA))
+    assert.deepEqual(guardCalls, ['b.md', 'a.md'])
+    assert.equal(first.getWorkspaceTabs().strip.activeKey, keyA)
+
+    await act(async () => first.setWorkspaceTabDynamicMeta(keyA, { title: 'First provider only' }))
+    await mounted!.rerender(provider('second'))
+    await waitForCondition(() => first.isDisposed() && stores.size === 2)
+    const second = [...stores].find((store) => store !== first)!
+    await waitForCondition(() => second.getWorkspaceTabs().strip.tabs.some((tab) => tab.key === keyA && tab.label === 'Editing a.md'))
+    assert.equal(second.isDisposed(), false)
+    mounted!.unmount(); mounted = undefined
+    await waitForCondition(() => second.isDisposed())
   })
 
   test('StrictMode effect replay keeps the current binding tab metadata and close guard, and a hidden frame late publish never leaks to another key', async () => {

@@ -605,7 +605,14 @@ async function handleRequest(id, method, params) {
       const sid = `sess_${process.pid}_${++sessionCounter}`
       activeSessions.set(sid, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
       recordEvent({ event: 'session/new', sessionId: sid, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
-      if (usageWindow > 0 || env['FAKE_ACP_USAGE_NEW_USED'] !== undefined) emitUsage(sid, numEnv('FAKE_ACP_USAGE_NEW_USED', 0))
+      const hangOnce = env['FAKE_ACP_HANG_ONCE_FILE']
+      const replacementGate = env['FAKE_ACP_REPLACEMENT_OPEN_GATE_FILE']
+      if (hangOnce && existsSync(hangOnce) && replacementGate) {
+        emitUsage(sid, 4, 0)
+        while (!existsSync(replacementGate)) await sleep(30)
+      } else if (usageWindow > 0 || env['FAKE_ACP_USAGE_NEW_USED'] !== undefined) {
+        emitUsage(sid, numEnv('FAKE_ACP_USAGE_NEW_USED', 0))
+      }
       return reply(id, buildSessionNewResult(sid))
     }
     if (method === 'session/resume') {

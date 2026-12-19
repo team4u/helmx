@@ -268,7 +268,7 @@ test('pendingActivation rejects commands until confirmUpgrade reconciles identit
   await waitFor(() => hub.heartbeatInputs().some((i) => i.upgradeCommit?.attemptId === 'att-pend-1'), 10_000, 'commit retried');
 });
 
-test('pushHeartbeatSoon serializes behind in-flight heartbeat and marks commitAcked; disconnect races never leak rejections', async (t) => {
+test('upgrade commit heartbeat waits for in-flight heartbeat and stops sending after acknowledgement; disconnect races never leak rejections', async (t) => {
   const dir = makeDir(t, 'helmx-node-hbcoord-');
   const inputs: NodeHeartbeatInput[] = [];
   let inFlight = 0, maxConcurrent = 0;

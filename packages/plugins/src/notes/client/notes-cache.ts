@@ -19,7 +19,6 @@ export interface CachedVaultIndexEntry {
   readonly nodeOffline: boolean
   readonly metaRev: number | null
   readonly stale: boolean
-  readonly fetchedAt: number
 }
 
 export interface CachedVaultsSnapshot {
@@ -28,12 +27,11 @@ export interface CachedVaultsSnapshot {
   readonly metaRev: number | null
   readonly sourcesKey: string
   readonly stale: boolean
-  readonly fetchedAt: number
 }
 
-interface PendingTabSeed {
-  shouldEdit: boolean
-  seedNote?: NoteReadResult
+interface DocumentSeed {
+  note: NoteReadResult
+  editing?: boolean
   draftContent?: string
   initialFocus?: 'title' | 'body' | null
   viewportSnapshot?: NoteViewportSnapshot | null
@@ -45,13 +43,12 @@ interface NotesSharedCacheStore {
   vaultsMetaRev: number | null
   vaultsSourcesKey: string
   vaultsStale: boolean
-  vaultsFetchedAt: number
   vaultsInFlight: Promise<NotesVaultInfo[] | null> | null
   vaultsReqSeq: number
   indexByVault: Map<string, CachedVaultIndexEntry>
   indexInFlightByVault: Map<string, Promise<CachedVaultIndexEntry>>
   indexReqSeqByVault: Map<string, number>
-  pendingSeedByTabKey: Map<string, PendingTabSeed>
+  pendingSeedByTabKey: Map<string, DocumentSeed>
   lastMetaRev: number | null
   listeners: Set<() => void>
   version: number
@@ -63,7 +60,7 @@ function getStore(): NotesSharedCacheStore {
   const g = globalThis as Record<PropertyKey, unknown>
   return (g[NOTES_SHARED_CACHE_KEY] ??= {
     vaults: null, vaultsLoaded: false, vaultsMetaRev: null, vaultsSourcesKey: '', vaultsStale: true,
-    vaultsFetchedAt: 0, vaultsInFlight: null, vaultsReqSeq: 0,
+    vaultsInFlight: null, vaultsReqSeq: 0,
     indexByVault: new Map(), indexInFlightByVault: new Map(), indexReqSeqByVault: new Map(),
     pendingSeedByTabKey: new Map(), lastMetaRev: null, listeners: new Set(), version: 0,
   } satisfies NotesSharedCacheStore) as NotesSharedCacheStore
@@ -84,7 +81,7 @@ export const getNotesCacheVersion = (): number => getStore().version
 export const getCachedVaultIndex = (vaultId: string): CachedVaultIndexEntry | undefined => getStore().indexByVault.get(vaultId)
 export function getCachedVaultsSnapshot(): CachedVaultsSnapshot {
   const s = getStore()
-  return { vaults: s.vaults, loaded: s.vaultsLoaded, metaRev: s.vaultsMetaRev, sourcesKey: s.vaultsSourcesKey, stale: s.vaultsStale, fetchedAt: s.vaultsFetchedAt }
+  return { vaults: s.vaults, loaded: s.vaultsLoaded, metaRev: s.vaultsMetaRev, sourcesKey: s.vaultsSourcesKey, stale: s.vaultsStale }
 }
 
 export async function ensureNotesVaults(
@@ -110,7 +107,6 @@ export async function ensureNotesVaults(
         store.vaultsMetaRev = metaRev ?? store.vaultsMetaRev
         if (sourcesKey !== undefined) store.vaultsSourcesKey = sourcesKey
         store.vaultsStale = false
-        store.vaultsFetchedAt = Date.now()
         emit(store)
       }
       return store.vaults
@@ -144,7 +140,7 @@ export async function ensureNotesVaultIndex(
   promise = (async (): Promise<CachedVaultIndexEntry> => {
     try {
       const res = (await ctx.callAction('index', vaultActionParam(vaultId))) as NotesIndexResult
-      const next: CachedVaultIndexEntry = { data: res, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false, fetchedAt: Date.now() }
+      const next: CachedVaultIndexEntry = { data: res, error: undefined, nodeOffline: false, metaRev: metaRev ?? null, stale: false }
       if (store.indexReqSeqByVault.get(vaultId) !== reqSeq) return store.indexByVault.get(vaultId) ?? next
       store.indexByVault.set(vaultId, next)
       emit(store)
@@ -157,7 +153,6 @@ export async function ensureNotesVaultIndex(
         nodeOffline: isNodeOfflineError(err),
         metaRev: metaRev ?? prev?.metaRev ?? null,
         stale: true,
-        fetchedAt: Date.now(),
       }
       if (store.indexReqSeqByVault.get(vaultId) === reqSeq) {
         store.indexByVault.set(vaultId, next)
@@ -201,39 +196,21 @@ export function clearNotesVaultIndexOfflineState(vaultId: string): void {
   emit(store)
 }
 
-export function markPendingInitialEdit(
-  tabKey: string,
-  seedNote?: NoteReadResult,
-  options?: {
-    editing?: boolean
-    draftContent?: string
-    initialFocus?: 'title' | 'body' | null
-    viewportSnapshot?: NoteViewportSnapshot | null
-  },
-): void {
-  if (!tabKey) return
-  getStore().pendingSeedByTabKey.set(tabKey, {
-    shouldEdit: options?.editing ?? true,
-    ...(seedNote !== undefined ? { seedNote } : {}),
-    ...(options?.draftContent !== undefined ? { draftContent: options.draftContent } : {}),
-    initialFocus: options?.initialFocus !== undefined ? options.initialFocus : 'title',
-    ...(options?.viewportSnapshot !== undefined ? { viewportSnapshot: options.viewportSnapshot } : {}),
-  })
+export function seedNotesDocument(key: string, seed: DocumentSeed): void {
+  getStore().pendingSeedByTabKey.set(key, seed)
 }
 
-export function consumePendingInitialEdit(tabKey: string): PendingTabSeed {
-  if (!tabKey) return { shouldEdit: false }
-  const store = getStore()
-  const entry = store.pendingSeedByTabKey.get(tabKey)
-  if (!entry) return { shouldEdit: false }
-  store.pendingSeedByTabKey.delete(tabKey)
-  return entry
+export function takeNotesDocumentSeed(key: string): DocumentSeed | undefined {
+  const { pendingSeedByTabKey } = getStore()
+  const seed = pendingSeedByTabKey.get(key)
+  pendingSeedByTabKey.delete(key)
+  return seed
 }
 
 export function resetNotesCacheForTests(): void {
   const s = getStore()
   s.vaults = null; s.vaultsLoaded = false; s.vaultsMetaRev = null; s.vaultsSourcesKey = ''
-  s.vaultsStale = true; s.vaultsFetchedAt = 0; s.vaultsInFlight = null; s.vaultsReqSeq += 1
+  s.vaultsStale = true; s.vaultsInFlight = null; s.vaultsReqSeq += 1
   s.indexByVault.clear(); s.indexInFlightByVault.clear()
   for (const [id, seq] of s.indexReqSeqByVault.entries()) s.indexReqSeqByVault.set(id, seq + 1)
   s.pendingSeedByTabKey.clear(); s.lastMetaRev = null

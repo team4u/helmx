@@ -32,6 +32,18 @@ import {
 
 const GOOD_PROVIDER = { id: 'faux', protocol: 'openai', baseUrl: 'https://api.example.com', models: ['m'], enabled: true }
 
+async function checkBodyCases(
+  kernel: ReturnType<typeof makeKernel>,
+  [method, path, status]: readonly [string, string, number],
+  accepted: readonly unknown[],
+  rejected: readonly unknown[],
+): Promise<void> {
+  for (const body of accepted) {
+    assert.equal((await call(kernel, method, path, body)).status, status, `${method} ${path} (${JSON.stringify(body)})`)
+  }
+  await expectAll400(kernel, method, path, rejected)
+}
+
 test('conversation input/fork/withdraw/promote/reset/asks validation & passthrough', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
@@ -59,11 +71,7 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
     ],
     [{ text: 'hello', references: [] }, [1, 'hello', {}]],
   ]
-  for (const [i, [body, expected]] of inputCases.entries()) {
-    assert.equal((await call(kernel, 'POST', '/api/conversations/1/input', body)).status, 202)
-    assert.deepEqual(calls.submitInput![i], expected)
-  }
-  await expectAll400(kernel, 'POST', '/api/conversations/1/input', [
+  await checkBodyCases(kernel, ['POST', '/api/conversations/1/input', 202], inputCases.map(([body]) => body), [
     {}, { text: 1 }, { text: 'x', whenBusy: 'nope' }, { text: 'x', whenPendingAsk: 'answer' },
     { text: 'x', whenPendingAsk: null }, { text: 'x', origin: 'robot' }, { text: 'x', meta: [1] },
     { text: 'x', meta: 'str' }, { text: 'x', attachments: 'a' }, { text: 'x', attachments: ['bad id!'] },
@@ -72,6 +80,7 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
     { text: 'x', references: Array.from({ length: 21 }, (_, idx) => ({ provider: 'core:workspace', id: `f-${idx}.ts`, label: `f-${idx}.ts` })) },
     { text: 'x', replaceFromEntryId: 2 ** 60 }, { text: 'x', replaceFromEntryId: 0 }, { text: 'x', unknown: 1 },
   ])
+  assert.deepEqual(calls.submitInput, inputCases.map(([, expected]) => expected))
 
   // POST /api/conversations/1/fork, withdraw, promote, reset
   const forkCases: Array<[unknown, unknown]> = [
@@ -80,31 +89,27 @@ test('conversation input/fork/withdraw/promote/reset/asks validation & passthrou
     [{ title: 'clean anchor fork' }, [1, { title: 'clean anchor fork', ownedBy: 'human' }]],
     [undefined, [1, { ownedBy: 'human' }]],
   ]
-  for (const [i, [body, expected]] of forkCases.entries()) {
-    assert.equal((await call(kernel, 'POST', '/api/conversations/1/fork', body)).status, 201)
-    assert.deepEqual(calls.forkConversation![i], expected)
-  }
-  await expectAll400(kernel, 'POST', '/api/conversations/1/fork', [
+  await checkBodyCases(kernel, ['POST', '/api/conversations/1/fork', 201], forkCases.map(([body]) => body), [
     { entryId: 1.5 }, { entryId: 0 }, { entryId: -1 }, { entryId: 2 ** 60 }, { entryId: '5' },
     { entryId: null }, { title: '' }, { entryId: 1, title: '' }, { extra: 2 }, { entryId: 1, extra: 2 },
   ])
-  assert.equal((await call(kernel, 'POST', '/api/conversations/1/withdraw', { submissionId: 9 })).status, 200)
-  await expectAll400(kernel, 'POST', '/api/conversations/1/withdraw', [{ submissionId: 2 ** 60 }, {}])
-  assert.equal((await call(kernel, 'POST', '/api/conversations/1/promote', { submissionId: 10 })).status, 200)
-  assert.deepEqual(calls.promoteQueuedInput![0], [1, { submissionId: 10 }])
-  await expectAll400(kernel, 'POST', '/api/conversations/1/promote', [{ submissionId: 2 ** 60 }, {}, { submissionId: 1, extra: true }])
-  assert.equal((await call(kernel, 'POST', '/api/conversations/1/reset', { handoff: '' })).status, 200)
-  assert.deepEqual(calls.resetConversation![0], [1, { handoff: '' }])
-  await expect400(kernel, 'POST', '/api/conversations/1/reset', { handoff: 'x', extra: 1 })
+  assert.deepEqual(calls.forkConversation, forkCases.map(([, expected]) => expected))
+  for (const [path, body, rejected] of [
+    ['/api/conversations/1/withdraw', { submissionId: 9 }, [{ submissionId: 2 ** 60 }, {}]],
+    ['/api/conversations/1/promote', { submissionId: 10 }, [{ submissionId: 2 ** 60 }, {}, { submissionId: 1, extra: true }]],
+    ['/api/conversations/1/reset', { handoff: '' }, [{ handoff: 'x', extra: 1 }]],
+    ['/api/asks/ask-1/answer', { answers: { a: 'x', b: '' }, expectedStateSeq: 0 }, [
+      {}, { answers: [] }, { answers: 'x' }, { answers: { a: 1 } },
+      { answers: { a: 'x' }, expectedStateSeq: -1 }, { answers: { a: 'x' }, expectedStateSeq: 1.5 },
+      { answers: { a: 'x' }, extra: 1 },
+    ]],
+  ] as const) await checkBodyCases(kernel, ['POST', path, 200], [body], rejected)
+  assert.deepEqual(calls.withdrawQueuedInput, [[1, { submissionId: 9 }]])
+  assert.deepEqual(calls.promoteQueuedInput, [[1, { submissionId: 10 }]])
+  assert.deepEqual(calls.resetConversation, [[1, { handoff: '' }]])
+  assert.deepEqual(calls.answerAsk, [['ask-1', { a: 'x', b: '' }, 0]])
 
-  // Asks answer & list query filters
-  assert.equal((await call(kernel, 'POST', '/api/asks/ask-1/answer', { answers: { a: 'x', b: '' }, expectedStateSeq: 0 })).status, 200)
-  assert.deepEqual(calls.answerAsk![0], ['ask-1', { a: 'x', b: '' }, 0])
-  await expectAll400(kernel, 'POST', '/api/asks/ask-1/answer', [
-    {}, { answers: [] }, { answers: 'x' }, { answers: { a: 1 } },
-    { answers: { a: 'x' }, expectedStateSeq: -1 }, { answers: { a: 'x' }, expectedStateSeq: 1.5 },
-    { answers: { a: 'x' }, extra: 1 },
-  ])
+  // Asks list query filters
   for (const [i, [qs, expected]] of ([
     ['', undefined],
     ['?conversationId=42', { conversationId: 42 }],
@@ -131,16 +136,17 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   }
 
   // models/default: partial, atomic map, and per-model pair
-  assert.equal((await call(kernel, 'PUT', '/api/models/default', { thinkingLevel: 'high' })).status, 200)
-  assert.equal((await call(kernel, 'PUT', '/api/models/default', { model: '' })).status, 200)
-  assert.equal((await call(kernel, 'PUT', '/api/models/default', { compactionModel: 'faux/faux-2', compactionThinkingLevel: 'low' })).status, 200)
-  assert.deepEqual(calls.setDefaultModel, [[undefined, 'high'], ['', undefined], [undefined, undefined, 'faux/faux-2', 'low']])
-  await expectAll400(kernel, 'PUT', '/api/models/default', [
+  await checkBodyCases(kernel, ['PUT', '/api/models/default', 200], [
+    { thinkingLevel: 'high' },
+    { model: '' },
+    { compactionModel: 'faux/faux-2', compactionThinkingLevel: 'low' },
+  ], [
     undefined, {}, { model: null }, { compactionModel: null }, { compactionThinkingLevel: 1 }, { thinkingLevel: 3 },
     { other: 'high' }, '"str"', '[]', { modelThinking: 'faux/faux-1' }, { modelThinkingLevel: 'high' },
     { modelThinking: 1, modelThinkingLevel: 'high' }, { modelThinkingLevels: [] },
     { modelThinkingLevels: { 'faux/faux-1': 1 } }, { modelThinking: 'faux/faux-1', modelThinkingLevel: 'high', modelThinkingLevels: {} },
   ])
+  assert.deepEqual(calls.setDefaultModel, [[undefined, 'high'], ['', undefined], [undefined, undefined, 'faux/faux-2', 'low']])
   const mapRes = await call(kernel, 'PUT', '/api/models/default', {
     model: 'faux/faux-2', thinkingLevel: 'medium',
     modelThinkingLevels: { 'faux/faux-1': 'high', 'openrouter/vendor/nested': 'max' },
@@ -157,20 +163,16 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   assert.equal((clearPair.json.modelThinkingLevels as Record<string, string>)['faux/faux-1'], undefined)
 
   // models/filter, refresh, test
-  assert.equal((await call(kernel, 'PUT', '/api/models/filter', { provider: 'p', disabledModels: ['m1'] })).status, 200)
-  assert.deepEqual(calls.setDisabledModels![0], ['p', ['m1']])
-  await expectAll400(kernel, 'PUT', '/api/models/filter', [{}, undefined, { disabledModels: 'x' }, { disabledModels: [1] }, { provider: 1, disabledModels: [] }, { disabledModels: [], extra: 1 }])
-
+  await checkBodyCases(kernel, ['PUT', '/api/models/filter', 200], [{ provider: 'p', disabledModels: ['m1'] }], [{}, undefined, { disabledModels: 'x' }, { disabledModels: [1] }, { provider: 1, disabledModels: [] }, { disabledModels: [], extra: 1 }])
+  assert.deepEqual(calls.setDisabledModels, [['p', ['m1']]])
   for (const body of [undefined, {}, { provider: ' ' }, { provider: 'a', providers: ['b', 'c'], force: true }]) {
     assert.equal((await call(kernel, 'POST', '/api/models/refresh', body)).status, 200)
   }
   assert.deepEqual(refreshCalls, [{}, {}, { providers: [' '] }, { providers: ['a', 'b', 'c'], force: true }])
   await expectAll400(kernel, 'POST', '/api/models/refresh', [{ provider: '' }, { providers: ['a', ''] }, { providers: 'a' }, { force: 1 }, { force: 'yes' }, { extra: true }])
 
-  assert.equal((await call(kernel, 'POST', '/api/models/test', { provider: 'openai' })).status, 200)
+  await checkBodyCases(kernel, ['POST', '/api/models/test', 200], [{ provider: 'openai' }], [{}, { provider: '' }, { provider: '   ' }, { provider: 123 }, { provider: 'openai', baseUrl: 'https://evil.example.com' }, { provider: 'openai', apiKey: 'sk-arbitrary' }])
   assert.deepEqual(testedProviders, ['openai'])
-  await expectAll400(kernel, 'POST', '/api/models/test', [{}, { provider: '' }, { provider: '   ' }, { provider: 123 }, { provider: 'openai', baseUrl: 'https://evil.example.com' }, { provider: 'openai', apiKey: 'sk-arbitrary' }])
-
   // providers & credentials
   assert.equal((await call(kernel, 'PUT', '/api/providers', { providers: [GOOD_PROVIDER] })).status, 200)
   assert.equal(calls.providersSave!.length, 1)
@@ -191,11 +193,10 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   await expectAll400(kernel, 'PUT', '/api/credentials/faux', [{ value: '' }, { value: 'k', extra: 1 }, {}, { value: 'x'.repeat(64 * 1024 + 1) }])
 
   // actions, plugin disable/config
-  assert.equal((await call(kernel, 'POST', '/api/actions/builtin:x/echo', { input: null })).status, 200)
-  assert.equal((await call(kernel, 'POST', '/api/actions/builtin:x/echo', { input: { a: 1 }, conversationId: 3 })).status, 200)
+  await checkBodyCases(kernel, ['POST', '/api/actions/builtin:x/echo', 200], [
+    { input: null }, { input: { a: 1 }, conversationId: 3 },
+  ], [{}, { conversationId: 3 }, { input: {}, conversationId: 1.5 }, { input: {}, conversationId: 0 }, { input: {}, extra: 1 }])
   assert.deepEqual(calls.actionInvoke, [['builtin:x', 'echo', null, undefined], ['builtin:x', 'echo', { a: 1 }, { conversationId: 3 }]])
-  await expectAll400(kernel, 'POST', '/api/actions/builtin:x/echo', [{}, { conversationId: 3 }, { input: {}, conversationId: 1.5 }, { input: {}, conversationId: 0 }, { input: {}, extra: 1 }])
-
   assert.equal((await call(kernel, 'POST', '/api/plugins/builtin:x/disable', { force: true })).status, 200)
   assert.equal((await call(kernel, 'POST', '/api/plugins/builtin:x/disable?force=1')).status, 200)
   assert.deepEqual(calls.pluginDisable, [['builtin:x', { force: true }], ['builtin:x', { force: true }]])
@@ -207,20 +208,16 @@ test('models default/filter/refresh/test, providers, credentials, actions, plugi
   await expectAll400(kernel, 'PUT', '/api/plugins/builtin:x/config', [{}, { values: [] }, { values: 'x' }, { values: {}, extra: 1 }])
 
   // nodes issue / upgrade / forward / env exec
-  assert.equal((await call(kernel, 'POST', '/api/nodes/issue', { nodeId: 'node.a-1' })).status, 201)
-  assert.equal((await call(kernel, 'POST', '/api/nodes/issue', { nodeId: 'node.a-2', hubUrl: 'https://hub.example.com:3202' })).status, 201)
+  await checkBodyCases(kernel, ['POST', '/api/nodes/issue', 201], [{ nodeId: 'node.a-1' }, { nodeId: 'node.a-2', hubUrl: 'https://hub.example.com:3202' }], [{}, { nodeId: '' }, { nodeId: 1 }, { nodeId: 'node.a-1', hubUrl: 'not-a-url' }, { nodeId: 'node.a-1', hubUrl: 'ftp://hub.example.com' }, { nodeId: 'node.a-1', hubUrl: 123 }, { nodeId: 'x', extra: 1 }])
   assert.deepEqual(calls.issueNodeToken, ['node.a-1', ['node.a-2', { hubUrl: 'https://hub.example.com:3202' }]])
-  await expectAll400(kernel, 'POST', '/api/nodes/issue', [{}, { nodeId: '' }, { nodeId: 1 }, { nodeId: 'node.a-1', hubUrl: 'not-a-url' }, { nodeId: 'node.a-1', hubUrl: 'ftp://hub.example.com' }, { nodeId: 'node.a-1', hubUrl: 123 }, { nodeId: 'x', extra: 1 }])
   assert.equal((await call(kernel, 'POST', '/api/nodes/endpoints')).status, 404)
   assert.equal((await call(kernel, 'DELETE', '/api/nodes/issue')).status, 404)
 
-  assert.equal((await call(kernel, 'POST', '/api/nodes/node-a/upgrade')).status, 200)
-  assert.equal((await call(kernel, 'POST', '/api/nodes/node-a/upgrade', { targetVersion: '  v1.2.3  ' })).status, 200)
-  assert.deepEqual(calls.upgradeNode, [['node-a', {}], ['node-a', { targetVersion: '  v1.2.3  ' }]])
-  await expectAll400(kernel, 'POST', '/api/nodes/node-a/upgrade', [
+  await checkBodyCases(kernel, ['POST', '/api/nodes/node-a/upgrade', 200], [undefined, { targetVersion: '  v1.2.3  ' }], [
     { attemptId: 'user-controlled' }, { force: 'yes' }, { registryUrl: 'javascript:alert(1)' }, { registryUrl: 'ftp://x' },
     { targetVersion: null }, { targetVersion: 1 }, { targetVersion: 'x'.repeat(65) }, { targetVersion: '   ' }, { targetVersion: '1.2' }, { targetVersion: '1.2.3-+bad' },
   ])
+  assert.deepEqual(calls.upgradeNode, [['node-a', {}], ['node-a', { targetVersion: '  v1.2.3  ' }]])
   assert.equal((await call(kernel, 'GET', '/api/nodes/node-a/upgrade/check?registryUrl=ftp://x')).status, 400)
   assert.equal((await call(kernel, 'GET', '/api/nodes/node-a/upgrade/check?registryUrl=https://registry.example.com')).status, 200)
 

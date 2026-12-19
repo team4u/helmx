@@ -5,7 +5,7 @@ import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
 import type { HelmxLocale } from '@helmx/protocol'
 import { MultiSelect, Select, UiLocaleProvider, type SelectChangeEvent, type SelectOption } from '../src/index.js'
-import { actClick, actKey, actRender, actType, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actRender, actType, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
 const noop = () => {}
@@ -104,8 +104,15 @@ test('Select multiple DOM：单击、键盘导航、activedescendant、多语言
 
     const optionRows = host.querySelectorAll<HTMLElement>('[role="option"]')
     assert.equal(optionRows.length, 5)
+    const scrolled: string[] = []
+    for (const option of optionRows) option.scrollIntoView = () => { scrolled.push(option.id) }
+    const move = (target: HTMLElement, type: 'mouseover' | 'mousemove', x: number) => actRender(() => {
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: 20 }))
+    })
+    await move(optionRows[0]!, 'mouseover', 40)
     await actClick(optionRows[0])
     assert.deepEqual(changes, [['a']])
+    assert.deepEqual(scrolled, [])
     await rerender(renderSelect())
     assert.equal(listbox.getAttribute('aria-activedescendant'), optionRows[0]!.id)
 
@@ -113,6 +120,13 @@ test('Select multiple DOM：单击、键盘导航、activedescendant、多语言
     const highlighted = host.querySelector<HTMLElement>('[role="option"][data-highlighted]')!
     assert.ok(highlighted.textContent?.includes('Charlie') && highlighted.id.length > 0 && document.getElementById(highlighted.id) === highlighted)
     assert.deepEqual([listbox.getAttribute('aria-activedescendant'), searchCombobox.getAttribute('aria-activedescendant')], [highlighted.id, highlighted.id])
+    assert.deepEqual(scrolled, [highlighted.id])
+    await move(optionRows[3]!, 'mouseover', 40)
+    await move(optionRows[3]!, 'mousemove', 40)
+    assert.equal(listbox.getAttribute('aria-activedescendant'), highlighted.id)
+    await move(optionRows[3]!, 'mousemove', 42)
+    assert.equal(listbox.getAttribute('aria-activedescendant'), optionRows[3]!.id)
+    assert.deepEqual(scrolled, [highlighted.id])
 
     await actKey(viewport, 'End')
     const endOption = host.querySelector<HTMLElement>('[role="option"][data-highlighted]')!
@@ -126,6 +140,19 @@ test('Select multiple DOM：单击、键盘导航、activedescendant、多语言
     assert.deepEqual(changes.at(-1), ['a', 'c'])
     for (const [k, init] of [['ArrowDown', { ctrlKey: true }], ['ArrowDown', { altKey: true }], ['ArrowDown', { shiftKey: true }], ['Enter', { isComposing: true }]] as const) await actKey(viewport, k, init)
     assert.deepEqual([listbox.getAttribute('aria-activedescendant'), changes.at(-1)], [highlighted.id, ['a', 'c']])
+
+    await actRender(() => searchCombobox.focus())
+    assert.equal((await actKey(searchCombobox, 'Home')).defaultPrevented, false)
+    assert.equal((await actKey(searchCombobox, 'End')).defaultPrevented, false)
+    assert.equal((await actKey(searchCombobox, ' ')).defaultPrevented, false)
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      assert.equal((await actKey(searchCombobox, 'Enter', modifier)).defaultPrevented, true)
+    }
+    assert.equal(listbox.getAttribute('aria-activedescendant'), highlighted.id)
+    assert.deepEqual(changes.at(-1), ['a', 'c'])
+    assert.ok(document.activeElement === searchCombobox)
+    await actKey(listbox, ' ')
+    assert.deepEqual(changes.at(-1), ['a', 'c'])
 
     await actType(searchCombobox, 'zzz-no-hit')
     assert.deepEqual([listbox.getAttribute('aria-activedescendant'), searchCombobox.getAttribute('aria-activedescendant')], [null, null])
@@ -149,7 +176,44 @@ test('Select multiple DOM：单击、键盘导航、activedescendant、多语言
     assert.equal(searchInput.value, 'alp')
     await actKey(searchInput, 'Escape')
     assert.deepEqual([searchInput.value, trigger.getAttribute('aria-expanded')], ['', 'true'])
+    await actKey(searchInput, 'ArrowUp')
+    assert.ok(searchInput.getAttribute('aria-activedescendant'))
     await actKey(searchInput, 'Escape')
     assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+    // Radix FocusScope restores focus after the closing render commits.
+    await waitForCondition(() => document.activeElement === trigger)
+    assert.ok(document.activeElement === trigger)
+    await actClick(trigger)
+    const reopenedSearch = document.body.querySelector<HTMLInputElement>('.helmx-select-search input')!
+    assert.equal(reopenedSearch.getAttribute('aria-activedescendant'), null)
+  })
+})
+
+test('Searchable Select requires a new highlight when options shrink past the active index', async () => {
+  const options = [...FIVE_OPTIONS, { value: 'f', label: 'Foxtrot' }]
+  const changed: string[] = []
+  const renderSelect = (available: SelectOption<string>[]) => e(Select, {
+    open: true, searchable: true, value: '', 'aria-label': 'Choose an option', options: available,
+    onChange: (event: SelectChangeEvent<string>) => changed.push(event.target.value),
+  })
+
+  await withMountedRoot(renderSelect(options), async ({ rerender }) => {
+    const listbox = document.querySelector<HTMLElement>('.helmx-select-popover [role="listbox"]')!
+    const search = document.querySelector<HTMLInputElement>('.helmx-select-search input')!
+    const active = () => search.getAttribute('aria-activedescendant')
+    await actKey(listbox, 'End')
+    assert.match(document.getElementById(active()!)?.textContent ?? '', /Foxtrot/)
+
+    await rerender(renderSelect(FIVE_OPTIONS))
+    assert.equal(active(), null)
+    assert.equal(listbox.getAttribute('aria-activedescendant'), null)
+    assert.equal((await actKey(search, 'Enter')).defaultPrevented, false)
+    assert.deepEqual(changed, [])
+
+    await actKey(search, 'ArrowDown')
+    assert.match(document.getElementById(active()!)?.textContent ?? '', /Alpha/)
+    assert.equal(listbox.getAttribute('aria-activedescendant'), active())
+    assert.equal((await actKey(search, 'Enter')).defaultPrevented, true)
+    assert.deepEqual(changed, ['a'])
   })
 })

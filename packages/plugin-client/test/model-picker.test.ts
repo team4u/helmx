@@ -48,10 +48,11 @@ const makeModelsPort = (slice: HostModelsSlice | undefined, extra: Record<string
 const pickerDefaults: Pick<ModelPickerControlProps, 'resetLabel' | 'resetTitle' | 'buttonTitle' | 'onApply' | 'onResetDefault'> = {
   resetLabel: 'Reset', resetTitle: 'Reset', buttonTitle: 'Current model', onApply: () => {}, onResetDefault: () => {},
 }
-const pickerTree = (port: PluginClientHostPort, props: Partial<ModelPickerControlProps>) =>
+type PickerProps = Omit<ModelPickerControlProps, 'onApply'> & Pick<Partial<ModelPickerControlProps>, 'onApply'>
+const pickerTree = (port: PluginClientHostPort, props: PickerProps) =>
   withHost(port, e(ModelPickerControl, { ...pickerDefaults, ...props }))
 const withPicker = <T>(
-  slice: HostModelsSlice | undefined, props: Partial<ModelPickerControlProps>,
+  slice: HostModelsSlice | undefined, props: PickerProps,
   fn: (ctx: { host: HTMLElement; trigger: HTMLButtonElement; openPopover: () => Promise<HTMLElement> }) => Promise<T> | T,
   portExtra?: Record<string, unknown>,
 ) => withMountedRoot(pickerTree(makeModelsPort(slice, portExtra).port, props), async ({ host }) => {
@@ -230,7 +231,7 @@ test('ModelPickerControl nextTurnMode: one-turn tab, badge, clear, busy, initial
   const slice: HostModelsSlice = { models: CATALOG_MODELS, modelTiers: [{ id: 'coder', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', available: true }] }
   const applied: Array<{ model: string; thinkingLevel: string | null }> = []
   const nextTurnChanges: Array<{ model?: string; thinkingLevel?: string } | null> = [], initialChanges: Array<string | null> = []
-  const base: Partial<ModelPickerControlProps> = { effectiveModel: 'openai/gpt-4o-mini', activeThinkingLevel: 'medium', buttonTitle: 'Model', onApply: (model, thinkingLevel) => { applied.push({ model, thinkingLevel }) } }
+  const base: PickerProps = { effectiveModel: 'openai/gpt-4o-mini', activeThinkingLevel: 'medium', buttonTitle: 'Model', onApply: (model, thinkingLevel) => { applied.push({ model, thinkingLevel }) } }
 
   await withPicker(slice, { ...base, nextTurnMode: { onChange: (o) => nextTurnChanges.push(o) } }, async ({ openPopover }) => {
     const popover = await openPopover()
@@ -313,7 +314,8 @@ test('ModelPickerControl keyboard & ARIA: combobox, Home/End, level cycling, mod
     await actType(searchInput2, 'sonnet')
     assert.equal(searchInput2.value, 'sonnet')
     await actKey(searchInput2, 'Escape')
-    assert.ok(searchInput2.value === '' && document.body.querySelector('.composer-model-popover') !== null)
+    assert.equal(searchInput2.value, '')
+    assert.ok(document.body.querySelector('.composer-model-popover') !== null)
     await actKey(searchInput2, 'Escape')
     assert.ok(document.body.querySelector('.composer-model-popover') === null)
   })

@@ -14,9 +14,7 @@ import type { WorkflowRunSessionDocState, WorkflowRunSummary, WorkflowRunsSignal
 import {
   compactObj,
   formatResultPreview,
-  slimNodesForHeader,
-  slimPhases,
-  slimProgressForHeader,
+  compactRunPresentation,
   truncateText,
 } from './runs/run-repository.js'
 
@@ -29,7 +27,6 @@ const MAX_UNREAD_STANDALONE_RUNS = 50
 const MAX_WORKFLOW_ACTIVITY_ITEMS = 50
 const ACTIVITY_SUBTITLE_MAX_CHARS = 120
 const ERROR_PREVIEW_MAX_CHARS = 1024
-const DESCRIPTION_PREVIEW_MAX_CHARS = 512
 const RUNS_SHARD_WRAPPER_BYTES = Buffer.byteLength('{"runs":[]}', 'utf8')
 
 const isLifecycleTeardownError = (err: unknown): boolean =>
@@ -72,23 +69,11 @@ function firstLinePreview(raw: string | undefined, maxChars = ACTIVITY_SUBTITLE_
 }
 
 export function slimProjectedRun(run: WorkflowRunSummary): WorkflowRunSummary {
-  const { result, nodes, progress, liveOutput: _output, args: _args, argsRedacted: _argsRedacted, ...rest } = run
+  const { result, liveOutput: _output, args: _args, argsRedacted: _argsRedacted, ...rest } = run
   const hasResult = result !== undefined || run.hasResult === true
   const preview = run.resultPreview ?? (result !== undefined ? formatResultPreview(result) : undefined)
-  const slimProgress = slimProgressForHeader(progress)
-  return compactObj({
-    ...rest,
-    name: truncateText(rest.name, DESCRIPTION_PREVIEW_MAX_CHARS),
-    presetName: rest.presetName === undefined ? undefined : truncateText(rest.presetName, DESCRIPTION_PREVIEW_MAX_CHARS),
-    journalIoErrors: rest.journalIoErrors?.slice(-8).map((error) => truncateText(error, ERROR_PREVIEW_MAX_CHARS)),
-    phases: slimPhases(rest.phases),
-    description: rest.description !== undefined ? truncateText(rest.description, DESCRIPTION_PREVIEW_MAX_CHARS) : undefined,
-    error: rest.error !== undefined ? truncateText(rest.error, ERROR_PREVIEW_MAX_CHARS) : undefined,
-    hasResult,
-    resultPreview: hasResult && preview !== undefined && preview !== '' ? truncateText(preview, DESCRIPTION_PREVIEW_MAX_CHARS) : undefined,
-    nodes: slimNodesForHeader(nodes),
-    progress: slimProgress !== undefined && slimProgress.length > 0 ? slimProgress : undefined,
-  })
+  const resultPreview = hasResult && preview !== '' ? preview : undefined
+  return compactObj({ ...rest, ...compactRunPresentation({ ...rest, resultPreview }, ERROR_PREVIEW_MAX_CHARS), hasResult })
 }
 
 export function enforceRunsShardByteBudget(

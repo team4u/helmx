@@ -16,14 +16,12 @@ import {
   LoadingState,
   PopoverHeader,
   PopoverItem as UiPopoverItem,
-  scrollListItemIntoView,
-  useListHoverGuard,
   useListKeyboardNav,
-  type ListHoverPointerEvent,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { SlashMenuItem } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
+import { useStableCallback } from '../lib/use-stable-callback.js'
 import {
   COMPLETION_VISIBLE_LIMIT,
   type CompletionCategoryOption,
@@ -41,88 +39,72 @@ import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
 const SLASH_VISIBLE_LIMIT = 100
 
-function useListboxPopoverNav<T>(opts: {
+function useListboxPopoverNav<T>({ open, items, resetKey, listboxId, closeOnEmptyKey, onPick, onClose, onBack, onActiveOptionIdChange, anchorRef, inputRef }: {
   open: boolean
-  anchor: HTMLElement | null
-  anchorRef: { current: HTMLElement | null }
   items: ReadonlyArray<T>
   resetKey: string
   listboxId: string
-  closeOnEmptyKey: boolean
+  closeOnEmptyKey?: boolean
   onPick: (item: T) => void
   onClose: () => void
+  onBack?: () => void
   onActiveOptionIdChange?: (optionId: string | undefined) => void
+  anchorRef?: React.RefObject<HTMLElement | null>
+  inputRef?: React.RefObject<HTMLElement | null>
 }) {
-  const { open, anchor, anchorRef, items, resetKey, listboxId, closeOnEmptyKey, onPick, onClose, onActiveOptionIdChange } = opts
-  const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const skipNextScrollRef = useRef(false)
-  const hoverGuard = useListHoverGuard()
-  const latestRef = useRef({ items, active, onPick, onClose })
-  latestRef.current = { items, active, onPick, onClose }
-
-  useEffect(() => {
-    skipNextScrollRef.current = false
-    hoverGuard.unlock()
-    setActive(0)
-  }, [resetKey, hoverGuard])
-  useEffect(() => { if (!open) hoverGuard.unlock() }, [open, hoverGuard])
-
-  useEffect(() => {
-    if (!open || items.length === 0) return
-    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
-    const el = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[active]
-    scrollListItemIntoView(el, listRef.current)
-  }, [open, active, resetKey, items.length])
-
-  const hoverItem = useCallback((idx: number, event?: ListHoverPointerEvent): void => {
-    if (!hoverGuard.allowHover(event)) return
-    skipNextScrollRef.current = true
-    setActive(idx)
-  }, [hoverGuard])
-
-  const activeOptionId = open && anchor !== null && items[active] !== undefined ? `${listboxId}-opt-${active}` : undefined
+  const pick = (index: number): void => {
+    const item = items[index]
+    if (item !== undefined) onPick(item)
+  }
+  const nav = useListKeyboardNav({ count: items.length, initialIndex: 0, enabled: open, resetKey, scrollContainerRef: listRef, onSelect: pick })
+  const activeOptionId = open && nav.activeIndex >= 0 ? `${listboxId}-opt-${nav.activeIndex}` : undefined
   useEffect(() => {
     onActiveOptionIdChange?.(activeOptionId)
     return () => { onActiveOptionIdChange?.(undefined) }
   }, [activeOptionId, onActiveOptionIdChange])
 
-  useEffect(() => {
-    if (!open || anchor === null) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (anchorRef.current === null || isImeComposing(e) || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return
-      const { items: list, active: idx, onPick: pick, onClose: close } = latestRef.current
-      const stop = () => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation() }
-      if (e.key === 'Escape') { stop(); close(); return }
-      if (list.length === 0) {
-        if (e.key === 'Enter' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-          stop()
-          if (closeOnEmptyKey) close()
-        }
-        return
-      }
-      const lockHover = () => {
-        hoverGuard.lock((target) => {
-          if (!(target instanceof Node) || listRef.current === null) return
-          const options = listRef.current.querySelectorAll<HTMLElement>('[role="option"]')
-          for (let i = 0; i < options.length; i += 1) {
-            if (options[i]!.contains(target)) { skipNextScrollRef.current = true; setActive(i); return }
-          }
-        })
-      }
-      if (e.key === 'ArrowDown') { stop(); skipNextScrollRef.current = false; lockHover(); setActive((i) => (i + 1) % list.length) }
-      else if (e.key === 'ArrowUp') { stop(); skipNextScrollRef.current = false; lockHover(); setActive((i) => (i - 1 + list.length) % list.length) }
-      else if (e.key === 'Enter' || e.key === 'Tab') {
-        stop()
-        const hit = list[idx]
-        if (hit !== undefined) pick(hit)
-      }
+  const onKeyDown = useStableCallback((event: KeyboardEvent): void => {
+    if (anchorRef?.current === null || isImeComposing(event) || event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return
+    const consume = () => {
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
     }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [open, anchor, anchorRef, closeOnEmptyKey, hoverGuard])
+    const { key } = event
+    if (key === 'Escape') { consume(); onClose(); return }
+    if (key === 'Backspace' && onBack !== undefined) {
+      const input = inputRef?.current
+      const hasSelection = input != null && 'selectionStart' in input && 'selectionEnd' in input && input.selectionStart !== input.selectionEnd
+      if (!hasSelection) { consume(); onBack(); return }
+    }
 
-  return { active, hoverItem, listRef }
+    const listKey = key === 'Enter' || key === 'ArrowUp' || key === 'ArrowDown'
+    if (items.length === 0) {
+      if (listKey) {
+        consume()
+        if (closeOnEmptyKey) onClose()
+      }
+    } else if (listKey || key === 'Tab') {
+      nav.onKeyDown({ key: key === 'Tab' ? 'Enter' : key, preventDefault: consume })
+    }
+  })
+  useEffect(() => {
+    if (!open) return
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [open, onKeyDown])
+
+  const optionProps = (index: number) => ({
+    id: `${listboxId}-opt-${index}`,
+    ref: nav.getItemRef(index),
+    role: 'option',
+    'aria-selected': index === nav.activeIndex,
+    active: index === nav.activeIndex,
+    onMouseEnter: (event: React.MouseEvent<HTMLButtonElement>) => nav.hoverIndex(index, event),
+    onMouseDown: (event: React.MouseEvent<HTMLButtonElement>) => event.preventDefault(),
+  })
+  return { optionProps, listRef }
 }
 
 // ============================================================================
@@ -208,9 +190,8 @@ export function CommandPopover({
   }
 
   const anchor = anchorRef.current
-  const { active, hoverItem, listRef } = useListboxPopoverNav({
-    open: true,
-    anchor,
+  const { optionProps, listRef } = useListboxPopoverNav({
+    open: anchor !== null,
     anchorRef,
     items: visible,
     resetKey,
@@ -251,15 +232,10 @@ export function CommandPopover({
                     return (
                       <div key={`${section.kind}:${item.id}`} className="helmx-completion-row">
                         <UiPopoverItem
-                          id={`${effectiveListboxId}-opt-${idx}`}
-                          role="option"
-                          aria-selected={idx === active}
-                          active={idx === active}
+                          {...optionProps(idx)}
                           icon={item.icon !== undefined ? <HelmxIcon name={item.icon} size={12} /> : undefined}
                           badge={item.badge !== undefined ? <Badge tone="neutral">{item.badge}</Badge> : undefined}
                           trailing={item.hint !== undefined ? <span className="popover-item-meta">{item.hint}</span> : undefined}
-                          onMouseEnter={(e) => hoverItem(idx, e)}
-                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => commitItem(item)}
                         >
                           <span className={item.plainLabel ? 'popover-item-label' : 'popover-item-label mono'}>{item.label}</span>
@@ -323,10 +299,6 @@ export function CompletionPopover({
   const { t } = useWebLocale()
   const fallbackId = useId()
   const effectiveListboxId = listboxId ?? fallbackId
-  const [activeIndex, setActiveIndex] = useState(0)
-  const listRef = useRef<HTMLDivElement | null>(null)
-  const skipNextScrollRef = useRef(false)
-  const hoverGuard = useListHoverGuard()
 
   const mode = snapshot.mode ?? 'results'
   const categories = useMemo(() => snapshot.categories ?? [], [snapshot.categories])
@@ -381,90 +353,20 @@ export function CompletionPopover({
       ? t('composer.kbd.navBackClose')
       : t('composer.kbd.navConfirmClose')
 
-  const commitEntry = useCallback((entry: CompletionNavEntry | undefined) => {
-    if (entry === undefined) return
-    if (entry.kind === 'category') { onSelectCategory?.(entry.category.key, { clearQuery: entry.clearQuery }); return }
-    onPick(entry.entry)
-  }, [onPick, onSelectCategory])
-
-  useEffect(() => {
-    skipNextScrollRef.current = false
-    hoverGuard.unlock()
-    setActiveIndex(0)
-  }, [navSignature, hoverGuard])
-  useEffect(() => { if (!open) hoverGuard.unlock() }, [open, hoverGuard])
-
-  const safeActiveIndex = navEntries.length > 0 ? Math.min(activeIndex, navEntries.length - 1) : 0
-
-  useEffect(() => {
-    if (!open || navEntries.length === 0) return
-    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
-    const activeEl = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[safeActiveIndex]
-    scrollListItemIntoView(activeEl, listRef.current)
-  }, [open, safeActiveIndex, navEntries.length])
-
-  const hoverEntry = useCallback((idx: number, event?: ListHoverPointerEvent): void => {
-    if (!hoverGuard.allowHover(event)) return
-    skipNextScrollRef.current = true
-    setActiveIndex(idx)
-  }, [hoverGuard])
-
-  const activeOptionId = open && navEntries.length > 0 && navEntries[safeActiveIndex] !== undefined ? `${effectiveListboxId}-opt-${safeActiveIndex}` : undefined
-  useEffect(() => {
-    onActiveOptionIdChange?.(activeOptionId)
-    return () => { onActiveOptionIdChange?.(undefined) }
-  }, [activeOptionId, onActiveOptionIdChange])
-
-  useEffect(() => {
-    if (!open) return
-    const onKey = (event: KeyboardEvent): void => {
-      if (isImeComposing(event) || event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return
-      if (event.key === 'Escape') {
-        event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
-        onClose(); return
-      }
-      if (event.key === 'Backspace' && isLocked && queryIsEmpty && onClearCategory !== undefined) {
-        const inputEl = inputRef?.current
-        const hasSelection = inputEl !== null && inputEl !== undefined && 'selectionStart' in inputEl && 'selectionEnd' in inputEl &&
-          (inputEl as HTMLTextAreaElement).selectionStart !== (inputEl as HTMLTextAreaElement).selectionEnd
-        if (!hasSelection) {
-          event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
-          onClearCategory(); return
-        }
-      }
-      if (navEntries.length === 0) {
-        if (event.key === 'Enter' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-          event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
-        }
-        return
-      }
-      const lockHover = (): void => {
-        hoverGuard.lock((target) => {
-          if (!(target instanceof Node) || listRef.current === null) return
-          const options = listRef.current.querySelectorAll<HTMLElement>('[role="option"]')
-          for (let i = 0; i < options.length; i += 1) {
-            if (options[i]!.contains(target)) { skipNextScrollRef.current = true; setActiveIndex(i); return }
-          }
-        })
-      }
-      if (event.key === 'ArrowDown') {
-        event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
-        skipNextScrollRef.current = false
-        lockHover()
-        setActiveIndex((i) => (i + 1) % navEntries.length)
-      } else if (event.key === 'ArrowUp') {
-        event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
-        skipNextScrollRef.current = false
-        lockHover()
-        setActiveIndex((i) => (i - 1 + navEntries.length) % navEntries.length)
-      } else if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
-        commitEntry(navEntries[safeActiveIndex])
-      }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [open, navEntries, safeActiveIndex, isLocked, queryIsEmpty, inputRef, commitEntry, onClearCategory, onClose, hoverGuard])
+  const { optionProps, listRef } = useListboxPopoverNav({
+    open,
+    items: navEntries,
+    resetKey: navSignature,
+    listboxId: effectiveListboxId,
+    onPick: (entry) => {
+      if (entry.kind === 'category') onSelectCategory?.(entry.category.key, { clearQuery: entry.clearQuery })
+      else onPick(entry.entry)
+    },
+    onClose,
+    onBack: isLocked && queryIsEmpty ? onClearCategory : undefined,
+    inputRef,
+    onActiveOptionIdChange,
+  })
 
   const anchor = anchorRef.current
   if (!open || anchor === null) return null
@@ -499,15 +401,10 @@ export function CompletionPopover({
           categories.map((category, index) => (
             <UiPopoverItem
               key={category.key}
-              id={`${effectiveListboxId}-opt-${index}`}
-              role="option"
-              aria-selected={index === safeActiveIndex}
-              active={index === safeActiveIndex}
+              {...optionProps(index)}
               data-completion-category={category.key}
               icon={category.icon ?? defaultIcon}
               trailing={<HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />}
-              onMouseEnter={(e) => hoverEntry(index, e)}
-              onMouseDown={(e) => e.preventDefault()}
               onClick={() => onSelectCategory?.(category.key, { clearQuery: false })}
             >
               <span className="popover-item-label">{category.label}</span>
@@ -525,10 +422,7 @@ export function CompletionPopover({
                   return (
                     <UiPopoverItem
                       key={`jump:${category.key}`}
-                      id={`${effectiveListboxId}-opt-${idx}`}
-                      role="option"
-                      aria-selected={idx === safeActiveIndex}
-                      active={idx === safeActiveIndex}
+                      {...optionProps(idx)}
                       data-completion-category={category.key}
                       icon={category.icon ?? defaultIcon}
                       trailing={
@@ -537,8 +431,6 @@ export function CompletionPopover({
                           <HelmxIcon name="chevron-right" size={13} className="composer-completion-chevron" />
                         </span>
                       }
-                      onMouseEnter={(e) => hoverEntry(idx, e)}
-                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => onSelectCategory?.(category.key, { clearQuery: true })}
                     >
                       <span className="popover-item-label">{category.label}</span>
@@ -571,14 +463,9 @@ export function CompletionPopover({
                     return (
                       <UiPopoverItem
                         key={entry.key}
-                        id={`${effectiveListboxId}-opt-${idx}`}
-                        role="option"
-                        aria-selected={idx === safeActiveIndex}
-                        active={idx === safeActiveIndex}
+                        {...optionProps(idx)}
                         icon={entry.item.icon ?? defaultIcon}
                         trailing={entry.item.hint !== undefined ? <span className="popover-item-meta">{entry.item.hint}</span> : undefined}
-                        onMouseEnter={(e) => hoverEntry(idx, e)}
-                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => onPick(entry)}
                       >
                         <span className="popover-item-label mono">{entry.item.label}</span>
@@ -668,17 +555,12 @@ export function ComposerHistoryPopover({
     count: filtered.length,
     initialIndex: 0,
     enabled: open && filtered.length > 0,
+    resetKey: `${filtered.length}:${query}`,
     onSelect: (index) => {
       const hit = filtered[index]
       if (hit !== undefined) pick(hit, 'replace')
     },
   })
-
-  useEffect(() => {
-    if (open) nav.setActiveIndex(filtered.length > 0 ? 0 : -1)
-    // Reset active option to the top match whenever the popover opens or search query changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, query, filtered.length])
 
   const activeOptionId = open && filtered.length > 0 && nav.activeIndex >= 0 && nav.activeIndex < filtered.length
     ? `${listboxId}-opt-${nav.activeIndex}`
@@ -841,16 +723,12 @@ export function ComposerTemplatePicker({
     count: filtered.length,
     initialIndex: 0,
     enabled: open && filtered.length > 0,
+    resetKey: `${filtered.length}:${query}`,
     onSelect: (index) => {
       const hit = filtered[index]
       if (hit !== undefined) pick(hit)
     },
   })
-  useEffect(() => {
-    if (open) nav.setActiveIndex(filtered.length > 0 ? 0 : -1)
-    // Reset active option to the top match whenever the picker opens or the search query changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, query, filtered.length])
 
   const activeOptionId = open && filtered.length > 0 && nav.activeIndex >= 0 && nav.activeIndex < filtered.length
     ? `${listboxId}-opt-${nav.activeIndex}`

@@ -115,7 +115,6 @@ export interface DaemonUpgradeControllerDeps {
   getActiveWorkloadCount(): number;
   applyDraining(draining: boolean): void;
   onResumeReconnect(): void;
-  onCommitConfirmed(): void;
 }
 
 export interface DaemonUpgradeController {
@@ -130,10 +129,8 @@ export interface DaemonUpgradeController {
 }
 
 export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps): DaemonUpgradeController {
-  let upgradeInFlight: Promise<RpcResult<NodeUpgradeResult>> | undefined;
-  let upgradeActive = false;
+  let upgradePhase: 'idle' | 'starting' | 'active' = 'idle';
   let upgradeCommit: NodeUpgradeCommit | undefined;
-  let suspendReconnect = false;
 
   const checkUpgradeRpc = async (
     input: NodeUpgradeCheckInput | undefined,
@@ -157,7 +154,7 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
   ): Promise<RpcResult<NodeUpgradeResult>> => {
     if (deps.isClosed()) return Promise.resolve({ ok: false, error: { code: 'invalid', message: 'daemon is closed; rejecting upgrade request' } });
     if (deps.installMode === 'source') return Promise.resolve({ ok: false, error: { code: 'source_mode', message: SOURCE_MODE_UPGRADE_MESSAGE } });
-    if (upgradeActive || upgradeInFlight !== undefined) {
+    if (upgradePhase !== 'idle') {
       return Promise.resolve({ ok: false, error: { code: 'invalid', message: 'upgrade is already in progress or committed awaiting exit; rejecting concurrent request' } });
     }
     const prepareReplacement = deps.prepareUpgradeReplacement;
@@ -168,15 +165,17 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
       });
     }
     const resumeNormal = (): void => {
-      upgradeActive = false;
-      suspendReconnect = false;
-      deps.applyDraining(false);
-      deps.onResumeReconnect();
+      upgradePhase = 'starting';
+      try {
+        deps.applyDraining(false);
+        deps.onResumeReconnect();
+      } finally {
+        upgradePhase = 'idle';
+      }
     };
-    const run = (async (): Promise<RpcResult<NodeUpgradeResult>> => {
-      await Promise.resolve();
-      upgradeActive = true;
-      suspendReconnect = true;
+    upgradePhase = 'starting';
+    return Promise.resolve().then(async (): Promise<RpcResult<NodeUpgradeResult>> => {
+      upgradePhase = 'active';
       try {
         const parsed = assertUpgradeRpcInput(input);
         const registryUrl = resolveUpgradeRegistry(parsed?.registryUrl, trustedRegistry);
@@ -196,12 +195,8 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
       } catch (error) {
         if (!isCommitUnconfirmed(error)) resumeNormal();
         return { ok: false, error: rpcErrorOf(error) };
-      } finally {
-        upgradeInFlight = undefined;
       }
-    })();
-    upgradeInFlight = run;
-    return run;
+    });
   };
 
   return {
@@ -221,10 +216,9 @@ export function createDaemonUpgradeController(deps: DaemonUpgradeControllerDeps)
       }
       upgradeCommit = validated;
       deps.applyDraining(false);
-      deps.onCommitConfirmed();
     },
-    isUpgrading: () => upgradeActive,
-    isReconnectSuspended: () => suspendReconnect,
+    isUpgrading: () => upgradePhase === 'active',
+    isReconnectSuspended: () => upgradePhase === 'active',
     getUpgradeCommit: () => upgradeCommit,
   };
 }

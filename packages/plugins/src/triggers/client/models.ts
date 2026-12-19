@@ -10,8 +10,8 @@ import { TRIGGERS_COPY, triggerModeIsolated, triggerTargetConversation, triggerT
 export type { TriggerSessionMode }
 export type CronJobRow = Omit<CronJob, 'rev'>
 export type WebhookRow = Omit<WebhookMeta, 'rev'>
-export type TriggerDetailSelection = { kind: 'cron'; id: string } | { kind: 'webhook'; id: string }
 export type TriggersManagerTab = 'cron' | 'webhook'
+export interface TriggerDetailSelection { kind: TriggersManagerTab; id: string }
 
 export const encodeTriggerSelection = (selection: TriggerDetailSelection): string => `${selection.kind}:${selection.id}`
 
@@ -32,33 +32,34 @@ export function formatTriggerTargetSummary(
   return `${modeLabel} · ${triggerTargetProfile(row.profileId || 'assistant', locale)}`
 }
 
-export const selectTriggerRuns = (
-  conversations: ReadonlyArray<ConversationSummary>,
-  kind: 'cron' | 'webhook',
-  id: string,
-): ConversationSummary[] =>
-  conversations
-    .filter((c) => c.parentConversationId === undefined && c.tags.includes(`${kind}:${id}`))
-    .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
-
-export interface TriggerRunHealth { count: number; status: 'error' | 'blocked' | 'working' | 'done' | null }
-
-export function summarizeTriggerRunHealth(runs: ReadonlyArray<ConversationSummary>): TriggerRunHealth {
-  let hasError = false
-  let hasBlocked = false
-  let hasWorking = false
-  for (const run of runs) {
-    if (run.status === 'error') hasError = true
-    else if (run.status === 'blocked' || run.pendingAskCount > 0) hasBlocked = true
-    else if (run.status === 'working') hasWorking = true
+export function indexTriggerRuns(conversations: ReadonlyArray<ConversationSummary>): Map<string, ConversationSummary[]> {
+  const runsByTrigger = new Map<string, ConversationSummary[]>()
+  for (const run of conversations) {
+    if (run.parentConversationId !== undefined) continue
+    for (const tag of new Set(run.tags)) {
+      if (!parseTriggerSelection(tag)) continue
+      const runs = runsByTrigger.get(tag)
+      if (runs) runs.push(run)
+      else runsByTrigger.set(tag, [run])
+    }
   }
-  const status = hasError ? 'error' : hasBlocked ? 'blocked' : hasWorking ? 'working' : runs.length > 0 ? 'done' : null
-  return { count: runs.length, status }
+  for (const runs of runsByTrigger.values()) runs.sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+  return runsByTrigger
 }
 
-export type AlertingRunStatus = Extract<TriggerRunHealth['status'], 'error' | 'blocked' | 'working'>
-export const asAlertingRunStatus = (status: TriggerRunHealth['status']): AlertingRunStatus | undefined =>
-  status === 'error' || status === 'blocked' || status === 'working' ? status : undefined
+export type AlertingRunStatus = 'error' | 'blocked' | 'working'
+export function alertingRunStatus(runs: ReadonlyArray<ConversationSummary>): AlertingRunStatus | undefined {
+  let status: AlertingRunStatus | undefined
+  for (const run of runs) {
+    if (run.status === 'error') return 'error'
+    if (run.status === 'blocked' || run.pendingAskCount > 0) status = 'blocked'
+    else if (run.status === 'working') status ??= 'working'
+  }
+  return status
+}
+
+export const triggerDeleteKey = ({ kind, id }: TriggerDetailSelection): string => `${kind === 'cron' ? 'delete' : 'webhook-delete'}:${id}`
+
 export const triggerHealthTone = (status: AlertingRunStatus): StatusLightTone => (status === 'error' ? 'failed' : status)
 
 export function filterCronJobs(jobs: ReadonlyArray<CronJobRow>, query: string): CronJobRow[] {

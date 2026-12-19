@@ -21,9 +21,9 @@ import type {
   UsePluginsResult,
 } from '@helmx/protocol/browser'
 import { cloneUiPreferences, createDefaultUiPreferences, resolveLocalizedText } from '@helmx/protocol/browser'
-import { clearPendingComposerInserts } from '../conversation/composer-insert-bridge.js'
-import { resetRecoverableDrafts } from '../conversation/composer-send/recoverable-draft.js'
-import { resetStandbyDrafts } from '../conversation/standby-model.js'
+import { clearPendingComposerInserts } from '../conversation/conversation-stores.js'
+import { resetRecoverableDrafts } from '../conversation/conversation-stores.js'
+import { resetStandbyDrafts } from '../conversation/conversation-stores.js'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
@@ -175,8 +175,8 @@ export class HelmxExternalStore {
     this.cache = new StoreCacheRetentionController(this)
     this.requestActions = createStoreRequestActions(this)
     this.workspaceTabs = new StoreWorkspaceTabsController(this, bootScene, bootResolution)
-    const initialRemembered = this.workspaceTabs.collectRememberedRightConversationIds()
-    if (initialRemembered.length > 0) this.zustand.setState({ rememberedRightConversationIds: initialRemembered })
+    const remembered = this.workspaceTabs.getRememberedRightFrames()
+    if (remembered.rememberedRightConversationIds.length > 0) this.zustand.setState(remembered)
 
     const { navActions, publicNavActions } = createStoreNavActions(this, this.workspaceTabs, { escAbortWindowMs: options?.escAbortWindowMs ?? ESC_ABORT_WINDOW_MS })
     this.navActions = navActions
@@ -226,25 +226,19 @@ export class HelmxExternalStore {
 
   private flushBatch(): void {
     const start = this.batchStartState
-    if (!start || !this.pendingBatchState || this.pendingBatchState === start) {
+    if (!start || !this.pendingBatchState) {
       this.batchStartState = this.pendingBatchState = null
       return
     }
     let finalState = this.pendingBatchState
     this.batchDepth = 1
     try {
-      this.navActions.reconcileEscAbort()
-      this.workspaceTabs.reconcileFromStates(start, this.pendingBatchState)
-      const prevDrafts = this.getStateInternal().rememberedRightDrafts
-      const nextDrafts = this.workspaceTabs.collectRememberedRightDrafts()
-      if (prevDrafts.length !== nextDrafts.length || prevDrafts.some((frame, i) => frame !== nextDrafts[i])) {
-        this.commitInternal({ rememberedRightDrafts: nextDrafts })
+      if (this.pendingBatchState !== start) {
+        this.navActions.reconcileEscAbort()
+        this.workspaceTabs.reconcileFromStates(start, this.pendingBatchState)
       }
-      const prevIds = this.getStateInternal().rememberedRightConversationIds
-      const nextIds = this.workspaceTabs.collectRememberedRightConversationIds()
-      if (prevIds.length !== nextIds.length || prevIds.some((id, i) => id !== nextIds[i])) {
-        this.commitInternal({ rememberedRightConversationIds: nextIds })
-      }
+      this.workspaceTabs.syncRememberedRightFrames(start)
+      this.workspaceTabs.persistSceneAfterBatch(start)
       finalState = this.pendingBatchState
     } finally {
       this.batchDepth = 0
@@ -276,10 +270,8 @@ export class HelmxExternalStore {
   attachWindowStage(token: symbol, kind: WindowStageKind = 'primary'): void { this.cache.attachWindowStage(token, kind) }
   detachWindowStage(token: symbol): void { this.cache.detachWindowStage(token) }
   syncRetainedConversationWindows(token: symbol, ids: readonly number[]): void { this.cache.syncRetainedConversationWindows(token, ids) }
-  setWorkspaceTabDynamicMeta = (key: string, meta: ScreenTabMetaUpdate | null): void => this.workspaceTabs.setTabDynamicMeta(key, meta)
-  registerWorkspaceTabCloseGuard = (key: string, handler: ScreenBeforeTabCloseHandler | null): void => this.workspaceTabs.registerTabCloseGuard(key, handler)
-  registerRightStageTabCloseGuard = (frameKey: string, handler: ScreenBeforeTabCloseHandler | null): void => this.workspaceTabs.registerRightStageTabCloseGuard(frameKey, handler)
-  pinDirtyRightStagePreview = (frameKey: string): void => this.workspaceTabs.pinDirtyRightStagePreview(frameKey)
+  setWorkspaceTabDynamicMeta = (key: string, meta: ScreenTabMetaUpdate | null, panel: FocusedPanel = 'primary'): void => this.workspaceTabs.setTabDynamicMeta(key, meta, panel)
+  registerWorkspaceTabCloseGuard = (key: string, handler: ScreenBeforeTabCloseHandler | null, panel: FocusedPanel = 'primary'): void => this.workspaceTabs.registerTabCloseGuard(key, handler, panel)
   translate = (text: LocalizedText): string => resolveLocalizedText(text, this.getLocale())
 
   private retainRefCounted(counts: Map<number, number>, id: number): () => void {

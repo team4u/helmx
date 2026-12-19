@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { afterEach, describe, test } from 'vitest'
+import { describe, test } from 'vitest'
 import { HelmxError, type AskResult, type BeforeTurnHookPayload } from '@helmx/protocol'
 import {
   ACP_AGENTS_DOC,
@@ -23,24 +23,15 @@ import {
   assistantTextOf,
   createAcpHostHarness,
   readAcpTrace,
-  type AcpHostHarnessOptions,
 } from './helpers/acp-test-harness.js'
 
 describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
-  const cleanups: Array<() => Promise<void> | void> = []
-  afterEach(async () => { while (cleanups.length > 0) await cleanups.pop()!() })
-
-  async function setup(opts?: AcpHostHarnessOptions) {
-    const env = await createAcpHostHarness({ prefix: 'acp-lifecycle-', ...opts })
-    cleanups.push(env.dispose)
-    return env
-  }
-
-  const waitRunning = (env: Awaited<ReturnType<typeof setup>>, convId = 1) =>
+  const waitRunning = (env: Awaited<ReturnType<typeof createAcpHostHarness>>, convId = 1) =>
     waitFor(() => env.getRuntime(convId)?.activeTurn?.status === 'running', { timeoutMs: 3000 })
 
-  test('approvalMode auto approves tool permissions, NEVER auto-approves interaction_* or elicitation; approvalMode ask uses AskDoc', async () => {
-    const env = await setup({
+  test('approvalMode auto approves tool permissions, NEVER auto-approves interaction_* or elicitation; approvalMode ask uses AskDoc', async (t) => {
+    const env = await createAcpHostHarness({
+      t,
       onAsk: async (spec): Promise<AskResult> => {
         if (spec.kind === 'question' && spec.fields[0]?.name === 'decision') {
           return { id: 'ask-q', status: 'answered', answers: { decision: 'postgres' } }
@@ -71,9 +62,9 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     }
   })
 
-  test('awaiting_ask blocks plugin disable with 409 plugin_has_live_tasks and completes cleanly after AskDoc resolution', async () => {
+  test('awaiting_ask blocks plugin disable with 409 plugin_has_live_tasks and completes cleanly after AskDoc resolution', async (t) => {
     const askGate = deferred<AskResult>()
-    const env = await setup({ pluginOpts: { cancelDrainMs: 80 }, onAsk: async () => askGate.promise })
+    const env = await createAcpHostHarness({ t, pluginOpts: { cancelDrainMs: 80 }, onAsk: async () => askGate.promise })
     await env.saveAgent({ id: 'ask-slow', env: { FAKE_ACP_PERMISSION: '1' }, approvalMode: 'ask', selectedModels: [{ id: 'fake-model-1' }] })
 
     const p = env.runProviderTurn({ conversationId: 1, agentId: 'ask-slow', prompt: 'wait ask' })
@@ -85,8 +76,8 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok(assistantTextOf(res).includes('"optionId":"allow_once"'))
   })
 
-  test('blocks plaintext secretEnv from conversation context (403) and redacts secrets everywhere', async () => {
-    const env = await setup()
+  test('blocks plaintext secretEnv from conversation context (403) and redacts secrets everywhere', async (t) => {
+    const env = await createAcpHostHarness({ t })
     const secretPayload = { command: process.execPath, args: [FAKE_ACP_CLI_PATH], secretEnv: { MY_SECRET_KEY: 'TOP_SECRET_VALUE_999' } }
 
     await assertRejectsCode(
@@ -111,8 +102,8 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok(!JSON.stringify(env.getTurns(1)).includes('TOP_SECRET_VALUE_999'))
   })
 
-  test('before_turn injects zero legacy catalog and injects <=2 KiB workspace summary ONLY on non-ACP LLM switchback', async () => {
-    const env = await setup()
+  test('before_turn injects zero legacy catalog and injects <=2 KiB workspace summary ONLY on non-ACP LLM switchback', async (t) => {
+    const env = await createAcpHostHarness({ t })
     await env.saveAgent({ id: 'agy', selectedModels: [{ id: 'fake-model-1', supportedThinkingValues: ['low', 'high'] }] })
 
     const runBeforeTurn = async (model: string): Promise<BeforeTurnHookPayload> => {
@@ -138,8 +129,8 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok(sec.text.includes('read') && sec.text.includes('README.md'))
   })
 
-  test('workspace hand-off is recorded before the summary leaves and is derived from the archive alone', async () => {
-    const env = await setup()
+  test('workspace hand-off is recorded before the summary leaves and is derived from the archive alone', async (t) => {
+    const env = await createAcpHostHarness({ t })
     await env.saveAgent({ id: 'agy', selectedModels: [{ id: 'fake-model-1' }] })
     const handoffFor = async (conversationId: number, completionSeq: number): Promise<string | undefined> => {
       const payload: BeforeTurnHookPayload = { conversation: makeConversationSummary({ id: conversationId, completionSeq }), inputs: [], tools: [], sections: [], messages: [] }
@@ -206,8 +197,8 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(await handoffFor(2, 1), undefined)
   })
 
-  test('capacity LRU idle eviction, 409 acp_agent_busy, conversation.deleted cleanup, and archive park', async () => {
-    const env = await setup()
+  test('capacity LRU idle eviction, 409 acp_agent_busy, conversation.deleted cleanup, and archive park', async (t) => {
+    const env = await createAcpHostHarness({ t })
     await env.saveAgent({ id: 'cap1', env: { FAKE_ACP_DELAY_MS: '350' }, maxConcurrentSessions: 1, selectedModels: [{ id: 'fake-model-1' }] })
 
     const firstTurn = env.runProviderTurn({ conversationId: 1, agentId: 'cap1', prompt: 'slot 1' })
@@ -241,8 +232,8 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(env.host.list().find((p) => p.id === ACP_PLUGIN_ID)?.enabled, false)
   })
 
-  test('silent turns run without an arbitrary inactivity cutoff and FIFO capacity waiters drain on slot release or abort', async () => {
-    const env = await setup()
+  test('silent turns run without an arbitrary inactivity cutoff and FIFO capacity waiters drain on slot release or abort', async (t) => {
+    const env = await createAcpHostHarness({ t })
     await env.saveAgent({ id: 'unlimited-agent', env: { FAKE_ACP_DELAY_MS: '250' }, maxConcurrentSessions: 1, selectedModels: [{ id: 'fake-model-1' }] })
 
     const turn1 = env.runProviderTurn({ conversationId: 1, agentId: 'unlimited-agent', prompt: 'first long silent turn' })
@@ -261,8 +252,8 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal((await turn3).stopReason, 'stop')
   })
 
-  test('scoped form elicitation advertisement, retry-noise suppression, and broken-slot self-healing on session loss', async () => {
-    const env = await setup()
+  test('scoped form elicitation advertisement, retry-noise suppression, and broken-slot self-healing on session loss', async (t) => {
+    const env = await createAcpHostHarness({ t })
     const stateFile = join(env.tmp, 'heal-state.json')
 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'probe', {

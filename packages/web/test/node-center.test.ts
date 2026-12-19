@@ -5,9 +5,9 @@ import React, { act, type ComponentProps } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import { buildNodeConnectGuide, type HubAccessInfo } from '@helmx/protocol/browser'
 import { actClick, actType, buttonByText, ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-import { withFetchStub } from './helpers/fetch-stub.js'
+import { withApiStubs, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred } from './helpers/fixtures.js'
-import { mountWithTestStore, type MountedCenterHandle } from './helpers/center-harness.js'
+import { withTestStore } from './helpers/center-harness.js'
 import {
   buildNodeCategoryCounts, canRetryNodeAutoUpgrade, describeNodeAutoUpgrade, describeNodeAutoUpgradeBadge,
   filterNodes, formatNodePlatformArch, getNodeDisplayName, isNodeLocal, isNodeOnline, type NodeInfo,
@@ -70,18 +70,6 @@ const buttonMatching = (root: ParentNode, re: RegExp, sel = 'button') => [...roo
 const assertHas = (text: string, patterns: ReadonlyArray<string | RegExp>) => {
   for (const p of patterns) typeof p === 'string' ? assert.ok(text.includes(p), `missing: ${p}`) : assert.match(text, p)
 }
-async function withMounted(el: React.ReactElement, opts: TestStoreOverrides, fn: (m: MountedCenterHandle) => Promise<void>) {
-  const m = await mountWithTestStore(el, opts)
-  try { await fn(m) } finally { await m.unmount() }
-}
-async function withNodesApiStubs<T>(stubs: Partial<Pick<typeof nodesApi, 'issueToken' | 'checkUpgrade' | 'remove' | 'retryAutoUpgrade'>>, fn: () => Promise<T>): Promise<T> {
-  const orig = { issueToken: nodesApi.issueToken, checkUpgrade: nodesApi.checkUpgrade, remove: nodesApi.remove, retryAutoUpgrade: nodesApi.retryAutoUpgrade }
-  Object.assign(nodesApi, stubs)
-  try { return await fn() } finally { Object.assign(nodesApi, orig) }
-}
-
-// 1. Pure model tests
-
 test('node-center-model, Hub endpoints, ID validation, and autoUpgrade projections', () => {
   for (const [node, online] of [
     [{ id: 'a', online: true }, true], [{ id: 'b', status: 'online' }, true], [{ id: 'c', connected: true }, true],
@@ -189,7 +177,7 @@ test('NodeCard, NodeDetailDrawer & NodeCenter SSR: states, unreported tools hone
   }
 
   let selectCount = 0
-  await withMounted(e(NodeCard, { node: localNode!, selected: false, onSelect: () => { selectCount++ } }), {}, async ({ container }) => {
+  await withTestStore(e(NodeCard, { node: localNode!, selected: false, onSelect: () => { selectCount++ } }), {}, async ({ container }) => {
     const card = container.querySelector<HTMLElement>('.helmx-select-card')!
     const trigger = card.querySelector<HTMLButtonElement>('.helmx-select-card-trigger')!
     assert.deepEqual([card.tagName, trigger.tagName, trigger.getAttribute('type'), trigger.getAttribute('aria-pressed')], ['ARTICLE', 'BUTTON', 'button', 'false'])
@@ -233,7 +221,7 @@ test('NodeCard, NodeDetailDrawer & NodeCenter SSR: states, unreported tools hone
 // 3. Interactive NodeCenter & NodeDetailDrawer tests
 
 test('NodeCenter & NodeDetailDrawer: live locale switch, health check 503, and token binding/stale discard', async () => {
-  await withMounted(e(NodeCenter, { inlineDrawer: true }), { locale: 'en', nodes: mockNodes() as never, primaryTarget: { kind: 'nodes' } }, async ({ container, store }) => {
+  await withTestStore(e(NodeCenter, { inlineDrawer: true }), { locale: 'en', nodes: mockNodes() as never, primaryTarget: { kind: 'nodes' } }, async ({ container, store }) => {
     assertHas(container.textContent ?? '', ['Compute Nodes Center', 'Remote'])
     await act(async () => { store.setLocale('zh-CN') })
     assertHas(container.textContent ?? '', ['计算节点中心', '远端'])
@@ -243,7 +231,7 @@ test('NodeCenter & NodeDetailDrawer: live locale switch, health check 503, and t
   })
 
   await withFetchStub(async () => new Response(JSON.stringify({ error: '节点内核离线' }), { status: 503 }), async () => {
-    await withMounted(drawerEl({ node: mockNodes()[1]! }), { nodes: mockNodes() as never }, async ({ container }) => {
+    await withTestStore(drawerEl({ node: mockNodes()[1]! }), { nodes: mockNodes() as never }, async ({ container }) => {
       assert.ok(container.querySelector('.btn-icon-sm'))
       await actClick(buttonByText(container, 'Health check')!)
       await act(async () => {})
@@ -258,7 +246,7 @@ test('NodeCenter & NodeDetailDrawer: live locale switch, health check 503, and t
   const access: HubAccessInfo = { listenHost: '0.0.0.0', listenPort: 3202, wildcard: true, loopbackOnly: false, endpoints: [{ url: 'http://192.168.1.42:3202', host: '192.168.1.42', kind: 'lan', interface: 'eth0' }] }
   const renderD = (p: Partial<ComponentProps<typeof NodeDetailDrawer>>) => drawerEl({ onTokenIssued: (tok) => issued.push(tok), ...p })
 
-  await withNodesApiStubs(
+  await withApiStubs(nodesApi,
     {
       issueToken: async (nodeId, hubUrl) => {
         calls.push({ nodeId, ...(hubUrl !== undefined ? { hubUrl } : {}) })
@@ -266,7 +254,7 @@ test('NodeCenter & NodeDetailDrawer: live locale switch, health check 503, and t
       },
     },
     async () => {
-      await withMounted(renderD({ node: nodeA, hubAccess: access }), { locale: 'en' }, async ({ container, rerender }) => {
+      await withTestStore(renderD({ node: nodeA, hubAccess: access }), { locale: 'en' }, async ({ container, rerender }) => {
         const issueBtn = () => buttonMatching(container, /Issue access token|Reissue token/i)!
         await actClick(issueBtn())
         assert.ok(container.textContent?.includes('tok-for-node-alpha'))
@@ -314,9 +302,9 @@ test('NodeDetailDrawer: Hub address chips, custom URL/ID validation, tools filte
   resetHappyDom()
   const remoteNode = { id: 'worker-gpu-1', kind: 'byom' as const, online: true, os: 'linux', arch: 'arm64', tools: Array.from({ length: 10 }, (_, i) => `node_tool_${i}`) } satisfies NodeInfo
   let issueCalls = 0
-  await withNodesApiStubs({ issueToken: async (nodeId) => { issueCalls += 1; return { nodeId, token: 'tok', createdAt: 1 } } }, async () => {
+  await withApiStubs(nodesApi, { issueToken: async (nodeId) => { issueCalls += 1; return { nodeId, token: 'tok', createdAt: 1 } } }, async () => {
     const renderAcc = (hubAccess?: HubAccessInfo) => drawerEl({ node: remoteNode, ...(hubAccess !== undefined ? { hubAccess } : {}) })
-    await withMounted(renderAcc(), { locale: 'en', nodes: [{ id: 'local', kind: 'local', online: true, hubAccess: WILDCARD_HUB }, remoteNode] }, async ({ container, rerender }) => {
+    await withTestStore(renderAcc(), { locale: 'en', nodes: [{ id: 'local', kind: 'local', online: true, hubAccess: WILDCARD_HUB }, remoteNode] }, async ({ container, rerender }) => {
       const chip = (text: string) => [...container.querySelectorAll<HTMLButtonElement>('button.helmx-toggle-chip')].find((b) => b.textContent?.includes(text))!
       await actType(container.querySelector<HTMLInputElement>('input[aria-label="Filter registered tools…"]')!, 'node_tool_7')
       assert.ok(container.textContent?.includes('node_tool_7') && !container.textContent?.includes('node_tool_0'))
@@ -359,13 +347,13 @@ test('NodeDetailDrawer: Hub address chips, custom URL/ID validation, tools filte
   const otherNode: NodeInfo = { ...mockNodes()[2]!, online: true, autoUpgrade: { status: 'pending', targetVersion: '0.6.0', attempts: 0, updatedAt: 1, reason: 'waiting for connection' } }
   const renderFor = (node: NodeInfo) => drawerEl({ node, onClose: () => { closeCount += 1 }, onRefresh: async () => { refreshCount += 1 } })
 
-  await withNodesApiStubs(
+  await withApiStubs(nodesApi,
     {
       remove: async (id) => { removedCalls.push(id); return { ok: true } },
       retryAutoUpgrade: async (id) => { retryCalls.push(id); throw new Error('node is busy') },
     },
     async () => {
-      await withMounted(renderFor(failedNode), { locale: 'en', nodes: [mockNodes()[0]!, failedNode, otherNode] as never }, async ({ container, rerender }) => {
+      await withTestStore(renderFor(failedNode), { locale: 'en', nodes: [mockNodes()[0]!, failedNode, otherNode] as never }, async ({ container, rerender }) => {
         const findRetry = () => buttonMatching(container, /Retry upgrade/)
         const retryBtn = findRetry()!
         assert.ok(!retryBtn.classList.contains('btn-primary') && retryBtn.classList.contains('btn-sm'))

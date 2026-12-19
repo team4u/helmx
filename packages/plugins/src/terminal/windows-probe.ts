@@ -12,17 +12,17 @@ import {
   type TerminalArchitecture,
   type TerminalBackendStatus,
 } from './multiplexer-adapter.js'
+import { probeBinaryNames } from './terminal-values.js'
+import { APPROVED_3_4_0_COMMITS, APPROVED_3_4_0_SHORT_COMMIT, PSMUX_EXECUTABLE_NAME, recommendedManagedPsmuxPath } from './psmux-policy.js'
 
-export const APPROVED_3_4_0_COMMITS: readonly string[] = ['bfa1503cda5f10b87d168af7f51c2f7564447c07']
-export const APPROVED_3_4_0_SHORT_COMMIT = APPROVED_3_4_0_COMMITS[0]!.slice(0, 7)
-export const PSMUX_EXECUTABLE_NAME = 'psmux.exe'
+export { APPROVED_3_4_0_COMMITS, APPROVED_3_4_0_SHORT_COMMIT, PSMUX_EXECUTABLE_NAME, recommendedManagedPsmuxPath } from './psmux-policy.js'
+
 export const PSMUX_MANAGED_BIN_SUBDIR_PATTERN = 'psmux-<commitOrVer>-<arch>'
 const MANAGED_DIR_NAME_PATTERN = /^psmux-((?:[0-9a-f]{7,40})|v?\d+\.\d+\.\d+)-(x64|arm64)$/
 export const PSMUX_MANAGED_DIR_NAME_PATTERN_SOURCE = MANAGED_DIR_NAME_PATTERN.source
 export const WINDOWS_FALLBACK_SHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
 
 const HEX_COMMIT_PREFIX_RE = /^[0-9a-f]{7,40}$/
-const PROBE_BINARY_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/
 
 export function isValidPsmuxOverridePath(path: string): boolean {
   if (WINDOWS_NT_PREFIX_RE.test(path) || !WINDOWS_ABSOLUTE_PATH_RE.test(path)) return false
@@ -128,19 +128,12 @@ export function buildManagedPsmuxConfig(defaultShell: string): string {
   ].join('\n')
 }
 
-export const recommendedManagedPsmuxPath = (binDir: string | undefined, arch: TerminalArchitecture): string =>
-  `${binDir ?? '<nodeDataDir>\\terminal\\bin'}\\psmux-${APPROVED_3_4_0_SHORT_COMMIT}-${arch}\\${PSMUX_EXECUTABLE_NAME}`
-
 const psQuote = (v: string) => `'${v.replace(/'/g, "''")}'`
 
 export interface WindowsProbeScript { args: string[]; script: string }
 
 export function buildWindowsProbeScript(probeBinaries: readonly string[]): WindowsProbeScript {
-  const safeBinaries: string[] = []
-  for (const bin of probeBinaries) {
-    const t = bin.trim()
-    if (PROBE_BINARY_NAME_RE.test(t) && !safeBinaries.includes(t)) safeBinaries.push(t)
-  }
+  const safeBinaries = probeBinaryNames(probeBinaries)
   const configTemplate = buildManagedPsmuxConfig('__HELMX_DEFAULT_SHELL__')
   const script = [
     '$ErrorActionPreference = "Continue"',

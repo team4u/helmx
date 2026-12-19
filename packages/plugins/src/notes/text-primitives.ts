@@ -3,40 +3,34 @@
  * Markdown link recognition outside code regions, relative href decoding/resolution,
  * and CommonMark destination/label encoding.
  */
-import { hasControlChar } from '../shared-helpers.js'
-
 const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 export const MARKDOWN_EXT_RE = /\.md$/i
 export const INLINE_LINK_RE = /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
 
 const UNSAFE_PATH_CHAR_RE = /[\x00-\x20\x7f()#?%<>[\]"`'\\]/
 
-/** Strip fenced code blocks and inline code spans before scanning Markdown links. */
-export function stripCodeRegions(markdown: string): string {
-  const kept: string[] = []
-  let fenceChar: '`' | '~' | null = null
-  let fenceLen = 0
-  for (const line of markdown.split('\n')) {
-    const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
-    if (fenceChar !== null) {
-      const m = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(trimmed)
-      if (m && m[1]![0] === fenceChar && m[1]!.length >= fenceLen) {
-        fenceChar = null
-        fenceLen = 0
-      }
-      kept.push('')
-      continue
-    }
-    const open = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
-    if (open && (open[1]![0] === '~' || !(open[2] ?? '').includes('`'))) {
-      fenceChar = open[1]![0] as '`' | '~'
-      fenceLen = open[1]!.length
-      kept.push('')
-      continue
-    }
-    kept.push(line.replace(/(`+)([^\n]*?)\1/g, ''))
+export interface MarkdownFence { char: string; length: number }
+
+export function advanceCodeFence(line: string, fence: MarkdownFence | null): MarkdownFence | null {
+  const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
+  if (fence) {
+    const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(trimmed)
+    return close && close[1]![0] === fence.char && close[1]!.length >= fence.length ? null : fence
   }
-  return kept.join('\n')
+  const open = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
+  if (!open || (open[1]![0] === '`' && (open[2] ?? '').includes('`'))) return null
+  return { char: open[1]![0]!, length: open[1]!.length }
+}
+
+export const INLINE_CODE_RE = /(`+)([^\n]*?)\1/g
+
+export function stripCodeRegions(markdown: string): string {
+  let fence: MarkdownFence | null = null
+  return markdown.split('\n').map((line) => {
+    const wasFenced = fence !== null
+    fence = advanceCodeFence(line, fence)
+    return wasFenced || fence ? '' : line.replace(INLINE_CODE_RE, '')
+  }).join('\n')
 }
 
 /** Number of `\n` code units inside `text[from, to)`; with LF-normalized sources this counts raw file line breaks. */
@@ -71,7 +65,7 @@ export function resolveRelativeHrefPath(fromNotePath: string, rawHref: string): 
   } catch {
     return null
   }
-  if (!decoded || decoded.startsWith('/') || decoded.includes('\\') || hasControlChar(decoded)) return null
+  if (!decoded || decoded.startsWith('/') || decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return null
 
   const resolved = fromNotePath.split('/').slice(0, -1)
   for (const seg of decoded.split('/')) {
@@ -99,9 +93,7 @@ export function encodeMarkdownLinkPath(relPath: string): string {
           out += ch
           continue
         }
-        for (const byte of Buffer.from(ch, 'utf-8')) {
-          out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
-        }
+        out += `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`
       }
       return out
     })

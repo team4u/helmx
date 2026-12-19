@@ -114,7 +114,7 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
         editingRule={model.editingRule} editingRow={model.editingRow} draft={model.draft} onDraftChange={model.patchDraft}
         formError={model.formError} actionError={actions.error} allowPublicBind={model.allowPublicBind}
         nodes={model.nodes} canSave={model.canSave} busy={actions.pending} saving={actions.pendingKey === 'save-drawer'}
-        onRequestDelete={() => { const matched = model.rows.find((r) => r.id === model.editingId); if (matched !== undefined) model.requestDelete(matched) }}
+        onRequestDelete={() => { if (model.editingRow) model.requestDelete(model.editingRow) }}
         onClose={model.closeDrawer} onSubmit={() => void model.submitDraft()}
       />
 

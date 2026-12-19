@@ -10,7 +10,7 @@ import {
   type PipeProcessExit,
   type PipeProcessHandle,
 } from '@helmx/protocol'
-import { PipeFrameDecoder, encodePipeFrame, encodePipeFramesChunked } from './pipe-framing.js'
+import { PipeFrameDecoder, encodePipeFrame, encodePipeFramesChunked } from '@helmx/env-io'
 
 const CLOSE_GRACE_MS = 2_000
 const noopError = (): void => undefined

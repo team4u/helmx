@@ -2,6 +2,7 @@
  * `core:conversations` commands shared by `core:conversations.*` actions and `/api/conversations` + `/api/search` routes.
  */
 import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationDetailOptions, type ConversationGrepOptions, type ConversationInputAdmission, type ConversationListQuery, type MaybePromise } from '@helmx/protocol'
+import { pickDefined } from '../../shared/json.js'
 import {
   parseConversationCompactBody,
   parseConversationForkBody,
@@ -21,7 +22,7 @@ import {
   type ConversationMutationAccess,
 } from '../guards/index.js'
 import type { ConversationService } from '../conversation-service.js'
-import { pickDefined, type CoreOperationCaller, type CoreOperationCommands } from './index.js'
+import type { CoreOperationCaller, CoreOperationCommands } from './index.js'
 
 export type ConversationCommandsDeps = {
   readonly conversations: Pick<

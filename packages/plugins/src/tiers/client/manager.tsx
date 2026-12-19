@@ -2,7 +2,7 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Button, Callout, ConfirmDialog, Field, Input, LoadingState, ModalDialog, Screen, ScreenToolbar,
-  SearchBox, Stack, TabCount, Tabs, TabsList, TabsTrigger, Textarea,
+  SearchBox, Stack, TabCount, Tabs, TabsList, TabsTrigger, Textarea, isImeComposingEvent,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import { TierDetailDrawer } from './TierDetailDrawer.tsx'
@@ -30,8 +30,11 @@ function SaveTemplateDialog(props: {
     if (!checked.ok) { setLocalError(t(checked.code === 'template_id_invalid' ? C.errTemplateIdInvalid : C.errTemplateFields)); return }
     props.onSubmit(checked.payload)
   }
-  const onEnter = (mod: boolean) => (e: KeyboardEvent<HTMLElement>): void => {
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing && !props.pending && (!mod || e.metaKey || e.ctrlKey)) { e.preventDefault(); submit() }
+  const onEnter = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'Enter' || isImeComposingEvent(event) || props.pending) return
+    if (!(event.target instanceof HTMLInputElement) && !event.metaKey && !event.ctrlKey) return
+    event.preventDefault()
+    submit()
   }
   const patch = (p: Partial<typeof form>): void => { setLocalError(null); setForm((prev) => ({ ...prev, ...p })) }
   const err = localError ?? props.error
@@ -50,15 +53,15 @@ function SaveTemplateDialog(props: {
         </>
       }
     >
-      <div onKeyDown={onEnter(true)}>
+      <div onKeyDown={onEnter}>
         <Stack gap="md">
           {err !== null && <Callout tone="err"><span>{err}</span></Callout>}
           <div className="tiers-form-pair">
             <Field label={t(C.templateIdLabel)} required>
-              <Input type="text" mono value={form.id} disabled={props.pending} placeholder={t(C.templateIdPlaceholder)} onKeyDown={onEnter(false)} onChange={(e) => patch({ id: e.target.value })} />
+              <Input type="text" mono value={form.id} disabled={props.pending} placeholder={t(C.templateIdPlaceholder)} onChange={(e) => patch({ id: e.target.value })} />
             </Field>
             <Field label={t(C.templateNameLabel)} required>
-              <Input type="text" value={form.name} disabled={props.pending} placeholder={t(C.templateNamePlaceholder)} onKeyDown={onEnter(false)} onChange={(e) => patch({ name: e.target.value })} />
+              <Input type="text" value={form.name} disabled={props.pending} placeholder={t(C.templateNamePlaceholder)} onChange={(e) => patch({ name: e.target.value })} />
             </Field>
           </div>
           <Field label={t(C.templateDescLabel)}>

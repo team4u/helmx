@@ -1,17 +1,21 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import * as React from 'react'
 import { act } from 'react'
 import { patchSseClientTimings, readSseChunkWithDeadline, resetSseClientTimings, sseClientTimings } from '../src/lib/live-state.js'
-import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
-import { useHelmxStore } from '../src/lib/store-context.js'
-import { settle, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { settle, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makeSnapshot } from './helpers/fixtures.js'
+import { makeSnapshotFrame } from './helpers/fixtures.js'
+import { withLiveStore } from './helpers/live-store-harness.js'
+import { controlledEventStream, eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 
 const encoder = new TextEncoder()
-const snapshotChunk = () => encoder.encode(`event: snapshot\ndata: ${JSON.stringify(makeSnapshot({ bootId: 'test-boot', seq: 1 }))}\n\n`)
+const snapshot = makeSnapshotFrame({ bootId: 'test-boot', seq: 1 })
+const snapshotResponse = (signal?: AbortSignal | null) => {
+  const stream = controlledEventStream(signal)
+  stream.send(snapshot)
+  return eventStreamResponse(stream.stream)
+}
 const hangingReader = () => new ReadableStream<Uint8Array>({ start() {} }).getReader()
 const readerOfChunks = (chunks: string[], gapMs: number) => {
   let idx = 0
@@ -54,6 +58,23 @@ test('readSseChunkWithDeadline: active chunks, idle timeout, and AbortSignal can
   await abortR.cancel().catch(() => {})
 })
 
+test('hangingEventStream: cancelling runs teardown once when teardown also aborts the request', async () => {
+  const request = new AbortController()
+  let teardowns = 0
+  const reader = hangingEventStream(() => {}, {
+    signal: request.signal,
+    onTeardown() {
+      teardowns += 1
+      request.abort()
+    },
+  }).getReader()
+
+  await reader.cancel()
+
+  assert.equal(request.signal.aborted, true)
+  assert.equal(teardowns, 1)
+})
+
 test('Provider 闭环：挂起流 idle timeout 重连 401 登出 + online/visibilitychange 秒醒与陈旧流重连', async () => {
   assert.equal(sseClientTimings.idleTimeoutMs, 30_000)
   patchSseClientTimings({ idleTimeoutMs: 80, reconnectBaseMs: 15, reconnectCapMs: 40, reconnectJitterMs: 0 })
@@ -63,41 +84,37 @@ test('Provider 闭环：挂起流 idle timeout 重连 401 登出 + online/visibi
   type Obs = { authenticated: boolean; connectionError: string | null; sseConnected: boolean; eventsCalls: number }
   let observed: Obs = { authenticated: false, connectionError: null, sseConnected: false, eventsCalls: 0 }
   const history: Obs[] = []
-  const Probe = () => {
-    const store = useHelmxStore()
-    observed = { authenticated: store.authenticated, connectionError: store.connectionError, sseConnected: store.sseConnected, eventsCalls }
-    history.push(observed)
-    return null
-  }
   try {
-    await withFetchStub(async (input) => {
+    await withFetchStub(async (input, init) => {
       const path = String(input)
       if (path === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
       if (path === '/api/events' || path.startsWith('/api/events?')) {
-        if (++eventsCalls === 1) return new Response(new ReadableStream<Uint8Array>({ start(c) { c.enqueue(snapshotChunk()) } }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        if (++eventsCalls === 1) return snapshotResponse(init?.signal)
         return jsonOk({ error: { code: 'unauthorized', message: 'token 已失效' } }, 401)
       }
       return jsonOk([])
     }, async () => {
-      await withMountedRoot(React.createElement(HelmxStoreProvider, null, React.createElement(Probe)), async () => {
+      await withLiveStore(async () => {
         await waitForCondition(() => history.some((o) => o.sseConnected && o.eventsCalls === 1), 15_000, 4)
         await waitForCondition(() => history.some((o) => (o.connectionError ?? '').includes('idle timeout')), 15_000, 4)
         await waitForCondition(() => !observed.authenticated && observed.eventsCalls >= 2, 15_000, 4)
         assert.ok(eventsCalls === 2 && localStorage.getItem('helmx:token') === null && !observed.sseConnected)
         await settle(55)
         assert.ok(eventsCalls === 2 && !observed.authenticated)
-      })
+      }, { onRender: ({ authenticated, connectionError, sseConnected }) => {
+        observed = { authenticated, connectionError, sseConnected, eventsCalls }
+        history.push(observed)
+      } })
     })
   } finally { resetSseClientTimings(); localStorage.removeItem('helmx:token') }
 
   // online + visibilitychange wakeup
   const origHidden = Object.getOwnPropertyDescriptor(document, 'hidden')
-  let hidden = false, wakeCalls = 0, wakeConnected = false
-  const streams: Array<{ abortable: boolean }> = []
+  let hidden = false, wakeCalls = 0
+  const streamSignals: Array<AbortSignal | null | undefined> = []
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
   patchSseClientTimings({ idleTimeoutMs: 30_000, staleWakeupMs: 40, reconnectBaseMs: 10_000, reconnectCapMs: 10_000, reconnectJitterMs: 0 })
   localStorage.setItem('helmx:token', 'tok-wake')
-  const WakeProbe = () => { wakeConnected = useHelmxStore().sseConnected; return null }
   const fireVis = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
 
   try {
@@ -106,26 +123,20 @@ test('Provider 闭环：挂起流 idle timeout 重连 401 登出 + online/visibi
       if (path === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
       if (path === '/api/events' || path.startsWith('/api/events?')) {
         if (++wakeCalls <= 2) return new Response('unavailable', { status: 503 })
-        const entry = { abortable: false }
-        streams.push(entry)
-        return new Response(new ReadableStream<Uint8Array>({
-          start(c) {
-            c.enqueue(snapshotChunk())
-            init?.signal?.addEventListener('abort', () => { entry.abortable = true; try { c.close() } catch { /* noop */ } }, { once: true })
-          },
-        }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        streamSignals.push(init?.signal)
+        return snapshotResponse(init?.signal)
       }
       return jsonOk([])
     }, async () => {
-      await withMountedRoot(React.createElement(HelmxStoreProvider, null, React.createElement(WakeProbe)), async () => {
+      await withLiveStore(async ({ store }) => {
         await waitForCondition(() => wakeCalls === 1, 5_000, 4); await settle(25); assert.equal(wakeCalls, 1)
         await act(async () => { window.dispatchEvent(new Event('online')) })
         await waitForCondition(() => wakeCalls === 2, 5_000, 4); await settle(25)
         hidden = true; await fireVis(); assert.equal(wakeCalls, 2)
-        hidden = false; await fireVis(); await waitForCondition(() => wakeConnected && wakeCalls === 3, 5_000, 4)
+        hidden = false; await fireVis(); await waitForCondition(() => store().sseConnected && wakeCalls === 3, 5_000, 4)
         await fireVis(); await settle(20); assert.equal(wakeCalls, 3)
-        await settle(55); await fireVis(); await waitForCondition(() => wakeCalls === 4 && wakeConnected, 5_000, 4)
-        assert.equal(streams[0]?.abortable, true)
+        await settle(55); await fireVis(); await waitForCondition(() => wakeCalls === 4 && store().sseConnected, 5_000, 4)
+        assert.equal(streamSignals[0]?.aborted, true)
       })
     })
   } finally {

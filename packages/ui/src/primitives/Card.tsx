@@ -1,8 +1,8 @@
 import * as React from 'react'
 import { HelmxIcon } from '../icons.js'
-import { assignRef, hasRenderable } from '../has-renderable.js'
+import { hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
-import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
+import { useRovingListProps } from './use-roving-list-props.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 
 export type CardVariant = 'elevated' | 'subtle'
@@ -129,27 +129,17 @@ export const CardGrid = React.forwardRef<HTMLDivElement, CardGridProps>(function
   { minWidth = 'md', gap = 'md', className, children, keyboardNav = true, onKeyDown, onFocusCapture, ...rest },
   ref,
 ) {
-  const nav = useArrowItemNavigation<HTMLDivElement>({
+  const navProps = useRovingListProps(ref, { onKeyDown, onFocusCapture }, {
     itemSelector: '.helmx-select-card-trigger',
     rowSelector: '.helmx-select-card',
     rowActionSelector: SELECT_CARD_ACTION_SELECTOR,
     orientation: 'grid',
-    roving: true,
     enabled: keyboardNav,
   })
-  const mergedRef = React.useCallback(
-    (node: HTMLDivElement | null) => {
-      ;(nav.containerRef as React.MutableRefObject<HTMLDivElement | null>).current = node
-      assignRef(ref, node)
-    },
-    [nav.containerRef, ref],
-  )
   return (
     <div
-      ref={mergedRef}
+      {...navProps}
       className={joinClass('helmx-card-grid', CARD_GRID_MIN_WIDTH_CLASS[minWidth], CARD_GRID_GAP_CLASS[gap], className)}
-      onKeyDown={(e) => { onKeyDown?.(e); nav.onKeyDown(e) }}
-      onFocusCapture={(e) => { onFocusCapture?.(e); nav.onFocusCapture(e) }}
       {...rest}
     >
       {children}

@@ -119,6 +119,14 @@ test('plugins init: all three templates pass real standalone tsc --noEmit outsid
   const coexistDir = path.join(workDir, 'variants', 'coexist-real-types')
   cpSync(dirs.app, coexistDir, { recursive: true })
   await fsp.writeFile(path.join(dirs.app, 'client/shim-aria-probe.tsx'), SHIM_ARIA_PROBE, 'utf8')
+  await fsp.writeFile(path.join(dirs.app, 'client/host-event-probe.ts'), `
+import type { HostEventMap } from '@helmx/protocol/browser'
+export function deletedId(event: HostEventMap['conversation.deleted']): number {
+  // @ts-expect-error The offline SDK must preserve the inferred number type.
+  const invalid: string = event.conversationId
+  return event.conversationId
+}
+`, 'utf8')
   await fsp.mkdir(path.join(coexistDir, 'node_modules/@types'), { recursive: true })
   await fsp.symlink(realpathSync.native(path.join(repoRoot, 'packages/plugin-client/node_modules/@types/react')), path.join(coexistDir, 'node_modules/@types/react'), 'junction')
   await fsp.symlink(realpathSync.native(path.join(repoRoot, 'node_modules/@types/node')), path.join(coexistDir, 'node_modules/@types/node'), 'junction')

@@ -24,7 +24,7 @@ import {
   type ResolvedMobileToolbarItem, type ResolvedTerminalProcessContext, type TerminalKeybinding,
   type TerminalPreferencesDoc, type XtermSendBoxTarget,
 } from './keybindings.ts'
-import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent } from './mobile-helpers.ts'
+import { NO_FOCUS_EVENT_HANDLERS, preventFocusEvent, startMobileKeyRepeat } from './mobile-helpers.ts'
 import { useTerminalPreferences } from './live-docs.ts'
 import { MobileVirtualKeyboard } from './MobileVirtualKeyboard.tsx'
 import { SendBox } from './SendBox.tsx'
@@ -252,12 +252,12 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
   const lastModTapAtRef = useRef<Record<MobileModifierName, number>>({ ctrl: 0, alt: 0, shift: 0 })
   const runnerRef = useRef<KeybindingRunner | null>(null)
   if (runnerRef.current === null) runnerRef.current = createKeybindingRunner((seq) => refs.current.onSendSequence(seq), { onStateChange: setRunningShortcutId })
-  const repeatRef = useRef<{ delay: ReturnType<typeof setTimeout> | null; interval: ReturnType<typeof setInterval> | null; start: { pointerId: number; x: number; y: number } | null; didRepeat: boolean }>({ delay: null, interval: null, start: null, didRepeat: false })
+  const repeatRef = useRef<{ cancel?: () => void; start: { pointerId: number; x: number; y: number } | null; didRepeat: boolean }>({ start: null, didRepeat: false })
 
   const stopRepeat = useCallback((): void => {
     const r = repeatRef.current
-    if (r.delay !== null) { clearTimeout(r.delay); r.delay = null }
-    if (r.interval !== null) { clearInterval(r.interval); r.interval = null }
+    r.cancel?.()
+    r.cancel = undefined
     r.start = null
   }, [])
 
@@ -320,13 +320,10 @@ export function MobileControls(props: MobileControlsProps): ReactNode {
     const r = repeatRef.current
     r.didRepeat = false
     r.start = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
-    r.delay = setTimeout(() => {
-      r.delay = null
-      if (!r.start) return
+    r.cancel = startMobileKeyRepeat(() => {
       r.didRepeat = true
-      sendModifiableSequence(sequence, false)
-      r.interval = setInterval(() => sendModifiableSequence(sequence, false), 75)
-    }, 350)
+      sendModifiableSequence(sequence)
+    }, 75)
   }
 
   const handleModifierTap = useCallback((mod: MobileModifierName): void => {

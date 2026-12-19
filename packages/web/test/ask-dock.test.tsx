@@ -479,7 +479,7 @@ describe('ask-dock', () => {
     assert.equal(focusReturns, 1)
 
     // Dirty state bridge
-    const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
+    const { getComposerDirtySummary } = await import('../src/conversation/conversation-stores.js')
     await renderAskDock(makeStore({ pendingAsks: [qAsk('ask-dirty', 'Note', [{ name: 'note', label: 'Note', type: 'text', required: true }])] }), 1)
     const dIn = document.querySelector<HTMLInputElement>('.ask-dock-field input')!
     await actType(dIn, 'halfway'); await act(async () => dIn.blur())

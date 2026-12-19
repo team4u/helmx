@@ -8,7 +8,7 @@ import {
   beginDrawerSwipe, endDrawerSwipe, hasActiveTextSelection, hasBlockingOverlay,
   isSwipeExcludedTarget, moveDrawerSwipe, SWIPE_EDGE_GUARD_PX,
 } from '../src/shell/mobile-drawer-gesture.js'
-import { resetStandbyDrafts } from '../src/conversation/standby-model.js'
+import { resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
 import { actClick, actKey, flushMacrotask, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { stubFetchJson, type FetchJsonRouteEntry, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'

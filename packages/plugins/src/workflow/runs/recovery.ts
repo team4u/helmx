@@ -3,7 +3,7 @@
  * two-phase safe StartupRecovery (prepare -> init -> reconcile), and settlement outbox flushing.
  */
 import { HelmxError, compareCodeUnit, errorMessageOf } from '@helmx/protocol'
-import { isWorkflowNonResumableCode, type WorkflowNodeState, type WorkflowSkillRef } from '../../contracts.js'
+import { isWorkflowNonResumableCode, type WorkflowSkillRef } from '../../contracts.js'
 import {
   journalCoordKey,
   readJournal,
@@ -16,7 +16,7 @@ import {
 import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_PROCESS_RUNS, tryReserveRun } from '../budgets.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
-import { childIdsOfHeader, compactObj } from './run-repository.js'
+import { childIdsOfHeader, compactObj, progressOf, subagentExecutionOf } from './run-repository.js'
 import type { SubagentRunDriver } from './subagent-driver.js'
 import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
 
@@ -248,7 +248,7 @@ function workflowResumableVerdict(
 }
 
 export function isExternalSubagentWithoutConversation(header: SubagentRunHeader, detail: RunDetail): boolean {
-  const exec = header.execution ?? detail.subagentMeta?.execution
+  const exec = subagentExecutionOf(header, detail)
   if (exec?.conversationId !== undefined) return false
   if (exec?.executionId !== undefined) return true
   const agentType = header.agentType ?? detail.subagentSpec?.agentType
@@ -277,7 +277,7 @@ export function inspectRunResumability(
         return notResumable('missing_subagent_spec', 'subagent run interrupted by process restart（缺少持久化启动规格 subagentSpec，无法自动恢复）')
       }
       if (isExternalSubagentWithoutConversation(header, detail)) {
-        const execId = (header.execution ?? detail.subagentMeta?.execution)?.executionId
+        const execId = subagentExecutionOf(header, detail)?.executionId
         return execId !== undefined
           ? notResumable(
               'interrupted',
@@ -297,7 +297,7 @@ export function inspectRunResumability(
       if (header.status !== 'failed' && header.status !== 'aborted') {
         return notResumable('validation_error', `后台子代理 ${header.id} 当前状态为 ${header.status}，仅 failed/aborted 状态支持 resumeFromRunId 续接`)
       }
-      const exec = header.execution ?? detail.subagentMeta?.execution
+      const exec = subagentExecutionOf(header, detail)
       const resumeRef = exec?.executionId ?? (exec?.conversationId !== undefined ? String(exec.conversationId) : undefined)
       if (detail.subagentSpec === undefined || resumeRef === undefined) {
         return notResumable('validation_error', `后台子代理 ${header.id} 缺少可续接执行句柄或持久化规格（无法执行 resumeFromRunId）`)
@@ -326,7 +326,7 @@ export function inspectRunResumability(
 
   if (header.kind === 'subagent') {
     if (detail.subagentSpec === undefined) return notResumable('missing_subagent_spec', '缺少持久化规格 subagentSpec')
-    const exec = header.execution ?? detail.subagentMeta?.execution
+    const exec = subagentExecutionOf(header, detail)
     if (exec?.conversationId === undefined && exec?.executionId === undefined) {
       return notResumable('missing_execution_handle', '子会话尚未建立，无可执行续接句柄')
     }
@@ -351,8 +351,8 @@ export function applyTerminalResumability(header: RunHeader, detail: RunDetail, 
 }
 
 type RecoveryPlanItem =
-  | { kind: 'cleanup_only'; header: RunHeader; childIds: number[] }
-  | { kind: 'fail_and_abort'; header: RunHeader; code: string; reason: string; childIds: number[]; unreadableDetail?: true }
+  | { kind: 'cleanup_only'; header: RunHeader }
+  | { kind: 'fail_and_abort'; header: RunHeader; code: string; reason: string; unreadableDetail?: true }
   | { kind: 'reattach'; header: RunHeader; releaseAdmission: () => void }
 
 type RecoverySource =
@@ -372,7 +372,6 @@ export class StartupRecoveryCoordinator {
   private recovered = false
   private initPromise?: Promise<void>
   private plannedItems: RecoveryPlanItem[] = []
-  private readonly preparedChildIds = new Set<number>()
   private readonly pendingSettlementChildIds = new Set<number>()
   private pendingOutboxNotifies: RunHeader[] = []
 
@@ -421,7 +420,7 @@ export class StartupRecoveryCoordinator {
     const abortChildIds = new Set<number>()
     const addFail = (header: RunHeader, code: string, reason: string, childIds: number[], unreadableDetail?: true): void => {
       for (const id of childIds) abortChildIds.add(id)
-      plan.push(compactObj({ kind: 'fail_and_abort' as const, header, code, reason, childIds, unreadableDetail }))
+      plan.push(compactObj({ kind: 'fail_and_abort' as const, header, code, reason, unreadableDetail }))
     }
 
     // Prefer older interrupted runs, with an ID tie-breaker independent of KV order.
@@ -433,7 +432,7 @@ export class StartupRecoveryCoordinator {
         const childIds = childIdsOfHeader(header)
         if (header.phase === 'cleanup_pending') {
           for (const id of childIds) abortChildIds.add(id)
-          plan.push({ kind: 'cleanup_only', header, childIds })
+          plan.push({ kind: 'cleanup_only', header })
           continue
         }
         if (!autoRecover) {
@@ -500,7 +499,7 @@ export class StartupRecoveryCoordinator {
       throw error
     }
 
-    for (const id of abortChildIds) this.preparedChildIds.add(id)
+    for (const id of abortChildIds) this.pendingSettlementChildIds.add(id)
     this.plannedItems = plan
     this.recoveryPrepared = true
   }
@@ -583,16 +582,16 @@ export class StartupRecoveryCoordinator {
               startedRecovery.add(planned.header.id)
               item = {
                 kind: 'fail_and_abort', header: planned.header, code: error.code, reason: error.message,
-                childIds: childIdsOfHeader(planned.header), unreadableDetail: isUnreadableDetail(error) ? true : undefined,
+                unreadableDetail: isUnreadableDetail(error) ? true : undefined,
               }
-              for (const id of item.childIds) {
+              for (const id of childIdsOfHeader(planned.header)) {
+                this.pendingSettlementChildIds.add(id)
                 try { await this.core.deps.host.abortConversationGuarded(id) }
                 catch (abortError) { if (!isIgnorableAbortError(abortError)) throw abortError }
               }
             }
           }
           if (item.kind === 'cleanup_only') {
-            for (const id of item.childIds) this.pendingSettlementChildIds.add(id)
             item.header.phase = 'settled'
             item.header.updatedAt = Date.now()
             repo.saveHeader(item.header)
@@ -601,33 +600,35 @@ export class StartupRecoveryCoordinator {
             continue
           }
           if (item.kind === 'fail_and_abort') {
-            for (const id of item.childIds) this.pendingSettlementChildIds.add(id)
             const now = Date.now()
-            item.header.status = 'failed'
-            item.header.phase = 'settled'
-            item.header.updatedAt = now
-            item.header.settledAt ??= now
-            item.header.errorCode = item.code
-            item.header.error = redact(item.reason)
-            if (item.code === 'crash_recovery_limit') item.header.crashRecoveries = (item.header.crashRecoveries ?? 0) + 1
-            const settle = (nodes: WorkflowNodeState[] | undefined) =>
-              nodes !== undefined ? settleInflightNodes(nodes, { status: 'failed', settledAt: now, error: item.header.error }) : undefined
-            item.header.nodes = settle(item.header.nodes)
+            const { header } = item
+            const terminal = { kind: 'terminated' as const, status: 'failed' as const, errorCode: item.code, error: item.reason }
+            const settle = (nodes: RunHeader['nodes'], error: string | undefined) =>
+              nodes?.length ? settleInflightNodes(nodes, { status: 'failed', settledAt: now, error }) : undefined
+            header.updatedAt = now
+            header.settledAt ??= now
+            if (item.code === 'crash_recovery_limit') header.crashRecoveries = (header.crashRecoveries ?? 0) + 1
+            let saved: RunHeader
             try {
               if (item.unreadableDetail) throw new HelmxError(item.code, item.reason, 413)
-              const detail = repo.loadDetail(item.header)
-              await repo.saveDetail({ ...detail, error: item.header.error, nodes: settle(detail.nodes) })
-              applyTerminalResumability(item.header, detail, this.core.resumabilityContext())
+              const detail = repo.loadDetail(header)
+              this.core.applyOutcome(header, detail, terminal)
+              const graph = progressOf(header, detail)
+              graph.nodes = settle(graph.nodes, header.error)
+              saved = await repo.checkpointRun({ ...header, ...graph }, { ...detail, ...graph, error: header.error })
             } catch (error) {
               if (!(error instanceof HelmxError) || (!isUnreadableDetail(error) && error.code !== 'workflow_budget_exceeded')) throw error
-              item.header.resumable = false
-              item.header.errorCode = error.code
-              item.header.error = redact(error.message)
+              header.status = 'failed'
+              header.phase = 'settled'
+              header.resumable = false
+              delete header.nonResumableCode
+              header.errorCode = error.code
+              header.error = redact(error.message)
+              saved = repo.checkpointHeader({ ...header, nodes: settle(header.nodes, header.error) })
             }
-            repo.saveHeader(item.header)
             changed = true
-            maybeQueueOutbox(item.header)
-            this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(item.header) })
+            maybeQueueOutbox(saved)
+            this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(saved) })
             continue
           }
 
@@ -695,7 +696,7 @@ export class StartupRecoveryCoordinator {
 
   async awaitPreparedChildrenSettled(): Promise<void> {
     const { host, redact } = this.core.deps
-    const ids = new Set<number>([...this.preparedChildIds, ...this.pendingSettlementChildIds])
+    const ids = [...this.pendingSettlementChildIds]
     for (const id of ids) {
       try {
         await host.abortConversationGuarded(id)
@@ -705,7 +706,6 @@ export class StartupRecoveryCoordinator {
           continue
         }
       }
-      this.preparedChildIds.delete(id)
       this.pendingSettlementChildIds.delete(id)
     }
   }
@@ -722,12 +722,7 @@ export class StartupRecoveryCoordinator {
       writeRedactedStderr(this.core.deps.redact, `workflow ${header.id}: outbox detail unavailable`, error)
       detail = { id: header.id }
     }
-    const summary = repo.fullSummaryOf(header, detail)
-    const exec = header.kind === 'subagent' ? (detail.subagentMeta?.execution ?? header.execution) : undefined
-    const info = header.kind === 'subagent' ? compactObj({ parentConversationId, agentType: header.agentType, execution: exec }) : { parentConversationId }
-    await host.onBackgroundAgentSettled(summary, info)
-    header.notifiedAt = Date.now()
-    repo.saveHeader(header)
+    await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail))
   }
 
   private async flushOutboxNotifies(): Promise<void> {

@@ -1,6 +1,11 @@
 /** Server-only TypeBox schemas for kernel event payload boundary validation. */
 import { Type, type TProperties, type TSchema } from 'typebox'
+import type { ConversationEntry } from './conversation.js'
+import type { LocalizedText } from './locale.js'
+import type { UiPreferences } from './ui-preferences.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
+import { defineEventPayloads } from './event-payloads.js'
+import type { Schema } from './schema-builder.js'
 import { SIDEBAR_VIEWS_PREFERENCE_SCHEMA, TB } from './typebox-primitives.js'
 
 const STREAM_BLOCK = TB.en(['text', 'thinking', 'toolCall'] as const)
@@ -34,7 +39,18 @@ const ASK_OPT = TB.obj({
 const askField = <K extends string, E extends TProperties>(type: K, extra: E) =>
   TB.strictObj({ name: TB.str, label: LOC_NON_EMPTY, required: TB.optBool, type: TB.lit(type), ...extra })
 
-export const EVENT_PAYLOAD_SCHEMAS = Object.freeze({
+// Reuse the host's nested DTO checks without pulling TypeBox into the browser
+// or offline SDK event type graph.
+const { schemas, payloads } = defineEventPayloads({
+  entry: CONVERSATION_DTO_SCHEMAS.entry as unknown as Schema<ConversationEntry>,
+  preferences: TB.strictObj({ sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA }) as unknown as Schema<UiPreferences>,
+  localizedTitle: LOC_NON_EMPTY as unknown as Schema<LocalizedText>,
+  localizedBody: LOC_STR as unknown as Schema<LocalizedText>,
+})
+
+export const CORE_EVENT_PAYLOADS: ReturnType<typeof defineEventPayloads>['payloads'] = payloads
+
+const specialPayloads = {
   conversationSummary: CONVERSATION_DTO_SCHEMAS.summary,
   conversationLive: TB.obj({
     conversationId: TB.safePosInt,
@@ -112,66 +128,6 @@ export const EVENT_PAYLOAD_SCHEMAS = Object.freeze({
     hint: TB.opt(LOC_STR),
     expectedStateSeq: TB.opt(Type.Integer()),
   }),
-  conversationDeleted: TB.obj({ conversationId: Type.Integer() }),
-  conversationEntry: TB.obj({
-    conversationId: Type.Integer(),
-    entry: CONVERSATION_DTO_SCHEMAS.entry,
-  }),
-  askResolved: TB.obj({
-    askId: TB.str,
-    status: TB.en(['answered', 'cancelled', 'superseded'] as const),
-    answers: TB.opt(TB.dictOf(TB.union([TB.str, TB.arr(TB.str)]))),
-  }),
-  pluginChanged: TB.obj({ plugin: TB.obj({ id: TB.str }), ui: TB.arr(TB.unk) }),
-  pluginDocUpdated: TB.obj({ doc: TB.obj({ pluginId: TB.str, name: TB.str, value: TB.unk }) }),
-  nodeChanged: TB.obj({
-    node: TB.obj({
-      id: TB.nonEmpty,
-      kind: TB.en(['local', 'byom'] as const),
-      online: TB.bool,
-      installMode: TB.opt(TB.en(['source', 'release'] as const)),
-      autoUpgrade: TB.opt(TB.obj({
-        status: TB.en(['pending', 'upgrading', 'failed', 'source_skipped', 'unknown_mode', 'not_supported'] as const),
-        targetVersion: TB.nonEmpty,
-        attempts: TB.safeNonNegInt,
-        updatedAt: TB.num,
-        nextRetryAt: TB.opt(TB.num),
-        exhausted: TB.optBool,
-        reason: TB.optStr,
-      })),
-    }),
-    removed: TB.optBool,
-  }),
-  profileChanged: TB.obj({
-    profile: TB.obj({
-      id: TB.nonEmpty,
-      name: TB.optStr,
-      model: TB.optStr,
-      thinkingLevel: TB.optStr,
-      nodeId: TB.optStr,
-      cwd: TB.optStr,
-      tags: TB.opt(TB.arr(TB.str)),
-      skills: TB.opt(TB.arr(TB.str)),
-      managedByPlugin: TB.optStr,
-      restrictToCwd: TB.optBool,
-    }),
-    removed: TB.optBool,
-  }),
-  templatesChanged: TB.obj({
-    template: TB.obj({ id: TB.nonEmpty, label: TB.nonEmpty, prompt: TB.str, model: TB.optStr, thinkingLevel: TB.optStr }),
-    removed: TB.optBool,
-  }),
-  uiPreferencesChanged: TB.obj({ preferences: TB.strictObj({ sidebarViews: SIDEBAR_VIEWS_PREFERENCE_SCHEMA }) }),
-  notification: TB.obj({
-    level: TB.en(['info', 'warning', 'error'] as const),
-    title: LOC_NON_EMPTY,
-    body: TB.opt(LOC_STR),
-    conversationId: TB.opt(Type.Integer()),
-    view: TB.optNonEmpty,
-    tag: TB.optNonEmpty,
-    browser: TB.optBool,
-    suppressWhenViewing: TB.optBool,
-  }),
   sessionDocUpdate: TB.obj({
     pluginId: TB.nonEmpty,
     name: TB.nonEmpty,
@@ -179,4 +135,7 @@ export const EVENT_PAYLOAD_SCHEMAS = Object.freeze({
     value: TB.unk,
     deleted: TB.opt(TB.lit(true)),
   }),
-})
+}
+
+export const EVENT_PAYLOAD_SCHEMAS: Readonly<typeof specialPayloads & ReturnType<typeof defineEventPayloads>['schemas']> =
+  Object.freeze({ ...specialPayloads, ...schemas })

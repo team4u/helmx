@@ -6,7 +6,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { createMermaidPlugin } from '@helmx/plugins/mermaid';
@@ -358,6 +358,12 @@ test('end-to-end: npm pack → isolated npm install → check → start really l
         assert.match(modRes.headers.get('content-type') ?? '', /text\/javascript/);
         assert.ok((modRes.headers.get('x-helmx-client-hash') ?? '').length > 0 && modBody.length > 0);
       }
+      const higRoot = path.join(H.repoRoot, '.helmx/skills/helmx-ui');
+      const hig = readFileSync(path.join(higRoot, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
+      const refs = path.join(dataDir, 'skills/plugin-dev/references');
+      assert.equal(readFileSync(path.join(refs, 'ui-hig.md'), 'utf8'), hig.replace(/^---\n[\s\S]*?\n---\n+/, ''));
+      assert.equal(readFileSync(path.join(refs, 'ui-patterns.md'), 'utf8'), readFileSync(path.join(higRoot, 'references/patterns.md'), 'utf8').replace(/\r\n/g, '\n'));
+
       const cliStatus = spawnSync(
         process.platform === 'win32' ? process.execPath : path.join(dataDir, 'bin', 'helmx'),
         process.platform === 'win32' ? [path.join(extractDir, 'cli', 'dist', 'index.js'), 'status', '--json'] : ['status', '--json'],

@@ -4,6 +4,7 @@
  * timeline ring, node projection, WAL journaling, action/sleep/node-script execution,
  * worker lifecycle, and cancellation handling.
  */
+import { RunProgress } from './progress.js'
 import { Worker } from 'node:worker_threads'
 import { errorMessageOf } from '@helmx/protocol'
 import {
@@ -74,19 +75,6 @@ interface JournaledActionSpec<TExtra = undefined> {
   onFailure: (error: string) => void
 }
 
-/** Settles remaining in-flight (`running`/`pending`) nodes on non-completed termination, preserving settled nodes. */
-export function settleInflightNodes(
-  nodes: readonly WorkflowNodeState[],
-  settlement: { status: 'aborted' | 'failed'; settledAt: number; error?: string },
-): WorkflowNodeState[] {
-  const { status, settledAt, error } = settlement
-  return nodes.map((node) => {
-    if (node.status !== 'running' && node.status !== 'pending') return node
-    const durationMs = node.startedAt !== undefined ? Math.max(0, settledAt - node.startedAt) : undefined
-    return omitUndefined({ ...node, status, settledAt, durationMs, error })
-  })
-}
-
 export class WorkflowRunState {
   readonly host: WorkflowHost
   readonly redactText: (text: string) => string
@@ -97,7 +85,6 @@ export class WorkflowRunState {
   readonly appendJournal: NonNullable<RunWorkflowOptions['journal']>['append']
   readonly agentCap: number
   readonly actionCap: number
-  readonly nodesByIndex = new Map<number, WorkflowNodeState>()
   readonly inflightAgents = new Set<string>()
   readonly inflightActions = new Set<Promise<void>>()
   readonly inflightActionWrites = new Set<Promise<void>>()
@@ -116,9 +103,7 @@ export class WorkflowRunState {
   private actionResultBytes = 0
   private progressBytes = 0
   private horizonTimer?: ReturnType<typeof setTimeout>
-  private readonly timelineCap: number
-  private readonly ring: Array<WorkflowProgressEntry | undefined> = []
-  private ringHead = 0; private ringSize = 0; private callIndex = 0
+  private callIndex = 0
   private horizonFired = false; private activeNativeReattachSetups = 0; private waitingOnReadyGate = 0
   private worker?: Worker; private resolveRun?: (result: WorkflowRunResult) => void
 
@@ -130,12 +115,11 @@ export class WorkflowRunState {
     this.finish({ status: 'killed', error: this.isSuspended() ? 'Workflow suspended.' : 'Workflow aborted.' })
   }
 
-  constructor(readonly options: RunWorkflowOptions, readonly meta: WorkflowMeta) {
+  constructor(readonly options: RunWorkflowOptions, readonly meta: WorkflowMeta, private readonly progress: RunProgress) {
     this.host = options.host
     this.redactText = options.redact ?? ((text: string) => text)
     this.agentCap = options.agentCap ?? WORKFLOW_AGENT_CAP
     this.actionCap = options.actionCap ?? WORKFLOW_ACTION_CAP
-    this.timelineCap = Math.max(1, options.timelineCap ?? WORKFLOW_TIMELINE_CAP)
     this.semaphore = new Semaphore(options.concurrency ?? defaultWorkflowConcurrency())
     this.inPlaceResume = options.journal?.inPlaceResume === true
     this.retryFailedCalls = options.journal?.retryFailedCalls === true
@@ -213,8 +197,7 @@ export class WorkflowRunState {
       return
     }
     entry = bounded
-    if (this.ringSize < this.timelineCap) { this.ring.push(entry); this.ringSize++ }
-    else { this.ring[this.ringHead] = entry; this.ringHead = (this.ringHead + 1) % this.timelineCap }
+    this.progress.append(entry)
     this.options.onEvent?.(
       entry.kind === 'phase'
         ? { type: 'phase', index: entry.index, title: entry.title, at: entry.at }
@@ -222,9 +205,8 @@ export class WorkflowRunState {
     )
   }
 
-  private timelineSnapshot(): WorkflowProgressEntry[] {
-    if (this.ringSize < this.timelineCap || this.ringHead === 0) return this.ring.slice(0, this.ringSize) as WorkflowProgressEntry[]
-    return [...(this.ring.slice(this.ringHead) as WorkflowProgressEntry[]), ...(this.ring.slice(0, this.ringHead) as WorkflowProgressEntry[])]
+  nodeAt(index: number): WorkflowNodeState | undefined {
+    return this.progress.nodeAt(index)
   }
 
   emitNode(index: number, node: WorkflowNodeState): void {
@@ -240,12 +222,9 @@ export class WorkflowRunState {
       this.fail(error)
       return
     }
-    this.nodesByIndex.set(index, snapshot)
+    this.progress.setNode(index, snapshot)
     this.options.onEvent?.({ type: 'node', node: snapshot })
   }
-
-  private orderedNodes = (): WorkflowNodeState[] =>
-    [...this.nodesByIndex.entries()].sort(([a], [b]) => a - b).map(([, n]) => n)
 
   async recordBestEffort(entry: JournalWriteInput): Promise<void> {
     if (this.appendJournal === undefined) return
@@ -267,7 +246,7 @@ export class WorkflowRunState {
     const safeError = error === undefined ? undefined : this.redactText(error.slice(0, 8192))
     if (fatal) {
       const fatalError = safeError ?? 'Fatal workflow error.'
-      const existing = boundNodeIndex !== undefined ? this.nodesByIndex.get(boundNodeIndex) : undefined
+      const existing = boundNodeIndex !== undefined ? this.nodeAt(boundNodeIndex) : undefined
       if (existing !== undefined && (existing.status === 'running' || existing.status === 'pending')) {
         const at = Date.now()
         this.emitNode(boundNodeIndex!, omitUndefined({
@@ -653,11 +632,12 @@ export class WorkflowRunState {
       while (this.inflightActionWrites.size > 0) await Promise.allSettled([...this.inflightActionWrites])
       this.settled = true
       await this.worker?.terminate().catch(() => {})
-      const nodes = !this.isSuspended() && finalized.status !== 'completed'
-        ? settleInflightNodes(this.orderedNodes(), omitUndefined({ status: 'aborted' as const, settledAt: Date.now(), error: finalized.status === 'killed' ? finalized.error : undefined }))
-        : this.orderedNodes()
+      if (!this.isSuspended() && finalized.status !== 'completed') {
+        this.progress.settleInflight(omitUndefined({ status: 'aborted' as const, settledAt: Date.now(), error: finalized.status === 'killed' ? finalized.error : undefined }))
+      }
+      const { nodes, progress } = this.progress.snapshot()
       this.resolveRun?.({
-        ...finalized, meta: this.meta, nodes, timeline: this.timelineSnapshot(),
+        ...finalized, meta: this.meta, nodes: nodes ?? [], timeline: progress ?? [],
         agentCount: this.agentCount, replayedCount: this.replayedCount,
         ...(this.journalIoErrors.length > 0 ? { journalIoErrors: [...this.journalIoErrors] } : {}),
       })
@@ -695,6 +675,10 @@ export class WorkflowRunState {
 }
 
 export async function runWorkflow(options: RunWorkflowOptions): Promise<WorkflowRunResult> {
+  return runWorkflowWithProgress(options, new RunProgress(Math.max(1, options.timelineCap ?? WORKFLOW_TIMELINE_CAP)))
+}
+
+export async function runWorkflowWithProgress(options: RunWorkflowOptions, progress: RunProgress): Promise<WorkflowRunResult> {
   const argsPrepared = options.argsPrepared === true || options.journal?.inPlaceResume === true
   let normalizedArgs = argsPrepared ? options.args : normalizeWorkflowArgs(options.args)
   encodeBoundedJson(normalizedArgs, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
@@ -708,5 +692,5 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
     normalizedArgs = checked.args
   }
   encodeBoundedJson(normalizedArgs, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
-  return new WorkflowRunState(options, meta).run(body, normalizedArgs)
+  return new WorkflowRunState(options, meta, progress).run(body, normalizedArgs)
 }

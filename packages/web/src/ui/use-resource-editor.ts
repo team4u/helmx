@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useAsyncOps } from '../centers/center-hooks.js'
 import { errorText } from '../lib/error-text.js'
 
 export interface ResourceEditorLoad<TItem, TDraft> {
@@ -49,57 +50,42 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
   const { item, isNew, open, scopeKey } = spec
   const specRef = useRef(spec)
   specRef.current = spec
-  const itemRef = useRef(item)
-  itemRef.current = item
-
-  const [draft, setDraft] = useState<TDraft>(() => spec.toDraft(item))
+  const ops = useAsyncOps<'load' | 'mutation'>()
+  const [{ draft, baseline }, setForm] = useState(() => {
+    const initial = spec.toDraft(item)
+    return { draft: initial, baseline: initial }
+  })
   const draftRef = useRef(draft)
   draftRef.current = draft
-  const [baseline, setBaseline] = useState<TDraft>(() => spec.toDraft(item))
-  const baselineRef = useRef(baseline)
-  baselineRef.current = baseline
-  const [saving, setSaving] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+  const inFlightRef = useRef(false)
+  const [pending, setPending] = useState<'save' | 'delete' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false)
 
-  const mountedRef = useRef(true)
-  const scopeGenRef = useRef(0)
-  const inFlightRef = useRef<'save' | 'del' | null>(null)
-  const isCurrent = (gen: number): boolean => mountedRef.current && scopeGenRef.current === gen
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false; scopeGenRef.current += 1 }
-  }, [])
-
   // Re-scope on open / item / create-mode change, dropping late in-flight responses.
   useEffect(() => {
-    scopeGenRef.current += 1
-    inFlightRef.current = null
+    ops.invalidate()
+    inFlightRef.current = false
     setError(null)
-    setSaving(false)
-    setDeleting(false)
+    setPending(null)
     setShowDeleteConfirm(false)
     setShowDiscardConfirm(false)
     if (!open) return
-    const initial = specRef.current.toDraft(itemRef.current)
-    setDraft(initial)
-    setBaseline(initial)
-    const load = specRef.current.load
-    if (load === undefined || specRef.current.isNew || itemRef.current === null) return
-    const scopeGen = scopeGenRef.current
-    void load.fetch(itemRef.current).then(
+    const { toDraft, item: target, load } = specRef.current
+    const initial = toDraft(target)
+    setForm({ draft: initial, baseline: initial })
+    if (load === undefined || isNew || target === null) return
+    const current = ops.begin('load')
+    void load.fetch(target).then(
       (detail) => {
-        if (!isCurrent(scopeGen)) return
+        if (!current()) return
         const loaded = specRef.current.toDraft(detail)
-        setBaseline(loaded)
-        setDraft((current) => load.merge(current, initial, loaded))
+        setForm(({ draft }) => ({ draft: load.merge(draft, initial, loaded), baseline: loaded }))
       },
-      (err: unknown) => { if (isCurrent(scopeGen)) setError(errorText(err)) },
+      (err: unknown) => { if (current()) setError(errorText(err)) },
     )
-  }, [open, isNew, scopeKey])
+  }, [open, isNew, scopeKey, ops])
 
   // Same-item authoritative refresh: fold refreshed fields while preserving active edits & in-flight work.
   const seenScopeKeyRef = useRef(scopeKey)
@@ -112,64 +98,75 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
     const refresh = specRef.current.refresh
     if (scopeChanged || item === previous || refresh === undefined || !open || isNew || item === null) return
     const refreshed = specRef.current.toDraft(item)
-    const prevBase = baselineRef.current
-    setBaseline(refreshed)
-    setDraft((current) => refresh(current, prevBase, refreshed))
+    setForm(({ draft, baseline }) => ({ draft: refresh(draft, baseline, refreshed), baseline: refreshed }))
   }, [open, isNew, item, scopeKey])
 
-  const patch = useCallback((partial: Partial<TDraft>) => setDraft((prev) => ({ ...prev, ...partial })), [])
+  const setDraft: Dispatch<SetStateAction<TDraft>> = useCallback((update) => {
+    setForm((form) => ({ ...form, draft: typeof update === 'function' ? (update as (draft: TDraft) => TDraft)(form.draft) : update }))
+  }, [])
+  const patch = useCallback((partial: Partial<TDraft>) => setDraft((prev) => ({ ...prev, ...partial })), [setDraft])
+
+  const startMutation = useCallback((kind: 'save' | 'delete') => {
+    const current = ops.begin('mutation')
+    inFlightRef.current = true
+    setError(null)
+    setPending(kind)
+    return {
+      current,
+      finish() {
+        if (!current()) return
+        inFlightRef.current = false
+        setPending(null)
+      },
+    }
+  }, [ops])
 
   const save = useCallback(async (): Promise<void> => {
-    if (inFlightRef.current !== null) return
-    const current = specRef.current
+    if (inFlightRef.current) return
+    const spec = specRef.current
     const submitted = draftRef.current
-    const issue = current.validate(submitted)
+    const issue = spec.validate(submitted)
     if (issue !== null) { setError(issue); return }
-    const scopeGen = scopeGenRef.current
-    inFlightRef.current = 'save'
-    setError(null)
-    setSaving(true)
+    const op = startMutation('save')
     let saved: TItem
     try {
-      saved = await current.save(submitted, itemRef.current)
+      saved = await spec.save(submitted, spec.item)
     } catch (err) {
-      if (isCurrent(scopeGen)) setError(errorText(err))
+      if (op.current()) setError(errorText(err))
       return
     } finally {
-      if (isCurrent(scopeGen)) { inFlightRef.current = null; setSaving(false) }
+      op.finish()
     }
-    if (!isCurrent(scopeGen)) return
-    const settle = current.settle ?? ((_sub: TDraft, _saved: TItem, cur: TDraft) => cur)
-    setBaseline(settle(submitted, saved, submitted))
-    setDraft((editing) => settle(submitted, saved, editing))
-    current.onSaved?.(saved)
-  }, [])
+    if (!op.current()) return
+    const settle = spec.settle
+    setForm(({ draft }) => ({
+      baseline: settle ? settle(submitted, saved, submitted) : submitted,
+      draft: settle ? settle(submitted, saved, draft) : draft,
+    }))
+    spec.onSaved?.(saved)
+  }, [startMutation])
 
   const confirmDelete = useCallback(async (): Promise<void> => {
-    const current = specRef.current
-    const target = itemRef.current
-    if (inFlightRef.current !== null || current.remove === undefined || current.isNew || target === null) return
-    const scopeGen = scopeGenRef.current
-    inFlightRef.current = 'del'
-    setError(null)
-    setDeleting(true)
+    const { item, isNew, remove, onDeleted } = specRef.current
+    if (inFlightRef.current || remove === undefined || isNew || item === null) return
+    const op = startMutation('delete')
     try {
-      await current.remove(target)
-      if (!isCurrent(scopeGen)) return
+      await remove(item)
+      if (!op.current()) return
       setShowDeleteConfirm(false)
-      current.onDeleted?.(target)
+      onDeleted?.(item)
     } catch (err) {
-      if (!isCurrent(scopeGen)) return
+      if (!op.current()) return
       setShowDeleteConfirm(false)
       setError(errorText(err))
     } finally {
-      if (isCurrent(scopeGen)) { inFlightRef.current = null; setDeleting(false) }
+      op.finish()
     }
-  }, [])
+  }, [startMutation])
 
   const isDirty = spec.isDirty(draft, baseline, isNew)
   return {
-    draft, setDraft, patch, isDirty, saving, deleting, busy: saving || deleting, error,
+    draft, setDraft, patch, isDirty, saving: pending === 'save', deleting: pending === 'delete', busy: pending !== null, error,
     canDelete: spec.remove !== undefined && !isNew && item !== null,
     showDeleteConfirm,
     requestDelete: () => setShowDeleteConfirm(true),

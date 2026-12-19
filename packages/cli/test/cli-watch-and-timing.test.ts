@@ -19,6 +19,7 @@ import {
   makeConversationSummary,
   openMockHubCli,
   openOfflineCli,
+  sseRoute,
   waitFor,
 } from './helpers/cli-harness.js'
 
@@ -30,32 +31,25 @@ const sseUpsert = (seq: number, conversation: unknown) =>
 test('events watch & conversations watch: SSE snapshot/deltas, NDJSON frames, --quiet, error/timeout/self-watch, unknown status, open-socket disconnect', async (t) => {
   // 1. events watch with chunk-split CRLF/LF + keepalive
   const snap1 = { bootId: '00000000-0000-0000-0000-000000000001', seq: 5, conversations: [makeConversationSummary({ id: 1, title: 'assist', cwd: '/', model: 'm', completionSeq: 1, createdAt: 0, updatedAt: 0 })], pendingAsks: [], plugins: [] }
-  const evCli = await openMockHubCli(t, {
-    'GET /api/events': (_b, _req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      res.write(`event: snapshot\r\ndata: ${JSON.stringify(snap1)}\r\n\r`)
-      res.write(`\n${sseUpsert(6, { id: 1, title: 'assist', status: 'working' })}`)
-      res.write(': keepalive\n\n')
-      res.write(`event: notification\ndata: ${JSON.stringify({ seq: 7, event: { type: 'notification', level: 'info', title: 'hi' } })}\n\n`)
-      res.end()
-      return null
-    },
-  })
-  const evLines = (await evCli.ok(['events', 'watch', '--json'])).out.trim().split('\n').map((l) => JSON.parse(l) as { seq?: number })
+  let sendEvents: Parameters<typeof sseRoute>[0] = (res) => {
+    res.write(`event: snapshot\r\ndata: ${JSON.stringify(snap1)}\r\n\r`)
+    res.write(`\n${sseUpsert(6, { id: 1, title: 'assist', status: 'working' })}`)
+    res.write(': keepalive\n\n')
+    res.write(`event: notification\ndata: ${JSON.stringify({ seq: 7, event: { type: 'notification', level: 'info', title: 'hi' } })}\n\n`)
+    res.end()
+  }
+  const cli = await openMockHubCli(t, { 'GET /api/events': sseRoute((res) => sendEvents(res)) })
+  const evLines = (await cli.ok(['events', 'watch', '--json'])).out.trim().split('\n').map((l) => JSON.parse(l) as { seq?: number })
   assert.deepEqual(evLines.map((l) => l.seq), [5, 6, 7])
-  assertMatches((await evCli.ok(['events', 'watch'])).out, [/snapshot seq=5/, /conversation\.upsert/, /notification/])
+  assertMatches((await cli.ok(['events', 'watch'])).out, [/snapshot seq=5/, /conversation\.upsert/, /notification/])
 
   // 2. conversations watch settle (human / --json / --quiet)
   const conv7 = makeConversationSummary({ id: 7, title: 'deploy', status: 'working' })
-  const w7 = await openMockHubCli(t, {
-    'GET /api/events': (_b, _req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      res.end(sseSnap([conv7]) + sseUpsert(6, { ...conv7, doing: 'bash: pnpm test' }) + sseUpsert(7, { ...conv7, status: 'blocked' }) + sseUpsert(8, { ...conv7, status: 'done', unread: true, doing: undefined }))
-      return null
-    },
-  })
-  assertMatches((await w7.ok(['conversations', 'watch', '7'])).out, [/watching #7 deploy \(working\)/, /doing: bash: pnpm test/, /status: working -> blocked/, /status: blocked -> done/, /settled: done/])
-  const w7Json = (await w7.ok(['conversations', 'watch', '7', '--json'])).out.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
+  sendEvents = (res) => {
+    res.end(sseSnap([conv7]) + sseUpsert(6, { ...conv7, doing: 'bash: pnpm test' }) + sseUpsert(7, { ...conv7, status: 'blocked' }) + sseUpsert(8, { ...conv7, status: 'done', unread: true, doing: undefined }))
+  }
+  assertMatches((await cli.ok(['conversations', 'watch', '7'])).out, [/watching #7 deploy \(working\)/, /doing: bash: pnpm test/, /status: working -> blocked/, /status: blocked -> done/, /settled: done/])
+  const w7Json = (await cli.ok(['conversations', 'watch', '7', '--json'])).out.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
   assert.equal(w7Json[0]?.['type'], 'watch')
   assert.deepEqual(w7Json.slice(1, 4), [
     { type: 'doing', conversationId: 7, doing: 'bash: pnpm test' },
@@ -64,48 +58,44 @@ test('events watch & conversations watch: SSE snapshot/deltas, NDJSON frames, --
   ])
   assert.equal(w7Json.at(-1)?.['type'], 'result')
   assert.equal(w7Json.at(-1)?.['status'], 'done')
-  const quietOut = (await w7.ok(['conversations', 'watch', '7', '--quiet'])).out.trim()
+  const quietOut = (await cli.ok(['conversations', 'watch', '7', '--quiet'])).out.trim()
   assert.equal(quietOut.split('\n').length, 1)
   assert.match(quietOut, /settled: done/)
 
   // 3. error settle, not-found, stream_closed, --timeout (124), guards & self-watch
   const conv9 = makeConversationSummary({ id: 9, title: 'boom', status: 'working' })
   let mode: 'error' | 'closed' | 'stalled' = 'error'
-  const w9 = await openMockHubCli(t, {
-    'GET /api/events': (_b, _req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      res.on('error', () => {})
-      res.write(sseSnap([conv9]))
-      if (mode === 'error') res.end(sseUpsert(6, { ...conv9, status: 'error', lastError: 'model_error: boom' }))
-      else if (mode === 'closed') res.end()
-      else setTimeout(() => res.end(), 5_000).unref?.()
-      return null
-    },
-  })
-  const errHuman = await w9.run(['conversations', 'watch', '9'])
+  sendEvents = (res) => {
+    res.on('error', () => {})
+    res.write(sseSnap([conv9]))
+    if (mode === 'error') res.end(sseUpsert(6, { ...conv9, status: 'error', lastError: 'model_error: boom' }))
+    else if (mode === 'closed') res.end()
+    else setTimeout(() => res.end(), 5_000).unref?.()
+  }
+  const errHuman = await cli.run(['conversations', 'watch', '9'])
   assert.equal(errHuman.code, 1)
   assert.match(errHuman.out, /settled: error — model_error: boom/)
-  const errJson = await w9.run(['conversations', 'watch', '9', '--json', '--quiet'])
+  const errJson = await cli.run(['conversations', 'watch', '9', '--json', '--quiet'])
   assert.equal(errJson.code, 1)
   assert.deepEqual(
     (({ type, status, lastError }) => ({ type, status, lastError }))(JSON.parse(errJson.out.trim())),
     { type: 'result', status: 'error', lastError: 'model_error: boom' },
   )
-  await w9.fail(['conversations', 'watch', '404'], 'conversation_not_found')
+  await cli.fail(['conversations', 'watch', '404'], 'conversation_not_found')
   mode = 'closed'
-  await w9.fail(['conversations', 'watch', '9'], 'stream_closed')
+  await cli.fail(['conversations', 'watch', '9'], 'stream_closed')
   mode = 'stalled'
-  await w9.fail(['conversations', 'watch', '9', '--timeout', '150'], 'watch_timeout', { exitCode: 124 })
+  await cli.fail(['conversations', 'watch', '9', '--timeout', '150'], 'watch_timeout', { exitCode: 124 })
 
   mode = 'error'
   for (const [argv, code] of [
     [['conversations', 'watch', '9', '--timeout', '0'], 'invalid_flag_value'],
     [['conversations', 'watch', '9', '--current'], 'unknown_flag'],
     [['conversations', 'watch'], 'missing_conversation_target'],
-  ] as const) await w9.fail(argv, code)
-  await w9.fail(['conversations', 'watch', '9'], 'self_watch_forbidden', { extraEnv: { HELMX_ENV: '1', HELMX_CONVERSATION_ID: '9' } })
+  ] as const) await cli.fail(argv, code)
+  await cli.fail(['conversations', 'watch', '9'], 'self_watch_forbidden', { extraEnv: { HELMX_ENV: '1', HELMX_CONVERSATION_ID: '9' } })
   for (const extraEnv of [{ HELMX_ENV: '1', HELMX_CONVERSATION_ID: '8' }, { HELMX_CONVERSATION_ID: '9' }]) {
-    const r = await w9.run(['conversations', 'watch', '9'], { extraEnv })
+    const r = await cli.run(['conversations', 'watch', '9'], { extraEnv })
     assert.equal(r.code, 1)
     assert.match(r.out, /settled: error/)
   }
@@ -113,34 +103,26 @@ test('events watch & conversations watch: SSE snapshot/deltas, NDJSON frames, --
   // 4. Unknown status outside protocol enum ignored in upsert, rejected in snapshot
   const conv13 = makeConversationSummary({ id: 13, title: 'odd', status: 'working' })
   let unknownSnap = false
-  const w13 = await openMockHubCli(t, {
-    'GET /api/events': (_b, _req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      res.write(sseSnap([unknownSnap ? { ...conv13, status: 'paused' } : conv13]))
-      if (!unknownSnap) res.write(sseUpsert(6, { ...conv13, status: 'paused' }) + sseUpsert(7, { ...conv13, status: 'done' }))
-      res.end()
-      return null
-    },
-  })
-  const h13 = (await w13.ok(['conversations', 'watch', '13'])).out
+  sendEvents = (res) => {
+    res.write(sseSnap([unknownSnap ? { ...conv13, status: 'paused' } : conv13]))
+    if (!unknownSnap) res.write(sseUpsert(6, { ...conv13, status: 'paused' }) + sseUpsert(7, { ...conv13, status: 'done' }))
+    res.end()
+  }
+  const h13 = (await cli.ok(['conversations', 'watch', '13'])).out
   assertNotMatches(h13, [/paused/])
   assertMatches(h13, [/status: working -> done/, /settled: done/])
   unknownSnap = true
-  await w13.fail(['conversations', 'watch', '13'], 'conversation_not_found')
+  await cli.fail(['conversations', 'watch', '13'], 'conversation_not_found')
 
   // 5. Open SSE connection disconnects immediately on settle
   const conv11 = makeConversationSummary({ id: 11, title: 'deploy', status: 'working' })
   let disconnected = false
-  const w11 = await openMockHubCli(t, {
-    'GET /api/events': (_b, _req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      res.on('close', () => { if (!res.writableEnded) disconnected = true })
-      res.write(sseSnap([conv11]) + sseUpsert(6, { ...conv11, doing: 'bash: pnpm test' }) + sseUpsert(7, { ...conv11, status: 'done', unread: true, doing: undefined }))
-      t.onTestFinished(() => { res.end() })
-      return null
-    },
-  })
-  assertMatches((await w11.ok(['conversations', 'watch', '11'])).out, [/watching #11 deploy \(working\)/, /status: working -> done/, /settled: done/])
+  sendEvents = (res) => {
+    res.on('close', () => { if (!res.writableEnded) disconnected = true })
+    res.write(sseSnap([conv11]) + sseUpsert(6, { ...conv11, doing: 'bash: pnpm test' }) + sseUpsert(7, { ...conv11, status: 'done', unread: true, doing: undefined }))
+    t.onTestFinished(() => { res.end() })
+  }
+  assertMatches((await cli.ok(['conversations', 'watch', '11'])).out, [/watching #11 deploy \(working\)/, /status: working -> done/, /settled: done/])
   await waitFor(() => disconnected, { timeoutMs: 5_000, message: 'watch must disconnect after settle' })
 })
 
@@ -148,14 +130,12 @@ test('CLI watches a split snapshot and keeps the wire parts separate for JSON ou
   const conv = makeConversationSummary({ id: 12, title: 'deploy', status: 'working' })
   const continuation = (event: string, payload: object) => `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`
   const cli = await openMockHubCli(t, {
-    'GET /api/events': (_b, _req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
+    'GET /api/events': sseRoute((res) => {
       res.end(sseSnap([], { more: true })
         + continuation('snapshot.part', { seq: 5, conversations: [conv] })
         + continuation('snapshot.end', { seq: 5 })
         + sseUpsert(6, { ...conv, status: 'done' }))
-      return null
-    },
+    }),
   })
   assert.match((await cli.ok(['conversations', 'watch', '12'])).out, /settled: done/)
   assert.match((await cli.ok(['events', 'watch'])).out, /snapshot seq=5 conversations=1/)
@@ -248,11 +228,9 @@ test('conversations list/get/watch & asks list: honest human timing and verbatim
     'GET /api/conversations/4': () => ({ body: { ...workingWithHistory, entries: [], nextCursor: 'cur-4' } }),
     'GET /api/conversations/5': () => ({ body: { ...doneWithHistory, entries: [] } }),
     'GET /api/conversations/6': () => ({ body: { ...idleEmpty, entries: [] } }),
-    'GET /api/events': (_b, _req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
+    'GET /api/events': sseRoute((res) => {
       res.end(sseSnap([activeConv], { seq: 1, serverTime: now }) + sseUpsert(2, settledConv))
-      return null
-    },
+    }),
     'GET /api/asks': () => ({
       body: [
         { id: 'ask-1', conversationId: 21, title: { en: 'Confirm prod deploy', 'zh-CN': '确认生产发布' }, fields: [], status: 'pending', createdAt: now - 75_000 },

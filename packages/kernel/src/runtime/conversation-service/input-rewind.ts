@@ -367,23 +367,22 @@ function channelsEqual(expected: ConversationInputChannel | undefined, actual: u
     actual['senderName'] === expected.senderName
 }
 
-export interface PrepareInputHost {
+interface PrepareInputHost {
   readonly stash: { redact(text: string): string }
   readonly runInputHook: ConversationCtx['o']['runInputHook']
   readonly resolveAuthorizedAttachments: (conversationId: number, ids: string[]) => Promise<Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }>>
 }
 
 export async function prepareInput(
-  ctx: ConversationCtx | PrepareInputHost, id: number, text: string, opts: SubmitInputOptions | undefined,
+  { stash, runInputHook, resolveAuthorizedAttachments: resolveAtts }: PrepareInputHost,
+  id: number, text: string, opts: SubmitInputOptions | undefined,
   initialAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> | undefined,
 ) {
   const origin = opts?.origin ?? 'human'
   if (opts?.requestId !== undefined && (typeof opts.requestId !== 'string' || opts.requestId.trim() === '')) {
     throw new HelmxError('validation_error', 'internal requestId must be a non-empty string', 400)
   }
-  const redact = (t: string): string => ctx.stash.redact(t)
-  const runInputHook = 'o' in ctx ? ctx.o.runInputHook : ctx.runInputHook
-  const resolveAtts = 'o' in ctx ? (convId: number, ids: string[]) => resolveAuthorizedAttachments(ctx, convId, ids) : ctx.resolveAuthorizedAttachments
+  const redact = (t: string): string => stash.redact(t)
   const inputId = opts?.requestId ?? randomUUID()
   const safeMeta = opts?.meta !== undefined ? (redactJsonValue(opts.meta, redact) as Record<string, unknown>) : undefined
   const safeChannel: ConversationInputChannel | undefined = opts?.channel !== undefined
@@ -621,7 +620,11 @@ export async function submitInput(ctx: ConversationCtx, id: number, text: string
   if (opts?.whenPendingAsk === 'reject') assertNoPendingAsks(ctx, id)
   const replaceFromEntryId = await validateReplaceTarget(conversation, id, opts?.replaceFromEntryId)
   const initialAttachments = opts?.attachments?.length ? await resolveAuthorizedAttachments(ctx, id, opts.attachments) : undefined
-  const prepared = await prepareInput(ctx, id, text, opts, initialAttachments)
+  const prepared = await prepareInput({
+    stash: ctx.stash,
+    runInputHook: ctx.o.runInputHook,
+    resolveAuthorizedAttachments: (convId, ids) => resolveAuthorizedAttachments(ctx, convId, ids),
+  }, id, text, opts, initialAttachments)
   if (opts?.mutationGuard !== undefined) ctx.assertMutationGuard(id, opts.mutationGuard)
   assertBeforeCommit()
   if (prepared.kind === 'handled') return { status: 'handled' }

@@ -3,13 +3,12 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
-import { useHelmxStore } from '../src/lib/store-context.js'
-import { mountDomRoot, settle, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { settle, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch as installFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshot } from './helpers/fixtures.js'
-import { hangingEventStream } from './helpers/sse-stream.js'
+import { controlledEventStream, eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
+import { withLiveStore } from './helpers/live-store-harness.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 
@@ -61,17 +60,17 @@ const allReady = (o: Observed) => o.authenticated && o.assetsLoaded && o.sseConn
 
 async function withProbeApp(fn: (ctx: { probe: () => Observed; openTarget: (t: ResolvedTarget) => void; waitFor: (p: (o: Observed) => boolean) => Promise<void> }) => Promise<void>): Promise<void> {
   let observed: Observed = { target: '', authenticated: false, profilesLoaded: false, assetsLoaded: false, sseConnected: false, historyLength: 0 }
-  let openTargetFn!: (t: ResolvedTarget) => void
-  function ProbeApp(): React.ReactNode {
-    const s = useHelmxStore()
-    observed = { target: describeTarget(s.primaryTarget), authenticated: s.authenticated, profilesLoaded: s.profilesLoaded, assetsLoaded: s.assetsLoaded, sseConnected: s.sseConnected, historyLength: window.history.length }
-    openTargetFn = (t) => s.openTarget(t)
-    return e('div', { 'data-probe': 'root' })
-  }
-  const mounted = await mountDomRoot(e(HelmxStoreProvider, null, e(ProbeApp)))
-  try {
-    await fn({ probe: () => observed, openTarget: (t) => openTargetFn(t), waitFor: (p) => waitForCondition(() => p(observed), 15_000, 15) })
-  } finally { mounted.unmount() }
+  await withLiveStore(({ store }) => fn({
+    probe: () => observed,
+    openTarget: (target) => store().openTarget(target),
+    waitFor: (pred) => waitForCondition(() => pred(observed), 15_000, 15),
+  }), { onRender: (store) => {
+    observed = {
+      target: describeTarget(store.primaryTarget), historyLength: window.history.length,
+      authenticated: store.authenticated, profilesLoaded: store.profilesLoaded,
+      assetsLoaded: store.assetsLoaded, sseConnected: store.sseConnected,
+    }
+  } })
 }
 
 function resetEmptyHash(): void {
@@ -209,13 +208,10 @@ test('App 空 Hash 落地骨架屏不闪现 ProfileCenter、无角色揭开兜�
     if (path.startsWith('/api/events')) {
       sendCount += 1
       if (sendCount === 2 && !allowSecond) await secondConnect.promise
-      return new Response(new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(encoder.encode(`event: snapshot\ndata: ${JSON.stringify(snapshotOf([CONV_ROOT]))}\n\n`))
-          closeStream = () => { try { controller.close() } catch { /* noop */ } }
-          init?.signal?.addEventListener('abort', () => closeStream?.(), { once: true })
-        },
-      }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      const stream = controlledEventStream(init?.signal)
+      stream.send(`event: snapshot\ndata: ${JSON.stringify(snapshotOf([CONV_ROOT]))}\n\n`)
+      closeStream = stream.end
+      return eventStreamResponse(stream.stream)
     }
     if (path === '/api/profiles') return jsonOk([{ id: 'assistant', name: 'Assistant' }])
     return jsonOk([])

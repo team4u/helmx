@@ -4,25 +4,25 @@
  */
 import './xterm.css'
 import './terminal.css'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, EmptyState,
   HelmxIcon, PaneToolbar, Select, usePersistedState, useScreenTabHost, type SelectOption,
 } from '@helmx/ui'
-import { useHostNodes, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { useHostNodes, usePluginClientHost, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY, buildTerminalScreenTarget, formatErrorMessage, parsePersistedRecentCwds, recordRecentCwd,
   resolvePresetIcon, resolveTerminalContextMeta, type TerminalCreateResult, type TerminalListItem,
 } from './types.ts'
 import {
-  DEFAULT_VIEWPORT_UI_STATE, hydrateTerminalRuntimeList, updateTerminalRuntimeDetail, useTerminalActions,
-  useTerminalList, useTerminalLiveDocs, useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportPrefs,
+  createTerminalRuntimeStore, useTerminalActions,
+  useTerminalList, useTerminalLiveDocs, useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportControls,
 } from './live-docs.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import { isMobileViewport } from './mobile-helpers.ts'
-import { TerminalMoreMenu, TerminalViewport, type TerminalViewportController, type TerminalViewportUiState } from './TerminalViewport.tsx'
+import { TerminalMoreMenu, TerminalViewport } from './TerminalViewport.tsx'
 import { TerminalCloseConfirmDialog, TerminalRenameModal, TerminalViewportToolbarControls } from './terminal-actions.tsx'
 
 export interface TerminalWorkbenchPanelProps extends Partial<WorkbenchPanelProps> {
@@ -54,22 +54,18 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     tier: 'local', parse: parsePersistedRecentCwds,
   })
 
-  const runtimeById = useTerminalRuntimeDetails()
   const [launchingPresetId, setLaunchingPresetId] = useState<string | null>(null)
-  const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
-  const [viewportState, setViewportState] = useState<TerminalViewportUiState>(DEFAULT_VIEWPORT_UI_STATE)
   const [explicitFocusSeq, setExplicitFocusSeq] = useState(0)
-  const viewportControllerRef = useRef<TerminalViewportController | null>(null)
 
   const { presets } = liveDocs
+  const hasShellPreset = presets.some((preset) => preset.id === 'shell')
   const preferences = useTerminalPreferences()
+  const host = usePluginClientHost()
+  const runtimeStore = useMemo(() => createTerminalRuntimeStore(), [host, conversationId])
+  const runtimeById = useTerminalRuntimeDetails(runtimeStore, liveDocs, {
+    enabled: tabHost.active && liveDocs.sessions.some((session) => session.desiredState !== 'closing'),
+  })
   const allTerminals = useTerminalList(liveDocs, nodes, runtimeById)
-  const hasOpenSessions = useMemo(() => liveDocs.sessions.some((s) => s.desiredState !== 'closing'), [liveDocs.sessions])
-
-  useEffect(() => {
-    if (!hasOpenSessions) return
-    void hydrateTerminalRuntimeList(ctx.callAction, { minIntervalMs: 3_000, rawSessions: liveDocs.rawSessions, rawSummary: liveDocs.rawSummary })
-  }, [hasOpenSessions, liveDocs.rawSessions, liveDocs.rawSummary, ctx])
 
   const scopedTerminals = useMemo(
     () => allTerminals.filter((item) =>
@@ -96,19 +92,23 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   )
 
   const activeTerminalId = activeTerminal?.id
-  const { shortcutsPinned, setShortcutsPinned, processOverride, setProcessOverride } = useTerminalViewportPrefs(activeTerminalId)
+  const openDrawerInScreen = (drawer: 'shortcuts' | 'shortcuts-create' | 'toolbar'): void => {
+    if (activeTerminalId) ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminalId, drawer }))
+  }
+  const viewport = useTerminalViewportControls(activeTerminalId, preferences, openDrawerInScreen, runtimeStore.update)
+  const { controllerRef, viewportState, shortcutsPopoverOpen } = viewport
 
   useEffect(() => {
     if (explicitFocusSeq === 0 || !activeTerminalId || isMobileViewport()) return
     let cancelled = false
-    const run = (): void => { if (!cancelled && !isMobileViewport()) viewportControllerRef.current?.focusTerminal() }
+    const run = (): void => { if (!cancelled && !isMobileViewport()) controllerRef.current?.focusTerminal() }
     if (typeof requestAnimationFrame === 'function') {
       const rafId = requestAnimationFrame(run)
       return () => { cancelled = true; if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId) }
     }
     const timer = setTimeout(run, 0)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [explicitFocusSeq, activeTerminalId])
+  }, [explicitFocusSeq, activeTerminalId, controllerRef])
 
   const selectOptions = useMemo<SelectOption<string>[]>(() => {
     const toOpt = (item: TerminalListItem, other: boolean): SelectOption<string> => {
@@ -144,10 +144,6 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     finally { setLaunchingPresetId(null) }
   }, [ctx, targetNodeId, targetCwd, conversationId, focusCreated, setRecentCwds])
 
-  const openDrawerInScreen = (drawerName: 'shortcuts' | 'shortcuts-create' | 'toolbar'): void => {
-    if (activeTerminal) ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: drawerName }))
-  }
-
   return (
     <div className="term-workbench" data-testid="terminal-workbench">
       <PaneToolbar
@@ -180,16 +176,9 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
 
             {activeTerminal ? (
               <>
-                <TerminalViewportToolbarControls
-                  terminal={activeTerminal} viewportState={viewportState} controllerRef={viewportControllerRef}
-                  shortcutsPopoverOpen={shortcutsPopoverOpen} onShortcutsPopoverOpenChange={setShortcutsPopoverOpen}
-                  processOverride={processOverride} onProcessOverrideChange={setProcessOverride}
-                  shortcutsPinned={shortcutsPinned} onShortcutsPinnedChange={setShortcutsPinned}
-                  preferences={preferences}
-                  onOpenCreate={() => openDrawerInScreen('shortcuts-create')} onOpenManager={() => openDrawerInScreen('shortcuts')}
-                />
+                <TerminalViewportToolbarControls terminal={activeTerminal} {...viewport.toolbarProps} />
                 <TerminalMoreMenu
-                  terminal={activeTerminal} viewportState={viewportState} controllerRef={viewportControllerRef} inline={props.inlineDrawer}
+                  terminal={activeTerminal} viewportState={viewportState} controllerRef={controllerRef} inline={props.inlineDrawer}
                   onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}
                   onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
                   onOpenFullScreen={() => ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))}
@@ -208,25 +197,20 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
       <div className="term-workbench-body">
         {activeTerminal !== undefined ? (
           <TerminalViewport
-            key={activeTerminal.id} terminal={activeTerminal} active={tabHost.active} compact inlineDrawer={props.inlineDrawer}
+            key={`${conversationId ?? ''}:${activeTerminal.id}`} terminal={activeTerminal} active={tabHost.active} compact inlineDrawer={props.inlineDrawer}
             autoFocusBlocked={shortcutsPopoverOpen || actions.pendingCloseItem !== null || actions.renamingItem !== null}
-            controllerRef={viewportControllerRef} preferences={preferences} shortcutsPinned={shortcutsPinned}
-            processOverride={processOverride} onProcessOverrideChange={setProcessOverride}
-            onUnpinShortcuts={() => setShortcutsPinned(false)} onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
-            onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')} onOpenShortcutsCreate={() => openDrawerInScreen('shortcuts-create')}
-            onOpenToolbarManager={() => openDrawerInScreen('toolbar')} onViewportStateChange={setViewportState}
-            onRuntimeUpdate={updateTerminalRuntimeDetail} onRestart={() => void actions.restart(activeTerminal)}
+            {...viewport.viewportProps} onRestart={() => void actions.restart(activeTerminal)}
             wsOptionsOverride={props.wsOptionsOverride} xtermCtors={props.xtermCtors}
           />
         ) : (
           <div className="term-empty-stage">
             <EmptyState
               compact icon="terminal" title={t(TERMINAL_COPY.workbenchEmpty)} hint={`${targetNodeId}${targetCwd ? ` · ${targetCwd}` : ''}`}
-              action={
+              action={hasShellPreset ? (
                 <Button variant="primary" size="sm" icon="plus" pending={launchingPresetId === 'shell'} onClick={() => void handleQuickLaunch('shell')}>
                   {t(TERMINAL_COPY.quickLaunch)}
                 </Button>
-              }
+              ) : undefined}
             />
           </div>
         )}

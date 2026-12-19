@@ -38,7 +38,7 @@ import {
   transferStandbyDraftOnProfileSwitch,
   updateStandbyDraft,
   type StandbySendDeps,
-} from '../src/conversation/standby-model.js'
+} from '../src/conversation/conversation-stores.js'
 import { makeConversation } from './helpers/fixtures.js'
 
 const enT = createWebTranslator('en')

@@ -7,13 +7,11 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { Tooltip, resolveLocalizedText, type LocalizedText } from '@helmx/ui'
 import type { EvalScope } from './evaluator.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
-import { evalPropByContract } from './prop-resolver.ts'
+import { readBool } from './prop-resolver.ts'
 import { str, type SpecRenderContext } from './primitive-context.ts'
 import { clampNumber, isChartFormat, readChartTone, type ChartFormat, type ChartLocale, type ChartRecord, type ChartSeries, type ChartTone } from './chart-model.ts'
 import { formatChartValue, formatGroupedNumber } from './data-format.ts'
 import { seriesColorVariable } from './chart-geometry.ts'
-
-export interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext }
 
 export const CHART_COPY = {
   noData: { en: 'No data', 'zh-CN': '暂无数据' },
@@ -63,32 +61,13 @@ export const legendToggleEnabled = (ctx: SpecRenderContext): boolean => ctx.read
 
 /* ------------------------------------------------------------------ prop readers */
 
-export const evalChartProp = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): unknown =>
-  evalPropByContract(node.component, key, node.props[key], ctx.scope)
+type ChartProps = Readonly<Record<string, unknown>>
 
-export const propField = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string): string =>
-  str(evalChartProp(node, ctx, key)).trim()
-
-export const hasExplicitFormat = (node: NormalizedSpecNode, ctx: SpecRenderContext): boolean =>
-  isChartFormat(evalChartProp(node, ctx, 'format'))
-
-export const propFormat = (node: NormalizedSpecNode, ctx: SpecRenderContext): ChartFormat => {
-  const f = evalChartProp(node, ctx, 'format')
-  return isChartFormat(f) ? f : 'number'
-}
-
-export const propTone = (node: NormalizedSpecNode, ctx: SpecRenderContext, fallback: ChartTone = 'accent'): ChartTone =>
-  readChartTone(evalChartProp(node, ctx, 'tone'), fallback)
-
-export const propTitle = (node: NormalizedSpecNode, ctx: SpecRenderContext): string | undefined => {
-  const t = str(evalChartProp(node, ctx, 'title')).trim()
-  return t || undefined
-}
-
-export const propBool = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string, fallback: boolean): boolean => {
-  const v = evalChartProp(node, ctx, key)
-  return typeof v === 'boolean' ? v : fallback
-}
+export const propField = (props: ChartProps, key: string): string => str(props[key]).trim()
+export const hasExplicitFormat = (props: ChartProps): boolean => isChartFormat(props['format'])
+export const propFormat = (props: ChartProps): ChartFormat => isChartFormat(props['format']) ? props['format'] : 'number'
+export const propTone = (props: ChartProps, fallback: ChartTone): ChartTone => readChartTone(props['tone'], fallback)
+export { readBool as propBool }
 
 export interface Formatter { (value: number): string }
 
@@ -129,8 +108,8 @@ export function usePlotWidth(ref: React.RefObject<HTMLDivElement | null>, fallba
 
 /* ------------------------------------------------------------------ truncation + diagnostics */
 
-export const readLimit = (node: NormalizedSpecNode, ctx: SpecRenderContext, key: string, fallback: number, max: number): number =>
-  clampNumber(evalChartProp(node, ctx, key), fallback, 1, max)
+export const readLimit = (props: ChartProps, key: string, fallback: number, max: number): number =>
+  clampNumber(props[key], fallback, 1, max)
 
 export function ChartDiagnostics({ messages }: { locale: Locale; messages: string[] }): ReactNode | null {
   if (messages.length === 0) return null

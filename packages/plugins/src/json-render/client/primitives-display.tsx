@@ -8,14 +8,11 @@ import { MarkdownText } from '@helmx/plugin-client'
 import { evaluateComputedValue } from './data-expr.ts'
 import { formatSpecValue, isSpecValueFormat, toFiniteNumber } from './data-format.ts'
 import { jsonRenderStepFallbackTitle } from './copy.ts'
-import { formatSpecText, type NormalizedSpecNode } from './spec-normalize.ts'
-import { readBool, readEnum, readNum, readStr, resolveComponentProps } from './prop-resolver.ts'
+import { formatSpecText } from './spec-normalize.ts'
+import { readBool, readEnum, readNum, readStr } from './prop-resolver.ts'
 import { asPlainObject, ownProp, str, type SpecRenderContext } from './primitive-context.ts'
 
-interface PrimitiveProps { node: NormalizedSpecNode; ctx: SpecRenderContext; resolved?: Record<string, unknown> }
-
-const propsOf = (node: NormalizedSpecNode, ctx: SpecRenderContext, resolved?: Record<string, unknown>): Record<string, unknown> =>
-  resolved ?? resolveComponentProps(node.component, node.props, ctx.scope)
+import type { SpecImplProps } from './spec-primitives.tsx'
 
 const TEXT_VARIANT_CLASS: Readonly<Record<string, string>> = { body: '', title: 'jr-text-title', muted: 'jr-text-muted', mono: 'jr-text-mono' }
 const BADGE_TONES: Readonly<Record<string, BadgeTone>> = { neutral: 'neutral', accent: 'accent', ok: 'ok', warn: 'warn', err: 'err' }
@@ -31,8 +28,7 @@ const STEP_META: Record<string, { icon: string; tone: BadgeTone }> = {
 const densityClass = (p: Record<string, unknown>): string =>
   readStr(p, 'density') === 'compact' ? 'jr-density-compact' : ''
 
-export function StackImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function StackImpl({ node, ctx, resolved: p }: SpecImplProps) {
   const gap = readNum(p, 'gap')
   return (
     <Stack
@@ -65,8 +61,7 @@ function formatOptionalMetricValue(rawValue: unknown, container: Record<string, 
     : formatSpecText(rawValue)
 }
 
-export function CardImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function CardImpl({ node, ctx, resolved: p }: SpecImplProps) {
   return (
     <Card className={densityClass(p) || undefined} title={readStr(p, 'title') || undefined} subtitle={readStr(p, 'subtitle') || undefined}>
       {ctx.renderChildren(node.children)}
@@ -74,8 +69,7 @@ export function CardImpl({ node, ctx, resolved }: PrimitiveProps) {
   )
 }
 
-export function TextImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function TextImpl({ resolved: p }: SpecImplProps) {
   const rawText = p['text']
   const lineClamp = readNum(p, 'lineClamp')
   const hasClamp = lineClamp !== undefined && lineClamp > 0
@@ -87,8 +81,7 @@ export function TextImpl({ node, ctx, resolved }: PrimitiveProps) {
   )
 }
 
-export function BadgeImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function BadgeImpl({ resolved: p }: SpecImplProps) {
   return (
     <Badge tone={readEnum(p, 'tone', BADGE_TONES, 'neutral')} icon={readStr(p, 'icon') || undefined}>
       {formatSpecText(p['text'])}
@@ -96,14 +89,12 @@ export function BadgeImpl({ node, ctx, resolved }: PrimitiveProps) {
   )
 }
 
-export function MarkdownImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function MarkdownImpl({ resolved: p }: SpecImplProps) {
   const rawText = p['text']
   return <div className="jr-markdown msg-ai-body"><MarkdownText text={typeof rawText === 'string' ? rawText : formatSpecText(rawText)} /></div>
 }
 
-export function MetricGridImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function MetricGridImpl({ node, ctx, resolved: p }: SpecImplProps) {
   const cols = readNum(p, 'cols')
   return (
     <div className="jr-metric-grid" style={cols !== undefined && cols > 0 ? { gridTemplateColumns: `repeat(${Math.min(6, Math.floor(cols))}, minmax(0, 1fr))` } : undefined}>
@@ -113,8 +104,7 @@ export function MetricGridImpl({ node, ctx, resolved }: PrimitiveProps) {
 }
 
 /** @json-render `MetricCard`: value via the shared computed-value evaluator, formatting via the shared formatter. */
-export function MetricCardImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = propsOf(node, ctx, resolved)
+export function MetricCardImpl({ node, ctx, resolved: p }: SpecImplProps): ReactNode {
   const hint = readStr(p, 'hint')
   const toneClass = readEnum(p, 'tone', METRIC_TONE_CLASS, '')
   const text = formatOptionalMetricValue(p['value'], node.props, ctx)
@@ -130,35 +120,22 @@ export function MetricCardImpl({ node, ctx, resolved }: PrimitiveProps): ReactNo
 const isKvBindingStr = (v: unknown): v is string =>
   typeof v === 'string' && (v.trim().startsWith('/$') || v.includes('{$'))
 
-export function KeyValueListImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
-  const rawItems = p['items']
-  const items: Array<{ key: string; value: string }> = []
-  if (Array.isArray(rawItems)) {
-    for (const entry of rawItems) {
-      const item = asPlainObject(entry)
-      if (!item) continue
-      const labelEval = 'label' in item ? evalComputed(item['label'], ctx) : undefined
-      const labelStr = typeof labelEval === 'string' && labelEval !== '' ? labelEval : typeof labelEval === 'number' || typeof labelEval === 'boolean' ? String(labelEval) : undefined
-      const keyRaw = item['key']
-      const keyStr = typeof keyRaw === 'string' ? keyRaw : ''
-      if ('value' in item && item['value'] !== undefined) {
-        const resolvedVal = evalComputed(item['value'], ctx)
-        items.push({ key: labelStr ?? keyStr, value: formatOptionalMetricValue(resolvedVal, item, ctx) })
-      } else if (isKvBindingStr(keyRaw)) {
-        const resolvedVal = evalComputed(keyRaw.trim(), ctx)
-        items.push({ key: labelStr ?? keyRaw.trim(), value: formatOptionalMetricValue(resolvedVal, item, ctx) })
-      } else {
-        const resolvedVal = keyRaw === undefined ? item['value'] : keyRaw
-        items.push({ key: labelStr ?? keyStr, value: formatOptionalMetricValue(resolvedVal, item, ctx) })
-      }
-    }
-  }
+export function KeyValueListImpl({ ctx, resolved: p }: SpecImplProps) {
+  const items = Array.isArray(p['items']) ? p['items'].flatMap((entry) => {
+    const item = asPlainObject(entry)
+    if (!item) return []
+    const label = str(evalComputed(item['label'], ctx))
+    const rawKey = item['key']
+    const hasValue = item['value'] !== undefined
+    const keyBinding = !hasValue && isKvBindingStr(rawKey) ? rawKey.trim() : undefined
+    const key = keyBinding ?? (typeof rawKey === 'string' ? rawKey : '')
+    const value = hasValue ? evalComputed(item['value'], ctx) : keyBinding !== undefined ? evalComputed(keyBinding, ctx) : rawKey
+    return [{ key: label || key, value: formatOptionalMetricValue(value, item, ctx) }]
+  }) : []
   return <KvGrid items={items} />
 }
 
-export function CalloutImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function CalloutImpl({ node, ctx, resolved: p }: SpecImplProps) {
   const text = readStr(p, 'text')
   return (
     <Callout tone={readEnum(p, 'tone', CALLOUT_TONES, 'info')} title={readStr(p, 'title') || undefined}>
@@ -168,8 +145,7 @@ export function CalloutImpl({ node, ctx, resolved }: PrimitiveProps) {
   )
 }
 
-export function StepsImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function StepsImpl({ ctx, resolved: p }: SpecImplProps) {
   const rawItems = p['items']
   const items = Array.isArray(rawItems)
     ? rawItems
@@ -199,8 +175,7 @@ export function StepsImpl({ node, ctx, resolved }: PrimitiveProps) {
   )
 }
 
-export function BarListImpl({ node, ctx, resolved }: PrimitiveProps) {
-  const p = propsOf(node, ctx, resolved)
+export function BarListImpl({ ctx, resolved: p }: SpecImplProps) {
   const rawItems = p['items']
   const items = Array.isArray(rawItems)
     ? rawItems
@@ -236,8 +211,7 @@ export function BarListImpl({ node, ctx, resolved }: PrimitiveProps) {
   )
 }
 
-export function AccordionImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
-  const p = propsOf(node, ctx, resolved)
+export function AccordionImpl({ node, ctx, resolved: p }: SpecImplProps): ReactNode {
   const [open, setOpen] = useState(p['defaultOpen'] === undefined ? true : readBool(p, 'defaultOpen'))
   const [visited, setVisited] = useState(open)
   const toggle = (): void => {

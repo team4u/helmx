@@ -10,7 +10,7 @@ import { evaluateComputedValue } from './data-expr.ts'
 import { formatChartValue, formatGroupedNumber } from './data-format.ts'
 import {
   applyChartLimit, estimateTextWidth, isChartTone, linearScale, MAX_CHART_POINTS, MAX_CHART_SERIES, MAX_HEATMAP_COLS, MAX_HEATMAP_ROWS,
-  niceTicks, readChartRows, readChartSeries, thinLabelIndices, valueDomain,
+  niceTicks, readChartRows, readChartSeries, thinLabelIndices, toChartNumber as num, valueDomain,
   type ChartRecord, type ChartSeries, type ChartTone, type ChartTruncation, type ValueDomain,
 } from './chart-model.ts'
 import {
@@ -19,16 +19,16 @@ import {
 } from './chart-geometry.ts'
 import {
   ChartDataTable, ChartDiagnostics, ChartEmpty, ChartFrame, ChartHoverTip, ChartLegend, chartLocale, chartText,
-  evalChartProp, hasExplicitFormat, legendToggleEnabled, makeAxisFormatter, makeFormatter, propBool, propField,
-  propFormat, propTitle, propTone, readLimit, seriesPalette, useChartItemKeys, useChartSelection, usePlotWidth,
-  type ChartSelection, type LegendItem, type Locale, type PrimitiveProps, type TipPoint,
+  hasExplicitFormat, legendToggleEnabled, makeAxisFormatter, makeFormatter, propBool, propField,
+  propFormat, propTone, readLimit, seriesPalette, useChartItemKeys, useChartSelection, usePlotWidth,
+  type ChartSelection, type Locale, type TipPoint,
 } from './chart-shared.tsx'
+import type { SpecImplProps } from './spec-primitives.tsx'
 import './charts.css'
 
 const PAD_TOP = 12
 const PAD_BOTTOM = 24
 
-const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const dash = (v: number | null, fmt: (n: number) => string): string => (v === null ? '—' : fmt(v))
 
 function truncateLabel(label: unknown, max = 10): string {
@@ -54,36 +54,48 @@ function truncationNotices(locale: Locale, ...items: Array<{ truncated: ChartTru
   )
 }
 
-/* ====================================================================================== LineChart */
-
-export function LineChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
+function useSeriesChart({ node, ctx, resolved }: SpecImplProps, kind: 'line' | 'bar') {
   const locale = chartLocale(ctx.locale)
-  const dataRaw = evalChartProp(node, ctx, 'data')
-  const rows = useMemo(() => applyChartLimit(readChartRows(dataRaw), MAX_CHART_POINTS, 'rows'), [dataRaw])
-  const series = useMemo(() => applyChartSeriesLimit(readChartSeries(evalChartProp(node, ctx, 'series'))), [node, ctx])
-  const xField = propField(node, ctx, 'x')
-  const format = propFormat(node, ctx)
-  const explicitFormat = hasExplicitFormat(node, ctx)
+  const data = resolved['data']
+  const seriesProp = resolved['series']
+  const rows = useMemo(() => applyChartLimit(readChartRows(data), MAX_CHART_POINTS, 'rows'), [data])
+  const series = useMemo(() => applyChartLimit(readChartSeries(seriesProp), MAX_CHART_SERIES, 'series'), [seriesProp])
+  const xField = propField(resolved, 'x')
+  const title = propField(resolved, 'title') || undefined
+  const format = propFormat(resolved)
   const fmt = makeFormatter(format, locale)
-  const axisFmt = makeAxisFormatter(format, locale, explicitFormat)
-  const height = readLimit(node, ctx, 'height', 180, 320)
-  const showDots = propBool(node, ctx, 'showDots', rows.items.length <= 60)
-  const showArea = propBool(node, ctx, 'showArea', false)
-  const title = propTitle(node, ctx)
-  const yMin = num(evalChartProp(node, ctx, 'yMin'))
-  const yMax = num(evalChartProp(node, ctx, 'yMax'))
+  const axisFmt = makeAxisFormatter(format, locale, hasExplicitFormat(resolved))
   const diagnostics: string[] = []
-  if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
+  if (!Array.isArray(data)) diagnostics.push(chartText(locale, 'invalidData'))
   if (series.items.length === 0) diagnostics.push(chartText(locale, 'invalidSeries'))
+  const emptyCount = series.items.reduce((count, s) => count + rows.items.filter((r) => num(r[s.field]) === null).length, 0)
+  if (emptyCount > 0) diagnostics.push(chartText(locale, 'emptyValues', { count: emptyCount }))
 
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
   const visible = series.items.filter((s) => !hidden.has(s.field))
   const palette = seriesPalette(series.items)
-
+  const legend = series.items.map((s, i) => ({ key: s.field, label: s.label, color: palette[i]!.variable, hidden: hidden.has(s.field) }))
+  const toggle = legendToggleEnabled(ctx) ? (key: string) => setHidden((prev) => toggleKey(prev, key, 1, visible.length)) : undefined
+  const summary = chartSummary(visible.flatMap((s) => rows.items.map((r) => num(r[s.field]))), format, locale, visible.map((s) => s.label))
+  const ariaLabel = chartAriaLabel(kind, title, summary, locale)
   const selection = useChartSelection(node, ctx)
   const selectAt = (i: number): ChartSelection => ({ category: rows.items[i]?.[xField], value: null, item: rows.items[i], index: i })
   const keys = useChartItemKeys(rows.items.length, (i) => selection.onSelect(selectAt(i)))
   const plotWidth = usePlotWidth(keys.containerRef, 640)
+  const [hover, setHover] = useState<number | null>(null)
+  return { locale, rows, series, visible, palette, legend, toggle, xField, title, ariaLabel, fmt, axisFmt, diagnostics, selection, selectAt, keys, plotWidth, hover, setHover }
+}
+
+/* ====================================================================================== LineChart */
+
+export function LineChartImpl(props: SpecImplProps): ReactNode {
+  const { resolved } = props
+  const { locale, rows, series, visible, palette, legend, toggle, xField, title, ariaLabel, fmt, axisFmt, diagnostics, selection, selectAt, keys, plotWidth, hover, setHover } = useSeriesChart(props, 'line')
+  const height = readLimit(resolved, 'height', 180, 320)
+  const showDots = propBool(resolved, 'showDots', rows.items.length <= 60)
+  const showArea = propBool(resolved, 'showArea', false)
+  const yMin = num(resolved['yMin'])
+  const yMax = num(resolved['yMax'])
 
   const model = useMemo(() => {
     const labels = rows.items.map((r) => r[xField])
@@ -101,15 +113,6 @@ export function LineChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
     const xLabelIndices = thinLabelIndices(labels.length, Math.max(2, Math.floor(innerW / 68)))
     return { labels, d, x, y, ticks, width, padLeft, padRight, innerW, innerH, xLabelIndices }
   }, [rows.items, visible, xField, height, yMin, yMax, plotWidth, axisFmt])
-
-  const emptyCount = series.items.reduce((acc, s) => acc + rows.items.filter((r) => num(r[s.field]) === null).length, 0)
-  if (emptyCount > 0) diagnostics.push(chartText(locale, 'emptyValues', { count: emptyCount }))
-
-  const summary = chartSummary(visible.flatMap((s) => rows.items.map((r) => num(r[s.field]))), format, locale, visible.map((s) => s.label))
-  const ariaLabel = chartAriaLabel('line', title, summary, locale)
-  const [hover, setHover] = useState<number | null>(null)
-
-  const legend: LegendItem[] = series.items.map((s, i) => ({ key: s.field, label: s.label, color: palette[i]!.variable, hidden: hidden.has(s.field) }))
 
   if (rows.items.length === 0 || visible.length === 0) {
     return (
@@ -139,7 +142,7 @@ export function LineChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   return (
     <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--line" footer={
       <>
-        <ChartLegend items={legend} locale={locale} onToggle={legendToggleEnabled(ctx) ? (key) => setHidden((prev) => toggleKey(prev, key, 1, visible.length)) : undefined} />
+        <ChartLegend items={legend} locale={locale} onToggle={toggle} />
         {truncationNotices(locale, rows, series)}
         <ChartDiagnostics locale={locale} messages={diagnostics} />
       </>
@@ -233,36 +236,15 @@ function withDomain(yMin: number | null, yMax: number | null, domain: ValueDomai
   return d
 }
 
-const applyChartSeriesLimit = (series: ChartSeries[]) => applyChartLimit(series, MAX_CHART_SERIES, 'series')
-
 /* ====================================================================================== BarChart */
 
-export function BarChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
-  const locale = chartLocale(ctx.locale)
-  const dataRaw = evalChartProp(node, ctx, 'data')
-  const rows = useMemo(() => applyChartLimit(readChartRows(dataRaw), MAX_CHART_POINTS, 'rows'), [dataRaw])
-  const series = useMemo(() => applyChartSeriesLimit(readChartSeries(evalChartProp(node, ctx, 'series'))), [node, ctx])
-  const xField = propField(node, ctx, 'x')
-  const format = propFormat(node, ctx)
-  const explicitFormat = hasExplicitFormat(node, ctx)
-  const fmt = makeFormatter(format, locale)
-  const axisFmt = makeAxisFormatter(format, locale, explicitFormat)
-  const layoutRaw = str(evalChartProp(node, ctx, 'layout')).trim()
-  const stacked = propBool(node, ctx, 'stacked', false)
-  const height = readLimit(node, ctx, 'height', 200, 320)
-  const title = propTitle(node, ctx)
-  const yMax = num(evalChartProp(node, ctx, 'yMax'))
-  const diagnostics: string[] = []
-  if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
-  if (series.items.length === 0) diagnostics.push(chartText(locale, 'invalidSeries'))
-
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
-  const visible = series.items.filter((s) => !hidden.has(s.field))
-  const palette = seriesPalette(series.items)
-
-  const selection = useChartSelection(node, ctx)
-  const keys = useChartItemKeys(rows.items.length, (i) => selection.onSelect({ category: rows.items[i]?.[xField], value: null, item: rows.items[i], index: i }))
-  const plotWidth = usePlotWidth(keys.containerRef, 640)
+export function BarChartImpl(props: SpecImplProps): ReactNode {
+  const { resolved } = props
+  const { locale, rows, series, visible, palette, legend, toggle, xField, title, ariaLabel, fmt, axisFmt, diagnostics, selection, selectAt, keys, plotWidth, hover, setHover } = useSeriesChart(props, 'bar')
+  const layoutRaw = propField(resolved, 'layout')
+  const stacked = propBool(resolved, 'stacked', false)
+  const height = readLimit(resolved, 'height', 200, 320)
+  const yMax = num(resolved['yMax'])
   const horizontal = layoutRaw === 'horizontal' || (layoutRaw !== 'vertical' && rows.items.length > 12)
 
   const model = useMemo(() => {
@@ -298,12 +280,6 @@ export function BarChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
     }
   }, [rows.items, visible, xField, height, yMax, stacked, plotWidth, axisFmt])
 
-  const emptyCount = series.items.reduce((acc, s) => acc + rows.items.filter((r) => num(r[s.field]) === null).length, 0)
-  if (emptyCount > 0) diagnostics.push(chartText(locale, 'emptyValues', { count: emptyCount }))
-  const summary = chartSummary(visible.flatMap((s) => rows.items.map((r) => num(r[s.field]))), format, locale, visible.map((s) => s.label))
-  const ariaLabel = chartAriaLabel('bar', title, summary, locale)
-  const [hover, setHover] = useState<number | null>(null)
-
   if (rows.items.length === 0 || visible.length === 0) {
     return (
       <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--bar">
@@ -314,7 +290,6 @@ export function BarChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
     )
   }
 
-  const legend: LegendItem[] = series.items.map((s, i) => ({ key: s.field, label: s.label, color: palette[i]!.variable, hidden: hidden.has(s.field) }))
   const rowText = (i: number) => `${truncateLabel(model.labels[i], 24)}: ${visible.map((s) => `${s.label} ${dash(num(rows.items[i]?.[s.field]), fmt)}`).join(', ')}`
 
   const bars: ReactNode = horizontal ? (
@@ -376,7 +351,7 @@ export function BarChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
   return (
     <ChartFrame title={title} ariaLabel={ariaLabel} className="jr-chart--bar" footer={
       <>
-        <ChartLegend items={legend} locale={locale} onToggle={legendToggleEnabled(ctx) ? (key) => setHidden((prev) => toggleKey(prev, key, 1, visible.length)) : undefined} />
+        <ChartLegend items={legend} locale={locale} onToggle={toggle} />
         {truncationNotices(locale, rows, series)}
         <ChartDiagnostics locale={locale} messages={diagnostics} />
       </>
@@ -413,7 +388,7 @@ export function BarChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
             onMouseEnter={() => setHover(i)}
             onFocus={() => setHover(i)}
             onBlur={() => setHover(null)}
-            onClick={() => selection.onSelect({ category: rows.items[i]?.[xField], value: null, item: rows.items[i], index: i })}
+            onClick={() => selection.onSelect(selectAt(i))}
           />
         ))}
         <ChartHoverTip point={hoverTip} width={model.width} height={height} followY={horizontal} />
@@ -467,19 +442,19 @@ function HorizontalBars({ model, rows, visible, palette, seriesItems, height, ho
 
 /* ====================================================================================== DonutChart */
 
-export function DonutChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function DonutChartImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const locale = chartLocale(ctx.locale)
-  const dataRaw = evalChartProp(node, ctx, 'data')
+  const dataRaw = resolved['data']
   const rows = useMemo(() => applyChartLimit(readChartRows(dataRaw), 200, 'rows'), [dataRaw])
-  const labelField = propField(node, ctx, 'label')
-  const valueField = propField(node, ctx, 'value')
-  const format = propFormat(node, ctx)
+  const labelField = propField(resolved, 'label')
+  const valueField = propField(resolved, 'value')
+  const format = propFormat(resolved)
   const fmt = makeFormatter(format, locale)
-  const size = readLimit(node, ctx, 'size', 140, 200)
-  const innerLabel = str(evalChartProp(node, ctx, 'innerLabel')).trim()
-  const innerValueRaw = evalChartProp(node, ctx, 'innerValue')
+  const size = readLimit(resolved, 'size', 140, 200)
+  const innerLabel = str(resolved['innerLabel']).trim()
+  const innerValueRaw = resolved['innerValue']
   const innerValue = innerValueRaw === undefined ? undefined : num(innerValueRaw) !== null ? fmt(num(innerValueRaw)!) : str(innerValueRaw)
-  const title = propTitle(node, ctx)
+  const title = propField(resolved, 'title') || undefined
   const diagnostics: string[] = []
   if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
 
@@ -596,16 +571,16 @@ export function DonutChartImpl({ node, ctx }: PrimitiveProps): ReactNode {
 
 /* ====================================================================================== Sparkline */
 
-export function SparklineImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function SparklineImpl({ ctx, resolved }: SpecImplProps): ReactNode {
   const locale = chartLocale(ctx.locale)
-  const raw = evalChartProp(node, ctx, 'data')
-  const valueField = propField(node, ctx, 'value')
+  const raw = resolved['data']
+  const valueField = propField(resolved, 'value')
   const format = 'number' as const
   const fmt = makeFormatter(format, locale)
-  const tone = propTone(node, ctx, 'accent')
-  const width = readLimit(node, ctx, 'width', 100, 200)
-  const height = readLimit(node, ctx, 'height', 28, 60)
-  const compare = num(evalChartProp(node, ctx, 'compare'))
+  const tone = propTone(resolved, 'accent')
+  const width = readLimit(resolved, 'width', 100, 200)
+  const height = readLimit(resolved, 'height', 28, 60)
+  const compare = num(resolved['compare'])
   const values = useMemo<Array<number | null>>(() => {
     if (!Array.isArray(raw)) return []
     // A number[] (with possible nulls) is a plain series; anything containing objects is read through `value`.
@@ -642,18 +617,18 @@ export function SparklineImpl({ node, ctx }: PrimitiveProps): ReactNode {
 
 /* ====================================================================================== Progress */
 
-export function ProgressImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function ProgressImpl({ ctx, resolved }: SpecImplProps): ReactNode {
   const locale = chartLocale(ctx.locale)
-  const value = num(evalChartProp(node, ctx, 'value')) ?? 0
-  const maxRaw = num(evalChartProp(node, ctx, 'max'))
+  const value = num(resolved['value']) ?? 0
+  const maxRaw = num(resolved['max'])
   const hasExplicitMax = maxRaw !== null && maxRaw > 0
   const safeMax = hasExplicitMax ? maxRaw : 1
-  const tone = propTone(node, ctx, 'accent')
-  const label = str(evalChartProp(node, ctx, 'label')).trim()
-  const showValue = propBool(node, ctx, 'showValue', true)
-  const striped = propBool(node, ctx, 'striped', false)
+  const tone = propTone(resolved, 'accent')
+  const label = str(resolved['label']).trim()
+  const showValue = propBool(resolved, 'showValue', true)
+  const striped = propBool(resolved, 'striped', false)
   const fmtNum = (n: number): string => formatGroupedNumber(n, locale)
-  const segmentsRaw = evalChartProp(node, ctx, 'segments')
+  const segmentsRaw = resolved['segments']
   const segments = Array.isArray(segmentsRaw) && segmentsRaw.length > 0
     ? segmentsRaw.map((s, i) => {
         const rec = s !== null && typeof s === 'object' ? (s as ChartRecord) : {}
@@ -698,18 +673,18 @@ export function ProgressImpl({ node, ctx }: PrimitiveProps): ReactNode {
 
 /* ====================================================================================== Heatmap */
 
-export function HeatmapImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function HeatmapImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   const locale = chartLocale(ctx.locale)
-  const dataRaw = evalChartProp(node, ctx, 'data')
+  const dataRaw = resolved['data']
   const rows = useMemo(() => readChartRows(dataRaw), [dataRaw])
-  const xField = propField(node, ctx, 'x')
-  const yField = propField(node, ctx, 'y')
-  const valueField = propField(node, ctx, 'value')
-  const scaleKind: HeatColorScale = str(evalChartProp(node, ctx, 'colorScale')).trim() === 'diverging' ? 'diverging' : 'sequential'
-  const cellSize = readLimit(node, ctx, 'cellSize', 18, 32)
-  const fmt = makeFormatter(propFormat(node, ctx), locale)
-  const axisFmt = makeAxisFormatter(propFormat(node, ctx), locale, hasExplicitFormat(node, ctx))
-  const title = propTitle(node, ctx)
+  const xField = propField(resolved, 'x')
+  const yField = propField(resolved, 'y')
+  const valueField = propField(resolved, 'value')
+  const scaleKind: HeatColorScale = str(resolved['colorScale']).trim() === 'diverging' ? 'diverging' : 'sequential'
+  const cellSize = readLimit(resolved, 'cellSize', 18, 32)
+  const fmt = makeFormatter(propFormat(resolved), locale)
+  const axisFmt = makeAxisFormatter(propFormat(resolved), locale, hasExplicitFormat(resolved))
+  const title = propField(resolved, 'title') || undefined
   const diagnostics: string[] = []
   if (!Array.isArray(dataRaw)) diagnostics.push(chartText(locale, 'invalidData'))
 
@@ -736,13 +711,13 @@ export function HeatmapImpl({ node, ctx }: PrimitiveProps): ReactNode {
     const cells = [...cellMap.values()].filter((c) => xs.includes(c.x) && ys.includes(c.y)).sort((a, b) => ys.indexOf(a.y) - ys.indexOf(b.y) || xs.indexOf(a.x) - xs.indexOf(b.x))
     const values = cells.map((c) => c.value)
     const domain = valueDomain(values, false) ?? { min: 0, max: 1 }
-    const heat = heatScale(domain, scaleKind, propTone(node, ctx, 'accent'))
+    const heat = heatScale(domain, scaleKind, propTone(resolved, 'accent'))
     const maxYW = Math.max(0, ...ys.map((y) => estimateTextWidth(truncateLabel(y, 12), 10)))
     const yAxisW = Math.min(96, Math.max(32, maxYW + 10))
     return { xs, ys, cells, domain, heat, yAxisW, duplicates, skippedNeg, empty, truncated: { x: xLabels.length, y: yLabels.length } }
-  }, [rows, xField, yField, valueField, scaleKind, node, ctx])
+  }, [rows, xField, yField, valueField, scaleKind, resolved])
 
-  const summary = chartSummary(grid.cells.map((c) => c.value), propFormat(node, ctx), locale, grid.xs.slice(0, 3))
+  const summary = chartSummary(grid.cells.map((c) => c.value), propFormat(resolved), locale, grid.xs.slice(0, 3))
   const ariaLabel = chartAriaLabel('heatmap', title, summary, locale)
   const selection = useChartSelection(node, ctx)
   const [hover, setHover] = useState<number | null>(null)
@@ -836,23 +811,23 @@ export function HeatmapImpl({ node, ctx }: PrimitiveProps): ReactNode {
 
 /* ====================================================================================== Trend */
 
-export function TrendImpl({ node, ctx }: PrimitiveProps): ReactNode {
+export function TrendImpl({ ctx, resolved }: SpecImplProps): ReactNode {
   const locale = chartLocale(ctx.locale)
-  const valueRaw = evalChartProp(node, ctx, 'value')
-  const baselineRaw = evalChartProp(node, ctx, 'baseline')
+  const valueRaw = resolved['value']
+  const baselineRaw = resolved['baseline']
   // Normalize degrades missing required props before we get here; this guard only matters for direct rendering
   // (workbench / other hosts) where a silent `0.00` would be a fabricated value rather than a diagnosis.
   const missingRequired = valueRaw === undefined || baselineRaw === undefined
   const value = num(valueRaw) ?? 0
   const baseline = num(baselineRaw) ?? 0
-  const invert = propBool(node, ctx, 'invert', false)
-  const toneProp = str(evalChartProp(node, ctx, 'tone')).trim()
+  const invert = propBool(resolved, 'invert', false)
+  const toneProp = str(resolved['tone']).trim()
   const tone: ChartTone | 'auto' = toneProp === 'auto' || toneProp === '' ? 'auto' : isChartTone(toneProp) ? toneProp : 'accent'
   const invalidTone = toneProp !== '' && toneProp !== 'auto' && !isChartTone(toneProp)
-  const label = str(evalChartProp(node, ctx, 'label')).trim()
-  const showDelta = propBool(node, ctx, 'showDelta', true)
+  const label = str(resolved['label']).trim()
+  const showDelta = propBool(resolved, 'showDelta', true)
   const fmt = makeFormatter('number', locale)
-  const decimals = readLimit(node, ctx, 'decimals', 1, 6)
+  const decimals = readLimit(resolved, 'decimals', 1, 6)
   const t = trendText(value, baseline, decimals)
   const good = invert ? t.direction === 'down' : t.direction === 'up'
   const flat = t.direction === 'flat'

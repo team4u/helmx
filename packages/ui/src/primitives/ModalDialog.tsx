@@ -18,7 +18,7 @@ import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { FieldContext } from './field-context.js'
 import { ModalShell } from './DialogFrame.js'
-import { findFallbackFocusTarget, isImeComposingEvent, OverlayLayerContext } from './primitive-helpers.js'
+import { findFallbackFocusTarget, OverlayLayerContext } from './primitive-helpers.js'
 import {
   extractModalWindowTitleText,
   formatModalDockWidthCss,
@@ -150,6 +150,32 @@ function ModalDialogShell({
   )
 }
 
+function modalContentProps(
+  props: ModalDialogProps,
+  sizeClass: string,
+  contentRef: { current: HTMLDivElement | null },
+  modalSurface = true,
+): DialogContentProps {
+  return {
+    className: joinClass('helmx-modal', sizeClass, props.className),
+    'aria-label': props['aria-label'],
+    ...(hasRenderable(props.description) ? {} : { 'aria-describedby': undefined }),
+    onOpenAutoFocus(event) {
+      if (props.onOpenAutoFocus !== undefined) {
+        props.onOpenAutoFocus(event)
+        return
+      }
+      event.preventDefault()
+      if (modalSurface) contentRef.current?.focus({ preventScroll: true })
+    },
+    onCloseAutoFocus: props.onCloseAutoFocus,
+    onEscapeKeyDown(event) {
+      if (!modalSurface || props.closeDisabled) event.preventDefault()
+      else props.onEscapeKeyDown?.(event)
+    },
+  }
+}
+
 function DockableFrameWrapper({
   mode,
   isEffectiveFullscreen,
@@ -226,12 +252,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     closeLabel = t(uiCopy.close),
     inline,
     closeWatcher,
-    className,
     overlayClassName,
-    'aria-label': ariaLabel,
-    onOpenAutoFocus,
-    onCloseAutoFocus,
-    onEscapeKeyDown,
   } = props
 
   const [fallbackMode, setFallbackMode] = useState<ModalWindowMode>(defaultWindowMode)
@@ -439,29 +460,11 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
               role={isModalSurface ? 'dialog' : 'complementary'}
               aria-modal={isModalSurface ? true : undefined}
               data-window-mode={effectiveMode}
-              className={joinClass('helmx-modal', contentSizeClass, className)}
-              aria-label={ariaLabel}
-              {...(hasRenderable(props.description) ? {} : { 'aria-describedby': undefined })}
+              {...modalContentProps(props, contentSizeClass, contentRef, isModalSurface)}
               onScrollCapture={handleScrollCapture}
               onFocusCapture={() => { if (!isMinimized) hadFocusInsideRef.current = true }}
               onKeyDown={handleModalTabKeyDown}
-              onOpenAutoFocus={(event) => {
-                if (onOpenAutoFocus !== undefined) {
-                  onOpenAutoFocus(event)
-                  return
-                }
-                event.preventDefault()
-                if (isModalSurface) contentRef.current?.focus({ preventScroll: true })
-              }}
-              onCloseAutoFocus={onCloseAutoFocus}
               onFocusOutside={(event) => event.preventDefault()}
-              onEscapeKeyDown={(event) => {
-                if (isImeComposingEvent(event) || !isModalSurface || closeDisabled) {
-                  event.preventDefault()
-                  return
-                }
-                onEscapeKeyDown?.(event)
-              }}
               onPointerDownOutside={blockOutside}
               onInteractOutside={blockOutside}
             >
@@ -498,12 +501,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
     closeLabel = t(uiCopy.close),
     inline,
     closeWatcher,
-    className,
     overlayClassName,
-    'aria-label': ariaLabel,
-    onOpenAutoFocus,
-    onCloseAutoFocus,
-    onEscapeKeyDown,
   } = props
 
   return (
@@ -513,25 +511,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
           <DialogContent
             ref={contentRef}
             tabIndex={-1}
-            className={joinClass('helmx-modal', SIZE_CLASS[size], className)}
-            aria-label={ariaLabel}
-            {...(hasRenderable(props.description) ? {} : { 'aria-describedby': undefined })}
-            onOpenAutoFocus={(event) => {
-              if (onOpenAutoFocus !== undefined) {
-                onOpenAutoFocus(event)
-                return
-              }
-              event.preventDefault()
-              contentRef.current?.focus({ preventScroll: true })
-            }}
-            onCloseAutoFocus={onCloseAutoFocus}
-            onEscapeKeyDown={(event) => {
-              if (isImeComposingEvent(event) || closeDisabled) {
-                event.preventDefault()
-                return
-              }
-              onEscapeKeyDown?.(event)
-            }}
+            {...modalContentProps(props, SIZE_CLASS[size], contentRef)}
             onPointerDownOutside={(event) => { if (closeDisabled) event.preventDefault() }}
             onInteractOutside={(event) => { if (closeDisabled) event.preventDefault() }}
           >

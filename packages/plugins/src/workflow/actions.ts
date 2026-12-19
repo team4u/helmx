@@ -292,9 +292,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       const filter = conversationId ?? context.conversationId
       const trimmedQ = q?.trim()
       const runs = workflows.listRuns().filter((r) => {
-        if (standalone === true ? r.conversationId !== undefined : standalone === false ? r.conversationId === undefined || (filter !== undefined && r.conversationId !== filter) : filter !== undefined && r.conversationId !== filter) {
-          return false
-        }
+        if (standalone !== undefined && (r.conversationId === undefined) !== standalone) return false
+        if (filter !== undefined && r.conversationId !== filter) return false
         if (savedName !== undefined && r.savedName !== savedName) return false
         if (presetId !== undefined && r.presetId !== presetId) return false
         if (status !== undefined && r.status !== status) return false
@@ -359,8 +358,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         }
         request.conversationId ??= context.conversationId
       }
-      const depthTarget = request.conversationId ?? context.conversationId
-      if (depthTarget !== undefined) assertCanSpawn(depthTarget)
+      if (request.conversationId !== undefined) assertCanSpawn(request.conversationId)
       const started = await workflows.run(request)
       syncRunsDoc?.()
       if (wait === true) {
@@ -486,15 +484,6 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     cli: { command: ['workflows', 'resume-failed'], description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or globally' },
     async handler(input, context) {
       const { conversationId: reqConvId, standalone, all } = input
-      if (reqConvId !== undefined && (!Number.isInteger(reqConvId) || reqConvId < 1)) {
-        throw new HelmxError('validation_error', `conversationId 必须是正整数（收到 ${String(reqConvId)}）`, 400, { conversationId: reqConvId })
-      }
-      if (standalone !== undefined && typeof standalone !== 'boolean') {
-        throw new HelmxError('validation_error', `standalone 必须为 boolean（收到 ${String(standalone)}）`, 400, { standalone })
-      }
-      if (all !== undefined && typeof all !== 'boolean') {
-        throw new HelmxError('validation_error', `all 必须为 boolean（收到 ${String(all)}）`, 400, { all })
-      }
       assertConversationIdConsistent(reqConvId, context.conversationId)
       const explicitConvId = reqConvId ?? context.conversationId
       const selectedCount = (explicitConvId !== undefined ? 1 : 0) + (standalone === true ? 1 : 0) + (all === true ? 1 : 0)

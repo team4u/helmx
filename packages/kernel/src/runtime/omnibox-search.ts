@@ -6,15 +6,16 @@
 import {
   FORBIDDEN_JSON_KEY_SET,
   HELMX_SEARCH_CAPABILITY_ID,
+  OMNIBOX_MAX_QUERY_LIMIT,
   OMNIBOX_SURFACE_KINDS,
   PLUGIN_SEARCH_ITEM_KINDS,
   HelmxError,
-  assertNoForbiddenJsonKeys,
   compareCodeUnit,
   definePlainJsonProperty,
   isOmniboxSurfaceKind,
   isPlainObject,
   parseNonEmptyLocalizedText,
+  parseOmniboxSurfaceParams,
   redactJsonValue,
   type LocalizedText,
   type MaybePromise,
@@ -35,9 +36,12 @@ import {
   type ProvidedCapability,
   type SearchHit,
 } from '@helmx/protocol'
+import { pickDefined } from '../shared/json.js'
 import type { PluginHost } from '../plugins/index.js'
 import type { ConversationService } from './conversation-service.js'
 import { DEFAULT_SEARCH_LIMIT, type SearchOptions } from './fts-search.js'
+
+export { parseOmniboxSurfaceParams as parseSurfaceParams } from '@helmx/protocol'
 
 export const OMNIBOX_DEFAULT_LIMIT = DEFAULT_SEARCH_LIMIT
 export const OMNIBOX_DEFAULT_ITEMS_PER_PLUGIN = 8
@@ -48,7 +52,6 @@ export const OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS = 200
 
 const OMNIBOX_CURRENT_CONVERSATION_FTS_LIMIT = 4
 const MAX_SEARCH_PER_CONVERSATION = 20
-const MAX_QUERY_LIMIT = 100
 const MAX_ITEM_ID_LENGTH = 256
 const MAX_TARGET_LENGTH = 512
 const MAX_ICON_LENGTH = 64
@@ -56,6 +59,7 @@ const MAX_FOCUS_ANCHOR_LENGTH = 256
 const MAX_ACTION_ID_LENGTH = 128
 const MAX_ACTION_INPUT_DEPTH = 4
 const MAX_ACTION_INPUT_KEYS = 32
+const MAX_ACTION_INPUT_KEY_LENGTH = 128
 const MAX_ACTION_INPUT_ARRAY_LENGTH = 32
 const MAX_ACTION_INPUT_STRING_LENGTH = 1024
 const MAX_ACTION_INPUT_JSON_BYTES = 4096
@@ -63,10 +67,6 @@ const MAX_BREADCRUMB_SEGMENTS = 8
 const MAX_RAW_ITEMS_INSPECTED_PER_PROVIDER = 256
 const MAX_SURFACE_ID_LENGTH = 128
 const MAX_SURFACE_ENTITY_ID_LENGTH = 256
-const MAX_SURFACE_PARAM_KEYS = 8
-const MAX_SURFACE_PARAM_KEY_LENGTH = 128
-const MAX_SURFACE_PARAM_VALUE_LENGTH = 128
-const MAX_SURFACE_PARAMS_RAW_LENGTH = 4096
 const SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
 const VALID_KINDS: ReadonlySet<string> = new Set(PLUGIN_SEARCH_ITEM_KINDS)
 const BAD_HIT = Symbol('bad_omnibox_hit')
@@ -83,6 +83,8 @@ export interface OmniboxSearchOptions {
   readonly signal?: AbortSignal
   readonly redact?: (text: string) => string
   readonly providerTimeoutMs?: number
+  /** HTTP reports malformed surfaceParams before UTF-16 limits on surface IDs. */
+  readonly surfaceParamsFirst?: boolean
 }
 
 export interface OmniboxSurfaceQueryFields {
@@ -99,8 +101,6 @@ const identityRedact = (text: string): string => text
 function failVal(message: string, details?: Record<string, unknown>): never {
   throw new HelmxError('validation_error', message, 400, details)
 }
-const pickDefined = <T extends Record<string, unknown>>(obj: T): T =>
-  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T
 
 function parseBoundedSingleLine(value: unknown, maxLength: number): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -124,48 +124,16 @@ function parseStrictSurfaceField(field: string, value: unknown, maxLength: numbe
   return value
 }
 
-export function parseSurfaceParams(raw: string): Record<string, string> {
-  if (typeof raw !== 'string' || raw.trim().length === 0 || raw.length > MAX_SURFACE_PARAMS_RAW_LENGTH) {
-    failVal(`surfaceParams must be a non-empty JSON object string (max ${MAX_SURFACE_PARAMS_RAW_LENGTH} chars)`)
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    failVal('surfaceParams must be valid JSON')
-  }
-  if (!isPlainObject(parsed)) failVal('surfaceParams must be a plain JSON object of string values')
-  assertNoForbiddenJsonKeys(parsed, 'surfaceParams', {
-    makeError: (reason, extra) => new HelmxError('validation_error', `surfaceParams ${reason}`, 400, extra),
-  })
-  const keys = Object.keys(parsed)
-  if (keys.length > MAX_SURFACE_PARAM_KEYS) {
-    failVal(`surfaceParams exceeds maximum of ${MAX_SURFACE_PARAM_KEYS} keys`, {
-      maxKeys: MAX_SURFACE_PARAM_KEYS,
-      count: keys.length,
-    })
-  }
-  const out: Record<string, string> = {}
-  for (const key of keys) {
-    if (FORBIDDEN_JSON_KEY_SET.has(key)) failVal(`surfaceParams contains forbidden prototype key "${key}"`, { key })
-    if (key.length === 0 || key.length > MAX_SURFACE_PARAM_KEY_LENGTH || SINGLE_LINE_CONTROL_RE.test(key)) {
-      failVal(`surfaceParams key must be a non-empty single-line string (max ${MAX_SURFACE_PARAM_KEY_LENGTH} chars)`)
-    }
-    const val = parsed[key]
-    if (typeof val !== 'string' || val.length > MAX_SURFACE_PARAM_VALUE_LENGTH || SINGLE_LINE_CONTROL_RE.test(val)) {
-      failVal(`surfaceParams.${key} must be a single-line string (max ${MAX_SURFACE_PARAM_VALUE_LENGTH} chars)`, { key })
-    }
-    definePlainJsonProperty(out, key, val)
-  }
-  return out
-}
+type SurfaceContextOptions = Pick<OmniboxSearchOptions, 'surfaceParamsFirst'> & { required?: boolean }
 
-export function parseOmniboxSurfaceContext(input: OmniboxSurfaceQueryFields, opts: { required: true }): OmniboxSurfaceContext
-export function parseOmniboxSurfaceContext(input: OmniboxSurfaceQueryFields, opts?: { required?: boolean }): OmniboxSurfaceContext | undefined
+export function parseOmniboxSurfaceContext(input: OmniboxSurfaceQueryFields, opts: SurfaceContextOptions & { required: true }): OmniboxSurfaceContext
+export function parseOmniboxSurfaceContext(input: OmniboxSurfaceQueryFields, opts?: SurfaceContextOptions): OmniboxSurfaceContext | undefined
 export function parseOmniboxSurfaceContext(
   input: OmniboxSurfaceQueryFields,
-  opts?: { required?: boolean },
+  opts?: SurfaceContextOptions,
 ): OmniboxSurfaceContext | undefined {
+  const readParams = () => input.surfaceParams !== undefined ? parseOmniboxSurfaceParams(input.surfaceParams as string) : undefined
+  const earlyParams = opts?.surfaceParamsFirst ? readParams() : undefined
   let conversationId: number | undefined
   if (input.conversationId !== undefined) {
     if (typeof input.conversationId !== 'number' || !Number.isSafeInteger(input.conversationId) || input.conversationId < 1) {
@@ -177,7 +145,7 @@ export function parseOmniboxSurfaceContext(
   const screenId = parseStrictSurfaceField('screenId', input.screenId, MAX_SURFACE_ENTITY_ID_LENGTH)
   const profileId = parseStrictSurfaceField('profileId', input.profileId, MAX_SURFACE_ID_LENGTH)
   const entityId = parseStrictSurfaceField('entityId', input.entityId, MAX_SURFACE_ENTITY_ID_LENGTH)
-  const params = input.surfaceParams !== undefined ? parseSurfaceParams(input.surfaceParams as string) : undefined
+  const params = opts?.surfaceParamsFirst ? earlyParams : readParams()
 
   if (input.surface === undefined) {
     if (opts?.required === true) failVal(`surface is required (${OMNIBOX_SURFACE_KINDS.join('|')})`)
@@ -211,8 +179,8 @@ function redactSurfaceContext(surface: OmniboxSurfaceContext, redact: (text: str
 
 function validateOptionalLimit(limit: unknown): number | undefined {
   if (limit === undefined) return undefined
-  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_QUERY_LIMIT) {
-    failVal(`limit must be an integer between 1 and ${MAX_QUERY_LIMIT}`, { limit, min: 1, max: MAX_QUERY_LIMIT })
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > OMNIBOX_MAX_QUERY_LIMIT) {
+    failVal(`limit must be an integer between 1 and ${OMNIBOX_MAX_QUERY_LIMIT}`, { limit, min: 1, max: OMNIBOX_MAX_QUERY_LIMIT })
   }
   return limit
 }
@@ -269,7 +237,7 @@ function sanitizeJsonValue(raw: unknown, redact: (t: string) => string, depth: n
   if (entries.length > MAX_ACTION_INPUT_KEYS) throw BAD_HIT
   const out: Record<string, unknown> = {}
   for (const [key, val] of entries) {
-    if (FORBIDDEN_JSON_KEY_SET.has(key) || key.length > MAX_SURFACE_PARAM_KEY_LENGTH) throw BAD_HIT
+    if (FORBIDDEN_JSON_KEY_SET.has(key) || key.length > MAX_ACTION_INPUT_KEY_LENGTH) throw BAD_HIT
     definePlainJsonProperty(out, key, sanitizeJsonValue(val, redact, depth + 1))
   }
   return out
@@ -479,7 +447,7 @@ export async function runOmniboxSearch(
   const redact = options.redact ?? identityRedact
   const contextOnly = input.contextOnly === true
 
-  const rawSurface = parseOmniboxSurfaceContext(input, { required: false })
+  const rawSurface = parseOmniboxSurfaceContext(input, { surfaceParamsFirst: options.surfaceParamsFirst })
   const surface = rawSurface !== undefined ? redactSurfaceContext(rawSurface, redact) : undefined
   const activeConversationId = input.conversationId ?? surface?.conversationId
 
@@ -582,7 +550,8 @@ export async function runOmniboxSuggest(
   const totalLimit = requestedLimit ?? OMNIBOX_DEFAULT_LIMIT
   const timeoutMs = options.providerTimeoutMs ?? OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS
   const redact = options.redact ?? identityRedact
-  const surface = redactSurfaceContext(parseOmniboxSurfaceContext(input, { required: true }), redact)
+  const rawSurface = parseOmniboxSurfaceContext(input, { required: true, surfaceParamsFirst: options.surfaceParamsFirst })
+  const surface = redactSurfaceContext(rawSurface, redact)
 
   const scheduled = deps.plugins
     .consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)

@@ -196,6 +196,29 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     assert.equal(pool.getSlot('conv_2'), undefined)
   })
 
+  test('a pre-aborted turn never dispatches an ACP prompt', async () => {
+    const { pool, agent, openSlot } = await makePool()
+    const slot = await openSlot(3)
+    let dispatched = false
+    await assertRejectsCode(() => pool.runSessionPrompt({
+      slot, agent, promptBlocks: [{ type: 'text', text: 'Do not send' }], parentConversationId: 3,
+      signal: AbortSignal.abort(), onPromptDispatched: () => { dispatched = true },
+    }), 'aborted')
+    assert.equal(dispatched, false)
+    assert.equal(slot.transport.isClosed, true)
+    assert.equal(pool.getConversationSlot(3), undefined)
+  })
+
+  test('retiring a stale slot leaves the replacement registered for the same conversation', async () => {
+    const { pool, openSlot } = await makePool()
+    const old = await openSlot(3)
+    pool.destroySlot(old)
+    const replacement = await openSlot(3)
+    pool.destroySlot(old)
+    assert.ok(pool.getConversationSlot(3) === replacement)
+    assert.equal(replacement.transport.isClosed, false)
+  })
+
   test('external hard signal abort wins over an in-progress steer cancel drain and throws aborted', async () => {
     const dir = await makeTempDir('acp-pool-abort-')
     cleanups.push(() => cleanupDir(dir))
@@ -376,11 +399,23 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     // 1) Hung cancel fallback
     const h1 = await setupHarness({ cancelDrainMs: 180 })
     const f1 = join(h1.tmp, 'hung.json')
-    await h1.save('hung', { FAKE_ACP_STATE_FILE: f1, FAKE_ACP_STEER_GATE_MODE: 'hang', FAKE_ACP_HANG_ONCE_FILE: join(h1.tmp, 'hang.flag') })
+    const replacementGate = join(h1.tmp, 'replacement-open.flag')
+    await h1.save('hung', {
+      FAKE_ACP_STATE_FILE: f1, FAKE_ACP_STEER_GATE_MODE: 'hang', FAKE_ACP_HANG_ONCE_FILE: join(h1.tmp, 'hang.flag'),
+      FAKE_ACP_USAGE_NEW_USED: '80', FAKE_ACP_USAGE_WINDOW: '100', FAKE_ACP_REPLACEMENT_OPEN_GATE_FILE: replacementGate,
+    })
     const s1 = createSteerQueueSim(601)
     const { stream: st1 } = h1.startTurn({ agentId: 'hung', messages: [{ role: 'user', content: 'hung original task', timestamp: 1000 }], steerSim: s1 })
     await waitEvent(f1, 'session/prompt')
+    assert.equal(h1.getRuntime()?.contextUsed, 80)
+    assert.equal(h1.getRuntime()?.contextSize, 100)
     s1.enqueue('recover on fresh slot')
+
+    await waitFor(() => h1.getRuntime()?.activeTurn?.contextUsed === 4)
+    const opening = h1.getRuntime()!
+    assert.deepEqual([opening.contextUsed, opening.contextSize, opening.activeTurn?.contextSize], [4, undefined, undefined])
+    assert.equal(countEvent(readAcpTrace(f1), 'session/prompt'), 1)
+    writeFileSync(replacementGate, '')
 
     const msg1 = await st1.result()
     assert.equal(msg1.stopReason, 'stop')

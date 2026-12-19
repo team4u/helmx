@@ -37,11 +37,10 @@ export function useScreenDrawer(options?: UseScreenDrawerOptions): UseScreenDraw
   const isHosted = typeof activeSetParams === 'function'
   const activeParams = hasOverrideScope ? options?.scope?.params : contextScope?.params
 
-  const [localItemId, setLocalItemId] = useState<string | undefined>(undefined)
-  const [localCreating, setLocalCreating] = useState(false)
+  const [local, setLocal] = useState<{ item?: string; creating: boolean }>({ creating: false })
 
-  const creating = createParam !== undefined ? (isHosted ? activeParams?.[createParam] === '1' : localCreating) : false
-  const rawItem = isHosted ? activeParams?.[param] : localItemId
+  const creating = createParam !== undefined ? (isHosted ? activeParams?.[createParam] === '1' : local.creating) : false
+  const rawItem = isHosted ? activeParams?.[param] : local.item
   const itemId = creating ? undefined : rawItem !== undefined && rawItem !== '' ? rawItem : undefined
   const open = creating || (itemId !== undefined && (options?.hasItem ? options.hasItem(itemId) : true))
   const mode: ScreenDrawerMode = creating ? 'create' : open ? 'edit' : 'closed'
@@ -52,8 +51,7 @@ export function useScreenDrawer(options?: UseScreenDrawerOptions): UseScreenDraw
     (patch: Record<string, string | undefined>, pushIfClosed: boolean, nextCreating: boolean, nextItem: string | undefined) => {
       const { open: isOpen, isHosted: hosted, setParams } = stateRef.current
       if (hosted) { setParams?.(patch, pushIfClosed && !isOpen ? { push: true } : undefined); return }
-      setLocalCreating(nextCreating)
-      setLocalItemId(nextItem)
+      setLocal({ creating: nextCreating, item: nextItem })
     },
     [stateRef],
   )

@@ -69,7 +69,7 @@ describe('T1：原生后台单子代理（Worktree + Schema + Gate）close() 与
     assert.equal(suspendedHeader.status, 'running')
     assert.equal(suspendedHeader.phase, 'suspended')
     assert.equal(suspendedHeader.crashRecoveries, undefined)
-    const specOnDisk = readPersistedDetail(dataDir, 1, runId).subagentSpec as unknown as Record<string, unknown>
+    const specOnDisk = readPersistedDetail(dataDir, runId).subagentSpec as unknown as Record<string, unknown>
     assert.ok(specOnDisk && specOnDisk['requestId'] === `helmx:spawn:${runId}`)
     assert.equal('secretNames' in specOnDisk, false, 'subagentSpec 绝不得落盘 secretNames')
 

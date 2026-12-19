@@ -5,14 +5,12 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
-import { evaluateComputedValue } from '../src/json-render/client/data-expr.js'
 import {
   MAX_SPEC_DEPTH,
   MAX_SPEC_NODES,
   formatSpecText,
   isFlatSpec,
   normalizeSpec,
-  resolveKeyValueItems,
 } from '../src/json-render/client/spec-normalize.js'
 import { parseSendTarget, resolveSpecAction } from '../src/json-render/client/spec-action.js'
 import { jsonRenderTabFallbackTitle } from '../src/json-render/client/copy.js'
@@ -80,49 +78,7 @@ test('spec-normalize: 树状/扁平归一化、非法降级、循环引用、深
   assert.ok(wideRes.degraded && /node/i.test(wideRes.reason ?? ''))
 })
 
-test('KeyValueList / formatSpecText / copy: 指针、.length、计算对象、预求值直通与混用写法', () => {
-  const evalKv = (expr: unknown) => evaluateComputedValue(expr, kvScope)
-  assert.deepEqual(
-    resolveKeyValueItems([
-      { key: '/$docs/index/routerConversationId', label: '中枢会话' },
-      { key: '/$docs/index/watchdogConversationId', label: '看门狗会话' },
-      { key: '/$docs/crons/jobs/length', label: 'Cron 任务数' },
-      { key: '/$docs/webhooks/webhooks/length', label: 'Webhook 端点数' },
-    ], evalKv),
-    [
-      { label: '中枢会话', value: '2' },
-      { label: '看门狗会话', value: '3' },
-      { label: 'Cron 任务数', value: '2' },
-      { label: 'Webhook 端点数', value: '1' },
-    ],
-  )
-
-  const evaluated = evaluateSpecValue<Array<Record<string, unknown>>>([{ label: '名称', value: '{$docs.index.routerConversationId}' }], kvScope)
-  assert.deepEqual(resolveKeyValueItems(evaluated, () => undefined), [{ label: '名称', value: '2' }])
-
-  const preEvaluated = evaluateSpecValue<Array<Record<string, unknown>>>([{ key: '/$docs/index/routerConversationId', label: '中枢会话' }], kvScope)
-  assert.equal(typeof preEvaluated[0]!['key'], 'number')
-  assert.deepEqual(resolveKeyValueItems(preEvaluated, evalKv), [{ label: '中枢会话', value: '2' }])
-
-  assert.deepEqual(
-    resolveKeyValueItems([
-      { key: 'plainKey' },
-      { label: '名称', value: '直接值' },
-      { key: '{$docs.index.routerConversationId}', label: '花括号写法' },
-      { key: '/$docs/missing/path', label: '缺失路径' },
-      { label: '计算和', value: { op: 'add', args: [{ $ref: '$docs.index.routerConversationId' }, { $ref: '$docs.index.watchdogConversationId' }] } },
-      { label: '字符串插值', value: '会话 #{$docs.index.routerConversationId}' },
-    ], evalKv),
-    [
-      { label: 'plainKey', value: 'plainKey' },
-      { label: '名称', value: '直接值' },
-      { label: '花括号写法', value: '2' },
-      { label: '缺失路径', value: '—' },
-      { label: '计算和', value: '5' },
-      { label: '字符串插值', value: '会话 #2' },
-    ],
-  )
-
+test('formatSpecText and localized tab titles', () => {
   for (const [v, expected] of [
     [undefined, '—'], [null, 'null'], [true, 'true'], [12, '12'], ['文本', '文本'], [[1, 2], '[1,2]'], [{ a: 1 }, '{"a":1}'],
   ] as const) {

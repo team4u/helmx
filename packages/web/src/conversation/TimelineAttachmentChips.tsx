@@ -7,7 +7,7 @@ import { artifactsApi } from '../lib/api.js'
 import { formatBytes } from '../lib/format.js'
 import { useStoreActions } from '../lib/store-context.js'
 import { LazyMount } from '../ui/LazyMount.js'
-import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
+import { useKeepAliveBlobUrl } from './preview-blob-hooks.js'
 
 function AttachmentImage({ att, conversationId }: { att: ConversationAttachmentRef; conversationId: number }) {
   const [attempt, setAttempt] = useState(0)

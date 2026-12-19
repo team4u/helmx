@@ -1,71 +1,67 @@
 import assert from 'node:assert/strict'
-import http, { type IncomingMessage } from 'node:http'
-import type { Duplex } from 'node:stream'
+import { once } from 'node:events'
+import http from 'node:http'
 import { test } from 'vitest'
-import type { WebSocket, WebSocketServer } from 'ws'
 import { attachWsUpgradeRoute } from '../src/ws-upgrade-route.js'
-import { FakeSocket } from './helpers/envfabric-fixtures.js'
+import { FakeSocket, listenHttpServer, openWs } from './helpers/envfabric-fixtures.js'
 
-const fakeWs = { readyState: 1 } as unknown as WebSocket
-
-function setupRoute(path: string, isClosing: () => boolean, onConnection: (ws: WebSocket, url: URL) => void = () => {}) {
-  const server = new http.Server()
-  let handled = 0
-  const wss = {
-    handleUpgrade(_req: IncomingMessage, _sock: Duplex, _head: Buffer, cb: (ws: WebSocket) => void) {
-      handled += 1
-      cb(fakeWs)
-    },
-  } as unknown as WebSocketServer
-  const detach = attachWsUpgradeRoute(server, { wss, path, isClosing, onConnection })
-  const emit = (url: string) => {
-    const socket = new FakeSocket()
-    server.emit('upgrade', { url } as unknown as IncomingMessage, socket as unknown as Duplex, Buffer.alloc(0))
-    return socket
-  }
-  return { server, emit, detach, get handled() { return handled } }
+function emitUpgrade(server: http.Server, url: string): FakeSocket {
+  const socket = new FakeSocket()
+  server.emit('upgrade', { url }, socket, Buffer.alloc(0))
+  return socket
 }
 
-test('upgrade route: demuxes by pathname, preserves query string, leaves siblings untouched, and detaches cleanly', () => {
-  const connections: Array<{ ws: WebSocket; url: URL }> = []
-  const route = setupRoute('/ws/node', () => false, (ws, url) => connections.push({ ws, url }))
+test('upgrade route dispatches by pathname, preserves query, and closes only its own clients', async () => {
+  const { server, port, close } = await listenHttpServer()
+  const queries: string[] = []
+  const sibling = attachWsUpgradeRoute(server, {
+    path: '/ws/node-tunnel', maxPayload: 1024,
+    onConnection: (_ws, url) => queries.push(`tunnel:${url.search}`),
+  })
+  const route = attachWsUpgradeRoute(server, {
+    path: '/ws/node', maxPayload: 1024,
+    onConnection: (_ws, url) => queries.push(`node:${url.search}`),
+  })
   try {
-    const siblingSeen: string[] = []
-    route.server.on('upgrade', (req: IncomingMessage) => siblingSeen.push(req.url ?? ''))
-
-    const matching = route.emit('/ws/node?nodeId=n1')
-    assert.ok(matching.destroyed === false)
-    assert.equal(route.handled, 1)
-    assert.equal(connections.length, 1)
-    assert.equal(connections[0]!.url.pathname, '/ws/node')
-    assert.equal(connections[0]!.url.searchParams.get('nodeId'), 'n1')
-    assert.deepEqual(siblingSeen, ['/ws/node?nodeId=n1'])
-
-    const other = route.emit('/ws/node-tunnel')
-    assert.ok(other.destroyed === false)
-    assert.equal(route.handled, 1)
-    assert.equal(connections.length, 1)
-    assert.deepEqual(siblingSeen, ['/ws/node?nodeId=n1', '/ws/node-tunnel'])
+    const node = await openWs(`ws://127.0.0.1:${port}/ws/node?nodeId=n1`)
+    const tunnel = await openWs(`ws://127.0.0.1:${port}/ws/node-tunnel`)
+    assert.deepEqual(queries, ['node:?nodeId=n1', 'tunnel:'])
+    await Promise.all([once(node, 'close'), route.close()])
+    assert.equal(tunnel.readyState, tunnel.OPEN)
+    assert.equal(server.listenerCount('upgrade'), 1)
+    assert.equal(emitUpgrade(server, '/ws/node').destroyed, false)
   } finally {
-    route.detach()
+    await route.close()
+    await sibling.close()
+    await close()
   }
-  assert.equal(route.server.listenerCount('upgrade'), 1) // only sibling remains
-  route.emit('/ws/node')
-  assert.equal(route.handled, 1)
 })
 
-test.each([
-  { name: 'malformed URL destroys socket without touching gateway', path: '/ws/node', closing: false, url: '//%', destroy: true, otherUrl: null },
-  { name: 'closing gateway destroys matching upgrades while leaving unrelated paths untouched', path: '/ws/node-tunnel', closing: true, url: '/ws/node-tunnel', destroy: true, otherUrl: '/ws/other' },
-])('upgrade route: $name', ({ path, closing, url, destroy, otherUrl }) => {
-  const route = setupRoute(path, () => closing)
+test('upgrade route destroys malformed URLs before accepting a WebSocket', async () => {
+  const server = new http.Server()
+  const route = attachWsUpgradeRoute(server, {
+    path: '/ws/node', maxPayload: 1024,
+    onConnection: () => assert.fail('unexpected connection'),
+  })
   try {
-    const sock = route.emit(url)
-    assert.ok(sock.destroyed === destroy)
-    assert.equal(route.handled, 0)
-    if (otherUrl) assert.ok(route.emit(otherUrl).destroyed === false)
+    assert.equal(emitUpgrade(server, '//%').destroyed, true)
   } finally {
-    route.detach()
+    await route.close()
   }
-  assert.equal(route.server.listenerCount('upgrade'), 0)
+  assert.equal(server.listenerCount('upgrade'), 0)
+})
+
+test('upgrade route rejects its own upgrades during close even when dispatch started before detaching', async () => {
+  const server = new http.Server()
+  let close: Promise<void> | undefined
+  server.once('upgrade', () => { close = route.close() })
+  const route = attachWsUpgradeRoute(server, {
+    path: '/ws/node-tunnel', maxPayload: 1024,
+    onConnection: () => assert.fail('unexpected connection'),
+  })
+  assert.equal(emitUpgrade(server, '/ws/node-tunnel').destroyed, true)
+  assert.equal(emitUpgrade(server, '/ws/other').destroyed, false)
+  assert.equal(close, route.close())
+  await close
+  assert.equal(server.listenerCount('upgrade'), 0)
 })

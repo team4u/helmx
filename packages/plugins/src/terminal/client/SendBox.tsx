@@ -26,17 +26,18 @@ import {
 } from './clipboard-links.ts'
 import {
   MAX_SENDBOX_HEIGHT, MIN_SENDBOX_HEIGHT, TERMINAL_INPUT_COPY, TERMINAL_TEMPLATE_SLOT_FORMATS,
-  applyAtMentionSelection, applyMobileModifiersToInput, clampSendBoxHeight, createKeybindingRunner,
+  abortableSleep, applyAtMentionSelection, applyMobileModifiersToInput, clampSendBoxHeight, createKeybindingRunner,
   dispatchSendBoxText, extractAtMentionContext, extractKeybindingSendBoxText,
   extractSendBoxModifiedInput, extractSlashShortcutContext, filterSlashKeybindings,
   formatActiveModifiersLabel, hasActiveMobileModifier, hasLockedMobileModifier,
-  parsePersistedSendBoxDraft, parsePersistedSendBoxHistory, parseWorkspaceFileList,
+  parsePersistedSendBoxDraft, parsePersistedSendBoxHistory,
   pushSendBoxHistory, resolveShortcutIcon, resolveTerminalProcessContext,
   selectSendBoxSnippetKeybindings,
   type AtMentionContext, type KeybindingRunner, type MobileModifierState,
   type TerminalKeybinding, type TerminalPreferencesDoc, type WorkspaceFileItem, type XtermSendBoxTarget,
 } from './keybindings.ts'
-import { useTerminalPreferences } from './live-docs.ts'
+import type { TerminalWorkspaceFilesResult } from '../contracts.js'
+import { useAsyncRequest, useTerminalPreferences } from './live-docs.ts'
 import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export interface SendBoxProps {
@@ -117,9 +118,8 @@ export function SendBox(props: SendBoxProps): ReactNode {
   const [uploadingCount, setUploadingCount] = useState(0)
   const [pendingMultiLineSubmit, setPendingMultiLineSubmit] = useState<boolean | null>(null)
   const [mention, setMention] = useState<AtMentionContext | null>(null)
-  const [mentionItems, setMentionItems] = useState<WorkspaceFileItem[]>([])
-  const [mentionLoading, setMentionLoading] = useState(false)
-  const [mentionError, setMentionError] = useState(false)
+  const { data: fileMatches, loading: mentionLoading, error: mentionError, run: lookupFiles, reset: resetFileLookup, invalidate: invalidateFileLookup } = useAsyncRequest<WorkspaceFileItem[]>()
+  const mentionItems = fileMatches ?? []
   const [dismissedSlashText, setDismissedSlashText] = useState<string | null>(null)
   const [slashActiveIndex, setSlashActiveIndex] = useState(0)
   const [templateSession, setTemplateSession] = useState<TemplateSessionState | null>(null)
@@ -142,7 +142,6 @@ export function SendBox(props: SendBoxProps): ReactNode {
   const composingRef = useRef(false)
   const lastCompEndRef = useRef(0)
   const lastInterceptAtRef = useRef(0)
-  const mentionReqSeqRef = useRef(0)
   const didAutoFocusRef = useRef(false)
   const prevTerminalIdRef = useRef(terminalId)
 
@@ -155,7 +154,7 @@ export function SendBox(props: SendBoxProps): ReactNode {
     onSendSequence, onRunKeybinding, onModifierIntercept, onConsumeOnceModifiers, onConsumePendingInsert,
   }
 
-  const clearMention = useCallback((): void => { setMention(null); setMentionItems([]); setMentionError(false) }, [])
+  const clearMention = useCallback((): void => { setMention(null); resetFileLookup() }, [resetFileLookup])
   const scheduleFocusCaret = (pos: number): void => { setTimeout(() => { if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, pos) }, 0) }
   const resetTextareaHeight = (): void => { const el = textareaRef.current; if (el) { el.style.height = `${MIN_SENDBOX_HEIGHT}px`; el.style.overflowY = 'hidden' } }
 
@@ -254,16 +253,16 @@ export function SendBox(props: SendBoxProps): ReactNode {
   // --- Unified `@` File Mention & `/` Shortcut Completion ---
   const mentionQuery = mention?.query ?? null
   useEffect(() => {
-    if (mentionQuery === null || !terminalId) { setMentionItems([]); setMentionLoading(false); setMentionError(false); return }
-    const reqId = ++mentionReqSeqRef.current
-    setMentionLoading(true); setMentionError(false)
-    const timer = setTimeout(() => {
-      void ctx.callAction('list_workspace_files', { id: terminalId, query: mentionQuery, limit: 15 })
-        .then((raw) => { if (mentionReqSeqRef.current === reqId) { setMentionItems(parseWorkspaceFileList(raw)); setMentionLoading(false); setMentionError(false) } })
-        .catch(() => { if (mentionReqSeqRef.current === reqId) { setMentionItems([]); setMentionLoading(false); setMentionError(true) } })
-    }, mentionDebounceMs)
-    return () => clearTimeout(timer)
-  }, [ctx, terminalId, mentionQuery, mentionDebounceMs])
+    if (mentionQuery === null || !terminalId) { resetFileLookup(); return }
+    const pending = new AbortController()
+    void lookupFiles(async () => {
+      await abortableSleep(mentionDebounceMs, pending.signal)
+      if (pending.signal.aborted) return []
+      const result = await ctx.callAction('list_workspace_files', { id: terminalId, query: mentionQuery, limit: 15 }) as TerminalWorkspaceFilesResult
+      return result.items
+    })
+    return () => { pending.abort(); invalidateFileLookup() }
+  }, [ctx, terminalId, mentionQuery, mentionDebounceMs, lookupFiles, resetFileLookup, invalidateFileLookup])
 
   const processContext = useMemo(() => resolveTerminalProcessContext({ activePresetId, activeProcess, foregroundCommand, processOverride }), [activePresetId, activeProcess, foregroundCommand, processOverride])
   const slashContext = !disabled && !hasActiveMods && templateSession === null && dismissedSlashText !== text ? extractSlashShortcutContext(text) : null

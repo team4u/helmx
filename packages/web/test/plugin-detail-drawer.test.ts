@@ -5,6 +5,7 @@ import React, { act, type ComponentProps } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { PluginSummary } from '@helmx/protocol'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMicrotasks, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { withApiStubs as withApiMethods } from './helpers/fetch-stub.js'
 import { deferred, makePlugin as makeBasePlugin } from './helpers/fixtures.js'
 import { ApiClientError, coreRpc, nodesApi, pluginsApi, type PluginConfigResponse } from '../src/lib/api.js'
 import { filterPlugins } from '../src/plugins/plugin-center-model.js'
@@ -14,6 +15,7 @@ import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './help
 ensureHappyDom()
 const e = React.createElement
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
+const { withTestStore } = await import('./helpers/center-harness.js')
 const { PluginDetailDrawer, PluginConfigForm } = await import('../src/plugins/PluginDetailDrawer.js')
 
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
@@ -32,29 +34,23 @@ const assertMatches = (text: string, patterns: ReadonlyArray<RegExp>): void => {
 const configSchema = (properties: Record<string, unknown>, required: string[] = []): PluginConfigResponse['schema'] =>
   ({ type: 'object', properties, required, additionalProperties: false })
 const emptyConfig = async (): Promise<PluginConfigResponse> => ({ values: {}, schema: configSchema({}) })
+const manifestOf = (pluginId: string, providers: Array<{ id: string; name: string }>) =>
+  ({ pluginId, tools: [], actions: [], hooks: [], services: [], providers, routes: [] })
 
-async function withApiStubs<T>(
-  stubs: { getConfig?: typeof pluginsApi.getConfig; setConfig?: typeof pluginsApi.setConfig; listDirs?: typeof nodesApi.listDirs; rpcCall?: typeof coreRpc.call },
-  fn: () => Promise<T>,
+function withApiStubs<T>(
+  { getConfig, setConfig, listDirs, rpcCall }: { getConfig?: typeof pluginsApi.getConfig; setConfig?: typeof pluginsApi.setConfig; listDirs?: typeof nodesApi.listDirs; rpcCall?: typeof coreRpc.call },
+  run: () => Promise<T>,
 ): Promise<T> {
-  const orig = { get: pluginsApi.getConfig, set: pluginsApi.setConfig, dirs: nodesApi.listDirs, rpc: coreRpc.call }
-  if (stubs.getConfig) pluginsApi.getConfig = stubs.getConfig
-  if (stubs.setConfig) pluginsApi.setConfig = stubs.setConfig
-  if (stubs.listDirs) nodesApi.listDirs = stubs.listDirs
-  if (stubs.rpcCall) coreRpc.call = stubs.rpcCall
-  try { return await fn() } finally {
-    pluginsApi.getConfig = orig.get; pluginsApi.setConfig = orig.set; nodesApi.listDirs = orig.dirs; coreRpc.call = orig.rpc
-  }
+  return withApiMethods(pluginsApi, { getConfig: getConfig ?? pluginsApi.getConfig, setConfig: setConfig ?? pluginsApi.setConfig }, () =>
+    withApiMethods(nodesApi, { listDirs: listDirs ?? nodesApi.listDirs }, () =>
+      withApiMethods(coreRpc, { call: rpcCall ?? coreRpc.call }, run)))
 }
 
 const withConfigForm = <T>(
   props: ComponentProps<typeof PluginConfigForm>,
-  fn: (ctx: { container: HTMLElement; rerender: (el: React.ReactElement) => Promise<void>; store: ReturnType<typeof makeTestStore> }) => T | Promise<T>,
+  run: Parameters<typeof withTestStore<T>>[2],
   storeOverrides: TestStoreOverrides = {},
-): Promise<T> => {
-  const store = makeTestStore(storeOverrides)
-  return withStoreRoot(store, e(PluginConfigForm, props), (mounted) => fn({ ...mounted, store }))
-}
+): Promise<T> => withTestStore(e(PluginConfigForm, props), storeOverrides, run)
 
 const optionByText = (root: ParentNode, text: string, exact = false): HTMLElement | undefined =>
   [...root.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (exact ? el.textContent?.trim() === text : (el.textContent ?? '').includes(text)))
@@ -456,9 +452,8 @@ test('Direction 9：依赖态、运行时暴露边界、safe quick check + docto
 
 test('Direction 10：模型供应商插件的状态卡只留一条「模型中心」入口（零插件 ID 特判），按激活态即时门控、随激活注册刷新且经中心 navigate 跳转', async () => {
   const rpcCalls: Array<{ action: string; params: unknown }> = []
-  const manifestOf = (pluginId: string, providers: Array<{ id: string; name: string }>) => ({ pluginId, tools: [], actions: [], hooks: [], services: [], providers, routes: [] })
   const gateway = makePlugin({ id: 'builtin:magpie', name: 'Magpie 网关', hooks: [], actions: ['status', 'refresh', 'quota'], tools: [] })
-  const disabledGateway = makePlugin({ id: 'builtin:magpie', name: 'Magpie 网关', enabled: false, hooks: [], actions: ['status', 'refresh', 'quota'], tools: [] })
+  const disabledGateway = makePlugin({ ...gateway, enabled: false })
   const plain = makePlugin()
   const navigated: unknown[] = []
   const rawOpened: unknown[] = []
@@ -477,7 +472,8 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
     // through the center-owned navigate (split / right-stage semantics) instead of duplicating it.
     const store = makeTestStore({ locale: 'en', plugins: [gateway, disabledGateway] })
     stubStoreActions(store, { openTarget: (target) => { rawOpened.push(target) } })
-    await withStoreRoot(store, drawerEl({ plugin: gateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }), async ({ container, rerender }) => {
+    const navigableDrawer = (plugin: PluginSummary) => drawerEl({ plugin, navigate: (target: ResolvedTarget) => { navigated.push(target) } })
+    await withStoreRoot(store, navigableDrawer(gateway), async ({ container, rerender }) => {
       await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
       const link = buttonByText(container, 'Models: Magpie')
       assert.equal(link.getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
@@ -491,7 +487,7 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
       const manifestCount = () => rpcCalls.filter((c) => c.action === 'plugins.manifest').length
       // Disabling while the drawer is open (SSE summary flip) drops the link at once via the live gate; the manifest is
       // re-read for the new active state in the background and must not resurrect the link while the plugin is disabled...
-      await rerender(drawerEl({ plugin: disabledGateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }))
+      await rerender(navigableDrawer(disabledGateway))
       await waitForCondition(() => (container.textContent ?? '').includes('Disabled'))
       assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
       await waitForCondition(() => manifestCount() === 2)
@@ -499,7 +495,7 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
       await act(async () => {})
       assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
       // ...and re-enabling in the same drawer re-reads the projection and restores the entry.
-      await rerender(drawerEl({ plugin: gateway, navigate: (target: ResolvedTarget) => { navigated.push(target) } }))
+      await rerender(navigableDrawer(gateway))
       await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
       assert.equal(manifestCount(), 3)
       assert.equal(buttonByText(container, 'Models: Magpie').getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
@@ -571,7 +567,6 @@ test('Direction 11：快测与重载共享同一清单代次——doctor 在途�
   const doctorGate = deferred<void>()
   let manifestCalls = 0
   const ext = makePlugin({ id: 'ext:gateway', name: { en: 'Gateway', 'zh-CN': '网关' }, hooks: [], actions: [], tools: [] })
-  const manifestOf = (providers: Array<{ id: string; name: string }>) => ({ pluginId: 'ext:gateway', tools: [], actions: [], hooks: [], services: [], providers, routes: [] })
   const rpcCalls: string[] = []
   await withApiStubs({
     rpcCall: (async (action: string) => {
@@ -579,7 +574,7 @@ test('Direction 11：快测与重载共享同一清单代次——doctor 在途�
       if (action === 'plugins.manifest') {
         manifestCalls += 1
         // Mount + quick test read the old registration; the reload lands a new provider (same active summary).
-        return manifestCalls <= 2 ? manifestOf([{ id: 'v1', name: 'V1' }]) : manifestOf([{ id: 'v2', name: 'V2' }])
+        return manifestCalls <= 2 ? manifestOf(ext.id, [{ id: 'v1', name: 'V1' }]) : manifestOf(ext.id, [{ id: 'v2', name: 'V2' }])
       }
       if (action === 'plugins.reload') return { summary: { enabled: true, status: 'active' } }
       if (action === 'plugins.doctor') {

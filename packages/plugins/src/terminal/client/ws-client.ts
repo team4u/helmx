@@ -5,7 +5,7 @@
  */
 import type { PluginClientContext } from '@helmx/protocol/browser'
 import {
-  TERMINAL_CHANNEL_ID, TERMINAL_PLUGIN_ID,
+  TERMINAL_CHANNEL_ID, TERMINAL_PLUGIN_ID, parseTerminalRuntimeDetail,
   type TerminalClientControlFrame, type TerminalConnectionPhase, type TerminalResetFrame,
   type TerminalRuntimeDetail, type TerminalServerControlFrame, type TerminalStatusFrame,
 } from './types.ts'
@@ -158,14 +158,17 @@ export class TerminalWsClient {
   connect(): void {
     if (this.disposed) return
     this.ensureLifecycleListeners()
+    this.startAttempt()
+  }
+
+  private startAttempt(preservePhase = false): void {
     this.clearTimer('reconnect')
     this.clearTimer('wake')
-    this.connectGen += 1
+    this.releaseSocket()
+    const generation = ++this.connectGen
     this.connectStartedAt = Date.now()
-    const gen = this.connectGen
-    this.teardownSocket()
-    this.setPhase('connecting')
-    void this.openWithTicket(gen)
+    if (!preservePhase) this.setPhase('connecting')
+    void this.openWithTicket(generation)
   }
 
   reconnectNow(): void {
@@ -202,10 +205,10 @@ export class TerminalWsClient {
     if (this.disposed) return
     this.disposed = true
     this.connectGen += 1
-    this.clearTimer('reconnect'); this.clearTimer('wake'); this.clearTimer('resync')
-    this.stopHeartbeat()
+    this.clearTimer('reconnect')
+    this.clearTimer('wake')
     this.lifecycleCleanup?.(); this.lifecycleCleanup = null
-    this.teardownSocket(1000, 'client_disposed')
+    this.releaseSocket({ code: 1000, reason: 'client_disposed' })
     this.setPhase('closed')
   }
 
@@ -241,24 +244,27 @@ export class TerminalWsClient {
     ws.binaryType = 'arraybuffer'
     const isCurrent = (): boolean => !this.disposed && gen === this.connectGen && this.ws === ws
     ws.onopen = () => { if (isCurrent()) { this.setPhase('authenticating'); this.sendRawJson(ws, { type: 'auth', ticket }) } }
-    ws.onmessage = (e) => { if (isCurrent()) this.handleMessage(e.data) }
+    ws.onmessage = (e) => { if (isCurrent()) this.handleMessage(e.data, isCurrent) }
     ws.onerror = () => { if (isCurrent()) this.options.onError?.('ws_error', 'WebSocket transport error') }
     ws.onclose = (e) => {
       if (!isCurrent()) return
-      this.ws = null; this.authenticated = false; this.stopHeartbeat()
+      this.releaseSocket(null)
       const code = e?.code ?? 1006, reason = e?.reason || undefined
       if (NON_RETRYABLE_CLOSE_CODES.has(code)) this.setPhase('closed', reason ?? `closed_${code}`)
       else this.scheduleReconnect(reason)
     }
   }
 
-  private handleMessage(data: unknown): void {
+  private handleMessage(data: unknown, isCurrent: () => boolean): void {
     this.lastActivityAt = Date.now()
     this.clearTimer('hbTimeout')
     if (data instanceof Uint8Array) { this.options.onBinaryData?.(data); return }
     if (data instanceof ArrayBuffer) { this.options.onBinaryData?.(new Uint8Array(data)); return }
     if (typeof Blob !== 'undefined' && data instanceof Blob) {
-      void data.arrayBuffer().then((buf) => { if (!this.disposed) this.options.onBinaryData?.(new Uint8Array(buf)) })
+      void data.arrayBuffer().then(
+        (buf) => { if (isCurrent()) this.options.onBinaryData?.(new Uint8Array(buf)) },
+        () => { if (isCurrent()) this.options.onError?.('ws_error', 'WebSocket binary frame could not be read') },
+      )
       return
     }
     if (typeof data !== 'string') return
@@ -309,9 +315,11 @@ export class TerminalWsClient {
           this.setPhase(frame.phase === 'reconnecting' ? 'reconnecting' : frame.phase === 'error' ? 'error' : 'connected', frame.reason ?? frame.message)
         }
         break
-      case 'runtime':
-        if (frame.detail) this.options.onRuntime?.(frame.detail)
+      case 'runtime': {
+        const detail = parseTerminalRuntimeDetail(frame.detail)
+        if (detail) this.options.onRuntime?.(detail)
         break
+      }
       case 'error':
         this.options.onError?.(frame.code ?? 'channel_error', frame.message ?? 'Terminal channel error')
         break
@@ -341,8 +349,7 @@ export class TerminalWsClient {
     this.timers.reconnect = setTimeout(() => {
       delete this.timers.reconnect
       if (this.disposed || gen !== this.connectGen) return
-      this.connectStartedAt = Date.now()
-      void this.openWithTicket(gen)
+      this.startAttempt(true)
     }, delay)
   }
 
@@ -354,13 +361,18 @@ export class TerminalWsClient {
     try { ws.send(JSON.stringify(frame)); return true } catch { return false }
   }
 
-  private teardownSocket(code?: number, reason?: string): void {
+  private releaseSocket(close: { code?: number; reason?: string } | null = {}): void {
     const ws = this.ws
-    this.ws = null; this.authenticated = false; this.ticketSentSize = null
+    this.ws = null
+    this.authenticated = false
+    this.ticketSentSize = null
+    this.clearTimer('resync')
     this.stopHeartbeat()
     if (!ws) return
     ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
-    try { ws.close(code, reason) } catch { /* ignore */ }
+    if (close) {
+      try { ws.close(close.code, close.reason) } catch { /* Socket already released by transport. */ }
+    }
   }
 
   private resolveWakeProbeTimeoutMs(): number {
@@ -389,13 +401,11 @@ export class TerminalWsClient {
     this.timers.hbTimeout = setTimeout(() => {
       delete this.timers.hbTimeout
       if (this.disposed || this.ws !== socket) return
-      this.teardownSocket(HEARTBEAT_TIMEOUT_CLOSE_CODE, 'heartbeat_timeout')
+      this.releaseSocket({ code: HEARTBEAT_TIMEOUT_CLOSE_CODE, reason: 'heartbeat_timeout' })
       if (this.isForegroundActive() && this.reconnectAttempt === 0) {
         this.setPhase('reconnecting', 'heartbeat_timeout')
-        this.clearTimer('reconnect'); this.clearTimer('wake')
         this.setReconnectAttempt(1)
-        this.connectGen += 1; this.connectStartedAt = Date.now()
-        void this.openWithTicket(this.connectGen)
+        this.startAttempt(true)
         return
       }
       this.scheduleReconnect('heartbeat_timeout')
@@ -444,7 +454,7 @@ export class TerminalWsClient {
         }
         return
       }
-      this.teardownSocket()
+      this.releaseSocket()
     }
     this.clearTimer('reconnect')
     this.setReconnectAttempt(0)
