@@ -5,7 +5,7 @@ import type { NodeInfo } from './env-rpc.js'
 import { HelmxError } from './error.js'
 import { isPlainObject } from './utils.js'
 import type { ConversationLiveDelta } from './live-delta.js'
-import type { CoreEventPayloadMap } from './event-schemas.js'
+import type { CoreEventPayloadMap } from './event-payloads.js'
 import type { PluginSummary, PublicPluginDoc, PublicPluginSessionDoc } from './plugin-dto.js'
 import type { PluginUiContribution } from './ui.js'
 import type { UiPreferences } from './ui-preferences.js'
@@ -68,9 +68,11 @@ export function createEventSnapshotAssembler(): (event: string, payload: unknown
   }
 }
 
-export type ConversationUpsertEvent = CoreEventPayloadMap['conversation.upsert']
-export type ConversationDeletedEvent = CoreEventPayloadMap['conversation.deleted']
-export type ConversationEntryEvent = CoreEventPayloadMap['conversation.entry']
+type CoreEvent<K extends keyof CoreEventPayloadMap> = CoreEventPayloadMap[K]
+
+export interface ConversationUpsertEvent extends CoreEvent<'conversation.upsert'> {}
+export interface ConversationDeletedEvent extends CoreEvent<'conversation.deleted'> {}
+export interface ConversationEntryEvent extends CoreEvent<'conversation.entry'> {}
 
 export interface HelmxTransientLiveFrame {
   live: ConversationLive
@@ -125,10 +127,10 @@ export interface ConversationTurnContextEvent {
   readonly totalEstimatedTokens: number
 }
 
-export type AskUpsertEvent = CoreEventPayloadMap['ask.upsert']
-export type AskResolvedEvent = CoreEventPayloadMap['ask.resolved']
-export type PluginChangedEvent = CoreEventPayloadMap['plugin.changed']
-export type PluginDocUpdatedEvent = CoreEventPayloadMap['plugin.doc.updated']
+export interface AskUpsertEvent extends CoreEvent<'ask.upsert'> {}
+export interface AskResolvedEvent extends CoreEvent<'ask.resolved'> {}
+export interface PluginChangedEvent extends CoreEvent<'plugin.changed'> {}
+export interface PluginDocUpdatedEvent extends CoreEvent<'plugin.doc.updated'> {}
 
 export interface PluginSessionDocUpdatedEvent {
   type: 'plugin.session_doc.updated'
@@ -145,11 +147,11 @@ export interface ModelsChangedEvent {
   payload: { providers: string[] }
 }
 
-export type NodeChangedEvent = CoreEventPayloadMap['node.changed']
-export type ProfileChangedEvent = CoreEventPayloadMap['profile.changed']
-export type TemplatesChangedEvent = CoreEventPayloadMap['templates.changed']
-export type UiPreferencesChangedEvent = CoreEventPayloadMap['ui_preferences.changed']
-export type NotificationEvent = CoreEventPayloadMap['notification']
+export interface NodeChangedEvent extends CoreEvent<'node.changed'> {}
+export interface ProfileChangedEvent extends CoreEvent<'profile.changed'> {}
+export interface TemplatesChangedEvent extends CoreEvent<'templates.changed'> {}
+export interface UiPreferencesChangedEvent extends CoreEvent<'ui_preferences.changed'> {}
+export interface NotificationEvent extends CoreEvent<'notification'> {}
 
 export interface CustomHelmxEvent {
   type: string

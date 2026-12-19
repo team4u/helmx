@@ -110,7 +110,7 @@ export function assembleHelmxEvent(type: string, payload: unknown, redact: (text
     if (type === 'notification') validateNotification(parsed)
     const event: Record<string, unknown> = { type }
     for (const field of core.fields) {
-      if (parsed[field] !== undefined) event[field] = parsed[field]
+      if (Object.hasOwn(parsed, field) && parsed[field] !== undefined) event[field] = parsed[field]
     }
     return event as HelmxEvent
   }
