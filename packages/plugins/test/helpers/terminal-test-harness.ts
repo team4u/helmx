@@ -4,7 +4,9 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { rmSync } from 'node:fs'
 import { registerHooks } from 'node:module'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import * as React from 'react'
 import { act } from 'react'
@@ -166,8 +168,17 @@ export function createLocalPosixProvider(nodeState: { online: boolean; platform?
   }
 }
 
+// tmux places `-L` sockets under `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/` (same formula as POSIX_PROBE_SCRIPT in tmux-commands.ts).
+const tmuxSocketPath = (ownerId: string): string => join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid?.()}`, tmuxSocketName(ownerId))
+
+/**
+ * Stop the tmux server a test started on its own owner socket and remove that socket file.
+ * Removing is part of stopping: tmux 3.5a does not unlink its socket on server exit (kill-server and
+ * exit-empty self-exit alike), so kill-server alone strands one dead socket file per owner on every run.
+ */
 export function killTestTmuxServer(ownerId: string): void {
   spawnSync('tmux', ['-L', tmuxSocketName(ownerId), 'kill-server'], { stdio: 'ignore' })
+  rmSync(tmuxSocketPath(ownerId), { force: true })
 }
 
 export function createFakeTerminalPipeProvider(opts?: {
