@@ -93,7 +93,7 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
   const unreadSync = useUnreadSync({ store, authenticated, primaryTarget, rightOpen, rightStage, activeModal })
   const { resetUnreadSync } = unreadSync
 
-  useEffect(() => { void store.checkAuth(); return () => store.dispose() }, [store])
+  useEffect(() => { void store.checkAuth() }, [store])
 
   const pendingBackRef = useRef<PendingSymmetricBack | null>(null)
   const writeLocationToHistory = useCallback((from: WorkspaceLocationState, next: WorkspaceLocationState, allowBack: boolean): string | null => {
@@ -198,12 +198,32 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
 }
 
 export function HelmxStoreProvider({ children, escAbortWindowMs, uiState }: { children: React.ReactNode; escAbortWindowMs?: number; uiState?: HelmxUi.UiStateStore }) {
-  const [boot] = useState<StoreBootLocation>(readBootLocation)
-  const [store] = useState(() => new HelmxExternalStore(boot.location, {
-    needsHomeLanding: boot.needsHomeLanding,
-    ...(escAbortWindowMs !== undefined ? { escAbortWindowMs } : {}),
-    ...(uiState !== undefined ? { uiState } : {}),
-  }))
+  const [initial] = useState(() => ({ boot: readBootLocation(), escAbortWindowMs, uiState }))
+  const [store, setStore] = useState<HelmxExternalStore | null>(null)
+  const lifetimeRef = useRef<{ store: HelmxExternalStore; mounted: boolean } | null>(null)
+
+  HelmxUi.useIsomorphicLayoutEffect(() => {
+    // Construction attaches subscriptions, so only create a store for a committed provider.
+    const lifetime = lifetimeRef.current ??= {
+      store: new HelmxExternalStore(initial.boot.location, {
+        needsHomeLanding: initial.boot.needsHomeLanding,
+        escAbortWindowMs: initial.escAbortWindowMs,
+        uiState: initial.uiState,
+      }),
+      mounted: false,
+    }
+    lifetime.mounted = true
+    setStore(lifetime.store)
+    return () => {
+      lifetime.mounted = false
+      // StrictMode reattaches this provider before the microtask. Real unmount disposes once.
+      queueMicrotask(() => {
+        if (lifetime.mounted || lifetimeRef.current !== lifetime) return
+        lifetimeRef.current = null
+        lifetime.store.dispose()
+      })
+    }
+  }, [initial])
 
   useEffect(() => {
     const w = window as unknown as Record<string, unknown>
@@ -216,10 +236,11 @@ export function HelmxStoreProvider({ children, escAbortWindowMs, uiState }: { ch
     }
   }, [])
 
+  if (store === null) return null
   return (
     <HelmxExternalStoreContext.Provider value={store}>
       <HelmxUi.UiStateProvider store={store.uiState}>
-        <HelmxStoreEffects store={store} boot={boot} />
+        <HelmxStoreEffects store={store} boot={initial.boot} />
         <PluginClientHostBridge store={store}>{children}</PluginClientHostBridge>
       </HelmxUi.UiStateProvider>
     </HelmxExternalStoreContext.Provider>
