@@ -3,10 +3,9 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { describe, test, type TestContext } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
 import { CopyButton, SearchBox, Select } from '@helmx/ui'
 import {
   PluginClientContext, PluginClientHostContext, PluginSlot, createPluginClientContext,
@@ -23,7 +22,7 @@ import { ensureHappyDom } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeAsk, makeConversation, makeConversationDetail, makePlugin } from './helpers/fixtures.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
-import { HostStoreProviders } from './helpers/host-store.js'
+import { mountStoreRoot } from './helpers/host-store.js'
 
 ensureHappyDom()
 const e = React.createElement
@@ -31,18 +30,14 @@ const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
   makeConversation({ id, title: `Conv ${id}`, profileId: 'assistant', cwd: '/tmp/ws', model: 'openai/gpt-4o', thinkingLevel: 'off', stateChangeSeq: 1, completionSeq: 0, createdAt: 100, updatedAt: 100 + id, ...overrides })
 const makeSnap = (seq: number, extras: Partial<HelmxSnapshot> = {}): HelmxSnapshot => ({ bootId: 'boot-1', seq, conversations: [], pendingAsks: [], plugins: [], ui: [], ...extras })
 
-const cleanups: Array<() => void> = []
-function mountTree(tree: React.ReactNode): { host: HTMLElement; root: Root } {
-  const host = document.createElement('div'); document.body.appendChild(host)
-  const root = createRoot(host); act(() => { root.render(tree) })
-  cleanups.push(() => { act(() => root.unmount()); host.remove() })
-  return { host, root }
+async function mountProbe(t: TestContext, store: ReturnType<typeof makeTestStore>, element: React.ReactElement) {
+  const mounted = await mountStoreRoot(store, element)
+  t.onTestFinished(mounted.unmount)
+  return mounted.host
 }
 
 describe('plugin-host-bridge', () => {
-  afterEach(() => { while (cleanups.length > 0) cleanups.pop()?.() })
-
-  test('stable port handle & streaming isolation: conversationLives bursts only re-render matching useConversation subscriber', () => {
+  test('stable port handle & streaming isolation: conversationLives bursts only re-render matching useConversation subscriber', async (t) => {
     const conv1 = makeConv(1, { status: 'working' }); const conv2 = makeConv(2)
     const store = makeTestStore({
       authenticated: true, theme: 'dark', locale: 'en', assetsLoaded: true,
@@ -79,7 +74,7 @@ describe('plugin-host-bridge', () => {
       return e(PluginClientContext.Provider, { value: React.useMemo(() => createPluginClientContext(port, 'p1', 1), [port]) }, ...probes.map((P, idx) => e(P, { key: idx })))
     })
 
-    const { host } = mountTree(e(HostStoreProviders, { value: store }, e(ContextHolder)))
+    const host = await mountProbe(t, store, e(ContextHolder))
     assert.deepEqual([observedPorts.length, host.querySelector('button')?.getAttribute('title')], [1, 'Copy'])
     const base = { ...counts }
 
@@ -101,7 +96,7 @@ describe('plugin-host-bridge', () => {
     assert.deepEqual([lastLocale, counts.locale, host.querySelector('button')?.getAttribute('title'), counts.controls, counts.docP1, counts.nodes, counts.profiles], ['zh-CN', base.locale + 1, '复制', base.controls, base.docP1, base.nodes, base.profiles])
   })
 
-  test('three-state loaded/auth/error honesty & domain isolation across real bridge (nodes/profiles/models/doc/conversation)', async () => {
+  test('three-state loaded/auth/error honesty & domain isolation across real bridge (nodes/profiles/models/doc/conversation)', async (t) => {
     const localNode: NodeInfo = { id: 'local', kind: 'local', online: true }
     const gpuNode: NodeInfo = { id: 'gpu-1', kind: 'byom', online: true }
     const assistantProfile = { id: 'assistant', name: 'Assistant' } as Profile
@@ -115,7 +110,7 @@ describe('plugin-host-bridge', () => {
     const ModelsProbe = React.memo(() => { renders.models++; obs.models = useHostModels(); return null })
 
     const getObs = () => obs
-    mountTree(e(HostStoreProviders, { value: store }, e(NodesProbe), e(ProfilesProbe), e(ModelsProbe)))
+    await mountProbe(t, store, e(React.Fragment, null, e(NodesProbe), e(ProfilesProbe), e(ModelsProbe)))
     assert.ok(getObs().nodes === undefined && getObs().profiles === undefined && getObs().models === undefined)
     assert.deepEqual(renders, { nodes: 1, profiles: 1, models: 1 })
 
@@ -157,7 +152,7 @@ describe('plugin-host-bridge', () => {
       const port = React.useContext(PluginClientHostContext)!
       return e(PluginClientContext.Provider, { value: React.useMemo(() => createPluginClientContext(port, 'p1', 5), [port]) }, children)
     }
-    mountTree(e(HostStoreProviders, { value: authStore }, e(WithPlugin, null, e(AuthProbe))))
+    await mountProbe(t, authStore, e(WithPlugin, null, e(AuthProbe)))
     assert.deepEqual([authObs.models, authObs.doc, ensuredDocs, detailCalls], [undefined, undefined, [], [{ id: 5, force: undefined }]])
 
     act(() => authStore.reportLoad('conversation:5', new Error('network down')))
@@ -176,13 +171,13 @@ describe('plugin-host-bridge', () => {
     assert.equal(authObs.models, undefined)
   })
 
-  test('centralized conversationBackground slice & getServerNow calibrated clock injection', () => {
+  test('centralized conversationBackground slice & getServerNow calibrated clock injection', async (t) => {
     const panel: PluginUiContribution = { pluginId: 'builtin:workflow', surface: 'workbench.panel', spec: { id: 'runs', label: 'Runs', badge: { doc: 'run-badges', byConversationField: 'byConversation' }, client: { module: 'index.tsx', export: 'Runs' } } }
     const store = makeTestStore({ locale: 'en', conversations: [makeConv(1)], uiContributions: [panel], pluginDocs: {} })
     let hostRenders = 0; let hostSlice: ReturnType<typeof useConversationBackgroundSlice> | undefined
     const HostBgProbe = React.memo(() => { hostRenders += 1; hostSlice = useConversationBackgroundSlice(); return null })
 
-    mountTree(e(HostStoreProviders, { value: store }, e(HostBgProbe)))
+    await mountProbe(t, store, e(HostBgProbe))
     assert.deepEqual([hostRenders, hostSlice?.snapshot.unknown, hostSlice?.pendingBadgeDocs.has('builtin:workflow/run-badges')], [1, true, true])
 
     act(() => store.updateLive((prev) => ({
@@ -206,15 +201,15 @@ describe('plugin-host-bridge', () => {
     const skewMs = 15_000; observeServerEpoch(Date.now() - skewMs)
     let sampledPortNow: number | undefined; let sampledHookNow: number | undefined
     try {
-      mountTree(e(HostStoreProviders, { value: makeTestStore({ conversations: [makeConv(1, { status: 'working' })] }) }, e(() => { sampledPortNow = React.useContext(PluginClientHostContext)?.getServerNow?.(); sampledHookNow = useSharedNowMs(true); return null })))
+      await mountProbe(t, makeTestStore({ conversations: [makeConv(1, { status: 'working' })] }), e(() => { sampledPortNow = React.useContext(PluginClientHostContext)?.getServerNow?.(); sampledHookNow = useSharedNowMs(true); return null }))
       assert.ok(typeof sampledPortNow === 'number' && Number.isFinite(sampledPortNow) && typeof sampledHookNow === 'number' && Math.abs(Date.now() - sampledHookNow - skewMs) < 1500)
     } finally { resetServerClock() }
   })
 
-  test('refreshAssets / refreshNodes / checkAuth concurrency, error honesty, and abort/latest-request-wins contracts', async () => {
+  test('refreshAssets / refreshNodes / checkAuth concurrency, error honesty, and abort/latest-request-wins contracts', async (t) => {
     const assetStore = makeTestStore({ authenticated: true, assetsLoaded: false, profilesLoaded: false, models: [] })
     let obsModels: HostModelsSlice | undefined = { models: [] }
-    mountTree(e(HostStoreProviders, { value: assetStore }, e(() => { obsModels = useHostModels(); return null })))
+    await mountProbe(t, assetStore, e(() => { obsModels = useHostModels(); return null }))
     assert.equal(obsModels, undefined)
 
     let mode: 'fail' | 'empty' | 'populated' = 'fail'

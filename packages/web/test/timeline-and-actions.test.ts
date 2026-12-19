@@ -9,6 +9,7 @@ import { renderToString } from 'react-dom/server'
 import type { PluginUiContribution, SettingsPanelSpec } from '@helmx/protocol'
 import { resetHappyDom } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import { withApiStubs } from './helpers/fetch-stub.js'
 import { HostStoreProviders, withStoreRoot } from './helpers/host-store.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { findToolView, humanItemEntryKind, matchTimelineRenderer, sortByPriorityDescStable } from '../src/conversation/timeline-model.js'
@@ -57,10 +58,8 @@ test('groupedUi.settingsPanels, PluginDetailDrawer 多面板与 ConversationRowA
   assert.deepEqual(grouped.settingsPanels.filter((p) => p.pluginId === 'plugin-c').map((p) => p.spec.id), ['p1', 'p2', 'p0'])
   assert.equal(grouped.settingsPanels.filter((p) => p.pluginId === 'plugin-d').length, 1)
 
-  const origGetConfig = pluginsApi.getConfig
-  pluginsApi.getConfig = async () => ({ values: {}, schema: { type: 'object', additionalProperties: false, properties: {} } })
-  try {
-    await withStoreRoot(
+  await withApiStubs(pluginsApi, { getConfig: async () => ({ values: {}, schema: { type: 'object', additionalProperties: false, properties: {} } }) }, () =>
+    withStoreRoot(
       makeTestStore({ uiContributions: contributions }),
       e(PluginDetailDrawer, { plugin: makePlugin({ id: 'plugin-c', name: '多面板测试插件', version: '1.0.0', enabled: true }), open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false }),
       ({ host }) => {
@@ -68,8 +67,8 @@ test('groupedUi.settingsPanels, PluginDetailDrawer 多面板与 ConversationRowA
         const [i1, i2, i0] = ['第一面板', '第二面板', '缺省顺序'].map((s) => t.indexOf(s))
         assert.ok(i1! >= 0 && i2! > i1! && i0! > i2! && !t.includes('其他插件'))
       },
-    )
-  } finally { pluginsApi.getConfig = origGetConfig }
+    ),
+  )
 
   assert.match(renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: [humanConv] }) }, e(ConversationRowActionsMenu, { conversation: humanConv }))), /Conversation actions/)
   assert.equal(renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: [helmxConv] }) }, e(ConversationRowActionsMenu, { conversation: helmxConv }))), '')

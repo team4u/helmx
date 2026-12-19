@@ -38,13 +38,9 @@ function TestPluginClientContext({ children }: { children?: React.ReactNode }): 
 /** 同时注入真实宿主 store、SDK 宿主端口与插件上下文，不替换 hooks 或组件事件。 */
 export function TestStoreProvider({ value: store, children }: { value: HelmxExternalStore; children?: React.ReactNode }): React.ReactNode {
   return (
-    <HelmxExternalStoreContext.Provider value={store}>
-      <UiStateProvider store={store.uiState}>
-        <PluginClientHostBridge store={store}>
-          <TestPluginClientContext>{children ?? null}</TestPluginClientContext>
-        </PluginClientHostBridge>
-      </UiStateProvider>
-    </HelmxExternalStoreContext.Provider>
+    <HostStoreProviders value={store}>
+      <TestPluginClientContext>{children ?? null}</TestPluginClientContext>
+    </HostStoreProviders>
   )
 }
 

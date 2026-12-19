@@ -35,10 +35,11 @@ test('toolStatusIcon 与 buildToolViewProps 映射及可选字段省略', () => 
   assert.deepEqual(minimal, { callId: '', toolName: 'bash', status: 'done', isError: false, conversationId: 7 })
   for (const k of ['input', 'result', 'durationMs', 'presentationMeta', 'structuredOutput', 'siblingCalls']) assert.ok(!(k in minimal))
 
-  assert.deepEqual(
-    [buildToolViewProps(trace({ status: 'running' }), 1).status, buildToolViewProps(trace({ status: 'error', isError: true }), 1).status, buildToolViewProps(trace({ status: 'unknown' }), 1).status],
-    ['running', 'error', 'done'],
-  )
+  for (const [input, status] of [
+    [{ status: 'running' }, 'running'],
+    [{ status: 'error', isError: true }, 'error'],
+    [{ status: 'unknown' }, 'done'],
+  ] as const) assert.equal(buildToolViewProps(trace(input), 1).status, status)
   const full = buildToolViewProps(trace({
     callId: 'call_1', input: { cmd: 'ls' }, resultText: '预览', resultTruncation: { truncated: true, totalChars: 9000, totalLines: 300 },
     presentationMeta: { files: 2 }, startedAt: 123, durationMs: 456, artifactRef: 'art_x',
@@ -60,12 +61,16 @@ test('buildActiveEntryIndex 与 resolveAssistantAnchorEntry', () => {
   assert.deepEqual([...rewound.keys()], [1])
   assert.deepEqual([...buildActiveEntryIndex([entry(1, 'pi.assistant'), entry(2, 'pi.tool-result')]).keys()], [1, 2])
 
-  const a1 = aEntry(1, '第一段'), a2 = aEntry(2), a3 = aEntry(3, '收尾'), tr = entry(4, 'pi.tool-result'), empty = aEntry(5, '')
-  assert.equal(resolveAssistantAnchorEntry([1, 2, 3], new Map([[1, a1], [2, a2], [3, a3]])), a3)
-  assert.equal(resolveAssistantAnchorEntry([1, 2, 4], new Map([[1, aEntry(1)], [2, a2], [4, tr]])), a2)
-  assert.equal(resolveAssistantAnchorEntry([5], new Map([[5, empty]])), empty)
-  assert.equal(resolveAssistantAnchorEntry([4], new Map([[4, tr]])), undefined)
-  assert.equal(resolveAssistantAnchorEntry([404], new Map()), undefined)
+  const a2 = aEntry(2), a3 = aEntry(3, '收尾'), tool = entry(4, 'pi.tool-result'), empty = aEntry(5, '')
+  for (const [ids, entries, expected] of [
+    [[1, 2, 3], [aEntry(1, '第一段'), a2, a3], a3],
+    [[1, 2, 4], [aEntry(1), a2, tool], a2],
+    [[5], [empty], empty],
+    [[4], [tool], undefined],
+    [[404], [], undefined],
+  ] as const) {
+    assert.equal(resolveAssistantAnchorEntry(ids, new Map(entries.map((entry) => [entry.id, entry]))), expected)
+  }
 })
 
 test('buildSettledTimelinePrefix + buildLiveTimelineTail：历史项与 ToolTrace 保持 === 稳定且与 buildTimelineItems 严格等价', () => {
@@ -94,9 +99,12 @@ test('buildSettledTimelinePrefix + buildLiveTimelineTail：历史项与 ToolTrac
     ],
   }
   const live2: ConversationLive = { ...live1, text: '部分回答 1 + 增量 2', updatedAt: 101 }
-  const c1 = [...prefix.items, ...buildLiveTimelineTail(prefix, { live: live1, working: true })]
-  const c2 = [...prefix.items, ...buildLiveTimelineTail(prefix, { live: live2, working: true })]
-  assert.ok(c1[0] === c2[0] && c1[1] === c2[1] && c1[2] === c2[2] && firstTool(c2[1] as AssistantTurn) === settledToolRef)
-  assert.deepEqual(c1, buildTimelineItems(entries, { live: live1, working: true }))
-  assert.deepEqual(c2, buildTimelineItems(entries, { live: live2, working: true }))
+  const states = [live1, live2]
+  const projections = states.map((live) => [...prefix.items, ...buildLiveTimelineTail(prefix, { live, working: true })])
+  const [first, second] = projections
+  assert.ok(first!.slice(0, 3).every((item, index) => item === second![index]))
+  assert.ok(firstTool(second![1] as AssistantTurn) === settledToolRef)
+  for (const [index, live] of states.entries()) {
+    assert.deepEqual(projections[index], buildTimelineItems(entries, { live, working: true }))
+  }
 })

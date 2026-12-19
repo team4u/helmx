@@ -103,16 +103,16 @@ test('findWorkspaceChangesWorkbenchTab 仅按 purpose="workspace-changes" 发现
     spec: { id: 'diff-inspector', label: 'Git Review', layout: 'padded', preferredWidth: 'compact', purpose: 'workspace-changes' },
   }])
   const customPlugin = makePluginSummary({ id: 'community:git-review', managed: localInstall('git-review', '/ext/git-review', 1) })
-  assert.equal(findWorkspaceChangesWorkbenchTab({ groupedUi: customDeclared, plugins: [customPlugin], conversation: conv, targetConversationId: 42 }), 'plugin:community:git-review/diff-inspector')
-
-  // Disabled / failed / missing / mismatched target / missing conversation
-  for (const input of [
-    { groupedUi: customDeclared, plugins: [makePluginSummary({ id: 'community:git-review', enabled: false, status: 'disabled' })], conversation: conv, targetConversationId: 42 },
-    { groupedUi: customDeclared, plugins: [makePluginSummary({ id: 'community:git-review', enabled: true, status: 'failed' })], conversation: conv, targetConversationId: 42 },
-    { groupedUi: customDeclared, plugins: [], conversation: conv, targetConversationId: 42 },
-    { groupedUi: customDeclared, plugins: [customPlugin], conversation: conv, targetConversationId: 99 },
-    { groupedUi: customDeclared, plugins: [customPlugin], targetConversationId: 42 },
-  ]) assert.equal(findWorkspaceChangesWorkbenchTab(input), undefined)
+  const customFixture = { groupedUi: customDeclared, plugins: [customPlugin], conversation: conv, targetConversationId: 42 }
+  const { conversation: _conversation, ...withoutConversation } = customFixture
+  for (const [overrides, expected] of [
+    [{}, 'plugin:community:git-review/diff-inspector'],
+    [{ plugins: [makePluginSummary({ id: customPlugin.id, enabled: false, status: 'disabled' })] }, undefined],
+    [{ plugins: [makePluginSummary({ id: customPlugin.id, enabled: true, status: 'failed' })] }, undefined],
+    [{ plugins: [] }, undefined],
+    [{ targetConversationId: 99 }, undefined],
+  ] as const) assert.equal(findWorkspaceChangesWorkbenchTab({ ...customFixture, ...overrides }), expected)
+  assert.equal(findWorkspaceChangesWorkbenchTab(withoutConversation), undefined)
 
   // Scope guard
   const scopedDeclared = groupUiContributions([{
