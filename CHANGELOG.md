@@ -8,14 +8,14 @@
 
 - **会话条目与提交编号统一为整数**。HTTP、CLI 与 Action 的 `entryId` 和 `submissionId` 改用正整数。插件提交输入时要区分 `accepted`（附提交编号）和 `handled`（输入钩子已处理）。
 - **会话列表与详情采用新分页**。`conversations list` 默认列出所有层级和归属，按更新时间倒序，每页 50 条。用 `--level`、`--owned-by`、`--parent` 组合筛选，用 `--cursor` 续页。旧的 `--all`、`--top-level` 和 `--offset` 已移除。`conversations get` 默认返回 30 条精简时间线，`--view summary` 只读摘要，`--around-entry-id` 可读取指定条目附近的记录并双向翻页。
-- **`conversations grep` 支持多会话和工具筛选**。一次可查 20 个会话，使用 `--pattern` 进行不区分大小写的字面匹配，也可按角色、工具名、调用阶段或失败状态筛选。旧的 `--regex`、`--ignore-case` 和 `--scope` 已移除。全文搜索在指定单个会话时，默认取消每会话命中数限制。[CLI 参考](docs/cli/reference.md)
+- **`conversations grep` 支持多会话和工具筛选**。一次可查 20 个会话，使用 `--pattern` 进行不区分大小写的字面匹配，也可按角色、工具名、调用阶段或失败状态筛选。旧的 `--regex`、`--ignore-case` 和 `--scope` 已移除。全文搜索在指定单个会话时，默认取消每会话命中数限制。[CLI 参考](https://github.com/team4u/helmx/blob/v0.14.0/docs/cli/reference.md)
 - **编辑重发与模型重置入口调整**。用 `conversations rewrite --entry-id <n> --expected-state-seq <n> --text <text>` 代替 `send --replace-from`。编辑重发要求会话空闲，并校验读取时的状态版本。`runtime-model --clear` 改用 `--model null`，`conversations update` 也用 `null` 清除模型或思考强度覆写。发送来源由调用入口确定，`send --origin` 已移除。
-- **插件配置改用 JSON Schema**。外部插件需把 `ctx.configSchema` 改为闭合的对象 Schema，并用 `x-helmx` 声明展示提示和机密字段。配置更新按字段合并固定对象，整体替换数组和字典，传 `null` 可重置字段或对象组。CLI 的 `--set` 和 `--unset` 用于顶层字段，嵌套补丁用 `--input`。[插件开发手册](docs/plugins/plugin-development.md#插件配置与机密管理)
+- **插件配置改用 JSON Schema**。外部插件需把 `ctx.configSchema` 改为闭合的对象 Schema，并用 `x-helmx` 声明展示提示和机密字段。配置更新按字段合并固定对象，整体替换数组和字典，传 `null` 可重置字段或对象组。CLI 的 `--set` 和 `--unset` 用于顶层字段，嵌套补丁用 `--input`。[插件开发手册](https://github.com/team4u/helmx/blob/v0.14.0/docs/plugins/plugin-development.md#插件配置与机密管理)
 - **`ask_user` 简化提问格式**。提供 `question`，按需指定题型、选项和是否必答。选项用 `label` 表示文案，题目和选项的标识由工具生成。校验错误会指出问题编号和题目文案。
 
 ### 交接与历史召回
 
-- **先审阅交接开场，再创建会话**。`/handoff [@<角色>] <目标>` 围绕目标提炼当前计划与对话，在确认窗中可修改标题和开场。确认后新会话收到已审阅的正文，取消即返回原对话。角色默认取当前角色，目标节点或目录发生变化时需重新生成草稿。省略目标会直接交接计划原文或近期对话摘录。CLI 可用 `helmx plan handoff_draft` 预览，并用 `helmx plan handoff` 提交。旧的 `--note` 改用 `--goal`。[计划模式手册](docs/plugins/plan.md)
+- **先审阅交接开场，再创建会话**。`/handoff [@<角色>] <目标>` 围绕目标提炼当前计划与对话，在确认窗中可修改标题和开场。确认后新会话收到已审阅的正文，取消即返回原对话。角色默认取当前角色，目标节点或目录发生变化时需重新生成草稿。省略目标会直接交接计划原文或近期对话摘录。CLI 可用 `helmx plan handoff_draft` 预览，并用 `helmx plan handoff` 提交。旧的 `--note` 改用 `--goal`。[计划模式手册](https://github.com/team4u/helmx/blob/v0.14.0/docs/plugins/plan.md)
 - **历史检索先核对后续变化**。`conversations` 技能引导助手检查命中是否早于最近一次 `/clear`、结论后来是否修正或撤销，以及验证说法有没有工具结果支撑。
 
 ### 对话与移动端
@@ -35,20 +35,20 @@
 - **搜索、反链与引用直达原文**。搜索命中和反链可跳到实际内容所在行，反链显示引用原文及所属章节。标题旁可折叠章节或复制章节链接，嵌套列表也可折叠。输入 `@笔记名#` 可搜索章节并只引用选中的范围，文件变动导致定位失效时会提示重新选择。
 - **读写切换保留位置与选区**。用 `E` 从阅读进入编辑时会尽量保留选区和所在位置，完成编辑后回到原阅读位置。选区工具栏提供行内格式和「问 AI」，`Alt+↑` / `Alt+↓` 可移动段落或列表项。优化长文编辑响应与中文输入法合成时的补全行为。
 - **保存冲突可先对照再覆盖**。「对照改动」可查看草稿和磁盘内容各自相对于编辑基准的差异。覆盖前会重新校验刚才对照的文件版本，发现新的改动时会提示重新核对。
-- **`/capture` 附可回查的验证证据**。提炼时优先保留最新用户约束，标注省略的对话，并引导模型记录修正后的结论及待确认事项。文末来源直达具体消息，验证链接只收录提炼材料中的实际工具结果。[笔记手册](docs/plugins/notes.md)
+- **`/capture` 附可回查的验证证据**。提炼时优先保留最新用户约束，标注省略的对话，并引导模型记录修正后的结论及待确认事项。文末来源直达具体消息，验证链接只收录提炼材料中的实际工具结果。[笔记手册](https://github.com/team4u/helmx/blob/v0.14.0/docs/plugins/notes.md)
 
 ### 工作流、表单与 Swarm
 
-- **预设可按时区计算相对日期**。工作流库的启动和预设表单支持今天、上周、上月和最近 N 天等规则。CLI 用 `--date-rules` 提交。每次新启动计算日期，重跑和续跑沿用原运行的实际参数，支持显式替换参数。[工作流手册](docs/plugins/workflow.md#相对日期规则)
-- **参数编辑支持嵌套对象、条件与日期范围**。工作流、插件设置和 JSON 卡片共用表单，支持数组、字典、日期时间范围、可搜索时区与字段级错误。工作流提交当前活动分支的字段，按 Schema 合并预设里的嵌套参数，并由服务端判定定义是否可以免填参数直接运行。[DSL 指南](docs/workflows/dsl-guide.md)
+- **预设可按时区计算相对日期**。工作流库的启动和预设表单支持今天、上周、上月和最近 N 天等规则。CLI 用 `--date-rules` 提交。每次新启动计算日期，重跑和续跑沿用原运行的实际参数，支持显式替换参数。[工作流手册](https://github.com/team4u/helmx/blob/v0.14.0/docs/plugins/workflow.md#相对日期规则)
+- **参数编辑支持嵌套对象、条件与日期范围**。工作流、插件设置和 JSON 卡片共用表单，支持数组、字典、日期时间范围、可搜索时区与字段级错误。工作流提交当前活动分支的字段，按 Schema 合并预设里的嵌套参数，并由服务端判定定义是否可以免填参数直接运行。[DSL 指南](https://github.com/team4u/helmx/blob/v0.14.0/docs/workflows/dsl-guide.md)
 - **续跑与额度不足的处理更清楚**。续跑接管后，工作台聚焦新运行，旧失败从历史仍可打开。原生子代理遇到模型额度耗尽时停止自动尝试，并保留可供续接的执行记录。指定的压缩模型遇到额度耗尽或上游故障时，可在同一供应商内尝试一次当前会话模型。
-- **Swarm 历史按页读取**。看板默认打开最新一页，可翻查更早的帖子、归档成员和历史编组。唤醒或汇报只能带部分帖子时，可按序号查看全文。归档或关组时可确认已经处理的成员失败，清除待处理提示并保留失败记录。备份时请同时保留编组目录和 `group-catalog.sqlite`。[Swarm 手册](docs/plugins/swarm.md)
+- **Swarm 历史按页读取**。看板默认打开最新一页，可翻查更早的帖子、归档成员和历史编组。唤醒或汇报只能带部分帖子时，可按序号查看全文。归档或关组时可确认已经处理的成员失败，清除待处理提示并保留失败记录。备份时请同时保留编组目录和 `group-catalog.sqlite`。[Swarm 手册](https://github.com/team4u/helmx/blob/v0.14.0/docs/plugins/swarm.md)
 
 ### 稳定性与扩展
 
-- **限制长连接与并发任务的内存占用**。Hub 会回收长期停读的事件流和命令输出，工作流超出运行预算时保留账本供排查。单个 Hub 同时接纳最多 8 个工作流或后台子代理运行。会话排队上限为 32 条及 32 MiB，超限会明确提示。[工作流恢复与预算](docs/workflows/journaling-recovery.md)
+- **限制长连接与并发任务的内存占用**。Hub 会回收长期停读的事件流和命令输出，工作流超出运行预算时保留账本供排查。单个 Hub 同时接纳最多 8 个工作流或后台子代理运行。会话单次提交上限为 24 MiB，单会话队列最多容纳 32 条、合计 32 MiB。超限会明确提示。[工作流恢复与预算](https://github.com/team4u/helmx/blob/v0.14.0/docs/workflows/journaling-recovery.md)
 - **Windows 升级交接更可靠**。Hub 启动器按进程句柄确认子进程退出，避免 PID 被复用时误判退出状态或清理其他进程。
-- **插件命令与 JSON 卡片接入更新**。客户端实现的命令可声明 `requiresClient`，处理器不可用时会保留输入草稿并提示。移动端创建入口可用 `createLabel` 设置短标签。会话列表、详情和检索等只读动作可用于 JSON 卡片刷新。[扩展点契约](docs/architecture/extension-points.md)
+- **插件命令与 JSON 卡片接入更新**。客户端实现的命令可声明 `requiresClient`，处理器不可用时会保留输入草稿并提示。移动端创建入口可用 `createLabel` 设置短标签。会话列表、详情和检索等只读动作可用于 JSON 卡片刷新。[扩展点契约](https://github.com/team4u/helmx/blob/v0.14.0/docs/architecture/extension-points.md)
 
 ## v0.13.0 (2026-12-17)
 
