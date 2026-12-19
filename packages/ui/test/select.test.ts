@@ -5,7 +5,7 @@ import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
 import type { HelmxLocale } from '@helmx/protocol'
 import { MultiSelect, Select, UiLocaleProvider, type SelectChangeEvent, type SelectOption } from '../src/index.js'
-import { actClick, actKey, actRender, actType, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actRender, actType, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
 const noop = () => {}
@@ -180,6 +180,8 @@ test('Select multiple DOM：单击、键盘导航、activedescendant、多语言
     assert.ok(searchInput.getAttribute('aria-activedescendant'))
     await actKey(searchInput, 'Escape')
     assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+    // Radix FocusScope restores focus after the closing render commits.
+    await waitForCondition(() => document.activeElement === trigger)
     assert.ok(document.activeElement === trigger)
     await actClick(trigger)
     const reopenedSearch = document.body.querySelector<HTMLInputElement>('.helmx-select-search input')!
