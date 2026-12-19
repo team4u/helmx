@@ -22,6 +22,7 @@ import {
 } from '@helmx/protocol/browser'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
 import { usePersistedState, useUiStateStore } from '@helmx/ui'
+import { subscribeWithSelector } from 'zustand/middleware'
 import { createStore } from 'zustand/vanilla'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { SlashMenuItem } from '../lib/commands-model.js'
@@ -36,19 +37,6 @@ import { envDraftError, parseCompactSlashCommand, type EnvDraft, type PendingAtt
 import { mergeContextReferences, normalizeContextReference } from './context-references.js'
 import type { TemplateSessionState } from './template-slots-model.js'
 import { filterRewoundEntries, parseHelmxInputData } from './timeline-model.js'
-
-function createEmitter() {
-  const listeners = new Set<() => void>()
-  return {
-    subscribe: (fn: () => void): (() => void) => {
-      listeners.add(fn)
-      return () => { listeners.delete(fn) }
-    },
-    emit: (): void => {
-      for (const fn of listeners) fn()
-    },
-  }
-}
 
 const sameList = <T>(a: ReadonlyArray<T>, b: ReadonlyArray<T>): boolean =>
   a.length === b.length && a.every((v, i) => v === b[i])
@@ -418,32 +406,25 @@ export interface StandbyFocusRequest {
 
 const STANDBY_FILE_MAX_BYTES = 15 * 1024 * 1024
 const FORBIDDEN_META_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-const standbyDrafts = new Map<string, StandbyDraftState>()
-const standbyEmitter = createEmitter()
-const standbyFocus = createStore<StandbyFocusRequest | null>(() => null)
-let standbyFocusSeq = 0
-let localFileSeq = 0
 export const EMPTY_STANDBY_DIRTY_KEYS: ReadonlyArray<string> = []
-let standbyDirtyCache: ReadonlyArray<string> = EMPTY_STANDBY_DIRTY_KEYS
-let standbyDraftEpoch = 0
 
-export function requestStandbyFocus(input: { panel: 'primary' | 'split'; profileId: string; explicit?: boolean; caret?: 'start' | 'end' }): number {
-  standbyFocusSeq += 1
-  standbyFocus.setState({
-    seq: standbyFocusSeq,
-    panel: input.panel,
-    profileId: input.profileId,
-    explicit: input.explicit !== false,
-    ...(input.caret !== undefined ? { caret: input.caret } : {}),
-  }, true)
-  return standbyFocusSeq
+interface StandbyStoreState {
+  readonly drafts: ReadonlyMap<string, StandbyDraftState>
+  readonly focus: StandbyFocusRequest | null
+  readonly focusSeq: number
+  readonly epoch: number
+  readonly dirtyKeys: ReadonlyArray<string>
 }
-export const getStandbyFocusRequest = standbyFocus.getState
-export function clearStandbyFocusRequest(seq?: number): void {
-  if (seq === undefined || standbyFocus.getState()?.seq === seq) standbyFocus.setState(null, true)
-}
-export const useStandbyFocusRequest = (): StandbyFocusRequest | null =>
-  useSyncExternalStore(standbyFocus.subscribe, getStandbyFocusRequest, nullSnapshot)
+
+const standbyStore = createStore<StandbyStoreState>()(subscribeWithSelector((): StandbyStoreState => ({
+  drafts: new Map<string, StandbyDraftState>(),
+  focus: null,
+  focusSeq: 0,
+  epoch: 0,
+  dirtyKeys: EMPTY_STANDBY_DIRTY_KEYS,
+})))
+
+let localFileSeq = 0
 
 const hasStandbyUserContent = (d: StandbyDraftState): boolean =>
   d.text.trim() !== '' || d.templateSession !== undefined || d.references.length > 0 || d.localFiles.length > 0
@@ -451,21 +432,48 @@ const hasStandbyUserContent = (d: StandbyDraftState): boolean =>
 const isStandbyRecordDirty = (d: StandbyDraftState): boolean =>
   hasStandbyUserContent(d) || d.uploaded.length > 0 || d.sending || d.conversationId !== undefined
 
+function dirtyKeysOf(drafts: ReadonlyMap<string, StandbyDraftState>): ReadonlyArray<string> {
+  const keys = [...drafts.entries()].filter(([, draft]) => isStandbyRecordDirty(draft)).map(([key]) => key).sort()
+  return keys.length === 0 ? EMPTY_STANDBY_DIRTY_KEYS : keys
+}
+
+function setStandbyDrafts(drafts: Map<string, StandbyDraftState>): void {
+  standbyStore.setState({ drafts, dirtyKeys: dirtyKeysOf(drafts) })
+}
+
+export const subscribeStandbyDrafts = (listener: () => void): (() => void) =>
+  standbyStore.subscribe((state) => state.drafts, () => listener())
+const subscribeStandbyFocus = (listener: () => void): (() => void) =>
+  standbyStore.subscribe((state) => state.focus, () => listener())
+
+export function requestStandbyFocus(input: { panel: 'primary' | 'split'; profileId: string; explicit?: boolean; caret?: 'start' | 'end' }): number {
+  const seq = standbyStore.getState().focusSeq + 1
+  standbyStore.setState({
+    focusSeq: seq,
+    focus: {
+      seq,
+      panel: input.panel,
+      profileId: input.profileId,
+      explicit: input.explicit !== false,
+      ...(input.caret !== undefined ? { caret: input.caret } : {}),
+    },
+  })
+  return seq
+}
+export const getStandbyFocusRequest = (): StandbyFocusRequest | null => standbyStore.getState().focus
+export function clearStandbyFocusRequest(seq?: number): void {
+  const current = standbyStore.getState().focus
+  if (seq === undefined || current?.seq === seq) standbyStore.setState({ focus: null })
+}
+export const useStandbyFocusRequest = (): StandbyFocusRequest | null =>
+  useSyncExternalStore(subscribeStandbyFocus, getStandbyFocusRequest, nullSnapshot)
+
 export function isStandbyDraftDirty(key: string): boolean {
-  const d = standbyDrafts.get(key)
-  return d !== undefined && isStandbyRecordDirty(d)
+  const draft = standbyStore.getState().drafts.get(key)
+  return draft !== undefined && isStandbyRecordDirty(draft)
 }
 
-function notifyStandbyDrafts(dirtyKeysChanged = true): void {
-  if (dirtyKeysChanged) {
-    const keys = [...standbyDrafts.keys()].filter(isStandbyDraftDirty).sort()
-    if (!sameList(keys, standbyDirtyCache)) standbyDirtyCache = keys.length === 0 ? EMPTY_STANDBY_DIRTY_KEYS : keys
-  }
-  standbyEmitter.emit()
-}
-
-export const subscribeStandbyDrafts = standbyEmitter.subscribe
-export const standbyDirtyDraftKeys = (): ReadonlyArray<string> => standbyDirtyCache
+export const standbyDirtyDraftKeys = (): ReadonlyArray<string> => standbyStore.getState().dirtyKeys
 
 export interface StandbyCoordinate {
   panel: 'primary' | 'split'
@@ -481,13 +489,14 @@ export function standbyDraftKey(c: StandbyCoordinate): string {
   return JSON.stringify(normalized)
 }
 
-export const getStandbyDraft = (key: string): StandbyDraftState => standbyDrafts.get(key) ?? EMPTY_STANDBY_DRAFT
+export const getStandbyDraft = (key: string): StandbyDraftState => standbyStore.getState().drafts.get(key) ?? EMPTY_STANDBY_DRAFT
 
 export function updateStandbyDraft(key: string, patch: Partial<StandbyDraftState>): StandbyDraftState {
   const previous = getStandbyDraft(key)
   const next = { ...previous, ...patch }
-  standbyDrafts.set(key, next)
-  notifyStandbyDrafts(isStandbyRecordDirty(previous) !== isStandbyRecordDirty(next))
+  const drafts = new Map(standbyStore.getState().drafts)
+  drafts.set(key, next)
+  setStandbyDrafts(drafts)
   return next
 }
 
@@ -517,20 +526,22 @@ export function setStandbyDraftInputMeta(key: string, metaKey: string, value: un
 }
 
 function patchStandbyDraftIfPresent(key: string, patch: Partial<StandbyDraftState>): void {
-  if (standbyDrafts.has(key)) updateStandbyDraft(key, patch)
+  if (standbyStore.getState().drafts.has(key)) updateStandbyDraft(key, patch)
 }
 
 export function clearStandbyDraft(key: string): void {
-  if (standbyDrafts.delete(key)) notifyStandbyDrafts()
+  const drafts = new Map(standbyStore.getState().drafts)
+  if (!drafts.delete(key)) return
+  setStandbyDrafts(drafts)
 }
 
-function detachAnchoredRecord(key: string, draft: StandbyDraftState): boolean {
+function detachAnchoredRecord(drafts: Map<string, StandbyDraftState>, key: string, draft: StandbyDraftState): boolean {
   if (draft.conversationId === undefined || draft.sending) return false
   if (!hasStandbyUserContent(draft)) {
-    standbyDrafts.delete(key)
+    drafts.delete(key)
     return true
   }
-  standbyDrafts.set(key, { ...draft, conversationId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
+  drafts.set(key, { ...draft, conversationId: undefined, uploaded: [], error: null, thinkingLevelSynced: undefined })
   return true
 }
 
@@ -539,18 +550,22 @@ export const isAnchoredConversationProgressed = (
 ): boolean => c.completionSeq > 0 || c.status !== 'idle' || c.pendingAskCount > 0
 
 export function releaseStandbyAnchor(key: string): boolean {
-  const d = standbyDrafts.get(key)
-  if (d === undefined || !detachAnchoredRecord(key, d)) return false
-  notifyStandbyDrafts()
+  const state = standbyStore.getState()
+  const draft = state.drafts.get(key)
+  if (draft === undefined) return false
+  const drafts = new Map(state.drafts)
+  if (!detachAnchoredRecord(drafts, key, draft)) return false
+  setStandbyDrafts(drafts)
   return true
 }
 
 function detachStandbyDraftsWhere(shouldDetach: (conversationId: number) => boolean): boolean {
+  const drafts = new Map(standbyStore.getState().drafts)
   let changed = false
-  for (const [key, draft] of standbyDrafts) {
-    if (draft.conversationId !== undefined && shouldDetach(draft.conversationId) && detachAnchoredRecord(key, draft)) changed = true
+  for (const [key, draft] of drafts) {
+    if (draft.conversationId !== undefined && shouldDetach(draft.conversationId) && detachAnchoredRecord(drafts, key, draft)) changed = true
   }
-  if (changed) notifyStandbyDrafts()
+  if (changed) setStandbyDrafts(drafts)
   return changed
 }
 
@@ -568,20 +583,25 @@ export function reconcileAnchoredStandbyDrafts(
 }
 
 export function resetStandbyDrafts(): void {
-  standbyDraftEpoch++
-  standbyDrafts.clear()
-  clearStandbyFocusRequest()
-  notifyStandbyDrafts()
+  const state = standbyStore.getState()
+  standbyStore.setState({
+    drafts: new Map(),
+    dirtyKeys: EMPTY_STANDBY_DIRTY_KEYS,
+    focus: null,
+    epoch: state.epoch + 1,
+  })
 }
 
-export const currentStandbyDraftEpoch = (): number => standbyDraftEpoch
+export const currentStandbyDraftEpoch = (): number => standbyStore.getState().epoch
 
 export function resetEnvStandbyDraft(from: string, to: string): boolean {
-  const record = standbyDrafts.get(from)
-  if (record === undefined || (from !== to && standbyDrafts.has(to))) return false
-  standbyDrafts.set(to, { ...record, envCustomized: false, envNodeId: undefined, envCwd: undefined })
-  if (from !== to) standbyDrafts.delete(from)
-  notifyStandbyDrafts()
+  const state = standbyStore.getState()
+  const record = state.drafts.get(from)
+  if (record === undefined || (from !== to && state.drafts.has(to))) return false
+  const drafts = new Map(state.drafts)
+  drafts.set(to, { ...record, envCustomized: false, envNodeId: undefined, envCwd: undefined })
+  if (from !== to) drafts.delete(from)
+  setStandbyDrafts(drafts)
   return true
 }
 
@@ -589,13 +609,15 @@ export type StandbyDraftTransferResult = 'none' | 'moved' | 'target-occupied'
 
 export function transferStandbyDraftOnProfileSwitch(fromKey: string, toKey: string): StandbyDraftTransferResult {
   if (fromKey === toKey) return 'none'
-  const from = standbyDrafts.get(fromKey)
+  const state = standbyStore.getState()
+  const from = state.drafts.get(fromKey)
   if (from === undefined || from.sending || from.conversationId !== undefined) return 'none'
   const hasMeta = from.inputMeta !== undefined && Object.keys(from.inputMeta).length > 0
   if (!hasStandbyUserContent(from) && !hasMeta) return 'none'
-  const target = standbyDrafts.get(toKey)
+  const target = state.drafts.get(toKey)
   if (target !== undefined && isStandbyRecordDirty(target)) return 'target-occupied'
-  standbyDrafts.set(toKey, {
+  const drafts = new Map(state.drafts)
+  drafts.set(toKey, {
     ...EMPTY_STANDBY_DRAFT,
     text: from.text,
     ...(from.templateSession !== undefined ? { templateSession: from.templateSession } : {}),
@@ -603,8 +625,8 @@ export function transferStandbyDraftOnProfileSwitch(fromKey: string, toKey: stri
     localFiles: from.localFiles,
     inputMeta: hasMeta ? from.inputMeta : undefined,
   })
-  standbyDrafts.delete(fromKey)
-  notifyStandbyDrafts()
+  drafts.delete(fromKey)
+  setStandbyDrafts(drafts)
   return 'moved'
 }
 
@@ -839,8 +861,8 @@ export async function executeStandbySend(
     return 'failed'
   }
   updateStandbyDraft(key, { sending: true, error: null })
-  const epoch = standbyDraftEpoch
-  const stale = (): boolean => epoch !== standbyDraftEpoch
+  const epoch = currentStandbyDraftEpoch()
+  const stale = (): boolean => epoch !== currentStandbyDraftEpoch()
   let conversationId = record.conversationId
   try {
     if (conversationId === undefined) {
