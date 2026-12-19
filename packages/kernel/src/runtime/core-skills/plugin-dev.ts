@@ -4,7 +4,7 @@
  * Self-contained manual for both reusable full-stack micro-apps (L2 screen-bearing plugins)
  * and general external Helmx plugins:
  * - Layer 1 (`SKILL.md`): L1 vs L2 choice, `init`/`types`/`doctor`/`install` SOP, boundaries, and reference index.
- * - Layer 2 (`references/*.md`): backend APIs, frontend SDK exports, UI HIG (synced with `.helmx/skills/helmx-ui`),
+ * - Layer 2 (`references/*.md`): backend APIs, frontend SDK exports, UI HIG (compiled from `.helmx/skills/helmx-ui`),
  *   canonical JSX patterns, and `client.tsx` code splitting — all strictly `< 32 KiB` per file.
  *
  * Stored as compiled TypeScript modules inside `@helmx/kernel` so `tsc -b`, incremental
@@ -17,7 +17,7 @@ import {
   type SkillBundleAsset,
 } from '@helmx/protocol'
 import { renderSkillTemplate } from './template.js'
-import { HELMX_UI_HIG_BODY_MD, HELMX_UI_HIG_PATTERNS_MD } from './ui-hig.js'
+import { HELMX_UI_HIG_BODY_MD, HELMX_UI_HIG_PATTERNS_MD } from './ui-hig.generated.js'
 
 export const PLUGIN_DEV_SKILL_ID = 'plugin-dev'
 export const PLUGIN_DEV_SKILL_OWNER = 'core:plugins'

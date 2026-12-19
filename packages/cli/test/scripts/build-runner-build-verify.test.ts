@@ -2,14 +2,14 @@
 import { useTempDir } from '@helmx/test-kit/node'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'vitest'
-import { BuildArgError, buildUsageText, parseBuildArgs, planBuildStages } from '../../../../scripts/build.mjs'
+import { BuildArgError, buildUsageText, computeBackendTscFingerprint, parseBuildArgs, planBuildStages, prepareBuildDist } from '../../../../scripts/build.mjs'
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, parseTypecheckArgs, runParallelTypecheck, TYPECHECK_TARGETS, TypecheckArgError, type TypecheckTargetResult } from '../../../../scripts/typecheck.mjs'
 import { VerifyArgError, parseVerifyArgs, planVerifyStages, verifyUsageText } from '../../../../scripts/verify.mjs'
 import { EXTRA_PACKAGE_TEST_DEPS, forwardTestDependencyClosure, planTestCasRun, recordTestCasPass, REPO_GUARDS_UNIT_ID, REPO_WIDE_GUARD_FILES } from '../../../../scripts/lib/test-cas.mjs'
-import { FULL_TIER_TRIGGERS } from '../../../../scripts/lib/workspace-meta.mjs'
+import { classifyChange, FULL_TIER_TRIGGERS } from '../../../../scripts/lib/workspace-meta.mjs'
 import { repoRoot, runScriptSync, writeTree } from './helpers.js'
 
 const modulesFile = 'node_modules/.modules.yaml'
@@ -50,6 +50,35 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   const cliErr = runScriptSync('build.mjs', ['--unknown-flag'])
   assert.equal(cliErr.status, 2)
   assert.ok(cliErr.stderr.includes('Unknown argument') && buildUsageText().includes('--for-typecheck'))
+})
+
+test('HIG Markdown is a kernel build input and unchanged generation preserves the incremental timestamp', (t) => {
+  const root = useTempDir(t, 'helmx-hig-build-')
+  const skill = '.helmx/skills/helmx-ui/SKILL.md'
+  const patterns = '.helmx/skills/helmx-ui/references/patterns.md'
+  const generated = 'packages/kernel/src/runtime/core-skills/ui-hig.generated.ts'
+  const body = '# Guidelines\r\nUse `label` and ${value} here.\r\n'
+  writeTree(root, {
+    [skill]: `---\r\nname: helmx-ui\r\n---\r\n\r\n${body}`,
+    [patterns]: '# Patterns\n',
+    'packages/kernel/src/runtime/core-skills/index.ts': 'export {}\n',
+  })
+  for (const source of [skill, patterns]) assert.deepEqual(classifyChange(source), { pkg: 'kernel', kind: 'source' })
+  const plan = { mode: 'unit-deps', cleanPackages: ['kernel'], force: false }
+  const build = () => {
+    prepareBuildDist(root, plan)
+    return computeBackendTscFingerprint(root, plan)
+  }
+  const first = build()
+  const generatedPath = path.join(root, generated)
+  assert.ok(readFileSync(generatedPath, 'utf8').includes(JSON.stringify(body.replace(/\r\n/g, '\n'))))
+  utimesSync(generatedPath, 1, 1)
+  assert.equal(build(), first)
+  assert.equal(statSync(generatedPath).mtimeMs, 1000)
+
+  writeFileSync(path.join(root, patterns), '# New patterns\n')
+  assert.notEqual(build(), first)
+  assert.ok(readFileSync(generatedPath, 'utf8').includes(JSON.stringify('# New patterns\n')))
 })
 
 test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerifyArgs, planVerifyStages, and CLI exit 2', () => {

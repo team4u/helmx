@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateUiHig } from './generate-ui-hig.mjs';
 import { hashDirectoryInto, hashFileInto, isRealDirectory, isRegularFile } from './lib/fs-hash.mjs';
 import { pruneDist } from './lib/prune-dist.mjs';
 import {
@@ -321,6 +322,8 @@ function flushCommandOutput(command, res, quiet) {
  * @param {NodeJS.ProcessEnv} [env]
  */
 export function prepareBuildDist(repoRoot, plan, env = process.env) {
+  // The generated module is hashed with kernel/src and must exist before dist pruning or a CAS lookup.
+  if (plan.cleanPackages.includes('kernel')) generateUiHig(repoRoot);
   for (const pkg of plan.cleanPackages) {
     const pkgRoot = path.join(repoRoot, 'packages', pkg);
     const preserveClients = pkg === 'plugins';

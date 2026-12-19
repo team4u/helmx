@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateUiHig } from './generate-ui-hig.mjs';
 import {
   createParentDeathWatchdog,
   DEFAULT_GROUP_POLL_MS,
@@ -47,6 +48,7 @@ export async function runVitestSupervised({
   killGraceMs = DEFAULT_KILL_GRACE_MS,
   prefix = 'run-tests',
 }) {
+  if (!useDist) generateUiHig(repoRoot);
   const stepLog = createDiagLogger(prefix);
   const startMs = Date.now();
   const timeoutMs = suiteTimeoutMs({ prefix, defaultMs: forceIsolate ? ISOLATED_SUITE_TIMEOUT_MS : DEFAULT_SUITE_TIMEOUT_MS });

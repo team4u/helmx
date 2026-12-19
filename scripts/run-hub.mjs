@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateUiHig } from './generate-ui-hig.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -32,6 +33,8 @@ const childEnv = { ...process.env };
 if (childEnv.TSX_TSCONFIG_PATH === undefined) {
   childEnv.TSX_TSCONFIG_PATH = path.join(repoRoot, 'tsconfig.dev.json');
 }
+
+generateUiHig(repoRoot);
 
 const child = spawn(process.execPath, [tsxCli, path.join(repoRoot, 'packages/hub/src/main.ts'), ...process.argv.slice(2)], {
   stdio: 'inherit',
