@@ -14,6 +14,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { UI_HIG_SOURCES } from '../generate-ui-hig.mjs';
 import { PACKAGE_TIERS, TEST_SUFFIXES } from './test-tiers.mjs';
 
 export { PACKAGE_TIERS, TEST_SUFFIXES };
@@ -129,6 +130,7 @@ export function classifyChange(file) {
   if (file.startsWith('scripts/') && file.endsWith('.mjs')) {
     return { pkg: null, kind: 'root-trigger' };
   }
+  if (UI_HIG_SOURCES.includes(file)) return { pkg: 'kernel', kind: 'source' };
   const m = /^packages\/([^/]+)\/(.*)$/.exec(file);
   if (!m) return { pkg: null, kind: 'outside' };
   const rest = m[2];
