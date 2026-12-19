@@ -17,7 +17,7 @@
     }
   },
   "scripts": {
-    "build": "node ../../scripts/generate-ui-hig.mjs && node ../../scripts/clean-dist.mjs && tsc -p tsconfig.json",
+    "build": "node ../../scripts/generate-ui-hig.mjs && node ../../scripts/clean-dist.mjs && tsc -p tsconfig.json && node ../../scripts/copy-core-skill-assets.mjs",
     "typecheck": "node ../../scripts/generate-ui-hig.mjs && tsc --noEmit -p tsconfig.json",
     "test": "node ../../scripts/test-suites.mjs --package kernel"
   },

@@ -19,8 +19,9 @@ import {
   type PluginConfigStore,
   type PluginHostBackend,
   type PluginHostOptions,
-  type PluginSessionDocStore,
 } from '../../src/plugins/index.js'
+import { MemorySessionDocStore } from '../../src/testing.js'
+export { MemorySessionDocStore } from '../../src/testing.js'
 import {
   MemoryDocStore,
   cleanupDir,
@@ -29,41 +30,6 @@ import {
   makeTempDir,
   type CleanupRegistrar,
 } from '../helpers.js'
-
-/** In-memory `PluginSessionDocStore` for unit tests of `ctx.sessionDoc` and doc limits. */
-export class MemorySessionDocStore implements PluginSessionDocStore {
-  readonly store = new Map<string, string>()
-  flushed = false
-
-  get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.store.get(`${pluginId}\0${name}\0${conversationId}`)
-  }
-  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
-    this.store.set(`${pluginId}\0${name}\0${conversationId}`, valueJson)
-  }
-  delete(pluginId: string, name: string, conversationId: number): void {
-    this.store.delete(`${pluginId}\0${name}\0${conversationId}`)
-  }
-  listConversationIds(pluginId: string, name: string): number[] {
-    const out: number[] = []
-    const prefix = `${pluginId}\0${name}\0`
-    for (const key of this.store.keys()) {
-      if (!key.startsWith(prefix)) continue
-      const id = Number(key.split('\0')[2])
-      if (Number.isSafeInteger(id) && id > 0) out.push(id)
-    }
-    return out.sort((a, b) => a - b)
-  }
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}\0`
-    for (const key of [...this.store.keys()]) {
-      if (key.startsWith(prefix)) this.store.delete(key)
-    }
-  }
-  async flush(): Promise<void> {
-    this.flushed = true
-  }
-}
 
 export function makeConversation(
   id: number,

@@ -228,6 +228,11 @@ export function planBuildStages(options = {}) {
 
   const forceArgs = force ? ['--force'] : [];
   const quietArgs = quiet ? ['--quiet'] : [];
+  const coreSkillAssetsCommand = {
+    cmd: execPath,
+    args: [path.join(repoRoot, 'scripts/copy-core-skill-assets.mjs')],
+    label: 'copy-core-skill-assets',
+  };
 
   if (mode === 'unit-deps') {
     return {
@@ -240,7 +245,7 @@ export function planBuildStages(options = {}) {
         label: 'tsc -b packages/platform packages/plugin-build packages/kernel',
       },
       webCommand: null,
-      postTscCommands: [],
+      postTscCommands: [coreSkillAssetsCommand],
       payloadCommand: null,
     };
   }
@@ -257,6 +262,7 @@ export function planBuildStages(options = {}) {
       },
       webCommand: null,
       postTscCommands: [
+        coreSkillAssetsCommand,
         {
           cmd: execPath,
           args: [path.join(repoRoot, 'packages/plugins/scripts/copy-plugin-clients.mjs'), ...forceArgs, ...quietArgs],
@@ -282,6 +288,7 @@ export function planBuildStages(options = {}) {
       label: 'build-web',
     },
     postTscCommands: [
+      coreSkillAssetsCommand,
       {
         cmd: execPath,
         args: [path.join(repoRoot, 'packages/plugins/scripts/copy-plugin-clients.mjs'), ...forceArgs, ...quietArgs],

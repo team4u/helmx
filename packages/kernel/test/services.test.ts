@@ -50,7 +50,6 @@ import {
   PROFILES_SKILL_MD,
   PROFILES_SKILL_OWNER,
   bootstrapCoreSkills,
-  renderSkillTemplate,
 } from '../src/runtime/core-skills/index.js'
 import { scanPluginTsxUiHygiene } from '@helmx/plugin-build'
 import { MANAGED_EXEC_ENV_VARS } from '@helmx/envfabric'
@@ -252,8 +251,6 @@ test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', as
   assert.equal(PLUGIN_DEV_BACKEND_API_MD.includes('ctx.host.conversations.deliverAgentReport'), false)
   assert.equal(NODES_SKILL_MD.includes('builtin:port-forward') || NODES_SKILL_MD.includes('`port-forward`'), false)
   assert.equal(PLUGIN_DEV_SKILL_MD.includes('generative-ui') || PLUGIN_DEV_SKILL_MD.includes('skillId: "helmx-cli"'), false)
-  assert.throws(() => renderSkillTemplate('hello {{UNKNOWN_VAR}}', {}), (e: unknown) => e instanceof HelmxError && e.code === 'unreplaced_skill_placeholder')
-
   // 2. helmx-ui HIG byte-for-byte sync + TSX hygiene
   const repoRoot = resolve(testDir, '..', '..', '..')
   const skillRaw = (await readFile(join(repoRoot, '.helmx', 'skills', 'helmx-ui', 'SKILL.md'), 'utf8')).replace(/\r\n/g, '\n')

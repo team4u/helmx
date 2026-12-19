@@ -8,14 +8,6 @@
 
 import assert from 'node:assert/strict'
 import { realpathSync } from 'node:fs'
-import { createModels } from '@earendil-works/pi-ai/models'
-import {
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-  type FauxProviderHandle,
-  type RegisterFauxProviderOptions,
-} from '@earendil-works/pi-ai/providers/faux'
 import type {
   ArtifactMetadata,
   AskCreateSpec,
@@ -36,14 +28,21 @@ import {
   KernelRuntime,
   PluginHost,
   type KernelRuntimeOptions,
-  type PluginConfigStore,
-  type PluginDocStore,
   type PluginHostBackend,
   type PluginKvRawEntry,
   type PluginKvStore,
-  type PluginSessionDocStore,
 } from '@helmx/kernel'
-import { hostBackendStub } from '@helmx/kernel/testing'
+import {
+  fauxToolMsg,
+  makeFauxModels,
+  makeFauxProvider,
+  MemoryConfigStore,
+  MemoryDocStore,
+  MemorySessionDocStore,
+  type FauxProviderHandle,
+  type RegisterFauxProviderOptions,
+  hostBackendStub,
+} from '@helmx/kernel/testing'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -133,130 +132,18 @@ export {
   type GitTemplate,
 } from '@helmx/test-kit/git'
 
-export type { FauxProviderHandle, RegisterFauxProviderOptions }
-
-/**
- * 内存版 `PluginDocStore`：隔离插件全局文档（`${pluginId}:${name}`），
- * 提供 `store` / `writes` / `flushCount` 与 `clear` / `has` / `peek` / `keys` 检查辅助。
- */
-export class MemoryDocStore implements PluginDocStore {
-  readonly store = new Map<string, unknown>()
-  readonly writes: string[] = []
-  flushCount = 0
-
-  get<T>(key: string, initial: T): T {
-    return this.store.has(key) ? structuredClone(this.store.get(key) as T) : structuredClone(initial)
-  }
-
-  set<T>(key: string, value: T): void {
-    this.store.set(key, structuredClone(value))
-    this.writes.push(key)
-  }
-
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}:`
-    for (const key of [...this.store.keys()]) {
-      if (key.startsWith(prefix) && !key.slice(prefix.length).includes(':')) {
-        this.store.delete(key)
-      }
-    }
-  }
-
-  async flush(): Promise<void> {
-    this.flushCount += 1
-  }
-
-  /** 清空已存储文档、写记录与 flush 计数。 */
-  clear(): void {
-    this.store.clear()
-    this.writes.length = 0
-    this.flushCount = 0
-  }
-
-  /** 判断指定存储键是否存在。 */
-  has(key: string): boolean {
-    return this.store.has(key)
-  }
-
-  /** 读取存储键的克隆快照（不触发初值回落）。 */
-  peek<T = unknown>(key: string): T | undefined {
-    return this.store.has(key) ? structuredClone(this.store.get(key) as T) : undefined
-  }
-
-  /** 返回当前所有存储键列表。 */
-  keys(): string[] {
-    return [...this.store.keys()]
-  }
+export {
+  fauxToolMsg,
+  makeFauxModels,
+  makeFauxProvider,
+  MemoryConfigStore,
+  MemoryDocStore,
+  MemorySessionDocStore,
 }
+export type { FauxProviderHandle, RegisterFauxProviderOptions }
 
 function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
-}
-
-/**
- * 内存版 `PluginSessionDocStore`：键语义与真实 `state.sqlite` 持久层一致（`${pluginId}\0${name}\0${conversationId}`），
- * `store` / `writes` 供测试断言零持久写入；`flush` 恒成功。
- */
-export class MemorySessionDocStore implements PluginSessionDocStore {
-  readonly store = new Map<string, string>()
-  readonly writes: string[] = []
-  private readonly onFlush?: () => void | Promise<void>
-  flushCount = 0
-
-  constructor(options: { onFlush?: () => void | Promise<void> } = {}) {
-    this.onFlush = options.onFlush
-  }
-
-  get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.store.get(`${pluginId}\0${name}\0${conversationId}`)
-  }
-
-  getParsed<T = unknown>(pluginId: string, name: string, conversationId: number): T | undefined {
-    const raw = this.get(pluginId, name, conversationId)
-    return raw === undefined ? undefined : (JSON.parse(raw) as T)
-  }
-
-  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
-    this.store.set(`${pluginId}\0${name}\0${conversationId}`, valueJson)
-    this.writes.push(`${pluginId}:${name}:${conversationId}`)
-  }
-
-  setParsed<T>(pluginId: string, name: string, conversationId: number, value: T): void {
-    this.put(pluginId, name, conversationId, JSON.stringify(value))
-  }
-
-  delete(pluginId: string, name: string, conversationId: number): void {
-    this.store.delete(`${pluginId}\0${name}\0${conversationId}`)
-  }
-
-  deleteConversation(conversationId: number): void {
-    const suffix = `\0${conversationId}`
-    for (const key of [...this.store.keys()]) {
-      if (key.endsWith(suffix)) this.store.delete(key)
-    }
-  }
-
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}\0`
-    for (const key of [...this.store.keys()]) {
-      if (key.startsWith(prefix)) this.store.delete(key)
-    }
-  }
-
-  listConversationIds(pluginId: string, name: string): number[] {
-    const out: number[] = []
-    for (const key of this.store.keys()) {
-      if (!key.startsWith(`${pluginId}\0${name}\0`)) continue
-      const id = Number(key.split('\0')[2])
-      if (Number.isSafeInteger(id) && id > 0) out.push(id)
-    }
-    return out.sort((a, b) => a - b)
-  }
-
-  async flush(): Promise<void> {
-    this.flushCount += 1
-    if (this.onFlush) await this.onFlush()
-  }
 }
 
 /**
@@ -436,60 +323,6 @@ export function createMemoryWorktreeKv(store: MemoryKvStore = new MemoryKvStore(
   }
 }
 
-/**
- * 内存版 `PluginConfigStore`：支持可选的全局默认配置 `initial`，
- * 并按 `pluginId` 独立持久化 `set()` 写入的配置快照。
- */
-export class MemoryConfigStore implements PluginConfigStore {
-  readonly store = new Map<string, Record<string, unknown>>()
-  private readonly defaults: Record<string, unknown>
-
-  constructor(initial: Record<string, unknown> = {}) {
-    this.defaults = structuredClone(initial)
-  }
-
-  get(pluginId: string): Record<string, unknown> {
-    const saved = this.store.get(pluginId)
-    return saved !== undefined ? structuredClone(saved) : structuredClone(this.defaults)
-  }
-
-  set(pluginId: string, value: Record<string, unknown>): void {
-    this.store.set(pluginId, structuredClone(value))
-  }
-
-  /** 清空已写入的插件级配置覆盖。 */
-  clear(): void {
-    this.store.clear()
-  }
-}
-
-/** 创建官方 `fauxProvider` 句柄（配合 `KernelRuntimeOptions.providers` 注入，不阻断插件 `ctx.provider`）。 */
-export function makeFauxProvider(options?: RegisterFauxProviderOptions): FauxProviderHandle {
-  return fauxProvider(options)
-}
-
-/** 创建单工具调用的 faux assistant 回合消息（`stopReason: 'toolUse'`）。 */
-export function fauxToolMsg(
-  name: string,
-  args: Record<string, unknown> = {},
-  callOpts?: { id?: string },
-) {
-  return fauxAssistantMessage([fauxToolCall(name, args as Parameters<typeof fauxToolCall>[1], callOpts)], {
-    stopReason: 'toolUse',
-  })
-}
-
-/** 创建挂载 `fauxProvider` 的真实 `Models` 集合与控制句柄。 */
-export function makeFauxModels(options?: RegisterFauxProviderOptions): {
-  models: ReturnType<typeof createModels>
-  faux: FauxProviderHandle
-} {
-  const models = createModels()
-  const faux = fauxProvider(options)
-  models.setProvider(faux.provider)
-  return { models, faux }
-}
-
 export interface OpenMinimalRuntimeOptions {
   t?: CleanupRegistrar
   dataDir?: string
@@ -525,7 +358,7 @@ export async function openMinimalRuntime(
 }> {
   const ownedTempDir = options.dataDir === undefined
   const dataDir = options.dataDir ?? await makeTempDir(options.prefix ?? 'helmx-min-rt-')
-  const faux = options.faux ?? fauxProvider(options.fauxOptions)
+  const faux = options.faux ?? makeFauxProvider(options.fauxOptions)
   let runtime: KernelRuntime | undefined
   let closing: Promise<void> | undefined
   const dispose = async () => {

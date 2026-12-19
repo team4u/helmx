@@ -34,5 +34,14 @@ export {
 } from './runtime/tools.js';
 // PluginHost test fixtures (shared with sibling package HTTP route suites, e.g. `@helmx/hub-http`).
 export { MemoryDocStore } from './testing/memory-doc-store.js';
+export {
+  fauxToolMsg,
+  makeFauxModels,
+  makeFauxProvider,
+  MemoryConfigStore,
+  MemorySessionDocStore,
+  type FauxProviderHandle,
+  type RegisterFauxProviderOptions,
+} from './testing/plugin-fixtures.js';
 export { PluginHostBackendFixtureBase, createPluginHostBackendFixture } from './testing/plugin-host-backend.js';
 export { hostBackendStub } from './testing/host-backend-stub.js';

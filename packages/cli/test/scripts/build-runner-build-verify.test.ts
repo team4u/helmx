@@ -30,22 +30,22 @@ test('scripts/build.mjs: parseBuildArgs & planBuildStages cover full, --skip-pay
   assert.deepEqual(fullPlan.cleanPackages, ALL_CLEAN_PKGS)
   assert.deepEqual(fullPlan.tscCommand.args, ['/tsc.js', '-b', 'tsconfig.build.json', '--force'])
   assert.ok(fullPlan.webCommand?.args.includes('--force') && fullPlan.payloadCommand?.args.includes('--force'))
-  assert.deepEqual(fullPlan.postTscCommands.map((c) => c.label), ['copy-plugin-clients', 'generate-sdk-types'])
+  assert.deepEqual(fullPlan.postTscCommands.map((c) => c.label), ['copy-core-skill-assets', 'copy-plugin-clients', 'generate-sdk-types'])
 
   const skipPlan = plan('skip-payload')
   assert.ok(skipPlan.payloadCommand === null && skipPlan.webCommand !== null)
-  assert.deepEqual(skipPlan.postTscCommands.map((c) => c.label), ['copy-plugin-clients', 'generate-sdk-types'])
+  assert.deepEqual(skipPlan.postTscCommands.map((c) => c.label), ['copy-core-skill-assets', 'copy-plugin-clients', 'generate-sdk-types'])
 
   const tcPlan = plan('for-typecheck')
   assert.deepEqual(tcPlan.cleanPackages, ALL_CLEAN_PKGS.slice(0, -1))
   assert.equal(tcPlan.cleanPackages.includes('cli'), false)
   assert.deepEqual(tcPlan.tscCommand.args, ['/tsc.js', '-b', 'packages/hub', 'packages/node'])
-  assert.deepEqual([tcPlan.webCommand, tcPlan.postTscCommands.length, tcPlan.payloadCommand], [null, 1, null])
+  assert.deepEqual([tcPlan.webCommand, tcPlan.postTscCommands.length, tcPlan.payloadCommand], [null, 2, null])
 
   const unitPlan = plan('unit-deps')
   assert.deepEqual(unitPlan.cleanPackages, ['protocol', 'env-io', 'envfabric', 'platform', 'plugin-build', 'kernel'])
   assert.deepEqual(unitPlan.tscCommand.args, ['/tsc.js', '-b', 'packages/platform', 'packages/plugin-build', 'packages/kernel'])
-  assert.deepEqual([unitPlan.webCommand, unitPlan.postTscCommands.length, unitPlan.payloadCommand], [null, 0, null])
+  assert.deepEqual([unitPlan.webCommand, unitPlan.postTscCommands.length, unitPlan.payloadCommand], [null, 1, null])
 
   const cliErr = runScriptSync('build.mjs', ['--unknown-flag'])
   assert.equal(cliErr.status, 2)
@@ -56,7 +56,8 @@ test('HIG Markdown is a kernel build input and unchanged generation preserves th
   const root = useTempDir(t, 'helmx-hig-build-')
   const skill = '.helmx/skills/helmx-ui/SKILL.md'
   const patterns = '.helmx/skills/helmx-ui/references/patterns.md'
-  const generated = 'packages/kernel/src/runtime/core-skills/ui-hig.generated.ts'
+  const generated = 'packages/kernel/src/runtime/core-skills/assets/plugin-dev/references/ui-hig.md'
+  const generatedPatterns = 'packages/kernel/src/runtime/core-skills/assets/plugin-dev/references/ui-patterns.md'
   const body = '# Guidelines\r\nUse `label` and ${value} here.\r\n'
   writeTree(root, {
     [skill]: `---\r\nname: helmx-ui\r\n---\r\n\r\n${body}`,
@@ -71,14 +72,15 @@ test('HIG Markdown is a kernel build input and unchanged generation preserves th
   }
   const first = build()
   const generatedPath = path.join(root, generated)
-  assert.ok(readFileSync(generatedPath, 'utf8').includes(JSON.stringify(body.replace(/\r\n/g, '\n'))))
+  assert.equal(readFileSync(generatedPath, 'utf8'), body.replace(/\r\n/g, '\n'))
+  assert.equal(readFileSync(path.join(root, generatedPatterns), 'utf8'), '# Patterns\n')
   utimesSync(generatedPath, 1, 1)
   assert.equal(build(), first)
   assert.equal(statSync(generatedPath).mtimeMs, 1000)
 
   writeFileSync(path.join(root, patterns), '# New patterns\n')
   assert.notEqual(build(), first)
-  assert.ok(readFileSync(generatedPath, 'utf8').includes(JSON.stringify('# New patterns\n')))
+  assert.equal(readFileSync(path.join(root, generatedPatterns), 'utf8'), '# New patterns\n')
 })
 
 test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerifyArgs, planVerifyStages, and CLI exit 2', () => {

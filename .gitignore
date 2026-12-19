@@ -7,7 +7,8 @@ dist/
 node_modules
 
 # Build & artifacts
-/packages/kernel/src/runtime/core-skills/ui-hig.generated.ts
+/packages/kernel/src/runtime/core-skills/assets/plugin-dev/references/ui-hig.md
+/packages/kernel/src/runtime/core-skills/assets/plugin-dev/references/ui-patterns.md
 /build/
 *.tsbuildinfo
 *.tgz

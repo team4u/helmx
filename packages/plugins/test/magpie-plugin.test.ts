@@ -185,7 +185,7 @@ test('magpie6-8 & 20-21: providers 端口生命周期、动作契约、auth/stre
     assert.equal(provider.baseUrl, `${DEFAULT_MAGPIE_ROOT}/v1`)
     await env.host.setConfig(MAGPIE, { gatewayUrl: 'http://127.0.0.1:9999' })
     assert.equal(provider.baseUrl, 'http://127.0.0.1:9999/v1')
-    await env.host.setConfig(MAGPIE, {})
+    await env.host.setConfig(MAGPIE, { gatewayUrl: null })
 
     const acts = env.host.listActions().filter((a) => a.pluginId === MAGPIE)
     assert.deepEqual(acts.map((a) => a.id).sort(), ['quota', 'refresh', 'status'])
@@ -282,7 +282,7 @@ test('magpie9-14: 故障诚实性、未配置 loopback 静默空闲、onCatalogC
     assert.equal((await env.models.refresh({ providers: ['magpie'], allowNetwork: true, force: true })).errors.size, 1)
     assert.equal(env.models.getModels('magpie').length, 0)
     await expectErr(() => invokeMagpie(env, 'refresh'), 'magpie_gateway_unreachable')
-    await env.host.setConfig(MAGPIE, {})
+    await env.host.setConfig(MAGPIE, { gatewayUrl: null })
     await env.models.refresh({ providers: ['magpie'], allowNetwork: false })
     assert.equal(env.models.getModels('magpie').length, 5)
 

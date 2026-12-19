@@ -3,8 +3,6 @@
  * Stays in-memory (avoiding direct `node:fs` / `node:child_process` imports) so pure unit tests remain shardable.
  */
 import assert from 'node:assert/strict'
-import { createModels } from '@earendil-works/pi-ai/models'
-import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import {
   deferred,
   makeConversationSummary,
@@ -24,7 +22,7 @@ import {
 } from '@helmx/test-kit/node'
 import { createPluginManagement, doctorPluginDir as buildDoctorPluginDir } from '@helmx/plugin-build'
 import type { PluginBuildProvider, PluginDoctorReport, PluginManagementPort, PluginPackagesConfigPort } from '@helmx/protocol'
-import { createPluginDoctorHost, type PluginConfigStore, type PluginDocStore, type PluginHost } from '../src/plugins/index.js'
+import { createPluginDoctorHost, type PluginDocStore, type PluginHost } from '../src/plugins/index.js'
 
 /** In-memory install-record store (`config.json` `pluginPackages` equivalent) for tests that never restart the kernel. */
 function inMemoryPackagesConfig(): PluginPackagesConfigPort {
@@ -87,45 +85,22 @@ export async function waitFor(
   return kitWaitFor(predicate, options)
 }
 
-/** In-memory implementation of PluginConfigStore shared by plugin and host tests (incremental patch + null delete, matching HelmxPluginConfigStore). */
-export class MemoryConfigStore implements PluginConfigStore {
-  readonly store = new Map<string, Record<string, unknown>>()
-
-  get(pluginId: string): Record<string, unknown> {
-    return { ...this.store.get(pluginId) }
-  }
-
-  set(pluginId: string, value: Record<string, unknown>): void {
-    const next: Record<string, unknown> = { ...(this.store.get(pluginId) ?? {}) }
-    for (const [key, entry] of Object.entries(value)) {
-      if (entry === null) delete next[key]
-      else next[key] = entry
-    }
-    if (Object.keys(next).length === 0) this.store.delete(pluginId)
-    else this.store.set(pluginId, next)
-  }
-}
-
 /**
  * PluginHost test fixtures exposed through `@helmx/kernel/testing` (shared with sibling package tests, e.g.
  * `@helmx/hub-http` HTTP route suites); re-exported here so kernel tests keep a single helpers barrel.
  */
 export {
+  fauxToolMsg,
+  makeFauxModels,
+  makeFauxProvider,
+  MemoryConfigStore,
   MemoryDocStore,
+  MemorySessionDocStore,
   PluginHostBackendFixtureBase,
   createPluginHostBackendFixture,
+  type FauxProviderHandle,
+  type RegisterFauxProviderOptions,
 } from '../src/testing.js'
-
-/** Builds a Models instance with `fauxProvider` already registered and returns both instances. */
-export function makeFauxModels(options?: Parameters<typeof fauxProvider>[0]): {
-  models: ReturnType<typeof createModels>
-  faux: ReturnType<typeof fauxProvider>
-} {
-  const models = createModels()
-  const faux = fauxProvider(options)
-  models.setProvider(faux.provider)
-  return { models, faux }
-}
 
 export {
   assert,

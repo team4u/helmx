@@ -15,25 +15,9 @@
  */
 import { HelmxError, isValidCoreOwnerId, parseSkillFrontmatter, type SkillBundleAsset } from '@helmx/protocol'
 import type { ManagedSkillStore } from '../../platform-ports.js'
-import {
-  CONVERSATIONS_SKILL_ASSET,
-  CONVERSATIONS_SKILL_ID,
-  CONVERSATIONS_SKILL_MD,
-  CONVERSATIONS_SKILL_OWNER,
-} from './conversations.js'
-import {
-  HELMX_CLI_SKILL_ASSET,
-  HELMX_CLI_SKILL_AUTHORING_MD,
-  HELMX_CLI_SKILL_ID,
-  HELMX_CLI_SKILL_MD,
-  HELMX_CLI_SKILL_OWNER,
-} from './helmx-cli.js'
-import {
-  NODES_SKILL_ASSET,
-  NODES_SKILL_ID,
-  NODES_SKILL_MD,
-  NODES_SKILL_OWNER,
-} from './nodes.js'
+import { CONVERSATIONS_SKILL_ASSET, CONVERSATIONS_SKILL_ID, CONVERSATIONS_SKILL_MD, CONVERSATIONS_SKILL_OWNER } from './conversations.js'
+import { HELMX_CLI_SKILL_ASSET, HELMX_CLI_SKILL_AUTHORING_MD, HELMX_CLI_SKILL_ID, HELMX_CLI_SKILL_MD, HELMX_CLI_SKILL_OWNER } from './helmx-cli.js'
+import { NODES_SKILL_ASSET, NODES_SKILL_ID, NODES_SKILL_MD, NODES_SKILL_OWNER } from './nodes.js'
 import {
   PLUGIN_DEV_BACKEND_API_MD,
   PLUGIN_DEV_CODE_SPLITTING_MD,
@@ -43,26 +27,14 @@ import {
   PLUGIN_DEV_SKILL_MD,
   PLUGIN_DEV_SKILL_OWNER,
 } from './plugin-dev.js'
-import {
-  PROFILES_SKILL_ASSET,
-  PROFILES_SKILL_ID,
-  PROFILES_SKILL_MD,
-  PROFILES_SKILL_OWNER,
-} from './profiles.js'
-import {
-  HELMX_UI_HIG_BODY_MD,
-  HELMX_UI_HIG_PATTERNS_MD,
-} from './ui-hig.generated.js'
+import { PROFILES_SKILL_ASSET, PROFILES_SKILL_ID, PROFILES_SKILL_MD, PROFILES_SKILL_OWNER } from './profiles.js'
 
-export { renderSkillTemplate } from './template.js'
 export {
   HELMX_CLI_SKILL_ID,
   HELMX_CLI_SKILL_OWNER,
   HELMX_CLI_SKILL_ASSET,
   HELMX_CLI_SKILL_MD,
   HELMX_CLI_SKILL_AUTHORING_MD,
-  HELMX_UI_HIG_BODY_MD,
-  HELMX_UI_HIG_PATTERNS_MD,
   PLUGIN_DEV_SKILL_ID,
   PLUGIN_DEV_SKILL_OWNER,
   PLUGIN_DEV_SKILL_ASSET,
@@ -83,6 +55,9 @@ export {
   PROFILES_SKILL_ASSET,
   PROFILES_SKILL_MD,
 }
+
+export const HELMX_UI_HIG_BODY_MD = PLUGIN_DEV_SKILL_ASSET.references['ui-hig.md']!
+export const HELMX_UI_HIG_PATTERNS_MD = PLUGIN_DEV_SKILL_ASSET.references['ui-patterns.md']!
 
 export interface CoreManagedSkillEntry {
   readonly owner: string

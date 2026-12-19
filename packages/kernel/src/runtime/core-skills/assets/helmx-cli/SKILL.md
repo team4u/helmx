@@ -1,0 +1,80 @@
+---
+name: helmx-cli
+description: "Use when managing models, providers, plugins, or approval asks via core:* actions, running CLI-only helmx commands (plugins install/build, providers/credentials/auth, watch, api, Hub lifecycle), or authoring custom skills. Prefer run_action over bash when an action exists."
+managedByPlugin: core:host
+---
+
+# Helmx Host Governance & CLI Quick Reference
+
+## Environment and CLI ground rules
+
+1. **Action-first inside Agent turns (never shell out when an action exists)**: NEVER run `helmx` via `bash` when an equivalent `core:*` or plugin action exists — call `run_action` directly (JSON Schema validation, structured JSON output, and kernel safety guards). Discover reachable actions live via `run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })` (e.g. `pluginId: "core:"`, `pluginId: "builtin:"`), and inspect full schemas read-only via `run_action({ actionId, describe: true })`. Reserve `helmx` CLI in `bash` strictly for CLI-only operations (`plugins install/update/remove/init/types/build`, `nodes issue`, `nodes forward`, `providers/*`, `credentials/*`, `auth/*`, `env exec`, `artifacts get/put`, `conversations file/watch`, `events watch`, `helmx api`, or Hub lifecycle) or terminal scripts for the user.
+2. Managed `bash` provides `helmx` (PATH-first) and session environment variables (usually no manual login needed):
+   - `HELMX_ENV` (`1`), `HELMX_HUB_URL`, `HELMX_TOKEN` (managed secret token — never print or put in prompts).
+   - `HELMX_CONVERSATION_ID`, `HELMX_CWD`, `HELMX_NODE_ID`, `HELMX_DATA_DIR` (local only).
+   - `HELMX_EXECUTION_SCOPE`: stable namespace per Hub/conversation/node/cwd for explicitly naming external tool sessions (not a sandbox).
+3. Always pass `--json` when parsing CLI output programmatically, and `--current` where supported to target `HELMX_CONVERSATION_ID`.
+4. Self-introspection first: in-session, use `<available_actions>`, `run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })`, `run_action({ actionId, describe: true })`, and `core:plugins.config_get`. In a terminal, use `helmx --help`, `helmx actions list --json`, and `helmx plugins config <id> --json`.
+5. `helmx send` supports `--when-busy steer|followUp|reject` (default `steer`), `--when-pending-ask supersede|reject` (default `supersede`), and `--wait`.
+
+## Core Actions & CLI command landscape (all support --json)
+
+### Auth, status & local Hub lifecycle (CLI-only)
+- **CLI-only (`action: false` / host lifecycle)**: `helmx status`, `helmx doctor`, `helmx setup [--password <pwd>]`, `helmx login [--password <pwd>]`.
+- **Hub daemon/service**: `helmx start [-d] [--channel <tag>] [--port <n>]`, `helmx stop`, `helmx restart`, `helmx update [--check] [--channel <tag>] --json`, `helmx service <install|uninstall|status>`. Run outside active Helmx turns.
+
+### Conversations
+- **In-session (Action-first)**: load the `conversations` skill and call `core:conversations.*` via `run_action`. Reserve CLI for terminal scripts and CLI-only commands (`helmx conversations watch`, `helmx events watch`, `helmx conversations file`, `helmx ask`).
+- **Terminal CLI reference**:
+  - `helmx conversations list [--profile <id>] [--status <s>] [--tag <t>] [--owned-by human|helmx|all] [--level top|all] [--parent <id>] [--limit N] [--cursor <c>]`
+  - `helmx conversations get [id] [--current] [--limit N | --turns N] [--cursor <c> | --around-entry-id <id>] [--view summary|compact|full]` / `helmx conversations entry [id] <entryId> [--current]` / `helmx conversations grep [id...] [--current] [--pattern <text>] [--tool-name <name>] [--tool-phase call|result] [--is-error] [--after-reset-only] [--limit N] [--cursor <c>]` / `helmx conversations file [id] <path> [--current] [--output <path>]` (CLI-only workspace file read)
+  - `helmx conversations create [--title <t>] [--profile-id <id>] [--node <nodeId>] [--cwd <dir>] [--model <m>] [--tags <t>] [--parent-conversation-id <id>]` / `helmx conversations update <id> ...` / `helmx conversations runtime-model [id] [--current] --model <m|null> [--thinking <l>] [--reset-on-run-end]`
+  - `helmx conversations reset [id] [--current] [--handoff <text>]` / `helmx conversations compact [id] [--current] [--instructions <text>]` / `helmx conversations fork [id] [--current] [--entry-id <n>] [--title <t>]` / `helmx conversations delete [id...] [--current]`
+  - `helmx send [id | --current] ["<text>"] [--references <json> | --references-file <path|->] [--model <m>] [--thinking <l>] [--model-scope nextTurn|session] [--wait] [--when-busy ...]` / `helmx ask "<text>"` (CLI-only) / `helmx conversations withdraw [id] [--current] --submission-id <n>` / `helmx conversations promote [id] [--current] --submission-id <n>` / `helmx conversations queued-input [id] [--current] --submission-id <n>` / `helmx conversations continue [id] [--current] [--wait]` / `helmx conversations rewrite [id] [--current] --entry-id <n> --expected-state-seq <n> --text <text> [--wait]` / `helmx conversations watch <id> [--timeout <ms>] [--quiet]` (CLI-only, never self) / `helmx abort [id] [--current]` / `helmx events watch` (CLI-only)
+  - `helmx search <query> [--profile <id>] [--owned-by human|helmx] [--top-level] [--limit <n>] [--max-per-conversation <1..20>]` / `helmx omnibox search <query> [--surface <kind>] [--plugin <id>] [--screen <id>] [--profile <id>] [--entity <id>] [--surface-params <json>] [--context-only] [--limit <n>] [--locale en|zh-CN] [--conversation <id> | --current]` / `helmx omnibox suggest --surface <kind> [--plugin <id>] [--screen <id>] [--profile <id>] [--entity <id>] [--surface-params <json>] [--limit <n>] [--locale en|zh-CN] [--conversation <id> | --current]` (CLI-only)
+
+### Profiles, templates, and skills
+- **In-session (Action-first)**: load the `profiles` skill for `core:profiles.*`; for global prompt templates call `core:templates.list`, `core:templates.save`, and `core:templates.delete`. For skills, use `load_skill` for current-conversation loading, or call `core:skills.list`, `core:skills.catalog`, and `core:skills.read` for explicit node/workspace inspection; author or remove custom Hub skills via `core:skills.save` and `core:skills.delete` (rejects `managedByPlugin` spoofing, managed skills, and read-only external roots), and manage companion skill kits via `core:skills.kits_status`, `core:skills.kits_record`, and `core:skills.kits_export` (served by the `builtin:skill-kits` plugin: `409 plugin_disabled` while it is disabled; load the `skill-kits` skill for the SOP).
+- **Terminal CLI reference**:
+  - `helmx profiles list` / `helmx profiles get <id>` / `helmx profiles create [id] --name/--model/--thinking/--node/--cwd/--tags/--restrict-to-cwd/--system[-file]/--skills/--all-skills/--starters/--input <json>` / `helmx profiles update <id> ...` / `helmx profiles delete <id>`
+  - `helmx templates list` / `helmx templates save <id> --label <title> --prompt <text> [--model <provider/model|tier/id>] [--thinking <level>] [--model-scope nextTurn|session]` / `helmx templates delete <id>`
+  - `helmx preferences ui [--input <json>] [--pin <plugin/screen>...] [--unpin <plugin/screen>...] [--order <a,b,...>] [--reset]` (`core:preferences.ui_get` / `core:preferences.ui_update`)
+  - `helmx skills list` / `helmx skills read <id> [--path references/xxx.md]`: supports `--current` or `--node <id> [--cwd <dir>]` (mutually exclusive), merging with same-name priority Hub > ~/.agents/skills (Hub) > node ~/.helmx/skills > node ~/.agents/skills > workspace `.helmx/skills`. System-managed skills are overwritten on boot; create custom skills to extend.
+  - `helmx skills save <id> [--skill-md <text> | --skill-md-file <path>] [--references <json>] [--reference-file <rel=path>] [--input <json>]` / `helmx skills delete <id>`: manage Hub custom skills in `<dataDir>/skills/<id>` (rejects managed skills and never touches read-only `~/.agents/skills` or remote node skills).
+  - `helmx skills kits [--current | --node <id> [--cwd <dir>]]` / `helmx skills kits-record <id> [--remove] [--profile <id>] [--template <id>] [--plugin <id>] [--current | --node <id> [--cwd <dir>]]` / `helmx skills export-kit <outDir> [--skill-id <id>] [--profile <id>] [--template <id>] [--plugin <id[:bundle|source|reference]>] [--with-skills] [--allow-suspected-secrets]`: inspect companion skill kit sync diffs, record/clear baselines, and export sanitized Skill kits to a local directory.
+
+### Models and gateways
+- **In-session `run_action` (`core:models.*`, Action-first)**: `core:models.list`, `core:models.providers` (sanitized summaries), `core:models.refresh`, `core:models.test`, `core:models.default_get`, `core:models.default`, `core:models.filter` (disable set).
+- **CLI-only (`action: false`)**: `providers.*` and `credentials.*` are never exposed as `core:*` actions.
+- **Terminal CLI reference**:
+  - `helmx models list` / `helmx models default [--set <provider/model>] [--thinking <level>] [--model-thinking <provider/model=level>] [--compaction <provider/model>] [--compaction-thinking <level>]` / `helmx models providers` / `helmx models refresh [--provider <id>] [--providers <list>] [--force]` / `helmx models test <provider>` / `helmx models filter [--provider <id> [--disable <modelId>... | --clear]]`
+  - `helmx providers list` / `helmx providers set --input <json>` (CLI-only, zero secrets) / `helmx credentials list` / `helmx credentials set <id> [--value <value>]` / `helmx credentials delete <id>` (CLI-only)
+
+### Nodes and cross-machine execution
+- **In-session (Action-first)**: load the `nodes` skill for full node inspection, enrollment, upgrade, and forwarding runbooks via `core:nodes.*`.
+- **Terminal CLI reference**: `helmx nodes list` / `helmx nodes endpoints` / `helmx nodes dirs <nodeId> [--path <dir>] [--include-files]` / `helmx nodes issue <nodeId> [--hub <url>]` (CLI-only one-time token) / `helmx nodes remove <nodeId>` / `helmx nodes upgrade <nodeId> [--check]` / `helmx nodes retry-upgrade <nodeId>` / `helmx nodes forward [<nodeId> | --current] <[listenHost:]listenPort> <[targetHost:]targetPort>` (CLI-only foreground listener) / `helmx nodes forwards` / `helmx nodes forward-inspect <forwardId>` / `helmx nodes forward-stop <forwardId>` / `helmx env exec [--node <id>] [--cwd <dir>] [--timeout <ms>] [--stream] [--current] -- <command...>` (CLI-only).
+
+### Plugins and actions
+- **In-session `run_action` (`core:plugins.*`, Action-first)**: read-only `core:plugins.list`, `core:plugins.config_catalog`, `core:plugins.manifest`, `core:plugins.doc`, `core:plugins.config_get`, `core:plugins.doctor`; mutating `core:plugins.config_set`, `core:plugins.enable`, `core:plugins.disable`, `core:plugins.reload`, `core:plugins.rescan`.
+- **CLI-only**: `helmx plugins install/update/remove` (`action: false`), local `helmx plugins init/types/build`, `helmx plugins client`, and continuous `helmx plugins doc ... --watch`.
+- **Terminal CLI reference**:
+  - `helmx plugins list` / `helmx plugins config-catalog` / `helmx plugins manifest <id>` / `helmx plugins enable <id>` / `helmx plugins disable <id> [--force]` (409 `plugin_in_use` allows `--force`; `liveTasks` still block) / `helmx plugins config <id> [--input <json>] [--set k=v] [--unset <key>]` / `helmx plugins client <id>`
+  - `helmx plugins doctor <id|dir>` (static check + real client compile) / `helmx plugins reload <id>` (hot reload after doctor check) / `helmx plugins rescan`
+  - `helmx plugins init [name] [--dir <parent-dir>] [--template minimal|full|app] [--force]` / `helmx plugins types [dir] [--dir <dir>]` / `helmx plugins build [dir] [--out <dir> | --bundle <outDir>]` (check `<available_skills>` for plugin authoring & build/verification guidance)
+  - `helmx plugins install <source> [--enable]` (`npm:<spec>`, `git:<repo>@<ref>`, HTTPS Git, or Hub-local path; trusted in-process code, no sandbox) / `helmx plugins update [<id>] [--all] [--source <source>]` / `helmx plugins remove <id> [--yes]`
+  - `helmx plugins doc <id> <name> [--conversation <n> | --current] [--watch]`
+- Pass a nested JSON object to `helmx plugins config <id> --input`. Use `null` to reset a leaf and send the complete replacement when changing an array or dictionary. `--set` and `--unset` target top-level keys.
+- **Action discovery & dynamic CLI mapping**: enabled non-tool public actions with `exposeToPrompt !== false` appear in `<available_actions>`; directly exposed actions appear in model tools; `exposeToPrompt: false` actions are documented in skills and discoverable live via `run_action({ discover: true, pluginId?: "<pluginId>", query?: "<keyword>" })` and `run_action({ actionId, describe: true })` (or `helmx actions list --json` in terminals). Plugin actions map to `helmx <plugin> <action>` in terminals (strips `builtin:`; override via `cli.command`).
+
+### Approvals, artifacts, and escape hatch
+- **In-session `run_action` (`core:asks.*`, `core:conversations.artifacts_list`)**: `core:asks.list` (query asks), `core:asks.answer` (answer another conversation's pending AskDoc with optional CAS `expectedStateSeq`; self-approval is rejected with `409 self_mutation_forbidden`), and `core:asks.cancel`. Use `core:conversations.artifacts_list` to list artifact metadata.
+- **Terminal CLI reference**: `helmx asks list [--conversation <id> | --current] [--status pending|answered|cancelled|superseded]`, `helmx asks answer <id> --answers <json> [--expected-state-seq <n>]`, `helmx asks cancel <id>`; `helmx artifacts list [id] [--current]`, `helmx artifacts put <filePath> [id] [--name <n>] [--mime-type <m>]` (CLI-only byte upload), `helmx artifacts get <id> [--output <path>]` (CLI-only byte download / stdout pipe); `helmx api <METHOD> <path> [--input <json>] [--field k=v]` (CLI-only raw HTTP).
+- **In-session artifact delivery & inspection**: use `read_artifact` to paginate or search text artifacts (never look up `metadata.path` on local disk), or `helmx artifacts get <id> [--output <path>]` in `bash` for script/binary processing. Use `write/edit(..., artifact: true)` for generated text, or `register_artifact({ path })` (max 15 MiB; resolves relative to conversation cwd on bound node, or pass exact absolute path e.g. `$PWD/report-<id>.png` after verifying it exists). Registration copies the file independently (do before cleaning worktrees), and you link it as `[filename](artifact:<id>)` or `![image](artifact:<id>)`. CLI `put`/`get` operate on the calling machine's cwd.
+- **In-chat navigable deep links (`target`)**: whenever any `run_action` or tool response returns a declarative `target` field (such as `screen:<pluginId>/<screenId>?...`, `conversation:<id>`, or `agent:<profileId>`), link to it verbatim in Markdown as `[label](<target>)` so users can open it directly across workspaces and remote nodes — never guess paths or hand-encode URLs.
+
+## Topic manuals on demand
+
+Read the reference file before acting:
+- Before authoring a custom skill (`~/.helmx/skills/<id>/SKILL.md` or workspace `.helmx/skills/<id>/SKILL.md`):
+  `load_skill({ skillId: "helmx-cli", path: "references/skill-authoring.md" })`.
+- Plugin/micro-app development, UI HIG, interactive displays, and other extension capabilities: choose per the current turn's available skill descriptions -- load the applicable skill first, then follow its guidance; with no applicable skill, use plain Markdown and never reference manuals outside the catalog.
