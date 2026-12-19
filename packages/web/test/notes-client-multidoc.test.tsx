@@ -50,9 +50,12 @@ describe('notes-client-multidoc', () => {
       assert.deepEqual(harness.logs.openScreens.at(-1), pinnedPush('screen:builtin:notes/library?path=inbox%2F2026-12%2Ffresh-note.md'))
     })
 
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, onAction: mem.onAction }, { path: createdDoc.path }, async ({ stageHost, topbarActionsSlot, harness }) => {
-      await waitForProseMirror(stageHost)
-      assert.ok(harness.logs.actions.filter((a) => a.actionId === 'read').length === 0 && buttonByText(topbarActionsSlot, 'Done') !== null && harness.logs.pinCount >= 1)
+    await withNotesHost({ locale: 'en', strictMode: true, autoSaveDelayMs: 60_000, onAction: mem.onAction }, { path: createdDoc.path }, async ({ pane, harness }) => {
+      assert.ok(buttonByText(pane(), 'Done') !== null)
+      await waitForProseMirror(pane())
+      const title = pane().querySelector<HTMLTextAreaElement>('.notes-wysiwyg-title-input')
+      assert.ok(title !== null && document.activeElement === title)
+      assert.equal(harness.logs.actions.filter(({ actionId }) => actionId === 'read').length, 0)
     })
     await withNotesMounted({ locale: 'en', observeHost: true, onAction: mem.onAction }, { path: createdDoc.path }, ({ topbarActionsSlot }) => { assert.ok(buttonByText(topbarActionsSlot, 'Edit') !== null) })
   })
@@ -378,7 +381,7 @@ describe('notes-client-multidoc', () => {
   test('KeepAliveBoundary hidden unmount destroys live editor deterministically and preserves VaultAssetBlobCache across hide->show before revoking on unmount', async () => {
     const c = { mounts: 0, destroys: 0 }; const notePath = 'inbox/2026-04/20260412-1030-idea.md'
     const imageContent = '---\ntitle: "KeepAlive Image Note"\n---\n\n![Arch](../../assets/2026-04/arch-demo.png)'
-    const mem = createNotesMemoryActions()
+    const mem = createNotesMemoryActions({ beforeSave: () => { throw new Error('offline') } })
     mem.noteStore[notePath] = { ...mem.noteStore[notePath]!, title: 'KeepAlive Image Note', content: imageContent, ...noteLineMeta(imageContent) }
 
     await withBlobUrlMock('keepalive-asset', async ({ created, revoked }) => {
@@ -394,8 +397,14 @@ describe('notes-client-multidoc', () => {
         assert.equal(stageHost.querySelector('img.test-resolved-md-img')?.getAttribute('src'), 'blob:keepalive-asset-1')
         assert.deepEqual([harness.logs.fetches.length, created.length, revoked.length], [1, 1, 0])
         await actClick(buttonByText(topbarActionsSlot, 'Edit')); await waitForProseMirror(stageHost); assert.deepEqual([c.mounts, c.destroys], [1, 0])
+        await setWysiwygBody(stageHost, `${imageContent}
+
+Unsaved draft`)
         await setActive(false); assert.deepEqual([c.destroys, revoked.length], [0, 0])
+        const unload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+        assert.equal(unload(), false)
         unmount(); assert.equal(c.destroys, 1); assert.deepEqual(revoked, ['blob:keepalive-asset-1'])
+        assert.equal(unload(), true)
       })
     })
   })
@@ -468,7 +477,10 @@ describe('notes-client-multidoc', () => {
     })
 
     // 1. Keep the title rename pending while typing in the body.
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 25, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: (id, input) => {
+      if (id === 'save') throw new Error('The source frame cannot persist the carried draft')
+      return mem.onAction(id, input)
+    } }, { path: 'topics/overview.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
       await actClick(buttonByText(topbarActionsSlot, 'Edit')); const pm1 = await waitForProseMirror(stageHost)
       const titleInput = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
       const gate = createDeferred<void>(); renameGate = gate
@@ -488,13 +500,17 @@ describe('notes-client-multidoc', () => {
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'save' && a.input['path'] === 'topics/overview.md').length, 0)
     })
 
-    // Cold-mount fallback for the replacement host tab -> carried draft auto-saves AND does NOT jump focus back to title input
-    await withNotesMounted({ locale: 'en', observeHost: true, autoSaveDelayMs: 25, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/Chrome Repro Note.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+    assert.equal(mem.noteStore['topics/Chrome Repro Note.md']?.content, SAMPLE_NOTES['topics/overview.md']!.content)
+
+    // A cold replacement under StrictMode keeps the carried draft and the body focus policy.
+    await withNotesMounted({ locale: 'en', observeHost: true, strictMode: true, wrapInActivity: true, autoSaveDelayMs: 25, metaRev: 1, editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }), onAction: mem.onAction }, { path: 'topics/Chrome Repro Note.md' }, async ({ stageHost, topbarActionsSlot, harness }) => {
+      assert.ok(buttonByText(topbarActionsSlot, 'Done') !== null)
+      assert.equal(harness.logs.actions.filter(({ actionId }) => actionId === 'read').length, 0)
       const pm = await waitForProseMirror(stageHost)
       const replacementTitle = stageHost.querySelector<HTMLTextAreaElement>('textarea.notes-wysiwyg-title-input')!
       assert.ok(document.activeElement !== replacementTitle, 'cold-mounted replacement tab after blur rename must not steal focus back to title')
       assert.equal(pm.getAttribute('data-markdown'), '# Chrome Repro Note\n\nMust survive multiDoc tab replacement.')
-      assert.ok(buttonByText(topbarActionsSlot, 'Done') !== null)
+      await waitForCondition(() => harness.logs.actions.some(({ actionId, input }) => actionId === 'save' && input['path'] === 'topics/Chrome Repro Note.md'))
       await waitForCondition(() => mem.noteStore['topics/Chrome Repro Note.md']?.content.includes('Must survive multiDoc tab replacement.') === true)
 
       // 2. Edit title (blur rename held) + type + select + click Ask AI -> flushes body to final path, replaces tab into reading mode, opens @notes standby with final path#L3

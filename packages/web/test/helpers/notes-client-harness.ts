@@ -511,7 +511,8 @@ export function createHarness(options: NotesHarnessOptions) {
           : e(React.Fragment, null, e(WorkspaceTabBar), e('div', { className: 'helmx-primary-pane', 'data-helmx-panel': 'primary' },
             e(ScreenWindowStage, { activeScreenTarget: primaryTarget.kind === 'screen' ? primaryTarget : null }))))))
     }
-    const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(TooltipProvider, null, e(NotesStages))))
+    const stage = e(HostStoreProviders, { value: store }, e(TooltipProvider, null, e(NotesStages)))
+    const mounted = await mountDomRoot(options.strictMode ? e(React.StrictMode, null, stage) : stage)
     const pane = (): HTMLElement => {
       const selector = split ? '[data-right-frame-visible="true"]' : '[data-screen-frame-visible="true"]'
       const active = mounted.host.querySelector<HTMLElement>(selector)

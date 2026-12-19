@@ -313,7 +313,7 @@ export class NotesWorkspaceStore {
     this.linkOpenSeq += 1
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null }
     this.searchReqSeq += 1
-    this.flushEditingTabIfDirty(this.activeKey)
+    if (this.mounted) this.flushEditingTabIfDirty(this.activeKey)
   }
 
   dispose(): void {
@@ -325,8 +325,10 @@ export class NotesWorkspaceStore {
     this.deleteInspectReqSeq += 1
     if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null }
-    this.releaseDocument()
     this.assetCache.disposeAll()
+    // StrictMode replays setup in the same turn. Keep the session that already
+    // consumed its seed until a real unmount has left the store detached.
+    queueMicrotask(() => { if (!this.mounted) this.releaseDocument() })
   }
 
   private releaseDocument(): void {
@@ -649,7 +651,7 @@ export class NotesWorkspaceStore {
     const { vaultId, relPath } = parseNoteTabKey(tabKey)
     try {
       const uploaded = await uploadVaultAssetFile((p, init) => this.host.ctx.fetchRoute(p, init), file, relPath, vaultId)
-      if (doc && this.document === doc && this.state.document?.editing) doc.uploadedAssets.add(uploaded.path)
+      if (doc && this.mounted && this.document === doc && this.state.document?.editing) doc.uploadedAssets.add(uploaded.path)
       else void this.cleanupUnusedAssetsSilently([uploaded.path], tabKey)
       return uploaded
     } catch (err) {
@@ -675,7 +677,7 @@ export class NotesWorkspaceStore {
   // --- Editor Autosave, Live Sync, Rename, Complete, Reload ---
   private async flushSave(doc: DocumentResources, overwriteSha256?: string, calledByRename = false): Promise<boolean> {
     this.clearAutoSaveTimer(doc)
-    while (this.document === doc) {
+    while (this.mounted && this.document === doc) {
       if (!calledByRename && doc.rename) {
         if (await doc.rename === null) return false
         continue
@@ -919,7 +921,7 @@ export class NotesWorkspaceStore {
       this.patchSession(current.key, (s) => ({ ...s, titleError: resolveTitleErr(invalid, this.host.locale) }))
       return null
     }
-    if (!(await this.flushSave(doc, undefined, true)) || this.document !== doc) return null
+    if (!(await this.flushSave(doc, undefined, true)) || !this.mounted || this.document !== doc) return null
     const session = this.getSession(current.key)
     if (!session?.note || !session.editing) return null
 
@@ -928,7 +930,7 @@ export class NotesWorkspaceStore {
     try {
       const result = await this.host.ctx.callAction('rename', { ...vaultActionParam(session.vaultId), path: session.path, title }) as NoteRenameResult
       const latest = this.getSession(session.key)
-      if (this.document !== doc || !latest?.note) return null
+      if (!this.mounted || this.document !== doc || !latest?.note) return null
       if (typeof result?.path !== 'string' || !result.path.trim()) throw new Error('Rename returned an invalid note path')
       this.recordSelfMutationAck()
       const note = { ...latest.note, path: result.path, title: result.title, modifiedAt: result.modifiedAt, size: result.size }
@@ -974,7 +976,7 @@ export class NotesWorkspaceStore {
 
   private async finishEdit(doc: DocumentResources, options?: CompleteEditOptions): Promise<CompleteEditResult> {
     for (let pass = 0; pass < 10; pass += 1) {
-      if (!(await this.flushSave(doc)) || this.document !== doc) break
+      if (!(await this.flushSave(doc)) || !this.mounted || this.document !== doc) break
       const current = this.state.document
       if (!current?.editing || !current.note || current.saveConflict || current.saveError !== undefined) break
       if (hasPendingTitleRename(current)) {
