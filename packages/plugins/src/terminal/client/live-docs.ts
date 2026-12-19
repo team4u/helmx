@@ -14,7 +14,7 @@ import {
 import { TERMINAL_PREFERENCES_DOC, parseDesktopShortcutPinned, parsePersistedProcessOverride, parsePreferencesDoc, type TerminalPreferencesDoc } from './keybindings.ts'
 import { copyTextPreservingFocus } from './clipboard-links.ts'
 import { isMobileViewport } from './mobile-helpers.ts'
-import type { TerminalViewportUiState } from './TerminalViewport.tsx'
+import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
 
 export interface TerminalLiveDocs {
   rawSessions: unknown; rawSummary: unknown; sessions: TerminalSession[]
@@ -22,25 +22,11 @@ export interface TerminalLiveDocs {
 }
 export type TerminalActionCaller = (actionId: string, input: Record<string, unknown>) => Promise<unknown>
 
-export const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
+const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
   desktopSendBoxOpen: false, searchOpen: false, fontSize: TERMINAL_DEFAULT_FONT_SIZE,
   defaultFontSize: TERMINAL_DEFAULT_FONT_SIZE, keybarVisibility: 'auto', keybarChecked: false, themeMode: 'follow',
 }
 
-// Shared browser-side runtime details store (across KeepAlive tabs & workbench)
-
-let runtimeSnapshot: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
-const runtimeListeners = new Set<() => void>()
-let inFlightListPromise: Promise<void> | null = null
-let inFlightRawSessions: unknown = Symbol('inflight-sessions')
-let inFlightRawSummary: unknown = Symbol('inflight-summary')
-let pendingListRequest: { callAction: TerminalActionCaller; rawSessions?: unknown; rawSummary?: unknown } | null = null
-let lastListHydratedAt = 0
-let lastHydratedRawSessions: unknown = Symbol('unhydrated-sessions')
-let lastHydratedRawSummary: unknown = Symbol('unhydrated-summary')
-let runtimeStoreEpoch = 0
-
-const notifyRuntimeListeners = (): void => { for (const l of runtimeListeners) l() }
 const RUNTIME_SCALAR_KEYS = [
   'id', 'processState', 'unreadAttention', 'attachedClients', 'foregroundCommand', 'activeProcess',
   'paneTitle', 'cols', 'rows', 'exitCode', 'lastActivityAt', 'errorMessage', 'nodeOnline',
@@ -61,102 +47,104 @@ function mergeRuntimeDetail(existing: TerminalRuntimeDetail | undefined, incomin
   return merged
 }
 
-const subscribeRuntimeDetails = (listener: () => void): (() => void) => { runtimeListeners.add(listener); return () => runtimeListeners.delete(listener) }
-const getRuntimeDetailsSnapshot = (): ReadonlyMap<string, TerminalRuntimeDetail> => runtimeSnapshot
+type RuntimeDocRefs = Pick<TerminalLiveDocs, 'rawSessions' | 'rawSummary'>
+type RuntimeHydration = { callAction: TerminalActionCaller; docs?: RuntimeDocRefs }
 
-export const useTerminalRuntimeDetails = (): ReadonlyMap<string, TerminalRuntimeDetail> =>
-  useSyncExternalStore(subscribeRuntimeDetails, getRuntimeDetailsSnapshot, getRuntimeDetailsSnapshot)
+export function createTerminalRuntimeStore() {
+  let snapshot: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
+  const listeners = new Set<() => void>()
+  let inFlight: { promise: Promise<void>; docs?: RuntimeDocRefs } | undefined
+  let queued: RuntimeHydration | undefined
+  let hydrated: { at: number; docs?: RuntimeDocRefs } | undefined
 
-export function updateTerminalRuntimeDetail(detail: TerminalRuntimeDetail): void {
-  const existing = runtimeSnapshot.get(detail.id)
-  const merged = mergeRuntimeDetail(existing, detail)
-  if (isSameRuntimeDetail(existing, merged)) return
-  const next = new Map(runtimeSnapshot)
-  next.set(detail.id, merged)
-  runtimeSnapshot = next
-  notifyRuntimeListeners()
+  const publish = (next: ReadonlyMap<string, TerminalRuntimeDetail>): void => {
+    snapshot = next
+    for (const listener of listeners) listener()
+  }
+  const update = (detail: TerminalRuntimeDetail): void => {
+    const current = snapshot.get(detail.id)
+    const merged = mergeRuntimeDetail(current, detail)
+    if (!isSameRuntimeDetail(current, merged)) publish(new Map(snapshot).set(detail.id, merged))
+  }
+  const applyList = (response: unknown): void => {
+    if (response === null || typeof response !== 'object' || !Array.isArray((response as Record<string, unknown>)['items'])) return
+    const next = new Map<string, TerminalRuntimeDetail>()
+    for (const detail of parseTerminalListRuntimeDetails(response)) {
+      next.set(detail.id, mergeRuntimeDetail(snapshot.get(detail.id), detail))
+    }
+    if (next.size !== snapshot.size || [...next].some(([id, detail]) => !isSameRuntimeDetail(snapshot.get(id), detail))) publish(next)
+  }
+
+  const hydrate = (request: RuntimeHydration, { force = false, minIntervalMs = 0 } = {}): Promise<void> => {
+    const previous = inFlight ? inFlight.docs : hydrated?.docs
+    const docs = request.docs ?? queued?.docs ?? previous
+    const docsChanged = docs?.rawSessions !== previous?.rawSessions || docs?.rawSummary !== previous?.rawSummary
+    if (inFlight) {
+      if (force || docsChanged) queued = { ...request, docs }
+      return inFlight.promise
+    }
+    if (!force && !docsChanged && hydrated && Date.now() - hydrated.at < minIntervalMs) return Promise.resolve()
+
+    const promise = Promise.resolve().then(async () => {
+      try {
+        applyList(await request.callAction('list', {}))
+        hydrated = { at: Date.now(), docs }
+      } catch {
+        // A failed refresh leaves the last known runtime details available.
+      } finally {
+        inFlight = undefined
+        const next = queued
+        queued = undefined
+        if (next) void hydrate(next, { force: true })
+      }
+    })
+    inFlight = { promise, docs }
+    return promise
+  }
+
+  return {
+    update, hydrate,
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
 }
 
-function applyRuntimeListResponse(res: unknown): void {
-  if (res === null || typeof res !== 'object' || !Array.isArray((res as Record<string, unknown>)['items'])) return
-  const details = parseTerminalListRuntimeDetails(res)
-  const next = new Map<string, TerminalRuntimeDetail>()
-  let changed = details.length !== runtimeSnapshot.size
-  for (const detail of details) {
-    const existing = runtimeSnapshot.get(detail.id)
-    const merged = mergeRuntimeDetail(existing, detail)
-    next.set(detail.id, merged)
-    if (!changed && !isSameRuntimeDetail(existing, merged)) changed = true
-  }
-  if (!changed) return
-  runtimeSnapshot = next
-  notifyRuntimeListeners()
+type TerminalRuntimeStore = ReturnType<typeof createTerminalRuntimeStore>
+const screenRuntimeStores = new WeakMap<object, TerminalRuntimeStore>()
+
+export function getTerminalScreenRuntime(host: object): TerminalRuntimeStore {
+  const existing = screenRuntimeStores.get(host)
+  if (existing) return existing
+  const store = createTerminalRuntimeStore()
+  screenRuntimeStores.set(host, store)
+  return store
 }
 
-export function hydrateTerminalRuntimeList(
-  callAction: TerminalActionCaller,
-  options?: { force?: boolean; minIntervalMs?: number; rawSessions?: unknown; rawSummary?: unknown },
-): Promise<void> {
-  const hasDocRefs = options !== undefined && ('rawSessions' in options || 'rawSummary' in options)
-  const docsChanged =
-    hasDocRefs &&
-    (options.rawSessions !== (inFlightListPromise ? inFlightRawSessions : lastHydratedRawSessions) ||
-      options.rawSummary !== (inFlightListPromise ? inFlightRawSummary : lastHydratedRawSummary))
-  const force = options?.force === true || docsChanged
-  const minIntervalMs = options?.minIntervalMs ?? 0
-
-  if (inFlightListPromise !== null) {
-    if (force) pendingListRequest = { callAction, ...(hasDocRefs ? { rawSessions: options.rawSessions, rawSummary: options.rawSummary } : {}) }
-    return inFlightListPromise
-  }
-  if (!force && minIntervalMs > 0 && lastListHydratedAt > 0 && Date.now() - lastListHydratedAt < minIntervalMs) return Promise.resolve()
-
-  const epoch = runtimeStoreEpoch
-  const targetSessions = hasDocRefs ? options.rawSessions : lastHydratedRawSessions
-  const targetSummary = hasDocRefs ? options.rawSummary : lastHydratedRawSummary
-  inFlightRawSessions = targetSessions
-  inFlightRawSummary = targetSummary
-
-  const run = (async () => {
-    try {
-      const res = await callAction('list', {})
-      if (epoch !== runtimeStoreEpoch) return
-      lastListHydratedAt = Date.now()
-      if (hasDocRefs) { lastHydratedRawSessions = targetSessions; lastHydratedRawSummary = targetSummary }
-      applyRuntimeListResponse(res)
-    } catch {
-      // Best-effort hydration: keep existing runtime snapshot on transient failure.
-    } finally {
-      if (epoch === runtimeStoreEpoch) {
-        inFlightListPromise = null
-        inFlightRawSessions = Symbol('inflight-sessions')
-        inFlightRawSummary = Symbol('inflight-summary')
-        const nextReq = pendingListRequest
-        pendingListRequest = null
-        if (nextReq !== null) {
-          void hydrateTerminalRuntimeList(nextReq.callAction, {
-            force: true,
-            ...('rawSessions' in nextReq ? { rawSessions: nextReq.rawSessions } : {}),
-            ...('rawSummary' in nextReq ? { rawSummary: nextReq.rawSummary } : {}),
-          })
-        }
+export function useTerminalRuntimeDetails(
+  store: TerminalRuntimeStore,
+  docs: RuntimeDocRefs,
+  { enabled, force = false, watchVisibility = false }: { enabled: boolean; force?: boolean; watchVisibility?: boolean },
+): ReadonlyMap<string, TerminalRuntimeDetail> {
+  const { callAction } = usePluginContext()
+  const { rawSessions, rawSummary } = docs
+  useEffect(() => {
+    if (!enabled) return
+    void store.hydrate({ callAction, docs: { rawSessions, rawSummary } }, { force, minIntervalMs: 3_000 })
+  }, [store, callAction, rawSessions, rawSummary, enabled, force])
+  useEffect(() => {
+    if (!watchVisibility || typeof document === 'undefined') return
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') {
+        void store.hydrate({ callAction, docs: { rawSessions, rawSummary } }, { minIntervalMs: 5_000 })
       }
     }
-  })()
-  inFlightListPromise = run
-  return run
-}
-
-export function resetTerminalRuntimeStore(): void {
-  runtimeStoreEpoch += 1
-  inFlightListPromise = null
-  inFlightRawSessions = Symbol('inflight-sessions')
-  inFlightRawSummary = Symbol('inflight-summary')
-  pendingListRequest = null
-  lastListHydratedAt = 0
-  lastHydratedRawSessions = Symbol('unhydrated-sessions')
-  lastHydratedRawSummary = Symbol('unhydrated-summary')
-  if (runtimeSnapshot.size > 0) { runtimeSnapshot = new Map(); notifyRuntimeListeners() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [store, watchVisibility, callAction, rawSessions, rawSummary])
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 }
 
 export function useTerminalLiveDocs(): TerminalLiveDocs {
@@ -218,7 +206,7 @@ export function useAsyncRequest<T>() {
     }
   }, [])
 
-  return { loading, data, error, run, reset, invalidate, setData, setError }
+  return { loading, data, error, run, reset, invalidate }
 }
 
 /** Focus-preserving clipboard copy with auto-clearing copied state. */
@@ -296,7 +284,15 @@ export function useTerminalItemMenus(items: readonly TerminalListItem[], visible
 }
 
 /** Shared persisted viewport shortcut preferences (`desktop-shortcuts-pinned` + per-terminal `processOverride`). */
-export function useTerminalViewportPrefs(activeTerminalId: string | undefined) {
+export function useTerminalViewportControls(
+  activeTerminalId: string | undefined,
+  preferences: TerminalPreferencesDoc,
+  openDrawer: (id: 'shortcuts' | 'shortcuts-create' | 'toolbar') => void,
+  onRuntimeUpdate: (detail: TerminalRuntimeDetail) => void,
+) {
+  const controllerRef = useRef<TerminalViewportController | null>(null)
+  const [viewportState, setViewportState] = useState(DEFAULT_VIEWPORT_UI_STATE)
+  const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
   const [shortcutsPinned, setShortcutsPinned] = usePersistedState<boolean>('desktop-shortcuts-pinned', false, {
     tier: 'local', parse: parseDesktopShortcutPinned,
   })
@@ -304,7 +300,22 @@ export function useTerminalViewportPrefs(activeTerminalId: string | undefined) {
     tier: 'local', scopeKey: activeTerminalId ? `term:${activeTerminalId}` : undefined,
     enabled: activeTerminalId !== undefined, parse: parsePersistedProcessOverride,
   })
-  return { shortcutsPinned, setShortcutsPinned, processOverride, setProcessOverride }
+  const onOpenCreate = () => openDrawer('shortcuts-create')
+  const onOpenManager = () => openDrawer('shortcuts')
+  const shared = { controllerRef, preferences, shortcutsPinned, processOverride, onProcessOverrideChange: setProcessOverride }
+  return {
+    controllerRef, viewportState, shortcutsPopoverOpen,
+    toggleShortcuts: () => setShortcutsPopoverOpen((open) => !open),
+    toolbarProps: {
+      ...shared, viewportState, shortcutsPopoverOpen, onShortcutsPopoverOpenChange: setShortcutsPopoverOpen,
+      onShortcutsPinnedChange: setShortcutsPinned, onOpenCreate, onOpenManager,
+    },
+    viewportProps: {
+      ...shared, onUnpinShortcuts: () => setShortcutsPinned(false), onOpenShortcutsPopover: () => setShortcutsPopoverOpen(true),
+      onOpenShortcutsCreate: onOpenCreate, onOpenShortcutsManager: onOpenManager, onOpenToolbarManager: () => openDrawer('toolbar'),
+      onViewportStateChange: setViewportState, onRuntimeUpdate,
+    },
+  }
 }
 
 export interface UseTerminalActionsOptions {

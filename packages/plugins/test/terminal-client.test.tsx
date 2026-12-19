@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act } from 'react'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
-import { waitFor } from '@helmx/test-kit'
+import { deferred, waitFor } from '@helmx/test-kit'
 import { buildPluginClientBundleDir } from '@helmx/plugin-build'
 import type { ConversationSummary, PluginSummary } from '@helmx/protocol/browser'
 import { KeepAliveBoundary, type ScreenHostState, type ScreenTabMetaUpdate } from '@helmx/ui'
@@ -47,7 +47,7 @@ type TerminalViewportController = import('../src/terminal/client/TerminalViewpor
 const { CreateTerminalDrawer, PresetManagerDrawer } = await import('../src/terminal/client/TerminalDrawers.tsx')
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 const { TerminalWorkbenchPanel } = await import('../src/terminal/client/workbench.tsx')
-const { hydrateTerminalRuntimeList, updateTerminalRuntimeDetail } = await import('../src/terminal/client/live-docs.ts')
+const { getTerminalScreenRuntime } = await import('../src/terminal/client/live-docs.ts')
 const { NodeTerminalsSection, TerminalSettingsPanel } = await import('../src/terminal/client/slots.tsx')
 
 const PLUGINS_PKG_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -294,6 +294,38 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(client.currentPhase, 'closed')
     assert.ok(phases.includes('connected'))
     client.dispose()
+  })
+
+  test('TerminalWsClient releases superseded sockets and ignores an old socket’s pending blob', async () => {
+    const sockets: FakeWebSocket[] = []
+    const received: number[] = []
+    const bytes = deferred<ArrayBuffer>()
+    const blob = new Blob()
+    Object.defineProperty(blob, 'arrayBuffer', { value: () => bytes.promise })
+    const client = new wsMod.TerminalWsClient({
+      terminalId: 'term-replaced', requestTicket: async () => 'ticket',
+      webSocketFactory: (url) => { const socket = new FakeWebSocket(url); sockets.push(socket); return socket },
+      onBinaryData: (frame) => received.push(...frame),
+    })
+    try {
+      client.connect()
+      await waitFor(() => sockets.length === 1)
+      const first = sockets[0]!
+      first.emitOpen()
+      first.emitJson({ type: 'ok' })
+      first.onmessage?.({ data: blob })
+      client.reconnectNow()
+      await waitFor(() => sockets.length === 2)
+      const second = sockets[1]!
+      second.emitOpen()
+      second.emitJson({ type: 'ok' })
+      second.emitBinary(Uint8Array.of(2))
+      bytes.resolve(Uint8Array.of(1).buffer)
+      await bytes.promise
+      assert.deepEqual([first.onopen, first.onmessage, first.onclose, first.onerror], [null, null, null, null])
+      assert.deepEqual(received, [2])
+    } finally { client.dispose() }
+    assert.deepEqual(sockets[1]?.closedWith, { code: 1000, reason: 'client_disposed' })
   })
 
   test('TerminalWsClient sends periodic ping/pong heartbeats, reconnects on heartbeat timeout, and never triggers false resync on hydration seq sync', async () => {
@@ -573,7 +605,7 @@ describe('builtin:terminal client frontend', () => {
       const cwdInput = mustQuery<HTMLInputElement>(container, '.cwd-picker-row input[type="text"]')
       const titleInput = mustQuery<HTMLInputElement>(container, 'input[placeholder="留空则按预设与目录自动命名"]')
       await actType(cwdInput, '/workspace/custom-dir'); await actType(titleInput, 'My Custom Session')
-      await actClick(mustButtonByText(container, 'Antigravity (agy)', { includes: true }))
+      await actClick(mustButtonByText(container, 'Agy', { includes: true }))
       assert.deepEqual([cwdInput.value, titleInput.value], ['/workspace/custom-dir', 'My Custom Session'])
       await actClick(mustButtonByText(container, '创建'))
       const inp = harness.actionCalls.find((c) => c.actionId === 'create')?.input as Record<string, unknown> | undefined
@@ -705,12 +737,34 @@ describe('builtin:terminal client frontend', () => {
     )
   })
 
+  test('the create drawer offers the builtin catalog on first paint and removes a hidden selected preset when the doc loads', async () => {
+    const { savePresetInDoc } = await import('../src/terminal/presets.ts')
+    const { nextDoc } = savePresetInDoc({ items: [] }, {
+      id: 'custom', name: 'Custom CLI', command: '/private/launch', args: ['--private'], env: { PRIVATE: 'private-env' },
+    })
+    const screen = makeWorkspaceEl({ create: '1', preset: 'codex', cwd: '/workspace/proj' })
+    const before = createHarness({ locale: 'en' })
+    const after = createHarness({ locale: 'en', docs: {
+      [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { ...nextDoc, hiddenBuiltinIds: ['codex'] },
+    } })
+    await withMountedTerminal(screen, before, async ({ container, rerender }) => {
+      assertTextMatches(container.textContent ?? '', ['Shell', 'Agy', 'Claude Code', 'Codex'], ['Custom CLI'])
+      assert.ok(hasTestId(container, 'terminal-model-picker'))
+      await rerender(screen, after)
+      assertTextMatches(container.textContent ?? '', ['Shell', 'Agy', 'Claude Code', 'Custom CLI'], ['Codex', '/private/launch', '--private', 'private-env'])
+      assert.ok(!hasTestId(container, 'terminal-model-picker'))
+      await actClick(mustButtonByText(container, 'Create'))
+      const create = after.actionCalls.find(({ actionId }) => actionId === 'create')
+      assert.equal((create?.input as { presetId?: string } | undefined)?.presetId, 'shell')
+    })
+  })
+
   test('CreateTerminalDrawer hides Model field for shell, loads preset_models & passes model for agy, and refreshes models on click', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     await mountCreateDrawer({ nodes: harness.hostPort.getNodes?.(), presets: types.parsePresetsDoc({ items: [] }), initialNodeId: 'local', initialCwd: '/workspace/proj' }, harness, async ({ container }) => {
       await actFlush(5)
       assert.ok(!hasTestId(container, 'terminal-model-picker') && !harness.actionCalls.some((c) => c.actionId === 'preset_models'))
-      await actClick(mustButtonByText(container, 'Antigravity (agy)', { includes: true }), 20)
+      await actClick(mustButtonByText(container, 'Agy', { includes: true }), 20)
       byTestId(container, 'terminal-model-picker')
       assert.ok(container.querySelector('select') === null && harness.actionCalls.some((c) => c.actionId === 'preset_models' && (c.input as { presetId?: string }).presetId === 'agy'))
       await actClick(mustQuery<HTMLButtonElement>(container, 'button[aria-label="刷新模型列表"]'), 15)
@@ -1746,8 +1800,9 @@ describe('builtin:terminal client frontend', () => {
     )
   })
 
-  test('browser data flow consumes only the production contract shapes and the builtin preset projection stays in lockstep with the backend table', async () => {
-    const { BUILTIN_TERMINAL_PRESETS } = await import('../src/terminal/presets.ts')
+  test('browser bootstrap and persisted presets match the public backend projection through override, hiding, and reset', async () => {
+    const { mergePresets, savePresetInDoc, deletePresetFromDoc } = await import('../src/terminal/presets.ts')
+    const { resolvePublicPresets } = await import('../src/terminal/public-presets.ts')
     const summary = types.parseSummaryDoc({
       attentionCount: 2, attentionTone: 'warn', hasWorking: true,
       terminals: [{ id: 't1', title: 'Agy (proj)', processState: 'running', signalKind: 'needs_attention', unreadAttention: true, attachedClients: 1, statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } }],
@@ -1760,30 +1815,35 @@ describe('builtin:terminal client frontend', () => {
       presets: [{ id: 'shell', name: 'Shell', available: false, builtin: true }],
     })
     assert.deepEqual(probe, { nodeId: 'n1', online: true, capabilities: { platform: 'linux', supported: true, backend: 'tmux', status: 'missing', available: false, errorMessage: 'tmux missing' }, presets: [{ id: 'shell', available: false }] })
-    const presets = types.parsePresetsDoc({ items: [{ id: 'codex', name: 'Codex (override)', builtin: true }], hiddenBuiltinIds: ['agy'] })
-    assert.deepEqual(presets.map((p) => p.id), ['shell', 'claude', 'codex'])
-    const codex = presets.find((p) => p.id === 'codex')!
-    assert.deepEqual([codex.name, codex.defaultModel, codex.models?.map((m) => m.id)], ['Codex (override)', 'gpt-5.4', ['gpt-5.4', 'gpt-5.3-codex', 'o3']])
-    assert.deepEqual(types.BUILTIN_DEFAULT_PRESETS.map((p) => p.id), BUILTIN_TERMINAL_PRESETS.map((p) => p.id))
-    const browserOnlyModels: Record<string, readonly string[]> = { codex: ['gpt-5.3-codex'] }
-    for (const client of types.BUILTIN_DEFAULT_PRESETS) {
-      const backend = BUILTIN_TERMINAL_PRESETS.find((p) => p.id === client.id)!
-      assert.equal('command' in client || 'args' in client || 'env' in client, false)
-      for (const key of ['icon', 'probeBinary', 'statusStrategy', 'blockedPatterns', 'workingPatterns', 'modelFlag', 'defaultModel'] as const) {
-        assert.deepEqual(client[key], backend[key], `${client.id}.${key}`)
-      }
-      if (client.id !== 'agy' && client.id !== 'codex') assert.equal(client.name, backend.name)
-      const backendIds = new Set((backend.models ?? []).map((m) => m.id))
-      for (const m of client.models ?? []) assert.ok(backendIds.has(m.id) || (browserOnlyModels[client.id] ?? []).includes(m.id), `${client.id} model ${m.id}`)
-    }
-    const { DEFAULT_AGENT_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS } = await import('../src/terminal/client/keybindings.ts')
-    const { DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS: backendToolbarIds } = await import('../src/terminal/contracts.ts')
-    const norm = (kbs: ReadonlyArray<{ steps: ReadonlyArray<{ kind: string; value: string; delayMs?: number }> }>) =>
-      kbs.map((kb) => ({ ...kb, steps: kb.steps.map((s) => ({ kind: s.kind, value: s.kind === 'delay' ? String(s.delayMs) : s.value, delayMs: s.delayMs })) }))
-    assert.deepEqual(norm(DEFAULT_AGENT_KEYBINDINGS).map((kb) => kb.id === 'kb-enter' ? { ...kb, icon: 'corner-down-right' } : kb), norm(DEFAULT_TERMINAL_KEYBINDINGS))
-    assert.equal(DEFAULT_AGENT_KEYBINDINGS.find((kb) => kb.id === 'kb-enter')!.icon, 'corner-down-left')
-    assert.equal(DEFAULT_TERMINAL_KEYBINDINGS.find((kb) => kb.id === 'kb-enter')!.icon, 'corner-down-right')
-    assert.deepEqual([...DEFAULT_MOBILE_TOOLBAR_IDS], [...backendToolbarIds])
+    const initialDoc = { items: [] }
+    const firstPaint = types.parsePresetsDoc(undefined)
+    assert.deepEqual(firstPaint, resolvePublicPresets(initialDoc))
+    assert.deepEqual(firstPaint, types.parsePresetsDoc(initialDoc))
+    assert.deepEqual(firstPaint.map((preset) => preset.id), ['shell', 'agy', 'claude', 'codex'])
+    assert.ok(firstPaint.find((preset) => preset.id === 'claude')?.models?.some((model) => model.id === 'sonnet'))
+    assert.ok(firstPaint.find((preset) => preset.id === 'codex')?.models?.some((model) => model.id === 'gpt-5.3-codex'))
+
+    const privateLaunch = { command: '/local/private-entry', args: ['--private-arg'], env: { PRIVATE_ENV: 'private-value' } }
+    const override = savePresetInDoc(initialDoc, { id: 'codex', name: 'Codex (override)', models: [], ...privateLaunch })
+    const doc = { ...override.nextDoc, hiddenBuiltinIds: ['agy'] }
+    const presets = types.parsePresetsDoc(doc)
+    assert.deepEqual(presets, resolvePublicPresets(doc))
+    assert.deepEqual(presets.map((preset) => preset.id), ['shell', 'claude', 'codex'])
+    assert.deepEqual(presets.at(-1), { id: 'codex', name: 'Codex (override)', builtin: true, models: [] })
+    assert.deepEqual(mergePresets(doc, override.nextLaunch).at(-1), { ...presets.at(-1), ...privateLaunch })
+    const contaminatedDoc = { ...doc, items: [{ ...doc.items[0]!, ...privateLaunch }] }
+    assert.deepEqual(types.parsePresetsDoc(contaminatedDoc), presets)
+    assert.deepEqual(resolvePublicPresets(contaminatedDoc), presets)
+    assert.deepEqual(override.saved, presets.at(-1))
+    assertTextMatches(JSON.stringify(doc), [], Object.values(privateLaunch).flatMap((value) => typeof value === 'string' || Array.isArray(value) ? value : Object.values(value)))
+
+    const reset = deletePresetFromDoc(doc, 'codex', override.nextLaunch)
+    assert.deepEqual(reset.nextLaunch, {})
+    assert.deepEqual(types.parsePresetsDoc(reset.nextDoc), firstPaint.filter((preset) => preset.id !== 'agy'))
+    const hiddenOverride = { ...doc, hiddenBuiltinIds: ['agy', 'codex'] }
+    assert.deepEqual(types.parsePresetsDoc(hiddenOverride), firstPaint.slice(0, 3).filter((preset) => preset.id !== 'agy'))
+    assert.deepEqual(resolvePublicPresets(hiddenOverride), types.parsePresetsDoc(hiddenOverride))
+    assert.deepEqual(savePresetInDoc(hiddenOverride, { id: 'codex', name: 'Visible again' }, override.nextLaunch).nextDoc.hiddenBuiltinIds, ['agy'])
   })
 
   test('synthesizeTerminalList prefers live SSE summary discrete status over stale runtimeById snapshots', () => {
@@ -3192,10 +3252,11 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         assertTextMatches(otherRow.textContent ?? '', ['刚刚'], ['12 小时前'])
         const rowIds = () => [...sidebarSlot!.querySelectorAll('[data-terminal-row-id]')].map((el) => el.getAttribute('data-terminal-row-id'))
         assert.deepEqual(rowIds(), ['t-active', 't-other'])
-        await act(async () => { updateTerminalRuntimeDetail({ id: 't-other', processState: 'running', lastActivityAt: fresherWsActivity }) })
+        const runtime = getTerminalScreenRuntime(harness.hostPort)
+        await act(async () => { runtime.update({ id: 't-other', processState: 'running', lastActivityAt: fresherWsActivity }) })
         assert.deepEqual(rowIds(), ['t-active', 't-other'])
         listResponseLastActivity = twelveHoursAgo + 60_000
-        await act(async () => { await hydrateTerminalRuntimeList((id, inp) => harness.ctx.callAction(id, inp), { force: true }) })
+        await act(async () => { await runtime.hydrate({ callAction: harness.ctx.callAction }, { force: true }) })
         assert.equal(listCallCount, 2)
         assert.ok((mustQuery(sidebarSlot!, '[data-terminal-row-id="t-other"]').textContent ?? '').includes('刚刚'))
       }, { hosted: true, active: true, multiDocHosted: true, sidebarSlot: sidebarSlot! })

@@ -4,6 +4,7 @@
  * `<ConfirmDialog>` for close/prune, and `<ModalDialog>` for rename.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
+import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import './xterm.css'
 import './terminal.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -12,18 +13,18 @@ import {
   Badge, Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal,
   DropdownMenuTrigger, EmptyState, HelmxIcon, IconButton, LoadingState, PointDropdownMenu, Popover,
   PopoverContent, PopoverPortal, PopoverTrigger, Screen, ScreenToolbar, SearchBox, Select, Stack, StatusLight,
-  TabCount, Tabs, TabsList, TabsTrigger, TabStrip, Tooltip, WORKING_SET_ROW_TRIGGER_SELECTOR,
+  TabCount, Tabs, TabsList, TabsTrigger, Tooltip, WORKING_SET_ROW_TRIGGER_SELECTOR,
   WorkingSetActionBar, WorkingSetControlRow, WorkingSetGroupTrigger, WorkingSetList, WorkingSetRow,
   WorkingSetSection, createNavigableItemHandlers, formatShortcutDisplay, isImeComposingEvent,
-  usePersistedState, useScreenSidebarHosted, useScreenTabHost, type HelmxIconName, type TabStripItem,
+  usePersistedState, useScreenSidebarHosted, useScreenTabHost, type HelmxIconName,
 } from '@helmx/ui'
 import {
-  useHostNodes, usePluginCommand, usePluginContext, usePluginLocale, usePluginTranslator,
+  useHostNodes, usePluginClientHost, usePluginCommand, usePluginContext, usePluginLocale, usePluginTranslator,
   usePlugins, useScreenDrawer, useScreenParams,
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY, buildChangesSplitTarget, buildTerminalScreenTarget, isPluginActive, parsePersistedCollapsedNodes,
-  resolvePresetIcon, resolveTerminalStatusPresentation, type TerminalListItem,
+  resolvePresetIcon, type TerminalListItem,
   type TerminalOverviewStatusFilter, type TerminalPreset,
 } from './types.ts'
 import {
@@ -33,13 +34,13 @@ import {
   type TerminalCreateSeed, type TerminalGroupBy,
 } from './list-model.ts'
 import {
-  DEFAULT_VIEWPORT_UI_STATE, buildNodeDisplayNames, hydrateTerminalRuntimeList, updateTerminalRuntimeDetail,
+  buildNodeDisplayNames, getTerminalScreenRuntime,
   useNowTick, useTerminalActions, useTerminalItemMenus, useTerminalList, useTerminalLiveDocs,
-  useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportPrefs,
+  useTerminalPreferences, useTerminalRuntimeDetails, useTerminalViewportControls,
 } from './live-docs.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
-import { TerminalMoreMenu, TerminalViewport, type TerminalViewportController, type TerminalViewportUiState } from './TerminalViewport.tsx'
+import { TerminalMoreMenu, TerminalViewport } from './TerminalViewport.tsx'
 import { TerminalOverviewStage } from './TerminalOverviewStage.tsx'
 import { TerminalTitlePopover } from './TerminalTitlePopover.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
@@ -130,7 +131,7 @@ function TerminalSidebar(props: SidebarListProps): ReactNode {
         </Button>
         <Button
           size="sm" icon="plus" aria-label={t(TERMINAL_COPY.newTerminal)} aria-current={createDrawerOpen ? 'page' : undefined}
-          title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay('Mod+Alt+T')})`}
+          title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay(TERMINAL_SHORTCUTS['new-terminal'])})`}
           data-sidebar-nav-close="true" data-testid="terminal-sidebar-new-btn" onClick={() => onOpenCreate()}
         >
           {t(TERMINAL_COPY.newTerminal)}
@@ -288,25 +289,15 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const { plugins } = usePlugins()
   const screenScope = useScreenParams()
   const tabHost = useScreenTabHost()
+  const runtimeStore = getTerminalScreenRuntime(usePluginClientHost())
   const isSplit = screenScope?.isSplit ?? props.isSplit ?? false
-  const usesHostTabs = tabHost.multiDocHosted || isSplit
   const { hosted: sidebarHosted, closeMobileSidebar } = useScreenSidebarHosted()
 
   const changesPluginActive = useMemo(() => isPluginActive(plugins, 'builtin:changes'), [plugins])
   const { rawSessions, rawSummary, presets, ...liveDocs } = useTerminalLiveDocs()
 
-  const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({ ...(props.params ?? {}) }))
-  const params = screenScope?.params ?? props.params ?? localParams
-  const setParamsFn = screenScope?.setParams ?? props.setParams
-
-  const updateParams = useCallback((patch: Record<string, string | undefined>, options?: { push?: boolean }): void => {
-    if (setParamsFn !== undefined) { setParamsFn(patch, options); return }
-    setLocalParams((prev) => {
-      const next = { ...prev }
-      for (const [k, v] of Object.entries(patch)) { if (!v) delete next[k]; else next[k] = v }
-      return next
-    })
-  }, [setParamsFn])
+  const params = screenScope?.params ?? props.params
+  const setParams = screenScope?.setParams ?? props.setParams
 
   const openTerminalTarget = useCallback((target: string, options?: { tabMode?: 'preview' | 'pinned'; history?: 'push' | 'replace' }): void => {
     if (isSplit) ctx.openSplitScreen(target, options)
@@ -315,11 +306,10 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const drawer = useScreenDrawer({
     param: 'drawer', createParam: 'create',
-    hasItem: (id) => id === 'presets' || id === 'shortcuts' || id === 'toolbar',
-    scope: setParamsFn !== undefined ? { params, setParams: setParamsFn } : undefined,
+    hasItem: (id) => id === 'presets' || id === 'shortcuts' || id === 'shortcuts-create' || id === 'toolbar',
+    scope: { params, setParams },
   })
 
-  const runtimeById = useTerminalRuntimeDetails()
   const [sidebarSearchQuery, setSidebarSearchQuery] = useState('')
   const [overviewSearchQuery, setOverviewSearchQuery] = useState('')
   const [selectedNodeFilter, setSelectedNodeFilter] = useState('all')
@@ -327,11 +317,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [statusFilter, setStatusFilter] = useState<TerminalOverviewStatusFilter>('all')
   const [sidebarPopoverOpen, setSidebarPopoverOpen] = useState(false)
   const [titlePopoverOpen, setTitlePopoverOpen] = useState(false)
-  const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
   const [pendingMacroSeed, setPendingMacroSeed] = useState<TerminalShortcutCreateSeed | null>(null)
   const [createSeed, setCreateSeed] = useState<CreateDrawerSeed>({})
-  const [viewportState, setViewportState] = useState<TerminalViewportUiState>(DEFAULT_VIEWPORT_UI_STATE)
-  const viewportControllerRef = useRef<TerminalViewportController | null>(null)
 
   const createDrawerOpen = drawer.creating
   const presetsDrawerOpen = drawer.itemId === 'presets'
@@ -344,72 +331,59 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [overviewCollapsedGroups, setOverviewCollapsedGroups] = usePersistedState<Record<string, boolean>>('terminal-overview-collapsed-groups', {}, { tier: 'local', parse: parsePersistedCollapsedNodes })
 
   const preferences = useTerminalPreferences()
+  const paramId = params?.['id'] ?? ''
+  const hasOpenSessions = liveDocs.sessions.some((session) => session.desiredState !== 'closing')
+  const showList = tabHost.active && hasOpenSessions && (paramId === '' || sidebarHosted || sidebarPopoverOpen)
+  const showDetails = tabHost.active && titlePopoverOpen && paramId !== ''
+  const runtimeById = useTerminalRuntimeDetails(runtimeStore, { rawSessions, rawSummary }, {
+    enabled: showList || showDetails, force: showDetails, watchVisibility: showList,
+  })
   const terminals = useTerminalList(liveDocs, nodes, runtimeById)
   const nodeNames = useMemo(() => buildNodeDisplayNames(nodes, t(TERMINAL_COPY.localNode)), [nodes, t])
   const nodeOnlineMap = useMemo(() => new Map((nodes ?? []).map((n) => [n.id, n.online])), [nodes])
 
   useEffect(() => {
-    if (params['create'] === '1' && setParamsFn === undefined) {
+    if (!tabHost.active) return
+    if (params?.['create'] === '1' && setParams === undefined) {
       if (!drawer.creating) {
-        setCreateSeed({ nodeId: params['node'] || undefined })
+        setCreateSeed({ nodeId: params?.['node'] || undefined })
         drawer.openCreate()
       }
-    } else if (params['presets'] === '1') drawer.openItem('presets', { presets: undefined })
-    else if (params['shortcuts'] === '1') drawer.openItem('shortcuts', { shortcuts: undefined })
-    else if (params['toolbar'] === '1') drawer.openItem('toolbar', { toolbar: undefined })
-    else if (params['drawer'] && setParamsFn === undefined) {
-      const d = params['drawer']
+    } else if (params?.['presets'] === '1') drawer.openItem('presets', { presets: undefined })
+    else if (params?.['shortcuts'] === '1') drawer.openItem('shortcuts', { shortcuts: undefined })
+    else if (params?.['toolbar'] === '1') drawer.openItem('toolbar', { toolbar: undefined })
+    else if (params?.['drawer'] && setParams === undefined) {
+      const d = params?.['drawer']
       if ((d === 'presets' || d === 'shortcuts' || d === 'shortcuts-create' || d === 'toolbar') && drawer.itemId !== d) drawer.openItem(d)
-    } else if (params['attention'] === 'next') {
-      const currentId = params['id'] ?? ''
+    } else if (params?.['attention'] === 'next' && rawSummary !== undefined && rawSessions !== undefined) {
       const attentionList = terminals.filter((i) => i.agentSignal.kind === 'needs_attention' || i.unreadAttention)
-      const nextTarget = attentionList.find((i) => i.id !== currentId) ?? attentionList[0] ?? terminals[0]
-      if (nextTarget) {
-        if (usesHostTabs) { openTerminalTarget(buildTerminalScreenTarget({ id: nextTarget.id })); updateParams({ attention: undefined }) }
-        else updateParams({ id: nextTarget.id, attention: undefined }, { push: true })
-      } else updateParams({ attention: undefined })
+      const nextTarget = attentionList.find((i) => i.id !== paramId) ?? attentionList[0] ?? terminals[0]
+      setParams?.({ attention: undefined })
+      if (nextTarget) openTerminalTarget(buildTerminalScreenTarget({ id: nextTarget.id }))
     }
-  }, [params, setParamsFn, updateParams, drawer, terminals, usesHostTabs, openTerminalTarget, ctx])
+  }, [params, setParams, drawer, terminals, openTerminalTarget, rawSessions, rawSummary, paramId, tabHost.active])
 
-  const paramId = params['id'] ?? ''
   const activeTerminal = useMemo(
-    () => (paramId !== '' ? terminals.find((i) => i.id === paramId) : usesHostTabs ? undefined : terminals[0]),
-    [paramId, terminals, usesHostTabs],
+    () => terminals.find((item) => item.id === paramId),
+    [paramId, terminals],
   )
   const isMissingTerminal = paramId !== '' && activeTerminal === undefined
   const isDocsLoaded = rawSessions !== undefined || rawSummary !== undefined
   const isOverviewMode = !isMissingTerminal && activeTerminal === undefined && terminals.length > 0
   const activeTerminalId = activeTerminal?.id
   const hasActiveTerminal = activeTerminal !== undefined
-  const { shortcutsPinned, setShortcutsPinned, processOverride, setProcessOverride } = useTerminalViewportPrefs(activeTerminalId)
+  const viewport = useTerminalViewportControls(activeTerminalId, preferences, (mode) => {
+    setPendingMacroSeed(null)
+    drawer.openItem(mode)
+  }, runtimeStore.update)
+  const { controllerRef, viewportState, shortcutsPopoverOpen } = viewport
 
-  usePluginCommand('search-terminal', () => viewportControllerRef.current?.openSearch(), { enabled: hasActiveTerminal })
-  usePluginCommand('toggle-sendbox', () => viewportControllerRef.current?.toggleSendBox(), { enabled: hasActiveTerminal })
-  usePluginCommand('open-macros', () => setShortcutsPopoverOpen((open) => !open), { enabled: hasActiveTerminal })
-  usePluginCommand('clear-terminal', () => void viewportControllerRef.current?.clearTerminal(), { enabled: hasActiveTerminal })
+  usePluginCommand('search-terminal', () => controllerRef.current?.openSearch(), { enabled: hasActiveTerminal })
+  usePluginCommand('toggle-sendbox', () => controllerRef.current?.toggleSendBox(), { enabled: hasActiveTerminal })
+  usePluginCommand('open-macros', viewport.toggleShortcuts, { enabled: hasActiveTerminal })
+  usePluginCommand('clear-terminal', () => void controllerRef.current?.clearTerminal(), { enabled: hasActiveTerminal })
 
   useEffect(() => setTitlePopoverOpen(false), [activeTerminalId])
-
-  const hasOpenSessions = useMemo(() => liveDocs.sessions.some((s) => s.desiredState !== 'closing'), [liveDocs.sessions])
-  const shouldHydrateListSurface = tabHost.active && hasOpenSessions && (isOverviewMode || sidebarHosted || sidebarPopoverOpen)
-  const shouldHydratePopover = tabHost.active && titlePopoverOpen && activeTerminalId !== undefined
-
-  useEffect(() => {
-    if (shouldHydrateListSurface) void hydrateTerminalRuntimeList(ctx.callAction, { minIntervalMs: 3_000, rawSessions, rawSummary })
-  }, [shouldHydrateListSurface, activeTerminalId, rawSessions, rawSummary, ctx])
-
-  useEffect(() => {
-    if (shouldHydratePopover) void hydrateTerminalRuntimeList(ctx.callAction, { force: true, rawSessions, rawSummary })
-  }, [shouldHydratePopover, activeTerminalId, rawSessions, rawSummary, ctx])
-
-  useEffect(() => {
-    if (!shouldHydrateListSurface || typeof document === 'undefined') return
-    const onVis = (): void => {
-      if (document.visibilityState === 'visible') void hydrateTerminalRuntimeList(ctx.callAction, { minIntervalMs: 5_000, rawSessions, rawSummary })
-    }
-    document.addEventListener('visibilitychange', onVis)
-    return () => document.removeEventListener('visibilitychange', onVis)
-  }, [shouldHydrateListSurface, rawSessions, rawSummary, ctx])
 
   const nodeOptions = useMemo(() => buildTerminalNodeOptions(terminals, nodeNames, locale), [terminals, nodeNames, locale])
   const projectOptions = useMemo(() => buildTerminalProjectOptions(terminals, locale), [terminals, locale])
@@ -427,9 +401,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const handleSelectTerminal = useCallback((id: string): void => {
     setSidebarPopoverOpen(false)
-    if (usesHostTabs) openTerminalTarget(buildTerminalScreenTarget({ id }))
-    else updateParams({ id }, { push: true })
-  }, [usesHostTabs, openTerminalTarget, updateParams])
+    openTerminalTarget(buildTerminalScreenTarget({ id }))
+  }, [openTerminalTarget])
 
   const handleOpenSplitTerminal = useCallback((id: string): void => {
     setSidebarPopoverOpen(false); ctx.openSplitScreen(buildTerminalScreenTarget({ id }))
@@ -437,9 +410,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const handleOpenOverview = useCallback((): void => {
     setSidebarPopoverOpen(false)
-    if (usesHostTabs) openTerminalTarget(buildTerminalScreenTarget())
-    else updateParams({ id: undefined }, { push: true })
-  }, [usesHostTabs, openTerminalTarget, updateParams])
+    openTerminalTarget(buildTerminalScreenTarget())
+  }, [openTerminalTarget])
 
   const closeCreateDrawer = useCallback(() => {
     drawer.close({ node: undefined, cwd: undefined, preset: undefined, model: undefined })
@@ -462,17 +434,18 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const handleCreated = useCallback((terminalId: string): void => {
     closeCreateDrawer()
-    if (usesHostTabs) openTerminalTarget(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
-    else updateParams({ id: terminalId }, { push: true })
-  }, [closeCreateDrawer, usesHostTabs, openTerminalTarget, updateParams])
+    openTerminalTarget(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
+  }, [closeCreateDrawer, openTerminalTarget])
 
   const actions = useTerminalActions({
     requestIdPrefix: 'dup',
     onDuplicated: handleCreated,
     onClosed: (target) => {
       setSidebarPopoverOpen(false)
-      if (usesHostTabs && target.id === paramId) ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
-      else if (target.id === paramId) updateParams({ id: undefined })
+      if (target.id === paramId) {
+        if (tabHost.closeTab) tabHost.closeTab({ force: true })
+        else ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
+      }
       closeMobileSidebar?.()
     },
   })
@@ -491,19 +464,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   )
 
   const isMultiDocTerminalTab = tabHost.multiDocHosted && paramId !== ''
-  const tabStripItems = useMemo<TabStripItem[]>(() => {
-    if (usesHostTabs) return []
-    return terminals.map((item) => {
-      const status = resolveTerminalStatusPresentation(item, locale)
-      return {
-        key: item.id, label: item.title, title: `${item.nodeId} · ${item.cwd}`, icon: resolvePresetIcon(item.presetId, presets),
-        ...(status.tone !== null ? { statusTone: status.tone, statusLabel: status.tooltip } : {}),
-      }
-    })
-  }, [usesHostTabs, terminals, presets, locale])
-
-  const openShortcutsDrawer = (mode: 'shortcuts' | 'shortcuts-create'): void => { setPendingMacroSeed(null); drawer.openItem(mode) }
-
   const topbarActions = (
     <>
       {!sidebarHosted ? (
@@ -514,14 +474,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       ) : null}
       {activeTerminal ? (
         <>
-          <TerminalViewportToolbarControls
-            terminal={activeTerminal} viewportState={viewportState} controllerRef={viewportControllerRef}
-            shortcutsPopoverOpen={shortcutsPopoverOpen} onShortcutsPopoverOpenChange={setShortcutsPopoverOpen}
-            processOverride={processOverride} onProcessOverrideChange={setProcessOverride}
-            shortcutsPinned={shortcutsPinned} onShortcutsPinnedChange={setShortcutsPinned}
-            preferences={preferences} sendBoxDesktopOnly
-            onOpenCreate={() => openShortcutsDrawer('shortcuts-create')} onOpenManager={() => openShortcutsDrawer('shortcuts')}
-          />
+          <TerminalViewportToolbarControls terminal={activeTerminal} {...viewport.toolbarProps} sendBoxDesktopOnly />
           {changesPluginActive ? (
             <IconButton
               variant="ghost" size="sm" icon="file-diff" label={t(TERMINAL_COPY.splitChanges)} className="term-topbar-desktop-only"
@@ -532,7 +485,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         </>
       ) : null}
       <TerminalMoreMenu
-        terminal={activeTerminal} viewportState={viewportState} controllerRef={viewportControllerRef} inline={props.inlineDrawer}
+        terminal={activeTerminal} viewportState={viewportState} controllerRef={controllerRef} inline={props.inlineDrawer}
         onOpenPresets={() => drawer.openItem('presets')} onOpenShortcutsManager={() => drawer.openItem('shortcuts')}
         onOpenToolbarManager={() => drawer.openItem('toolbar')} onOpenCreate={() => handleOpenCreateDrawer()}
         onRequestDuplicate={activeTerminal ? () => void actions.duplicate(activeTerminal) : undefined}
@@ -543,7 +496,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       />
       <Button
         variant="primary" size="sm" icon="plus" className="term-topbar-new-terminal-btn" data-testid="terminal-topbar-new-terminal"
-        title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay('Mod+Alt+T')})`} onClick={() => handleOpenCreateDrawer()}
+        title={`${t(TERMINAL_COPY.newTerminal)} (${formatShortcutDisplay(TERMINAL_SHORTCUTS['new-terminal'])})`} onClick={() => handleOpenCreateDrawer()}
       >
         <span className="pane-action-label">{t(TERMINAL_COPY.newTerminal)}</span>
       </Button>
@@ -630,28 +583,16 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       actions={topbarActions}
     >
       <div className={`term-workspace${isOverviewMode ? ' term-workspace--overview' : ''}`}>
-        {!tabHost.multiDocHosted && tabStripItems.length > 0 ? (
-          <TabStrip
-            variant="panel" ariaLabel={t(TERMINAL_COPY.screenTitle)} items={tabStripItems} activeKey={activeTerminal?.id ?? ''}
-            onActivate={handleSelectTerminal}
-            onClose={(key) => { const found = terminals.find((i) => i.id === key); if (found) actions.requestClose(found) }}
-          />
-        ) : null}
-
         <div className={`term-stage-body${isOverviewMode ? ' term-stage-body--overview' : ''}`}>
           {activeTerminal !== undefined ? (
             <TerminalViewport
               key={activeTerminal.id} terminal={activeTerminal} active={tabHost.active} autoFocusOnActivate autoFocusBlocked={hasOverlayOpen}
-              inlineDrawer={props.inlineDrawer} controllerRef={viewportControllerRef} preferences={preferences}
-              shortcutsPinned={shortcutsPinned} processOverride={processOverride} onProcessOverrideChange={setProcessOverride}
-              onUnpinShortcuts={() => setShortcutsPinned(false)} onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
-              onOpenShortcutsManager={() => openShortcutsDrawer('shortcuts')} onOpenShortcutsCreate={() => openShortcutsDrawer('shortcuts-create')}
+              {...viewport.viewportProps} inlineDrawer={props.inlineDrawer}
               onSaveDraftAsMacro={(draftText, proc) => {
                 setPendingMacroSeed({ text: draftText, process: proc ?? activeTerminal.activeProcess ?? activeTerminal.presetId })
                 drawer.openItem('shortcuts')
               }}
-              onOpenToolbarManager={() => drawer.openItem('toolbar')} onViewportStateChange={setViewportState}
-              onRuntimeUpdate={updateTerminalRuntimeDetail} onRestart={() => void actions.restart(activeTerminal)}
+              onRestart={() => void actions.restart(activeTerminal)}
               wsOptionsOverride={props.wsOptionsOverride} xtermCtors={props.xtermCtors}
             />
           ) : isMissingTerminal ? (
@@ -696,8 +637,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
         <CreateTerminalDrawer
           open={createDrawerOpen} inline={props.inlineDrawer} nodes={nodes} presets={presets} sessions={liveDocs.sessions}
-          initialNodeId={createSeed.nodeId ?? (params['node'] || undefined)} initialCwd={createSeed.cwd ?? params['cwd']}
-          initialPresetId={createSeed.presetId ?? params['preset']} initialModel={createSeed.model ?? params['model']}
+          initialNodeId={createSeed.nodeId ?? (params?.['node'] || undefined)} initialCwd={createSeed.cwd ?? params?.['cwd']}
+          initialPresetId={createSeed.presetId ?? params?.['preset']} initialModel={createSeed.model ?? params?.['model']}
           onClose={closeCreateDrawer} onCreated={handleCreated}
         />
 

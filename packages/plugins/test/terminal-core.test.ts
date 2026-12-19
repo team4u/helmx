@@ -4,6 +4,7 @@
  * actor/manager engine, real tmux integration, hydration/bg-process invariants, review hardening, and attachments.
  */
 import assert from 'node:assert/strict'
+import { toPublicPreset } from '../src/terminal/public-presets.js'
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -93,7 +94,7 @@ import {
   deletePresetFromDoc, extractTerminalFolderName, filterTerminalsByScope,
   formatAutoTerminalTitle, injectModelFlagArgs, mergePresets,
   normalizePreferencesDoc, normalizeWorkspaceCwd, pruneSessionLaunch,
-  savePresetInDoc, toPublicPreset, validateCommandAndArgs, validateEnvMap,
+  savePresetInDoc, validateCommandAndArgs, validateEnvMap,
   validateKeybindingsList, validateMobileToolbarIds, validatePresetSaveInput,
   validateTerminalModel,
 } from '../src/terminal/presets.js'
@@ -962,6 +963,32 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       await waitForCondition(() => c.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready') && c.concatBinaryUtf8().includes('snapshot-recovered'))
     } finally { hqActor.dispose() }
 
+    // Each in-flight capture applies only to the hydration that started it.
+    const captures: Array<(body: string) => void> = []
+    const superseded = makeFakeTmuxProvider({
+      onCommand(command, _seq, _pipe, reply) {
+        if (!command.startsWith('capture-pane')) return false
+        captures.push(reply)
+        return true
+      },
+    })
+    const replaying = makeTestActor(superseded.provider)
+    try {
+      await replaying.attach()
+      const client = new FakeChannelClient()
+      replaying.attachClient(client)
+      await waitForCondition(() => captures.length === 1)
+      client.emitClientMessage({ type: 'resync' })
+      await waitForCondition(() => superseded.lastPipe()!.writtenCommands.filter((command) => command.startsWith('display-message')).length >= 3)
+      captures[0]!('superseded snapshot')
+      await waitForCondition(() => captures.length === 2)
+      captures[1]!('current snapshot')
+      await waitForCondition(() => client.jsonMessages.some((frame) => frame.type === 'status' && frame.phase === 'ready'))
+      assert.equal(client.jsonMessages.filter((frame) => frame.type === 'reset').length, 1)
+      assert.match(client.concatBinaryUtf8(), /current snapshot/)
+      assert.doesNotMatch(client.concatBinaryUtf8(), /superseded snapshot/)
+    } finally { replaying.dispose() }
+
     // 3. Same-chunk %output after %end is replayed; ping->pong, seq sync:true, unchanged focus skips refresh-client
     const sameChunk = makeFakeTmuxProvider({
       paneMeta: tmuxPaneMetaLine({ width: 120, height: 32, fgCmd: 'zsh', panePid: 4242 }),
@@ -1139,6 +1166,13 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       assert.ok(m1.probed && m2.probed && m1.items[0]?.id === 'gemini-4-neon-xhigh' && m1.items[0]?.source === 'cli' && m1.items.some((m) => m.source === 'static'))
       nowMs += 60_000
       assert.equal((await manager.presetModels({ presetId: 'agy', nodeId: 'local' })).probed, true)
+      assert.equal(execEnvCalls, 1)
+      await manager.presetSave({ id: 'agy', name: 'Custom Agy', modelFlag: '--model', models: [{ id: 'custom-static', label: 'Custom Static' }] })
+      const overridden = await manager.presetModels({ presetId: 'agy', nodeId: 'local' })
+      assert.deepEqual(overridden.items.filter((item) => item.source === 'static').map((item) => item.id), ['custom-static'])
+      assert.deepEqual(overridden.items.filter((item) => item.source === 'cli'), m1.items.filter((item) => item.source === 'cli'))
+      await manager.presetDelete({ id: 'agy' })
+      assert.deepEqual(await manager.presetModels({ presetId: 'agy', nodeId: 'local' }), m1)
       assert.equal(execEnvCalls, 1)
       assert.equal((await manager.presetModels({ presetId: 'agy', nodeId: 'local', refresh: true })).probed, true)
       assert.equal(execEnvCalls, 2)
@@ -1771,7 +1805,8 @@ describe('builtin:terminal review regression hardening', () => {
     for (const s of [TERMINAL_VIEW_ITEM_SCHEMA, TERMINAL_PRESET_SCHEMA]) assert.equal('command' in s.properties || 'args' in s.properties || 'env' in s.properties, false)
     for (const k of ['command', 'args', 'env']) assert.ok(k in PRESET_SAVE_INPUT_SCHEMA.properties)
     assert.equal('resetDefaults' in PREFERENCES_SAVE_INPUT_SCHEMA.properties, false)
-    assert.deepEqual(toPublicPreset({ id: 'p', name: 'P', command: 'x', args: ['a'], env: { E: '1' } }), { id: 'p', name: 'P' })
+    const privatePreset = { id: 'p', name: 'P', command: 'x', args: ['a'], env: { E: '1' } }
+    assert.deepEqual(toPublicPreset(privatePreset), { id: 'p', name: 'P' })
 
     // Create: trimmed requestId lock + stamp failure rollback + atomic MAX_TERMINALS admission
     const hooks = makeLifecycleHooks({ execDelayMs: 5 })

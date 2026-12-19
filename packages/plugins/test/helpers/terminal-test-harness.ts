@@ -28,7 +28,6 @@ import type {
 } from '../../src/terminal/contracts.js'
 import { TERMINAL_PLUGIN_ID } from '../../src/terminal/contracts.js'
 import { tmuxSocketName } from '../../src/terminal/tmux-commands.js'
-import { resetTerminalRuntimeStore } from '../../src/terminal/client/live-docs.ts'
 import type { TerminalListItem } from '../../src/terminal/client/types.ts'
 import type { TerminalWsClientOptions, WebSocketLike } from '../../src/terminal/client/ws-client.ts'
 import type { XtermAddonConstructors } from '../../src/terminal/client/xterm-manager.ts'
@@ -677,7 +676,6 @@ export async function withMountedTerminal<T>(
   fn: (mounted: Awaited<ReturnType<typeof mountTerminalTestUi>>) => Promise<T> | T,
   screenHost?: Partial<ScreenHostState>,
 ): Promise<T> {
-  resetTerminalRuntimeStore()
   const mounted = await mountTerminalTestUi(element, harness, screenHost)
-  try { return await fn(mounted) } finally { await mounted.unmount(); resetTerminalRuntimeStore() }
+  try { return await fn(mounted) } finally { await mounted.unmount() }
 }

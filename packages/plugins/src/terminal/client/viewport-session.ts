@@ -187,6 +187,13 @@ export function resolveMobileLinkMeta(
   }
 }
 
+interface ViewportRuntime {
+  container: HTMLElement
+  key: string
+  dispose: () => void
+  keepAlive?: { boundary: KeepAliveBoundaryHandle; unregister: () => void; touch: () => void }
+}
+
 export class TerminalViewportSession {
   private host: ViewportSessionHost
   private listeners = new Set<() => void>()
@@ -197,10 +204,7 @@ export class TerminalViewportSession {
   private manager: XtermManager | null = null
   private wsClient: TerminalWsClient | null = null
   private panController: MobileViewportPanController | null = null
-  private mountedHost: HTMLElement | null = null
-  private mountedKey = ''
-  private disposeRuntimeFn: () => void = () => {}
-  private keepAliveReg: { boundary: KeepAliveBoundaryHandle; unregister: () => void; touch: () => void } | null = null
+  private runtime: ViewportRuntime | undefined
   private lastSyncedTheme: string | null = null
   private lastFocusSync: { ws: TerminalWsClient; focused: boolean } | null = null
   private lastUnlockedStageSize: LockedStageSize | null = null
@@ -294,23 +298,24 @@ export class TerminalViewportSession {
     this.copiedTimer = setTimeout(() => { this.copiedTimer = null; this.patch({ copiedNotice: false }) }, 1500)
   }
 
-  private unregisterKeepAlive(): void { this.keepAliveReg?.unregister(); this.keepAliveReg = null }
-  private registerOrTouchKeepAlive(boundary: KeepAliveBoundaryHandle | null): void {
-    if (boundary === null) { this.unregisterKeepAlive(); return }
-    if (this.keepAliveReg?.boundary === boundary) { this.keepAliveReg.touch(); return }
-    this.keepAliveReg?.unregister()
-    const reg = boundary.registerCleanup(() => this.disposeRuntimeFn())
-    this.keepAliveReg = { boundary, unregister: reg.unregister, touch: reg.touch }
+  private bindRuntime(runtime: ViewportRuntime, boundary: KeepAliveBoundaryHandle | null): () => void {
+    if (runtime.keepAlive?.boundary === boundary) runtime.keepAlive.touch()
+    else {
+      runtime.keepAlive?.unregister()
+      runtime.keepAlive = boundary ? { boundary, ...boundary.registerCleanup(runtime.dispose) } : undefined
+    }
+    return () => {
+      if (!boundary?.isHidden() || !runtime.container.isConnected) runtime.dispose()
+    }
   }
 
   mountRuntime(container: HTMLElement | null, runtimeKey: string, keepAliveBoundary: KeepAliveBoundaryHandle | null): (() => void) | undefined {
     if (!container) return undefined
-    if (this.manager && this.wsClient && this.mountedHost === container && this.mountedKey === runtimeKey) {
-      this.registerOrTouchKeepAlive(keepAliveBoundary)
-      return () => { if (!keepAliveBoundary?.isHidden() || !container.isConnected) this.disposeRuntimeFn() }
+    if (this.runtime?.container === container && this.runtime.key === runtimeKey) {
+      return this.bindRuntime(this.runtime, keepAliveBoundary)
     }
 
-    this.disposeRuntimeFn()
+    this.runtime?.dispose()
     const { props, ctx, viewportId } = this.host
     const { terminal, compact = false, wsOptionsOverride, xtermCtors } = props
 
@@ -437,30 +442,26 @@ export class TerminalViewportSession {
       panBus: this.mobilePanBus,
     })
 
-    let disposed = false
-    const disposeRuntime = (): void => {
-      if (disposed) return
-      disposed = true
-      detachTouch()
-      this.syntheticDataBatch = null
-      panController.dispose()
-      if (this.panController === panController) this.panController = null
-      wsClient.dispose()
-      manager.dispose()
-      if (this.wsClient === wsClient) this.wsClient = null
-      if (this.manager === manager) this.manager = null
-      if (this.mountedHost === container) this.mountedHost = null
-      if (this.mountedKey === runtimeKey) this.mountedKey = ''
-      if (this.disposeRuntimeFn === disposeRuntime) this.disposeRuntimeFn = () => {}
-      if (this.lastFocusSync?.ws === wsClient) this.lastFocusSync = null
-      this.unregisterKeepAlive()
+    const runtime: ViewportRuntime = {
+      container,
+      key: runtimeKey,
+      dispose: () => {
+        if (this.runtime !== runtime) return
+        this.runtime = undefined
+        runtime.keepAlive?.unregister()
+        detachTouch()
+        this.syntheticDataBatch = null
+        panController.dispose()
+        wsClient.dispose()
+        manager.dispose()
+        this.panController = null
+        this.wsClient = null
+        this.manager = null
+        this.lastFocusSync = null
+      },
     }
-
-    this.mountedHost = container
-    this.mountedKey = runtimeKey
-    this.disposeRuntimeFn = disposeRuntime
-    this.registerOrTouchKeepAlive(keepAliveBoundary)
-    return () => { if (!keepAliveBoundary?.isHidden() || !container.isConnected) disposeRuntime() }
+    this.runtime = runtime
+    return this.bindRuntime(runtime, keepAliveBoundary)
   }
 
   setActive(active: boolean): void {

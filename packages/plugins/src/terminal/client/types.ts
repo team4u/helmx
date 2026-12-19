@@ -10,11 +10,15 @@ import type {
   TerminalPresetsDoc, TerminalProcessState, TerminalProbePresetAvailability, TerminalPublicPreset, TerminalRecentWorkspaceItem,
   TerminalServerControlMessage, TerminalSession, TerminalStatusStrategy, TerminalSummaryEntry as TerminalSummaryEntryContract, TerminalViewItem,
 } from '../contracts.js'
+import { resolveTerminalStatus, TERMINAL_OFFLINE_DETAIL, TERMINAL_STATUS } from '../terminal-status.js'
+import { BUILTIN_DEFAULT_PRESETS, resolvePublicPresets } from '../public-presets.js'
 import {
   asRecord, compactObj, parseRecordList, readBool, readEnum, readFiniteNum, readNonBlank, readNonNegInt,
   readOptBool, readOptEnum, readOptFiniteNum, readSafeInt, readStr, readTrimmed, readTrimmedFields,
 } from './parse-helpers.ts'
 import { extractClientFolderName, extractClientParentAndFolder, normalizeClientWorkspaceCwd, type ProbeCapabilitiesSummary } from './backend-guide.ts'
+
+export { BUILTIN_DEFAULT_PRESETS }
 
 export const TERMINAL_PLUGIN_ID = 'builtin:terminal' as const
 export const TERMINAL_SCREEN_ID = 'workspace' as const
@@ -57,37 +61,6 @@ export type TerminalStatusFrame = Extract<TerminalServerControlMessage, { type: 
 export type TerminalServerControlFrame = TerminalServerControlMessage | { type: 'ok' } | { type: 'error'; code?: string; message?: string }
 export type TerminalClientControlFrame = TerminalClientControlMessage | { type: 'auth'; ticket: string }
 export type TerminalConnectionPhase = 'idle' | 'connecting' | 'authenticating' | 'connected' | 'reconnecting' | 'closed' | 'error'
-
-const M = (id: string, label: string): TerminalPresetModelOption => ({ id, label })
-
-/** Browser display projection of built-in presets (no private `command` / `args` / `env` in browser bundle). */
-export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
-  { id: 'shell', name: 'Shell', icon: 'terminal', statusStrategy: 'shell', builtin: true },
-  {
-    id: 'agy', name: 'Antigravity (agy)', icon: 'sparkles', probeBinary: 'agy', statusStrategy: 'agent-heuristic',
-    blockedPatterns: ['Do you want to proceed?', '(y/n)', '[y/N]', '[Y/n]'], workingPatterns: ['esc to interrupt'], modelFlag: '--model',
-    models: [
-      M('gemini-4-neon-high', 'Gemini 4 Neon (High)'), M('gemini-4-neon-medium', 'Gemini 4 Neon (Medium)'),
-      M('gemini-4-carbon-high', 'Gemini 4 Carbon (High)'), M('gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'),
-      M('claude-opus-5-5-high', 'Claude Opus 5.5 (High)'), M('claude-sonnet-5-5-high', 'Claude Sonnet 5.5 (High)'),
-    ],
-    builtin: true,
-  },
-  {
-    id: 'claude', name: 'Claude Code', icon: 'bot', probeBinary: 'claude', statusStrategy: 'agent-hook',
-    blockedPatterns: ['Do you want to proceed?', 'Yes, allow', 'Allow once', '(y/n)'], workingPatterns: ['esc to interrupt'],
-    modelFlag: '--model', defaultModel: 'claude-sonnet-4-6',
-    models: [M('claude-sonnet-4-6', 'Claude Sonnet 4.6'), M('claude-opus-4-6', 'Claude Opus 4.6'), M('claude-haiku-4-5', 'Claude Haiku 4.5')],
-    builtin: true,
-  },
-  {
-    id: 'codex', name: 'Codex CLI', icon: 'code', probeBinary: 'codex', statusStrategy: 'agent-heuristic',
-    blockedPatterns: ['Allow command?', '(y/n)', '[y/N]'], workingPatterns: ['esc to interrupt'],
-    modelFlag: '--model', defaultModel: 'gpt-5.4',
-    models: [M('gpt-5.4', 'GPT-5.4'), M('gpt-5.3-codex', 'GPT-5.3 Codex'), M('o3', 'o3')],
-    builtin: true,
-  },
-]
 
 export type KeybarVisibilityOverride = 'auto' | 'show' | 'hide'
 export type TerminalThemeMode = 'follow' | 'light' | 'dark'
@@ -169,43 +142,26 @@ export function parseSummaryDoc(raw: unknown): TerminalSummarySnapshot {
   return { attentionCount: readNonNegInt(rec, 'attentionCount', 0), byId }
 }
 
-const optionalStringList = (rec: Record<string, unknown>, key: string): string[] | undefined => {
-  const raw = rec[key]
-  if (!Array.isArray(raw)) return undefined
-  const list = raw.filter((v): v is string => typeof v === 'string')
-  return list.length > 0 ? list : undefined
-}
-
-function parsePresetModelOptions(raw: unknown): TerminalPresetModelOption[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const out: TerminalPresetModelOption[] = []
-  for (const mRaw of raw) {
-    const m = asRecord(mRaw)
-    const id = m ? readTrimmed(m, 'id') : undefined
-    if (m && id) out.push({ id, label: readTrimmed(m, 'label') ?? id })
-  }
-  return out.length > 0 ? out : undefined
-}
-
 export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
-  const rec = asRecord(raw)
-  const hidden = new Set<string>(Array.isArray(rec?.['hiddenBuiltinIds']) ? rec['hiddenBuiltinIds'].filter((id): id is string => typeof id === 'string') : [])
-  const byId = new Map<string, TerminalPreset>()
-  for (const b of BUILTIN_DEFAULT_PRESETS) if (!hidden.has(b.id)) byId.set(b.id, b)
-  for (const ov of parseRecordList(raw, 'items', (item) => {
+  const hidden = asRecord(raw)?.['hiddenBuiltinIds']
+  const items = parseRecordList(raw, 'items', (item) => {
     const id = readTrimmed(item, 'id')
     const name = readTrimmed(item, 'name')
     if (!id || !name) return undefined
+    const strings = (value: unknown): string[] | undefined =>
+      Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
     return compactObj({
       id, name, ...readTrimmedFields(item, ['icon', 'probeBinary', 'modelFlag', 'defaultModel']),
       statusStrategy: readOptEnum(item, 'statusStrategy', VALID_STRATEGIES),
-      blockedPatterns: optionalStringList(item, 'blockedPatterns'),
-      workingPatterns: optionalStringList(item, 'workingPatterns'),
-      models: parsePresetModelOptions(item['models']),
-      builtin: item['builtin'] === true,
+      blockedPatterns: strings(item['blockedPatterns']),
+      workingPatterns: strings(item['workingPatterns']),
+      models: Array.isArray(item['models']) ? parseRecordList(item, 'models', (model) => {
+        const id = readTrimmed(model, 'id')
+        return id ? { id, label: readTrimmed(model, 'label') ?? id } : undefined
+      }) : undefined,
     })
-  })) byId.set(ov.id, { ...byId.get(ov.id), ...ov })
-  return Array.from(byId.values())
+  })
+  return resolvePublicPresets({ items, hiddenBuiltinIds: Array.isArray(hidden) ? hidden : undefined })
 }
 
 // Line-oriented text <-> structured helpers
@@ -326,41 +282,22 @@ export type TerminalStatusInput = Pick<TerminalListItem, 'processState' | 'agent
 const joinDetails = (parts: ReadonlyArray<string | undefined>): string => parts.filter((p): p is string => Boolean(p?.trim())).join(' · ')
 
 export function resolveTerminalStatusPresentation(item: TerminalStatusInput, locale: HelmxLocale): TerminalStatusPresentation {
-  const tr = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  if (item.processState === 'starting') {
-    const label = tr(L('Starting', '启动中'))
-    return { tone: 'working', badgeTone: 'accent', badgeLabel: label, tooltip: label }
-  }
-  if (item.processState === 'offline') {
-    return { tone: 'idle', badgeTone: 'warn', badgeLabel: tr(L('Offline', '离线')), tooltip: tr(L('Node offline', '节点离线')) }
-  }
-  if (item.processState === 'error') {
-    const label = tr(L('Error', '错误'))
-    return { tone: 'failed', badgeTone: 'err', badgeLabel: label, tooltip: item.errorMessage ? `${label}: ${item.errorMessage}` : label }
-  }
-  if (item.processState === 'exited') {
-    const label = tr(L('Exited', '已退出'))
-    const hasCode = item.exitCode !== undefined && item.exitCode !== null
-    const isErr = hasCode && item.exitCode !== 0
-    const tooltip = `${label}${hasCode ? ` (exit ${item.exitCode})` : ''}${item.agentSignal.summary ? ` · ${item.agentSignal.summary}` : ''}`
-    return item.unreadAttention ? { tone: isErr ? 'failed' : 'done', badgeTone: isErr ? 'err' : 'ok', badgeLabel: label, tooltip } : { tone: null, tooltip }
-  }
   const signal = item.agentSignal
-  const src = signal.source !== 'none' ? `${agentSignalSourceLabel(signal.source, locale)} (${signal.confidence})` : ''
-  if (signal.kind === 'needs_attention') {
-    const label = tr(L('Needs Attention', '待确认'))
-    return { tone: 'blocked', badgeTone: 'warn', badgeLabel: label, tooltip: joinDetails([label, src, signal.summary]) }
-  }
-  if (signal.kind === 'working') {
-    const label = tr(L('Working', '工作中'))
-    return { tone: 'working', badgeTone: 'accent', badgeLabel: label, tooltip: joinDetails([label, src, signal.summary ?? item.foregroundCommand]) }
-  }
-  if (item.unreadAttention) {
-    const label = tr(L('Done', '已完成'))
-    return { tone: 'done', badgeTone: 'ok', badgeLabel: label, tooltip: joinDetails([label, signal.summary]) }
-  }
-  const idle = tr(L('Idle', '就绪'))
-  return { tone: null, tooltip: item.foregroundCommand ? `${idle} · ${item.foregroundCommand}` : idle }
+  const status = resolveTerminalStatus({ ...item, signalKind: signal.kind })
+  const { tone, badge, label } = TERMINAL_STATUS[status]
+  const badgeLabel = resolveLocalizedText(label, locale)
+  let tooltip = badgeLabel
+  if (status === 'offline') tooltip = resolveLocalizedText(TERMINAL_OFFLINE_DETAIL, locale)
+  else if (status === 'error' && item.errorMessage) tooltip = `${badgeLabel}: ${item.errorMessage}`
+  else if (item.processState === 'exited') {
+    const exitLabel = item.exitCode != null ? `${badgeLabel} (exit ${item.exitCode})` : badgeLabel
+    tooltip = signal.summary ? `${exitLabel} · ${signal.summary}` : exitLabel
+  } else if (status === 'blocked' || status === 'working') {
+    const source = signal.source !== 'none' ? `${agentSignalSourceLabel(signal.source, locale)} (${signal.confidence})` : undefined
+    tooltip = joinDetails([badgeLabel, source, signal.summary ?? (status === 'working' ? item.foregroundCommand : undefined)])
+  } else if (status === 'done') tooltip = joinDetails([badgeLabel, signal.summary])
+  else if (status === 'idle' && item.foregroundCommand) tooltip = `${badgeLabel} · ${item.foregroundCommand}`
+  return badge ? { tone, badgeTone: badge, badgeLabel, tooltip } : { tone, tooltip }
 }
 
 export function isPluginActive(plugins: ReadonlyArray<Pick<PluginSummary, 'id' | 'enabled' | 'status' | 'error'>>, pluginId: string): boolean {
@@ -369,9 +306,9 @@ export function isPluginActive(plugins: ReadonlyArray<Pick<PluginSummary, 'id' |
 }
 
 export function resolvePresetIcon(presetId: string, presets: readonly TerminalPreset[]): HelmxIconName {
-  const match = presets.find((p) => p.id === presetId)
-  if (match?.icon) return match.icon as HelmxIconName
-  return presetId === 'agy' ? 'sparkles' : presetId === 'claude' ? 'bot' : presetId === 'codex' ? 'code' : 'terminal'
+  const icon = presets.find((preset) => preset.id === presetId)?.icon
+    ?? BUILTIN_DEFAULT_PRESETS.find((preset) => preset.id === presetId)?.icon
+  return (icon || 'terminal') as HelmxIconName
 }
 
 export type TerminalOverviewStatusFilter = 'all' | 'attention' | 'running' | 'unread' | 'idle' | 'exited'

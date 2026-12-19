@@ -41,7 +41,7 @@ import type {
   TerminalLaunchDoc,
   TerminalPreferencesDoc,
   TerminalPreferencesSaveInput,
-  TerminalPreset,
+  TerminalPublicPreset,
   TerminalPresetModelsResult,
   TerminalPresetsDoc,
   TerminalProbeNodeResult,
@@ -58,6 +58,7 @@ import type {
   WaitTerminalInput,
 } from './terminal/contracts.js'
 import { applyPreferencesSave, extractTerminalFolderName, filterTerminalsByScope, normalizePreferencesDoc, normalizeWorkspaceCwd, type TerminalScopeGuardContext } from './terminal/presets.js'
+import { TERMINAL_SHORTCUTS } from './terminal/shortcuts.js'
 import { clampCols, clampRows } from './terminal/tmux-commands.js'
 
 export * from './terminal/contracts.js'
@@ -245,12 +246,12 @@ function searchPriorityOf(item: TerminalViewItem): number {
 }
 
 const TERMINAL_COMMANDS = [
-  { id: 'new-terminal', title: { en: 'New Terminal', 'zh-CN': '新建终端' }, description: { en: 'Open the drawer to launch a persistent terminal on a local or remote compute node.', 'zh-CN': '打开抽屉在本地或远端计算节点上新建持久终端。' }, icon: 'terminal', shortcut: 'Mod+Alt+T', target: `screen:${C.TERMINAL_PLUGIN_ID}/${C.TERMINAL_SCREEN_ID}?create=1`, keywords: ['terminal', 'new', 'create', 'shell', 'tmux', 'agy', 'claude', 'codex', '新建终端', '终端'] },
-  { id: 'next-attention-terminal', title: { en: 'Jump to Next Attention Terminal', 'zh-CN': '跳至下一个待确认终端' }, description: { en: 'Jump directly to the next terminal awaiting approval or carrying unread attention updates.', 'zh-CN': '直接跳转到下一个等待人工确认或有未读更新的终端。' }, icon: 'bell', shortcut: 'Mod+Shift+A', target: `screen:${C.TERMINAL_PLUGIN_ID}/${C.TERMINAL_SCREEN_ID}?attention=next`, keywords: ['terminal', 'attention', 'unread', 'jump', 'next', 'approval', '终端', '待确认', '跳转'] },
-  { id: 'search-terminal', title: { en: 'Search Terminal Output', 'zh-CN': '搜索终端输出' }, description: { en: 'Open the in-terminal scrollback search bar for the active terminal.', 'zh-CN': '在当前终端打开输出回溯搜索栏。' }, icon: 'search', shortcut: 'Mod+Shift+F', target: 'command:search-terminal', screenIds: [C.TERMINAL_SCREEN_ID], keywords: ['terminal', 'search', 'find', 'scrollback', '终端', '搜索', '查找'] },
-  { id: 'toggle-sendbox', title: { en: 'Toggle Quick Input Box', 'zh-CN': '切换快捷输入框' }, description: { en: 'Toggle the multiline Quick Input SendBox below the active terminal.', 'zh-CN': '展开或收起当前终端下方的多行快捷输入框。' }, icon: 'message-square', shortcut: 'Mod+Shift+E', target: 'command:toggle-sendbox', screenIds: [C.TERMINAL_SCREEN_ID], keywords: ['terminal', 'sendbox', 'input', 'compose', '终端', '输入框'] },
-  { id: 'open-macros', title: { en: 'Open Terminal Macros', 'zh-CN': '打开终端快捷宏' }, description: { en: 'Open the desktop shortcut macro palette for the active terminal.', 'zh-CN': '打开当前终端的快捷宏命令面板。' }, icon: 'zap', shortcut: 'Mod+Shift+M', target: 'command:open-macros', screenIds: [C.TERMINAL_SCREEN_ID], keywords: ['terminal', 'macros', 'shortcuts', 'keybindings', '终端', '快捷宏', '快捷键'] },
-  { id: 'clear-terminal', title: { en: 'Clear Terminal', 'zh-CN': '清屏终端' }, description: { en: 'Clear the active terminal screen and tmux scrollback buffer.', 'zh-CN': '清空当前终端屏幕与 tmux 回溯缓冲区。' }, icon: 'eraser', shortcut: 'Mod+Shift+L', target: 'command:clear-terminal', screenIds: [C.TERMINAL_SCREEN_ID], keywords: ['terminal', 'clear', 'scrollback', 'reset', '终端', '清屏'] },
+  { id: 'new-terminal', title: { en: 'New Terminal', 'zh-CN': '新建终端' }, description: { en: 'Open the drawer to launch a persistent terminal on a local or remote compute node.', 'zh-CN': '打开抽屉在本地或远端计算节点上新建持久终端。' }, icon: 'terminal', target: `screen:${C.TERMINAL_PLUGIN_ID}/${C.TERMINAL_SCREEN_ID}?create=1`, keywords: ['terminal', 'new', 'create', 'shell', 'tmux', 'agy', 'claude', 'codex', '新建终端', '终端'] },
+  { id: 'next-attention-terminal', title: { en: 'Jump to Next Attention Terminal', 'zh-CN': '跳至下一个待确认终端' }, description: { en: 'Jump directly to the next terminal awaiting approval or carrying unread attention updates.', 'zh-CN': '直接跳转到下一个等待人工确认或有未读更新的终端。' }, icon: 'bell', target: `screen:${C.TERMINAL_PLUGIN_ID}/${C.TERMINAL_SCREEN_ID}?attention=next`, keywords: ['terminal', 'attention', 'unread', 'jump', 'next', 'approval', '终端', '待确认', '跳转'] },
+  { id: 'search-terminal', title: { en: 'Search Terminal Output', 'zh-CN': '搜索终端输出' }, description: { en: 'Open the in-terminal scrollback search bar for the active terminal.', 'zh-CN': '在当前终端打开输出回溯搜索栏。' }, icon: 'search', keywords: ['terminal', 'search', 'find', 'scrollback', '终端', '搜索', '查找'] },
+  { id: 'toggle-sendbox', title: { en: 'Toggle Quick Input Box', 'zh-CN': '切换快捷输入框' }, description: { en: 'Toggle the multiline Quick Input SendBox below the active terminal.', 'zh-CN': '展开或收起当前终端下方的多行快捷输入框。' }, icon: 'message-square', keywords: ['terminal', 'sendbox', 'input', 'compose', '终端', '输入框'] },
+  { id: 'open-macros', title: { en: 'Open Terminal Macros', 'zh-CN': '打开终端快捷宏' }, description: { en: 'Open the desktop shortcut macro palette for the active terminal.', 'zh-CN': '打开当前终端的快捷宏命令面板。' }, icon: 'zap', keywords: ['terminal', 'macros', 'shortcuts', 'keybindings', '终端', '快捷宏', '快捷键'] },
+  { id: 'clear-terminal', title: { en: 'Clear Terminal', 'zh-CN': '清屏终端' }, description: { en: 'Clear the active terminal screen and tmux scrollback buffer.', 'zh-CN': '清空当前终端屏幕与 tmux 回溯缓冲区。' }, icon: 'eraser', keywords: ['terminal', 'clear', 'scrollback', 'reset', '终端', '清屏'] },
 ] as const
 
 export function createTerminalPlugin(): PluginDefinition {
@@ -517,12 +518,12 @@ export function createTerminalPlugin(): PluginDefinition {
         C.CLOSE_INPUT_SCHEMA, C.CLOSE_OUTPUT_SCHEMA, (input, scope) => manager.close(input, scope),
       )
 
-      reg<Record<string, never>, { items: TerminalPreset[] }>(
+      reg<Record<string, never>, { items: TerminalPublicPreset[] }>(
         'presets_list', 'presets', true, 'List built-in and custom terminal presets', 'List effective built-in and custom terminal presets',
         C.PRESETS_LIST_INPUT_SCHEMA, C.PRESETS_LIST_OUTPUT_SCHEMA, () => manager.presetsList(), false,
       )
 
-      reg<PresetSaveInput, { item: TerminalPreset }>(
+      reg<PresetSaveInput, { item: TerminalPublicPreset }>(
         'preset_save', 'preset-save', false, 'Save or override a declarative CLI terminal preset', 'Save or override a declarative terminal preset',
         C.PRESET_SAVE_INPUT_SCHEMA, C.PRESET_SAVE_OUTPUT_SCHEMA,
         async (input, _scope, context) => { await assertGlobalConfigWriteAllowed(context, 'preset_save'); return manager.presetSave(input) }, false,
@@ -840,9 +841,9 @@ export function createTerminalPlugin(): PluginDefinition {
       ctx.ui.composerCompleter({ id: 'terminal-references', label, icon: 'terminal', trigger: '@', priority: 70, source: { kind: 'action', actionId: 'complete_terminals' } })
       for (const cmd of TERMINAL_COMMANDS) {
         ctx.ui.command({
-          id: cmd.id, title: cmd.title, description: cmd.description, icon: cmd.icon, shortcut: cmd.shortcut, target: cmd.target,
+          id: cmd.id, title: cmd.title, description: cmd.description, icon: cmd.icon, shortcut: TERMINAL_SHORTCUTS[cmd.id],
+          ...('target' in cmd ? { target: cmd.target } : { target: `command:${cmd.id}`, screenIds: [C.TERMINAL_SCREEN_ID] }),
           keywords: [...cmd.keywords],
-          ...('screenIds' in cmd ? { screenIds: [...cmd.screenIds] } : {}),
         })
       }
     },

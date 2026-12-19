@@ -4,6 +4,7 @@
  * `ViewportSearchPill`, `ViewportNoticePills`, `ViewportMobileLinkPill`.
  * Exports ONLY PascalCase React components and TS types (strict Fast Refresh).
  */
+import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -46,7 +47,7 @@ export function TerminalMoreMenu(props: TerminalMoreMenuProps): ReactNode {
   } = props
   const t = usePluginTranslator()
   const searchShortcut = formatTerminalShortcut('⌘F', 'Ctrl+Shift+F')
-  const clearShortcut = formatShortcutDisplay('Mod+Shift+L')
+  const clearShortcut = formatShortcutDisplay(TERMINAL_SHORTCUTS['clear-terminal'])
   const zoomOut = formatTerminalShortcut('⌘-', 'Ctrl+Shift+-')
   const zoomReset = formatTerminalShortcut('⌘0', 'Ctrl+Shift+0')
   const zoomIn = formatTerminalShortcut('⌘=', 'Ctrl+Shift+=')

@@ -3,6 +3,7 @@
  * Desktop Shortcut Popover (`DesktopShortcutPopover`), and pinned `DesktopMacroStrip`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
+import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import './terminal-input.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import {
@@ -13,7 +14,7 @@ import {
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import { formatErrorMessage, type TerminalPreset } from './types.ts'
 import {
-  DEFAULT_AGENT_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_INPUT_COPY,
+  cloneDefaultKeybindings, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_INPUT_COPY,
   buildMacroStepsFromChord, buildMacroStepsFromCommand, clampDelayMs, collectConfiguredProcessScopes,
   createKeybindingRunner, extractKeybindingSendBoxText, formatKeybindingStepsSummary, inferMacroEditorDraft,
   keyboardEventToKeyStep, normalizeProcessScope, parseDesktopShortcutPinned, partitionKeybindingsByProcess,
@@ -128,7 +129,7 @@ export function DesktopShortcutPopover(p: DesktopShortcutPopoverProps): ReactNod
       <PopoverTrigger asChild>
         <IconButton
           variant={popoverOpen || pinned ? 'secondary' : 'ghost'} size="sm" icon="zap" active={popoverOpen || pinned} aria-pressed={popoverOpen || pinned}
-          label={t(TERMINAL_INPUT_COPY.desktopShortcuts)} title={`${t(TERMINAL_INPUT_COPY.desktopShortcuts)} (${formatShortcutDisplay('Mod+Shift+M')})`}
+          label={t(TERMINAL_INPUT_COPY.desktopShortcuts)} title={`${t(TERMINAL_INPUT_COPY.desktopShortcuts)} (${formatShortcutDisplay(TERMINAL_SHORTCUTS['open-macros'])})`}
           className={p.className} data-testid="terminal-desktop-shortcuts-trigger" onMouseDown={preventMouse}
         />
       </PopoverTrigger>
@@ -402,7 +403,7 @@ export function TerminalShortcutsDrawer({
   const handleConfirmReset = async (): Promise<void> => {
     if (saving || resetTarget === null) return
     if (resetTarget === 'macros') {
-      if (await persistPreferences({ keybindings: DEFAULT_AGENT_KEYBINDINGS.map((kb) => ({ ...kb, steps: kb.steps.map((s) => ({ ...s })) })) })) setResetTarget(null)
+      if (await persistPreferences({ keybindings: cloneDefaultKeybindings() })) setResetTarget(null)
     } else {
       const defaults = [...DEFAULT_MOBILE_TOOLBAR_IDS]
       setDraftIds(defaults); setSelectedKeybarId(null); setResetTarget(null)

@@ -161,10 +161,10 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
 
     const defaults = kb.parsePreferencesDoc(undefined)
-    assert.equal(defaults.keybindings.length, kb.DEFAULT_AGENT_KEYBINDINGS.length)
+    assert.equal(defaults.keybindings.length, kb.DEFAULT_TERMINAL_KEYBINDINGS.length)
     assert.deepEqual(kb.DEFAULT_MOBILE_TOOLBAR_IDS, ['shortcuts', 'sendbox', 'esc', 'tab', 'ctrl', 'alt', 'shift', 'arrow-left', 'arrow-down', 'arrow-up', 'arrow-right', 'enter', 'shift-tab', 'ctrl-c'])
     assert.deepEqual(defaults.mobileToolbarIds, [...kb.DEFAULT_MOBILE_TOOLBAR_IDS])
-    assert.deepEqual([kb.parseDesktopShortcutPinned(true), kb.parseDesktopShortcutPinned('invalid'), kb.formatKeybindingStepsSummary(kb.DEFAULT_AGENT_KEYBINDINGS[1]!.steps)], [true, undefined, 'y → 40ms → ↵'])
+    assert.deepEqual([kb.parseDesktopShortcutPinned(true), kb.parseDesktopShortcutPinned('invalid'), kb.formatKeybindingStepsSummary(kb.DEFAULT_TERMINAL_KEYBINDINGS[1]!.steps)], [true, undefined, 'y → 40ms → ↵'])
 
     const sent: string[] = [], delays: number[] = []
     assert.equal(await kb.createKeybindingRunner((s) => sent.push(s), { sleep: async (ms) => { delays.push(ms) } }).run([{ kind: 'text', value: 'y' }, { kind: 'key', value: 'Enter' }]), true)
@@ -927,7 +927,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     let savedDraftText: string | null = null, openedManagerCount = 0
     const prefs: TerminalPreferencesDoc = {
       keybindings: [
-        ...kb.DEFAULT_AGENT_KEYBINDINGS,
+        ...kb.DEFAULT_TERMINAL_KEYBINDINGS,
         makeKeybindingItem({ id: 'kb-slot-diff', label: 'Diff Review', icon: 'sparkles', target: 'sendbox', processes: ['claude'], steps: [{ kind: 'text', value: 'Review {{branch:main|dev}} file {{target@file}} focus {{topic}}' }] }),
         makeKeybindingItem({ id: 'kb-plain-snippet', label: 'Git Status', target: 'sendbox', steps: [{ kind: 'text', value: 'git status -sb' }] }),
       ],
