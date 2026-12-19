@@ -30,7 +30,8 @@ import {
   type WorkflowRunSummary,
 } from '../../contracts.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
-import type { DslWorkflowRunHeader, RunDetail, RunHeader, RunPhase } from './types.js'
+import type { RunProgressSnapshot } from '../dsl/progress.js'
+import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase } from './types.js'
 
 export const REDACTED_VALUE_MARKER = '[REDACTED]'
 export const MAX_HEADER_NODES = 128
@@ -139,16 +140,14 @@ function boundNodeTexts(node: WorkflowNodeState, maxPrompt: number, maxText: num
 /** Slim node for compact RunHeader / sessionDoc storage. */
 export function slimNodeForHeader(node: WorkflowNodeState, redact?: (text: string) => string): WorkflowNodeState {
   const { schema: _s, output, streamOutput: _so, ...rest } = node
+  const clean = (redact ? redactJsonValue(rest, redact) : compactObj({
+    ...rest,
+    gate: rest.gate !== undefined ? { ...rest.gate } : undefined,
+    worktree: rest.worktree !== undefined ? { ...rest.worktree } : undefined,
+  })) as WorkflowNodeState
   for (const key of ['label', 'agentType', 'model', 'thinkingLevel', 'phaseTitle', 'gateCommand'] as const) {
-    if (rest[key] !== undefined) rest[key] = truncateText(rest[key], MAX_HEADER_TEXT_CHARS)
+    if (clean[key] !== undefined) clean[key] = truncateText(clean[key], MAX_HEADER_TEXT_CHARS)
   }
-  const clean: WorkflowNodeState = redact
-    ? (redactJsonValue(rest, redact) as WorkflowNodeState)
-    : compactObj({
-        ...rest,
-        gate: rest.gate !== undefined ? { ...rest.gate } : undefined,
-        worktree: rest.worktree !== undefined ? { ...rest.worktree } : undefined,
-      })
   if (output !== undefined) {
     const safeOutput = redact ? (typeof output === 'string' ? redact(output) : redactJsonValue(output, redact)) : output
     const preview = formatResultPreview(safeOutput, MAX_HEADER_OUTPUT_PREVIEW_CHARS)
@@ -210,21 +209,36 @@ function slimExecution(execution: AgentExecutionInfo | undefined): AgentExecutio
   return worktree === undefined ? handle : { ...handle, meta: worktreeExecutionMeta({ worktree }) }
 }
 
-function compactHeader(header: RunHeader, redact?: (text: string) => string): RunHeader {
+export function compactProgress(snapshot: RunProgressSnapshot, redact?: (text: string) => string): RunProgressSnapshot {
+  return { nodes: slimNodesForHeader(snapshot.nodes, redact), progress: slimProgressForHeader(snapshot.progress, redact) }
+}
+
+export function compactRunPresentation(
+  run: Pick<WorkflowRunSummary, 'name' | 'error' | 'resultPreview' | 'journalIoErrors' | 'description' | 'phases' | 'presetName'> & RunProgressSnapshot,
+  errorLimit = MAX_HEADER_TEXT_CHARS,
+  redact?: (text: string) => string,
+) {
   const preview = (text: string | undefined) => text === undefined ? undefined : truncateText(text, MAX_HEADER_TEXT_CHARS)
-  const childIds = childIdsOfHeader(header)
-  const base = {
-    name: truncateText(header.name, MAX_HEADER_TEXT_CHARS),
-    error: preview(header.error),
-    resultPreview: preview(header.resultPreview),
-    journalIoErrors: header.journalIoErrors?.slice(-8).map((error) => truncateText(error, MAX_HEADER_TEXT_CHARS)),
-    childConversationIds: childIds.length > 0 ? childIds : undefined,
-    nodes: slimNodesForHeader(header.nodes, redact),
-    progress: slimProgressForHeader(header.progress, redact),
+  return {
+    name: truncateText(run.name, MAX_HEADER_TEXT_CHARS),
+    error: run.error !== undefined ? truncateText(run.error, errorLimit) : undefined,
+    resultPreview: preview(run.resultPreview),
+    journalIoErrors: run.journalIoErrors?.slice(-8).map((error) => truncateText(error, errorLimit)),
+    description: preview(run.description),
+    phases: slimPhases(run.phases),
+    presetName: preview(run.presetName),
+    ...compactProgress(run, redact),
   }
-  return header.kind === 'workflow'
-    ? compactObj({ ...header, ...base, description: preview(header.description), phases: slimPhases(header.phases), presetName: preview(header.presetName) })
-    : compactObj({ ...header, ...base, execution: slimExecution(header.execution) })
+}
+
+function compactHeader(header: RunHeader, redact?: (text: string) => string): RunHeader {
+  const childIds = childIdsOfHeader(header)
+  return compactObj({
+    ...header,
+    ...compactRunPresentation(header, MAX_HEADER_TEXT_CHARS, redact),
+    childConversationIds: childIds.length > 0 ? childIds : undefined,
+    ...(header.kind === 'subagent' ? { execution: slimExecution(header.execution) } : {}),
+  })
 }
 
 /** Redact & bound node for RunDetail persistence (single-pass redaction; preserves prompt/schema/output). */
@@ -301,6 +315,13 @@ export function applyNodeModelSpec(
   else delete node.thinkingLevel
 }
 
+export function patchSubagentModel(spec: PersistedSubagentSpec | undefined, model: string | undefined, effort: string | undefined): void {
+  if (spec === undefined) return
+  if (model !== undefined) spec.model = model
+  if (effort !== undefined) spec.effort = effort
+  else delete spec.effort
+}
+
 export function clearRunErrorFields(header: RunHeader): void {
   delete header.error
   delete header.errorCode
@@ -353,6 +374,7 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (typeof r['phase'] !== 'string' || !VALID_PHASES.has(r['phase'])) fail('phase invalid')
   if (!isFiniteNum(r['createdAt'])) fail('createdAt invalid')
   if (!isFiniteNum(r['updatedAt'])) fail('updatedAt invalid')
+  if (!isModelRevision(r['modelRevision'])) fail('modelRevision invalid')
   if (r['settledAt'] !== undefined && (!isFiniteNum(r['settledAt']) || (r['settledAt'] as number) < 0)) fail('settledAt invalid')
   if (r['errorCode'] !== undefined && typeof r['errorCode'] !== 'string') fail('errorCode invalid')
   if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') fail('resumable invalid')
@@ -372,6 +394,108 @@ export function childIdsOfHeader(header: RunHeader): number[] {
     if (node.conversationId !== undefined) ids.add(node.conversationId)
   }
   return [...ids]
+}
+
+function isModelRevision(value: unknown): boolean {
+  return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+}
+
+const NODE_PROGRESS = { pending: 0, running: 1, done: 2, failed: 2, aborted: 2 } as const
+
+function compareModelRevision(header: RunHeader, detail: RunDetail): number {
+  return (header.modelRevision ?? 0) - (detail.modelRevision ?? 0)
+}
+
+function retainFullText(full: string | undefined, compact: string | undefined, limit: number): string | undefined {
+  return full !== undefined && truncateText(full, limit) === compact ? full : compact
+}
+
+function mergeNode(detail: WorkflowNodeState, header: WorkflowNodeState, modelRevisionDelta: number): WorkflowNodeState {
+  // Each attempt progresses monotonically. A retry can move a settled node back to pending.
+  const attemptDelta = (header.attempt ?? 1) - (detail.attempt ?? 1)
+  const progressDelta = NODE_PROGRESS[header.status] - NODE_PROGRESS[detail.status]
+  const timeDelta = (header.settledAt ?? header.startedAt ?? 0) - (detail.settledAt ?? detail.startedAt ?? 0)
+  const current = (attemptDelta || progressDelta || timeDelta) > 0 ? header : detail
+  const other = current === header ? detail : header
+  const hasHandle = (node: WorkflowNodeState) => node.conversationId !== undefined || node.executionId !== undefined
+  const sameBinding = current.conversationId === other.conversationId && current.executionId === other.executionId
+  const compatible = sameBinding || !hasHandle(current) || !hasHandle(other)
+  const sameAttempt = attemptDelta === 0 && compatible
+  const execution = compatible && !hasHandle(current) && hasHandle(other) ? other : current
+  const fallback = compatible ? (execution === current ? other : current) : undefined
+  const model = modelRevisionDelta === 0 || !compatible ? current : modelRevisionDelta > 0 ? header : detail
+  const previousModel = model === header ? detail.model : header.model
+  const gate = current.gate
+  const retainDetailOutput = current === detail || sameAttempt
+  const output = retainDetailOutput ? detail.output : undefined
+  const outputPreview = output === undefined ? (current.outputPreview ?? (sameAttempt ? other.outputPreview : undefined)) : detail.outputPreview
+  return compactObj({
+    ...detail,
+    status: current.status,
+    attempt: current.attempt,
+    cached: current.cached,
+    startedAt: current.startedAt,
+    settledAt: current.settledAt,
+    durationMs: current.durationMs,
+    tokens: current.tokens,
+    error: sameAttempt ? retainFullText(detail.error, current.error, MAX_HEADER_TEXT_CHARS) : current.error,
+    gate: gate !== undefined && sameAttempt && current === header
+      ? { ...gate, output: retainFullText(detail.gate?.output, gate.output, MAX_HEADER_TEXT_CHARS) ?? gate.output } : gate,
+    prompt: sameAttempt ? retainFullText(detail.prompt, current.prompt, MAX_HEADER_PROMPT_CHARS) : current.prompt,
+    output,
+    streamOutput: retainDetailOutput ? detail.streamOutput : undefined,
+    outputPreview,
+    conversationId: execution.conversationId ?? fallback?.conversationId,
+    executionId: execution.executionId ?? fallback?.executionId,
+    nodeId: execution.nodeId ?? fallback?.nodeId,
+    effectiveCwd: execution.effectiveCwd ?? fallback?.effectiveCwd,
+    worktree: execution.worktree ?? fallback?.worktree,
+    model: model.model ?? (sameAttempt ? previousModel : undefined),
+    thinkingLevel: model.thinkingLevel,
+  })
+}
+
+export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSnapshot {
+  let nodes = detail.nodes?.length ? detail.nodes : header.nodes
+  if (detail.nodes?.length && header.nodes?.length) {
+    const modelRevisionDelta = compareModelRevision(header, detail)
+    const byId = new Map(detail.nodes.map((node) => [node.id, node]))
+    for (const observed of header.nodes) {
+      const full = byId.get(observed.id)
+      byId.set(observed.id, full === undefined ? observed : mergeNode(full, observed, modelRevisionDelta))
+    }
+    nodes = [...byId.values()]
+    if (nodes.length > detail.nodes.length) {
+      const indexOf = (node: WorkflowNodeState) => Number(/-(\d+)$/.exec(node.id)?.[1] ?? Infinity)
+      nodes.sort((a, b) => indexOf(a) - indexOf(b))
+    }
+  }
+  const detailProgress = detail.progress
+  const headerProgress = header.progress
+  let progress = detailProgress?.length ? detailProgress : headerProgress
+  const detailTail = detailProgress?.at(-1)
+  if (detailTail !== undefined && headerProgress?.some((entry) => entry.at >= detailTail.at)) {
+    const textOf = (entry: WorkflowProgressEntry) => entry.kind === 'log' ? entry.message : entry.title
+    const tailText = truncateText(textOf(detailTail), MAX_HEADER_PROMPT_CHARS)
+    const overlap = headerProgress.findLastIndex((entry) => entry.at === detailTail.at && entry.kind === detailTail.kind &&
+      (entry.kind !== 'phase' || (detailTail.kind === 'phase' && entry.index === detailTail.index)) && textOf(entry) === tailText)
+    const extra = overlap >= 0 ? headerProgress.slice(overlap + 1) : headerProgress.filter((entry) => entry.at > detailTail.at)
+    if (extra.length > 0) progress = [...detailProgress!, ...extra]
+  }
+  return { nodes: nodes?.length ? nodes : undefined, progress }
+}
+
+function detailWithCurrentSubagentSpec(header: RunHeader, detail: RunDetail): RunDetail {
+  if (header.kind !== 'subagent' || detail.subagentSpec === undefined) return detail
+  const modelRevisionDelta = compareModelRevision(header, detail)
+  if (modelRevisionDelta <= 0) return detail
+  const observed = header.nodes?.[0]
+  if (observed === undefined) return detail
+  const old = detail.nodes?.find((node) => node.id === observed.id)
+  const node = old === undefined ? observed : mergeNode(old, observed, modelRevisionDelta)
+  const subagentSpec = { ...detail.subagentSpec }
+  patchSubagentModel(subagentSpec, node.model, node.thinkingLevel)
+  return { ...detail, subagentSpec }
 }
 
 export interface RunRepositoryOptions {
@@ -482,7 +606,7 @@ export class RunRepository {
     return match
   }
 
-  saveHeader(header: RunHeader): void {
+  saveHeader(header: RunHeader): RunHeader {
     this.ensureHydrated()
     const compact = compactHeader(header, this.redact)
     this.kv.set(compact.id, compact)
@@ -495,6 +619,7 @@ export class RunRepository {
         if (prior !== undefined) this.onTakeoverUpdated?.(this.summaryOfHeader(prior))
       }
     }
+    return compact
   }
 
   saveDetail(detail: RunDetail): Promise<void> {
@@ -505,6 +630,7 @@ export class RunRepository {
       detail.argsRedacted === true || (detail.args !== undefined && JSON.stringify(redactedArgs) !== JSON.stringify(detail.args))
     const sanitized: RunDetail = compactObj({
       id: detail.id,
+      modelRevision: detail.modelRevision,
       error: detail.error !== undefined ? this.redact(detail.error) : undefined,
       result: detail.result !== undefined ? redactJsonValue(detail.result, this.redact) : undefined,
       liveOutput: detail.liveOutput !== undefined ? this.redact(detail.liveOutput) : undefined,
@@ -513,8 +639,7 @@ export class RunRepository {
       script: detail.script !== undefined ? this.redact(detail.script) : undefined,
       args: redactedArgs,
       argsRedacted: argsRedacted ? true : undefined,
-      nodes: detail.nodes !== undefined ? detail.nodes.map((n) => redactNodeForDetail(n, this.redact)) : undefined,
-      progress: detail.progress !== undefined ? detail.progress.map((e) => redactProgressEntry(e, this.redact)) : undefined,
+      ...this.redactProgress(detail),
       subagentSpec:
         detail.subagentSpec !== undefined ? (redactJsonValue(detail.subagentSpec, this.redact) as RunDetail['subagentSpec']) : undefined,
       subagentMeta:
@@ -569,7 +694,7 @@ export class RunRepository {
     if (cached !== undefined) {
       this.detailLru.delete(header.id)
       this.detailLru.set(header.id, cached)
-      return cached.detail
+      return detailWithCurrentSubagentSpec(header, cached.detail)
     }
     const path = this.detailPathFor(header.id)
     const fail: (message: string) => never = (message) => {
@@ -609,11 +734,12 @@ export class RunRepository {
       fail(`workflow detail ${path} has corrupted shape or id mismatch`)
     }
     const detail = parsed as unknown as RunDetail
+    if (!isModelRevision(detail.modelRevision)) fail(`workflow detail ${path} has invalid modelRevision`)
     if (detail.subagentSpec?.nodeId !== undefined && !isValidNodeId(detail.subagentSpec.nodeId)) {
       fail(`workflow detail ${path} has invalid subagentSpec.nodeId`)
     }
     this.cacheDetail(detail, bytes)
-    return detail
+    return detailWithCurrentSubagentSpec(header, detail)
   }
 
   private evictDetail(runId: string): void {
@@ -732,10 +858,16 @@ export class RunRepository {
     })
   }
 
-  fullSummaryOf(header: RunHeader, detailOverride?: RunDetail): WorkflowRunSummary {
+  redactProgress(snapshot: RunProgressSnapshot): RunProgressSnapshot {
+    return {
+      nodes: snapshot.nodes?.map((node) => redactNodeForDetail(node, this.redact)),
+      progress: snapshot.progress?.map((entry) => redactProgressEntry(entry, this.redact)),
+    }
+  }
+
+  fullSummaryOf(header: RunHeader, detail = this.loadDetail(header), includeArgs = true): WorkflowRunSummary {
     const base = this.summaryOfHeader(header)
-    const detail = detailOverride ?? this.loadDetail(header)
-    const argsRedacted = detail.argsRedacted === true || containsRedactedMarker(detail.args)
+    const argsRedacted = includeArgs && (detail.argsRedacted === true || containsRedactedMarker(detail.args))
     return compactObj({
       ...base,
       error: detail.error !== undefined && (detail.error === base.error || truncateText(detail.error, MAX_HEADER_TEXT_CHARS) === base.error) ? detail.error : base.error,
@@ -743,10 +875,9 @@ export class RunRepository {
       description: detail.description ?? base.description,
       phases: detail.phases ?? base.phases,
       liveOutput: detail.liveOutput,
-      args: detail.args,
+      args: includeArgs ? detail.args : undefined,
       argsRedacted: argsRedacted ? true : undefined,
-      nodes: detail.nodes !== undefined && detail.nodes.length > 0 ? detail.nodes : base.nodes,
-      progress: detail.progress !== undefined && detail.progress.length > 0 ? detail.progress : base.progress,
+      ...progressOf(header, detail),
     })
   }
 }

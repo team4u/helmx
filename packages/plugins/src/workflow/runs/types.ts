@@ -23,6 +23,7 @@ import type {
   WorkflowSkillRef,
 } from '../../contracts.js'
 import type { JournalWriter, WorkflowPhaseMeta } from '../dsl/index.js'
+import type { RunProgress } from '../dsl/progress.js'
 
 /** Test-injectable host seam for WorkflowService (shared leaf breaking spawn-bridge <-> action-bridge cycle). */
 export interface WorkflowServiceHost {
@@ -103,6 +104,8 @@ interface RunHeaderBase {
   phase: RunPhase
   createdAt: number
   updatedAt: number
+  /** Advances when a model switch changes the effective model or clears its thinking level. */
+  modelRevision?: number
   settledAt?: number
   error?: string
   errorCode?: string
@@ -152,6 +155,7 @@ export type RunHeader = SubagentRunHeader | DslWorkflowRunHeader
 /** Heavy per-run detail stored lazily on disk (`runs/<runId>.detail.json`). */
 export interface RunDetail {
   id: string
+  modelRevision?: number
   error?: string
   result?: unknown
   liveOutput?: string
@@ -190,17 +194,16 @@ export interface ActiveRun {
   header: RunHeader
   detail: RunDetail
   done: Promise<void>
+  resolveDone(): void
   releaseAdmission(): void
   writer?: JournalWriter
-  carrierConversationId?: number
+  readonly carrierConversationId?: number
   carrierCreatePromise?: Promise<number>
-  nodesByIndex: Map<number, WorkflowNodeState>
-  timeline: WorkflowProgressEntry[]
+  readonly progress: RunProgress
   pendingAborts: Set<Promise<void>>
   pendingExecs: Set<Promise<unknown>>
   pendingWork: Set<Promise<unknown>>
   childConversations: Set<number>
-  lastPersistAt: number
   lastEventAt: number
   pendingEventTimer?: ReturnType<typeof setTimeout>
   userAborted?: boolean
@@ -210,6 +213,4 @@ export interface ActiveRun {
   /** Hook installed by SubagentRunDriver to abort only the current turn and restart in place under the same runId. */
   restartSubagent?: (options: InPlaceSubagentRestartOptions) => Promise<InPlaceSubagentRestartResult>
   settleError?: unknown
-  /** Latest derived summary snapshot. */
-  summary: WorkflowRunSummary
 }

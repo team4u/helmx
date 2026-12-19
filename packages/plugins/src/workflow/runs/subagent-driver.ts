@@ -24,13 +24,12 @@ import {
   type WorkflowRunSummary,
 } from '../../contracts.js'
 import {
-  applyTerminalResumability,
   classifyRunFailureCode,
   inspectRunResumability,
   isExternalSubagentWithoutConversation,
 } from './recovery.js'
 import { assertResumeConversationMatch, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
-import { applyNodeModelSpec, childIdsOfHeader, compactObj, newRunId } from './run-repository.js'
+import { applyNodeModelSpec, compactObj, newRunId } from './run-repository.js'
 import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModelSpec, trackRunWork } from './spawn-bridge.js'
 import type {
   ActiveRun,
@@ -159,9 +158,8 @@ export class SubagentRunDriver {
       notifyParentOnSettle: options?.notifyParentOnSettle ?? true,
       agentType: request.agentType || undefined,
       replayedFrom: options?.replayedFrom,
-      nodes: [node],
     })
-    const detail: RunDetail = { id: runId, subagentSpec: spec, nodes: [node] }
+    const detail: RunDetail = { id: runId, subagentSpec: spec }
 
     const run = await this.core.registerAndPersistActiveRun(header, detail, transferAdmission(), { initialNode: node })
     this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
@@ -240,7 +238,9 @@ export class SubagentRunDriver {
         compactObj({ runId: header.id, executionId: header.execution?.executionId }),
       )
     }
-    const existingNode = detail.nodes?.[0] ?? header.nodes?.[0]
+    const resumedSpec = { ...spec }
+    const run = this.core.createActiveRun(header, { ...detail, subagentSpec: resumedSpec }, releaseAdmission)
+    const existingNode = run.progress.orderedNodes()[0]
     const specModel = spec.model?.trim()
     const node: WorkflowNodeState = existingNode
       ? compactObj({ ...existingNode, status: 'running' as const, model: existingNode.model ?? (specModel || undefined) })
@@ -254,13 +254,11 @@ export class SubagentRunDriver {
           model: specModel || undefined,
           gateCommand: spec.gate,
         })
-    const run = this.core.createActiveRun(header, detail, releaseAdmission)
-    run.nodesByIndex.set(0, node)
-    for (const id of childIdsOfHeader(header)) run.childConversations.add(id)
+    run.progress.setNode(0, node)
     this.core.active.set(header.id, run)
 
-    const { horizonGate } = this.driveSubagentRun(run, node, spec, { isReattach: true })
-    return header.execution?.conversationId !== undefined ? horizonGate : undefined
+    const { horizonGate } = this.driveSubagentRun(run, node, resumedSpec, { isReattach: true })
+    return (run.header as SubagentRunHeader).execution?.conversationId !== undefined ? horizonGate : undefined
   }
 
   private driveSubagentRun(
@@ -269,7 +267,7 @@ export class SubagentRunDriver {
     spec: PersistedSubagentSpec,
     mode: SubagentSpawnMode,
   ): { horizonGate: Promise<void>; preResolveError: () => unknown; getExecution: () => AgentExecutionInfo | undefined } {
-    const { host, repo, redact } = this.core.deps
+    const { host, redact } = this.core.deps
     const header = run.header as SubagentRunHeader
     let executionInfo: AgentExecutionInfo | undefined = header.execution
     let gateResult: AgentGateResult | undefined
@@ -362,15 +360,9 @@ export class SubagentRunDriver {
       if (info.effectiveCwd !== undefined) node.effectiveCwd = info.effectiveCwd
       const wt = extractWorktreeExecutionMeta(info)
       if (wt.worktree !== undefined) node.worktree = wt.worktree
-      const redactedExec = redactJsonValue(info, redact) as AgentExecutionInfo
-      header.execution = redactedExec
-      header.childConversationIds = [...run.childConversations]
-      header.nodes = [node]
+      header.execution = redactJsonValue(info, redact) as AgentExecutionInfo
       header.updatedAt = Date.now()
-      run.detail.nodes = [node]
-      run.detail.subagentMeta = compactObj({ agentType: spec.agentType, execution: redactedExec })
-      repo.saveHeader(header)
-      void repo.saveDetail(run.detail).then(() => repo.flush()).catch((e) => writeRedactedStderr(redact, `workflow ${run.runId}: flush onResolved failed`, e))
+      void this.core.persistRun(run, true).catch((e) => writeRedactedStderr(redact, `workflow ${run.runId}: flush onResolved failed`, e))
       this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
       onResolvedFired = true
       clearTimeout(setupTimer)
@@ -501,19 +493,10 @@ export class SubagentRunDriver {
               const applied = await restartReq.options.applyModelUpdate(childId)
               const nextAttempt = (node.attempt ?? 1) + 1
               node.attempt = nextAttempt
-              applyNodeModelSpec(node, redact(applied.model), applied.thinkingLevel)
+              this.core.setActiveNodeModel(run, node, redact(applied.model), applied.thinkingLevel)
               delete node.error
               gateResult = undefined
-              spec.model = redact(applied.model)
-              if (applied.thinkingLevel !== undefined) spec.effort = applied.thinkingLevel
-              else delete spec.effort
-              header.nodes = [node]
-              header.updatedAt = Date.now()
-              run.detail.nodes = [node]
-              run.detail.subagentSpec = spec
-              repo.saveHeader(header)
-              await repo.saveDetail(run.detail)
-              await repo.flush()
+              await this.core.persistRun(run, true)
               this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
 
               currentTurnAbort = new AbortController()
@@ -577,67 +560,40 @@ export class SubagentRunDriver {
       effective = { ok: false, error: agentGateResultMissingError({ agentId, executionId: executionInfo.executionId, command: gateCommand }) }
     }
 
-    await this.core.executeSettlement(run, {
-      applyOutcome: (hostClosing) => {
-        const header = run.header as SubagentRunHeader
-        const now = Date.now()
-        const startedAt = node.startedAt ?? header.createdAt
-        const completed = effective.ok && !run.abort.signal.aborted && !run.suspended
-        const suspending = !completed && this.core.isRunSuspending(run)
-        const aborted =
-          !effective.ok &&
-          (hostClosing || run.abort.signal.aborted || (effective.error instanceof HelmxError && effective.error.code === 'aborted'))
-
-        if (!suspending && !isReattach && !onResolvedFiredAtSettle && !outcome.ok) {
-          header.notifyParentOnSettle = false
-          onPreResolveCallerRejection?.(outcome.error)
-        }
-
-        if (suspending) {
-          this.core.applyHeaderStatusTransition(header, run.detail, { kind: 'suspended' })
-          node.status = 'running'
-        } else if (effective.ok && completed) {
-          const redactedVal = effective.raw
-          node.status = 'done'
-          node.settledAt = now
-          node.durationMs = now - startedAt
-          node.output = redactedVal
-          this.core.applyHeaderStatusTransition(header, run.detail, { kind: 'completed', value: redactedVal })
-        } else {
-          const status = aborted ? 'aborted' : 'failed'
-          node.status = status
-          node.settledAt = now
-          node.durationMs = now - startedAt
-          const message = effective.ok
-            ? '宿主正在关停，后台子代理执行已中止'
-            : effective.error instanceof HelmxError
-              ? `[${effective.error.code}] ${effective.error.message}`
-              : errorMessageOf(effective.error)
-          node.error = redact(message.slice(0, 8192))
-          this.core.applyHeaderStatusTransition(header, run.detail, {
-            kind: 'terminated',
-            status,
-            error: node.error,
-            errorCode: status === 'failed' ? classifyRunFailureCode(effective.ok ? undefined : effective.error, message, 'subagent_failed') : undefined,
-          })
-        }
-        if (node.conversationId !== undefined) {
-          const settledSpec = readConversationModelSpec(this.core.deps.host, node.conversationId)
-          applyNodeModelSpec(node, settledSpec.model !== undefined ? redact(settledSpec.model) : undefined, settledSpec.thinkingLevel)
-        }
-        header.nodes = [node]
-        run.detail.nodes = [node]
-        if (!suspending) applyTerminalResumability(header, run.detail, this.core.resumabilityContext())
-        return { suspending }
-      },
-      getNotifyInfo: () => {
-        const header = run.header as SubagentRunHeader
-        return compactObj({
-          parentConversationId: run.conversationId,
-          agentType: header.agentType,
-          execution: executionInfo !== undefined ? (redactJsonValue(executionInfo, redact) as AgentExecutionInfo) : undefined,
-        })
-      },
+    await this.core.executeSettlement(run, (hostClosing) => {
+      const completed = effective.ok && !run.abort.signal.aborted && !run.suspended
+      const suspending = !completed && this.core.isRunSuspending(run)
+      if (!suspending && !isReattach && !onResolvedFiredAtSettle && !outcome.ok) {
+        run.header.notifyParentOnSettle = false
+        onPreResolveCallerRejection?.(outcome.error)
+      }
+      if (node.conversationId !== undefined) {
+        const { model, thinkingLevel } = readConversationModelSpec(this.core.deps.host, node.conversationId)
+        applyNodeModelSpec(node, model !== undefined ? redact(model) : undefined, thinkingLevel)
+      }
+      if (suspending) {
+        node.status = 'running'
+        return { kind: 'suspended' }
+      }
+      const now = Date.now()
+      node.settledAt = now
+      node.durationMs = now - (node.startedAt ?? run.header.createdAt)
+      if (effective.ok && completed) {
+        node.status = 'done'
+        node.output = effective.raw
+        return { kind: 'completed', value: effective.raw }
+      }
+      const error = effective.ok ? undefined : effective.error
+      const aborted = !effective.ok && (hostClosing || run.abort.signal.aborted || (error instanceof HelmxError && error.code === 'aborted'))
+      const message = effective.ok ? '宿主正在关停，后台子代理执行已中止'
+        : error instanceof HelmxError ? `[${error.code}] ${error.message}`
+        : errorMessageOf(error)
+      node.status = aborted ? 'aborted' : 'failed'
+      node.error = redact(message.slice(0, 8192))
+      return {
+        kind: 'terminated', status: node.status, error: node.error,
+        errorCode: aborted ? undefined : classifyRunFailureCode(error, message, 'subagent_failed'),
+      }
     })
   }
 }
