@@ -1,39 +1,40 @@
 /**
- * Shared `upgrade` routing for the node WS gateways (`/ws/node` and `/ws/node-tunnel`).
+ * Shared `upgrade` routing and lifetime for the node WebSocket gateways.
  *
- * Both gateways listen on one HTTP server's `upgrade` event and demux by pathname: a route only claims
+ * The gateways listen on one HTTP server's `upgrade` event and demux by pathname: a route only claims
  * requests for its own `path` and leaves every other path untouched so the sibling gateway (or any other
  * upgrade consumer) can claim it. Malformed request URLs destroy the socket instead of leaving it hanging.
  */
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { WebSocket, WebSocketServer } from 'ws'
+import { WebSocketServer, type WebSocket } from 'ws'
 
-export interface WsUpgradeRouteOptions {
-  /** Gateway-owned server; `handleUpgrade` is delegated back to it so its per-gateway `maxPayload` stays authoritative. */
-  readonly wss: WebSocketServer
-  readonly path: string
-  /** True once the gateway began closing: late upgrades are destroyed instead of being accepted into a dying gateway. */
-  readonly isClosing: () => boolean
-  readonly onConnection: (ws: WebSocket, url: URL) => void
+interface WsUpgradeRouteOptions {
+  path: string
+  maxPayload: number
+  onConnection: (ws: WebSocket, url: URL) => void
+  onClose?: () => Promise<void>
 }
 
-/** Attach the `upgrade` listener and return its detach function (called from the gateway's `close()`). */
-export function attachWsUpgradeRoute(server: HttpServer, options: WsUpgradeRouteOptions): () => void {
+export function attachWsUpgradeRoute(server: HttpServer, options: WsUpgradeRouteOptions): { close(): Promise<void> } {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: options.maxPayload })
+  let closing: Promise<void> | undefined
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     let url: URL
-    try {
-      url = new URL(request.url ?? '/', 'http://localhost')
-    } catch {
-      socket.destroy()
-      return
-    }
+    try { url = new URL(request.url ?? '/', 'http://localhost') } catch { socket.destroy(); return }
     if (url.pathname !== options.path) return
-    if (options.isClosing()) { socket.destroy(); return }
-    options.wss.handleUpgrade(request, socket, head, (ws) => options.onConnection(ws, url))
+    if (closing !== undefined) { socket.destroy(); return }
+    wss.handleUpgrade(request, socket, head, (ws) => options.onConnection(ws, url))
   }
   server.on('upgrade', onUpgrade)
-  return () => {
-    server.removeListener('upgrade', onUpgrade)
+  return {
+    close() {
+      return (closing ??= (async () => {
+        server.removeListener('upgrade', onUpgrade)
+        for (const socket of wss.clients) socket.terminate()
+        if (options.onClose) await options.onClose()
+        await new Promise<void>((resolve) => wss.close(() => resolve()))
+      })())
+    },
   }
 }

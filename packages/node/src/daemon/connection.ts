@@ -45,7 +45,7 @@ interface ConnectionGeneration {
   hubRpc: BirpcReturn<HubSideFunctions, NodeEnvRpcFunctions>;
   socket: WebSocket;
   heartbeatTimer?: NodeJS.Timeout;
-  pushHeartbeatSoon?: (withCommit: boolean) => void;
+  sendHeartbeat?: () => void;
   connectTimeout?: NodeJS.Timeout;
   registered: boolean;
   disposePromise?: Promise<void>;
@@ -104,7 +104,6 @@ export interface DaemonConnectionManager {
   waitUntilRegistered(timeoutMs?: number): Promise<boolean>;
   applyDraining(value: boolean): void;
   getActiveWorkloadCount(): number;
-  pushHeartbeatSoon(withCommit: boolean): void;
   close(): Promise<void>;
 }
 
@@ -161,52 +160,46 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
   };
 
   const startHeartbeatLoop = (gen: ConnectionGeneration, intervalMs: number, onGone: (reason: string) => void): void => {
-    let commitPending = deps.getUpgradeCommit() !== undefined;
     let commitAcked = false;
     const interval = typeof intervalMs === 'number' && intervalMs > 0 ? intervalMs : 15_000;
     const budget = Math.min(Math.max(Math.floor((interval * 3) / 4), 1_000), 30_000);
     let inFlight = false;
     let misses = 0;
-    let queuedSoon: { withCommit: boolean } | undefined;
+    let queued = false;
 
-    const sendHeartbeat = (withCommit = false): void => {
+    const sendHeartbeat = (): void => {
       if (closed || generation !== gen || !gen.registered) return;
-      if (withCommit && !commitAcked && deps.getUpgradeCommit() !== undefined) commitPending = true;
-      if (inFlight) { queuedSoon = { withCommit: (queuedSoon?.withCommit ?? false) || withCommit }; return; }
+      if (inFlight) { queued = true; return; }
       inFlight = true;
-      const commit = deps.getUpgradeCommit();
-      if (commit !== undefined && !commitAcked) commitPending = true;
-      const sendingCommit = commit !== undefined && !commitAcked && (commitPending || withCommit);
+      const commit = commitAcked ? undefined : deps.getUpgradeCommit();
       type BeatRes = { kind: 'ack'; alive: boolean } | { kind: 'timeout' } | { kind: 'error' };
       void withinBudget<BeatRes>(
         (async (): Promise<BeatRes> => {
           const beat = await collectNodeHealth(dataDir).catch(() => undefined);
           if (closed || generation !== gen || !gen.registered) return { kind: 'error' };
-          const input: NodeHeartbeatInput = { ...(beat !== undefined ? { health: beat } : {}), ...(sendingCommit ? { upgradeCommit: commit } : {}) };
+          const input: NodeHeartbeatInput = { ...(beat !== undefined ? { health: beat } : {}), ...(commit === undefined ? {} : { upgradeCommit: commit }) };
           return { kind: 'ack', alive: (await gen.hubRpc.heartbeat(identity.nodeId, input)) === true };
         })(),
         budget,
         { kind: 'timeout' },
       )
         .catch((error: unknown): BeatRes => { log(`heartbeat failed: ${error instanceof Error ? error.message : String(error)}`); return { kind: 'error' }; })
-        .finally(() => {
-          inFlight = false;
-          const next = queuedSoon;
-          queuedSoon = undefined;
-          if (next !== undefined && !closed && generation === gen && gen.registered) sendHeartbeat(next.withCommit);
-        })
         .then((r) => {
           if (closed || generation !== gen) return;
           if (r.kind === 'timeout') { if (++misses >= 2) { log('consecutive heartbeat timeouts; reconnecting'); onGone('heartbeat timeout'); } return; }
           if (r.kind === 'error') { onGone('heartbeat failed'); return; }
-          if (r.alive) { misses = 0; if (sendingCommit) { commitPending = false; commitAcked = true; } return; }
+          if (r.alive) { misses = 0; if (commit !== undefined) commitAcked = true; return; }
           log('heartbeat rejected (registration expired); reconnecting');
           onGone('heartbeat rejected');
+        })
+        .finally(() => {
+          inFlight = false;
+          if (queued) { queued = false; sendHeartbeat(); }
         });
     };
 
-    gen.pushHeartbeatSoon = (withCommit) => sendHeartbeat(withCommit);
-    gen.heartbeatTimer = setInterval(() => sendHeartbeat(false), interval);
+    gen.sendHeartbeat = sendHeartbeat;
+    gen.heartbeatTimer = setInterval(sendHeartbeat, interval);
   };
 
   const startConnect = (): void => {
@@ -361,15 +354,12 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
     applyDraining(value) {
       drainingGlobally = value;
       generation?.server.setDraining(value);
-      if (!value && generation?.registered && generation.heartbeatTimer !== undefined) generation.pushHeartbeatSoon?.(false);
+      if (!value) generation?.sendHeartbeat?.();
     },
     getActiveWorkloadCount: () =>
       (generation?.server.getActiveExecCount() ?? 0) +
       (generation?.server.getActiveTunnelCount() ?? 0) +
       (generation?.server.getBlockingPipeCount() ?? 0),
-    pushHeartbeatSoon(withCommit) {
-      if (generation?.registered && generation.heartbeatTimer !== undefined) generation.pushHeartbeatSoon?.(withCommit);
-    },
     close(): Promise<void> {
       if (closePromise === undefined) {
         closed = true;

@@ -253,23 +253,27 @@ test('remote @helmx/node end-to-end: stdio, unsetEnv, >1 MiB backpressure, detac
   assert.deepEqual(testRegistryOf(hub.fabric).debugPipeCounts(), { pending: 0, active: 0, blocking: 0 })
 })
 
-test('PipeTable, createRemotePipeHandle listener-detach safety, and pipe framing roundtrip/chunking/rejections', async () => {
-  const { PipeTable } = await import('../src/pipe-table.js')
-  const table = new PipeTable()
+test('StreamTable, createRemotePipeHandle listener-detach safety, and pipe framing roundtrip/chunking/rejections', async () => {
+  const { StreamTable } = await import('../src/stream-table.js')
+  const table = new StreamTable()
   const [streamA, streamB] = [new PassThrough(), new PassThrough()]
   let errA: Error | undefined, errB: Error | undefined
   streamA.once('error', (e) => { errA = e }); streamB.once('error', (e) => { errB = e })
-  table.activate('p-det', 'node-x', true, streamA)
-  assert.equal(table.hasBlockingForNode('node-x'), false); assert.deepEqual(table.counts(), { pending: 0, active: 1, blocking: 0 })
-  table.activate('p-blk', 'node-x', false, streamB)
-  assert.equal(table.hasBlockingForNode('node-x'), true); assert.deepEqual(table.counts(), { pending: 0, active: 2, blocking: 1 })
+  table.activate('p-det', 'node-x', streamA, true)
+  const blocking = () => table.countMatching((entry) => entry.nodeId === 'node-x' && !entry.detachable)
+  assert.equal(blocking(), 0)
+  assert.deepEqual(table.size(), { pending: 0, active: 1 })
+  table.activate('p-blk', 'node-x', streamB)
+  assert.equal(blocking(), 1)
+  assert.deepEqual(table.size(), { pending: 0, active: 2 })
   table.finalize((id) => id === 'node-x', {
     pending: (id, pid) => new HelmxError('node_offline', `pending ${id}/${pid}`, 409),
     active: (id, pid) => new HelmxError('node_pipe_closed', `closed ${id}/${pid}`, 409),
   })
   await new Promise((r) => setImmediate(r))
   assert.ok(isHelmx('node_pipe_closed')(errA) && isHelmx('node_pipe_closed')(errB))
-  assert.deepEqual(table.counts(), { pending: 0, active: 0, blocking: 0 })
+  assert.equal(blocking(), 0)
+  assert.deepEqual(table.size(), { pending: 0, active: 0 })
 
   const { createRemotePipeHandle } = await import('../src/remote-pipe.js')
   const duplex = new PassThrough()

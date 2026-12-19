@@ -242,10 +242,49 @@ async function parseHttpResponse<T = unknown>(response: Response): Promise<HttpC
   return { status: response.status, body: parsed as T, raw, headers: response.headers }
 }
 
-export interface HubHandlerTestEnv extends HubTestEnv {
-  handler: (req: Request) => Promise<Response>
+async function hubTestClient(
+  send: (request: Request) => Promise<Response>,
+  baseUrl: string,
+  dataDir: string,
+  password: string | undefined,
+) {
+  const request = (method: string, path: string, body?: unknown, opts?: HttpCallOptions, token?: string) => {
+    const payload = opts?.rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined)
+    const useToken = opts?.auth === false ? undefined : (opts?.token ?? token)
+    return new Request(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(useToken !== undefined ? { authorization: `Bearer ${useToken}` } : {}),
+        ...(opts?.headers ?? {}),
+      },
+      body: payload,
+      signal: opts?.signal,
+    })
+  }
+  let token: string
+  if (password !== undefined) {
+    const setup = await send(request('POST', '/api/auth/setup', { password }))
+    assert.equal(setup.status, 200, `auth setup failed: ${setup.status}`)
+    token = ((await setup.json()) as { token: string }).token
+  } else {
+    token = await createFastTestUserToken(dataDir)
+  }
+  return {
+    token,
+    async call<T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) {
+      return parseHttpResponse<T>(await send(request(method, path, body, opts, token)))
+    },
+  }
+}
+
+interface HubTestClient {
   token: string
   call: <T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) => Promise<HttpCallResult<T>>
+}
+
+export interface HubHandlerTestEnv extends HubTestEnv, HubTestClient {
+  handler: (req: Request) => Promise<Response>
 }
 
 /**
@@ -258,56 +297,16 @@ export async function openHubHandlerEnv(
   const env = await openHubTestEnv(baseOpts)
   try {
     const handler = createHubHandler(env.kernel as never)
-    let token: string
-    if (password !== undefined) {
-      const setup = await handler(
-        new Request('http://127.0.0.1:3202/api/auth/setup', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ password }),
-        }),
-      )
-      assert.equal(setup.status, 200, `auth setup failed: ${setup.status}`)
-      token = ((await setup.json()) as { token: string }).token
-    } else {
-      token = await createFastTestUserToken(env.dataDir)
-    }
-    return {
-      ...env,
-      handler,
-      token,
-      async call<T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) {
-        const useToken = opts?.auth === false ? undefined : (opts?.token ?? token)
-        const payload = opts?.rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined)
-        const response = await handler(
-          new Request(`http://127.0.0.1:3202${path}`, {
-            method,
-            headers: {
-              ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),
-              ...(useToken !== undefined ? { authorization: `Bearer ${useToken}` } : {}),
-              ...(opts?.headers ?? {}),
-            },
-            ...(payload !== undefined ? { body: payload } : {}),
-            ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
-          }),
-        )
-        return parseHttpResponse<T>(response)
-      },
-      async close() {
-        await env.close()
-      },
-    }
+    return { ...env, handler, ...(await hubTestClient(handler, 'http://127.0.0.1:3202', env.dataDir, password)) }
   } catch (error) {
     await env.close()
     throw error
   }
 }
 
-export interface HubHttpTestEnv extends HubTestEnv {
+export interface HubHttpTestEnv extends HubTestEnv, HubTestClient {
   hub: Awaited<ReturnType<typeof startHub>>
   hubUrl: string
-  token: string
-  call: <T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) => Promise<HttpCallResult<T>>
 }
 
 /**
@@ -321,39 +320,12 @@ export async function openHubHttpEnv(
   let hub: Awaited<ReturnType<typeof startHub>> | undefined
   try {
     hub = await startHub({ kernel: env.kernel as never, port: 0 })
-    let token: string
-    if (password !== undefined) {
-      const setup = await fetch(`${hub.url}/api/auth/setup`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ password }),
-      })
-      assert.equal(setup.status, 200, `auth setup failed: ${setup.status}`)
-      token = ((await setup.json()) as { token: string }).token
-    } else {
-      token = await createFastTestUserToken(env.dataDir)
-    }
     const hubInstance = hub
     return {
       ...env,
       hub: hubInstance,
       hubUrl: hubInstance.url,
-      token,
-      async call<T = unknown>(method: string, path: string, body?: unknown, opts?: HttpCallOptions) {
-        const useToken = opts?.auth === false ? undefined : (opts?.token ?? token)
-        const payload = opts?.rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined)
-        const response = await fetch(`${hubInstance.url}${path}`, {
-          method,
-          headers: {
-            ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),
-            ...(useToken !== undefined ? { authorization: `Bearer ${useToken}` } : {}),
-            ...(opts?.headers ?? {}),
-          },
-          ...(payload !== undefined ? { body: payload } : {}),
-          ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
-        })
-        return parseHttpResponse<T>(response)
-      },
+      ...(await hubTestClient(fetch, hubInstance.url, env.dataDir, password)),
       async close() {
         try {
           await hubInstance.close().catch(() => {})

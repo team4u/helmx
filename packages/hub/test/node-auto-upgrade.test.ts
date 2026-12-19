@@ -7,7 +7,7 @@
 import { describe, test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import { useTempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node'
+import { waitFor as kitWaitFor } from '@helmx/test-kit/node'
 import { fixtureNodeRegisterInput, openNodeWsConnection } from '@helmx/test-kit/node-ws'
 import {
   HelmxError,
@@ -23,9 +23,8 @@ import {
   type RpcResult,
 } from '@helmx/protocol'
 import { hubVersion } from '@helmx/kernel'
-import { startHub } from '@helmx/hub-http'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
-import { createFastTestUserToken, createHubTestApp, type HubTestApp } from './helpers/hub-test-env.js'
+import { openHubHttpEnv } from './helpers/hub-test-env.js'
 import {
   DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS,
   DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS,
@@ -85,7 +84,10 @@ async function connectFixtureNode(wsUrl: string, nodeId: string, nodeToken: stri
   const closers: Array<() => void> = []
   const state = { plan: options.initialPlan }
   const conn = await openNodeWsConnection(wsUrl, nodeId, {
-    nodeCheckUpgrade: async () => ({ ok: true, value: { currentVersion: version, latestVersion: '9.9.9', updateAvailable: true } } as RpcResult<NodeUpgradeCheckResult>),
+    nodeCheckUpgrade: async (): Promise<RpcResult<NodeUpgradeCheckResult>> => {
+      checkCalls += 1
+      return { ok: true, value: { currentVersion: version, latestVersion: '9.9.9', updateAvailable: true } }
+    },
     nodeUpgrade: async (input: NodeUpgradeRpcInput) => {
       const idx = upgradeCalls.length
       upgradeCalls.push(input); upgradeCallTimes.push(Date.now())
@@ -108,35 +110,33 @@ async function connectFixtureNode(wsUrl: string, nodeId: string, nodeToken: stri
   }
 }
 
-const makeDir = useTempDir
 async function openHubApp(t: TestContext, options: {
   autoStart?: boolean; autoUpgradeNodes?: boolean; nodeAutoUpgradePolicy?: NodeAutoUpgradeRetryPolicy
   nodeUpgradeTimeoutMs?: number; faux?: ReturnType<typeof fauxProvider>; prefix?: string
 } = {}) {
-  const dir = makeDir(t, options.prefix ?? 'helmx-auto-upg-')
-  const faux = options.faux ?? fauxProvider()
-  const { app } = await createHubTestApp({
-    dataDir: dir, cwd: dir, providers: [faux.provider], externalSkillRoots: [],
+  const { faux, nodeAutoUpgradePolicy, ...hubOptions } = options
+  const env = await openHubHttpEnv({
+    ...hubOptions,
+    prefix: options.prefix ?? 'helmx-auto-upg-',
+    ...(faux ? { providers: [faux.provider] } : {}),
+    externalSkillRoots: [],
     nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 600,
-    ...(options.autoStart !== undefined ? { autoStart: options.autoStart } : {}),
-    ...(options.autoUpgradeNodes !== undefined ? { autoUpgradeNodes: options.autoUpgradeNodes } : {}),
-    nodeAutoUpgradePolicy: { connectDwellMs: 0, reconnectDwellMs: 0, ...(options.nodeAutoUpgradePolicy ?? {}) },
+    nodeAutoUpgradePolicy: { connectDwellMs: 0, reconnectDwellMs: 0, ...nodeAutoUpgradePolicy },
+    swallowCloseError: true,
   })
-  const hub = await startHub({ kernel: app.kernel as never, port: 0 })
-  const token = await createFastTestUserToken(dir)
-  let closed = false
-  const close = async () => { if (!closed) { closed = true; await hub.close().catch(() => {}); await app.close().catch(() => {}) } }
+  let closing: Promise<void> | undefined
+  const close = () => (closing ??= env.close())
   t.onTestFinished(close)
-  const nodeOf = (id: string) => app.kernel.nodes.listNodesSync().find((n) => n.id === id)
+  const nodeOf = (id: string) => env.kernel.nodes.listNodesSync().find((n) => n.id === id)
   const waitConverged = (id: string, ms = 10_000) => waitFor(() => { const n = nodeOf(id); return n?.online === true && n.version === hubVersion() && n.autoUpgrade === undefined }, ms, `${id} converged`)
   const waitOffline = (id: string, ms = 10_000) => waitFor(() => nodeOf(id)?.online === false, ms, `${id} offline`)
-  return { dir, kernel: app.kernel, autoUpgrade: app.autoUpgrade, hub, wsUrl: hub.url.replace(/^http/, 'ws'), token, faux, close, nodeOf, waitConverged, waitOffline }
+  return { ...env, autoUpgrade: env.app.autoUpgrade, wsUrl: env.hubUrl.replace(/^http/, 'ws'), close, nodeOf, waitConverged, waitOffline }
 }
 
 async function provisionNode(app: Awaited<ReturnType<typeof openHubApp>>, nodeId: string, version: string, options: { installMode?: NodeInstallMode; initialPlan?: FixturePlan } = {}) {
-  const issue = await fetch(`${app.hub.url}/api/nodes/issue`, { method: 'POST', headers: authHeaders(app.token), body: JSON.stringify({ nodeId }) })
+  const issue = await app.call<{ token: string }>('POST', '/api/nodes/issue', { nodeId })
   assert.equal(issue.status, 201)
-  const { token: nodeToken } = (await issue.json()) as { token: string }
+  const { token: nodeToken } = issue.body
   return Object.assign(await connectFixtureNode(app.wsUrl, nodeId, nodeToken, version, options), { nodeToken })
 }
 
@@ -235,7 +235,7 @@ describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
     const appBusy = await openHubApp(t, { prefix: 'auto-busy-', faux, nodeAutoUpgradePolicy: { busyPollMs: 25, retryBaseMs: 40, retryMaxMs: 100 } })
     t.onTestFinished(() => releaseTurn(fauxAssistantMessage('cleanup')))
     const busyTok = (await appBusy.kernel.nodes.issueNodeToken('busy-node')).token
-    const conv = await appBusy.kernel.conversations.createConversation({ title: 'Remote', nodeId: 'busy-node', cwd: appBusy.dir })
+    const conv = await appBusy.kernel.conversations.createConversation({ title: 'Remote', nodeId: 'busy-node', cwd: appBusy.dataDir })
     await appBusy.kernel.conversations.submitInput(conv.id, 'hold')
     await turnStarted
     assert.ok(appBusy.kernel.describeNodeBusy('busy-node'))

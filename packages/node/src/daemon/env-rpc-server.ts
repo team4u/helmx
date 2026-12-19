@@ -58,44 +58,40 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
   const maxOpenReaders = numOpt(options.maxOpenReaders, 256, 1, true);
   const readerIdleTtlMs = numOpt(options.readerIdleTtlMs, 5 * 60_000, Number.MIN_VALUE, false);
 
-  const envs = new Map<string, LocalExecutionEnv>();
-  const activeEnvLeases = new Map<LocalExecutionEnv, number>();
+  const envs = new Map<string, { env: LocalExecutionEnv; leases: number }>();
   let disposed = false;
   let draining = false;
 
   const evictOneIdleEnv = (): boolean => {
-    for (const [key, env] of envs.entries()) {
-      if (env.hasActiveRunners() || (activeEnvLeases.get(env) ?? 0) > 0) continue;
+    for (const [key, { env, leases }] of envs) {
+      if (leases > 0 || env.hasActiveRunners()) continue;
       envs.delete(key);
       return true;
     }
     return false;
   };
 
-  const envFor = (cwd?: string): LocalExecutionEnv => {
+  const cacheEntryFor = (cwd?: string) => {
     if (disposed) throw Object.assign(new Error('server disposed'), { code: 'aborted' });
     const base = cwd ?? defaultCwd;
-    let env = envs.get(base);
-    if (env !== undefined) {
+    let entry = envs.get(base);
+    if (entry) {
       envs.delete(base);
-      envs.set(base, env);
-      return env;
+    } else {
+      if (envs.size >= maxCachedEnvs) evictOneIdleEnv();
+      entry = { env: new LocalExecutionEnv({ cwd: base, shellEnv }), leases: 0 };
     }
-    if (envs.size >= maxCachedEnvs) evictOneIdleEnv();
-    env = new LocalExecutionEnv({ cwd: base, ...(shellEnv ? { shellEnv: shellEnv as NodeJS.ProcessEnv } : {}) });
-    envs.set(base, env);
-    return env;
+    envs.set(base, entry);
+    return entry;
   };
 
   const leaseEnv = (cwd?: string) => {
-    const env = envFor(cwd);
-    activeEnvLeases.set(env, (activeEnvLeases.get(env) ?? 0) + 1);
+    const entry = cacheEntryFor(cwd);
+    entry.leases += 1;
     return {
-      env,
+      env: entry.env,
       release: (): void => {
-        const count = activeEnvLeases.get(env) ?? 0;
-        if (count <= 1) activeEnvLeases.delete(env);
-        else activeEnvLeases.set(env, count - 1);
+        entry.leases -= 1;
         while (envs.size > maxCachedEnvs && evictOneIdleEnv()) { /* keep evicting */ }
       },
     };
@@ -111,30 +107,29 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
     isDraining: () => draining,
     detachableGraceMs: options.detachablePipeGraceMs,
   });
-  const files = createFileRpcMethods({ envFor, readers, pathUsage: options.pathUsage });
-  const pendingOperations = new Set<Promise<unknown>>();
+  const files = createFileRpcMethods({ envFor: (cwd) => cacheEntryFor(cwd).env, readers, pathUsage: options.pathUsage });
+  const pendingOperations = new Map<Promise<unknown>, 'commands' | 'tunnels' | 'pipe processes' | undefined>();
 
   const guardRpc = <TInput, TOutput>(
     original: (input: TInput) => Promise<RpcResult<TOutput>>,
-    admit: { drainingWhat?: string; tracker?: <T>(promise: Promise<T>) => Promise<T> } = {},
+    drainingWhat?: 'commands' | 'tunnels' | 'pipe processes',
   ): ((input: TInput) => Promise<RpcResult<TOutput>>) =>
     async (input) => {
       if (disposed) return { ok: false, error: { code: 'aborted', message: 'server disposed' } };
       if (!input || typeof input !== 'object' || Array.isArray(input)) return invalidInput('RPC input must be an object');
-      if (admit.drainingWhat !== undefined && draining) return { ok: false, error: drainingRejection(admit.drainingWhat) };
+      if (drainingWhat !== undefined && draining) return { ok: false, error: drainingRejection(drainingWhat) };
       const op = Promise.resolve().then(() =>
-        admit.drainingWhat === undefined && disposed
+        drainingWhat === undefined && disposed
           ? { ok: false as const, error: { code: 'aborted' as const, message: 'server disposed' } }
           : original(input),
       );
-      const tracked = admit.tracker !== undefined ? admit.tracker(op) : op;
-      pendingOperations.add(tracked);
+      pendingOperations.set(op, drainingWhat);
       try {
-        return await tracked;
+        return await op;
       } catch (error) {
         return rpcFail(error);
       } finally {
-        pendingOperations.delete(tracked);
+        pendingOperations.delete(op);
       }
     };
 
@@ -151,12 +146,10 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
       execs.abortAll();
       tunnels.destroyAllTunnels();
       pipes.destroyAllPipes();
-      await Promise.allSettled([...pendingOperations, ...execs.getExecWaiters(), ...tunnels.getTunnelWaiters(), ...pipes.getPipeWaiters()]);
+      await Promise.allSettled(pendingOperations.keys());
       const readerSettled = await readers.closeAll();
-      execs.clearRunning();
-      const envList = [...envs.values()];
+      const envList = Array.from(envs.values(), ({ env }) => env);
       envs.clear();
-      activeEnvLeases.clear();
       const envSettled = await Promise.allSettled(envList.map((env) => env.cleanup()));
       const failures = [...readerSettled, ...envSettled]
         .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
@@ -169,7 +162,7 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
 
   return {
     ...guardedFiles,
-    envExec: guardRpc(execs.execOnce, { drainingWhat: 'commands', tracker: execs.trackExec }),
+    envExec: guardRpc(execs.execOnce, 'commands'),
     envAbortExec: async (execId) => execs.abortExec(execId),
     envCleanup: async (cwd) => {
       if (disposed) throw Object.assign(new Error('server disposed, rejecting envCleanup'), { code: 'aborted' });
@@ -179,15 +172,16 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
           { code: 'node_draining' },
         );
       }
-      await Promise.all([...envs.values()].filter((e) => cwd === undefined || e.cwd === cwd).map((e) => e.cleanup().catch(() => undefined)));
+      const targets = Array.from(envs.values(), ({ env }) => env).filter((env) => cwd === undefined || env.cwd === cwd);
+      await Promise.all(targets.map((env) => env.cleanup().catch(() => undefined)));
     },
-    nodeTunnelOpen: guardRpc((input: NodeTunnelOpenInput) => tunnels.nodeTunnelOpen(input), { drainingWhat: 'tunnels' }),
+    nodeTunnelOpen: guardRpc((input: NodeTunnelOpenInput) => tunnels.nodeTunnelOpen(input), 'tunnels'),
     nodeTunnelAbort: tunnels.nodeTunnelAbort,
-    nodePipeOpen: guardRpc((input: NodePipeOpenInput) => pipes.nodePipeOpen(input), { drainingWhat: 'pipe processes' }),
+    nodePipeOpen: guardRpc((input: NodePipeOpenInput) => pipes.nodePipeOpen(input), 'pipe processes'),
     nodePipeAbort: pipes.nodePipeAbort,
     dispose,
     setDraining: (value) => { draining = value === true; if (draining) pipes.teardownDetachablePipes(); },
-    getActiveExecCount: () => execs.getActiveExecCount(),
+    getActiveExecCount: () => [...pendingOperations.values()].filter((what) => what === 'commands').length,
     getOpenReaderCount: () => readers.getOpenReaderCount(),
     getActiveTunnelCount: () => tunnels.getActiveTunnelCount(),
     getBlockingPipeCount: () => pipes.getBlockingPipeCount(),

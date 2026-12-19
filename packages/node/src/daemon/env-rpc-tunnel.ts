@@ -35,8 +35,6 @@ interface ActiveTunnel {
   tcp: net.Socket;
   duplex?: Duplex;
   controller: AbortController;
-  lifecycle: Promise<void>;
-  settle(): void;
 }
 
 export interface TunnelHandlerOptions {
@@ -50,12 +48,10 @@ export interface TunnelHandler {
   nodeTunnelAbort(tunnelId: string): Promise<void>;
   destroyAllTunnels(): void;
   getActiveTunnelCount(): number;
-  getTunnelWaiters(): Set<Promise<void>>;
 }
 
 export function createTunnelHandler({ openTunnelStream, isDisposed, isDraining }: TunnelHandlerOptions): TunnelHandler {
   const activeTunnels = new Map<string, ActiveTunnel>();
-  const tunnelWaiters = new Set<Promise<void>>();
 
   const teardownTunnel = (tunnel: ActiveTunnel): void => {
     if (activeTunnels.get(tunnel.tunnelId) !== tunnel) return;
@@ -63,8 +59,6 @@ export function createTunnelHandler({ openTunnelStream, isDisposed, isDraining }
     tunnel.controller.abort(new Error('tunnel aborted'));
     try { tunnel.tcp.destroy(); } catch { /* already destroyed */ }
     safeDestroyDuplex(tunnel.duplex);
-    tunnelWaiters.delete(tunnel.lifecycle);
-    tunnel.settle();
   };
 
   const nodeTunnelOpen = async (raw: unknown): Promise<RpcResult<null>> => {
@@ -95,10 +89,7 @@ export function createTunnelHandler({ openTunnelStream, isDisposed, isDraining }
     const budgetMs = typeof rawTimeout === 'number' ? Math.floor(rawTimeout) : TUNNEL_OPEN_DEFAULT_MS;
     const target = `${host}:${port}`;
     const tcp = net.connect({ host, port });
-    let settle!: () => void;
-    const lifecycle = new Promise<void>((r) => { settle = r; });
-    const tunnel: ActiveTunnel = { tunnelId, tcp, controller: new AbortController(), lifecycle, settle };
-    tunnelWaiters.add(lifecycle);
+    const tunnel: ActiveTunnel = { tunnelId, tcp, controller: new AbortController() };
     activeTunnels.set(tunnelId, tunnel);
 
     const connectFailed = (detail: string): RpcEnvError => ({ code: 'connect_failed', message: `tunnel TCP connect to ${target} failed: ${detail}` });
@@ -188,6 +179,5 @@ export function createTunnelHandler({ openTunnelStream, isDisposed, isDraining }
     nodeTunnelAbort: async (tunnelId) => { const t = activeTunnels.get(tunnelId); if (t) teardownTunnel(t); },
     destroyAllTunnels: () => { for (const t of [...activeTunnels.values()]) teardownTunnel(t); },
     getActiveTunnelCount: () => activeTunnels.size,
-    getTunnelWaiters: () => tunnelWaiters,
   };
 }
