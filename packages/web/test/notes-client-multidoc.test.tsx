@@ -35,9 +35,9 @@ describe('notes-client-multidoc', () => {
       assert.deepEqual(harness.logs.openScreens, [expected])
       assert.ok(getParams()['path'] === undefined && stageHost.querySelector('.notes-tabstrip') === null)
       await act(async () => overviewBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
-      assert.deepEqual(harness.logs.openScreens.at(-1), expected)
+      assert.deepEqual(harness.logs.openScreens, [expected, expected])
       await actClick(overviewBtn, isApplePlatform() ? { metaKey: true } : { ctrlKey: true })
-      assert.deepEqual(harness.logs.openScreens.at(-1), expected)
+      assert.deepEqual(harness.logs.openScreens, [expected, expected, expected])
 
       await actClick(findCardMain(stageHost, 'Linked Guide'))
       assert.deepEqual(harness.logs.openScreens.at(-1), pinnedPush('screen:builtin:notes/library?path=topics%2Flinked.md'))
@@ -48,6 +48,42 @@ describe('notes-client-multidoc', () => {
 
       await clickAndSettle(buttonByText(topbarActionsSlot, 'New Note'))
       assert.deepEqual(harness.logs.openScreens.at(-1), pinnedPush('screen:builtin:notes/library?path=inbox%2F2026-12%2Ffresh-note.md'))
+    })
+
+    await withNotesHost({ locale: 'en', onAction: mem.onAction }, {}, async ({ host, openNote, store }) => {
+      const sidebar = host.querySelector('.sidebar-plugin-slot')!
+      await expandSidebarDir(sidebar, 'topics')
+      const modifier = isApplePlatform() ? { metaKey: true } : { ctrlKey: true }
+      const activeTab = () => {
+        const { activeKey, tabs } = store.getWorkspaceTabs().strip
+        const tab = tabs.find(({ key }) => key === activeKey)
+        assert.ok(tab)
+        return tab
+      }
+      const primaryTarget = store.getNavSlice().primaryTarget
+      const linkedBtn = findSidebarFile(sidebar, 'Linked Guide')
+      await act(async () => { linkedBtn.focus() })
+      await actKey(linkedBtn, 'Enter', modifier)
+      assert.equal(store.getNavSlice().rightOpen, true)
+      assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'topics/linked.md' } })
+      assert.deepEqual(store.getNavSlice().primaryTarget, primaryTarget)
+      assert.ok(document.activeElement === linkedBtn)
+
+      const overviewBtn = findSidebarFile(sidebar, 'Vault Overview')
+      await act(async () => { overviewBtn.focus() })
+      await actClick(overviewBtn, { shiftKey: true })
+      assert.equal(store.getNavSlice().rightOpen, true)
+      assert.deepEqual(store.getNavSlice().rightTarget, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library', params: { path: 'topics/overview.md' } })
+      assert.deepEqual(store.getNavSlice().primaryTarget, primaryTarget)
+      assert.ok(document.activeElement === overviewBtn)
+
+      await openNote('topics/overview.md', 'preview')
+      const preview = activeTab()
+      assert.equal(preview.preview, true)
+      await actClick(findSidebarFile(sidebar, 'Vault Overview'), modifier)
+      const pinned = activeTab()
+      assert.equal(pinned.key, preview.key)
+      assert.equal(pinned.preview, false)
     })
 
     await withNotesHost({ locale: 'en', strictMode: true, autoSaveDelayMs: 60_000, onAction: mem.onAction }, { path: createdDoc.path }, async ({ pane, harness }) => {

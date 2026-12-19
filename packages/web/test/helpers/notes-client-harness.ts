@@ -469,7 +469,7 @@ export function createHarness(options: NotesHarnessOptions) {
       unmount: () => { if (unmounted) return; unmounted = true; act(() => root.unmount()); uiStateStore.dispose(); host.remove() },
     }
   }
-    const mountHost = async (params: Record<string, string> = {}) => {
+  const mountHost = async (params: Record<string, string> = {}, uiState?: UiStateStore) => {
     const [
       { seedPluginClientModule }, { HostStoreProviders }, { useLocationTargets },
       { ScreenWindowStage }, { ScreenHost }, { RightStageShell },
@@ -496,7 +496,7 @@ export function createHarness(options: NotesHarnessOptions) {
     const split = options.isSplit === true
     const store = makeTestStore({
       localePreference: options.locale ?? 'en', plugins: [makePlugin({ id: NOTES_HOST_PLUGIN, clientHashes: { [NOTES_HOST_MODULE]: hash } })],
-      uiContributions: contributions, primaryTarget: split ? { kind: 'overview' } : target,
+      uiState, uiContributions: contributions, primaryTarget: split ? { kind: 'overview' } : target,
       ...(split ? { rightTarget: target, rightCollapsed: false, focusedPanel: 'split' } : {}),
     })
     navigateHost = (next, opts) => store.actions.openTarget(next, opts)

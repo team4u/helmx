@@ -7,23 +7,23 @@ import assert from 'node:assert/strict'
 import { beforeAll, beforeEach, describe, test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import * as React from 'react'
-import { act, useState } from 'react'
+import { act } from 'react'
 import type { ConversationSummary, PluginSummary, ScreenProps, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import type { MarkdownViewProps, PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
 import type { HelmxLocale, MarkdownEditorLoader, UiStateStorageLike, UiStateStore as UiStateStoreType } from '@helmx/ui'
 import { createBuiltinHostHarness } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, createMemoryStorage, ensureHappyDom, mustQuery, settle, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { createHarness, findCardMain, loadNotesComponents, makeNoteFixture, makeVault } from './helpers/notes-client-harness.js'
 
 ensureHappyDom()
-const { ScreenHostContext, UiStateProvider, UiStateScope, UiStateStore } = await import('@helmx/ui')
+const { UiStateProvider, UiStateScope, UiStateStore } = await import('@helmx/ui')
 const HelmxPluginClient = await import('@helmx/plugin-client')
-const { PluginClientContext, PluginClientHostContext, ScreenParamsContext } = HelmxPluginClient
+const { PluginClientContext, PluginClientHostContext } = HelmxPluginClient
 const { importCompiledPluginClient, mountPluginNamespaceGlobals } = await import('./helpers/plugin-namespace.js')
 
 const e = React.createElement
 const CLIENT_ROOTS = {
-  notes: fileURLToPath(new URL('../../plugins/src/notes/client', import.meta.url)),
   changes: fileURLToPath(new URL('../../plugins/src/changes/client', import.meta.url)),
   swarm: fileURLToPath(new URL('../../plugins/src/swarm/client', import.meta.url)),
   plan: fileURLToPath(new URL('../../plugins/src/plan/client', import.meta.url)),
@@ -103,7 +103,6 @@ const withTempStore = (localStorage: UiStateStorageLike, sessionStorage: UiState
 }
 
 let loaded: {
-  NotesLibraryScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean; editorLoader?: MarkdownEditorLoader; autoSaveDelayMs?: number }) => React.ReactElement
   ChangesWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
   SwarmWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
   PlanWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
@@ -114,8 +113,7 @@ let loaded: {
 describe('plugins-view-state-persistence', () => {
   beforeAll(async () => {
     mountPluginNamespaceGlobals({ ...HelmxPluginClient })
-    const [notesMod, changesMod, swarmMod, planMod, wfLibMod, wfWbMod] = await Promise.all([
-      importCompiledPluginClient('builtin:notes', CLIENT_ROOTS.notes, 'screen.tsx'),
+    const [changesMod, swarmMod, planMod, wfLibMod, wfWbMod] = await Promise.all([
       importCompiledPluginClient('builtin:changes', CLIENT_ROOTS.changes, 'workbench.tsx'),
       importCompiledPluginClient('builtin:swarm', CLIENT_ROOTS.swarm, 'index.tsx'),
       importCompiledPluginClient('builtin:plan', CLIENT_ROOTS.plan, 'index.tsx'),
@@ -123,7 +121,6 @@ describe('plugins-view-state-persistence', () => {
       importCompiledPluginClient('builtin:workflow', CLIENT_ROOTS.workflow, 'workbench.tsx'),
     ])
     loaded = {
-      NotesLibraryScreen: notesMod['NotesLibraryScreen'] as typeof loaded.NotesLibraryScreen,
       ChangesWorkbenchPanel: changesMod['ChangesWorkbenchPanel'] as typeof loaded.ChangesWorkbenchPanel,
       SwarmWorkbenchPanel: swarmMod['SwarmWorkbenchPanel'] as typeof loaded.SwarmWorkbenchPanel,
       PlanWorkbenchPanel: planMod['PlanWorkbenchPanel'] as typeof loaded.PlanWorkbenchPanel,
@@ -137,6 +134,7 @@ describe('plugins-view-state-persistence', () => {
   test('builtin:notes: expandedDirs & active-vault (local), search query (session), split isolation, in-memory-only drafts', async () => {
     const localStorage = createMemoryStorage()
     const sessionStorage = createMemoryStorage()
+    await loadNotesComponents()
     const sourceFallbackLoader: MarkdownEditorLoader = { load: async () => { throw new Error('force-source-editor-for-test') }, reset: () => {} }
     const baseIndex = {
       vaultDir: '/vault',
@@ -154,58 +152,60 @@ describe('plugins-view-state-persistence', () => {
 
     const withNotes = async <T,>(
       opts: { initialParams?: Record<string, string>; isSplit?: boolean; session?: UiStateStorageLike },
-      fn: (m: { stageHost: HTMLElement; sidebarSlot: HTMLElement | null; store: UiStateStoreType }) => T | Promise<T>,
+      fn: (m: { pane: () => HTMLElement; sidebarSlot: HTMLElement | null; store: UiStateStoreType }) => T | Promise<T>,
     ): Promise<T> => {
-      const sidebarSlot = opts.isSplit === true ? null : document.createElement('div')
-      if (sidebarSlot) { sidebarSlot.className = 'sidebar-plugin-slot'; document.body.appendChild(sidebarSlot) }
-      function Wrapper() {
-        const [params, setParamsState] = useState<Record<string, string>>(opts.initialParams ?? {})
-        const setParams = (patch: Record<string, string | undefined>) => setParamsState((prev) => {
-          const next = { ...prev }
-          for (const [k, v] of Object.entries(patch)) { if (!v) delete next[k]; else next[k] = v }
-          return next
-        })
-        return e(ScreenHostContext.Provider, { value: sidebarSlot ? { hosted: true, sidebarSlot, sidebarPluginId: 'builtin:notes' } : { hosted: false } },
-          e(ScreenParamsContext.Provider, { value: { isSplit: opts.isSplit === true, params, setParams } },
-            e(loaded.NotesLibraryScreen, { pluginId: 'builtin:notes', screenId: 'library', isSplit: opts.isSplit === true, params, setParams, inlineDrawer: true, editorLoader: sourceFallbackLoader, autoSaveDelayMs: 60_000 })))
-      }
+      const store = new UiStateStore({ localStorage, sessionStorage: opts.session ?? sessionStorage, autoBindUnload: false })
+      const harness = createHarness({
+        isSplit: opts.isSplit, editorLoader: sourceFallbackLoader, autoSaveDelayMs: 60_000,
+        onAction: (actionId, input) => {
+          if (actionId === 'vaults') return { vaults: [makeVault('default', 'Default', '/vault'), makeVault('work', 'Work', '/work')] }
+          if (actionId === 'index') {
+            const index = structuredClone(baseIndex)
+            if (input['vault'] === 'work') index.notes[0]!.title = 'Work Overview'
+            return index
+          }
+          if (actionId === 'read') {
+            const path = String(input['path'] ?? '')
+            return path === 'topics/overview.md'
+              ? makeNoteFixture(path, 'Vault Overview', serverOverviewContent)
+              : makeNoteFixture(path, 'Quick Capture', '# Quick Capture\n\nInbox text.')
+          }
+          if (actionId === 'save') throw new Error('Persistence fixture uses a read-only vault')
+          return {}
+        },
+      })
+      const mounted = await harness.mountHost(opts.initialParams, store)
       try {
-        return await withPluginUiState({
-          pluginId: 'builtin:notes', localStorage, sessionStorage: opts.session ?? sessionStorage, docs: { meta: { rev: 1 } },
-          onAction: (_p, actionId, input) => {
-            if (actionId === 'index') return structuredClone(baseIndex)
-            if (actionId === 'read') {
-              const p = String(input['path'] ?? '')
-              return p === 'topics/overview.md'
-                ? { path: p, title: 'Vault Overview', content: serverOverviewContent, body: serverOverviewContent, tags: ['guide'], modifiedAt: 1_700_000_200_000, size: serverOverviewContent.length, sha256: 'sha-overview-1' }
-                : { path: p, title: 'Quick Capture', content: '# Quick Capture\n\nInbox text.', body: '# Quick Capture\n\nInbox text.', tags: ['inbox'], modifiedAt: 1_700_000_100_000, size: 32, sha256: 'sha-quick-1' }
-            }
-            return {}
-          },
-          element: e(Wrapper),
-        }, ({ host, store }) => fn({ stageHost: host, sidebarSlot, store }))
-      } finally { sidebarSlot?.remove() }
+        return await fn({ pane: mounted.pane, sidebarSlot: mounted.host.querySelector('.sidebar-plugin-slot'), store })
+      } finally { mounted.unmount() }
     }
 
     const notesKey = (key: string) => ({ owner: 'plugin:builtin:notes', key })
-    await withNotes({}, async ({ stageHost, sidebarSlot, store }) => {
+    await withNotes({}, async ({ pane, sidebarSlot, store }) => {
       await actClick(sidebarSlot!.querySelector('.notes-tree-dir-row .notes-tree-chevron'))
       assert.ok(store.get<string[]>(notesKey('expanded-dirs'), [], { tier: 'local' }).includes('inbox'))
 
-      await actClick([...stageHost.querySelectorAll<HTMLButtonElement>('.notes-card-main')].find((b) => (b.textContent ?? '').includes('Vault Overview')))
-      await settle()
-      await actClick(buttonByText(stageHost, 'Edit'))
-      await waitForCondition(() => stageHost.querySelector('textarea') !== null)
-      await actType(stageHost.querySelector('textarea'), '# Vault Overview\n\nEphemeral unsaved draft', { dispatchChange: true })
+      await actClick(findCardMain(pane(), 'Vault Overview'))
+      await waitForCondition(() => pane().textContent?.includes('Original server body.') === true)
+      await actClick(buttonByText(pane(), 'Edit'))
+      const source = () => pane().querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')
+      await waitForCondition(() => source() !== null)
+      const draft = '# Vault Overview\n\nEphemeral unsaved draft'
+      await actType(source(), draft, { dispatchChange: true })
       await actType(sidebarSlot!.querySelector('input'), 'Quick', { dispatchChange: true })
-      assert.equal([...localStorage.data.keys()].some((k) => k.includes('edit-draft')), false)
+      assert.equal(source()?.value, draft)
     })
+    for (const storage of [localStorage, sessionStorage]) {
+      assert.equal([...storage.data.entries()].some(([key, value]) => key.includes('edit-draft') || value.includes('Ephemeral unsaved draft')), false)
+    }
 
-    await withNotes({ isSplit: true, initialParams: { vault: 'work' } }, ({ stageHost, store }) => {
-      assert.ok(!stageHost.querySelector('.notes-tabstrip') && store.get<string>(notesKey('active-vault'), 'default', { tier: 'local' }) === 'default')
+    await withNotes({ isSplit: true, initialParams: { vault: 'work' } }, ({ pane, store }) => {
+      assert.ok(findCardMain(pane(), 'Work Overview'))
+      assert.ok(!pane().querySelector('.notes-tabstrip'))
+      assert.equal(store.get<string>(notesKey('active-vault'), 'default', { tier: 'local' }), 'default')
     })
-    await withNotes({ initialParams: { path: 'topics/overview.md' } }, ({ stageHost, sidebarSlot, store }) => {
-      assert.ok(!stageHost.querySelector('textarea') && /Original server body\./.test(stageHost.textContent ?? ''))
+    await withNotes({ initialParams: { path: 'topics/overview.md' } }, ({ pane, sidebarSlot, store }) => {
+      assert.ok(!pane().querySelector('textarea') && /Original server body\./.test(pane().textContent ?? ''))
       assert.equal(sidebarSlot!.querySelector<HTMLInputElement>('input')!.value, 'Quick')
       assert.ok(store.get<string[]>(notesKey('expanded-dirs'), [], { tier: 'local' }).includes('inbox'))
     })
