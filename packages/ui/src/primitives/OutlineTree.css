@@ -41,7 +41,7 @@
 }
 
 .helmx-outline-row[aria-level='1'] > .helmx-outline-entry { font-weight: 500; }
-.helmx-outline-entry.is-current { background: var(--accent-bg); color: var(--accent); }
+.helmx-outline-entry.is-current { background: var(--nav-active-bg); color: var(--nav-active-fg); }
 .helmx-outline-entry:focus-visible,
 .helmx-outline-entry[data-keyboard-target='true']:not(.is-current) { outline: 1px solid var(--border-focus); outline-offset: -1px; }
 .helmx-outline-entry:active { box-shadow: inset 0 0 0 1px var(--border-strong); }
