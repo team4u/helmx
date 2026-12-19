@@ -4,7 +4,7 @@
  */
 import path from 'node:path'
 import { resolveRelativeAssetPath } from './asset-refs.js'
-import { NOTES_PLUGIN_ID, NOTES_SCREEN_ID } from './contracts.js'
+import { NOTES_DOCUMENT_PREFIX, readNoteTargetParams } from './navigation.js'
 import { buildNoteDeepLinkTarget, normalizeVaultIdParam } from './sources.js'
 import {
   INLINE_LINK_RE,
@@ -19,22 +19,16 @@ import { normalizeNoteRelPath } from './vault.js'
 
 export interface ExtractedMarkdownNoteLink { toVault: string; toPath: string; rawTarget: string }
 
-const NOTE_DEEP_LINK_PREFIX = `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?`
 const REF_DEF_LINK_LINE_RE = /^([ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*)(<[^>\n]+>|[^\s]+)/gm
 const HTML_LINK_ATTR_RE = /(<(?:img|a|source|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi
 const INLINE_REWRITE_RE = /(!?)\[([^\]]*)\]\(([^)\r\n]+)\)/g
 
 function parseNoteDeepLinkTarget(rawTarget: string): { toVault: string; toPath: string } | null {
-  if (!rawTarget.startsWith(NOTE_DEEP_LINK_PREFIX)) return null
-  const queryAndFrag = rawTarget.slice(NOTE_DEEP_LINK_PREFIX.length)
-  const hashIdx = queryAndFrag.indexOf('#')
-  const queryPart = hashIdx === -1 ? queryAndFrag : queryAndFrag.slice(0, hashIdx)
-  if (!queryPart) return null
-  const params = new URLSearchParams(queryPart)
-  const rawPath = params.get('path')
+  const params = readNoteTargetParams(rawTarget)
+  const rawPath = params?.get('path')
   if (!rawPath?.trim()) return null
   try {
-    return { toVault: normalizeVaultIdParam(params.get('vault') ?? undefined), toPath: normalizeNoteRelPath(rawPath) }
+    return { toVault: normalizeVaultIdParam(params?.get('vault') ?? undefined), toPath: normalizeNoteRelPath(rawPath) }
   } catch {
     return null
   }
@@ -67,7 +61,7 @@ export function extractStandardMarkdownNoteLinks(
     if (match[1] === '!') continue
     const rawTarget = stripMarkdownDestinationTitle(match[2] ?? '')
     if (!rawTarget) continue
-    const target = rawTarget.startsWith(NOTE_DEEP_LINK_PREFIX)
+    const target = rawTarget.startsWith(NOTES_DOCUMENT_PREFIX)
       ? parseNoteDeepLinkTarget(rawTarget)
       : (() => {
           const resolved = resolveRelativeMarkdownNotePath(normFrom, rawTarget)
@@ -140,13 +134,13 @@ function rewriteAssetHref(oldOwner: string, newDir: string, rawTarget: string): 
 }
 
 function rewriteDeepLinkIfMapped(rawTarget: string, normVault: string, pathMap?: ReadonlyMap<string, string>): string | null {
-  if (!pathMap || !rawTarget.startsWith(NOTE_DEEP_LINK_PREFIX)) return null
+  if (!pathMap || !rawTarget.startsWith(NOTES_DOCUMENT_PREFIX)) return null
   const parsed = parseNoteDeepLinkTarget(rawTarget)
   if (!parsed || parsed.toVault !== normVault) return null
   const mapped = pathMap.get(parsed.toPath)
   if (!mapped || mapped === parsed.toPath) return null
   // A rename keeps the content, so the location params of a deep link stay valid and are carried verbatim.
-  const params = new URLSearchParams(rawTarget.slice(NOTE_DEEP_LINK_PREFIX.length).split('#')[0]!)
+  const params = new URLSearchParams(rawTarget.slice(NOTES_DOCUMENT_PREFIX.length).split('#')[0]!)
   const kept = ['anchor', 'revision'].filter((key) => params.has(key)).map((key) => `${key}=${params.get(key)}`)
   const next = buildNoteDeepLinkTarget(mapped, normVault)
   return kept.length === 0 ? next : `${next}&${kept.join('&')}`

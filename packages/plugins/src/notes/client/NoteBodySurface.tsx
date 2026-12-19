@@ -10,7 +10,7 @@ import {
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { NOTES_DEFAULT_VAULT_ID, type NoteLinkTarget, type NoteReadResult } from './models.ts'
-import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
+import { extractNoteAssetReferences, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
@@ -112,7 +112,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   useEffect(() => { if (!saveConflict || !isActiveTab) setCompareOpen(false) }, [saveConflict, isActiveTab])
 
   const attachmentLinks = useMemo(
-    () => (note !== undefined ? extractNoteAssetLinks(note.path, note.content) : []),
+    () => (note !== undefined ? extractNoteAssetReferences(note.path, note.content) : []),
     [note],
   )
 

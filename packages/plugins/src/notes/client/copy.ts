@@ -50,19 +50,12 @@ export const NOTES_COPY = {
   reloadFromDisk: { en: 'Reload latest', 'zh-CN': '重新加载' },
   discardReloadBody: { en: 'Reloading from disk will discard your unsaved edits in this note.', 'zh-CN': '重新加载磁盘最新版本将放弃当前笔记中未保存的修改。' },
   confirmDeleteTitle: { en: 'Delete note?', 'zh-CN': '确认删除笔记？' },
+  discardCloseBody: { en: 'This note has unsaved changes. Discard them and close the tab?', 'zh-CN': '这篇笔记有未保存的更改。要放弃更改并关闭标签页吗？' },
   discardChangesTitle: { en: 'Discard unsaved changes?', 'zh-CN': '放弃未保存修改？' },
   discardChangesConfirm: { en: 'Discard changes', 'zh-CN': '放弃修改' },
   keepEditing: { en: 'Keep editing', 'zh-CN': '继续编辑' },
   masterLabel: { en: 'Notes navigation', 'zh-CN': '笔记导航' },
   emptyBody: { en: 'This note has no body content yet.', 'zh-CN': '这篇笔记暂无正文内容。' },
-  tabStripLabel: { en: 'Open note tabs', 'zh-CN': '已打开笔记标签页' },
-  tabClose: { en: 'Close', 'zh-CN': '关闭' },
-  tabCloseOthers: { en: 'Close Others', 'zh-CN': '关闭其他标签页' },
-  tabCloseToRight: { en: 'Close Tabs to the Right', 'zh-CN': '关闭右侧标签页' },
-  tabCloseAll: { en: 'Close All', 'zh-CN': '关闭全部标签页' },
-  tabKeepOpen: { en: 'Keep Open', 'zh-CN': '固定标签页' },
-  tabAllTabs: { en: 'All open tabs', 'zh-CN': '全部已打开标签页' },
-  tabActions: { en: 'Tab actions', 'zh-CN': '标签页操作' },
   attachmentsHeading: { en: 'Attachments', 'zh-CN': '附件' },
   downloadAttachment: { en: 'Download', 'zh-CN': '下载' },
   removeAttachment: { en: 'Remove', 'zh-CN': '移除' },
@@ -217,12 +210,6 @@ export const notesSearchAllMatchesLabel = (count: number, locale: HelmxLocale): 
   loc(locale, `View ${count} ${count === 1 ? 'match' : 'matches'} in All Notes`, `在全部笔记中查看 ${count} 条匹配`)
 export const notesToggleFolderLabel = (name: string, expanded: boolean, locale: HelmxLocale): string =>
   loc(locale, `${expanded ? 'Collapse' : 'Expand'} folder ${name}`, `${expanded ? '收起' : '展开'}目录 ${name}`)
-export const notesOpenTabsCountLabel = (count: number, locale: HelmxLocale): string =>
-  loc(locale, count === 1 ? '1 open tab' : `${count} open tabs`, `已打开 ${count} 个标签页`)
-export const notesDiscardCloseTabsBody = (dirtyCount: number, locale: HelmxLocale): string =>
-  dirtyCount > 1
-    ? loc(locale, `${dirtyCount} tabs have unsaved edits. Closing them will discard those changes.`, `有 ${dirtyCount} 个标签页包含未保存的编辑内容，关闭将放弃这些修改。`)
-    : loc(locale, 'This tab has unsaved edits. Closing it will discard those changes.', '该标签页有未保存的编辑内容，关闭将放弃这些修改。')
 export const notesAssetUploadFailed = (err: unknown, locale: HelmxLocale): string =>
   loc(locale, `Failed to upload attachment: ${errMsg(err)}`, `附件上传失败：${errMsg(err)}`)
 export const notesAssetDownloadFailed = (err: unknown, locale: HelmxLocale): string =>

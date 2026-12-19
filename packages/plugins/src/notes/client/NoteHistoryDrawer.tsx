@@ -21,6 +21,7 @@ export interface NoteHistoryEntry {
 export interface NoteHistoryDrawerProps {
   open: boolean
   onClose: () => void
+  onCloseAutoFocus?: (event: Event) => void
   locale: HelmxLocale
   noteTitle: string
   notePath: string
@@ -78,7 +79,7 @@ const formatRestoreConfirmBody = (shortRev: string, notePath: string, locale: He
     : `This will replace "${notePath}" with revision ${shortRev} and save via CAS lock (concurrent edits on disk are protected).`
 
 export function NoteHistoryDrawer({
-  open, onClose, locale, noteTitle, notePath, gitAvailable, canInitGit, initializingGit,
+  open, onClose, onCloseAutoFocus, locale, noteTitle, notePath, gitAvailable, canInitGit, initializingGit,
   entries, selectedRev, selectedContent, currentContent, loadingHistory, loadingRevision,
   restoring, error, inline, onSelectRev, onInitGit, onRestore,
 }: NoteHistoryDrawerProps): ReactNode {
@@ -111,7 +112,7 @@ export function NoteHistoryDrawer({
   return (
     <>
       <ModalDialog
-        open={open} onClose={onClose} dockable defaultWindowMode="docked" size="lg" flushBody inline={inline}
+        open={open} onClose={onClose} onCloseAutoFocus={onCloseAutoFocus} dockable defaultWindowMode="docked" size="lg" flushBody inline={inline}
         icon="history" className="notes-history-panel" title={t(HISTORY_COPY.drawerTitle)}
         titleExtra={noteTitle.trim() !== '' ? <Badge tone="neutral">{noteTitle}</Badge> : undefined}
         description={notePath}

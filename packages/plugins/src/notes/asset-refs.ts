@@ -22,11 +22,10 @@ const REF_DEF_LINE_RE = /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s
 const HTML_ATTR_RE =
   /<(?:img|a|source|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi
 
-export function resolveRelativeAssetPath(currentNotePath: string, rawHref: string): string | null {
+export function resolveRelativeAssetPath(currentNotePath: string, rawHref: string, options?: { allowAnyVaultFolder?: boolean }): string | null {
   const resolved = resolveRelativeHrefPath(currentNotePath, rawHref)
   if (!resolved || MARKDOWN_EXT_RE.test(resolved)) return null
-  const segments = resolved.split('/')
-  return segments.length >= 2 && segments[0] === 'assets' ? resolved : null
+  return options?.allowAnyVaultFolder || resolved.startsWith('assets/') ? resolved : null
 }
 
 export function extractNoteAssetReferences(currentNotePath: string, markdown: string): NoteAssetRef[] {
@@ -65,3 +64,6 @@ export function extractNoteAssetReferences(currentNotePath: string, markdown: st
   }
   return refs
 }
+
+export const extractAllNoteAssetPaths = (path: string, markdown: string): string[] =>
+  extractNoteAssetReferences(path, markdown).map((item) => item.assetPath)

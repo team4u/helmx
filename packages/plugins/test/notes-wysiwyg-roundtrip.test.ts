@@ -35,7 +35,7 @@ test('note-title, copyable H1 promotion, external frontmatter TOC/preview, and <
   assert.ok(!br.excerpt.includes('<br') && !br.preview.includes('<br') && br.preview.includes('Final.'))
 })
 
-test('plugin-build, SSR safety, and clean client hook boundaries for NoteWysiwygEditor.tsx', async () => {
+test('bundles NoteWysiwygEditor and renders its controls in English and Chinese', async () => {
   const tempRoot = await makeTempDir('helmx-notes-editor-build-')
   const outDir = join(tempRoot, 'dist-client')
   const g = globalThis as Record<string, unknown>
@@ -73,10 +73,4 @@ test('plugin-build, SSR safety, and clean client hook boundaries for NoteWysiwyg
     await cleanupDir(tempRoot)
   }
 
-  const [tab, ed, va] = await Promise.all([
-    import('../src/notes/client/useNoteTabLifecycle.ts'),
-    import('../src/notes/client/useNoteEditorSession.ts'),
-    import('../src/notes/client/useNotesVaultsAndAssets.ts'),
-  ])
-  assert.ok(typeof tab.useNoteTabLifecycle === 'function' && typeof ed.useNoteEditorSession === 'function' && typeof va.useNotesVaultsAndAssets === 'function')
 })

@@ -18,7 +18,7 @@ import {
   formatExpectedShortDate, getNotesComponents, getWysiwygBody, makeNoteFixture, makeNotesConv,
   makeNotesIndex, makePngResponse, makeUploadResponse, makeVault, mockMatchMedia, noteLineMeta,
   openDropdownMenu, queryTabMenuBtn, setWysiwygBody, settle, setupNotesTestSuite, toggleBoldViaSelectionBar, uploadFileInput,
-  waitForCondition, withBlobUrlMock, withMockClipboard, withNotesMounted,
+  waitForCondition, withBlobUrlMock, withMockClipboard, withNotesHost, withNotesMounted,
 } from './helpers/notes-client-harness.js'
 
 describe('notes-client-interactions', () => {
@@ -142,63 +142,42 @@ describe('notes-client-interactions', () => {
       await clickAndSettle(stageHost.querySelector('.notes-card-main'))
       // Split list opens each note as its own right-stage tab instead of an inner tab.
       assert.ok(harness.logs.splitScreens.at(-1)?.includes('screen:builtin:notes/library?path=')
-        && stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-stream-header .notes-folders-popover-trigger') !== null)
+        && stageHost.querySelector('.notes-tabstrip') === null && stageHost.querySelector('.notes-doc-list-btn') !== null)
     })
     assert.ok(splitLogs.splitScreens.length > 0)
   })
 
-  test('Multi-Note TabStrip + Activity keep-alive: on-demand TabStrip, preview vs pinned, switching preserves dirty draft & Undo/Redo, dirty close ConfirmDialog, localStorage primary-only & pruning', async () => {
-    const c = { mounts: 0, destroys: 0 }; let failSaveOnClose = false
-    const mem = createNotesMemoryActions({ beforeSave: () => { if (failSaveOnClose) throw new Error('save blocked on close') } })
+  test('workspace tabs keep a dirty editor and its undo history alive, then run the host close guard', async () => {
+    const editor = { mounts: 0, destroys: 0 }
+    const mem = createNotesMemoryActions({ beforeSave: () => { throw new Error('offline') } })
+    await withNotesHost({ autoSaveDelayMs: 60_000, editorLoader: createDomWysiwygLoader(editor), onAction: mem.onAction }, {}, async ({ host, pane, getParams, openNote }) => {
+      await clickAndSettle(findCardMain(pane(), 'Vault Overview'))
+      assert.equal(getParams()['path'], 'topics/overview.md')
+      const overviewTab = () => findTabItem(host, 'Vault Overview')
+      assert.ok(!overviewTab().classList.contains('is-preview'))
+      await enterEdit(pane())
+      await toggleBoldViaSelectionBar(pane())
+      assert.ok(overviewTab().classList.contains('is-dirty'))
 
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, editorLoader: createDomWysiwygLoader(c), onAction: mem.onAction }, {}, async ({ stageHost, sidebarSlot, getParams }) => {
-      assert.ok(sidebarSlot !== null && stageHost.querySelector('.notes-tabstrip') === null)
-      await expandSidebarDir(sidebarSlot, 'topics')
-      await clickAndSettle(findSidebarFile(sidebarSlot, 'Vault Overview'))
-      let tabs = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
-      assert.ok(tabs.length === 1 && stageHost.querySelector('.notes-list-tab-btn') !== null && !tabs[0]!.classList.contains('is-preview') && getParams()['path'] === 'topics/overview.md')
+      await openNote('topics/linked.md')
+      assert.equal(editor.destroys, 0)
+      const unload = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(unload)
+      assert.equal(unload.defaultPrevented, true)
+      await actClick(findTabTrigger(host, 'Vault Overview'))
+      assert.equal(editor.mounts, 1)
+      await actClick(pane().querySelector('button[aria-label="Undo"]'))
+      assert.ok(!overviewTab().classList.contains('is-dirty'))
+      await actClick(pane().querySelector('button[aria-label="Redo"]'))
+      assert.ok(overviewTab().classList.contains('is-dirty'))
 
-      await clickAndSettle(findSidebarFile(sidebarSlot, 'Linked Guide'))
-      tabs = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
-      assert.ok(tabs.length === 2 && (tabs[1]!.textContent ?? '').includes('Linked Guide') && !tabs[1]!.classList.contains('is-preview'))
-      await clickAndSettle(findSidebarFile(sidebarSlot, 'Vault Overview'))
-      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 2)
-
-      await enterEdit(stageHost)
-      assert.ok(c.mounts === 1 && !findTabItem(stageHost, 'Vault Overview').classList.contains('is-preview'))
-      await toggleBoldViaSelectionBar(stageHost)
-      assert.ok(findTabItem(stageHost, 'Vault Overview').classList.contains('is-dirty') && (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Unsaved') && !buttonByText(stageHost, 'Done').disabled)
-
-      const unloadEv = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(unloadEv); assert.equal(unloadEv.defaultPrevented, true)
-
-      failSaveOnClose = true
-      await actClick(findTabTrigger(stageHost, 'Linked Guide')); await flushAct(1)
-      assert.ok(!(stageHost.textContent ?? '').includes('Discard unsaved changes?') && getParams()['path'] === 'topics/linked.md' && c.destroys === 0)
-      await actClick(findTabTrigger(stageHost, 'Vault Overview')); await flushAct(1)
-      assert.ok(c.mounts === 1 && findTabItem(stageHost, 'Vault Overview').classList.contains('is-dirty'))
-
-      await actClick(stageHost.querySelector('button[aria-label="Undo"]'))
-      assert.ok(!findTabItem(stageHost, 'Vault Overview').classList.contains('is-dirty') && stageHost.querySelector('.notes-autosave-status') === null)
-      await actClick(stageHost.querySelector('button[aria-label="Redo"]'))
-      assert.equal(findTabItem(stageHost, 'Vault Overview').classList.contains('is-dirty'), true)
-
-      await actClick(findTabItem(stageHost, 'Linked Guide').querySelector('.helmx-tab-strip-close')); await flushAct(1)
-      assert.ok(!(stageHost.textContent ?? '').includes('Discard unsaved changes?') && stageHost.querySelectorAll('.helmx-tab-strip-item').length === 1)
-
-      const closeBtn = findTabItem(stageHost, 'Vault Overview').querySelector('.helmx-tab-strip-close')
-      await actClick(closeBtn); await flushAct(1); assert.ok((stageHost.textContent ?? '').includes('Discard unsaved changes?'))
-      await actClick(buttonByText(stageHost, 'Keep editing')); await flushAct(1)
-      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 1); assert.equal(c.destroys, 0)
-      await actClick(closeBtn); await flushAct(1); await actClick(buttonByText(stageHost, 'Discard changes')); await flushAct(1)
-      assert.ok(stageHost.querySelector('.notes-tabstrip') === null && getParams()['path'] === undefined); assert.equal(c.destroys, 1)
-    })
-
-    const prunedIndex = { ...structuredClone(SAMPLE_INDEX), notes: SAMPLE_INDEX.notes.filter((n) => n.path !== 'topics/overview.md') }
-    let dirtyPrune = false
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: (id, input) => id === 'index' ? structuredClone(dirtyPrune ? prunedIndex : SAMPLE_INDEX) : id === 'read' ? structuredClone(SAMPLE_NOTES[String(input['path'] ?? '')]) : {} }, { path: 'topics/overview.md' }, async ({ stageHost, rerender }) => {
-      await enterEdit(stageHost); await toggleBoldViaSelectionBar(stageHost)
-      dirtyPrune = true; setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [] }); await rerender()
-      assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 1)
+      await clickAndSettle(overviewTab().querySelector('.helmx-tab-strip-close'))
+      await clickAndSettle(buttonByText(pane(), 'Keep editing'))
+      assert.equal(editor.destroys, 0)
+      await clickAndSettle(overviewTab().querySelector('.helmx-tab-strip-close'))
+      await clickAndSettle(buttonByText(pane(), 'Discard changes'))
+      assert.equal(editor.destroys, 1)
+      assert.equal(getParams()['path'], 'topics/linked.md')
     })
   })
 
@@ -233,7 +212,7 @@ describe('notes-client-interactions', () => {
 
     await withNotesMounted({ locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction }, {}, async ({ stageHost, getParams, harness }) => {
       await clickAndSettle(findCardMain(stageHost, 'Vault Overview'))
-      assert.ok(getParams()['path'] === 'topics/overview.md' && harness.logs.paramUpdates.at(-1)?.push === true)
+      assert.ok(getParams()['path'] === 'topics/overview.md' && harness.logs.openScreens.at(-1)?.options?.history === 'push')
       for (const sel of ['.notes-reader-head', '.helmx-mono-id', '.notes-doc-header-controls', '.notes-doc-menu-trigger']) assert.ok(stageHost.querySelector(sel) === null)
 
       assert.ok(stageHost.querySelector('.helmx-tab-strip-trailing') === null)
@@ -249,7 +228,7 @@ describe('notes-client-interactions', () => {
         const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '')
         const joined = items.join(' | ')
         assert.ok((items[0] ?? '').includes('Ask AI') && !joined.includes('Copy raw source'))
-        for (const item of ['Version History', 'Copy full note', 'Copy path', 'Reload from disk', 'Delete', 'Close']) assert.ok(joined.includes(item))
+        for (const item of ['Version History', 'Copy full note', 'Copy path', 'Reload from disk', 'Delete']) assert.ok(joined.includes(item))
 
         await clickMenuItemByText(document.body, 'Copy full note'); await settle()
         assert.ok(clip.copied.length === 1 && clip.copied[0]!.includes('# Vault Overview') && harness.logs.notices.some((n) => n.tone === 'info' && n.message.includes('Copied note content')))
@@ -261,10 +240,10 @@ describe('notes-client-interactions', () => {
       await act(async () => mdBody.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))); await flushAct(2)
       assert.ok(stageHost.querySelector('.notes-editor-wrap') === null)
       await clickAndSettle([...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md'))
-      assert.ok(getParams()['path'] === 'topics/linked.md' && harness.logs.paramUpdates.at(-1)?.push === true)
+      assert.ok(getParams()['path'] === 'topics/linked.md' && harness.logs.openScreens.at(-1)?.options?.history === 'push')
 
-      await actClick(stageHost.querySelector('.notes-list-tab-btn')); await flushAct(1)
-      assert.ok(getParams()['path'] === undefined && stageHost.querySelectorAll('.helmx-tab-strip-item').length === 2)
+      await clickTabMenuItem(stageHost, 'All Notes'); await settle()
+      assert.equal(getParams()['path'], undefined)
 
       await clickAndSettle(findCardMain(stageHost, 'Quick Architecture Idea'))
       const surface = activeSurface(stageHost)
@@ -285,7 +264,7 @@ describe('notes-client-interactions', () => {
       await clickTabMenuItem(stageHost, 'Delete')
       assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
       await clickAndSettle([...stageHost.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete').at(-1))
-      assert.ok(harness.logs.actions.filter((a) => a.actionId === 'delete').length === 1 && getParams()['path'] === 'topics/linked.md')
+      assert.ok(harness.logs.actions.filter((a) => a.actionId === 'delete').length === 1 && getParams()['path'] === undefined)
     })
   })
 
@@ -390,13 +369,17 @@ describe('notes-client-interactions', () => {
     } finally { window.HTMLAnchorElement.prototype.click = origAnchorClick }
   })
 
-  test('Auto-search return & cross-folder search rescue', async () => {
+  test('Sidebar search keeps the document open and the library offers cross-folder rescue', async () => {
     const mem = createNotesMemoryActions()
     await withNotesMounted({ locale: 'zh-CN', hostedSidebar: true, metaRev: 1, onAction: mem.onAction }, { folder: 'topics', path: 'topics/overview.md' }, async ({ stageHost, sidebarSlot, getParams }) => {
       const searchInput = sidebarSlot!.querySelector<HTMLInputElement>('input[type="text"]')!
       await actClick(buttonByText(stageHost, '编辑')); await actType(searchInput, 'Architecture')
       assert.equal(getParams()['path'], 'topics/overview.md')
       await clickAndSettle(buttonByText(stageHost, '完成')); await actType(searchInput, ''); await actType(searchInput, 'Architecture'); await flushAct(1)
+      assert.equal(getParams()['path'], 'topics/overview.md')
+      await actType(searchInput, '')
+      await clickAndSettle(findByText(sidebarSlot!, '.notes-tree-dir-btn', 'topics'))
+      await actType(searchInput, 'Architecture')
       assert.ok(getParams()['path'] === undefined && stageHost.querySelectorAll('.notes-card').length === 0)
       await actClick(buttonByText(stageHost, '在全部笔记中查看 1 条匹配')); await flushAct(1)
       assert.ok(getParams()['folder'] === undefined && searchInput.value === 'Architecture' && stageHost.querySelectorAll('.notes-card').length === 1 && (stageHost.querySelector('.notes-card-title')?.textContent ?? '').includes('Quick Architecture Idea'))
@@ -448,44 +431,29 @@ describe('notes-client-interactions', () => {
     })
   })
 
-  test('Card clicks & mobile sidebar taps open pinned tabs; standalone remount builds pure in-memory tabs from initialPath', async () => {
-    setBuiltinClientStub({ docs: { meta: { rev: 1 }, sources: { vaults: [{ id: 'work', label: 'Work Docs', nodeId: 'local', path: '/mock/work' }] } }, conversations: [] })
-    const workIndex = makeNotesIndex('/mock/work', [{ path: 'spec.md', title: 'Work Spec', folder: '', tags: ['work'], excerpt: 'Work vault spec note', modifiedAt: MODIFIED_OVERVIEW_MS, size: 80 }], [{ tag: 'work', count: 1 }])
-    const workNote = makeNoteFixture('spec.md', 'Work Spec', '---\ntitle: "Work Spec"\n---\n\nWork spec body.', { size: 80, sha256: 'sha-work-spec' })
-    const handleAction = (id: string, input: Record<string, unknown>) =>
-      id === 'vaults' ? { vaults: [makeVault('default', 'Default Vault', '/mock/notes'), makeVault('work', 'Work Docs', '/mock/work')] }
-      : id === 'index' ? structuredClone(input['vault'] === 'work' ? workIndex : SAMPLE_INDEX)
-      : id === 'read' ? structuredClone(input['vault'] === 'work' ? workNote : SAMPLE_NOTES[String(input['path'] ?? '')]) : {}
-
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, onAction: handleAction }, {}, async ({ stageHost, sidebarSlot, getParams }) => {
-      await clickAndSettle(findCardMain(stageHost, 'Vault Overview'))
-      assert.ok(stageHost.querySelectorAll('.helmx-tab-strip-item').length === 1 && !stageHost.querySelector('.helmx-tab-strip-item')!.classList.contains('is-preview'))
-      await actClick(stageHost.querySelector('.notes-list-tab-btn')); await flushAct(1); assert.equal(getParams()['path'], undefined)
-      await clickAndSettle(findCardMain(stageHost, 'Quick Architecture Idea'))
-      const labels = [...stageHost.querySelectorAll('.helmx-tab-strip-item')].map((el) => el.textContent ?? '')
-      assert.ok(labels.length === 2 && labels.some((t) => t.includes('Vault Overview')) && labels.some((t) => t.includes('Quick Architecture Idea')))
-      await clickAndSettle(findSidebarFile(sidebarSlot!, 'Linked Guide'))
-      const items = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
-      assert.ok(items.length === 3 && !items[2]!.classList.contains('is-preview'))
-    })
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, onAction: handleAction }, {}, async ({ stageHost, getParams }) => {
-      await settle(); assert.ok(stageHost.querySelectorAll('.helmx-tab-strip-item').length === 0 && getParams()['path'] === undefined)
-    })
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, onAction: handleAction }, { vault: 'work', path: 'spec.md' }, async ({ stageHost }) => {
-      await settle(); const items = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
-      assert.ok(items.length === 1 && (items[0]!.textContent ?? '').includes('Work Spec') && !items[0]!.classList.contains('is-preview'))
-    })
-
-    const mm = mockMatchMedia((q) => q.includes('max-width: 860px'))
-    window.sessionStorage.clear(); window.localStorage.clear()
+  test('workspace opens mobile sidebar selections as pinned and restores a vault-qualified deep link', async () => {
+    const vaults = [makeVault('default', 'Default Vault', '/mock/notes'), makeVault('work', 'Work Docs', '/mock/work')]
+    const work = makeNoteFixture('spec.md', 'Work Spec', 'Work spec body.')
+    const mem = createNotesMemoryActions({ onAction: (id, input) => {
+      if (id === 'vaults') return { vaults }
+      if (id === 'read' && input['vault'] === 'work') return work
+    } })
+    const media = mockMatchMedia((query) => query.includes('max-width: 860px'))
     try {
-      await withNotesMounted({ locale: 'en', hostedSidebar: true, onAction: handleAction }, {}, async ({ stageHost, sidebarSlot }) => {
-        await expandSidebarDir(sidebarSlot!, 'topics'); await actClick(findSidebarFile(sidebarSlot!, 'Vault Overview')); await flushMacrotask()
-        await clickAndSettle(findSidebarFile(sidebarSlot!, 'Linked Guide'))
-        const tabs = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
-        assert.ok(tabs.length === 2 && tabs.every((t) => !t.classList.contains('is-preview')))
+      await withNotesHost({ onAction: mem.onAction }, {}, async ({ host, getParams, store }) => {
+        const sidebar = host.querySelector('.sidebar-plugin-slot')!
+        await expandSidebarDir(sidebar, 'topics')
+        await clickAndSettle(findSidebarFile(sidebar, 'Linked Guide'))
+        assert.equal(getParams()['path'], 'topics/linked.md')
+        const tabs = store.getWorkspaceTabs().strip
+        assert.equal(tabs.tabs.find((tab) => tab.key === tabs.activeKey)?.preview ?? false, false)
       })
-    } finally { mm.restore() }
+    } finally { media.restore() }
+    await withNotesHost({ onAction: mem.onAction }, { vault: 'work', path: 'spec.md' }, ({ host, pane, getParams }) => {
+      assert.equal(getParams()['vault'], 'work')
+      assert.equal(pane().querySelector('h1.notes-doc-title')?.textContent, 'Work Spec')
+      assert.ok(!findTabItem(host, 'Work Spec').classList.contains('is-preview'))
+    })
   })
 
   test('SSR renderToString: renders safely without browser DOM globals', () => {

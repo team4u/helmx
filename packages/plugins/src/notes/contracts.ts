@@ -4,14 +4,8 @@
  */
 import { READ_TOOL_TRUNCATION_SCHEMA, s, SCHEMA_PRIMITIVES, TOOL_EDIT_DIFF_SCHEMA, type Infer } from '@helmx/protocol/browser'
 
-export const NOTES_PLUGIN_ID = 'builtin:notes' as const
-export const NOTES_PROFILE_ID = 'notes' as const
+export { NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SCREEN_ID, NOTES_META_DOC, NOTES_SOURCES_DOC, NOTES_DEFAULT_VAULT_ID, NOTES_VAULT_ID_RE } from './navigation.js'
 export const NOTES_SKILL_ID = 'notes' as const
-export const NOTES_SCREEN_ID = 'library' as const
-export const NOTES_META_DOC = 'meta' as const
-export const NOTES_SOURCES_DOC = 'sources' as const
-export const NOTES_DEFAULT_VAULT_ID = 'default' as const
-export const NOTES_VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/
 export const NOTES_VAULT_LABEL_MAX_LENGTH = 80 as const
 
 export const NOTES_VAULT_SUBDIRS = ['inbox', 'topics', 'projects', 'assets'] as const
