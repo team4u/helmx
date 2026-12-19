@@ -14,6 +14,7 @@ import { disposeTestStores, makeTestStore } from './helpers/store.js'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, React })
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
+const { NoteMarkdownView } = await import('../../plugins/src/notes/client/NoteMarkdownView.js')
 const { parseLocationHash } = await import('../src/lib/url-hash-model.js')
 const { resolveTargetString } = await import('../src/lib/types.js')
 const e = React.createElement
@@ -38,6 +39,7 @@ describe('MarkdownView declarative navigation target links', () => {
       const link = host.querySelector<HTMLAnchorElement>('a.helmx-target-link')!
       assert.ok(link.textContent === '笔记标题' && link.getAttribute('href')!.startsWith('#/views/builtin:notes/library?'))
       assert.deepEqual(parseLocationHash(link.getAttribute('href')!).primaryTarget, expected)
+      assert.ok(link.classList.contains('attachment-chip') && link.querySelector('svg') !== null)
 
       await actClick(link, { button: 0 })
       assert.deepEqual(store.getSnapshot().primaryTarget, { kind: 'conversation', conversationId: 7 })
@@ -55,11 +57,17 @@ describe('MarkdownView declarative navigation target links', () => {
     const intercepted: string[] = []
     const store2 = makeTestStore({ ...notesCatalog(), primaryTarget: { kind: 'conversation', conversationId: 1 } })
     const target2 = 'screen:builtin:notes/library?vault=archive&path=topics%2Fspec.md'
-    await withStoreRoot(store2, e(MarkdownView, {
-      text: `See [Cross-Vault Spec](${target2})`, className: 'notes-markdown-body',
+    await withStoreRoot(store2, e(NoteMarkdownView, {
+      text: `See [Cross-Vault Spec](${target2}), [Local Spec](spec.md), [External Spec](https://example.com), and [Conversation](conversation:7).`,
       onLinkClick: (href, ev) => { intercepted.push(href); ev.preventDefault() },
     }), async ({ host }) => {
-      await actClick(host.querySelector<HTMLAnchorElement>('a.helmx-target-link')!, { button: 0 })
+      const proseLinks = [...host.querySelectorAll('a.helmx-prose-link')]
+      assert.deepEqual(proseLinks.map((link) => link.textContent), ['Cross-Vault Spec', 'Local Spec', 'External Spec'])
+      const crossVaultLink = host.querySelector<HTMLAnchorElement>('a[data-helmx-link-target]')!
+      assert.ok(!crossVaultLink.classList.contains('attachment-chip') && crossVaultLink.querySelector('svg') === null)
+      assert.equal(crossVaultLink.dataset['helmxLinkTarget'], target2)
+      assert.equal(host.querySelector('a.attachment-chip')?.textContent, 'Conversation')
+      await actClick(crossVaultLink, { button: 0 })
       assert.deepEqual(intercepted, [target2])
       assert.equal(store2.getSnapshot().rightOpen, false)
     })

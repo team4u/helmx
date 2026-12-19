@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Callout, EmptyState, IconButton, useIsomorphicLayoutEffect, usePersistedState } from '@helmx/ui'
-import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import { parseNoteLineAnchor, resolveNoteLink, type NoteLinkTarget, type NoteReadResult } from './models.ts'
 import { DOCUMENT_HEADING_SELECTOR, resolveNoteDocumentTarget, SOURCE_BLOCK_SELECTOR } from './note-document-position.ts'
 import { NoteInternalLinkPreview, type NotePreviewRequest, type NotePreviewResources } from './NoteInternalLinkPreview.tsx'
 import { recordNoteAnchorCaret } from './viewport-anchor.ts'
+import { NoteMarkdownView } from './NoteMarkdownView.tsx'
 import { NOTES_COPY } from './copy.ts'
 
 interface FoldRegion { key: string; control: HTMLElement; contents: HTMLElement[]; heading?: string }
@@ -180,7 +181,7 @@ export function NoteDocument({ note, vaultId, active, anchor, revision, anchorRe
           previewFocusRef.current.focus({ preventScroll: true })
         }}>
         {note.content.trim() === '' ? <EmptyState compact title={t(NOTES_COPY.emptyBody)} /> : (
-          <MarkdownView text={note.content} sourcePositions className="notes-markdown-body" onLinkClick={clickLink} resolveImage={resolveImage} />
+          <NoteMarkdownView text={note.content} sourcePositions onLinkClick={clickLink} resolveImage={resolveImage} />
         )}
       </div>
       {regions.map((region) => {

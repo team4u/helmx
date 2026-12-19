@@ -7,7 +7,7 @@ import {
   Button, Callout, LoadingState, SelectionAskBar, Stack, useSelectionAsk,
   type MarkdownEditorHandle, type MarkdownEditorLoader,
 } from '@helmx/ui'
-import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { NOTES_DEFAULT_VAULT_ID, type NoteLinkTarget, type NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
@@ -18,6 +18,7 @@ import { NoteWysiwygEditor } from './NoteWysiwygEditor.tsx'
 import { NoteChangesDialog } from './NoteChangesDialog.tsx'
 import type { NotePreviewResources } from './NoteInternalLinkPreview.tsx'
 import { NoteDocument } from './NoteDocument.tsx'
+import { NoteMarkdownView } from './NoteMarkdownView.tsx'
 import { NOTES_COPY } from './copy.ts'
 
 export interface NoteBodySurfaceProps {
@@ -138,7 +139,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   if (editing) {
     const loadingContent = isActiveTab && draftContent.trim() !== '' && initialFocus !== 'title' ? (
       <div className="notes-hydrating-preview" inert aria-hidden="true">
-        <MarkdownView text={draftContent} className="notes-markdown-body" resolveImage={resolveImage} />
+        <NoteMarkdownView text={draftContent} resolveImage={resolveImage} />
       </div>
     ) : undefined
     return (

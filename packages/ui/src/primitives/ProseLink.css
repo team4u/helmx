@@ -1,0 +1,42 @@
+.helmx-prose-link, :where(.helmx-prose, .helmx-md-prosemirror) a[href] {
+  color: var(--prose-link);
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  /* Scale with the glyphs to give descenders room in mixed CJK and Latin text. */
+  text-underline-offset: 0.28em;
+  text-decoration-skip-ink: auto;
+  overflow-wrap: anywhere;
+}
+
+button.helmx-prose-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+:is(.helmx-prose-link, .helmx-prose a[href]) {
+  transition: color var(--dur-fast) ease, text-decoration-color var(--dur-fast) ease;
+}
+
+@media (hover: hover) {
+  :is(.helmx-prose-link, .helmx-prose a[href]):hover {
+    color: var(--accent);
+    text-decoration-color: currentColor;
+  }
+}
+
+:is(.helmx-prose-link, .helmx-prose a[href]):focus-visible {
+  text-decoration-color: currentColor;
+}
+
+:is(.helmx-prose-link, .helmx-prose a[href]):active {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+  background-color: var(--accent-bg);
+}

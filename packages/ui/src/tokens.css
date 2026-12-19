@@ -200,7 +200,7 @@
   --prose-code-fg: #323544;
   --prose-code-bg: color-mix(in srgb, var(--fg) 6%, transparent);
   --prose-code-border: color-mix(in srgb, var(--fg) 10%, transparent);
-  --prose-link: #2454c4;
+  --prose-link: #39577a;
 
   --border: #e1e1e7;
   --border-strong: #ccccd4;
@@ -358,7 +358,7 @@
   --prose-code-fg: #d5d8e6;
   --prose-code-bg: color-mix(in srgb, var(--fg) 8%, transparent);
   --prose-code-border: color-mix(in srgb, var(--fg) 12%, transparent);
-  --prose-link: #8bb9fe;
+  --prose-link: #9bb6d8;
 
   --border: #323239;
   --border-strong: #42424b;

@@ -11,15 +11,16 @@ export interface MarkdownTextProps {
 }
 
 export function MarkdownText({ text, onLinkClick }: MarkdownTextProps): React.JSX.Element {
-  const components = useMemo<Components | undefined>(() => {
-    if (onLinkClick === undefined) return undefined
+  const components = useMemo<Components>(() => {
     return {
-      a({ href, onClick, children, ...rest }) {
+      a({ href, onClick, children, className, node: _node, ...rest }) {
+        const isProseLink = !!href && !('data-footnote-ref' in rest) && !('data-footnote-backref' in rest)
         return (
           <a
             {...rest}
-            href={href}
-            onClick={(event) => {
+            href={href || undefined}
+            className={isProseLink ? ['helmx-prose-link', className].filter(Boolean).join(' ') : className}
+            onClick={onLinkClick === undefined ? onClick : (event) => {
               onClick?.(event)
               if (!event.defaultPrevented && typeof href === 'string') onLinkClick(href, event)
             }}

@@ -26,12 +26,12 @@ function renderInline(text: string, locale: HelmxLocale): ReactNode {
   const imageFallback = locale === 'zh-CN' ? '图片' : 'Image'
   return tokens.map((tok, idx) => {
     switch (tok.kind) {
+      case 'link':
       case 'text': return <Fragment key={idx}>{tok.text}</Fragment>
       case 'strong': return <strong key={idx}>{tok.text}</strong>
       case 'em': return <em key={idx}>{tok.text}</em>
       case 'del': return <del key={idx}>{tok.text}</del>
       case 'code': return <code key={idx} className="notes-card-md-code">{tok.text}</code>
-      case 'link': return <span key={idx} className="notes-card-md-link">{tok.text}</span>
       case 'image': return <span key={idx} className="notes-card-md-image"><HelmxIcon name="paperclip" size={10} /><span>{tok.alt || imageFallback}</span></span>
     }
   })

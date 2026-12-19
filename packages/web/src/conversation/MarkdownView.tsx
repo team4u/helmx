@@ -460,8 +460,8 @@ function WorkspaceMediaGate({ conversationId, fileRef, alt, title }: {
   )
 }
 
-function HelmxTargetLink({ target, rawHref, onLinkClickRef, children }: {
-  target: NonArtifactNavTarget; rawHref: string; onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>; children: ReactNode
+function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: {
+  target: NonArtifactNavTarget; rawHref: string; inline: boolean; onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>; children: ReactNode
 }): ReactNode {
   const { openTarget } = useStoreActions()
   const groupedUi = useOptionalGroupedUi()
@@ -475,21 +475,24 @@ function HelmxTargetLink({ target, rawHref, onLinkClickRef, children }: {
     const meta = resolveScreenTargetMeta(target, pluginCatalogReady ? plugins : undefined, groupedUi)
     iconName = meta.iconName; availability = meta.availability
   }
+  const label = inline ? children : <><HelmxIcon name={iconName} size={11} /><span>{children}</span></>
   if (availability !== 'available') {
     const pending = availability === 'pending'
+    const unavailableClass = inline ? 'helmx-target-link--unavailable' : 'attachment-chip helmx-target-link--unavailable'
     return (
-      <span className="attachment-chip helmx-target-link helmx-target-link--unavailable" role="link" aria-disabled="true" aria-busy={pending || undefined} title={t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: rawHref })}>
-        <HelmxIcon name={iconName} size={11} /><span>{children}</span>
+      <span className={`helmx-target-link ${unavailableClass}`} role="link" aria-disabled="true" aria-busy={pending || undefined} title={t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: rawHref })}>
+        {label}
       </span>
     )
   }
+  const linkClass = inline ? 'helmx-prose-link helmx-target-link' : 'attachment-chip helmx-target-link'
   const dispatchOpen = (metaOrCtrl: boolean) => openTarget(rawHref, metaOrCtrl ? { tabMode: 'pinned', history: 'push' } : { split: true })
   const title = t('conv.attachment.clickToOpenTarget', { target: rawHref })
   const hashHref = formatNavigationTargetHash(target)
   if (hashHref === null) {
     return (
-      <button type="button" className="attachment-chip helmx-target-link" title={title} onClick={(e) => dispatchOpen(e.metaKey || e.ctrlKey)}>
-        <HelmxIcon name={iconName} size={11} /><span>{children}</span>
+      <button type="button" className={linkClass} title={title} onClick={(e) => dispatchOpen(e.metaKey || e.ctrlKey)}>
+        {label}
       </button>
     )
   }
@@ -497,7 +500,7 @@ function HelmxTargetLink({ target, rawHref, onLinkClickRef, children }: {
     <a
       href={hashHref}
       data-helmx-link-target={rawHref}
-      className="attachment-chip helmx-target-link"
+      className={linkClass}
       title={title}
       onClick={(event) => {
         if (event.button !== 0 || event.shiftKey || event.altKey) return
@@ -508,7 +511,7 @@ function HelmxTargetLink({ target, rawHref, onLinkClickRef, children }: {
         dispatchOpen(event.metaKey || event.ctrlKey)
       }}
     >
-      <HelmxIcon name={iconName} size={11} /><span>{children}</span>
+      {label}
     </a>
   )
 }
@@ -530,7 +533,7 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
 })
 
 export const MarkdownView = memo(function MarkdownView({
-  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, sourcePositions, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
+  text, conversationId, streaming, interrupted, breaks, workspaceBaseDir, className, sourcePositions, isInlineNavigationLink, onLinkClick, resolveImage, frontmatterTitle, frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
   const { openArtifactPreview } = useStoreActions()
   const openFile = useOpenWorkspaceFile()
@@ -591,7 +594,7 @@ export const MarkdownView = memo(function MarkdownView({
         if (desc.kind === 'navTarget') {
           return (
             <InsideMarkdownLinkContext.Provider value={true}>
-              <HelmxTargetLink target={desc.target} rawHref={desc.rawHref} onLinkClickRef={onLinkClickRef}>{children}</HelmxTargetLink>
+              <HelmxTargetLink target={desc.target} rawHref={desc.rawHref} inline={isInlineNavigationLink?.(desc.rawHref) === true} onLinkClickRef={onLinkClickRef}>{children}</HelmxTargetLink>
             </InsideMarkdownLinkContext.Provider>
           )
         }
@@ -610,12 +613,14 @@ export const MarkdownView = memo(function MarkdownView({
         const { safeHref } = desc
         const isHashOnly = safeHref.startsWith('#')
         const footnoteRef = extra['data-footnote-ref'], footnoteBackref = extra['data-footnote-backref']
+        const linkClass = footnoteRef === undefined && footnoteBackref === undefined
+          ? ['helmx-prose-link', cls].filter(Boolean).join(' ') : cls
         return (
           <InsideMarkdownLinkContext.Provider value={true}>
             <a
               href={safeHref}
               id={typeof id === 'string' && id !== '' ? id : undefined}
-              className={typeof cls === 'string' && cls !== '' ? cls : undefined}
+              className={linkClass}
               aria-label={typeof extra['aria-label'] === 'string' ? extra['aria-label'] : undefined}
               aria-describedby={typeof extra['aria-describedby'] === 'string' ? extra['aria-describedby'] : undefined}
               {...(footnoteRef !== undefined ? { 'data-footnote-ref': footnoteRef } : {})}
@@ -667,7 +672,7 @@ export const MarkdownView = memo(function MarkdownView({
         return <LightboxableImage src={safeSrc} alt={alt} title={title} label={alt || title || t('conv.workbench.formatImage')} openExternalUrl={safeSrc} />
       },
     }
-  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFile, t, hasResolveImage, sourcePositions])
+  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFile, t, hasResolveImage, sourcePositions, isInlineNavigationLink])
 
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)

@@ -12,7 +12,8 @@ export function MarkdownView(props: MarkdownViewProps): ReactNode {
     <HostView
       text={props.text} conversationId={props.conversationId} streaming={props.streaming} interrupted={props.interrupted}
       breaks={props.breaks} workspaceBaseDir={props.workspaceBaseDir} className={props.className}
-      sourcePositions={props.sourcePositions} onLinkClick={props.onLinkClick} resolveImage={props.resolveImage}
+      sourcePositions={props.sourcePositions} isInlineNavigationLink={props.isInlineNavigationLink}
+      onLinkClick={props.onLinkClick} resolveImage={props.resolveImage}
     />
   )
 }

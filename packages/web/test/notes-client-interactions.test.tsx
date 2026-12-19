@@ -544,7 +544,7 @@ describe('notes-client-interactions', () => {
     await withNotesMounted({ onAction: mem.onAction }, {}, async ({ stageHost, getParams, harness }) => {
       const ideaCard = findCard(stageHost, 'Quick Architecture Idea')
       const ideaPreview = ideaCard.querySelector<HTMLElement>('.notes-card-preview')!
-      assert.ok(ideaPreview.querySelector('strong')?.textContent === 'summary' && ideaPreview.querySelector('.notes-card-md-link')?.textContent === 'spec' && ideaPreview.querySelectorAll('ul li').length === 2 && ideaPreview.querySelector('.notes-card-md-check')?.getAttribute('data-checked') === 'true' && ideaPreview.querySelectorAll('table thead th').length === 2 && ideaPreview.querySelectorAll('table tbody td')[1]?.textContent === '42' && ideaPreview.querySelectorAll('a, button, input, [tabindex]').length === 0)
+      assert.ok(ideaPreview.querySelector('strong')?.textContent === 'summary' && ideaPreview.textContent?.includes('spec') && ideaPreview.querySelectorAll('ul li').length === 2 && ideaPreview.querySelector('.notes-card-md-check')?.getAttribute('data-checked') === 'true' && ideaPreview.querySelectorAll('table thead th').length === 2 && ideaPreview.querySelectorAll('table tbody td')[1]?.textContent === '42' && ideaPreview.querySelectorAll('a, button, input, [tabindex]').length === 0)
 
       const linkedPreview = findCard(stageHost, 'Linked Guide').querySelector<HTMLElement>('.notes-card-preview')!
       assert.deepEqual([...linkedPreview.querySelectorAll('table thead th')].map((el) => el.textContent), ['1', '2', '3'])

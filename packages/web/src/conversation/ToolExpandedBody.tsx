@@ -244,7 +244,7 @@ function PathSuffix({ path, conversationId, startLine }: { path?: string; conver
       {' · '}
       <button
         type="button"
-        className="trace-path-link"
+        className="helmx-prose-link trace-path-link"
         aria-busy={isOpening || undefined}
         title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
         onClick={() => void openFile({ conversationId: fileRef.conversationId, path: fileRef.path, ...(effectiveStartLine !== undefined ? { startLine: effectiveStartLine } : {}), ...(effectiveStartLine === startLine ? {} : fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}) })}

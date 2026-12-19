@@ -3,11 +3,12 @@ import {
   Button, Callout, Dialog, DialogTitle, EmptyState, IconButton, LoadingState, MobileSheet, PaneToolbar,
   Popover, PopoverAnchor, PopoverContent, PopoverPortal, useIsomorphicLayoutEffect,
 } from '@helmx/ui'
-import { MarkdownView, usePluginLocale, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
+import { usePluginLocale, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import { makeNoteTabKey, resolveNoteLink, type NoteLinkTarget, type NoteReadResult } from './models.ts'
 import { resolveNoteDocumentTarget } from './note-document-position.ts'
 import { NoteOutlinePopover } from './NoteOutlinePopover.tsx'
 import { extractMarkdownHeadings } from './toc.ts'
+import { NoteMarkdownView } from './NoteMarkdownView.tsx'
 import { NOTES_COPY } from './copy.ts'
 
 export interface NotePreviewRequest {
@@ -97,7 +98,7 @@ export function NoteInternalLinkPreview({ request, read, onOpen, onClose, onEnte
     : current.error !== undefined ? <Callout tone="err">{current.error}</Callout>
     : <div ref={proseRef} className="notes-reader-paper flex-col w-full min-w-0">
       {missingAnchor ? <Callout tone="warn">{t(NOTES_COPY.noAnchor)}</Callout> : null}
-      {note?.content.trim() ? <MarkdownView text={note.content} sourcePositions className="notes-markdown-body"
+      {note?.content.trim() ? <NoteMarkdownView text={note.content} sourcePositions
         resolveImage={resources?.resolveImage(tabKey)} onLinkClick={clickLink} /> : <EmptyState compact title={t(NOTES_COPY.emptyBody)} />}
     </div>
   const titleText = <span className="truncate" title={title}>{title}</span>

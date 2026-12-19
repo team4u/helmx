@@ -519,7 +519,11 @@ test('MarkdownView / CodeBlockView forward host props & MarkdownText enforces st
       '[Data](data:text/html,<script>alert(1)</script>)', '[Vbs](vbscript:msgbox(1))', '[Custom](custom:foo)',
     ].join(' '),
   }))
-  assert.ok(/<a href="https:\/\/example\.com\/a">/.test(safeHtml) && /<a href="docs\/guide\.md#L5">/.test(safeHtml))
+  const container = document.createElement('div')
+  container.innerHTML = safeHtml
+  const links = [...container.querySelectorAll('a[href]')]
+  assert.deepEqual(links.map((link) => link.getAttribute('href')), ['https://example.com/a', 'docs/guide.md#L5'])
+  assert.ok(links.every((link) => link.classList.contains('helmx-prose-link')))
   for (const bad of ['artifact:art-1', 'file:///repo/README.md#L10', 'C:/repo/src/App.tsx#L10', 'javascript:alert(1)', 'data:text/html', 'vbscript:msgbox(1)', 'custom:foo']) {
     assert.equal(safeHtml.includes(bad), false, `must not leak ${bad}`)
   }

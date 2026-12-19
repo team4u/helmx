@@ -106,7 +106,6 @@
 :is(.helmx-prose, .helmx-md-prosemirror) h6 { margin: 12px 0 4px; font-size: 0.88em; color: var(--fg-muted); letter-spacing: 0.01em; }
 :is(.helmx-prose, .helmx-md-prosemirror) strong { color: var(--prose-strong); }
 :is(.helmx-prose, .helmx-md-prosemirror) del { color: var(--prose-muted); text-decoration-color: color-mix(in srgb, var(--prose-muted) 65%, transparent); }
-:is(.helmx-prose, .helmx-md-prosemirror) a { color: var(--prose-link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--prose-link) 45%, transparent); text-underline-offset: 3px; }
 .helmx-md-prosemirror a { cursor: var(--cursor-text, text); }
 :is(.helmx-prose, .helmx-md-prosemirror) hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 :is(.helmx-prose, .helmx-md-prosemirror) blockquote { margin: 8px 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--border-strong); color: var(--prose-muted); }

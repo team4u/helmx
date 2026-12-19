@@ -26,6 +26,8 @@ export interface MarkdownViewProps {
   className?: string
   /** Attach Markdown source line ranges to rendered document blocks. */
   sourcePositions?: boolean
+  /** Render matching navigation targets as prose links in this document. */
+  isInlineNavigationLink?: (href: string) => boolean
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   resolveImage?: (src: string, signal: AbortSignal) => Promise<{ url: string; mime?: string; dispose?: () => void } | null>
   frontmatterTitle?: ReactNode
