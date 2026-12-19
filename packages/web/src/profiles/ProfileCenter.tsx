@@ -1,7 +1,7 @@
 import type * as React from 'react'
 import { useCallback, useMemo } from 'react'
 import type { PromptTemplate } from '@helmx/protocol/browser'
-import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, MonoId, usePersistedState } from '@helmx/ui'
+import { Badge, Button, CopyButton, EmptyState, HelmxIcon, List, ListRow, MonoId, usePersistedState } from '@helmx/ui'
 import { CenterTabSwitch, ToolbarAction } from '../centers/CenterPrimitives.js'
 import { notify, useCenterFilters } from '../centers/center-hooks.js'
 import { formatTemplateModelBadge, templateActionIcon } from '../conversation/prompt-templates-model.js'
@@ -72,7 +72,8 @@ export function ProfileCenter({ isSplit = false, inlineDrawer = false }: Profile
           return (
             <ListRow
               key={tpl.id} leading={<HelmxIcon name={templateActionIcon(parsed.hasSlots, tpl.autoSend)} size={14} />}
-              title={tpl.label} meta={<MonoId value={tpl.id} />} description={summarizeSingleLine(tpl.prompt)}
+              title={tpl.label} meta={<MonoId value={tpl.id} copyable={false} />} description={summarizeSingleLine(tpl.prompt)}
+              actions={<CopyButton text={tpl.id} className="btn btn-ghost btn-icon-xs" />}
               trailing={parsed.hasSlots || tpl.autoSend === true || modelBadge !== undefined ? (
                 <span className="template-list-trailing shrink-0">
                   {!parsed.hasSlots && tpl.autoSend === true && <Badge tone="neutral">{t('profiles.templates.autoSendBadge')}</Badge>}

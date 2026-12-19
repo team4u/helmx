@@ -1,11 +1,11 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, NodeInfo, PluginSummary, Profile, SkillSummary } from '@helmx/protocol'
 import { UiStateProvider, UiStateScope, UiStateStore, type UiStateStorageLike } from '@helmx/ui'
-import { actClick, actType, createMemoryStorage, ensureHappyDom, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, createMemoryStorage, ensureHappyDom, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import { parsePositiveIntArray, useCollapsibleGroups, type UseCollapsibleGroupsResult } from '../src/shell/use-collapsible-groups.js'
@@ -249,6 +249,36 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
     const mBad = await mountTracked(render(makeUiStore(badLocal, createMemoryStorage()), false))
     assert.ok(activeTabText(mBad.host).includes('All'))
     mBad.unmount()
+  })
+
+  test('template rows copy the ID with a separate keyboard action and still open the template drawer', async () => {
+    const target = { kind: 'profiles', tab: 'templates' } as const
+    const template = { id: 'tpl-report', label: 'Bug Report', prompt: 'Describe bug' }
+    const store = makeAppStore({ templates: [template], primaryTarget: target })
+    const { host } = await mountTracked(wrapHosted(store, makeUiStore(), e(ProfileCenter, { inlineDrawer: true })))
+    const row = host.querySelector('[role="listitem"]')
+    const select = row?.querySelector<HTMLButtonElement>('button[aria-pressed]')
+    const copy = row?.querySelector<HTMLButtonElement>('button[aria-label="Copy"]')
+    assert.ok(select && copy)
+    assert.equal(select.querySelector('code')?.textContent, template.id)
+    assert.equal(select.contains(copy), false)
+
+    const write = vi.spyOn(window.navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    try {
+      await act(async () => select.focus())
+      await actKey(select, 'ArrowRight')
+      assert.ok(document.activeElement === copy)
+      await actClick(copy)
+      assert.deepEqual(write.mock.calls, [[template.id]])
+      assert.equal(select.getAttribute('aria-pressed'), 'false')
+      await actKey(copy, 'ArrowLeft')
+      assert.ok(document.activeElement === select)
+      await actClick(select)
+      assert.equal(select.getAttribute('aria-pressed'), 'true')
+      assert.deepEqual(store.getNavSlice().primaryTarget, { ...target, templateId: template.id })
+    } finally {
+      write.mockRestore()
+    }
   })
 
   test('ModelCenter, SkillCenter, and NodeCenter persist filter pills (local) and query (session) with split isolation', async () => {
