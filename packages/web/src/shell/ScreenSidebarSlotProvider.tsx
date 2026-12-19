@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { OverlayLayer } from '@helmx/ui'
 import {
   ScreenSidebarSlotContext,
   type ScreenSidebarClaim,
@@ -10,6 +11,18 @@ interface OwnedClaimEntry {
   readonly claim: ScreenSidebarClaim
 }
 
+interface SlotStackEntry {
+  readonly element: HTMLDivElement
+  overlayLayer: OverlayLayer | null
+}
+
+interface ActiveSlotState {
+  readonly slotElement: HTMLDivElement | null
+  readonly overlayLayer: OverlayLayer | null
+}
+
+const EMPTY_SLOT_STATE: ActiveSlotState = { slotElement: null, overlayLayer: null }
+
 export interface ScreenSidebarSlotProviderProps {
   closeMobileSidebar?: () => void
   children?: ReactNode
@@ -18,32 +31,51 @@ export interface ScreenSidebarSlotProviderProps {
 const sameClaim = (prev: OwnedClaimEntry | null, owner: symbol | null, next: ScreenSidebarClaim) =>
   prev !== null && prev.owner === owner && prev.claim.pluginId === next.pluginId && prev.claim.title === next.title
 
+const sameOverlayLayer = (a: OverlayLayer | null, b: OverlayLayer | null) =>
+  a === b || (a !== null && b !== null && a.overlayZIndex === b.overlayZIndex && a.contentZIndex === b.contentZIndex)
+
+const sameSlotState = (a: ActiveSlotState, b: ActiveSlotState) =>
+  a.slotElement === b.slotElement && sameOverlayLayer(a.overlayLayer, b.overlayLayer)
+
 export function ScreenSidebarSlotProvider({ closeMobileSidebar, children }: ScreenSidebarSlotProviderProps): ReactNode {
-  const stackRef = useRef<HTMLDivElement[]>([])
-  const [slotElement, setSlotElementState] = useState<HTMLDivElement | null>(null)
+  const stackRef = useRef<SlotStackEntry[]>([])
+  const [slotState, setSlotState] = useState<ActiveSlotState>(EMPTY_SLOT_STATE)
   const [ownedClaim, setOwnedClaimState] = useState<OwnedClaimEntry | null>(null)
   const propCloseRef = useRef(closeMobileSidebar)
   propCloseRef.current = closeMobileSidebar
   const registeredCloseRef = useRef<(() => void) | null>(null)
 
-  const attachSlotElement = useCallback((el: HTMLDivElement) => {
-    const idx = stackRef.current.indexOf(el)
-    if (idx !== -1) stackRef.current.splice(idx, 1)
-    stackRef.current.push(el)
-    setSlotElementState(el)
+  const syncTopSlot = useCallback(() => {
+    const top = stackRef.current[stackRef.current.length - 1]
+    const next: ActiveSlotState = top !== undefined ? { slotElement: top.element, overlayLayer: top.overlayLayer } : EMPTY_SLOT_STATE
+    setSlotState((prev) => (sameSlotState(prev, next) ? prev : next))
   }, [])
+
+  const attachSlotElement = useCallback((el: HTMLDivElement, overlayLayer: OverlayLayer | null = null) => {
+    const idx = stackRef.current.findIndex((entry) => entry.element === el)
+    if (idx !== -1) stackRef.current.splice(idx, 1)
+    stackRef.current.push({ element: el, overlayLayer })
+    syncTopSlot()
+  }, [syncTopSlot])
+
+  const setSlotOverlayLayer = useCallback((el: HTMLDivElement, overlayLayer: OverlayLayer | null) => {
+    const entry = stackRef.current.find((item) => item.element === el)
+    if (entry === undefined || sameOverlayLayer(entry.overlayLayer, overlayLayer)) return
+    entry.overlayLayer = overlayLayer
+    syncTopSlot()
+  }, [syncTopSlot])
 
   const detachSlotElement = useCallback((el: HTMLDivElement) => {
-    const idx = stackRef.current.indexOf(el)
+    const idx = stackRef.current.findIndex((entry) => entry.element === el)
     if (idx === -1) return
     stackRef.current.splice(idx, 1)
-    setSlotElementState(stackRef.current[stackRef.current.length - 1] ?? null)
-  }, [])
+    syncTopSlot()
+  }, [syncTopSlot])
 
   const setSlotElement = useCallback((el: HTMLDivElement | null) => {
-    stackRef.current = el !== null ? [el] : []
-    setSlotElementState(el)
-  }, [])
+    stackRef.current = el !== null ? [{ element: el, overlayLayer: null }] : []
+    syncTopSlot()
+  }, [syncTopSlot])
 
   const setClaim = useCallback((next: ScreenSidebarClaim | null) => {
     setOwnedClaimState((prev) =>
@@ -74,9 +106,11 @@ export function ScreenSidebarSlotProvider({ closeMobileSidebar, children }: Scre
   const claim = ownedClaim?.claim ?? null
   const value = useMemo<ScreenSidebarSlotContextValue>(
     () => ({
-      slotElement,
+      slotElement: slotState.slotElement,
+      overlayLayer: slotState.overlayLayer,
       setSlotElement,
       attachSlotElement,
+      setSlotOverlayLayer,
       detachSlotElement,
       claim,
       setClaim,
@@ -85,9 +119,10 @@ export function ScreenSidebarSlotProvider({ closeMobileSidebar, children }: Scre
       closeMobileSidebar: invokeCloseMobileSidebar,
     }),
     [
-      slotElement,
+      slotState,
       setSlotElement,
       attachSlotElement,
+      setSlotOverlayLayer,
       detachSlotElement,
       claim,
       setClaim,

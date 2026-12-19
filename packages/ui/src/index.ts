@@ -60,7 +60,8 @@ export {
 } from './primitives/Dialog.js'
 export {
   subscribeOverlayStack, getOpenOverlayCount, useHasOpenOverlay, isImeComposingEvent, useDialogFocusReturn,
-  FloatingLayerRegistryContext, useRegisterFloatingLayer, type FloatingLayerRegistry,
+  OverlayLayerContext, FloatingLayerRegistryContext, useRegisterFloatingLayer,
+  type OverlayLayer, type FloatingLayerRegistry,
   type ImeComposingEventLike, type DialogFocusReturnOptions, type DialogFocusReturnHandlers,
 } from './primitives/primitive-helpers.js'
 export { ModalDialog, type ModalDialogProps, type ModalDialogSize } from './primitives/ModalDialog.js'

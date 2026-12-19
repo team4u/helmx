@@ -11,7 +11,7 @@ import { useIsomorphicLayoutEffect } from './use-isomorphic-layout-effect.js'
 import { useUiScopeId } from './ui-scope-context.js'
 import { usePersistedState } from './ui-state-context.js'
 import type { UiStateTier } from './ui-state-model.js'
-import { ScreenToolbarContext } from './primitives/primitive-helpers.js'
+import { OverlayLayerContext, ScreenToolbarContext } from './primitives/primitive-helpers.js'
 import { joinClass } from './join-class.js'
 import { hasRenderable } from './has-renderable.js'
 
@@ -170,7 +170,7 @@ export function Screen(props: ScreenProps): ReactNode {
   const pluginScopeId = useUiScopeId()
   const {
     hosted, active, headerTitleSlot, headerTitle, onHeaderTitleClaimChange,
-    headerActionsSlot, toolbarSlot, sidebarSlot, sidebarPluginId,
+    headerActionsSlot, toolbarSlot, sidebarSlot, sidebarOverlayLayer, sidebarPluginId,
     onSidebarClaimChange, onTabMetaChange, setBeforeTabClose,
   } = useScreenHost()
 
@@ -361,7 +361,14 @@ export function Screen(props: ScreenProps): ReactNode {
       {actionsInHostTopbar && headerActionsSlot ? createPortal(actionsCluster, headerActionsSlot) : null}
       {toolbarInHostSlot && toolbarSlot ? createPortal(toolbarBar, toolbarSlot) : toolbarBar}
       {sidebarInHostSlot && sidebarSlot
-        ? createPortal(<div className="helmx-screen-sidebar-portal" data-plugin-id={sidebarPluginId ?? pluginScopeId}>{sidebar}</div>, sidebarSlot)
+        ? createPortal(
+            <div className="helmx-screen-sidebar-portal" data-plugin-id={sidebarPluginId ?? pluginScopeId}>
+              {sidebarOverlayLayer !== undefined
+                ? <OverlayLayerContext.Provider value={sidebarOverlayLayer}>{sidebar}</OverlayLayerContext.Provider>
+                : sidebar}
+            </div>,
+            sidebarSlot,
+          )
         : null}
       {hasBanner && <div className="screen-banner">{banner}</div>}
       {children}

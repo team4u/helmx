@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import type { HelmxIconName } from './icons.js'
 import type { StatusLightTone } from './primitives/status-light-model.js'
+import type { OverlayLayer } from './primitives/primitive-helpers.js'
 
 export interface ScreenTabMetaUpdate {
   readonly title?: string
@@ -22,6 +23,7 @@ export interface ScreenHostState {
   readonly headerActionsSlot?: HTMLElement | null
   readonly toolbarSlot?: HTMLElement | null
   readonly sidebarSlot?: HTMLDivElement | null
+  readonly sidebarOverlayLayer?: OverlayLayer | null
   readonly sidebarPluginId?: string
   readonly onSidebarClaimChange?: (claimed: boolean, label?: string) => void
   readonly closeMobileSidebar?: () => void

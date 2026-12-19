@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -18,12 +19,14 @@ import {
   DialogTitle,
   HelmxIcon,
   IconButton,
+  OverlayLayerContext,
   StatusLight,
   Tooltip,
   createNavigableItemHandlers,
   useArrowItemNavigation,
   useIsomorphicLayoutEffect,
   usePersistedState,
+  type OverlayLayer,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
@@ -99,17 +102,27 @@ const makeSidebarTargetRowHandlers = (open: (pinned: boolean) => void, onOpenSpl
 
 function SidebarPluginSlotMount({ hidden, onNavigateClose }: { hidden: boolean; onNavigateClose?: () => void }): ReactNode {
   const ctx = useScreenSidebarSlot()
+  const overlayLayer = useContext(OverlayLayerContext)
   const localRef = useRef<HTMLDivElement | null>(null)
+  const overlayLayerRef = useRef<OverlayLayer | null>(overlayLayer)
+  overlayLayerRef.current = overlayLayer
   const attach = ctx?.attachSlotElement
+  const setSlotOverlayLayer = ctx?.setSlotOverlayLayer
   const detach = ctx?.detachSlotElement
   const effectiveClose = onNavigateClose ?? ctx?.closeMobileSidebar
 
   useIsomorphicLayoutEffect(() => {
     const el = localRef.current
     if (!el || !attach || !detach) return
-    attach(el)
+    attach(el, overlayLayerRef.current)
     return () => detach(el)
   }, [attach, detach])
+
+  useIsomorphicLayoutEffect(() => {
+    const el = localRef.current
+    if (!el || !setSlotOverlayLayer) return
+    setSlotOverlayLayer(el, overlayLayer)
+  }, [setSlotOverlayLayer, overlayLayer])
 
   useEffect(() => {
     const el = localRef.current

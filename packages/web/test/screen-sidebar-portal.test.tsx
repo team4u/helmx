@@ -10,7 +10,7 @@ import { makeConversation, makeTestStore, type TestStoreOverrides } from './help
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 ensureHappyDom()
-const { Screen, useScreenSidebarHosted } = await import('@helmx/ui')
+const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuTrigger, Screen, useScreenSidebarHosted } = await import('@helmx/ui')
 const { flushSync } = await import('react-dom')
 const { resetPluginClientCache, seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -627,5 +627,94 @@ describe('screen-sidebar-portal', () => {
     await actClick(sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!)
     assert.ok(store.getNotices().length === noticesBefore && sidebar.querySelector('[data-testid="sidebar-views-manager"]') !== null)
     assert.deepEqual(store.getPrimaryTarget(), wfTarget)
+  })
+
+  test('mobile drawer propagates OverlayLayerContext across plugin sidebar portal so dropdown menus stack above the drawer and stay selectable', async () => {
+    let selectedAction: string | null = null
+    let drawerClosed = 0
+    seedScreens([['ext:terminal', {
+      TerminalScreen: () => {
+        const [menuOpen, setMenuOpen] = useState(false)
+        return (
+          <Screen title="Terminal" sidebarTitle="Terminal" sidebar={
+            <div data-testid="plugin-sidebar-menu-host">
+              <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" data-testid="plugin-sidebar-menu-trigger" data-sidebar-nav-close="false">Actions</button>
+                </DropdownMenuTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuContent data-testid="plugin-sidebar-menu-content" align="end">
+                    <DropdownMenuItem data-testid="plugin-sidebar-menu-rename" onSelect={() => { selectedAction = 'rename' }}>Rename</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenuPortal>
+              </DropdownMenu>
+            </div>
+          }>
+            <div data-testid="term-stage">Terminal</div>
+          </Screen>
+        )
+      },
+    }, 'terminal-mobile-menu-hash']])
+
+    const terminalUi = makeScreenPair('ext:terminal', 'workspace', 'term-nav', { en: 'Terminal', 'zh-CN': '终端' }, 'terminal', 'TerminalScreen')
+    const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:terminal', screenId: 'workspace' }, uiContributions: terminalUi })
+    const host = await mount(<HostStoreProviders value={store}><MobileDrawerHarness onCloseCb={() => { drawerClosed += 1 }} onNavigateCloseCb={() => { drawerClosed += 1 }} /></HostStoreProviders>)
+    await flushMacrotask(0)
+
+    const drawer = host.querySelector<HTMLElement>('.helmx-sidebar:not([inert])')!
+    const drawerZ = Number(drawer.style.zIndex)
+    assert.ok(Number.isFinite(drawerZ) && drawerZ >= 1000, `expected modal drawer z-index >= 1000, got ${drawer.style.zIndex}`)
+
+    const trigger = drawer.querySelector<HTMLButtonElement>('[data-testid="plugin-sidebar-menu-trigger"]')!
+    await act(async () => {
+      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+      trigger.click()
+    })
+    await flushMacrotask(0)
+
+    const content = document.querySelector<HTMLElement>('[data-testid="plugin-sidebar-menu-content"]')
+    assert.ok(content !== null, 'expected portalled sidebar dropdown menu content to mount')
+    const menuZ = Number(content.style.zIndex)
+    assert.ok(Number.isFinite(menuZ) && menuZ > drawerZ, `expected dropdown z-index (${content.style.zIndex}) > drawer z-index (${drawer.style.zIndex})`)
+
+    const renameItem = document.querySelector<HTMLElement>('[data-testid="plugin-sidebar-menu-rename"]')!
+    await actClick(renameItem)
+    await flushMacrotask(0)
+    assert.equal(selectedAction, 'rename')
+    assert.equal(drawerClosed, 0)
+    assert.equal(host.querySelector('[data-testid="drawer-state"]')?.textContent, 'open')
+  })
+
+  test('desktop sidebar slot resets OverlayLayerContext to null for portalled plugin sidebars', async () => {
+    seedScreens([['ext:terminal', {
+      TerminalScreen: () => {
+        const [menuOpen, setMenuOpen] = useState(true)
+        return (
+          <Screen title="Terminal" sidebarTitle="Terminal" sidebar={
+            <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+              <DropdownMenuTrigger asChild>
+                <button type="button" data-testid="desktop-sidebar-menu-trigger">Actions</button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent data-testid="desktop-sidebar-menu-content" align="end">
+                  <DropdownMenuItem>Rename</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenu>
+          }>
+            <div>Terminal</div>
+          </Screen>
+        )
+      },
+    }, 'terminal-desktop-menu-hash']])
+
+    const terminalUi = makeScreenPair('ext:terminal', 'workspace', 'term-nav', { en: 'Terminal', 'zh-CN': '终端' }, 'terminal', 'TerminalScreen')
+    const store = makeStore({ primaryTarget: { kind: 'screen', pluginId: 'ext:terminal', screenId: 'workspace' }, uiContributions: terminalUi })
+    await mount(<HostStoreProviders value={store}><TestShellStage /></HostStoreProviders>)
+    await flushMacrotask(0)
+
+    const content = document.querySelector<HTMLElement>('[data-testid="desktop-sidebar-menu-content"]')
+    assert.ok(content !== null)
+    assert.equal(content.style.zIndex, '')
   })
 })

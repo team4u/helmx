@@ -26,7 +26,7 @@ const UI_HOST_EXPORTS = [
   'hasActiveHorizontalSwipeSelection', 'isHorizontalSwipeExcludedTarget', 'useIsomorphicLayoutEffect',
   'FieldContext', 'useFieldContext', 'useFieldControlProps', 'mergeAriaDescribedBy',
   'subscribeOverlayStack', 'getOpenOverlayCount', 'useHasOpenOverlay', 'useDialogFocusReturn',
-  'FloatingLayerRegistryContext', 'useRegisterFloatingLayer',
+  'OverlayLayerContext', 'FloatingLayerRegistryContext', 'useRegisterFloatingLayer',
   'FloatingPortalContainerHost',
   'DEFAULT_MODAL_DOCK_RATIO', 'MIN_MODAL_DOCK_RATIO', 'MAX_MODAL_DOCK_RATIO', 'MODAL_DOCK_RATIO_STEP',
   'clampModalDockRatio', 'stepModalDockRatio', 'formatModalDockWidthCss', 'extractModalWindowTitleText',

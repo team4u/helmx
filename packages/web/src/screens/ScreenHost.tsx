@@ -110,6 +110,7 @@ export function ScreenHost({
   }, [canHostSidebar, setOwnedClaim, sidebarOwner, pluginId, screenId])
 
   const sidebarSlot = canHostSidebar ? sidebarSlotCtx.slotElement : null
+  const sidebarOverlayLayer = canHostSidebar ? sidebarSlotCtx.overlayLayer : undefined
   const closeMobileSidebar = canHostSidebar ? sidebarSlotCtx.closeMobileSidebar : undefined
   const isMultiDocHosted = isSplit !== true && tabKey !== undefined && spec?.workspaceTabs !== undefined
   const target: ResolvedTarget | null = targetOverride ?? (isSplit ? rightTarget : primaryTarget)
@@ -130,11 +131,11 @@ export function ScreenHost({
       ...(setBeforeTabClose !== undefined ? { setBeforeTabClose } : {}),
       ...(onPinTab !== undefined ? { onPinTab } : {}),
       ...(onCloseTab !== undefined ? { onCloseTab } : {}),
-      ...(canHostSidebar ? { sidebarPluginId: pluginId, onSidebarClaimChange: handleSidebarClaimChange, closeMobileSidebar } : {}),
+      ...(canHostSidebar ? { sidebarPluginId: pluginId, sidebarOverlayLayer, onSidebarClaimChange: handleSidebarClaimChange, closeMobileSidebar } : {}),
     }),
     [
       isVisible, isMultiDocHosted, headerTitleSlot, resolvedTitle, handleHeaderTitleClaimChange,
-      headerActionsSlot, toolbarSlot, sidebarSlot, handleTabMetaChange, setBeforeTabClose,
+      headerActionsSlot, toolbarSlot, sidebarSlot, sidebarOverlayLayer, handleTabMetaChange, setBeforeTabClose,
       onPinTab, onCloseTab, canHostSidebar, pluginId, handleSidebarClaimChange, closeMobileSidebar,
     ],
   )
