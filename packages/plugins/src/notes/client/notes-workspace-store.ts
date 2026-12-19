@@ -206,6 +206,7 @@ interface DocumentResources {
   compositionTimer?: ReturnType<typeof setTimeout>
   save?: Promise<boolean>
   rename?: Promise<string | null>
+  completion?: { closing: boolean; result: Promise<CompleteEditResult> }
   replaceFrom?: string
   initialViewport?: NoteViewportSnapshot
   composing?: boolean
@@ -355,7 +356,7 @@ export class NotesWorkspaceStore {
   }
 
   private isNoteWriteInFlight(): boolean {
-    return Boolean(this.document?.save || this.document?.rename || this.state.document?.completing)
+    return Boolean(this.document?.save || this.document?.rename || this.document?.completion)
   }
 
   consumeInitialReadViewportSnapshot = (key: string): NoteViewportSnapshot | null => {
@@ -895,7 +896,7 @@ export class NotesWorkspaceStore {
 
   commitTitleRename = (key: string, options?: TitleRenameOptions): Promise<string | null> => {
     const doc = this.resources(key)
-    if (!doc || this.state.document?.completing) return Promise.resolve(null)
+    if (!doc || doc.completion) return Promise.resolve(null)
     return this.renameTitle(doc, options)
   }
 
@@ -955,40 +956,49 @@ export class NotesWorkspaceStore {
     }
   }
 
-  completeEdit = async (key: string, options?: CompleteEditOptions, closing = false): Promise<CompleteEditResult> => {
+  completeEdit = (key: string, options?: CompleteEditOptions): Promise<CompleteEditResult> => {
     const doc = this.resources(key)
-    const session = this.state.document
-    if (!doc || !session?.editing || session.completing) return { ok: false }
-    this.patchSession(key, (s) => ({ ...s, completing: true }))
-    try {
-      for (let pass = 0; pass < 10; pass += 1) {
-        if (!(await this.flushSave(doc)) || this.document !== doc) break
-        const current = this.state.document
-        if (!current?.editing || !current.note || current.saveConflict || current.saveError !== undefined) break
-        if (hasPendingTitleRename(current)) {
-          if (await this.renameTitle(doc, { nextFocus: null }) === null) break
-          continue
-        }
-        if (isNoteSessionDirty(current) || current.titleError !== undefined) break
+    if (!doc || !this.state.document?.editing || doc.completion) return Promise.resolve({ ok: false })
+    return this.startCompletion(doc, key, false, options)
+  }
 
-        const viewport = options?.onBeforeExitEdit?.() ?? null
-        const candidates = this.collectAssetsToReclaim(doc, current)
-        this.resetEditorResources(doc)
-        const next = { ...current, ...cleanSessionFields(current.note, false) }
-        this.setState({ document: next })
-        const replaced = !closing && this.replaceHostTab(doc, next, viewport)
-        if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
-        this.refreshVaultIndex(next.vaultId)
-        void this.cleanupUnusedAssetsSilently(candidates, next.key).then((count) => {
-          if (count > 0 && this.mounted) this.host.ctx.notify(notesSavedNotice(current.note!.title, this.host.locale, count), 'info')
-        })
-        if (!replaced && !closing) void this.fetchNote(next.key, { silent: true })
-        return { ok: true, vaultId: next.vaultId, path: current.note.path, note: current.note }
-      }
-      return { ok: false }
-    } finally {
+  private startCompletion(doc: DocumentResources, key: string, closing: boolean, options?: CompleteEditOptions): Promise<CompleteEditResult> {
+    const result = Promise.resolve().then(() => this.finishEdit(doc, options)).finally(() => {
+      doc.completion = undefined
       if (this.document === doc && this.state.document?.completing) this.patchSession(this.activeKey, (s) => ({ ...s, completing: false }))
+    })
+    doc.completion = { closing, result }
+    this.patchSession(key, (s) => ({ ...s, completing: true }))
+    return result
+  }
+
+  private async finishEdit(doc: DocumentResources, options?: CompleteEditOptions): Promise<CompleteEditResult> {
+    for (let pass = 0; pass < 10; pass += 1) {
+      if (!(await this.flushSave(doc)) || this.document !== doc) break
+      const current = this.state.document
+      if (!current?.editing || !current.note || current.saveConflict || current.saveError !== undefined) break
+      if (hasPendingTitleRename(current)) {
+        if (await this.renameTitle(doc, { nextFocus: null }) === null) break
+        continue
+      }
+      if (isNoteSessionDirty(current) || current.titleError !== undefined) break
+
+      const viewport = options?.onBeforeExitEdit?.() ?? null
+      const candidates = this.collectAssetsToReclaim(doc, current)
+      this.resetEditorResources(doc)
+      const next = { ...current, ...cleanSessionFields(current.note, false) }
+      this.setState({ document: next })
+      const closing = doc.completion?.closing === true
+      const replaced = !closing && this.replaceHostTab(doc, next, viewport)
+      if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
+      this.refreshVaultIndex(next.vaultId)
+      void this.cleanupUnusedAssetsSilently(candidates, next.key).then((count) => {
+        if (count > 0 && this.mounted) this.host.ctx.notify(notesSavedNotice(current.note!.title, this.host.locale, count), 'info')
+      })
+      if (!replaced && !closing) void this.fetchNote(next.key, { silent: true })
+      return { ok: true, vaultId: next.vaultId, path: current.note.path, note: current.note }
     }
+    return { ok: false }
   }
 
   saveEdit = async (key: string, overwriteSha256?: string): Promise<void> => {
@@ -1120,9 +1130,13 @@ export class NotesWorkspaceStore {
   handleBeforeHostTabClose = async (): Promise<boolean> => {
     const doc = this.document
     const session = this.state.document
-    if (session && isNoteSessionDirty(session)) {
+    const completion = doc?.completion
+    if (doc && session && (completion || isNoteSessionDirty(session))) {
+      // The host is waiting on the current tab key, even if Done renamed the file.
+      if (completion) completion.closing = true
       const failed = session.saveConflict || session.saveError !== undefined || session.titleError !== undefined
-      const saved = !failed && (await this.completeEdit(session.key, undefined, true)).ok
+      const result = completion?.result ?? (failed ? undefined : this.startCompletion(doc, session.key, true))
+      const saved = (await result)?.ok === true
       if (this.document !== doc) return true
       if (!saved) {
         this.setState({ pendingClose: true })

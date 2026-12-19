@@ -315,6 +315,66 @@ describe('notes-client-multidoc', () => {
     })
   })
 
+  test.each([
+    { scenario: 'workspace save', isSplit: false, rename: false, conflict: false },
+    { scenario: 'right-stage save and rename', isSplit: true, rename: true, conflict: false },
+    { scenario: 'workspace save conflict', isSplit: false, rename: false, conflict: true },
+  ])('close waits for an in-flight Done ($scenario)', async ({ isSplit, rename, conflict }) => {
+    const originalPath = 'topics/overview.md'
+    const savedPath = rename ? 'topics/Renamed while closing.md' : originalPath
+    const draft = 'Body saved by the in-flight Done.'
+    const save = createDeferred<void>()
+    const renameGate = createDeferred<void>()
+    const mem = createNotesMemoryActions({
+      beforeSave: () => save.promise,
+      onAction: async (id) => { if (id === 'rename') await renameGate.promise },
+    })
+    await withNotesHost({ isSplit, autoSaveDelayMs: 60_000, onAction: mem.onAction }, {}, async ({ host, pane, openNote, getParams, harness }) => {
+      const writes = () => harness.logs.actions.filter(({ actionId }) => actionId === 'save' || actionId === 'rename')
+      try {
+        await openNote('topics/linked.md')
+        await openNote(originalPath)
+        const editor = pane()
+        await actClick(buttonByText(editor, 'Edit'))
+        await waitForProseMirror(editor)
+        await setWysiwygBody(editor, draft)
+        if (rename) await actType(editor.querySelector<HTMLTextAreaElement>('.notes-wysiwyg-title-input')!, 'Renamed while closing')
+        await actClick(buttonByText(editor, 'Done'))
+        await waitForCondition(() => writes().length === 1)
+        assert.equal(writes()[0]?.actionId, 'save')
+
+        await actClick(findTabItem(host, 'Vault Overview').querySelector('.helmx-tab-strip-close'))
+        assert.equal(getParams()['path'], originalPath)
+        assert.ok(editor.querySelector('[role="alertdialog"]') === null)
+        assert.equal(writes().length, 1)
+
+        if (conflict) {
+          await act(async () => save.reject(Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })))
+          await waitForCondition(() => editor.querySelector('[role="alertdialog"]') !== null)
+          await actClick(buttonByText(editor, 'Keep editing'))
+          assert.equal(getParams()['path'], originalPath)
+          assert.equal(getWysiwygBody(editor), draft)
+          assert.equal(writes().length, 1)
+          return
+        }
+        await act(async () => save.resolve())
+        if (rename) {
+          await waitForCondition(() => writes().some(({ actionId }) => actionId === 'rename'))
+          assert.equal(getParams()['path'], originalPath)
+          assert.ok(editor.querySelector('[role="alertdialog"]') === null)
+          await act(async () => renameGate.resolve())
+        }
+        await waitForCondition(() => !editor.isConnected && getParams()['path'] === 'topics/linked.md')
+        assert.deepEqual(writes().map(({ actionId }) => actionId), rename ? ['save', 'rename'] : ['save'])
+        assert.equal(mem.noteStore[savedPath]?.content, draft)
+        assert.deepEqual(harness.logs.openScreens, [])
+        assert.deepEqual(harness.logs.splitScreens, [])
+      } finally {
+        await act(async () => { save.resolve(); renameGate.resolve() })
+      }
+    })
+  })
+
   test('KeepAliveBoundary hidden unmount destroys live editor deterministically and preserves VaultAssetBlobCache across hide->show before revoking on unmount', async () => {
     const c = { mounts: 0, destroys: 0 }; const notePath = 'inbox/2026-04/20260412-1030-idea.md'
     const imageContent = '---\ntitle: "KeepAlive Image Note"\n---\n\n![Arch](../../assets/2026-04/arch-demo.png)'
