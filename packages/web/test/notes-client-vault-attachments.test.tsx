@@ -8,11 +8,11 @@ import { act } from 'react'
 import { importBuiltinClientModule, setBuiltinClientStub } from './helpers/builtin-clients.js'
 import {
   EMOJI_RE, MODIFIED_LINKED_MS, MODIFIED_OVERVIEW_MS, actClick, actType, activeSurface, buttonByText,
-  clickAndSettle, clickMenuItemByText, clickTabMenuItem, createNotesMemoryActions, findByText,
+  clickAndSettle, clickMenuItemByText, clickTabMenuItem, createNotesMemoryActions, dispatchNotesCommand, findByText,
   findCardMain, findTabTrigger, flushAct, makeNoteFixture, makeNotesIndex, makePngResponse,
   makeStandbyCall, makeUploadResponse, makeVault, noteLineMeta, openDropdownMenu, queryTabMenuBtn,
   setWysiwygBody, settle, setupNotesTestSuite, uploadFileInput, waitForCondition, waitForProseMirror,
-  withBlobUrlMock, withNotesMounted,
+  withBlobUrlMock, withNotesHost, withNotesMounted,
   type NotesHarnessOptions, type SampleNoteFixture,
 } from './helpers/notes-client-harness.js'
 
@@ -124,7 +124,7 @@ describe('notes-client-vault-attachments', () => {
     let listAssetsDeferred: Promise<unknown> | null = null
 
     await withBlobUrlMock('notes-lifecycle', async ({ revoked }) => {
-      await withNotesMounted({
+      await withNotesHost({
         locale: 'en', isSplit: false, hostedSidebar: true, autoSaveDelayMs: 60, metaRev: 0,
         onAction: async (id, input) => {
           if (id === 'index') return structuredClone(customIndex)
@@ -157,40 +157,40 @@ describe('notes-client-vault-attachments', () => {
           }
           return new Response('{}', { status: 404 })
         },
-      }, { path: noteAPath }, async ({ stageHost, harness }) => {
-        const countEditAttachments = () => activeSurface(stageHost).querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length
+      }, { path: noteAPath }, async ({ host, pane, harness, openNote }) => {
+        const countEditAttachments = () => activeSurface(pane()).querySelectorAll('.notes-wysiwyg-attachments .notes-attachment-item').length
         await settle()
-        await actClick(stageHost.querySelector('.notes-list-tab-btn'))
-        await clickAndSettle(findCardMain(stageHost, 'Draft B'))
-        await actClick(buttonByText(stageHost, 'Edit')); await waitForProseMirror(activeSurface(stageHost))
-        await setWysiwygBody(activeSurface(stageHost), `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
+        await openNote()
+        await clickAndSettle(findCardMain(pane(), 'Draft B'))
+        await actClick(buttonByText(pane(), 'Edit')); await waitForProseMirror(activeSurface(pane()))
+        await setWysiwygBody(activeSurface(pane()), `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
 
-        await actClick(findTabTrigger(stageHost, 'Guide A'))
-        await actClick(buttonByText(stageHost, 'Edit')); await waitForProseMirror(activeSurface(stageHost))
+        await actClick(findTabTrigger(host, 'Guide A'))
+        await actClick(buttonByText(pane(), 'Edit')); await waitForProseMirror(activeSurface(pane()))
         assert.equal(countEditAttachments(), 3)
 
-        await uploadFileInput(activeSurface(stageHost), 'temp-up.png')
+        await uploadFileInput(activeSurface(pane()), 'temp-up.png')
         assert.equal(countEditAttachments(), 4)
 
-        await actClick(activeSurface(stageHost).querySelector('button[aria-label="Remove attachment solo.png"]'))
+        await actClick(activeSurface(pane()).querySelector('button[aria-label="Remove attachment solo.png"]'))
         assert.equal(countEditAttachments(), 3)
         await waitForCondition(() => saveCalls.some((c) => c['path'] === noteAPath))
         assert.equal(deletedAssetCalls.length, 0)
 
-        await actClick(activeSurface(stageHost).querySelector('button[aria-label="Undo"]'))
+        await actClick(activeSurface(pane()).querySelector('button[aria-label="Undo"]'))
         assert.equal(countEditAttachments(), 4)
 
-        await actClick(activeSurface(stageHost).querySelector('button[aria-label*="temp-up.png"]'))
-        await actClick(buttonByText(stageHost, 'Done'))
-        await waitForCondition(() => activeSurface(stageHost).querySelector('h1.notes-doc-title') !== null && deletedAssetCalls.length === 1); await settle()
+        await actClick(activeSurface(pane()).querySelector('button[aria-label*="temp-up.png"]'))
+        await actClick(buttonByText(pane(), 'Done'))
+        await waitForCondition(() => activeSurface(pane()).querySelector('h1.notes-doc-title') !== null && deletedAssetCalls.length === 1); await settle()
         assert.deepEqual(deletedAssetCalls, [{ path: 'assets/2026-12/20261204-090001-temp-up.png' }])
         deletedAssetCalls.length = 0; revoked.length = 0
 
-        await actClick(buttonByText(stageHost, 'Edit')); await waitForProseMirror(activeSurface(stageHost))
-        for (const name of ['solo.png', 'shared-saved.png', 'shared-draft.png']) await actClick(activeSurface(stageHost).querySelector(`button[aria-label="Remove attachment ${name}"]`))
-        assert.ok(activeSurface(stageHost).querySelector('.notes-wysiwyg-attachments') === null)
-        await actClick(buttonByText(stageHost, 'Done'))
-        await waitForCondition(() => activeSurface(stageHost).querySelector('h1.notes-doc-title') !== null); await settle()
+        await actClick(buttonByText(pane(), 'Edit')); await waitForProseMirror(activeSurface(pane()))
+        for (const name of ['solo.png', 'shared-saved.png', 'shared-draft.png']) await actClick(activeSurface(pane()).querySelector(`button[aria-label="Remove attachment ${name}"]`))
+        assert.ok(activeSurface(pane()).querySelector('.notes-wysiwyg-attachments') === null)
+        await actClick(buttonByText(pane(), 'Done'))
+        await waitForCondition(() => activeSurface(pane()).querySelector('h1.notes-doc-title') !== null); await settle()
 
         const noteASaves = saveCalls.filter((c) => c['path'] === noteAPath)
         assert.ok(noteASaves.length >= 1 && noteASaves.every((c) => !('pruneRemovedAssets' in c)))
@@ -199,33 +199,33 @@ describe('notes-client-vault-attachments', () => {
 
         const updated = `# Guide A\n\n![Solo](../${soloAsset})\n\n![SharedSaved](../${sharedSavedAsset})`
         notesDb[noteAPath] = { ...notesDb[noteAPath]!, content: updated, ...noteLineMeta(updated) }
-        await clickTabMenuItem(stageHost, 'Reload from disk'); await settle()
+        await clickTabMenuItem(pane(), 'Reload from disk'); await settle()
 
         listAssetsDeferred = new Promise((r) => { resolveListAssets = r })
-        await clickTabMenuItem(stageHost, 'Delete'); await flushAct(1)
-        assert.ok((stageHost.textContent ?? '').includes('Checking attachment references') && stageHost.querySelector<HTMLButtonElement>('button.btn-danger')!.disabled)
+        await clickTabMenuItem(pane(), 'Delete'); await flushAct(1)
+        assert.ok((pane().textContent ?? '').includes('Checking attachment references') && pane().querySelector<HTMLButtonElement>('button.btn-danger')!.disabled)
 
         resolveListAssets({ vaultDir: '/tmp-vault/notes', referenceScanComplete: true, assets: [makeAssetEntry(soloAsset, [noteAPath]), makeAssetEntry(sharedSavedAsset, [noteAPath, 'topics/other-saved.md'])] })
         listAssetsDeferred = null; await settle()
 
-        const txt = stageHost.textContent ?? ''
+        const txt = pane().textContent ?? ''
         assert.ok(txt.includes('Also delete 1 orphan attachment(s) referenced only by this note') && txt.includes('solo.png') && txt.includes('1 other attachment(s) are still referenced elsewhere'))
-        const checkbox = stageHost.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
+        const checkbox = pane().querySelector<HTMLButtonElement>('button[role="checkbox"]')!
         assert.equal(checkbox.getAttribute('aria-checked'), 'true')
         await actClick(checkbox); assert.equal(checkbox.getAttribute('aria-checked'), 'false')
         await actClick(checkbox); assert.equal(checkbox.getAttribute('aria-checked'), 'true')
 
-        const confirmBtn = stageHost.querySelector<HTMLButtonElement>('button.btn-danger')!
+        const confirmBtn = pane().querySelector<HTMLButtonElement>('button.btn-danger')!
         assert.equal(confirmBtn.disabled, false)
         await clickAndSettle(confirmBtn)
         assert.deepEqual(deleteNoteCalls, [{ path: noteAPath, deleteOrphanAssets: true, excludeAssets: [sharedDraftAsset] }])
 
-        await actClick(stageHost.querySelector('.notes-list-tab-btn'))
-        await clickAndSettle(findCardMain(stageHost, 'Note C'))
-        await clickTabMenuItem(stageHost, 'Delete'); await settle()
-        const optOut = stageHost.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
+        await openNote()
+        await clickAndSettle(findCardMain(pane(), 'Note C'))
+        await clickTabMenuItem(pane(), 'Delete'); await settle()
+        const optOut = pane().querySelector<HTMLButtonElement>('button[role="checkbox"]')!
         await actClick(optOut); assert.equal(optOut.getAttribute('aria-checked'), 'false')
-        await clickAndSettle(stageHost.querySelector('button.btn-danger'))
+        await clickAndSettle(pane().querySelector('button.btn-danger'))
         assert.deepEqual(deleteNoteCalls[1], { path: noteCPath })
       })
     })
@@ -369,7 +369,7 @@ describe('notes-client-vault-attachments', () => {
     })
   })
 
-  test('Sticky TabStrip Outline stays isolated to the active visible tab across <Activity> multi-tab switches', async () => {
+  test('Outline stays isolated to the active visible tab across <Activity> multi-tab switches', async () => {
     const noteA = makeNoteFixture('topics/alpha.md', 'Alpha Doc', '---\ntitle: "Alpha Doc"\n---\n\n## Shared Section\n\nAlpha part 1.\n\n## Alpha Deep\n\nAlpha part 2.', { size: 120, sha256: 'sha-alpha' })
     const noteB = makeNoteFixture('topics/beta.md', 'Beta Doc', '---\ntitle: "Beta Doc"\n---\n\n## Shared Section\n\nBeta part 1.\n\n## Beta Deep\n\nBeta part 2.', { modifiedAt: MODIFIED_LINKED_MS, size: 120, sha256: 'sha-beta' })
     const multiIndex = makeNotesIndex('/vaults/default', [
@@ -377,9 +377,9 @@ describe('notes-client-vault-attachments', () => {
       { path: noteB.path, title: noteB.title, excerpt: 'Beta', tags: [], modifiedAt: noteB.modifiedAt, size: 120, folder: 'topics' },
     ], [])
 
-    await withNotesMounted({ locale: 'en', hostedSidebar: true, metaRev: 0, onAction: (id, input) => id === 'index' ? structuredClone(multiIndex) : id === 'read' ? structuredClone(input['path'] === noteB.path ? noteB : noteA) : {} }, { path: noteA.path }, async ({ stageHost }) => {
-      await settle(); await actClick(stageHost.querySelector('.notes-list-tab-btn')); await clickAndSettle(findCardMain(stageHost, 'Beta Doc'))
-      const surfaces = [...stageHost.querySelectorAll<HTMLElement>('.notes-reader-surface')]
+    await withNotesHost({ locale: 'en', hostedSidebar: true, metaRev: 0, onAction: (id, input) => id === 'index' ? structuredClone(multiIndex) : id === 'read' ? structuredClone(input['path'] === noteB.path ? noteB : noteA) : {} }, { path: noteA.path }, async ({ host, pane, openNote }) => {
+      await openNote(noteB.path)
+      const surfaces = [...host.querySelectorAll<HTMLElement>('.notes-reader-surface')]
       assert.equal(surfaces.length, 2)
       const [alphaSurface, betaSurface] = ['Alpha Doc', 'Beta Doc'].map((t) => surfaces.find((s) => (s.querySelector('h1.notes-doc-title')?.textContent ?? '') === t)!)
 
@@ -388,13 +388,13 @@ describe('notes-client-vault-attachments', () => {
       const alphaH2 = addH2(alphaSurface!, 'Shared Section'); addH2(alphaSurface!, 'Alpha Deep')
       const betaH2 = addH2(betaSurface!, 'Shared Section'); addH2(betaSurface!, 'Beta Deep')
       const clickOutlineShared = async (doc: string) => {
-        await actClick(stageHost.querySelector('.screen-header [data-notes-outline-trigger="true"]'))
-        assert.ok((stageHost.querySelector('[data-outline-top="true"]')?.textContent ?? '').includes(doc))
-        await actClick(findByText(stageHost, '.notes-outline-item[data-heading-id]', 'Shared Section'))
+        await actClick(pane().querySelector('[data-notes-outline-trigger="true"]'))
+        assert.ok((pane().querySelector('[data-outline-top="true"]')?.textContent ?? '').includes(doc))
+        await actClick(findByText(pane(), '.notes-outline-item[data-heading-id]', 'Shared Section'))
       }
 
       await clickOutlineShared('Beta Doc'); assert.equal(scrolled.length, 1); assert.ok(scrolled[0] === betaH2)
-      await actClick(findTabTrigger(stageHost, 'Alpha Doc')); await flushAct(1)
+      await actClick(findTabTrigger(host, 'Alpha Doc')); await flushAct(1)
       await clickOutlineShared('Alpha Doc'); assert.equal(scrolled.length, 2); assert.ok(scrolled[1] === alphaH2)
     })
   })
@@ -433,8 +433,12 @@ describe('notes-client-vault-attachments', () => {
       assert.ok((stageHost.textContent ?? '').includes('No recorded revisions yet') && !(stageHost.textContent ?? '').includes('Auto-commit is off for this vault'))
       assert.equal([...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Enable auto-commit')), false)
 
-      await actClick(stageHost.querySelector('button[aria-label="Close"]')); historyScenario = 'parent-off'
-      await clickTabMenuItem(stageHost, 'Version History'); await settle()
+      await actClick(stageHost.querySelector('button[aria-label="Close"]'))
+      await waitForCondition(() => !stageHost.querySelector('[role="dialog"]') && document.body.style.pointerEvents !== 'none')
+      historyScenario = 'parent-off'
+      assert.ok(stageHost.querySelector('.notes-history-panel') === null)
+      await act(async () => dispatchNotesCommand('note-history'))
+      await waitForCondition(() => (stageHost.textContent ?? '').includes('No recorded revisions yet'))
       assert.equal((stageHost.textContent ?? '').includes('inside a parent Git repository'), false)
       assert.equal([...stageHost.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Enable auto-commit')), false)
     })

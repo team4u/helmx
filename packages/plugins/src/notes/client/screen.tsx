@@ -8,9 +8,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import {
   Button, Callout, Checkbox, ConfirmDialog, copyToClipboard, DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, IconButton, Kbd,
-  KeepAliveBoundary, LoadingState, Popover, PopoverContent, PopoverPortal, PopoverTrigger, Screen,
-  PopoverAnchor, Stack, TabStrip, formatShortcutDisplay, useScreenSidebarHosted, useScreenTabHost,
-  type MarkdownEditorHandle, type TabStripItem, type TabStripLabels,
+  LoadingState, Popover, PopoverContent, PopoverPortal, PopoverTrigger, Screen,
+  PopoverAnchor, Stack, formatShortcutDisplay, useScreenSidebarHosted, useScreenTabHost,
+  type MarkdownEditorHandle,
 } from '@helmx/ui'
 import { formatNavigationTargetHash, usePluginCommand, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import { NotesSidebar } from './NotesSidebar.tsx'
@@ -23,7 +23,7 @@ import {
   type FolderDialogMode, type PendingDeleteFolder,
 } from './NoteOrganizeDialogs.tsx'
 import { VaultManagerDrawer, type VaultDrawerMode } from './VaultManagerDrawer.tsx'
-import { isNoteSessionDirty } from './note-session.ts'
+import { isNoteSessionDirty } from './models.ts'
 import { useNotesLibraryModel, type NotesLibraryScreenProps } from './useNotesLibraryModel.ts'
 import {
   buildClientNoteDeepLinkTarget, getNoteBasenameTitle, parseFolderNotEmptyError, parseNoteTabKey,
@@ -33,14 +33,15 @@ import { isNotesShortcutScopeActive, readActiveProseSelection } from './shortcut
 import { captureNoteViewportSnapshot, type NoteViewportSnapshot } from './viewport-anchor.ts'
 import {
   NOTES_COPY, notesActionFailed, notesConfirmDeleteBody, notesDeleteOrphanCheckboxLabel,
-  notesDeleteSharedAssetsNotice, notesDiscardCloseTabsBody, notesDoneShortcutTitle,
-  notesEditShortcutTitle, notesNewNoteShortcutTitle, notesOpenTabsCountLabel, notesRemoteNodeOfflineHint,
+  notesDeleteSharedAssetsNotice, notesDoneShortcutTitle,
+  notesEditShortcutTitle, notesNewNoteShortcutTitle, notesRemoteNodeOfflineHint,
 } from './copy.ts'
 
 export type { NotesLibraryScreenProps }
 
 export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const model = useNotesLibraryModel(props)
+  const { store } = model
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const { hosted: sidebarHosted } = useScreenSidebarHosted()
@@ -63,20 +64,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     setPortalContainer(el)
   }, [])
 
-  const tabStripLabels = useMemo<TabStripLabels>(
-    () => ({
-      close: t(NOTES_COPY.tabClose),
-      closeOthers: t(NOTES_COPY.tabCloseOthers),
-      closeToRight: t(NOTES_COPY.tabCloseToRight),
-      closeAll: t(NOTES_COPY.tabCloseAll),
-      pin: t(NOTES_COPY.tabKeepOpen),
-      allTabs: t(NOTES_COPY.tabAllTabs),
-      openTabsCount: (count) => notesOpenTabsCountLabel(count, model.locale),
-      tabActions: t(NOTES_COPY.tabActions),
-    }),
-    [t, model.locale],
-  )
-
   const handleRequestDeleteFolder = useCallback(
     async (folderPath: string, noteCount: number): Promise<void> => {
       if (noteCount > 0) {
@@ -85,7 +72,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       }
       setDeletingFolder(true)
       try {
-        await model.deleteFolder(folderPath, { recursive: false })
+        await store.deleteFolder(folderPath, { recursive: false })
       } catch (err) {
         const notEmpty = parseFolderNotEmptyError(err)
         if (notEmpty !== null) {
@@ -101,14 +88,14 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         setDeletingFolder(false)
       }
     },
-    [ctx, model.deleteFolder, model.locale],
+    [ctx, store.deleteFolder, model.locale],
   )
 
   const handleConfirmDeleteFolder = useCallback(
     async (folderPath: string, options: { recursive: boolean; deleteOrphanAssets: boolean }): Promise<void> => {
       setDeletingFolder(true)
       try {
-        await model.deleteFolder(folderPath, options)
+        await store.deleteFolder(folderPath, options)
         setPendingDeleteFolder(null)
       } catch (err) {
         ctx.notify(notesActionFailed(err, model.locale), 'error')
@@ -116,25 +103,17 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         setDeletingFolder(false)
       }
     },
-    [ctx, model.deleteFolder, model.locale],
+    [ctx, store.deleteFolder, model.locale],
   )
 
-  const isMultiDocNoteTab = model.multiDocHosted && model.selectedPath !== ''
-  const isMultiDocListTab = model.multiDocHosted && model.selectedPath === ''
-  const showTabStrip = !model.multiDocHosted && !model.isSplit && model.tabItems.length > 0
-  const activeNoteTabKey = model.activeTabKey
   const activeSession = model.activeSession
+  const activeNoteTabKey = activeSession?.key ?? ''
   const activeNote = activeSession?.note
   const completingActive = activeSession?.completing === true
   const docEditing = activeSession?.editing === true
-
-  // Header chrome follows "a note is open" rather than workspace-tab hosting: the split pane is
-  // hosted too (title slot + actions portal) but is never `multiDocHosted`, so keying on
-  // `isMultiDocNoteTab` there leaves list toolbar over a reader.
-  const isReading = activeNoteTabKey !== ''
+  const readingPath = model.selectedPath
+  const isReading = readingPath !== ''
   const isSplitHostedDoc = model.isSplit && isReading
-  const isHostDocTab = isReading && (model.multiDocHosted || model.isSplit)
-  const readingPath = activeSession?.path ?? (isReading ? parseNoteTabKey(activeNoteTabKey).relPath : model.selectedPath)
   const activeSummaryTitle = useMemo(
     () => (isReading ? model.index?.notes.find((n) => n.path === readingPath)?.title : undefined),
     [isReading, model.index, readingPath],
@@ -143,92 +122,55 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     ? activeNote?.title || activeSummaryTitle || getNoteBasenameTitle(readingPath)
     : undefined
 
-  const activeNoteTabKeyRef = useRef(activeNoteTabKey)
-  activeNoteTabKeyRef.current = activeNoteTabKey
-  const readerBodyElementsRef = useRef<Map<string, HTMLElement | null>>(new Map())
-  const editorHandlesByTabRef = useRef<Map<string, MarkdownEditorHandle>>(new Map())
+  const activeReaderContainerRef = useRef<HTMLDivElement | null>(null)
+  const editorHandleRef = useRef<MarkdownEditorHandle | null>(null)
   const skipDocMenuCloseAutoFocusRef = useRef(false)
-  const pendingViewportSnapshotsRef = useRef<Map<string, NoteViewportSnapshot>>(new Map())
-  const activeReaderContainerRef = useRef<HTMLElement | null>(null)
-  activeReaderContainerRef.current =
-    activeNoteTabKey !== '' ? (readerBodyElementsRef.current.get(activeNoteTabKey) ?? null) : null
+  const pendingViewportRef = useRef<NoteViewportSnapshot | null>(null)
 
-  const setEditorHandleForTab = useCallback((tabKey: string, handle: MarkdownEditorHandle | null): void => {
-    if (handle === null) editorHandlesByTabRef.current.delete(tabKey)
-    else editorHandlesByTabRef.current.set(tabKey, handle)
-  }, [])
-
-  const openFindForTab = useCallback((tabKey: string): void => {
+  const openFind = (): void => {
     skipDocMenuCloseAutoFocusRef.current = true
-    const run = (): void => { editorHandlesByTabRef.current.get(tabKey)?.openFind({ replace: true }) }
+    const run = (): void => { editorHandleRef.current?.openFind({ replace: true }) }
     run()
-    // Ensure focus lands inside the find input even after TabStrip's dropdown closes.
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run)
+  }
+
+  const startBodyEditWithViewport = (key: string): void => {
+    pendingViewportRef.current = captureNoteViewportSnapshot(activeReaderContainerRef.current, 'read')
+    store.startEdit(key, 'body')
+  }
+
+  const captureExitViewport = useCallback((): NoteViewportSnapshot | null => {
+    pendingViewportRef.current = captureNoteViewportSnapshot(activeReaderContainerRef.current, 'edit')
+    return pendingViewportRef.current
   }, [])
-
-  const setReaderBodyElement = useCallback((tabKey: string, el: HTMLDivElement | null): void => {
-    if (el === null) {
-      readerBodyElementsRef.current.delete(tabKey)
-      pendingViewportSnapshotsRef.current.delete(tabKey)
-    } else {
-      readerBodyElementsRef.current.set(tabKey, el)
-    }
-    if (tabKey === activeNoteTabKeyRef.current) activeReaderContainerRef.current = el
-  }, [])
-
-  const startBodyEditWithViewport = useCallback(
-    (tabKey: string): void => {
-      if (tabKey === '') return
-      const snap = captureNoteViewportSnapshot(readerBodyElementsRef.current.get(tabKey) ?? null, 'read')
-      if (snap !== null) pendingViewportSnapshotsRef.current.set(tabKey, snap)
-      else pendingViewportSnapshotsRef.current.delete(tabKey)
-      model.startEdit(tabKey, 'body')
-    },
-    [model.startEdit],
-  )
-
-  const captureExitViewportForTab = useCallback(
-    (sourceTabKey: string, finalTabKey: string): NoteViewportSnapshot | null => {
-      const scroller = readerBodyElementsRef.current.get(finalTabKey) ?? readerBodyElementsRef.current.get(sourceTabKey) ?? null
-      const snap = captureNoteViewportSnapshot(scroller, 'edit')
-      if (snap !== null) pendingViewportSnapshotsRef.current.set(finalTabKey, snap)
-      else pendingViewportSnapshotsRef.current.delete(finalTabKey)
-      return snap
-    },
-    [],
-  )
 
   const completeEditWithViewport = useCallback(
     (tabKey: string): void => {
       if (tabKey === '') return
-      void model.completeEdit(tabKey, {
-        onBeforeExitEdit: (finalTabKey) => captureExitViewportForTab(tabKey, finalTabKey),
+      void store.completeEdit(tabKey, {
+        onBeforeExitEdit: captureExitViewport,
       })
     },
-    [captureExitViewportForTab, model.completeEdit],
+    [captureExitViewport, store.completeEdit],
   )
 
   const askAiForSelectionWithViewport = useCallback(
     (tabKey: string, selectedText: string): void => {
       if (tabKey === '') return
-      void model.askAiForSelection(tabKey, selectedText, {
-        onBeforeExitEdit: (finalTabKey) => captureExitViewportForTab(tabKey, finalTabKey),
+      void store.askAiForSelection(tabKey, selectedText, {
+        onBeforeExitEdit: captureExitViewport,
       })
     },
-    [captureExitViewportForTab, model.askAiForSelection],
+    [captureExitViewport, store.askAiForSelection],
   )
 
   const consumePendingViewportSnapshot = useCallback(
     (tabKey: string): NoteViewportSnapshot | null => {
-      const snap = pendingViewportSnapshotsRef.current.get(tabKey) ?? null
-      if (snap !== null) {
-        pendingViewportSnapshotsRef.current.delete(tabKey)
-        return snap
-      }
-      return model.consumeInitialReadViewportSnapshot(tabKey)
-    },
-    [model.consumeInitialReadViewportSnapshot],
-  )
+      const snapshot = pendingViewportRef.current
+    pendingViewportRef.current = null
+    const initial = store.consumeInitialReadViewportSnapshot(tabKey)
+    return snapshot ?? initial
+  }, [store])
 
   const activeContentForDerived =
     activeNoteTabKey === '' ? undefined : docEditing ? activeSession?.draftContent : activeNote?.content
@@ -246,7 +188,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   usePluginCommand(
     'new-note',
-    () => { if (!docEditing && isNotesShortcutScopeActive(workspaceRef.current)) void model.createNote() },
+    () => { if (!docEditing && isNotesShortcutScopeActive(workspaceRef.current)) void store.createNote() },
     { containerRef: workspaceRef, enabled: !docEditing },
   )
   usePluginCommand(
@@ -262,16 +204,16 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       if (selectedProse !== '') {
         window.getSelection?.()?.removeAllRanges()
         if (typeof document !== 'undefined') document.dispatchEvent(new Event('selectionchange'))
-        void model.askAiForSelection(activeNoteTabKey, selectedProse)
+        void store.askAiForSelection(activeNoteTabKey, selectedProse)
       } else {
-        model.askAiForNote(activeNoteTabKey)
+        store.askAiForNote(activeNoteTabKey)
       }
     },
     { containerRef: workspaceRef, enabled: !docEditing && hasActiveNote },
   )
   usePluginCommand(
     'note-history',
-    () => { if (!docEditing && hasActiveNote && isNotesShortcutScopeActive(workspaceRef.current)) model.historyDrawer.openForTab(activeNoteTabKey) },
+    () => { if (!docEditing && hasActiveNote && isNotesShortcutScopeActive(workspaceRef.current)) store.openHistoryForTab(activeNoteTabKey) },
     { containerRef: workspaceRef, enabled: !docEditing && hasActiveNote },
   )
 
@@ -280,21 +222,21 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     tree: model.filteredTree, totalNoteCount: model.totalNoteCount, folder: model.folder,
     selectedPath: model.selectedPath, query: model.query, expandedDirs: model.expandedDirs,
     portalContainer,
-    onSelectVault: model.selectVault,
+    onSelectVault: store.selectVault,
     onOpenLinkFolder: () => setVaultDrawerMode('link'),
     onOpenManageVaults: () => setVaultDrawerMode('manage'),
-    onQueryChange: model.setQuery, onSelectAllNotes: model.selectAllNotes,
-    onToggleDir: model.toggleDir, onSelectFolder: model.selectFolder,
-    onSelectNote: model.selectNote, onOpenNotePinned: model.openNotePinned,
+    onQueryChange: store.setQuery, onSelectAllNotes: store.selectAllNotes,
+    onToggleDir: store.toggleDir, onSelectFolder: store.selectFolder,
+    onSelectNote: store.selectNote,
     onOpenNoteSplit: (notePath: string) => ctx.openSplitScreen(buildClientNoteDeepLinkTarget(notePath, model.activeVaultId)),
-    onResetFilters: model.resetFilters,
-    onCreateNoteInFolder: (dirPath: string) => void model.createNote(dirPath),
+    onResetFilters: store.resetFilters,
+    onCreateNoteInFolder: (dirPath: string) => void store.createNote(dirPath),
     onRequestCreateFolder: (parentFolder: string) => setFolderDialogMode({ kind: 'create', parentFolder }),
     onRequestRenameFolder: (dirPath: string) => setFolderDialogMode({ kind: 'rename', folderPath: dirPath }),
     onRequestDeleteFolder: (dirPath: string, noteCount: number) => void handleRequestDeleteFolder(dirPath, noteCount),
     onRequestRenameNote: (notePath: string, title: string) => setRenameNoteTarget({ path: notePath, title }),
     onRequestMoveNote: (notePath: string, title: string) => setMoveNoteTarget({ path: notePath, title }),
-    onRequestDeleteNote: (notePath: string, title: string) => model.requestDelete({ path: notePath, title, vaultId: model.activeVaultId }),
+    onRequestDeleteNote: (notePath: string, title: string) => store.requestDelete({ path: notePath, title, vaultId: model.activeVaultId }),
   }
 
   // The same selectable folder tree, either behind its own trigger button or anchored to another
@@ -320,119 +262,51 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const foldersPopover = foldersPopoverFor()
   const noteActionsButtonRef = useRef<HTMLButtonElement | null>(null)
 
-  const renderNoteMenuItems = useCallback(
-    (opts: {
-      tabKey: string
-      notePath: string
-      noteTitle: string
-      vaultId: string
-      isEditing: boolean
-      hasNote: boolean
-      docExtras?: boolean
-      /** Compact merged host topbar: the folder tree lives here (anchored to `...`) instead of the title area. */
-      mergedNav?: { openFolders: () => void }
-      closeMenu?: () => void
-    }): ReactNode => {
-      const { tabKey, notePath, noteTitle, vaultId, isEditing, hasNote, docExtras = false, mergedNav, closeMenu } = opts
-      const run = (fn: () => void) => () => { closeMenu?.(); fn() }
-      return (
+  const hasNote = activeNote !== undefined
+  const noteTitle = readerTitle ?? readingPath
+  const noteVault = activeSession?.vaultId ?? model.activeVaultId
+  const compactSplit = isSplitHostedDoc && mergedHostNavigation
+  const noteMenuItems = (
+    <>
+      {compactSplit ? (
         <>
-          {mergedNav ? (
-            <>
-              <DropdownMenuItem icon="folder" onSelect={run(mergedNav.openFolders)}>{t(NOTES_COPY.sectionFolders)}</DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
-          ) : null}
-          {isEditing ? (
-            <DropdownMenuItem
-              icon="search"
-              shortcut={<Kbd size="sm" desktopOnly>{formatShortcutDisplay('Mod+F')}</Kbd>}
-              disabled={!hasNote}
-              onSelect={run(() => openFindForTab(tabKey))}
-            >
-              {t(NOTES_COPY.findAndReplace)}
-            </DropdownMenuItem>
-          ) : null}
-          {!docExtras || !isEditing ? (
-            <DropdownMenuItem
-              icon="sparkles"
-              shortcut={<Kbd size="sm" desktopOnly>A</Kbd>}
-              disabled={docExtras ? !hasNote : isEditing}
-              onSelect={run(() => model.askAiForNote(tabKey))}
-            >
-              {t(NOTES_COPY.askAi)}
-            </DropdownMenuItem>
-          ) : null}
-          <DropdownMenuItem
-            icon="history"
-            shortcut={!isEditing ? <Kbd size="sm" desktopOnly>H</Kbd> : undefined}
-            disabled={!hasNote}
-            onSelect={run(() => model.historyDrawer.openForTab(tabKey))}
-          >
-            {t(NOTES_COPY.versionHistory)}
-          </DropdownMenuItem>
+          <DropdownMenuItem icon="folder" onSelect={() => setFoldersPopoverOpen(true)}>{t(NOTES_COPY.sectionFolders)}</DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem icon="copy" disabled={!hasNote} onSelect={run(() => void model.copyNoteContent(tabKey))}>
-            {t(NOTES_COPY.copyContent)}
-          </DropdownMenuItem>
-          <DropdownMenuItem icon="link" onSelect={run(() => void model.copyNotePath(notePath))}>
-            {t(NOTES_COPY.copyPath)}
-          </DropdownMenuItem>
-          <DropdownMenuItem icon="folder" disabled={!hasNote} onSelect={run(() => setMoveNoteTarget({ path: notePath, title: noteTitle }))}>
-            {t(NOTES_COPY.moveNote)}
-          </DropdownMenuItem>
-          {model.sessionsByPath[tabKey]?.previousDiskContent !== undefined && !isEditing ? (
-            <DropdownMenuItem icon="git-compare" onSelect={run(() => setExternalChangesTab(tabKey))}>{t(NOTES_COPY.externalChanges)}</DropdownMenuItem>
-          ) : null}
-          <DropdownMenuItem icon="refresh-cw" onSelect={run(() => model.requestReloadNote(tabKey))}>
-            {t(NOTES_COPY.reloadNote)}
-          </DropdownMenuItem>
-          {docExtras && !isEditing ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem icon="plus" shortcut={<Kbd size="sm" desktopOnly>N</Kbd>} disabled={model.creating} onSelect={run(() => void model.createNote())}>
-                {t(NOTES_COPY.newNote)}
-              </DropdownMenuItem>
-              <DropdownMenuItem icon="notebook-pen" onSelect={run(model.openAssistant)}>
-                {t(NOTES_COPY.openAssistantTitle)}
-              </DropdownMenuItem>
-              <DropdownMenuItem icon="book-open" onSelect={run(model.selectAllNotes)}>
-                {t(NOTES_COPY.allNotes)}
-              </DropdownMenuItem>
-            </>
-          ) : null}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            icon="trash-2"
-            danger
-            disabled={(docExtras && !hasNote) || model.deleting}
-            onSelect={run(() => model.requestDelete({ path: notePath, title: noteTitle, vaultId }))}
-          >
-            {t(NOTES_COPY.delete)}
-          </DropdownMenuItem>
         </>
-      )
-    },
-    [model.creating, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.requestReloadNote, model.createNote, model.openAssistant, model.selectAllNotes, model.requestDelete, model.sessionsByPath, openFindForTab, t],
-  )
-
-  const renderTabMenuItems = useCallback(
-    (item: TabStripItem, closeMenu: () => void): ReactNode => {
-      if (item.key === '' || item.key !== model.activeTabKey) return null
-      const session = model.sessionsByPath[item.key]
-      const note = session?.note
-      if (note === undefined) return null
-      return renderNoteMenuItems({
-        tabKey: item.key,
-        notePath: note.path,
-        noteTitle: note.title,
-        vaultId: session?.vaultId ?? parseNoteTabKey(item.key).vaultId,
-        isEditing: session?.editing === true,
-        hasNote: true,
-        closeMenu,
-      })
-    },
-    [model.activeTabKey, model.sessionsByPath, renderNoteMenuItems],
+      ) : null}
+      {docEditing ? (
+        <DropdownMenuItem icon="search" shortcut={<Kbd size="sm" desktopOnly>{formatShortcutDisplay('Mod+F')}</Kbd>} onSelect={openFind}>
+          {t(NOTES_COPY.findAndReplace)}
+        </DropdownMenuItem>
+      ) : (
+        <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={!hasNote} onSelect={() => store.askAiForNote(activeNoteTabKey)}>
+          {t(NOTES_COPY.askAi)}
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem icon="history" shortcut={!docEditing ? <Kbd size="sm" desktopOnly>H</Kbd> : undefined} disabled={!hasNote} onSelect={() => store.openHistoryForTab(activeNoteTabKey)}>
+        {t(NOTES_COPY.versionHistory)}
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem icon="copy" disabled={!hasNote} onSelect={() => void store.copyNoteContent(activeNoteTabKey)}>{t(NOTES_COPY.copyContent)}</DropdownMenuItem>
+      <DropdownMenuItem icon="link" onSelect={() => void store.copyNotePath(readingPath)}>{t(NOTES_COPY.copyPath)}</DropdownMenuItem>
+      <DropdownMenuItem icon="folder" disabled={!hasNote} onSelect={() => setMoveNoteTarget({ path: readingPath, title: noteTitle })}>{t(NOTES_COPY.moveNote)}</DropdownMenuItem>
+      {activeSession?.previousDiskContent !== undefined && !docEditing ? (
+        <DropdownMenuItem icon="git-compare" onSelect={() => setExternalChangesTab(activeNoteTabKey)}>{t(NOTES_COPY.externalChanges)}</DropdownMenuItem>
+      ) : null}
+      <DropdownMenuItem icon="refresh-cw" onSelect={() => store.requestReloadNote(activeNoteTabKey)}>{t(NOTES_COPY.reloadNote)}</DropdownMenuItem>
+      {!docEditing ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem icon="plus" shortcut={<Kbd size="sm" desktopOnly>N</Kbd>} disabled={model.creating} onSelect={() => void store.createNote()}>{t(NOTES_COPY.newNote)}</DropdownMenuItem>
+          <DropdownMenuItem icon="notebook-pen" onSelect={store.openAssistant}>{t(NOTES_COPY.openAssistantTitle)}</DropdownMenuItem>
+          <DropdownMenuItem icon="book-open" onSelect={store.selectAllNotes}>{t(NOTES_COPY.allNotes)}</DropdownMenuItem>
+        </>
+      ) : null}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem icon="trash-2" danger disabled={!hasNote || model.deleting} onSelect={() => store.requestDelete({ path: readingPath, title: noteTitle, vaultId: noteVault })}>
+        {t(NOTES_COPY.delete)}
+      </DropdownMenuItem>
+    </>
   )
 
   const autoSaveStatusLabel = docEditing
@@ -463,7 +337,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           align="end"
           onSelectHeading={!docEditing ? (heading) => {
             const { vaultId, relPath } = parseNoteTabKey(activeNoteTabKey)
-            model.openNoteTarget(vaultId, relPath, heading.id)
+            store.openNoteTarget(vaultId, relPath, heading.id)
             return true
           } : undefined}
         />
@@ -505,52 +379,52 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     }
   }
 
-  const renderNoteReaderPane = (tabKey: string, isActiveTab: boolean): ReactNode => {
-    const session = model.sessionsByPath[tabKey]
-    const parsedTab = parseNoteTabKey(tabKey)
-    const tabVaultId = session?.vaultId ?? parsedTab.vaultId
+  const renderNoteReaderPane = (): ReactNode => {
+    const tabKey = activeNoteTabKey
+    const session = activeSession
+    const tabVaultId = session?.vaultId ?? model.activeVaultId
     return (
       <NoteReaderPane
         locale={model.locale} vaultId={tabVaultId} vaultLabels={model.vaultLabels}
-        notePath={session?.path ?? parsedTab.relPath} sessionKey={tabKey} mountId={session?.mountId ?? tabKey}
+        notePath={readingPath} sessionKey={tabKey} mountId={session?.mountId ?? tabKey}
         activeNote={session?.note} noteLoading={session?.loading ?? false} noteError={session?.error}
-        editing={session?.editing ?? false} isActiveTab={isActiveTab}
-        anchor={tabKey === activeNoteTabKey ? model.anchor : undefined}
-        revision={tabKey === activeNoteTabKey ? model.revision : undefined}
-        anchorRequest={tabKey === activeNoteTabKey ? model.anchorRequest : undefined}
+        editing={session?.editing ?? false} isActiveTab={model.hostTabActive}
+        anchor={model.anchor}
+        revision={model.revision}
+        anchorRequest={model.anchorRequest}
         draftContent={session?.draftContent ?? ''} draftTitle={session?.draftTitle}
         titleError={session?.titleError} renamingTitle={session?.renamingTitle === true}
         isDirty={isNoteSessionDirty(session)} saving={session?.saving === true} completing={session?.completing === true}
         saveConflict={session?.saveConflict ?? false} saveError={session?.saveError}
-        previousDiskContent={session?.previousDiskContent} showExternalChanges={tabKey === externalChangesTab && isActiveTab}
+        previousDiskContent={session?.previousDiskContent} showExternalChanges={tabKey === externalChangesTab && model.hostTabActive}
         onCloseExternalChanges={() => setExternalChangesTab(null)}
         reloadSeq={session?.reloadSeq ?? 0} initialFocus={session?.initialEditFocus ?? null}
         portalContainer={portalContainer}
-        onReaderBodyRef={(el) => setReaderBodyElement(tabKey, el)}
-        onEditorHandleChange={(handle) => setEditorHandleForTab(tabKey, handle)}
+        onReaderBodyRef={(el) => { activeReaderContainerRef.current = el }}
+        onEditorHandleChange={(handle) => { editorHandleRef.current = handle }}
         consumePendingViewportSnapshot={() => consumePendingViewportSnapshot(tabKey)}
-        onSelectFolder={model.selectFolder}
+        onSelectFolder={store.selectFolder}
         onAskSelection={(selectedText) => askAiForSelectionWithViewport(tabKey, selectedText)}
-        onOpenNoteTarget={model.openNoteTarget}
-        readNotePreview={model.readNotePreview}
-        previewResources={{ resolveImage: model.getResolveImageForNote, onLinkClick: model.handleMarkdownLinkClick, open: model.openVerifiedNoteLink, verify: model.verifyNoteLink }}
-        onCopySection={(anchor) => copySectionLink(tabVaultId, parsedTab.relPath, anchor)}
-        onSearchNotes={model.searchNotesForLink}
-        onTitleDraftChange={(nextTitle) => model.setDraftTitle(tabKey, nextTitle)}
-        onCommitTitleRename={(opts) => model.commitTitleRename(tabKey, opts)}
-        onDraftChange={(value) => model.setDraftContent(tabKey, value)}
-        onComposingChange={(composing) => model.setEditorComposing(tabKey, composing)}
-        onSaveEdit={() => void model.saveEdit(tabKey)}
-        onOverwriteSave={(sha) => void model.overwriteSave(tabKey, sha)}
+        onOpenNoteTarget={store.openNoteTarget}
+        readNotePreview={store.readNotePreview}
+        previewResources={{ resolveImage: store.getResolveImageForNote, onLinkClick: store.handleMarkdownLinkClick, open: store.openVerifiedNoteLink, verify: store.verifyNoteLink }}
+        onCopySection={(anchor) => copySectionLink(tabVaultId, readingPath, anchor)}
+        onSearchNotes={store.searchNotesForLink}
+        onTitleDraftChange={(nextTitle) => store.setDraftTitle(tabKey, nextTitle)}
+        onCommitTitleRename={(opts) => store.commitTitleRename(tabKey, opts)}
+        onDraftChange={(value) => store.setDraftContent(tabKey, value)}
+        onComposingChange={(composing) => store.setEditorComposing(tabKey, composing)}
+        onSaveEdit={() => void store.saveEdit(tabKey)}
+        onOverwriteSave={(sha) => void store.overwriteSave(tabKey, sha)}
         onCompleteEdit={() => completeEditWithViewport(tabKey)}
-        onRetryRead={() => model.reloadNote(tabKey)}
-        onCloseTab={() => model.requestCloseTab(tabKey)}
-        onReloadFromDisk={() => model.requestReloadNote(tabKey)}
-        onLinkClick={(href, event) => model.handleMarkdownLinkClick(tabKey, href, event)}
-        resolveImage={model.getResolveImageForNote(tabKey)}
-        onDownloadAsset={(assetPath, filename) => model.downloadAsset(assetPath, filename, tabVaultId)}
-        onUploadAsset={(file) => model.uploadAssetForNote(tabKey, file)}
-        onStageRemoveAsset={(assetPath) => model.stageRemoveAssetForNote(tabKey, assetPath)}
+        onRetryRead={() => store.reloadNote(tabKey)}
+        onCloseTab={store.requestCloseTab}
+        onReloadFromDisk={() => store.requestReloadNote(tabKey)}
+        onLinkClick={(href, event) => store.handleMarkdownLinkClick(tabKey, href, event)}
+        resolveImage={store.getResolveImageForNote(tabKey)}
+        onDownloadAsset={(assetPath, filename) => store.downloadAsset(assetPath, filename, tabVaultId)}
+        onUploadAsset={(file) => store.uploadAssetForNote(tabKey, file)}
+        onStageRemoveAsset={(assetPath) => store.stageRemoveAssetForNote(tabKey, assetPath)}
         editorLoader={props.editorLoader}
       />
     )
@@ -560,22 +434,22 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     locale: model.locale, folder: model.folder, totalNoteCount: model.totalNoteCount,
     notes: model.filteredNotes, query: model.query, searchSnippetsByPath: model.searchSnippetsByPath,
     globalSearchMatchCount: model.globalSearchMatchCount, creating: model.creating, portalContainer,
-    onQueryChange: model.setQuery, onSelectFolder: model.selectFolder, onSelectAllNotes: model.selectAllNotes,
-    onOpenNotePinned: model.openSearchResult, onResetFilters: model.resetFilters,
-    onRescueSearchInAllNotes: model.rescueSearchInAllNotes, onCreateNote: () => void model.createNote(),
-    onOpenAssistant: model.openAssistant,
+    onQueryChange: store.setQuery, onSelectFolder: store.selectFolder, onSelectAllNotes: store.selectAllNotes,
+    onOpenNotePinned: model.openSearchResult, onResetFilters: store.resetFilters,
+    onRescueSearchInAllNotes: store.selectAllNotes, onCreateNote: () => void store.createNote(),
+    onOpenAssistant: store.openAssistant,
     onRequestRenameNote: (notePath: string, title: string) => setRenameNoteTarget({ path: notePath, title }),
     onRequestMoveNote: (notePath: string, title: string) => setMoveNoteTarget({ path: notePath, title }),
-    onRequestDeleteNote: (notePath: string, title: string) => model.requestDelete({ path: notePath, title, vaultId: model.activeVaultId }),
+    onRequestDeleteNote: (notePath: string, title: string) => store.requestDelete({ path: notePath, title, vaultId: model.activeVaultId }),
   }
 
   const listTopbarActions = (
     <>
-      <IconButton variant="ghost" size="sm" icon="refresh-cw" label={t(NOTES_COPY.refresh)} pending={model.refreshing} onClick={model.refresh} />
-      <Button variant="secondary" size="sm" icon="notebook-pen" title={t(NOTES_COPY.openAssistantTitle)} aria-label={t(NOTES_COPY.openAssistantTitle)} onClick={model.openAssistant}>
+      <IconButton variant="ghost" size="sm" icon="refresh-cw" label={t(NOTES_COPY.refresh)} pending={model.refreshing} onClick={store.refresh} />
+      <Button variant="secondary" size="sm" icon="notebook-pen" title={t(NOTES_COPY.openAssistantTitle)} aria-label={t(NOTES_COPY.openAssistantTitle)} onClick={store.openAssistant}>
         <span className="pane-action-label">{t(NOTES_COPY.openAssistant)}</span>
       </Button>
-      <Button variant="primary" size="sm" icon="plus" title={notesNewNoteShortcutTitle(model.locale)} aria-label={t(NOTES_COPY.newNote)} pending={model.creating} disabled={model.creating} onClick={() => void model.createNote()}>
+      <Button variant="primary" size="sm" icon="plus" title={notesNewNoteShortcutTitle(model.locale)} aria-label={t(NOTES_COPY.newNote)} pending={model.creating} disabled={model.creating} onClick={() => void store.createNote()}>
         <span className="pane-action-label">{t(NOTES_COPY.newNote)}</span>
       </Button>
     </>
@@ -590,7 +464,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       <Button
         variant="secondary" size="sm" icon="book-open" className="notes-list-tab-btn notes-doc-list-btn"
         title={t(NOTES_COPY.showNotesList)} aria-label={t(NOTES_COPY.showNotesList)}
-        onClick={model.showListView}
+        onClick={store.selectAllNotes}
       >
         <span className="pane-action-label">{t(NOTES_COPY.showNotesList)}</span>
       </Button>
@@ -619,24 +493,15 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               }
             }}
           >
-            {renderNoteMenuItems({
-              tabKey: activeNoteTabKey,
-              notePath: activeNote?.path ?? readingPath,
-              noteTitle: activeNote?.title ?? readerTitle ?? readingPath,
-              vaultId: activeSession?.vaultId ?? model.activeVaultId,
-              isEditing: docEditing,
-              hasNote: activeNote !== undefined,
-              docExtras: true,
-              ...(isSplitHostedDoc && mergedHostNavigation ? { mergedNav: { openFolders: () => setFoldersPopoverOpen(true) } } : {}),
-            })}
+            {noteMenuItems}
           </DropdownMenuContent>
         </DropdownMenuPortal>
       </DropdownMenu>
     </>
   ) : null
 
-  const stageBody = isMultiDocNoteTab ? (
-    <div className="notes-stage-body flex-col flex-1">{renderNoteReaderPane(activeNoteTabKey, model.hostTabActive)}</div>
+  const stageBody = isReading ? (
+    <div className="notes-stage-body flex-col flex-1">{renderNoteReaderPane()}</div>
   ) : model.initialLoading ? (
     <div className="notes-stage-state"><LoadingState label={t(NOTES_COPY.loadingIndex)} /></div>
   ) : model.activeVaultOffline && model.index === undefined ? (
@@ -645,7 +510,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         icon="server"
         title={t(NOTES_COPY.remoteNodeOfflineTitle)}
         hint={notesRemoteNodeOfflineHint(model.activeVaultNodeId, model.locale)}
-        action={<Button variant="secondary" size="sm" icon="refresh-cw" onClick={model.refresh}>{t(NOTES_COPY.retry)}</Button>}
+        action={<Button variant="secondary" size="sm" icon="refresh-cw" onClick={store.refresh}>{t(NOTES_COPY.retry)}</Button>}
       />
     </div>
   ) : model.indexError !== undefined && model.index === undefined ? (
@@ -653,24 +518,13 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       <Callout tone="err">
         <Stack gap="xs" align="start">
           <div className="break-word">{model.indexError}</div>
-          <Button variant="secondary" size="xs" icon="rotate-cw" onClick={model.refresh}>{t(NOTES_COPY.retry)}</Button>
+          <Button variant="secondary" size="xs" icon="rotate-cw" onClick={store.refresh}>{t(NOTES_COPY.retry)}</Button>
         </Stack>
       </Callout>
     </div>
-  ) : isMultiDocListTab ? (
-    <div className="notes-stage-body flex-col flex-1">
-      <NoteStreamView {...streamProps} active={model.hostTabActive} foldersTrigger={foldersPopover ?? undefined} />
-    </div>
   ) : (
     <div className="notes-stage-body flex-col flex-1">
-      <KeepAliveBoundary active={activeNoteTabKey === ''}>
-        <NoteStreamView {...streamProps} active={activeNoteTabKey === ''} foldersTrigger={!showTabStrip && !isReading ? foldersPopover : undefined} />
-      </KeepAliveBoundary>
-      {model.keptAliveNotePaths.map((tabKey) => (
-        <KeepAliveBoundary key={model.sessionsByPath[tabKey]?.mountId ?? tabKey} active={tabKey === activeNoteTabKey}>
-          {renderNoteReaderPane(tabKey, model.hostTabActive && tabKey === activeNoteTabKey)}
-        </KeepAliveBoundary>
-      ))}
+      <NoteStreamView {...streamProps} active={model.hostTabActive} foldersTrigger={foldersPopover ?? undefined} />
     </div>
   )
 
@@ -685,36 +539,14 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       sidebarTitle={t(NOTES_COPY.screenTitle)}
       tabTitle={isReading ? readerTitle : undefined}
       headerLeading={docHeaderLeading}
-      tabIcon={isReading ? 'file-text' : isMultiDocListTab ? 'book-open' : undefined}
+      tabIcon={isReading ? 'file-text' : 'book-open'}
       tabTooltip={isReading ? readingPath : undefined}
-      tabDirty={isHostDocTab ? model.activeIsDirty : model.hasAnyDirtyTab}
-      onBeforeTabClose={isHostDocTab ? model.handleBeforeHostTabClose : undefined}
+      tabDirty={model.activeIsDirty}
+      onBeforeTabClose={isReading ? store.handleBeforeHostTabClose : undefined}
       actions={isReading ? docTopbarActions : listTopbarActions}
     >
       <div ref={assignWorkspaceRef} className="notes-workspace flex-col flex-1">
-        {showTabStrip ? (
-          <TabStrip
-            variant="panel" className="notes-tabstrip" ariaLabel={t(NOTES_COPY.tabStripLabel)}
-            items={model.tabItems} activeKey={model.activeTabKey}
-            onActivate={model.activateTabByKey} onReorder={model.reorderTabByKey} onPin={model.pinTabByKey}
-            onClose={model.requestCloseTab} onCloseOthers={model.requestCloseOtherTabs}
-            onCloseToRight={model.requestCloseTabsToRight} onCloseAll={model.requestCloseAllTabs}
-            renderMenuItems={renderTabMenuItems} labels={tabStripLabels}
-            leading={
-              <div className="notes-tabstrip-leading shrink-0">
-                <IconButton
-                  variant="ghost" size="sm" icon="book-open" className="notes-list-tab-btn shrink-0"
-                  active={activeNoteTabKey === ''} aria-pressed={activeNoteTabKey === ''}
-                  label={model.folder ? `${t(NOTES_COPY.showNotesList)} · ${model.folder}` : t(NOTES_COPY.showNotesList)}
-                  onClick={model.showListView}
-                />
-                {foldersPopover}
-              </div>
-            }
-          />
-        ) : null}
-
-        {!isMultiDocNoteTab && model.indexError !== undefined && model.index !== undefined ? (
+        {!isReading && model.indexError !== undefined && model.index !== undefined ? (
           <div className="notes-inline-banner shrink-0">
             <Callout tone="warn"><span className="break-word">{model.indexError}</span></Callout>
           </div>
@@ -724,12 +556,12 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
         <ConfirmDialog
           open={model.pendingDelete !== null}
-          onOpenChange={(open) => !open && model.requestDelete(null)}
+          onOpenChange={(open) => !open && store.requestDelete(null)}
           title={t(NOTES_COPY.confirmDeleteTitle)}
           description={model.pendingDelete !== null ? notesConfirmDeleteBody(model.pendingDelete.title, model.pendingDelete.path, model.locale) : ''}
           confirmText={t(NOTES_COPY.delete)} cancelText={t(NOTES_COPY.cancel)} danger
           pending={model.deleting || pendingDeleteAssets.status === 'loading'}
-          inline={props.inlineDrawer} onConfirm={model.confirmDelete} onCancel={() => model.requestDelete(null)}
+          inline={props.inlineDrawer} onConfirm={store.confirmDelete} onCancel={() => store.requestDelete(null)}
         >
           {pendingDeleteAssets.status === 'loading' ? (
             <div className="notes-delete-assets-box flex-col gap-2">
@@ -747,7 +579,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               ) : pendingDeleteAssets.orphanAssets.length > 0 ? (
                 <>
                   <Checkbox
-                    checked={model.deleteOrphanAssetsChecked} onChange={model.setDeleteOrphanAssetsChecked}
+                    checked={model.deleteOrphanAssetsChecked} onChange={store.setDeleteOrphanAssetsChecked}
                     disabled={model.deleting}
                     label={notesDeleteOrphanCheckboxLabel(pendingDeleteAssets.orphanAssets.length, model.locale)}
                   />
@@ -771,35 +603,35 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         </ConfirmDialog>
 
         <ConfirmDialog
-          open={model.pendingClose !== null}
-          onOpenChange={(open) => !open && model.cancelPendingClose()}
+          open={model.pendingClose}
+          onOpenChange={(open) => !open && store.cancelPendingClose()}
           title={t(NOTES_COPY.discardChangesTitle)}
-          description={model.pendingClose !== null ? notesDiscardCloseTabsBody(model.pendingClose.dirtyCount, model.locale) : ''}
+          description={t(NOTES_COPY.discardCloseBody)}
           confirmText={t(NOTES_COPY.discardChangesConfirm)} cancelText={t(NOTES_COPY.keepEditing)} danger
-          inline={props.inlineDrawer} onConfirm={model.confirmPendingClose} onCancel={model.cancelPendingClose}
+          inline={props.inlineDrawer} onConfirm={store.confirmPendingClose} onCancel={store.cancelPendingClose}
         />
 
         <ConfirmDialog
-          open={model.pendingReloadTabKey !== null}
-          onOpenChange={(open) => !open && model.cancelPendingReload()}
+          open={model.pendingReload}
+          onOpenChange={(open) => !open && store.cancelPendingReload()}
           title={t(NOTES_COPY.discardChangesTitle)} description={t(NOTES_COPY.discardReloadBody)}
           confirmText={t(NOTES_COPY.reloadFromDisk)} cancelText={t(NOTES_COPY.keepEditing)} danger
-          inline={props.inlineDrawer} onConfirm={model.confirmPendingReload} onCancel={model.cancelPendingReload}
+          inline={props.inlineDrawer} onConfirm={store.confirmPendingReload} onCancel={store.cancelPendingReload}
         />
 
         <FolderNameDialog
           mode={folderDialogMode} locale={model.locale} inline={props.inlineDrawer}
-          onClose={() => setFolderDialogMode(null)} onCreateFolder={model.createFolder} onRenameFolder={model.renameFolder}
+          onClose={() => setFolderDialogMode(null)} onCreateFolder={store.createFolder} onRenameFolder={store.renameFolder}
         />
         <RenameNoteDialog
           target={renameNoteTarget} locale={model.locale} inline={props.inlineDrawer}
           onClose={() => setRenameNoteTarget(null)}
-          onRenameNote={(notePath, title) => model.moveOrRenameNoteByPath(notePath, { title })}
+          onRenameNote={(notePath, title) => store.moveOrRenameNoteByPath(notePath, { title })}
         />
         <MoveNoteDialog
           target={moveNoteTarget} folders={model.allFolders} locale={model.locale} inline={props.inlineDrawer}
-          onClose={() => setMoveNoteTarget(null)} onCreateFolder={model.createFolder}
-          onMoveNote={(notePath, destFolder) => model.moveOrRenameNoteByPath(notePath, { newFolder: destFolder })}
+          onClose={() => setMoveNoteTarget(null)} onCreateFolder={store.createFolder}
+          onMoveNote={(notePath, destFolder) => store.moveOrRenameNoteByPath(notePath, { newFolder: destFolder })}
         />
         <DeleteFolderDialog
           target={pendingDeleteFolder} locale={model.locale} inline={props.inlineDrawer} pending={deletingFolder}
@@ -809,11 +641,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         <VaultManagerDrawer
           mode={vaultDrawerMode} locale={model.locale} vaults={model.vaults} activeVaultId={model.activeVaultId}
           inline={props.inlineDrawer} onClose={() => setVaultDrawerMode(null)} onSwitchMode={setVaultDrawerMode}
-          onSelectVault={model.selectVault} onAddVault={model.addVault} onRenameVault={model.renameVault}
-          onToggleAutoCommit={model.setVaultAutoCommit} onRemoveVault={model.removeVault}
+          onSelectVault={store.selectVault} onAddVault={store.addVault} onRenameVault={store.renameVault}
+          onToggleAutoCommit={store.setVaultAutoCommit} onRemoveVault={store.removeVault}
         />
         <NoteHistoryDrawer
-          open={historyDrawer.open} onClose={historyDrawer.close} locale={model.locale}
+          open={historyDrawer.open} onClose={store.closeHistory} locale={model.locale}
           noteTitle={historyDrawer.noteTitle} notePath={historyDrawer.notePath}
           gitAvailable={historyDrawer.gitAvailable} canInitGit={historyDrawer.canInitGit}
           initializingGit={historyDrawer.initializingGit} entries={historyDrawer.entries}
@@ -821,7 +653,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           currentContent={historyDrawer.currentContent} loadingHistory={historyDrawer.loadingHistory}
           loadingRevision={historyDrawer.loadingRevision} restoring={historyDrawer.restoring}
           error={historyDrawer.error} inline={props.inlineDrawer}
-          onSelectRev={historyDrawer.selectRev} onInitGit={historyDrawer.initGit} onRestore={historyDrawer.restore}
+          onSelectRev={store.selectHistoryRev} onInitGit={store.initHistoryGit} onRestore={store.restoreHistoryRev}
         />
       </div>
     </Screen>

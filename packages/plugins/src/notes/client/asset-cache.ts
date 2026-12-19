@@ -2,11 +2,15 @@
  * Client-side authenticated Vault attachment cache, relative `assets/` path
  * resolution, Markdown attachment-link extraction/removal, and download/upload helpers.
  */
+import { resolveRelativeAssetPath } from '../asset-refs.js'
+import { advanceCodeFence, INLINE_CODE_RE, INLINE_LINK_RE, stripMarkdownDestinationTitle, type MarkdownFence } from '../text-primitives.js'
+
+export { extractAllNoteAssetPaths, extractNoteAssetReferences, resolveRelativeAssetPath } from '../asset-refs.js'
+
 export interface UploadedVaultAsset {
   path: string; name: string; mime: string; inlineSafe: boolean; size: number; sha256: string; modifiedAt: number
   relativePath?: string; markdownLink?: string
 }
-export interface NoteAssetLink { assetPath: string; name: string; rawHref: string; isImage: boolean }
 export interface AcquiredAssetBlob { url: string; mime: string; release: () => void }
 export type PluginRouteFetcher = (path: string, init?: RequestInit) => Promise<Response>
 export interface VaultAssetBlobCacheOptions {
@@ -14,90 +18,9 @@ export interface VaultAssetBlobCacheOptions {
 }
 
 const DEFAULT_MAX_IDLE_ENTRIES = 32
-const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
-const MARKDOWN_EXT_RE = /\.md$/i
-const INLINE_LINK_RE = /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
 const REF_DEF_FULL_LINE_RE = /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$/
-const REF_DEF_SCAN_RE = /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)/gm
 const HTML_TAG_ATTR_RE = /<(?:img|a|source|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi
 const HTML_CONTAINER_RE = /<(a|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>[\s\S]*?<\/\1>/gi
-
-const hasControlChar = (v: string): boolean => /[\x00-\x1f\x7f]/.test(v)
-
-export function resolveRelativeAssetPath(
-  currentNotePath: string,
-  rawHref: string,
-  options: { allowAnyVaultFolder?: boolean } = {},
-): string | null {
-  const trimmed = rawHref.trim()
-  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('/') || URI_SCHEME_RE.test(trimmed)) return null
-  const cleanHref = trimmed.split('#')[0]!.split('?')[0]!
-  if (!cleanHref) return null
-  let decoded: string
-  try { decoded = decodeURIComponent(cleanHref) } catch { return null }
-  if (!decoded || decoded.startsWith('/') || decoded.includes('\\') || hasControlChar(decoded)) return null
-
-  const resolved = currentNotePath.split('/').slice(0, -1)
-  for (const seg of decoded.split('/')) {
-    if (!seg || seg === '.') continue
-    if (seg === '..') { if (resolved.length === 0) return null; resolved.pop(); continue }
-    if (seg.startsWith('.')) return null
-    resolved.push(seg)
-  }
-  if (resolved.length === 0) return null
-  if (!options.allowAnyVaultFolder && (resolved.length < 2 || resolved[0] !== 'assets')) return null
-  const finalPath = resolved.join('/')
-  return MARKDOWN_EXT_RE.test(finalPath) ? null : finalPath
-}
-
-function stripDestTitle(rawTarget: string): string {
-  const trimmed = rawTarget.trim()
-  if (!trimmed) return ''
-  if (trimmed.startsWith('<')) {
-    const closeIdx = trimmed.indexOf('>')
-    if (closeIdx > 1) return trimmed.slice(1, closeIdx).trim()
-  }
-  const spaceIdx = trimmed.search(/\s/)
-  return spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)
-}
-
-interface FenceState { char: '`' | '~' | null; len: number }
-function stepCodeFence(line: string, fence: FenceState): boolean {
-  const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
-  if (fence.char !== null) {
-    if (new RegExp(`^[ \\t]{0,3}${fence.char}{${fence.len},}[ \\t]*$`).test(trimmed)) { fence.char = null; fence.len = 0 }
-    return true
-  }
-  const open = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
-  if (open && (open[1]![0] === '~' || !(open[2] ?? '').includes('`'))) {
-    fence.char = open[1]![0] as '`' | '~'
-    fence.len = open[1]!.length
-    return true
-  }
-  return false
-}
-
-export function extractNoteAssetLinks(currentNotePath: string, markdown: string): NoteAssetLink[] {
-  if (!currentNotePath || !markdown) return []
-  const fence: FenceState = { char: null, len: 0 }
-  const cleaned = markdown.split('\n').map((l) => (stepCodeFence(l, fence) ? '' : l.replace(/(`+)([^\n]*?)\1/g, ''))).join('\n')
-  const hits: Array<{ index: number; link: NoteAssetLink }> = []
-  const pushHit = (index: number, rawTarget: string, isImage: boolean): void => {
-    if (!rawTarget) return
-    const assetPath = resolveRelativeAssetPath(currentNotePath, rawTarget)
-    if (assetPath) hits.push({ index, link: { assetPath, name: assetPath.split('/').at(-1) ?? assetPath, rawHref: rawTarget, isImage } })
-  }
-  for (const m of cleaned.matchAll(INLINE_LINK_RE)) pushHit(m.index, stripDestTitle(m[2] ?? ''), m[1] === '!')
-  for (const m of cleaned.matchAll(REF_DEF_SCAN_RE)) pushHit(m.index, stripDestTitle(m[1] ?? ''), false)
-  for (const m of cleaned.matchAll(HTML_TAG_ATTR_RE)) pushHit(m.index, (m[1] ?? m[2] ?? m[3] ?? '').trim(), m[0].toLowerCase().startsWith('<img'))
-
-  hits.sort((a, b) => a.index - b.index)
-  const seen = new Set<string>()
-  return hits.filter((h) => !seen.has(h.link.assetPath) && (seen.add(h.link.assetPath), true)).map((h) => h.link)
-}
-
-export const extractAllNoteAssetPaths = (currentNotePath: string, markdown: string): string[] =>
-  extractNoteAssetLinks(currentNotePath, markdown).map((item) => item.assetPath)
 
 function stripTargetAssetFromPlainSegment(segment: string, currentNotePath: string, targetAssetPath: string) {
   const ranges: Array<{ start: number; end: number }> = []
@@ -105,7 +28,7 @@ function stripTargetAssetFromPlainSegment(segment: string, currentNotePath: stri
     if (!checkCover || !ranges.some((r) => start >= r.start && end <= r.end)) ranges.push({ start, end })
   }
   for (const m of segment.matchAll(INLINE_LINK_RE)) {
-    if (resolveRelativeAssetPath(currentNotePath, stripDestTitle(m[2] ?? '')) === targetAssetPath) addRange(m.index, m.index + m[0].length)
+    if (resolveRelativeAssetPath(currentNotePath, stripMarkdownDestinationTitle(m[2] ?? '')) === targetAssetPath) addRange(m.index, m.index + m[0].length)
   }
   for (const m of segment.matchAll(HTML_CONTAINER_RE)) {
     if (resolveRelativeAssetPath(currentNotePath, (m[2] ?? m[3] ?? m[4] ?? '').trim()) === targetAssetPath) addRange(m.index, m.index + m[0].length)
@@ -132,7 +55,7 @@ function stripTargetAssetFromNonCodeLine(line: string, currentNotePath: string, 
   let out = ''
   let cursor = 0
   let removedCount = 0
-  for (const m of line.matchAll(/(`+)([^\n]*?)\1/g)) {
+  for (const m of line.matchAll(INLINE_CODE_RE)) {
     if (m.index > cursor) {
       const plain = stripTargetAssetFromPlainSegment(line.slice(cursor, m.index), currentNotePath, targetAssetPath)
       out += plain.text; removedCount += plain.removedCount
@@ -156,13 +79,15 @@ export function removeAssetReferencesFromMarkdown(
   const eol = markdown.includes('\r\n') ? '\r\n' : '\n'
   const hasTrailingNewline = markdown.endsWith('\n')
   const outputLines: Array<{ text: string; removedHere: boolean }> = []
-  const fence: FenceState = { char: null, len: 0 }
+  let fence: MarkdownFence | null = null
   let totalRemoved = 0
 
   for (const line of markdown.replace(/\r\n/g, '\n').split('\n')) {
-    if (stepCodeFence(line, fence)) { outputLines.push({ text: line, removedHere: false }); continue }
+    const wasFenced = fence !== null
+    fence = advanceCodeFence(line, fence)
+    if (wasFenced || fence) { outputLines.push({ text: line, removedHere: false }); continue }
     const refMatch = REF_DEF_FULL_LINE_RE.exec(line)
-    if (refMatch && resolveRelativeAssetPath(currentNotePath, stripDestTitle(refMatch[1] ?? '')) === targetAssetPath) {
+    if (refMatch && resolveRelativeAssetPath(currentNotePath, stripMarkdownDestinationTitle(refMatch[1] ?? '')) === targetAssetPath) {
       totalRemoved += 1; outputLines.push({ text: '', removedHere: true }); continue
     }
     const stripped = stripTargetAssetFromNonCodeLine(line, currentNotePath, targetAssetPath)

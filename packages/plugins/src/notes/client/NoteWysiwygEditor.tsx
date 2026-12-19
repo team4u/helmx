@@ -15,7 +15,7 @@ import {
 } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import { NOTES_COPY, NOTES_EDITOR_COPY } from './copy.ts'
-import { extractNoteAssetLinks, removeAssetReferencesFromMarkdown, type UploadedVaultAsset } from './asset-cache.ts'
+import { extractNoteAssetReferences, removeAssetReferencesFromMarkdown, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteLinkCompleter, type NoteLinkCompleterAnchorRect, type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { NOTES_DEFAULT_VAULT_ID, getNoteBasenameTitle, buildClientNoteLinkHref, type NoteLinkTarget, type NoteReadResult } from './models.ts'
@@ -470,7 +470,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   )
 
   const editableAttachmentLinks = useMemo(
-    () => (notePath ? extractNoteAssetLinks(notePath, draftContent) : []),
+    () => (notePath ? extractNoteAssetReferences(notePath, draftContent) : []),
     [notePath, draftContent],
   )
 

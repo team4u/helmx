@@ -34,7 +34,6 @@ export interface NotesSidebarProps {
   onToggleDir: (dirPath: string) => void
   onSelectFolder: (dirPath: string) => void
   onSelectNote: (notePath: string) => void
-  onOpenNotePinned: (notePath: string) => void
   onOpenNoteSplit?: (notePath: string) => void
   onResetFilters: () => void
   onCreateNoteInFolder?: (folderPath: string) => void
@@ -63,7 +62,6 @@ interface RenderTreeCallbacks {
   onToggleDir: (dirPath: string) => void
   onSelectFolder: (dirPath: string) => void
   onSelectNote: (notePath: string) => void
-  onOpenNotePinned: (notePath: string) => void
   onOpenNoteSplit?: (notePath: string) => void
   onNavigate?: () => void
 }
@@ -96,7 +94,7 @@ function renderRowMenu(
 }
 
 function renderTreeNodes(nodes: readonly NoteTreeNode[], depth: number, cb: RenderTreeCallbacks): ReactNode {
-  const { locale, expandedDirs, activeFolder, selectedPath, onToggleDir, onSelectFolder, onSelectNote, onOpenNotePinned, onOpenNoteSplit, onNavigate } = cb
+  const { locale, expandedDirs, activeFolder, selectedPath, onToggleDir, onSelectFolder, onSelectNote, onOpenNoteSplit, onNavigate } = cb
   return nodes.map((node) => {
     const indentPx = 2 + depth * 10
     if (node.kind === 'dir') {
@@ -148,7 +146,7 @@ function renderTreeNodes(nodes: readonly NoteTreeNode[], depth: number, cb: Rend
     const fileSelected = node.path === selectedPath
     const displayTitle = node.title ?? getNoteBasenameTitle(node.path)
     const { buttonHandlers } = createNavigableItemHandlers({
-      onOpen: ({ pinned }) => { if (pinned) onOpenNotePinned(node.path); else onSelectNote(node.path); onNavigate?.() },
+      onOpen: () => { onSelectNote(node.path); onNavigate?.() },
       ...(onOpenNoteSplit !== undefined ? { onOpenSplit: () => { onOpenNoteSplit(node.path); onNavigate?.() } } : {}),
     })
     return (
@@ -176,7 +174,7 @@ export function NotesSidebar(props: NotesSidebarProps): ReactNode {
   const {
     locale, vaults, activeVaultId, tree, totalNoteCount, folder, selectedPath, query, expandedDirs,
     portalContainer, onSelectVault, onOpenLinkFolder, onOpenManageVaults, onQueryChange, onSelectAllNotes,
-    onToggleDir, onSelectFolder, onSelectNote, onOpenNotePinned, onOpenNoteSplit, onResetFilters,
+    onToggleDir, onSelectFolder, onSelectNote, onOpenNoteSplit, onResetFilters,
     onCreateNoteInFolder, onRequestCreateFolder, onRequestRenameFolder, onRequestDeleteFolder,
     onRequestRenameNote, onRequestMoveNote, onRequestDeleteNote, onNavigate,
   } = props
@@ -319,7 +317,7 @@ export function NotesSidebar(props: NotesSidebarProps): ReactNode {
               locale, expandedDirs, activeFolder: folder, selectedPath, portalContainer,
               hasDirMenu, hasFileMenu, openBtnMenuKey, onBtnMenuOpenChange: handleBtnMenuOpenChange,
               getContextMenuTriggerProps, renderNodeMenuItems, closeBtnMenu,
-              onToggleDir, onSelectFolder, onSelectNote, onOpenNotePinned, onOpenNoteSplit, onNavigate,
+              onToggleDir, onSelectFolder, onSelectNote, onOpenNoteSplit, onNavigate,
             })}
           </div>
         )}

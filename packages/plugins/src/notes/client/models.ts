@@ -10,7 +10,6 @@ import type {
   NotesMetaDoc as ServerNotesMetaDoc,
   NotesSourcesDoc as ServerNotesSourcesDoc,
   NotesVaultInfo,
-  NotesVaultSource,
 } from '../contracts.js'
 
 export type {
@@ -37,13 +36,18 @@ export type {
 } from '../contracts.js'
 export type { NoteAssetSummary as NoteAssetListItem, NotesListAssetsResult } from '../assets.js'
 
-export const NOTES_CLIENT_PLUGIN_ID = 'builtin:notes' as const
-export const NOTES_CLIENT_PROFILE_ID = 'notes' as const
-export const NOTES_CLIENT_SCREEN_ID = 'library' as const
-export const NOTES_CLIENT_META_DOC = 'meta' as const
-export const NOTES_CLIENT_SOURCES_DOC = 'sources' as const
-export const NOTES_DEFAULT_VAULT_ID = 'default' as const
-export const NOTES_CLIENT_VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/
+import { buildNoteTarget, buildVaultDeepLinkTarget, formatNoteReferenceId, NOTE_LINE_FRAGMENT_RE, NOTES_DEFAULT_VAULT_ID, NOTES_VAULT_ID_RE, readNoteTargetParams, validateNoteRevision } from '../navigation.js'
+import { MARKDOWN_EXT_RE, resolveRelativeHrefPath } from '../text-primitives.js'
+
+export {
+  NOTES_PLUGIN_ID as NOTES_CLIENT_PLUGIN_ID,
+  NOTES_PROFILE_ID as NOTES_CLIENT_PROFILE_ID,
+  NOTES_SCREEN_ID as NOTES_CLIENT_SCREEN_ID,
+  NOTES_META_DOC as NOTES_CLIENT_META_DOC,
+  NOTES_SOURCES_DOC as NOTES_CLIENT_SOURCES_DOC,
+  NOTES_DEFAULT_VAULT_ID, noteLineAnchor, validateNoteRevision,
+  formatNoteReferenceId as formatClientNoteRefId, readVaultSources as readClientVaultSources,
+} from '../navigation.js'
 export const NOTES_STREAM_BATCH_SIZE = 30
 export const MAX_PERSISTED_EXPANDED_DIRS = 128
 
@@ -94,13 +98,12 @@ const asRecord = (v: unknown): Record<string, unknown> | null =>
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback)
 const num = (v: unknown, fallback = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
 const pad2 = (n: number): string => String(n).padStart(2, '0')
-const SCREEN_BASE = `screen:${NOTES_CLIENT_PLUGIN_ID}/${NOTES_CLIENT_SCREEN_ID}`
 
 export const readMetaRev = (doc: unknown): number => num(asRecord(doc)?.['rev'], 0)
 
 export function normalizeClientVaultId(raw: string | undefined): string {
   const t = str(raw).trim()
-  return t && t !== NOTES_DEFAULT_VAULT_ID && NOTES_CLIENT_VAULT_ID_RE.test(t) ? t : NOTES_DEFAULT_VAULT_ID
+  return t && t !== NOTES_DEFAULT_VAULT_ID && NOTES_VAULT_ID_RE.test(t) ? t : NOTES_DEFAULT_VAULT_ID
 }
 
 export const vaultActionParam = (vaultId: string): { vault?: string } =>
@@ -110,26 +113,7 @@ export function parsePersistedVaultId(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined
   const t = raw.trim()
   if (!t || t === NOTES_DEFAULT_VAULT_ID) return NOTES_DEFAULT_VAULT_ID
-  return NOTES_CLIENT_VAULT_ID_RE.test(t) ? t : undefined
-}
-
-export function readClientVaultSources(doc: unknown): NotesVaultSource[] {
-  const rawVaults = asRecord(doc)?.['vaults']
-  if (!Array.isArray(rawVaults)) return []
-  const out: NotesVaultSource[] = []
-  const seen = new Set<string>()
-  for (const item of rawVaults) {
-    const rec = asRecord(item)
-    if (!rec) continue
-    const id = str(rec['id']).trim()
-    const label = str(rec['label']).trim()
-    const nodeId = str(rec['nodeId']).trim() || 'local'
-    const p = str(rec['path']).trim()
-    if (!id || id === NOTES_DEFAULT_VAULT_ID || !NOTES_CLIENT_VAULT_ID_RE.test(id) || seen.has(id) || !label || !p) continue
-    seen.add(id)
-    out.push({ id, label, nodeId, path: p, autoCommit: rec['autoCommit'] === true })
-  }
-  return out
+  return NOTES_VAULT_ID_RE.test(t) ? t : undefined
 }
 
 export function formatVaultMetaPath(vault: Pick<NotesVaultInfo, 'nodeId' | 'path'>): string | undefined {
@@ -176,18 +160,15 @@ export function parseFolderNotEmptyError(err: unknown): FolderNotEmptyDetails | 
 }
 
 export const makeNoteTabKey = (vaultId: string, relPath: string): string =>
-  !relPath ? '' : vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultId}:${relPath}`
+  relPath ? formatNoteReferenceId(vaultId, relPath) : ''
 
 export function parseNoteTabKey(tabKey: string): { vaultId: string; relPath: string } {
   const colonIdx = tabKey.indexOf(':')
-  if (colonIdx !== -1 && NOTES_CLIENT_VAULT_ID_RE.test(tabKey.slice(0, colonIdx))) {
+  if (colonIdx !== -1 && NOTES_VAULT_ID_RE.test(tabKey.slice(0, colonIdx))) {
     return { vaultId: tabKey.slice(0, colonIdx), relPath: tabKey.slice(colonIdx + 1) }
   }
   return { vaultId: NOTES_DEFAULT_VAULT_ID, relPath: tabKey }
 }
-
-export const formatClientNoteRefId = (vaultId: string, relPath: string): string =>
-  vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultId}:${relPath}`
 
 export interface NoteLinkTarget {
   vaultId: string
@@ -197,21 +178,13 @@ export interface NoteLinkTarget {
 }
 
 export const buildClientNoteDeepLinkTarget = (relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID, anchor?: string, revision?: string): string =>
-  `${SCREEN_BASE}?${vaultId === NOTES_DEFAULT_VAULT_ID ? '' : `vault=${encodeURIComponent(vaultId)}&`}path=${encodeURIComponent(relPath)}${anchor ? `&anchor=${encodeURIComponent(anchor)}${revision ? `&revision=${encodeURIComponent(revision)}` : ''}` : ''}`
+  buildNoteTarget(relPath, vaultId, anchor, anchor ? revision : undefined)
 
 export const validateNoteAnchor = (anchor: string | undefined): string | undefined =>
   anchor && anchor.length <= 512 && !/[\u0000-\u001f\u007f]/.test(anchor) ? anchor : undefined
 
-export const validateNoteRevision = (revision: string | undefined): string | undefined =>
-  revision && /^[a-f0-9]{64}$/.test(revision) ? revision : undefined
-
-export function noteLineAnchor(line: number | undefined, endLine?: number): string | undefined {
-  if (line === undefined || !Number.isSafeInteger(line) || line < 1) return undefined
-  return endLine !== undefined && Number.isSafeInteger(endLine) && endLine > line ? `L${line}-L${endLine}` : `L${line}`
-}
-
 export function parseNoteLineAnchor(anchor: string): { line: number; endLine: number } | null {
-  const match = /^L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(anchor)
+  const match = NOTE_LINE_FRAGMENT_RE.exec(anchor)
   if (!match) return null
   const line = Number(match[1])
   const endLine = match[2] === undefined ? line : Number(match[2])
@@ -219,12 +192,10 @@ export function parseNoteLineAnchor(anchor: string): { line: number; endLine: nu
 }
 
 export function buildClientNotesListTarget(vaultId: string = NOTES_DEFAULT_VAULT_ID, options?: { folder?: string }): string {
-  const parts: string[] = []
-  const normVault = normalizeClientVaultId(vaultId)
-  if (normVault !== NOTES_DEFAULT_VAULT_ID) parts.push(`vault=${encodeURIComponent(normVault)}`)
-  const cleanFolder = normalizeFolderParam(options?.folder)
-  if (cleanFolder) parts.push(`folder=${encodeURIComponent(cleanFolder)}`)
-  return parts.length > 0 ? `${SCREEN_BASE}?${parts.join('&')}` : SCREEN_BASE
+  const id = normalizeClientVaultId(vaultId)
+  const target = buildVaultDeepLinkTarget(id)
+  const folder = normalizeFolderParam(options?.folder)
+  return folder ? `${target}${id === NOTES_DEFAULT_VAULT_ID ? '?' : '&'}folder=${encodeURIComponent(folder)}` : target
 }
 
 export const normalizeFolderParam = (raw: string | undefined): string =>
@@ -235,9 +206,6 @@ export const isNoteInFolder = (note: NoteSummary, folder: string): boolean =>
 
 export const sortNotesByModifiedDesc = (notes: readonly NoteSummary[]): NoteSummary[] =>
   [...notes].sort((a, b) => b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path))
-
-export const filterNotesByFolder = (notes: readonly NoteSummary[], folder: string): NoteSummary[] =>
-  sortNotesByModifiedDesc(!folder ? notes : notes.filter((n) => isNoteInFolder(n, folder)))
 
 export function matchesSearchQuery(note: NoteSummary, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase()
@@ -331,39 +299,15 @@ export const stringArraysEqual = (a: readonly string[], b: readonly string[]): b
 export const collectAncestorDirPaths = (folderPath: string): string[] =>
   splitFolderSegments(folderPath).map((seg) => seg.path)
 
-export function resolveRelativeNotePath(currentNotePath: string, rawHref: string): string | null {
-  const trimmed = rawHref.trim()
-  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('/') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return null
-  const cleanHref = trimmed.split('#')[0]!.split('?')[0]!
-  if (!cleanHref) return null
-  let decoded: string
-  try { decoded = decodeURIComponent(cleanHref) } catch { return null }
-  if (decoded.includes('\\') || decoded.includes('\0') || decoded.startsWith('/')) return null
-  const resolved = currentNotePath.split('/').slice(0, -1)
-  for (const seg of decoded.split('/')) {
-    if (!seg || seg === '.') continue
-    if (seg === '..') { if (resolved.length === 0) return null; resolved.pop(); continue }
-    if (seg.startsWith('.')) return null
-    resolved.push(seg)
-  }
-  const finalPath = resolved.join('/')
-  return finalPath && /\.md$/i.test(finalPath) ? finalPath : null
-}
-
 export function parseNotesDeepLinkHref(rawHref: string): NoteLinkTarget | null {
   const trimmed = rawHref.trim()
-  const prefix = `${SCREEN_BASE}?`
-  if (!trimmed.startsWith(prefix)) return null
-  try {
-    const params = new URLSearchParams(trimmed.slice(prefix.length).split('#', 1)[0])
-    const rawPath = params.get('path')?.trim() ?? ''
-    if (!rawPath || !/\.md$/i.test(rawPath) || rawPath.includes('\\') || rawPath.includes('..')) return null
-    const anchor = validateNoteAnchor(params.get('anchor') ?? undefined) ?? decodeNoteLinkFragment(trimmed)
-    const revision = validateNoteRevision(params.get('revision') ?? undefined)
-    return { vaultId: normalizeClientVaultId(params.get('vault') ?? undefined), relPath: rawPath, ...(anchor ? { anchor } : {}), ...(revision ? { revision } : {}) }
-  } catch {
-    return null
-  }
+  const params = readNoteTargetParams(trimmed)
+  if (!params) return null
+  const relPath = params.get('path')?.trim() ?? ''
+  if (!MARKDOWN_EXT_RE.test(relPath) || relPath.includes('\\') || relPath.includes('..')) return null
+  const anchor = validateNoteAnchor(params.get('anchor') ?? undefined) ?? decodeNoteLinkFragment(trimmed)
+  const revision = validateNoteRevision(params.get('revision') ?? undefined)
+  return { vaultId: normalizeClientVaultId(params.get('vault') ?? undefined), relPath, ...(anchor ? { anchor } : {}), ...(revision ? { revision } : {}) }
 }
 
 function decodeNoteLinkFragment(href: string): string | undefined {
@@ -376,8 +320,8 @@ export function resolveNoteLink(current: NoteLinkTarget, href: string): NoteLink
   const deepLink = parseNotesDeepLinkHref(href)
   if (deepLink) return deepLink
   const anchor = decodeNoteLinkFragment(href)
-  const relPath = href.startsWith('#') && anchor ? current.relPath : resolveRelativeNotePath(current.relPath, href)
-  return relPath ? { vaultId: current.vaultId, relPath, ...(anchor ? { anchor } : {}) } : null
+  const relPath = href.startsWith('#') && anchor ? current.relPath : resolveRelativeHrefPath(current.relPath, href)
+  return relPath && MARKDOWN_EXT_RE.test(relPath) ? { vaultId: current.vaultId, relPath, ...(anchor ? { anchor } : {}) } : null
 }
 
 export function buildClientNoteLinkHref(fromVaultId: string, fromRelPath: string, toVaultId: string, toRelPath: string, anchor?: string): string {
