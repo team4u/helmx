@@ -16,9 +16,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   commitSubjectsSince,
+  extractChangelogSection,
   normalizeReleaseNotesInput,
-  prependChangelogSection,
-  readChangelogSection,
+  prepareChangelog,
   resolvePreviousTag,
 } from './lib/release-notes.mjs';
 
@@ -81,6 +81,7 @@ function printHelp() {
   - 版本单一来源是 packages/payload/package.json；脚本会锁步更新全部 packages/<pkg>/package.json。
   - 若 CHANGELOG.md 已包含目标版本小节（## vX.Y.Z (YYYY-MM-DD)），脚本直接沿用而不覆盖；
     流水线 notes 作业也会优先复用 CHANGELOG.md 中的该小节来生成 GitHub Release 正文。
+  - CHANGELOG.md 保留最近 5 个版本；模拟运行预览移除的版本与裁剪后的字节数。
 `);
 }
 
@@ -220,7 +221,9 @@ function main() {
   // 2. 变更明细预览（优先沿用 CHANGELOG.md 已有小节或 --notes-file，缺省按上个 tag..HEAD 自动汇总）
   const prevTag = resolvePreviousTag('HEAD');
   const changelogPath = path.resolve(rootDir, 'CHANGELOG.md');
-  const existingSection = readChangelogSection(changelogPath, targetVersion);
+  const readChangelog = () => existsSync(changelogPath) ? readFileSync(changelogPath, 'utf8') : '# Changelog\n';
+  const originalChangelog = readChangelog();
+  const existingSection = extractChangelogSection(originalChangelog, targetVersion);
   let changelogSourceLabel;
   let changelogBody;
   if (options.notesFile) {
@@ -243,6 +246,12 @@ function main() {
     changelogBody = prevTag ? commitSubjectsSince(prevTag) : '';
     changelogSourceLabel = prevTag ? `自动汇总提交（${prevTag}..HEAD）` : '首次发布';
   }
+  const changelog = prepareChangelog(originalChangelog, {
+    version: targetVersion,
+    date: new Date().toISOString().slice(0, 10),
+    body: options.notesFile || prevTag || existingSection !== null ? changelogBody : '-（首次发布）',
+  });
+  console.log(`CHANGELOG.md 裁剪后 ${changelog.bytes} 字节，移除版本: ${changelog.removed.join('、') || '无'}`);
   console.log(`基准版本: ${prevTag ?? '（首次发布）'}`);
   console.log(`变更来源: ${changelogSourceLabel}`);
   console.log('\n将写入/复用的变更明细:');
@@ -254,7 +263,7 @@ function main() {
     const gate = options.skipVerify
       ? '跳过本地门禁（--skip-verify）'
       : '本地门禁（build / typecheck / lint / check:hygiene / test:all）';
-    console.log(`[模拟运行] 未修改任何文件，也未运行本地门禁。正式运行计划: ${gate} → 锁步 bump ${updatedPreviewCount()} 个 package.json → ${existingSection !== null ? '沿用' : '更新'} CHANGELOG.md → 提交 chore(release): v${targetVersion} → ${options.push ? '推送 main + tag' : '（未指定 --push，不会推送）'} v${targetVersion}`);
+    console.log(`[模拟运行] 未修改任何文件，也未运行本地门禁。正式运行计划: ${gate} → 锁步 bump ${updatedPreviewCount()} 个 package.json → 整理 CHANGELOG.md → 提交 chore(release): v${targetVersion} → ${options.push ? '推送 main + tag' : '（未指定 --push，不会推送）'} v${targetVersion}`);
     return;
   }
 
@@ -275,20 +284,13 @@ function main() {
     console.log('本地门禁全部通过。\n');
   }
 
-  // 5. 锁步 bump + CHANGELOG 更新/沿用 + 仅提交发版文件 + 轻量 tag
+  // 5. 锁步 bump、写入变更日志、提交发版文件并创建轻量 tag
+  if (readChangelog() !== originalChangelog) {
+    throw new Error('CHANGELOG.md 在发布预览后发生变化，请重新运行发版命令');
+  }
   const updated = bumpWorkspaceVersions(targetVersion);
   console.log(`锁步更新版本至 ${targetVersion}（${updated.length} 个 package.json）`);
-  if (existingSection !== null) {
-    console.log(`CHANGELOG.md 已包含 v${targetVersion} (${existingSection.date}) 小节，直接沿用`);
-  } else {
-    prependChangelogSection({
-      version: targetVersion,
-      date: new Date().toISOString().slice(0, 10),
-      subjects: options.notesFile || prevTag ? changelogBody : '-（首次发布）',
-      changelogPath,
-    });
-    console.log(`CHANGELOG.md 已追加 v${targetVersion} 小节（随包分发的已安装版本变更日志）`);
-  }
+  if (changelog.markdown !== originalChangelog) writeFileSync(changelogPath, changelog.markdown);
   const releaseFiles = [...updated.map((rel) => rel.replaceAll('\\', '/')), 'CHANGELOG.md'];
   // --allow-dirty 场景下索引可能含用户已暂存的其他改动：先暂存发版文件，再以 `git commit --only -- <paths>`
   // 严格限定本次提交仅包含发版文件，绝不通过无路径 commit 混入用户暂存改动。

@@ -24,6 +24,8 @@
 
 ## 变更日志（CHANGELOG.md）
 
+根目录的 `CHANGELOG.md` 保留最近 5 个版本，以本次发布为首项。更早的版本可在 [GitHub Releases](https://github.com/team4u/helmx/releases) 查阅。`--dry-run` 会显示将移除的版本以及裁剪后的 UTF-8 字节数。正式发布时，裁剪随发版提交落盘。裁剪后仍超过 Hub 离线读取上限 512 KiB 时，脚本会在改写文件前报错。每版建议写 5–10 KiB，保留可感知的功能、行为变化、重要修复和升级所需操作。详细参数与实现说明放在对应手册中。
+
 `pnpm release` 在锁步 bump 的同时维护仓库根 `CHANGELOG.md`（`## vX.Y.Z (日期)`），随 `chore(release)` 提交一起进 tag。变更正文支持三种来源（按优先级）：① `CHANGELOG.md` 中已预先写好目标版本 `## vX.Y.Z (YYYY-MM-DD)` 小节时直接沿用不覆盖；② 通过 `--notes-file <路径>` 传入人工精选的 Markdown 变更说明并写入顶部；③ 未提供人工变更说明时自动提炼上一 tag 至 `HEAD` 的提交明细（过滤 `chore(release)` 与 merge 提交）。该文件随后打进 Hub payload 根（manifest `changelog` 条目），是 Web 端「版本与更新」界面（已安装版本变更日志，离线可读）的唯一数据源；GitHub Release 正文由流水线 notes 作业在 npm 发布后渲染，优先复用 `CHANGELOG.md` 中对应版本小节的内容，二者保持同源。
 
 来源 ③ 是兜底而非发布路径：它产出的是提交标题列表，只供起草时参考。正式发版必须走 ① 或 ②，内容须是面向用户重写的说明（见「发布操作步骤」）。

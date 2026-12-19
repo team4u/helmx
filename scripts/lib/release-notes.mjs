@@ -23,7 +23,10 @@ import { fileURLToPath } from 'node:url';
 // 以及 `fix:` / `feat:` 等普通标题的真 merge 一并覆盖，不依赖标题约定；
 // chore(release) 是普通提交、没有结构特征，只能按标题识别。
 const FILTERED_SUBJECT = [/^chore\(release\):/];
-const CHANGELOG_SECTION_PATTERN = /^## v(\d+\.\d+\.\d+(?:[-+][\w.-]+)?) \((\d{4}-\d{2}-\d{2})\)\s*$/;
+const CHANGELOG_SECTION_PATTERN = /^## v(\d+\.\d+\.\d+(?:[-+][\w.-]+)?) \((\d{4}-\d{2}-\d{2})\)[^\S\r\n]*$/;
+const RETAINED_CHANGELOG_VERSIONS = 5;
+// Match Hub's offline reader limit in packages/hub/src/updater.ts.
+const MAX_CHANGELOG_BYTES = 512 * 1024;
 
 /** Run git in the current working directory, returning stdout; throws with stderr on failure. */
 function runGit(args) {
@@ -50,28 +53,22 @@ export function commitSubjectsSince(baseRef) {
   return subjects.map((subject) => `- ${subject}`).join('\n');
 }
 
-/**
- * Extract one version's section from CHANGELOG.md markdown using the exact heading contract
- * shared with Hub's offline changelog parser (`## vX.Y.Z (YYYY-MM-DD)`).
- */
+function parseChangelog(raw) {
+  const text = raw.replace(/\r\n/g, '\n');
+  const headings = [...text.matchAll(new RegExp(CHANGELOG_SECTION_PATTERN.source, 'gm'))];
+  const sections = headings.map((heading, index) => ({
+    version: heading[1],
+    date: heading[2],
+    markdown: text.slice(heading.index, headings[index + 1]?.index).trimEnd(),
+    body: text.slice(heading.index + heading[0].length, headings[index + 1]?.index).trim(),
+  }));
+  return { preamble: text.slice(0, headings[0]?.index).trimEnd(), sections };
+}
+
+/** Extract one version using the same heading format as Hub's offline changelog. */
 export function extractChangelogSection(text, version) {
-  const lines = text.split(/\r?\n/);
-  let current = null;
-  for (const line of lines) {
-    const match = CHANGELOG_SECTION_PATTERN.exec(line);
-    if (match !== null) {
-      if (current !== null && current.version === version) {
-        return { version: current.version, date: current.date, body: current.body.join('\n').trim() };
-      }
-      current = { version: match[1], date: match[2], body: [] };
-      continue;
-    }
-    if (current !== null) current.body.push(line);
-  }
-  if (current !== null && current.version === version) {
-    return { version: current.version, date: current.date, body: current.body.join('\n').trim() };
-  }
-  return null;
+  const section = parseChangelog(text).sections.find((section) => section.version === version);
+  return section ? { version: section.version, date: section.date, body: section.body } : null;
 }
 
 /** Read and extract one version's section from disk; returns null when the file or section is absent. */
@@ -83,7 +80,7 @@ export function readChangelogSection(changelogPath, version) {
 /**
  * Validate and normalize curated release notes input (e.g. from `--notes-file`):
  * allows an optional leading `## v<targetVersion> (YYYY-MM-DD)` heading (stripped so
- * `prependChangelogSection` writes a single heading), rejects mismatched or nested version
+ * the release script writes a single heading), rejects mismatched or nested version
  * headings, and refuses empty bodies.
  */
 export function normalizeReleaseNotesInput(raw, targetVersion) {
@@ -166,30 +163,23 @@ export function assembleReleaseNotes({
   ].join('\n');
 }
 
-/**
- * Prepend one version section to the repo's CHANGELOG.md (the shipped installed-version
- * changelog): `## vX.Y.Z (date)` + curated markdown or the filtered commit list.
- * Creates the file (with its header) when absent; refuses to prepend a duplicate version.
- */
-export function prependChangelogSection({ version, date, subjects, changelogPath }) {
-  if (!/^\d+\.\d+\.\d+/.test(version)) {
-    throw new Error(`version must look like semver, got: ${version}`);
+/** Keep the target first, then retain prior releases in changelog order. */
+export function prepareChangelog(text, { version, date, body }) {
+  const { preamble, sections } = parseChangelog(text);
+  if (preamble.split('\n', 1)[0] !== '# Changelog') {
+    throw new Error('CHANGELOG.md 必须以 "# Changelog" 为首行');
   }
-  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    throw new Error(`date must be YYYY-MM-DD, got: ${date}`);
+  const existing = sections.find((section) => section.version === version);
+  const history = sections.filter((section) => section.version !== version);
+  const retained = history.slice(0, RETAINED_CHANGELOG_VERSIONS - 1);
+  const removed = history.slice(retained.length).map((section) => `v${section.version}`);
+  const current = existing?.markdown ?? `## v${version} (${date})\n\n${body.trim() || '-（无可列出的提交）'}`;
+  const markdown = [preamble, current, ...retained.map((section) => section.markdown)].join('\n\n') + '\n';
+  const bytes = Buffer.byteLength(markdown, 'utf8');
+  if (bytes > MAX_CHANGELOG_BYTES) {
+    throw new Error(`CHANGELOG.md 裁剪后为 ${bytes} 字节，超过 Hub 离线读取上限 ${MAX_CHANGELOG_BYTES} 字节，请精简变更说明`);
   }
-  const body = subjects.trim() !== '' ? subjects.trim() : '-（无可列出的提交）';
-  const heading = `## v${version} (${date})`;
-  const existing = existsSync(changelogPath) ? readFileSync(changelogPath, 'utf8') : '# Changelog\n\n';
-  if (!existing.startsWith('# Changelog')) {
-    throw new Error(`${changelogPath} does not start with the "# Changelog" header; refusing to prepend`);
-  }
-  if (extractChangelogSection(existing, version) !== null) {
-    throw new Error(`CHANGELOG.md already has a section for v${version}; refusing to prepend a duplicate`);
-  }
-  const rest = existing.slice('# Changelog\n'.length).replace(/^\s+/, '');
-  const next = `# Changelog\n\n${heading}\n\n${body}\n\n${rest}`;
-  writeFileSync(changelogPath, next.endsWith('\n') ? next : `${next}\n`);
+  return { markdown, removed, bytes };
 }
 
 function printHelp() {

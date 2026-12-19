@@ -168,6 +168,45 @@ test('release.mjs: reuses pre-written CHANGELOG.md section and supports --notes-
   assert.match(written, /### 新特性\n\n- 用户可感知亮点。/); assert.doesNotMatch(written, /internal plumbing/)
 })
 
+test.for([true, false])('release.mjs keeps five versions with pre-written notes: %s', (preWritten, t) => {
+  const fixture = makeFixtureRepo(useTempDir(t, 'helmx-release-retention-'), '0.1.5')
+  const intro = '# Changelog\n\n请查阅 [GitHub Releases](https://example.test/releases)。\n'
+  const section = (patch: number) => `\n## v0.1.${patch} (2026-01-01)\n\n- 第 ${patch} 版\n`
+  const history = [5, 4, 3, 2, 1].map(section).join('')
+  const changelog = intro + (preWritten ? section(6) : '') + history
+  fixture.commitFile('CHANGELOG.md', changelog, 'docs: add changelog history')
+  fixture.git(['tag', 'v0.1.5'])
+  const args = preWritten ? [] : ['--notes-file', 'notes.txt']
+
+  const preview = fixture.runRelease([...args, '--dry-run', '--skip-verify'])
+  assert.equal(preview.status, 0, preview.stderr)
+  assert.match(preview.stdout, /移除版本: v0\.1\.1/)
+  assert.equal(readFileSync(path.join(fixture.dir, 'CHANGELOG.md'), 'utf8'), changelog)
+  assert.equal(fixture.git(['status', '--porcelain']).trim(), '')
+
+  const result = fixture.runRelease([...args, '--skip-verify'])
+  assert.equal(result.status, 0, result.stderr)
+  const released = fixture.git(['show', 'v0.1.6:CHANGELOG.md'])
+  const newHeading = /^## v0\.1\.6 \(\d{4}-\d{2}-\d{2}\)$/m
+  assert.match(released, newHeading)
+  const target = preWritten ? section(6) : section(6).replace('2026-01-01', released.match(newHeading)![0].slice(-11, -1)).replace('- 第 6 版', 'initial')
+  assert.equal(released, intro + target + [5, 4, 3, 2].map(section).join(''))
+  assert.ok(preview.stdout.includes(`裁剪后 ${Buffer.byteLength(released, 'utf8')} 字节`))
+})
+
+test('release.mjs rejects oversized UTF-8 changelog before updating version files', (t) => {
+  const fixture = makeFixtureRepo(useTempDir(t, 'helmx-release-changelog-size-'))
+  fixture.commitFile('CHANGELOG.md', `# Changelog\n\n## v0.1.2 (2026-01-01)\n\n${'字'.repeat(180_000)}\n`, 'docs: add large release notes')
+  const headBefore = fixture.git(['rev-parse', 'HEAD'])
+  for (const args of [['--dry-run', '--skip-verify'], ['--skip-verify']]) {
+    const result = fixture.runRelease(args)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /超过 Hub 离线读取上限 524288 字节/)
+  }
+  assert.equal(fixture.git(['rev-parse', 'HEAD']), headBefore)
+  assert.equal(fixture.git(['status', '--porcelain']).trim(), '')
+})
+
 test('release.mjs auto-summary: merge commits are excluded structurally, whatever their subject', (t) => {
   const fixture = makeFixtureRepo(useTempDir(t, 'helmx-release-merges-'), '0.1.1', { withChangelog: true })
   fixture.git(['tag', 'v0.1.1'])
