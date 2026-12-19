@@ -10,9 +10,9 @@ import {
 import { lastAssistantText, truncate } from '../entry-text.js'
 import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
-  ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG,
-  setConversationTags,
-  type CollabGroupRecord, type GroupMemberState,
+  ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG, MAX_UNANSWERED_RECOVERY_RETRIES,
+  isStatusActiveRun, setConversationTags,
+  type CollabGroupRecord, type GroupMemberState, type InflightReportIntent, type UnansweredRecoveryState,
 } from './contracts.js'
 import { WORKTREE_PLUGIN_ID, cleanupManagedWorktree, isUsageUnverifiableWorktreeError, releaseWorktreeHoldById } from './worktree-bridge.js'
 
@@ -35,12 +35,68 @@ export async function isWakeCompletionLatchInFlight(
   summary: Pick<ConversationSummary, 'status' | 'completionSeq'>,
 ): Promise<boolean> {
   if (member.lastWakeCompletionSeq === undefined || summary.completionSeq > member.lastWakeCompletionSeq) return false
-  if (summary.status === 'working' || summary.status === 'blocked') return true
+  if (isStatusActiveRun(summary.status)) return true
   if (!member.lastWakeRequestId) return false
   try {
     const sub = await host.getConversationSubmission(member.conversationId, member.lastWakeRequestId)
     return sub?.status === 'queued' || sub?.status === 'placed'
   } catch (err) { if (isConversationNotFoundError(err)) return false; throw err }
+}
+
+export function nextUnansweredRecovery(intent: { requestId: string; attempt?: number }, toSeq: number): UnansweredRecoveryState {
+  const attempt = intent.attempt ?? Number(/:r(\d+)$/.exec(intent.requestId)?.[1] ?? 0)
+  return attempt < MAX_UNANSWERED_RECOVERY_RETRIES
+    ? { toSeq, nextAttempt: attempt + 1 }
+    : { toSeq, nextAttempt: attempt, exhausted: true }
+}
+
+export function clearWakeLatch(target: GroupMemberState, expected?: Pick<GroupMemberState, 'lastWakeCompletionSeq' | 'lastWakeRequestId'>): void | false {
+  if (expected && (target.lastWakeCompletionSeq !== expected.lastWakeCompletionSeq || target.lastWakeRequestId !== expected.lastWakeRequestId)) return false
+  delete target.lastWakeCompletionSeq
+  delete target.lastWakeRequestId
+}
+
+export function noteWakeLatch(target: GroupMemberState, intent: { requestId: string; baseCompletionSeq: number }, liveCompletionSeq?: number): void {
+  target.lastWakeCompletionSeq = Math.max(intent.baseCompletionSeq, liveCompletionSeq ?? intent.baseCompletionSeq)
+  target.lastWakeRequestId = intent.requestId
+}
+
+export function clearMemberTaskFields(target: GroupMemberState, includeWakeup = false): void {
+  clearWakeLatch(target)
+  delete target.lastWakeTaskSeq
+  delete target.silentExitNudgeSeq
+  delete target.inflightNudge
+  delete target.nudgeRecovery
+  if (includeWakeup) {
+    delete target.inflightWakeup
+    delete target.wakeupRecovery
+  }
+}
+
+export function advanceWakeCursor(member: GroupMemberState, toSeq: number, actionableSeq?: number): void {
+  member.readCursorSeq = Math.max(member.readCursorSeq, toSeq)
+  if (actionableSeq !== undefined) member.lastWakeTaskSeq = Math.max(member.lastWakeTaskSeq ?? 0, actionableSeq)
+  delete member.wakeupRecovery
+}
+
+export function completeCoordinatorReport(group: CollabGroupRecord, intent: InflightReportIntent): void {
+  if (!intent.requestId.startsWith('swarm-report-idle:')) group.coordinatorNotifiedSeq = Math.max(group.coordinatorNotifiedSeq, intent.toSeq)
+  if (intent.hadActiveWorkers) group.lastReportHadActiveWorkers = true
+  else delete group.lastReportHadActiveWorkers
+  delete group.inflightReport
+  delete group.reportRecovery
+}
+
+export const hasUnresolvedTask = (member: GroupMemberState): boolean =>
+  member.lastWakeTaskSeq !== undefined && (member.lastPostSeq ?? 0) < member.lastWakeTaskSeq
+
+export function submitWorkerInput(
+  host: Pick<HelmxHostApi, 'submitInputGuarded'>, conversationId: number, body: string, requestId: string,
+  stateChangeSeq: number | undefined, meta: NonNullable<Parameters<HelmxHostApi['submitInputGuarded']>[2]>['meta'],
+) {
+  return host.submitInputGuarded(conversationId, body, { origin: 'agent', whenBusy: 'followUp', requestId, meta }, {
+    expectedOwnership: 'helmx', ...(stateChangeSeq !== undefined ? { expectedStateSeq: stateChangeSeq } : {}),
+  })
 }
 
 export type MemberSettledClassification =

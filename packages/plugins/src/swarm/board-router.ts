@@ -6,7 +6,7 @@ import { HelmxError, escapeXml, type ExternalAgentMcpActionTool, type LocalizedT
 import { truncate } from '../entry-text.js'
 import { buildForkedChildContextBoundary } from '../shared-helpers.js'
 import {
-  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
+  ACTIONABLE_WAKE_KINDS, isStatusActiveRun, COORDINATOR_ESCALATION_KINDS, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
   type BoardBadgeEntry, type BoardFrontlineSummary, type BoardMemberActivitySummary, type BoardPost, type BoardPostKind,
   type BoardReceiptPost, type BoardStateDoc, type BoardStateMember, type BoardViewDoc, type BoardViewHeadline,
   type BoardViewMember, type CollabGroupRecord, type CollabGroupSummary, type GroupMemberState, type MemberLiveSnapshot,
@@ -463,6 +463,24 @@ export function buildBoardViewDoc(input: {
   return view
 }
 
+function boardHeadlineAndBadge(
+  group: CollabGroupRecord, members: readonly BoardViewMember[], posts: readonly BoardPost[], summary: CollabGroupSummary,
+) {
+  const activeMembers = members.filter((m) => m.lifecycle === 'active')
+  const activeWorkingMembers = activeMembers.filter((m) => isStatusActiveRun(m.liveState)).map((m) => m.name)
+  const { headline, localized: localizedHeadline } = buildHeadlinePair(group, members, posts, activeWorkingMembers)
+  const warn = headline.kind === 'stall' || headline.kind === 'blocker' || activeMembers.some((m) => m.liveState === 'error')
+  const working = activeWorkingMembers.length
+  const badge: BoardBadgeEntry = {
+    groupId: group.id,
+    coordinatorConversationId: group.coordinatorConversationId,
+    count: summary.activeWorkerCount,
+    tone: warn ? 'warn' : working ? 'accent' : 'neutral',
+    ...(warn ? { footerText: localizedHeadline } : working ? { footerText: { en: `${working} working`, 'zh-CN': `${working} 项执行中` } } : {}),
+  }
+  return { headline, localizedHeadline, activeWorkingMembers, badge }
+}
+
 export function synthesizeBoardView(input: {
   group: CollabGroupRecord; posts: readonly BoardPost[]; headlinePosts?: readonly BoardPost[]; archivedMembers?: readonly GroupMemberState[]; nextArchivedBefore?: number; previewLimit: number; maxWorkersPerGroup?: number; resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
 }): { view: BoardViewDoc; digest: string; badge: BoardBadgeEntry; localizedHeadline: LocalizedText } {
@@ -490,9 +508,8 @@ export function synthesizeBoardView(input: {
     else delete base.thinkingLevel
     return base
   })
-  const activeWorkingMembers = members.filter((m) => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')).map((m) => m.name)
-  const { headline, localized: localizedHeadline } = buildHeadlinePair(group, members, input.headlinePosts ?? posts, activeWorkingMembers)
   const summary = toGroupSummary(group)
+  const { headline, localizedHeadline, activeWorkingMembers, badge } = boardHeadlineAndBadge(group, members, input.headlinePosts ?? posts, summary)
   const view = buildBoardViewDoc({
     group, summary, headline, members, posts, previewLimit, activeWorkingMembers, nextArchivedBefore: input.nextArchivedBefore,
     ...(maxWorkersPerGroup !== undefined ? { maxWorkersPerGroup } : {}),
@@ -508,15 +525,7 @@ export function synthesizeBoardView(input: {
       m.runDurationMs ?? -1, m.runStartedAt ?? -1, m.pendingAskSince ?? -1, m.turnCount ?? -1,
     ]),
   })
-  const hasWarn = headline.kind === 'stall' || headline.kind === 'blocker' || members.some((m) => m.lifecycle === 'active' && m.liveState === 'error')
-  const tone: BoardBadgeEntry['tone'] = hasWarn ? 'warn' : activeWorkingMembers.length > 0 ? 'accent' : 'neutral'
-  const footerText: LocalizedText | undefined = hasWarn
-    ? localizedHeadline
-    : activeWorkingMembers.length > 0 ? { en: `${activeWorkingMembers.length} working`, 'zh-CN': `${activeWorkingMembers.length} 项执行中` } : undefined
-  return {
-    view, digest, localizedHeadline,
-    badge: { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, count: summary.activeWorkerCount, tone, ...(footerText ? { footerText } : {}) },
-  }
+  return { view, digest, localizedHeadline, badge }
 }
 
 /**
@@ -544,9 +553,8 @@ export function synthesizeBoardState(input: {
     headlineMembers.push({ ...base, ...(turnCountForHeadline !== undefined ? { turnCount: turnCountForHeadline } : {}) })
     return base
   })
-  const activeWorkingMembers = members.filter((m) => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')).map((m) => m.name)
-  const { headline, localized: localizedHeadline } = buildHeadlinePair(group, headlineMembers, posts, activeWorkingMembers)
   const summary = toGroupSummary(group)
+  const { headline, localizedHeadline, activeWorkingMembers, badge } = boardHeadlineAndBadge(group, headlineMembers, posts, summary)
   const frontline = deriveFrontlineSummary(posts)
   const state: BoardStateDoc = {
     group: buildGroupSummaryView(group, summary, maxWorkersPerGroup),
@@ -567,13 +575,5 @@ export function synthesizeBoardState(input: {
       m.runDurationMs ?? -1, m.turnCount ?? -1, m.archivedAt ?? -1,
     ]),
   })
-  const hasWarn = headline.kind === 'stall' || headline.kind === 'blocker' || members.some((m) => m.lifecycle === 'active' && m.liveState === 'error')
-  const tone: BoardBadgeEntry['tone'] = hasWarn ? 'warn' : activeWorkingMembers.length > 0 ? 'accent' : 'neutral'
-  const footerText: LocalizedText | undefined = hasWarn
-    ? localizedHeadline
-    : activeWorkingMembers.length > 0 ? { en: `${activeWorkingMembers.length} working`, 'zh-CN': `${activeWorkingMembers.length} 项执行中` } : undefined
-  return {
-    state, digest, localizedHeadline,
-    badge: { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, count: summary.activeWorkerCount, tone, ...(footerText ? { footerText } : {}) },
-  }
+  return { state, digest, localizedHeadline, badge }
 }

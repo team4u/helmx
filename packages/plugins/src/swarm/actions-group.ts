@@ -2,7 +2,7 @@ import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@
 import type { WorktreeInspectResult } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
-  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError,
+  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError, isStatusActiveRun,
   memberDisplayRef, memberRuntimeKeyOf, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
   type BoardViewDoc, type CollabGroupRecord, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
   type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
@@ -11,6 +11,7 @@ import type {
   CloseGroupInput, CreateGroupInput, DispatchWorkerResult, ListGroupSummary, ListGroupsInput, UpdateGroupInput,
 } from './action-schemas.js'
 import { computeStallWatermark } from './board-stall.js'
+import { clearMemberTaskFields } from './recovery.js'
 import {
   checkMemberWorktree, inspectManagedWorktree, isIgnorableWorktreeError, settleMemberWorktree, toRetainedWorktreeInfo,
   type CheckedMemberWorktree,
@@ -68,8 +69,6 @@ const inflightGroupCreations = new WeakMap<SwarmCoordinator, Map<number, Promise
 export const getInflightGroupCreation = (coordinator: SwarmCoordinator, conversationId: number): Promise<unknown> | undefined =>
   inflightGroupCreations.get(coordinator)?.get(conversationId)
 
-export const isStatusActiveRun = (status: string | undefined): boolean => status === 'working' || status === 'blocked'
-
 export const buildWorkerCapacity = (
   members: readonly GroupMemberState[] | undefined,
   maxWorkersPerGroup: number,
@@ -116,8 +115,7 @@ export function archiveMemberDraft(
   delete m.nudgeRecovery
   if (options?.clearTaskState) {
     m.readCursorSeq = Math.max(m.readCursorSeq, m.pendingWakeupSeq)
-    delete m.lastWakeTaskSeq; delete m.silentExitNudgeSeq; delete m.lastWakeCompletionSeq
-    delete m.lastWakeRequestId; delete m.inflightWakeup; delete m.inflightNudge
+    clearMemberTaskFields(m, true)
   }
 }
 
@@ -498,13 +496,12 @@ export function createGroupHandlers(
         }
         const retainedWorktrees = [...retainedById.values()]
         const now = Date.now()
-        await groups.mutateGroup(freshGroup.id, (draft) => {
+        await groups.updateGroupMeta(freshGroup.id, (draft) => {
           draft.status = 'closed'; draft.closedAt = now; draft.updatedAt = now; draft.retainedWorktrees = retainedWorktrees
           delete draft.lastReportHadActiveWorkers; delete draft.inflightReport; delete draft.reportRecovery; delete draft.peerHopsSinceCoordinator
           if (closing.summary?.trim()) draft.closeSummary = closing.summary.trim()
           if (input.acknowledgeWorkerErrors === true) draft.pendingWorkerErrorAcks = 'all'
           for (const m of draft.members) archiveMemberDraft(m, now, readMemberRuntime)
-          return { group: draft, result: undefined }
         })
         for (const m of activeMembers) {
           const s = readConversationOrUndefined(m.conversationId)

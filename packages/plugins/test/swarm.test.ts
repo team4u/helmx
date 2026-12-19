@@ -916,9 +916,10 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   assert.ok(sessionDocCalls.length >= 1 && sessionDocCalls.every((id) => id === 101))
 
   const closeGate = deferred<void>()
-  const closingPromise = store.mutateGroup(created.id, async (draft: CollabGroupRecord) => {
+  const closingPromise = store.updateGroupMeta(created.id, async (draft: CollabGroupRecord) => {
     await closeGate.promise
-    return { group: { ...draft, status: 'closed' as const, closedAt: 2000 }, result: true }
+    draft.status = 'closed'
+    draft.closedAt = 2000
   })
   const racingPost = store.appendPost(created.id, { from: 'author', kind: 'comment', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, refs: [], body: 'late post' })
   closeGate.resolve()
@@ -1008,12 +1009,11 @@ test('swarm-unit15b: commit boundary — pre-commit refusal & meta failure roll 
   // C) Post-commit release failure reports error without failing commit
   faults.manage = 'release'
   reported.length = 0
-  await store.mutateGroup(id, (draft) => {
+  await store.updateGroupMeta(id, (draft) => {
     const carol = draft.members.find((m) => m.name === 'carol')!
     carol.lifecycle = 'archived'
     carol.archivedAt = 3000
     draft.updatedAt = 3000
-    return { group: draft, result: undefined }
   })
   assert.equal(store.findMember(store.getGroup(id)!, 'carol')?.lifecycle, 'archived')
   assert.equal(readDisk(id).meta.archivedMemberCount, 1)
@@ -1999,14 +1999,35 @@ test('large persisted unread ranges deliver bounded wake and report receipts, wi
     archivedBefore = view.nextArchivedBefore
   } while (archivedBefore !== undefined)
   assert.deepEqual(archivedNames, archived.toReversed().map((m) => m.name))
-  await runtime.mutateGroup(id, (draft) => {
+  await runtime.updateGroupMeta(id, (draft) => {
     draft.members[0]!.readCursorSeq = 1; draft.members[0]!.pendingWakeupSeq = 1
-    return { group: draft, result: undefined }
   })
   const paused = await handlers.boardStatus({ groupId: id }, 100)
   assert.equal(paused.members.find((m) => m.name === 'verifier')?.pausedWakeupCount, 2)
   assert.ok(!paused.posts.some((p) => p.seq === 2))
   await runtime.stopAndClear()
+})
+
+test('startup reconciles only the wake intent it classified', async () => {
+  const first = { requestId: 'swarm-wakeup:grp_stale_intent:w1:1-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0 }
+  const next = { requestId: 'swarm-wakeup:grp_stale_intent:w1:1-2', fromSeq: 1, toSeq: 2, baseCompletionSeq: 1 }
+  const member = makeMember({ name: 'w1', conversationId: 11, readCursorSeq: 0, pendingWakeupSeq: 2, inflightWakeup: first })
+  const group = makeGroup({ id: 'grp_stale_intent', coordinatorConversationId: 1, headSeq: 2, members: [member] })
+  const convs = new Map<number, Record<string, unknown>>([[11, { status: 'working', completionSeq: 1 }]])
+  const queried = deferred<string>()
+  const result = deferred<{ status: 'done' }>()
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    getConversationSubmission: (_id: number, requestId: string) => { queried.resolve(requestId); return result.promise },
+  } })
+  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, [])
+  const reconciliation = healing.reconcileSingleRecoveredGroup(group.id)
+  const classified = await queried.promise
+  member.inflightWakeup = next
+  result.resolve({ status: 'done' })
+  await reconciliation
+  assert.equal(classified, first.requestId)
+  assert.equal(member.readCursorSeq, 0)
+  assert.deepEqual(member.inflightWakeup, next)
 })
 
 test('group write admission rejects queued bytes and releases capacity after a blocked write', async (t) => {
@@ -2015,7 +2036,7 @@ test('group write admission rejects queued bytes and releases capacity after a b
   const { runtime } = makeMockCollabRuntime(dir)
   await runtime.loadAllFromDisk()
   const group = await runtime.createGroup({ coordinatorConversationId: 1, title: 'Pending writes' })
-  const mutation = runtime.mutateGroup(group.id, async (draft) => { await gate.promise; return { group: draft, result: undefined } })
+  const mutation = runtime.updateGroupMeta(group.id, async () => { await gate.promise })
   const comment = (i: number) => runtime.appendPost(group.id, {
     from: 'coordinator', kind: 'comment', to: ['coordinator'], resolvedTargets: [], wake: false, refs: [],
     body: 'a'.repeat(96 * 1024), idempotencyKey: `admission-${i}`,
@@ -2098,7 +2119,7 @@ test('a committed close stays readable when the catalog write fails and is repai
   try {
     catalog.exec(`CREATE TRIGGER reject_close BEFORE INSERT ON groups WHEN NEW.status = 'closed'
       BEGIN SELECT RAISE(FAIL, 'test catalog write failure'); END`)
-    await runtime.mutateGroup(group.id, (draft) => ({ group: { ...draft, status: 'closed', closedAt: Date.now() }, result: undefined }))
+    await runtime.updateGroupMeta(group.id, (draft) => { draft.status = 'closed'; draft.closedAt = Date.now() })
     assert.equal(runtime.getGroup(group.id)?.status, 'closed')
     assertThrowsCode(() => [...runtime.listGroups()], 'swarm_catalog_unavailable', 503)
     catalog.exec('DROP TRIGGER reject_close')

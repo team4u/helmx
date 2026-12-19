@@ -32,7 +32,6 @@ function pickPreferredGroup(existing: CollabGroupRecord | undefined, candidate: 
 
 export function createBoardProjections(ports: ProjectionPorts): BoardProjections {
   const writtenViewDigests = new Map<number, string>()
-  const projectedCoordinators = new Set<number>()
   const cachedBadgesByCoord = new Map<number, Record<string, BoardBadgeEntry>>()
   let writtenIndexJson = '', writtenBadgesJson = ''
 
@@ -44,8 +43,9 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
   }
 
   const clearCoordinatorSlot = (coordId: number, coord: SwarmCoordinator, hasConv: boolean): void => {
-    if (projectedCoordinators.has(coordId) && hasConv) coord.getDocs().boardState.set(coordId, null)
-    projectedCoordinators.delete(coordId); writtenViewDigests.delete(coordId); cachedBadgesByCoord.delete(coordId)
+    if (writtenViewDigests.has(coordId) && hasConv) coord.getDocs().boardState.set(coordId, null)
+    writtenViewDigests.delete(coordId)
+    cachedBadgesByCoord.delete(coordId)
   }
 
   const projectSingleCoordinator = (coordId: number, group: CollabGroupRecord | undefined, coord: SwarmCoordinator): void => {
@@ -60,9 +60,10 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
 
     if (coordConv !== undefined && !group.coordinatorDetached) {
       if (writtenViewDigests.get(coordId) !== digest) {
-        coord.getDocs().boardState.set(coordId, state); writtenViewDigests.set(coordId, digest); projectedCoordinators.add(coordId)
+        coord.getDocs().boardState.set(coordId, state)
+        writtenViewDigests.set(coordId, digest)
       }
-    } else { writtenViewDigests.delete(coordId); projectedCoordinators.delete(coordId) }
+    } else writtenViewDigests.delete(coordId)
 
     if (group.status === 'active') {
       const slice: Record<string, BoardBadgeEntry> = {}
@@ -97,7 +98,7 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
       const targetByCoord = new Map<number, CollabGroupRecord>()
       for (const g of ports.getAllGroups()) targetByCoord.set(g.coordinatorConversationId, pickPreferredGroup(targetByCoord.get(g.coordinatorConversationId), g))
       for (const [coordId, group] of targetByCoord) projectSingleCoordinator(coordId, group, coord)
-      for (const coordId of new Set([...projectedCoordinators, ...cachedBadgesByCoord.keys()])) {
+      for (const coordId of new Set([...writtenViewDigests.keys(), ...cachedBadgesByCoord.keys()])) {
         if (!targetByCoord.has(coordId)) projectSingleCoordinator(coordId, undefined, coord)
       }
       flushBadgesDoc(coord)
@@ -112,7 +113,7 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
       flushBadgesDoc(coord)
     },
 
-    reset() { writtenViewDigests.clear(); projectedCoordinators.clear(); cachedBadgesByCoord.clear(); writtenIndexJson = ''; writtenBadgesJson = '' },
-    forgetCoordinator(conversationId: number) { projectedCoordinators.delete(conversationId); writtenViewDigests.delete(conversationId) },
+    reset() { writtenViewDigests.clear(); cachedBadgesByCoord.clear(); writtenIndexJson = ''; writtenBadgesJson = '' },
+    forgetCoordinator(conversationId: number) { writtenViewDigests.delete(conversationId) },
   }
 }

@@ -84,6 +84,12 @@ export interface MemberRuntimeSummary {
   doing?: string | null; lastError?: string; failureTaskId?: number; runDurationMs?: number; runStartedAt?: number; pendingAskSince?: number; pendingAskCount?: number
 }
 
+export const isStatusActiveRun = (status: string | undefined): boolean => status === 'working' || status === 'blocked'
+
+export function findActiveMember(group: CollabGroupRecord | undefined, name: string): GroupMemberState | undefined {
+  return group?.status === 'active' ? group.members.find((m) => m.name === name && m.lifecycle === 'active') : undefined
+}
+
 export const nativeRuntimeKey = (conversationId: number): MemberRuntimeKey => `conv:${conversationId}`
 export const memberRuntimeKeyOf = (member: Pick<GroupMemberState, 'conversationId'>): MemberRuntimeKey => nativeRuntimeKey(member.conversationId)
 export const memberDisplayRef = (member: Pick<GroupMemberState, 'conversationId'>): string => `#${member.conversationId}`
@@ -129,7 +135,7 @@ export interface CollabGroupRuntime {
   onConversationUpsert(conversationId: number): void
   onConversationDeleted(conversationId: number): Promise<void>
   createGroup(input: { coordinatorConversationId: number; title: string; objective?: string; createKey?: string }): Promise<CollabGroupRecord>
-  updateGroup(groupId: string, patch: { title?: string; objective?: string }): Promise<CollabGroupRecord>
+  updateGroup(groupId: string, patch: { title?: string; objective?: string }): Promise<void>
   addMemberWithBrief(
     groupId: string,
     member: Omit<GroupMemberState, 'readCursorSeq' | 'pendingWakeupSeq' | 'lastWakeTaskSeq'>,
@@ -137,10 +143,8 @@ export interface CollabGroupRuntime {
     options?: { wake?: boolean },
   ): Promise<{ group: CollabGroupRecord; member: GroupMemberState; post: BoardPost }>
   appendPost(groupId: string, draft: AppendPostDraft): Promise<BoardPost>
-  mutateGroup<T>(
-    groupId: string,
-    fn: (group: CollabGroupRecord) => MaybePromise<{ group: CollabGroupRecord; result: T }>,
-  ): Promise<T>
+  updateGroupMeta(groupId: string, fn: (group: CollabGroupRecord) => MaybePromise<void | false>): Promise<boolean>
+  updateMember(groupId: string, member: Pick<GroupMemberState, 'name' | 'conversationId'>, fn: (member: GroupMemberState) => void | false): Promise<boolean>
   onMemberTurnSettled(input: MemberTurnSettledInput): Promise<void>
   onCoordinatorTurnSettled(conversationId: number): Promise<void>
   hasInflightWakeup(groupId: string, memberName: string): boolean
