@@ -1,7 +1,7 @@
 /** builtin:steps: live task step checklist driven by `update_steps`. */
 import { COMPOSER_DOCK_SLOT, s, type Infer, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
-import { asConversationEntryEvent, asDeletedConversationId, resolveTargetConversationId } from './shared-helpers.js'
+import { asConversationEntryEvent, resolveTargetConversationId } from './shared-helpers.js'
 import {
   STEPS_ELIGIBLE_SCOPE,
   STEPS_MAX_ITEMS,
@@ -64,7 +64,7 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
         scope: STEPS_ELIGIBLE_SCOPE,
         replay: 'safe',
         async execute(input, toolCtx) {
-          const { meta } = await state.updateSteps(toolCtx.conversationId, input.steps)
+          const meta = await state.updateSteps(toolCtx.conversationId, input.steps)
           return { output: formatStepsToolOutput(meta), presentationMeta: meta }
         },
       })
@@ -78,11 +78,6 @@ export function createStepsPlugin(options: StepsPluginOptions = {}): PluginDefin
 
       ctx.hook.onTurnSettled(async (payload) => {
         if (!state.isStopping()) await state.handleTurnSettled(payload.conversation.id, payload.outcome)
-      })
-
-      ctx.host.onEvent('conversation.deleted', async (payload) => {
-        const id = asDeletedConversationId(payload)
-        if (id !== undefined) await state.handleConversationDeleted(id)
       })
 
       ctx.host.onEvent('conversation.entry', async (payload) => {

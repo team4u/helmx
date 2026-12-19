@@ -21,22 +21,6 @@ import {
 
 const REWIND_SCAN_PAGE_LIMIT = 500
 
-export interface StepsStateManager {
-  isStopping(): boolean
-  setStopping(stopping: boolean): void
-  hydrate(): void
-  stop(): Promise<void>
-  updateSteps(conversationId: number, rawSteps: unknown): Promise<{ view: StepsSessionView | null; meta: StepsToolPresentationMeta }>
-  getView(conversationId: number): StepsSessionView
-  clear(conversationId: number): Promise<StepsSessionView>
-  dismiss(conversationId: number): Promise<StepsSessionView>
-  handleHumanInput(conversationId: number): Promise<void>
-  handleTurnSettled(conversationId: number, outcome: StepsSettledOutcome): Promise<void>
-  handleReset(conversationId: number): Promise<void>
-  handleRewind(conversationId: number): Promise<void>
-  handleConversationDeleted(conversationId: number): Promise<void>
-}
-
 function extractStepsMetaFromEntry(entry: { kind: string; model?: unknown[] }): StepsToolPresentationMeta | undefined {
   if (entry.kind !== 'pi.tool-result' || !Array.isArray(entry.model)) return undefined
   for (let i = entry.model.length - 1; i >= 0; i--) {
@@ -53,10 +37,9 @@ export function createStepsStateManager(deps: {
   recordDoc: PluginSessionDocHandle<StepsConversationRecord | null>
   stepsDoc: PluginSessionDocHandle<StepsSessionView | null>
   now: () => number
-}): StepsStateManager {
+}) {
   const { ctx, recordDoc, stepsDoc, now } = deps
   const queue = createKeyedQueue<number>()
-  const records = new Map<number, StepsConversationRecord>()
   let stopping = false
 
   const syncSessionDoc = (conversationId: number, record: StepsConversationRecord | undefined): void => {
@@ -64,28 +47,27 @@ export function createStepsStateManager(deps: {
     ignoreConversationNotFound(() => { if (view === null) stepsDoc.delete(conversationId); else stepsDoc.set(conversationId, view) })
   }
 
-  const writeRecord = (conversationId: number, record: StepsConversationRecord | undefined, tolerateMissing: boolean): void => {
-    if (!record || record.steps.length === 0) {
-      records.delete(conversationId)
-      ignoreConversationNotFound(() => recordDoc.delete(conversationId))
-    } else {
-      records.set(conversationId, record)
-      if (tolerateMissing) ignoreConversationNotFound(() => recordDoc.set(conversationId, record))
-      else recordDoc.set(conversationId, record)
-    }
-  }
+  const readRecord = (conversationId: number): StepsConversationRecord | undefined =>
+    parseStepsConversationRecord(ignoreConversationNotFound(() => recordDoc.get(conversationId)))
 
-  const persistRecord = async (conversationId: number, nextRecord: StepsConversationRecord | undefined): Promise<void> => {
-    const prevRecord = records.get(conversationId)
-    writeRecord(conversationId, nextRecord, false)
+  const persistRecord = async (conversationId: number, next: StepsConversationRecord | undefined): Promise<void> => {
+    const previous = readRecord(conversationId)
+    if (next === undefined) ignoreConversationNotFound(() => recordDoc.delete(conversationId))
+    else recordDoc.set(conversationId, next)
     try {
       await recordDoc.flush()
     } catch (err) {
-      // Revert synchronous mirror on flush failure so memory stays aligned with SQLite.
-      writeRecord(conversationId, prevRecord, true)
+      ignoreConversationNotFound(() => previous === undefined
+        ? recordDoc.delete(conversationId)
+        : recordDoc.set(conversationId, previous))
       throw err
     }
-    syncSessionDoc(conversationId, nextRecord)
+    syncSessionDoc(conversationId, next)
+  }
+
+  const clearRecord = async (conversationId: number): Promise<void> => {
+    if (readRecord(conversationId)) await persistRecord(conversationId, undefined)
+    else syncSessionDoc(conversationId, undefined)
   }
 
   const assertActive = (conversationId: number): void => {
@@ -111,9 +93,9 @@ export function createStepsStateManager(deps: {
   }
 
   const enqueueExisting = (conversationId: number, fn: (current: StepsConversationRecord) => Promise<void>): Promise<void> => {
-    if (stopping || !records.has(conversationId)) return Promise.resolve()
+    if (stopping || !readRecord(conversationId)) return Promise.resolve()
     return queue.enqueue(conversationId, async () => {
-      const current = stopping ? undefined : records.get(conversationId)
+      const current = stopping ? undefined : readRecord(conversationId)
       if (current) await fn(current)
     })
   }
@@ -147,57 +129,49 @@ export function createStepsStateManager(deps: {
 
   return {
     isStopping: () => stopping,
-    setStopping: (value) => { stopping = value },
+    setStopping: (value: boolean) => { stopping = value },
 
     hydrate() {
-      records.clear()
       for (const convId of recordDoc.listConversationIds()) {
-        const raw = ignoreConversationNotFound(() => recordDoc.get(convId))
-        if (raw == null) continue
-        const parsed = parseStepsConversationRecord(raw)
+        const parsed = readRecord(convId)
         const conv = getConversationOrUndefined(ctx.host, convId)
         if (!parsed || !isStepsConversationEligible(conv)) {
           ignoreConversationNotFound(() => recordDoc.delete(convId))
           continue
         }
-        records.set(convId, parsed)
         syncSessionDoc(convId, parsed)
       }
     },
 
-    async stop() { stopping = true; await queue.drain(); records.clear() },
+    async stop() { stopping = true; await queue.drain() },
 
-    async updateSteps(conversationId, rawSteps) {
+    async updateSteps(conversationId: number, rawSteps: unknown) {
       assertActive(conversationId)
       const normalized = normalizeStepItems(rawSteps, (text) => ctx.host.redact(text))
       return enqueueEligible(conversationId, async () => {
-        const nextVersion = (records.get(conversationId)?.version ?? 0) + 1
+        const nextVersion = (readRecord(conversationId)?.version ?? 0) + 1
         const meta = buildStepsPresentationMeta(normalized, nextVersion)
-        if (normalized.length === 0) {
-          await persistRecord(conversationId, undefined)
-          return { view: null, meta }
-        }
-        const nextRecord: StepsConversationRecord = { steps: normalized, version: nextVersion, updatedAt: now() }
-        await persistRecord(conversationId, nextRecord)
-        return { view: toStepsSessionView(nextRecord), meta }
+        await persistRecord(conversationId, normalized.length > 0
+          ? { steps: normalized, version: nextVersion, updatedAt: now() }
+          : undefined)
+        return meta
       })
     },
 
-    getView: (conversationId) =>
+    getView: (conversationId: number) =>
       isStepsConversationEligible(ctx.host.getConversation(conversationId))
-        ? toStepsActionView(records.get(conversationId))
+        ? toStepsActionView(readRecord(conversationId))
         : createEmptyStepsSessionView(),
 
-    clear: (conversationId) =>
+    clear: (conversationId: number) =>
       enqueueEligible(conversationId, async () => {
-        if (records.has(conversationId)) await persistRecord(conversationId, undefined)
-        else ignoreConversationNotFound(() => stepsDoc.delete(conversationId))
+        await clearRecord(conversationId)
         return createEmptyStepsSessionView()
       }),
 
-    dismiss: (conversationId) =>
+    dismiss: (conversationId: number) =>
       enqueueEligible(conversationId, async () => {
-        const current = records.get(conversationId)
+        const current = readRecord(conversationId)
         if (!current) return createEmptyStepsSessionView()
         if (current.dismissedAtVersion === current.version) return toStepsActionView(current)
         const nextRecord: StepsConversationRecord = { ...current, dismissedAtVersion: current.version }
@@ -205,21 +179,21 @@ export function createStepsStateManager(deps: {
         return toStepsActionView(nextRecord)
       }),
 
-    handleHumanInput: (conversationId) =>
+    handleHumanInput: (conversationId: number) =>
       enqueueExisting(conversationId, (cur) =>
         isStepsAllTerminal(cur.steps) ? persistRecord(conversationId, undefined) : clearSettledOutcome(conversationId, cur),
       ),
 
-    handleTurnSettled: (conversationId, outcome) =>
+    handleTurnSettled: (conversationId: number, outcome: StepsSettledOutcome) =>
       enqueueExisting(conversationId, async (cur) => {
         if (isStepsAllCompleted(cur.steps)) await persistRecord(conversationId, undefined)
         else if (isStepsAllTerminal(cur.steps)) await clearSettledOutcome(conversationId, cur)
         else if (cur.settledOutcome !== outcome) await persistRecord(conversationId, { ...cur, settledOutcome: outcome })
       }),
 
-    handleReset: (conversationId) => enqueueExisting(conversationId, () => persistRecord(conversationId, undefined)),
+    handleReset: (conversationId: number) => enqueueExisting(conversationId, () => persistRecord(conversationId, undefined)),
 
-    handleRewind(conversationId) {
+    handleRewind(conversationId: number) {
       if (stopping || !isStepsConversationEligible(getConversationOrUndefined(ctx.host, conversationId))) {
         return Promise.resolve()
       }
@@ -229,38 +203,20 @@ export function createStepsStateManager(deps: {
         try {
           latestMeta = await findLatestVisibleStepsBeforeRewind(conversationId)
         } catch (err) {
-          if (isConversationNotFoundError(err)) {
-            if (records.has(conversationId)) await persistRecord(conversationId, undefined)
-            return
-          }
+          if (isConversationNotFoundError(err)) return
           throw err
         }
         if (stopping) return
         // Only active/incomplete checklists before the rewind cut remain active.
         if (!latestMeta || latestMeta.steps.length === 0 || latestMeta.allTerminal) {
-          if (records.has(conversationId)) await persistRecord(conversationId, undefined)
-          else ignoreConversationNotFound(() => stepsDoc.delete(conversationId))
-          return
+          return clearRecord(conversationId)
         }
         const nextRecord: StepsConversationRecord = {
           steps: latestMeta.steps.map((s) => ({ title: s.title, status: s.status })),
-          version: (records.get(conversationId)?.version ?? 0) + 1,
+          version: (readRecord(conversationId)?.version ?? 0) + 1,
           updatedAt: now(),
         }
         await persistRecord(conversationId, nextRecord)
-      })
-    },
-
-    handleConversationDeleted(conversationId) {
-      if (!records.has(conversationId)) {
-        ignoreConversationNotFound(() => recordDoc.delete(conversationId))
-        return Promise.resolve()
-      }
-      return queue.enqueue(conversationId, async () => {
-        records.delete(conversationId)
-        ignoreConversationNotFound(() => recordDoc.delete(conversationId))
-        await recordDoc.flush().catch(() => {})
-        ignoreConversationNotFound(() => stepsDoc.delete(conversationId))
       })
     },
   }
