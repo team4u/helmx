@@ -6,9 +6,9 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import fsp, { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { HelmxError, validatePromptTemplate, type ProviderConfig } from '@helmx/protocol'
 import { FileNotFoundError, isPrivateMode, JsonConfigFile } from '@helmx/env-io'
 import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles, useTempDir } from '@helmx/test-kit/node'
@@ -95,6 +95,37 @@ test('template writes from separate services share one file transaction', async 
     second.save('second', { label: 'Second', prompt: 'second prompt' }),
   ])
   assert.deepEqual((await first.list()).map(({ id }) => id).sort(), ['first', 'second'])
+})
+
+test('template writes stay in call order when the first file lock lookup stalls', async (t) => {
+  const dir = useTempDir(t, 'helmx-template-lock-order-')
+  const file = join(dir, 'templates.json')
+  const service = new TemplateService(dir)
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const lookup = fsp.realpath
+  let lookups = 0
+  const spy = vi.spyOn(fsp, 'realpath').mockImplementation(async (path, opts) => {
+    if (path === file && ++lookups === 1) {
+      entered.resolve()
+      await release.promise
+    }
+    return lookup(path, opts)
+  })
+  t.onTestFinished(() => spy.mockRestore())
+
+  const first = service.save('t', { label: 'First', prompt: 'first prompt' })
+  await entered.promise
+  const second = service.save('t', { label: 'Second', prompt: 'second prompt' })
+  try {
+    // Force a separate second lookup, if any, to finish before the first can proceed.
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    if (lookups > 1) await second
+  } finally {
+    release.resolve()
+  }
+  await Promise.all([first, second])
+  assert.equal((await service.get('t'))?.label, 'Second')
 })
 
 test('every default platform write entry consults the host guard once and rejects before touching disk', async (t) => {
