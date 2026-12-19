@@ -574,6 +574,7 @@ export function RightStageShell({
   // host that only moves between the inline pane and the overlay dialog, so collapsing, reopening
   // or crossing the inline/overlay breakpoint never remounts an editor.
   const overlayOpen = !inline && isVisibleStage
+  const stagePointerDowns = useRef(new WeakSet<Event>())
   const inlineSlotRef = useRef<HTMLDivElement | null>(null)
   const overlaySlotRef = useRef<HTMLDivElement | null>(null)
   const placeStageHost = useCallback((preferred: HTMLElement | null): void => {
@@ -625,7 +626,10 @@ export function RightStageShell({
   // overlay's DOM for hit testing and focus, and use the default body portal in the inline pane.
   const stageContent = (
     <FloatingPortalContainerHost active={!inline}>
-      <div className="right-stage-stage-content">
+      <div
+        className="right-stage-stage-content"
+        onPointerDownCapture={overlayOpen ? (event) => stagePointerDowns.current.add(event.nativeEvent) : undefined}
+      >
         <FloatingLayerRegistryContext.Provider value={floatingLayerRegistry}>
           <ScreenTopbarNavigationContext.Provider value={navigationValue ?? EMPTY_TOPBAR_NAVIGATION}>{stageInner}</ScreenTopbarNavigationContext.Provider>
         </FloatingLayerRegistryContext.Provider>
@@ -653,6 +657,11 @@ export function RightStageShell({
             <DialogContent
               className="right-stage-overlay-dialog" data-helmx-panel="split" data-right-mode="overlay" data-right-tab-count={rightStage.tabs.length}
               aria-label={activeAriaLabel} aria-describedby={undefined}
+              onPointerDownOutside={(event) => {
+                // The stage is a React portal sibling of the overlay. Its floating layers
+                // can disappear on click before Radix settles the original pointerdown.
+                if (stagePointerDowns.current.has(event.detail.originalEvent)) event.preventDefault()
+              }}
               onEscapeKeyDown={(event) => {
                 // The overlay owns Escape: a layer opened from the stage closes first, then a
                 // single-slot preview tab, then the stage itself.
