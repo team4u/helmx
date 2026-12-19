@@ -32,6 +32,7 @@ import {
   buildMergedInputHistory,
   clearStandbyDraft,
   getStandbyDraft,
+  recallComposerHistory,
   releaseStandbyAnchor,
   resolveStandbyEffectiveModel,
   setStandbyDraftInputMeta,
@@ -103,10 +104,9 @@ export function StandbyComposer({
   const { openTarget } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()
   const persistenceScopeKey = standbyDraftScopeKey(draftKey)
-  const { sessionHistory } = useComposerInputHistory(persistenceScopeKey)
+  const sessionHistory = useComposerInputHistory(persistenceScopeKey)
   const mergedStandbyHistory = useMemo(() => buildMergedInputHistory(sessionHistory), [sessionHistory])
   const [restoredSessionDraft, setRestoredSessionDraft] = useState(false)
-  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null)
   const restoredScopeRef = useRef<string | null>(null)
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const busy = draft.sending
@@ -121,16 +121,16 @@ export function StandbyComposer({
     updateStandbyDraft(draftKey, { text: next, templateSession: undefined })
   }, [draftKey])
   const setDraftMeta = useCallback((metaKey: string, value: unknown) => setStandbyDraftInputMeta(draftKey, metaKey, value), [draftKey])
-  const stageReference = useCallback((ref: ContextReference): void => {
+  const stageReferences = useCallback((refs: ReadonlyArray<ContextReference>): void => {
     const cur = getStandbyDraft(draftKey)
     if (cur.sending) return
-    const merged = mergeContextReferences(cur.references, [ref])
+    const merged = mergeContextReferences(cur.references, refs)
     if (merged.changed) updateStandbyDraft(draftKey, { references: merged.references })
   }, [draftKey])
   const removeReference = useCallback((ref: ContextReference) => {
     updateStandbyDraft(draftKey, { references: removeContextReference(getStandbyDraft(draftKey).references, ref) })
   }, [draftKey])
-  const handleDropReferences = useCallback((refs: ReadonlyArray<ContextReference>) => { for (const ref of refs) stageReference(ref) }, [stageReference])
+  const stageReference = useCallback((ref: ContextReference) => stageReferences([ref]), [stageReferences])
   const { handleDropArtifacts, handleDropRejectedArtifact } = useComposerArtifactDrop({
     targetConversationId: draft.conversationId,
     scopeIdentity: draftKey,
@@ -143,27 +143,21 @@ export function StandbyComposer({
   })
 
   useEffect(() => {
-    const scopeToken = `${draftKey}:${persistenceScopeKey}`
-    if (restoredScopeRef.current !== scopeToken) {
-      restoredScopeRef.current = scopeToken
-      const cur = getStandbyDraft(draftKey)
-      const occupied = cur.text !== '' || cur.references.length > 0 || cur.localFiles.length > 0 || cur.uploaded.length > 0 || cur.templateSession !== undefined || cur.sending || cur.conversationId !== undefined
-      const saved = occupied ? null : draftPersistence.readSavedDraft(persistenceScopeKey)
-      if (saved !== null) {
-        updateStandbyDraft(draftKey, { text: saved.text, references: saved.references })
-        setRestoredSessionDraft(true)
-      } else {
-        setRestoredSessionDraft(false)
-      }
-    }
-    setHydratedScopeKey(persistenceScopeKey)
+    if (restoredScopeRef.current === persistenceScopeKey) return
+    restoredScopeRef.current = persistenceScopeKey
+    const current = getStandbyDraft(draftKey)
+    const occupied = current.text !== '' || current.references.length > 0 || current.localFiles.length > 0 || current.uploaded.length > 0 || current.templateSession !== undefined || current.sending || current.conversationId !== undefined
+    const saved = occupied ? null : draftPersistence.readSavedDraft(persistenceScopeKey)
+    if (saved !== null) updateStandbyDraft(draftKey, { text: saved.text, references: saved.references })
+    setRestoredSessionDraft(saved !== null)
   }, [draftKey, draftPersistence, persistenceScopeKey])
 
-  useEffect(() => { if (draft.sending || draft.conversationId !== undefined) setRestoredSessionDraft(false) }, [draft.conversationId, draft.sending])
   useEffect(() => {
-    if (hydratedScopeKey !== persistenceScopeKey || draft.sending || draft.templateSession !== undefined || draft.conversationId !== undefined) return
-    draftPersistence.writeSavedDraft(persistenceScopeKey, { text: draft.text, references: draft.references })
-  }, [draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draftPersistence, hydratedScopeKey, persistenceScopeKey])
+    // Hydration above may already have put the restored text in the store during this commit.
+    const current = getStandbyDraft(draftKey)
+    if (current.sending || current.conversationId !== undefined) setRestoredSessionDraft(false)
+    else if (current.templateSession === undefined) draftPersistence.writeSavedDraft(persistenceScopeKey, current)
+  }, [draftKey, draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draftPersistence, persistenceScopeKey])
 
   const handleClearRestoredDraft = useCallback(() => {
     setRestoredSessionDraft(false)
@@ -175,11 +169,7 @@ export function StandbyComposer({
     (recalledText: string, recalledReferences?: ReadonlyArray<ContextReference>, mode: 'replace' | 'append' = 'replace'): void => {
       if (busy) return
       setRestoredSessionDraft(false)
-      const cur = getStandbyDraft(draftKey)
-      const nextText = mode === 'append' && cur.text.trim() !== '' ? `${cur.text.replace(/\s+$/, '')}\n\n${recalledText}` : recalledText
-      const baseRefs = mode === 'append' ? cur.references : []
-      const nextRefs = recalledReferences?.length ? mergeContextReferences(baseRefs, recalledReferences).references : [...baseRefs]
-      updateStandbyDraft(draftKey, { text: nextText, references: nextRefs, templateSession: undefined })
+      updateStandbyDraft(draftKey, recallComposerHistory(getStandbyDraft(draftKey), recalledText, recalledReferences, mode))
       requestAnimationFrame(() => textareaRef.current?.focus())
     },
     [busy, draftKey, textareaRef],
@@ -238,7 +228,7 @@ export function StandbyComposer({
     onStageReference: stageReference,
     onRemoveReference: removeReference,
     onFiles: onAddFiles,
-    onDropReferences: handleDropReferences,
+    onDropReferences: stageReferences,
     onDropArtifacts: handleDropArtifacts,
     onDropRejectedArtifact: handleDropRejectedArtifact,
     commandsDisabled: inFlight,
