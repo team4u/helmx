@@ -7,19 +7,16 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import type { PluginUiContribution } from '@helmx/protocol'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { makeConversation, makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const React = await import('react')
-const { act } = React
-const { createRoot } = await import('react-dom/client')
-type Root = import('react-dom/client').Root
 const { PluginClientContext, createPluginClientContext, usePluginContext, PluginSlot } = await import('@helmx/plugin-client')
 const { matchesUiScope } = await import('../src/lib/types.js')
 const { collectSlotItems, isValidSlotTarget } = await import('../src/ui/plugin-slot-model.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { makeTestStore } = await import('./helpers/store.js')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { withStoreRoot } = await import('./helpers/host-store.js')
 const { createPluginClientHostPort } = await import('../src/lib/plugin-client-host.js')
 
 afterEach(resetHappyDom)
@@ -29,14 +26,21 @@ const slotContribution = (pluginId: string, id: string, target: string, extra: R
   pluginId, surface: 'plugin.slot', spec: { id, target, client: { module: 'x.tsx', export: 'X' }, ...extra },
 })
 
-function renderSlot(store: ReturnType<typeof makeTestStore>, ownerId: string, node: React.ReactElement): { host: HTMLDivElement; unmount: () => void } {
-  const ownerCtx = createPluginClientContext(createPluginClientHostPort(store), ownerId, undefined)
-  const host = document.createElement('div')
-  const el = e(HostStoreProviders, { value: store }, e(PluginClientContext.Provider, { value: ownerCtx }, node))
-  let root!: Root
-  act(() => { root = createRoot(host); root.render(el) })
-  act(() => { root.render(el) })
-  return { host, unmount: () => act(() => { root.unmount() }) }
+function slotStore(uiContributions: PluginUiContribution[]) {
+  const hashes = new Map<string, Record<string, string>>()
+  for (const { pluginId, spec } of uiContributions) {
+    const moduleRef = (spec as { client?: { module: string } }).client?.module
+    if (!moduleRef) continue
+    const clientHashes = hashes.get(pluginId) ?? {}
+    clientHashes[moduleRef] = 'seeded'
+    hashes.set(pluginId, clientHashes)
+  }
+  return makeTestStore({ uiContributions, plugins: Array.from(hashes, ([id, clientHashes]) => makePlugin({ id, clientHashes })) })
+}
+
+const withSlot = <T>(store: ReturnType<typeof makeTestStore>, slot: React.ReactElement, run: (host: HTMLElement) => T | Promise<T>): Promise<T> => {
+  const owner = createPluginClientContext(createPluginClientHostPort(store), 'owner', undefined)
+  return withStoreRoot(store, e(PluginClientContext.Provider, { value: owner }, slot), ({ host }) => run(host))
 }
 
 test('isValidSlotTarget / collectSlotItems / matchesUiScope 纯函数契约', () => {
@@ -71,54 +75,54 @@ test('isValidSlotTarget / collectSlotItems / matchesUiScope 纯函数契约', ()
   assert.equal(matchesUiScope(undefined, undefined), true)
 })
 
-test('PluginSlot 渲染：短名补全、贡献者上下文、single/fallback、环检测与 DOM 锚点/错误隔离', () => {
+test('PluginSlot 渲染：短名补全、贡献者上下文、single/fallback、环检测与 DOM 锚点/错误隔离', async () => {
   seedPluginClientModule('p2', 'zone.tsx', { ZoneBadge: (p: Record<string, unknown>) => e('div', { 'data-zone': String(p['zone']) }, `contributor:${usePluginContext().pluginId}`) })
-  const s1 = renderSlot(makeTestStore({ uiContributions: [slotContribution('p2', 'badge', 'owner/zone', { client: { module: 'zone.tsx', export: 'ZoneBadge' } })] }), 'owner', e(PluginSlot, { name: 'zone', slotProps: { zone: 'east' } }))
-  assert.equal(s1.host.querySelector('[data-zone="east"]')?.textContent, 'contributor:p2')
-  s1.unmount()
+  const badgeStore = slotStore([slotContribution('p2', 'badge', 'owner/zone', { client: { module: 'zone.tsx', export: 'ZoneBadge' } })])
+  await withSlot(badgeStore, e(PluginSlot, { name: 'zone', slotProps: { zone: 'east' } }), (host) => {
+    assert.equal(host.querySelector('[data-zone="east"]')?.textContent, 'contributor:p2')
+  })
 
-  // single & fallback
   seedPluginClientModule('p1', 'a.tsx', { ItemA: () => e('div', null, 'A') })
   seedPluginClientModule('p2', 'b.tsx', { ItemB: () => e('div', null, 'B') })
-  const storeMulti = makeTestStore({ uiContributions: [slotContribution('p1', 'a', 'owner/zone', { client: { module: 'a.tsx', export: 'ItemA' } }), slotContribution('p2', 'b', 'owner/zone', { client: { module: 'b.tsx', export: 'ItemB' }, priority: 5 })] })
-  const sSingle = renderSlot(storeMulti, 'owner', e(PluginSlot, { name: 'zone', mode: 'single' }))
-  assert.equal(sSingle.host.textContent, 'B')
-  sSingle.unmount()
-  const sFallback = renderSlot(storeMulti, 'owner', e(PluginSlot, { name: 'empty-slot', fallback: e('div', null, 'nope') }))
-  assert.equal(sFallback.host.textContent, 'nope')
-  sFallback.unmount()
+  const storeMulti = slotStore([
+    slotContribution('p1', 'a', 'owner/zone', { client: { module: 'a.tsx', export: 'ItemA' } }),
+    slotContribution('p2', 'b', 'owner/zone', { client: { module: 'b.tsx', export: 'ItemB' }, priority: 5 }),
+  ])
+  for (const [props, text] of [
+    [{ name: 'zone', mode: 'single' }, 'B'],
+    [{ name: 'empty-slot', fallback: e('div', null, 'nope') }, 'nope'],
+  ] as const) {
+    await withSlot(storeMulti, e(PluginSlot, props), (host) => assert.equal(host.textContent, text))
+  }
 
-  // 环检测
   seedPluginClientModule('p2', 'cycle.tsx', { CycleItem: () => { usePluginContext(); return e(PluginSlot, { name: 'owner/loop' }) } })
-  const sCycle = renderSlot(makeTestStore({ uiContributions: [slotContribution('p2', 'cycle', 'owner/loop', { client: { module: 'cycle.tsx', export: 'CycleItem' } })] }), 'owner', e(PluginSlot, { name: 'loop' }))
-  assert.match(sCycle.host.textContent ?? '', /Plugin slot cycle detected/)
-  sCycle.unmount()
+  const cycleStore = slotStore([slotContribution('p2', 'cycle', 'owner/loop', { client: { module: 'cycle.tsx', export: 'CycleItem' } })])
+  await withSlot(cycleStore, e(PluginSlot, { name: 'loop' }), (host) => assert.match(host.textContent ?? '', /Plugin slot cycle detected/))
 
   // DOM 锚点、display:contents、inline 与崩溃/缺失轨道错误隔离
   seedPluginClientModule('p-ok', 'ok.tsx', { OkItem: () => e('span', { 'data-ok': '1' }, 'ok-item') })
   seedPluginClientModule('p-boom', 'boom.tsx', { BoomItem: () => { throw new Error('slot child crashed') } })
-  const resilientStore = makeTestStore({
-    uiContributions: [
-      slotContribution('p-boom', 'boom', 'owner/resilient', { priority: 10, client: { module: 'boom.tsx', export: 'BoomItem' } }),
-      { pluginId: 'p-missing', surface: 'plugin.slot', spec: { id: 'missing', target: 'owner/resilient', priority: 5 } },
-      slotContribution('p-ok', 'ok', 'owner/resilient', { client: { module: 'ok.tsx', export: 'OkItem' } }),
-    ],
-  })
+  const resilientStore = slotStore([
+    slotContribution('p-boom', 'boom', 'owner/resilient', { priority: 10, client: { module: 'boom.tsx', export: 'BoomItem' } }),
+    { pluginId: 'p-missing', surface: 'plugin.slot', spec: { id: 'missing', target: 'owner/resilient', priority: 5 } },
+    slotContribution('p-ok', 'ok', 'owner/resilient', { client: { module: 'ok.tsx', export: 'OkItem' } }),
+  ])
   const prevErr = console.error
   console.error = () => {}
-  const sRes = renderSlot(resilientStore, 'owner', e('div', null, e(PluginSlot, { name: 'resilient' }), e(PluginSlot, { name: 'resilient', className: 'slot-box' }), e(PluginSlot, { name: 'resilient', inline: true })))
   try {
-    const anchors = [...sRes.host.querySelectorAll<HTMLElement>('[data-helmx-slot="owner/resilient"]')]
-    assert.equal(anchors.length, 3)
-    assert.ok(anchors[0]!.tagName === 'DIV' && anchors[0]!.style.display === 'contents')
-    assert.ok(anchors[1]!.classList.contains('slot-box') && anchors[1]!.style.display === '')
-    assert.ok(anchors[2]!.tagName === 'SPAN' && anchors[2]!.style.display === 'contents')
-    assert.match(anchors[0]!.textContent ?? '', /slot child crashed/)
-    assert.match(anchors[0]!.textContent ?? '', /declares no client component reference/)
-    assert.ok(anchors[0]!.querySelector('[data-ok="1"]') !== null)
+    const panes = e('div', null, e(PluginSlot, { name: 'resilient' }), e(PluginSlot, { name: 'resilient', className: 'slot-box' }), e(PluginSlot, { name: 'resilient', inline: true }))
+    await withSlot(resilientStore, panes, (host) => {
+      const anchors = [...host.querySelectorAll<HTMLElement>('[data-helmx-slot="owner/resilient"]')]
+      assert.equal(anchors.length, 3)
+      assert.ok(anchors[0]!.tagName === 'DIV' && anchors[0]!.style.display === 'contents')
+      assert.ok(anchors[1]!.classList.contains('slot-box') && anchors[1]!.style.display === '')
+      assert.ok(anchors[2]!.tagName === 'SPAN' && anchors[2]!.style.display === 'contents')
+      assert.match(anchors[0]!.textContent ?? '', /slot child crashed/)
+      assert.match(anchors[0]!.textContent ?? '', /declares no client component reference/)
+      assert.ok(anchors[0]!.querySelector('[data-ok="1"]') !== null)
+    })
   } finally {
     console.error = prevErr
-    sRes.unmount()
   }
 })
 

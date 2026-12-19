@@ -6,7 +6,7 @@ import { renderToStaticMarkup, renderToString } from 'react-dom/server'
 import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol'
 import { actClick, actType, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { clickCategoryTab, mountWithTestStore } from './helpers/center-harness.js'
+import { clickCategoryTab, withTestStore } from './helpers/center-harness.js'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { ModelCard } from '../src/models/ModelCard.js'
 import { ModelCenter } from '../src/models/ModelCenter.js'
@@ -33,6 +33,11 @@ const renderHtml = (el: React.ReactElement, storeOpts?: Parameters<typeof makeTe
   const tree = e(HostStoreProviders, { value: makeTestStore(storeOpts) }, el)
   return asString ? renderToString(tree) : renderToStaticMarkup(tree)
 }
+
+const withModelCenter = (...[element, overrides, run]: Parameters<typeof withTestStore<void>>) =>
+  withTestStore(element, overrides, async (mounted) => {
+    try { await run(mounted) } finally { localStorage.removeItem('helmx:locale') }
+  })
 
 const makeModel = (provider: string, modelId: string, extra: Partial<ModelDescriptor> = {}): ModelDescriptor => ({
   id: `${provider}/${modelId}`, provider, modelId, available: true, thinkingLevels: ['off'], ...extra,
@@ -257,21 +262,17 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       return jsonOk({ ok: true })
     },
     async () => {
-      const m = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
+      await withModelCenter(e(ModelCenter, { inlineDrawer: true }), {
         primaryTarget: { kind: 'models', tab: 'defaults' },
         models: [makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['off', 'low', 'high'] }), makeModel('openai', 'gpt-4o-mini', { thinkingLevels: ['off', 'low', 'medium'] })],
         modelDefaults: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high', defaultCompactionModel: 'openai/gpt-4o-mini', defaultCompactionThinkingLevel: 'low' },
-      })
-      try {
+      }, async (m) => {
         assertMatches(m.container.textContent ?? '', ['Compaction:', 'openai/gpt-4o-mini'])
         assertMatches(m.container.querySelector('#model-defaults-model')!.textContent ?? '', ['claude-3-7-sonnet', 'high'])
         assertMatches(m.container.querySelector('#model-defaults-compaction-model')!.textContent ?? '', ['gpt-4o-mini', 'low'])
         await actClick(buttonByText(m.container, 'Save global defaults')!)
         assert.deepEqual(putBodies, [{ model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', compactionModel: 'openai/gpt-4o-mini', compactionThinkingLevel: 'low', modelThinkingLevels: {} }])
-      } finally {
-        localStorage.removeItem('helmx:locale')
-        await m.unmount()
-      }
+      })
     },
   )
 
@@ -291,8 +292,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       return jsonOk({ ok: true })
     },
     async () => {
-      const m = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), { providers: gateways, primaryTarget: { kind: 'models', providerId: 'my-gateway' } })
-      try {
+      await withModelCenter(e(ModelCenter, { inlineDrawer: true }), { providers: gateways, primaryTarget: { kind: 'models', providerId: 'my-gateway' } }, async (m) => {
         await waitForCondition(() => mountFetches.has('/api/models/providers'))
         await act(async () => {})
         const input = m.container.querySelector<HTMLInputElement>('input#model-drawer-base-url')!
@@ -303,10 +303,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
         const updated = gwPuts[0]!.providers.find((g) => g.id === 'my-gateway')
         const untouched = gwPuts[0]!.providers.find((g) => g.id === 'other-gateway')
         assert.deepEqual([updated?.baseUrl, updated?.protocol, untouched?.baseUrl, untouched?.protocol], ['http://192.168.1.5:9000/v1', 'openai', 'https://other.example.com/v1', 'anthropic'])
-      } finally {
-        localStorage.removeItem('helmx:locale')
-        await m.unmount()
-      }
+      })
     },
   )
 
@@ -321,16 +318,12 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       return jsonOk(path === '/api/models/default' ? {} : { ok: true })
     },
     async () => {
-      const m = await mountWithTestStore(e(ModelCenter, { providers: merged, inlineDrawer: true }), { primaryTarget: { kind: 'models', providerId: 'magpie' } })
-      try {
+      await withModelCenter(e(ModelCenter, { providers: merged, inlineDrawer: true }), { primaryTarget: { kind: 'models', providerId: 'magpie' } }, async (m) => {
         assert.ok(m.container.querySelector('input#model-drawer-base-url') === null)
         assert.match(m.container.textContent ?? '', /This endpoint is managed by the configuration of plugin builtin:magpie/)
         await actClick(buttonByText(m.container, 'Save configuration')!)
         assert.equal(writes.filter((w) => w.includes('/api/providers')).length, 0)
-      } finally {
-        localStorage.removeItem('helmx:locale')
-        await m.unmount()
-      }
+      })
     },
   )
 })
@@ -359,9 +352,7 @@ test('ModelCenter: All/Configured filter pills, first-3 model preview, unified c
   assert.ok(!cardHtml.includes('Claude 3 Opus') && !cardHtml.includes('style='))
 
   await withFetchStub(async () => jsonOk({}), async () => {
-    const m = await mountWithTestStore(e(ModelCenter, { providers: customList, inlineDrawer: true }), { locale: 'en', primaryTarget: { kind: 'models' } })
-    const { container, store } = m
-    try {
+    await withModelCenter(e(ModelCenter, { providers: customList, inlineDrawer: true }), { locale: 'en', primaryTarget: { kind: 'models' } }, async ({ container, store }) => {
       const before = [...container.querySelectorAll('.helmx-select-card')]
       assert.equal(before.length, 2)
       assert.match(before[0]?.textContent ?? '', /Anthropic/)
@@ -387,10 +378,7 @@ test('ModelCenter: All/Configured filter pills, first-3 model preview, unified c
       assertMatches(container.textContent ?? '', ['模型与凭证中心', '全局默认'])
       await act(async () => { store.setLocale('en') })
       assert.match(container.textContent ?? '', /Models & Credentials Center/)
-    } finally {
-      localStorage.removeItem('helmx:locale')
-      await m.unmount()
-    }
+    })
   })
 })
 
@@ -405,25 +393,19 @@ test('ModelCenter(isSplit=true):「配置插件」与「全局默认」跳转保
     async () => {
       const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [], magpieCatalog(2), enT)
       const primary = { kind: 'conversation' as const, conversationId: 42 }
-      const mountSplit = () => mountWithTestStore(e(ModelCenter, { isSplit: true, inlineDrawer: true, providers: merged }), {
-        primaryTarget: primary, rightTarget: { kind: 'models', providerId: 'magpie' },
-      })
-      // Reverse loop of the plugin drawer's "Models: <provider>" link: same right-stage panel, primary untouched.
-      const toPlugin = await mountSplit()
-      try {
-        await actClick(buttonByText(toPlugin.container, 'Configure plugin builtin:magpie')!)
-        const afterPlugin = toPlugin.store.zustand.getState().locationTargets
-        assert.deepEqual(afterPlugin.primaryTarget, primary)
-        assert.deepEqual(afterPlugin.rightTarget, { kind: 'plugins', pluginId: 'builtin:magpie' })
-      } finally { await toPlugin.unmount() }
-
-      const toDefaults = await mountSplit()
-      try {
-        await actClick(buttonByText(toDefaults.container, 'All defaults')!)
-        const afterDefaults = toDefaults.store.zustand.getState().locationTargets
-        assert.deepEqual(afterDefaults.primaryTarget, primary)
-        assert.deepEqual(afterDefaults.rightTarget, { kind: 'models', tab: 'defaults' })
-      } finally { await toDefaults.unmount() }
+      const center = e(ModelCenter, { isSplit: true, inlineDrawer: true, providers: merged })
+      const storeOptions = { primaryTarget: primary, rightTarget: { kind: 'models', providerId: 'magpie' } } as const
+      for (const [label, target] of [
+        ['Configure plugin builtin:magpie', { kind: 'plugins', pluginId: 'builtin:magpie' }],
+        ['All defaults', { kind: 'models', tab: 'defaults' }],
+      ] as const) {
+        await withTestStore(center, storeOptions, async ({ container, store }) => {
+          await actClick(buttonByText(container, label)!)
+          const { primaryTarget, rightTarget } = store.zustand.getState().locationTargets
+          assert.deepEqual(primaryTarget, primary)
+          assert.deepEqual(rightTarget, target)
+        })
+      }
     },
   )
 })

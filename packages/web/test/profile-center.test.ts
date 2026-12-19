@@ -8,7 +8,7 @@ import type { ConversationSummary, NodeInfo, PluginUiContribution } from '@helmx
 import { actClick, actType, buttonByText, ensureHappyDom } from './helpers/dom-harness.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
-import { mountWithTestStore } from './helpers/center-harness.js'
+import { mountWithTestStore, withTestStore } from './helpers/center-harness.js'
 import {
   buildProfileCategoryCounts, buildProfileCategoryTabs, filterProfiles, formatProfileLocation,
   formatShortModelName, isProfileManagingPluginDisabled, isSystemProfile, profileIdValid,
@@ -327,17 +327,15 @@ test('ProfileCenter & TemplateDetailDrawer: SSR en/empty/zh-CN, dual tabs, templ
 // 4. Interactive ProfileDetailDrawer tests
 
 test('ProfileDetailDrawer: per-model thinking default, SSE refresh preservation, and typing during async save', async () => {
-  const m1 = await mountWithTestStore(
+  await withTestStore(
     drawerEl({ profile: { ...mockProfiles[3], model: 'claude-3-7-sonnet', defaultModel: 'claude-3-7-sonnet', thinkingLevel: 'low' } }),
     { models: mockModels, modelDefaults: { modelThinkingLevels: { 'claude-3-7-sonnet': 'high' } }, skills: mockSkills },
+    ({ container }) => {
+      const trigger = container.querySelector<HTMLButtonElement>('#profile-form-model')!
+      assertMatches(trigger.textContent ?? '', ['claude-3-7-sonnet', '· high'])
+      assert.doesNotMatch(trigger.textContent ?? '', /· low/)
+    },
   )
-  try {
-    const trigger = m1.container.querySelector<HTMLButtonElement>('#profile-form-model')!
-    assertMatches(trigger.textContent ?? '', ['claude-3-7-sonnet', '· high'])
-    assert.doesNotMatch(trigger.textContent ?? '', /· low/)
-  } finally {
-    await m1.unmount()
-  }
 
   const firstGet = deferred<Response>()
   const putGate = deferred<Response>()
@@ -353,8 +351,7 @@ test('ProfileDetailDrawer: per-model thinking default, SSE refresh preservation,
     },
     async () => {
       const baseProfile: Profile = { ...mockProfiles[2], name: '初始名', system: 'initial sys' }
-      const mounted = await mountWithTestStore(drawerEl({ profile: baseProfile }), { models: mockModels, skills: mockSkills })
-      try {
+      await withTestStore(drawerEl({ profile: baseProfile }), { models: mockModels, skills: mockSkills }, async (mounted) => {
         await act(async () => { firstGet.resolve(new Response(JSON.stringify(baseProfile), { status: 200 })); await Promise.resolve() })
         const nameInput = mounted.container.querySelector<HTMLInputElement>('#profile-form-name')!
         await actType(nameInput, '编辑后名称')
@@ -366,9 +363,7 @@ test('ProfileDetailDrawer: per-model thinking default, SSE refresh preservation,
         await actType(nameInput, '保存途中继续编辑')
         await act(async () => { putGate.resolve(new Response(JSON.stringify({ ...baseProfile, name: '编辑后名称' }), { status: 200 })); await Promise.resolve() })
         assert.equal(nameInput.value, '保存途中继续编辑')
-      } finally {
-        await mounted.unmount()
-      }
+      })
     },
   )
 })

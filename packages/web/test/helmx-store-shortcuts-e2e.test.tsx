@@ -92,13 +92,19 @@ describe('helmx-store-shortcuts-e2e', () => {
     assert.ok(primaryPane.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!.title.includes('Ctrl+;'))
 
     const firstEnabled = (m: HTMLElement) => m.querySelector<HTMLElement>('[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"])')
-    const waitPlusOpen = () => waitForCondition(() => {
-      const m = document.querySelector<HTMLElement>('.composer-plus-menu')
-      const item = m ? firstEnabled(m) : null
-      return item !== null && document.activeElement === item
-    })
-    const waitPlusClosed = (expected: HTMLElement) =>
-      waitForCondition(() => document.querySelectorAll('.composer-plus-menu').length === 0 && document.activeElement === expected)
+    const plusKey = { key: ';', ctrlKey: true }
+    const openPlus = async (composer: HTMLElement, key: KeyboardEventInit & { key: string } = plusKey) => {
+      assert.equal(dispatchWindowKey(key, composer).defaultPrevented, true)
+      await waitForCondition(() => {
+        const menu = document.querySelector<HTMLElement>('.composer-plus-menu')
+        const item = menu ? firstEnabled(menu) : null
+        return item !== null && document.activeElement === item
+      })
+    }
+    const closePlus = async (expectedFocus: HTMLElement) => {
+      dispatchWindowKey(plusKey, document.activeElement ?? window)
+      await waitForCondition(() => document.querySelectorAll('.composer-plus-menu').length === 0 && document.activeElement === expectedFocus)
+    }
     const waitStandbyFocus = (agent: string) => waitForCondition(() => {
       const ta = primaryPane.querySelector<HTMLElement>(`.agent-standby-pane[data-agent="${agent}"] [data-composer-draft-managed="true"]`)
       return ta !== null && document.activeElement === ta
@@ -113,12 +119,10 @@ describe('helmx-store-shortcuts-e2e', () => {
 
     splitTa.focus()
     const splitTrigger = splitPane.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
-    assert.equal(dispatchWindowKey({ key: 'Process', code: 'Semicolon', keyCode: 229, ctrlKey: true, isComposing: false }, splitTa).defaultPrevented, true)
-    await waitPlusOpen()
+    await openPlus(splitTa, { ...plusKey, key: 'Process', code: 'Semicolon', keyCode: 229, isComposing: false })
     const splitMenus = [...document.querySelectorAll<HTMLElement>('.composer-plus-menu')]
     assert.ok(splitMenus.length === 1 && document.activeElement === firstEnabled(splitMenus[0]!) && document.activeElement !== splitTrigger)
-    dispatchWindowKey({ key: ';', ctrlKey: true }, document.activeElement ?? window)
-    await waitPlusClosed(splitTa)
+    await closePlus(splitTa)
 
     // Switch right stage to #3 -> Mod+I, Ctrl+;, Mod+J collapse/expand
     await act(async () => primaryPane.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
@@ -143,12 +147,10 @@ describe('helmx-store-shortcuts-e2e', () => {
     window.addEventListener('helmx:shortcut', onDrawer)
     try {
       drawerTa.focus()
-      assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }, drawerTa).defaultPrevented, true)
-      await waitPlusOpen()
+      await openPlus(drawerTa)
       assert.deepEqual(seenDrawer[0], { action: 'toggle-plus-menu', panel: 'split' })
       assert.ok(document.querySelectorAll('.composer-plus-menu').length === 1 && document.activeElement !== drawerTrigger)
-      dispatchWindowKey({ key: ';', ctrlKey: true }, document.activeElement ?? window)
-      await waitPlusClosed(drawerTa)
+      await closePlus(drawerTa)
 
       dispatchWindowKey(modInit('j'))
       await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]:not([hidden])') === null)
@@ -169,10 +171,8 @@ describe('helmx-store-shortcuts-e2e', () => {
     dispatchWindowKey(modInit('i'))
     assert.ok(document.activeElement === conv2Ta)
 
-    assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }, conv2Ta).defaultPrevented, true)
-    await waitPlusOpen()
-    dispatchWindowKey({ key: ';', ctrlKey: true }, document.activeElement ?? window)
-    await waitPlusClosed(conv2Ta)
+    await openPlus(conv2Ta)
+    await closePlus(conv2Ta)
 
     dispatchWindowKey(modInit('k'))
     await waitForCondition(() => [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [data-idx].nav-item')].some((b) => b.textContent?.includes('Focus message input')))
@@ -187,11 +187,9 @@ describe('helmx-store-shortcuts-e2e', () => {
     })
     const standbyTa = primaryPane.querySelector<HTMLElement>('.agent-standby-pane [data-composer-draft-managed="true"]')!
     const standbyTrigger = primaryPane.querySelector<HTMLButtonElement>('.agent-standby-pane button.composer-plus-trigger')!
-    assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }, standbyTa).defaultPrevented, true)
-    await waitPlusOpen()
+    await openPlus(standbyTa)
     assert.ok(document.querySelectorAll('.composer-plus-menu').length === 1 && document.activeElement !== standbyTrigger)
-    dispatchWindowKey({ key: ';', ctrlKey: true }, document.activeElement ?? window)
-    await waitPlusClosed(standbyTa)
+    await closePlus(standbyTa)
 
     await navigateHash('#/overview')
     await waitForCondition(() => primaryPane.querySelector('.overview-search-box input') !== null && host.querySelector('button.sidebar-new-topic-btn') !== null)

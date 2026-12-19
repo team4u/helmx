@@ -18,15 +18,32 @@ export async function mountWithTestStore(
   overrides: TestStoreOverrides = {},
 ): Promise<MountedCenterHandle> {
   const store = makeTestStore(overrides)
-  const mounted = await mountStoreRoot(store, element)
-  return {
-    container: mounted.container,
-    store,
-    rerender: mounted.rerender,
-    unmount: async () => {
-      mounted.unmount()
-      store.dispose()
-    },
+  try {
+    const mounted = await mountStoreRoot(store, element)
+    return {
+      container: mounted.container,
+      store,
+      rerender: mounted.rerender,
+      unmount: async () => {
+        try { mounted.unmount() } finally { store.dispose() }
+      },
+    }
+  } catch (err) {
+    store.dispose()
+    throw err
+  }
+}
+
+export async function withTestStore<T>(
+  element: React.ReactElement,
+  overrides: TestStoreOverrides,
+  run: (mounted: MountedCenterHandle) => T | Promise<T>,
+): Promise<T> {
+  const mounted = await mountWithTestStore(element, overrides)
+  try {
+    return await run(mounted)
+  } finally {
+    await mounted.unmount()
   }
 }
 

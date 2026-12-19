@@ -6,14 +6,13 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
 import type { PluginSummary, PluginUiContribution } from '@helmx/protocol'
 import { evictPluginClientCache, loadPluginClientModule, PluginClientError, resetPluginClientCache } from '../src/lib/plugin-client.js'
 import { setStoredToken } from '../src/lib/api.js'
 import { PluginUiView } from '../src/ui/PluginUiView.js'
 import { CodeBlockRenderer } from '../src/conversation/CodeBlockRenderer.js'
-import { buttonByText, queryByText, waitForCondition } from './helpers/dom-harness.js'
-import { listenUnauthorized } from './helpers/fetch-stub.js'
+import { buttonByText, mountDomRoot, queryByText, waitForCondition } from './helpers/dom-harness.js'
+import { listenUnauthorized, stubFetch } from './helpers/fetch-stub.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -54,12 +53,15 @@ interface Harness {
 }
 
 async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
-  const orig = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+  const origCreate = URL.createObjectURL
+  const origRevoke = URL.revokeObjectURL
   globals.__helmxLoaderMounts = 0
   globals.__helmxLoaderCrash = false
   const calls: Harness['calls'] = []
   const moduleUrls: string[] = []
-  globalThis.fetch = ((input: RequestInfo | URL) => new Promise<Response>((resolve) => { calls.push({ url: String(input), answered: false, resolve }) })) as typeof fetch
+  const restoreFetch = stubFetch((input) => new Promise((resolve) => {
+    calls.push({ url: String(input), answered: false, resolve })
+  }))
   URL.createObjectURL = (() => {
     const url = `data:text/javascript;base64,${Buffer.from(PANEL_CODE).toString('base64')}#loader-${moduleUrls.length + 1}`
     moduleUrls.push(url)
@@ -68,12 +70,11 @@ async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
   URL.revokeObjectURL = () => {}
 
   const store = makeTestStore({ plugins: [summaryWithHash()] })
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = createRoot(host)
+  const mounted = await mountDomRoot(e(React.Fragment))
+  const { host } = mounted
   const h: Harness = {
     host, calls, moduleUrls,
-    render: async (node, renderStore = store) => { await act(async () => { root.render(e(HostStoreProviders, { value: renderStore }, node)) }) },
+    render: (node, renderStore = store) => mounted.rerender(e(HostStoreProviders, { value: renderStore }, node)),
     respond: (status) => {
       const call = calls.find((c) => !c.answered)!
       call.answered = true
@@ -88,12 +89,11 @@ async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
     panelMount: () => host.querySelector('.loader-panel')?.getAttribute('data-mount') ?? null,
   }
   try { await fn(h) } finally {
-    await act(async () => { root.unmount() })
-    globalThis.fetch = orig.fetch
-    URL.createObjectURL = orig.create
-    URL.revokeObjectURL = orig.revoke
+    mounted.unmount()
+    restoreFetch()
+    URL.createObjectURL = origCreate
+    URL.revokeObjectURL = origRevoke
     resetPluginClientCache()
-    host.remove()
     delete globals.__helmxLoaderMounts
     delete globals.__helmxLoaderCrash
   }
@@ -174,12 +174,11 @@ test('CodeBlockRenderer 加载/失败保留源码外壳/重试成功 & P1-3 旧 
   })
 
   // P1-3: token 刷新后旧纪元 401 不派发 helmx:unauthorized
-  const origFetch = globalThis.fetch
   const unauth = listenUnauthorized()
   resetPluginClientCache()
   setStoredToken('mod-old')
   let releaseOld!: (res: Response) => void
-  globalThis.fetch = (() => new Promise<Response>((r) => { releaseOld = r })) as typeof fetch
+  const restoreFetch = stubFetch(() => new Promise((resolve) => { releaseOld = resolve }))
   try {
     const req = loadPluginClientModule('p:stale', 'index.tsx', 'hash-stale')
     setStoredToken('mod-new')
@@ -189,7 +188,7 @@ test('CodeBlockRenderer 加载/失败保留源码外壳/重试成功 & P1-3 旧 
   } finally {
     setStoredToken(null)
     unauth.dispose()
-    globalThis.fetch = origFetch
+    restoreFetch()
     resetPluginClientCache()
   }
 })

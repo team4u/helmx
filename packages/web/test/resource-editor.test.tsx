@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { deferred } from '@helmx/test-kit'
-import { actClick, actType, buttonByText, flushMicrotasks, mountDomRoot, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actType, buttonByText, flushMicrotasks, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { mergeUneditedFields, useResourceEditor, type ResourceEditor } from '../src/ui/use-resource-editor.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
@@ -64,20 +64,15 @@ async function withEditor(
     )
   }
 
-  const mounted = await mountDomRoot(e(Harness, { isOpen: true, current: item }))
-  try {
-    await fn({
-      host: mounted.host,
-      input: () => mounted.host.querySelector<HTMLInputElement>('input[aria-label="title"]')!,
-      rerender: (nextOpen, nextItem) => mounted.rerender(e(Harness, { isOpen: nextOpen, current: nextItem })),
-      editor: () => latest,
-      closeCalls: () => closes,
-      saved: () => savedItems,
-      clickBtn: async (label) => actClick(buttonByText(mounted.host, new RegExp(`^${label}$`))!),
-    })
-  } finally {
-    mounted.unmount()
-  }
+  return withMountedRoot(e(Harness, { isOpen: true, current: item }), ({ host, rerender }) => fn({
+    host,
+    input: () => host.querySelector<HTMLInputElement>('input[aria-label="title"]')!,
+    rerender: (nextOpen, nextItem) => rerender(e(Harness, { isOpen: nextOpen, current: nextItem })),
+    editor: () => latest,
+    closeCalls: () => closes,
+    saved: () => savedItems,
+    clickBtn: (label) => actClick(buttonByText(host, new RegExp(`^${label}$`))!),
+  }))
 }
 
 test('useResourceEditor: scope switch drops late detail/save/error; validation blocks and clears on retry', async () => {

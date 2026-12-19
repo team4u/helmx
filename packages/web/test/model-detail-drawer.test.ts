@@ -5,9 +5,9 @@ import React, { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT } from '@helmx/protocol'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom } from './helpers/dom-harness.js'
-import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
+import { withApiStubs, jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, stubStoreActions } from './helpers/fixtures.js'
-import { mountWithTestStore, type MountedCenterHandle } from './helpers/center-harness.js'
+import { withTestStore } from './helpers/center-harness.js'
 import { assetsApi } from '../src/lib/api.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
@@ -46,15 +46,11 @@ const chipCheckedMap = (container: HTMLElement): Map<string, boolean> => {
 const assertHas = (text: string, patterns: ReadonlyArray<string | RegExp>) => {
   for (const p of patterns) typeof p === 'string' ? assert.ok(text.includes(p), `missing: ${p}`) : assert.match(text, p)
 }
-async function withDrawer(props: Partial<DrawerProps> & { provider: ProviderItem | null }, storeOpts: TestStoreOverrides, fn: (m: MountedCenterHandle) => Promise<void>) {
-  const m = await mountWithTestStore(drawerEl(props), storeOpts)
-  try { await fn(m) } finally { await m.unmount() }
-}
-async function withAssetsApiStubs<T>(stubs: Partial<Pick<typeof assetsApi, 'setCredential' | 'setDefaultModel' | 'refreshModels' | 'testProvider'>>, fn: () => Promise<T>): Promise<T> {
-  const orig = { setCredential: assetsApi.setCredential, setDefaultModel: assetsApi.setDefaultModel, refreshModels: assetsApi.refreshModels, testProvider: assetsApi.testProvider }
-  Object.assign(assetsApi, stubs)
-  try { return await fn() } finally { Object.assign(assetsApi, orig) }
-}
+const withDrawer = (
+  props: Parameters<typeof drawerEl>[0],
+  storeOpts: TestStoreOverrides,
+  run: Parameters<typeof withTestStore<void>>[2],
+) => withTestStore(drawerEl(props), storeOpts, run)
 
 // 1. SSR: chip cutoff, tags, endpoint editability, zh-CN locale, and PluginSlot
 
@@ -190,7 +186,7 @@ test('ModelDetailDrawer DOM: filtered bulk toggles, expand/collapse, chip badges
     },
   )
 
-  await withAssetsApiStubs({ setCredential: async () => ({ ok: true }) }, async () => {
+  await withApiStubs(assetsApi, { setCredential: async () => ({ ok: true }) }, async () => {
     await withFetchStub(async (input) => (String(input) === '/api/models' ? jsonOk({ models: [], thinkingLevels: {} }) : jsonOk([])), async () => {
       await withDrawer({ provider: makeProvider() }, {}, async ({ container, store }) => {
         const delCred = buttonByText(container, 'Delete credentials')!
@@ -241,7 +237,7 @@ test('ModelDetailDrawer: SSE preservation, stale test discard (#160), guided set
   const refreshCalls: Array<string[] | undefined> = []
   let saveCalls = 0
   const model = { provider: 'openrouter', modelId: 'anthropic/claude-3.7-sonnet', available: true }
-  await withAssetsApiStubs(
+  await withApiStubs(assetsApi,
     {
       setDefaultModel: async (m = '') => { defaultCalls.push(m); return { ok: true, defaultModel: m, defaultThinkingLevel: 'medium', modelThinkingLevels: {} } },
       testProvider: async (p) => { testProviderCalls.push(p); return { provider: p, ok: true, status: 'ok', reachable: true, authenticated: true, modelCount: 1, latencyMs: 14, protocol: 'dynamic', message: 'Connected; 1 dynamic models available.' } },
@@ -285,7 +281,7 @@ test('ModelDetailDrawer: SSE preservation, stale test discard (#160), guided set
   // 4. #99: unconfigured Save & test + unsupported protocol result
   const events: string[] = []
   let failNextSave = true
-  await withAssetsApiStubs({
+  await withApiStubs(assetsApi, {
     testProvider: async (p) => { events.push(`test:${p}`); return { provider: p, ok: false, status: 'unsupported', reachable: false, authenticated: true, latencyMs: 0, protocol: 'bedrock-converse-stream', message: `Provider '${p}' uses 'bedrock-converse-stream' without a standardized read-only model catalog endpoint.` } },
   }, async () => {
     const bedrock = makeProvider({ id: 'amazon-bedrock', name: 'Amazon Bedrock', configured: false, models: [{ id: 'claude-3.7', name: 'Claude 3.7', enabled: true }] })

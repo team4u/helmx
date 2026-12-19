@@ -156,14 +156,15 @@ describe('helmx-store-shortcuts', () => {
     })
 
     assert.deepEqual([hasBlockingAlertDialog(), hasDialogOpen()], [false, false])
-    await withDom('<div role="dialog"></div>', () => { assert.deepEqual([hasDialogOpen(), hasNonModelPickerDialogOpen()], [true, true]) })
-    await withDom('<div role="dialog" class="helmx-popover-content composer-model-popover"></div>', () => {
-      assert.deepEqual([hasDialogOpen(), hasNonModelPickerDialogOpen(), hasNonProfilePickerDialogOpen()], [true, false, true])
-    })
-    await withDom('<div role="dialog" class="helmx-popover-content composer-popover agent-standby-profile-popover"></div>', () => {
-      assert.deepEqual([hasDialogOpen(), hasNonProfilePickerDialogOpen(), hasNonModelPickerDialogOpen()], [true, false, true])
-    })
-    await withDom('<div role="alertdialog"></div>', () => { assert.deepEqual([hasBlockingAlertDialog(), hasDialogOpen()], [true, true]) })
+    const popoverClass = 'helmx-popover-content'
+    for (const { html, guards, expected } of [
+      { html: '<div role="dialog"></div>', guards: [hasDialogOpen, hasNonModelPickerDialogOpen], expected: [true, true] },
+      { html: `<div role="dialog" class="${popoverClass} composer-model-popover"></div>`, guards: [hasDialogOpen, hasNonModelPickerDialogOpen, hasNonProfilePickerDialogOpen], expected: [true, false, true] },
+      { html: `<div role="dialog" class="${popoverClass} composer-popover agent-standby-profile-popover"></div>`, guards: [hasDialogOpen, hasNonProfilePickerDialogOpen, hasNonModelPickerDialogOpen], expected: [true, false, true] },
+      { html: '<div role="alertdialog"></div>', guards: [hasBlockingAlertDialog, hasDialogOpen], expected: [true, true] },
+    ]) {
+      await withDom(html, () => assert.deepEqual(guards.map((guard) => guard()), expected, html))
+    }
     await withDom('<div class="pane-topbar"><input></div>', (tb) => { assert.equal(isInlineInputEscapeTarget(tb.querySelector('input')), true) })
     assert.equal(isInlineInputEscapeTarget(document.createElement('input')), false)
   })
@@ -700,34 +701,25 @@ describe('helmx-store-shortcuts', () => {
     const host = harness.getHost()!
     const moreBtn = host.querySelector<HTMLButtonElement>('[data-testid="rail-more-toggle"]')!
     const focusedItem = (): string => document.activeElement?.textContent ?? ''
-    const escapeCloses = async (selector: string): Promise<void> => {
-      await actKey(document.querySelector<HTMLElement>(selector)!, 'Escape')
-      await waitForCondition(() => document.querySelector(selector) === null)
-    }
-
-    const openByKeyboard = async (key: string): Promise<void> => {
-      await actKey(moreBtn, key)
-      // Radix 在内容挂载后的 FocusScope 效果里才把焦点放到首项：等到真实焦点落上首项再继续。
-      await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null && focusedItem().includes('All shortcuts'))
-    }
     await act(async () => moreBtn.focus())
-    await openByKeyboard('Enter')
-    await actKey(document.activeElement as HTMLElement, 'Enter')
-    await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null && document.querySelector('.rail-tools-menu') === null)
-    await escapeCloses('.shortcuts-modal')
-    assert.ok(document.activeElement === moreBtn)
-
-    await openByKeyboard('ArrowDown')
-    for (let step = 0; step < 4 && !focusedItem().includes('Version & updates'); step += 1) {
-      const before = focusedItem()
-      await actKey(document.activeElement as HTMLElement, 'ArrowDown')
-      // Radix 把项焦点移到下一项也是在后续帧：等到焦点真的换了项再按下一次，否则按键会落在旧项上。
-      await waitForCondition(() => focusedItem() !== before)
+    for (const [openKey, choice, modal] of [
+      ['Enter', 'All shortcuts', '.shortcuts-modal'],
+      ['ArrowDown', 'Version & updates', '.hub-changelog-modal'],
+    ] as const) {
+      await actKey(moreBtn, openKey)
+      // Radix assigns focus after mounting the menu. Observe each focus change before pressing another key.
+      await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null && focusedItem().includes('All shortcuts'))
+      for (let step = 0; step < 4 && !focusedItem().includes(choice); step += 1) {
+        const before = focusedItem()
+        await actKey(document.activeElement as HTMLElement, 'ArrowDown')
+        await waitForCondition(() => focusedItem() !== before)
+      }
+      assert.ok(focusedItem().includes(choice), focusedItem())
+      await actKey(document.activeElement as HTMLElement, 'Enter')
+      await waitForCondition(() => document.querySelector(modal) !== null && document.querySelector('.rail-tools-menu') === null)
+      await actKey(document.querySelector<HTMLElement>(modal), 'Escape')
+      await waitForCondition(() => document.querySelector(modal) === null)
+      assert.ok(document.activeElement === moreBtn)
     }
-    assert.ok(focusedItem().includes('Version & updates'), focusedItem())
-    await actKey(document.activeElement as HTMLElement, 'Enter')
-    await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null && document.querySelector('.rail-tools-menu') === null)
-    await escapeCloses('.hub-changelog-modal')
-    assert.ok(document.activeElement === moreBtn)
   })
 })

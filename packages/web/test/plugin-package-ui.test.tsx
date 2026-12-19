@@ -7,6 +7,7 @@ import { afterEach, test } from 'vitest'
 import React, { act, type ComponentProps } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { PluginInstallResult, PluginRemoveResult, PluginSummary, PluginUpdateResult } from '@helmx/protocol'
+import { withApiStubs } from './helpers/fetch-stub.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { ApiClientError, pluginsApi } from '../src/lib/api.js'
@@ -45,12 +46,6 @@ const primaryInstallBtn = (root: ParentNode): HTMLButtonElement =>
 const emptyConfig = async () => ({ values: {}, schema: { type: 'object', additionalProperties: false, properties: {} } })
 const assertMatches = (text: string, patterns: ReadonlyArray<RegExp>): void => { for (const re of patterns) assert.match(text, re) }
 
-async function withPluginsApiStubs<T>(stubs: Partial<Pick<typeof pluginsApi, 'install' | 'list' | 'getConfig' | 'setConfig' | 'update' | 'remove'>>, fn: () => Promise<T>): Promise<T> {
-  const orig = { install: pluginsApi.install, list: pluginsApi.list, getConfig: pluginsApi.getConfig, setConfig: pluginsApi.setConfig, update: pluginsApi.update, remove: pluginsApi.remove }
-  Object.assign(pluginsApi, stubs)
-  try { return await fn() } finally { Object.assign(pluginsApi, orig) }
-}
-
 test('PluginInstallModal & PluginDetailDrawer：SSR 安全提示、包管理区块与 zh-CN 文案', () => {
   const modalHtml = renderToString(modalEl())
   assertMatches(modalHtml, [/Install plugin/, /run inside the Hub process/, /not sandboxed/, /Enable after install/, /helmx-modal-backdrop/, /helmx-modal-header/, /helmx-modal-footer/, /plugin-install-modal/])
@@ -84,7 +79,7 @@ test('PluginInstallModal：实时来源识别、安装提交（enable 开关）�
   })
 
   let captured: { source: string; enable?: boolean } = { source: '' }; let installedId: string | null = null; let closeCount = 0
-  await withPluginsApiStubs({ install: async (source, enable) => { captured = { source, enable }; return installResult('my-plugin') } }, () =>
+  await withApiStubs(pluginsApi, { install: async (source, enable) => { captured = { source, enable }; return installResult('my-plugin') } }, () =>
     withMountedRoot(modalEl({ onClose: () => { closeCount++ }, onInstalled: (id) => { installedId = id } }), async ({ container }) => {
       await actType(container.querySelector<HTMLInputElement>('#plugin-install-source')!, 'npm:my-plugin@1.0.0')
       await actClick(container.querySelector<HTMLButtonElement>('button[role="switch"]')!)
@@ -94,7 +89,7 @@ test('PluginInstallModal：实时来源识别、安装提交（enable 开关）�
   )
 
   let errMode: '502' | '422' = '502'; let defaultEnable: boolean | undefined
-  await withPluginsApiStubs({
+  await withApiStubs(pluginsApi, {
     install: async (_s, enable) => {
       defaultEnable = enable
       if (errMode === '502') throw new ApiClientError('install_failed', 'registry unreachable', 502)
@@ -120,7 +115,7 @@ test('PluginInstallModal：实时来源识别、安装提交（enable 开关）�
 
 test('PluginDetailDrawer：受管包更新、换源与 422 诊断、卸载确认及 409 在途任务拦截', async () => {
   const updateCalls: Array<{ id: string; source?: string }> = []; let pkgChanged = 0; let mode: 'unchanged' | 'changed' | 'doctor' = 'unchanged'
-  await withPluginsApiStubs({
+  await withApiStubs(pluginsApi, {
     getConfig: emptyConfig,
     update: async (id, opts) => {
       updateCalls.push({ id, source: opts?.source })
@@ -148,7 +143,7 @@ test('PluginDetailDrawer：受管包更新、换源与 422 诊断、卸载确认
   })
 
   let removedId = ''; let closeCount = 0; let removeChanged = 0; let fail409 = false
-  await withPluginsApiStubs({
+  await withApiStubs(pluginsApi, {
     getConfig: emptyConfig,
     remove: async (id): Promise<PluginRemoveResult> => {
       if (fail409) throw new ApiClientError('plugin_has_live_tasks', 'Plugin has live tasks', 409)
@@ -188,7 +183,7 @@ test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与�
   assert.doesNotMatch(renderToString(e(HostStoreProviders, { value: makeTestStore({ plugins: [builtin], primaryTarget: { kind: 'plugins' } }) }, e(PluginCenter))), /Update all/)
 
   let serverPlugins: PluginSummary[] = [builtin]; const syncedLists: PluginSummary[][] = []; const openedTargets: unknown[] = []
-  await withPluginsApiStubs({ install: async () => installResult('my-plugin'), list: async () => serverPlugins }, async () => {
+  await withApiStubs(pluginsApi, { install: async () => installResult('my-plugin'), list: async () => serverPlugins }, async () => {
     const store = makeTestStore({ plugins: [builtin], primaryTarget: { kind: 'plugins' } })
     const realSync = store.actions.syncPlugins
     stubStoreActions(store, {
@@ -208,7 +203,7 @@ test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与�
   })
 
   const updateOrder: string[] = []; let failB = false; let listCalls = 0
-  await withPluginsApiStubs({
+  await withApiStubs(pluginsApi, {
     list: async () => { listCalls += 1; return [builtin, managedA, managedB] },
     update: async (id) => { updateOrder.push(id); if (id === 'ext-b' && failB) throw new ApiClientError('plugin_has_live_tasks', 'busy', 409); return updateResult(id, { version: id === 'ext-a' ? '2.0.0' : '1.0.0', changed: id === 'ext-a' }) },
   }, async () => {
@@ -234,7 +229,7 @@ test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与�
 
   // 键盘：自动聚焦、IME 拦截 Enter、Mod+Enter 保存配置
   const installCalls: string[] = []; const setConfigCalls: unknown[] = []; const kbUpdates: string[] = []
-  await withPluginsApiStubs({
+  await withApiStubs(pluginsApi, {
     install: async (s) => { installCalls.push(s); return installResult('my-plugin') },
     getConfig: async () => ({ values: { endpoint: 'https://old.example' }, schema: { type: 'object', additionalProperties: false, properties: { endpoint: { type: 'string', title: 'Endpoint' } } } }),
     setConfig: async (id, values) => { setConfigCalls.push({ id, values }); return { ok: true } },
