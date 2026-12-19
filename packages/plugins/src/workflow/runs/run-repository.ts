@@ -400,37 +400,69 @@ function isModelRevision(value: unknown): boolean {
   return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
 }
 
-function headerHasNewerModel(header: RunHeader, detail: RunDetail): boolean {
-  return (header.modelRevision ?? 0) > (detail.modelRevision ?? 0)
+const NODE_PROGRESS = { pending: 0, running: 1, done: 2, failed: 2, aborted: 2 } as const
+
+function compareModelRevision(header: RunHeader, detail: RunDetail): number {
+  return (header.modelRevision ?? 0) - (detail.modelRevision ?? 0)
 }
 
-function mergeNode(detail: WorkflowNodeState, header: WorkflowNodeState, newerHeaderModel: boolean): WorkflowNodeState {
-  // The resolved handle may already be durable while detail still describes the launch target.
-  const hasHeaderHandle = header.conversationId !== undefined || header.executionId !== undefined
-  const hasDetailHandle = detail.conversationId !== undefined || detail.executionId !== undefined
-  if (hasDetailHandle && hasHeaderHandle &&
-    (detail.conversationId !== header.conversationId || detail.executionId !== header.executionId)) return detail
-  const [primary, secondary] = hasHeaderHandle && !hasDetailHandle ? [header, detail] : [detail, header]
+function retainFullText(full: string | undefined, compact: string | undefined, limit: number): string | undefined {
+  return full !== undefined && truncateText(full, limit) === compact ? full : compact
+}
+
+function mergeNode(detail: WorkflowNodeState, header: WorkflowNodeState, modelRevisionDelta: number): WorkflowNodeState {
+  // Each attempt progresses monotonically. A retry can move a settled node back to pending.
+  const attemptDelta = (header.attempt ?? 1) - (detail.attempt ?? 1)
+  const progressDelta = NODE_PROGRESS[header.status] - NODE_PROGRESS[detail.status]
+  const timeDelta = (header.settledAt ?? header.startedAt ?? 0) - (detail.settledAt ?? detail.startedAt ?? 0)
+  const current = (attemptDelta || progressDelta || timeDelta) > 0 ? header : detail
+  const other = current === header ? detail : header
+  const hasHandle = (node: WorkflowNodeState) => node.conversationId !== undefined || node.executionId !== undefined
+  const sameBinding = current.conversationId === other.conversationId && current.executionId === other.executionId
+  const compatible = sameBinding || !hasHandle(current) || !hasHandle(other)
+  const sameAttempt = attemptDelta === 0 && compatible
+  const execution = compatible && !hasHandle(current) && hasHandle(other) ? other : current
+  const fallback = compatible ? (execution === current ? other : current) : undefined
+  const model = modelRevisionDelta === 0 || !compatible ? current : modelRevisionDelta > 0 ? header : detail
+  const previousModel = model === header ? detail.model : header.model
+  const gate = current.gate
+  const retainDetailOutput = current === detail || sameAttempt
+  const output = retainDetailOutput ? detail.output : undefined
+  const outputPreview = output === undefined ? (current.outputPreview ?? (sameAttempt ? other.outputPreview : undefined)) : detail.outputPreview
   return compactObj({
     ...detail,
-    conversationId: primary.conversationId ?? secondary.conversationId,
-    executionId: primary.executionId ?? secondary.executionId,
-    nodeId: primary.nodeId ?? secondary.nodeId,
-    effectiveCwd: primary.effectiveCwd ?? secondary.effectiveCwd,
-    worktree: primary.worktree ?? secondary.worktree,
-    model: newerHeaderModel ? (header.model ?? detail.model) : detail.model,
-    thinkingLevel: newerHeaderModel ? header.thinkingLevel : detail.thinkingLevel,
+    status: current.status,
+    attempt: current.attempt,
+    cached: current.cached,
+    startedAt: current.startedAt,
+    settledAt: current.settledAt,
+    durationMs: current.durationMs,
+    tokens: current.tokens,
+    error: sameAttempt ? retainFullText(detail.error, current.error, MAX_HEADER_TEXT_CHARS) : current.error,
+    gate: gate !== undefined && sameAttempt && current === header
+      ? { ...gate, output: retainFullText(detail.gate?.output, gate.output, MAX_HEADER_TEXT_CHARS) ?? gate.output } : gate,
+    prompt: sameAttempt ? retainFullText(detail.prompt, current.prompt, MAX_HEADER_PROMPT_CHARS) : current.prompt,
+    output,
+    streamOutput: retainDetailOutput ? detail.streamOutput : undefined,
+    outputPreview,
+    conversationId: execution.conversationId ?? fallback?.conversationId,
+    executionId: execution.executionId ?? fallback?.executionId,
+    nodeId: execution.nodeId ?? fallback?.nodeId,
+    effectiveCwd: execution.effectiveCwd ?? fallback?.effectiveCwd,
+    worktree: execution.worktree ?? fallback?.worktree,
+    model: model.model ?? (sameAttempt ? previousModel : undefined),
+    thinkingLevel: model.thinkingLevel,
   })
 }
 
 export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSnapshot {
   let nodes = detail.nodes?.length ? detail.nodes : header.nodes
   if (detail.nodes?.length && header.nodes?.length) {
-    const newerHeaderModel = headerHasNewerModel(header, detail)
+    const modelRevisionDelta = compareModelRevision(header, detail)
     const byId = new Map(detail.nodes.map((node) => [node.id, node]))
     for (const observed of header.nodes) {
       const full = byId.get(observed.id)
-      byId.set(observed.id, full === undefined ? observed : mergeNode(full, observed, newerHeaderModel))
+      byId.set(observed.id, full === undefined ? observed : mergeNode(full, observed, modelRevisionDelta))
     }
     nodes = [...byId.values()]
     if (nodes.length > detail.nodes.length) {
@@ -454,12 +486,13 @@ export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSna
 }
 
 function detailWithCurrentSubagentSpec(header: RunHeader, detail: RunDetail): RunDetail {
-  if (header.kind !== 'subagent' || detail.subagentSpec === undefined || !headerHasNewerModel(header, detail)) return detail
+  if (header.kind !== 'subagent' || detail.subagentSpec === undefined) return detail
+  const modelRevisionDelta = compareModelRevision(header, detail)
+  if (modelRevisionDelta <= 0) return detail
   const observed = header.nodes?.[0]
   if (observed === undefined) return detail
   const old = detail.nodes?.find((node) => node.id === observed.id)
-  const node = old === undefined ? observed : mergeNode(old, observed, true)
-  if (node === old) return detail
+  const node = old === undefined ? observed : mergeNode(old, observed, modelRevisionDelta)
   const subagentSpec = { ...detail.subagentSpec }
   patchSubagentModel(subagentSpec, node.model, node.thinkingLevel)
   return { ...detail, subagentSpec }

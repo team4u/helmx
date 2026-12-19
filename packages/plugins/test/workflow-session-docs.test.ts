@@ -335,11 +335,12 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
     listRuns: () => service.listRuns(), listConversations: () => [makeConv(1)],
   })
   t.onTestFinished(() => service.close())
-  const cases: Array<{ id: string; target: AgentExecutionInfo; nodeId: string; write: 'handle' | 'header' | 'detail' }> = [
+  const cases: Array<{ id: string; target: AgentExecutionInfo; nodeId: string; write: 'handle' | 'header' | 'detail' | 'restart' }> = [
     { id: 'wf_partial_native', target: { conversationId: 101 }, nodeId: 'local', write: 'handle' },
     { id: 'wf_partial_external', target: { executionId: 'external-1' }, nodeId: 'remote-1', write: 'handle' },
     { id: 'wf_partial_model', target: { conversationId: 103 }, nodeId: 'local', write: 'header' },
     { id: 'wf_partial_terminal', target: { conversationId: 104 }, nodeId: 'local', write: 'detail' },
+    { id: 'wf_partial_restart', target: { conversationId: 105 }, nodeId: 'local', write: 'restart' },
   ]
   const output = { text: 'Full output from detail' }
   const schema = { type: 'object' }
@@ -350,18 +351,20 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
     const node = { id: 'subagent-0', kind: 'agent', status: 'running' as const }
     const older = { model: oldModel, thinkingLevel: 'high' }
     const newer = { model: latestModel }
+    const headerFirst = write === 'header' || write === 'restart'
+    const restart = write === 'restart'
     records.set(id, {
       id, kind: 'subagent', name: id, conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 2,
-      modelRevision: write === 'header' ? 2 : write === 'detail' ? 1 : undefined,
-      execution, nodes: [{ ...node, ...execution, worktree, ...(write === 'header' ? newer : write === 'detail' ? older : {}) }],
+      modelRevision: headerFirst ? 2 : write === 'detail' ? 1 : undefined,
+      execution, nodes: [{ ...node, ...execution, worktree, ...(headerFirst ? newer : write === 'detail' ? older : {}), ...(restart ? { attempt: 2 } : {}) }],
     })
     const terminal = write === 'detail'
     writeRunDetail(dataDir, id, {
-      id, modelRevision: terminal ? 2 : write === 'header' ? 1 : undefined,
+      id, modelRevision: terminal ? 2 : headerFirst ? 1 : undefined,
       nodes: [{
-        ...node, output, schema,
+        ...node, schema, ...(restart ? { attempt: 1 } : { output }),
         ...(write === 'handle' ? { nodeId: 'launch-request' } : { ...execution, worktree }),
-        ...(terminal ? { ...newer, status: 'done' as const, settledAt: 3, durationMs: 2 } : write === 'header' ? older : {}),
+        ...(terminal ? { ...newer, status: 'done' as const, settledAt: 3, durationMs: 2 } : headerFirst ? older : {}),
       }],
       subagentSpec: write === 'handle' ? undefined : {
         agentId: 'agent-1', requestId: id, prompt: 'continue', model: terminal ? latestModel : oldModel,
@@ -396,6 +399,7 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
       assert.equal(node.status, write === 'detail' ? 'done' : 'failed')
       assert.equal(node.model, write === 'handle' ? undefined : latestModel)
       assert.equal(node.thinkingLevel, undefined)
+      if (write === 'restart') assert.equal(node.attempt, 2)
       if (write === 'detail') assert.deepEqual([node.settledAt, node.durationMs], [3, 2])
       assert.equal(node.conversationId, target.conversationId)
       assert.equal(node.executionId, target.executionId)
@@ -404,13 +408,13 @@ test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', a
       assert.deepEqual(node.worktree, { path: effectiveCwd, branch: 'helmx/spawn-test' })
     }
     for (const node of [inspected, persisted]) {
-      assert.deepEqual(node?.output, output)
+      assert.deepEqual(node?.output, write === 'restart' ? undefined : output)
       assert.deepEqual(node?.schema, schema)
     }
     for (const node of summaryNodes) {
       assert.equal(node?.output, undefined)
       assert.equal(node?.schema, undefined)
-      assert.equal(node?.outputPreview, JSON.stringify(output))
+      assert.equal(node?.outputPreview, write === 'restart' ? undefined : JSON.stringify(output))
     }
   }
 

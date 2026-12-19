@@ -6,6 +6,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { describe, test, type TestContext } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import { assertNoUnhandledRejection, assertRejectsCode, createTempDir, makeConversationSummary } from './helpers/plugin-test-env.js'
 import { makeWorkflowServiceEnv, makeWorkflowServiceHost, readRunDetail, runDetailPath } from './helpers/workflow-plugin-host-harness.js'
 import {
@@ -211,40 +212,58 @@ test('KV 轻量 RunHeader + 懒落盘 RunDetail + 跨重启读回 + prompt 截�
   assert.ok(hPrompt.length <= 256 && hPrompt.endsWith('…'))
 })
 
-test('启动收口同时保留详情输出和部分写入时仅存于 KV 的节点及进度', async (t) => {
+test('启动收口保留 KV 已完成节点、详情输出及部分写入进度', async (t) => {
   const aborted: number[] = []
+  const updates: WorkflowRunSummary[] = []
   const { service, kv, dataDir } = makeEnv(t, async () => 'unused', {
     abortConversationGuarded: async (id) => { aborted.push(id) },
+    emitEvent: (type, data) => {
+      if (type === 'workflow.updated') updates.push((data as { run: WorkflowRunSummary }).run)
+    },
   })
   const runId = 'wf_partial_records'
+  const first = { id: 'agent-0', kind: 'agent', conversationId: 2, attempt: 1, startedAt: 10, model: 'provider/new' }
   seedRun(dataDir, kv, { runId, conversationId: 1, status: 'running' })
   kv.set(runId, {
-    ...kv.get(runId)!,
+    ...kv.get(runId)!, modelRevision: 1,
     nodes: [
-      { id: 'agent-0', kind: 'agent', status: 'running', conversationId: 2 },
-      { id: 'agent-1', kind: 'agent', status: 'done', outputPreview: 'preview' },
+      { ...first, status: 'done', settledAt: 25, durationMs: 15, outputPreview: 'preview from KV' },
+      { id: 'agent-1', kind: 'agent', status: 'running', conversationId: 3 },
     ],
     progress: [{ kind: 'log', message: 'old log', at: 1 }, { kind: 'log', message: 'latest log', at: 1 }],
   })
   writeFileSync(runDetailPath(dataDir, runId), JSON.stringify({
-    id: runId,
-    nodes: [{ id: 'agent-1', kind: 'agent', status: 'done', output: { text: 'complete payload' } }],
+    id: runId, modelRevision: 1,
+    nodes: [
+      { ...first, status: 'running', schema: { type: 'object' } },
+      { id: 'agent-2', kind: 'agent', status: 'done', output: { text: 'complete payload' } },
+    ],
     progress: [{ kind: 'log', message: 'old log', at: 1 }],
   }))
 
   await service.init()
-  assert.ok(aborted.includes(2))
+  assert.ok(aborted.includes(3))
   const { nodes, progress, status } = service.getRun(runId)
   assert.equal(status, 'failed')
+  const detail = readRunDetail(dataDir, runId)
+  assert.deepEqual(nodes, detail.nodes)
   assert.deepEqual(nodes?.map(({ id, status, output }) => [id, status, output]), [
-    ['agent-0', 'failed', undefined],
-    ['agent-1', 'done', { text: 'complete payload' }],
+    ['agent-0', 'done', undefined],
+    ['agent-1', 'failed', undefined],
+    ['agent-2', 'done', { text: 'complete payload' }],
   ])
-  assert.deepEqual(kv.get(runId)?.nodes?.map(({ status, outputPreview }) => [status, outputPreview]), [
-    ['failed', undefined], ['done', '{"text":"complete payload"}'],
-  ])
+  assert.deepEqual(nodes?.[0]?.schema, { type: 'object' })
+  const summaryNodes = [kv.get(runId)?.nodes, service.listRuns()[0]?.nodes, updates[0]?.nodes]
+  for (const summary of summaryNodes) {
+    assert.deepEqual(summary?.map(({ status, outputPreview }) => [status, outputPreview]), [
+      ['done', 'preview from KV'], ['failed', undefined], ['done', '{"text":"complete payload"}'],
+    ])
+  }
+  for (const snapshot of [nodes, ...summaryNodes]) {
+    assert.deepEqual([snapshot?.[0]?.startedAt, snapshot?.[0]?.settledAt, snapshot?.[0]?.durationMs], [10, 25, 15])
+  }
   assert.deepEqual(progress?.map((entry) => entry.kind === 'log' && entry.message), ['old log', 'latest log'])
-  assert.deepEqual(readRunDetail(dataDir, runId).progress, progress)
+  assert.deepEqual(detail.progress, progress)
 })
 
 test('resumeFromRunId：replayedFrom 单键派生 resumedByRunId，重复 resume 409 且跨重启持久', async (t) => {
