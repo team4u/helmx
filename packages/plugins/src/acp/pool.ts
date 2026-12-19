@@ -32,7 +32,6 @@ import {
   type AcpProbeInput,
   type AcpProbeResult,
   type AcpStatusDoc,
-  type AcpToolCallRecord,
   type AcpUsage,
 } from './contracts.js'
 import type { AcpMcpStatus } from './session-doc-types.js'
@@ -146,11 +145,7 @@ export interface AcpTurnRunOptions {
   isReadOnly?: () => boolean
   onThinkingDelta?: (delta: string) => void
   onTextDelta?: (delta: string) => void
-  onToolCallUpdate?: (
-    toolCalls: AcpToolCallRecord[],
-    activeTool: string | undefined,
-    rawToolCalls?: readonly AcpRawToolCallState[],
-  ) => void
+  onToolCallUpdate?: (toolCalls: readonly AcpRawToolCallState[]) => void
   onPermissionToolCall?: (toolCallId: string) => void
   onUsageUpdate?: (usage: AcpUsage) => void
   onPromptDispatched?: () => void
@@ -160,7 +155,6 @@ export interface AcpTurnRunOptions {
 export interface AcpTurnRunResult {
   text: string
   thoughtSummary?: string
-  toolCalls: AcpToolCallRecord[]
   rawToolCalls: AcpRawToolCallState[]
   usage?: AcpUsage
   stopReason?: string
@@ -177,12 +171,8 @@ export interface AcpConversationMcpPlan {
 }
 
 interface AcpCapacityWaiter {
-  readonly agentId: string
   readonly signal?: AbortSignal
-  settled: boolean
-  grantReservation: () => void
-  abortNow: () => void
-  rejectNow: (err: Error) => void
+  settle: (error?: Error) => void
 }
 
 const PROBE_PASSTHROUGH_CODES = new Set([
@@ -222,7 +212,7 @@ export class AcpProcessPool {
   private readonly slots = new Map<string, AcpSessionSlot>()
   private readonly inFlightExecutions = new Set<string>()
   private readonly openingByAgent = new Map<string, number>()
-  private readonly capacityWaiters = new Map<string, AcpCapacityWaiter[]>()
+  private readonly capacityWaiters = new Map<string, Set<AcpCapacityWaiter>>()
   private readonly redactions = new Map<string, () => void>()
   private idleTimer: ReturnType<typeof setInterval> | undefined
   private stopped = false
@@ -256,12 +246,10 @@ export class AcpProcessPool {
       clearInterval(this.idleTimer)
       this.idleTimer = undefined
     }
-    for (const queue of [...this.capacityWaiters.values()]) {
-      for (const waiter of [...queue]) {
-        waiter.rejectNow(new HelmxError('aborted', 'ACP process pool stopped', 499, { agentId: waiter.agentId }))
-      }
+    for (const [agentId, queue] of this.capacityWaiters) {
+      const error = new HelmxError('aborted', 'ACP process pool stopped', 499, { agentId })
+      for (const waiter of queue) waiter.settle(error)
     }
-    this.capacityWaiters.clear()
     for (const slot of [...this.slots.values()]) this.destroySlot(slot, { notifyWaiters: false })
     this.releaseAllRedactions()
     this.publishStatus()
@@ -315,7 +303,7 @@ export class AcpProcessPool {
   }
 
   hasActiveExecutionsForAgent(agentId: string): boolean {
-    return this.countsForAgent(agentId).active > 0 || (this.capacityWaiters.get(agentId)?.some((w) => !w.settled) ?? false)
+    return this.countsForAgent(agentId).active > 0 || this.capacityWaiters.has(agentId)
   }
 
   registerSecretRedaction(storeKey: string, value: string): void {
@@ -443,10 +431,14 @@ export class AcpProcessPool {
 
   markSlotIdle(slot: AcpSessionSlot): void {
     if (this.slots.get(slot.executionId) !== slot || slot.transport.isClosed) return
+    this.setSlotIdle(slot)
+    this.notifyCapacityWaiters(slot.agentId)
+  }
+
+  private setSlotIdle(slot: AcpSessionSlot): void {
     slot.status = 'idle'
     slot.lastActiveAt = Date.now()
     this.publishStatus()
-    this.notifyCapacityWaiters(slot.agentId)
   }
 
   hasActiveSlotInAncestorChain(conversationId: number, agentId: string): boolean {
@@ -655,7 +647,7 @@ export class AcpProcessPool {
     let pendingNotifState: AcpConfigOptionsState | undefined
     opts.transport.setHandlers({
       onNotification: (method, params) => {
-        const rawConfig = extractConfigOptionUpdatePayload(method, params, opts.catalog.sessionId)
+        const rawConfig = configOptionsOf(extractSessionUpdateEnvelope(method, params, opts.catalog.sessionId))
         if (!rawConfig?.length) return
         const st = extractConfigOptionsState(rawConfig)
         if (st && (st.currentModelId === undefined || st.currentModelId === activeProbeModelId)) pendingNotifState = st
@@ -897,79 +889,25 @@ export class AcpProcessPool {
 
     let assistantText = ''
     let thoughtText = ''
-    const toolCallsById = new Map<string, AcpToolCallRecord>()
-    const rawToolCallsById = new Map<string, AcpRawToolCallState>()
+    const toolCallsById = new Map<string, AcpRawToolCallState>()
     let settledUsage: AcpUsage | undefined
-    let aborted = false
-    let steerCancelled = false
-    let cancelSent = false
-
-    type RaceOutcome =
-      | { readonly kind: 'completed'; readonly resp: unknown }
-      | { readonly kind: 'steer_cancelled'; readonly resp?: unknown; readonly slotSurvived: boolean }
-
-    let resolveTurn!: (v: RaceOutcome) => void
-    let rejectTurn!: (e: Error) => void
-    const racePromise = new Promise<RaceOutcome>((res, rej) => {
-      resolveTurn = res
-      rejectTurn = rej
-    })
-
+    const { signal, steerCancelSignal } = opts
+    let signalCancellation!: () => void
+    const cancellation = new Promise<void>((resolve) => { signalCancellation = resolve })
+    let cancelKind: 'abort' | 'steer' | undefined
     let promptSettled = false
-    let promptRespValue: unknown
-    let promptSettledResolve: (() => void) | undefined
-    const promptSettledPromise = new Promise<void>((res) => {
-      promptSettledResolve = res
-    })
-
-    const sendCancelAndDrain = async (): Promise<void> => {
-      if (!cancelSent && !slot.transport.isClosed) {
-        cancelSent = true
-        slot.transport.notify('session/cancel', { sessionId: slot.acpSessionId })
-      }
-      if (promptSettled) return
-      let drainTimer: ReturnType<typeof setTimeout> | undefined
-      try {
-        await Promise.race([
-          promptSettledPromise,
-          new Promise<void>((resolve) => {
-            drainTimer = setTimeout(resolve, this.cancelDrainMs)
-            drainTimer.unref?.()
-          }),
-        ])
-      } finally {
-        if (drainTimer !== undefined) clearTimeout(drainTimer)
-      }
+    const abortError = () => new HelmxError('aborted', `ACP execution '${slot.executionId}' aborted`, 499, { executionId: slot.executionId })
+    const requestCancellation = (kind: 'abort' | 'steer'): void => {
+      if (kind === 'steer' && (cancelKind || promptSettled)) return
+      const first = cancelKind === undefined
+      cancelKind = kind
+      if (first) signalCancellation()
     }
-
-    const handleAbort = (): void => {
-      if (aborted) return
-      aborted = true
-      void sendCancelAndDrain().then(() => {
-        if (!promptSettled) this.destroySlot(slot)
-        rejectTurn(new HelmxError('aborted', `ACP execution '${slot.executionId}' aborted`, 499, { executionId: slot.executionId }))
-      })
-    }
-
-    const handleSteerCancel = (): void => {
-      if (aborted || steerCancelled || promptSettled) return
-      steerCancelled = true
-      void sendCancelAndDrain().then(() => {
-        if (aborted) return
-        const survived = promptSettled && !slot.transport.isClosed && this.slots.get(slot.executionId) === slot
-        if (!survived) this.destroySlot(slot)
-        resolveTurn({
-          kind: 'steer_cancelled',
-          ...(promptRespValue !== undefined ? { resp: promptRespValue } : {}),
-          slotSurvived: survived,
-        })
-      })
-    }
-
-    if (opts.signal?.aborted) handleAbort()
-    opts.signal?.addEventListener('abort', handleAbort, { once: true })
-    opts.steerCancelSignal?.addEventListener('abort', handleSteerCancel, { once: true })
-    turnAbort.signal.addEventListener('abort', handleAbort, { once: true })
+    const abort = () => requestCancellation('abort')
+    const cancelForSteer = () => requestCancellation('steer')
+    signal?.addEventListener('abort', abort, { once: true })
+    steerCancelSignal?.addEventListener('abort', cancelForSteer, { once: true })
+    turnAbort.signal.addEventListener('abort', abort, { once: true })
 
     slot.transport.setHandlers({
       onNotification: (method, params) => {
@@ -977,7 +915,7 @@ export class AcpProcessPool {
         if (!env) return
         const meta = isJsonObject(env.obj['_meta']) ? env.obj['_meta'] : undefined
         if (meta?.['isReplay'] === true) return
-        const { obj, update, kind } = env
+        const { update, kind } = env
 
         if (kind === 'agent_message_chunk' || kind === 'message_chunk') {
           const text = extractChunkText(update)
@@ -1001,60 +939,36 @@ export class AcpProcessPool {
                 ? update['id']
                 : `tc_${toolCallsById.size + 1}`
           const prev = toolCallsById.get(toolCallId)
-          const prevRaw = rawToolCallsById.get(toolCallId)
           const now = Date.now()
-          const nextTitle = typeof update['title'] === 'string' ? update['title'] : prev?.title
-          const nextKind = typeof update['kind'] === 'string' ? update['kind'] : prev?.kind
-          const nextToolName = extractAcpToolName(update) ?? prevRaw?.toolName
-          const nextStatus = typeof update['status'] === 'string' ? update['status'] : prev?.status ?? 'running'
           const rawInput = update['rawInput'] !== undefined ? update['rawInput'] : update['input']
           const rawOutput = update['rawOutput'] !== undefined ? update['rawOutput'] : update['output']
-          const nextInputPreview = truncatePreview(rawInput) ?? prev?.inputPreview
-          const nextOutputPreview = truncatePreview(rawOutput ?? update['content']) ?? prev?.outputPreview
-          const base = {
+          toolCallsById.set(toolCallId, {
             toolCallId,
-            ...(nextTitle !== undefined ? { title: nextTitle } : {}),
-            ...(nextKind !== undefined ? { kind: nextKind } : {}),
-            status: nextStatus,
-            startedAt: prevRaw?.startedAt ?? prev?.startedAt ?? now,
+            title: typeof update['title'] === 'string' ? update['title'] : prev?.title,
+            kind: typeof update['kind'] === 'string' ? update['kind'] : prev?.kind,
+            toolName: extractAcpToolName(update) ?? prev?.toolName,
+            status: typeof update['status'] === 'string' ? update['status'] : prev?.status ?? 'running',
+            startedAt: prev?.startedAt ?? now,
             updatedAt: now,
-            ...(nextInputPreview !== undefined ? { inputPreview: nextInputPreview } : {}),
-            ...(nextOutputPreview !== undefined ? { outputPreview: nextOutputPreview } : {}),
-          }
-          const finalInput = rawInput !== undefined ? rawInput : prevRaw?.rawInput
-          const finalOutput = rawOutput !== undefined ? rawOutput : prevRaw?.rawOutput
-          const finalContent = update['content'] !== undefined ? update['content'] : prevRaw?.content
-          const finalLocations = update['locations'] !== undefined ? update['locations'] : prevRaw?.locations
-          toolCallsById.set(toolCallId, base)
-          rawToolCallsById.set(toolCallId, {
-            ...base,
-            ...(nextToolName !== undefined ? { toolName: nextToolName } : {}),
-            ...(finalInput !== undefined ? { rawInput: finalInput } : {}),
-            ...(finalOutput !== undefined ? { rawOutput: finalOutput } : {}),
-            ...(finalContent !== undefined ? { content: finalContent } : {}),
-            ...(finalLocations !== undefined ? { locations: finalLocations } : {}),
+            inputPreview: truncatePreview(rawInput) ?? prev?.inputPreview,
+            outputPreview: truncatePreview(rawOutput ?? update['content']) ?? prev?.outputPreview,
+            rawInput: rawInput !== undefined ? rawInput : prev?.rawInput,
+            rawOutput: rawOutput !== undefined ? rawOutput : prev?.rawOutput,
+            content: update['content'] !== undefined ? update['content'] : prev?.content,
+            locations: update['locations'] !== undefined ? update['locations'] : prev?.locations,
           })
           slot.lastActiveAt = now
-          opts.onToolCallUpdate?.([...toolCallsById.values()], base.title ?? base.kind ?? 'Running tool', [...rawToolCallsById.values()])
-        } else if (kind === 'current_mode_update') {
-          slot.lastActiveAt = Date.now()
-          if (typeof update['currentModeId'] === 'string' && update['currentModeId'].trim() !== '') {
-            slot.currentModeId = update['currentModeId'].trim()
+          opts.onToolCallUpdate?.([...toolCallsById.values()])
+        } else {
+          if (kind !== '') slot.lastActiveAt = Date.now()
+          this.applySlotUpdate(slot, env)
+          if (isUsageUpdate(env)) {
+            const parsed = settleAcpUsage(update['usage'] ?? update)
+            if (parsed) {
+              settledUsage = parsed
+              opts.onUsageUpdate?.(parsed)
+            }
           }
-        } else if (kind === 'config_option_update') {
-          slot.lastActiveAt = Date.now()
-          this.applyConfigOptionsUpdate(slot, Array.isArray(update['configOptions']) ? update['configOptions'] : obj['configOptions'])
-        } else if (kind === 'usage_update' || kind === 'usage') {
-          slot.lastActiveAt = Date.now()
-          const occupancy = parseAcpContextOccupancy(update)
-          if (occupancy) this.recordSlotContextOccupancy(slot, occupancy)
-          const parsed = settleAcpUsage(update['usage'] ?? update)
-          if (parsed) {
-            settledUsage = parsed
-            opts.onUsageUpdate?.(parsed)
-          }
-        } else if (kind !== '') {
-          slot.lastActiveAt = Date.now()
         }
       },
       onRequest: (method, params) => {
@@ -1074,7 +988,7 @@ export class AcpProcessPool {
             opts.onAskStateChange?.(true)
           },
           onLeaveAsk: () => {
-            if (!aborted && !steerCancelled && !slot.transport.isClosed) {
+            if (!cancelKind && !slot.transport.isClosed) {
               slot.status = 'running'
               this.publishStatus()
             }
@@ -1082,72 +996,62 @@ export class AcpProcessPool {
           },
           onRecordAutoApproval: (req, optionId) => {
             const tcId = req.toolCallId || `perm_${toolCallsById.size + 1}`
-            const existingTc = toolCallsById.get(tcId)
-            const existingRaw = rawToolCallsById.get(tcId)
+            const existing = toolCallsById.get(tcId)
             const now = Date.now()
-            const merged = {
+            toolCallsById.set(tcId, {
+              ...existing,
               toolCallId: tcId,
-              title: existingTc?.title ?? req.title,
-              kind: existingTc?.kind ?? 'permission',
-              status: existingTc?.status ?? `approved:${optionId}`,
-              startedAt: existingTc?.startedAt ?? now,
+              title: existing?.title ?? req.title,
+              kind: existing?.kind ?? 'permission',
+              status: existing?.status ?? `approved:${optionId}`,
+              startedAt: existing?.startedAt ?? now,
               updatedAt: now,
-            }
-            toolCallsById.set(tcId, { ...existingTc, ...merged })
-            rawToolCallsById.set(tcId, {
-              ...existingRaw,
-              ...merged,
-              title: existingRaw?.title ?? merged.title,
-              kind: existingRaw?.kind ?? merged.kind,
-              status: existingRaw?.status ?? merged.status,
-              startedAt: existingRaw?.startedAt ?? merged.startedAt,
             })
-            opts.onToolCallUpdate?.([...toolCallsById.values()], undefined, [...rawToolCallsById.values()])
+            opts.onToolCallUpdate?.([...toolCallsById.values()])
           },
         })
       },
-      onClose: (err) => {
-        this.retireClosedSlot(slot)
-        if (!aborted && !steerCancelled) {
-          rejectTurn(err ?? new HelmxError('acp_transport_closed', 'ACP process closed during turn', 502))
-        } else if (steerCancelled && !promptSettled) {
-          promptSettled = true
-          promptSettledResolve?.()
-        }
-      },
+      onClose: () => this.retireClosedSlot(slot),
     })
 
     try {
-      if (!aborted && opts.steerCancelSignal?.aborted) {
-        steerCancelled = true
-        slot.activeTurnAbort = undefined
-        const survived = !slot.transport.isClosed && this.slots.get(slot.executionId) === slot
-        if (survived) {
-          slot.status = 'idle'
-          slot.lastActiveAt = Date.now()
-        }
-        this.publishStatus()
-        return { text: '', toolCalls: [], rawToolCalls: [], stopReason: 'cancelled', cancelledForSteer: true, slotSurvived: survived }
+      if (signal?.aborted) throw abortError()
+      const slotIsLive = () => !slot.transport.isClosed && this.slots.get(slot.executionId) === slot
+      if (steerCancelSignal?.aborted) {
+        cancelForSteer()
+        if (slotIsLive()) this.setSlotIdle(slot)
+        else this.publishStatus()
+        return { text: '', rawToolCalls: [], stopReason: 'cancelled', cancelledForSteer: true, slotSurvived: slotIsLive() }
       }
 
-      const promptPromise = slot.transport.request('session/prompt', { sessionId: slot.acpSessionId, prompt: opts.promptBlocks })
-      opts.onPromptDispatched?.()
-      void promptPromise.then(
-        (val) => {
-          promptRespValue = val
-          promptSettled = true
-          promptSettledResolve?.()
-          if (!aborted && !steerCancelled) resolveTurn({ kind: 'completed', resp: val })
-        },
-        (err) => {
-          promptSettled = true
-          promptSettledResolve?.()
-          if (!aborted && !steerCancelled) rejectTurn(err instanceof Error ? err : new Error(String(err)))
-        },
+      const prompt = slot.transport.request('session/prompt', { sessionId: slot.acpSessionId, prompt: opts.promptBlocks }).then(
+        (response) => { promptSettled = true; return { response, ok: true as const } },
+        (error: unknown) => { promptSettled = true; return { error, ok: false as const } },
       )
-
-      const outcome = await racePromise
-      const respObj = isJsonObject(outcome.resp) ? outcome.resp : {}
+      opts.onPromptDispatched?.()
+      let outcome = await Promise.race([prompt, cancellation])
+      let slotSurvived: boolean | undefined
+      if (cancelKind) {
+        slot.transport.notify('session/cancel', { sessionId: slot.acpSessionId })
+        if (outcome === undefined) {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            outcome = await Promise.race([prompt, new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, this.cancelDrainMs)
+              timer.unref?.()
+            })])
+          } finally {
+            clearTimeout(timer)
+          }
+        }
+        if (cancelKind === 'abort') throw abortError()
+        slotSurvived = outcome !== undefined && slotIsLive()
+        if (!slotSurvived) this.destroySlot(slot)
+      } else if (outcome && !outcome.ok) {
+        throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error))
+      }
+      const resp = outcome?.ok ? outcome.response : undefined
+      const respObj = isJsonObject(resp) ? resp : {}
       const respUsage =
         settleAcpUsage(respObj['usage']) ?? (isJsonObject(respObj['_meta']) ? settleAcpUsage(respObj['_meta']['usage']) : undefined)
       if (respUsage) settledUsage = respUsage
@@ -1165,23 +1069,18 @@ export class AcpProcessPool {
       const baseResult: AcpTurnRunResult = {
         text: assistantText,
         ...(thoughtText !== '' ? { thoughtSummary: thoughtText } : {}),
-        toolCalls: [...toolCallsById.values()],
-        rawToolCalls: [...rawToolCallsById.values()],
+        rawToolCalls: [...toolCallsById.values()],
         ...(settledUsage !== undefined ? { usage: settledUsage } : {}),
       }
 
-      if (outcome.kind === 'steer_cancelled') {
-        slot.activeTurnAbort = undefined
-        if (outcome.slotSurvived && !slot.transport.isClosed) {
-          slot.status = 'idle'
-          slot.lastActiveAt = Date.now()
-        }
-        this.publishStatus()
+      if (cancelKind === 'steer') {
+        if (slotSurvived) this.setSlotIdle(slot)
+        else this.publishStatus()
         return {
           ...baseResult,
           stopReason: typeof respObj['stopReason'] === 'string' ? respObj['stopReason'] : 'cancelled',
           cancelledForSteer: true,
-          slotSurvived: outcome.slotSurvived,
+          slotSurvived,
         }
       }
 
@@ -1194,32 +1093,28 @@ export class AcpProcessPool {
         })
       }
 
-      slot.status = 'idle'
-      slot.lastActiveAt = Date.now()
-      slot.activeTurnAbort = undefined
-      this.publishStatus()
+      this.setSlotIdle(slot)
       return {
         ...baseResult,
         ...(typeof respObj['stopReason'] === 'string' ? { stopReason: respObj['stopReason'] } : {}),
       }
     } catch (err) {
-      slot.activeTurnAbort = undefined
-      const isAbortErr = aborted || (err instanceof HelmxError && err.code === 'aborted')
+      const isAbortErr = cancelKind === 'abort' || (err instanceof HelmxError && err.code === 'aborted')
       if (!slot.transport.isClosed && !isAbortErr && !isAcpSessionInvalidatedError(err)) {
-        slot.status = 'idle'
-        slot.lastActiveAt = Date.now()
+        this.setSlotIdle(slot)
       } else {
         this.destroySlot(slot)
+        this.publishStatus()
       }
-      this.publishStatus()
       throw err
     } finally {
-      opts.signal?.removeEventListener('abort', handleAbort)
-      opts.steerCancelSignal?.removeEventListener('abort', handleSteerCancel)
-      turnAbort.signal.removeEventListener('abort', handleAbort)
+      slot.activeTurnAbort = undefined
+      signal?.removeEventListener('abort', abort)
+      steerCancelSignal?.removeEventListener('abort', cancelForSteer)
+      turnAbort.signal.removeEventListener('abort', abort)
       if (!slot.transport.isClosed) {
         this.installIdleSlotHandlers(slot)
-        if (slot.status === 'idle' && !steerCancelled) this.notifyCapacityWaiters(slot.agentId)
+        if (!isSlotActive(slot) && cancelKind !== 'steer') this.notifyCapacityWaiters(slot.agentId)
       }
     }
   }
@@ -1312,27 +1207,17 @@ export class AcpProcessPool {
       })
 
       let openOccupancy: AcpContextOccupancy | undefined
-      let openConfigOptionsRaw: unknown
-      let openedSlot: AcpSessionSlot | undefined
+      let openConfigOptionsRaw: unknown[] | undefined
       transport.setHandlers({
         onNotification: (method, notifParams) => {
-          const configRaw = extractConfigOptionUpdatePayload(method, notifParams, openedSlot?.acpSessionId)
-          if (configRaw !== undefined) {
-            if (openedSlot) this.applyConfigOptionsUpdate(openedSlot, configRaw)
-            else openConfigOptionsRaw = configRaw
-          }
-          const occupancy = extractUsageUpdateOccupancy(method, notifParams, openedSlot?.acpSessionId)
+          const update = extractSessionUpdateEnvelope(method, notifParams)
+          const configRaw = configOptionsOf(update)
+          if (configRaw !== undefined) openConfigOptionsRaw = configRaw
+          if (!isUsageUpdate(update)) return
+          const occupancy = parseAcpContextOccupancy(update.update)
           if (!occupancy) return
-          if (openedSlot) {
-            this.recordSlotContextOccupancy(openedSlot, occupancy)
-          } else {
-            openOccupancy = occupancy
-            try {
-              params.onContextOccupancyUpdate?.(occupancy)
-            } catch {
-              // Isolate occupancy observer errors from transport loop.
-            }
-          }
+          openOccupancy = occupancy
+          params.onContextOccupancyUpdate?.(occupancy)
         },
       })
 
@@ -1398,7 +1283,6 @@ export class AcpProcessPool {
       if (!slot.hasLiveConfigOptions && openConfigOptionsRaw !== undefined) {
         this.applyConfigOptionsUpdate(slot, openConfigOptionsRaw)
       }
-      openedSlot = slot
       this.installIdleSlotHandlers(slot)
 
       await this.applyModelAndThinking(slot, params.modelOption, params.thinkingLevel, params.signal, params.isSyntheticDefault === true)
@@ -1487,96 +1371,59 @@ export class AcpProcessPool {
     return true
   }
 
+  private slotWaitAborted(agentId: string): HelmxError {
+    return new HelmxError('aborted', `ACP slot wait aborted for agent '${agentId}'`, 499, { agentId })
+  }
+
   private notifyCapacityWaiters(agentId: string): void {
-    if (this.stopped) return
     const queue = this.capacityWaiters.get(agentId)
-    if (!queue?.length) return
+    if (this.stopped || !queue) return
     const agent = this.getAgent(agentId)
-    if (!agent || !agent.enabled) {
-      this.capacityWaiters.delete(agentId)
-      const err = !agent
-        ? new HelmxError('acp_agent_not_found', `ACP agent '${agentId}' is no longer configured`, 404, { agentId })
-        : new HelmxError('acp_agent_disabled', `ACP agent '${agentId}' is disabled`, 409, { agentId })
-      for (const waiter of [...queue]) if (!waiter.settled) waiter.rejectNow(err)
+    if (!agent?.enabled) {
+      const error = agent
+        ? new HelmxError('acp_agent_disabled', `ACP agent '${agentId}' is disabled`, 409, { agentId })
+        : new HelmxError('acp_agent_not_found', `ACP agent '${agentId}' is no longer configured`, 404, { agentId })
+      for (const waiter of queue) waiter.settle(error)
       return
     }
-    while (queue.length > 0) {
-      const head = queue[0]!
-      if (head.settled) {
-        queue.shift()
-        continue
-      }
-      if (head.signal?.aborted) {
-        queue.shift()
-        head.abortNow()
-        continue
-      }
-      if (!this.tryReserveOpeningCapacity(agentId)) break
-      queue.shift()
-      head.grantReservation()
+    for (const waiter of queue) {
+      if (waiter.signal?.aborted) waiter.settle(this.slotWaitAborted(agentId))
+      else if (this.tryReserveOpeningCapacity(agentId)) waiter.settle()
+      else break
     }
-    if (queue.length === 0) this.capacityWaiters.delete(agentId)
   }
 
   private async acquireOpeningCapacity(
     agent: AcpAgentConfig,
-    opts: { nestedFromParentConversationId?: number; signal?: AbortSignal },
+    { nestedFromParentConversationId, signal }: { nestedFromParentConversationId?: number; signal?: AbortSignal },
   ): Promise<void> {
-    if (this.stopped) throw new HelmxError('aborted', 'ACP process pool stopped', 499, { agentId: agent.id })
-    if (opts.signal?.aborted) {
-      throw new HelmxError('aborted', `ACP slot wait aborted for agent '${agent.id}'`, 499, { agentId: agent.id })
-    }
-    const existingQueue = this.capacityWaiters.get(agent.id)
-    if (!existingQueue?.length && this.tryReserveOpeningCapacity(agent.id)) return
-
-    if (opts.nestedFromParentConversationId !== undefined) {
-      this.assertNestedSpawnCapacity(agent, opts.nestedFromParentConversationId)
-    }
+    const agentId = agent.id
+    if (this.stopped) throw new HelmxError('aborted', 'ACP process pool stopped', 499, { agentId })
+    if (signal?.aborted) throw this.slotWaitAborted(agentId)
+    const existing = this.capacityWaiters.get(agentId)
+    if (!existing && this.tryReserveOpeningCapacity(agentId)) return
+    if (nestedFromParentConversationId !== undefined) this.assertNestedSpawnCapacity(agent, nestedFromParentConversationId)
 
     await new Promise<void>((resolve, reject) => {
-      let queue = this.capacityWaiters.get(agent.id)
-      if (!queue) {
-        queue = []
-        this.capacityWaiters.set(agent.id, queue)
-      }
-      const removeFromQueue = (): void => {
-        const list = this.capacityWaiters.get(agent.id)
-        if (!list) return
-        const idx = list.indexOf(waiter)
-        if (idx !== -1) list.splice(idx, 1)
-        if (list.length === 0) this.capacityWaiters.delete(agent.id)
-      }
-      const cleanup = (): void => opts.signal?.removeEventListener('abort', onAbort)
-      const onAbort = (): void => {
-        if (waiter.settled) return
-        waiter.settled = true
-        cleanup()
-        removeFromQueue()
-        reject(new HelmxError('aborted', `ACP slot wait aborted for agent '${agent.id}'`, 499, { agentId: agent.id }))
-        this.notifyCapacityWaiters(agent.id)
+      const queue = existing ?? new Set<AcpCapacityWaiter>()
+      const onAbort = () => {
+        waiter.settle(this.slotWaitAborted(agentId))
+        this.notifyCapacityWaiters(agentId)
       }
       const waiter: AcpCapacityWaiter = {
-        agentId: agent.id,
-        signal: opts.signal,
-        settled: false,
-        grantReservation: () => {
-          if (waiter.settled) return
-          waiter.settled = true
-          cleanup()
-          resolve()
-        },
-        abortNow: onAbort,
-        rejectNow: (err) => {
-          if (waiter.settled) return
-          waiter.settled = true
-          cleanup()
-          removeFromQueue()
-          reject(err)
+        signal,
+        settle: (error) => {
+          if (!queue.delete(waiter)) return
+          if (!queue.size) this.capacityWaiters.delete(agentId)
+          signal?.removeEventListener('abort', onAbort)
+          if (error) reject(error)
+          else resolve()
         },
       }
-      queue.push(waiter)
-      opts.signal?.addEventListener('abort', onAbort, { once: true })
-      if (opts.signal?.aborted) onAbort()
+      queue.add(waiter)
+      this.capacityWaiters.set(agentId, queue)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      if (signal?.aborted) onAbort()
     })
   }
 
@@ -1680,21 +1527,23 @@ export class AcpProcessPool {
     }
   }
 
+  private applySlotUpdate(slot: AcpSessionSlot, update: SessionUpdate): void {
+    if (update.kind === 'config_option_update') {
+      this.applyConfigOptionsUpdate(slot, configOptionsOf(update))
+    } else if (update.kind === 'current_mode_update') {
+      const id = update.update['currentModeId']
+      if (typeof id === 'string' && id.trim() !== '') slot.currentModeId = id.trim()
+    } else if (isUsageUpdate(update)) {
+      const occupancy = parseAcpContextOccupancy(update.update)
+      if (occupancy !== undefined) this.recordSlotContextOccupancy(slot, occupancy)
+    }
+  }
+
   private installIdleSlotHandlers(slot: AcpSessionSlot): void {
     slot.transport.setHandlers({
       onNotification: (method, params) => {
-        const configRaw = extractConfigOptionUpdatePayload(method, params, slot.acpSessionId)
-        if (configRaw !== undefined) {
-          this.applyConfigOptionsUpdate(slot, configRaw)
-          return
-        }
-        const modeId = extractCurrentModeUpdate(method, params, slot.acpSessionId)
-        if (modeId !== undefined) {
-          slot.currentModeId = modeId
-          return
-        }
-        const occupancy = extractUsageUpdateOccupancy(method, params, slot.acpSessionId)
-        if (occupancy !== undefined) this.recordSlotContextOccupancy(slot, occupancy)
+        const update = extractSessionUpdateEnvelope(method, params, slot.acpSessionId)
+        if (update) this.applySlotUpdate(slot, update)
       },
       onClose: () => this.retireClosedSlot(slot),
     })
@@ -1704,23 +1553,27 @@ export class AcpProcessPool {
     slot.tokenHandle?.dispose()
     slot.tokenHandle = undefined
     slot.cleanupLogFile?.()
+    slot.cleanupLogFile = undefined
   }
 
   private retireClosedSlot(slot: AcpSessionSlot): void {
     if (this.slots.get(slot.executionId) !== slot) return
-    this.slots.delete(slot.executionId)
-    this.releaseSlotResources(slot)
-    this.onSlotClosed?.(slot)
+    this.releaseSlot(slot, false)
     this.publishStatus()
     this.notifyCapacityWaiters(slot.agentId)
   }
 
   destroySlot(slot: AcpSessionSlot, opts?: { notifyWaiters?: boolean }): void {
-    const existed = this.slots.delete(slot.executionId)
-    slot.transport.close()
-    this.releaseSlotResources(slot)
-    if (existed) this.onSlotClosed?.(slot)
+    this.releaseSlot(slot, true)
     if (opts?.notifyWaiters !== false) this.notifyCapacityWaiters(slot.agentId)
+  }
+
+  private releaseSlot(slot: AcpSessionSlot, closeTransport: boolean): void {
+    const current = this.slots.get(slot.executionId) === slot
+    if (current) this.slots.delete(slot.executionId)
+    if (closeTransport) slot.transport.close()
+    this.releaseSlotResources(slot)
+    if (current) this.onSlotClosed?.(slot)
   }
 
   publishStatus(): void {
@@ -1744,11 +1597,17 @@ function normalizePathForPrefixMatch(raw: string): string {
   return replaced === '' || replaced === '/' ? replaced : replaced.replace(/\/+$/, '')
 }
 
+interface SessionUpdate {
+  obj: Record<string, unknown>
+  update: Record<string, unknown>
+  kind: string
+}
+
 function extractSessionUpdateEnvelope(
   method: string,
   params: unknown,
   expectedSessionId?: string,
-): { obj: Record<string, unknown>; update: Record<string, unknown>; kind: string } | undefined {
+): SessionUpdate | undefined {
   if (method !== 'session/update' || !isJsonObject(params)) return undefined
   if (
     expectedSessionId !== undefined &&
@@ -1763,31 +1622,19 @@ function extractSessionUpdateEnvelope(
   return { obj: params, update, kind }
 }
 
-function extractConfigOptionUpdatePayload(method: string, params: unknown, expectedSessionId?: string): unknown[] | undefined {
-  const env = extractSessionUpdateEnvelope(method, params, expectedSessionId)
-  if (!env || env.kind !== 'config_option_update') return undefined
-  return Array.isArray(env.update['configOptions']) ? env.update['configOptions'] : Array.isArray(env.obj['configOptions']) ? env.obj['configOptions'] : undefined
+function configOptionsOf(env: SessionUpdate | undefined): unknown[] | undefined {
+  if (env?.kind !== 'config_option_update') return undefined
+  return extractRawConfigArray(env.update) ?? extractRawConfigArray(env.obj)
 }
 
-function extractCurrentModeUpdate(method: string, params: unknown, expectedSessionId?: string): string | undefined {
-  const env = extractSessionUpdateEnvelope(method, params, expectedSessionId)
-  if (!env || env.kind !== 'current_mode_update') return undefined
-  return typeof env.update['currentModeId'] === 'string' && env.update['currentModeId'].trim() !== '' ? env.update['currentModeId'].trim() : undefined
-}
-
-function extractUsageUpdatePayload(method: string, params: unknown, expectedSessionId?: string): Record<string, unknown> | undefined {
-  const env = extractSessionUpdateEnvelope(method, params, expectedSessionId)
-  return env && (env.kind === 'usage_update' || env.kind === 'usage') ? env.update : undefined
-}
-
-function extractUsageUpdateOccupancy(method: string, params: unknown, expectedSessionId?: string): AcpContextOccupancy | undefined {
-  const update = extractUsageUpdatePayload(method, params, expectedSessionId)
-  return update ? parseAcpContextOccupancy(update) : undefined
+function isUsageUpdate(env: SessionUpdate | undefined): env is SessionUpdate & { kind: 'usage_update' | 'usage' } {
+  return env?.kind === 'usage_update' || env?.kind === 'usage'
 }
 
 function extractUsageUpdateSize(method: string, params: unknown): number | undefined {
-  const update = extractUsageUpdatePayload(method, params)
-  if (!update) return undefined
+  const env = extractSessionUpdateEnvelope(method, params)
+  if (!isUsageUpdate(env)) return undefined
+  const { update } = env
   const parsed = parseAcpContextOccupancy(update)
   if (parsed?.size !== undefined) return parsed.size
   const rawSize = update['size'] ?? (isJsonObject(update['usage']) ? update['usage']['size'] : undefined)

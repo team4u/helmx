@@ -196,6 +196,29 @@ describe('AcpProcessPool.runSessionPrompt steerCancelSignal', () => {
     assert.equal(pool.getSlot('conv_2'), undefined)
   })
 
+  test('a pre-aborted turn never dispatches an ACP prompt', async () => {
+    const { pool, agent, openSlot } = await makePool()
+    const slot = await openSlot(3)
+    let dispatched = false
+    await assertRejectsCode(() => pool.runSessionPrompt({
+      slot, agent, promptBlocks: [{ type: 'text', text: 'Do not send' }], parentConversationId: 3,
+      signal: AbortSignal.abort(), onPromptDispatched: () => { dispatched = true },
+    }), 'aborted')
+    assert.equal(dispatched, false)
+    assert.equal(slot.transport.isClosed, true)
+    assert.equal(pool.getConversationSlot(3), undefined)
+  })
+
+  test('retiring a stale slot leaves the replacement registered for the same conversation', async () => {
+    const { pool, openSlot } = await makePool()
+    const old = await openSlot(3)
+    pool.destroySlot(old)
+    const replacement = await openSlot(3)
+    pool.destroySlot(old)
+    assert.ok(pool.getConversationSlot(3) === replacement)
+    assert.equal(replacement.transport.isClosed, false)
+  })
+
   test('external hard signal abort wins over an in-progress steer cancel drain and throws aborted', async () => {
     const dir = await makeTempDir('acp-pool-abort-')
     cleanups.push(() => cleanupDir(dir))

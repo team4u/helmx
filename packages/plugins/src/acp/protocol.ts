@@ -24,8 +24,7 @@ interface PendingRpc {
   method: string
   resolve: (value: unknown) => void
   reject: (err: Error) => void
-  timer?: ReturnType<typeof setTimeout>
-  cleanupAbort?: () => void
+  cleanup: () => void
 }
 
 const MAX_STDERR_BYTES = 16 * 1024
@@ -116,38 +115,30 @@ export class AcpJsonRpcTransport {
 
     const id = this.nextId++
     return new Promise<unknown>((resolve, reject) => {
-      const entry: PendingRpc = { method, resolve, reject }
-      const settleCleanup = () => {
-        if (entry.timer !== undefined) clearTimeout(entry.timer)
-        entry.cleanupAbort?.()
-      }
-      if (opts?.timeoutMs && opts.timeoutMs > 0) {
-        entry.timer = setTimeout(() => {
-          this.pending.delete(id)
-          entry.cleanupAbort?.()
-          reject(new HelmxError('acp_rpc_timeout', `ACP JSON-RPC request '${method}' timed out after ${opts.timeoutMs}ms`, 504, { method, timeoutMs: opts.timeoutMs }))
-        }, opts.timeoutMs)
-        entry.timer.unref?.()
-      }
-      if (opts?.signal) {
-        const onAbort = () => {
-          if (!this.pending.delete(id)) return
-          if (entry.timer !== undefined) clearTimeout(entry.timer)
-          reject(new HelmxError('aborted', `ACP request '${method}' aborted`, 499, { method }))
-        }
-        opts.signal.addEventListener('abort', onAbort, { once: true })
-        entry.cleanupAbort = () => opts.signal?.removeEventListener('abort', onAbort)
-      }
-
-      this.pending.set(id, entry)
+      const { signal, timeoutMs } = opts ?? {}
+      const onAbort = () => this.takePending(id)?.reject(new HelmxError('aborted', `ACP request '${method}' aborted`, 499, { method }))
+      const timer = timeoutMs && timeoutMs > 0 ? setTimeout(() => {
+        this.takePending(id)?.reject(new HelmxError('acp_rpc_timeout', `ACP JSON-RPC request '${method}' timed out after ${timeoutMs}ms`, 504, { method, timeoutMs }))
+      }, timeoutMs) : undefined
+      timer?.unref?.()
+      this.pending.set(id, { method, resolve, reject, cleanup: () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      } })
+      signal?.addEventListener('abort', onAbort, { once: true })
       try {
         this.writeFrame(params === undefined ? { jsonrpc: '2.0', id, method } : { jsonrpc: '2.0', id, method, params })
       } catch (err) {
-        this.pending.delete(id)
-        settleCleanup()
+        this.takePending(id)
         reject(err instanceof Error ? err : new HelmxError('acp_transport_error', this.redact(errorMessageOf(err)), 502))
       }
     })
+  }
+
+  private takePending(id: number | string): PendingRpc | undefined {
+    const entry = this.pending.get(id)
+    if (this.pending.delete(id)) entry?.cleanup()
+    return entry
   }
 
   notify(method: string, params?: unknown): void {
@@ -256,11 +247,8 @@ export class AcpJsonRpcTransport {
 
     if (hasId && !hasMethod) {
       const id = msg['id'] as number | string
-      const entry = this.pending.get(id)
+      const entry = this.takePending(id)
       if (!entry) return
-      this.pending.delete(id)
-      if (entry.timer !== undefined) clearTimeout(entry.timer)
-      entry.cleanupAbort?.()
 
       if (msg['error'] && typeof msg['error'] === 'object') {
         const rpcErr = msg['error'] as Partial<JsonRpcErrorObject>
@@ -323,12 +311,7 @@ export class AcpJsonRpcTransport {
     this.pipe.stderr.off('data', this.handleStderrChunk)
     this.pipe.stdin.off('error', this.handleStreamError)
 
-    for (const [id, entry] of this.pending.entries()) {
-      this.pending.delete(id)
-      if (entry.timer !== undefined) clearTimeout(entry.timer)
-      entry.cleanupAbort?.()
-      entry.reject(err)
-    }
+    for (const id of this.pending.keys()) this.takePending(id)?.reject(err)
     if (closePipe) {
       try {
         this.pipe.close()
