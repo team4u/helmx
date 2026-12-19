@@ -6,9 +6,8 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'vitest'
-import { loadHubChangelog, parseChangelog, sliceChangelog } from '../src/changelog.js'
 import { readLastRunVersion, recordRunVersion } from '../src/run-version.js'
-import { createHubUpdateRoutes } from '../src/updater-routes.js'
+import { createHubUpdateRoutes, loadHubChangelog, parseChangelog, sliceChangelog } from '../src/updater.js'
 import { emptyCounts } from './helpers/hub-test-env.js'
 
 const SAMPLE = `# Changelog\n\n## v0.2.0 (2026-11-22)\n\n- feat(web): changelog 界面\n- fix(hub): 通道停止\n\n## v0.1.2 (2026-11-21)\n\n- feat(hub): 静默备包\n\n## v0.1.1 (2026-11-19)\n\n- ci(release): Trusted Publishing\n`

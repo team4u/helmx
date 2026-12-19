@@ -43,11 +43,17 @@ export interface NodeAutoUpgradeRetryPolicy {
   now?: () => number
 }
 
+interface OnlineNode {
+  version?: string
+  installMode?: NodeInstallMode
+  upgradeSupport?: { readonly upgrade: boolean }
+}
+
 export interface NodeAutoUpgradeDeps {
   isEnabled(): boolean
   isHubReady(): boolean
   getTargetVersion(): string
-  getOnlineNode(nodeId: string): { version?: string; installMode?: NodeInstallMode; upgradeSupport?: { readonly upgrade: boolean } } | undefined
+  getOnlineNode(nodeId: string): OnlineNode | undefined
   listOnlineNodeIds(): string[]
   hasNode(nodeId: string): boolean
   hasUpgradeInFlight(nodeId: string): boolean
@@ -60,6 +66,18 @@ export interface NodeAutoUpgradeDeps {
 }
 
 type SkipStatus = 'source_skipped' | 'unknown_mode' | 'not_supported'
+
+type UpgradeEligibility = { status: 'invalid_version' } | { status: 'eligible' | 'current' | SkipStatus; version: string }
+
+function upgradeEligibility(node: OnlineNode, targetVersion: string): UpgradeEligibility {
+  const { version, installMode, upgradeSupport } = node
+  if (!version || !isStrictSemver(version)) return { status: 'invalid_version' }
+  if (compareStrictSemver(version, targetVersion) >= 0) return { status: 'current', version }
+  if (installMode === 'source') return { status: 'source_skipped', version }
+  if (installMode !== 'release') return { status: 'unknown_mode', version }
+  if (upgradeSupport?.upgrade === false) return { status: 'not_supported', version }
+  return { status: 'eligible', version }
+}
 type EvalTrigger = 'connect' | 'hub_ready' | 'timer' | 'manual_retry'
 
 interface EntryBase {
@@ -106,9 +124,7 @@ export class NodeAutoUpgradeCoordinator {
   readonly #exhaustedProbeCooldownMs: number
   readonly #now: () => number
   readonly #entries = new Map<string, NodeUpgradeEntry>()
-  readonly #conns = new Map<string, { gen: number; connectedAt: number }>()
-  readonly #inflight = new Set<Promise<void>>()
-  #connSeq = 0
+  readonly #conns = new Map<string, { connectedAt: number }>()
   #disposed = false
 
   constructor(deps: NodeAutoUpgradeDeps) {
@@ -141,7 +157,7 @@ export class NodeAutoUpgradeCoordinator {
 
   onNodeOnline(nodeId: string): void {
     if (this.#disposed) return
-    this.#conns.set(nodeId, { gen: ++this.#connSeq, connectedAt: this.#now() })
+    this.#conns.set(nodeId, { connectedAt: this.#now() })
     this.#evaluate(nodeId, 'connect')
   }
 
@@ -188,20 +204,21 @@ export class NodeAutoUpgradeCoordinator {
       if (error instanceof HelmxError) throw error
       throw err('version_unavailable', `Hub target version unavailable: ${error instanceof Error ? error.message : String(error)}`, 500)
     }
-    if (!conn.version || !isStrictSemver(conn.version)) {
+    const eligibility = upgradeEligibility(conn, targetVersion)
+    if (eligibility.status === 'invalid_version') {
       throw err('node_auto_upgrade_not_eligible', `node ${nodeId} version is missing or not strict SemVer`, 409, { version: conn.version })
     }
-    if (compareStrictSemver(conn.version, targetVersion) >= 0) {
+    if (eligibility.status === 'current') {
       if (this.#drop(nodeId)) this.#deps.publishNodeChanged(nodeId)
       throw err('node_already_up_to_date', `node ${nodeId} (${conn.version}) is already up to date with Hub ${targetVersion}`, 409, { version: conn.version, targetVersion })
     }
-    if (conn.installMode === 'source') {
+    if (eligibility.status === 'source_skipped') {
       throw err('node_upgrade_source_mode', `node ${nodeId} runs in source/link mode (source_mode); update the source repository and restart helmx-node manually`, 501, { installMode: 'source' })
     }
-    if (conn.installMode !== 'release') {
+    if (eligibility.status === 'unknown_mode') {
       throw err('node_auto_upgrade_not_eligible', `node ${nodeId} has installMode=${String(conn.installMode ?? 'unknown')}; manual upgrade is required once`, 409, { installMode: conn.installMode })
     }
-    if (conn.upgradeSupport?.upgrade === false) {
+    if (eligibility.status === 'not_supported') {
       throw err('node_upgrade_not_supported', `node ${nodeId} does not support upgrades (outdated @helmx/node)`, 501)
     }
     const existing = this.#entries.get(nodeId)
@@ -230,7 +247,7 @@ export class NodeAutoUpgradeCoordinator {
 
   #ensureConn(nodeId: string) {
     let c = this.#conns.get(nodeId)
-    if (!c) { c = { gen: ++this.#connSeq, connectedAt: this.#now() }; this.#conns.set(nodeId, c) }
+    if (!c) { c = { connectedAt: this.#now() }; this.#conns.set(nodeId, c) }
     return c
   }
 
@@ -309,8 +326,8 @@ export class NodeAutoUpgradeCoordinator {
       attempts: prev.attempts, transientInterrupts: prev.transientInterrupts,
       updatedAt: this.#now(), reason, backoffUntil: this.#now() + backoffMs, manualForce: false,
     })
-    if (online) this.#armTimer(next, Math.max(backoffMs, this.#remainingDwell(prev.nodeId, this.#reconnectDwellMs)))
     const retry = online ? Math.max(backoffMs, this.#remainingDwell(prev.nodeId, this.#reconnectDwellMs)) : 'after-backoff-on-reconnect'
+    if (typeof retry === 'number') this.#armTimer(next, retry)
     this.#emit(prev.nodeId, `status=failed ${logExtra}target=${prev.targetVersion} attempt=${prev.attempts}/${this.#maxAttempts} retryMs=${retry} reason="${reason}"`)
   }
 
@@ -357,25 +374,27 @@ export class NodeAutoUpgradeCoordinator {
     if (existing?.kind === 'upgrading') return
     if (existing && existing.targetVersion !== targetVersion) this.#drop(nodeId)
 
-    if (!conn.version || !isStrictSemver(conn.version)) {
+    const eligibility = upgradeEligibility(conn, targetVersion)
+    if (eligibility.status === 'invalid_version') {
       if (this.#drop(nodeId)) this.#deps.publishNodeChanged(nodeId)
       return
     }
-    if (compareStrictSemver(conn.version, targetVersion) >= 0) {
-      if (this.#drop(nodeId)) this.#emit(nodeId, `status=converged version=${conn.version} target=${targetVersion}`)
+    const { version } = eligibility
+    if (eligibility.status === 'current') {
+      if (this.#drop(nodeId)) this.#emit(nodeId, `status=converged version=${version} target=${targetVersion}`)
       return
     }
-    if (conn.installMode === 'source') {
-      return this.#recordSkip(nodeId, targetVersion, conn.version, 'source_skipped',
-        `source_mode: node ${nodeId} (${conn.version}) runs in source/link mode (Hub ${targetVersion}); update source checkout and restart helmx-node manually`)
+    if (eligibility.status === 'source_skipped') {
+      return this.#recordSkip(nodeId, targetVersion, version, 'source_skipped',
+        `source_mode: node ${nodeId} (${version}) runs in source/link mode (Hub ${targetVersion}); update source checkout and restart helmx-node manually`)
     }
-    if ((conn.installMode as unknown) !== 'release') {
+    if (eligibility.status === 'unknown_mode') {
       const detail = conn.installMode === undefined ? 'did not report installMode' : `reported unknown installMode (${String(conn.installMode)})`
-      return this.#recordSkip(nodeId, targetVersion, conn.version, 'unknown_mode',
-        `unknown_mode: legacy node ${nodeId} (${conn.version}) ${detail} (Hub ${targetVersion}); auto-upgrade skipped — restart or upgrade helmx-node manually once`)
+      return this.#recordSkip(nodeId, targetVersion, version, 'unknown_mode',
+        `unknown_mode: legacy node ${nodeId} (${version}) ${detail} (Hub ${targetVersion}); auto-upgrade skipped — restart or upgrade helmx-node manually once`)
     }
-    if (conn.upgradeSupport?.upgrade === false) {
-      return this.#recordSkip(nodeId, targetVersion, conn.version, 'not_supported',
+    if (eligibility.status === 'not_supported') {
+      return this.#recordSkip(nodeId, targetVersion, version, 'not_supported',
         `node ${nodeId} does not support upgrades (outdated @helmx/node)`, true)
     }
 
@@ -430,18 +449,18 @@ export class NodeAutoUpgradeCoordinator {
     const attempts = (active?.attempts ?? 0) + 1
     const upgrading = this.#set(nodeId, {
       kind: 'upgrading', nodeId, targetVersion, attempts, transientInterrupts: active?.transientInterrupts ?? 0,
-      updatedAt: this.#now(), reason: `upgrading from ${conn.version} to ${targetVersion}`, notifiedTerminal,
+      updatedAt: this.#now(), reason: `upgrading from ${version} to ${targetVersion}`, notifiedTerminal,
     })
-    this.#emit(nodeId, `status=upgrading version=${conn.version} target=${targetVersion} attempt=${attempts}${manualForce ? ' force=true' : ''}`)
+    this.#emit(nodeId, `status=upgrading version=${version} target=${targetVersion} attempt=${attempts}${manualForce ? ' force=true' : ''}`)
 
-    const task = this.#executeUpgrade(upgrading, { force: manualForce, connGen: connState.gen, priorExhaustedAt })
-    this.#inflight.add(task)
-    void task.finally(() => this.#inflight.delete(task))
+    void this.#executeUpgrade(upgrading, { force: manualForce, connection: connState, priorExhaustedAt }).catch((error) => {
+      this.#deps.log(`[node-auto-upgrade] node=${nodeId} failed to record upgrade result: ${error instanceof Error ? error.message : String(error)}`)
+    })
   }
 
   async #executeUpgrade(
     entry: Extract<NodeUpgradeEntry, { kind: 'upgrading' }>,
-    ctx: { force: boolean; connGen: number; priorExhaustedAt?: number },
+    ctx: { force: boolean; connection: { connectedAt: number }; priorExhaustedAt?: number },
   ): Promise<void> {
     const { nodeId, targetVersion } = entry
     try {
@@ -477,7 +496,7 @@ export class NodeAutoUpgradeCoordinator {
 
       const offlineErr = isCode(error, 'node_offline')
       const cooldownErr = isCode(error, 'node_upgrade_cooldown')
-      const disconnected = !latestConn || this.#conns.get(nodeId)?.gen !== ctx.connGen
+      const disconnected = !latestConn || this.#conns.get(nodeId) !== ctx.connection
       if (offlineErr || cooldownErr || disconnected) {
         entry.attempts = Math.max(0, entry.attempts - 1)
         if (cooldownErr) {
