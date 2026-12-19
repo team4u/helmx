@@ -2138,6 +2138,63 @@ test('a recovered completion cannot consume an online nudge while reading the re
   assert.equal(member.lastWakeRequestId, undefined)
 })
 
+test.each([
+  { change: 'pin while reading the summary', patch: { pinned: true }, firstSubmitConflicts: false, expectedGuards: [21], accepted: true },
+  { change: 'unread while reading the summary', patch: { unread: true, status: 'done' }, firstSubmitConflicts: false, expectedGuards: [21], accepted: true },
+  { change: 'history while reading the summary', patch: { lastEntryId: 31 }, firstSubmitConflicts: false, expectedGuards: [], accepted: false },
+  { change: 'completion while reading the summary', patch: { completionSeq: 8 }, firstSubmitConflicts: false, expectedGuards: [], accepted: false },
+  { change: 'pin before the initial submit commits', patch: { pinned: true }, firstSubmitConflicts: true, expectedGuards: [20, 21], accepted: true },
+  { change: 'history before the initial submit commits', patch: { lastEntryId: 31 }, firstSubmitConflicts: true, expectedGuards: [20], accepted: false },
+])('recovered nudge handles $change', async ({ patch, firstSubmitConflicts, expectedGuards, accepted }) => {
+  const groupId = 'grp_recovered_nudge_cas'
+  const member = makeMember({ readCursorSeq: 1, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastWakeCompletionSeq: 6 })
+  const group = makeGroup({ id: groupId, headSeq: 1, members: [member] })
+  const posts = [makePost(1, { groupId })]
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { status: 'idle', completionSeq: 2 }],
+    [member.conversationId, { status: 'idle', completionSeq: 7, stateChangeSeq: 20, lastEntryId: 30, pinned: false, unread: false }],
+  ])
+  const readingReply = deferred<void>()
+  const releaseReply = deferred<void>()
+  const updateConversation = () => {
+    convs.set(member.conversationId, { ...convs.get(member.conversationId), ...patch, stateChangeSeq: 21 })
+  }
+  const guards: number[] = []
+  const requests: string[] = []
+  const { fakeCtx } = makeFakeSwarmCtx({ convs, host: {
+    getConversationDetail: async (_id: number, { limit }: { limit: number }) => {
+      if (limit === 10 && !firstSubmitConflicts) {
+        readingReply.resolve()
+        await releaseReply.promise
+      }
+      return { entries: [{ kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: 'No board post' }] }] }
+    },
+    submitInputGuarded: async (_id: number, _body: string, { requestId }: { requestId: string }, guard: { expectedStateSeq: number }) => {
+      guards.push(guard.expectedStateSeq)
+      requests.push(requestId)
+      if (firstSubmitConflicts && guards.length === 1) updateConversation()
+      if (guard.expectedStateSeq !== convs.get(member.conversationId)?.['stateChangeSeq']) {
+        throw new HelmxError('state_seq_conflict', 'conversation changed before commit', 409)
+      }
+    },
+  } })
+  const { healing } = makeFakeHealingPair(fakeCtx, makeFakeGroupCoordinator(group, convs), group, posts)
+  const recovery = healing.reconcileSingleRecoveredGroup(groupId)
+  if (!firstSubmitConflicts) {
+    await Promise.race([readingReply.promise, recovery.then(() => { throw new Error('expected startup to read the reply') })])
+    updateConversation()
+    releaseReply.resolve()
+  }
+  await recovery
+  const requestId = `swarm-nudge:${groupId}:${member.name}:1`
+  assert.deepEqual(guards, expectedGuards)
+  assert.deepEqual(requests, expectedGuards.map(() => requestId))
+  assert.equal(member.inflightNudge, undefined)
+  assert.equal(member.lastWakeRequestId, accepted ? requestId : undefined)
+  assert.equal(member.lastWakeCompletionSeq, accepted ? 7 : 6)
+  assert.equal(member.silentExitNudgeSeq, accepted ? 1 : undefined)
+})
+
 test('recovered settlement rechecks the classified task after waiting for its write lock', async () => {
   const groupId = 'grp_recovered_settlement_lock'
   const member = makeMember({ readCursorSeq: 1, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, silentExitNudgeSeq: 1 })

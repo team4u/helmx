@@ -427,7 +427,12 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     const isCurrent: SettlementGuard = (target) => {
       if (target.conversationId !== convId || hasLiveMemberDelivery(target) || memberSettlementState(target) !== classifiedState) return false
       const live = coord.readConversationOrUndefined(convId)
-      return live?.completionSeq === summary?.completionSeq && live?.stateChangeSeq === summary?.stateChangeSeq && live?.status === summary?.status
+      if (!live || !summary) return false
+      // Display updates can advance the host CAS without changing the classified turn.
+      return live.completionSeq === summary.completionSeq && live.lastEntryId === summary.lastEntryId &&
+        live.ownedBy === summary.ownedBy && live.failureTaskId === summary.failureTaskId &&
+        (live.status === 'error') === (summary.status === 'error') &&
+        isStatusActiveRun(live.status) === isStatusActiveRun(summary.status)
     }
     const inactive = summary !== undefined && !isStatusActiveRun(summary.status)
     const completionLatch = member.lastWakeCompletionSeq
