@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { resolveLocalizedText, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
   useConversations, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
-  schemaFormErrorsFrom, usePluginLocale, usePluginSessionDocState,
+  schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState,
 } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
@@ -320,9 +320,8 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
 
   const reset = useCallback((nextSchema: Record<string, unknown> | undefined, nextArgs?: Record<string, unknown>) => {
     setState(hydrateArgsInit(nextSchema, nextArgs))
-    setFieldErrors({})
-    setError(undefined)
-  }, [])
+    setFormError(undefined)
+  }, [setFormError])
   const mergeDefaults = useCallback((nextSchema: Record<string, unknown> | undefined) => {
     if (!nextSchema) return
     const nextExt = extractSchemaFormFields(nextSchema)
@@ -342,29 +341,23 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
     })
   }, [])
   const onModeChange = useCallback((next: 'form' | 'json', omitPaths?: readonly string[]) => {
-    setError(undefined)
-    setFieldErrors({})
-    if (next === 'json' && state.mode === 'form') {
-      const result = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true, omitPaths)
-      if (!result.ok) {
-        setFieldErrors(result.fieldErrors)
+    setFormError(undefined)
+    if (next === state.mode) return setState((p) => ({ ...p, mode: next }))
+    const compiled = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true, omitPaths)
+    const json = compiled.ok && Object.keys(compiled.args).length > 0 ? JSON.stringify(compiled.args, null, 2) : ''
+    if (next === 'json') {
+      if (!compiled.ok) {
+        setFieldErrors(compiled.fieldErrors)
         setError(t(COPY.libArgsCannotSwitchToJson))
         return
       }
-      return setState((p) => ({ ...p, mode: 'json', jsonDraft: Object.keys(result.args).length === 0 ? '' : JSON.stringify(result.args, null, 2) }))
+      return setState((p) => ({ ...p, mode: 'json', jsonDraft: json }))
     }
-    if (next === 'form' && state.mode === 'json') {
-      const current = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale, true, omitPaths)
-      if (current.ok && (Object.keys(current.args).length > 0 ? JSON.stringify(current.args, null, 2) : '') === state.jsonDraft) {
-        setState((previous) => ({ ...previous, mode: 'form' }))
-        return
-      }
-      const h = hydrateFormValuesFromJson(extracted.fields, state.jsonDraft)
-      if (!h.ok) return setError(formHydrateError(h.reason, h.detail, locale))
-      return setState((p) => ({ ...p, mode: 'form', formValues: h.values, touched: h.touched }))
-    }
-    setState((p) => ({ ...p, mode: next }))
-  }, [extracted.fields, locale, state, t])
+    if (compiled.ok && json === state.jsonDraft) return setState((p) => ({ ...p, mode: 'form' }))
+    const hydrated = hydrateFormValuesFromJson(extracted.fields, state.jsonDraft)
+    if (!hydrated.ok) return setError(formHydrateError(hydrated.reason, hydrated.detail, locale))
+    setState((p) => ({ ...p, mode: 'form', formValues: hydrated.values, touched: hydrated.touched }))
+  }, [extracted.fields, locale, setFormError, state, t])
   const onJsonDraftChange = useCallback((next: string) => {
     setState((p) => ({ ...p, jsonDraft: next }))
     setError(undefined)
@@ -377,7 +370,7 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
       return { ...p, formValues, touched: { ...p.touched, [key]: true } }
     })
     setFieldErrors((p) => {
-      const prefix = `/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`
+      const prefix = schemaValuePath('', key)
       return Object.fromEntries(Object.entries(p).filter(([path]) => path !== key && path !== prefix && !path.startsWith(`${prefix}/`)))
     })
     setError(undefined)
@@ -390,8 +383,7 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
         setError(compiled.summary)
         return { ok: false }
       }
-      setFieldErrors({})
-      setError(undefined)
+      setFormError(undefined)
       return { ok: true, args: Object.keys(compiled.args).length > 0 ? compiled.args : undefined }
     }
     const parsed = parseWorkflowArgsInput(state.jsonDraft, locale)
@@ -405,14 +397,12 @@ export function useWorkflowArgsState(schema: Record<string, unknown> | undefined
         setError(t(COPY.presetsArgsObjectOnly))
         return { ok: false }
       }
-      setFieldErrors({})
-      setError(undefined)
+      setFormError(undefined)
       return { ok: true, args: Object.keys(rec).length > 0 ? rec : undefined }
     }
-    setFieldErrors({})
-    setError(undefined)
+    setFormError(undefined)
     return { ok: true, args: parsed.args }
-  }, [extracted.fields, extracted.supported, locale, state.formValues, state.jsonDraft, state.mode, state.touched])
+  }, [extracted.fields, extracted.supported, locale, setFormError, state.formValues, state.jsonDraft, state.mode, state.touched])
 
   return { fields: extracted.fields, supported: extracted.supported, mode: state.mode, jsonDraft: state.jsonDraft, formValues: state.formValues, touched: state.touched, fieldErrors, error, setError: setFormError, applyServerError, onModeChange, onJsonDraftChange, onFieldChange, reset, mergeDefaults, resolveArgs }
 }
