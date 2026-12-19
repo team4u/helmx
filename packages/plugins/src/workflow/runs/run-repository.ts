@@ -30,7 +30,8 @@ import {
   type WorkflowRunSummary,
 } from '../../contracts.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
-import type { DslWorkflowRunHeader, RunDetail, RunHeader, RunPhase } from './types.js'
+import type { RunProgressSnapshot } from '../dsl/progress.js'
+import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase } from './types.js'
 
 export const REDACTED_VALUE_MARKER = '[REDACTED]'
 export const MAX_HEADER_NODES = 128
@@ -139,16 +140,14 @@ function boundNodeTexts(node: WorkflowNodeState, maxPrompt: number, maxText: num
 /** Slim node for compact RunHeader / sessionDoc storage. */
 export function slimNodeForHeader(node: WorkflowNodeState, redact?: (text: string) => string): WorkflowNodeState {
   const { schema: _s, output, streamOutput: _so, ...rest } = node
+  const clean = (redact ? redactJsonValue(rest, redact) : compactObj({
+    ...rest,
+    gate: rest.gate !== undefined ? { ...rest.gate } : undefined,
+    worktree: rest.worktree !== undefined ? { ...rest.worktree } : undefined,
+  })) as WorkflowNodeState
   for (const key of ['label', 'agentType', 'model', 'thinkingLevel', 'phaseTitle', 'gateCommand'] as const) {
-    if (rest[key] !== undefined) rest[key] = truncateText(rest[key], MAX_HEADER_TEXT_CHARS)
+    if (clean[key] !== undefined) clean[key] = truncateText(clean[key], MAX_HEADER_TEXT_CHARS)
   }
-  const clean: WorkflowNodeState = redact
-    ? (redactJsonValue(rest, redact) as WorkflowNodeState)
-    : compactObj({
-        ...rest,
-        gate: rest.gate !== undefined ? { ...rest.gate } : undefined,
-        worktree: rest.worktree !== undefined ? { ...rest.worktree } : undefined,
-      })
   if (output !== undefined) {
     const safeOutput = redact ? (typeof output === 'string' ? redact(output) : redactJsonValue(output, redact)) : output
     const preview = formatResultPreview(safeOutput, MAX_HEADER_OUTPUT_PREVIEW_CHARS)
@@ -210,21 +209,36 @@ function slimExecution(execution: AgentExecutionInfo | undefined): AgentExecutio
   return worktree === undefined ? handle : { ...handle, meta: worktreeExecutionMeta({ worktree }) }
 }
 
-function compactHeader(header: RunHeader, redact?: (text: string) => string): RunHeader {
+export function compactProgress(snapshot: RunProgressSnapshot, redact?: (text: string) => string): RunProgressSnapshot {
+  return { nodes: slimNodesForHeader(snapshot.nodes, redact), progress: slimProgressForHeader(snapshot.progress, redact) }
+}
+
+export function compactRunPresentation(
+  run: Pick<WorkflowRunSummary, 'name' | 'error' | 'resultPreview' | 'journalIoErrors' | 'description' | 'phases' | 'presetName'> & RunProgressSnapshot,
+  errorLimit = MAX_HEADER_TEXT_CHARS,
+  redact?: (text: string) => string,
+) {
   const preview = (text: string | undefined) => text === undefined ? undefined : truncateText(text, MAX_HEADER_TEXT_CHARS)
-  const childIds = childIdsOfHeader(header)
-  const base = {
-    name: truncateText(header.name, MAX_HEADER_TEXT_CHARS),
-    error: preview(header.error),
-    resultPreview: preview(header.resultPreview),
-    journalIoErrors: header.journalIoErrors?.slice(-8).map((error) => truncateText(error, MAX_HEADER_TEXT_CHARS)),
-    childConversationIds: childIds.length > 0 ? childIds : undefined,
-    nodes: slimNodesForHeader(header.nodes, redact),
-    progress: slimProgressForHeader(header.progress, redact),
+  return {
+    name: truncateText(run.name, MAX_HEADER_TEXT_CHARS),
+    error: run.error !== undefined ? truncateText(run.error, errorLimit) : undefined,
+    resultPreview: preview(run.resultPreview),
+    journalIoErrors: run.journalIoErrors?.slice(-8).map((error) => truncateText(error, errorLimit)),
+    description: preview(run.description),
+    phases: slimPhases(run.phases),
+    presetName: preview(run.presetName),
+    ...compactProgress(run, redact),
   }
-  return header.kind === 'workflow'
-    ? compactObj({ ...header, ...base, description: preview(header.description), phases: slimPhases(header.phases), presetName: preview(header.presetName) })
-    : compactObj({ ...header, ...base, execution: slimExecution(header.execution) })
+}
+
+function compactHeader(header: RunHeader, redact?: (text: string) => string): RunHeader {
+  const childIds = childIdsOfHeader(header)
+  return compactObj({
+    ...header,
+    ...compactRunPresentation(header, MAX_HEADER_TEXT_CHARS, redact),
+    childConversationIds: childIds.length > 0 ? childIds : undefined,
+    ...(header.kind === 'subagent' ? { execution: slimExecution(header.execution) } : {}),
+  })
 }
 
 /** Redact & bound node for RunDetail persistence (single-pass redaction; preserves prompt/schema/output). */
@@ -301,6 +315,13 @@ export function applyNodeModelSpec(
   else delete node.thinkingLevel
 }
 
+export function patchSubagentModel(spec: PersistedSubagentSpec | undefined, model: string | undefined, effort: string | undefined): void {
+  if (spec === undefined) return
+  if (model !== undefined) spec.model = model
+  if (effort !== undefined) spec.effort = effort
+  else delete spec.effort
+}
+
 export function clearRunErrorFields(header: RunHeader): void {
   delete header.error
   delete header.errorCode
@@ -372,6 +393,31 @@ export function childIdsOfHeader(header: RunHeader): number[] {
     if (node.conversationId !== undefined) ids.add(node.conversationId)
   }
   return [...ids]
+}
+
+export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSnapshot {
+  let nodes = detail.nodes?.length ? detail.nodes : header.nodes
+  if (nodes === detail.nodes && nodes?.length && header.nodes?.length) {
+    const ids = new Set(nodes.map((node) => node.id))
+    const missing = header.nodes.filter((node) => !ids.has(node.id))
+    if (missing.length > 0) {
+      const indexOf = (node: WorkflowNodeState) => Number(/-(\d+)$/.exec(node.id)?.[1] ?? Infinity)
+      nodes = [...nodes, ...missing].sort((a, b) => indexOf(a) - indexOf(b))
+    }
+  }
+  const detailProgress = detail.progress
+  const headerProgress = header.progress
+  let progress = detailProgress?.length ? detailProgress : headerProgress
+  const detailTail = detailProgress?.at(-1)
+  if (detailTail !== undefined && headerProgress?.some((entry) => entry.at >= detailTail.at)) {
+    const textOf = (entry: WorkflowProgressEntry) => entry.kind === 'log' ? entry.message : entry.title
+    const tailText = truncateText(textOf(detailTail), MAX_HEADER_PROMPT_CHARS)
+    const overlap = headerProgress.findLastIndex((entry) => entry.at === detailTail.at && entry.kind === detailTail.kind &&
+      (entry.kind !== 'phase' || (detailTail.kind === 'phase' && entry.index === detailTail.index)) && textOf(entry) === tailText)
+    const extra = overlap >= 0 ? headerProgress.slice(overlap + 1) : headerProgress.filter((entry) => entry.at > detailTail.at)
+    if (extra.length > 0) progress = [...detailProgress!, ...extra]
+  }
+  return { nodes: nodes?.length ? nodes : undefined, progress }
 }
 
 export interface RunRepositoryOptions {
@@ -513,8 +559,7 @@ export class RunRepository {
       script: detail.script !== undefined ? this.redact(detail.script) : undefined,
       args: redactedArgs,
       argsRedacted: argsRedacted ? true : undefined,
-      nodes: detail.nodes !== undefined ? detail.nodes.map((n) => redactNodeForDetail(n, this.redact)) : undefined,
-      progress: detail.progress !== undefined ? detail.progress.map((e) => redactProgressEntry(e, this.redact)) : undefined,
+      ...this.redactProgress(detail),
       subagentSpec:
         detail.subagentSpec !== undefined ? (redactJsonValue(detail.subagentSpec, this.redact) as RunDetail['subagentSpec']) : undefined,
       subagentMeta:
@@ -732,10 +777,16 @@ export class RunRepository {
     })
   }
 
-  fullSummaryOf(header: RunHeader, detailOverride?: RunDetail): WorkflowRunSummary {
+  redactProgress(snapshot: RunProgressSnapshot): RunProgressSnapshot {
+    return {
+      nodes: snapshot.nodes?.map((node) => redactNodeForDetail(node, this.redact)),
+      progress: snapshot.progress?.map((entry) => redactProgressEntry(entry, this.redact)),
+    }
+  }
+
+  fullSummaryOf(header: RunHeader, detail = this.loadDetail(header), includeArgs = true): WorkflowRunSummary {
     const base = this.summaryOfHeader(header)
-    const detail = detailOverride ?? this.loadDetail(header)
-    const argsRedacted = detail.argsRedacted === true || containsRedactedMarker(detail.args)
+    const argsRedacted = includeArgs && (detail.argsRedacted === true || containsRedactedMarker(detail.args))
     return compactObj({
       ...base,
       error: detail.error !== undefined && (detail.error === base.error || truncateText(detail.error, MAX_HEADER_TEXT_CHARS) === base.error) ? detail.error : base.error,
@@ -743,10 +794,9 @@ export class RunRepository {
       description: detail.description ?? base.description,
       phases: detail.phases ?? base.phases,
       liveOutput: detail.liveOutput,
-      args: detail.args,
+      args: includeArgs ? detail.args : undefined,
       argsRedacted: argsRedacted ? true : undefined,
-      nodes: detail.nodes !== undefined && detail.nodes.length > 0 ? detail.nodes : base.nodes,
-      progress: detail.progress !== undefined && detail.progress.length > 0 ? detail.progress : base.progress,
+      ...progressOf(header, detail),
     })
   }
 }

@@ -8,7 +8,7 @@ import type { WorkflowRunSummary } from '../src/contracts.js'
 import { switchWorkflowModel, type SwitchModelHostPorts, type SwitchModelRunPorts } from '../src/workflow/switch-model.js'
 import { WorkflowService, createMemoryKvStore } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, deferred, makeConversationSummary, useTempDir } from './helpers/plugin-test-env.js'
-import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost, readRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConv = (over: Partial<ConversationSummary> & { id: number }): ConversationSummary =>
   makeConversationSummary({ model: 'openai/gpt-5', thinkingLevel: 'low', nodeId: 'local', cwd: '/repo', status: 'working', ownedBy: 'helmx', createdAt: 1000, updatedAt: 1000, ...over })
@@ -113,8 +113,11 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],
       [101, makeConv({ id: 101, parentConversationId: 1 })],
     ])
-    const reports: Array<{ runId: string; status: string; result: unknown }> = []
+    const reports: WorkflowRunSummary[] = []
+    const updates: WorkflowRunSummary[] = []
     const firstTurnGate = deferred<void>()
+    const settling = deferred<void>()
+    const releaseSettlement = deferred<void>()
     let spawnCount = 0
     let firstTurnAborted = false
     let secondTurn: { prompt?: string; model?: string } = {}
@@ -125,7 +128,9 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
       host: makeWorkflowServiceHost({
         getConversation: (id) => { const c = convs.get(id); if (!c) throw new HelmxError('not_found', `${id}`, 404); return c },
         abortConversationGuarded: async () => { firstTurnAborted = true; firstTurnGate.resolve() },
-        onBackgroundAgentSettled: (s) => { reports.push({ runId: s.id, status: s.status, result: s.result }) },
+        emitEvent: (_type, payload) => { updates.push((payload as { run: WorkflowRunSummary }).run) },
+        onRunSettled: async () => { settling.resolve(); await releaseSettlement.promise },
+        onBackgroundAgentSettled: (s) => { reports.push(s) },
         spawnAgent: async (req) => {
           spawnCount += 1
           req.onResolved?.({ conversationId: 101, nodeId: 'local', effectiveCwd: '/repo' })
@@ -139,28 +144,87 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
         },
       }),
     })
-    t.onTestFinished(() => svc.close())
+    t.onTestFinished(async () => { firstTurnGate.resolve(); releaseSettlement.resolve(); await svc.close() })
 
     const started = await svc.startBackgroundAgent({ parentConversationId: 1, prompt: 'initial task', model: 'openai/gpt-5', effort: 'low' })
     const runId = started.run.id
     assert.deepEqual([started.run.nodes?.[0]?.model, started.run.nodes?.[0]?.thinkingLevel], ['openai/gpt-5', 'low'])
 
-    const switched = await switchWorkflowModel(
-      makePorts(convs, {
-        getRun: (id) => svc.getRun(id),
-        isConversationCancelling: (id) => svc.isConversationCancelling(id),
-        syncNodeModel: (id, nodeId, spec) => svc.syncNodeModel(id, nodeId, spec),
-        restartActiveSubagent: (id, opts) => svc.restartActiveSubagent(id, opts),
-      }),
+    const ports = makePorts(convs, {
+      getRun: (id) => svc.getRun(id),
+      isConversationCancelling: (id) => svc.isConversationCancelling(id),
+      syncNodeModel: (id, nodeId, spec) => svc.syncNodeModel(id, nodeId, spec),
+      restartActiveSubagent: (id, opts) => svc.restartActiveSubagent(id, opts),
+    })
+    const switched = await switchWorkflowModel(ports,
       { runId, model: 'anthropic/claude-opus-4-5', effort: 'high', restart: true, prompt: 'continue with opus' },
       { conversationId: 1 },
     )
     assert.deepEqual([switched.runId, switched.appliedMode, switched.attempt, switched.model, switched.effort], [runId, 'restarted', 2, 'anthropic/claude-opus-4-5', 'high'])
 
-    await svc.wait(runId)
+    await settling.promise
     const terminal = svc.getRun(runId)
     assert.deepEqual([terminal.status, terminal.result, terminal.nodes?.[0]?.attempt, terminal.nodes?.[0]?.model, terminal.nodes?.[0]?.thinkingLevel], ['completed', 'completed-on-new-model', 2, 'anthropic/claude-opus-4-5', 'high'])
     assert.deepEqual(secondTurn, { prompt: 'continue with opus', model: 'anthropic/claude-opus-4-5' })
-    assert.deepEqual(reports, [{ runId, status: 'completed', result: 'completed-on-new-model' }])
+    const idleSwitch = await switchWorkflowModel(ports, { runId, model: 'openai/gpt-5-mini', effort: 'off' }, { conversationId: 1 })
+    assert.equal(idleSwitch.appliedMode, 'idle')
+    releaseSettlement.resolve()
+    assert.equal(await svc.wait(runId), 'completed-on-new-model')
+    assert.equal(reports.length, 1)
+    const final = svc.getRun(runId)
+    for (const view of [final, reports[0], updates.at(-1)]) {
+      assert.deepEqual([view?.id, view?.status, view?.result, view?.nodes?.[0]?.model, view?.nodes?.[0]?.thinkingLevel], [
+        runId, 'completed', 'completed-on-new-model', idleSwitch.model, undefined,
+      ])
+    }
   })
+})
+
+it('保留 DSL 节点切换后的模型和关闭的推理等级，后续 Gate 及结算共享同一状态', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-wf-dsl-model-')
+  const kv = createMemoryKvStore()
+  const ready = deferred<void>()
+  const triggerGate = deferred<void>()
+  const gateReported = deferred<void>()
+  const finish = deferred<void>()
+  let child = makeConv({ id: 21, parentConversationId: 1 })
+  const secret = 'TOP_SECRET_EXECUTION_PATH'
+  const updates: WorkflowRunSummary[] = []
+  const svc = new WorkflowService({
+    dataDir, kv, redact: (text) => text.replaceAll(secret, '[REDACTED]'),
+    host: makeWorkflowServiceHost({
+      getConversation: (id) => id === child.id ? child : makeConv({ id }),
+      emitEvent: (_type, payload) => { updates.push((payload as { run: WorkflowRunSummary }).run) },
+      spawnAgent: async (request) => {
+        request.onResolved?.({ conversationId: child.id, effectiveCwd: `/repo/${secret}` })
+        ready.resolve()
+        await triggerGate.promise
+        request.onGateResult?.({ ok: true, output: `Gate passed ${secret}` })
+        gateReported.resolve()
+        await finish.promise
+        return 'agent result'
+      },
+    }),
+  })
+  t.onTestFinished(async () => { triggerGate.resolve(); finish.resolve(); await svc.close() })
+
+  const { id } = await svc.run({ conversationId: 1, script: `export const meta = { name: "${secret}", description: "d" }\nreturn await agent("work", { gate: "check" })` })
+  await ready.promise
+  const before = svc.getRun(id)
+  assert.equal(before.nodes?.[0]?.thinkingLevel, 'low')
+  child = { ...child, model: 'openai/gpt-5-mini', thinkingLevel: 'off' }
+  await svc.syncNodeModel(id, 'agent-0', { model: child.model, thinkingLevel: child.thinkingLevel })
+  triggerGate.resolve()
+  await gateReported.promise
+
+  const live = svc.getRun(id)
+  assert.deepEqual([live.nodes?.[0]?.model, live.nodes?.[0]?.thinkingLevel, live.nodes?.[0]?.gate?.output], [child.model, undefined, 'Gate passed [REDACTED]'])
+  assert.equal(before.nodes?.[0]?.thinkingLevel, 'low')
+  finish.resolve()
+  assert.equal(await svc.wait(id), 'agent result')
+  const final = svc.getRun(id)
+  const persisted = readRunDetail(dataDir, id)
+  assert.deepEqual(persisted.nodes, final.nodes)
+  assert.deepEqual([final.nodes?.[0]?.model, final.nodes?.[0]?.thinkingLevel, final.nodes?.[0]?.gate?.ok], [child.model, undefined, true])
+  for (const view of [before, live, final, updates, kv.get(id), persisted]) assert.ok(!JSON.stringify(view).includes(secret))
 })

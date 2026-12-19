@@ -211,6 +211,42 @@ test('KV 轻量 RunHeader + 懒落盘 RunDetail + 跨重启读回 + prompt 截�
   assert.ok(hPrompt.length <= 256 && hPrompt.endsWith('…'))
 })
 
+test('启动收口同时保留详情输出和部分写入时仅存于 KV 的节点及进度', async (t) => {
+  const aborted: number[] = []
+  const { service, kv, dataDir } = makeEnv(t, async () => 'unused', {
+    abortConversationGuarded: async (id) => { aborted.push(id) },
+  })
+  const runId = 'wf_partial_records'
+  seedRun(dataDir, kv, { runId, conversationId: 1, status: 'running' })
+  kv.set(runId, {
+    ...kv.get(runId)!,
+    nodes: [
+      { id: 'agent-0', kind: 'agent', status: 'running', conversationId: 2 },
+      { id: 'agent-1', kind: 'agent', status: 'done', outputPreview: 'preview' },
+    ],
+    progress: [{ kind: 'log', message: 'old log', at: 1 }, { kind: 'log', message: 'latest log', at: 1 }],
+  })
+  writeFileSync(runDetailPath(dataDir, runId), JSON.stringify({
+    id: runId,
+    nodes: [{ id: 'agent-1', kind: 'agent', status: 'done', output: { text: 'complete payload' } }],
+    progress: [{ kind: 'log', message: 'old log', at: 1 }],
+  }))
+
+  await service.init()
+  assert.ok(aborted.includes(2))
+  const { nodes, progress, status } = service.getRun(runId)
+  assert.equal(status, 'failed')
+  assert.deepEqual(nodes?.map(({ id, status, output }) => [id, status, output]), [
+    ['agent-0', 'failed', undefined],
+    ['agent-1', 'done', { text: 'complete payload' }],
+  ])
+  assert.deepEqual(kv.get(runId)?.nodes?.map(({ status, outputPreview }) => [status, outputPreview]), [
+    ['failed', undefined], ['done', '{"text":"complete payload"}'],
+  ])
+  assert.deepEqual(progress?.map((entry) => entry.kind === 'log' && entry.message), ['old log', 'latest log'])
+  assert.deepEqual(readRunDetail(dataDir, runId).progress, progress)
+})
+
 test('resumeFromRunId：replayedFrom 单键派生 resumedByRunId，重复 resume 409 且跨重启持久', async (t) => {
   const notifications: Array<{ id: string; resumedByRunId?: string }> = []
   const dataDir = createTempDir(t, 'helmx-wf-takeover-')
