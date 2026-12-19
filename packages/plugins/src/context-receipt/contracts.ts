@@ -1,16 +1,17 @@
 /** builtin:context-receipt public contracts, constants, schemas, and event boundary parser. */
 import { isJsonObject, s, type ConversationTurnContextEvent, type ConversationTurnContextSection, type Infer } from '@helmx/protocol/browser'
 
+import {
+  CONTEXT_RECEIPT_BASELINE_STATUSES, CONTEXT_RECEIPT_OUTCOMES,
+  CONTEXT_RECEIPT_RESET_REASONS, CONTEXT_RECEIPT_SECTION_DIFFS,
+} from './receipt-values.js'
+
+export { CONTEXT_RECEIPT_DOC } from './receipt-values.js'
 export const CONTEXT_RECEIPT_PLUGIN_ID = 'builtin:context-receipt'
-export const CONTEXT_RECEIPT_DOC = 'receipt'
 export const CONTEXT_RECEIPT_MAX_HISTORY = 10
 export const CONTEXT_INVALIDATION_ENTRY_KINDS: ReadonlySet<string> = new Set(['pi.reset', 'pi.compaction', 'helmx.rewind'])
 
 const CONTEXT_RECEIPT_CHANGE_REASONS = ['base_system', 'sections_changed', 'sections_added', 'sections_removed', 'sections_reordered', 'tools_changed'] as const
-const CONTEXT_RECEIPT_RESET_REASONS = ['initial', 'model_changed', 'context_boundary'] as const
-const CONTEXT_RECEIPT_BASELINE_STATUSES = ['reset', 'stable', 'drifted'] as const
-const CONTEXT_RECEIPT_SECTION_DIFFS = ['unchanged', 'added', 'changed', 'reordered'] as const
-const CONTEXT_RECEIPT_OUTCOMES = ['pending', 'ok', 'error', 'aborted', 'deferred'] as const
 
 export type ContextReceiptChangeReason = (typeof CONTEXT_RECEIPT_CHANGE_REASONS)[number]
 export type ContextReceiptResetReason = (typeof CONTEXT_RECEIPT_RESET_REASONS)[number]

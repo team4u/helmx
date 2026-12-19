@@ -12,6 +12,7 @@ import {
   CONTEXT_RECEIPT_DOC, CONTEXT_RECEIPT_PLUGIN_ID,
   type ContextReceiptHistoryResult, type ContextReceiptRecord, type ContextReceiptSessionDoc,
 } from '../../plugins/src/context-receipt/contracts.js'
+import { parseReceiptHistoryResult, parseReceiptRecord } from '../../plugins/src/context-receipt/client/models.js'
 import { createBuiltinHostHarness, importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { actClick, ensureHappyDom, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost } from './helpers/fixtures.js'
@@ -98,6 +99,18 @@ async function withReceiptPill(
     fn({ container, rerenderConv: (c) => rerender(wrap(c)), pill: () => container.querySelector<HTMLButtonElement>('button.context-receipt-trigger') }),
   )
 }
+
+test('receipt decoding keeps optional metadata tolerance and rejects incomplete history', () => {
+  const raw = {
+    ...makeReceipt(), seq: 1.5, changedReasons: ['future_reason'], resetReason: 'future_reset',
+    sections: [{ id: 'section', chars: 0.5, estimatedTokens: 0, sha256: 'test', diff: 'added', tone: 'future_tone' }],
+  }
+  const parsed = parseReceiptRecord(raw)!
+  assert.deepEqual([parsed.seq, parsed.changedReasons, parsed.resetReason], [1.5, ['future_reason'], undefined])
+  assert.deepEqual(parsed.sections, [{ id: 'section', chars: 0.5, estimatedTokens: 0, sha256: 'test', diff: 'added' }])
+  assert.equal(parseReceiptRecord({ ...raw, sections: [{ ...raw.sections[0], diff: 'future_diff' }] }), null)
+  assert.equal(parseReceiptHistoryResult({ conversationId: 10, totalStored: 2, receipts: [raw, { ...raw, outcome: 'future_outcome' }] }), null)
+})
 
 describe('context-receipt-client-interactions', () => {
   beforeAll(async () => {

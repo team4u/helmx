@@ -1,7 +1,6 @@
 /** Shared JSON Schemas for git-diff summary and file inspection action contracts. */
-import { s } from '@helmx/protocol/browser'
-
-const GIT_DIFF_FILE_STATUSES = ['M', 'A', 'D', 'R', 'C', 'U'] as const
+import { s, type Schema } from '@helmx/protocol/browser'
+import { GIT_DIFF_FILE_KINDS, GIT_DIFF_FILE_STATUSES, GIT_DIFF_LIMIT_REASONS, GIT_DIFF_ROW_KINDS, GIT_DIFF_SUMMARY_COUNTS } from '../changes/git-diff-values.js'
 
 export const GIT_DIFF_FILE_ENTRY_SCHEMA = s.object({
   path: s.string(), oldPath: s.optional(s.string()), status: s.enum(GIT_DIFF_FILE_STATUSES),
@@ -13,13 +12,12 @@ export const GIT_DIFF_COMMIT_ENTRY_SCHEMA = s.object({
   committedAt: s.number(), unpushed: s.optional(s.boolean()),
 })
 
-export const GIT_DIFF_SUMMARY_SCHEMA = s.object({
-  totalFiles: s.number(), additions: s.number(), deletions: s.number(),
-  untrackedCount: s.number(), dirtyFileCount: s.number(),
-})
+export const GIT_DIFF_SUMMARY_SCHEMA = s.object(
+  Object.fromEntries(GIT_DIFF_SUMMARY_COUNTS.map((key) => [key, s.number()])) as Record<(typeof GIT_DIFF_SUMMARY_COUNTS)[number], Schema<number>>,
+)
 
 export const GIT_DIFF_HUNK_ROW_SCHEMA = s.object({
-  kind: s.enum(['add', 'remove', 'context'] as const),
+  kind: s.enum(GIT_DIFF_ROW_KINDS),
   oldLine: s.optional(s.number()), newLine: s.optional(s.number()), text: s.string(),
 })
 
@@ -29,10 +27,10 @@ export const GIT_DIFF_HUNK_SCHEMA = s.object({
 })
 
 export const GIT_DIFF_FILE_RESULT_SCHEMA = s.object({
-  kind: s.enum(['diff', 'untracked', 'binary', 'too_large', 'special_file', 'unchanged', 'absent'] as const),
+  kind: s.enum(GIT_DIFF_FILE_KINDS),
   filePath: s.string(), oldPath: s.optional(s.string()), status: s.optional(s.enum(GIT_DIFF_FILE_STATUSES)),
   additions: s.optional(s.number()), deletions: s.optional(s.number()),
   hunks: s.optional(s.array(GIT_DIFF_HUNK_SCHEMA)),
-  reason: s.optional(s.enum(['line_budget_exceeded', 'byte_limit_exceeded'] as const)),
+  reason: s.optional(s.enum(GIT_DIFF_LIMIT_REASONS)),
   size: s.optional(s.number()), fileKind: s.optional(s.string()),
 })

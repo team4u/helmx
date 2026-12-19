@@ -120,6 +120,8 @@ test('纯逻辑：parseSavedWorkflowList / Detail / RunList / SaveResult / Prese
   })!
   assert.equal(parsedRuns.length, 2)
   assert.equal(p.parseWorkflowRunList({ runs: [{ id: '', name: 'x', status: 'running', createdAt: 1, updatedAt: 1 }] }), undefined)
+  const runWithExtensions = { id: ' wf ', name: '', status: 'running', createdAt: 1.5, updatedAt: 2, extension: true }
+  assert.ok(p.parseWorkflowRunSummary(runWithExtensions) === runWithExtensions)
   for (const [q, exp] of [['/repo/a', ['wf_r1']], ['#5', ['wf_r2']], ['sec-audit/workflows/audit.js', ['wf_r2']]] as const) assert.deepEqual(p.filterWorkflowRuns(parsedRuns, q).map((r) => r.id), [...exp])
 
   const saved = p.parseWorkflowSaveResult({ created: true, workflow: { name: 'imported', description: 'Imported flow', updatedAt: 1_700_000_000_000, size: 256 } })!
@@ -135,6 +137,9 @@ test('纯逻辑：parseSavedWorkflowList / Detail / RunList / SaveResult / Prese
     ],
   })!
   assert.deepEqual([presets.length, presets[0]!.lastRun?.id, presets[1]!.health.status, p.parseWorkflowPresetList({ presets: [{ id: '', name: 'bad' }] })], [2, 'wf_1', 'missing_workflow', undefined])
+  const basePreset = { id: 'p', name: 'preset', workflowName: 'release', createdAt: 1, updatedAt: 2 }
+  assert.deepEqual(p.parseWorkflowPresetView({ ...basePreset, lastRun: runWithExtensions })?.lastRun, { id: ' wf ', status: 'running', createdAt: 1.5, updatedAt: 2 })
+  assert.equal(p.parseWorkflowPresetView({ ...basePreset, lastRun: { ...runWithExtensions, status: 'unknown' } })?.lastRun, undefined)
   assert.deepEqual([p.filterWorkflowPresets(presets, 'gpu-1').map((x) => x.id), p.filterWorkflowPresets(presets, 'cleanup').map((x) => x.id), items.map((it) => p.canQuickRunWorkflow(it))], [['preset_a1'], ['preset_b2'], [false, true, false]])
 })
 

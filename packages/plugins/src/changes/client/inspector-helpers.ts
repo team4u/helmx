@@ -3,7 +3,7 @@
  * Zero React/DOM dependencies (Fast Refresh compliant).
  */
 import type { WorkspaceDiffScope, WorktreeDiffScope } from '../../contracts-types.js'
-import { asObj, normalizeWorkspaceScopeParam, normalizeWorktreeScopeParam, type ChangesTargetSelection, type ManagedWorktreeSummaryView } from './diff-model.ts'
+import { asObj, normalizeWorkspaceScopeParam, normalizeWorktreeScopeParam, parseWorkspaceDiffScope, parseWorktreeDiffScope, type ChangesTargetSelection, type ManagedWorktreeSummaryView } from './diff-model.ts'
 
 export const WORKTREE_PLUGIN_ID = 'builtin:worktree' as const
 export const ALL_COMMITTED_VALUE = '__all__' as const
@@ -27,8 +27,6 @@ export interface ParsedWorkbenchParams {
 export type PersistedWorkbenchSelection = ParsedWorkbenchParams
 export const DEFAULT_WORKBENCH_SELECTION: PersistedWorkbenchSelection = { worktreeScope: 'all', workspaceScope: 'working' }
 
-const VALID_WT_SCOPES = new Set<WorktreeDiffScope>(['all', 'committed', 'uncommitted'])
-const VALID_WS_SCOPES = new Set<ChangesWorkbenchScope>(['working', 'unpushed', 'commit', 'since', 'turn'])
 const PARAM_KEYS = ['wt', 'scope', 'commit', 'base', 'file', 'turnEntryId', 'turn'] as const
 
 const makeSelection = (
@@ -66,11 +64,11 @@ export const toGitWorkspaceScope = (scope: ChangesWorkbenchScope): WorkspaceDiff
 export function parsePersistedWorkbenchSelection(raw: unknown): PersistedWorkbenchSelection | undefined {
   const rec = asObj(raw)
   if (!rec) return undefined
-  const wtScope = rec['worktreeScope'], wsScope = rec['workspaceScope']
-  if (typeof wtScope !== 'string' || !VALID_WT_SCOPES.has(wtScope as WorktreeDiffScope)) return undefined
-  if (typeof wsScope !== 'string' || !VALID_WS_SCOPES.has(wsScope as ChangesWorkbenchScope)) return undefined
+  const wtScope = parseWorktreeDiffScope(rec['worktreeScope'])
+  const wsScope = rec['workspaceScope'] === 'turn' ? 'turn' : parseWorkspaceDiffScope(rec['workspaceScope'])
+  if (wtScope === undefined || wsScope === undefined) return undefined
   const base = readNonEmptyString(rec['base'])
-  return makeSelection(wtScope as WorktreeDiffScope, resolveEffectiveChangesScope(wsScope as ChangesWorkbenchScope, base), {
+  return makeSelection(wtScope, resolveEffectiveChangesScope(wsScope, base), {
     wt: readNonEmptyString(rec['wt']), commit: readNonEmptyString(rec['commit']), base, file: readNonEmptyString(rec['file']), turnEntryId: readNonEmptyString(rec['turnEntryId']),
   })
 }

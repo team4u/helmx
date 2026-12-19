@@ -161,7 +161,7 @@ export type BackgroundReportParse = BackgroundReportView | BackgroundReportInval
 
 const REPORT_KINDS = new Set<BackgroundReportKind>(['subagent_report', 'workflow_report'])
 const TERMINAL_STATUSES = new Set<BackgroundReportStatus>(['completed', 'failed', 'aborted'])
-const VALID_RUN_STATUSES = new Set<WorkflowRunStatus>(['running', 'completed', 'failed', 'aborted'])
+const VALID_RUN_STATUSES = new Set<WorkflowRunStatus>(['running', ...TERMINAL_STATUSES])
 const VALID_PRESET_HEALTH = new Set<WorkflowPresetHealthStatus>(['ok', 'missing_workflow', 'metadata_error', 'invalid_args'])
 
 const entryCreatedAt = (entry: TimelineRendererProps['entry'], data: Rec | undefined): number | undefined => {
@@ -286,9 +286,15 @@ export function parseResumeFailedResult(raw: unknown): { resumedCount: number; s
   return resumed && skipped ? { resumedCount: resumed.length, skippedCount: skipped.length } : undefined
 }
 
+function parseRunIdentity(r: Rec) {
+  const id = nonEmpty(r, 'id'), status = enm(r['status'], VALID_RUN_STATUSES)
+  const createdAt = num(r, 'createdAt'), updatedAt = num(r, 'updatedAt')
+  return id && status && createdAt !== undefined && updatedAt !== undefined ? { id, status, createdAt, updatedAt } : undefined
+}
+
 export function parseWorkflowRunSummary(raw: unknown): WorkflowRunSummary | undefined {
   const r = rec(raw)
-  if (!r || !nonEmpty(r, 'id') || rawStr(r, 'name') === undefined || !enm(r['status'], VALID_RUN_STATUSES) || num(r, 'createdAt') === undefined || num(r, 'updatedAt') === undefined) return undefined
+  if (!r || !parseRunIdentity(r) || rawStr(r, 'name') === undefined) return undefined
   return r as unknown as WorkflowRunSummary
 }
 export const parseWorkflowRunList = (raw: unknown): WorkflowRunSummary[] | undefined => strictFieldList(raw, 'runs', parseWorkflowRunSummary)
@@ -302,11 +308,10 @@ export const filterWorkflowRuns = (runs: ReadonlyArray<WorkflowRunSummary>, quer
   filterByQuery(runs, query, (r) => [r.id, r.name, r.savedName, r.presetName, r.presetId, r.skillSource ? `${r.skillSource.skillId}/${r.skillSource.path}` : undefined, r.cwd, r.nodeId, r.profileId, r.error, r.conversationId !== undefined ? `#${r.conversationId}` : undefined])
 
 function parsePresetLastRun(raw: unknown): WorkflowPresetLastRun | undefined {
-  const r = rec(raw), id = r ? nonEmpty(r, 'id') : undefined, status = r ? enm(r['status'], VALID_RUN_STATUSES) : undefined
-  const createdAt = r ? num(r, 'createdAt') : undefined, updatedAt = r ? num(r, 'updatedAt') : undefined
-  if (!r || !id || !status || createdAt === undefined || updatedAt === undefined) return undefined
+  const r = rec(raw), run = r && parseRunIdentity(r)
+  if (!r || !run) return undefined
   const preview = rawStr(r, 'resultPreview')
-  return { id, status, createdAt, updatedAt, ...opt('settledAt', num(r, 'settledAt')), ...opt('resultPreview', preview?.trim() ? preview : undefined), ...opt('error', rawStr(r, 'error')) }
+  return { ...run, ...opt('settledAt', num(r, 'settledAt')), ...opt('resultPreview', preview?.trim() ? preview : undefined), ...opt('error', rawStr(r, 'error')) }
 }
 
 export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | undefined {
