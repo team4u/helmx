@@ -270,3 +270,5 @@ export {
 } from './primitives/TimelineRow.js'
 export { DISCLOSURE_SCROLLING_ATTR } from './primitives/use-disclosure-reveal.js'
 export { ExecutionCard, type ExecutionCardProps, type ExecutionCardTone } from './primitives/ExecutionCard.js'
+export { OutlineTreeRow, type OutlineTreeRowProps } from './primitives/OutlineTreeRow.js'
+export { getOutlineHeadingParents, useOutlineTree, type OutlineTreeItem } from './primitives/outline-tree.js'

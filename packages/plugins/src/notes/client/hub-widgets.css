@@ -3,31 +3,11 @@
  * Every `:hover` rule sits strictly inside `@media (hover: hover)`.
  */
 /* ---- Reading-Mode Outline Popover ---- */
-.notes-outline-popover { width: min(300px, calc(100vw - 24px)); max-height: min(62vh, 420px); padding: 0; overflow: hidden; }
-.notes-outline-header { padding: 8px; border-bottom: 1px solid var(--line-2); }
-.notes-outline-list { overflow-y: auto; overflow-x: hidden; padding: 4px; gap: 1px; }
-.notes-outline-empty { padding: 8px; }
-.notes-outline-item {
-  display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: none; background: transparent; color: var(--fg-secondary);
-  font-size: 12.5px; line-height: 1.4; padding: 5px 8px; border-radius: var(--radius-xs); cursor: pointer;
-  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
-}
-.notes-outline-item[data-level='3'] { padding-left: 18px; }
-.notes-outline-item[data-level='4'] { padding-left: 28px; font-size: 12px; }
-.notes-outline-item.is-selected { background: var(--bg-hover); color: var(--fg); }
-.notes-outline-item.is-current { color: var(--fg); font-weight: 500; background: var(--bg-muted); }
-.notes-outline-item:focus-visible, .notes-backlink-row:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
-.notes-outline-level { font-size: 10.5px; min-width: 18px; color: var(--fg-muted); }
-.notes-outline-item--top { color: var(--fg); font-weight: 500; }
-.notes-outline-top-icon { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; color: var(--fg-muted); }
+.notes-outline-popover { max-height: min(62vh, 420px); padding: 6px; gap: 6px; overflow: hidden; }
+.notes-outline-top-icon { flex-shrink: 0; color: var(--fg-muted); }
 .notes-outline-top-meta { font-size: 11px; font-weight: 400; color: var(--fg-muted); }
 .notes-outline-top-divider { height: 1px; background: var(--line-2); margin: 2px 6px 3px; }
-
-@media (pointer: coarse), (max-width: 680px) {
-  .notes-outline-popover { width: min(320px, calc(100vw - 24px)); }
-  .notes-outline-item { min-height: 36px; padding-top: 8px; padding-bottom: 8px; font-size: 13.5px; }
-  .notes-outline-item[data-level='4'] { font-size: 13px; }
-}
+.notes-backlink-row:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
 
 /* ---- Reading-View Backlinks Section ---- */
 .notes-backlinks-section { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line-2); }
@@ -72,6 +52,6 @@
 
 /* ---- Hover Rules Strictly Gated by @media (hover: hover) ---- */
 @media (hover: hover) {
-  .notes-outline-item:hover, .notes-backlinks-toggle:hover { color: var(--fg); background: var(--bg-hover); }
+  .notes-backlinks-toggle:hover { color: var(--fg); background: var(--bg-hover); }
   .notes-backlink-row:hover { background: var(--bg-hover); }
 }

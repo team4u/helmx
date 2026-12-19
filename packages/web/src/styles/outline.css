@@ -2,7 +2,8 @@
 .artifact-markdown-preview [data-heading-index] { scroll-margin-top: 12px; }
 .conversation-outline-trigger.is-open { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); }
 .conversation-outline-popover[data-state='closed'] { display: none; }
-.conversation-outline-popover { width: min(410px, calc(100vw - 20px)); max-height: min(460px, 72dvh); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.conversation-outline-popover:not(.helmx-outline-popover-compact) { width: min(410px, calc(100vw - 20px)); }
+.conversation-outline-popover { max-height: min(460px, 72dvh); padding: 6px; display: flex; flex-direction: column; gap: 6px; }
 .conversation-outline-header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .conversation-outline-search { flex: 1; min-width: 0; }
 .conversation-outline-mode, .conversation-outline-origin-icon, .conversation-outline-duration, .conversation-outline-time { flex-shrink: 0; }
@@ -11,19 +12,11 @@
 .conversation-outline-summary, .conversation-outline-item-label, .conversation-outline-divider-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-outline-summary { padding: 0 8px 2px; font-size: 11px; line-height: 1.35; color: var(--fg-muted); flex-shrink: 0; }
 .conversation-outline-item-label { flex: 1; min-width: 0; }
-.conversation-outline-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
-.conversation-outline-item { --outline-row-padding: 8px; --outline-indent-step: 12px; width: 100%; min-height: var(--control-h-sm); padding-block: 4px; padding-inline: var(--outline-row-padding); border: none; border-radius: var(--radius-xs, 5px); background: transparent; color: var(--fg); font-size: 12.5px; line-height: 1.35; text-align: left; cursor: pointer; display: flex; align-items: center; gap: 6px; min-width: 0; transition: background 80ms ease, color 80ms ease; }
-.conversation-outline-item.is-selected { background: var(--bg-hover); }
-@media (hover: hover) { .conversation-outline-item:hover { background: var(--bg-hover); } }
-.conversation-outline-item.is-current { background: var(--nav-active-bg); color: var(--nav-active-fg); }
 .conversation-outline-item.is-current .conversation-outline-turn-badge { color: var(--accent, var(--fg)); font-weight: 600; }
-.conversation-outline-item:focus-visible, .conversation-outline-item.is-current:focus-visible { outline: none; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-focus); }
 .conversation-outline-turn-badge { font-size: 11px; color: var(--fg-muted); flex-shrink: 0; min-width: 20px; }
 .conversation-outline-origin-icon { color: var(--fg-muted); }
 .conversation-outline-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .conversation-outline-duration, .conversation-outline-time { font-size: 11px; color: var(--fg-muted); }
-.conversation-outline-heading, .conversation-outline-assistant, .conversation-outline-card { --outline-depth: 1; min-height: 25px; font-size: 12px; color: var(--fg-secondary); padding-inline-start: calc(var(--outline-row-padding) + var(--outline-indent-step) * var(--outline-depth)); }
-.conversation-outline-assistant .conversation-outline-item-label, .conversation-outline-card .conversation-outline-item-label { color: inherit; }
 .conversation-outline-status-badge { flex-shrink: 0; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 999px; color: var(--err); border: 1px solid currentColor; }
 .conversation-outline-card-error-icon { color: var(--err); }
 .conversation-outline-divider { min-height: 24px; padding: 2px 8px; font-size: 11px; color: var(--fg-muted); justify-content: center; border-top: 1px dashed var(--border); border-bottom: 1px dashed var(--border); border-radius: 0; margin: 2px 0; }

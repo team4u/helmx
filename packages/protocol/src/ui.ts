@@ -707,6 +707,7 @@ export const UI_SHARED_EXPORTS = [
   'Field', 'HelperText', 'ErrorText', 'Card', 'SelectCard', 'CardGrid',
   'TriageCard', 'TriageCardGrid', 'TriageProjectPill', 'TRIAGE_CARD_SELECTOR', 'TRIAGE_CARD_TRIGGER_SELECTOR', 'TRIAGE_CARD_ACTION_SELECTOR',
   'List', 'ListRow',
+  'OutlineTreeRow', 'getOutlineHeadingParents', 'useOutlineTree',
   'WorkingSetActionBar', 'WorkingSetControlRow', 'WorkingSetGroupTrigger', 'WorkingSetSection', 'WorkingSetList', 'WorkingSetRow',
   'WORKING_SET_SECTION_HEAD_SELECTOR', 'WORKING_SET_SECTION_TOGGLE_SELECTOR', 'WORKING_SET_ROW_SELECTOR', 'WORKING_SET_ROW_TRIGGER_SELECTOR', 'WORKING_SET_ROW_ACTION_SELECTOR',
   'MonoId', 'SearchBox', 'EmptyState', 'LoadingState',

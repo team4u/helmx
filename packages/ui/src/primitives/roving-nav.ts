@@ -12,6 +12,7 @@ import { isImeComposingEvent } from './primitive-helpers.js'
 
 export interface UseListKeyboardNavKeyEvent {
   key: string
+  target?: EventTarget | null
   keyCode?: number
   isComposing?: boolean
   defaultPrevented?: boolean
@@ -26,6 +27,7 @@ export interface UseListKeyboardNavKeyEvent {
 export interface UseListKeyboardNavOptions {
   count: number
   initialIndex?: number
+  focusItems?: boolean
   loop?: boolean
   activeIndex?: number
   onActiveIndexChange?: (index: number) => void
@@ -263,6 +265,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
   const {
     count,
     initialIndex = -1,
+    focusItems = false,
     loop = true,
     activeIndex: controlledActiveIndex,
     onActiveIndexChange,
@@ -368,10 +371,15 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
             }
           }
         })
-        if (next >= 0) commitActiveIndex(next, false)
+        if (next >= 0) {
+          commitActiveIndex(next, false)
+          if (focusItems && event.target instanceof HTMLElement && itemRefs.current.includes(event.target)) {
+            itemRefs.current[next]?.focus({ preventScroll: true })
+          }
+        }
       }
     },
-    [hoverGuard, commitActiveIndex],
+    [hoverGuard, commitActiveIndex, focusItems],
   )
 
   const getItemRef = useCallback((index: number) => {

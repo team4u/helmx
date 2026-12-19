@@ -1,6 +1,6 @@
 /** Conversation outline pure-function layer (zero React/DOM deps). */
 import type { ContextReference, InputOrigin, TimelineRendererProps } from '@helmx/protocol/browser'
-import { extractMarkdownFrontmatter } from '@helmx/ui'
+import { extractMarkdownFrontmatter, getOutlineHeadingParents } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { extractAstHeadings, type AstHeadingInfo } from './markdown-model.js'
 import {
@@ -24,7 +24,7 @@ export interface OutlineAssistantNode {
   status?: OutlineAssistantStatus; createdAt?: number; durationMs?: number; parentHumanKey?: string
 }
 export interface OutlineHeadingNode {
-  kind: 'heading'; key: string; entryId: string; headingIndex: number; level: number; depth: number; text: string; parentHumanKey?: string
+  kind: 'heading'; key: string; entryId: string; headingIndex: number; level: number; text: string; parentHeadingKey?: string; parentHumanKey?: string
 }
 export interface MarkdownOutlineHeadingNode extends OutlineHeadingNode { line: number }
 export interface OutlineDividerNode {
@@ -32,7 +32,7 @@ export interface OutlineDividerNode {
 }
 export interface OutlineCardNode {
   kind: 'card'; key: string; entryId: string; cardId?: string; label: string; searchText: string
-  status?: 'running' | 'done' | 'error' | 'unknown'; parentHumanKey?: string
+  status?: 'running' | 'done' | 'error' | 'unknown'; parentHeadingKey?: string; parentHumanKey?: string
 }
 export type OutlineNode = OutlineHumanNode | OutlineAssistantNode | OutlineHeadingNode | OutlineCardNode | OutlineDividerNode
 export interface OutlineAnchor { entryId: string; headingIndex?: number; cardId?: string }
@@ -76,25 +76,22 @@ export function summarizeOutlineText(
   return attachmentCount > 0 ? t('conv.outline.attachmentLabel', { count: attachmentCount }) : t('conv.outline.emptyMessage')
 }
 
-interface ScannedHeading extends AstHeadingInfo { depth: number }
+interface ScannedHeading extends AstHeadingInfo { parentHeadingIndex?: number }
 
 function layoutHeadings(headings: readonly AstHeadingInfo[]): ScannedHeading[] {
-  const ancestors: number[] = []
-  return headings.filter(({ text }) => text !== '').map((heading) => {
-    while (ancestors.length > 0 && ancestors.at(-1)! >= heading.level) ancestors.pop()
-    const depth = ancestors.length
-    ancestors.push(heading.level)
-    return { ...heading, depth, text: truncateLabel(heading.text) }
-  })
+  return getOutlineHeadingParents(headings.filter(({ text }) => text !== '')).map(({ heading, parent }) => ({
+    ...heading, text: truncateLabel(heading.text), parentHeadingIndex: parent?.headingIndex,
+  }))
 }
 
 export function buildMarkdownOutline(markdown: string): MarkdownOutlineHeadingNode[] {
   const frontmatter = extractMarkdownFrontmatter(markdown)
-  return layoutHeadings(extractAstHeadings(frontmatter?.body ?? markdown)).map((heading) => ({
+  return layoutHeadings(extractAstHeadings(frontmatter?.body ?? markdown)).map(({ parentHeadingIndex, ...heading }) => ({
     ...heading,
     kind: 'heading',
     key: `outline:markdown:${heading.headingIndex}`,
     entryId: 'markdown-preview',
+    parentHeadingKey: parentHeadingIndex === undefined ? undefined : `outline:markdown:${parentHeadingIndex}`,
     line: heading.line + (frontmatter?.bodyLineOffset ?? 0),
   }))
 }
@@ -168,14 +165,17 @@ function appendAssistantNodes(
   const fullMarkdown = hasText && totalHeadings === 0 ? textSegments.map((seg) => seg.text).join('\n\n') : ''
 
   let bodyEmitted = false, cardEmitted = false, textSegIndex = 0
+  let lastHeadingKey: string | undefined
   for (const seg of turn.segments) {
     if (seg.kind === 'text') {
       const segHeadings = scannedPerSegment[textSegIndex++] ?? []
       if (totalHeadings > 0) {
         for (const h of segHeadings) {
+          lastHeadingKey = `outline:heading:${turn.key}:${h.headingIndex}`
           out.push({
-            kind: 'heading', key: `outline:heading:${turn.key}:${h.headingIndex}`, entryId: anchorId,
-            headingIndex: h.headingIndex, level: h.level, depth: h.depth, text: h.text,
+            kind: 'heading', key: lastHeadingKey, entryId: anchorId,
+            headingIndex: h.headingIndex, level: h.level, text: h.text,
+            parentHeadingKey: h.parentHeadingIndex === undefined ? undefined : `outline:heading:${turn.key}:${h.parentHeadingIndex}`,
             ...(parentHumanKey !== undefined ? { parentHumanKey } : {}),
           })
         }
@@ -191,6 +191,7 @@ function appendAssistantNodes(
         kind: 'card', key: `outline:card:${turn.key}:${tool.key}`, entryId: anchorId, cardId: tool.key,
         label: truncateLabel(summary !== '' ? `${tool.toolName}：${summary}` : tool.toolName),
         searchText: summary !== '' ? `${tool.toolName}\n${summary}` : tool.toolName,
+        parentHeadingKey: lastHeadingKey,
         ...(tool.status !== 'unknown' ? { status: tool.status } : {}),
         ...(parentHumanKey !== undefined ? { parentHumanKey } : {}),
       })

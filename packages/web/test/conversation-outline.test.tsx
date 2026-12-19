@@ -69,9 +69,9 @@ describe('conversation-outline', () => {
       summarizeOutlineText('   ', 2, enT), summarizeOutlineText('', 0, enT),
     ], ['第一行标题', '列表首项', '[attachment ×2]', '(empty message)'])
 
-    assert.deepEqual(buildMarkdownOutline('## 安装\n\n#### 验证\n###### 细节\n#### 排查\n## 发布').map((n) => [n.key, n.depth, n.text]), [
-      ['outline:markdown:0', 0, '安装'], ['outline:markdown:1', 1, '验证'], ['outline:markdown:2', 2, '细节'],
-      ['outline:markdown:3', 1, '排查'], ['outline:markdown:4', 0, '发布'],
+    assert.deepEqual(buildMarkdownOutline('## 安装\n\n#### 验证\n###### 细节\n#### 排查\n## 发布').map((n) => [n.key, n.parentHeadingKey, n.text]), [
+      ['outline:markdown:0', undefined, '安装'], ['outline:markdown:1', 'outline:markdown:0', '验证'], ['outline:markdown:2', 'outline:markdown:1', '细节'],
+      ['outline:markdown:3', 'outline:markdown:0', '排查'], ['outline:markdown:4', undefined, '发布'],
     ])
 
     const md1 = ['# 架构总览', '介绍', '```bash', '# 注释', '```', '## 核心模块 `kernel`', '~~~python', '## py', '~~~', '### 1. 状态机设计 ###', '> ### 引用中的章节', '#### H4'].join('\n')
@@ -90,7 +90,8 @@ describe('conversation-outline', () => {
       { id: 3, kind: 'pi.reset', data: { handoff: '已重置' } }, qEntry(4, '接下来优化 Redis 缓存策略', 2000), aEntry(5, [{ type: 'text', text: '## 缓存过期与淘汰策略' }]),
     ]), undefined, enT)
     assert.equal(countOutlineTurns(nodes), 2)
-    assert.deepEqual(nodes.flatMap((node) => node.kind === 'heading' ? [node.depth] : []), [0, 1, 0])
+    const headings = nodes.filter((node) => node.kind === 'heading')
+    assert.deepEqual(headings.map((node) => node.parentHeadingKey), [undefined, headings[0]!.key, undefined])
     assert.deepEqual(nodes.map((n) => n.kind === 'human' ? `Q#${n.turnIndex}:${n.label}` : n.kind === 'heading' ? `H${n.level}:${n.text}` : n.kind === 'divider' ? `D:${n.divider}` : n.kind),
       ['Q#1:帮我分析数据库慢查询', 'H1:慢查询根因', 'H2:索引缺失分析', 'D:reset', 'Q#2:接下来优化 Redis 缓存策略', 'H2:缓存过期与淘汰策略'])
     assert.deepEqual(filterOutlineNodes(nodes, { mode: 'questions' }).map((n) => n.kind), ['human', 'divider', 'human'])
@@ -118,7 +119,27 @@ describe('conversation-outline', () => {
       await actClick(trigger)
       assert.equal(outlineItems().length, 5)
       assert.deepEqual(outlineItems().filter((row) => row.classList.contains('conversation-outline-heading'))
-        .map((row) => [row.textContent, row.style.getPropertyValue('--outline-depth')]), [['隧道配置指南', '1'], ['端口转发命令', '2']])
+        .map((row) => [row.textContent, row.closest('[role=treeitem]')?.getAttribute('aria-level')]), [['隧道配置指南', '2'], ['端口转发命令', '3']])
+      const turn = outlineItems()[0]!
+      const turnBranch = turn.closest('[role=treeitem]')!
+      const turnToggle = turnBranch.querySelector<HTMLButtonElement>('[data-outline-toggle]')!
+      await actClick(turnToggle)
+      assert.equal(turnBranch.getAttribute('aria-expanded'), 'false')
+      assert.equal(outlineItems().length, 3)
+      const search = document.querySelector<HTMLInputElement>('.conversation-outline-popover input')!
+      await actType(search, '端口转发')
+      assert.deepEqual(outlineItems().map((row) => row.querySelector('.conversation-outline-item-label')?.textContent), [
+        '第一个问题：如何配置节点隧道？', '隧道配置指南', '端口转发命令',
+      ])
+      await actType(search, '')
+      assert.equal(outlineItems().length, 3)
+      await actKey(turn, 'ArrowRight')
+      assert.equal(turnBranch.getAttribute('aria-expanded'), 'true')
+      await actKey(turn, 'ArrowRight')
+      assert.ok(document.activeElement === outlineItems()[1])
+      await actKey(outlineItems()[1], 'ArrowLeft')
+      assert.equal(outlineItems().length, 4)
+      await actKey(outlineItems()[1], 'ArrowRight')
       await withScrollSpy(async (scrolled) => {
         await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('端口转发命令'))!)
         assert.ok(scrolled.at(-1)!.tagName.toLowerCase() === 'h2' && /端口转发命令/.test(scrolled.at(-1)!.textContent ?? ''))
@@ -281,9 +302,9 @@ describe('conversation-outline', () => {
         const pop = document.querySelector<HTMLElement>('.conversation-outline-popover')!
         const input = pop.querySelector<HTMLInputElement>('input')!, opts = () => outlineItems(pop)
 
-        await actKey(input, 'Home'); assert.equal(opts()[0]!.getAttribute('aria-selected'), 'true')
-        await actKey(input, 'End'); assert.equal(opts().at(-1)!.getAttribute('aria-selected'), 'true')
-        await act(async () => { opts()[1]!.focus() }); assert.equal(opts()[1]!.getAttribute('aria-selected'), 'true')
+        await actKey(input, 'Home'); assert.equal(opts()[0]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
+        await actKey(input, 'End'); assert.equal(opts().at(-1)!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
+        await act(async () => { opts()[1]!.focus() }); assert.equal(opts()[1]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
 
         await act(async () => {
           for (const key of ['Enter', 'Escape']) {
@@ -362,7 +383,7 @@ describe('conversation-outline', () => {
       const fire = () => act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-outline', panel: 'primary' } })) })
 
       await actClick(trigger)
-      assert.deepEqual([openState(), document.querySelector('.conversation-outline-popover [role="listbox"]') !== null], ['true', true])
+      assert.deepEqual([openState(), document.querySelector('.conversation-outline-popover [role="tree"]') !== null], ['true', true])
       assert.ok(document.activeElement === document.querySelector('.conversation-outline-popover input'))
       await actKey(document.activeElement!, 'Escape')
       await flushMacrotask()

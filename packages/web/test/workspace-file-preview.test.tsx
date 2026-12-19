@@ -8,7 +8,7 @@ import { ModalMinimizedBar, ModalWindowProvider, ModalWindowRegistry } from '@he
 import type { ActiveModal } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { setStoredToken } from '../src/lib/api.js'
-import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 
@@ -362,9 +362,19 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           const outlineRows = () => [...document.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')]
           try {
             await clickAndFlush(srcOutline)
-            assert.deepEqual(outlineRows().map((row) => [row.textContent, row.style.getPropertyValue('--outline-depth')]), [
-              ['Changelog', '0'], ['v0.6.0', '1'], ['Details', '2'],
+            assert.deepEqual(outlineRows().map((row) => [row.textContent, row.closest('[role=treeitem]')?.getAttribute('aria-level')]), [
+              ['Changelog', '1'], ['v0.6.0', '2'], ['Details', '3'],
             ])
+            const branch = outlineRows()[1]!.closest('[role=treeitem]')!
+            await clickAndFlush(branch.querySelector<HTMLButtonElement>('[data-outline-toggle]'))
+            assert.equal(branch.getAttribute('aria-expanded'), 'false')
+            assert.equal(outlineRows().length, 2)
+            const search = document.querySelector<HTMLInputElement>('.conversation-outline-popover input')!
+            await actType(search, 'Details')
+            assert.deepEqual(outlineRows().map((row) => row.textContent), ['Changelog', 'v0.6.0', 'Details'])
+            await actType(search, '')
+            assert.equal(outlineRows().length, 2)
+            await clickAndFlush(branch.querySelector<HTMLButtonElement>('[data-outline-toggle]'))
             await clickAndFlush(outlineRows().find((row) => row.textContent === 'Details'))
             assert.ok(scrolled.at(-1) === document.querySelector('.code-line[data-line="7"]'))
 

@@ -69,6 +69,7 @@ test('助手摘要与 B 智能合并：无标题生成摘要、有标题由标�
     hEntry(1, '执行'), aText(2, '# 执行前说明'), tCall(3, 'call-1', 'subagent', { prompt: '检查' }), tRes(4, 'call-1', 'subagent'), aText(5, '## 执行后总结'),
   ], { toolViews: TOOL_VIEWS }), undefined, enT)
   assert.deepEqual(kindsOf(interleaved), ['human', 'heading', 'card', 'heading'])
+  assert.equal((interleaved[2] as OutlineCardNode).parentHeadingKey, interleaved[1]!.key)
   assert.deepEqual(interleaved.filter((n): n is OutlineHeadingNode => n.kind === 'heading').map((h) => [h.headingIndex, h.text]), [[0, '执行前说明'], [1, '执行后总结']])
 
   const crossFence = buildConversationOutline(buildTimelineItems([

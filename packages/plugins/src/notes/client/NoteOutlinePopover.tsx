@@ -4,8 +4,8 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import {
-  Button, EmptyState, HelmxIcon, Popover, PopoverContent, PopoverPortal, PopoverTrigger,
-  SearchBox, formatShortcutDisplay, resolveLocalizedText, useListKeyboardNav, useScreenTabHost,
+  Button, EmptyState, HelmxIcon, OutlineTreeRow, Popover, PopoverContent, PopoverPortal, PopoverTrigger,
+  SearchBox, formatShortcutDisplay, getOutlineHeadingParents, resolveLocalizedText, useListKeyboardNav, useOutlineTree, useScreenTabHost,
 } from '@helmx/ui'
 import { usePanelShortcut, useScreenParams } from '@helmx/plugin-client'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
@@ -37,6 +37,7 @@ const OUTLINE_COPY = {
   scrollToTopTitle: { en: 'Scroll to top', 'zh-CN': '回到顶部' },
 } as const satisfies Record<string, LocalizedText>
 
+const TOP_ITEM = { node: { id: '$document-top' }, depth: 0 }
 const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6'
 const SCROLL_TOP_PADDING_PX = 12
 const ACTIVE_HEADING_THRESHOLD_PX = 64
@@ -273,12 +274,15 @@ export function NoteOutlinePopover({
   const showTopEntry = documentTitle !== undefined &&
     (normalizedQuery === '' || trimmedTitle.toLowerCase().includes(normalizedQuery) || topFallbackLabel.toLowerCase().includes(normalizedQuery))
 
-  const filteredHeadings = useMemo(
-    () => (normalizedQuery === '' ? headings : headings.filter((h) => h.text.toLowerCase().includes(normalizedQuery))),
-    [headings, normalizedQuery],
-  )
-  const filteredRef = useRef(filteredHeadings)
-  filteredRef.current = filteredHeadings
+  const treeNodes = useMemo(() => getOutlineHeadingParents(headings).map(({ heading, parent }) => ({
+    id: heading.id, parentId: parent?.id, heading,
+  })), [headings])
+  const matches = useMemo(() => normalizedQuery === '' ? undefined
+    : new Set(headings.filter((heading) => heading.text.toLowerCase().includes(normalizedQuery)).map(({ id }) => id)), [headings, normalizedQuery])
+  const { rows, resolveCurrentId, toggle } = useOutlineTree(treeNodes, matches)
+  const currentId = resolveCurrentId(effectiveActiveHeadingId ?? undefined)
+  const visibleRowsRef = useRef(rows)
+  visibleRowsRef.current = rows
   const showTopEntryRef = useRef(showTopEntry)
   showTopEntryRef.current = showTopEntry
 
@@ -307,14 +311,15 @@ export function NoteOutlinePopover({
   const actionsRef = useRef({ handleSelect, handleScrollToTop })
   actionsRef.current = { handleSelect, handleScrollToTop }
 
-  const navCount = (showTopEntry ? 1 : 0) + filteredHeadings.length
+  const navCount = (showTopEntry ? 1 : 0) + rows.length
   const nav = useListKeyboardNav({
     count: navCount,
+    focusItems: true,
     initialIndex: navCount > 0 ? 0 : -1,
     enabled: open && navCount > 0,
     onSelect: (index) => {
       if (showTopEntryRef.current && index === 0) { actionsRef.current.handleScrollToTop(); return }
-      const target = filteredRef.current[showTopEntryRef.current ? index - 1 : index]
+      const target = visibleRowsRef.current[showTopEntryRef.current ? index - 1 : index]?.node.heading
       if (target !== undefined) actionsRef.current.handleSelect(target)
     },
   })
@@ -331,16 +336,17 @@ export function NoteOutlinePopover({
     if (queryChanged) userMovedWhileOpenRef.current = false
     if (userMovedWhileOpenRef.current) return
     if (navCount === 0) { setActiveIndex(-1); return }
-    if (normalizedQuery === '' && effectiveActiveHeadingId !== null) {
-      const activeIdx = filteredHeadings.findIndex((item) => item.id === effectiveActiveHeadingId)
+    if (currentId !== undefined && matches === undefined) {
+      const activeIdx = rows.findIndex(({ node }) => node.id === currentId)
       if (activeIdx >= 0) { setActiveIndex(activeIdx + (showTopEntry ? 1 : 0)); return }
     }
-    setActiveIndex(0)
-  }, [open, normalizedQuery, effectiveActiveHeadingId, filteredHeadings, navCount, showTopEntry, setActiveIndex])
+    const firstMatch = matches === undefined || showTopEntry ? -1 : rows.findIndex(({ node }) => matches.has(node.id))
+    setActiveIndex(Math.max(0, firstMatch))
+  }, [open, normalizedQuery, currentId, matches, rows, navCount, showTopEntry, setActiveIndex])
 
   useEffect(() => {
     if (!open) { hasCenteredOnOpenRef.current = false; return }
-    if (hasCenteredOnOpenRef.current || normalizedQuery !== '' || effectiveActiveHeadingId === null) return
+    if (hasCenteredOnOpenRef.current || normalizedQuery !== '' || currentId === undefined) return
     const centerCurrentItem = (): void => {
       const listEl = listRef.current
       const currentEl = listEl?.querySelector<HTMLElement>('.notes-outline-item.is-current')
@@ -360,7 +366,7 @@ export function NoteOutlinePopover({
     }
     centerCurrentItem()
     return undefined
-  }, [open, normalizedQuery, effectiveActiveHeadingId])
+  }, [open, normalizedQuery, currentId])
 
   if (headings.length < minHeadings) return null
 
@@ -370,6 +376,7 @@ export function NoteOutlinePopover({
       event.preventDefault(); event.stopPropagation(); setQuery(''); searchInputRef.current?.focus()
       return
     }
+    if (event.target instanceof Element && event.target.closest('.search-box-clear, [data-outline-toggle]') && event.key === 'Enter') return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
       userMovedWhileOpenRef.current = true
     }
@@ -394,7 +401,7 @@ export function NoteOutlinePopover({
       <PopoverPortal container={portalContainer ?? undefined}>
         <PopoverContent
           ref={popoverContentRef} tabIndex={-1} portalled={false} align={align} sideOffset={6}
-          className="notes-outline-popover flex-col" data-helmx-outline-popover="true"
+          className="notes-outline-popover helmx-outline-popover-compact flex-col" data-helmx-outline-popover="true"
           aria-label={t(OUTLINE_COPY.accessibilityLabel)}
           onOpenAutoFocus={(event) => {
             event.preventDefault()
@@ -413,53 +420,51 @@ export function NoteOutlinePopover({
               clearLabel={t(OUTLINE_COPY.clearSearch)} onCleared={() => searchInputRef.current?.focus()}
             />
           </div>
-          <div ref={listRef} className="notes-outline-list flex-col" role="listbox" aria-label={t(OUTLINE_COPY.entriesAria)}>
+          <div ref={listRef} className="notes-outline-list helmx-outline-tree" role="tree" aria-label={t(OUTLINE_COPY.entriesAria)}>
             {navCount === 0 ? (
               <div className="notes-outline-empty p-2"><EmptyState compact title={t(OUTLINE_COPY.noMatches)} /></div>
             ) : (
               <>
                 {showTopEntry ? (
                   <>
-                    <button
-                      ref={nav.getItemRef(0)} type="button" role="option" aria-selected={nav.activeIndex === 0}
-                      data-outline-top="true"
-                      className={`notes-outline-item notes-outline-item--top flex-row w-full min-w-0${nav.activeIndex === 0 ? ' is-selected' : ''}`}
+                    <OutlineTreeRow
+                      item={TOP_ITEM} label={topDisplayLabel} ref={nav.getItemRef(0)} selected={nav.activeIndex === 0}
+                      data-outline-top="true" className="notes-outline-item"
                       title={trimmedTitle ? `${trimmedTitle} · ${t(OUTLINE_COPY.scrollToTopTitle)}` : t(OUTLINE_COPY.scrollToTopTitle)}
-                      onPointerEnter={(e) => {
-                        if (e.pointerType !== 'mouse') return
+                      onPointerEnter={(event) => {
+                        if (event.pointerType !== 'mouse') return
                         userMovedWhileOpenRef.current = true
-                        nav.hoverIndex(0, e)
+                        nav.hoverIndex(0, event)
                       }}
+                      onFocus={() => { userMovedWhileOpenRef.current = true; nav.setActiveIndex(0) }}
                       onClick={handleScrollToTop}
                     >
-                      <span className="notes-outline-top-icon shrink-0" aria-hidden="true"><HelmxIcon name="file-text" size={12} /></span>
-                      <span className="notes-outline-text flex-1 truncate">{topDisplayLabel}</span>
+                      <HelmxIcon name="file-text" size={12} className="notes-outline-top-icon" />
+                      <span className="flex-1 truncate">{topDisplayLabel}</span>
                       {trimmedTitle ? <span className="notes-outline-top-meta shrink-0">{topFallbackLabel}</span> : null}
-                    </button>
-                    {filteredHeadings.length > 0 ? <div className="notes-outline-top-divider shrink-0" aria-hidden="true" /> : null}
+                    </OutlineTreeRow>
+                    {rows.length > 0 ? <div className="notes-outline-top-divider shrink-0" aria-hidden="true" /> : null}
                   </>
                 ) : null}
-                {filteredHeadings.map((heading, index) => {
+                {rows.map((item, index) => {
+                  const heading = item.node.heading
                   const navIndex = index + (showTopEntry ? 1 : 0)
-                  const isSelected = navIndex === nav.activeIndex
-                  const isActive = effectiveActiveHeadingId !== null && heading.id === effectiveActiveHeadingId
                   return (
-                    <button
-                      key={heading.id} ref={nav.getItemRef(navIndex)} type="button" role="option"
-                      aria-selected={isSelected} aria-current={isActive ? 'location' : undefined}
-                      data-level={heading.level} data-heading-id={heading.id}
-                      className={`notes-outline-item flex-row w-full min-w-0${isSelected ? ' is-selected' : ''}${isActive ? ' is-current' : ''}`}
-                      title={heading.text}
-                      onPointerEnter={(e) => {
-                        if (e.pointerType !== 'mouse') return
+                    <OutlineTreeRow
+                      key={heading.id} item={item} label={heading.text} ref={nav.getItemRef(navIndex)}
+                      locale={locale} selected={navIndex === nav.activeIndex} current={heading.id === currentId}
+                      onToggleBranch={matches === undefined ? toggle : undefined}
+                      data-heading-id={heading.id} className="notes-outline-item" title={heading.text}
+                      onPointerEnter={(event) => {
+                        if (event.pointerType !== 'mouse') return
                         userMovedWhileOpenRef.current = true
-                        nav.hoverIndex(navIndex, e)
+                        nav.hoverIndex(navIndex, event)
                       }}
+                      onFocus={() => { userMovedWhileOpenRef.current = true; nav.setActiveIndex(navIndex) }}
                       onClick={() => handleSelect(heading)}
                     >
-                      <span className="notes-outline-level shrink-0 mono">{`H${heading.level}`}</span>
-                      <span className="notes-outline-text flex-1 truncate">{heading.text}</span>
-                    </button>
+                      <span className="flex-1 truncate">{heading.text}</span>
+                    </OutlineTreeRow>
                   )
                 })}
               </>

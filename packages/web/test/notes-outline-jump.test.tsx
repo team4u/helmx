@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { beforeAll, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { actClick, actKey, ensureHappyDom, flushMacrotask, makeRect, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, ensureHappyDom, flushMacrotask, makeRect, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { importBuiltinClientModule, mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 
 ensureHappyDom()
@@ -172,7 +172,7 @@ describe('notes-outline-jump', () => {
     try {
       await withMountedRoot(e(mods.NoteOutlinePopover, { headings, activeHeadingId: 'h-1', locale: 'zh-CN', containerRef: { current: readerBody }, portalContainer: document.body }), async ({ host }) => {
         scroll.set(620); await actClick(getTrigger(host))
-        assert.ok(getOptions()[1]!.getAttribute('aria-current') === 'location' && getOptions()[1]!.getAttribute('aria-selected') === 'true')
+        assert.ok(getOptions()[1]!.getAttribute('aria-current') === 'location' && getOptions()[1]!.closest('[role=treeitem]')?.getAttribute('aria-selected') === 'true')
         for (const [pos, idx] of [[1220, 2], [0, 0]] as const) {
           scroll.set(pos); act(() => void readerBody.dispatchEvent(new Event('scroll'))); await flushRaf()
           assert.equal(getOptions()[idx]!.getAttribute('aria-current'), 'location')
@@ -184,11 +184,11 @@ describe('notes-outline-jump', () => {
   test('ignores touch pointerenter so mobile tap does not mutate hover selection before click', async () => {
     await withMountedRoot(e(mods.NoteOutlinePopover, { headings: mkHeadings(['One', 'Two', 'Three'], 10), activeHeadingId: 'one', locale: 'en', portalContainer: document.body }), async ({ host }) => {
       await actClick(getTrigger(host)); const opts = getOptions()
-      assert.equal(opts[0]!.getAttribute('aria-selected'), 'true')
+      assert.equal(opts[0]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
       act(() => void opts[2]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' })))
-      assert.ok(opts[0]!.getAttribute('aria-selected') === 'true' && opts[2]!.getAttribute('aria-selected') === 'false')
+      assert.ok(opts[0]!.closest('[role=treeitem]')?.getAttribute('aria-selected') === 'true' && opts[2]!.closest('[role=treeitem]')?.getAttribute('aria-selected') === 'false')
       act(() => void opts[2]!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })))
-      assert.equal(opts[2]!.getAttribute('aria-selected'), 'true')
+      assert.equal(opts[2]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
     })
   })
 
@@ -212,7 +212,7 @@ describe('notes-outline-jump', () => {
         await actClick(trigger)
         assert.equal(document.body.querySelectorAll<HTMLButtonElement>('.notes-outline-item[data-heading-id]')[1]!.getAttribute('aria-current'), null)
         scroll.set(500); const popover = document.body.querySelector<HTMLElement>('.notes-outline-popover')!
-        await actKey(popover, 'Home'); assert.equal(document.body.querySelector('[data-outline-top="true"]')?.getAttribute('aria-selected'), 'true')
+        await actKey(popover, 'Home'); assert.equal(document.body.querySelector('[data-outline-top="true"]')?.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
         await actKey(popover, 'Enter'); await flushRaf(); assert.equal(scroll.get(), 0)
       })
     } finally { readerBody.remove() }
@@ -230,6 +230,33 @@ describe('notes-outline-jump', () => {
     })
   })
 
+  test('folds a branch locally and searches hidden headings with their ancestors', async () => {
+    const [overview, details, summary] = mkHeadings(['Overview', 'Details', 'Summary'])
+    const headings = [overview!, { ...details!, level: 4 }, summary!]
+    const jumps: string[] = []
+    await withMountedRoot(e(mods.NoteOutlinePopover, {
+      headings, activeHeadingId: 'details', locale: 'en', portalContainer: document.body,
+      onSelectHeading: (heading: HeadingItem) => { jumps.push(heading.id); return true },
+    }), async ({ host }) => {
+      await actClick(getTrigger(host))
+      const branch = getOptions()[0]!.closest('[role=treeitem]')!
+      const toggle = branch.querySelector<HTMLButtonElement>('[data-outline-toggle]')!
+      assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+      await actClick(toggle)
+      assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+      assert.deepEqual([...getOptions()].map((row) => [row.textContent, row.getAttribute('aria-current')]), [['Overview', 'location'], ['Summary', null]])
+      await actKey(getOptions()[0], 'ArrowDown')
+      assert.ok(document.activeElement === getOptions()[1])
+      const search = document.querySelector<HTMLInputElement>('.notes-outline-popover input')!
+      await actType(search, 'Details')
+      assert.deepEqual([...getOptions()].map((row) => [row.textContent, row.closest('[role=treeitem]')?.getAttribute('aria-level')]), [['Overview', '1'], ['Details', '2']])
+      await actKey(search, 'Enter')
+      assert.deepEqual(jumps, ['details'])
+      await actClick(getTrigger(host))
+      assert.deepEqual([...getOptions()].map((row) => row.textContent), ['Overview', 'Summary'])
+    })
+  })
+
   test('responds to host toggle-outline (Mod+G) shortcut for owning panel, claims cancelable event, and stamps outline popover attribute', async () => {
     const send = async (panel: string) => { const ev = new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-outline', panel }, cancelable: true }); await act(async () => { window.dispatchEvent(ev) }); return ev }
     await withMountedRoot(e('div', { 'data-helmx-panel': 'primary' }, e(mods.NoteOutlinePopover, { headings: mkHeadings(['Intro', 'Details'], 4), documentTitle: 'Shortcut Note', locale: 'en', portalContainer: document.body })), async ({ host }) => {
@@ -241,7 +268,7 @@ describe('notes-outline-jump', () => {
     })
   })
 
-  test('renders flex-row spacing on outline rows and keeps keyboard selection stable against late scroll updates and stationary mouse hover', async () => {
+  test('keeps keyboard selection stable against late scroll updates and stationary mouse hover', async () => {
     const headings = mkHeadings(['Overview', 'Architecture Details', 'Verification'], 20)
     const { readerBody, scroll } = createReaderBox({ headings, offsets: [40, 320, 680], scrollHeight: 1400, clientHeight: 400, top: 36, initialScroll: 0 })
     try {
@@ -250,30 +277,27 @@ describe('notes-outline-jump', () => {
         const popover = document.body.querySelector<HTMLElement>('.notes-outline-popover')!
         const opts = Array.from(popover.querySelectorAll<HTMLButtonElement>('.notes-outline-item'))
         assert.equal(opts.length, 4)
-        for (const opt of opts) {
-          assert.ok(opt.classList.contains('flex-row') && opt.classList.contains('w-full') && opt.classList.contains('min-w-0'))
-        }
 
         await actKey(popover, 'ArrowDown')
         await actKey(popover, 'ArrowDown')
-        assert.equal(opts[2]!.getAttribute('aria-selected'), 'true')
+        assert.equal(opts[2]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
 
         // Late scroll event from the document while popover is open must not yank keyboard selection back.
         scroll.set(700)
         await act(async () => { readerBody.dispatchEvent(new Event('scroll')); await flushRaf() })
-        assert.equal(opts[2]!.getAttribute('aria-selected'), 'true')
+        assert.equal(opts[2]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
 
         // Synthetic pointerenter from stationary mouse during keyboard navigation must not steal selection.
         await act(async () => {
           opts[0]!.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse', clientX: 80, clientY: 120, bubbles: false }))
         })
-        assert.equal(opts[2]!.getAttribute('aria-selected'), 'true')
+        assert.equal(opts[2]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
 
         // Real mouse displacement unlocks hover and syncs the hovered row.
         await act(async () => {
           opts[1]!.dispatchEvent(new MouseEvent('mousemove', { clientX: 84, clientY: 120, bubbles: true }))
         })
-        assert.equal(opts[1]!.getAttribute('aria-selected'), 'true')
+        assert.equal(opts[1]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
       })
     } finally { readerBody.remove() }
   })

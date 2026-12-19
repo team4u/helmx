@@ -88,7 +88,7 @@ export function NoteInternalLinkPreview({ request, read, onOpen, onClose, onEnte
   }
 
   const actions = <>
-    {note ? <NoteOutlinePopover headings={headings} documentTitle={title} locale={locale} minHeadings={1}
+    {note ? <NoteOutlinePopover key={tabKey} headings={headings} documentTitle={title} locale={locale} minHeadings={1}
       enableShortcut={false} containerRef={proseRef} portalContainer={outlinePortal} /> : null}
     <Button size="sm" icon="arrow-up-right" aria-label={t(NOTES_COPY.openPreviewedNote)} title={t(NOTES_COPY.openPreviewedNote)} onClick={() => open(request.target)}>
       <span className="pane-action-label">{t(NOTES_COPY.openPreviewedNote)}</span>
