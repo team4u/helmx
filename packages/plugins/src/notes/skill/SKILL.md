@@ -1,6 +1,6 @@
 ---
 name: notes
-description: Use when capturing quick thoughts or conversations into inbox/, searching across vaults, inspecting backlinks or Git history, organizing inbox/ into topics/ and projects/, or retrieving knowledge from the personal Notes Vault.
+description: Use when capturing quick thoughts or conversations into inbox/, searching or linking to notes and specific sections across vaults, inspecting backlinks or Git history, organizing inbox/ into topics/ and projects/, or retrieving knowledge from the personal Notes Vault.
 managedByPlugin: builtin:notes
 ---
 
@@ -75,3 +75,7 @@ Ignore hidden directories such as `.git/` or `.obsidian/`.
 1. **In chat replies (any conversation, workspace, remote node, or `@notes` subagent)**: whenever you create, update, read, capture, or find a note via `builtin:notes.*`, link to it directly using the verbatim `target` field returned by the action: `[标题](<target>)` (for example `[标题](screen:builtin:notes/library?vault=archive&path=...)`). It opens the original note natively in the Notes Library across workspaces and remote nodes — NEVER guess cwd-relative paths in non-notes conversations, NEVER hand-encode URLs, and NEVER work around cross-session note links with `register_artifact` copies.
 2. **In a top-level `notes` conversation when editing directly via low-level file tools (`write` / `edit`)**: you may use either a workspace-relative Markdown link (`[标题](inbox/2026-04/20260412-1030-slug.md)`) or the `screen:builtin:notes/library?path=<encoded>` target link.
 3. **Inside saved `.md` note files (disk portability boundary)**: ALWAYS keep same-vault note-to-note links as standard relative Markdown paths (`[标题](../topics/spec.md)`) so vaults remain portable in Git/Obsidian; use `screen:builtin:notes/library?vault=<id>&path=<encoded>` inside note bodies only for cross-vault links.
+4. **Link to a specific section**: Use `notes.read` to confirm the target heading and its surrounding text. To find candidate sections, call `notes.complete_notes` with a query such as `Project plan#Rollout Plan` and check the returned vault and path. In saved notes, prefer a heading anchor so edits elsewhere do not shift the target. For repeated headings, use the exact ID from the section link, including any numeric suffix.
+   - Within the same vault, append `#<heading-id>` to the path relative to the note containing the link. For `## 实施方案` in `topics/spec.md`, a note in `projects/` can use `[实施方案](../topics/spec.md#实施方案)`.
+   - Across vaults, use the target note's `screen:` link and add `&anchor=` with the URL-encoded heading ID. For `## Rollout Plan` in the `archive` vault, use `[Rollout Plan](screen:builtin:notes/library?vault=archive&path=topics%2Fspec.md&anchor=rollout-plan)`.
+   - In chat, reuse `items[].reference.target` from `notes.complete_notes` verbatim. The target includes a line range and a revision. Re-query if the note has changed.
