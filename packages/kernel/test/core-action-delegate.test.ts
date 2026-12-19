@@ -2,17 +2,28 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { CONVERSATION_ACTION_GUARD_CAPABILITY_ID, HelmxError, type PluginActionContext } from '@helmx/protocol'
 import { ActionRegistry } from '../src/plugins/capability-registry/action-registry.js'
-import { assertRejectsCode, createPluginHostBackendFixture, type CleanupRegistrar } from './helpers.js'
-import { makeTestPlugin, openTestPluginHost } from './helpers/plugins-fixture.js'
+import { assertRejectsCode, cleanupDir, createPluginHostBackendFixture, makeTempDir, type CleanupRegistrar } from './helpers.js'
+import { createTestPluginHost, makeTestPlugin } from './helpers/plugins-fixture.js'
 
 const ECHO_INPUT = { type: 'object', properties: { value: { type: 'number' } }, required: ['value'], additionalProperties: false }
 const ECHO_OUTPUT = { type: 'object', properties: { value: { type: 'number' }, by: { type: 'string' } }, required: ['value', 'by'] }
 const coreEchoSpec = (id: string) => ({ id, description: `Delegated ${id}`, exposeToPrompt: false, idempotent: true, cli: { hidden: true }, inputSchema: ECHO_INPUT, outputSchema: ECHO_OUTPUT })
 
-const openDelegationHost = (t: CleanupRegistrar, prefix: string) => openTestPluginHost(t, {
-  prefix,
-  host: { ...createPluginHostBackendFixture(), onEvent: () => () => {}, emitEvent: () => {} },
-})
+async function openDelegationHost(t: CleanupRegistrar, prefix: string) {
+  const dataDir = await makeTempDir(prefix)
+  const bundle = createTestPluginHost({
+    dataDir,
+    host: { ...createPluginHostBackendFixture(), onEvent: () => () => {}, emitEvent: () => {} },
+  })
+  t.onTestFinished(async () => {
+    try {
+      await bundle.host.dispose()
+    } finally {
+      await cleanupDir(dataDir)
+    }
+  })
+  return bundle
+}
 
 const recordPlanModeGuard = (calls: unknown[]) => makeTestPlugin('test:guard', (ctx) => {
   ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
