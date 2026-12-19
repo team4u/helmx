@@ -4,14 +4,13 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { rmSync } from 'node:fs'
 import { registerHooks } from 'node:module'
-import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { createMemoryDoc, createProxyMock, waitFor } from '@helmx/test-kit'
+import { cleanupTestTmuxServers } from '@helmx/test-kit/node'
 import {
   createReactDomHarness, ensureHappyDom, mockMatchMedia as stubMatchMedia,
   mustQuery, setNativeControlValue as sharedSetNativeControlValue, stubResizeObserver,
@@ -168,17 +167,13 @@ export function createLocalPosixProvider(nodeState: { online: boolean; platform?
   }
 }
 
-// tmux places `-L` sockets under `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/` (same formula as POSIX_PROBE_SCRIPT in tmux-commands.ts).
-const tmuxSocketPath = (ownerId: string): string => join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid?.()}`, tmuxSocketName(ownerId))
-
 /**
- * Stop the tmux server a test started on its own owner socket and remove that socket file.
- * Removing is part of stopping: tmux 3.5a does not unlink its socket on server exit (kill-server and
- * exit-empty self-exit alike), so kill-server alone strands one dead socket file per owner on every run.
+ * Stop the tmux servers a test started on its own owner sockets and remove their leftover socket files.
+ * One failing owner never skips the others (see `cleanupTestTmuxServers`); tmux strands the socket file
+ * on every server exit, so stopping the server alone is not a cleanup.
  */
-export function killTestTmuxServer(ownerId: string): void {
-  spawnSync('tmux', ['-L', tmuxSocketName(ownerId), 'kill-server'], { stdio: 'ignore' })
-  rmSync(tmuxSocketPath(ownerId), { force: true })
+export function killTestTmuxServer(...ownerIds: string[]): Promise<void> {
+  return cleanupTestTmuxServers(ownerIds.map(tmuxSocketName))
 }
 
 export function createFakeTerminalPipeProvider(opts?: {

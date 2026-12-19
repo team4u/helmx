@@ -1,15 +1,19 @@
 /**
  * Node.js test helpers (`@helmx/test-kit/node`).
  * Provides temp dir auto-cleanup, host-managed env stripping, AssertionError-level error code
- * assertions, polling utilities, and cross-platform (Windows Git Bash) path/shell portability helpers.
+ * assertions, polling utilities, cross-platform (Windows Git Bash) path/shell portability helpers,
+ * and POSIX tmux test server cleanup.
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync, type Stats } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import process from 'node:process'
+import { sleep } from './index.js'
 
 export { assertRejectsCode, waitFor, waitFor as waitForCondition } from './index.js'
 export type { WaitForOptions } from './index.js'
@@ -380,4 +384,118 @@ export async function assertRejectedWriteLeavesDirUnchanged(
     return true
   })
   assert.deepEqual(await snapshotFiles(dir), before, `${label}: rejected write must leave the directory byte-identical`)
+}
+
+// ---------------------------------------------------------------------------
+// POSIX tmux test server cleanup
+//
+// Why this exists: terminal tests start real `tmux -L <name>` servers on random owner sockets. tmux
+// (3.5a on Linux) does not unlink its socket file when the server exits (`kill-server` and
+// `exit-empty` self-exit alike), so "stop the server" alone strands one dead socket file per run in
+// the tmux socket directory, and `tmux kill-server` is a no-op once the server is already gone.
+// ---------------------------------------------------------------------------
+
+/** `tmux -L <name>` socket path under the same rule tmux applies: `${TMUX_TMPDIR:-/tmp}/tmux-<uid>/<name>` (POSIX). */
+export function tmuxTestSocketPath(socketName: string): string {
+  return join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid?.()}`, socketName)
+}
+
+const TMUX_KILL_TIMEOUT_MS = 10_000
+const TMUX_PROBE_TIMEOUT_MS = 1_000
+const TMUX_PROBE_LISTENING_RETRIES = 5
+const TMUX_PROBE_RETRY_DELAY_MS = 200
+
+type SocketProbe =
+  | { state: 'listening' }
+  | { state: 'closing' }
+  | { state: 'refused' }
+  | { state: 'absent' }
+  | { state: 'unknown'; error: Error }
+
+/**
+ * Bounded connect probe against a Unix socket path. `refused` (ECONNREFUSED) proves nothing listens
+ * behind an existing socket file; `absent` (ENOENT) means the file is gone; `closing` (ECONNRESET) is a
+ * listener that queued the connection and then shut down without serving it, so the server is still
+ * exiting; anything else, including a probe timeout, is `unknown`. The probe socket is destroyed before
+ * resolving on every path.
+ */
+function probeUnixSocket(path: string, timeoutMs: number): Promise<SocketProbe> {
+  return new Promise((resolve) => {
+    const socket = createConnection(path)
+    let timer: NodeJS.Timeout | undefined
+    let settled = false
+    const finish = (probe: SocketProbe): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.destroy()
+      resolve(probe)
+    }
+    timer = setTimeout(() => finish({ state: 'unknown', error: new Error(`connect probe timed out after ${timeoutMs}ms`) }), timeoutMs)
+    socket.on('connect', () => finish({ state: 'listening' }))
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ECONNREFUSED') finish({ state: 'refused' })
+      else if (error.code === 'ENOENT') finish({ state: 'absent' })
+      else if (error.code === 'ECONNRESET') finish({ state: 'closing' })
+      else finish({ state: 'unknown', error })
+    })
+  })
+}
+
+/**
+ * Stop the tmux server a test started on `tmux -L <socketName>` and remove its leftover socket file.
+ *
+ * `socketName` must be the exact single basename the test passed to `tmux -L`, so this can only ever
+ * touch a socket the test itself created. Order: `tmux kill-server` with a timeout, then a bounded
+ * connect probe decides what the leftover file is. Only a confirmed dead socket (ECONNREFUSED) is
+ * unlinked; ENOENT is idempotent; a server that still listens, is still closing, or an unknown state
+ * throws and keeps the socket so a live server is never made unreachable. POSIX only.
+ *
+ * @returns `'removed'` when a dead socket file was unlinked, `'absent'` when there was nothing to remove.
+ */
+export async function cleanupTestTmuxServer(socketName: string): Promise<'removed' | 'absent'> {
+  assert.ok(
+    typeof socketName === 'string' && socketName.length > 0 && !socketName.includes('\0') && !socketName.includes('\\')
+      && socketName !== '.' && socketName !== '..' && basename(socketName) === socketName,
+    `cleanupTestTmuxServer expects a single socket basename as passed to tmux -L, got ${JSON.stringify(socketName)}`,
+  )
+  if (process.platform === 'win32') throw new Error('cleanupTestTmuxServer is POSIX-only; Windows terminal tests use psmux')
+  const socketPath = tmuxTestSocketPath(socketName)
+  let stat: Stats
+  try {
+    stat = lstatSync(socketPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'
+    throw error
+  }
+  if (!stat.isSocket()) throw new Error(`${socketPath} exists but is not a socket; refusing to remove it`)
+  const kill = spawnSync('tmux', ['-L', socketName, 'kill-server'], { encoding: 'utf8', timeout: TMUX_KILL_TIMEOUT_MS })
+  const killDiagnosis = `tmux kill-server status=${kill.status} signal=${kill.signal ?? 'none'}${kill.error === undefined ? '' : ` error=${kill.error.message}`} stderr=${kill.stderr.trim() || '(empty)'}`
+  for (let attempt = 0; ; attempt += 1) {
+    const probe = await probeUnixSocket(socketPath, TMUX_PROBE_TIMEOUT_MS)
+    if (probe.state === 'absent') return 'absent'
+    if (probe.state === 'refused') {
+      unlinkSync(socketPath)
+      return 'removed'
+    }
+    if ((probe.state === 'listening' || probe.state === 'closing') && attempt < TMUX_PROBE_LISTENING_RETRIES) {
+      await sleep(TMUX_PROBE_RETRY_DELAY_MS)
+      continue
+    }
+    const state = probe.state === 'unknown' ? `unknown (${probe.error.message})` : probe.state
+    throw new Error(
+      `test tmux server on ${socketPath} is still ${state} after kill-server (${killDiagnosis}); socket kept`,
+      { cause: probe.state === 'unknown' ? probe.error : kill.error },
+    )
+  }
+}
+
+/**
+ * Stop several test tmux servers. One failing socket never skips the others, and all failures are
+ * reported afterwards as one `AggregateError`, so a caller's `finally` can still clean up around it.
+ */
+export async function cleanupTestTmuxServers(socketNames: Iterable<string>): Promise<void> {
+  const results = await Promise.allSettled([...socketNames].map((name) => cleanupTestTmuxServer(name)))
+  const errors = results.flatMap((result) => (result.status === 'rejected' ? [result.reason as unknown] : []))
+  if (errors.length > 0) throw new AggregateError(errors, `${errors.length} test tmux server cleanup(s) failed`)
 }
