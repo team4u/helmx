@@ -60,7 +60,8 @@ const LOADING_PREVIEW = { state: { phase: 'loading' }, refreshing: false, refres
 async function sameBlob(a: Blob, b: Blob): Promise<boolean> {
   if (a === b) return true
   if (a.type !== b.type || a.size !== b.size) return false
-  const [left, right] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()])
+  const read = (blob: Blob) => typeof blob.arrayBuffer === 'function' ? blob.arrayBuffer() : new Response(blob).arrayBuffer()
+  const [left, right] = await Promise.all([read(a), read(b)])
   const rightBytes = new Uint8Array(right)
   return new Uint8Array(left).every((byte, index) => byte === rightBytes[index])
 }
