@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
-import { Badge, ExecutionCard, IconButton, ModelBadge, StatusLight } from '../src/index.js'
-import { actRender, assertIncludesAll, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { Badge, DISCLOSURE_SCROLLING_ATTR, ExecutionCard, IconButton, ModelBadge, StatusLight } from '../src/index.js'
+import { actClick, actRender, assertIncludesAll, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
 
@@ -54,4 +54,68 @@ test('ExecutionCard: split disclosure + navigation renders two sibling buttons a
       assert.deepEqual([toggles, opens, diffClicks], [1, 2, 1])
     },
   )
+})
+
+test('ExecutionCard: split disclosure reveal scrolls panel into view while navigation does not', async () => {
+  function Demo() {
+    const [open, setOpen] = React.useState(false)
+    return (
+      <div className="panel-scroller" style={{ overflowY: 'auto' }}>
+        <ExecutionCard
+          status={<StatusLight tone="working" label="Working" />}
+          title="@writer"
+          disclosure={{ open, controls: 'exec-body-1', label: 'Expand details', onToggle: () => setOpen((v) => !v) }}
+          navigation={{ label: 'Open conversation', onClick: () => {} }}
+        >
+          {open ? <div id="exec-body-1" style={{ height: '300px' }} /> : null}
+        </ExecutionCard>
+      </div>
+    )
+  }
+
+  await withMountedRoot(<Demo />, async ({ host }) => {
+    const scroller = mustQuery<HTMLElement>(host, '.panel-scroller')
+    const header = mustQuery<HTMLElement>(host, '.helmx-exec-card-header')
+    const calls: Array<{ top: number; behavior?: ScrollBehavior }> = []
+    Object.defineProperty(scroller, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 0, bottom: 300, left: 0, right: 320, width: 320, height: 300, x: 0, y: 0, toJSON: () => ({}) }),
+    })
+    Object.defineProperties(scroller, {
+      clientTop: { configurable: true, value: 0 },
+      clientHeight: { configurable: true, value: 300 },
+      scrollHeight: { configurable: true, get: () => 900 },
+      scrollTop: { configurable: true, get: () => 100, set: () => {} },
+      scrollBy: { configurable: true, value: (arg: ScrollToOptions) => calls.push({ top: arg.top ?? 0, behavior: arg.behavior }) },
+    })
+    Object.defineProperty(header, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ top: 268, bottom: 300, left: 0, right: 320, width: 320, height: 32, x: 0, y: 268, toJSON: () => ({}) }),
+    })
+
+    await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-exec-card-main'))
+    assert.deepEqual(calls, [])
+
+    const origGetById = document.getElementById.bind(document)
+    document.getElementById = (id: string) => {
+      const el = origGetById(id)
+      if (el && id === 'exec-body-1') {
+        Object.defineProperty(el, 'getBoundingClientRect', {
+          configurable: true,
+          value: () => ({ top: 302, bottom: 602, left: 0, right: 320, width: 320, height: 300, x: 0, y: 302, toJSON: () => ({}) }),
+        })
+      }
+      return el
+    }
+    try {
+      await actClick(mustQuery<HTMLButtonElement>(host, '.helmx-exec-card-disclosure'))
+      // viewport 300 -> peek = round(300 * 0.45) = 135; targetBottom = 302 + 135 = 437; needed = 437 - 300 = 137
+      assert.deepEqual(calls, [{ top: 137, behavior: 'smooth' }])
+      assert.ok(scroller.hasAttribute(DISCLOSURE_SCROLLING_ATTR))
+      scroller.dispatchEvent(new Event('scrollend'))
+      assert.ok(!scroller.hasAttribute(DISCLOSURE_SCROLLING_ATTR))
+    } finally {
+      document.getElementById = origGetById
+    }
+  })
 })

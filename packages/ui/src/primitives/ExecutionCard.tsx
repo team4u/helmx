@@ -1,9 +1,10 @@
-import { useId, type ReactNode } from 'react'
+import { useId, useRef, type ReactNode } from 'react'
 import { hasRenderable } from '../has-renderable.js'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 import type { TimelineRowDisclosure } from './TimelineRow.js'
+import { useDisclosureReveal } from './use-disclosure-reveal.js'
 
 export type ExecutionCardTone = 'default' | 'warn' | 'error'
 
@@ -30,6 +31,7 @@ export function ExecutionCard({
   tone = 'default', containerHeader = false, nested = false, disclosure, navigation, status, title,
   idTag, badges, timing, actions, meta, live, liveError = false, children, className,
 }: ExecutionCardProps): ReactNode {
+  const headerRef = useRef<HTMLDivElement>(null)
   const baseId = useId()
   const titleId = `${baseId}-title`
   const statusId = `${baseId}-status`
@@ -39,8 +41,9 @@ export function ExecutionCard({
   const hasMeta = hasRenderable(meta)
   const hasLive = hasRenderable(live)
   const hasChildren = hasRenderable(children)
+  const handleDisclosureToggle = useDisclosureReveal(headerRef, disclosure)
   const split = disclosure !== undefined && navigation !== undefined
-  const primaryAction = navigation?.onClick ?? disclosure?.onToggle
+  const primaryAction = navigation?.onClick ?? (disclosure !== undefined ? handleDisclosureToggle : undefined)
   const labelledBy = [titleId, statusId, hasTiming ? timingId : undefined].filter(Boolean).join(' ')
   const chevron = disclosure ? <HelmxIcon name={disclosure.open ? 'chevron-down' : 'chevron-right'} size={12} className="helmx-exec-card-chevron" /> : null
 
@@ -68,6 +71,7 @@ export function ExecutionCard({
       data-open={disclosure !== undefined ? (disclosure.open ? 'true' : 'false') : undefined}
     >
       <div
+        ref={headerRef}
         className="helmx-exec-card-header"
         onClick={primaryAction !== undefined ? (e) => { if (shouldTriggerSurfaceClick(e)) primaryAction() } : undefined}
       >
@@ -79,7 +83,7 @@ export function ExecutionCard({
             aria-controls={disclosure.controls}
             aria-label={disclosure.label}
             title={disclosure.label}
-            onClick={disclosure.onToggle}
+            onClick={handleDisclosureToggle}
           >
             {chevron}
           </button>

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { ConversationEntry } from '@helmx/protocol/browser'
+import { DISCLOSURE_SCROLLING_ATTR } from '@helmx/ui'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { sameOutlineAnchor, type OutlineAnchor } from './outline-model.js'
 import { countNewTimelineMessages } from './timeline-unread-model.js'
@@ -626,10 +627,11 @@ export function useTimelineScroll({
       }
       const maxTop = el.scrollHeight - el.clientHeight
       const distanceFromBottom = maxTop - top
+      const disclosureScrolling = el.hasAttribute(DISCLOSURE_SCROLLING_ATTR)
       // A layout change can clamp scrollTop before the scroll event is delivered.
       if (top < lastScrollTopRef.current && distanceFromBottom > 1 && maxTop === lastScrollMaxRef.current) {
-        stopFollowingBottom()
-      } else if (!inspectionPausedRef.current && distanceFromBottom <= 32 && top > lastScrollTopRef.current) {
+        if (!disclosureScrolling) stopFollowingBottom()
+      } else if (!inspectionPausedRef.current && !disclosureScrolling && distanceFromBottom <= 32 && top > lastScrollTopRef.current) {
         setFollowingBottom(true)
       }
       lastScrollTopRef.current = top

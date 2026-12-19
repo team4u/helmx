@@ -137,14 +137,21 @@ function parsePositivePx(value: string): number {
   return Number.isFinite(n) && n > 0 ? n : 0
 }
 
-function findNearestVerticalScrollContainer(item: HTMLElement): HTMLElement | null {
-  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null
+export function findVerticalScrollContainers(item: HTMLElement): HTMLElement[] {
+  if (typeof document === 'undefined' || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return []
+  const containers: HTMLElement[] = []
+  const doc = item.ownerDocument ?? document
+  const view = doc.defaultView ?? window
   for (let cur = item.parentElement; cur !== null; cur = cur.parentElement) {
-    if (cur === document.body || cur === document.documentElement) break
-    const oy = window.getComputedStyle(cur).overflowY
-    if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return cur
+    if (cur === doc.body || cur === doc.documentElement) break
+    const oy = view.getComputedStyle(cur).overflowY
+    if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') containers.push(cur)
   }
-  return null
+  return containers
+}
+
+function findNearestVerticalScrollContainer(item: HTMLElement): HTMLElement | null {
+  return findVerticalScrollContainers(item)[0] ?? null
 }
 
 /**

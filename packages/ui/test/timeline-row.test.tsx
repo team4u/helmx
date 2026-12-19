@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
-import { Badge, IconButton, StatusLight, TimelineRow, TimelineRowAction } from '../src/index.js'
+import { Badge, DISCLOSURE_SCROLLING_ATTR, IconButton, StatusLight, TimelineRow, TimelineRowAction } from '../src/index.js'
 import { actClick, actRender, mustQuery, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 afterEach(() => resetHappyDom())
@@ -202,4 +202,200 @@ test('TimelineRow failure: only the left × carries the error — tooltip + sr l
     assert.equal(color('.helmx-timeline-row-icon'), errRgb)
     assert.notEqual(color('.helmx-timeline-row-summary'), errRgb)
   })
+})
+
+function mockRect(el: HTMLElement, rect: { top: number; height: number }): void {
+  Object.defineProperty(el, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({
+      top: rect.top,
+      bottom: rect.top + rect.height,
+      left: 0,
+      right: 320,
+      width: 320,
+      height: rect.height,
+      x: 0,
+      y: rect.top,
+      toJSON: () => ({}),
+    }),
+  })
+}
+
+function mockScroller(el: HTMLElement, opts: { top: number; height: number; clientHeight: number; scrollHeight: number; scrollTop?: number }) {
+  let scrollTop = opts.scrollTop ?? 0
+  const calls: Array<{ top: number; behavior?: ScrollBehavior }> = []
+  el.style.overflowY = 'auto'
+  mockRect(el, { top: opts.top, height: opts.height })
+  Object.defineProperties(el, {
+    clientTop: { configurable: true, value: 0 },
+    clientHeight: { configurable: true, value: opts.clientHeight },
+    scrollHeight: { configurable: true, get: () => opts.scrollHeight },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v } },
+    scrollBy: {
+      configurable: true,
+      value: (arg: ScrollToOptions | number) => {
+        if (typeof arg === 'number') calls.push({ top: arg })
+        else calls.push({ top: arg.top ?? 0, behavior: arg.behavior })
+      },
+    },
+  })
+  return { calls, getScrollTop: () => scrollTop }
+}
+
+test('TimelineRow disclosure reveal: peeks long bottom panel, fits short panel, respects header/reduced-motion/programmatic guards', async () => {
+  function Demo({ initialOpen = false, panelHeight }: { initialOpen?: boolean; panelHeight: number }) {
+    const [open, setOpen] = React.useState(initialOpen)
+    return (
+      <div className="outer-scroller">
+        <div className="inner-scroller">
+          <TimelineRow
+            title="Thinking"
+            disclosure={{ open, controls: 'reveal-panel', label: 'Expand', onToggle: () => setOpen((v) => !v) }}
+          />
+          <div id="reveal-panel" hidden={!open} style={{ height: `${panelHeight}px` }} />
+        </div>
+      </div>
+    )
+  }
+
+  // Case 1: Long panel at bottom of 240px mobile inner scroller -> peeks 108px (+2px gap from bottom edge) = 110px
+  await withMountedRoot(<Demo panelHeight={400} />, async ({ host }) => {
+    const outer = mustQuery<HTMLElement>(host, '.outer-scroller')
+    const inner = mustQuery<HTMLElement>(host, '.inner-scroller')
+    const row = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
+    const panel = mustQuery<HTMLElement>(host, '#reveal-panel')
+    const outerMock = mockScroller(outer, { top: 0, height: 600, clientHeight: 600, scrollHeight: 800 })
+    const innerMock = mockScroller(inner, { top: 100, height: 240, clientHeight: 240, scrollHeight: 900, scrollTop: 260 })
+    mockRect(row, { top: 308, height: 32 })
+    mockRect(panel, { top: 342, height: 400 })
+
+    await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body'))
+    assert.deepEqual(innerMock.calls, [{ top: 110, behavior: 'smooth' }])
+    assert.deepEqual(outerMock.calls, [])
+    assert.ok(inner.hasAttribute(DISCLOSURE_SCROLLING_ATTR))
+    assert.ok(!outer.hasAttribute(DISCLOSURE_SCROLLING_ATTR))
+
+    inner.dispatchEvent(new Event('scrollend'))
+    assert.ok(!inner.hasAttribute(DISCLOSURE_SCROLLING_ATTR))
+  })
+
+  // Case 2: Short panel at bottom -> reveals entire panel + 8px bottom gap
+  await withMountedRoot(<Demo panelHeight={56} />, async ({ host }) => {
+    const inner = mustQuery<HTMLElement>(host, '.inner-scroller')
+    const row = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
+    const panel = mustQuery<HTMLElement>(host, '#reveal-panel')
+    const innerMock = mockScroller(inner, { top: 100, height: 240, clientHeight: 240, scrollHeight: 500, scrollTop: 100 })
+    mockRect(row, { top: 308, height: 32 })
+    mockRect(panel, { top: 342, height: 56 })
+
+    await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body'))
+    assert.deepEqual(innerMock.calls, [{ top: 66, behavior: 'smooth' }])
+    inner.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }))
+    assert.ok(!inner.hasAttribute(DISCLOSURE_SCROLLING_ATTR))
+  })
+
+  // Case 3: Header already near top -> caps scroll so header stays >= top + 8px
+  await withMountedRoot(<Demo panelHeight={400} />, async ({ host }) => {
+    const inner = mustQuery<HTMLElement>(host, '.inner-scroller')
+    const row = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
+    const panel = mustQuery<HTMLElement>(host, '#reveal-panel')
+    const innerMock = mockScroller(inner, { top: 100, height: 240, clientHeight: 240, scrollHeight: 900, scrollTop: 100 })
+    mockRect(row, { top: 120, height: 32 })
+    mockRect(panel, { top: 330, height: 400 })
+
+    await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body'))
+    // maxDeltaByHeader = 120 - 108 = 12
+    assert.deepEqual(innerMock.calls, [{ top: 12, behavior: 'smooth' }])
+    inner.dispatchEvent(new Event('scrollend'))
+  })
+
+  // Case 4: Non-overflowing inner scroller (low step count below max-height) hugging outer bottom -> scrolls outer scroller
+  await withMountedRoot(<Demo panelHeight={140} />, async ({ host }) => {
+    const outer = mustQuery<HTMLElement>(host, '.outer-scroller')
+    const inner = mustQuery<HTMLElement>(host, '.inner-scroller')
+    const row = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
+    const panel = mustQuery<HTMLElement>(host, '#reveal-panel')
+    const outerMock = mockScroller(outer, { top: 60, height: 500, clientHeight: 500, scrollHeight: 1000, scrollTop: 200 })
+    const innerMock = mockScroller(inner, { top: 492, height: 210, clientHeight: 210, scrollHeight: 210, scrollTop: 0 })
+    mockRect(row, { top: 528, height: 32 })
+    mockRect(panel, { top: 562, height: 140 })
+
+    await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body'))
+    assert.deepEqual(innerMock.calls, [])
+    // Outer viewport 500 -> peek = min(148, max(96, 225)) = 148; targetBottom = 702 + 8 = 710; needed = 710 - 560 = 150
+    assert.deepEqual(outerMock.calls, [{ top: 150, behavior: 'smooth' }])
+    outer.dispatchEvent(new Event('scrollend'))
+  })
+
+  // Case 5: Hybrid inner partially clipped by outer -> scrolls both proportionally
+  await withMountedRoot(<Demo panelHeight={200} />, async ({ host }) => {
+    const outer = mustQuery<HTMLElement>(host, '.outer-scroller')
+    const inner = mustQuery<HTMLElement>(host, '.inner-scroller')
+    const row = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
+    const panel = mustQuery<HTMLElement>(host, '#reveal-panel')
+    const outerMock = mockScroller(outer, { top: 60, height: 500, clientHeight: 500, scrollHeight: 1000, scrollTop: 200 })
+    const innerMock = mockScroller(inner, { top: 380, height: 240, clientHeight: 240, scrollHeight: 382, scrollTop: 0 })
+    mockRect(row, { top: 528, height: 32 })
+    mockRect(panel, { top: 562, height: 200 })
+
+    await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body'))
+    assert.deepEqual(innerMock.calls, [{ top: 50, behavior: 'smooth' }])
+    assert.deepEqual(outerMock.calls, [{ top: 68, behavior: 'smooth' }])
+    inner.dispatchEvent(new Event('scrollend'))
+    outer.dispatchEvent(new Event('scrollend'))
+  })
+
+  // Case 6: Controlled/programmatic open (autoOpen / shortcut) does NOT scroll
+  await withMountedRoot(
+    <div className="inner-scroller">
+      <TimelineRow title="Thinking" disclosure={{ open: false, controls: 'auto-panel', label: 'Expand', onToggle: () => {} }} />
+      <div id="auto-panel" hidden />
+    </div>,
+    async ({ host, rerender }) => {
+      const inner = mustQuery<HTMLElement>(host, '.inner-scroller')
+      const row = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
+      const panel = mustQuery<HTMLElement>(host, '#auto-panel')
+      const innerMock = mockScroller(inner, { top: 100, height: 240, clientHeight: 240, scrollHeight: 900, scrollTop: 260 })
+      mockRect(row, { top: 308, height: 32 })
+      mockRect(panel, { top: 342, height: 400 })
+      await rerender(
+        <div className="inner-scroller">
+          <TimelineRow title="Thinking" disclosure={{ open: true, controls: 'auto-panel', label: 'Collapse', onToggle: () => {} }} />
+          <div id="auto-panel" />
+        </div>,
+      )
+      assert.deepEqual(innerMock.calls, [])
+      assert.ok(!inner.hasAttribute(DISCLOSURE_SCROLLING_ATTR))
+    },
+  )
+
+  // Case 7: prefers-reduced-motion falls back to instant scrollTop adjustment
+  const origMatchMedia = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  try {
+    await withMountedRoot(<Demo panelHeight={400} />, async ({ host }) => {
+      const inner = mustQuery<HTMLElement>(host, '.inner-scroller')
+      const row = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
+      const panel = mustQuery<HTMLElement>(host, '#reveal-panel')
+      const innerMock = mockScroller(inner, { top: 100, height: 240, clientHeight: 240, scrollHeight: 900, scrollTop: 260 })
+      mockRect(row, { top: 308, height: 32 })
+      mockRect(panel, { top: 342, height: 400 })
+
+      await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body'))
+      assert.deepEqual(innerMock.calls, [])
+      assert.equal(innerMock.getScrollTop(), 370)
+      inner.dispatchEvent(new Event('scrollend'))
+    })
+  } finally {
+    window.matchMedia = origMatchMedia
+  }
 })
