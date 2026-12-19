@@ -316,7 +316,7 @@ export function TurnErrorNotice({ failure, conversation, editTarget, onRequestEd
               {t('conv.turnFailed.ignore')}
             </Button>
             {diagnosis.rawError !== undefined ? (
-              <CopyButton text={diagnosis.rawError} className="btn btn-ghost btn-xs" title={t('conv.turnFailed.copyError')} />
+              <CopyButton text={diagnosis.rawError} className="btn btn-ghost btn-icon-xs" title={t('conv.turnFailed.copyError')} />
             ) : null}
           </Stack>
         </Stack>

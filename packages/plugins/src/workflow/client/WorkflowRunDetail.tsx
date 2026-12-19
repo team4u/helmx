@@ -137,7 +137,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
       <div className="wf-result-header flex-between">
         <span className="trace-section-label">{t(COPY.runResultSection)}</span>
         <div className="wf-result-actions">
-          {resultCopyText !== undefined ? <CopyButton text={resultCopyText} label={t(COPY.runDrawerCopyResult)} /> : null}
+          {resultCopyText !== undefined ? <CopyButton text={resultCopyText} label={t(COPY.runDrawerCopyResult)} className="btn btn-ghost btn-xs" /> : null}
           {collapsibleResult ? (
             <Button variant="ghost" size="xs" icon={resultOpen ? 'chevron-down' : 'chevron-right'} onClick={onToggleResult}>
               {t(resultOpen ? COPY.runCollapseResult : COPY.runExpandResult)}
@@ -181,7 +181,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
             {!argsOpen && argsPreview ? <span className="wf-args-inline-preview truncate mono" title={argsPreview}>{argsPreview}</span> : <div className="flex-1" />}
             <div className="wf-result-actions">
               {run.argsRedacted ? <Badge tone="warn">{t(COPY.runArgsRedactedBadge)}</Badge> : null}
-              <CopyButton text={argsPretty} label={t(COPY.runArgsCopy)} />
+              <CopyButton text={argsPretty} label={t(COPY.runArgsCopy)} className="btn btn-ghost btn-xs" />
             </div>
           </div>
           {argsOpen ? <pre className="code-block-pre wf-pre selectable"><code>{argsPretty}</code></pre> : null}
@@ -192,7 +192,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         <DetailBlock className="wf-live-output-box">
           <div className="wf-result-header flex-between">
             <span className="trace-section-label">{t(COPY.runLiveOutputSection)}</span>
-            <div className="wf-result-actions">{run.liveOutput ? <CopyButton text={run.liveOutput} label={t(COPY.runCopyOutput)} /> : null}</div>
+            <div className="wf-result-actions">{run.liveOutput ? <CopyButton text={run.liveOutput} label={t(COPY.runCopyOutput)} className="btn btn-ghost btn-xs" /> : null}</div>
           </div>
           {run.liveOutput ? <pre className="code-block-pre wf-pre wf-live-output-pre selectable"><code>{run.liveOutput}</code></pre> : <div className="text-muted">{t(COPY.runLiveOutputEmpty)}</div>}
         </DetailBlock>

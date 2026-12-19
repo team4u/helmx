@@ -225,7 +225,7 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
         actions={
           <>
             {extNode?.executionId ? <TimelineRowAction><ExternalExecutionSlot executionId={extNode.executionId} agentType={extNode.agentType} label={rowTitle} nodeId={extNode.nodeId} status={view.invalid ? undefined : view.status} surface="trace" /></TimelineRowAction> : null}
-            <TimelineRowAction><CopyButton text={view.rawText} /></TimelineRowAction>
+            <TimelineRowAction><CopyButton text={view.rawText} className="btn btn-ghost btn-icon-xs" /></TimelineRowAction>
           </>
         }
       />
@@ -257,7 +257,7 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
         disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((v) => !v) }}
         navigation={parentConvId !== undefined ? { label: `${rowTitle} — ${traceOpenParentLabel(parentConvId, locale)}`, onClick: () => ctx.openConversationDrawer(parentConvId) } : undefined}
         statusLight={view.invalid ? <StatusLight status="failed" label={t(COPY.corruptedBadge)} /> : undefined}
-        actions={<TimelineRowAction><CopyButton text={view.invalid ? view.rawText : view.guidance} /></TimelineRowAction>}
+        actions={<TimelineRowAction><CopyButton text={view.invalid ? view.rawText : view.guidance} className="btn btn-ghost btn-icon-xs" /></TimelineRowAction>}
       />
       <TraceExpandedCardBody id={bodyId} open={open} invalid={view.invalid ? { callout: t(COPY.steerInvalidCallout), rawText: view.rawText } : undefined}>
         {!view.invalid ? (

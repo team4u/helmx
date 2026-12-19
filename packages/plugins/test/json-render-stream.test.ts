@@ -266,7 +266,8 @@ test('JsonStreamBlock：「查看源码」原地展开完整源码并可收起�
   const prefix = doc.slice(0, doc.indexOf('"离线"'))
   const { container, render } = mount(t, { code: prefix, language: 'ui', streaming: true })
   const toggle = container.querySelector<HTMLButtonElement>('.jr-stream-actions button[aria-expanded]')!
-  assert.ok(toggle !== null)
+  const copyBtn = container.querySelector<HTMLButtonElement>('.jr-stream-actions button[aria-label="Copy"]')!
+  assert.ok(toggle !== null && copyBtn !== null && copyBtn.classList.contains('btn-icon-xs'))
   assert.ok(container.querySelector('.jr-stream-source') === null)
   React.act(() => toggle.click())
   const source = container.querySelector<HTMLElement>('.jr-stream-source')!

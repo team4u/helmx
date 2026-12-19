@@ -29,10 +29,11 @@ export interface CopyButtonProps {
 }
 
 export function CopyButton({
-  text, options, label, ariaLabel: ariaLabelProp, responsiveLabel = false, title, className = 'btn btn-ghost btn-sm',
+  text, options, label, ariaLabel: ariaLabelProp, responsiveLabel = false, title, className,
   menuAlign = 'end', menuSide = 'bottom', menuInline = false,
 }: CopyButtonProps) {
   const t = useUiTranslator()
+  const resolvedClassName = className ?? (label === undefined ? 'btn btn-ghost btn-icon-sm' : 'btn btn-ghost btn-sm')
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
@@ -77,7 +78,7 @@ export function CopyButton({
     return (
       <button
         type="button"
-        className={className}
+        className={resolvedClassName}
         data-copied={copied ? 'true' : undefined}
         data-copy-failed={failed ? 'true' : undefined}
         onClick={(e) => { e.stopPropagation(); void performCopy(directText!) }}
@@ -95,7 +96,7 @@ export function CopyButton({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className={joinClass(className, 'helmx-copy-menu-trigger')}
+          className={joinClass(resolvedClassName, 'helmx-copy-menu-trigger')}
           data-copied={copied ? 'true' : undefined}
           data-copy-failed={failed ? 'true' : undefined}
           onClick={(e) => e.stopPropagation()}

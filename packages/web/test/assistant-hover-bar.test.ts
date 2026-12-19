@@ -315,7 +315,7 @@ test('ConversationTimeline：校准秒表（等待/生成/工具/阻塞/缺起�
   await withMountedRoot(renderTimelineTree(errConv, [makeUserEntry('请重试一次', { id: 1 })]), async ({ host, rerender }) => {
     assert.ok(host.querySelector<HTMLButtonElement>('.msg-human-footer .msg-hover-bar button[aria-label="Message actions"]')?.classList.contains('btn-icon-xs'))
     const failBtns = [...host.querySelectorAll<HTMLButtonElement>('.callout.callout-error button')]
-    assert.ok(failBtns.length === 4 && failBtns.every((b) => b.classList.contains('btn-xs')))
+    assert.ok(failBtns.length === 4 && failBtns.every((b) => b.classList.contains('btn-xs') || b.classList.contains('btn-icon-xs')))
 
     await rerender(e(HostStoreProviders, { value: makeTestStore({ conversations: [errConv] }) }, e(ConversationPaneError, { conversationId: 1, detailError: 'network timeout', onRetry: () => {} })))
     const errBtns = [...host.querySelectorAll<HTMLButtonElement>('.pane-error-actions button')]

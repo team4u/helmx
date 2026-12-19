@@ -403,7 +403,7 @@ function BashToolBody({ tool, resultFetch, bounded }: ToolBodyProps): ReactNode 
   const exitTone: BadgeTone = data.timedOut || data.exitCode === null || (data.exitCode !== undefined && data.exitCode !== 0) ? 'err' : 'ok'
   return (
     <>
-      {data.command !== undefined ? (<><div className="trace-section-label">{t('conv.bash.command')}</div><div className="trace-cmd-head"><code>{data.command}</code><CopyButton text={data.command} /></div></>) : null}
+      {data.command !== undefined ? (<><div className="trace-section-label">{t('conv.bash.command')}</div><div className="trace-cmd-head"><code>{data.command}</code><CopyButton text={data.command} className="btn btn-ghost btn-icon-xs" /></div></>) : null}
       {data.timedOut || data.exitCode !== undefined || data.cwd !== undefined ? (
         <div className="trace-tool-meta-row">
           {data.exitCode === null ? <Badge tone="err">{t('conv.bash.noExitCode')}</Badge>

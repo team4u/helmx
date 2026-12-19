@@ -60,14 +60,21 @@
 .msg-ai-body .md-alert--warning { --md-alert-color: var(--md-alert-warning); }
 .msg-ai-body .md-alert--caution { --md-alert-color: var(--md-alert-caution); }
 .msg-ai-body code:not(pre code) { font-family: var(--font-mono); font-size: 13px; padding: 1.5px 5px; margin-inline: 1px; vertical-align: 0.01em; color: var(--prose-code-fg); background: var(--prose-code-bg); border: 1px solid var(--prose-code-border); border-radius: 4px; overflow-wrap: anywhere; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-.msg-md-table-wrap { position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); margin: 12px 0; }
+.msg-md-table-wrap { --md-table-copy-size: var(--control-h-xs); --md-table-head-h: 34px; --md-table-bar-h: 29px; position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); margin: 12px 0; }
 .msg-md-table-bar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 3px 8px; background: var(--bg-subtle); border-bottom: 1px solid var(--line-2); }
-/* 非宽表的「复制源码」悬浮在表格右上角：指针设备悬停 / 键盘聚焦时显现，触屏常显。 */
-.msg-md-table-actions { position: absolute; top: 6px; right: 6px; z-index: 2; display: inline-flex; opacity: 0; transition: opacity var(--dur-fast) ease; }
-.msg-md-table-actions .btn { width: var(--control-h-xs); padding: 0; }
+/* 非宽表的「复制源码」悬浮在表格右上角：指针设备悬停 / 键盘聚焦时显现，触屏常显；按钮尺寸与表头高度共用变量，避免触控放大或窄栏收缩时越出表头底线。 */
+.msg-md-table-actions { position: absolute; top: calc((var(--md-table-head-h) - var(--md-table-copy-size)) / 2); right: calc((var(--md-table-head-h) - var(--md-table-copy-size)) / 2); z-index: 2; display: inline-flex; opacity: 0; transition: opacity var(--dur-fast) ease; }
+.msg-md-table-actions .btn { width: var(--md-table-copy-size); height: var(--md-table-copy-size); padding: 0; }
+.msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > thead > tr:first-child > th { box-sizing: border-box; height: calc(var(--md-table-head-h) + 1px); vertical-align: middle; }
 @media (hover: hover) { .msg-md-table-wrap:hover .msg-md-table-actions, .msg-md-table-wrap:focus-within .msg-md-table-actions { opacity: 1; } }
-@media (hover: none) { .msg-md-table-actions { opacity: 1; } }
-@media (pointer: coarse) { .msg-md-table-bar .btn-xs, .msg-md-table-actions .btn { height: var(--control-h-sm); } .msg-md-table-actions .btn { width: var(--control-h-sm); } }
+@media (hover: none) {
+  .msg-md-table-actions { opacity: 1; }
+  .msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > thead > tr:first-child > th:last-child { padding-right: calc(var(--md-table-copy-size) + 12px); }
+}
+@media (pointer: coarse) {
+  .msg-md-table-wrap { --md-table-copy-size: var(--control-h-sm); --md-table-head-h: 38px; --md-table-bar-h: 35px; }
+  .msg-md-table-bar .btn-xs { height: var(--control-h-sm); }
+}
 .msg-md-table-modal-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .msg-md-table-modal-body { flex: 1 1 auto; min-width: 0; min-height: 0; padding: 12px 16px; display: flex; flex-direction: column; overflow: hidden; }
 .msg-md-table-modal-scroll { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); }
@@ -81,7 +88,7 @@
 .msg-md-table-modal-scroll[data-wrap-cells='true'] :is(th, td) { white-space: normal; min-width: 120px; max-width: 340px; overflow-wrap: break-word; }
 .msg-md-table-scroll { overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
 .msg-md-table-wrap::before, .msg-md-table-wrap::after { content: ''; position: absolute; top: 0; bottom: 0; width: 20px; pointer-events: none; z-index: 1; opacity: 0; transition: opacity var(--dur-fast) ease; }
-.msg-md-table-wrap[data-wide-table='true']::before, .msg-md-table-wrap[data-wide-table='true']::after { top: 29px; }
+.msg-md-table-wrap[data-wide-table='true']::before, .msg-md-table-wrap[data-wide-table='true']::after { top: var(--md-table-bar-h); }
 .msg-md-table-wrap::before { left: 0; background: linear-gradient(to right, var(--bg-elevated), transparent); }
 .msg-md-table-wrap::after { right: 0; background: linear-gradient(to left, var(--bg-elevated), transparent); }
 .msg-md-table-wrap[data-overflow-left='true']::before, .msg-md-table-wrap[data-overflow-right='true']::after { opacity: 1; }

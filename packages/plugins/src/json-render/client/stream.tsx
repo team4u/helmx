@@ -187,7 +187,7 @@ export function JsonStreamBlock({ code, language, chrome = 'standalone', streami
                 {tr(locale, STREAM_COPY.viewSource.en, STREAM_COPY.viewSource['zh-CN'])}
               </Button>
             )}
-            <CopyButton text={code} />
+            <CopyButton text={code} className="btn btn-ghost btn-icon-xs" />
           </span>
         </div>
         <div className="jr-stream-body">

@@ -111,7 +111,7 @@ export function StandardCodeBlock({
           ) : null}
           <IconButton variant="ghost" size="xs" icon="wrap-text" className="code-block-wrap-btn" aria-pressed={wrapped} label={wrapLabel} title={wrapLabel} onClick={() => setInternalWrapped((v) => !v)} />
           <IconButton variant="ghost" size="xs" icon="download" className="code-block-download-btn" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => triggerCodeDownload(downloadFilename, code)} />
-          <CopyButton text={code} />
+          <CopyButton text={code} className="btn btn-ghost btn-icon-xs" />
         </div>
       </div>
       )}

@@ -204,7 +204,7 @@ describe('reading-experience', () => {
       const whole = await mountDomRoot(tree(md))
       try {
         const chip = whole.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!
-        assert.ok(chip.classList.contains('btn-secondary') && chip.getAttribute('aria-label') === 'Copy source' && chip.getAttribute('title') === 'Copy source')
+        assert.ok(chip.classList.contains('btn-secondary') && chip.classList.contains('btn-icon-xs') && chip.getAttribute('aria-label') === 'Copy source' && chip.getAttribute('title') === 'Copy source')
         assert.ok(whole.host.querySelector('.msg-md-table-bar') === null)
         await actClick(chip); await flushMicrotasks()
         assert.deepEqual([clipboard.lastText(), chip.getAttribute('data-copied')], [md, 'true'])

@@ -372,7 +372,7 @@ function MarkdownTableWrap({ node, children, conversationId }: { node?: unknown;
           </Button>
         </div>
       ) : markdownSource !== null ? (
-        <div className="msg-md-table-actions"><CopyButton text={markdownSource} ariaLabel={copySourceLabel} title={copySourceLabel} className="btn btn-secondary btn-xs" /></div>
+        <div className="msg-md-table-actions"><CopyButton text={markdownSource} ariaLabel={copySourceLabel} title={copySourceLabel} className="btn btn-secondary btn-icon-xs" /></div>
       ) : null}
       <div ref={scrollRef} tabIndex={0} role="region" className="msg-md-table-scroll">
         <table ref={tableRef}>{children}</table>

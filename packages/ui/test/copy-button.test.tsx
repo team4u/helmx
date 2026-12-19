@@ -35,8 +35,10 @@ const openCopyMenu = async (trigger: HTMLElement) => { await actPointer(trigger,
 test('CopyButton single text & empty/missing text behavior (SSR + DOM + stopPropagation + failure)', async () => {
   assert.equal(renderToString(e(CopyButton, {})), '')
   const html = renderToString(e(CopyButton, { text: 'hello' }))
+  assert.match(html, /class="btn btn-ghost btn-icon-sm"/)
   assert.match(html, /aria-label="Copy"/)
   assert.doesNotMatch(html, /aria-haspopup="menu"|helmx-copy-menu-chevron/)
+  assert.match(renderToString(e(CopyButton, { text: 'hello', label: 'Copy' })), /class="btn btn-ghost btn-sm"/)
 
   let written = '', shouldReject = false, parentClicks = 0
   await withClipboard(async (text) => { if (shouldReject) throw new Error('denied'); written = text }, () =>

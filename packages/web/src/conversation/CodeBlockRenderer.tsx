@@ -38,7 +38,7 @@ function CodeBlockError({ language, code, message, onRetry, chrome }: {
   )
   return chrome === 'embedded' ? body : (
     <div className="code-block-wrap">
-      <div className="code-block-header"><span>{language}</span><CopyButton text={code} /></div>
+      <div className="code-block-header"><span>{language}</span><CopyButton text={code} className="btn btn-ghost btn-icon-xs" /></div>
       {body}
     </div>
   )
