@@ -403,10 +403,18 @@ describe('builtin:notes keyboard standard', () => {
     dispatchKey(fileMore, { key: 'ArrowLeft' })
     assert.ok(document.activeElement === fileBtn)
     dispatchKey(fileBtn, { key: 'Enter', ctrlKey: true })
+    assert.deepEqual(splitOpened, ['inbox/hello.md'])
+    assert.deepEqual(primaryOpened, [])
+    assert.ok(document.activeElement === fileBtn)
+
     act(() => { fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })) })
-    act(() => { fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })) })
     assert.deepEqual(splitOpened, ['inbox/hello.md', 'inbox/hello.md'])
+    assert.deepEqual(primaryOpened, [])
+    assert.ok(document.activeElement === fileBtn)
+
+    act(() => { fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })) })
     assert.deepEqual(primaryOpened, ['inbox/hello.md'])
+    assert.equal(splitOpened.length, 2)
     sb.unmount()
 
     // Hidden NoteLinkCompleter / SelectionAskBar + VaultManagerDrawer inline rename Esc/IME
