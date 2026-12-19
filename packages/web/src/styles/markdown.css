@@ -94,7 +94,7 @@
 @media (hover: hover) { .msg-ai-body table:not(.helmx-table) tbody tr:hover td { background: color-mix(in srgb, var(--fg) 3%, transparent); } }
 .msg-ai-body > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, .md-alert, .code-block-wrap, .msg-md-table-wrap, table:not(.helmx-table), hr, pre, section.footnotes):first-child { margin-top: 0; }
 .msg-ai-body > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, .md-alert, .code-block-wrap, .msg-md-table-wrap, table:not(.helmx-table), hr, pre, section.footnotes):last-child { margin-bottom: 0; }
-:is(.msg-ai-block, .artifact-markdown-preview) .msg-ai-body { font-size: var(--reading-font-size, 15px); line-height: var(--reading-line-height, 1.7); }
+:is(.msg-ai-block, .artifact-markdown-preview, .skill-reader-doc) .msg-ai-body { font-size: var(--reading-font-size, 15px); line-height: var(--reading-line-height, 1.7); }
 :is(.msg-ai-block, .artifact-markdown-preview) .msg-ai-body li + li { margin-top: 3px; }
 :is(.msg-ai-block, .artifact-markdown-preview) .msg-ai-body code:not(pre code) { font-size: 0.88em; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }

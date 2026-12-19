@@ -47,10 +47,9 @@
   --drawer-body-gap: 16px;
   --modal-body-pad: 16px;
   --modal-body-gap: 12px;
-  /* 正文字号与行高令牌（默认 md = 15px / 1.7） */
+  /* 主阅读正文共用字号，用户消息保留较紧凑的行高。 */
   --reading-font-size: 15px;
   --reading-line-height: 1.7;
-  --reading-human-font-size: 15px;
   --reading-human-line-height: 1.55;
   --reading-secondary-font-size: 13.5px;
   --reading-code-font-size: 13px;
@@ -123,10 +122,15 @@
   --modal-body-gap: 10px;
 }
 
+@media (max-width: 680px) {
+  :root {
+    --reading-font-size: 16px;
+  }
+}
+
 :root[data-font-size='sm'] {
   --reading-font-size: 14px;
   --reading-line-height: 1.65;
-  --reading-human-font-size: 14px;
   --reading-human-line-height: 1.52;
   --reading-secondary-font-size: 12.5px;
   --reading-code-font-size: 12.5px;
@@ -135,7 +139,6 @@
 :root[data-font-size='lg'] {
   --reading-font-size: 16.5px;
   --reading-line-height: 1.74;
-  --reading-human-font-size: 16.5px;
   --reading-human-line-height: 1.58;
   --reading-secondary-font-size: 14.5px;
   --reading-code-font-size: 13.5px;
