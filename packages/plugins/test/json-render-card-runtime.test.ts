@@ -379,6 +379,13 @@ test('运行时：secret 控件失败不回显载荷、不进通知、不写入 
   assert.equal(text.includes('sk-live-999'), false, '失败信息不得回显 secret')
   assert.equal(JSON.stringify(h.notices).includes('sk-live-999'), false, '通知不得含 secret')
   assert.equal(text.includes('leak:sk-live-999'), false, 'secret 不得进入 $state')
+  const feedback = h.container.querySelector('.jr-inline-error')
+  assert.ok(feedback)
+  assert.match(feedback.querySelector('[role="alert"]')?.textContent ?? '', /^input\.token:/)
+  assert.equal(input.getAttribute('aria-invalid'), 'true')
+  assert.ok(input.getAttribute('aria-describedby')?.split(/\s+/).includes(feedback.id))
+  assert.ok(h.container.querySelector('p p, p div') === null)
+  assert.ok(btn(h.container, 'Retry'))
   // 失败后的安全文案：运行时脱敏后的消息（原语通过 ctx.actionError 读取并原位渲染，由 @controls 原语落地）。
   assert.equal(safeActionError(new Error('input.token: "sk-live-999" is invalid'), true, 'Request failed').includes('sk-live-999'), false)
 })
