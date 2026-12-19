@@ -23,12 +23,17 @@ import {
 } from '../src/runtime/tools.js'
 import { SecretStash } from '../src/services/index.js'
 import { assertRejectsCode, deferred, makeConversationSummary, sleep, useTempDir, waitFor } from './helpers.js'
-import { recordUpserts } from './helpers/conv-fixture.js'
+import { extractContentText, recordUpserts } from './helpers/conv-fixture.js'
 import { openRuntime, openTestRuntime } from './helpers/runtime-fixture.js'
+import { guardToolExecutionResult } from '../src/runtime/tools/tool-result-contract.js'
 
 const askToolMsg = (args: Record<string, unknown>) =>
   fauxAssistantMessage([fauxToolCall(ASK_USER_TOOL_NAME, args as never)], { stopReason: 'toolUse' })
 const resultText = (res: { output?: unknown }): string => (res.output as Array<{ text: string }> | undefined)?.[0]?.text ?? ''
+const toolResultsOf = (messages: unknown): Array<{ text: string; isError: boolean }> =>
+  (Array.isArray(messages) ? messages : [])
+    .filter((m): m is { role: string; content: unknown; isError?: boolean } => typeof m === 'object' && m !== null && (m as { role?: string }).role === 'toolResult')
+    .map((m) => ({ text: extractContentText(m.content), isError: m.isError === true }))
 
 describe('ask_user kernel tool lifecycle and scoping', () => {
   it('supports single_select, multi_select, text, confirm, redaction, presentationMeta, and prompt', async (t) => {
@@ -458,15 +463,33 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       [{ questions: [{ question: 'Twice?' }, { question: 'Twice?' }] }, /^Question 2 \("Twice\?"\) duplicates an earlier question\.$/],
       [{ questions: [{ question: 'x'.repeat(301) }] }, /^Question 1 prompt must be 1-300 characters\.$/],
       [{ questions: [{ question: 'q', options: [{ label: 'A', description: 'd'.repeat(201) }, { label: 'B' }] }] }, /^Question 1 \("q"\) option "A" description exceeds 200 characters\.$/],
+      [{ questions: [{ question: 'Which?', options: [{ label: 'A', recommended: true }, { label: 'B', recommended: true }] }] }, /^Question 1 \("Which\?"\) allows at most one recommended option\.$/],
     ]
     for (const [args, expected] of cases) {
       const res = await tool.execute(args as never, { conversationId: 1 } as never, {} as never)
-      assert.equal(res.isError, true, JSON.stringify(args))
-      const text = resultText(res)
+      if (res.kind !== undefined) assert.fail(`ask_user must return a result, not a park: ${JSON.stringify(args)}`)
+      // The kernel tool chain guards every ask_user result against the real presentationMeta schema before the model sees it.
+      const guarded = guardToolExecutionResult(res, (text) => stash.redact(text), { toolName: ASK_USER_TOOL_NAME, enforceSchemas: true, presentationMetaSchema: ASK_USER_TOOL_META_SCHEMA })
+      assert.equal(guarded.isError, true, JSON.stringify(args))
+      const text = resultText(guarded)
       assert.match(text, expected)
       assert.equal(text.includes('sk_opt_a') || text.includes('sk_opt_b'), false)
+      assert.equal(guarded.details, undefined, JSON.stringify(args))
     }
     assert.equal(createdSpecs, 0)
+  })
+
+  it('invalid ask_user arguments reach the model as the original validation error through the real tool chain and never create an AskDoc', async (t) => {
+    const runtime = await openTestRuntime(t, { prefix: 'helmx-ask-invalid-' })
+    let toolResults: Array<{ text: string; isError: boolean }> = []
+    runtime.__faux.setResponses([
+      () => askToolMsg({ questions: [{ question: 'Which?', options: [{ label: 'A', recommended: true }, { label: 'B', recommended: true }] }] }),
+      (context) => { toolResults = toolResultsOf(context.messages); return fauxAssistantMessage('Asking again with a single recommendation.') },
+    ])
+    await runtime.conversations.submitInput(1, 'Pick an option')
+    await runtime.conversations.waitForIdle(1)
+    assert.deepEqual(toolResults.map((r) => [r.isError, r.text]), [[true, 'Question 1 ("Which?") allows at most one recommended option.']])
+    assert.equal(runtime.asks.listAsks().length, 0)
   })
 
   it('reports optional blank answers as skipped and keeps long answers bounded in presentationMeta', async (t) => {

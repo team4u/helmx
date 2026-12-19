@@ -282,7 +282,7 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
         const seenQuestions = new Set<string>()
         normalizedQuestions = args.questions.map((q, index) => normalizeQuestion(q, index, seenQuestions, deps.redact))
       } catch (err) {
-        if (err instanceof AskInputError) return toolTextError(err.message, { errorCode: 'invalid_arguments' })
+        if (err instanceof AskInputError) return toolTextError(err.message)
         throw err
       }
       throwIfToolAborted(context.abortSignal)
