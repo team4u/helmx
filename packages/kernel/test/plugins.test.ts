@@ -13,7 +13,7 @@ import {
 } from '@helmx/protocol'
 import { PluginHost, validatePluginInput } from '../src/plugins/index.js'
 import { HookPipeline } from '../src/plugins/hooks.js'
-import { ConversationInputPipeline } from '../src/runtime/conversation-input.js'
+import { prepareInput } from '../src/runtime/conversation-service/input-rewind.js'
 import { makeConversation, makeInput, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
 
 const beforeTurnPayload = (conv = makeConversation(1), inputs: unknown[] = []) => ({
@@ -317,18 +317,16 @@ test('hook payload boundaries: model empty string, integer/seq bounds, agent_spa
     await rejectsCode(() => host.runHook('before_turn', beforeTurnPayload(makeConversation(1), [bad])), 'invalid_hook_result')
   }
 
-  // Defense-in-depth in ConversationInputPipeline
+  // Input preparation checks attachments even when the hook result bypasses PluginHost.
   for (const badAttachments of ['not-array', [null], [{ id: '', name: 'a', mimeType: 'text/plain', size: 1 }]]) {
-    const pipeline = new ConversationInputPipeline({
-      harness: {} as never, store: {} as never, tracker: {} as never, stash: { redact: (s: string) => s } as never,
-      runInputHook: async (p) => {
-        const typed = p as { conversationId: number; input: Record<string, unknown> }
-        return { action: 'transform', value: { conversationId: typed.conversationId, input: { ...typed.input, attachments: badAttachments } } }
+    await rejectsCode(() => prepareInput({
+      stash: { redact: (text) => text },
+      runInputHook: async (payload) => {
+        const { conversationId, input } = payload as { conversationId: number; input: Record<string, unknown> }
+        return { action: 'transform', value: { conversationId, input: { ...input, attachments: badAttachments } } }
       },
-      resolveAuthorizedAttachments: async () => [],
-      assertMutationGuard: () => {},
-    })
-    await rejectsCode(() => pipeline.prepareInput(1, 'hi', undefined, undefined), 'invalid_hook_result')
+      resolveAuthorizedAttachments: async () => { assert.fail('invalid hook result reached attachment authorization') },
+    }, 1, 'hi', undefined, undefined), 'invalid_hook_result')
   }
 })
 
