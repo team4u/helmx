@@ -20,8 +20,42 @@ import {
 import {
   buildChangesScreenTarget,
   formatInspectGitCommand,
+  parseGitDiffFileResult,
+  parseWorkspaceInspectResult,
   resolveCwdRelativeFilePath,
 } from '../src/changes/client/diff-model.js'
+
+describe('Git diff response decoding', () => {
+  it('keeps path text, contextual requirements and optional-field tolerance for file result variants', () => {
+    const filePath = '  src/file.ts '
+    const summary = { filePath, status: 'R', additions: 0, deletions: 1 }
+    const hunks = [{ oldStart: 1, oldLines: 1, newStart: 0, newLines: 0, header: '', rows: [{ kind: 'remove', text: '', oldLine: 1 }] }]
+    for (const kind of ['diff', 'untracked']) {
+      assert.deepEqual(parseGitDiffFileResult({ ...summary, kind, hunks, oldPath: ' ' }), { ...summary, kind, hunks, oldPath: ' ' })
+      assert.equal(parseGitDiffFileResult({ ...summary, kind, hunks: [...hunks, { ...hunks[0], rows: [,] }] }), undefined)
+    }
+    assert.deepEqual(parseGitDiffFileResult({ kind: 'binary', filePath, status: 'M', size: 1.5, oldPath: false }), { kind: 'binary', filePath, status: 'M' })
+    const tooLarge = { ...summary, kind: 'too_large', reason: 'byte_limit_exceeded', size: 10 }
+    assert.deepEqual(parseGitDiffFileResult(tooLarge), tooLarge)
+    assert.equal(parseGitDiffFileResult({ ...tooLarge, additions: Number.MAX_SAFE_INTEGER + 1 }), undefined)
+    assert.equal(parseGitDiffFileResult({ ...tooLarge, reason: 'unknown' }), undefined)
+    assert.deepEqual(parseGitDiffFileResult({ kind: 'special_file', filePath, fileKind: ' symbolic link ' }), { kind: 'special_file', filePath, fileKind: ' symbolic link ' })
+    assert.equal(parseGitDiffFileResult({ kind: 'special_file', filePath, fileKind: ' ' }), undefined)
+    for (const kind of ['unchanged', 'absent']) assert.deepEqual(parseGitDiffFileResult({ kind, filePath, status: 'unknown' }), { kind, filePath })
+  })
+
+  it('drops invalid optional workspace counts but rejects invalid summaries or file arrays', () => {
+    const workspace = {
+      isGitRepo: true, nodeId: 'local', cwd: '', repoRoot: '/repo', currentBranch: 'main', scope: 'working', diffBase: 'HEAD',
+      commits: [], files: [], commitsTruncated: false, filesTruncated: false,
+      summary: { totalFiles: 0, additions: 0, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 },
+    }
+    assert.deepEqual(parseWorkspaceInspectResult({ ...workspace, commitsAheadOfUpstream: -1 }), workspace)
+    assert.equal(parseWorkspaceInspectResult({ ...workspace, summary: { ...workspace.summary, untrackedCount: 0.5 } }), undefined)
+    assert.equal(parseWorkspaceInspectResult({ ...workspace, files: [{ path: 'src/a.ts' }] }), undefined)
+    assert.equal(parseWorkspaceInspectResult({ ...workspace, isGitRepo: false, nonGitReason: 'unknown' }), undefined)
+  })
+})
 
 describe('git-diff validators and -z parsers', () => {
   it('validateRelativeGitPath accepts clean POSIX repo paths and rejects traversal/absolute/backslash/control chars', () => {

@@ -2,6 +2,7 @@
  * Pure domain models and strict boundary parsers for builtin:swarm client surfaces (Fast Refresh compliant).
  */
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
+import { BOARD_POST_KINDS, MEMBER_LIVE_STATES } from '../contracts-types.js'
 import type {
   BoardFrontlineSummary, BoardMemberActivitySummary, BoardPost, BoardPostKind, BoardReceiptPost,
   BoardStateDoc, BoardStateMember, BoardViewDoc, BoardViewHeadline, BoardViewMember,
@@ -34,8 +35,8 @@ export interface SilentExitNudgeReceiptMeta {
 }
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
-const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
-const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+export const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+export const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v !== ''
 const isFinNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const isNonEmptyStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(isNonEmptyStr)
@@ -49,19 +50,26 @@ const readEnum = <T extends string>(v: unknown, set: ReadonlySet<T>): T | undefi
 const isStr = (v: unknown): v is string => typeof v === 'string'
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
 
-const POST_KINDS = new Set<BoardPostKind>(['brief', 'handoff', 'review', 'comment', 'blocker', 'done', 'stall'])
-const LIVE_STATES = new Set<MemberLiveState>(['idle', 'working', 'blocked', 'done', 'error', 'missing'])
+const POST_KINDS = new Set(BOARD_POST_KINDS)
+const LIVE_STATES = new Set(MEMBER_LIVE_STATES)
 const HEADLINE_TONES = new Set<BoardHeadline['tone']>(['info', 'ok', 'warn', 'err'])
 const HEADLINE_KINDS = new Set<BoardHeadline['kind']>(['normal', 'stall', 'blocker', 'unmerged', 'closed'])
+
+function parseGroupIdentity(raw: Record<string, unknown>, id: unknown): Pick<CollabGroupSummary, 'id' | 'title' | 'coordinatorConversationId' | 'status'> | undefined {
+  const { title, coordinatorConversationId, status } = raw
+  if (!isNonEmptyStr(id) || !isStr(title) || !isPosInt(coordinatorConversationId) || (status !== 'active' && status !== 'closed')) return undefined
+  return { id, title, coordinatorConversationId, status }
+}
 
 export function parseGroups(doc: SwarmIndexDoc | undefined): CollabGroupSummary[] {
   if (!Array.isArray(doc?.groups)) return []
   const valid: CollabGroupSummary[] = []
   for (const r of doc.groups) {
-    if (!isPlainObject(r) || !isNonEmptyStr(r.id) || !isStr(r.title) || !isPosInt(r.coordinatorConversationId)) continue
-    if (r.status !== 'active' && r.status !== 'closed') continue
+    if (!isPlainObject(r)) continue
+    const identity = parseGroupIdentity(r, r.id)
+    if (!identity) continue
     valid.push({
-      id: r.id, title: r.title, coordinatorConversationId: r.coordinatorConversationId, status: r.status,
+      ...identity,
       ...(r.coordinatorDetached === true ? { coordinatorDetached: true } : {}),
       activeWorkerCount: readNonNegInt(r, 'activeWorkerCount') ?? 0, headSeq: readNonNegInt(r, 'headSeq') ?? 0,
       createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0, updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : 0,
@@ -180,10 +188,10 @@ function parseStrictArray<T>(raw: unknown, itemParser: (item: unknown) => T | un
 function parseBoardEnvelope(raw: unknown): Omit<BoardStateDoc, 'frontline'> | undefined {
   if (!isPlainObject(raw) || !isPlainObject(raw.group) || !isPlainObject(raw.headline)) return undefined
   const g = raw.group, h = raw.headline
+  const identity = parseGroupIdentity(g, g.id)
   const hTone = readEnum(h.tone, HEADLINE_TONES), hKind = readEnum(h.kind, HEADLINE_KINDS)
   if (
-    !isNonEmptyStr(g.id) || !isStr(g.title) || !isPosInt(g.coordinatorConversationId) ||
-    (g.status !== 'active' && g.status !== 'closed') || !isNonNegInt(g.activeWorkerCount) || !isNonNegInt(g.headSeq) ||
+    !identity || !isNonNegInt(g.activeWorkerCount) || !isNonNegInt(g.headSeq) ||
     !isFinNum(g.createdAt) || !isFinNum(g.updatedAt) || !opt(g.objective, isStr) || !opt(g.coordinatorDetached, isBool) ||
     !opt(g.maxWorkersPerGroup, isPosInt) || !opt(g.closeSummary, isStr) || !opt(g.closedAt, isFinNum) ||
     !isStr(h.text) || !hTone || !hKind || !opt(h.targetMember, isStr) || !opt(h.refSeq, isPosInt) || !isNonEmptyStrArr(raw.activeWorkingMembers)
@@ -200,7 +208,7 @@ function parseBoardEnvelope(raw: unknown): Omit<BoardStateDoc, 'frontline'> | un
 
   return {
     group: {
-      id: g.id, title: g.title, coordinatorConversationId: g.coordinatorConversationId, status: g.status,
+      ...identity,
       activeWorkerCount: g.activeWorkerCount, headSeq: g.headSeq, createdAt: g.createdAt, updatedAt: g.updatedAt,
       ...(isNonEmptyStr(g.objective) ? { objective: g.objective } : {}),
       ...(g.coordinatorDetached === true ? { coordinatorDetached: true } : {}),
@@ -383,11 +391,12 @@ export function parseListGroupsResponse(raw: unknown): SwarmGroupOption[] | unde
   if (!isPlainObject(raw) || !Array.isArray(raw.groups)) return undefined
   const out: SwarmGroupOption[] = []
   for (const r of raw.groups) {
-    if (!isPlainObject(r) || !isNonEmptyStr(r.groupId) || !isStr(r.title) || !isPosInt(r.coordinatorConversationId)) continue
-    if (r.status !== 'active' && r.status !== 'closed') continue
+    if (!isPlainObject(r)) continue
+    const identity = parseGroupIdentity(r, r.groupId)
+    if (!identity) continue
     const createdAt = optNonNegFin(r.createdAt) ?? 0, closedAt = optNonNegFin(r.closedAt)
     out.push({
-      id: r.groupId, title: r.title, coordinatorConversationId: r.coordinatorConversationId, status: r.status,
+      ...identity,
       headSeq: readNonNegInt(r, 'headSeq') ?? 0, createdAt, updatedAt: closedAt ?? createdAt, ...(closedAt !== undefined ? { closedAt } : {}),
     })
   }

@@ -3,6 +3,7 @@
  * Fast Refresh compliant: exports ONLY the PascalCase `ContextReceiptPill` component.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { CONTEXT_RECEIPT_DOC } from '../receipt-values.js'
 import type { ComposerStatusSlotProps, LocalizedText } from '@helmx/protocol/browser'
 import {
   Badge, Button, EmptyState, HelmxIcon, IconButton, Popover, PopoverClose, PopoverContent,
@@ -16,7 +17,7 @@ import {
   measuredBreakdownMeta, requestLabel, warnSectionCountBadge,
 } from './copy.js'
 import {
-  RECEIPT_DOC_NAME, computeBucketShares, errorTextOf, formatCacheHitPercent, formatChars, formatCompactTokens,
+  computeBucketShares, errorTextOf, formatCacheHitPercent, formatChars, formatCompactTokens,
   formatSignedTokenDelta, hasObservedCacheActivity, parseReceiptHistoryResult, parseReceiptSessionDoc,
   resolveContextUsageDisplay, shortHash, sortSectionsForDisplay,
 } from './models.js'
@@ -39,7 +40,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
   const hostModels = useHostModels()
   const conversation = props.conversation
   const conversationId = conversation?.id
-  const rawDoc = usePluginSessionDoc<ContextReceiptSessionDoc | null>(RECEIPT_DOC_NAME)
+  const rawDoc = usePluginSessionDoc<ContextReceiptSessionDoc | null>(CONTEXT_RECEIPT_DOC)
   const doc = useMemo(() => parseReceiptSessionDoc(rawDoc), [rawDoc])
 
   const isAgentTurnModel = useMemo(() => {
