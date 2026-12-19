@@ -21,7 +21,7 @@ import {
   type PlanSessionView,
 } from './contracts.js'
 
-export interface PlanInFlightAsk {
+interface PlanInFlightAsk {
   askId: string
   conversationId: number
   promise: Promise<unknown>
@@ -98,26 +98,24 @@ export function createPlanStateManager(deps: {
   let badgeSequence = 0
   let badgesHydrated = false
   const convQueue = createKeyedQueue<number>()
-  const records = new Map<number, PlanConversationRecord>()
   const inFlightAsks = new Map<string, PlanInFlightAsk>()
   const expectedHandoffResets = new Map<number, number>()
   const badges = new Map<string, { entry: PlanBadgeEntry; json: string; recency: number }>()
 
   const enqueueConversation = <T>(conversationId: number, op: () => Promise<T>): Promise<T> => convQueue.enqueue(conversationId, op)
-  const getRecord = (conversationId: number): PlanConversationRecord | undefined => records.get(conversationId)
+  const getRecord = (conversationId: number): PlanConversationRecord | undefined =>
+    ignoreConversationNotFound(() => recordDoc.get(conversationId)) ?? undefined
   const deleteRecord = (conversationId: number): void => {
-    records.delete(conversationId)
     ignoreConversationNotFound(() => recordDoc.delete(conversationId))
   }
   const writeRecord = (conversationId: number, record: PlanConversationRecord): void => {
-    if (shouldPersistPlanRecord(record)) {
-      records.set(conversationId, record)
-      recordDoc.set(conversationId, record)
-    } else {
-      deleteRecord(conversationId)
-    }
+    if (shouldPersistPlanRecord(record)) recordDoc.set(conversationId, record)
+    else deleteRecord(conversationId)
   }
-  const listAllRecords = (): PlanConversationRecord[] => [...records.values()]
+  const listAllRecords = (): PlanConversationRecord[] => recordDoc.listConversationIds().flatMap((id) => {
+    const record = getRecord(id)
+    return record ? [record] : []
+  })
   const flushStorage = (): Promise<void> => recordDoc.flush()
 
   const publishBadgesDoc = (): void => {
@@ -151,24 +149,20 @@ export function createPlanStateManager(deps: {
     return true
   }
 
-  const hydrateRecords = (): void => {
-    records.clear()
-    for (const cid of recordDoc.listConversationIds()) {
-      const stored = ignoreConversationNotFound(() => recordDoc.get(cid))
-      if (stored == null) continue
-      const conv = getConversationOrUndefined(ctx.host, cid)
-      if (conv === undefined || !isPlanConversationEligible(conv) || !shouldPersistPlanRecord(stored)) {
-        ignoreConversationNotFound(() => recordDoc.delete(cid))
-        continue
-      }
-      records.set(cid, stored)
+  const readLiveRecords = (): PlanConversationRecord[] => {
+    const live: PlanConversationRecord[] = []
+    for (const id of recordDoc.listConversationIds()) {
+      const record = getRecord(id)
+      const conversation = getConversationOrUndefined(ctx.host, id)
+      if (record && conversation && isPlanConversationEligible(conversation) && shouldPersistPlanRecord(record)) live.push(record)
+      else deleteRecord(id)
     }
+    return live
   }
 
   const hydrateProjections = (): void => {
-    hydrateRecords()
     badges.clear()
-    for (const record of listAllRecords()) {
+    for (const record of readLiveRecords()) {
       applyBadgeEntry(record.conversationId, toPlanBadgeEntry(record), planBadgeRecencyMs(record))
       ignoreConversationNotFound(() => planDoc.set(record.conversationId, toPlanSessionView(record)))
     }
@@ -202,7 +196,6 @@ export function createPlanStateManager(deps: {
       await flushStorage()
     } catch (err) {
       if (prev !== undefined) {
-        records.set(conversationId, prev)
         ignoreConversationNotFound(() => recordDoc.set(conversationId, prev))
       } else {
         deleteRecord(conversationId)
@@ -252,33 +245,14 @@ export function createPlanStateManager(deps: {
     return toPlanSessionView(nextRecord)
   }
 
-  const clearConversationState = async (
-    conversationId: number,
-    cancelReason: 'cancelled' | 'superseded',
-    skipIfStopping: boolean,
-  ): Promise<void> => {
-    if (skipIfStopping && stopping) return
-    if (cancelReason === 'cancelled') expectedHandoffResets.delete(conversationId)
-    const existing = getRecord(conversationId)
-    if (skipIfStopping && !existing) return
-    if (existing?.pendingAskId !== undefined) await cancelAskSafe(existing.pendingAskId, cancelReason)
-    deleteRecord(conversationId)
-    await flushStorage()
-    syncProjections(conversationId, undefined)
-  }
-
   return {
     isStopping: () => stopping,
     setStopping: (value: boolean) => { stopping = value },
     enqueueConversation,
     getRecord,
-    writeRecord,
-    deleteRecord,
     listAllRecords,
-    flushStorage,
-    syncProjections,
     commitRecord,
-    hydrateRecords,
+    pruneRecords: () => { readLiveRecords() },
     hydrateProjections,
     cancelAskSafe,
     trackInFlightAsk: (askId: string, conversationId: number, promise: Promise<unknown>) => {
@@ -364,10 +338,23 @@ export function createPlanStateManager(deps: {
       return true
     },
     clearExpectedHandoffReset: (conversationId: number) => { expectedHandoffResets.delete(conversationId) },
-    resetConversationState: (conversationId: number) =>
-      enqueueConversation(conversationId, () => clearConversationState(conversationId, 'superseded', true)),
-    cleanupDeletedConversation: (conversationId: number) =>
-      enqueueConversation(conversationId, () => clearConversationState(conversationId, 'cancelled', false)),
+    resetConversationState: (conversationId: number) => enqueueConversation(conversationId, async () => {
+      if (stopping) return
+      const existing = getRecord(conversationId)
+      if (!existing) return
+      if (existing.pendingAskId !== undefined) await cancelAskSafe(existing.pendingAskId, 'superseded')
+      deleteRecord(conversationId)
+      await flushStorage()
+      syncProjections(conversationId, undefined)
+    }),
+    cleanupDeletedConversation: (conversationId: number) => enqueueConversation(conversationId, async () => {
+      expectedHandoffResets.delete(conversationId)
+      // The kernel has removed the session doc by the time it publishes conversation.deleted.
+      for (const task of inFlightAsks.values()) {
+        if (task.conversationId === conversationId) await cancelAskSafe(task.askId, 'cancelled')
+      }
+      syncProjections(conversationId, undefined)
+    }),
     reconcileOrphanedAsks: async () => {
       const candidates = listAllRecords().filter((r) => r.pendingAskId && !inFlightAsks.has(r.pendingAskId))
       if (candidates.length === 0) return
@@ -393,7 +380,6 @@ export function createPlanStateManager(deps: {
       const active = [...inFlightAsks.values()]
       for (const task of active) void cancelAskSafe(task.askId, 'cancelled').catch(() => {})
       if (active.length > 0) await Promise.allSettled(active.map((task) => task.promise))
-      records.clear()
       await flushStorage()
     },
   }

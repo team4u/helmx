@@ -10,7 +10,7 @@ import {
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
 import {
-  formatTriggerTargetSummary, selectTriggerRuns, triggerRunStatusLabel,
+  formatTriggerTargetSummary, triggerDeleteKey, triggerRunStatusLabel,
   type CronJobRow, type TriggerDetailSelection, type WebhookRow,
 } from './models.ts'
 import { TRIGGERS_COPY } from './copy.ts'
@@ -60,12 +60,12 @@ function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
 
 export interface TriggerDetailDrawerProps {
   cronJob?: CronJobRow; webhook?: WebhookRow; conversations: ReadonlyArray<ConversationSummary>
-  inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
+  runs?: ReadonlyArray<ConversationSummary>; inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
   onTrigger: (jobId: string) => void; onClose: () => void; onRequestDelete: (target: TriggerDetailSelection) => void
 }
 
 export function TriggerDetailDrawer({
-  cronJob, webhook, conversations, inline, busy, pendingKey, error, onTrigger, onClose, onRequestDelete,
+  cronJob, webhook, conversations, runs = [], inline, busy, pendingKey, error, onTrigger, onClose, onRequestDelete,
 }: TriggerDetailDrawerProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -73,10 +73,6 @@ export function TriggerDetailDrawer({
   const title = cronJob?.id ?? webhook?.id ?? t(TRIGGERS_COPY.detailTitle)
   const targetConversationId = cronJob?.targetConversationId ?? webhook?.targetConversationId
 
-  const runs = useMemo(
-    () => (cronJob ? selectTriggerRuns(conversations, 'cron', cronJob.id) : webhook ? selectTriggerRuns(conversations, 'webhook', webhook.id) : []),
-    [conversations, cronJob, webhook],
-  )
   const targetConversation = useMemo(
     () => (targetConversationId !== undefined ? conversations.find((c) => c.id === targetConversationId) : undefined),
     [conversations, targetConversationId],
@@ -104,7 +100,7 @@ export function TriggerDetailDrawer({
           <>
             <Button
               variant="danger" size="sm" icon="trash-2" disabled={busy}
-              pending={pendingKey === `${deleteTarget.kind === 'cron' ? 'delete' : 'webhook-delete'}:${deleteTarget.id}`}
+              pending={pendingKey === triggerDeleteKey(deleteTarget)}
               onClick={() => onRequestDelete(deleteTarget)}
             >
               {t(TRIGGERS_COPY.delete)}

@@ -1,7 +1,7 @@
 /**
  * Data / action / drawer-routing state for `builtin:port-forward` manager screen (Fast Refresh friendly).
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   useHostNodes, usePluginAction, usePluginConfig, usePluginContext, usePluginDoc, usePluginLocale, useScreenDrawer,
@@ -45,27 +45,21 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
   const editingRule = useMemo(() => (editingId ? rules.find((r) => r.id === editingId) : undefined), [rules, editingId])
   const editingRow = useMemo(() => (editingId ? rows.find((r) => r.id === editingId) : undefined), [rows, editingId])
 
-  const [draft, setDraft] = useState<PortForwardDraftForm>(() => createEmptyDraft(nodeFilter || 'local'))
-  const [formError, setFormError] = useState<string | null>(null)
-  const hydratedKeyRef = useRef<string | null>(null)
+  const baselineDraft = editingRule ? ruleToDraft(editingRule) : undefined
+  const initialDraft = () => baselineDraft ?? createEmptyDraft(nodeFilter || 'local')
   const drawerTargetKey = creating ? `create:${nodeFilter}` : editingId !== undefined ? `edit:${editingId}:${editingRule ? 'ready' : 'missing'}` : 'closed'
-
-  useEffect(() => {
-    if (!drawerOpen) {
-      if (hydratedKeyRef.current !== null) setPendingDelete(null)
-      hydratedKeyRef.current = null
-      setFormError(null)
-      return
-    }
-    if (hydratedKeyRef.current === drawerTargetKey) return
-    hydratedKeyRef.current = drawerTargetKey
-    setFormError(null)
-    if (creating) setDraft(createEmptyDraft(nodeFilter || 'local'))
-    else if (editingRule) setDraft(ruleToDraft(editingRule))
-  }, [drawerOpen, drawerTargetKey, creating, editingRule, nodeFilter])
-
+  const [form, setForm] = useState(() => ({ target: drawerTargetKey, draft: initialDraft(), error: null as string | null }))
+  if (form.target !== drawerTargetKey) {
+    setForm({ target: drawerTargetKey, draft: initialDraft(), error: null })
+    if (!drawerOpen) setPendingDelete(null)
+  }
+  const { draft, error: formError } = form
+  const setFormError = (error: string | null): void => setForm((current) => ({ ...current, error }))
   const closeDrawer = (): void => { setFormError(null); drawer.close() }
-  const openCreateDrawer = (): void => { setFormError(null); setDraft(createEmptyDraft(nodeFilter || 'local')); drawer.openCreate() }
+  const openCreateDrawer = (): void => {
+    if (creating) setForm({ ...form, draft: initialDraft(), error: null })
+    drawer.openCreate()
+  }
   const openEditDrawer = (ruleId: string): void => { setFormError(null); drawer.openItem(ruleId) }
   const clearNodeFilter = (): void => props.setParams({ node: undefined })
   const resetFilters = (): void => { setQuery(''); setStatusFilter('all'); if (nodeFilter !== '') clearNodeFilter() }
@@ -84,8 +78,8 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
     const checked = validateDraftForm(draft, allowPublicBind)
     if (!checked.ok) { setFormError(pfValidationErrorMessage(checked.errorCode, locale)); return }
     if (!creating && !editingRule) return
-    const payload = creating ? checked.payload : { id: editingRule!.id, ...checked.payload }
-    const fallbackName = creating ? (checked.payload.name ?? checked.payload.nodeId) : editingRule!.name
+    const payload = editingRule ? { id: editingRule.id, ...checked.payload } : checked.payload
+    const fallbackName = editingRule?.name ?? checked.payload.name ?? checked.payload.nodeId
     await actions.run(creating ? 'create' : 'update', payload, {
       key: 'save-drawer',
       onSuccess: (res) => {
@@ -128,7 +122,6 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
     })
   }
 
-  const baselineDraft = editingRule ? ruleToDraft(editingRule) : undefined
   const draftDirty = baselineDraft !== undefined && DRAFT_KEYS.some((k) => draft[k] !== baselineDraft[k])
 
   return {
@@ -136,7 +129,7 @@ export function usePortForwardManagerModel(props: PortForwardManagerScreenProps)
     locale, nodes, allowPublicBind, rules, rows, counts, nodeFilter, query, statusFilter, filteredRows,
     setQuery, setStatusFilter, resetFilters, clearNodeFilter,
     drawerOpen, creating, editingId, editingRule, editingRow, openCreateDrawer, openEditDrawer, closeDrawer,
-    draft, patchDraft: (patch: Partial<PortForwardDraftForm>) => setDraft((prev) => ({ ...prev, ...patch })),
+    draft, patchDraft: (patch: Partial<PortForwardDraftForm>) => setForm((current) => ({ ...current, draft: { ...current.draft, ...patch } })),
     formError, draftDirty,
     canSave: !actions.pending && (creating || (editingRule !== undefined && draftDirty)),
     submitDraft, actions, toggleRule,

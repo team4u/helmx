@@ -8,9 +8,8 @@ import * as React from 'react'
 import { act } from 'react'
 import type { PluginClientContext as PluginClientContextType, ProfileDetailSlotProps, ScreenProps } from '@helmx/protocol'
 import type { HelmxLocale } from '@helmx/ui'
-import { PluginClientContext } from '@helmx/plugin-client'
-import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './helpers/builtin-clients.js'
-import { actClick, actType, buttonByText, ensureHappyDom, flushAct, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
+import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub, withBuiltinContext as withCtx, withBuiltinScreen } from './helpers/builtin-clients.js'
+import { actClick, actType, buttonByText, ensureHappyDom, flushAct, mustQuery } from './helpers/dom-harness.js'
 import { deferred, makeConversation, makeSpyHost } from './helpers/fixtures.js'
 
 const e = React.createElement
@@ -28,9 +27,6 @@ const findTab = (container: HTMLElement, text: string) => {
 }
 const makeSpyCtx = (locale: HelmxLocale = 'en', callAction?: PluginClientContextType['callAction']) =>
   makeSpyHost({ pluginId: 'builtin:triggers', theme: 'dark', locale, ...(callAction ? { callAction } : {}) })
-const withCtx = <T,>(ctx: PluginClientContextType, element: React.ReactElement, fn: (host: HTMLElement) => T | Promise<T>) =>
-  withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, element), async ({ host }) => { await flushAct(1); return fn(host) })
-
 const CRONS_DOC = {
   version: 1,
   jobs: [
@@ -45,33 +41,7 @@ const SAMPLE_RUNS = [
 ]
 const restoreDefaultStub = () => setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
 const managerEl = (extra: Partial<ScreenProps> & { inlineDrawer?: boolean } = {}) =>
-  e(C.TriggersManagerScreen, { pluginId: 'builtin:triggers', screenId: 'manager', isSplit: false, params: {}, setParams: () => {}, ...extra })
-
-async function withHostedScreen<T>(
-  ctx: PluginClientContextType,
-  fn: (m: { host: HTMLElement; getParams: () => Record<string, string>; paramCalls: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }> }) => Promise<T> | T,
-  initialParams: Record<string, string> = {},
-): Promise<T> {
-  let latestParams = { ...initialParams }
-  const paramCalls: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }> = []
-  function Harness() {
-    const [params, setParamsState] = React.useState<Record<string, string>>(initialParams)
-    latestParams = params
-    return e(PluginClientContext.Provider, { value: ctx }, managerEl({
-      params, inlineDrawer: true,
-      setParams: (patch, options) => {
-        paramCalls.push({ patch, options })
-        setParamsState((prev) => {
-          const next = { ...prev }
-          for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v }
-          latestParams = next
-          return next
-        })
-      },
-    }))
-  }
-  return withMountedRoot(e(Harness), async ({ host }) => { await flushAct(1); return fn({ host, getParams: () => latestParams, paramCalls }) })
-}
+  e(C.TriggersManagerScreen, { pluginId: 'builtin:triggers', screenId: 'manager', isSplit: false, ...extra })
 
 describe('triggers-client-interactions', () => {
   beforeAll(async () => {
@@ -165,7 +135,8 @@ describe('triggers-client-interactions', () => {
     })
 
     const drawerSpy = makeSpyCtx()
-    await withHostedScreen(drawerSpy, async ({ host, getParams, paramCalls }) => {
+    await withBuiltinScreen(drawerSpy, (scope) => managerEl({ ...scope, inlineDrawer: true }), async (handle) => {
+      const { host, patches: paramCalls } = handle
       assert.ok(host.querySelector('.screen-header .screen-heading'))
       await actClick(host.querySelector('[data-trigger-id="broken"] .helmx-list-row-trigger'))
       await flushAct(1)
@@ -199,7 +170,7 @@ describe('triggers-client-interactions', () => {
       await actClick(buttonByText(whDialog, 'Delete'))
       await actClick(host.querySelector('[role="alertdialog"] button.btn-danger'))
       await flushAct(1)
-      assert.equal(getParams()['trigger'], undefined)
+      assert.equal(handle.params['trigger'], undefined)
     })
   })
 

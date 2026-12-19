@@ -6,22 +6,19 @@ import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { HostModelsSlice, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
-import { PluginClientContext } from '@helmx/plugin-client'
+import type { HostModelsSlice } from '@helmx/protocol/browser'
 import type { TiersManagerModel } from '../../plugins/src/tiers/client/useTiersManagerModel.ts'
 import type { StarterTierPreset, TierItemView, TierTemplateView } from '../../plugins/src/tiers/client/models.ts'
-import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './helpers/builtin-clients.js'
-import { actClick, buttonByText, ensureHappyDom, flushMacrotask, mustQuery, queryByText, withMountedRoot } from './helpers/dom-harness.js'
+import {
+  clickBuiltinControl as click, createBuiltinModelHarness, importBuiltinClientModule, mountSharedPluginNamespaces,
+  runBuiltinAction as runAndFlush, setBuiltinClientStub, withBuiltinContext as withElement,
+} from './helpers/builtin-clients.js'
+import { buttonByText, ensureHappyDom, mustQuery, queryByText } from './helpers/dom-harness.js'
 import { makeSpyHost } from './helpers/fixtures.js'
 
 const e = React.createElement
 ensureHappyDom()
 
-interface Scope {
-  readonly params: Record<string, string>
-  readonly patches: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }>
-  readonly setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => void
-}
 interface LoadedModules {
   useTiersManagerModel: (props: Record<string, unknown>) => TiersManagerModel
   TiersRoster: (p: Record<string, unknown>) => React.ReactElement
@@ -50,44 +47,8 @@ const STATE_DOC = {
 const makeSpyCtx = (failAction?: string) =>
   makeSpyHost({ pluginId: 'builtin:tiers', theme: 'dark', callAction: async (id) => { if (failAction === id) throw new Error('kernel rejected'); return {} } })
 
-function makeScope(initial: Record<string, string> = {}): Scope {
-  let params = { ...initial }
-  const patches: Scope['patches'] = []
-  return {
-    get params() { return { ...params } },
-    patches,
-    setParams: (patch, options) => {
-      patches.push({ patch, options })
-      const next = { ...params }
-      for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v }
-      params = next
-    },
-  }
-}
-
-async function withModel<T>(
-  ctx: PluginClientContextType,
-  fn: (h: { readonly model: TiersManagerModel; scope: Scope; rerender: () => Promise<void> }) => Promise<T> | T,
-  initialParams: Record<string, string> = {},
-  hosted = true,
-): Promise<T> {
-  const scope = makeScope(initialParams)
-  let latest!: TiersManagerModel
-  function Probe({ scope: s }: { scope: Scope }): null {
-    latest = loaded.useTiersManagerModel({ screenId: 'main', params: s.params, ...(hosted ? { setParams: s.setParams } : {}) })
-    return null
-  }
-  const tree = () => e(PluginClientContext.Provider, { value: ctx }, e(Probe, { scope }))
-  return withMountedRoot(tree(), async ({ rerender }) => {
-    await flushMacrotask(0)
-    return fn({ get model() { return latest }, scope, rerender: async () => { await rerender(tree()); await flushMacrotask(0) } })
-  })
-}
-
-const withElement = <T,>(ctx: PluginClientContextType, element: React.ReactElement, fn: (host: HTMLElement) => T | Promise<T>) =>
-  withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, element), async ({ host }) => { await flushMacrotask(0); return fn(host) })
-const click = async (el: Element | null | undefined) => { await actClick(el); await flushMacrotask(0) }
-const runAndFlush = async (fn: () => void | Promise<void>) => { await act(async () => { await fn() }); await flushMacrotask(0) }
+const withModel = createBuiltinModelHarness('main', (props, hosted) =>
+  loaded.useTiersManagerModel(hosted ? { ...props } : { screenId: props.screenId, params: props.params }))
 const useDocs = () => setBuiltinClientStub({ docs: { state: STATE_DOC }, hostModels: HOST_MODELS })
 
 describe('tiers-manager-model', () => {
@@ -120,12 +81,10 @@ describe('tiers-manager-model', () => {
       assert.equal(typeof h.model.pickerCopy, 'object')
 
       act(() => h.model.setActiveTab('tiers'))
-      assert.deepEqual(h.scope.patches.at(-1)?.patch, { tab: undefined })
-      await h.rerender()
+      assert.deepEqual(h.patches.at(-1)?.patch, { tab: undefined })
       assert.equal(h.model.activeTab, 'tiers')
       act(() => h.model.setActiveTab('templates'))
-      assert.deepEqual(h.scope.patches.at(-1)?.patch, { tab: 'templates' })
-      await h.rerender()
+      assert.deepEqual(h.patches.at(-1)?.patch, { tab: 'templates' })
       assert.equal(h.model.activeTab, 'templates')
 
       act(() => h.model.setQuery('workhorse'))
@@ -139,8 +98,7 @@ describe('tiers-manager-model', () => {
     await withModel(ctx, async (h) => {
       assert.equal(h.model.activeTab, 'tiers')
       act(() => h.model.setActiveTab('templates'))
-      assert.deepEqual(h.scope.patches, [])
-      await h.rerender()
+      assert.deepEqual(h.patches, [])
       assert.equal(h.model.activeTab, 'templates')
     }, {}, false)
   })
@@ -152,9 +110,8 @@ describe('tiers-manager-model', () => {
       assert.deepEqual([h.model.drawerOpen, h.model.dirty, h.model.formError], [false, false, null])
       const coderPreset = h.model.starterPresets.find((p) => p.id === 'coder')!
       act(() => h.model.openCreateDrawer(coderPreset))
-      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
+      assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
       assert.equal(h.model.draft.id, 'coder')
-      await h.rerender()
       assert.deepEqual([h.model.creating, h.model.drawerOpen, h.model.selectedStarterId, h.model.editingItem, h.model.dirty, h.model.draft.suggestedThinkingLevel], [true, true, 'coder', undefined, true, coderPreset.suggestedThinkingLevel])
 
       await runAndFlush(() => h.model.saveTier())
@@ -168,8 +125,7 @@ describe('tiers-manager-model', () => {
       assert.deepEqual(ctx.actionCalls, [{ actionId: 'set', input: { id: 'scout', model: 'faux/workhorse', description: coderPreset.description } }])
       assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Saved tier "tier/scout" and synced to kernel.', 'info']])
       assert.equal(h.model.formError, null)
-      assert.deepEqual(h.scope.patches.at(-1)?.patch, { tab: undefined, edit: undefined, create: undefined })
-      await h.rerender()
+      assert.deepEqual(h.patches.at(-1)?.patch, { tab: undefined, edit: undefined, create: undefined })
       assert.deepEqual([h.model.drawerOpen, h.model.selectedStarterId], [false, undefined])
     })
 
@@ -179,7 +135,7 @@ describe('tiers-manager-model', () => {
       act(() => h.model.applyPreset(arch))
       assert.deepEqual(h.model.draft, { id: 'architect', model: '', thinkingLevel: '', suggestedThinkingLevel: arch.suggestedThinkingLevel, description: arch.description })
       act(() => h.model.closeDrawer())
-      assert.deepEqual(h.scope.patches.at(-1)?.patch, { edit: undefined, create: undefined })
+      assert.deepEqual(h.patches.at(-1)?.patch, { edit: undefined, create: undefined })
     }, { create: '1' })
 
     const editCtx = makeSpyCtx()
@@ -190,8 +146,7 @@ describe('tiers-manager-model', () => {
       assert.equal(h.model.dirty, true)
       await runAndFlush(() => h.model.saveTier())
       assert.deepEqual(editCtx.actionCalls, [{ actionId: 'set', input: { id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', description: 'Daily coding' } }])
-      assert.deepEqual(h.scope.patches.at(-1)?.patch, { edit: undefined, create: undefined })
-      await h.rerender()
+      assert.deepEqual(h.patches.at(-1)?.patch, { edit: undefined, create: undefined })
       assert.equal(h.model.drawerOpen, false)
     }, { edit: 'coder' })
 
@@ -200,7 +155,7 @@ describe('tiers-manager-model', () => {
       assert.equal(h.model.pendingDeleteTier?.id, 'coder')
       await runAndFlush(() => h.model.confirmDeleteTier())
       assert.deepEqual([h.model.pendingDeleteTier, editCtx.actionCalls.at(-1), editCtx.notifyCalls.at(-1)?.message], [null, { actionId: 'remove', input: { id: 'coder' } }, 'Deleted tier "tier/coder".'])
-      assert.deepEqual(h.scope.patches.at(-1)?.patch, { edit: undefined, create: undefined })
+      assert.deepEqual(h.patches.at(-1)?.patch, { edit: undefined, create: undefined })
     }, { edit: 'coder' })
 
     await withModel(makeSpyCtx(), async (h) => {
@@ -208,8 +163,7 @@ describe('tiers-manager-model', () => {
       assert.notEqual(h.model.formError, null)
       act(() => h.model.requestDeleteTier(h.model.tierItems.find((i) => i.id === 'broken')!))
       assert.equal(h.model.pendingDeleteTier?.id, 'broken')
-      act(() => h.scope.setParams({ create: undefined }))
-      await h.rerender()
+      h.setParams({})
       assert.deepEqual([h.model.drawerOpen, h.model.pendingDeleteTier, h.model.formError], [false, null, null])
     }, { create: '1' })
   })
@@ -235,7 +189,7 @@ describe('tiers-manager-model', () => {
 
       act(() => h.model.requestDeleteTier(broken))
       await runAndFlush(() => h.model.confirmDeleteTier())
-      assert.deepEqual([failCtx.actionCalls.at(-1), failCtx.notifyCalls.at(-1)?.message, h.scope.patches], [{ actionId: 'remove', input: { id: 'broken' } }, 'Deleted tier "tier/broken".', []])
+      assert.deepEqual([failCtx.actionCalls.at(-1), failCtx.notifyCalls.at(-1)?.message, h.patches], [{ actionId: 'remove', input: { id: 'broken' } }, 'Deleted tier "tier/broken".', []])
 
       act(() => h.model.requestDeleteTemplate(tpl))
       assert.equal(h.model.pendingDeleteTemplate?.id, 'daily')

@@ -15,7 +15,7 @@ import type {
   PortForwardActivityDoc, PortForwardListenerState, PortForwardRule,
   PortForwardRuntimeDoc, PortForwardRuntimeEntry,
 } from './contracts.js'
-import { assertListenHostAllowed, formatEndpoint } from './validation.js'
+import { assertListenHostAllowed, formatEndpoint, sameForwardingEndpoints } from './validation.js'
 
 const DEFAULT_RUNTIME_THROTTLE_MS = 1000
 const ACTIVITY_SUBTITLE_MAX_CHARS = 160
@@ -23,8 +23,6 @@ const LISTEN_FAILED_LABEL: LocalizedText = { en: 'Listen failed', 'zh-CN': '监�
 const SOCKET_EVENTS = ['close', 'error'] as const
 
 interface ActiveRuleRuntime {
-  ruleId: string
-  specKey: string
   ruleSnapshot: PortForwardRule
   server: net.Server
   pendingOpens: Set<AbortController>
@@ -47,10 +45,9 @@ export interface PortForwardManagerOptions {
 const truncateSingleLine = (text: string, maxChars: number): string =>
   text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
 const emptyActivityDoc = (): PortForwardActivityDoc => ({ errorCount: 0, tone: 'neutral', items: [] })
-const specKeyOf = (r: PortForwardRule): string => `${r.nodeId}\0${r.listenHost}\0${r.listenPort}\0${r.targetHost}\0${r.targetPort}`
 const emptyRuntimeEntry = (): PortForwardRuntimeEntry => ({ listenerState: 'stopped', activeConnections: 0, totalConnections: 0 })
 
-export function arePortForwardActivitiesEqual(a: PortForwardActivityDoc, b: PortForwardActivityDoc): boolean {
+function arePortForwardActivitiesEqual(a: PortForwardActivityDoc, b: PortForwardActivityDoc): boolean {
   return a.errorCount === b.errorCount && a.tone === b.tone && a.items.length === b.items.length &&
     a.items.every((x, i) => {
       const y = b.items[i]!
@@ -119,7 +116,6 @@ export class PortForwardManager {
     return out
   }
 
-  runRuleLocked<T>(ruleId: string, fn: () => Promise<T>): Promise<T> { return this.#ruleLocks.enqueue(ruleId, fn) }
   startRule(rule: PortForwardRule, opts: { suppressErrorThrow?: boolean } = {}): Promise<void> {
     return this.#ruleLocks.enqueue(rule.id, () => this.#startRuleUnlocked(rule, opts))
   }
@@ -134,7 +130,7 @@ export class PortForwardManager {
     this.#paused = false
     for (const rule of this.#getRules()) {
       if (this.#disposed) break
-      if (rule.enabled) await this.#ruleLocks.enqueue(rule.id, () => this.#startRuleUnlocked(rule, { suppressErrorThrow: true }))
+      if (rule.enabled) await this.startRule(rule, { suppressErrorThrow: true })
     }
   }
 
@@ -143,7 +139,7 @@ export class PortForwardManager {
     const active = [...this.#runtimes.values()].filter((rt) => !rt.stopped)
     const closedConnections = active.reduce((sum, rt) => sum + rt.liveTunnels.size, 0)
     await Promise.allSettled(
-      active.map((rt) => this.#ruleLocks.enqueue(rt.ruleId, () => this.#stopRuleUnlocked(rt.ruleId, { removeEntry: false }))),
+      active.map((rt) => this.stopRule(rt.ruleSnapshot.id)),
     )
     this.#publishRuntime(true)
     return { stoppedListeners: active.length, closedConnections }
@@ -226,10 +222,9 @@ export class PortForwardManager {
   async #startRuleUnlocked(rule: PortForwardRule, opts: { suppressErrorThrow?: boolean }): Promise<void> {
     if (this.#disposed) return
     this.#paused = false
-    const wantedKey = specKeyOf(rule)
     const existing = this.#runtimes.get(rule.id)
     if (existing && !existing.stopped) {
-      if (existing.specKey === wantedKey) { existing.ruleSnapshot = { ...rule }; return }
+      if (sameForwardingEndpoints(existing.ruleSnapshot, rule)) { existing.ruleSnapshot = { ...rule }; return }
       await this.#closeActiveRuntime(existing)
       this.#runtimes.delete(rule.id)
     }
@@ -278,7 +273,7 @@ export class PortForwardManager {
     if (this.#disposed || this.#paused) { await closeNetServer(server); return }
 
     const rt: ActiveRuleRuntime = {
-      ruleId: rule.id, specKey: wantedKey, ruleSnapshot: { ...rule }, server,
+      ruleSnapshot: { ...rule }, server,
       pendingOpens: new Set(), inFlightOpens: new Set(), liveTunnels: new Map(), activeSockets: new Set(),
       stopped: false, stopPromise: undefined,
     }
@@ -334,6 +329,7 @@ export class PortForwardManager {
   }
 
   #buildActivitySnapshot(): PortForwardActivityDoc {
+    if (![...this.#entries.values()].some((entry) => entry.listenerState === 'error')) return emptyActivityDoc()
     const items: ScreenActivityItem[] = []
     for (const rule of this.#getRules()) {
       const entry = this.#entries.get(rule.id)
@@ -353,10 +349,10 @@ export class PortForwardManager {
     return { errorCount: items.length, tone: items.length > 0 ? 'error' : 'neutral', items }
   }
 
-  #publishActivity(force = false): void {
+  #publishActivity(): void {
     if (this.#disposed) return
     const next = this.#buildActivitySnapshot()
-    if (!force && this.#lastPublishedActivity !== undefined && arePortForwardActivitiesEqual(this.#lastPublishedActivity, next)) return
+    if (this.#lastPublishedActivity !== undefined && arePortForwardActivitiesEqual(this.#lastPublishedActivity, next)) return
     this.#lastPublishedActivity = next
     this.#activityDoc.set(next)
   }

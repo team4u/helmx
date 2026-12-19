@@ -90,9 +90,9 @@ interface SearchPools {
   extraOpenPageTabs: ScoredItem[]
   commands: ScoredItem[]
   conversations: ScoredItem[]
-  plugins: Array<{ item: OmniboxItem; affinity: OmniboxAffinityLevel; rank: 0 | 1 | 2 }>
+  plugins: ScoredItem[]
   files: ScoredItem[]
-  messages: Array<{ item: OmniboxItem; affinity: OmniboxAffinityLevel; rank: 0 | 1 | 2; idx: number }>
+  messages: ScoredItem[]
   asyncPages: OmniboxItem[]
   asyncCommands: OmniboxItem[]
   extraNonCanonicalOpen: number
@@ -283,11 +283,19 @@ function buildGroupedOpenTabSections(
   return [{ key: 'open-tabs', zone: 'sync', items: [...openTabItems], totalCount: openTabItems.length }]
 }
 
-function sortPluginHitsByAffinityAndScore(items: ReadonlyArray<OmniboxItem>, activeSurface: OmniboxSurfaceContext | undefined) {
+function compareRankedAsync(a: ScoredItem, b: ScoredItem): number {
+  return b.affinityRank - a.affinityRank || b.score - a.score || a.originalIdx - b.originalIdx
+}
+
+function projectRemoteHit(item: OmniboxItem, activeSurface: OmniboxSurfaceContext | undefined, originalIdx: number, score: number): ScoredItem {
+  const affinity = computeItemSurfaceAffinity(item, activeSurface)
+  return { item, score, tier: 1, affinity, affinityRank: affinityRank(affinity), isExactTopHit: false, originalIdx }
+}
+
+function sortPluginHitsByAffinityAndScore(items: ReadonlyArray<OmniboxItem>, activeSurface: OmniboxSurfaceContext | undefined): ScoredItem[] {
   return deduplicateById(items)
-    .map((item, idx) => { const affinity = computeItemSurfaceAffinity(item, activeSurface); return { item, idx, affinity, rank: affinityRank(affinity), score: item.providerScore ?? 0 } })
-    .sort((a, b) => b.rank - a.rank || b.score - a.score || a.idx - b.idx)
-    .map(({ item, affinity, rank }) => ({ item, affinity, rank }))
+    .map((item, index) => projectRemoteHit(item, activeSurface, index, item.providerScore ?? 0))
+    .sort(compareRankedAsync)
 }
 
 function buildSurfaceSectionDecoration(input: BuildOmniboxViewInput, includeFilterButton: boolean): Pick<OmniboxSection, 'title' | 'filterToSurfaceAction'> {
@@ -585,28 +593,38 @@ function buildSearchPools(
   const frecencyById = indexFrecencyEntries(frecencyEntries)
   const pageSwapOpts = { inPagesScope: parsed.effectiveScope === 'pages', hasSettingIntent: parsed.hasSettingIntent }
 
-  const scoreList = (items: ReadonlyArray<OmniboxItem>, swapOpts: { inPagesScope: boolean; hasSettingIntent: boolean } | null): ScoredItem[] => {
+  const scoreList = (items: ReadonlyArray<OmniboxItem>, mode: 'page' | 'workspace-file' | 'regular' = 'regular'): ScoredItem[] => {
     const out: ScoredItem[] = []
     items.forEach((raw, originalIdx) => {
-      const item = swapOpts ? applyIntentSwap(raw, swapOpts) : raw
+      const item = mode === 'page' ? applyIntentSwap(raw, pageSwapOpts) : raw
       const affinity = computeItemSurfaceAffinity(item, activeSurface)
-      const match = scoreOmniboxItem(item, parsed, computeFrecencyBonus(frecencyById.get(item.id), nowMs), computeAffinityBonus(affinity), computeOpenTabBonus(item.workspaceTabMruRank))
-      if (!match) return
-      const subtitle = match.matchedModelName && input.formatMatchedModelSubtitle ? input.formatMatchedModelSubtitle(match.matchedModelName, item.subtitle) : item.subtitle
+      const rank = affinityRank(affinity)
+      const recency = computeFrecencyBonus(frecencyById.get(item.id), nowMs)
+      const surfaceBonus = computeAffinityBonus(affinity)
+      const workspaceFile = mode === 'workspace-file'
+      const match = scoreOmniboxItem(item, parsed, recency, surfaceBonus, workspaceFile ? 0 : computeOpenTabBonus(item.workspaceTabMruRank))
+      if (!match) {
+        if (workspaceFile && 'serverQuery' in raw && raw.serverQuery === parsed.searchText) {
+          out.push({ item, score: 520 + recency + surfaceBonus, tier: 2, isExactTopHit: false, affinity, affinityRank: rank, originalIdx })
+        }
+        return
+      }
+      const subtitle = !workspaceFile && match.matchedModelName && input.formatMatchedModelSubtitle
+        ? input.formatMatchedModelSubtitle(match.matchedModelName, item.subtitle) : item.subtitle
       out.push({
         item: { ...item, ...(subtitle !== undefined ? { subtitle } : {}), titleHighlights: match.titleHighlights, ...(match.subtitleHighlights ? { subtitleHighlights: match.subtitleHighlights } : {}) },
-        score: match.score, tier: match.tier, isExactTopHit: match.isExactTopHit, affinity, affinityRank: affinityRank(affinity), originalIdx,
+        score: match.score, tier: match.tier, isExactTopHit: match.isExactTopHit, affinity, affinityRank: rank, originalIdx,
       })
     })
     return out.sort(compareScoredSync)
   }
 
-  let activity = scoreList(deduplicateById(input.activityItems ?? []), null)
-  let openTabs = scoreList(deduplicateById(input.openTabItems ?? []), null)
-  let closedTabs = scoreList(deduplicateById(input.closedTabItems ?? []), null)
-  let pages = scoreList(input.pageItems, pageSwapOpts)
-  let commands = scoreList(deduplicateById([...input.contextItems, ...input.commandItems]), null)
-  let conversations = scoreList(input.conversationItems, null)
+  let activity = scoreList(deduplicateById(input.activityItems ?? []))
+  let openTabs = scoreList(deduplicateById(input.openTabItems ?? []))
+  let closedTabs = scoreList(deduplicateById(input.closedTabItems ?? []))
+  let pages = scoreList(input.pageItems, 'page')
+  let commands = scoreList(deduplicateById([...input.contextItems, ...input.commandItems]))
+  let conversations = scoreList(input.conversationItems)
 
   const canonicalPageKeys = collectTabKeys(pages)
   const canonicalConvKeys = collectTabKeys(conversations)
@@ -617,19 +635,7 @@ function buildSearchPools(
   const extraNonCanonicalClosed = closedTabs.filter(isExtraTab).length
 
   let plugins = sortPluginHitsByAffinityAndScore(input.asyncPluginItems, activeSurface)
-  let files = deduplicateById(input.asyncFileItems ?? [])
-    .map((item, idx): ScoredItem | null => {
-      const affinity = computeItemSurfaceAffinity(item, activeSurface)
-      const fb = computeFrecencyBonus(frecencyById.get(item.id), nowMs)
-      const ab = computeAffinityBonus(affinity)
-      const match = scoreOmniboxItem(item, parsed, fb, ab, 0)
-      if (!match && item.serverQuery !== parsed.searchText) return null
-      return match
-        ? { item: { ...item, titleHighlights: match.titleHighlights, ...(match.subtitleHighlights ? { subtitleHighlights: match.subtitleHighlights } : {}) }, score: match.score, tier: match.tier, isExactTopHit: match.isExactTopHit, affinity, affinityRank: affinityRank(affinity), originalIdx: idx }
-        : { item, score: 520 + fb + ab, tier: 2, isExactTopHit: false, affinity, affinityRank: affinityRank(affinity), originalIdx: idx }
-    })
-    .filter((e): e is ScoredItem => e !== null)
-    .sort(compareScoredSync)
+  let files = scoreList(deduplicateById(input.asyncFileItems ?? []), 'workspace-file')
 
   const matchedConvIds = new Set(conversations.map((e) => e.item.conv?.id).filter((id): id is number => id !== undefined))
   const seenMsgIds = new Set<string>()
@@ -640,10 +646,9 @@ function buildSearchPools(
     if (parsed.exactConversationId !== null && (!navConv || (navConv.target.kind === 'conversation' && navConv.target.conversationId !== parsed.exactConversationId))) return
     if (navConv && navConv.target.kind === 'conversation' && !navConv.highlightEntryId && matchedConvIds.has(navConv.target.conversationId)) return
     seenMsgIds.add(item.id)
-    const affinity = computeItemSurfaceAffinity(item, activeSurface)
-    messages.push({ item, affinity, rank: affinityRank(affinity), idx })
+    messages.push(projectRemoteHit(item, activeSurface, idx, 0))
   })
-  messages.sort((a, b) => b.rank - a.rank || a.idx - b.idx)
+  messages.sort(compareRankedAsync)
 
   if (filterToSurface) {
     const keep = <T extends { affinity: OmniboxAffinityLevel }>(list: T[]) => list.filter((e) => e.affinity !== 'none')
@@ -732,39 +737,29 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     } else {
       if (activeSurface !== undefined) {
         const surfTracker = new DedupTracker(tracker.ids, tracker.tabKeys)
-        const candidates: Array<{ item: OmniboxItem; rank: 1 | 2; isAsync: boolean; tier: number; score: number; seq: number }> = []
-        let seq = 0
-        for (const list of [pools.openTabs, pools.pages, pools.commands, pools.conversations]) {
-          for (const e of list) {
-            if (e.affinity === 'none' || surfTracker.has(e.item)) continue
-            if (activeSurface.kind === 'overview' && (e.item.kind === 'conversation' || e.item.conv !== undefined)) continue
-            surfTracker.mark(e.item)
-            candidates.push({ item: e.item, rank: e.affinityRank as 1 | 2, isAsync: false, tier: e.tier, score: e.score, seq: seq++ })
+        const sources = [
+          { zone: 'sync', entries: [...pools.openTabs, ...pools.pages, ...pools.commands, ...pools.conversations] },
+          { zone: 'async', entries: [...pools.plugins, ...pools.files, ...pools.messages.filter((e) => e.affinity === 'primary')] },
+        ] as const
+        const candidates: Array<{ entry: ScoredItem; isAsync: boolean }> = []
+        for (const { zone, entries } of sources) {
+          const isAsync = zone === 'async'
+          for (const entry of entries) {
+            const { item } = entry
+            if (entry.affinity === 'none' || surfTracker.has(item)) continue
+            if (!isAsync && activeSurface.kind === 'overview' && (item.kind === 'conversation' || item.conv !== undefined)) continue
+            surfTracker.mark(item)
+            candidates.push({ entry, isAsync })
           }
         }
-        for (const e of pools.plugins) {
-          if (e.affinity === 'none' || surfTracker.has(e.item)) continue
-          surfTracker.mark(e.item)
-          candidates.push({ item: e.item, rank: e.rank as 1 | 2, isAsync: true, tier: 1, score: e.item.providerScore ?? 0, seq: seq++ })
-        }
-        for (const e of pools.files) {
-          if (e.affinity === 'none' || surfTracker.has(e.item)) continue
-          surfTracker.mark(e.item)
-          candidates.push({ item: e.item, rank: e.affinityRank as 1 | 2, isAsync: true, tier: e.tier, score: e.score, seq: seq++ })
-        }
-        for (const e of pools.messages) {
-          if (e.affinity !== 'primary' || surfTracker.has(e.item)) continue
-          surfTracker.mark(e.item)
-          candidates.push({ item: e.item, rank: 2, isAsync: true, tier: 1, score: 0, seq: seq++ })
-        }
         candidates.sort((a, b) =>
-          b.rank - a.rank
-          || (a.isAsync !== b.isAsync ? (a.isAsync ? 1 : -1) : 0)
-          || (!a.isAsync && !b.isAsync ? (a.tier - b.tier || b.score - a.score) : b.score - a.score)
-          || a.seq - b.seq,
+          b.entry.affinityRank - a.entry.affinityRank
+          || Number(a.isAsync) - Number(b.isAsync)
+          || (a.isAsync ? 0 : a.entry.tier - b.entry.tier)
+          || b.entry.score - a.entry.score,
         )
         const surfaceSection = buildQuotaSection({
-          key: 'surface-context', zone: 'sync', items: candidates.map((c) => c.item),
+          key: 'surface-context', zone: 'sync', items: candidates.map(({ entry }) => entry.item),
           quota: ALL_SCOPE_QUOTAS.surfaceContext, seenIds: tracker.ids, ...buildSurfaceSectionDecoration(input, true),
         })
         if (surfaceSection) {

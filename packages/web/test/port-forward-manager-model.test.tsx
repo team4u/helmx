@@ -6,22 +6,19 @@ import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { NodeInfo, PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
-import { PluginClientContext } from '@helmx/plugin-client'
+import type { NodeInfo } from '@helmx/protocol/browser'
 import type { PortForwardManagerModel, PortForwardManagerScreenProps } from '../../plugins/src/port-forward/client/usePortForwardManagerModel.ts'
 import type { SynthesizedPortForwardRow } from '../../plugins/src/port-forward/client/models.ts'
-import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './helpers/builtin-clients.js'
-import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
+import {
+  clickBuiltinControl as click, createBuiltinModelHarness, importBuiltinClientModule, mountSharedPluginNamespaces,
+  runBuiltinAction as runAndFlush, setBuiltinClientStub, withBuiltinContext as withElement,
+} from './helpers/builtin-clients.js'
+import { actKey, actType, buttonByText, ensureHappyDom, mustQuery } from './helpers/dom-harness.js'
 import { deferred, makeSpyHost } from './helpers/fixtures.js'
 
 const e = React.createElement
 ensureHappyDom()
 
-interface Scope {
-  readonly params: Record<string, string>
-  readonly patches: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }>
-  setParams: PortForwardManagerScreenProps['setParams']
-}
 interface LoadedModules {
   usePortForwardManagerModel: (props: PortForwardManagerScreenProps) => PortForwardManagerModel
   PortForwardRuleList: (p: Record<string, unknown>) => React.ReactElement
@@ -61,43 +58,7 @@ const makeSpyCtx = (callAction?: (actionId: string, input: unknown) => Promise<u
     },
   })
 
-function makeScope(initial: Record<string, string> = {}): Scope {
-  let params = { ...initial }
-  const patches: Scope['patches'] = []
-  return {
-    get params() { return { ...params } },
-    patches,
-    setParams: (patch, options) => {
-      patches.push({ patch, options })
-      const next = { ...params }
-      for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v }
-      params = next
-    },
-  }
-}
-
-async function withModel<T>(
-  ctx: PluginClientContextType,
-  fn: (m: { readonly model: PortForwardManagerModel; scope: Scope; rerender: () => Promise<void> }) => Promise<T> | T,
-  initialParams: Record<string, string> = {},
-): Promise<T> {
-  const scope = makeScope(initialParams)
-  let latest!: PortForwardManagerModel
-  function Probe({ scope: s }: { scope: Scope }): null {
-    latest = loaded.usePortForwardManagerModel({ pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: s.params, setParams: s.setParams })
-    return null
-  }
-  const tree = () => e(PluginClientContext.Provider, { value: ctx }, e(Probe, { scope }))
-  return withMountedRoot(tree(), async ({ rerender }) => {
-    await flushMacrotask(0)
-    return fn({ get model() { return latest }, scope, rerender: async () => { await rerender(tree()); await flushMacrotask(0) } })
-  })
-}
-
-const withElement = <T,>(ctx: PluginClientContextType, element: React.ReactElement, fn: (host: HTMLElement) => T | Promise<T>) =>
-  withMountedRoot(e(PluginClientContext.Provider, { value: ctx }, element), async ({ host }) => { await flushMacrotask(0); return fn(host) })
-const click = async (el: Element | null | undefined) => { await actClick(el); await flushMacrotask(0) }
-const runAndFlush = async (fn: () => void | Promise<void>) => { await act(async () => { await fn() }); await flushMacrotask(0) }
+const withModel = createBuiltinModelHarness('main', (props) => loaded.usePortForwardManagerModel(props))
 const stubSample = (allowPublicBind?: boolean) =>
   setBuiltinClientStub({ docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME }, hostNodes: SAMPLE_NODES, ...(allowPublicBind !== undefined ? { config: { allowPublicBind } } : {}) })
 
@@ -153,8 +114,7 @@ describe('port-forward-manager-model', () => {
       assert.equal(h.model.filteredRows.length, 0)
 
       act(() => h.model.resetFilters())
-      assert.deepEqual(h.scope.patches, [{ patch: { node: undefined }, options: undefined }])
-      await h.rerender()
+      assert.deepEqual(h.patches, [{ patch: { node: undefined }, options: undefined }])
       assert.deepEqual([h.model.query, h.model.statusFilter, h.model.nodeFilter, h.model.filteredRows.length], ['', 'all', '', 3])
 
       act(() => h.model.setStatusFilter('error'))
@@ -162,12 +122,11 @@ describe('port-forward-manager-model', () => {
       act(() => h.model.setQuery('vllm'))
       assert.equal(h.model.filteredRows.length, 0)
       act(() => h.model.resetFilters())
-      assert.equal(h.scope.patches.length, 1)
-      await h.rerender()
+      assert.equal(h.patches.length, 1)
       assert.equal(h.model.filteredRows.length, 3)
 
       act(() => h.model.clearNodeFilter())
-      assert.deepEqual(h.scope.patches.at(-1), { patch: { node: undefined }, options: undefined })
+      assert.deepEqual(h.patches.at(-1), { patch: { node: undefined }, options: undefined })
     }, { node: 'gpu-1' })
   })
 
@@ -177,14 +136,12 @@ describe('port-forward-manager-model', () => {
     await withModel(ctx, async (h) => {
       assert.deepEqual([h.model.drawerOpen, h.model.canSave], [false, false])
       act(() => h.model.openCreateDrawer())
-      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
+      assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
       assert.equal(h.model.draft.nodeId, 'gpu-1')
-      await h.rerender()
       assert.deepEqual([h.model.creating, h.model.drawerOpen, h.model.editingRule, h.model.editingRow, h.model.canSave], [true, true, undefined, undefined, true])
 
       act(() => h.model.openEditDrawer('r-error'))
-      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: 'r-error', create: undefined }, options: undefined })
-      await h.rerender()
+      assert.deepEqual(h.patches.at(-1), { patch: { edit: 'r-error', create: undefined }, options: undefined })
       assert.deepEqual([h.model.creating, h.model.editingId, h.model.editingRule?.id, h.model.editingRow?.lastError, h.model.draftDirty, h.model.canSave], [false, 'r-error', 'r-error', 'EADDRINUSE: already in use', false, false])
       assert.deepEqual(h.model.draft, { name: 'broken-port', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '19000', targetHost: '127.0.0.1', targetPort: '9000', enabled: true })
 
@@ -192,8 +149,7 @@ describe('port-forward-manager-model', () => {
       assert.deepEqual([h.model.draftDirty, h.model.canSave], [true, true])
 
       act(() => h.model.closeDrawer())
-      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
-      await h.rerender()
+      assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
       assert.deepEqual([h.model.drawerOpen, h.model.formError, ctx.actionCalls.length], [false, null, 0])
     }, { node: 'gpu-1' })
 
@@ -212,7 +168,7 @@ describe('port-forward-manager-model', () => {
       assert.deepEqual(ctx.actionCalls, [{ actionId: 'create', input: { nodeId: 'gpu-1', listenHost: '127.0.0.1', listenPort: 18888, targetHost: '127.0.0.1', targetPort: 8888, enabled: true } }])
       assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Created mapping "created-rule"', 'info']])
       assert.equal(h.model.formError, null)
-      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
+      assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
     }, { node: 'gpu-1', create: '1' })
 
     await withModel(ctx, async (h) => {
@@ -220,7 +176,7 @@ describe('port-forward-manager-model', () => {
       await runAndFlush(() => h.model.submitDraft())
       assert.deepEqual(ctx.actionCalls.at(-1), { actionId: 'update', input: { id: 'r-error', name: 'broken-port-updated', nodeId: 'local', listenHost: '127.0.0.1', listenPort: 19000, targetHost: '127.0.0.1', targetPort: 9000, enabled: true } })
       assert.equal(ctx.notifyCalls.at(-1)?.message, 'Updated mapping "broken-port"')
-      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
+      assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
     }, { edit: 'r-error' })
   })
 
@@ -258,14 +214,13 @@ describe('port-forward-manager-model', () => {
       assert.equal(h.model.pendingDelete?.id, 'r-error')
       await runAndFlush(() => h.model.confirmDelete())
       assert.deepEqual([h.model.pendingDelete, ctx.actionCalls.at(-1), ctx.notifyCalls.at(-1)?.message], [null, { actionId: 'delete', input: { id: 'r-error' } }, 'Deleted mapping "broken-port"'])
-      assert.deepEqual(h.scope.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
+      assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
     }, { edit: 'r-error' })
 
     await withModel(makeSpyCtx(), async (h) => {
       act(() => h.model.requestDelete(h.model.editingRow!))
       assert.equal(h.model.pendingDelete?.id, 'r-error')
-      act(() => h.scope.setParams({ edit: undefined }))
-      await h.rerender()
+      h.setParams({})
       assert.deepEqual([h.model.drawerOpen, h.model.pendingDelete], [false, null])
     }, { edit: 'r-error' })
   })

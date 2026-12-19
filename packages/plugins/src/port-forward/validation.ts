@@ -99,6 +99,10 @@ export function assertListenHostAllowed(listenHost: string, allowPublicBind: boo
   }
 }
 
+export const sameForwardingEndpoints = (a: PortForwardRule, b: PortForwardRule): boolean =>
+  a.nodeId === b.nodeId && a.listenHost === b.listenHost && a.listenPort === b.listenPort &&
+  a.targetHost === b.targetHost && a.targetPort === b.targetPort
+
 export const listenEndpointsConflict = (a: { listenHost: string; listenPort: number }, b: { listenHost: string; listenPort: number }): boolean =>
   a.listenPort === b.listenPort && (isWildcardHost(a.listenHost) || isWildcardHost(b.listenHost) || canonicalHostKey(a.listenHost) === canonicalHostKey(b.listenHost))
 
