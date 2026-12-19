@@ -213,7 +213,7 @@ test('Field, Input (prefix/suffix), Textarea, Select, MultiSelect, Switch, Check
   const doc = ssrDom(e(Field, { label: 'API Key', hint: 'Stored encrypted', error: 'Key is required', required: true }, e(Input, { size: 'sm', mono: true, 'aria-describedby': 'custom-note', value: '', readOnly: true })))
   const label = doc.querySelector('label.helmx-field-label')!
   const input = doc.querySelector('input.input.input-sm.mono')!
-  const errEl = doc.querySelector('p.helmx-error-text')!
+  const errEl = doc.querySelector('.helmx-error-text')!
   const hintEl = doc.querySelector('p.helmx-helper-text')!
   assert.deepEqual([label.contains(input), label.getAttribute('for'), input.getAttribute('aria-invalid'), input.hasAttribute('required'), input.getAttribute('aria-describedby'), errEl.getAttribute('role')], [false, input.id, 'true', true, `custom-note ${errEl.id} ${hintEl.id}`, null])
   assert.match(renderToString(e(ErrorText, { live: true }, 'Submit failed')), /role="alert"/)

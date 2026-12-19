@@ -59,7 +59,7 @@ export function Field({ label, hint, error, required = false, layout = 'vertical
       ) : null}
       <div className="helmx-field-control">
         <FieldContext.Provider value={contextValue}>{children}</FieldContext.Provider>
-        {hasError ? <ErrorText id={errorId}>{error}</ErrorText> : null}
+        {hasError ? <div className="helmx-error-text" id={errorId}>{error}</div> : null}
         {hasHint ? <HelperText id={hintId}>{hint}</HelperText> : null}
       </div>
     </div>
