@@ -31,11 +31,13 @@
 
 @media (max-width: 860px) {
   .helmx-modal-backdrop.helmx-mobile-sheet-backdrop { align-items: flex-end; justify-content: center; padding: 0; }
+  /* 底部弹层只靠遮罩明暗差收边：--shadow-modal 的 1px 外描边叠在模糊遮罩上会呈灰白光晕，顶缘发虚 */
   .helmx-modal.helmx-mobile-sheet {
     width: 100vw;
     max-width: min(560px, 100vw);
     max-height: 88dvh;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    box-shadow: none;
     animation: helmxMobileSheetIn var(--dur-normal) var(--ease-out);
   }
   .helmx-mobile-sheet-body { padding: 8px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
