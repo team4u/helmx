@@ -18,7 +18,8 @@ import { NOTES_COPY, NOTES_EDITOR_COPY } from './copy.ts'
 import { extractNoteAssetLinks, removeAssetReferencesFromMarkdown, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteLinkCompleter, type NoteLinkCompleterAnchorRect, type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, getNoteBasenameTitle, buildClientNoteLinkHref } from './models.ts'
+import { NOTES_DEFAULT_VAULT_ID, getNoteBasenameTitle, buildClientNoteLinkHref, type NoteLinkTarget, type NoteReadResult } from './models.ts'
+import { extractMarkdownHeadings, type MarkdownHeadingItem } from './toc.ts'
 import { isPlainEscapeKey } from './shortcuts.ts'
 
 export interface NoteWysiwygEditorProps {
@@ -50,6 +51,7 @@ export interface NoteWysiwygEditorProps {
   onUploadAsset?: (file: File) => Promise<UploadedVaultAsset>
   onStageRemoveAsset?: (assetPath: string) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
+  onReadLinkNote?: (target: NoteLinkTarget) => Promise<NoteReadResult>
   onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
   onEditorHandleChange?: (editor: MarkdownEditorHandle | null) => void
   loader?: MarkdownEditorLoader
@@ -58,16 +60,6 @@ export interface NoteWysiwygEditorProps {
 }
 
 const DOUBLE_BRACKET_TRIGGER_RE = /\[\[([^\[\]\n]*)$/
-
-function replaceLastOccurrenceBeforeOffset(
-  haystack: string, needle: string, replacement: string, approxEndOffset?: number,
-): string | null {
-  if (needle === '') return null
-  const searchFrom = approxEndOffset !== undefined ? Math.min(haystack.length, Math.max(0, approxEndOffset)) : haystack.length
-  const idx = haystack.lastIndexOf(needle, searchFrom)
-  const hit = idx !== -1 ? idx : haystack.lastIndexOf(needle)
-  return hit === -1 ? null : `${haystack.slice(0, hit)}${replacement}${haystack.slice(hit + needle.length)}`
-}
 
 function getCaretViewportRect(container: HTMLElement | null): NoteLinkCompleterAnchorRect | null {
   if (typeof window === 'undefined') return null
@@ -134,11 +126,19 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     mode: 'inline' | 'search' | null
     query: string
     items: NoteLinkCompleterItem[]
+    sectionNote?: NoteLinkCompleterItem
+    chooseNoteFirst?: boolean
+    failed?: boolean
     loading: boolean
     anchorRect: NoteLinkCompleterAnchorRect | null
   }>({ mode: null, query: '', items: [], loading: false, anchorRect: null })
   const linkSearchReqSeqRef = useRef(0)
-  const linkTriggerInfoRef = useRef<{ query: string; textBeforeLength: number } | null>(null)
+  const linkLookup = useRef<{
+    notes?: { query: string; promise: Promise<NoteLinkCompleterItem[]> }
+    sections?: { vault: string; path: string; promise: Promise<MarkdownHeadingItem[]> }
+    selected?: { query: string; note: NoteLinkCompleterItem }
+  }>({})
+  const linkTriggerRef = useRef<string | null>(null)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MarkdownEditorHandle | null>(null)
@@ -234,46 +234,73 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const closeLinkCompleter = useCallback((): void => {
     linkSearchReqSeqRef.current += 1
-    linkTriggerInfoRef.current = null
+    linkTriggerRef.current = null
+    linkLookup.current = {}
     setLinkState((s) => ({ ...s, mode: null, loading: false }))
   }, [])
 
-  const handlePickNoteLink = useCallback(
-    (item: NoteLinkCompleterItem): void => {
-      const trigger = linkTriggerInfoRef.current
-      const { linkMode, vaultId, props: { notePath = '' } } = latestRef.current
-      closeLinkCompleter()
-      if (linkMode === 'search') {
-        const href = buildClientNoteLinkHref(vaultId, notePath, item.vault, item.path)
-        const text = item.title.replace(/[\r\n]+/g, ' ').trim() || getNoteBasenameTitle(item.path)
-        editorRef.current?.insertLink({ href, text })
-        return
-      }
-      if (trigger === null) return
-      const mdLink = buildClientNoteMarkdownLink(vaultId, notePath, item.vault, item.path, item.title)
-      const rawTriggerToken = `[[${trigger.query}`
-      const nextContent = replaceLastOccurrenceBeforeOffset(
-        latestRef.current.draftContent, rawTriggerToken, mdLink, trigger.textBeforeLength,
-      )
-      if (nextContent !== null && editorRef.current !== null) editorRef.current.applyMarkdownEdit(nextContent)
-      else if (editorRef.current !== null) editorRef.current.replaceBeforeCursor(rawTriggerToken.length, mdLink)
-      else if (nextContent !== null) commitFullDraft(nextContent)
-    },
-    [closeLinkCompleter, commitFullDraft],
-  )
+  const handlePickNoteLink = (item: NoteLinkCompleterItem): void => {
+    const trigger = linkTriggerRef.current
+    const { linkMode, vaultId, props: { notePath = '' } } = latestRef.current
+    closeLinkCompleter()
+    const editor = editorRef.current
+    if (!editor || (linkMode === 'inline' && (trigger === null || !editor.getCursorContext().textBeforeCursor.endsWith(trigger)))) return
+    const href = buildClientNoteLinkHref(vaultId, notePath, item.vault, item.path, item.heading?.id)
+    const text = item.title.replace(/[\r\n]+/g, ' ').trim() || getNoteBasenameTitle(item.path)
+    editor.insertLink({ href, text, replaceBefore: trigger?.length })
+  }
 
-  const searchNoteLinks = useCallback((query: string, mode: 'inline' | 'search'): void => {
-    const searchFn = latestRef.current.props.onSearchNotes
-    if (searchFn === undefined) return
+  const searchNoteLinks = useCallback((query: string, mode: 'inline' | 'search', selected?: NoteLinkCompleterItem): void => {
+    const { onSearchNotes, onReadLinkNote } = latestRef.current.props
+    if (!onSearchNotes) return
+    const separator = onReadLinkNote ? query.lastIndexOf('#') : -1
+    const noteQuery = (separator < 0 ? query : query.slice(0, separator)).trim()
+    const sectionQuery = separator < 0 ? '' : query.slice(separator + 1).trim().toLowerCase()
+    const lookup = linkLookup.current
+    if (selected) lookup.selected = { query: noteQuery, note: selected }
+    else if (separator < 0 || lookup.selected?.query !== noteQuery) lookup.selected = undefined
+    const selectedNote = lookup.selected?.note
     const anchorRect = getCaretViewportRect(containerRef.current)
-    setLinkState((s) => ({ ...s, mode, query, loading: true, anchorRect: mode === 'search' && s.mode === 'search' ? s.anchorRect : anchorRect }))
+    setLinkState((s) => ({ ...s, mode, query, loading: true, failed: false, anchorRect: mode === 'search' && s.mode === 'search' ? s.anchorRect : anchorRect }))
     const reqId = ++linkSearchReqSeqRef.current
-    void searchFn(query)
-      .then((items) => { if (linkSearchReqSeqRef.current === reqId) setLinkState((s) => ({ ...s, items, loading: false })) })
-      .catch(() => { if (linkSearchReqSeqRef.current === reqId) setLinkState((s) => ({ ...s, items: [], loading: false })) })
+
+    const resolveItems = async () => {
+      const notes = selectedNote ? [selectedNote] : await (lookup.notes?.query === noteQuery
+        ? lookup.notes : (lookup.notes = { query: noteQuery, promise: onSearchNotes(noteQuery) })).promise
+      if (separator < 0 || !onReadLinkNote || reqId !== linkSearchReqSeqRef.current) return { items: notes }
+      const exact = notes.filter((note) => [note.title, note.path].some((text) => text.toLowerCase() === noteQuery.toLowerCase()))
+      const sectionNote = selectedNote ?? (exact.length === 1 ? exact[0] : notes.length === 1 ? notes[0] : undefined)
+      if (!sectionNote) return { items: notes, chooseNoteFirst: true }
+      if (lookup.sections?.vault !== sectionNote.vault || lookup.sections.path !== sectionNote.path) {
+        const promise = onReadLinkNote({ vaultId: sectionNote.vault, relPath: sectionNote.path }).then((note) => extractMarkdownHeadings(note.content))
+        lookup.sections = { vault: sectionNote.vault, path: sectionNote.path, promise }
+      }
+      const headings = await lookup.sections.promise
+      const sections = headings.filter((heading) => heading.text.toLowerCase().includes(sectionQuery) || heading.id.toLowerCase().includes(sectionQuery))
+      const items = sections.map((heading) => ({ ...sectionNote, title: heading.text, heading }))
+      return { items: sectionQuery === '' ? [sectionNote, ...items] : items, sectionNote }
+    }
+
+    void resolveItems().then(({ items, sectionNote, chooseNoteFirst }) => {
+      if (reqId === linkSearchReqSeqRef.current) setLinkState((s) => ({ ...s, items, sectionNote, chooseNoteFirst, loading: false }))
+    }, () => {
+      if (reqId !== linkSearchReqSeqRef.current) return
+      lookup.notes = undefined
+      lookup.sections = undefined
+      setLinkState((s) => ({ ...s, items: [], failed: true, loading: false }))
+    })
   }, [])
 
   const handleSearchNoteLinks = useCallback((query: string): void => searchNoteLinks(query, 'search'), [searchNoteLinks])
+  const startSectionSelection = (note: NoteLinkCompleterItem): void => {
+    if (!linkState.mode) return
+    const query = linkState.query.includes('#') ? linkState.query : `${note.title || note.path}#`
+    searchNoteLinks(query, linkState.mode, note)
+  }
+  const handlePickLink = (item: NoteLinkCompleterItem): void => {
+    if (linkState.chooseNoteFirst) startSectionSelection(item)
+    else handlePickNoteLink(item)
+  }
   const restoreEditorFocus = useCallback((): boolean => {
     if (editorRef.current === null) return false
     editorRef.current.focus()
@@ -298,7 +325,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       return
     }
     const query = match[1] ?? ''
-    linkTriggerInfoRef.current = { query, textBeforeLength: cursorCtx.textBeforeCursor.length }
+    linkTriggerRef.current = `[[${query}`
     searchNoteLinks(query, 'inline')
   }, [closeLinkCompleter, searchNoteLinks])
 
@@ -523,7 +550,9 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         <NoteLinkCompleter
           open={linkState.mode !== null} query={linkState.query} items={linkState.items} loading={linkState.loading}
           locale={locale} currentVaultId={vaultId} anchorRect={linkState.anchorRect} inputRef={containerRef}
-          onPick={handlePickNoteLink} onClose={closeLinkCompleter}
+          sectionNote={linkState.sectionNote} chooseNoteFirst={linkState.chooseNoteFirst} failed={linkState.failed}
+          onPick={handlePickLink} onClose={closeLinkCompleter}
+          onChooseSection={linkState.mode === 'search' && props.onReadLinkNote ? startSectionSelection : undefined}
           onSearchChange={linkState.mode === 'search' ? handleSearchNoteLinks : undefined}
           onReturnFocus={restoreEditorFocus}
         />

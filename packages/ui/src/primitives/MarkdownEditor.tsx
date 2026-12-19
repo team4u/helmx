@@ -77,7 +77,7 @@ export interface MarkdownEditorHandle {
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void
   insertText: (fragment: string) => void
   insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
-  insertLink: (attrs: { href: string; text: string }) => void
+  insertLink: MarkdownWysiwygEditorInstance['insertLink']
   replaceAllPlainText: (text: string) => void
   applyMarkdownEdit: (next: string) => void
   setCodeBlockLanguage: (pos: number | undefined, language: string) => void
@@ -528,7 +528,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         const href = attrs.href.trim()
         if (!href) return
         if (latestRef.current.effectiveMode === 'wysiwyg' && editorRef.current) editorRef.current.insertLink({ ...attrs, href })
-        else insertTextImpl(`[${(attrs.text.trim() || href).replace(/[\r\n]+/g, ' ').replace(/([\\[\]])/g, '\\$1')}](${href})`)
+        else replaceBeforeCursorImpl(attrs.replaceBefore ?? 0, `[${(attrs.text.trim() || href).replace(/[\r\n]+/g, ' ').replace(/([\\[\]])/g, '\\$1')}](${href})`)
       },
       replaceAllPlainText: (nextText) => {
         if (latestRef.current.effectiveMode === 'wysiwyg' && editorRef.current) {

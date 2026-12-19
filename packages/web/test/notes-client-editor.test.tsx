@@ -152,6 +152,11 @@ describe('notes-client-editor', () => {
         await flushMacrotask()
         const finalMd = inst2.getMarkdown()
         assert.ok(finalMd.includes('![New Diagram](../../assets/2026-12/new.png)') && finalMd.includes('[spec.pdf](../../assets/2026-12/spec.pdf)') && !finalMd.includes('blob:'))
+
+        inst2.replaceAllPlainText('See [[Guide#Plan')
+        inst2.insertLink({ href: 'guide.md#plan', text: 'Plan', replaceBefore: '[[Guide#Plan'.length })
+        assert.equal(inst2.getMarkdown().trim(), 'See [Plan](guide.md#plan)')
+        assert.ok(pm.querySelector('a[href="guide.md#plan"]') !== null)
       } finally { inst1.destroy(); inst2.destroy() }
       assert.ok(disposedImages >= 1 && container.querySelectorAll('.helmx-md-mount').length === 0)
     } finally { container.remove() }
@@ -654,6 +659,47 @@ describe('notes-client-editor', () => {
       assert.ok(searchInput() === null)
       await actKey(pm, 'Enter')
       assert.equal(getWysiwygBody(stageHost).trim(), '参见 [Linked Guide](linked.md)')
+    })
+  })
+
+  test('Chapter links select the exact note and preserve heading IDs in same-vault and cross-vault Markdown', async () => {
+    const sourcePath = 'topics/source.md'
+    const local = { vault: 'default', path: 'topics/plan.md', title: 'Plan' }
+    const remote = { vault: 'work', path: 'guides/Plan.md', title: 'Plan' }
+    const mem = createNotesMemoryActions({
+      onAction: (id, input) => {
+        if (id === 'search') return { hits: [local, remote] }
+        if (id === 'read' && input['path'] === remote.path && input['vault'] === remote.vault) {
+          return makeNoteFixture(remote.path, remote.title, '## Release plan\n\nRemote instructions.')
+        }
+        return undefined
+      },
+    })
+    mem.noteStore[sourcePath] = makeNoteFixture(sourcePath, 'source', '')
+    mem.noteStore[local.path] = makeNoteFixture(local.path, local.title, '## 实施方案\n\nFirst.\n\n## 实施方案\n\nSecond.')
+    await mountNote(sourcePath, { onAction: mem.onAction }, async ({ stageHost, harness }) => {
+      const pm = await enterEdit(stageHost)
+      const picker = '[data-notes-link-completer="true"]'
+      const options = () => [...stageHost.querySelectorAll(`${picker} [role="option"]`)]
+      await setWysiwygBody(stageHost, 'See [[Plan#实施')
+      await waitForCondition(() => options().length === 2 && options()[0]?.textContent?.includes('topics/plan.md') === true)
+      assert.ok(!harness.logs.actions.some((action) => action.actionId === 'read' && action.input['path'] === local.path))
+      await actKey(pm, 'Enter')
+      await waitForCondition(() => options()[1]?.textContent?.includes('L5') === true)
+      await actKey(pm, 'ArrowDown')
+      await actKey(pm, 'Enter')
+      assert.equal(getWysiwygBody(stageHost).trim(), `See [实施方案](plan.md#${encodeURIComponent('实施方案-1')})`)
+
+      await setWysiwygBody(stageHost, '/link-note')
+      await waitForCondition(() => stageHost.querySelector('[data-md-slash-menu="true"]') !== null)
+      await actKey(pm, 'Enter')
+      await waitForCondition(() => options().length === 2)
+      const sectionButtons = stageHost.querySelectorAll(`${picker} button[aria-label^="Choose section"]`)
+      await actClick(sectionButtons[1]!)
+      await waitForCondition(() => options()[1]?.textContent?.includes('Release plan') === true)
+      assert.ok(options()[0]?.textContent?.includes('Link to whole note'))
+      await actClick(options()[1]!)
+      assert.equal(getWysiwygBody(stageHost).trim(), '[Release plan](screen:builtin:notes/library?vault=work&path=guides%2FPlan.md&anchor=release-plan)')
     })
   })
 

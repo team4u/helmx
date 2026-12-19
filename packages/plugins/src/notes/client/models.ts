@@ -380,26 +380,18 @@ export function resolveNoteLink(current: NoteLinkTarget, href: string): NoteLink
   return relPath ? { vaultId: current.vaultId, relPath, ...(anchor ? { anchor } : {}) } : null
 }
 
-export function buildClientNoteMarkdownLink(
-  fromVaultId: string, fromRelPath: string, toVaultId: string, toRelPath: string, label: string,
-): string {
-  const safeLabel =
-    label.replace(/\r?\n+/g, ' ').replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]').trim() ||
-    getNoteBasenameTitle(toRelPath)
-  return `[${safeLabel}](${buildClientNoteLinkHref(fromVaultId, fromRelPath, toVaultId, toRelPath)})`
-}
-
-export function buildClientNoteLinkHref(fromVaultId: string, fromRelPath: string, toVaultId: string, toRelPath: string): string {
+export function buildClientNoteLinkHref(fromVaultId: string, fromRelPath: string, toVaultId: string, toRelPath: string, anchor?: string): string {
   const normFrom = normalizeClientVaultId(fromVaultId)
   const normTo = normalizeClientVaultId(toVaultId)
-  if (normFrom !== normTo) return buildClientNoteDeepLinkTarget(toRelPath, normTo)
+  if (normFrom !== normTo) return buildClientNoteDeepLinkTarget(toRelPath, normTo, anchor)
   const fromDirs = fromRelPath.split('/').slice(0, -1)
   const toParts = toRelPath.split('/')
   const toDirs = toParts.slice(0, -1)
   let common = 0
   while (common < fromDirs.length && common < toDirs.length && fromDirs[common] === toDirs[common]) common += 1
   const relSegs = [...Array<string>(fromDirs.length - common).fill('..'), ...toDirs.slice(common), toParts[toParts.length - 1] ?? toRelPath]
-  return relSegs.map((segment) => encodeURIComponent(segment)).join('/')
+  const relativePath = relSegs.map((segment) => encodeURIComponent(segment)).join('/')
+  return anchor === undefined ? relativePath : `${relativePath}#${encodeURIComponent(anchor)}`
 }
 
 export function formatModifiedTimestamp(modifiedAt: number, _locale: HelmxLocale): string {

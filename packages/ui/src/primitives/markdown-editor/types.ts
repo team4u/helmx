@@ -184,7 +184,7 @@ export interface MarkdownWysiwygEditorInstance {
   replaceAllMatches: (replacement: string) => { readonly replaced: number; readonly state: MarkdownFindMatchState }
   clearFind: () => void
   insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
-  insertLink: (attrs: { href: string; text: string }) => void
+  insertLink: (attrs: { href: string; text: string; replaceBefore?: number }) => void
   insertTable: (rows?: number, cols?: number) => void
   addTableRowBefore: () => boolean
   addTableRowAfter: () => boolean

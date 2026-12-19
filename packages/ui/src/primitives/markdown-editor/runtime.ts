@@ -1345,7 +1345,11 @@ export async function createMarkdownWysiwygEditor(options: MarkdownWysiwygEditor
       },
       insertLink: (attrs) => {
         const href = attrs.href.trim()
-        if (href) runAction((view, ctx) => replaceRangeWithLinkText(view, view.state.selection.from, view.state.selection.to, attrs.text.trim() || href, [linkSchema.type(ctx).create({ href })]))
+        if (href) runAction((view, ctx) => {
+          const { doc, selection } = view.state
+          const from = attrs.replaceBefore === undefined ? selection.from : resolveDeleteStartPos(doc, selection.from, Math.max(0, attrs.replaceBefore))
+          replaceRangeWithLinkText(view, from, selection.to, attrs.text.trim() || href, [linkSchema.type(ctx).create({ href })])
+        })
       },
       insertTable: (rows = 3, cols = 3) => runCmd(insertTableCommand.key, { row: rows, col: cols }),
       addTableRowBefore: () => addTableRow('before'),

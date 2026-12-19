@@ -176,7 +176,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           onDraftChange={onDraftChange} onComposingChange={onComposingChange} onSave={onSave}
           onCompleteEdit={onCompleteEdit} onAskSelection={onAskSelection} onLinkClick={onLinkClick} resolveImageSrc={resolveImage}
           onUploadAsset={onUploadAsset} onStageRemoveAsset={onStageRemoveAsset}
-          onSearchNotes={onSearchNotes}
+          onSearchNotes={onSearchNotes} onReadLinkNote={readNotePreview}
           onBodyEditorReady={onBodyEditorReady} onEditorHandleChange={onEditorHandleChange}
           loader={editorLoader}
           loadingContent={loadingContent}

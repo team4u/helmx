@@ -131,7 +131,7 @@ export function createDomWysiwygLoader(counters?: { mounts: number; destroys: nu
           findNextMatch: () => EMPTY_FIND, findPrevMatch: () => EMPTY_FIND, replaceCurrentMatch: () => EMPTY_FIND,
           replaceAllMatches: () => ({ replaced: 0, state: EMPTY_FIND }),
           insertImage: ({ src, alt }) => mutate(`${currentMd}\n\n![${alt ?? ''}](${src})`),
-          insertLink: ({ href, text }) => mutate(`${currentMd}[${text}](${href})`),
+          insertLink: ({ href, text, replaceBefore = 0 }) => mutate(`${currentMd.slice(0, Math.max(0, currentMd.length - replaceBefore))}[${text}](${href})`),
           undo: () => { const prev = undoStack.pop(); if (prev !== undefined) { redoStack.push(currentMd); mutate(prev, undefined, false) } },
           redo: () => { const next = redoStack.pop(); if (next !== undefined) { undoStack.push(currentMd); mutate(next, undefined, false) } },
           setEditable: (v) => pm.setAttribute('contenteditable', String(v)),
