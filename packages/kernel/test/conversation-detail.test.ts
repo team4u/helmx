@@ -33,7 +33,7 @@ function makeService(state: HostState, opts: { useScheduleHost?: boolean; missin
     store: {} as never,
     stash: { redact: (text: string) => text } as never,
     getConversation: () => state.summary,
-    collectRewindIntervals: async () => [],
+    collectHistoryBoundaries: async () => ({ cuts: [] }),
     ...(opts.useScheduleHost
       ? { scheduleContextUsage: () => { state.scheduleCalls += 1 } }
       : {
@@ -52,16 +52,18 @@ function makeTurnService(allAsc: FauxEntry[], id = 15) {
   const scanLog: Array<{ limit: number; after?: number }> = []
   const summary = summaryOf(id, true, { lastEntryId: allDesc[0]?.id ?? 0 })
   const fauxConv = {
-    entries: async (query: { minEntryId?: number; maxEntryId?: number }, limit: number, cursor?: { after?: number }) => {
+    entries: async (query: { minEntryId?: number; maxEntryId?: number; order?: string }, limit: number, cursor?: { after?: number }) => {
       if (query.minEntryId !== undefined && query.maxEntryId !== undefined) {
         const hit = allDesc.find((e) => e.id === query.minEntryId)
         return { items: hit ? [hit] : [] }
       }
       scanLog.push({ limit, ...(cursor?.after !== undefined ? { after: cursor.after } : {}) })
-      const filtered = cursor?.after !== undefined ? allDesc.filter((e) => e.id < cursor.after!) : allDesc
+      const ascending = query.order === 'ascending'
+      const ordered = ascending ? allAsc : allDesc
+      const filtered = cursor?.after !== undefined ? ordered.filter((e) => ascending ? e.id > cursor.after! : e.id < cursor.after!) : ordered
       const slice = filtered.slice(0, limit)
       const last = slice.at(-1)
-      return { items: slice, ...(slice.length < filtered.length && last ? { next: { after: last.id, order: 'descending' } } : {}) }
+      return { items: slice, ...(slice.length < filtered.length && last ? { next: { after: last.id, order: ascending ? 'ascending' : 'descending' } } : {}) }
     },
   }
   const service = new ConversationDetailService({
@@ -69,11 +71,12 @@ function makeTurnService(allAsc: FauxEntry[], id = 15) {
     store: {} as never,
     stash: { redact: (text: string) => text } as never,
     getConversation: () => summary,
-    collectRewindIntervals: async () =>
+    collectHistoryBoundaries: async () => ({ latestResetEntryId: allAsc.findLast((e) => e.kind === 'pi.reset')?.id, cuts:
       allAsc.filter((e) => e.kind === 'helmx.rewind').map((e) => {
         const d = e.data as { fromEntryId: number; throughEntryId: number }
         return { from: d.fromEntryId, through: d.throughEntryId, marker: e.id }
       }),
+    }),
   })
   return { service, scanLog }
 }
@@ -130,7 +133,7 @@ test('Page 1 inline rewind skips pre-scan; rewind cache serves Page 2 & getConve
     store: {} as never,
     stash: { redact: (text: string) => text } as never,
     getConversation: () => summary,
-    collectRewindIntervals: async () => { collectCalls += 1; return [{ from: 2, through: 4, marker: 5 }] },
+    collectHistoryBoundaries: async () => { collectCalls += 1; return { cuts: [{ from: 2, through: 4, marker: 5 }] } },
   })
 
   const page1 = await service.getConversationDetail(9, { limit: 2 })
@@ -278,4 +281,20 @@ test('UTF-8 page budgets resume at the last returned entry and leave full entry 
     const cursor = service.encodeDetailCursor(15, { after: position, order: 'descending' })
     await assertRejectsCode(() => service.getConversationDetail(15, { cursor }), 'validation_error', 400)
   }
+})
+
+
+test('history windows seek directly around a visible entry and continue in either direction', async () => {
+  const { service, scanLog } = makeTurnService(Array.from({ length: 85 }, (_, i) => i === 49 ? { id: i + 1, kind: 'pi.reset' } : asstE(i + 1, 'reply')))
+  const page = await service.getConversationDetail(15, { aroundEntryId: 20, limit: 5 })
+  assert.deepEqual(page.entries.map((e) => e.id), [18, 19, 20, 21, 22])
+  assert.equal(page.latestResetEntryId, 50)
+  assert.ok(scanLog.every((call) => call.after === 20))
+  const older = await service.getConversationDetail(15, { cursor: page.nextCursor, limit: 2 })
+  const newer = await service.getConversationDetail(15, { cursor: page.newerCursor, limit: 2 })
+  assert.deepEqual(older.entries.map((e) => e.id), [16, 17])
+  assert.deepEqual(newer.entries.map((e) => e.id), [23, 24])
+  await assertRejectsCode(() => service.getConversationDetail(15, { aroundEntryId: 86 }), 'not_found', 404)
+  const rewound = makeTurnService([inputE(1, 'start'), asstE(2, 'hidden'), rewindE(3, 2, 2)])
+  await assertRejectsCode(() => rewound.service.getConversationDetail(15, { aroundEntryId: 2 }), 'not_found', 404)
 })

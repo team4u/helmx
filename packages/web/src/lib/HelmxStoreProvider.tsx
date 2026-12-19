@@ -12,7 +12,7 @@ import { PluginClientHostBridge } from './plugin-host-bridge.js'
 import { collectRightStageConversationIds } from './right-stage-model.js'
 import {
   HelmxExternalStoreContext, useActiveModal, useAuthenticated, useConversationDetail, useHighlightedEntry,
-  useLoadError, useLocationState, useLocationTargets, useProfilesSlice, useRightStage, useSseConnected,
+  useLocationState, useLocationTargets, useProfilesSlice, useRightStage, useSseConnected,
   useThemePreferencesState,
 } from './store-context.js'
 import { applyDocumentLocale } from './theme-preferences.js'
@@ -45,8 +45,7 @@ function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
 
 function HighlightedEntryActiveWatcher({ store, conversationId, highlightedEntry }: { store: HelmxExternalStore; conversationId: number; highlightedEntry: { conversationId: number; entryId: number } }) {
   const detail = useConversationDetail(conversationId)
-  const historyError = useLoadError(`history:${conversationId}`)
-  useEffect(() => { store.navActions.stepHighlightedEntry() }, [store, highlightedEntry, detail, historyError])
+  useEffect(() => { store.navActions.stepHighlightedEntry() }, [store, highlightedEntry, detail])
   return null
 }
 

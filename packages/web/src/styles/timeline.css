@@ -8,6 +8,8 @@
 .timeline-load-older-btn { align-self: center; width: fit-content; }
 .timeline-inner > .timeline-human-wrap:not(:first-child) { margin-top: 8px; }
 .timeline-loading-state { justify-content: center; gap: 8px; padding: 48px 0; }
+.timeline-scroll[data-restoring-position] > * { visibility: hidden; }
+.timeline-restore-indicator { position: absolute; inset: 0 0 auto; pointer-events: none; }
 .timeline-empty-state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 40px 0 12px; color: var(--fg-muted); font-size: 12px; }
 .timeline-human-wrap { display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
 .tl-cv-xs { content-visibility: auto; contain-intrinsic-size: auto 48px; }

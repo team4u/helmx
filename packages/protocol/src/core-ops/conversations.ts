@@ -61,19 +61,21 @@ export const CONVERSATION_CORE_OPERATIONS = [
   }),
   defineCoreOp('conversations.get', {
     description:
-      'Read a conversation summary or its timeline. summary returns metadata only. compact (default) returns up to 30 recent entries by default and omits thinking and provider metadata. full returns the timeline display projection. Use limit or turns and pass nextCursor as cursor for older pages.',
+      'Read a conversation summary or its timeline. summary returns metadata only. compact (default) returns up to 30 recent entries by default and omits thinking and provider metadata. full returns the timeline display projection. Use aroundEntryId to open history near a visible entry. Use limit or turns and pass nextCursor for older pages or newerCursor for newer pages.',
     inputSchema: s.object(
       {
         conversationId: POS_INT,
         limit: s.optional(s.integer({ minimum: 1, maximum: MAX_CONVERSATION_DETAIL_LIMIT })),
         turns: s.optional(s.integer({ minimum: 1, maximum: MAX_CONVERSATION_DETAIL_TURNS })),
         cursor: s.optional(s.string({ minLength: 1, maxLength: MAX_CONVERSATION_DETAIL_CURSOR_LENGTH })),
+        aroundEntryId: s.optional(POS_INT),
         view: s.optional(s.enum(CONVERSATION_DETAIL_VIEWS)),
       },
       { not: { anyOf: [
         { required: ['limit', 'turns'] },
+        { required: ['aroundEntryId', 'cursor'] },
         { required: ['view'], properties: { view: { const: 'summary' } }, anyOf: [
-          { required: ['limit'] }, { required: ['turns'] }, { required: ['cursor'] },
+          { required: ['limit'] }, { required: ['turns'] }, { required: ['cursor'] }, { required: ['aroundEntryId'] },
         ] },
       ] } },
     ),

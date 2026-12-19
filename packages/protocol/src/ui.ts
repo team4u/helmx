@@ -681,7 +681,7 @@ export const RESERVED_SLASH_COMMANDS = ['new', 'clear', 'compact'] as const
 
 /** Runtime symbols exported by `@helmx/ui` for plugin `client.tsx` and web consumers. */
 export const UI_SHARED_EXPORTS = [
-  'UiScope', 'useUiScopeId', 'UiStateScope', 'usePersistedState',
+  'UiScope', 'useUiScopeId', 'UiStateScope', 'usePersistedState', 'useReadingPosition',
   'UiLocaleProvider', 'useUiLocale', 'useUiTranslator',
   'HELMX_LOCALES', 'DEFAULT_HELMX_LOCALE', 'isHelmxLocale', 'normalizeLocaleTag',
   'parseLocalizedText', 'resolveLocalizedText', 'createLocaleTranslator',
@@ -721,6 +721,7 @@ export const UI_SHARED_EXPORTS = [
 
 /** Runtime symbols exported by `@helmx/plugin-client` for plugin `client.tsx` (disjoint from `UI_SHARED_EXPORTS`). */
 export const PLUGIN_CLIENT_SHARED_EXPORTS = [
+  'captureMarkdownViewport', 'collectMarkdownBlocks', 'parseMarkdownViewport', 'restoreMarkdownViewport',
   'usePluginContext', 'usePluginLocale', 'usePluginTranslator',
   'usePluginDoc', 'usePluginDocState', 'usePluginSessionDoc', 'usePluginSessionDocState',
   'useToolActivity', 'useTimelineToolCalls', 'useConversations', 'useConversation', 'usePlugins', 'usePluginConfig',

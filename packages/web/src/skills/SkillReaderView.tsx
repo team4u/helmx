@@ -1,10 +1,11 @@
+import { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport } from '@helmx/plugin-client'
 import type * as React from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { SkillSummary } from '@helmx/protocol/browser'
 import {
   Badge, Button, CopyButton, EmptyState, HelmxIcon, LoadingState, PaneToolbar,
   Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger,
-  SearchBox, Select, Stack, useListKeyboardNav, type BadgeTone,
+  SearchBox, Select, Stack, useIsomorphicLayoutEffect, useListKeyboardNav, useReadingPosition, type BadgeTone,
 } from '@helmx/ui'
 import { CenterTabSwitch, StatusCallout } from '../centers/CenterPrimitives.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
@@ -129,16 +130,21 @@ function SkillFilePicker({ skillId, files, activePath, activeFile, inline = fals
 }
 
 export interface SkillReaderViewProps {
-  skill: SkillSummary | null; open: boolean; inline?: boolean; initialContent?: string
+  skill: SkillSummary | null; open: boolean; inline?: boolean; initialContent?: string; nodeScope?: SkillScope
   readSkill?: (id: string, path?: string) => Promise<{ text: string }>; catalogLoading?: boolean; catalogError?: string | null
 }
 
-export function SkillReaderView({ skill, open, inline = false, initialContent, readSkill, catalogLoading = false, catalogError = null }: SkillReaderViewProps): React.JSX.Element {
+export function SkillReaderView({ skill, open, inline = false, initialContent, nodeScope, readSkill, catalogLoading = false, catalogError = null }: SkillReaderViewProps): React.JSX.Element {
   const { t } = useWebLocale()
   const [loading, setLoading] = useState(false)
-  const [content, setContent] = useState<string>(() => initialContent ?? '')
+  const [loaded, setLoaded] = useState<{ key: string; text: string } | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string | null>(null)
-  const [activePath, setActivePath] = useState('')
+  const skillKey = JSON.stringify(skill?.source === 'node' ? [skill.id, nodeScope?.nodeId, nodeScope?.cwd] : [skill?.id])
+  const [selected, setSelected] = useState({ skillKey, path: '' })
+  const activePath = selected.skillKey === skillKey ? selected.path : ''
+  const setActivePath = (path: string) => setSelected({ skillKey, path })
   const [viewMode, setViewMode] = useState<'rich' | 'source'>('rich')
   const loadGenRef = useRef(0)
 
@@ -149,16 +155,30 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, r
   const isMarkdown = isSkillMarkdownFile(activePath)
   const richText = isMarkdown && viewMode === 'rich'
 
-  useEffect(() => { setActivePath(''); setViewMode('rich') }, [skill?.id])
+  const fileKey = `${skillKey}/${activePath}`
+  const content = loaded?.key === fileKey ? loaded.text : activePath === '' ? initialContent ?? '' : ''
+  const ready = open && skill !== undefined && loaded?.key === fileKey && !loading && !error
+
+  useEffect(() => { setViewMode('rich') }, [skill?.id])
 
   useEffect(() => {
-    if (!skill || !open) { if (initialContent === undefined) setContent(''); setError(null); setLoading(false); return }
+    if (!skill || !open) { setLoaded(null); setError(null); setLoading(false); return }
     const gen = ++loadGenRef.current
     setLoading(true); setError(null)
     ;(readSkill ?? skillsApi.read)(skill.id, activePath || undefined)
-      .then((res) => { if (loadGenRef.current === gen) { setContent(res.text ?? ''); setLoading(false) } })
+      .then((res) => { if (loadGenRef.current === gen) { setLoaded({ key: fileKey, text: res.text ?? '' }); setLoading(false) } })
       .catch((err) => { if (loadGenRef.current === gen) { setError(errorText(err)); setLoading(false) } })
-  }, [skill?.id, activePath, open, readSkill, initialContent])
+    return () => { loadGenRef.current += 1 }
+  }, [skill?.id, activePath, open, readSkill, fileKey])
+
+  useIsomorphicLayoutEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = 0 }, [fileKey, richText])
+
+  useReadingPosition({
+    scopeKey: `skill:${fileKey}:${richText ? 'rich' : 'source'}`,
+    scroller: scrollRef, active: open && !catalogLoading && !catalogError, ready, parse: parseMarkdownViewport,
+    capture: (scroller) => scroller.scrollTop <= 4 ? null : captureMarkdownViewport(scroller, collectMarkdownBlocks(bodyRef.current, { source: !richText })),
+    restore: (scroller, snapshot) => { restoreMarkdownViewport(scroller, collectMarkdownBlocks(bodyRef.current, { source: !richText }), snapshot) },
+  })
 
   if (catalogLoading) return <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
   if (catalogError) return <StatusCallout tone="err">{catalogError}</StatusCallout>
@@ -193,13 +213,13 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, r
           </>
         }
       />
-      <div className="skill-reader-scroll flex-1 flex-col gap-2" tabIndex={0} role="region" aria-label={activeDisplayPath}>
-        <div className="skill-reader-body flex-col" data-mode={richText ? 'rich' : 'source'}>
+      <div ref={scrollRef} className="skill-reader-scroll flex-1 flex-col gap-2" tabIndex={0} role="region" aria-label={activeDisplayPath}>
+        <div ref={bodyRef} className="skill-reader-body flex-col" data-mode={richText ? 'rich' : 'source'}>
           {error ? <StatusCallout tone="err">{t('skills.drawer.readFailed', { error })}</StatusCallout>
             : loading && content === '' ? <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
             : content === '' ? <EmptyState compact icon="file-text" className="skill-reader-placeholder" title={t('skills.drawer.fileEmpty')} />
             : richText ? <div className="skill-reader-doc selectable"><MarkdownView text={content} frontmatterTitle={t('skills.reader.metadataHeading')} frontmatterVariant="elevated" /></div>
-            : <div className="skill-reader-code flex-col"><CodeBlockView code={content} language={skillFileLanguage(activePath)} /></div>}
+            : <div className="skill-reader-code flex-col"><CodeBlockView code={content} showLineNumbers language={skillFileLanguage(activePath)} /></div>}
         </div>
       </div>
     </div>

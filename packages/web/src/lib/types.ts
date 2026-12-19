@@ -309,7 +309,9 @@ export interface HelmxStoreValue {
   refreshAssets(): Promise<void>
   syncPlugins(plugins: PluginSummary[]): void
   refreshNodes(): Promise<NodeInfo[] | undefined>
-  loadConversationDetail(conversationId: number, force?: boolean, opts?: { silent?: boolean; limit?: number; turns?: number }): Promise<ConversationDetail | undefined>
+  loadConversationDetail(conversationId: number, force?: boolean, opts?: { silent?: boolean; limit?: number; turns?: number; latest?: boolean }): Promise<ConversationDetail | undefined>
+  loadConversationAroundEntry(conversationId: number, entryId: number, options?: { signal?: AbortSignal; savedAtEntryId?: number; isCurrent?: () => boolean }): Promise<'ready' | 'missing' | 'unavailable'>
+  loadNewerEntries(conversationId: number): Promise<void>
   loadEarlierEntries(conversationId: number, opts?: { quiet?: boolean }): Promise<void>
   backfillConversationEntry(conversationId: number, entry: ConversationEntry): void
   loadConversationArtifacts(conversationId: number, opts?: { silent?: boolean }): Promise<PublicArtifactMetadata[] | undefined>

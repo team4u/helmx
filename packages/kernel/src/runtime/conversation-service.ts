@@ -4,7 +4,6 @@
  */
 import { createHash } from 'node:crypto'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import type { Harness } from '@earendil-works/pi-durable'
 import {
   DEFAULT_CONVERSATION_LIST_LIMIT,
   HelmxError,
@@ -68,10 +67,9 @@ import {
 } from './conversation-service/ctx.js'
 import { assertGuardShape } from './conversation-service/guarded-mutations.js'
 import {
-  collectRewindIntervals,
+  collectHistoryBoundaries,
   continueConversation,
   submitInput,
-  type RewindInterval,
   type SubmitInputOptions,
 } from './conversation-service/input-rewind.js'
 import {
@@ -112,7 +110,7 @@ export class ConversationService {
       store: options.store,
       stash: options.stash,
       getConversation: (id) => this.getConversation(id),
-      collectRewindIntervals: (conv) => collectRewindIntervals(conv),
+      collectHistoryBoundaries,
       ensureContextUsage: (id) => options.tracker.ensureContextUsage(id),
     })
   }
@@ -272,9 +270,6 @@ export class ConversationService {
   async readQueuedInput(id: number, submissionId: number): Promise<ConversationQueuedInput | undefined> {
     this.ctx.assertOpen()
     return readQueuedInput(this.ctx, id, submissionId)
-  }
-  collectRewindIntervals(conversation: NonNullable<Awaited<ReturnType<Harness['conversation']>>>): Promise<RewindInterval[]> {
-    return collectRewindIntervals(conversation)
   }
   async rebuildFts(listIds: () => Array<{ id: number; title: string }> = () => this.listConversations().map((c) => ({ id: c.id, title: c.title }))): Promise<void> {
     this.ctx.assertWritable()

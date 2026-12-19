@@ -6,7 +6,7 @@ import { afterEach, test } from 'vitest'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 import {
   DEFAULT_UI_STATE_MAX_BYTES, DEFAULT_UI_STATE_MAX_SCOPES, ScreenSection, UI_STATE_STORAGE_PREFIX,
-  UiScope, UiStateProvider, UiStateScope, UiStateStore, usePersistedState, useUiStateScope,
+  UiScope, UiStateProvider, UiStateScope, UiStateStore, usePersistedState, useReadingPosition, useUiStateScope,
   type UiStateStorageLike,
 } from '../src/index.js'
 import { actClick, createMemoryStorage, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
@@ -305,4 +305,48 @@ test('UiStateScope sandbox, usePersistedState sync/fallback/SSR, ScreenSection p
   for (const hostOnly of ['UI_STATE_STORAGE_PREFIX', 'DEFAULT_UI_STATE_MAX_BYTES', 'DEFAULT_UI_STATE_MAX_SCOPES', 'UiStateStore', 'UiStateProvider', 'UiStateStoreContext', 'UiStateScopeContext', 'useUiStateStore', 'useUiStateScope']) {
     assert.equal(shared.includes(hostOnly), false)
   }
+})
+
+
+test('reading position waits for content and yields to user input or a loaded view', async () => {
+  const store = makeStore(mockStorage(true))
+  const key = a('reading-position', 'conv:42')
+  store.set(key, 380)
+  const restored: number[] = []
+  function Reader({ ready, skipRestore }: { ready: boolean; skipRestore?: boolean }) {
+    const scroller = React.useRef<HTMLDivElement>(null)
+    const { pending } = useReadingPosition({
+      scopeKey: 'conv:42', scroller, active: true, ready, skipRestore,
+      parse: (raw) => typeof raw === 'number' ? raw : undefined,
+      capture: (el) => el.scrollTop,
+      restore: (el, position) => { el.scrollTop = position; restored.push(position) },
+    })
+    return <div data-pending={pending ?? undefined} ref={(el) => {
+      scroller.current = el
+      if (el) Object.defineProperty(el, 'clientHeight', { configurable: true, value: 240 })
+    }} />
+  }
+  await withMountedRoot(<UiStateProvider store={store}><Reader ready={false} /></UiStateProvider>, async ({ host, root }) => {
+    const viewport = host.firstElementChild as HTMLElement
+    assert.equal(viewport.getAttribute('data-pending'), '380')
+    await React.act(() => { viewport.dispatchEvent(new WheelEvent('wheel')) })
+    assert.ok(root)
+    await React.act(() => { root.render(<UiStateProvider store={store}><Reader ready /></UiStateProvider>) })
+    assert.deepEqual(restored, [])
+    assert.equal(store.get(key, null), 380)
+    await React.act(() => {
+      viewport.scrollTop = 102
+      viewport.dispatchEvent(new Event('scroll'))
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    assert.equal(store.get(key, null), 102)
+  })
+  await withMountedRoot(<UiStateProvider store={store}><Reader ready /></UiStateProvider>, ({ host }) => {
+    assert.equal((host.firstElementChild as HTMLElement).scrollTop, 102)
+    assert.deepEqual(restored, [102])
+  })
+  await withMountedRoot(<UiStateProvider store={store}><Reader ready skipRestore /></UiStateProvider>, () => {
+    assert.deepEqual(restored, [102])
+  })
+  store.dispose()
 })

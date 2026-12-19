@@ -1,12 +1,12 @@
 /**
  * Bounded conversation entry window at store and timeline level: un-trimmable heads rebase
  * through a latest-page reload triggered by the cache-retention controller, deep paging keeps
- * exact `nextCursor` values across head trims, highlighted entries newer than a trimmed live
- * end reload the latest page before paging older, and the timeline offers "Jump to latest".
+ * exact `nextCursor` values across head trims, entry links seek directly across window bounds, and the timeline offers both forward navigation and "Jump to latest".
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
@@ -92,7 +92,7 @@ describe('conversation-entry-window', () => {
       assert.deepEqual([detailGetCalls(calls).map(cursorOf), detailOf(store).entries[0]!.id, detailOf(store).nextCursor, readEntryWindow(detailOf(store)).newerTrimmed, detailOf(store).entries.length <= ENTRY_WINDOW_MAX_ENTRIES], [['c1', 'c1', 'c2'], 1, null, true, true])
       // A silent latest-page reload that fails leaves the window untouched and reports no load error.
       failLatest = true
-      await act(async () => { await store.actions.loadConversationDetail(1, true, { silent: true }) })
+      await act(async () => { await store.actions.loadConversationDetail(1, true, { silent: true, latest: true }) })
       assert.deepEqual([detailOf(store).entries[0]!.id, readEntryWindow(detailOf(store)).newerTrimmed, store.getLoadErrorsMap()['conversation:1']], [1, true, undefined])
     } finally {
       restore()
@@ -100,7 +100,7 @@ describe('conversation-entry-window', () => {
     }
   })
 
-  test('highlighted entries newer than the trimmed live end reload the latest page before paging older', async () => {
+  test('highlighted entries outside the loaded window seek directly in either direction', async () => {
     const calls: RecordedFetchCall[] = []
     const trimmed: EntryWindowState = { anchors: [{ first: 1, before: undefined, after: 'c1' }], bytes: 10, newerTrimmed: true, overflow: false }
     const trimmedDetail: WindowedConversationDetail = { ...conv(), entries: turns(1, 5), nextCursor: 'c1', entryWindow: trimmed }
@@ -113,15 +113,15 @@ describe('conversation-entry-window', () => {
     try {
       act(() => { store.navActions.stepHighlightedEntry() })
       await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)) })
-      assert.deepEqual([detailGetCalls(calls).map(cursorOf), readEntryWindow(detailOf(store)).newerTrimmed, detailOf(store).nextCursor], [[null], false, 'c0'])
-      // The watcher re-runs on the reloaded detail and now finds the entry instead of requesting older pages.
+      assert.deepEqual([detailGetCalls(calls).map((call) => new URLSearchParams(call.search).get('aroundEntryId')), readEntryWindow(detailOf(store)).newerTrimmed, detailOf(store).nextCursor], [['50'], false, 'c0'])
+      // The watcher consumes the entry once the anchored page lands.
       act(() => { store.navActions.stepHighlightedEntry() })
       assert.deepEqual([detailGetCalls(calls).length, store.getNavSlice().highlightedEntry], [1, { conversationId: 1, entryId: 50 }])
     } finally {
       restore()
       store.dispose()
     }
-    // A highlighted entry older than the trimmed window head still pages older directly.
+    // An older entry uses the same direct request.
     const olderCalls: RecordedFetchCall[] = []
     const olderDetail: WindowedConversationDetail = { ...trimmedDetail, entries: turns(100001, 5), entryWindow: { ...trimmed, anchors: [{ first: 100001, before: undefined, after: 'c1' }] } }
     const store2 = makeTestStore({ highlightedEntry: { conversationId: 1, entryId: 99999 }, conversations: [conv()], conversationDetails: { 1: olderDetail } })
@@ -129,11 +129,48 @@ describe('conversation-entry-window', () => {
     try {
       act(() => { store2.navActions.stepHighlightedEntry() })
       await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)) })
-      assert.deepEqual(olderCalls.map(cursorOf), ['c1'])
+      assert.deepEqual(olderCalls.map((call) => new URLSearchParams(call.search).get('aroundEntryId')), ['99999'])
     } finally {
       restore2()
       store2.dispose()
     }
+  })
+
+  test('a late latest refresh leaves an anchored window in place and newer paging reaches the live end', async () => {
+    const store = makeTestStore({ conversations: [conv()], conversationDetails: { 1: { ...conv(), entries: turns(51, 4) } } })
+    const latest = deferred<Response>()
+    const lookup = deferred<Response>()
+    await withFetchStub((input) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.searchParams.has('aroundEntryId')) return lookup.promise
+      if (url.searchParams.get('cursor') === 'fwd') return Promise.resolve(jsonOk({ ...conv(), entries: turns(19, 3), nextCursor: 'older' }))
+      return latest.promise
+    }, async () => {
+      const refresh = store.actions.loadConversationDetail(1, true, { silent: true })
+      const jump = store.actions.loadConversationAroundEntry(1, 15)
+      await act(async () => {
+        lookup.resolve(jsonOk({ ...conv(), entries: turns(13, 3), nextCursor: 'older', newerCursor: 'fwd' }))
+        assert.equal(await jump, 'ready')
+        latest.resolve(jsonOk({ ...conv(), entries: turns(51, 4) }))
+        await refresh
+      })
+      assert.equal(readEntryWindow(detailOf(store)).newerTrimmed, true)
+      assert.deepEqual(detailOf(store).entries.map((entry) => entry.id), [13, 14, 15, 16, 17, 18])
+      await act(async () => { await store.actions.loadNewerEntries(1) })
+      assert.equal(readEntryWindow(detailOf(store)).newerTrimmed, false)
+      assert.deepEqual(detailOf(store).entries.map((entry) => entry.id), [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24])
+    })
+    store.dispose()
+  })
+
+  test('a reset newer than the saved checkpoint prevents opening the old window', async () => {
+    const store = makeTestStore({ conversations: [conv()], conversationDetails: { 1: { ...conv(), entries: turns(51, 4) } } })
+    await withFetchStub(async () => jsonOk({ ...conv(), entries: turns(13, 3), newerCursor: 'fwd', latestResetEntryId: 50 }), async () => {
+      const result = await store.actions.loadConversationAroundEntry(1, 15, { savedAtEntryId: 41 })
+      assert.equal(result, 'missing')
+      assert.equal(detailOf(store).entries[0]?.id, 51)
+    })
+    store.dispose()
   })
 
   test('timeline renders the newer-gap notice instead of live-tail affordances and "Jump to latest" reloads', async () => {
@@ -152,10 +189,11 @@ describe('conversation-entry-window', () => {
     assert.equal(host.querySelectorAll('.timeline-error-notice-wrap, .msg-live-waiting').length, 0)
     assert.equal(host.textContent!.includes('streaming tail'), false)
     assert.ok(host.querySelector('button[aria-label="Regenerate response"]') === null)
-    const jump = gap.querySelector<HTMLButtonElement>('button')!
-    assert.equal(jump.textContent, 'Jump to latest')
-    await actClick(jump)
-    assert.deepEqual(loads, [[1, true, { silent: true }]])
+    const [newer, jump] = gap.querySelectorAll<HTMLButtonElement>('button')
+    assert.equal(newer!.textContent, 'Load newer messages')
+    assert.equal(jump!.textContent, 'Jump to latest')
+    await actClick(jump!)
+    assert.deepEqual(loads, [[1, true, { silent: true, latest: true }]])
     // Once the latest page lands the gap notice disappears and the live tail renders again.
     act(() => { store.updateLive((s) => ({ ...s, conversationDetails: { ...s.conversationDetails, 1: { ...detailOf(store), entryWindow: { ...trimmed, newerTrimmed: false } } } })) })
     assert.ok(host.querySelector('[data-timeline-newer-gap="true"]') === null)

@@ -249,6 +249,8 @@ export function applySnapshot(previous: LiveState, snapshot: HelmxSnapshot): Liv
 export interface MergeConversationDetailOptions {
   /** The page was fetched with the current head cursor and is older than the window. */
   readonly olderPage?: boolean
+  readonly newerPage?: boolean
+  readonly replaceWindow?: boolean
   /** Cursor the page was fetched with (recorded so head trims keep `nextCursor` exact). */
   readonly cursor?: string
 }
@@ -267,11 +269,12 @@ const omitPendingOverflow = (overflow: ReadonlySet<number>, id: number): Readonl
 export function mergeConversationDetail(state: LiveState, detail: ConversationDetail, opts: MergeConversationDetailOptions = {}): LiveState {
   const olderPage = opts.olderPage === true
   const current = state.conversationDetails[detail.id]
-  const pending = state.pendingEntries[detail.id] ?? []
+  const pending = detail.newerCursor || opts.replaceWindow ? [] : state.pendingEntries[detail.id] ?? []
   const pendingOverflow = state.pendingEntryOverflow.has(detail.id)
   const prevWindow = readEntryWindow(current)
   const detailIds = new Set(detail.entries.map((e) => e.id))
-  const preserveWindow = olderPage || (current !== undefined && current.entries.some((e) => detailIds.has(e.id)) && detail.nextCursor !== undefined)
+  const preserveWindow = !opts.replaceWindow && (olderPage || opts.newerPage === true
+    || (current !== undefined && current.entries.some((e) => detailIds.has(e.id)) && detail.nextCursor !== undefined))
   const pageEntries = new Map<number, ConversationEntry>()
   for (const e of [...detail.entries, ...pending]) pageEntries.set(e.id, e)
   const entries = new Map<number, ConversationEntry>()
@@ -290,10 +293,12 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   const anchors = pageAnchor !== undefined ? recordPageAnchor(preserveWindow ? prevWindow.anchors : [], pageAnchor) : preserveWindow ? prevWindow.anchors : []
   const fit = fitEntryWindow({
     entries: nextEntries, pageEntries: sortEntries([...pageEntries.values()]), anchors, pageAnchor, pageCursor: detail.nextCursor, olderPage,
-    newerTrimmed: preserveWindow && prevWindow.newerTrimmed, pendingOverflow,
+    newerTrimmed: preserveWindow && prevWindow.newerTrimmed, pendingOverflow: pendingOverflow && !opts.replaceWindow,
     headFallbackCursor: !olderPage && preserveWindow && current !== undefined ? current.nextCursor : detail.nextCursor,
   })
   nextEntries = fit.entries as ConversationEntry[]
+  const tailWasTrimmed = olderPage && nextEntries.at(-1)?.id !== sorted.at(-1)?.id
+  const newerCursor = olderPage ? (tailWasTrimmed ? undefined : current?.newerCursor) : detail.newerCursor
   const summary = state.conversations.find((c) => c.id === detail.id)
   const usage = summary?.contextUsage ?? detail.contextUsage
   const conversations = summary && usage !== undefined && summary.contextUsage === undefined
@@ -306,8 +311,9 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
     ...(usage !== undefined ? { contextUsage: usage } : {}),
     entries: nextEntries,
     nextCursor: fit.nextCursor,
+    newerCursor,
   }, summary ?? detail)
-  const windowState: EntryWindowState = { anchors: fit.anchors, bytes: fit.bytes, newerTrimmed: fit.newerTrimmed, overflow: fit.overflow }
+  const windowState: EntryWindowState = { anchors: fit.anchors, bytes: fit.bytes, newerTrimmed: fit.newerTrimmed || newerCursor !== undefined, overflow: fit.overflow }
   const withWindow = withEntryWindow(candidate, windowState)
   const nextDetail = current && nextEntries === current.entries && isStructurallyEqual(current, withWindow) ? current : withWindow
   const hadPending = Object.hasOwn(state.pendingEntries, String(detail.id))
@@ -347,7 +353,11 @@ export function applyConversationEntry(state: LiveState, conversationId: number,
     const window = readEntryWindow(detail)
     const idx = detail.entries.findIndex((i) => i.id === entry.id)
     const known = idx >= 0
-    if (!known && window.newerTrimmed) return state
+    if (!known && window.newerTrimmed) {
+      return entry.kind !== 'pi.reset' ? state : { ...state, conversationDetails: {
+        ...state.conversationDetails, [conversationId]: { ...detail, latestResetEntryId: entry.id },
+      } }
+    }
     if (known && detail.entries[idx] === entry) return state
     const next = withLiveWindow(detail, known ? detail.entries.map((e, i) => (i === idx ? entry : e)) : [...detail.entries, entry], window)
     return { ...state, conversationDetails: { ...state.conversationDetails, [conversationId]: next } }

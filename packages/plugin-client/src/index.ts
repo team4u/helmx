@@ -143,3 +143,6 @@ export { readMarkdownDocumentHeadings, slugifyMarkdownHeading } from './markdown
 export type { MarkdownDocumentHeading } from './markdown-document.js'
 
 export { isSchemaTimezoneValue, readSchemaValuePath, schemaFormErrorsFrom, schemaValuePath } from '@helmx/protocol/browser'
+
+export { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport } from './markdown-viewport.js'
+export type { MarkdownViewport, MarkdownViewportBlock } from './markdown-viewport.js'
