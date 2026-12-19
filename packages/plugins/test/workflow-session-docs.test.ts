@@ -27,10 +27,13 @@ import {
   type WorkflowLocalizedBadgesDocState,
 } from '../src/workflow/projection.js'
 import {
+  createMemoryKvStore,
   formatResultPreview,
   MAX_HEADER_NODES,
   MAX_HEADER_PROGRESS,
   slimNodeForHeader,
+  WorkflowService,
+  type RunHeader,
 } from '../src/workflow/runs/index.js'
 import { runWorkflow } from '../src/workflow/dsl/index.js'
 import { createHelmx } from '../../hub/src/app.js'
@@ -41,7 +44,7 @@ import {
   makeConversationSummary,
   cleanupDir,
 } from './helpers/plugin-test-env.js'
-import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
+import { makeWorkflowServiceHost, readRunDetail, WorkflowPluginBackendStub, writeRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConv = (id: number, parent?: number): ConversationSummary =>
   makeConversationSummary({ id, ...(parent !== undefined ? { parentConversationId: parent } : {}) })
@@ -303,6 +306,76 @@ test('分片瘦身与预览脱敏：剥离大 result、保留 preview，inspect 
   assert.ok(slimmed.outputPreview !== undefined && slimmed.outputPreview.length <= 160)
   assert.equal(slimmed.outputPreview.includes('SECRET_TAIL'), false)
   assert.ok(slimmed.outputPreview.includes('***'))
+})
+
+test('恢复同 ID 节点时保留 KV 中的执行句柄、详情输出及会话投影', async (t) => {
+  const records = createMemoryKvStore<RunHeader>()
+  const updates: WorkflowRunSummary[] = []
+  const handles = makeProjectionHandles()
+  const service = new WorkflowService({
+    dataDir, kv: records, autoRecoverOnRestart: false,
+    host: makeWorkflowServiceHost({
+      emitEvent(type, payload) {
+        assert.equal(type, 'workflow.updated')
+        const { run } = payload as { run: WorkflowRunSummary }
+        updates.push(run)
+        projection.upsertRun(run)
+      },
+    }),
+  })
+  const projection = createRunsProjection({
+    runsDoc: handles.runsDoc, badgesDoc: handles.badgesDoc,
+    listRuns: () => service.listRuns(), listConversations: () => [makeConv(1)],
+  })
+  t.onTestFinished(() => service.close())
+  const cases = [
+    { id: 'wf_partial_native', target: { conversationId: 101 }, nodeId: 'local' },
+    { id: 'wf_partial_external', target: { executionId: 'external-1' }, nodeId: 'remote-1' },
+  ]
+  const output = { text: 'Full output from detail' }
+  const schema = { type: 'object' }
+  for (const { id, target, nodeId } of cases) {
+    const effectiveCwd = join(dataDir, id)
+    const execution = { ...target, nodeId, effectiveCwd }
+    const worktree = { path: effectiveCwd, branch: 'helmx/spawn-test' }
+    const node = { id: 'subagent-0', kind: 'agent', status: 'running' as const }
+    records.set(id, {
+      id, kind: 'subagent', name: id, conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 2,
+      execution, nodes: [{ ...node, ...execution, worktree }],
+    })
+    writeRunDetail(dataDir, id, { id, nodes: [{ ...node, nodeId: 'launch-request', output, schema }] })
+  }
+
+  await service.init()
+  for (const { id, target, nodeId } of cases) {
+    const effectiveCwd = join(dataDir, id)
+    const inspected = service.getRun(id).nodes?.[0]
+    const persisted = readRunDetail(dataDir, id).nodes?.[0]
+    const summaryNodes = [
+      records.get(id)?.nodes?.[0],
+      service.listRuns().find((run) => run.id === id)?.nodes?.[0],
+      updates.find((run) => run.id === id)?.nodes?.[0],
+      handles.getShard()?.runs.find((run) => run.id === id)?.nodes?.[0],
+    ]
+    for (const node of [inspected, persisted, ...summaryNodes]) {
+      assert.ok(node)
+      assert.equal(node.status, 'failed')
+      assert.equal(node.conversationId, target.conversationId)
+      assert.equal(node.executionId, target.executionId)
+      assert.equal(node.nodeId, nodeId)
+      assert.equal(node.effectiveCwd, effectiveCwd)
+      assert.deepEqual(node.worktree, { path: effectiveCwd, branch: 'helmx/spawn-test' })
+    }
+    for (const node of [inspected, persisted]) {
+      assert.deepEqual(node?.output, output)
+      assert.deepEqual(node?.schema, schema)
+    }
+    for (const node of summaryNodes) {
+      assert.equal(node?.output, undefined)
+      assert.equal(node?.schema, undefined)
+      assert.equal(node?.outputPreview, JSON.stringify(output))
+    }
+  }
 })
 
 test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、保留全部 running 与最新终态', () => {

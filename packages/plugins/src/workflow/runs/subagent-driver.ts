@@ -238,7 +238,9 @@ export class SubagentRunDriver {
         compactObj({ runId: header.id, executionId: header.execution?.executionId }),
       )
     }
-    const existingNode = detail.nodes?.[0] ?? header.nodes?.[0]
+    const resumedSpec = { ...spec }
+    const run = this.core.createActiveRun(header, { ...detail, subagentSpec: resumedSpec }, releaseAdmission)
+    const existingNode = run.progress.orderedNodes()[0]
     const specModel = spec.model?.trim()
     const node: WorkflowNodeState = existingNode
       ? compactObj({ ...existingNode, status: 'running' as const, model: existingNode.model ?? (specModel || undefined) })
@@ -252,8 +254,6 @@ export class SubagentRunDriver {
           model: specModel || undefined,
           gateCommand: spec.gate,
         })
-    const resumedSpec = { ...spec }
-    const run = this.core.createActiveRun(header, { ...detail, subagentSpec: resumedSpec }, releaseAdmission)
     run.progress.setNode(0, node)
     this.core.active.set(header.id, run)
 

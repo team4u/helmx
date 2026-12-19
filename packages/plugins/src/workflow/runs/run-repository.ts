@@ -395,14 +395,35 @@ export function childIdsOfHeader(header: RunHeader): number[] {
   return [...ids]
 }
 
+function mergeNodeExecution(detail: WorkflowNodeState, header: WorkflowNodeState): WorkflowNodeState {
+  // The resolved handle may already be durable while detail still describes the launch target.
+  const hasHeaderHandle = header.conversationId !== undefined || header.executionId !== undefined
+  const hasDetailHandle = detail.conversationId !== undefined || detail.executionId !== undefined
+  if (hasDetailHandle && hasHeaderHandle &&
+    (detail.conversationId !== header.conversationId || detail.executionId !== header.executionId)) return detail
+  const [primary, secondary] = hasHeaderHandle && !hasDetailHandle ? [header, detail] : [detail, header]
+  return compactObj({
+    ...detail,
+    conversationId: primary.conversationId ?? secondary.conversationId,
+    executionId: primary.executionId ?? secondary.executionId,
+    nodeId: primary.nodeId ?? secondary.nodeId,
+    effectiveCwd: primary.effectiveCwd ?? secondary.effectiveCwd,
+    worktree: primary.worktree ?? secondary.worktree,
+  })
+}
+
 export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSnapshot {
   let nodes = detail.nodes?.length ? detail.nodes : header.nodes
-  if (nodes === detail.nodes && nodes?.length && header.nodes?.length) {
-    const ids = new Set(nodes.map((node) => node.id))
-    const missing = header.nodes.filter((node) => !ids.has(node.id))
-    if (missing.length > 0) {
+  if (detail.nodes?.length && header.nodes?.length) {
+    const byId = new Map(detail.nodes.map((node) => [node.id, node]))
+    for (const observed of header.nodes) {
+      const full = byId.get(observed.id)
+      byId.set(observed.id, full === undefined ? observed : mergeNodeExecution(full, observed))
+    }
+    nodes = [...byId.values()]
+    if (nodes.length > detail.nodes.length) {
       const indexOf = (node: WorkflowNodeState) => Number(/-(\d+)$/.exec(node.id)?.[1] ?? Infinity)
-      nodes = [...nodes, ...missing].sort((a, b) => indexOf(a) - indexOf(b))
+      nodes.sort((a, b) => indexOf(a) - indexOf(b))
     }
   }
   const detailProgress = detail.progress
@@ -528,7 +549,7 @@ export class RunRepository {
     return match
   }
 
-  saveHeader(header: RunHeader): void {
+  saveHeader(header: RunHeader): RunHeader {
     this.ensureHydrated()
     const compact = compactHeader(header, this.redact)
     this.kv.set(compact.id, compact)
@@ -541,6 +562,7 @@ export class RunRepository {
         if (prior !== undefined) this.onTakeoverUpdated?.(this.summaryOfHeader(prior))
       }
     }
+    return compact
   }
 
   saveDetail(detail: RunDetail): Promise<void> {

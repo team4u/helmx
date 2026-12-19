@@ -626,10 +626,10 @@ export class StartupRecoveryCoordinator {
               header.error = redact(error.message)
               header.nodes = settle(header.nodes, header.error)
             }
-            repo.saveHeader(item.header)
+            const saved = repo.saveHeader(header)
             changed = true
-            maybeQueueOutbox(item.header)
-            this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(item.header) })
+            maybeQueueOutbox(saved)
+            this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(saved) })
             continue
           }
 
@@ -723,7 +723,7 @@ export class StartupRecoveryCoordinator {
       writeRedactedStderr(this.core.deps.redact, `workflow ${header.id}: outbox detail unavailable`, error)
       detail = { id: header.id }
     }
-    await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail), () => repo.saveHeader(header))
+    await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail), () => { repo.saveHeader(header) })
   }
 
   private async flushOutboxNotifies(): Promise<void> {
