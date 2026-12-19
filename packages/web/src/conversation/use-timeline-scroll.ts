@@ -29,7 +29,7 @@ const JUMP_LOCK_RELEASE_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDo
 const SCROLL_NAV_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'])
 const PHYSICAL_CANCEL_EVENTS = ['wheel', 'pointerdown', 'touchstart'] as const
 
-type AnchorAlignment = 'start' | 'center'
+type AnchorAlignment = 'start' | 'center' | number
 type InitialBottomEndReason = 'settled' | 'user-input' | 'cancelled'
 
 const escapeAttrValue = (value: string): string => value.replace(/["\\]/g, (ch) => `\\${ch}`)
@@ -64,7 +64,7 @@ function calibrateAnchorAfterSmoothScroll(opts: {
     if (++frames > 450) { cancel(); return }
     const top = scroller.scrollTop
     const t = target.getBoundingClientRect(), s = scroller.getBoundingClientRect()
-    const delta = alignment === 'center' ? (t.top + t.height / 2) - (s.top + s.height / 2) : t.top - s.top
+    const delta = alignment === 'center' ? (t.top + t.height / 2) - (s.top + s.height / 2) : t.top - s.top - (typeof alignment === 'number' ? alignment : 0)
     quietFrames = top === lastTop && Math.abs(delta - lastDelta) <= 1 ? quietFrames + 1 : 0
     lastTop = top; lastDelta = delta
     if (quietFrames >= 3) {
@@ -232,7 +232,7 @@ export function useTimelineScroll({
   const prevDetailEntriesRef = useRef(detailEntries)
   const swrAnchorRef = useRef<{ entries: ReadonlyArray<ConversationEntry>; anchor: TimelineScrollAnchor } | null>(null)
   const initialBottomRef = useRef<{ active: boolean; consumed: boolean }>({ active: false, consumed: false })
-  const conversationInitRef = useRef<number | null>(null)
+  const conversationInitRef = useRef(conversationId)
   const wakeScrollTopRef = useRef<number | null>(null)
 
   // Outline reading-anchor tracking refs
@@ -393,8 +393,8 @@ export function useTimelineScroll({
 
   const releaseOutlineJumpLock = useCallback((): void => { outlineJumpLockRef.current = false }, [])
 
-  // Reset conversation-level scroll + outline state BEFORE locate / outline effects run.
-  useEffect(() => {
+  // Reset the previous conversation before applying a position to the new timeline.
+  useLayoutEffect(() => {
     if (conversationInitRef.current !== conversationId) {
       conversationInitRef.current = conversationId
       loadEarlierGenRef.current += 1
@@ -405,6 +405,7 @@ export function useTimelineScroll({
       programmaticBottomScrollRef.current = false
       hasUnreadUpdatesRef.current = false
       lastScrollTopRef.current = 0
+      wakeScrollTopRef.current = null
       lastScrollMaxRef.current = undefined
       earlierAnchorRef.current = undefined
       prevReadingSnapshotRef.current = null
@@ -566,6 +567,17 @@ export function useTimelineScroll({
     jumpToOutlineTarget(outlineScrollRequest)
   }, [outlineScrollRequest, anchorSignature, jumpToOutlineTarget])
 
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (el === null) return
+    if (wakeScrollTopRef.current !== null) {
+      el.scrollTop = wakeScrollTopRef.current
+      lastScrollTopRef.current = el.scrollTop
+      syncScrollBottomVisibility(el)
+    }
+    return () => { wakeScrollTopRef.current = el.scrollTop || lastScrollTopRef.current || wakeScrollTopRef.current || 0 }
+  }, [syncScrollBottomVisibility])
+
   const latestReset = Math.max(latestResetEntryId ?? 0, detailEntries.findLast((entry) => entry.kind === 'pi.reset')?.id ?? 0)
   const reading = useReadingPosition({
     scopeKey: `conv:${conversationId}`, scroller: scrollRef, active: readingActive,
@@ -585,6 +597,7 @@ export function useTimelineScroll({
       const rect = target.getBoundingClientRect()
       const offset = Math.min(el.clientHeight - 1, Math.max(position.offset, 1 - rect.height))
       el.scrollTop += rect.top - el.getBoundingClientRect().top - offset
+      armScrollCalibration(target, offset)
       lastScrollTopRef.current = el.scrollTop
       syncScrollBottomVisibility(el)
       return true
@@ -669,16 +682,7 @@ export function useTimelineScroll({
     armScrollCalibration(node, 'center')
   }, [conversationId, highlightedEntry?.conversationId, highlightedEntry?.entryId, armScrollCalibration])
 
-  useLayoutEffect(() => {
-    const el = scrollRef.current
-    if (el === null) return
-    if (!isPending() && wakeScrollTopRef.current !== null) {
-      el.scrollTop = wakeScrollTopRef.current
-      lastScrollTopRef.current = el.scrollTop
-      syncScrollBottomVisibility(el)
-    }
-    return () => { wakeScrollTopRef.current = el.scrollTop || lastScrollTopRef.current || wakeScrollTopRef.current || 0 }
-  }, [isPending, syncScrollBottomVisibility])
+
 
   const beginInitialBottomCalibration = useCallback((): void => {
     const state = initialBottomRef.current
@@ -782,6 +786,7 @@ export function useTimelineScroll({
         prevDetailEntriesRef.current !== nextEntries &&
         detailsReady &&
         !loadingOlderRef.current &&
+        !isPending() &&
         !stickToBottomRef.current &&
         scrollRef.current !== null &&
         typeof document !== 'undefined' &&
@@ -798,14 +803,14 @@ export function useTimelineScroll({
   useLayoutEffect(() => {
     prevConvIdRef.current = conversationId
     prevDetailEntriesRef.current = detailEntries
-    const pending = swrAnchorRef.current
-    if (pending === null || pending.entries !== detailEntries) return
+    const swrAnchor = swrAnchorRef.current
+    if (swrAnchor === null || swrAnchor.entries !== detailEntries) return
     swrAnchorRef.current = null
-    if (stickToBottomRef.current || scrollRef.current === null) return
-    restoreTimelineScrollAnchor(scrollRef.current, pending.anchor)
+    if (pending || stickToBottomRef.current || scrollRef.current === null) return
+    restoreTimelineScrollAnchor(scrollRef.current, swrAnchor.anchor)
     lastScrollTopRef.current = scrollRef.current.scrollTop
     syncScrollBottomVisibility(scrollRef.current)
-  }, [conversationId, detailEntries, syncScrollBottomVisibility])
+  }, [conversationId, detailEntries, pending, syncScrollBottomVisibility])
 
   useEffect(() => {
     if (detailsReady) {
