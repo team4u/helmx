@@ -183,5 +183,7 @@ test('omnibox search & suggest: context flags, degraded warnings, and client-sid
   for (const [argv, code, extraEnv] of badCases) await fail(argv, code, extraEnv ? { extraEnv } : undefined)
   const { err } = await fail(['omnibox', 'search', 'alpha', '--conversation', '0', '--surface-params', 'bad'], 'invalid_flag_value')
   assert.equal(err.message, '--conversation must be a positive integer conversation ID')
+  const badParam = await fail(['omnibox', 'search', 'alpha', '--surface-params', '{"tab":1}'], 'invalid_flag_value')
+  assert.equal(badParam.err.message, '--surface-params.tab must be a single-line string (max 128 chars)')
   assert.equal(hub.hits.length, hitsBeforeBad)
 })

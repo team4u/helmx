@@ -31,7 +31,6 @@ import {
   parseAskAnswerBody,
   parseIdParam,
   parseSearchTerms,
-  parseSurfaceParams,
   requireHttpUrl,
   requireIdParam,
   requireUtf16LengthAtMost,
@@ -246,7 +245,6 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     'omnibox.search': {
       validate: (input) => {
         if (parseSearchTerms(input.q as string).terms.length === 0) throw new HelmxError('validation_error', 'q cannot be empty', 400)
-        if (input.surfaceParams !== undefined) parseSurfaceParams(input.surfaceParams as string)
       },
       handle: (input, { route }) => runOmniboxSearch(
         kernel,
@@ -254,14 +252,11 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
         { signal: route.request.signal, ...redactOpt() },
       ),
     },
-    'omnibox.suggest': {
-      validate: (input) => { if (input.surfaceParams !== undefined) parseSurfaceParams(input.surfaceParams as string) },
-      handle: (input, { route }) => runOmniboxSuggest(
-        kernel,
-        input as unknown as OmniboxSuggestQuery,
-        { signal: route.request.signal, ...redactOpt() },
-      ),
-    },
+    'omnibox.suggest': (input, { route }) => runOmniboxSuggest(
+      kernel,
+      input as unknown as OmniboxSuggestQuery,
+      { signal: route.request.signal, ...redactOpt() },
+    ),
 
     ...bindCoreOperationCommands(pluginCommands),
     'plugins.disable': (input, ctx) => pluginCommands['plugins.disable']({

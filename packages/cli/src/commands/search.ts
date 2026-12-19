@@ -1,11 +1,12 @@
 /** Full-text search and Omnibox search/suggest commands. */
 import {
   CONVERSATION_CORE_OPERATIONS,
-  FORBIDDEN_JSON_KEY_SET,
+  HelmxError,
   HELMX_LOCALES,
   OMNIBOX_CORE_OPERATIONS,
+  OMNIBOX_MAX_QUERY_LIMIT,
   isHelmxLocale,
-  isPlainObject,
+  parseOmniboxSurfaceParams,
   type ConversationSearchResponse,
   type OmniboxSearchResponse,
   type OmniboxSuggestResponse,
@@ -17,10 +18,6 @@ import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { printResult, resolveConversationFlag } from './shared.js'
 
-const MAX_SEARCH_LIMIT = 100
-const MAX_SURFACE_PARAMS_RAW_LENGTH = 4096
-const MAX_SURFACE_PARAM_KEYS = 8
-const MAX_SURFACE_PARAM_ENTRY_LENGTH = 128
 const SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
 
 const SEARCH_OPS = CONVERSATION_CORE_OPERATIONS.filter(
@@ -34,25 +31,15 @@ const OMNIBOX_CONTEXT_FLAGS = ['surface', 'plugin', 'screen', 'profile', 'entity
 const OMNIBOX_CURRENT_FLAG: FlagSpec = { name: 'current', type: 'boolean', help: 'use HELMX_CONVERSATION_ID as conversation context (mutually exclusive with --conversation)' }
 
 function validateSurfaceParamsFlag(raw: string): void {
-  if (!raw.trim() || raw.length > MAX_SURFACE_PARAMS_RAW_LENGTH) {
-    throw new CliError(`--surface-params must be a non-empty JSON object string (max ${MAX_SURFACE_PARAMS_RAW_LENGTH} chars)`, 'invalid_flag_value')
-  }
-  let parsed: unknown
-  try { parsed = JSON.parse(raw) } catch { throw new CliError('--surface-params must be valid JSON', 'invalid_flag_value') }
-  if (!isPlainObject(parsed)) throw new CliError('--surface-params must be a JSON object of string values', 'invalid_flag_value')
-  for (const forbidden of FORBIDDEN_JSON_KEY_SET) {
-    if (Object.hasOwn(parsed, forbidden)) throw new CliError(`--surface-params must not contain forbidden prototype key "${forbidden}"`, 'invalid_flag_value')
-  }
-  const keys = Object.keys(parsed)
-  if (keys.length > MAX_SURFACE_PARAM_KEYS) throw new CliError(`--surface-params exceeds maximum of ${MAX_SURFACE_PARAM_KEYS} keys`, 'invalid_flag_value')
-  for (const key of keys) {
-    if (!key || key.length > MAX_SURFACE_PARAM_ENTRY_LENGTH || SINGLE_LINE_CONTROL_RE.test(key)) {
-      throw new CliError(`--surface-params key must be a non-empty single-line string (max ${MAX_SURFACE_PARAM_ENTRY_LENGTH} chars)`, 'invalid_flag_value')
-    }
-    const val = parsed[key]
-    if (typeof val !== 'string' || val.length > MAX_SURFACE_PARAM_ENTRY_LENGTH || SINGLE_LINE_CONTROL_RE.test(val)) {
-      throw new CliError(`--surface-params.${key} must be a single-line string (max ${MAX_SURFACE_PARAM_ENTRY_LENGTH} chars)`, 'invalid_flag_value')
-    }
+  try {
+    parseOmniboxSurfaceParams(raw)
+  } catch (error) {
+    if (!(error instanceof HelmxError)) throw error
+    const details = error.details as { path?: string; key?: string } | undefined
+    const message = details?.path === 'surfaceParams'
+      ? `--surface-params must not contain forbidden prototype key "${details.key}"`
+      : error.message.replace(/^surfaceParams/, '--surface-params').replace('a plain JSON object', 'a JSON object')
+    throw new CliError(message, 'invalid_flag_value')
   }
 }
 
@@ -64,8 +51,8 @@ function collectQueryPositional(input: Record<string, unknown>, ctx: CommandCont
 
 function validateOmniboxContextInput(input: Record<string, unknown>, ctx: CommandContext): Record<string, unknown> {
   const limit = input['limit']
-  if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT)) {
-    throw new CliError(`--limit must be an integer between 1 and ${MAX_SEARCH_LIMIT}, got "${limit}"`, 'invalid_flag_value')
+  if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > OMNIBOX_MAX_QUERY_LIMIT)) {
+    throw new CliError(`--limit must be an integer between 1 and ${OMNIBOX_MAX_QUERY_LIMIT}, got "${limit}"`, 'invalid_flag_value')
   }
   const locale = input['locale']
   if (locale !== undefined && (typeof locale !== 'string' || !isHelmxLocale(locale))) {
