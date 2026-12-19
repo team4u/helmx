@@ -62,6 +62,7 @@ export function PortForwardRuleDrawer({
       open={open}
       onClose={onClose}
       inline={inline}
+      closeWatcher={false}
       initialFocus={creating || editingRule ? 'first-field' : 'container'}
       title={creating ? t(C.drawerCreateTitle) : editingRule ? editingRule.name || t(C.drawerEditTitle) : t(C.drawerNotFoundTitle)}
       titleExtra={!creating && editingRow ? <Badge tone={STATUS_BADGE_TONE[editingRow.statusKind]}>{pfStatusLabel(editingRow.statusKind, locale)}</Badge> : undefined}

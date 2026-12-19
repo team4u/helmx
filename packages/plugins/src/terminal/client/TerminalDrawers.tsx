@@ -290,7 +290,7 @@ export function CreateTerminalDrawer({
 
   return (
     <DetailDrawer
-      open={open} onClose={onClose} inline={inline} initialFocus="first-field" title={t(TERMINAL_COPY.newTerminal)}
+      open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus="first-field" title={t(TERMINAL_COPY.newTerminal)}
       footer={
         <DrawerFooter
           cancelDisabled={submitting} onCancel={onClose}
@@ -515,7 +515,7 @@ export function PresetManagerDrawer({ open, inline, presets, onClose }: PresetMa
 
   return (
     <DetailDrawer
-      open={open} onClose={onClose} inline={inline} initialFocus="first-field"
+      open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus="first-field"
       onSubmit={draft ? () => { if (canSave) void handleSave() } : undefined}
       onEscapeKeyDown={(event) => { if (draft) { event.preventDefault(); setDraft(null); setError(null) } }}
       title={draft === null ? t(TERMINAL_COPY.managePresets) : draft.isNew ? t(TERMINAL_COPY.newPreset) : draft.name || t(TERMINAL_COPY.editPreset)}

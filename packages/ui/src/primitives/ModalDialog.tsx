@@ -60,6 +60,7 @@ export interface ModalDialogProps {
   closeDisabled?: boolean
   closeLabel?: string
   inline?: boolean
+  closeWatcher?: boolean
   className?: string
   overlayClassName?: string
   bodyClassName?: string
@@ -224,6 +225,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     closeDisabled = false,
     closeLabel = t(uiCopy.close),
     inline,
+    closeWatcher,
     className,
     overlayClassName,
     'aria-label': ariaLabel,
@@ -419,6 +421,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
         modal={false}
         overlayActive={open && isModalSurface}
         inline={inline}
+        closeWatcher={closeWatcher}
         onOpenChange={(isOpen) => {
           if (!isOpen && isModalSurface && !closeDisabled) onClose()
         }}
@@ -494,6 +497,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
     closeDisabled = false,
     closeLabel = t(uiCopy.close),
     inline,
+    closeWatcher,
     className,
     overlayClassName,
     'aria-label': ariaLabel,
@@ -503,7 +507,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
   } = props
 
   return (
-    <Dialog open={open} inline={inline} onOpenChange={(isOpen) => { if (!isOpen && !closeDisabled) onClose() }}>
+    <Dialog open={open} inline={inline} closeWatcher={closeWatcher} onOpenChange={(isOpen) => { if (!isOpen && !closeDisabled) onClose() }}>
       <DialogPortal inline={inline}>
         <DialogOverlay className={joinClass('helmx-modal-backdrop', size === 'fullscreen' ? 'helmx-modal-backdrop-fullscreen' : undefined, overlayClassName)}>
           <DialogContent

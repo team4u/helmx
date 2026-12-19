@@ -45,7 +45,7 @@ export function TierDetailDrawer({
 
   return (
     <DetailDrawer
-      open={open} onClose={onClose} inline={inline} initialFocus={missingTarget ? 'container' : 'first-field'}
+      open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus={missingTarget ? 'container' : 'first-field'}
       className="tiers-drawer-shell" bodyClassName="tiers-drawer"
       title={
         mode === 'create' ? t(C.drawerCreateTitle)

@@ -75,7 +75,7 @@ export function ProfileDetailDrawer({
 
   return (
     <DetailDrawer
-      open={open} inline={inline} onClose={editor.requestClose} onSubmit={submitProfile} title={titleText} titleClassName="break-word"
+      open={open} inline={inline} closeWatcher={false} onClose={editor.requestClose} onSubmit={submitProfile} title={titleText} titleClassName="break-word"
       onEscapeKeyDown={(e) => { handleEscapeSettings(e); if (!e.defaultPrevented) handleEscapeSkill(e) }}
       titleExtra={
         <>

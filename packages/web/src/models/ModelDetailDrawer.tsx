@@ -236,7 +236,7 @@ export function ModelDetailDrawer({
   return (
     <>
       <DetailDrawer
-        open={open} inline={inline} onClose={onClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
+        open={open} inline={inline} closeWatcher={false} onClose={onClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
         onSubmit={() => { if (!asyncState.saving && (isNewCustom || provider !== null)) void handleSaveProvider() }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')} titleClassName="break-word"
         titleExtra={isNewCustom ? <Badge tone="neutral">{t('models.customBadge')}</Badge> : (

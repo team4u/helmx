@@ -429,7 +429,7 @@ export function TerminalShortcutsDrawer({
 
   return (
     <DetailDrawer
-      open={open} onClose={onClose} inline={inline}
+      open={open} onClose={onClose} inline={inline} closeWatcher={false}
       title={isEditing ? (isEditingExisting ? editing.label : t(TERMINAL_INPUT_COPY.kbNewTitle)) : t(TERMINAL_INPUT_COPY.unifiedManagerTitle)}
       initialFocus={isEditing ? 'first-field' : 'container'}
       onEscapeKeyDown={(event) => { if (isEditing) { event.preventDefault(); closeEditor() } }}

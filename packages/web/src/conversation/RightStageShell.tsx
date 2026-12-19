@@ -718,7 +718,7 @@ export function RightStageShell({
         <div ref={assignInlineSlot} className="right-stage-stage-slot" />
       </div>
       {!inline ? (
-        <Dialog open={overlayOpen} onOpenChange={(open) => { if (!open) actions.collapseRightStage() }}>
+        <Dialog open={overlayOpen} closeWatcher={false} onOpenChange={(open) => { if (!open) actions.collapseRightStage() }}>
           <DialogPortal>
             <DialogOverlay className="right-stage-overlay-backdrop" aria-label={t('conv.rightStage.collapse')} />
             <DialogContent

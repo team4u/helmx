@@ -153,7 +153,7 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
 
   return (
     <DetailDrawer
-      open inline={inline} initialFocus="first-field" onClose={onClose} className="wf-lib-drawer"
+      open inline={inline} closeWatcher={false} initialFocus="first-field" onClose={onClose} className="wf-lib-drawer"
       title={isCreate ? t(COPY.presetsNewTitle) : preset.name}
       titleExtra={!isCreate ? (
         <>

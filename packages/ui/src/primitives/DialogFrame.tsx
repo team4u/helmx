@@ -9,6 +9,7 @@ type InteractOutsideEvent = Parameters<NonNullable<InteractOutsideHandler>>[0]
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { useUiScopeId } from '../ui-scope-context.js'
+import { dispatchCloseWatcherEscape, isNonTooltipPopper, useCloseWatcher } from './close-watcher.js'
 import { FloatingPortalContainerContext } from './floating-portal-container.js'
 import {
   isImeComposingEvent,
@@ -19,6 +20,7 @@ import {
 } from './primitive-helpers.js'
 
 const DialogInlineContext = React.createContext<boolean>(false)
+const DialogCloseWatcherContext = React.createContext<boolean>(false)
 
 function isInsideElement(container: HTMLElement | null, target: EventTarget | null): boolean {
   return container !== null && target instanceof Node && container.contains(target)
@@ -28,7 +30,7 @@ function isExemptOutsideTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
   if (target.closest('[data-helmx-toast-overlay]') !== null) return true
   const popper = target.closest('[data-radix-popper-content-wrapper]')
-  return popper !== null && popper.querySelector('[role="tooltip"]') === null
+  return popper !== null && isNonTooltipPopper(popper)
 }
 
 function shouldExemptOutsideEvent(
@@ -52,6 +54,7 @@ export interface DialogFrameRootProps {
   Root: React.ElementType
   inline?: boolean
   overlayActive?: boolean
+  closeWatcher?: boolean
   open?: boolean
   defaultOpen?: boolean
   onOpenChange?: (open: boolean) => void
@@ -63,6 +66,7 @@ export function DialogFrameRoot({
   Root,
   inline = false,
   overlayActive,
+  closeWatcher = true,
   open,
   defaultOpen,
   onOpenChange,
@@ -70,7 +74,8 @@ export function DialogFrameRoot({
   restProps,
 }: DialogFrameRootProps): ReactNode {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false)
-  const layer = useOverlayLayer(overlayActive ?? (open ?? uncontrolledOpen))
+  const isOverlayOpen = overlayActive ?? (open ?? uncontrolledOpen)
+  const layer = useOverlayLayer(isOverlayOpen)
   const handleOpenChange = React.useCallback(
     (nextOpen: boolean) => {
       if (open === undefined) setUncontrolledOpen(nextOpen)
@@ -80,9 +85,11 @@ export function DialogFrameRoot({
   )
   return (
     <DialogInlineContext.Provider value={inline}>
-      <Root {...restProps} {...(open === undefined ? { defaultOpen } : { open })} onOpenChange={handleOpenChange}>
-        <OverlayLayerContext.Provider value={layer}>{children}</OverlayLayerContext.Provider>
-      </Root>
+      <DialogCloseWatcherContext.Provider value={closeWatcher && isOverlayOpen}>
+        <Root {...restProps} {...(open === undefined ? { defaultOpen } : { open })} onOpenChange={handleOpenChange}>
+          <OverlayLayerContext.Provider value={layer}>{children}</OverlayLayerContext.Provider>
+        </Root>
+      </DialogCloseWatcherContext.Provider>
     </DialogInlineContext.Provider>
   )
 }
@@ -159,10 +166,12 @@ export const DialogFrameContent = React.forwardRef<
   ref,
 ) {
   const layer = React.useContext(OverlayLayerContext)
+  const closeWatcherActive = React.useContext(DialogCloseWatcherContext)
   const pluginScopeId = useUiScopeId()
   const contentRef = React.useRef<HTMLDivElement | null>(null)
   const focusReturn = useDialogFocusReturn({ onOpenAutoFocus, onCloseAutoFocus, focusContainerOnOpen, contentRef })
   useRegisterFloatingLayer(contentRef)
+  useCloseWatcher(closeWatcherActive, () => { dispatchCloseWatcherEscape(contentRef.current) })
   const assignRef = React.useCallback(
     (node: HTMLDivElement | null) => {
       contentRef.current = node

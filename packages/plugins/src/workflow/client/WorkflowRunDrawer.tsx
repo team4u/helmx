@@ -154,7 +154,7 @@ export function WorkflowRunDrawer({ runId, initialRun, inline, onClose, onSelect
 
   return (
     <DetailDrawer
-      open inline={inline} onClose={onClose} className="wf-lib-drawer wf-run-drawer" title={title} meta={runId} closeLabel={t(COPY.close)}
+      open inline={inline} closeWatcher={false} onClose={onClose} className="wf-lib-drawer wf-run-drawer" title={title} meta={runId} closeLabel={t(COPY.close)}
       titleExtra={
         <>
           {displayRun ? (

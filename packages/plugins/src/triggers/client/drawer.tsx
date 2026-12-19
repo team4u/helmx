@@ -92,7 +92,7 @@ export function TriggerDetailDrawer({
 
   return (
     <DetailDrawer
-      open inline={inline} onClose={onClose} aria-label={title} title={title} titleClassName="break-word mono"
+      open inline={inline} closeWatcher={false} onClose={onClose} aria-label={title} title={title} titleClassName="break-word mono"
       titleExtra={
         cronJob ? <Badge tone={cronJob.enabled ? 'ok' : 'neutral'}>{t(cronJob.enabled ? TRIGGERS_COPY.enabled : TRIGGERS_COPY.disabled)}</Badge>
           : webhook ? <Badge tone="neutral">Webhook</Badge> : undefined

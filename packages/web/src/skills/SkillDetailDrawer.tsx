@@ -48,7 +48,7 @@ export function SkillDetailDrawer({
 
   return (
     <DetailDrawer
-      open={open} inline={inline} onClose={onClose} overlayClassName="skill-drawer-backdrop" className="skill-drawer-content"
+      open={open} inline={inline} closeWatcher={false} onClose={onClose} overlayClassName="skill-drawer-backdrop" className="skill-drawer-content"
       title={skill?.name || skill?.id || t('skills.drawer.detailsFallback')} titleClassName="break-word"
       titleExtra={skill || kitBadge ? (
         <>

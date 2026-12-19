@@ -41,7 +41,7 @@ export function TemplateDetailDrawer({ template, isNew = false, open, onClose, i
 
   return (
     <DetailDrawer
-      open={open} inline={inline} onClose={editor.requestClose} initialFocus="first-field" title={titleText} titleClassName="break-word"
+      open={open} inline={inline} closeWatcher={false} onClose={editor.requestClose} initialFocus="first-field" title={titleText} titleClassName="break-word"
       meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined} metaClassName="text-subtle break-word"
       aria-label={titleText} closeLabel={t('common.close')}
       footer={<ResourceEditorFooter editor={editor} saveDisabled={saveDisabled} deleteLabel={t('profiles.templates.drawer.delete')} saveLabel={t('profiles.templates.drawer.save')} />}

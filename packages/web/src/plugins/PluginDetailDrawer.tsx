@@ -65,7 +65,7 @@ export function PluginDetailDrawer({
 
   return (
     <DetailDrawer
-      open={open} inline={inline} onClose={onClose} title={pluginTitle} titleClassName="break-word"
+      open={open} inline={inline} closeWatcher={false} onClose={onClose} title={pluginTitle} titleClassName="break-word"
       onSubmit={() => {
         if (ops.editingSource) {
           const trimmed = ops.sourceDraft.trim()

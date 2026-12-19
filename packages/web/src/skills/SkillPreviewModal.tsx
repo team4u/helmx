@@ -88,7 +88,7 @@ export function SkillPreviewModal({
 
   return (
     <ModalDialog
-      open dockable windowId={windowId} windowTitle={displayTitle}
+      open dockable closeWatcher={false} windowId={windowId} windowTitle={displayTitle}
       onWindowModeChange={(mode) => { windowModeRef.current = mode; onWindowModeChange?.(mode) }}
       inline={inline} onClose={onClose} size={isMobile ? 'fullscreen' : 'lg'} flushBody
       icon="sparkles" className="skill-preview-modal"

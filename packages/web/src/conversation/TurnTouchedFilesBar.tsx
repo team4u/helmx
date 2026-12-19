@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Dialog, DialogTitle, HelmxIcon, IconButton, MobileSheet, PaneToolbar, useHorizontalOverflow,
+  Badge, Button, Dialog, DialogTitle, HelmxIcon, IconButton, MobileSheet, PaneToolbar,
+  dispatchCloseWatcherEscape, findTopOpenPopper, useCloseWatcher, useHorizontalOverflow,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
@@ -65,6 +66,7 @@ export function TurnTouchedFilesBar({
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sheetFileKey, setSheetFileKey] = useState<string | null>(null)
+  const [sheetFromList, setSheetFromList] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const sheetReturnRef = useRef<HTMLElement | null>(null)
@@ -78,14 +80,24 @@ export function TurnTouchedFilesBar({
     return map
   }, [files, compactLabels])
 
+  const isSingle = files.length === 1
+  const sheetFile = sheetFileKey ? files.find((f) => touchedFileKey(f) === sheetFileKey && f.edits?.length) : undefined
+  const canReturnToList = sheetOpen && Boolean(sheetFile) && !isSingle && sheetFromList
+  useCloseWatcher(canReturnToList, () => {
+    const topPopper = typeof document !== 'undefined' ? findTopOpenPopper(document) : null
+    if (topPopper !== null) {
+      dispatchCloseWatcherEscape(topPopper)
+      return
+    }
+    setSheetFileKey(null)
+  })
+
   if (files.length === 0) return null
 
-  const isSingle = files.length === 1
   const changesTabId = findWorkspaceChangesWorkbenchTab({ groupedUi, plugins, targetConversationId: conversationId, conversation })
   const hiddenCount = expanded ? 0 : Math.max(0, files.length - MAX_VISIBLE_TOUCHED_FILES)
   const agg = summarizeTurnTouchedFiles(files)
   const activeFile = activeKey ? files.find((f) => touchedFileKey(f) === activeKey && f.edits?.length) : undefined
-  const sheetFile = sheetFileKey ? files.find((f) => touchedFileKey(f) === sheetFileKey && f.edits?.length) : undefined
   const activeOpening = Boolean(activeFile && openingKey === workspaceFileRequestKey({ conversationId: activeFile.conversationId, path: activeFile.path }))
   const sheetOpening = Boolean(sheetFile && openingKey === workspaceFileRequestKey({ conversationId: sheetFile.conversationId, path: sheetFile.path }))
   const viewChangesLabel = t('conv.turn.viewInChanges')
@@ -100,11 +112,13 @@ export function TurnTouchedFilesBar({
     handoffFocusRef.current = handingOffFocus
     setSheetOpen(false)
     setSheetFileKey(null)
+    setSheetFromList(false)
   }
 
   const openSheet = (fileKey: string | null, trigger: HTMLElement | null) => {
     sheetReturnRef.current = trigger
     handoffFocusRef.current = false
+    setSheetFromList(fileKey === null)
     setSheetFileKey(fileKey)
     setSheetOpen(true)
   }
@@ -284,7 +298,7 @@ export function TurnTouchedFilesBar({
         <MobileSheet
           className="turn-touched-sheet"
           onEscapeKeyDown={(event) => {
-            if (sheetFile && !isSingle) {
+            if (sheetFile && !isSingle && sheetFromList) {
               event.preventDefault()
               setSheetFileKey(null)
             }
@@ -309,7 +323,10 @@ export function TurnTouchedFilesBar({
                   size="sm"
                   icon="chevron-left"
                   label={t('conv.turn.backToModifiedFiles')}
-                  onClick={() => setSheetFileKey(null)}
+                  onClick={() => {
+                    setSheetFromList(true)
+                    setSheetFileKey(null)
+                  }}
                 />
               ) : null}
               <DialogTitle className="helmx-modal-title turn-touched-sheet-detail-title mono" title={sheetFile.path}>

@@ -280,6 +280,7 @@ export function PreviewShell({
       <ModalDialog
         open
         dockable
+        closeWatcher={false}
         windowId={presentation.windowId}
         windowTitle={title}
         onWindowModeChange={presentation.onWindowModeChange}

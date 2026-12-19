@@ -148,7 +148,7 @@ export function NodeDetailDrawer({
 
   return (
     <DetailDrawer
-      open={open} inline={inline} onClose={() => { if (!busy.del) onClose() }} title={displayName} titleClassName="break-word"
+      open={open} inline={inline} closeWatcher={false} onClose={() => { if (!busy.del) onClose() }} title={displayName} titleClassName="break-word"
       titleExtra={
         <>
           {!isNew && <Badge tone={isOnline ? 'ok' : 'neutral'} icon={isOnline ? 'check' : 'circle'}>{t(isOnline ? 'status.online' : 'status.offline')}</Badge>}

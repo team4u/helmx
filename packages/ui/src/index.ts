@@ -65,6 +65,9 @@ export {
   type OverlayLayer, type FloatingLayerRegistry,
   type ImeComposingEventLike, type DialogFocusReturnOptions, type DialogFocusReturnHandlers,
 } from './primitives/primitive-helpers.js'
+export {
+  findTopOpenPopper, dispatchCloseWatcherEscape, useCloseWatcher, type CloseWatcherLike,
+} from './primitives/close-watcher.js'
 export { ModalDialog, type ModalDialogProps, type ModalDialogSize } from './primitives/ModalDialog.js'
 export { MobileSheet, type MobileSheetProps } from './primitives/MobileSheet.js'
 export { MobileActionSheet, type MobileActionSheetProps, type MobileActionSheetItem } from './primitives/MobileActionSheet.js'

@@ -13,6 +13,7 @@ export interface DetailDrawerProps {
   open: boolean
   onClose: () => void
   inline?: boolean
+  closeWatcher?: boolean
   title: ReactNode
   titleExtra?: ReactNode
   meta?: ReactNode
@@ -35,7 +36,7 @@ export interface DetailDrawerProps {
 }
 
 export function DetailDrawer({
-  open, onClose, inline, title, titleExtra, meta, belowTitle, titleClassName, metaClassName,
+  open, onClose, inline, closeWatcher, title, titleExtra, meta, belowTitle, titleClassName, metaClassName,
   'aria-label': ariaLabel, closeLabel, initialFocus = 'container', footer, className, overlayClassName,
   bodyClassName, closeButtonClassName = 'btn btn-ghost btn-icon-sm', closeIcon = <HelmxIcon name="x" size={14} />,
   children, aux, onEscapeKeyDown, onSubmit,
@@ -46,7 +47,7 @@ export function DetailDrawer({
   const resolvedCloseLabel = closeLabel ?? t(uiCopy.close)
 
   return (
-    <Dialog open={open} inline={inline} onOpenChange={(isOpen) => { if (!isOpen) onClose() }}>
+    <Dialog open={open} inline={inline} closeWatcher={closeWatcher} onOpenChange={(isOpen) => { if (!isOpen) onClose() }}>
       <DialogPortal inline={inline}>
         <DialogOverlay className={joinClass('helmx-modal-backdrop', 'primary-drawer-backdrop', overlayClassName)} />
         <DialogContent

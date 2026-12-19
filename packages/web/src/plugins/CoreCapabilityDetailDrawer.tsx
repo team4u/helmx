@@ -45,7 +45,7 @@ export function CoreCapabilityDetailDrawer({
 
   return (
     <DetailDrawer
-      open={open} inline={inline} onClose={onClose} overlayClassName="plugin-drawer-backdrop" className="plugin-drawer-content"
+      open={open} inline={inline} closeWatcher={false} onClose={onClose} overlayClassName="plugin-drawer-backdrop" className="plugin-drawer-content"
       title={owner?.name ?? t('plugins.core.drawerTitleFallback')}
       titleExtra={owner ? (
         <>

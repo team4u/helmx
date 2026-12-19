@@ -15,13 +15,16 @@ import {
 export interface AlertDialogProps extends RadixAlertDialog.AlertDialogProps {
   /** Force inline rendering (skip DOM portal); automatic under SSR. */
   inline?: boolean
+  /** Bind a mobile `CloseWatcher` while open. Disable for URL-hash-driven overlays. */
+  closeWatcher?: boolean
 }
 
-export function AlertDialog({ inline = false, children, open, defaultOpen, onOpenChange, ...restProps }: AlertDialogProps) {
+export function AlertDialog({ inline = false, closeWatcher, children, open, defaultOpen, onOpenChange, ...restProps }: AlertDialogProps) {
   return (
     <DialogFrameRoot
       Root={RadixAlertDialog.Root}
       inline={inline}
+      closeWatcher={closeWatcher}
       open={open}
       defaultOpen={defaultOpen}
       onOpenChange={onOpenChange}
@@ -143,6 +146,7 @@ export interface ConfirmDialogProps {
   onConfirm: () => void
   onCancel?: () => void
   inline?: boolean
+  closeWatcher?: boolean
   contentClassName?: string
   children?: React.ReactNode
 }
@@ -159,6 +163,7 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
   inline,
+  closeWatcher,
   contentClassName,
   children,
 }: ConfirmDialogProps) {
@@ -171,7 +176,7 @@ export function ConfirmDialog({
     [pending, onOpenChange],
   )
   return (
-    <AlertDialog open={open} onOpenChange={handleOpenChange} inline={inline}>
+    <AlertDialog open={open} onOpenChange={handleOpenChange} inline={inline} closeWatcher={closeWatcher}>
       <AlertDialogPortal inline={inline}>
         <AlertDialogOverlay>
           <AlertDialogContent

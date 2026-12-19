@@ -152,7 +152,7 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
 
   return (
     <DetailDrawer
-      open inline={inline} onClose={onClose} onSubmit={drawerTab === 'run' && !runBlocked && !runCtl.pending ? handleRun : undefined}
+      open inline={inline} closeWatcher={false} onClose={onClose} onSubmit={drawerTab === 'run' && !runBlocked && !runCtl.pending ? handleRun : undefined}
       className="wf-lib-drawer" title={item.name} meta={item.path ?? item.name} closeLabel={t(COPY.close)}
       titleExtra={
         <>

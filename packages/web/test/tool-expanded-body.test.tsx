@@ -13,6 +13,7 @@ import {
   actClick,
   buttonByText,
   ensureHappyDom,
+  flushMacrotask,
   waitForCondition,
   withMockClipboard,
   withMountedRoot,
@@ -1105,6 +1106,83 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
     await actClick(directSheet.querySelector<HTMLButtonElement>('button[aria-label="View changes"]')!)
     assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
     assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201', file: 'packages/ui/src/primitives/roving-nav.ts' } })
+
+    // CloseWatcher 返回手势：列表钻入详情退两步，时间线 chip 直达一步直关
+    const origCloseWatcher = (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
+    const origMatchMedia = window.matchMedia
+    const watchers: Array<{ destroyed: boolean; fireClose: () => void }> = []
+    class FakeCloseWatcher {
+      oncancel: ((ev: Event) => void) | null = null
+      onclose: ((ev: Event) => void) | null = null
+      destroyed = false
+      private listeners = new Set<(ev: Event) => void>()
+      constructor() { watchers.push(this) }
+      addEventListener(type: 'cancel' | 'close', fn: (ev: Event) => void) { if (type === 'close') this.listeners.add(fn) }
+      removeEventListener(type: 'cancel' | 'close', fn: (ev: Event) => void) { if (type === 'close') this.listeners.delete(fn) }
+      destroy() { this.destroyed = true; this.listeners.clear() }
+      close() { this.fireClose() }
+      fireClose() {
+        if (this.destroyed) return
+        const ev = new Event('close')
+        const fns = [...this.listeners]
+        this.destroy()
+        this.onclose?.(ev)
+        for (const fn of fns) fn(ev)
+      }
+    }
+    const activeWatchers = () => watchers.filter((w) => !w.destroyed)
+    Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: FakeCloseWatcher })
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    })) as typeof window.matchMedia
+    try {
+      // Path A: 全部 -> 文件详情 -> 第一次返回列表 -> 第二次关抽屉（共享单个 LIFO CloseWatcher）
+      await actClick(allBtn)
+      assert.equal(activeWatchers().length, 1)
+      const sheetA = document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')!
+      await actClick(sheetA.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')[1]!)
+      assert.ok(sheetA.querySelector('.turn-touched-sheet-detail') !== null)
+      assert.equal(activeWatchers().length, 1)
+      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+      assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') !== null)
+      assert.ok(sheetA.querySelector('.turn-touched-sheet-list') !== null)
+      assert.equal(activeWatchers().length, 1)
+      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+      assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+      assert.equal(activeWatchers().length, 0)
+
+      // Path B: 时间线文件 chip 直达 diff -> 一次返回直接关抽屉
+      await actClick(chips[0]!)
+      assert.ok(document.querySelector('.turn-touched-sheet-detail') !== null)
+      assert.equal(activeWatchers().length, 1)
+      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+      assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+      assert.equal(activeWatchers().length, 0)
+
+      // Path C: 直达 diff -> 点 ‹ 回列表 -> 再选文件 -> 恢复先回列表再关抽屉
+      await actClick(chips[0]!)
+      const sheetC = document.querySelector<HTMLElement>('.turn-touched-sheet[role="dialog"]')!
+      await actClick(sheetC.querySelector<HTMLButtonElement>('button[aria-label="Back to file list"]')!)
+      await actClick(sheetC.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')[2]!)
+      assert.equal(activeWatchers().length, 1)
+      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+      assert.ok(sheetC.querySelector('.turn-touched-sheet-list') !== null)
+      assert.equal(activeWatchers().length, 1)
+      await act(async () => { activeWatchers()[0]!.fireClose(); await flushMacrotask(0) })
+      assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') === null)
+      assert.equal(activeWatchers().length, 0)
+    } finally {
+      if (origCloseWatcher === undefined) delete (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
+      else Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: origCloseWatcher })
+      window.matchMedia = origMatchMedia
+    }
   })
 })
 

@@ -232,6 +232,7 @@ export function AcpAgentDrawer({
       open={open}
       onClose={onClose}
       inline={inline}
+      closeWatcher={false}
       initialFocus="first-field"
       title={creating ? t(ACP_DRAWER_CREATE_TITLE) : editingAgent ? editingAgent.name : t(ACP_DRAWER_NOT_FOUND)}
       titleExtra={
