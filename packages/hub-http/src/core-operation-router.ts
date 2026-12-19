@@ -3,6 +3,8 @@
  */
 import {
   CORE_OPERATIONS,
+  coreHttpBodyMode,
+  coreHttpQueryEntries,
   HelmxError,
   isValidForwardId,
   isValidNodeId,
@@ -151,12 +153,8 @@ function validatePathParam(raw: string, fieldName: string, validator?: CoreOpera
 }
 
 function extractQueryParams(spec: CoreOperationSpec, url: URL): Record<string, unknown> {
-  const qp = spec.http.queryParams
-  if (!qp) return {}
-  const entries: Array<readonly [string, string]> = Array.isArray(qp)
-    ? (qp as readonly string[]).map((n) => [n, n] as const)
-    : Object.entries(qp as Readonly<Record<string, string>>)
-  if (spec.key === 'conversations.list' || spec.key === 'conversations.get') {
+  const entries = coreHttpQueryEntries(spec.http.queryParams)
+  if (spec.http.strictQuery === true) {
     const allowed = new Set(entries.map(([key]) => key))
     for (const key of url.searchParams.keys()) {
       if (!allowed.has(key)) throw new ValidationError(`${spec.key} query does not allow unknown parameter ${key}`)
@@ -228,7 +226,7 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
           if (seg.kind === 'param') pathObj[seg.fieldName] = validatePathParam(ctx.segments[i]!, seg.fieldName, seg.validator)
         }
 
-        const bodyMode = route.spec.http.bodyMode ?? (route.spec.http.method === 'GET' || route.spec.http.method === 'DELETE' ? 'none' : 'required')
+        const bodyMode = coreHttpBodyMode(route.spec.http)
         const controlFields = route.spec.http.controlBodyFields ?? []
         const bodyObj = bodyMode === 'optional' || (bodyMode === 'none' && controlFields.length > 0)
           ? await readOptionalJsonBody(ctx.request)

@@ -52,7 +52,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       'List conversation summaries with independent level, ownedBy and direct parent filters. Defaults to all owners and levels, newest updated first, 50 per page. Pass nextCursor as cursor to fetch the next page.',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationListQuery),
     outputSchema: cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.list),
-    http: { methodNotAllowed: true },
+    http: { methodNotAllowed: true, strictQuery: true },
     cli: {
       command: ['conversations', 'list'],
       flagAliases: { profileId: 'profile', parentConversationId: 'parent', nodeId: 'node' },
@@ -80,7 +80,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
       ] } },
     ),
     outputSchema: cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.get),
-    http: { ...CONV_PATH, methodNotAllowed: true },
+    http: { ...CONV_PATH, methodNotAllowed: true, strictQuery: true },
     cli: { command: ['conversations', 'get'], positional: CONV_POS },
     action: { idempotent: true, readOnly: true },
   }),

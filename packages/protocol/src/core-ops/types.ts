@@ -7,8 +7,8 @@ import type { JsonSchema, PluginActionCliPositionalSpec, PluginActionVisibility 
 import { REQUEST_SCHEMA_PATTERNS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES, type Schema } from '../schema-builder.js'
 
-export type CoreOperationHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
-export type CoreOperationBodyMode = 'required' | 'optional' | 'none'
+export type CoreOperationHttpMethod = CoreHttpRouteDescriptor['method']
+export type CoreOperationBodyMode = NonNullable<CoreHttpRouteDescriptor['bodyMode']>
 export type CoreOperationProcessAuth = 'allow' | 'forbid'
 export type CoreOperationParamValidator = 'id' | 'nodeId' | 'forwardId' | 'positiveInt' | 'nonEmpty'
 
@@ -29,17 +29,12 @@ export interface CoreOperationPositionalSpec extends PluginActionCliPositionalSp
   readonly label?: string
 }
 
-export interface CoreOperationHttpSpec {
-  readonly method: CoreOperationHttpMethod
-  readonly path: string
+export interface CoreOperationHttpSpec extends CoreHttpRouteDescriptor {
   readonly status?: number
   readonly processAuth?: CoreOperationProcessAuth
-  readonly pathParams?: Readonly<Record<string, string>>
   readonly pathValidators?: Readonly<Record<string, CoreOperationParamValidator>>
   readonly bodySchema?: JsonSchema
-  readonly queryParams?: readonly string[] | Readonly<Record<string, string>>
-  readonly bodyMode?: CoreOperationBodyMode
-  readonly controlBodyFields?: readonly string[]
+  readonly strictQuery?: boolean
   readonly responseHeaders?: Readonly<Record<string, string>>
   readonly redactResponse?: boolean
   readonly methodNotAllowed?: boolean

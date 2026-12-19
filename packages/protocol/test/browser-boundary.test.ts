@@ -47,7 +47,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     SKILL_KIT_STATUSES SKILL_KIT_ASSET_STATUSES SKILL_KIT_PLUGIN_STATUSES SKILL_KIT_FORBIDDEN_PROFILE_FIELDS isValidExternalPluginId assertSafeKitRelativePath
     assertRemotePluginSource isValidRemotePluginSource SKILL_KITS_PLUGIN_ID SKILL_KITS_SKILL_ID SKILL_KITS_ACTION_STATUS SKILL_KITS_ACTION_RECORD
     SKILL_KITS_ACTION_EXPORT s SCHEMA_PRIMITIVES CORE_HTTP_ROUTES CoreRpcError buildCoreHttpRequestTarget
-    createCoreRpcClient FORWARD_ID_PATTERN FORWARD_ID_REGEX isValidForwardId validateConversationPaginationInput
+    createCoreRpcClient coreHttpBodyMode coreHttpQueryEntries FORWARD_ID_PATTERN FORWARD_ID_REGEX isValidForwardId validateConversationPaginationInput
     validateConversationRuntimeModelInput
   `.trim().split(/\s+/)
 
