@@ -71,7 +71,7 @@ import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } 
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import type { PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { lastEditableHumanInput } from './timeline-model.js'
-import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
+import { useLocalFilePreviewUrls } from './preview-blob-hooks.js'
 
 export interface ComposerProps {
   conversation: ConversationSummary

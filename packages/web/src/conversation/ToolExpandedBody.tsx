@@ -16,7 +16,7 @@ import {
   type PendingEditDiff,
   type WordSegment,
 } from './edit-diff-model.js'
-import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
+import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import type { ToolTrace } from './timeline-model.js'
 import {
   bashBodyData,

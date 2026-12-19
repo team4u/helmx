@@ -33,7 +33,7 @@ import {
   type TestStoreOverrides,
 } from './helpers/fixtures.js'
 import { firstChangedDiffLine } from '../src/conversation/tool-body-model.js'
-import { EMPTY_STANDBY_DRAFT, resetStandbyDrafts, type StandbyDraftState } from '../src/conversation/standby-model.js'
+import { EMPTY_STANDBY_DRAFT, resetStandbyDrafts, type StandbyDraftState } from '../src/conversation/conversation-stores.js'
 import {
   lastEditableHumanInput,
   shouldClampSettledHumanText,

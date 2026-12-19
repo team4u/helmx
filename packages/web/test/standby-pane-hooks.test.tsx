@@ -17,12 +17,12 @@ import {
   resetStandbyDrafts,
   standbyDraftKey,
   updateStandbyDraft,
-} from '../src/conversation/standby-model.js'
-import { buildStandbyAttachmentItems } from '../src/conversation/agent-standby/standby-attachment-items.js'
-import { useStandbyDraftActions, type StandbyDraftActions } from '../src/conversation/agent-standby/use-standby-draft-actions.js'
-import { useStandbyPluginCommands, type StandbyPluginCommands } from '../src/conversation/agent-standby/use-standby-plugin-commands.js'
-import { useStandbySend, type StandbySendActions } from '../src/conversation/agent-standby/use-standby-send.js'
-import { useStandbyProfileNavigation, type StandbyProfileNavigation } from '../src/conversation/agent-standby/use-standby-profile-navigation.js'
+} from '../src/conversation/conversation-stores.js'
+import { buildStandbyAttachmentItems } from '../src/conversation/agent-standby/standby-hooks.js'
+import { useStandbyDraftActions, type StandbyDraftActions } from '../src/conversation/agent-standby/standby-hooks.js'
+import { useStandbyPluginCommands, type StandbyPluginCommands } from '../src/conversation/agent-standby/standby-hooks.js'
+import { useStandbySend, type StandbySendActions } from '../src/conversation/agent-standby/standby-hooks.js'
+import { useStandbyProfileNavigation, type StandbyProfileNavigation } from '../src/conversation/agent-standby/standby-hooks.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 
 ensureHappyDom()

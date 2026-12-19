@@ -2,13 +2,13 @@
  * Navigation, unified right-stage stack, search-highlight, and double-Esc
  * abort state machine for HelmxExternalStore.
  */
-import { clearStandbyFocusRequest } from '../../conversation/standby-model.js'
+import { clearStandbyFocusRequest } from '../../conversation/conversation-stores.js'
 import { enterFocusModePatch, exitFocusModePatch } from '../../shell/focus-mode-model.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
-import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
+import { getRightStageDirtyKeys } from '../../conversation/conversation-stores.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {

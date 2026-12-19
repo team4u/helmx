@@ -10,15 +10,15 @@ import { KeepAliveBoundary } from '@helmx/ui'
 import { flushMacrotask, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeTestStore } from './helpers/fixtures.js'
-import type { ImagePreviewSourceItem } from '../src/conversation/use-image-preview-urls.js'
-import type { BlobResourceState } from '../src/conversation/preview-modal/use-blob-resource.js'
+import type { ImagePreviewSourceItem } from '../src/conversation/preview-blob-hooks.js'
+import type { BlobResourceState } from '../src/conversation/preview-blob-hooks.js'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, React })
 
-const { useRefreshablePreviewBlobLoad } = await import('../src/conversation/preview-modal/use-preview-blob-load.js')
-const { useBlobResource } = await import('../src/conversation/preview-modal/use-blob-resource.js')
-const { useKeepAliveBlobUrl } = await import('../src/conversation/use-keep-alive-blob-url.js')
-const { useLocalFilePreviewUrls } = await import('../src/conversation/use-image-preview-urls.js')
+const { useRefreshablePreviewBlobLoad } = await import('../src/conversation/preview-blob-hooks.js')
+const { useBlobResource } = await import('../src/conversation/preview-blob-hooks.js')
+const { useKeepAliveBlobUrl } = await import('../src/conversation/preview-blob-hooks.js')
+const { useLocalFilePreviewUrls } = await import('../src/conversation/preview-blob-hooks.js')
 const { AttachmentChips } = await import('../src/conversation/TimelineAttachmentChips.js')
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { WorkbenchSurfaceBody } = await import('../src/conversation/WorkbenchView.js')

@@ -21,9 +21,9 @@ import type {
   UsePluginsResult,
 } from '@helmx/protocol/browser'
 import { cloneUiPreferences, createDefaultUiPreferences, resolveLocalizedText } from '@helmx/protocol/browser'
-import { clearPendingComposerInserts } from '../conversation/composer-insert-bridge.js'
-import { resetRecoverableDrafts } from '../conversation/composer-send/recoverable-draft.js'
-import { resetStandbyDrafts } from '../conversation/standby-model.js'
+import { clearPendingComposerInserts } from '../conversation/conversation-stores.js'
+import { resetRecoverableDrafts } from '../conversation/conversation-stores.js'
+import { resetStandbyDrafts } from '../conversation/conversation-stores.js'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { loadCachedUiPreferences, saveCachedUiPreferences } from '../shell/rail-views-preference.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'

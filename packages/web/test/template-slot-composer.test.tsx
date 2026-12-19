@@ -26,8 +26,8 @@ import {
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/fixtures.js'
 import { conversationsApi, assetsApi } from '../src/lib/api.js'
-import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
-import { resetRecoverableDrafts } from '../src/conversation/composer-send/recoverable-draft.js'
+import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
+import { resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
 import {
   appendComposerText,
   findVisibleComposerEditor,

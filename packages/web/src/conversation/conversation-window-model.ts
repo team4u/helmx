@@ -1,6 +1,6 @@
 /** Keep-alive conversation window LRU model & hidden-Activity dirty-sink context. */
 import { createContext, useContext } from 'react'
-import type { ComposerDirtySnapshot } from './composer-dirty.js'
+import type { ComposerDirtySnapshot } from './conversation-stores.js'
 
 export interface ConversationWindowEntry {
   conversationId: number

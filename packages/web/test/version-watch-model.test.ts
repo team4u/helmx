@@ -40,14 +40,14 @@ import {
   setConversationFormDirty,
   subscribeComposerDirty,
   type ComposerDirtySnapshot,
-} from '../src/conversation/composer-dirty.js'
+} from '../src/conversation/conversation-stores.js'
 import {
   resetStandbyDrafts,
   standbyDirtyDraftKeys,
   standbyDraftKey,
   subscribeStandbyDrafts,
   updateStandbyDraft,
-} from '../src/conversation/standby-model.js'
+} from '../src/conversation/conversation-stores.js'
 
 const enT = createWebTranslator('en')
 const CLEAN_COMPOSER: ComposerDirtySnapshot = { hasDraftText: false, editingEntry: false, hasAttachments: false, busy: false }

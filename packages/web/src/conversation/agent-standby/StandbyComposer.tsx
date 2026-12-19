@@ -46,8 +46,8 @@ import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-t
 import { StandbyModelPicker } from '../StandbyControls.js'
 import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../TemplateSlotComposer.js'
 import { updateTemplateSessionValue } from '../template-slots-model.js'
-import { useLocalFilePreviewUrls } from '../use-image-preview-urls.js'
-import { buildStandbyAttachmentItems } from './standby-attachment-items.js'
+import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
+import { buildStandbyAttachmentItems } from './standby-hooks.js'
 
 interface StandbyComposerProps {
   draftKey: string

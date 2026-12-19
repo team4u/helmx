@@ -7,7 +7,7 @@ import { PREVIEW_TOOLBAR_SLOT, type ArtifactMetadata, type ConversationSummary, 
 import { actClick, actKey, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
-import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-insert-bridge.js'
+import type { NormalizedComposerInsertPayload } from '../src/conversation/conversation-stores.js'
 
 ensureHappyDom()
 
@@ -15,7 +15,7 @@ const { WorkspaceFileSurface } = await import('../src/conversation/WorkspaceFile
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
 const { ArtifactPreviewSurface } = await import('../src/conversation/ArtifactPreviewSurface.js')
 const { ArtifactPreviewModal } = await import('../src/conversation/ArtifactPreviewModal.js')
-const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/composer-insert-bridge.js')
+const { clearPendingComposerInserts, registerComposerInsertTarget } = await import('../src/conversation/conversation-stores.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 

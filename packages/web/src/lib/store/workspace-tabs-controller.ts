@@ -3,10 +3,10 @@
  * Single owner of `WorkspaceTabsControllerState` and per-tab companion right-stage memory.
  */
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate } from '@helmx/ui'
-import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/composer-dirty.js'
-import { clearPendingComposerInserts } from '../../conversation/composer-insert-bridge.js'
-import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
-import { isStandbyDraftDirty, standbyDraftKey, subscribeStandbyDrafts } from '../../conversation/standby-model.js'
+import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/conversation-stores.js'
+import { clearPendingComposerInserts } from '../../conversation/conversation-stores.js'
+import { getRightStageDirtyKeys } from '../../conversation/conversation-stores.js'
+import { isStandbyDraftDirty, standbyDraftKey, subscribeStandbyDrafts } from '../../conversation/conversation-stores.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
 import {

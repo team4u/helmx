@@ -7,10 +7,10 @@ import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { flushMacrotask, flushMicrotasks, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
-import { deriveFilePreviewKind } from '../src/conversation/preview-modal/preview-kind-model.js'
-import { useRefreshablePreviewBlobLoad, type RefreshablePreviewBlobState } from '../src/conversation/preview-modal/use-preview-blob-load.js'
-import { areBlobBytesEqual, hasWorkspaceConversationSettled, shouldTriggerFocusRevalidate } from '../src/conversation/preview-modal/workspace-refresh-model.js'
-import type { FilePreviewLoadState } from '../src/conversation/use-file-preview.js'
+import { deriveFilePreviewKind } from '../src/conversation/preview-blob-hooks.js'
+import { useRefreshablePreviewBlobLoad, type RefreshablePreviewBlobState } from '../src/conversation/preview-blob-hooks.js'
+import { areBlobBytesEqual, hasWorkspaceConversationSettled, shouldTriggerFocusRevalidate } from '../src/conversation/preview-blob-hooks.js'
+import type { FilePreviewLoadState } from '../src/conversation/preview-blob-hooks.js'
 
 afterEach(() => resetHappyDom())
 

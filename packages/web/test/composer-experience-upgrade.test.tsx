@@ -9,7 +9,7 @@ import { act } from 'react'
 import type { ArtifactMetadata, ConversationDetail, ConversationLive, ConversationSummary, Profile, QueuedConversationInput } from '@helmx/protocol'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { HELMX_ARTIFACT_DRAG_MIME, HELMX_CONTEXT_REF_MIME, HELMX_MAX_ATTACHMENT_BYTES } from '../src/conversation/composer-drag-drop.js'
-import { clearPendingComposerInserts, consumePendingComposerInserts, dispatchComposerInsert, flushPendingComposerInserts } from '../src/conversation/composer-insert-bridge.js'
+import { clearPendingComposerInserts, consumePendingComposerInserts, dispatchComposerInsert, flushPendingComposerInserts } from '../src/conversation/conversation-stores.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
 import { isComposerLongDraft } from '../src/conversation/composer-model-layout.js'
 import {
@@ -21,10 +21,10 @@ import {
   pushSessionInputHistory,
   standbyDraftScopeKey,
   type InputHistoryItem,
-} from '../src/conversation/composer-history-draft.js'
-import { partitionSlashMenuItems, resolvePinnedQuickActions } from '../src/conversation/composer-slash-prefs.js'
-import { resetRecoverableDrafts } from '../src/conversation/composer-send/recoverable-draft.js'
-import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/standby-model.js'
+} from '../src/conversation/conversation-stores.js'
+import { partitionSlashMenuItems, resolvePinnedQuickActions } from '../src/conversation/conversation-stores.js'
+import { resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
+import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/conversation-stores.js'
 import { actClick, actKey, actType, ensureHappyDom, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
@@ -34,7 +34,7 @@ ensureHappyDom()
 const { conversationsApi } = await import('../src/lib/api.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { Composer } = await import('../src/conversation/Composer.js')
-const { CommandPopover } = await import('../src/conversation/CommandPopover.js')
+const { CommandPopover } = await import('../src/conversation/ComposerPopover.js')
 const { withStoreRoot } = await import('./helpers/host-store.js')
 const e = React.createElement
 

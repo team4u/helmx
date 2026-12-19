@@ -17,7 +17,7 @@ import { makeTestStore, stubStoreActions, type TestStoreOverrides } from './help
 import {
   getStandbyDraft, getStandbyFocusRequest, requestStandbyFocus, resetStandbyDrafts,
   setStandbyDraftInputMeta, standbyDraftKey, updateStandbyDraft,
-} from '../src/conversation/standby-model.js'
+} from '../src/conversation/conversation-stores.js'
 import { appendComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 ensureHappyDom()
