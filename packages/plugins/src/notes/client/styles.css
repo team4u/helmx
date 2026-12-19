@@ -219,7 +219,8 @@
 .notes-editor-wrap { gap: 10px; min-height: 100%; }
 .notes-editor-wrap .helmx-md-loading:has(.notes-hydrating-preview) { padding: 0; }
 
-.notes-markdown-body { font-size: var(--reading-font-size); line-height: var(--reading-line-height); text-wrap: wrap; }
+.notes-markdown-body, .notes-link-preview-prose { font-size: var(--reading-font-size); }
+.notes-markdown-body { line-height: var(--reading-line-height); text-wrap: wrap; }
 .notes-markdown-body a.attachment-chip.helmx-target-link {
   display: inline; padding: 0; background: transparent; border: none; border-radius: 0; font-size: inherit;
   color: var(--prose-link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--prose-link) 38%, transparent);
@@ -302,4 +303,3 @@
 }
 .notes-link-preview { width: min(400px, calc(100vw - 24px)); max-height: min(420px, var(--radix-popover-content-available-height)); overflow: auto; }
 .notes-link-preview-head { gap: 8px; padding-bottom: 8px; }
-.notes-link-preview-prose { font-size: var(--reading-secondary-font-size); }
