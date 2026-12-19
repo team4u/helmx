@@ -609,17 +609,7 @@ export interface SpecValidationResult {
   issues: SpecIssue[]
   /** 规范化后的结构统计（供工作台 / validate_spec 输出）。 */
   stats: { nodes: number; depth: number; components: string[] }
-  /** 校验通过时可用的规范化根（服务端不渲染，仅返回给调用方确认结构）。 */
-  normalized?: SpecNormalizedRoot
 }
-
-export interface SpecNormalizedRoot {
-  component: string
-  props: Record<string, unknown>
-  children: SpecNormalizedNode[]
-}
-
-export interface SpecNormalizedNode extends SpecNormalizedRoot {}
 
 // ---------------------------------------------------------------------------
 // 校验器
@@ -823,16 +813,14 @@ function checkChildEntries(
   arr: readonly unknown[],
   depth: number,
   component: string,
-  opts: { displayOnly?: boolean; collect?: SpecNormalizedNode[]; childErrorMessage: string },
+  opts: { displayOnly?: boolean; childErrorMessage: string },
 ): boolean {
   if (opts.displayOnly && (arr.length === 0 || !asRecord(arr[0]) || typeof asRecord(arr[0])!['component'] !== 'string')) return true
   let ok = true
   arr.forEach((child, i) => {
     const childPath = joinPath(basePath, i)
     if (!opts.displayOnly && typeof child === 'string') {
-      if (ctx.budget.claim(childPath, depth, ctx.report)) {
-        opts.collect?.push({ component: 'Text', props: { variant: 'body', text: child }, children: [] })
-      }
+      ctx.budget.claim(childPath, depth, ctx.report)
       return
     }
     const childRec = asRecord(child)
@@ -840,11 +828,7 @@ function checkChildEntries(
       if (!opts.displayOnly) ctx.report({ path: childPath, code: 'invalid_root', message: opts.childErrorMessage, severity: 'error' })
       return
     }
-    if (!opts.displayOnly || !ctx.budget.skip) {
-      const built = checkNode(ctx, childRec, childPath, depth)
-      if (built) opts.collect?.push(built)
-      else ok = false
-    }
+    if ((!opts.displayOnly || !ctx.budget.skip) && !checkNode(ctx, childRec, childPath, depth)) ok = false
     if (opts.displayOnly) {
       for (const actionKey of ACTION_LIST_PROPS) {
         if (childRec[actionKey] !== undefined) {
@@ -1126,14 +1110,14 @@ function checkActionList(ctx: ValidationCtx, path: string, raw: unknown, rule: P
   return ok
 }
 
-function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: string, depth: number): SpecNormalizedNode | null {
+function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: string, depth: number): boolean {
   const component = typeof node['component'] === 'string' ? node['component'] : typeof node['type'] === 'string' ? node['type'] : ''
   const contract = Object.hasOwn(SPEC_COMPONENTS, component) ? SPEC_COMPONENTS[component] : undefined
   if (!contract) {
     ctx.report({ path: joinPath(path, 'component'), code: 'unknown_component', message: `Unregistered component: ${component || '(empty)'}`, severity: 'error' })
-    return null
+    return false
   }
-  if (!ctx.budget.claim(path, depth, ctx.report)) return null
+  if (!ctx.budget.claim(path, depth, ctx.report)) return false
   ctx.budget.components.add(component)
 
   const props: Record<string, unknown> = {}
@@ -1189,14 +1173,11 @@ function checkNode(ctx: ValidationCtx, node: Record<string, unknown>, path: stri
     ok = ctx.report({ path: joinPath(path, 'bind'), code: 'invalid_bind_key', message: `bind "${props['bind']}" must match ${BIND_KEY_PATTERN.source}`, severity: 'error' }) && ok
   }
 
-  const children: SpecNormalizedNode[] = []
   if (contract.children !== 'none' && Array.isArray(node['children'])) {
-    if (!checkChildEntries(ctx, joinPath(path, 'children'), node['children'], depth + 1, component, { collect: children, childErrorMessage: 'Child must be an object or a string' })) {
-      ok = false
-    }
+    const childrenOk = checkChildEntries(ctx, joinPath(path, 'children'), node['children'], depth + 1, component, { childErrorMessage: 'Child must be an object or a string' })
+    return childrenOk && ok
   }
-  if (!ok) return null
-  return { component, props, children }
+  return ok
 }
 
 /** 根 `refresh` 契约：`{ type:'helmx:action', pluginId?, actionId, input?, resultKey }`，禁止 helmx:send / 动作数组 / 缺 resultKey。 */
@@ -1232,32 +1213,47 @@ function checkRootRefresh(ctx: ValidationCtx, raw: unknown): void {
  * 诊断表达式引用的作用域根是否可用：`$data` / `$state` 需要卡片根声明 `data` / `state`（或运行时注入），`$result` 需要至少一个 `resultKey`。
  * `$row/$value/$form/$category/$series/$item` 由组件运行时注入，不在此诊断；未知 `$xxx` 根提示 `scope_not_declared`。
  */
-function checkScopeReferences(ctx: ValidationCtx, root: Record<string, unknown>, declared: ReadonlySet<string>): void {
-  const CARD_ROOT_SCOPES: ReadonlySet<string> = new Set(['$data', '$state', '$result'])
-  const checkScopeName = (scope: string, path: string): void => {
+function checkScopeReferences(ctx: ValidationCtx, root: Record<string, unknown>): void {
+  const declared = new Set<string>(SPEC_ROOT_SCOPE_KEYS.filter((key) => asRecord(root[key]) !== null))
+  const references: Array<{ scope: string; path: string; message: string }> = []
+  const checkScope = (scope: string, path: string): void => {
     if (!isScopeRoot(scope)) {
-      pushWarning(ctx, path, 'scope_not_declared', `Scope "${scope}" is not a known scope root (expected ${SPEC_SCOPE_ROOTS.join('|')})`)
-    } else if (CARD_ROOT_SCOPES.has(scope) && !declared.has(scope)) {
-      pushWarning(ctx, path, 'scope_not_declared', `Scope "${scope}" is referenced but the card declares no "${scope.slice(1)}" source`)
+      references.push({ scope, path, message: `Scope "${scope}" is not a known scope root (expected ${SPEC_SCOPE_ROOTS.join('|')})` })
+    } else if (scope === '$data' || scope === '$state' || scope === '$result') {
+      const key = scope.slice(1)
+      if (!declared.has(key)) {
+        references.push({ scope, path, message: `Scope "${scope}" is referenced but the card declares no "${key}" source` })
+      }
     }
   }
-  const walk = (value: unknown, path: string): void => {
-    if (typeof value === 'string') {
+  const walk = (value: unknown, path?: string): void => {
+    if (typeof value === 'string' && path !== undefined) {
       const m = /^\s*(?:\/\$|\{\$)([A-Za-z_][\w$]*)/.exec(value)
-      if (m?.[1]) checkScopeName(`$${m[1]}`, path)
+      if (m?.[1]) checkScope(`$${m[1]}`, path)
       return
     }
-    if (Array.isArray(value)) { value.forEach((v, i) => walk(v, joinPath(path, i))); return }
-    const rec = asRecord(value)
-    if (rec) {
-      if (typeof rec['$ref'] === 'string') {
-        const refMatch = /^\s*(\$[A-Za-z_][\w$]*)/.exec(rec['$ref'])
-        if (refMatch?.[1]) checkScopeName(refMatch[1], joinPath(path, '$ref'))
-      }
-      for (const [k, v] of Object.entries(rec)) walk(v, joinPath(path, k))
+    if (path === undefined && declared.has('result')) return
+    if (Array.isArray(value)) {
+      value.forEach((v, i) => walk(v, path === undefined ? undefined : joinPath(path, i)))
+      return
     }
+    const rec = asRecord(value)
+    if (!rec) return
+    if (rec['type'] === 'helmx:action' && isValidBindKey(rec['resultKey'])) declared.add('result')
+    if (path !== undefined && typeof rec['$ref'] === 'string') {
+      const match = /^\s*(\$[A-Za-z_][\w$]*)/.exec(rec['$ref'])
+      if (match?.[1]) checkScope(match[1], joinPath(path, '$ref'))
+    }
+    for (const [key, child] of Object.entries(rec)) walk(child, path === undefined ? undefined : joinPath(path, key))
   }
-  for (const [k, v] of Object.entries(root)) if (k !== 'data' && k !== 'state' && k !== 'elements') walk(v, `/${k}`)
+  if (root['type'] === 'helmx:action' && isValidBindKey(root['resultKey'])) declared.add('result')
+  for (const [key, value] of Object.entries(root)) {
+    walk(value, key === 'data' || key === 'state' || key === 'elements' ? undefined : `/${key}`)
+  }
+  // A result destination can follow the first reference, including inside flat elements.
+  for (const { scope, path, message } of references) {
+    if (scope !== '$result' || !declared.has('result')) pushWarning(ctx, path, 'scope_not_declared', message)
+  }
 }
 
 /**
@@ -1282,23 +1278,13 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
     return { ok: false, issues: ctx.issues, stats: { nodes: 0, depth: 0, components: [] } }
   }
 
-  const declared = new Set<string>()
-  if (asRecord(record['data'])) declared.add('$data')
-  if (asRecord(record['state'])) declared.add('$state')
-  // 根 `result` 为 `$result` 初始快照：键必须是安全顶层名，且与运行时写入的 resultKey 命名空间一致。
-  const rootResult = asRecord(record['result'])
-  if (rootResult) {
-    declared.add('$result')
-    for (const key of Object.keys(rootResult)) {
-      if (!isValidBindKey(key)) ctx.report({ path: joinPath('/result', key), code: 'invalid_state_key', message: `result key "${key}" must match ${BIND_KEY_PATTERN.source}`, severity: 'error' })
-    }
+  // Root result keys share the same safe namespace as resultKey destinations.
+  for (const key of Object.keys(asRecord(record['result']) ?? {})) {
+    if (!isValidBindKey(key)) ctx.report({ path: joinPath('/result', key), code: 'invalid_state_key', message: `result key "${key}" must match ${BIND_KEY_PATTERN.source}`, severity: 'error' })
   }
-  // resultKey 声明 $result 作用域（先于作用域诊断，避免误报）。
-  if (collectResultKeys(spec).length > 0) declared.add('$result')
   // 根 `refresh`：严格单条 helmx:action + resultKey（#38），否则 error。
   if (record['refresh'] !== undefined) checkRootRefresh(ctx, record['refresh'])
 
-  let normalized: SpecNormalizedNode | null = null
   if (isFlatSpec(spec)) {
     const { root: rootId, elements } = spec
     if (Object.keys(elements).length > SPEC_LIMITS.maxFlatElements && !ctx.budget.skip) {
@@ -1309,23 +1295,23 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
     } else {
       const visiting = new Set<string>()
       const visited = new Set<string>()
-      const build = (id: string, path: string, depth: number): SpecNormalizedNode | null => {
+      const checkElement = (id: string, path: string, depth: number): void => {
         if (visited.has(id)) {
           ctx.report({ path, code: 'flat_duplicate_reference', message: `Element ${id} is referenced more than once`, severity: 'error' })
-          return null
+          return
         }
         if (visiting.has(id)) {
           ctx.report({ path, code: 'flat_circular_reference', message: `Element ${id} has a circular reference`, severity: 'error' })
-          return null
+          return
         }
         if (FORBIDDEN_KEYS.has(id) || id in Object.prototype) {
           ctx.report({ path, code: 'dangerous_input', message: `Element id "${id}" is forbidden (prototype-chain key)`, severity: 'error' })
-          return null
+          return
         }
         const elem = Object.prototype.hasOwnProperty.call(elements, id) ? asRecord(elements[id]) : null
         if (!elem) {
           ctx.report({ path, code: 'flat_missing_element', message: `Element ${id} is missing or invalid`, severity: 'error' })
-          return null
+          return
         }
         visiting.add(id)
         let flatTypeError = false
@@ -1343,21 +1329,16 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
         }
         const node: Record<string, unknown> = { ...flatProps, component: elem['component'] ?? elem['type'] }
         const childIds = Array.isArray(elem['children']) ? elem['children'] : elem['children'] !== undefined ? [elem['children']] : []
-        const built = flatTypeError ? null : checkNode(ctx, node, path, depth)
-        if (built && childIds.length > 0) {
-          built.children = []
+        if (!flatTypeError && checkNode(ctx, node, path, depth)) {
           childIds.forEach((childId, i) => {
-            if (typeof childId !== 'string') return
-            const child = build(childId, joinPath(path, 'children', i), depth + 1)
-            if (child) built.children.push(child)
+            if (typeof childId === 'string') checkElement(childId, joinPath(path, 'children', i), depth + 1)
           })
         }
         visiting.delete(id)
         visited.add(id)
-        return built
       }
-      normalized = build(rootId, '', 1)
-      checkScopeReferences(ctx, { ...record, elements: undefined }, declared)
+      checkElement(rootId, '', 1)
+      checkScopeReferences(ctx, record)
     }
   } else {
     const component = typeof record['component'] === 'string' ? record['component'] : typeof record['type'] === 'string' ? record['type'] : ''
@@ -1368,17 +1349,15 @@ export function validateSpec(spec: unknown, options: ValidateSpecOptions = {}): 
       // 但组件契约显式声明的同名属性（如图表 data）保留。
       const node: Record<string, unknown> = {}
       for (const [key, value] of Object.entries(record)) if (!isRootOnlyKey(component, key)) node[key] = value
-      normalized = checkNode(ctx, node, '', 1)
-      checkScopeReferences(ctx, record, declared)
+      checkNode(ctx, node, '', 1)
+      checkScopeReferences(ctx, record)
     }
   }
 
-  const errors = ctx.issues.filter((i) => i.severity === 'error')
   return {
-    ok: errors.length === 0,
+    ok: ctx.issues.every((issue) => issue.severity !== 'error'),
     issues: ctx.issues,
     stats: { nodes: ctx.budget.count, depth: ctx.budget.maxDepthSeen, components: [...ctx.budget.components].sort() },
-    ...(normalized && errors.length === 0 ? { normalized } : {}),
   }
 }
 
@@ -1393,17 +1372,3 @@ export function isFlatSpec(spec: unknown): spec is { root: string; elements: Rec
 // ---------------------------------------------------------------------------
 
 export const VALIDATE_SPEC_MAX_INPUT_BYTES = SPEC_LIMITS.maxSpecBytes
-
-/** 统计 Spec 中声明的 `resultKey` 集合（工作台 / 运行时初始快照衔接用）。 */
-export function collectResultKeys(spec: unknown): string[] {
-  const keys = new Set<string>()
-  const walk = (value: unknown): void => {
-    if (Array.isArray(value)) { value.forEach(walk); return }
-    if (!asRecord(value)) return
-    const rec = value as Record<string, unknown>
-    if (rec['type'] === 'helmx:action' && typeof rec['resultKey'] === 'string' && isValidBindKey(rec['resultKey'])) keys.add(rec['resultKey'])
-    for (const v of Object.values(rec)) walk(v)
-  }
-  walk(spec)
-  return [...keys].sort()
-}

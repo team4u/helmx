@@ -2,7 +2,7 @@
 import { useId, useMemo, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Button, Callout, Card } from '@helmx/ui'
 import {
-  SchemaForm, buildSchemaFormInitialState, extractSchemaFormFields, validateAndBuildSchemaFormPayload,
+  SchemaForm, buildSchemaFormInitialState, extractSchemaFormFields, schemaValuePath, validateAndBuildSchemaFormPayload,
   type SchemaFormDraftValue, type SchemaFormValues,
 } from '@helmx/plugin-client'
 import { inspectSchemaFieldTree, SPEC_LIMITS } from '../spec-contract.js'
@@ -66,7 +66,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
 
   const handleFieldChange = (key: string, nextValue: SchemaFormDraftValue | undefined): void => {
     setDraft((prev) => {
-      const prefix = `/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`
+      const prefix = schemaValuePath('', key)
       const fieldErrors = Object.fromEntries(Object.entries(prev.fieldErrors).filter(([path]) => path !== key && path !== prefix && !path.startsWith(`${prefix}/`)))
       const values = { ...prev.values }
       if (nextValue === undefined) delete values[key]

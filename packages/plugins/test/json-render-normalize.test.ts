@@ -59,9 +59,10 @@ test('根 data/state/result/refresh 永不泄漏进根组件 props（#119-1）�
     component: 'Card', title: 'T', data: { rows: [1] }, state: { mode: 'a' },
     result: { jobs: { total: 3 } },
     refresh: { type: 'helmx:action', pluginId: 'p', actionId: 'q', resultKey: 'jobs' },
-    children: [{ component: 'Text', text: '{$result.jobs.total}' }, { component: 'Text', text: '{$data.rows.length}' }],
+    children: ['plain', { component: 'Text', text: '{$result.jobs.total}' }, { component: 'Text', text: '{$data.rows.length}' }],
   })
   assert.equal(res.degraded, false)
+  assert.deepEqual(res.root?.children[0], { component: 'Text', props: { variant: 'body', text: 'plain' }, children: [] })
   assert.deepEqual(res.root!.props, { title: 'T' }, JSON.stringify(res.root!.props))
   assert.equal(res.issues.some((i) => i.code === 'unknown_prop'), false)
   assert.equal(res.issues.some((i) => i.code === 'scope_not_declared'), false)
@@ -75,6 +76,12 @@ test('根 data/state/result/refresh 永不泄漏进根组件 props（#119-1）�
   assert.equal(send.degraded, false)
   assert.equal(send.root!.children[0]!.component, 'Button', '按钮保留，交运行时拒绝提交')
   assert.ok(send.issues.some((i) => i.code === 'scope_not_declared' && i.path === '/children/0/action/text' && i.severity === 'warning'))
+})
+
+test('渲染 props 排除原型链键', () => {
+  const normalized = normalizeSpec(JSON.parse('{"component":"Text","text":"x","__proto__":{"polluted":true}}'))
+  assert.deepEqual(normalized.root?.props, { text: 'x' })
+  assert.equal(({} as Record<string, unknown>)['polluted'], undefined)
 })
 
 test('不支持的输入类型渲染期局部降级（绝不回退为明文输入框）；软性枚举违规仍交组件默认值', () => {

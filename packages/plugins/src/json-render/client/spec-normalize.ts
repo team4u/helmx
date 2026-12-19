@@ -8,7 +8,7 @@ import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { jrCopy, jrTr } from './copy.ts'
 import {
   SPEC_LIMITS, isFlatSpec, isRootOnlyKey, validateSpec,
-  type SpecIssue, type SpecNormalizedNode, type ValidateSpecOptions,
+  type SpecIssue, type ValidateSpecOptions,
 } from '../spec-contract.js'
 
 export { isFlatSpec } from '../spec-contract.js'
@@ -17,7 +17,11 @@ export const MAX_SPEC_NODES: number = SPEC_LIMITS.maxNodes
 
 const DEGRADED_COMPONENT = '__degraded__'
 
-export type NormalizedSpecNode = SpecNormalizedNode
+export interface NormalizedSpecNode {
+  component: string
+  props: Record<string, unknown>
+  children: NormalizedSpecNode[]
+}
 
 export interface NormalizedSpec {
   root: NormalizedSpecNode | null

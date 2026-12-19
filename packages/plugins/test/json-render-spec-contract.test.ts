@@ -18,7 +18,6 @@ import {
   SPEC_LIMITS,
   SPEC_SCOPE_ROOTS,
   SPEC_VALUE_FORMATS,
-  collectResultKeys,
   isDangerousNavigationTarget,
   isFlatSpec,
   isValidBindKey,
@@ -64,8 +63,6 @@ test('两种形态：树状与扁平等价校验通过，根 data/state 不计�
   assert.equal(treeRes.ok, true, JSON.stringify(treeRes.issues))
   assert.equal(treeRes.stats.nodes, 4)
   assert.equal(treeRes.stats.components.includes('Text'), true)
-  assert.deepEqual(treeRes.normalized?.children[0], { component: 'Text', props: { variant: 'body', text: 'plain' }, children: [] })
-  assert.equal('data' in treeRes.normalized!.props, false)
 
   const flat = { root: 'r', elements: { r: { type: 'Card', props: { title: 't' }, children: ['t1'] }, t1: { type: 'Text', props: { text: 'x' } } } }
   assert.equal(isFlatSpec(flat), true)
@@ -110,8 +107,6 @@ test('属性级诊断：类型错误、枚举非法、必填缺失、数值范�
   assert.equal(byPath.get('/children/4/color')?.severity, 'warning')
   assert.equal(byPath.get('/children/5/tabs/0/children')?.code, undefined, 'Tabs 子项缺 children 不报错（允许空标签页）')
   assert.equal(res.ok, false)
-  // 局部降级：有错子树不进 normalized，但 Stack 自身与合法兄弟保留语义（normalized 为 null 因子级 error，由客户端降级渲染）
-  assert.equal(res.normalized, undefined)
 })
 
 test('Tabs 子树统一限额：tabs[].children 计入同一 maxNodes 与 maxDepth 预算', () => {
@@ -259,7 +254,6 @@ test('动作指令契约：六种 type、必填字段、未知字段告警、whe
   }
   const res = validateSpec(good)
   assert.equal(res.ok, true, JSON.stringify(res.issues))
-  assert.deepEqual(collectResultKeys(good), ['jobs'])
 
   const bad = {
     component: 'ActionBar',
@@ -361,8 +355,16 @@ test('危险输入阻断：非对象、超大、原型链 props、非法键名�
   const res = validateSpec(protoProp)
   assert.equal(({} as Record<string, unknown>)['polluted'], undefined, '不得污染原型')
   assert.equal(res.ok, true)
-  assert.equal(Object.hasOwn(res.normalized!.props, '__proto__'), false)
-  assert.deepEqual(Object.keys(res.normalized!.props), ['text'])
+})
+
+test('按规范顺序报告作用域问题，稍后出现的 resultKey 声明适用于早先引用', () => {
+  const text = { component: 'Text', text: '{$result.jobs}' }
+  const missing = { component: 'Text', text: '{$missing.value}' }
+  const action = { type: 'helmx:action', actionId: 'jobs', resultKey: 'jobs' }
+  const diagnostics = (spec: unknown) => validateSpec(spec).issues.filter(({ code }) => code === 'scope_not_declared').map(({ path }) => path)
+  assert.deepEqual(diagnostics({ component: 'Stack', children: [text, missing] }), ['/children/0/text', '/children/1/text'])
+  assert.deepEqual(diagnostics({ component: 'Stack', children: [text, missing, { component: 'Button', label: 'Go', action }] }), ['/children/1/text'])
+  assert.deepEqual(diagnostics({ root: 'r', probe: '{$result.jobs}', elements: { r: { type: 'Button', props: { label: 'Go', action } } } }), [])
 })
 
 test('根作用域与刷新契约：result 为 $result 初值（安全键）、refresh 严格单条 helmx:action+resultKey、MetricCard 字符串值合法', () => {
@@ -384,8 +386,6 @@ test('根作用域与刷新契约：result 为 $result 初值（安全键）、r
   })
   assert.equal(good.ok, true, JSON.stringify(good.issues))
   assert.equal(good.issues.some((i) => i.code === 'scope_not_declared'), false)
-  assert.equal('result' in (good.normalized!.props), false)
-  assert.equal('refresh' in (good.normalized!.props), false)
 
   // JSON.parse 才能得到自有 "__proto__" 键（对象字面量会设置原型而非自有属性）
   const badKey = validateSpec(JSON.parse('{"component":"Text","text":"x","result":{"__proto__":{}}}') as unknown)
@@ -595,8 +595,6 @@ test('数字输入用 inputType 而非 type（树简写 type 是组件名别名�
     const r = validateSpec(spec)
     assert.equal(r.ok, true, JSON.stringify(spec))
     assert.equal(r.issues.some((i) => i.path === '/type'), false)
-    assert.equal('type' in r.normalized!.props, false)
-    assert.equal(r.normalized!.props['inputType'], undefined)
   }
   // 非 TextInput 组件的冲突 type 同样 error（不保留任何别名写法）
   const other = validateSpec({ component: 'Badge', type: 'Text', text: 'x' })
