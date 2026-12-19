@@ -2,10 +2,11 @@
  * Compact `28px` (`sm` tier) reading-mode Outline Popover button (`NoteOutlinePopover`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import {
   Button, EmptyState, HelmxIcon, OutlineTreeRow, Popover, PopoverContent, PopoverPortal, PopoverTrigger,
-  SearchBox, formatShortcutDisplay, getOutlineHeadingParents, resolveLocalizedText, useListKeyboardNav, useOutlineTree, useScreenTabHost,
+  SearchBox, findOutlineReadingIndex, formatShortcutDisplay, getOutlineHeadingParents, getOutlineReadingLine, listenForOutlineScrollInput,
+  resolveLocalizedText, scrollListItemIntoView, useListKeyboardNav, useOutlineTree, useScreenTabHost,
 } from '@helmx/ui'
 import { usePanelShortcut, useScreenParams } from '@helmx/plugin-client'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
@@ -40,7 +41,6 @@ const OUTLINE_COPY = {
 const TOP_ITEM = { node: { id: '$document-top' }, depth: 0 }
 const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6'
 const SCROLL_TOP_PADDING_PX = 12
-const ACTIVE_HEADING_THRESHOLD_PX = 64
 
 const normalizeDomHeadingText = (raw: string): string => raw.replace(/\s+/g, ' ').trim()
 const isExcludedHeadingNode = (el: HTMLElement): boolean => el.closest('.notes-outline-popover') !== null
@@ -158,32 +158,16 @@ function scrollContainerToTop(
   return true
 }
 
-function resolveActiveHeadingFromDom(
-  headings: readonly MarkdownHeadingItem[], container: HTMLElement | null, mode: 'on-scroll' | 'on-open',
-): string | null {
-  if (typeof document === 'undefined' || headings.length === 0) return null
+function resolveActiveHeadingFromDom(headings: readonly MarkdownHeadingItem[], container: HTMLElement | null): string | null {
   const elements = findHeadingElements(headings, container)
-  const first = elements.values().next().value as HTMLElement | undefined
-  const scroller = first ? findScrollableAncestor(first.parentElement, container) : null
-  const scrollerTop = scroller !== null && !isDocumentScroller(scroller)
-    ? scroller.getBoundingClientRect().top
-    : (container?.getBoundingClientRect().top ?? 0)
-  const matched: Array<{ id: string; top: number }> = []
-  for (const [id, element] of elements) {
-    if (!element.closest('[data-note-folded]')) matched.push({ id, top: element.getBoundingClientRect().top - scrollerTop })
-  }
-  if (matched.length === 0) return null
-  const tops = matched.map((m) => m.top)
-  const hasScrolled = (scroller?.scrollTop ?? container?.scrollTop ?? 0) > 0
-  if ((mode === 'on-open' && !hasScrolled) || (mode === 'on-scroll' && Math.max(...tops) - Math.min(...tops) <= 1 && !hasScrolled)) {
-    return null
-  }
-  let activeId = matched[0]!.id
-  for (const item of matched) {
-    if (item.top <= ACTIVE_HEADING_THRESHOLD_PX) activeId = item.id
-    else break
-  }
-  return activeId
+  const visible = [...elements].filter(([, element]) => !element.closest('[data-note-folded]'))
+  const first = visible[0]?.[1]
+  if (first === undefined) return null
+  const scroller = findScrollableAncestor(first.parentElement, container) ?? container
+  const line = scroller === null ? undefined : getOutlineReadingLine(scroller)
+  if (line === undefined) return null
+  const index = Math.max(0, findOutlineReadingIndex(visible.length, (i) => visible[i]![1].getBoundingClientRect().top, line))
+  return visible[index]?.[0] ?? null
 }
 
 export function NoteOutlinePopover({
@@ -197,7 +181,8 @@ export function NoteOutlinePopover({
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const popoverContentRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const hasCenteredOnOpenRef = useRef(false)
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false)
+  const jumpLocked = useRef(false)
   const userMovedWhileOpenRef = useRef(false)
   const prevQueryRef = useRef('')
   const pendingJumpRef = useRef(false)
@@ -208,6 +193,14 @@ export function NoteOutlinePopover({
   const screenParams = useScreenParams()
   const fallbackPanel = screenParams?.isSplit === true ? 'split' : 'primary'
 
+  const changeOpen = (next: boolean): void => {
+    if (next) {
+      pendingJumpRef.current = false
+      if (!jumpLocked.current) setScrollTrackedId(resolveActiveHeadingFromDom(headingsRef.current, containerRef?.current ?? null))
+    } else setQuery('')
+    setOpen(next)
+  }
+
   usePanelShortcut(
     triggerRef,
     'toggle-outline',
@@ -216,12 +209,7 @@ export function NoteOutlinePopover({
       if (!enableShortcut || !hostActive || headingsRef.current.length < minHeadings || triggerEl === null || !isVisibleElement(triggerEl, { checkInert: true, checkVisibilityStyle: true })) {
         return false
       }
-      setOpen((prev) => {
-        const next = !prev
-        if (next) pendingJumpRef.current = false
-        else setQuery('')
-        return next
-      })
+      changeOpen(!open)
       return true
     },
     fallbackPanel,
@@ -229,7 +217,10 @@ export function NoteOutlinePopover({
 
   const effectiveActiveHeadingId = scrollTrackedId ?? activeHeadingId
 
-  useEffect(() => { setScrollTrackedId(null) }, [headings])
+  useLayoutEffect(() => {
+    setScrollTrackedId(null)
+    jumpLocked.current = false
+  }, [headings])
   useEffect(() => () => {
     if (pendingScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(pendingScrollRafRef.current)
@@ -246,25 +237,20 @@ export function NoteOutlinePopover({
     const target: EventTarget = isDocumentScroller(scroller) ? window : scroller
     let frameId = 0
     const updateTracked = (): void => {
-      const nextId = resolveActiveHeadingFromDom(headingsRef.current, containerRef?.current ?? null, 'on-scroll')
-      if (nextId !== null) setScrollTrackedId(nextId)
+      if (!jumpLocked.current) setScrollTrackedId(resolveActiveHeadingFromDom(headingsRef.current, containerRef?.current ?? null))
     }
     const onScroll = (): void => {
       if (typeof requestAnimationFrame !== 'function') { updateTracked(); return }
       if (frameId === 0) frameId = requestAnimationFrame(() => { frameId = 0; updateTracked() })
     }
+    const stopListening = listenForOutlineScrollInput(target, () => { jumpLocked.current = false })
     target.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       if (frameId !== 0 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameId)
       target.removeEventListener('scroll', onScroll)
+      stopListening()
     }
-  }, [headings, minHeadings, containerRef, open])
-
-  useEffect(() => {
-    if (!open) return
-    const nextId = resolveActiveHeadingFromDom(headings, containerRef?.current ?? null, 'on-open')
-    if (nextId !== null) setScrollTrackedId(nextId)
-  }, [open, headings, containerRef])
+  }, [headings, minHeadings, containerRef])
 
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const normalizedQuery = query.trim().toLowerCase()
@@ -279,8 +265,9 @@ export function NoteOutlinePopover({
   })), [headings])
   const matches = useMemo(() => normalizedQuery === '' ? undefined
     : new Set(headings.filter((heading) => heading.text.toLowerCase().includes(normalizedQuery)).map(({ id }) => id)), [headings, normalizedQuery])
-  const { rows, resolveCurrentId, toggle } = useOutlineTree(treeNodes, matches)
-  const currentId = resolveCurrentId(effectiveActiveHeadingId ?? undefined)
+  const { rows, currentId, toggle, cancelOpeningScroll } = useOutlineTree(treeNodes, {
+    matches, open, activeId: effectiveActiveHeadingId ?? undefined, listRef,
+  })
   const visibleRowsRef = useRef(rows)
   visibleRowsRef.current = rows
   const showTopEntryRef = useRef(showTopEntry)
@@ -288,6 +275,7 @@ export function NoteOutlinePopover({
 
   const runJumpAndClose = (trackedId: string | null, performScroll: (skipIfSettled: boolean) => void): void => {
     pendingJumpRef.current = true
+    jumpLocked.current = true
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && popoverContentRef.current?.contains(document.activeElement)) {
       document.activeElement.blur()
     }
@@ -315,6 +303,7 @@ export function NoteOutlinePopover({
   const nav = useListKeyboardNav({
     count: navCount,
     focusItems: true,
+    scrollActiveItem: false,
     initialIndex: navCount > 0 ? 0 : -1,
     enabled: open && navCount > 0,
     onSelect: (index) => {
@@ -329,11 +318,12 @@ export function NoteOutlinePopover({
     if (!open) {
       userMovedWhileOpenRef.current = false
       prevQueryRef.current = ''
+      setKeyboardNavigation(false)
       return
     }
     const queryChanged = prevQueryRef.current !== normalizedQuery
     prevQueryRef.current = normalizedQuery
-    if (queryChanged) userMovedWhileOpenRef.current = false
+    if (queryChanged) { userMovedWhileOpenRef.current = false; setKeyboardNavigation(false) }
     if (userMovedWhileOpenRef.current) return
     if (navCount === 0) { setActiveIndex(-1); return }
     if (currentId !== undefined && matches === undefined) {
@@ -345,33 +335,14 @@ export function NoteOutlinePopover({
   }, [open, normalizedQuery, currentId, matches, rows, navCount, showTopEntry, setActiveIndex])
 
   useEffect(() => {
-    if (!open) { hasCenteredOnOpenRef.current = false; return }
-    if (hasCenteredOnOpenRef.current || normalizedQuery !== '' || currentId === undefined) return
-    const centerCurrentItem = (): void => {
-      const listEl = listRef.current
-      const currentEl = listEl?.querySelector<HTMLElement>('.notes-outline-item.is-current')
-      if (!listEl || !currentEl) return
-      const listRect = listEl.getBoundingClientRect()
-      const itemRect = currentEl.getBoundingClientRect()
-      const useOffset = listRect.height === 0 && itemRect.height === 0 && currentEl.offsetHeight > 0
-      const targetScrollTop = useOffset
-        ? currentEl.offsetTop - listEl.clientHeight / 2 + currentEl.offsetHeight / 2
-        : itemRect.top - listRect.top + listEl.scrollTop - listEl.clientHeight / 2 + itemRect.height / 2
-      listEl.scrollTop = Math.min(Math.max(0, listEl.scrollHeight - listEl.clientHeight), Math.max(0, Math.round(targetScrollTop)))
-      hasCenteredOnOpenRef.current = true
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      const rafId = requestAnimationFrame(centerCurrentItem)
-      return () => cancelAnimationFrame(rafId)
-    }
-    centerCurrentItem()
-    return undefined
-  }, [open, normalizedQuery, currentId])
+    const list = listRef.current
+    if (open && keyboardNavigation) scrollListItemIntoView(list?.querySelector<HTMLElement>('[data-keyboard-target="true"]'), list)
+  }, [open, keyboardNavigation, nav.activeIndex])
 
   if (headings.length < minHeadings) return null
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Escape' && query !== '') {
       event.preventDefault(); event.stopPropagation(); setQuery(''); searchInputRef.current?.focus()
       return
@@ -379,6 +350,8 @@ export function NoteOutlinePopover({
     if (event.target instanceof Element && event.target.closest('.search-box-clear, [data-outline-toggle]') && event.key === 'Enter') return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
       userMovedWhileOpenRef.current = true
+      setKeyboardNavigation(true)
+      cancelOpeningScroll()
     }
     nav.onKeyDown(event)
   }
@@ -386,7 +359,7 @@ export function NoteOutlinePopover({
   const outlineShortcut = formatShortcutDisplay('Mod+G')
 
   return (
-    <Popover open={open} onOpenChange={(nextOpen) => { if (nextOpen) pendingJumpRef.current = false; setOpen(nextOpen); if (!nextOpen) setQuery('') }}>
+    <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <Button
           ref={triggerRef} variant="secondary" size="sm" icon="outline"
@@ -420,7 +393,9 @@ export function NoteOutlinePopover({
               clearLabel={t(OUTLINE_COPY.clearSearch)} onCleared={() => searchInputRef.current?.focus()}
             />
           </div>
-          <div ref={listRef} className="notes-outline-list helmx-outline-tree" role="tree" aria-label={t(OUTLINE_COPY.entriesAria)}>
+          <div ref={listRef} className="notes-outline-list helmx-outline-tree" role="tree" aria-label={t(OUTLINE_COPY.entriesAria)}
+            onPointerDown={() => { setKeyboardNavigation(false); cancelOpeningScroll() }}
+            onWheel={cancelOpeningScroll} onTouchMove={cancelOpeningScroll}>
             {navCount === 0 ? (
               <div className="notes-outline-empty p-2"><EmptyState compact title={t(OUTLINE_COPY.noMatches)} /></div>
             ) : (
@@ -428,11 +403,12 @@ export function NoteOutlinePopover({
                 {showTopEntry ? (
                   <>
                     <OutlineTreeRow
-                      item={TOP_ITEM} label={topDisplayLabel} ref={nav.getItemRef(0)} selected={nav.activeIndex === 0}
+                      item={TOP_ITEM} label={topDisplayLabel} ref={nav.getItemRef(0)} selected={nav.activeIndex === 0} keyboardTarget={keyboardNavigation && nav.activeIndex === 0}
                       data-outline-top="true" className="notes-outline-item"
                       title={trimmedTitle ? `${trimmedTitle} · ${t(OUTLINE_COPY.scrollToTopTitle)}` : t(OUTLINE_COPY.scrollToTopTitle)}
                       onPointerEnter={(event) => {
                         if (event.pointerType !== 'mouse') return
+                        setKeyboardNavigation(false)
                         userMovedWhileOpenRef.current = true
                         nav.hoverIndex(0, event)
                       }}
@@ -453,10 +429,12 @@ export function NoteOutlinePopover({
                     <OutlineTreeRow
                       key={heading.id} item={item} label={heading.text} ref={nav.getItemRef(navIndex)}
                       locale={locale} selected={navIndex === nav.activeIndex} current={heading.id === currentId}
+                      keyboardTarget={keyboardNavigation && navIndex === nav.activeIndex}
                       onToggleBranch={matches === undefined ? toggle : undefined}
                       data-heading-id={heading.id} className="notes-outline-item" title={heading.text}
                       onPointerEnter={(event) => {
                         if (event.pointerType !== 'mouse') return
+                        setKeyboardNavigation(false)
                         userMovedWhileOpenRef.current = true
                         nav.hoverIndex(navIndex, event)
                       }}

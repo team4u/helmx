@@ -7,7 +7,7 @@ import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   buildConversationOutline, buildMarkdownOutline, countOutlineTurns,
-  filterOutlineNodes, resolveActiveOutlineEntryId, stripInlineMarkdown, summarizeOutlineText,
+  filterOutlineNodes, stripInlineMarkdown, summarizeOutlineText,
 } from '../src/conversation/outline-model.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
@@ -102,11 +102,7 @@ describe('conversation-outline', () => {
 
     const divs = buildConversationOutline(buildTimelineItems([qEntry(1, '旧'), { id: 2, kind: 'pi.compaction', model: [{ role: 'user', content: '摘' }] }], { compacting: true }), undefined, enT).filter((n) => n.kind === 'divider')
     assert.deepEqual(divs.map((d) => [d.label, d.entryId]), [['Context compacted', '2'], ['Compacting context…', 'divider:compacting']])
-    assert.deepEqual([
-      resolveActiveOutlineEntryId([]),
-      resolveActiveOutlineEntryId([{ entryId: '1', top: 120 }, { entryId: '2', top: 400 }], 96),
-      resolveActiveOutlineEntryId([{ entryId: '1', top: -320 }, { entryId: '2', top: 40 }, { entryId: '4', top: 260 }], 96),
-    ], [undefined, '1', '2'])
+
   })
 
   test('ConversationPane 大纲滚动定位、业务卡二级锚与三态模式切换', async () => {
@@ -200,14 +196,6 @@ describe('conversation-outline', () => {
   })
 
   test('大纲当前项粒度 is-current、实时计时、忽略嵌套卡片标题与粗指针触控聚焦', async () => {
-    class FakeIO {
-      static last?: FakeIO
-      constructor(private readonly cb: (entries: unknown[]) => void) { FakeIO.last = this }
-      observe() {} unobserve() {} disconnect() {}
-      deliver(es: Array<{ target: Element; isIntersecting: boolean }>) { this.cb(es.map((x) => ({ ...x, intersectionRatio: x.isIntersecting ? 1 : 0 }))) }
-    }
-    const savedIO = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
-    ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = FakeIO
     const origGBCR = Element.prototype.getBoundingClientRect
     let scrollTop = 0
     const headingTops = new Map<Element, number>()
@@ -218,6 +206,8 @@ describe('conversation-outline', () => {
       ], {}, async (host) => {
         const sc = host.querySelector<HTMLElement>('.timeline-scroll')!
         const hs = [...host.querySelectorAll<HTMLElement>('[data-entry-id="102"] .msg-ai-body h1, [data-entry-id="102"] .msg-ai-body h2')]
+        const wrappers = [...sc.querySelectorAll('[data-entry-id]')]
+        ;[0, 550, 1600, 1700].forEach((top, i) => headingTops.set(wrappers[i]!, top))
         ;[600, 900, 1300].forEach((t, i) => headingTops.set(hs[i]!, t))
         Object.defineProperties(sc, { scrollHeight: { configurable: true, get: () => 12000 }, clientHeight: { configurable: true, get: () => 800 }, scrollTop: { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = Math.max(0, Math.min(v, 11200)) } } })
         Element.prototype.getBoundingClientRect = function (this: Element) {
@@ -225,16 +215,24 @@ describe('conversation-outline', () => {
           return b !== undefined ? makeRect({ top: b - scrollTop, height: 28 }) : this === sc ? makeRect({ top: 0, height: 800 }) : origGBCR.call(this)
         }
         scrollTop = 810
-        FakeIO.last!.deliver([...host.querySelectorAll<HTMLElement>('[data-entry-id]')].map((target, i) => ({ target, isIntersecting: i < 2 })))
-        await flushMacrotask(30)
         await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
         const cur = () => [...document.querySelectorAll<HTMLElement>('.conversation-outline-item.is-current')]
         assert.deepEqual(cur().map((row) => [row.textContent, row.getAttribute('aria-current')]), [['插件宿主', 'location']])
+        const pop = document.querySelector<HTMLElement>('.conversation-outline-popover')!
+        assert.equal(pop.querySelectorAll('[data-keyboard-target]').length, 0)
+        await actKey(pop.querySelector('input'), 'ArrowDown')
+        assert.equal(pop.querySelector('[data-keyboard-target]')?.textContent, '编排引擎')
+        assert.equal(cur()[0]?.textContent, '插件宿主')
         const scrollTo = async (y: number) => { scrollTop = y; await act(async () => { sc.dispatchEvent(new Event('scroll')); await flushMacrotask(30) }) }
         await scrollTo(1210); assert.ok(cur().length === 1 && /编排引擎/.test(cur()[0]!.textContent ?? ''))
-        await scrollTo(0); assert.ok(cur().length === 1 && /微内核/.test(cur()[0]!.textContent ?? '') && document.querySelectorAll('.conversation-outline-human.is-current').length === 0)
+        await scrollTo(0); assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '内核架构')
+        const trigger = host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+        await actKey(pop.querySelector('input'), 'Escape')
+        scrollTop = 11200
+        await actClick(trigger)
+        assert.equal(cur()[0]?.querySelector('.conversation-outline-item-label')?.textContent, '后续回答')
       })
-    } finally { Element.prototype.getBoundingClientRect = origGBCR; (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = savedIO }
+    } finally { Element.prototype.getBoundingClientRect = origGBCR }
 
     // 实时计时 + 单轮耗时
     const createdAt = new Date(2026, 10, 10, 14, 0, 0).getTime(), now = Date.now()

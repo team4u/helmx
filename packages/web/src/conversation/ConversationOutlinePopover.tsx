@@ -10,7 +10,6 @@ import {
   SearchBox,
   SegmentedControl,
   scrollListItemIntoView,
-  useListHoverGuard,
   useOutlineTree,
   type OutlineTreeItem,
 } from '@helmx/ui'
@@ -28,6 +27,7 @@ import {
 import {
   countOutlineTurns,
   filterOutlineNodes,
+  outlineNodeMatchesQuery,
   type OutlineAnchor,
   type OutlineFilterMode,
   type OutlineHeadingNode,
@@ -98,14 +98,12 @@ export function ConversationOutlinePopover({
 
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<OutlineFilterMode>('dialogue')
-  const [selectedIdx, setSelectedIdx] = useState(0)
+  const [candidateId, setCandidateId] = useState<string>()
+  const [keyboardNavigation, setKeyboardNavigation] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const popoverContentRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
-  const skipNextScrollRef = useRef(false)
-  const hoverGuard = useListHoverGuard()
-  const awaitingInitialAnchorRef = useRef(false)
   const closedBySelectRef = useRef(false)
   const openRef = useRef(open)
   openRef.current = open
@@ -150,51 +148,20 @@ export function ConversationOutlinePopover({
       node,
     }))
   }, [open, forceMount, nodes, effectiveMode])
-  const matches = useMemo(() => query.trim() === '' ? undefined
-    : new Set(filterOutlineNodes(nodes, { mode: effectiveMode, query }).map(({ key }) => key)), [nodes, effectiveMode, query])
-  const { rows, resolveCurrentId, toggle } = useOutlineTree(treeNodes, matches)
-  const currentId = resolveCurrentId(activeNodeKey)
-  const selectedIndex = Math.min(selectedIdx, Math.max(0, rows.length - 1))
+  const matches = useMemo(() => {
+    const normalized = query.trim().toLowerCase()
+    return normalized === '' ? undefined : new Set(treeNodes.filter(({ node }) => outlineNodeMatchesQuery(node, normalized)).map(({ id }) => id))
+  }, [treeNodes, query])
+  const { rows, currentId, toggle, cancelOpeningScroll } = useOutlineTree(treeNodes, { matches, open, activeId: activeNodeKey, listRef })
+  const defaultIndex = rows.findIndex(({ node }) => matches === undefined ? node.id === currentId : matches.has(node.id))
+  const candidateIndex = rows.findIndex(({ node }) => node.id === candidateId)
+  const selectedIndex = candidateIndex >= 0 ? candidateIndex : Math.max(0, defaultIndex)
 
+  useEffect(() => { if (!open) setQuery('') }, [open])
   useEffect(() => {
-    if (!open) {
-      awaitingInitialAnchorRef.current = false
-      skipNextScrollRef.current = false
-      hoverGuard.unlock()
-      setQuery('')
-      return
-    }
-    skipNextScrollRef.current = false
-    if (activeNodeKey !== undefined) {
-      awaitingInitialAnchorRef.current = false
-      const idx = rows.findIndex(({ node }) => node.id === currentId)
-      if (idx >= 0) { setSelectedIdx(idx); return }
-    } else {
-      awaitingInitialAnchorRef.current = true
-    }
-    setSelectedIdx(Math.max(0, rows.length - 1))
-  }, [open])
-
-  useEffect(() => {
-    if (!open || !awaitingInitialAnchorRef.current || activeNodeKey === undefined) return
-    awaitingInitialAnchorRef.current = false
-    if (query !== '') return
-    const idx = rows.findIndex(({ node }) => node.id === currentId)
-    if (idx >= 0) setSelectedIdx(idx)
-  }, [open, activeNodeKey, currentId, rows, query])
-
-  useEffect(() => {
-    skipNextScrollRef.current = false
-    hoverGuard.unlock()
-    setSelectedIdx(0)
-  }, [query, effectiveMode, hoverGuard])
-
-  useEffect(() => {
-    if (!open) return
-    if (skipNextScrollRef.current) { skipNextScrollRef.current = false; return }
-    const el = listRef.current?.querySelector<HTMLElement>(`[data-outline-idx="${selectedIndex}"]`)
-    scrollListItemIntoView(el, listRef.current)
-  }, [open, selectedIndex])
+    setCandidateId(undefined)
+    setKeyboardNavigation(false)
+  }, [open, query, effectiveMode])
 
   // The host dispatches one cancelable `toggle-outline` to the focused panel; whichever outline
   // is mounted and visible there claims it (conversation, Markdown preview, plugin screens).
@@ -227,7 +194,7 @@ export function ConversationOutlinePopover({
   }
 
   const handleKeyDown = (e: React.KeyboardEvent): void => {
-    if (isImeComposing(e) || e.altKey || e.ctrlKey || e.metaKey) return
+    if (e.defaultPrevented || isImeComposing(e) || e.altKey || e.ctrlKey || e.metaKey) return
     const target = e.target instanceof HTMLElement ? e.target : null
     const inControlBar = target?.closest('.conversation-outline-earlier-btn, .conversation-outline-mode, [role="tablist"], .search-box-clear, [data-outline-toggle]') != null
     if (e.key === 'Escape') {
@@ -236,21 +203,12 @@ export function ConversationOutlinePopover({
     }
     if (rows.length === 0) return
     const moveTo = (nextIdx: number): void => {
-      skipNextScrollRef.current = false
-      hoverGuard.lock((evTarget) => {
-        if (!(evTarget instanceof Element)) return
-        const row = evTarget.closest<HTMLElement>('[data-outline-idx]')
-        if (row === null || listRef.current === null || !listRef.current.contains(row)) return
-        const hoveredIdx = Number(row.dataset.outlineIdx)
-        if (Number.isInteger(hoveredIdx) && hoveredIdx >= 0) {
-          skipNextScrollRef.current = true
-          setSelectedIdx(hoveredIdx)
-        }
-      })
-      setSelectedIdx(nextIdx)
-      if (target?.closest('[role="treeitem"]') != null) {
-        listRef.current?.querySelector<HTMLElement>(`[data-outline-idx="${nextIdx}"]`)?.focus({ preventScroll: true })
-      }
+      cancelOpeningScroll()
+      setKeyboardNavigation(true)
+      setCandidateId(rows[nextIdx]?.node.id)
+      const row = listRef.current?.querySelector<HTMLElement>(`[data-outline-idx="${nextIdx}"]`)
+      if (target?.closest('[role="treeitem"]') != null) row?.focus({ preventScroll: true })
+      scrollListItemIntoView(row, listRef.current)
     }
     if (e.key === 'ArrowDown') { e.preventDefault(); moveTo((selectedIndex + 1) % rows.length) }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveTo((selectedIndex - 1 + rows.length) % rows.length) }
@@ -339,17 +297,13 @@ export function ConversationOutlinePopover({
         label={node.kind === 'heading' ? node.text : node.label}
         selected={isSelected}
         current={isActive}
+        keyboardTarget={isSelected && keyboardNavigation}
         onToggleBranch={matches === undefined ? toggle : undefined}
         data-outline-idx={idx}
         {...(dataStatus !== undefined ? { 'data-status': dataStatus } : {})}
         className={`conversation-outline-item ${kindCls}`}
         title={title}
-        onMouseEnter={(e) => {
-          if (!hoverGuard.allowHover(e)) return
-          skipNextScrollRef.current = true
-          setSelectedIdx(idx)
-        }}
-        onFocus={() => setSelectedIdx(idx)}
+        onFocus={() => { cancelOpeningScroll(); setCandidateId(node.key) }}
         onClick={() => triggerSelect(node)}
       >
         {body}
@@ -442,7 +396,8 @@ export function ConversationOutlinePopover({
               </Button>
             </div>
           ) : null}
-          <div ref={listRef} className="helmx-outline-tree" role="tree" aria-label={t('conv.outline.entries')}>
+          <div ref={listRef} className="helmx-outline-tree" role="tree" aria-label={t('conv.outline.entries')}
+            onPointerDown={() => { setKeyboardNavigation(false); cancelOpeningScroll() }} onWheel={cancelOpeningScroll} onTouchMove={cancelOpeningScroll}>
             {rows.length === 0 ? <EmptyState compact title={t('conv.outline.noMatches')} /> : rows.map(renderNodeRow)}
           </div>
         </PopoverContent>
@@ -455,9 +410,10 @@ export interface MarkdownOutlinePopoverProps {
   nodes: readonly OutlineHeadingNode[]
   activeHeadingIndex?: number
   onSelectHeading: (headingIndex: number) => void
+  refreshReadingPosition: () => void
 }
 
-export function MarkdownOutlinePopover({ nodes, activeHeadingIndex, onSelectHeading }: MarkdownOutlinePopoverProps) {
+export function MarkdownOutlinePopover({ nodes, activeHeadingIndex, onSelectHeading, refreshReadingPosition }: MarkdownOutlinePopoverProps) {
   const { t } = useWebLocale()
   return (
     <ConversationOutlinePopover
@@ -465,6 +421,7 @@ export function MarkdownOutlinePopover({ nodes, activeHeadingIndex, onSelectHead
       activeNodeKey={activeHeadingIndex === undefined ? undefined : `outline:markdown:${activeHeadingIndex}`}
       searchPlaceholder={t('conv.outline.markdownSearch')}
       accessibilityLabel={t('conv.outline.markdownAccessibility')}
+      onOpenChange={(open) => { if (open) refreshReadingPosition() }}
       showModeToggle={false}
       compact
       portalled={false}

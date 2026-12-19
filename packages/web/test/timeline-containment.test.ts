@@ -6,8 +6,7 @@ import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import {
-  OUTLINE_ACTIVE_LINE_PX, OUTLINE_BOTTOM_ZONE_PX, containmentClassName, estimateContainmentBucket,
-  resolveActiveAnchorIndex, resolveCharsPerLine, resolveContainmentClass, resolveOutlineReadingBaseline,
+  containmentClassName, estimateContainmentBucket, resolveCharsPerLine, resolveContainmentClass,
   supportsTimelineContainment, timelineAnchorId,
 } from '../src/conversation/timeline-containment-model.js'
 import type { OutlineAnchor } from '../src/conversation/outline-model.js'
@@ -97,7 +96,7 @@ describe('timeline-containment', () => {
     return { host: mounted.host, rerenderEntries: (next: ConversationEntry[]) => mounted!.rerender(tree(next)) }
   }
 
-  test('纯模型：分桶、窄屏估高、解除隔离、锚点推导、近底阅读基线与 CSS 支持', () => {
+  test('纯模型：分桶、窄屏估高、解除隔离、锚点推导与 CSS 支持', () => {
     const card: PluginCardItem = { kind: 'plugin-card', key: 'card:1', entryId: 1, entry: { id: 1, kind: 'custom.card', data: {} }, renderer: { pluginId: 'builtin:x', spec: {} as PluginCardItem['renderer']['spec'] } }
     assert.deepEqual([
       estimateContainmentBucket(div(9)), estimateContainmentBucket(human(1, '你好')), estimateContainmentBucket(human(2, 'x'.repeat(200))),
@@ -120,16 +119,6 @@ describe('timeline-containment', () => {
 
     assert.deepEqual([timelineAnchorId(turn(2, '正')), timelineAnchorId({ ...turn(2, '正'), entryIds: [] }), timelineAnchorId(human(1, '文')), timelineAnchorId(div(3))], ['2', 'turn:2', '1', '3'])
     assert.deepEqual(buildTimelineItems([hEntry(1, '一'), aEntry(2, '# A\n\n## B'), hEntry(3, '二'), aEntry(4, '答')]).map(timelineAnchorId), ['1', '2', '3', '4'])
-    assert.deepEqual([resolveActiveAnchorIndex(new Set(), 0), resolveActiveAnchorIndex(new Set(), 4), resolveActiveAnchorIndex(new Set([0, 2]), 5), resolveActiveAnchorIndex(new Set([0, 1, 4]), 5), resolveActiveAnchorIndex(new Set([9]), 5)], [-1, 0, 2, 4, 0])
-
-    const vp = 800
-    assert.deepEqual([resolveOutlineReadingBaseline(OUTLINE_BOTTOM_ZONE_PX, vp), resolveOutlineReadingBaseline(5000, vp), resolveOutlineReadingBaseline(0, vp), resolveOutlineReadingBaseline(-40, vp)], [OUTLINE_ACTIVE_LINE_PX, OUTLINE_ACTIVE_LINE_PX, vp, vp])
-    assert.ok(Math.abs(resolveOutlineReadingBaseline(OUTLINE_BOTTOM_ZONE_PX / 2, vp) - (OUTLINE_ACTIVE_LINE_PX + (vp - OUTLINE_ACTIVE_LINE_PX) / 2)) < 1e-9)
-    let prev = resolveOutlineReadingBaseline(OUTLINE_BOTTOM_ZONE_PX, vp)
-    for (let d = OUTLINE_BOTTOM_ZONE_PX - 1; d >= 0; d -= 1) { const next = resolveOutlineReadingBaseline(d, vp); assert.ok(next >= prev); prev = next }
-    assert.deepEqual([resolveOutlineReadingBaseline(0, Number.NaN), resolveOutlineReadingBaseline(Number.NaN, vp), resolveOutlineReadingBaseline(0, 50)], [OUTLINE_ACTIVE_LINE_PX, OUTLINE_ACTIVE_LINE_PX, 50])
-    assert.ok(resolveOutlineReadingBaseline(OUTLINE_BOTTOM_ZONE_PX / 2, 50) <= OUTLINE_ACTIVE_LINE_PX)
-
     assert.deepEqual([resolveCharsPerLine(), resolveCharsPerLine(undefined), resolveCharsPerLine(0), resolveCharsPerLine(1200), resolveCharsPerLine(375), resolveCharsPerLine(320)], [64, 64, 64, 64, 23, 20])
     assert.equal(resolveContainmentClass(turn(1, 'x'.repeat(600)), { releasedEntryIds: noRelease, containerWidthPx: 375 }, true), 'tl-cv-lg')
     assert.equal(resolveContainmentClass(human(1, 'x'.repeat(200)), { releasedEntryIds: noRelease, charsPerLine: 23 }, true), 'tl-cv-md')
@@ -139,7 +128,7 @@ describe('timeline-containment', () => {
     try { Object.defineProperty(globalThis, 'CSS', { value: undefined, configurable: true }); assert.equal(supportsTimelineContainment(), false) } finally { if (desc) Object.defineProperty(globalThis, 'CSS', desc) }
   })
 
-  test('DOM 渲染隔离类、搜索高亮与大纲定位解隔离、IO 路径/退化、同回合多标题与近底/跳转锁定', async () => {
+  test('DOM 渲染隔离类、搜索高亮与大纲定位解隔离、同回合多标题、滚动末尾与跳转锁定', async () => {
     const { host } = await renderTimeline({ entries: [hEntry(1, '短'), aEntry(2, '# 标题\n\n正'), hEntry(3, 'x'.repeat(600)), aEntry(4, 'x'.repeat(6000)), { id: 5, kind: 'pi.reset', data: {} }] })
     const rows = [...host.querySelectorAll<HTMLElement>('[data-entry-id]')]
     assert.ok(rows.length === 5 && /\btl-cv-sm\b/.test(rows[0]!.className) && /\btl-cv-sm\b/.test(rows[1]!.className) && /\btl-cv-md\b/.test(rows[2]!.className) && !hasCv(rows[3]) && /\btl-cv-xs\b/.test(rows[4]!.className))
@@ -166,70 +155,32 @@ describe('timeline-containment', () => {
       assert.deepEqual(activeCalls.at(-1), { entryId: '2', headingIndex: 1 })
     } finally { HTMLElement.prototype.scrollIntoView = origScroll }
 
-    // IO 路径、重绑、无 IO 退化、同回合多标题、近底基线与跳转锁定
-    await withFakeIO(FakeIO, async () => {
-      const calls: Array<OutlineAnchor | undefined> = []
-      const { host: hIO } = await renderTimeline({ entries: [hEntry(1, '一'), hEntry(2, '二'), hEntry(3, '三'), hEntry(4, '四')], onActiveOutlineChange: (a) => calls.push(a) })
-      const io = FakeIO.instances.at(-1)!, anchors = [...hIO.querySelectorAll<HTMLElement>('[data-entry-id]')]
-      assert.ok(io.root?.classList.contains('timeline-scroll') && /^0px 0px -\d+px 0px$/.test(io.rootMargin) && io.targets.size === 4)
-      io.deliver(anchors.map((target, i) => ({ target, isIntersecting: i < 3 }))); assert.deepEqual(calls.at(-1), { entryId: '3' })
-      io.deliver([{ target: anchors[3]!, isIntersecting: true }]); assert.deepEqual(calls.at(-1), { entryId: '4' })
-      io.deliver([{ target: anchors[3]!, isIntersecting: false }]); assert.deepEqual(calls.at(-1), { entryId: '3' })
-
-      const origGBCR = Element.prototype.getBoundingClientRect
-      Element.prototype.getBoundingClientRect = () => { throw new Error('IO 不应触发 GBCR') }
-      try { hIO.querySelector('.timeline-scroll')!.dispatchEvent(new Event('scroll')) } finally { Element.prototype.getBoundingClientRect = origGBCR }
-
-      const e2 = [hEntry(1, '一'), hEntry(2, '二')], { rerenderEntries } = await renderTimeline({ entries: e2, onActiveOutlineChange: () => {} })
-      const first = FakeIO.instances.at(-1)!, ext = [hEntry(0, '早'), ...e2]
-      await rerenderEntries(ext)
-      assert.ok(first.disconnected && FakeIO.instances.at(-1) !== first && FakeIO.instances.at(-1)!.targets.size === 3)
-      const before = FakeIO.instances.length; await rerenderEntries(ext); assert.equal(FakeIO.instances.length, before)
-
-      const c1: Array<OutlineAnchor | undefined> = []
-      const { host: h1 } = await renderTimeline({ entries: [hEntry(1, '问'), aEntry(2, '# 一节\n## 二节'), hEntry(3, '追'), aEntry(4, '长\n'.repeat(400))], onActiveOutlineChange: (a) => c1.push(a) })
-      const hd1 = [...h1.querySelectorAll<HTMLElement>('[data-entry-id="2"] .msg-ai-body h1, [data-entry-id="2"] .msg-ai-body h2')]
-      const g1 = installScrollGeometry(h1.querySelector('.timeline-scroll')!, { scrollHeight: 12000, clientHeight: 800 }, new Map([[hd1[0]!, 600], [hd1[1]!, 900]]))
-      try {
-        g1.setScrollTop(500); FakeIO.instances.at(-1)!.deliver([...h1.querySelectorAll<HTMLElement>('[data-entry-id]')].map((target, i) => ({ target, isIntersecting: i < 2 })))
-        assert.deepEqual(c1.at(-1), { entryId: '2' })
-        g1.setScrollTop(510); await g1.scrollAndFlush(); assert.deepEqual(c1.at(-1), { entryId: '2', headingIndex: 0 })
-        g1.setScrollTop(810); await g1.scrollAndFlush(); assert.deepEqual(c1.at(-1), { entryId: '2', headingIndex: 1 })
-        g1.setScrollTop(0); await g1.scrollAndFlush(); assert.deepEqual(c1.at(-1), { entryId: '2' })
-      } finally { g1.restore() }
-
-      const c2: Array<OutlineAnchor | undefined> = []
-      const { host: h2 } = await renderTimeline({ entries: [hEntry(1, '问'), aEntry(2, '# 一节\n## 尾节')], onActiveOutlineChange: (a) => c2.push(a) })
-      const hd2 = [...h2.querySelectorAll<HTMLElement>('[data-entry-id="2"] .msg-ai-body h1, [data-entry-id="2"] .msg-ai-body h2')]
-      const g2 = installScrollGeometry(h2.querySelector('.timeline-scroll')!, { scrollHeight: 3000, clientHeight: 800 }, new Map([[hd2[0]!, 1600], [hd2[1]!, 2300]]))
-      try {
-        g2.setScrollTop(2200); FakeIO.instances.at(-1)!.deliver([...h2.querySelectorAll<HTMLElement>('[data-entry-id]')].map((target) => ({ target, isIntersecting: true })))
-        assert.deepEqual(c2.at(-1), { entryId: '2', headingIndex: 1 })
-        g2.setScrollTop(1700); await g2.scrollAndFlush(); assert.deepEqual(c2.at(-1), { entryId: '2', headingIndex: 0 })
-      } finally { g2.restore() }
-
-      HTMLElement.prototype.scrollIntoView = () => {}
-      try {
-        const c3: Array<OutlineAnchor | undefined> = []
-        const { host: h3 } = await renderTimeline({ entries: [hEntry(1, '问'), aEntry(2, '# 一\n## 二'), hEntry(3, '追'), aEntry(4, '尾')], outlineScrollRequest: { entryId: '2', headingIndex: 1, tick: 1 }, onActiveOutlineChange: (a) => c3.push(a) })
-        const sc3 = h3.querySelector<HTMLElement>('.timeline-scroll')!, hd3 = [...h3.querySelectorAll<HTMLElement>('[data-entry-id="2"] .msg-ai-body h1, [data-entry-id="2"] .msg-ai-body h2')]
-        const g3 = installScrollGeometry(sc3, { scrollHeight: 2000, clientHeight: 800 }, new Map([[hd3[0]!, -300], [hd3[1]!, 0]]))
-        try {
-          g3.setScrollTop(1200); const io3 = FakeIO.instances.at(-1)!, ws = [...h3.querySelectorAll<HTMLElement>('[data-entry-id]')]
-          io3.deliver(ws.map((target, i) => ({ target, isIntersecting: i < 3 }))); await g3.scrollAndFlush()
-          assert.deepEqual([c3.length, c3.at(-1)], [1, { entryId: '2', headingIndex: 1 }])
-          await act(async () => { const w = new Event('wheel', { bubbles: true, cancelable: false }); Object.defineProperty(w, 'deltaY', { value: 120 }); sc3.dispatchEvent(w) })
-          io3.deliver([{ target: ws[3]!, isIntersecting: false }]); assert.deepEqual(c3.at(-1), { entryId: '3' })
-        } finally { g3.restore() }
-      } finally { HTMLElement.prototype.scrollIntoView = origScroll }
+    const changes: Array<OutlineAnchor | undefined> = []
+    const entries = [hEntry(1, '问'), aEntry(2, '# 一节\n## 尾节'), hEntry(3, '追问')]
+    const { host: readingHost } = await renderTimeline({
+      entries, outlineScrollRequest: { entryId: '2', headingIndex: 0, tick: 1 }, onActiveOutlineChange: (anchor) => changes.push(anchor),
     })
-
-    await withFakeIO(undefined, async () => {
-      const c: Array<OutlineAnchor | undefined> = []
-      const { host: hNoIO } = await renderTimeline({ entries: [hEntry(1, '一'), hEntry(2, '二'), hEntry(3, '三')], onActiveOutlineChange: (a) => c.push(a) })
-      await flushMacrotask(50); assert.deepEqual(c.at(-1), { entryId: '3' })
-      const b = c.length; hNoIO.querySelector('.timeline-scroll')!.dispatchEvent(new Event('scroll')); await flushMacrotask(50); assert.equal(c.length, b)
-    })
+    const scroller = readingHost.querySelector<HTMLElement>('.timeline-scroll')!
+    const [question, reply, followUp] = [...readingHost.querySelectorAll('[data-entry-id]')]
+    const [first, last] = [...reply!.querySelectorAll('h1, h2')]
+    const geometry = installScrollGeometry(scroller, { scrollHeight: 3000, clientHeight: 800 }, new Map([
+      [question!, 0], [reply!, 1500], [first!, 1600], [last!, 2500], [followUp!, 3100],
+    ]))
+    try {
+      geometry.setScrollTop(2200)
+      await geometry.scrollAndFlush()
+      assert.deepEqual(changes.at(-1), { entryId: '2', headingIndex: 0 })
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
+      geometry.setScrollTop(2200)
+      await geometry.scrollAndFlush()
+      assert.deepEqual(changes.at(-1), { entryId: '2', headingIndex: 1 })
+      geometry.setScrollTop(2198)
+      await geometry.scrollAndFlush()
+      assert.deepEqual(changes.at(-1), { entryId: '2', headingIndex: 0 })
+      geometry.setScrollTop(0)
+      await geometry.scrollAndFlush()
+      assert.deepEqual(changes.at(-1), { entryId: '1' })
+    } finally { geometry.restore() }
   })
 
   test('loads the complete input and its omitted attachments only when expanded', async () => {

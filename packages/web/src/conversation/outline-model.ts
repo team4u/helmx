@@ -264,7 +264,7 @@ function matchesMode(node: OutlineNode, mode: OutlineFilterMode): boolean {
   return node.kind === 'human' ? node.origin === 'human' : node.kind === 'assistant' || node.kind === 'heading' || node.kind === 'divider'
 }
 
-function nodeMatchesQuery(node: OutlineNode, q: string): boolean {
+export function outlineNodeMatchesQuery(node: OutlineNode, q: string): boolean {
   if (node.kind === 'heading') return node.text.toLowerCase().includes(q)
   if (node.kind === 'divider') return node.label.toLowerCase().includes(q)
   if (node.kind === 'card') return node.label.toLowerCase().includes(q) || node.searchText.toLowerCase().includes(q)
@@ -279,21 +279,11 @@ export function filterOutlineNodes(nodes: ReadonlyArray<OutlineNode>, options: F
   if (q === '') return base
   const matchedKeys = new Set<string>()
   for (const node of base) {
-    if (!nodeMatchesQuery(node, q)) continue
+    if (!outlineNodeMatchesQuery(node, q)) continue
     matchedKeys.add(node.key)
     if (node.kind !== 'human' && node.kind !== 'divider' && node.parentHumanKey !== undefined) matchedKeys.add(node.parentHumanKey)
   }
   return base.filter((node) => matchedKeys.has(node.key))
-}
-
-export function resolveActiveOutlineEntryId(anchorOffsets: ReadonlyArray<{ entryId: string; top: number }>, thresholdPx = 96): string | undefined {
-  if (anchorOffsets.length === 0) return undefined
-  let active = anchorOffsets[0]!.entryId
-  for (const item of anchorOffsets) {
-    if (item.top <= thresholdPx) active = item.entryId
-    else break
-  }
-  return active
 }
 
 export function sameOutlineAnchor(a: OutlineAnchor | undefined, b: OutlineAnchor | undefined): boolean {

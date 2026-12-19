@@ -173,7 +173,7 @@ describe('notes-outline-jump', () => {
       await withMountedRoot(e(mods.NoteOutlinePopover, { headings, activeHeadingId: 'h-1', locale: 'zh-CN', containerRef: { current: readerBody }, portalContainer: document.body }), async ({ host }) => {
         scroll.set(620); await actClick(getTrigger(host))
         assert.ok(getOptions()[1]!.getAttribute('aria-current') === 'location' && getOptions()[1]!.closest('[role=treeitem]')?.getAttribute('aria-selected') === 'true')
-        for (const [pos, idx] of [[1220, 2], [0, 0]] as const) {
+        for (const [pos, idx] of [[1800, 2], [0, 0]] as const) {
           scroll.set(pos); act(() => void readerBody.dispatchEvent(new Event('scroll'))); await flushRaf()
           assert.equal(getOptions()[idx]!.getAttribute('aria-current'), 'location')
         }
@@ -227,6 +227,9 @@ describe('notes-outline-jump', () => {
       const cur = listEl.querySelector<HTMLElement>('.notes-outline-item.is-current')!; assert.ok(cur !== null)
       cur.getBoundingClientRect = () => makeRect(280, 36, { top: 700 })
       await flushRaf(); assert.equal(listScroll.get(), 518)
+      listScroll.set(100)
+      await act(async () => { listEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true })); await flushRaf() })
+      assert.equal(listScroll.get(), 100)
     })
   })
 
@@ -253,6 +256,8 @@ describe('notes-outline-jump', () => {
       await actKey(search, 'Enter')
       assert.deepEqual(jumps, ['details'])
       await actClick(getTrigger(host))
+      assert.deepEqual([...getOptions()].map((row) => [row.textContent, row.getAttribute('aria-current')]), [['Overview', null], ['Details', 'location'], ['Summary', null]])
+      await actClick(getOptions()[0]!.closest('[role=treeitem]')!.querySelector<HTMLButtonElement>('[data-outline-toggle]'))
       assert.deepEqual([...getOptions()].map((row) => row.textContent), ['Overview', 'Summary'])
     })
   })
@@ -278,7 +283,6 @@ describe('notes-outline-jump', () => {
         const opts = Array.from(popover.querySelectorAll<HTMLButtonElement>('.notes-outline-item'))
         assert.equal(opts.length, 4)
 
-        await actKey(popover, 'ArrowDown')
         await actKey(popover, 'ArrowDown')
         assert.equal(opts[2]!.closest('[role=treeitem]')?.getAttribute('aria-selected'), 'true')
 

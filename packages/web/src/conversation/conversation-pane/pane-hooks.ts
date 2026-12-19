@@ -137,7 +137,7 @@ export function useConversationPaneOutline(
   const close = useStableCallback((): void => { setOpen(false); setScrollRequest(null); setActiveAnchor(undefined) })
 
   return {
-    open, onOpenChange: setOpen, nodes, activeNodeKey, scrollRequest, onActiveAnchorChange: setActiveAnchor,
+    open, onOpenChange: (next) => { if (!next) setActiveAnchor(undefined); setOpen(next) }, nodes, activeNodeKey, scrollRequest, onActiveAnchorChange: setActiveAnchor,
     hasEarlierHistory, loadingEarlierHistory, loadEarlierHistory, onSelectTarget, close,
   }
 }

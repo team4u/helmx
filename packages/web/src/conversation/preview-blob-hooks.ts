@@ -2,9 +2,12 @@
  * Unified preview blob/resource loaders, file-preview text/outline hooks,
  * workspace prefetch/opener, and artifact/workspace preview controllers.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from 'react'
 import type { PublicArtifactMetadata } from '@helmx/protocol/browser'
 import {
+  findOutlineReadingIndex,
+  getOutlineReadingLine,
+  listenForOutlineScrollInput,
   useKeepAliveBoundary,
   useKeepAliveCleanup as useUiKeepAliveCleanup,
   type KeepAliveBoundaryHandle,
@@ -22,7 +25,6 @@ import { decodePreviewText, isMarkdown, looksLikeText, shouldDecodeText } from '
 import { detectLanguage } from './code-language.js'
 import {
   buildMarkdownOutline,
-  resolveActiveOutlineEntryId,
   type MarkdownOutlineHeadingNode,
 } from './outline-model.js'
 import type { CodeLineRange } from './syntax-code-model.js'
@@ -534,47 +536,50 @@ export function useMarkdownOutlineSync(opts: {
   modalBodyRef: RefObject<HTMLDivElement | null>
   markdownPreviewRef: RefObject<HTMLDivElement | null>
   resetKey: string
-}): { markdownOutline: MarkdownOutlineHeadingNode[]; activeMarkdownHeading: number | undefined; jumpToMarkdownHeading: (headingIndex: number) => void } {
+}): { markdownOutline: MarkdownOutlineHeadingNode[]; activeMarkdownHeading: number | undefined; refreshMarkdownReadingPosition: () => void; jumpToMarkdownHeading: (headingIndex: number) => void } {
   const { markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey } = opts
   const [activeMarkdownHeading, setActiveMarkdownHeading] = useState<number | undefined>(undefined)
   const markdownOutline = useMemo(() => (markdown && text !== null ? buildMarkdownOutline(text) : []), [markdown, text])
 
-  useEffect(() => { setActiveMarkdownHeading(undefined) }, [resetKey])
+  const jumpLocked = useRef(false)
+  useLayoutEffect(() => { jumpLocked.current = false }, [resetKey, view])
 
-  useEffect(() => {
-    if (!markdown || markdownOutline.length === 0) return
-    const scrollContainer = modalBodyRef.current
-    const richContent = view === 'rich' ? markdownPreviewRef.current : null
-    if (scrollContainer === null || (view === 'rich' && richContent === null)) return
-    const visibleIndices = new Set(markdownOutline.map(({ headingIndex }) => String(headingIndex)))
-
-    const syncActive = (): void => {
-      const containerTop = scrollContainer.getBoundingClientRect().top
-      const offsets: Array<{ entryId: string; top: number }> = []
-      if (view === 'rich') {
-        for (const h of richContent!.querySelectorAll<HTMLElement>('[data-heading-index]')) {
-          const index = h.dataset.headingIndex
-          if (index !== undefined && visibleIndices.has(index)) offsets.push({ entryId: index, top: h.getBoundingClientRect().top - containerTop })
-        }
-      } else {
-        for (const heading of markdownOutline) {
-          const el = scrollContainer.querySelector<HTMLElement>(`.code-line[data-line="${heading.line}"]`)
-          if (el !== null) offsets.push({ entryId: String(heading.headingIndex), top: el.getBoundingClientRect().top - containerTop })
-        }
-      }
-      const activeId = resolveActiveOutlineEntryId(offsets, 48)
-      setActiveMarkdownHeading(activeId !== undefined ? Number(activeId) : undefined)
+  const refreshMarkdownReadingPosition = useCallback((): void => {
+    if (jumpLocked.current) return
+    const scroller = modalBodyRef.current
+    const richContent = markdownPreviewRef.current
+    if (!markdown || scroller === null || (view === 'rich' && richContent === null)) {
+      setActiveMarkdownHeading(undefined)
+      return
     }
+    const line = getOutlineReadingLine(scroller)
+    const headings = markdownOutline.flatMap(({ headingIndex, line: sourceLine }) => {
+      const element = view === 'rich'
+        ? richContent?.querySelector<HTMLElement>(`[data-heading-index="${headingIndex}"]`)
+        : scroller.querySelector<HTMLElement>(`.code-line[data-line="${sourceLine}"]`)
+      return element ? [{ headingIndex, element }] : []
+    })
+    const index = line === undefined ? 0 : Math.max(0, findOutlineReadingIndex(headings.length, (i) => headings[i]!.element.getBoundingClientRect().top, line))
+    setActiveMarkdownHeading(headings[index]?.headingIndex)
+  }, [markdown, view, markdownOutline, modalBodyRef, markdownPreviewRef])
 
+  useLayoutEffect(() => {
+    refreshMarkdownReadingPosition()
+    const scroller = modalBodyRef.current
+    if (scroller === null || markdownOutline.length === 0) return
     let frameId = 0
     const onScroll = (): void => {
       if (frameId !== 0) return
-      frameId = requestAnimationFrame(() => { frameId = 0; syncActive() })
+      frameId = requestAnimationFrame(() => { frameId = 0; refreshMarkdownReadingPosition() })
     }
-    syncActive()
-    scrollContainer.addEventListener('scroll', onScroll, { passive: true })
-    return () => { if (frameId !== 0) cancelAnimationFrame(frameId); scrollContainer.removeEventListener('scroll', onScroll) }
-  }, [markdown, view, markdownOutline, modalBodyRef, markdownPreviewRef])
+    const stopListening = listenForOutlineScrollInput(scroller, () => { jumpLocked.current = false })
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      if (frameId !== 0) cancelAnimationFrame(frameId)
+      scroller.removeEventListener('scroll', onScroll)
+      stopListening()
+    }
+  }, [resetKey, markdownOutline, modalBodyRef, refreshMarkdownReadingPosition])
 
   const jumpToMarkdownHeading = (headingIndex: number): void => {
     const heading = markdownOutline.find((node) => node.headingIndex === headingIndex)
@@ -583,11 +588,12 @@ export function useMarkdownOutlineSync(opts: {
       ? markdownPreviewRef.current?.querySelector<HTMLElement>(`[data-heading-index="${headingIndex}"]`)
       : modalBodyRef.current?.querySelector<HTMLElement>(`.code-line[data-line="${heading.line}"]`)
     if (target == null) return
+    jumpLocked.current = true
     target.scrollIntoView({ behavior: 'smooth', block: 'start' })
     setActiveMarkdownHeading(headingIndex)
   }
 
-  return { markdownOutline, activeMarkdownHeading, jumpToMarkdownHeading }
+  return { markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading }
 }
 
 // ── Workspace File Opener ─────────────────────────────────────────────────────
@@ -686,7 +692,7 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
   const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, meta, mime)
   const name = meta?.name ?? artifactId
   const { isTextLike, markdown, language } = deriveFilePreviewKind(meta?.name, mime)
-  const { markdownOutline, activeMarkdownHeading, jumpToMarkdownHeading } = useMarkdownOutlineSync({
+  const { markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading } = useMarkdownOutlineSync({
     markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey: artifactId,
   })
 
@@ -699,7 +705,7 @@ export function useArtifactPreview({ artifactId, conversationId }: { artifactId:
   const retry = useCallback((): void => { void revalidate() }, [revalidate])
   return {
     state, refreshing, retry, meta, name, mime, view, setView, text, textState, isTextLike, markdown, language,
-    markdownOutline, activeMarkdownHeading, jumpToMarkdownHeading, modalBodyRef, markdownPreviewRef, download,
+    markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading, modalBodyRef, markdownPreviewRef, download,
   }
 }
 
@@ -820,7 +826,7 @@ export function useWorkspaceFilePreview({
   const mime = state.phase === 'loaded' ? state.blob.type : ''
   const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, fileMeta, mime, resetKey)
   const { isTextLike, markdown, language } = deriveFilePreviewKind(fileName, mime)
-  const { markdownOutline, activeMarkdownHeading, jumpToMarkdownHeading } = useMarkdownOutlineSync({
+  const { markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading } = useMarkdownOutlineSync({
     markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey,
   })
   const highlightLines = useMemo<CodeLineRange | undefined>(
@@ -841,7 +847,7 @@ export function useWorkspaceFilePreview({
   return {
     state, refreshing, refreshError, staleVisible: refreshError !== null && state.phase === 'loaded',
     view, setView, fileName, workspaceBaseDir, resolvedPath, insideCwd, nodeId, mime, text, textState,
-    isTextLike, markdown, language, markdownOutline, activeMarkdownHeading, jumpToMarkdownHeading,
+    isTextLike, markdown, language, markdownOutline, activeMarkdownHeading, refreshMarkdownReadingPosition, jumpToMarkdownHeading,
     highlightLines, lineBadge, modalBodyRef, markdownPreviewRef, handleWindowModeChange, handleManualRefresh, download,
   }
 }

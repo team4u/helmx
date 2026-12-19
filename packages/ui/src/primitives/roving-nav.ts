@@ -28,6 +28,7 @@ export interface UseListKeyboardNavOptions {
   count: number
   initialIndex?: number
   focusItems?: boolean
+  scrollActiveItem?: boolean
   loop?: boolean
   activeIndex?: number
   onActiveIndexChange?: (index: number) => void
@@ -266,6 +267,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
     count,
     initialIndex = -1,
     focusItems = false,
+    scrollActiveItem = true,
     loop = true,
     activeIndex: controlledActiveIndex,
     onActiveIndexChange,
@@ -314,10 +316,10 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
       skipNextScrollRef.current = false
       return
     }
-    if (enabled && effectiveActiveIndex >= 0) {
+    if (scrollActiveItem && enabled && effectiveActiveIndex >= 0) {
       scrollListItemIntoView(itemRefs.current[effectiveActiveIndex])
     }
-  }, [enabled, effectiveActiveIndex])
+  }, [scrollActiveItem, enabled, effectiveActiveIndex])
 
   const commitActiveIndex = useCallback((nextIndex: number, fromHover: boolean) => {
     const { count: c, isControlled: ctrl, activeIndex: cur, onActiveIndexChange: onChange } = latestRef.current

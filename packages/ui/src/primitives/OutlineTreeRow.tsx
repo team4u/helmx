@@ -9,12 +9,13 @@ export interface OutlineTreeRowProps extends ComponentPropsWithRef<'button'> {
   label: string
   selected?: boolean
   current?: boolean
+  keyboardTarget?: boolean
   onToggleBranch?: (id: string) => void
   locale?: HelmxLocale
 }
 
 export function OutlineTreeRow({
-  item, label, selected = false, current = false, onToggleBranch, locale, className, children, onFocus, ...buttonProps
+  item, label, selected = false, current = false, keyboardTarget = false, onToggleBranch, locale, className, children, onFocus, ...buttonProps
 }: OutlineTreeRowProps) {
   const fallbackLocale = useUiLocale()
   const { node, depth, expanded, parentId, firstChildId } = item
@@ -80,7 +81,8 @@ export function OutlineTreeRow({
         tabIndex={selected ? 0 : -1}
         aria-current={current ? 'location' : undefined}
         data-outline-node={node.id}
-        className={joinClass('helmx-outline-entry', className, selected && 'is-selected', current && 'is-current')}
+        data-keyboard-target={keyboardTarget || undefined}
+        className={joinClass('helmx-outline-entry', className, current && 'is-current')}
         onFocus={onFocus}
         {...buttonProps}
       >

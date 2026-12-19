@@ -56,6 +56,7 @@ export interface PreviewControllerState {
   readonly language: string
   readonly markdownOutline: OutlineHeadingNode[]
   readonly activeMarkdownHeading: number | undefined
+  readonly refreshMarkdownReadingPosition: () => void
   readonly jumpToMarkdownHeading: (headingIndex: number) => void
   readonly modalBodyRef: RefObject<HTMLDivElement | null>
   readonly markdownPreviewRef: RefObject<HTMLDivElement | null>
@@ -110,7 +111,7 @@ function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState 
         ]}
       />
       {preview.markdownOutline.length > 0 ? (
-        <MarkdownOutlinePopover nodes={preview.markdownOutline} activeHeadingIndex={preview.activeMarkdownHeading} onSelectHeading={preview.jumpToMarkdownHeading} />
+        <MarkdownOutlinePopover nodes={preview.markdownOutline} activeHeadingIndex={preview.activeMarkdownHeading} refreshReadingPosition={preview.refreshMarkdownReadingPosition} onSelectHeading={preview.jumpToMarkdownHeading} />
       ) : null}
     </>
   )

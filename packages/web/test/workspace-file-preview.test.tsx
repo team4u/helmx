@@ -8,7 +8,7 @@ import { ModalMinimizedBar, ModalWindowProvider, ModalWindowRegistry } from '@he
 import type { ActiveModal } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { setStoredToken } from '../src/lib/api.js'
-import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, makeRect, withMountedRoot } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 
@@ -384,9 +384,30 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
             assert.ok(document.querySelector('.artifact-markdown-preview') && !document.querySelector('.preview-modal-code') && document.querySelector('.artifact-markdown-preview h2')?.textContent === 'v0.6.0')
             const richOutline = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
             assert.ok((document.querySelector('.helmx-tabs-segmented')!.compareDocumentPosition(richOutline) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+            const body = document.querySelector<HTMLElement>('.preview-modal-body')!
+            const richHeadings = [...body.querySelectorAll<HTMLElement>('[data-heading-index]:not([data-heading-index="2"])')]
+            Object.defineProperties(body, { clientHeight: { get: () => 400 }, scrollHeight: { get: () => 1200 } })
+            body.getBoundingClientRect = () => makeRect({ top: 60, height: 400 })
+            richHeadings.forEach((heading, index) => {
+              heading.getBoundingClientRect = () => makeRect({ top: 60 + [30, 680, 1090][index]! - body.scrollTop, height: 24 })
+            })
+            body.scrollTop = 800
             await clickAndFlush(richOutline)
+            const current = () => outlineRows().filter((row) => row.getAttribute('aria-current') === 'location').map((row) => row.textContent)
+            assert.deepEqual(current(), ['Details'])
+            assert.equal(document.querySelectorAll('.helmx-outline-entry[data-keyboard-target]').length, 0)
             await clickAndFlush(outlineRows().find((row) => row.textContent === 'Details'))
-            assert.ok(scrolled.at(-1) === document.querySelector('.artifact-markdown-preview h4'))
+            assert.ok(scrolled.at(-1) === body.querySelector('.artifact-markdown-preview h4'))
+            body.scrollTop = 750
+            await act(async () => { body.dispatchEvent(new Event('scroll')); await flushMacrotask(30) })
+            await clickAndFlush(richOutline)
+            assert.deepEqual(current(), ['Details'])
+            await act(async () => {
+              body.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }))
+              body.dispatchEvent(new Event('scroll'))
+              await flushMacrotask(30)
+            })
+            assert.deepEqual(current(), ['v0.6.0'])
           } finally { HTMLElement.prototype.scrollIntoView = origScroll }
         })
       })

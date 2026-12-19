@@ -4,7 +4,7 @@
  * for ConversationTimeline.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { DISCLOSURE_SCROLLING_ATTR, useReadingPosition } from '@helmx/ui'
+import { DISCLOSURE_SCROLLING_ATTR, findOutlineReadingIndex, getOutlineReadingLine, listenForOutlineScrollInput, useReadingPosition } from '@helmx/ui'
 import type * as React from 'react'
 import type { ConversationEntry } from '@helmx/protocol/browser'
 import type { HelmxStoreValue } from '../lib/types.js'
@@ -13,19 +13,15 @@ import { useStableCallback } from '../lib/use-stable-callback.js'
 import { sameOutlineAnchor, type OutlineAnchor } from './outline-model.js'
 import { countNewTimelineMessages } from './timeline-unread-model.js'
 import {
-  OUTLINE_ACTIVE_LINE_PX,
-  OUTLINE_BOTTOM_ZONE_PX,
   matchesElementEntryId,
-  resolveActiveAnchorIndex,
   resolveCharsPerLine,
-  resolveOutlineReadingBaseline,
 } from './timeline-containment-model.js'
 import type { TimelineItem } from './timeline-model.js'
 import { captureTimelineScrollAnchor, restoreTimelineScrollAnchor, type TimelineScrollAnchor } from './timeline-scroll-anchor.js'
 
 const TURN_HEADING_SELECTOR =
   '.msg-ai-block > .msg-ai-body h1:not(.sr-only), .msg-ai-block > .msg-ai-body h2:not(.sr-only), .msg-ai-block > .msg-ai-body h3:not(.sr-only)'
-const JUMP_LOCK_RELEASE_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+const FOLLOW_BOTTOM_MARGIN_PX = 240
 const SCROLL_NAV_KEYS: ReadonlySet<string> = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'])
 const PHYSICAL_CANCEL_EVENTS = ['wheel', 'pointerdown', 'touchstart'] as const
 
@@ -237,17 +233,14 @@ export function useTimelineScroll({
 
   // Outline reading-anchor tracking refs
   const lastOutlineTickRef = useRef<number | null>(null)
-  const lastActiveAnchorRef = useRef<OutlineAnchor | undefined>(undefined)
   const lastPublishedOutlineAnchorRef = useRef<OutlineAnchor | undefined>(undefined)
   const anchorWrappersRef = useRef<HTMLElement[]>([])
-  const passedAnchorsRef = useRef<Set<number>>(new Set())
-  const outlineJumpLockRef = useRef(false)
+  const outlineJumpAnchorRef = useRef<OutlineAnchor | undefined>(undefined)
   const activationFrameRef = useRef(0)
   const deferredCardFrameRef = useRef(0)
   const outlineHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const outlineOpenRef = useRef(outlineOpen)
   outlineOpenRef.current = outlineOpen
-  const anchorDirtyWhileClosedRef = useRef(false)
   const anchorTrackingEnabled = onActiveOutlineChange !== undefined
 
   const notifySwitch = useStableCallback(onConversationSwitch)
@@ -274,7 +267,7 @@ export function useTimelineScroll({
     const maxTop = el.scrollHeight - el.clientHeight
     lastScrollMaxRef.current = maxTop
     const distanceFromBottom = maxTop - el.scrollTop
-    if (distanceFromBottom <= OUTLINE_BOTTOM_ZONE_PX) programmaticBottomScrollRef.current = false
+    if (distanceFromBottom <= FOLLOW_BOTTOM_MARGIN_PX) programmaticBottomScrollRef.current = false
     if (distanceFromBottom <= 32) {
       hasUnreadUpdatesRef.current = false
       setHasUnreadScrollUpdates(false)
@@ -283,7 +276,7 @@ export function useTimelineScroll({
     const visible =
       !initialBottomRef.current.active &&
       !programmaticBottomScrollRef.current &&
-      (distanceFromBottom > OUTLINE_BOTTOM_ZONE_PX || (hasUnreadUpdatesRef.current && distanceFromBottom > 32))
+      (distanceFromBottom > FOLLOW_BOTTOM_MARGIN_PX || (hasUnreadUpdatesRef.current && distanceFromBottom > 32))
     setShowScrollBottom((prev) => (prev === visible ? prev : visible))
   }, [])
 
@@ -317,36 +310,18 @@ export function useTimelineScroll({
     }
   }, [conversationId, stopFollowingBottom])
 
-  const resolveReadingAnchor = useCallback((forceMeasure: boolean): OutlineAnchor | undefined => {
+  const resolveReadingAnchor = useCallback((): OutlineAnchor | undefined => {
     const scroller = scrollRef.current
     const wrappers = anchorWrappersRef.current
     if (scroller === null || wrappers.length === 0) return undefined
-    const baseline = resolveOutlineReadingBaseline(
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
-      scroller.clientHeight,
-    )
-    const measureRows = forceMeasure || baseline > OUTLINE_ACTIVE_LINE_PX
-    let containerTop = 0
-    let activeIndex: number
-    if (measureRows) {
-      containerTop = scroller.getBoundingClientRect().top
-      let index = wrappers.length - 1
-      while (index >= 0 && wrappers[index]!.getBoundingClientRect().top - containerTop > baseline) index -= 1
-      activeIndex = index >= 0 ? index : 0
-    } else {
-      activeIndex = resolveActiveAnchorIndex(passedAnchorsRef.current, wrappers.length)
-    }
-    if (activeIndex < 0) return undefined
-    const wrapper = wrappers[activeIndex]!
+    const line = getOutlineReadingLine(scroller)
+    if (line === undefined) return undefined
+    const index = Math.max(0, findOutlineReadingIndex(wrappers.length, (i) => wrappers[i]!.getBoundingClientRect().top, line))
+    const wrapper = wrappers[index]!
     const entryId = wrapper.dataset.entryId
     if (!entryId) return undefined
     const headings = wrapper.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR)
-    if (headings.length === 0) return { entryId }
-    if (!measureRows) containerTop = scroller.getBoundingClientRect().top
-    let headingIndex = -1
-    for (let i = 0; i < headings.length; i++) {
-      if (headings[i]!.getBoundingClientRect().top - containerTop <= baseline) headingIndex = i
-    }
+    const headingIndex = findOutlineReadingIndex(headings.length, (i) => headings[i]!.getBoundingClientRect().top, line)
     return headingIndex >= 0 ? { entryId, headingIndex } : { entryId }
   }, [])
 
@@ -356,12 +331,11 @@ export function useTimelineScroll({
     return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 48
   }, [])
 
-  const publishAnchor = useCallback((next: OutlineAnchor | undefined): void => {
-    if (!sameOutlineAnchor(next, lastActiveAnchorRef.current)) lastActiveAnchorRef.current = next
+  const publishAnchor = useCallback((next: OutlineAnchor | undefined, opening = false): void => {
     if (shouldTrackReadingWhileClosed() && !sameOutlineAnchor(next, readingAnchorRef.current)) {
       readingAnchorRef.current = next
     }
-    if (outlineOpenRef.current && anchorTrackingEnabled && !sameOutlineAnchor(next, lastPublishedOutlineAnchorRef.current)) {
+    if (outlineOpenRef.current && anchorTrackingEnabled && (opening || !sameOutlineAnchor(next, lastPublishedOutlineAnchorRef.current))) {
       lastPublishedOutlineAnchorRef.current = next
       notifyActiveOutlineChange(next)
     }
@@ -371,27 +345,20 @@ export function useTimelineScroll({
     const wantOutline = anchorTrackingEnabled && outlineOpenRef.current
     const wantReading = shouldTrackReadingWhileClosed()
     if (!wantOutline && !wantReading) {
-      if (anchorTrackingEnabled && !initialBottomRef.current.active) anchorDirtyWhileClosedRef.current = true
-      if (lastActiveAnchorRef.current !== undefined && stickToBottomRef.current) {
-        lastActiveAnchorRef.current = undefined
-        if (readingAnchorRef.current !== undefined) {
-          readingAnchorRef.current = undefined
-        }
-      }
+      if (stickToBottomRef.current) readingAnchorRef.current = undefined
       return
     }
     if (activationFrameRef.current !== 0) return
     activationFrameRef.current = requestAnimationFrame(() => {
       activationFrameRef.current = 0
-      if (!mountedRef.current || outlineJumpLockRef.current) return
+      if (!mountedRef.current || outlineJumpAnchorRef.current !== undefined) return
       const stillOutline = anchorTrackingEnabled && outlineOpenRef.current
       if (!stillOutline && !shouldTrackReadingWhileClosed()) return
-      if (stillOutline) anchorDirtyWhileClosedRef.current = false
-      publishAnchor(resolveReadingAnchor(typeof IntersectionObserver === 'undefined'))
+      publishAnchor(resolveReadingAnchor())
     })
   }, [anchorTrackingEnabled, publishAnchor, resolveReadingAnchor, shouldTrackReadingWhileClosed])
 
-  const releaseOutlineJumpLock = useCallback((): void => { outlineJumpLockRef.current = false }, [])
+  const releaseOutlineJumpLock = useCallback((): void => { outlineJumpAnchorRef.current = undefined }, [])
 
   // Reset the previous conversation before applying a position to the new timeline.
   useLayoutEffect(() => {
@@ -412,11 +379,9 @@ export function useTimelineScroll({
       initialBottomRef.current.active = false
       initialBottomRef.current.consumed = false
       lastOutlineTickRef.current = null
-      lastActiveAnchorRef.current = undefined
       readingAnchorRef.current = undefined
       lastPublishedOutlineAnchorRef.current = undefined
-      anchorDirtyWhileClosedRef.current = false
-      outlineJumpLockRef.current = false
+      outlineJumpAnchorRef.current = undefined
       notifySwitch()
       setLoadingOlder(false)
       setShowScrollBottom(false)
@@ -480,13 +445,12 @@ export function useTimelineScroll({
       }
       targetWrapper.focus({ preventScroll: true })
       setLocalHighlightEntryId(target.entryId)
-      outlineJumpLockRef.current = true
       const anchor: OutlineAnchor = {
         entryId: target.entryId,
         ...(target.headingIndex !== undefined ? { headingIndex: target.headingIndex } : {}),
         ...(target.cardId !== undefined ? { cardId: target.cardId } : {}),
       }
-      lastActiveAnchorRef.current = anchor
+      outlineJumpAnchorRef.current = anchor
       readingAnchorRef.current = anchor
       if (anchorTrackingEnabled && outlineOpenRef.current) {
         lastPublishedOutlineAnchorRef.current = anchor
@@ -501,64 +465,18 @@ export function useTimelineScroll({
     [anchorTrackingEnabled, armScrollCalibration, notifyActiveOutlineChange, stopFollowingBottom],
   )
 
-  // Anchor tracking: refresh wrappers on anchorSignature change, maintain IO baseline set.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scroller = scrollRef.current, inner = innerRef.current
     if (scroller === null || inner === null) return
-    anchorWrappersRef.current = Array.from(inner.querySelectorAll<HTMLElement>('[data-entry-id]')).filter(
-      (el) => (el.dataset.entryId ?? '') !== '',
-    )
-    const anchors = anchorWrappersRef.current
-    if (typeof IntersectionObserver === 'undefined') {
-      scheduleActivation()
-      return () => { anchorWrappersRef.current = [] }
-    }
-    const passed = passedAnchorsRef.current
-    const indexByEl = new Map<HTMLElement, number>()
-    anchors.forEach((el, index) => indexByEl.set(el, index))
-    let io: IntersectionObserver | null = null
-    const buildObserver = (): void => {
-      io?.disconnect()
-      passed.clear()
-      const bottomInset = Math.max(0, scroller.clientHeight - OUTLINE_ACTIVE_LINE_PX)
-      io = new IntersectionObserver((entries) => {
-        for (const entry of entries) {
-          const idx = indexByEl.get(entry.target as HTMLElement)
-          if (idx === undefined) continue
-          if (entry.isIntersecting) passed.add(idx)
-          else passed.delete(idx)
-        }
-        if (outlineJumpLockRef.current) return
-        if (!(anchorTrackingEnabled && outlineOpenRef.current) && !anchorTrackingEnabled && !shouldTrackReadingWhileClosed()) return
-        anchorDirtyWhileClosedRef.current = false
-        publishAnchor(resolveReadingAnchor(false))
-      }, { root: scroller, rootMargin: `0px 0px -${bottomInset}px 0px` })
-      for (const el of anchors) io.observe(el)
-    }
-    buildObserver()
-    let ro: ResizeObserver | null = null
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => { buildObserver(); scheduleActivation() })
-      ro.observe(scroller)
-    }
-    return () => {
-      io?.disconnect(); ro?.disconnect(); passed.clear(); anchorWrappersRef.current = []
-    }
-  }, [anchorTrackingEnabled, anchorSignature, publishAnchor, resolveReadingAnchor, scheduleActivation, shouldTrackReadingWhileClosed])
+    anchorWrappersRef.current = Array.from(inner.querySelectorAll<HTMLElement>(':scope > [data-entry-id]'))
+    scheduleActivation()
+    return () => { anchorWrappersRef.current = [] }
+  }, [anchorSignature, scheduleActivation])
 
-  // Compute reading anchor synchronously before paint when outline opens after closed-state changes.
+  // The popover starts at a fresh reading position even if the timeline moved while it was closed.
   useLayoutEffect(() => {
-    if (!anchorTrackingEnabled || !outlineOpen || outlineJumpLockRef.current) return
-    if (!anchorDirtyWhileClosedRef.current && lastActiveAnchorRef.current !== undefined) {
-      if (!sameOutlineAnchor(lastPublishedOutlineAnchorRef.current, lastActiveAnchorRef.current)) {
-        lastPublishedOutlineAnchorRef.current = lastActiveAnchorRef.current
-        notifyActiveOutlineChange(lastActiveAnchorRef.current)
-      }
-      return
-    }
-    anchorDirtyWhileClosedRef.current = false
-    publishAnchor(resolveReadingAnchor(typeof IntersectionObserver === 'undefined'))
-  }, [anchorTrackingEnabled, outlineOpen, anchorSignature, notifyActiveOutlineChange, publishAnchor, resolveReadingAnchor])
+    if (anchorTrackingEnabled && outlineOpen) publishAnchor(outlineJumpAnchorRef.current ?? resolveReadingAnchor(), true)
+  }, [anchorTrackingEnabled, outlineOpen, anchorSignature, publishAnchor, resolveReadingAnchor])
 
   useEffect(() => {
     if (!outlineScrollRequest || outlineScrollRequest.tick === lastOutlineTickRef.current) return
@@ -671,7 +589,7 @@ export function useTimelineScroll({
     programmaticBottomScrollRef.current = true
     if (typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     else el.scrollTop = el.scrollHeight
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= OUTLINE_BOTTOM_ZONE_PX) programmaticBottomScrollRef.current = false
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_BOTTOM_MARGIN_PX) programmaticBottomScrollRef.current = false
     lastScrollTopRef.current = el.scrollTop
   }, [resumeFollowingBottom])
 
@@ -726,21 +644,18 @@ export function useTimelineScroll({
       lastScrollTopRef.current = top
       syncScrollBottomVisibility(el)
     }
-    const onWheel = (e: WheelEvent): void => { releaseOutlineJumpLock(); if (e.deltaY < 0) stopFollowingBottom() }
+    const onWheel = (e: WheelEvent): void => { if (e.deltaY < 0) stopFollowingBottom() }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') stopFollowingBottom()
-      if (JUMP_LOCK_RELEASE_KEYS.has(e.key)) releaseOutlineJumpLock()
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: true })
-    el.addEventListener('pointerdown', releaseOutlineJumpLock, { passive: true })
-    el.addEventListener('touchstart', releaseOutlineJumpLock, { passive: true })
+    const stopListening = listenForOutlineScrollInput(el, releaseOutlineJumpLock)
     el.addEventListener('keydown', onKeyDown, { passive: true })
     return () => {
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)
-      el.removeEventListener('pointerdown', releaseOutlineJumpLock)
-      el.removeEventListener('touchstart', releaseOutlineJumpLock)
+      stopListening()
       el.removeEventListener('keydown', onKeyDown)
     }
   }, [stopFollowingBottom, setFollowingBottom, syncScrollBottomVisibility, scheduleActivation, releaseOutlineJumpLock, tailTrimmed])
@@ -765,10 +680,11 @@ export function useTimelineScroll({
         lastScrollTopRef.current = el.scrollTop
       }
       syncScrollBottomVisibility(el)
+      scheduleActivation()
     })
     ro.observe(inner); ro.observe(scroller)
     return () => ro.disconnect()
-  }, [syncScrollBottomVisibility])
+  }, [syncScrollBottomVisibility, scheduleActivation])
 
   useEffect(() => {
     if (highlightedEntry?.conversationId !== conversationId) return

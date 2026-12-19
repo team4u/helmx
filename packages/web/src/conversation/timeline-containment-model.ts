@@ -89,22 +89,3 @@ export function supportsTimelineContainment(): boolean {
     CSS.supports('contain-intrinsic-size', 'auto 120px')
   )
 }
-
-export const OUTLINE_ACTIVE_LINE_PX = 96
-export const OUTLINE_BOTTOM_ZONE_PX = 240
-
-export function resolveOutlineReadingBaseline(distanceFromBottomPx: number, viewportHeightPx: number): number {
-  const viewport = Number.isFinite(viewportHeightPx) ? Math.max(0, viewportHeightPx) : OUTLINE_ACTIVE_LINE_PX
-  const distance = Number.isFinite(distanceFromBottomPx) ? Math.max(0, distanceFromBottomPx) : OUTLINE_BOTTOM_ZONE_PX
-  if (distance >= OUTLINE_BOTTOM_ZONE_PX) return OUTLINE_ACTIVE_LINE_PX
-  return OUTLINE_ACTIVE_LINE_PX + (viewport - OUTLINE_ACTIVE_LINE_PX) * (1 - distance / OUTLINE_BOTTOM_ZONE_PX)
-}
-
-export function resolveActiveAnchorIndex(passedBaseline: ReadonlySet<number>, anchorCount: number): number {
-  if (anchorCount === 0) return -1
-  let max = -1
-  for (const idx of passedBaseline) {
-    if (idx >= 0 && idx < anchorCount && idx > max) max = idx
-  }
-  return max === -1 ? 0 : max
-}
