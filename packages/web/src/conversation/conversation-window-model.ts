@@ -1,5 +1,7 @@
 /** Keep-alive conversation window LRU model & hidden-Activity dirty-sink context. */
 import { createContext, useContext } from 'react'
+import type { ConversationSummary } from '@helmx/protocol/browser'
+import { latestWindowUse, trimWindows } from '../lib/window-retention.js'
 import type { ComposerDirtySnapshot } from './composer-dirty.js'
 
 export interface ConversationWindowEntry {
@@ -9,33 +11,23 @@ export interface ConversationWindowEntry {
 
 export const DEFAULT_CONVERSATION_WINDOW_LIMIT = 16
 
+export function busyConversationIds(conversations: readonly ConversationSummary[]): ReadonlySet<number> {
+  return new Set(conversations.filter((c) => c.status === 'working' || c.status === 'blocked' || c.pendingAskCount > 0).map((c) => c.id))
+}
+
 export function touchConversationWindows(
-  windows: ReadonlyArray<ConversationWindowEntry>,
+  windows: readonly ConversationWindowEntry[],
   activeConversationId: number,
   limit: number,
   busyIds?: ReadonlySet<number>,
-): Array<ConversationWindowEntry> {
-  const now = (windows.length > 0 ? Math.max(...windows.map((w) => w.lastUsedAt)) : 0) + 1
-  const next = windows.some((w) => w.conversationId === activeConversationId)
-    ? windows.map((w) => (w.conversationId === activeConversationId ? { ...w, lastUsedAt: now } : w))
-    : [...windows, { conversationId: activeConversationId, lastUsedAt: now }]
-  while (next.length > limit) {
-    let idleVictim = -1
-    let busyVictim = -1
-    for (let i = 0; i < next.length; i++) {
-      const c = next[i]!
-      if (c.conversationId === activeConversationId) continue
-      if (busyIds?.has(c.conversationId)) {
-        if (busyVictim === -1 || c.lastUsedAt < next[busyVictim]!.lastUsedAt) busyVictim = i
-      } else if (idleVictim === -1 || c.lastUsedAt < next[idleVictim]!.lastUsedAt) {
-        idleVictim = i
-      }
-    }
-    const victim = idleVictim !== -1 ? idleVictim : busyVictim
-    if (victim === -1) break
-    next.splice(victim, 1)
-  }
-  return next
+): readonly ConversationWindowEntry[] {
+  const latestUse = latestWindowUse(windows)
+  const index = windows.findIndex((window) => window.conversationId === activeConversationId)
+  if (windows[index]?.lastUsedAt === latestUse && windows.length <= limit) return windows
+  const entry = { conversationId: activeConversationId, lastUsedAt: latestUse + 1 }
+  const next = windows.slice()
+  next[index === -1 ? windows.length : index] = entry
+  return trimWindows(next, limit, (window) => window === entry ? 'protected' : busyIds?.has(window.conversationId) ? 'busy' : 'idle')
 }
 
 export function pruneConversationWindows(

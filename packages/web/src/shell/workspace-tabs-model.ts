@@ -5,7 +5,6 @@ import {
   type LocalizedText,
   type Profile,
   type ScreenSpec,
-  type ScreenWorkspaceTabsSpec,
   type SidebarItemBadgeSpec,
   type SidebarItemSpec,
   type SidebarViewsPreference,
@@ -39,6 +38,8 @@ import {
   type RightStageFrame,
   type RightStageState,
 } from '../lib/right-stage-model.js'
+import { normalizeTabMru } from '../lib/tab-mru.js'
+import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import {
   CENTER_TARGETS,
   isPrototypeParamKey,
@@ -222,24 +223,6 @@ function parseBaseScreenEntry(key: string, screens: ScreenEntries | undefined) {
   return entry ? { parsed, entry } : null
 }
 
-export function normalizeTabMru(
-  rawMru: ReadonlyArray<unknown>,
-  validKeys: ReadonlySet<string>,
-  fallbackKeys?: Iterable<string>,
-): string[] {
-  const mru: string[] = []
-  const seen = new Set<string>()
-  const push = (k: unknown): void => {
-    if (typeof k === 'string' && validKeys.has(k) && !seen.has(k)) {
-      seen.add(k)
-      mru.push(k)
-    }
-  }
-  for (const k of rawMru) push(k)
-  if (fallbackKeys) for (const k of fallbackKeys) push(k)
-  return mru
-}
-
 export const rightStageFrameConversationId = (frame: RightStageFrame): number | undefined =>
   'conversationId' in frame ? frame.conversationId : undefined
 
@@ -311,17 +294,6 @@ export function extractScreenTitleParamParentDir(raw: string): string | undefine
   return parent || undefined
 }
 
-export function isDocScreenTarget(
-  target: Extract<ResolvedTarget, { kind: 'screen' }>,
-  workspaceTabs?: ScreenWorkspaceTabsSpec,
-): boolean {
-  if (!workspaceTabs || !target.params) return false
-  const required = workspaceTabs.requiredKeyParams?.length ? workspaceTabs.requiredKeyParams : workspaceTabs.keyParams
-  if (required.length === 0) return false
-  const nonEmpty = (k: string) => typeof target.params?.[k] === 'string' && target.params[k] !== ''
-  return required.every(nonEmpty) && workspaceTabs.keyParams.some(nonEmpty)
-}
-
 export const isSettingsTabKey = (key: string): boolean => key.startsWith('settings:') && VALID_SETTINGS_CENTERS.has(key.slice(9))
 export const isMultiDocBaseTabKey = (key: string, screens?: ScreenEntries): boolean => parseBaseScreenEntry(key, screens)?.entry.spec.workspaceTabs !== undefined
 
@@ -352,7 +324,7 @@ export function isAutoReplaceableNavTarget(
   const matched = findScreenEntry(screens, target.pluginId, target.screenId)
   if (!matched) return false
   const wsSpec = matched.spec.workspaceTabs
-  return wsSpec ? !isDocScreenTarget(target, wsSpec) : !isQuickEntryScreen(target.pluginId, target.screenId, sidebarItems, sidebarViews)
+  return wsSpec ? screenDocumentQuery(target, wsSpec) === undefined : !isQuickEntryScreen(target.pluginId, target.screenId, sidebarItems, sidebarViews)
 }
 
 export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: ScreenEntries): string {
@@ -362,11 +334,8 @@ export function targetToWorkspaceTabKey(target: ResolvedTarget, screens?: Screen
     case 'overview': return 'overview'
     case 'screen': {
       const base = screenBaseKey(target.pluginId, target.screenId)
-      const wsSpec = target.params ? findScreenEntry(screens, target.pluginId, target.screenId)?.spec.workspaceTabs : undefined
-      if (!wsSpec || !isDocScreenTarget(target, wsSpec)) return base
-      const keys = wsSpec.keyParams.filter((k) => typeof target.params?.[k] === 'string' && target.params[k] !== '').sort()
-      if (keys.length === 0) return base
-      return `${base}?${keys.map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(target.params![k]!)}`).join('&')}`
+      const query = screenDocumentQuery(target, findScreenEntry(screens, target.pluginId, target.screenId)?.spec.workspaceTabs)
+      return query === undefined ? base : `${base}?${query}`
     }
     default: return `settings:${target.kind}`
   }

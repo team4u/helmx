@@ -2,6 +2,7 @@
  * Single Zustand vanilla store backing `HelmxExternalStore`:
  * keeps all derived slices referentially stable so `useStore` + `Object.is` never triggers spurious re-renders.
  */
+import type { ScreenTabMetaUpdate } from '@helmx/ui'
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { subscribeWithSelector } from 'zustand/middleware'
 import {
@@ -97,6 +98,7 @@ export interface HelmxZustandState {
   live: LiveState
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
+  rightTabMeta: ReadonlyMap<string, ScreenTabMetaUpdate>
   rememberedRightConversationIds: ReadonlyArray<number>
   rememberedRightDrafts: readonly RightStageScreenFrame[]
   conversationArtifacts: Record<number, PublicArtifactMetadata[]>
@@ -196,6 +198,7 @@ export function createHelmxZustandStore(options: {
     live,
     nav,
     workspaceTabs: createEmptyWorkspaceTabsState(),
+    rightTabMeta: new Map(),
     rememberedRightConversationIds: EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS,
     rememberedRightDrafts: [],
     conversationArtifacts: {},

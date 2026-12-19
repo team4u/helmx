@@ -1,18 +1,10 @@
-/**
- * Pure domain adapter for the unified right stage (`rightStage`), delegating
- * tab-strip primitives (`openTab`, `pinTab`, `activateTab`, `reorderTab`,
- * `closeOtherTabs`, `closeTabsToRight`, `computeKeptAliveKeys`) to `@helmx/ui`.
- */
 import {
-  activateTab,
-  closeOtherTabs,
-  closeTabsToRight,
-  computeKeptAliveKeys,
   openTab,
-  pinTab,
   reorderTab,
   type TabStripState,
 } from '@helmx/ui'
+import { screenDocumentQuery } from './screen-document-key.js'
+import { normalizeTabMru } from './tab-mru.js'
 import {
   isPrototypeParamKey,
   isSameResolvedTarget,
@@ -133,33 +125,19 @@ export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFram
   return frame
 }
 
-function findWorkspaceTabsSpec(
-  pluginId: string,
-  screenId: string,
-  screens: RightStageScreenCatalog | undefined,
-): RightStageScreenCatalogEntry['spec']['workspaceTabs'] | undefined {
-  if (!screens || screens.length === 0) return undefined
-  for (const entry of screens) {
-    if (entry.pluginId === pluginId && entry.spec.id === screenId) return entry.spec.workspaceTabs
-  }
-  return undefined
+function screenKeyWithQuery(frame: RightStageScreenFrame, query?: string): string | undefined {
+  return query === undefined ? undefined : `views:${frame.pluginId}/${frame.screenId}?${query}`
 }
 
-export function screenRightStageDocKey(
-  frame: Extract<RightStageFrame, { kind: 'screen' }>,
-  screens: RightStageScreenCatalog | undefined,
-): string | null {
-  const params = frame.params
-  const spec = findWorkspaceTabsSpec(frame.pluginId, frame.screenId, screens)
-  if (!spec || !params) return null
-  const required = spec.requiredKeyParams?.length ? spec.requiredKeyParams : spec.keyParams
-  if (required.length === 0) return null
-  const nonEmpty = (k: string): boolean => typeof params[k] === 'string' && params[k] !== ''
-  if (!required.every(nonEmpty) || !spec.keyParams.some(nonEmpty)) return null
-  const keys = spec.keyParams.filter(nonEmpty).sort()
-  if (keys.length === 0) return null
-  const suffix = keys.map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k]!)}`).join('&')
-  return `views:${frame.pluginId}/${frame.screenId}?${suffix}`
+function screenRightStageDocKey(frame: RightStageScreenFrame, screens: RightStageScreenCatalog | undefined): string | undefined {
+  const spec = screens?.find(({ pluginId, spec }) => pluginId === frame.pluginId && spec.id === frame.screenId)?.spec.workspaceTabs
+  return screenKeyWithQuery(frame, screenDocumentQuery(frame, spec))
+}
+
+export function provisionalRightStageFrame(frame: RightStageFrame): RightStageFrame {
+  if (frame.kind !== 'screen' || !frame.params || frame.rightStageKey !== undefined) return frame
+  const rightStageKey = screenKeyWithQuery(frame, screenDocumentQuery(frame, { keyParams: Object.keys(frame.params) }))
+  return rightStageKey === undefined ? frame : { ...frame, rightStageKey }
 }
 
 /** Attach/refresh the derived doc key on a right-stage screen frame (no-op for non-doc frames). */
@@ -173,9 +151,8 @@ export function annotateRightStageFrame<T extends RightStageFrame>(
     ...(frame.params !== undefined ? { params: frame.params } : {}),
   }
   const docKey = screenRightStageDocKey(baseFrame, screens)
-  if (docKey === null) return baseFrame as T
   if (frame.rightStageKey === docKey) return frame
-  return { ...baseFrame, rightStageKey: docKey } as T
+  return (docKey === undefined ? baseFrame : { ...baseFrame, rightStageKey: docKey }) as T
 }
 
 export function rightStageFrameKey(frame: RightStageFrame): string {
@@ -197,42 +174,21 @@ export function rekeyRightStageDocFrames(
 ): { stage: RightStageState; rekeyed: Map<string, string> } {
   const rekeyed = new Map<string, string>()
   if (!screens || screens.length === 0 || stage.tabs.length === 0) return { stage, rekeyed }
-  const seen = new Set<string>()
-  const tabs: RightStageFrame[] = []
+  const byKey = new Map<string, RightStageFrame>()
   for (const frame of stage.tabs) {
     const oldKey = rightStageFrameKey(frame)
     const next = annotateRightStageFrame(frame, screens)
     const nextKey = rightStageFrameKey(next)
     if (nextKey !== oldKey) rekeyed.set(oldKey, nextKey)
-    if (seen.has(nextKey)) continue
-    seen.add(nextKey)
-    tabs.push(next)
+    if (!byKey.has(nextKey) || oldKey === stage.activeKey) byKey.set(nextKey, next)
   }
-  if (rekeyed.size === 0 && tabs.length === stage.tabs.length) return { stage, rekeyed }
-  if (tabs.length === 0) return { stage: EMPTY_RIGHT_STAGE, rekeyed }
   if (rekeyed.size === 0) return { stage, rekeyed }
-  const remap = (k: string): string => rekeyed.get(k) ?? k
-  const remappedActive = remap(stage.activeKey)
-  const mru: string[] = []
-  const mruSeen = new Set<string>()
-  for (const raw of stage.mru) {
-    const k = remap(raw)
-    if (seen.has(k) && !mruSeen.has(k)) { mruSeen.add(k); mru.push(k) }
-  }
-  for (const f of tabs) {
-    const k = rightStageFrameKey(f)
-    if (!mruSeen.has(k)) { mruSeen.add(k); mru.push(k) }
-  }
-  const previewKey = stage.previewKey !== undefined ? remap(stage.previewKey) : undefined
-  return {
-    stage: makeState(
-      tabs,
-      seen.has(remappedActive) ? remappedActive : (mru[0] ?? rightStageFrameKey(tabs[0]!)),
-      mru,
-      previewKey !== undefined && seen.has(previewKey) ? previewKey : undefined,
-    ),
-    rekeyed,
-  }
+  const remap = (key: string): string => rekeyed.get(key) ?? key
+  const keys = new Set(byKey.keys())
+  const mru = normalizeTabMru(stage.mru.map(remap), keys, keys)
+  const active = remap(stage.activeKey)
+  const preview = stage.previewKey === undefined ? undefined : remap(stage.previewKey)
+  return { stage: makeState([...byKey.values()], keys.has(active) ? active : mru[0]!, mru, preview), rekeyed }
 }
 
 export const isSameRightStageFrameIdentity = (a: RightStageFrame, b: RightStageFrame): boolean =>
@@ -269,15 +225,7 @@ export function isSameRightStageState(a: RightStageState, b: RightStageState): b
 
 function touchMru(mru: readonly string[], tabs: readonly RightStageFrame[], promoteKey?: string): string[] {
   const valid = new Set(tabs.map(rightStageFrameKey))
-  const seen = new Set<string>()
-  const next: string[] = []
-  const push = (k?: string): void => {
-    if (k !== undefined && valid.has(k) && !seen.has(k)) { seen.add(k); next.push(k) }
-  }
-  push(promoteKey)
-  for (const k of mru) push(k)
-  for (const k of valid) push(k)
-  return next
+  return normalizeTabMru([promoteKey, ...mru], valid, valid)
 }
 
 function makeState(
@@ -291,30 +239,26 @@ function makeState(
     : { tabs, activeKey, mru, ...(previewKey !== undefined ? { previewKey } : {}) }
 }
 
-function toStrip(stage: RightStageState): { strip: TabStripState; byKey: Map<string, RightStageFrame> } {
-  const byKey = new Map<string, RightStageFrame>()
-  const tabs = stage.tabs.map((f) => {
-    const key = rightStageFrameKey(f)
-    byKey.set(key, f)
-    return { key, label: key, preview: stage.previewKey === key }
-  })
-  return { strip: { tabs, activeKey: stage.activeKey, mru: stage.mru }, byKey }
+function toStrip(stage: RightStageState): TabStripState {
+  return {
+    ...stage,
+    tabs: stage.tabs.map((frame) => {
+      const key = rightStageFrameKey(frame)
+      return { key, label: key, preview: stage.previewKey === key }
+    }),
+  }
 }
 
-function fromStrip(strip: TabStripState, byKey: Map<string, RightStageFrame>, promoteKey?: string, protectedKeys?: readonly string[]): RightStageState {
-  if (strip.tabs.length === 0) return EMPTY_RIGHT_STAGE
-  let tabs = strip.tabs.map((t) => byKey.get(t.key)!).filter(Boolean)
-  let previewKey = strip.tabs.find((t) => t.preview === true)?.key
-  let mru = touchMru(strip.mru, tabs, promoteKey)
-  // Evict only on open or scene restoration. A full set of drafts may exceed the soft limit.
-  while (protectedKeys && tabs.length > MAX_RIGHT_STAGE_TABS) {
-    const victim = [...mru].reverse().find((k) => k !== strip.activeKey && !protectedKeys.includes(k))
-    if (!victim) break
-    tabs = tabs.filter((t) => rightStageFrameKey(t) !== victim)
-    mru = mru.filter((k) => k !== victim)
-    if (previewKey === victim) previewKey = undefined
+function capRightStage(stage: RightStageState, protectedKeys: readonly string[]): RightStageState {
+  let excess = stage.tabs.length - MAX_RIGHT_STAGE_TABS
+  if (excess <= 0) return stage
+  const evicted = new Set<string>()
+  for (const key of [...stage.mru].reverse()) {
+    if (key === stage.activeKey || protectedKeys.includes(key)) continue
+    evicted.add(key)
+    if (--excess === 0) break
   }
-  return makeState(tabs, strip.activeKey, mru, previewKey)
+  return evicted.size === 0 ? stage : closeRightStageTabSet(stage, evicted)
 }
 
 function reconcileActiveKey(
@@ -350,18 +294,10 @@ export function normalizeRightStageState(stage: RightStageState): RightStageStat
     const k = rightStageFrameKey(n)
     if (!byKey.has(k)) byKey.set(k, n)
   }
-  const deduped = [...byKey.values()]
-  if (deduped.length === 0) return EMPTY_RIGHT_STAGE
-  const activeKey = byKey.has(stage.activeKey)
-    ? stage.activeKey
-    : (stage.mru.find((k) => byKey.has(k)) ?? rightStageFrameKey(deduped[0]!))
+  const tabs = [...byKey.values()]
+  const activeKey = byKey.has(stage.activeKey) ? stage.activeKey : (stage.mru.find((k) => byKey.has(k)) ?? rightStageFrameKey(tabs[0]!))
   const previewKey = stage.previewKey !== undefined && byKey.has(stage.previewKey) ? stage.previewKey : undefined
-  return fromStrip(
-    { tabs: deduped.map((f) => { const k = rightStageFrameKey(f); return { key: k, label: k, preview: previewKey === k } }), activeKey, mru: stage.mru },
-    byKey,
-    activeKey,
-    [],
-  )
+  return capRightStage(makeState(tabs, activeKey, touchMru(stage.mru, tabs, activeKey), previewKey), [])
 }
 
 /**
@@ -382,87 +318,60 @@ export function openRightStageTab(
   const normalized = normalizeRightStageFrame(frame)
   const key = rightStageFrameKey(normalized)
   const mode: RightStageTabMode = opts?.mode ?? 'pinned'
-  const { strip, byKey } = toStrip(stage)
-  byKey.set(key, normalized)
-  const next = fromStrip(openTab(strip, { key, label: key }, { mode }), byKey, key, opts?.protectedKeys ?? [])
+  const protectedKeys = opts?.protectedKeys ?? []
+  const base = stage.previewKey && protectedKeys.includes(stage.previewKey) ? pinRightStageTab(stage, stage.previewKey) : stage
+  const updated = openTab(toStrip(base), { key, label: key }, { mode })
+  const framesByKey = new Map(stage.tabs.map((item) => [rightStageFrameKey(item), item]))
+  framesByKey.set(key, normalized)
+  const tabs = updated.tabs.map((item) => framesByKey.get(item.key)!)
+  const previewKey = updated.tabs.find((item) => item.preview)?.key
+  const next = capRightStage(makeState(tabs, key, touchMru(updated.mru, tabs, key), previewKey), protectedKeys)
   return isSameRightStageState(stage, next) ? stage : next
 }
 
 export function activateRightStageTab(stage: RightStageState, key: string): RightStageState {
-  const { strip, byKey } = toStrip(stage)
-  const updated = activateTab(strip, key)
-  if (updated === strip) {
-    const fullMru = touchMru(stage.mru, stage.tabs, key)
-    return strArrEq(stage.mru, fullMru) ? stage : makeState(stage.tabs, key, fullMru, stage.previewKey)
-  }
-  const next = fromStrip(updated, byKey, key)
-  return isSameRightStageState(stage, next) ? stage : next
+  if (!stage.tabs.some((frame) => rightStageFrameKey(frame) === key)) return stage
+  const mru = touchMru(stage.mru, stage.tabs, key)
+  return key === stage.activeKey && strArrEq(stage.mru, mru) ? stage : { ...stage, activeKey: key, mru }
 }
 
 export function pinRightStageTab(stage: RightStageState, key: string): RightStageState {
-  if (stage.previewKey !== key) return stage
-  const { strip } = toStrip(stage)
-  const updated = pinTab(strip, key)
-  return updated === strip ? stage : makeState(stage.tabs, stage.activeKey, stage.mru)
+  return stage.previewKey !== key ? stage : makeState(stage.tabs, stage.activeKey, stage.mru)
 }
 
 export function reorderRightStageTab(stage: RightStageState, fromKey: string, toIndex: number): RightStageState {
-  const { strip, byKey } = toStrip(stage)
+  const strip = toStrip(stage)
   const updated = reorderTab(strip, fromKey, toIndex)
-  return updated === strip ? stage : makeState(updated.tabs.map((t) => byKey.get(t.key)!), stage.activeKey, stage.mru, stage.previewKey)
+  if (updated === strip) return stage
+  const framesByKey = new Map(stage.tabs.map((frame) => [rightStageFrameKey(frame), frame]))
+  return { ...stage, tabs: updated.tabs.map((tab) => framesByKey.get(tab.key)!) }
 }
 
 export function pruneRightStageFrames(
   stage: RightStageState,
   shouldPrune: (frame: RightStageFrame) => boolean,
+  fallbackActiveKey?: string,
 ): RightStageState {
-  const nextTabs = stage.tabs.filter((f) => !shouldPrune(f))
-  if (nextTabs.length === stage.tabs.length) return stage
-  if (nextTabs.length === 0) return EMPTY_RIGHT_STAGE
-  const nextActiveKey = reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey, stage.mru)
-  const surviving = new Set(nextTabs.map(rightStageFrameKey))
-  const nextPreviewKey = stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
-  const promote = nextActiveKey !== stage.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
-  return makeState(nextTabs, nextActiveKey, touchMru(stage.mru, nextTabs, promote), nextPreviewKey)
+  const tabs = stage.tabs.filter((frame) => !shouldPrune(frame))
+  if (tabs.length === stage.tabs.length) return stage
+  if (tabs.length === 0) return EMPTY_RIGHT_STAGE
+  const surviving = new Set(tabs.map(rightStageFrameKey))
+  let activeKey = stage.activeKey
+  if (!surviving.has(activeKey)) {
+    activeKey = fallbackActiveKey !== undefined && surviving.has(fallbackActiveKey)
+      ? fallbackActiveKey
+      : reconcileActiveKey(stage.tabs, tabs, activeKey, stage.mru)
+  }
+  const previewKey = stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
+  return makeState(tabs, activeKey, touchMru(stage.mru, tabs, activeKey !== stage.activeKey ? activeKey : undefined), previewKey)
 }
 
 export const closeRightStageTab = (stage: RightStageState, key: string): RightStageState =>
-  pruneRightStageFrames(stage, (f) => rightStageFrameKey(f) === key)
+  pruneRightStageFrames(stage, (frame) => rightStageFrameKey(frame) === key)
 
-const EMPTY_KEY_SET: ReadonlySet<string> = new Set()
-
-/**
- * Closes exactly `keys` (ignored if already gone) while keeping the active tab when it survives,
- * else preferring `fallbackActiveKey`, else reconciling by MRU. Explicit keys keep async closes
- * from sweeping in tabs that were opened while a close guard was pending.
- */
-export function closeRightStageTabSet(stage: RightStageState, keys: ReadonlySet<string>, fallbackActiveKey?: string): RightStageState {
-  const nextTabs = stage.tabs.filter((f) => !keys.has(rightStageFrameKey(f)))
-  if (nextTabs.length === stage.tabs.length) return stage
-  if (nextTabs.length === 0) return EMPTY_RIGHT_STAGE
-  const surviving = new Set(nextTabs.map(rightStageFrameKey))
-  const nextActiveKey = surviving.has(stage.activeKey)
-    ? stage.activeKey
-    : fallbackActiveKey !== undefined && surviving.has(fallbackActiveKey)
-      ? fallbackActiveKey
-      : reconcileActiveKey(stage.tabs, nextTabs, stage.activeKey, stage.mru)
-  const promote = nextActiveKey !== stage.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
-  const previewKey = stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
-  return makeState(nextTabs, nextActiveKey, touchMru(stage.mru, nextTabs, promote), previewKey)
-}
-
-export function closeOtherRightStageTabs(stage: RightStageState, keepKey: string): RightStageState {
-  const { strip, byKey } = toStrip(stage)
-  const updated = closeOtherTabs(strip, keepKey, { skipDirty: false })
-  if (updated === strip && stage.activeKey === keepKey) return stage
-  return updated === strip ? stage : fromStrip(updated, byKey, keepKey)
-}
-
-export function closeRightStageTabsToRight(stage: RightStageState, pivotKey: string): RightStageState {
-  const { strip, byKey } = toStrip(stage)
-  const updated = closeTabsToRight(strip, pivotKey, { skipDirty: false })
-  return updated === strip ? stage : fromStrip(updated, byKey, updated.activeKey !== stage.activeKey ? updated.activeKey : undefined)
-}
+// Settlement uses the original request's keys when an asynchronous guard confirms.
+export const closeRightStageTabSet = (stage: RightStageState, keys: ReadonlySet<string>, fallbackActiveKey?: string): RightStageState =>
+  pruneRightStageFrames(stage, (frame) => keys.has(rightStageFrameKey(frame)), fallbackActiveKey)
 
 export function replaceRightStageTab(
   stage: RightStageState,
@@ -553,7 +462,7 @@ export function isDuplicateOfPrimaryTarget(frame: RightStageFrame, primary: Reso
   if (isCompanion(frame)) return false
   if (frame.kind === 'screen' && primary.kind === 'screen') {
     const key = screenRightStageDocKey(primary, screens)
-    if (key !== null) return screenRightStageDocKey(frame, screens) === key
+    if (key !== undefined) return screenRightStageDocKey(frame, screens) === key
   }
   return isSameResolvedTarget(frame as ResolvedTarget, primary)
 }
@@ -623,18 +532,19 @@ export function collectRightStageConversationFrameIds(stage: RightStageState): n
 export function computeRightStageKeptAliveKeys(
   stage: RightStageState,
   limit = MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
-  dirtyKeys: ReadonlySet<string> = EMPTY_KEY_SET,
+  dirtyKeys: ReadonlySet<string> = new Set(),
 ): Set<string> {
-  if (stage.tabs.length === 0) return new Set()
-  const protectedKeys = new Set(stage.tabs.map(rightStageFrameKey).filter((k) => dirtyKeys.has(k)))
-  if (limit <= 0) return protectedKeys
-  const { strip } = toStrip(stage)
-  const hasValidActive = stage.activeKey !== '' && strip.tabs.some((t) => t.key === stage.activeKey)
-  const cleanLimit = Math.max(0, limit - protectedKeys.size - (hasValidActive && !protectedKeys.has(stage.activeKey) ? 1 : 0))
-  const kept = new Set(computeKeptAliveKeys(strip, { protectedKeys, cleanMruLimit: cleanLimit }))
-  for (const f of stage.tabs) {
+  const open = new Set(stage.tabs.map(rightStageFrameKey))
+  const kept = new Set([...open].filter((key) => dirtyKeys.has(key)))
+  if (limit <= 0) return kept
+  if (open.has(stage.activeKey)) kept.add(stage.activeKey)
+  for (const key of normalizeTabMru(stage.mru, open)) {
+    if (!(kept.size < Math.floor(limit))) break
+    kept.add(key)
+  }
+  for (const key of open) {
     if (kept.size >= limit) break
-    kept.add(rightStageFrameKey(f))
+    kept.add(key)
   }
   return kept
 }
@@ -702,27 +612,15 @@ export function setRememberedTabRightStage(
   collapsed = false,
   maximized = false,
   maxEntries = MAX_REMEMBERED_TAB_RIGHT_STAGES,
+  protectedKeys: readonly string[] = [],
 ): void {
-  const normalized = normalizeRightStageState(withoutRightStageEntryAnchors(stage))
-  if (normalized.tabs.length === 0) { memory.delete(tabKey); return }
   memory.delete(tabKey)
-  memory.set(tabKey, { stage: normalized, collapsed, maximized: collapsed ? false : maximized })
-  while (memory.size > maxEntries) {
-    const oldest = memory.keys().next()
-    if (oldest.done) break
-    memory.delete(oldest.value)
+  if (stage.tabs.length === 0) return
+  memory.set(tabKey, { stage: withoutRightStageEntryAnchors(stage), collapsed, maximized: !collapsed && maximized })
+  for (const [key, entry] of memory) {
+    if (memory.size <= maxEntries) break
+    if (!entry.stage.tabs.some((frame) => protectedKeys.includes(rightStageFrameKey(frame)))) memory.delete(key)
   }
-}
-
-export function getRememberedTabRightStage(
-  memory: Map<string, RememberedTabRightStage>,
-  tabKey: string,
-): RememberedTabRightStage | undefined {
-  const existing = memory.get(tabKey)
-  if (!existing) return undefined
-  memory.delete(tabKey)
-  memory.set(tabKey, existing)
-  return { stage: normalizeRightStageState(existing.stage), collapsed: existing.collapsed, maximized: existing.maximized }
 }
 
 export function pruneRightStageMemory(

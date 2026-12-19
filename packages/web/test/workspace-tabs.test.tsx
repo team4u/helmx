@@ -8,7 +8,6 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protocol/browser'
 import { buildRightStageTabStripItems, resolveRightFrameIcon } from '../src/conversation/right-stage-view-model.js'
-import { clearRightStageTabDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
 import { getStandbyDraft, resetStandbyDrafts, standbyDraftKey, updateStandbyDraft } from '../src/conversation/standby-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -1181,6 +1180,21 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
+  test('replaces the requested tab after the conversation directory catches up', () => {
+    const store = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [makeConv(1), makeConv(2)], profiles: DEFAULT_PROFILES })
+    store.actions.openTarget(convT(2), { tabMode: 'pinned' })
+    store.actions.openTarget(convT(3), { history: 'replace', tabMode: 'pinned', replaceTarget: convT(2) })
+    store.setLocale('zh-CN')
+    assert.deepEqual(tabKeys(store), ['c/1', 'c/2'])
+    assert.deepEqual(store.getPrimaryTarget(), convT(3))
+
+    store.updateLive((live) => ({ ...live, conversations: [...live.conversations, makeConv(3)] }))
+    assert.deepEqual(tabKeys(store), ['c/1', 'c/3'])
+    assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/3')
+    assert.equal(getTab(store, 'c/3')?.preview, false)
+    store.dispose()
+  })
+
   test('async standby commit before SSE & live hollow background ring on WorkspaceTabBar + RightStageShell', async () => {
     const commitStore = makeTestStore({ locale: 'en', primaryTarget: convT(1), conversations: [makeConv(1)], profiles: DEFAULT_PROFILES })
     commitStore.actions.pinWorkspaceTab('c/1')
@@ -1232,15 +1246,12 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const frame = annotateRightStageFrame(anchored, groupUiContributions(ui).screens)
     const key = rightStageFrameKey(frame)
     const legacyStore = makeTestStore({ ...uiState, primaryTarget: target, rightStage: { tabs: [frame], activeKey: key, mru: [key] } })
-    setRightStageTabDirty(key, true)
-    try {
-      legacyStore.actions.setScreenParams({ anchor: 'detail' })
-      assert.deepEqual(legacyStore.getPrimaryTarget(), anchored)
-      assert.equal(legacyStore.getSnapshot().rightStage.tabs.length, 1)
-      assert.equal(rightStageFrameKey(legacyStore.getSnapshot().rightStage.tabs[0]!), key)
-    } finally {
-      clearRightStageTabDirty(key)
-    }
+    legacyStore.setWorkspaceTabDynamicMeta(key, { dirty: true }, 'split')
+    legacyStore.actions.setScreenParams({ anchor: 'detail' })
+    assert.deepEqual(legacyStore.getPrimaryTarget(), anchored)
+    assert.equal(legacyStore.getSnapshot().rightStage.tabs.length, 1)
+    assert.equal(rightStageFrameKey(legacyStore.getSnapshot().rightStage.tabs[0]!), key)
+    legacyStore.dispose()
   })
 
   test('multi-doc screen workspaceTabs: keys, cold-boot rekey, hostPort, Activity Rail MRU, and base-directory replacement', async () => {

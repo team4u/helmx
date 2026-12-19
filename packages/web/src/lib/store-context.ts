@@ -109,6 +109,7 @@ export const useLocationTargets = (): LocationTargetsSlice => useHelmxSelector((
 export const useFocusedPanel = (): FocusedPanel => useHelmxSelector((s) => s.nav.focusedPanel)
 export const usePrimaryTarget = (): ResolvedTarget => useHelmxSelector((s) => s.nav.primaryTarget)
 export const useWorkspaceTabs = (): WorkspaceTabsControllerState => useHelmxSelector((s) => s.workspaceTabs)
+export const useRightTabMeta = () => useHelmxSelector((state) => state.rightTabMeta)
 export const useRightTarget = (): ResolvedTarget | null => useHelmxSelector((s) => s.nav.rightTarget)
 export const useSidebarCollapsed = (): boolean => useHelmxSelector((s) => s.nav.sidebarCollapsed)
 export const useFocusMode = (): boolean => useHelmxSelector((s) => s.nav.focusMode)

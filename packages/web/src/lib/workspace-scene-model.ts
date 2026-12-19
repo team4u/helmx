@@ -14,7 +14,6 @@ import {
   isWorkspaceTargetPruned,
   MAX_PERSISTED_WORKSPACE_TABS,
   MAX_RECENTLY_CLOSED_WORKSPACE_TABS,
-  normalizeTabMru,
   parseScreenTabKey,
   parseWorkspaceTabKeyToTarget,
   pruneClosedEntryRight,
@@ -33,6 +32,7 @@ import {
   MAX_REMEMBERED_TAB_RIGHT_STAGES,
   MAX_RIGHT_STAGE_TABS,
   normalizeRightStageState,
+  provisionalRightStageFrame,
   openRightStageTab,
   pruneRightStageFrames,
   restoreRememberedRightStage,
@@ -44,6 +44,7 @@ import {
   type RightStageState,
   type RightStageTabMode,
 } from './right-stage-model.js'
+import { normalizeTabMru } from './tab-mru.js'
 import { isSpaceTargetAvailable, type SpaceTargetInput } from './space-navigation.js'
 import { isPrototypeParamKey, isSameResolvedTarget, type QualifiedUiSpec, type ResolvedTarget } from './types.js'
 import {
@@ -173,22 +174,25 @@ function decodeRawTabRightStage(raw: unknown): RememberedTabRightStage | undefin
     if (!parsedFrame) continue
     // Before plugin screen specs are loaded, keep distinct screen documents apart by
     // a provisional key; reconcile rekeys them to canonical workspaceTabs keys.
-    const frame: RightStageFrame = parsedFrame.kind === 'screen' && parsedFrame.params && parsedFrame.rightStageKey === undefined
-      ? {
-          ...parsedFrame,
-          rightStageKey: `views:${parsedFrame.pluginId}/${parsedFrame.screenId}?${Object.keys(parsedFrame.params).sort().map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(parsedFrame.params![k]!)}`).join('&')}`,
-        }
-      : parsedFrame
+    const frame = provisionalRightStageFrame(parsedFrame)
     const k = rightStageFrameKey(frame)
     if (!seen.has(k)) { seen.add(k); frames.push(frame) }
   }
   if (frames.length === 0) return undefined
-  const rawPreview = typeof raw['previewKey'] === 'string' ? raw['previewKey'] : undefined
+  const resolveFrameKey = (key: unknown): string => {
+    if (typeof key !== 'string') return ''
+    if (seen.has(key) || !key.startsWith('views:')) return key
+    // The persisted key may omit screen route params used by a provisional frame before the catalog arrives.
+    const screenKey = `screen:${key.slice('views:'.length)}`
+    const frame = frames.find((item) => item.kind === 'screen' && doesTabKeyMatchTargetStructurally(screenKey, item))
+    return frame ? rightStageFrameKey(frame) : key
+  }
+  const previewKey = resolveFrameKey(raw['previewKey'])
   const stage = normalizeRightStageState({
     tabs: frames,
-    activeKey: typeof raw['activeKey'] === 'string' ? raw['activeKey'] : '',
-    mru: Array.isArray(raw['mru']) ? raw['mru'].filter((k): k is string => typeof k === 'string') : [],
-    ...(rawPreview !== undefined ? { previewKey: rawPreview } : {}),
+    activeKey: resolveFrameKey(raw['activeKey']),
+    mru: Array.isArray(raw['mru']) ? raw['mru'].map(resolveFrameKey) : [],
+    ...(previewKey !== '' ? { previewKey } : {}),
   })
   if (stage.tabs.length === 0) return undefined
   const collapsed = raw['collapsed'] === true
@@ -369,8 +373,9 @@ export function resolveBootSceneFromUrl(
   let rightCollapsed = false
   let rightMaximized = false
   if (bootLocation.rightFrame !== null && !isDuplicateOfPrimaryTarget(bootLocation.rightFrame, primaryTarget)) {
-    const mode: RightStageTabMode = sanitized.previewKey === rightStageFrameKey(bootLocation.rightFrame) ? 'preview' : 'pinned'
-    rightStage = openRightStageTab(sanitized, bootLocation.rightFrame, { mode })
+    const frame = provisionalRightStageFrame(bootLocation.rightFrame)
+    const mode: RightStageTabMode = sanitized.previewKey === rightStageFrameKey(frame) ? 'preview' : 'pinned'
+    rightStage = openRightStageTab(sanitized, frame, { mode })
     rightMaximized = options.inlineDesktop && savedRight !== undefined && !savedRight.collapsed && savedRight.maximized
   } else if (sanitized.tabs.length > 0) {
     rightStage = sanitized

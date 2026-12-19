@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useHasOpenOverlay } from '@helmx/ui'
 import { EMPTY_COMPOSER_DIRTY_SUMMARY, getComposerDirtySummary, subscribeComposerDirty } from '../conversation/composer-dirty.js'
-import { EMPTY_RIGHT_STAGE_DIRTY_KEYS, getRightStageDirtyKeys, subscribeRightStageDirty } from '../conversation/right-stage-dirty.js'
 import { EMPTY_STANDBY_DIRTY_KEYS, standbyDirtyDraftKeys, standbyDraftKey, subscribeStandbyDrafts } from '../conversation/standby-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
-import { useActiveModal, useAuthConnection, useLocationTargets, useRightStage, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
+import { useActiveModal, useAuthConnection, useLocationTargets, useRightStage, useRightTabMeta, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
 import { RIGHT_STAGE_INLINE_MIN_WIDTH } from '../lib/types.js'
 import { useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import {
@@ -55,7 +54,7 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
 
   const composerSummary = useSyncExternalStore(subscribeComposerDirty, getComposerDirtySummary, () => EMPTY_COMPOSER_DIRTY_SUMMARY)
   const standbyDirtyKeys = useSyncExternalStore(subscribeStandbyDrafts, standbyDirtyDraftKeys, () => EMPTY_STANDBY_DIRTY_KEYS)
-  const rightStageDirtyKeys = useSyncExternalStore(subscribeRightStageDirty, getRightStageDirtyKeys, () => EMPTY_RIGHT_STAGE_DIRTY_KEYS)
+  const rightTabMeta = useRightTabMeta()
 
   const primaryVisible = !(rightOpen && isInlineRightStage && rightMaximized)
   const visibleConvIds = useMemo(() => {
@@ -74,7 +73,7 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
   }, [primaryVisible, primaryTarget, rightOpen, rightTarget])
 
   const dirtyPrimaryTabKeys = useMemo(() => workspaceTabs.strip.tabs.filter((tab) => tab.dirty === true).map((tab) => tab.key), [workspaceTabs.strip.tabs])
-  const draftDirty = composerSummary.anyDirty || standbyDirtyKeys.length > 0 || dirtyPrimaryTabKeys.length > 0 || rightStageDirtyKeys.length > 0
+  const draftDirty = composerSummary.anyDirty || standbyDirtyKeys.length > 0 || dirtyPrimaryTabKeys.length > 0 || [...rightTabMeta.values()].some((meta) => meta.dirty === true)
   const modalOpen = activeModal !== null || (rightOpen && !isInlineRightStage) || hasOpenOverlay
 
   const focusBaselineRef = useRef<WeakMap<Element, string>>(new WeakMap())
@@ -233,7 +232,7 @@ export function useVersionWatcher(options: VersionWatcherOptions = {}): VersionW
     composerSummary.conversationIds.some((id) => visibleConvIds.has(id)) ||
     standbyDirtyKeys.some((key) => visibleStandbyKeys.has(key)) ||
     (primaryVisible && dirtyPrimaryTabKeys.includes(workspaceTabs.strip.activeKey)) ||
-    (rightOpen && rightStageDirtyKeys.includes(rightStage.activeKey)) ||
+    (rightOpen && rightTabMeta.get(rightStage.activeKey)?.dirty === true) ||
     focusedInputDirty
   const deferReason = resolveVersionDeferReason({ foregroundDraft, backgroundDraft: !foregroundDraft && draftDirty, modalOpen })
   const clearPreloadError = useCallback(() => setPreloadError(false), [])

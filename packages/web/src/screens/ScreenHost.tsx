@@ -8,9 +8,10 @@ import { ScreenParamsContext } from '@helmx/plugin-client'
 import { resolveLocalizedText, type ScreenParamsScope, type ScreenSpec } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useGroupedUi, useLocationTargets, useStoreActions } from '../lib/store-context.js'
+import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
 import { useScreenSidebarSlot } from '../shell/screen-sidebar-slot-context.js'
-import { extractScreenTitleParamBasename, isDocScreenTarget } from '../shell/workspace-tabs-model.js'
+import { extractScreenTitleParamBasename } from '../shell/workspace-tabs-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 
 export interface ScreenHostProps {
@@ -114,7 +115,7 @@ export function ScreenHost({
   const closeMobileSidebar = canHostSidebar ? sidebarSlotCtx.closeMobileSidebar : undefined
   const isMultiDocHosted = isSplit !== true && tabKey !== undefined && spec?.workspaceTabs !== undefined
   const target: ResolvedTarget | null = targetOverride ?? (isSplit ? rightTarget : primaryTarget)
-  const isDocTarget = isMultiDocHosted && spec !== undefined && target?.kind === 'screen' && isDocScreenTarget(target, spec.workspaceTabs)
+  const isDocTarget = isMultiDocHosted && spec !== undefined && target?.kind === 'screen' && screenDocumentQuery(target, spec.workspaceTabs) !== undefined
   const rawTitleParam = isDocTarget && spec?.workspaceTabs?.titleParam !== undefined && target?.kind === 'screen'
     ? target.params?.[spec.workspaceTabs.titleParam]
     : undefined
