@@ -3,7 +3,7 @@ import type * as React from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { SkillSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, CopyButton, EmptyState, HelmxIcon, LoadingState, PaneToolbar,
+  Badge, Button, CopyButton, EmptyState, HelmxIcon, IconButton, LoadingState, PaneToolbar,
   Popover, PopoverContent, PopoverHeader, PopoverItem, PopoverTrigger,
   SearchBox, Select, Stack, useIsomorphicLayoutEffect, useListKeyboardNav, useReadingPosition, type BadgeTone,
 } from '@helmx/ui'
@@ -146,6 +146,7 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
   const activePath = selected.skillKey === skillKey ? selected.path : ''
   const setActivePath = (path: string) => setSelected({ skillKey, path })
   const [viewMode, setViewMode] = useState<'rich' | 'source'>('rich')
+  const [codeWrapped, setCodeWrapped] = useState(false)
   const loadGenRef = useRef(0)
 
   const files = useMemo(() => buildSkillFileList(skill?.references, t), [skill?.references, t])
@@ -185,6 +186,8 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
   if (!skill) return <EmptyState compact title={t('skills.drawer.noSkillSelected')} />
 
   const lineCount = content === '' ? 0 : content.split('\n').length
+  const showCodeWrapToggle = !richText && !error && content !== ''
+  const wrapToggleLabel = codeWrapped ? t('conv.codeblock.disableWrap') : t('conv.codeblock.enableWrap')
   const fileControl = files.length > 1
     ? (shouldUseGroupedSkillFilePicker(files)
       ? <SkillFilePicker skillId={skill.id} files={files} activePath={activePath} activeFile={activeFile} inline={inline} onSelectPath={setActivePath} />
@@ -209,6 +212,18 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
               <CenterTabSwitch className="skill-reader-mode" iconSize={12} ariaLabel={t('skills.drawer.readingMode')} value={viewMode} onChange={(next) => setViewMode(next === 'source' ? 'source' : 'rich')}
                 items={[{ value: 'rich', icon: 'eye', label: t('common.richText'), title: t('skills.drawer.richTitle') }, { value: 'source', icon: 'code', label: t('common.sourceCode'), title: t('skills.drawer.sourceTitle') }]} />
             )}
+            {showCodeWrapToggle && (
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon="wrap-text"
+                className="skill-reader-wrap-toggle"
+                aria-pressed={codeWrapped}
+                label={wrapToggleLabel}
+                title={wrapToggleLabel}
+                onClick={() => setCodeWrapped((v) => !v)}
+              />
+            )}
             <CopyButton text={content} label={t('common.copy')} responsiveLabel className="btn btn-ghost btn-sm skill-reader-copy" />
           </>
         }
@@ -219,7 +234,7 @@ export function SkillReaderView({ skill, open, inline = false, initialContent, n
             : loading && content === '' ? <LoadingState className="skill-reader-placeholder" iconSize={13} label={t('skills.drawer.readingContent')} />
             : content === '' ? <EmptyState compact icon="file-text" className="skill-reader-placeholder" title={t('skills.drawer.fileEmpty')} />
             : richText ? <div className="skill-reader-doc selectable"><MarkdownView text={content} frontmatterTitle={t('skills.reader.metadataHeading')} frontmatterVariant="elevated" /></div>
-            : <div className="skill-reader-code flex-col"><CodeBlockView code={content} showLineNumbers language={skillFileLanguage(activePath)} /></div>}
+            : <div className="skill-reader-code flex-col"><CodeBlockView code={content} showLineNumbers language={skillFileLanguage(activePath)} hideHeader wrap={codeWrapped} /></div>}
         </div>
       </div>
     </div>

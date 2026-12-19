@@ -8,12 +8,11 @@ import { useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.
 import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
 import { summarizeTurnTouchedFiles } from './tool-execution-model.js'
+import { isCompactTimelineContainer } from './compact-timeline.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from './turn-touched-files.js'
 import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
 
 const MAX_VISIBLE_TOUCHED_FILES = 6
-/** Must match the `@container (max-width: 520px)` breakpoint in `timeline.css`. */
-const COMPACT_CONTAINER_MAX_PX = 520
 
 function touchedFileKey(file: TurnTouchedFile): string {
   return `${file.conversationId}:${file.path}`
@@ -129,8 +128,7 @@ export function TurnTouchedFilesBar({
       openTouched(file)
       return
     }
-    const width = wrapRef.current?.clientWidth ?? 0
-    if (width > 0 && width <= COMPACT_CONTAINER_MAX_PX) {
+    if (isCompactTimelineContainer(wrapRef.current)) {
       setActiveKey(null)
       openSheet(key, trigger)
       return

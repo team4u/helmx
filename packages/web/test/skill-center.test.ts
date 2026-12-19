@@ -337,7 +337,11 @@ test('SkillDetailDrawer: SSR/layout, frontmatter KvGrid, Rich/Source toggle, fil
   await withDrawer({ skill: makeSkill({ id: 'ops-scripts', name: '运维脚本集', references: ['scripts/deploy.py'] }), readSkill: async (_id: string, path?: string) => ({ text: path === 'scripts/deploy.py' ? 'print("deploy")' : '# Main file' }) }, async (host) => {
     await chooseSelectOption(host, '.skill-file-select', 'deploy.py')
     const codeWrap = host.querySelector<HTMLElement>('.skill-reader-code .code-block-wrap')!
-    assert.ok(host.querySelector('.skill-reader-body')?.getAttribute('data-mode') === 'source' && codeWrap.querySelector('.code-block-header')?.textContent?.includes('python') && codeWrap.textContent?.includes('print("deploy")') && host.querySelector('.skill-reader-mode') === null)
+    const wrapBtn = host.querySelector<HTMLButtonElement>('.skill-reader-toolbar .skill-reader-wrap-toggle')!
+    assert.ok(host.querySelector('.skill-reader-body')?.getAttribute('data-mode') === 'source' && codeWrap.querySelector('.code-block-header') === null && codeWrap.getAttribute('data-headless') === 'true' && codeWrap.textContent?.includes('print("deploy")') && host.querySelector('.skill-reader-mode') === null)
+    assert.equal(wrapBtn.getAttribute('aria-pressed'), 'false')
+    await actClick(wrapBtn, {})
+    assert.ok(wrapBtn.getAttribute('aria-pressed') === 'true' && codeWrap.querySelector('.code-lines-pre-wrap') !== null)
   })
   await withDrawer({ skill: mockSkills[2], readSkill: async () => ({ text: '# 迁移演练' }) }, (host) => {
     assert.ok(host.querySelector('.skill-file-select') === null && host.querySelector('.helmx-select-trigger') === null && host.querySelector('.skill-reader-file-label')?.textContent?.includes('SKILL.md') && host.querySelector('.skill-reader-index')?.textContent?.includes('1/1') && host.querySelector('.skill-reader-doc') !== null)

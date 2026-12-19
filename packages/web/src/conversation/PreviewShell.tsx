@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type DragEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNode, type RefObject } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
@@ -26,7 +26,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { MarkdownOutlinePopover } from './ConversationOutlinePopover.js'
-import { FilePreviewBody } from './FilePreviewBody.js'
+import { FilePreviewBody, isCodePreviewActive } from './FilePreviewBody.js'
 import type { OutlineHeadingNode } from './outline-model.js'
 import type { FilePreviewLoadState, FilePreviewTextState } from './preview-blob-hooks.js'
 import { extractPreviewSelection, type PreviewSelectionSnapshot } from './preview-selection-model.js'
@@ -124,9 +124,19 @@ export function PreviewShell({
   const { t } = useWebLocale()
   const hostNavigation = useScreenTopbarNavigation()
   const isMobile = useIsMobileViewport()
+  const [codeWrapped, setCodeWrapped] = useState(false)
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
   const surface = presentation.kind
+  const showCodeWrapToggle = loaded && isCodePreviewActive({
+    mime: preview.mime,
+    isTextLike: preview.isTextLike,
+    textState: preview.textState,
+    markdown: preview.markdown,
+    view: preview.view,
+    text: preview.text,
+  })
+  const wrapToggleLabel = codeWrapped ? t('conv.codeblock.disableWrap') : t('conv.codeblock.enableWrap')
 
   const extractSelection = useCallback((container: HTMLElement) => {
     const snap = extractPreviewSelection(container)
@@ -171,6 +181,18 @@ export function PreviewShell({
         </DropdownMenu>
       ) : null}
       <PluginSlot ownerPluginId="builtin:preview" name={PREVIEW_TOOLBAR_SLOT} conversationId={toolbarSlotProps.source.conversationId} inline slotProps={{ ...toolbarSlotProps }} />
+      {showCodeWrapToggle ? (
+        <IconButton
+          variant="secondary"
+          size="sm"
+          icon="wrap-text"
+          className="preview-wrap-toggle"
+          aria-pressed={codeWrapped}
+          label={wrapToggleLabel}
+          title={wrapToggleLabel}
+          onClick={() => setCodeWrapped((v) => !v)}
+        />
+      ) : null}
       {hasCopy ? <CopyButton text={copyText} label={t('common.copy')} responsiveLabel className="btn btn-secondary btn-sm" /> : null}
       {onReferenceToComposer !== undefined ? (
         <Button
@@ -232,6 +254,8 @@ export function PreviewShell({
             showLineNumbers={preview.text !== null}
             highlightLines={highlightLines}
             active={active}
+            hideCodeHeader
+            wrapCode={codeWrapped}
             onLineClick={onLineClick}
           />
         ) : null}

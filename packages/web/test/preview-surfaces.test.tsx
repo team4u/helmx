@@ -87,9 +87,14 @@ describe('PreviewSurfaces & PreviewShell contracts', () => {
           await flush()
           const tb = host.querySelector<HTMLElement>('.preview-surface-toolbar.helmx-pane-toolbar[role="toolbar"]')!
           assert.ok(host.querySelector('.preview-modal-code') && !host.querySelector('.artifact-markdown-preview') && /L2-3/.test(tb.querySelector('.helmx-pane-toolbar-meta')?.textContent ?? '') && !/L2-3/.test(tb.querySelector('.helmx-pane-toolbar-actions')?.textContent ?? ''))
+          assert.ok(host.querySelector('.preview-modal-code .code-block-header') === null && host.querySelector('.preview-modal-code .code-block-wrap')?.getAttribute('data-headless') === 'true')
+          const wrapBtn = tb.querySelector<HTMLButtonElement>('.preview-wrap-toggle')!
+          assert.equal(wrapBtn.getAttribute('aria-pressed'), 'false')
+          await actClick(wrapBtn)
+          assert.ok(wrapBtn.getAttribute('aria-pressed') === 'true' && host.querySelector('.preview-modal-code .code-lines-pre-wrap') !== null)
           assert.deepEqual([1, 2, 3].map((n) => host.querySelector(`.code-line[data-line="${n}"]`)?.getAttribute('data-highlighted')), [null, 'true', 'true'])
           await clickTab(host, 'Rich text')
-          assert.ok(host.querySelector('.artifact-markdown-preview') && !host.querySelector('.preview-modal-code'))
+          assert.ok(host.querySelector('.artifact-markdown-preview') && !host.querySelector('.preview-modal-code') && tb.querySelector('.preview-wrap-toggle') === null)
         })
       })
 

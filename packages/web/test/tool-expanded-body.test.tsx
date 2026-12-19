@@ -1107,3 +1107,73 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
     assert.deepEqual(workbenchCalls[1], { tab: 'plugin:builtin:changes/changes', conversationId: 12, params: { scope: 'turn', turnEntryId: '1201', file: 'packages/ui/src/primitives/roving-nav.ts' } })
   })
 })
+
+test('StepGroup/TraceRow：紧凑容器下步骤详情改用 MobileSheet（无嵌套展开、支持上下步切换与独立工具行）', async () => {
+  const store = makeTestStore({ locale: 'en' })
+  const steps: Parameters<typeof StepGroup>[0]['steps'] = [
+    { kind: 'thinking', thinking: { key: 'th:1', text: 'Analyze root cause carefully.', active: false } },
+    { kind: 'tool', tool: trace({ key: 't:bash1', toolName: 'bash', input: { command: 'pnpm verify' }, resultText: 'all checks passed', status: 'done', durationMs: 1200 }) },
+    { kind: 'tool', tool: trace({ key: 't:bash2', toolName: 'bash', input: { command: 'exit 1' }, resultText: 'boom error', status: 'error', isError: true, durationMs: 300 }) },
+  ]
+
+  await withStoreRoot(store, e(StepGroup, { steps, active: false, autoOpen: true, conversationId: 15 }), async ({ host }) => {
+    const groupEl = host.querySelector<HTMLElement>('.trace-process-group')!
+    Object.defineProperty(groupEl, 'clientWidth', { configurable: true, value: 390 })
+
+    const rowButtons = [...groupEl.querySelectorAll<HTMLButtonElement>('.trace-group-steps button.helmx-timeline-row-body')]
+    assert.equal(rowButtons.length, 3)
+
+    // 点击思考步骤打开 MobileSheet，原地不插入嵌套展开体
+    await actClick(rowButtons[0]!)
+    const sheet = document.querySelector<HTMLElement>('.trace-detail-sheet[role="dialog"]')!
+    assert.ok(sheet !== null && groupEl.querySelector('.trace-expanded-body') === null)
+    assert.match(sheet.textContent ?? '', /Analyze root cause carefully/)
+    assert.equal(sheet.querySelector('.trace-detail-sheet-pos')?.textContent, '1/3')
+    assert.equal(sheet.querySelector<HTMLButtonElement>('button[aria-label="Previous step"]')?.disabled, true)
+
+    // 切到下一步（成功 bash）
+    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next step"]')!)
+    assert.equal(sheet.querySelector('.trace-detail-sheet-pos')?.textContent, '2/3')
+    assert.match(sheet.textContent ?? '', /all checks passed/)
+
+    // 切到下一步（失败 bash）：仅左侧红叉染红，标题不整行染红
+    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next step"]')!)
+    assert.equal(sheet.querySelector('.trace-detail-sheet-pos')?.textContent, '3/3')
+    assert.equal(sheet.querySelector<HTMLButtonElement>('button[aria-label="Next step"]')?.disabled, true)
+    assert.ok(sheet.querySelector('.trace-detail-sheet-icon-err') !== null)
+    assert.match(sheet.textContent ?? '', /boom error/)
+
+    // 关闭抽屉
+    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+    assert.ok(document.querySelector('.trace-detail-sheet[role="dialog"]') === null)
+  })
+
+  // 单思考 StepGroup：点击根节点直达 MobileSheet
+  const singleSteps: Parameters<typeof StepGroup>[0]['steps'] = [
+    { kind: 'thinking', thinking: { key: 'th:single', text: 'Solo reasoning trace.', active: false } },
+  ]
+  await withStoreRoot(store, e(StepGroup, { steps: singleSteps, active: false, conversationId: 16 }), async ({ host }) => {
+    const groupEl = host.querySelector<HTMLElement>('.trace-process-group')!
+    Object.defineProperty(groupEl, 'clientWidth', { configurable: true, value: 380 })
+    const rootBtn = groupEl.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    await actClick(rootBtn)
+    const sheet = document.querySelector<HTMLElement>('.trace-detail-sheet[role="dialog"]')!
+    assert.ok(sheet !== null && groupEl.querySelector('.thinking-expanded-body') === null)
+    assert.ok(sheet.querySelector('.trace-detail-sheet-pos') === null)
+    assert.match(sheet.textContent ?? '', /Solo reasoning trace/)
+    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+    assert.ok(document.querySelector('.trace-detail-sheet[role="dialog"]') === null)
+  })
+
+  // 独立 TraceRow（非 StepGroup 内）：紧凑态同样弹出 MobileSheet
+  await withStoreRoot(store, e(TraceRow, { tool: trace({ key: 't:solo', toolName: 'read', input: { path: 'src/a.ts' }, resultText: 'const x = 1', status: 'done' }), conversationId: 17, defaultOpen: false }), async ({ host }) => {
+    const rowEl = host.firstElementChild as HTMLElement
+    Object.defineProperty(rowEl, 'clientWidth', { configurable: true, value: 360 })
+    await actClick(rowEl.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!)
+    const sheet = document.querySelector<HTMLElement>('.trace-detail-sheet[role="dialog"]')!
+    assert.ok(sheet !== null && rowEl.querySelector('.trace-expanded-body') === null)
+    assert.match(sheet.textContent ?? '', /const x = 1/)
+    await actClick(sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
+    assert.ok(document.querySelector('.trace-detail-sheet[role="dialog"]') === null)
+  })
+})

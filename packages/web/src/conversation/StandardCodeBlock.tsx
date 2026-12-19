@@ -13,6 +13,9 @@ import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
 export interface StandardCodeBlockProps {
   language: string; code: string; flush?: boolean; showLineNumbers?: boolean
   highlightLines?: CodeLineRange; conversationId?: number; disableAutoFold?: boolean
+  /** Omit the snippet header for standalone readers whose outer toolbar already owns copy/download/wrap. */
+  hideHeader?: boolean
+  wrap?: boolean
 }
 
 function triggerCodeDownload(filename: string, code: string): void {
@@ -26,6 +29,7 @@ function triggerCodeDownload(filename: string, code: string): void {
 
 export function StandardCodeBlock({
   language, code, flush = false, showLineNumbers, highlightLines, conversationId, disableAutoFold = false,
+  hideHeader = false, wrap: controlledWrap,
 }: StandardCodeBlockProps): ReactNode {
   const { t } = useWebLocale()
   const storeActions = useOptionalStoreActions()
@@ -36,9 +40,10 @@ export function StandardCodeBlock({
   const touchedFiles = useTurnTouchedFiles()
   const bodyId = useId()
   const headerRef = useRef<HTMLDivElement>(null)
-  const [wrapped, setWrapped] = useState(false)
+  const [internalWrapped, setInternalWrapped] = useState(false)
+  const wrapped = controlledWrap ?? internalWrapped
 
-  const suppressAutoFold = disableAutoFold || highlightLines !== undefined
+  const suppressAutoFold = hideHeader || disableAutoFold || highlightLines !== undefined
   const foldInfo = useMemo(() => resolveCodeBlockFoldState(code, { disableAutoFold: suppressAutoFold }), [code, suppressAutoFold])
   const [foldMode, setFoldMode] = useState<'preview' | 'expanded'>(() => (foldInfo.defaultCollapsed ? 'preview' : 'expanded'))
   // 切换折叠会整体换掉正文节点，原生 overflow-anchor 的锚点随之消失、不会补偿：在滚动展开的长代码块里点头部折叠，
@@ -75,7 +80,8 @@ export function StandardCodeBlock({
   }
 
   return (
-    <div className={flush ? 'code-block-wrap code-block-wrap-flush' : 'code-block-wrap'} data-fold-mode={foldMode}>
+    <div className={flush ? 'code-block-wrap code-block-wrap-flush' : 'code-block-wrap'} data-fold-mode={foldMode} data-headless={hideHeader ? 'true' : undefined}>
+      {hideHeader ? null : (
       <div ref={headerRef} className="code-block-header">
         <div className="code-block-header-info">
           <span className="code-block-lang">{language === '' ? 'text' : language}</span>
@@ -103,11 +109,12 @@ export function StandardCodeBlock({
           {foldInfo.offerCollapse ? (
             <IconButton variant="ghost" size="xs" icon={isFolded ? 'chevron-down' : 'chevron-up'} className="code-block-collapse-btn" aria-expanded={!isFolded} aria-controls={bodyId} label={foldLabel} title={foldLabel} onClick={() => changeFoldMode(isFolded ? 'expanded' : 'preview')} />
           ) : null}
-          <IconButton variant="ghost" size="xs" icon="wrap-text" className="code-block-wrap-btn" aria-pressed={wrapped} label={wrapLabel} title={wrapLabel} onClick={() => setWrapped((v) => !v)} />
+          <IconButton variant="ghost" size="xs" icon="wrap-text" className="code-block-wrap-btn" aria-pressed={wrapped} label={wrapLabel} title={wrapLabel} onClick={() => setInternalWrapped((v) => !v)} />
           <IconButton variant="ghost" size="xs" icon="download" className="code-block-download-btn" label={t('conv.codeblock.download')} title={t('conv.codeblock.downloadAs', { name: downloadFilename })} onClick={() => triggerCodeDownload(downloadFilename, code)} />
           <CopyButton text={code} />
         </div>
       </div>
+      )}
       <div id={bodyId} className="code-block-body">
         {isFolded ? (
           <div className="code-block-preview-fold">

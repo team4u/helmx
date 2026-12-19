@@ -105,3 +105,27 @@
 @media (pointer: coarse) {
   .trace-raw .btn-inline, .trace-diff-more, .trace-out-foot .btn-inline { min-height: var(--control-h-md); }
 }
+@media (min-width: 861px) {
+  .trace-detail-sheet { width: 100%; max-width: 560px; max-height: min(80vh, 680px); }
+}
+.trace-detail-sheet-icon { flex-shrink: 0; color: var(--fg-muted); }
+.trace-detail-sheet-icon-err { color: var(--err); }
+.trace-detail-sheet-title { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; }
+.trace-detail-sheet-elapsed, .trace-detail-sheet-pos { flex-shrink: 0; font-size: 11px; color: var(--fg-muted); }
+.trace-detail-sheet-content { min-width: 0; }
+.trace-detail-sheet .trace-expanded-body,
+.trace-detail-sheet .thinking-expanded-body {
+  margin: 0;
+  padding: 2px 6px 6px;
+  border-left: none;
+  background: transparent;
+  border-radius: 0;
+  max-height: none;
+  overflow: visible;
+}
+.trace-detail-sheet :is(.trace-tool-body > .code-block-pre, .trace-tool-body .trace-code-sec .code-block-pre, .trace-raw-body .code-block-pre, .trace-tool-body .trace-diff, .tool-call-details .code-block-pre) {
+  max-height: none;
+  overflow-y: visible;
+  overflow-x: auto;
+  overscroll-behavior-y: auto;
+}

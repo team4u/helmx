@@ -193,10 +193,10 @@ function MarkdownCodeBlockPre({ node, children, conversationId }: MarkdownCodeBl
   )
 }
 
-export function CodeBlockView({ code, language, showLineNumbers, highlightLines }: {
-  code: string; language: string; showLineNumbers?: boolean; highlightLines?: CodeLineRange
+export function CodeBlockView({ code, language, showLineNumbers, highlightLines, hideHeader, wrap }: {
+  code: string; language: string; showLineNumbers?: boolean; highlightLines?: CodeLineRange; hideHeader?: boolean; wrap?: boolean
 }): ReactNode {
-  return <StandardCodeBlock language={language} code={code} flush showLineNumbers={showLineNumbers} highlightLines={highlightLines} />
+  return <StandardCodeBlock language={language} code={code} flush showLineNumbers={showLineNumbers} highlightLines={highlightLines} hideHeader={hideHeader} wrap={wrap} />
 }
 
 function AttachmentChipSpan({ icon = 'file-text', label }: { icon?: HelmxIconName; label: ReactNode }): ReactNode {

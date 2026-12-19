@@ -12,7 +12,15 @@ export interface FilePreviewBodyProps {
   isTextLike: boolean; markdown: boolean; view: 'rich' | 'source'; language: string
   conversationId?: number; workspaceBaseDir?: string; markdownPreviewRef: RefObject<HTMLDivElement | null>
   showLineNumbers?: boolean; highlightLines?: CodeLineRange; active?: boolean
+  hideCodeHeader?: boolean; wrapCode?: boolean
   onLineClick?: (line: number, shiftKey: boolean) => void
+}
+
+export function isCodePreviewActive(opts: {
+  mime: string; isTextLike: boolean; textState: FilePreviewTextState; markdown: boolean; view: 'rich' | 'source'; text: string | null
+}): boolean {
+  if (opts.mime.startsWith('image/') || opts.mime.startsWith('audio/') || opts.mime.startsWith('video/') || opts.mime === 'application/pdf') return false
+  return opts.isTextLike && opts.textState !== 'binary' && opts.textState !== 'exceeded' && !(opts.markdown && opts.view === 'rich' && opts.text !== null)
 }
 
 function ImagePreviewStage({ blobUrl, name, mime }: { blobUrl: string; name: string; mime: string }): ReactNode {
@@ -36,7 +44,8 @@ function ImagePreviewStage({ blobUrl, name, mime }: { blobUrl: string; name: str
 
 export function FilePreviewBody({
   name, mime, blobUrl, text, textState, isTextLike, markdown, view, language,
-  conversationId, workspaceBaseDir, markdownPreviewRef, showLineNumbers, highlightLines, active = true, onLineClick,
+  conversationId, workspaceBaseDir, markdownPreviewRef, showLineNumbers, highlightLines, active = true,
+  hideCodeHeader = true, wrapCode, onLineClick,
 }: FilePreviewBodyProps): ReactNode {
   const { t } = useWebLocale()
   const codeWrapRef = useRef<HTMLDivElement | null>(null)
@@ -44,7 +53,7 @@ export function FilePreviewBody({
   const isAudio = mime.startsWith('audio/')
   const isVideo = mime.startsWith('video/')
   const isPdf = mime === 'application/pdf'
-  const showCodeView = !isImage && !isAudio && !isVideo && !isPdf && isTextLike && textState !== 'binary' && textState !== 'exceeded' && !(markdown && view === 'rich' && text !== null)
+  const showCodeView = isCodePreviewActive({ mime, isTextLike, textState, markdown, view, text })
 
   useEffect(() => {
     if (!active || !showCodeView || highlightLines === undefined || codeWrapRef.current === null) return
@@ -80,7 +89,7 @@ export function FilePreviewBody({
 
   return (
     <div ref={codeWrapRef} className="preview-modal-code" data-line-clickable={onLineClick !== undefined ? 'true' : undefined} onClick={handleCodeClick}>
-      <CodeBlockView code={text ?? t('conv.artifact.readingText')} language={language} showLineNumbers={showLineNumbers} highlightLines={highlightLines} />
+      <CodeBlockView code={text ?? t('conv.artifact.readingText')} language={language} showLineNumbers={showLineNumbers} highlightLines={highlightLines} hideHeader={hideCodeHeader} wrap={wrapCode} />
     </div>
   )
 }

@@ -110,6 +110,8 @@ export const conversationMessages = defineMessages({
   'conv.exec.fullHeight': ['Show full execution list', '完整展开执行列表'],
   'conv.exec.limitHeight': ['Limit execution list height', '恢复限高显示'],
   'conv.exec.latest': ['Latest', '最新'],
+  'conv.exec.prevStep': ['Previous step', '上一步'],
+  'conv.exec.nextStep': ['Next step', '下一步'],
   'conv.exec.runningOnlyCount': ['{running} running', '{running} 进行中'],
   'conv.exec.repeatRunToggle': ['{name} ×{count} calls', '{name} ×{count} 次调用'],
   'conv.exec.subtasksTitle': ['Subtasks ({count})', '子任务 ({count})'],
