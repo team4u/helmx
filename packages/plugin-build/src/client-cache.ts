@@ -118,11 +118,10 @@ function isDepsListValid(list: DepsListFile, moduleRef: string, rootReal: string
   for (const dep of list.dependencies) {
     if (!isJsonObject(dep) || typeof dep.path !== 'string' || !dep.path || isAbsolute(dep.path) || typeof dep.sha256 !== 'string' || !dep.sha256) return false;
     const abs = resolve(rootReal, dep.path);
-    const inside = isInside(rootReal, abs);
-    if (!inside && !isPluginSharedContract(rootReal, abs)) return false;
+    // esbuild reports resolved file names. A shared contract import can resolve to a different file even when the old target is unchanged.
+    if (!isInside(rootReal, abs)) return false;
     const real = realpathOrNull(abs);
-    if (real === null || !(inside ? isInside(rootReal, real) : isPluginSharedContract(rootReal, real))) return false;
-    const src = tryFs(() => readFileSync(real, 'utf8'));
+    const src = real && isInside(rootReal, real) ? tryFs(() => readFileSync(real, 'utf8')) : undefined;
     if (src === undefined || sha256(src) !== dep.sha256) return false;
   }
   const now = Date.now();

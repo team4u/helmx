@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, describe, test, type TestContext } from 'vitest'
 import { useTempDir as createTempDir } from '@helmx/test-kit/node'
@@ -303,18 +303,13 @@ test('plugin-level shared contract: client may import a direct-child .ts/.js of 
   const { safeDirName, safeFileName } = await import('../src/client-paths.js');
   const stagingDir = join(cache, 'plugin-staging', safeDirName('test:contract-transitive'));
   const depsPath = join(stagingDir, `${safeFileName('transitive.ts')}.deps.json`);
-  const diskHit = () => readCachedResult(stagingDir, depsPath, clientRoot, 'transitive.ts', []);
-  const cached = diskHit();
-  assert.equal(cached?.result.contentHash, transitive.contentHash);
-  assert.ok(cached);
-  const depsBefore = cached.list;
+  const depsBefore = JSON.parse(readFileSync(depsPath, 'utf8')) as { dependencies: Array<{ path: string }> };
   assert.ok(depsBefore.dependencies.some((d) => d.path.endsWith('data-contract.ts')), 'shared contract must be in deps.dependencies');
   assert.ok(depsBefore.dependencies.some((d) => d.path.endsWith('spec-contract.ts')), 'transitive shared contract must be in deps.dependencies');
-  const bundleBefore = await compilePluginClientModule('test:contract-transitive', clientRoot, 'transitive.ts', cache);
+  assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'transitive.ts', []), undefined);
   writeFileSync(join(pluginDir, 'data-contract.ts'), 'export const DATA = "data-contract-v2"\n', 'utf8');
-  assert.equal(diskHit(), undefined);
   const bundleAfter = await compilePluginClientModule('test:contract-transitive', clientRoot, 'transitive.ts', cache);
-  assert.notEqual(bundleAfter.code, bundleBefore.code, 'changing a shared contract must invalidate the cached bundle');
+  assert.notEqual(bundleAfter.code, transitive.code, 'changing a shared contract must invalidate the cached bundle');
   assert.equal((await evalBundle(bundleAfter.code)).out, 'data-contract-v2');
 
   // 1d) Dist precompile layout: clientRoot is dist/<plugin>/client and only the tsc-emitted .js exists at dist/<plugin>/.
@@ -352,4 +347,24 @@ test('plugin-level shared contract: client may import a direct-child .ts/.js of 
     writeFileSync(join(clientRoot, 'linked.ts'), 'import { SECRET } from "../linked.js"\nexport const out = SECRET\n', 'utf8')
     await assertCompileFails('test:contract-symlink', clientRoot, 'linked.ts', cache, /out of bounds relative import/)
   }
+})
+
+test('cold compile resolves a changed shared contract symlink while both targets still exist', async (t) => {
+  const pluginDir = realWorkDir(t)
+  const clientRoot = join(pluginDir, 'client')
+  const cache = join(pluginDir, 'cache')
+  writeFiles(pluginDir, {
+    'v1.ts': 'export const version = "v1"',
+    'v2.ts': 'export const version = "v2"',
+    'client/index.ts': 'export { version } from "../current-contract.js"',
+  })
+  const link = join(pluginDir, 'current-contract.ts')
+  symlinkSync('v1.ts', link, 'file')
+  const compile = () => compilePluginClientModule('test:contract-link', clientRoot, 'index.ts', cache)
+  assert.equal((await evalBundle((await compile()).code)).version, 'v1')
+
+  unlinkSync(link)
+  symlinkSync('v2.ts', link, 'file')
+  clearClientCompilerMemoryCache()
+  assert.equal((await evalBundle((await compile()).code)).version, 'v2')
 })
