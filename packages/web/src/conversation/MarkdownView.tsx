@@ -726,7 +726,7 @@ export const MarkdownView = memo(function MarkdownView({
     let stats = headingCache.get(block)
     if (stats === undefined) { stats = extractBlockHeadingStats(block); headingCache.set(block, stats) }
     slugSeeds.push(encodeHeadingSlugSeed(slugOccurrences, stats.baseSlugs))
-    headingTotal += stats.h1ToH3Count
+    headingTotal += stats.headingCount
     for (const base of stats.baseSlugs) allocateHeadingSlug(base, slugOccurrences)
   }
   for (const source of headingCache.keys()) if (!liveSources.has(source)) headingCache.delete(source)

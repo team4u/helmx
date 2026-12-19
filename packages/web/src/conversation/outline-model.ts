@@ -2,7 +2,7 @@
 import type { ContextReference, InputOrigin, TimelineRendererProps } from '@helmx/protocol/browser'
 import { extractMarkdownFrontmatter } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
-import { extractAstHeadingsUpToH3 } from './markdown-model.js'
+import { extractAstHeadings, type AstHeadingInfo } from './markdown-model.js'
 import {
   parseHelmxInputData,
   toolSummaryText,
@@ -24,8 +24,9 @@ export interface OutlineAssistantNode {
   status?: OutlineAssistantStatus; createdAt?: number; durationMs?: number; parentHumanKey?: string
 }
 export interface OutlineHeadingNode {
-  kind: 'heading'; key: string; entryId: string; headingIndex: number; level: 1 | 2 | 3; text: string; parentHumanKey?: string
+  kind: 'heading'; key: string; entryId: string; headingIndex: number; level: number; depth: number; text: string; parentHumanKey?: string
 }
+export interface MarkdownOutlineHeadingNode extends OutlineHeadingNode { line: number }
 export interface OutlineDividerNode {
   kind: 'divider'; key: string; entryId: string; divider: 'reset' | 'compaction'; label: string
 }
@@ -34,8 +35,6 @@ export interface OutlineCardNode {
   status?: 'running' | 'done' | 'error' | 'unknown'; parentHumanKey?: string
 }
 export type OutlineNode = OutlineHumanNode | OutlineAssistantNode | OutlineHeadingNode | OutlineCardNode | OutlineDividerNode
-export interface ExtractedHeading { level: 1 | 2 | 3; text: string }
-export interface ExtractedTurnHeading extends ExtractedHeading { headingIndex: number }
 export interface OutlineAnchor { entryId: string; headingIndex?: number; cardId?: string }
 export interface BuildConversationOutlineOptions { latestAssistantTurnFailed?: boolean }
 export type OutlineFilterMode = 'dialogue' | 'questions' | 'all'
@@ -77,33 +76,34 @@ export function summarizeOutlineText(
   return attachmentCount > 0 ? t('conv.outline.attachmentLabel', { count: attachmentCount }) : t('conv.outline.emptyMessage')
 }
 
-interface ScannedHeading extends ExtractedTurnHeading { line: number }
+interface ScannedHeading extends AstHeadingInfo { depth: number }
 
-function scanAstHeadings(markdown: string, skipFrontmatter = false): ScannedHeading[] {
-  if (typeof markdown !== 'string' || markdown === '') return []
-  let source = markdown, lineOffset = 0
-  if (skipFrontmatter) {
-    const fm = extractMarkdownFrontmatter(markdown)
-    if (fm !== null) {
-      lineOffset = fm.closeFenceLine + 1
-      source = markdown.split(/\r?\n/).slice(lineOffset).join('\n')
-    }
-  }
-  return extractAstHeadingsUpToH3(source)
-    .filter((item) => item.text !== '')
-    .map((item) => ({ level: item.level, text: truncateLabel(item.text), line: item.line + lineOffset, headingIndex: item.headingIndex }))
+function layoutHeadings(headings: readonly AstHeadingInfo[]): ScannedHeading[] {
+  const ancestors: number[] = []
+  return headings.filter(({ text }) => text !== '').map((heading) => {
+    while (ancestors.length > 0 && ancestors.at(-1)! >= heading.level) ancestors.pop()
+    const depth = ancestors.length
+    ancestors.push(heading.level)
+    return { ...heading, depth, text: truncateLabel(heading.text) }
+  })
 }
 
-export const buildMarkdownOutline = (markdown: string): OutlineHeadingNode[] =>
-  scanAstHeadings(markdown, true).map(({ level, text, headingIndex }) => ({
-    kind: 'heading', key: `outline:markdown:${headingIndex}`, entryId: 'markdown-preview', headingIndex, level, text,
+export function buildMarkdownOutline(markdown: string): MarkdownOutlineHeadingNode[] {
+  const frontmatter = extractMarkdownFrontmatter(markdown)
+  return layoutHeadings(extractAstHeadings(frontmatter?.body ?? markdown)).map((heading) => ({
+    ...heading,
+    kind: 'heading',
+    key: `outline:markdown:${heading.headingIndex}`,
+    entryId: 'markdown-preview',
+    line: heading.line + (frontmatter?.bodyLineOffset ?? 0),
   }))
+}
 
-export const extractMarkdownHeadings = (markdown: string): ExtractedHeading[] =>
-  scanAstHeadings(markdown, true).map(({ level, text }) => ({ level, text }))
-
-export const extractMarkdownHeadingLines = (markdown: string): number[] =>
-  scanAstHeadings(markdown, true).map((h) => h.line)
+function scanConversationHeadings(markdown: string): ScannedHeading[] {
+  // Timeline jumps index the rendered H1–H3 headings within the reply.
+  const headings = extractAstHeadings(markdown).filter(({ level }) => level <= 3)
+  return layoutHeadings(headings.map((heading, headingIndex) => ({ ...heading, headingIndex })))
+}
 
 export function summarizePluginCardEntry(entry: TimelineRendererProps['entry'], t: WebMessageTranslator): { label: string; searchText: string } {
   if (entry.kind === 'helmx.input') {
@@ -123,7 +123,7 @@ function scanAssistantTurnTextHeadings(turn: AssistantTurn) {
   const scannedPerSegment: ScannedHeading[][] = textSegments.map(() => [])
   const allHeadings: ScannedHeading[] = []
   if (textSegments.length === 1) {
-    const scanned = scanAstHeadings(textSegments[0]!.text)
+    const scanned = scanConversationHeadings(textSegments[0]!.text)
     scannedPerSegment[0] = scanned
     allHeadings.push(...scanned)
   } else if (textSegments.length > 1) {
@@ -134,7 +134,7 @@ function scanAssistantTurnTextHeadings(turn: AssistantTurn) {
       endLines.push(cursorLine + lineCount - 1)
       cursorLine += lineCount + 1
     }
-    const scanned = scanAstHeadings(textSegments.map((seg) => seg.text).join('\n\n'))
+    const scanned = scanConversationHeadings(textSegments.map((seg) => seg.text).join('\n\n'))
     let segIdx = 0
     for (const heading of scanned) {
       while (segIdx + 1 < endLines.length && heading.line > endLines[segIdx]!) segIdx += 1
@@ -144,9 +144,6 @@ function scanAssistantTurnTextHeadings(turn: AssistantTurn) {
   }
   return { textSegments, scannedPerSegment, allHeadings }
 }
-
-export const extractAssistantTurnHeadings = (turn: AssistantTurn): ExtractedTurnHeading[] =>
-  scanAssistantTurnTextHeadings(turn).allHeadings.map(({ level, text, headingIndex }) => ({ level, text, headingIndex }))
 
 function makeAssistantNode(
   turn: AssistantTurn, anchorId: string, label: string, fullText: string, parentHumanKey: string | undefined, status?: OutlineAssistantStatus,
@@ -178,7 +175,7 @@ function appendAssistantNodes(
         for (const h of segHeadings) {
           out.push({
             kind: 'heading', key: `outline:heading:${turn.key}:${h.headingIndex}`, entryId: anchorId,
-            headingIndex: h.headingIndex, level: h.level, text: h.text,
+            headingIndex: h.headingIndex, level: h.level, depth: h.depth, text: h.text,
             ...(parentHumanKey !== undefined ? { parentHumanKey } : {}),
           })
         }

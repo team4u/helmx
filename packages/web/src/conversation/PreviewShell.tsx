@@ -110,7 +110,7 @@ function PreviewMarkdownControls({ preview }: { preview: PreviewControllerState 
         ]}
       />
       {preview.markdownOutline.length > 0 ? (
-        <MarkdownOutlinePopover text={preview.text ?? ''} activeHeadingIndex={preview.activeMarkdownHeading} onSelectHeading={preview.jumpToMarkdownHeading} />
+        <MarkdownOutlinePopover nodes={preview.markdownOutline} activeHeadingIndex={preview.activeMarkdownHeading} onSelectHeading={preview.jumpToMarkdownHeading} />
       ) : null}
     </>
   )

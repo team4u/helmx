@@ -8,7 +8,7 @@ import * as React from 'react'
 import { act, useEffect } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import {
-  GITHUB_ALERT_TYPES, countHeadingsUpToH3, extractTableMarkdownSource, isGithubAlertType, remarkGithubAlerts,
+  GITHUB_ALERT_TYPES, extractAstHeadings, extractTableMarkdownSource, isGithubAlertType, remarkGithubAlerts,
   remarkHeadingIndices, slugifyMarkdownHeading, splitStreamingMarkdownBlocks,
 } from '../src/conversation/markdown-model.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
@@ -68,7 +68,7 @@ describe('markdown-streaming', () => {
   beforeAll(() => { restoreEnv = installSeededEnv() })
   afterAll(() => { restoreEnv?.() })
 
-  test('splitStreamingMarkdownBlocks、countHeadingsUpToH3 与 remarkHeadingIndices 纯函数契约', () => {
+  test('splitStreamingMarkdownBlocks、extractAstHeadings 与 remarkHeadingIndices 纯函数契约', () => {
     assert.deepEqual(splitStreamingMarkdownBlocks('a\n\nb'), ['a\n\n', 'b'])
     assert.deepEqual(splitStreamingMarkdownBlocks('短文无空行'), ['短文无空行'])
     assert.deepEqual(splitStreamingMarkdownBlocks('a\n\nb\r\n\nc'), ['a\n\nb\r\n\nc'])
@@ -119,13 +119,13 @@ describe('markdown-streaming', () => {
     assert.equal(prev.length, 5)
 
     for (const [md, n] of [
-      ['## 甲\n\n正文\n\n# 乙\n\n#### 丙\n\n##### 丁', 2], ['Setext 一\n===', 1], ['Setext 二\n---', 1],
+      ['## 甲\n\n正文\n\n# 乙\n\n#### 丙\n\n##### 丁', 4], ['Setext 一\n===', 1], ['Setext 二\n---', 1],
       ['> 引用\n>\n> ### 三级', 1], ['- 项\n  - ## 嵌套', 1], ['```\n# 代码\n```\n\n## 真', 1], ['    # 缩进\n\n### 真', 1], ['', 0],
-    ] as Array<[string, number]>) assert.equal(countHeadingsUpToH3(md), n)
+    ] as Array<[string, number]>) assert.equal(extractAstHeadings(md).length, n)
 
     const tree = { type: 'root', children: [{ type: 'heading', depth: 2, children: [] }, { type: 'heading', depth: 4, children: [] }, { type: 'heading', depth: 1, children: [] }, { type: 'paragraph', children: [] }] }
     remarkHeadingIndices({ offset: 5 })(tree)
-    assert.deepEqual([0, 1, 2].map((i) => (tree.children[i] as { data?: { hProperties?: Record<string, unknown> } }).data?.hProperties?.['data-heading-index']), [5, undefined, 6])
+    assert.deepEqual([0, 1, 2].map((i) => (tree.children[i] as { data?: { hProperties?: Record<string, unknown> } }).data?.hProperties?.['data-heading-index']), [5, 6, 7])
   })
 
   test('MarkdownView 流式冻结、多行 label、跨 600 阈值、标题索引等价、streaming=false 零重挂载与长 append 性能', async () => {
@@ -175,7 +175,7 @@ describe('markdown-streaming', () => {
       await withView({ text: headingDoc, streaming: true }, (s) => {
         assert.equal(s.host.innerHTML, whole.host.innerHTML)
         assert.deepEqual([...s.host.querySelectorAll('[data-heading-index]')].map((el) => [el.getAttribute('data-heading-index'), el.tagName, el.textContent]),
-          [['0', 'H2', '标题甲'], ['1', 'H3', '标题乙'], ['2', 'H1', 'Setext 大标题'], ['3', 'H2', '标题戊']])
+          [['0', 'H2', '标题甲'], ['1', 'H3', '标题乙'], ['2', 'H1', 'Setext 大标题'], ['3', 'H4', '四级'], ['4', 'H2', '标题戊']])
       })
     })
 

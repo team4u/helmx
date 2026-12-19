@@ -5,7 +5,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { composeMarkdownWithFrontmatter, extractMarkdownFrontmatter, MarkdownFrontmatterCard } from '@helmx/ui'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { buildMarkdownOutline, extractMarkdownHeadingLines } from '../src/conversation/outline-model.js'
+import { buildMarkdownOutline } from '../src/conversation/outline-model.js'
 import { ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -56,8 +56,7 @@ describe('markdown-frontmatter', () => {
     ]) assert.equal(extractMarkdownFrontmatter(bad), null)
 
     const outlineDoc = ['---', '# YAML 注释', 'title: "测试"', 'tags: ["a", "b"]', '---', '', '# 第一章', '内容', '## 第二节', '### 第三小节'].join('\n')
-    assert.deepEqual(buildMarkdownOutline(outlineDoc).map((n) => [n.headingIndex, n.level, n.text]), [[0, 1, '第一章'], [1, 2, '第二节'], [2, 3, '第三小节']])
-    assert.deepEqual(extractMarkdownHeadingLines(outlineDoc), [7, 9, 10])
+    assert.deepEqual(buildMarkdownOutline(outlineDoc).map((n) => [n.headingIndex, n.level, n.text, n.line]), [[0, 1, '第一章', 7], [1, 2, '第二节', 9], [2, 3, '第三小节', 10]])
   })
 
   test('FilePreviewBody, MarkdownFrontmatterCard & MarkdownView frontmatter rendering', async () => {

@@ -303,7 +303,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
         if (url.includes('path=docs%2Fapi.md') || url.includes('path=README.md')) return new Response(new Blob(['# Target\n'], { type: 'text/markdown' }), { status: 200 })
         if (url.includes('path=src%2Findex.ts')) return new Response(new Blob(['line 1\nline 2\nline 3\nline 4\n'], { type: 'application/octet-stream' }), { status: 200 })
         if (url.includes('path=missing.txt')) return jsonOk({ error: { code: 'not_found', message: 'File missing' } }, 404)
-        if (url.includes('path=CHANGELOG.md')) return new Response('# Changelog\n\n## v0.6.0\n\nRelease notes.\n', { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
+        if (url.includes('path=CHANGELOG.md')) return new Response('# Changelog\n\n## v0.6.0\n\n#\n\n#### Details\n\nRelease notes.\n', { status: 200, headers: { 'Content-Type': 'text/markdown; charset=utf-8' } })
         return new Response('not found', { status: 404 })
       }, async () => {
         // Nested relative links + Esc outline-first
@@ -359,17 +359,25 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           const scrolled: HTMLElement[] = []
           const origScroll = HTMLElement.prototype.scrollIntoView
           HTMLElement.prototype.scrollIntoView = function () { scrolled.push(this) }
+          const outlineRows = () => [...document.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')]
           try {
             await clickAndFlush(srcOutline)
-            await clickAndFlush([...document.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')].find((b) => (b.textContent ?? '').includes('v0.6.0')))
-            assert.ok(scrolled.at(-1) === line3)
-          } finally { HTMLElement.prototype.scrollIntoView = origScroll }
+            assert.deepEqual(outlineRows().map((row) => [row.textContent, row.style.getPropertyValue('--outline-depth')]), [
+              ['Changelog', '0'], ['v0.6.0', '1'], ['Details', '2'],
+            ])
+            await clickAndFlush(outlineRows().find((row) => row.textContent === 'Details'))
+            assert.ok(scrolled.at(-1) === document.querySelector('.code-line[data-line="7"]'))
 
-          const richTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => el.textContent?.includes('Rich text'))!
-          await act(async () => { richTab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true })); richTab.click() })
-          await flush()
-          assert.ok(document.querySelector('.artifact-markdown-preview') && !document.querySelector('.preview-modal-code') && document.querySelector('.artifact-markdown-preview h2')?.textContent === 'v0.6.0')
-          assert.ok((document.querySelector('.helmx-tabs-segmented')!.compareDocumentPosition(document.querySelector('.conversation-outline-trigger')!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+            const richTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => el.textContent?.includes('Rich text'))!
+            await act(async () => { richTab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true })); richTab.click() })
+            await flush()
+            assert.ok(document.querySelector('.artifact-markdown-preview') && !document.querySelector('.preview-modal-code') && document.querySelector('.artifact-markdown-preview h2')?.textContent === 'v0.6.0')
+            const richOutline = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
+            assert.ok((document.querySelector('.helmx-tabs-segmented')!.compareDocumentPosition(richOutline) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+            await clickAndFlush(richOutline)
+            await clickAndFlush(outlineRows().find((row) => row.textContent === 'Details'))
+            assert.ok(scrolled.at(-1) === document.querySelector('.artifact-markdown-preview h4'))
+          } finally { HTMLElement.prototype.scrollIntoView = origScroll }
         })
       })
     })

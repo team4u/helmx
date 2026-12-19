@@ -22,9 +22,8 @@ import { decodePreviewText, isMarkdown, looksLikeText, shouldDecodeText } from '
 import { detectLanguage } from './code-language.js'
 import {
   buildMarkdownOutline,
-  extractMarkdownHeadingLines,
   resolveActiveOutlineEntryId,
-  type OutlineHeadingNode,
+  type MarkdownOutlineHeadingNode,
 } from './outline-model.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 import { isOutsideCwdPath } from './workspace-file-url.js'
@@ -535,11 +534,10 @@ export function useMarkdownOutlineSync(opts: {
   modalBodyRef: RefObject<HTMLDivElement | null>
   markdownPreviewRef: RefObject<HTMLDivElement | null>
   resetKey: string
-}): { markdownOutline: OutlineHeadingNode[]; activeMarkdownHeading: number | undefined; jumpToMarkdownHeading: (headingIndex: number) => void } {
+}): { markdownOutline: MarkdownOutlineHeadingNode[]; activeMarkdownHeading: number | undefined; jumpToMarkdownHeading: (headingIndex: number) => void } {
   const { markdown, view, text, modalBodyRef, markdownPreviewRef, resetKey } = opts
   const [activeMarkdownHeading, setActiveMarkdownHeading] = useState<number | undefined>(undefined)
   const markdownOutline = useMemo(() => (markdown && text !== null ? buildMarkdownOutline(text) : []), [markdown, text])
-  const headingLines = useMemo(() => (markdown && text !== null ? extractMarkdownHeadingLines(text) : []), [markdown, text])
 
   useEffect(() => { setActiveMarkdownHeading(undefined) }, [resetKey])
 
@@ -548,18 +546,20 @@ export function useMarkdownOutlineSync(opts: {
     const scrollContainer = modalBodyRef.current
     const richContent = view === 'rich' ? markdownPreviewRef.current : null
     if (scrollContainer === null || (view === 'rich' && richContent === null)) return
+    const visibleIndices = new Set(markdownOutline.map(({ headingIndex }) => String(headingIndex)))
 
     const syncActive = (): void => {
       const containerTop = scrollContainer.getBoundingClientRect().top
       const offsets: Array<{ entryId: string; top: number }> = []
       if (view === 'rich') {
         for (const h of richContent!.querySelectorAll<HTMLElement>('[data-heading-index]')) {
-          if (h.dataset.headingIndex !== undefined) offsets.push({ entryId: h.dataset.headingIndex, top: h.getBoundingClientRect().top - containerTop })
+          const index = h.dataset.headingIndex
+          if (index !== undefined && visibleIndices.has(index)) offsets.push({ entryId: index, top: h.getBoundingClientRect().top - containerTop })
         }
       } else {
-        for (let i = 0; i < headingLines.length; i++) {
-          const el = scrollContainer.querySelector<HTMLElement>(`.code-line[data-line="${headingLines[i]!}"]`)
-          if (el !== null) offsets.push({ entryId: String(i), top: el.getBoundingClientRect().top - containerTop })
+        for (const heading of markdownOutline) {
+          const el = scrollContainer.querySelector<HTMLElement>(`.code-line[data-line="${heading.line}"]`)
+          if (el !== null) offsets.push({ entryId: String(heading.headingIndex), top: el.getBoundingClientRect().top - containerTop })
         }
       }
       const activeId = resolveActiveOutlineEntryId(offsets, 48)
@@ -574,14 +574,14 @@ export function useMarkdownOutlineSync(opts: {
     syncActive()
     scrollContainer.addEventListener('scroll', onScroll, { passive: true })
     return () => { if (frameId !== 0) cancelAnimationFrame(frameId); scrollContainer.removeEventListener('scroll', onScroll) }
-  }, [markdown, view, markdownOutline.length, headingLines, text, modalBodyRef, markdownPreviewRef])
+  }, [markdown, view, markdownOutline, modalBodyRef, markdownPreviewRef])
 
   const jumpToMarkdownHeading = (headingIndex: number): void => {
+    const heading = markdownOutline.find((node) => node.headingIndex === headingIndex)
+    if (heading === undefined) return
     const target = view === 'rich'
       ? markdownPreviewRef.current?.querySelector<HTMLElement>(`[data-heading-index="${headingIndex}"]`)
-      : headingLines[headingIndex] !== undefined
-        ? modalBodyRef.current?.querySelector<HTMLElement>(`.code-line[data-line="${headingLines[headingIndex]}"]`)
-        : null
+      : modalBodyRef.current?.querySelector<HTMLElement>(`.code-line[data-line="${heading.line}"]`)
     if (target == null) return
     target.scrollIntoView({ behavior: 'smooth', block: 'start' })
     setActiveMarkdownHeading(headingIndex)

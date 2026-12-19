@@ -3,8 +3,8 @@ import { allocateHeadingSlug, extractMdastHeadingText, parseMarkdownAst, slugify
 
 export { allocateHeadingSlug, extractMdastHeadingText, slugifyMarkdownHeading }
 
-export interface AstHeadingInfo { level: 1 | 2 | 3; text: string; line: number; headingIndex: number }
-export interface BlockHeadingStats { h1ToH3Count: number; baseSlugs: string[] }
+export interface AstHeadingInfo { level: number; text: string; line: number; headingIndex: number }
+export interface BlockHeadingStats { headingCount: number; baseSlugs: string[] }
 
 export function encodeHeadingSlugSeed(occurrences: ReadonlyMap<string, number>, blockBaseSlugs: readonly string[]): string {
   if (occurrences.size === 0 || blockBaseSlugs.length === 0) return ''
@@ -138,7 +138,7 @@ export function remarkHeadingIndices(options?: HeadingIndicesOptions) {
   return (tree: unknown): void => {
     let idx = offset
     const visit = (node: MarkdownAstNode): void => {
-      if (node.type === 'heading' && node.depth !== undefined && node.depth <= 3) {
+      if (node.type === 'heading') {
         node.data ??= {}
         node.data.hProperties = { ...node.data.hProperties, 'data-heading-index': idx++ }
       }
@@ -169,15 +169,14 @@ export function remarkHeadingSlugs(options?: HeadingSlugsOptions) {
 
 const astHeadingCache = new Map<string, ReadonlyArray<AstHeadingInfo>>()
 
-export function extractAstHeadingsUpToH3(source: string): ReadonlyArray<AstHeadingInfo> {
+export function extractAstHeadings(source: string): ReadonlyArray<AstHeadingInfo> {
   if (source === '') return []
   const cached = astHeadingCache.get(source)
   if (cached !== undefined) return cached
   const out: AstHeadingInfo[] = []
-  let headingIndex = 0
   const visit = (node: MarkdownAstNode): void => {
-    if (node.type === 'heading' && node.depth !== undefined && node.depth >= 1 && node.depth <= 3) {
-      out.push({ level: node.depth as 1 | 2 | 3, text: extractMdastHeadingText(node), line: node.position?.start?.line ?? 1, headingIndex: headingIndex++ })
+    if (node.type === 'heading' && node.depth !== undefined) {
+      out.push({ level: node.depth, text: extractMdastHeadingText(node), line: node.position?.start?.line ?? 1, headingIndex: out.length })
     }
     for (const child of node.children ?? []) visit(child)
   }
@@ -191,22 +190,20 @@ export function extractAstHeadingsUpToH3(source: string): ReadonlyArray<AstHeadi
 }
 
 export function extractBlockHeadingStats(source: string): BlockHeadingStats {
-  if (source === '') return { h1ToH3Count: 0, baseSlugs: [] }
-  let h1ToH3Count = 0
+  if (source === '') return { headingCount: 0, baseSlugs: [] }
+  let headingCount = 0
   const baseSlugs: string[] = []
   const visit = (node: MarkdownAstNode): void => {
     if (node.type === 'heading' && node.depth !== undefined && node.depth >= 1 && node.depth <= 6) {
-      if (node.depth <= 3) h1ToH3Count += 1
+      headingCount += 1
       const base = slugifyMarkdownHeading(extractMdastHeadingText(node))
       if (base !== '') baseSlugs.push(base)
     }
     for (const child of node.children ?? []) visit(child)
   }
   visit(parseMarkdownAst(source))
-  return { h1ToH3Count, baseSlugs }
+  return { headingCount, baseSlugs }
 }
-
-export const countHeadingsUpToH3 = (source: string): number => extractAstHeadingsUpToH3(source).length
 
 const CONTAINER_PREFIX_RE = /^(?: {0,3}> ?| {1,8}|[-*+] |\d{1,9}[.\)] )/
 const BLOCKQUOTE_PREFIX_RE = /^ {0,3}>/

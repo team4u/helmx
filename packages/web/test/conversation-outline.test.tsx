@@ -6,8 +6,8 @@ import { act } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  buildConversationOutline, buildMarkdownOutline, countOutlineTurns, extractMarkdownHeadingLines,
-  extractMarkdownHeadings, filterOutlineNodes, resolveActiveOutlineEntryId, stripInlineMarkdown, summarizeOutlineText,
+  buildConversationOutline, buildMarkdownOutline, countOutlineTurns,
+  filterOutlineNodes, resolveActiveOutlineEntryId, stripInlineMarkdown, summarizeOutlineText,
 } from '../src/conversation/outline-model.js'
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
@@ -69,24 +69,28 @@ describe('conversation-outline', () => {
       summarizeOutlineText('   ', 2, enT), summarizeOutlineText('', 0, enT),
     ], ['第一行标题', '列表首项', '[attachment ×2]', '(empty message)'])
 
-    assert.deepEqual(buildMarkdownOutline('# 总览\n\n## 安装\n\n### 验证\n#### 细节').map((n) => [n.key, n.headingIndex, n.level, n.text]), [
-      ['outline:markdown:0', 0, 1, '总览'], ['outline:markdown:1', 1, 2, '安装'], ['outline:markdown:2', 2, 3, '验证'],
+    assert.deepEqual(buildMarkdownOutline('## 安装\n\n#### 验证\n###### 细节\n#### 排查\n## 发布').map((n) => [n.key, n.depth, n.text]), [
+      ['outline:markdown:0', 0, '安装'], ['outline:markdown:1', 1, '验证'], ['outline:markdown:2', 2, '细节'],
+      ['outline:markdown:3', 1, '排查'], ['outline:markdown:4', 0, '发布'],
     ])
 
     const md1 = ['# 架构总览', '介绍', '```bash', '# 注释', '```', '## 核心模块 `kernel`', '~~~python', '## py', '~~~', '### 1. 状态机设计 ###', '> ### 引用中的章节', '#### H4'].join('\n')
-    assert.deepEqual(extractMarkdownHeadings(md1), [{ level: 1, text: '架构总览' }, { level: 2, text: '核心模块 kernel' }, { level: 3, text: '1. 状态机设计' }, { level: 3, text: '引用中的章节' }])
-    assert.deepEqual(extractMarkdownHeadingLines(md1), [1, 6, 10, 11])
-    assert.deepEqual(extractMarkdownHeadingLines(''), [])
+    assert.deepEqual(buildMarkdownOutline(md1).map(({ level, text, line }) => [level, text, line]), [
+      [1, '架构总览', 1], [2, '核心模块 kernel', 6], [3, '1. 状态机设计', 10], [3, '引用中的章节', 11], [4, 'H4', 12],
+    ])
+    assert.deepEqual(buildMarkdownOutline(''), [])
 
     const md2 = ['Setext 一级标题', '===', '', '````markdown', '```bash', '# 嵌套伪标题', '```', '````', '', '    # 缩进伪标题', '', 'Setext 二级标题', '---', '', '## 正常 ATX 标题'].join('\n')
-    assert.deepEqual(extractMarkdownHeadings(md2), [{ level: 1, text: 'Setext 一级标题' }, { level: 2, text: 'Setext 二级标题' }, { level: 2, text: '正常 ATX 标题' }])
-    assert.deepEqual(extractMarkdownHeadingLines(md2), [1, 12, 15])
+    assert.deepEqual(buildMarkdownOutline(md2).map(({ level, text, line }) => [level, text, line]), [
+      [1, 'Setext 一级标题', 1], [2, 'Setext 二级标题', 12], [2, '正常 ATX 标题', 15],
+    ])
 
     const nodes = buildConversationOutline(buildTimelineItems([
       qEntry(1, '帮我分析数据库慢查询\n附上日志', 1000), aEntry(2, [{ type: 'text', text: '# 慢查询根因\n\n## 索引缺失分析\n正文' }]),
       { id: 3, kind: 'pi.reset', data: { handoff: '已重置' } }, qEntry(4, '接下来优化 Redis 缓存策略', 2000), aEntry(5, [{ type: 'text', text: '## 缓存过期与淘汰策略' }]),
     ]), undefined, enT)
     assert.equal(countOutlineTurns(nodes), 2)
+    assert.deepEqual(nodes.flatMap((node) => node.kind === 'heading' ? [node.depth] : []), [0, 1, 0])
     assert.deepEqual(nodes.map((n) => n.kind === 'human' ? `Q#${n.turnIndex}:${n.label}` : n.kind === 'heading' ? `H${n.level}:${n.text}` : n.kind === 'divider' ? `D:${n.divider}` : n.kind),
       ['Q#1:帮我分析数据库慢查询', 'H1:慢查询根因', 'H2:索引缺失分析', 'D:reset', 'Q#2:接下来优化 Redis 缓存策略', 'H2:缓存过期与淘汰策略'])
     assert.deepEqual(filterOutlineNodes(nodes, { mode: 'questions' }).map((n) => n.kind), ['human', 'divider', 'human'])
@@ -113,6 +117,8 @@ describe('conversation-outline', () => {
       assert.equal(trigger.textContent, 'Outline')
       await actClick(trigger)
       assert.equal(outlineItems().length, 5)
+      assert.deepEqual(outlineItems().filter((row) => row.classList.contains('conversation-outline-heading'))
+        .map((row) => [row.textContent, row.style.getPropertyValue('--outline-depth')]), [['隧道配置指南', '1'], ['端口转发命令', '2']])
       await withScrollSpy(async (scrolled) => {
         await actClick(outlineItems().find((b) => (b.textContent ?? '').includes('端口转发命令'))!)
         assert.ok(scrolled.at(-1)!.tagName.toLowerCase() === 'h2' && /端口转发命令/.test(scrolled.at(-1)!.textContent ?? ''))
@@ -202,7 +208,7 @@ describe('conversation-outline', () => {
         await flushMacrotask(30)
         await actClick(host.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!)
         const cur = () => [...document.querySelectorAll<HTMLElement>('.conversation-outline-item.is-current')]
-        assert.ok(cur().length === 1 && /conversation-outline-heading-h2/.test(cur()[0]!.className) && /插件宿主/.test(cur()[0]!.textContent ?? ''))
+        assert.deepEqual(cur().map((row) => [row.textContent, row.getAttribute('aria-current')]), [['插件宿主', 'location']])
         const scrollTo = async (y: number) => { scrollTop = y; await act(async () => { sc.dispatchEvent(new Event('scroll')); await flushMacrotask(30) }) }
         await scrollTo(1210); assert.ok(cur().length === 1 && /编排引擎/.test(cur()[0]!.textContent ?? ''))
         await scrollTo(0); assert.ok(cur().length === 1 && /微内核/.test(cur()[0]!.textContent ?? '') && document.querySelectorAll('.conversation-outline-human.is-current').length === 0)

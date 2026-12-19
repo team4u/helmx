@@ -23,11 +23,11 @@ import {
   type ConversationTimingInput,
 } from '../lib/format.js'
 import {
-  buildMarkdownOutline,
   countOutlineTurns,
   filterOutlineNodes,
   type OutlineAnchor,
   type OutlineFilterMode,
+  type OutlineHeadingNode,
   type OutlineNode,
 } from './outline-model.js'
 
@@ -266,14 +266,9 @@ export function ConversationOutlinePopover({
         </>
       )
     } else if (node.kind === 'heading') {
-      kindCls = `conversation-outline-heading conversation-outline-heading-h${node.level}`
+      kindCls = 'conversation-outline-heading'
       title = node.text
-      body = (
-        <>
-          <span className="conversation-outline-heading-marker mono">H{node.level}</span>
-          <span className="conversation-outline-item-label">{node.text}</span>
-        </>
-      )
+      body = <span className="conversation-outline-item-label">{node.text}</span>
     } else if (node.kind === 'assistant') {
       kindCls = 'conversation-outline-assistant'
       title = node.fullText !== '' ? node.fullText : node.label
@@ -328,7 +323,9 @@ export function ConversationOutlinePopover({
         type="button"
         role="option"
         aria-selected={isSelected}
+        aria-current={isActive ? 'location' : undefined}
         data-outline-idx={idx}
+        style={node.kind === 'heading' ? { '--outline-depth': node.depth + Number(node.parentHumanKey !== undefined) } as React.CSSProperties : undefined}
         {...(dataStatus !== undefined ? { 'data-status': dataStatus } : {})}
         className={`conversation-outline-item ${kindCls}${stateCls}`}
         title={title}
@@ -440,14 +437,13 @@ export function ConversationOutlinePopover({
 }
 
 export interface MarkdownOutlinePopoverProps {
-  text: string
+  nodes: readonly OutlineHeadingNode[]
   activeHeadingIndex?: number
   onSelectHeading: (headingIndex: number) => void
 }
 
-export function MarkdownOutlinePopover({ text, activeHeadingIndex, onSelectHeading }: MarkdownOutlinePopoverProps) {
+export function MarkdownOutlinePopover({ nodes, activeHeadingIndex, onSelectHeading }: MarkdownOutlinePopoverProps) {
   const { t } = useWebLocale()
-  const nodes = useMemo(() => buildMarkdownOutline(text), [text])
   return (
     <ConversationOutlinePopover
       nodes={nodes}

@@ -163,7 +163,7 @@
   @media (pointer: coarse) and (min-width: 681px) { .right-stage-wb-picker-btn { min-height: 44px; min-width: 44px; flex-shrink: 0; } }
   @media (pointer: coarse) {
     .composer-plus-trigger { min-width: 34px; min-height: 34px; }
-    .conversation-outline-item { min-height: 38px; padding: 6px 10px; }
+    .conversation-outline-item { --outline-row-padding: 10px; --outline-indent-step: 10px; min-height: 38px; padding-block: 6px; }
     .conversation-outline-heading, .conversation-outline-assistant, .conversation-outline-card { min-height: 34px; }
   }
   @media (prefers-reduced-motion: reduce) {
