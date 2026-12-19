@@ -64,7 +64,7 @@ test('HIG Markdown is a kernel build input and unchanged generation preserves th
     'packages/kernel/src/runtime/core-skills/index.ts': 'export {}\n',
   })
   for (const source of [skill, patterns]) assert.deepEqual(classifyChange(source), { pkg: 'kernel', kind: 'source' })
-  const plan = { mode: 'unit-deps', cleanPackages: ['kernel'], force: false }
+  const plan = { mode: 'unit-deps' as const, cleanPackages: ['kernel'], force: false }
   const build = () => {
     prepareBuildDist(root, plan)
     return computeBackendTscFingerprint(root, plan)
