@@ -3,14 +3,9 @@
  * unified toolbar (source / copy / pin / fullscreen / fold), refresh visibility bound to the runtime's
  * `refresh` declaration, streaming hand-off with zero interaction, and pinned-model sanitisation.
  */
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
+import { test } from 'vitest'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import type { UiStateStorageLike } from '@helmx/ui'
 import {
@@ -19,36 +14,11 @@ import {
   type PinnedCardEntry,
 } from '../src/json-render/client/workspace/pinned-model.js'
 
-ensureHappyDom()
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-shell-')
-afterAll(() => cleanupDir(cacheDir))
-async function loadBundle<T>(entry: string, outName: string): Promise<T> {
-  const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir)
-  const modPath = join(cacheDir, outName)
-  writeFileSync(modPath, compiled.code, 'utf8')
-  return (await import(pathToFileURL(modPath).href)) as T
-}
-
+const { React, ReactDOMClient, HelmxUi, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
 type CodeBlockProps = { language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean; streaming?: boolean; interrupted?: boolean }
-const { JsonRenderCodeBlock } = await loadBundle<{ JsonRenderCodeBlock: React.ComponentType<CodeBlockProps> }>('index.tsx', 'index.mjs')
+const { JsonRenderCodeBlock } = await loadBundle<{ JsonRenderCodeBlock: React.ComponentType<CodeBlockProps> }>('index.tsx')
 
 // ---------------------------------------------------------------------------
 // Pure model

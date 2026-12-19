@@ -4,42 +4,17 @@
  * 锁定聊天卡片里几种原语组合时的真实行为：Select / 图表经 `$state` 联动表格筛选、行操作与批量动作以真实
  * `$row` / `$selection` 作用域派发、只读预览禁掉表格与表单的全部交互入口、危险动作先经 ConfirmDialog。
  */
-import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import './helpers/register-happy-dom.js'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { resetHappyDom } from '@helmx/test-kit/dom'
 
-ensureHappyDom()
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-integration-')
-afterAll(() => cleanupDir(cacheDir))
-const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'index.tsx', cacheDir)
-const modPath = join(cacheDir, 'index.mjs')
-writeFileSync(modPath, compiled.code, 'utf8')
-const { JsonRenderCodeBlock } = (await import(pathToFileURL(modPath).href)) as {
+const { React, ReactDOMClient, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
+const { JsonRenderCodeBlock } = await loadBundle<{
   JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; readOnlyPreview?: boolean }>
-}
+}>('index.tsx')
 
 interface Dispatch { actionId: string; input: unknown; conversationId?: number; text?: string }
 

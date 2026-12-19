@@ -4,46 +4,20 @@
  * rowActions 的 $row 派发与危险确认、只读预览禁交互、数据集变化清理索引态、双语与窄屏 CSS。
  * DOM 值断言一律用 assert.ok，避免 util.inspect 遍历 DOM（hygiene 红线 #238）。
  */
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test, type TestContext } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
+import { test, type TestContext } from 'vitest'
 import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
 import { resolveSpecAction } from '../src/json-render/client/spec-action.js'
 import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
 
-ensureHappyDom()
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-table-')
-afterAll(() => cleanupDir(cacheDir))
-const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'spec-primitives.tsx', cacheDir)
-const modPath = join(cacheDir, 'table.mjs')
-writeFileSync(modPath, compiled.code, 'utf8')
+const { React, ReactDOMClient, loadBundle } = await setupJsonRenderClient()
 interface TableImplProps { nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }
-const { SpecNodeList, __helmxClientCss: css } = (await import(pathToFileURL(modPath).href)) as {
+const { SpecNodeList, __helmxClientCss: css } = await loadBundle<{
   SpecNodeList: React.ComponentType<TableImplProps>; __helmxClientCss?: string
-}
+}>('spec-primitives.tsx')
 
 interface Dispatch { raw: unknown; scope: EvalScope; key: string }
 interface CtxOptions {

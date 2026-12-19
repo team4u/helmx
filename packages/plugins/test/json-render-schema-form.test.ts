@@ -3,52 +3,22 @@
  * `$form` expression evaluation, JSON Schema controls, validation & draft preservation,
  * invalid/dynamic schema callouts, `helmx:action`/`helmx:send` dispatch, embedded chrome & readOnlyPreview.
  */
+import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ensureHappyDom } from '@helmx/test-kit/dom'
+import { test } from 'vitest'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
 import type { HostModelsSlice, HostNodesSlice, HostProfilesSlice } from '@helmx/protocol'
 import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
 import { resolveSpecAction } from '../src/json-render/client/spec-action.js'
 import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
 
-ensureHappyDom()
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-const ReactDOMServer = req('react-dom/server') as { renderToString: (n: import('react').ReactNode) => string }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-schema-form-')
-afterAll(() => cleanupDir(cacheDir))
-async function loadBundle<T>(entry: string, outName: string): Promise<T> {
-  const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir)
-  const modPath = join(cacheDir, outName)
-  writeFileSync(modPath, compiled.code, 'utf8')
-  return (await import(pathToFileURL(modPath).href)) as T
-}
-const { SpecNodeList } = await loadBundle<{ SpecNodeList: React.ComponentType<{ nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }> }>('spec-primitives.tsx', 'spec-primitives.mjs')
+const { React, ReactDOMClient, ReactDOMServer, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
+const { SpecNodeList } = await loadBundle<{ SpecNodeList: React.ComponentType<{ nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }> }>('spec-primitives.tsx')
 const { JsonRenderCodeBlock } = await loadBundle<{
   JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
-}>('index.tsx', 'index.mjs')
+}>('index.tsx')
 
 function mountRoot(t: { onTestFinished: (fn: () => void | Promise<void>) => void }) {
   const container = document.createElement('div')

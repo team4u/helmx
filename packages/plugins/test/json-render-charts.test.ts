@@ -3,14 +3,10 @@
  * numeric honesty (zero / negative / empty / over-limit / duplicate labels), selection scope dispatch, keyboard, legend toggle,
  * screen-reader tables, zh-CN / en copy, narrow-screen structures, theme-token only styling.
  */
-import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { test } from 'vitest'
 import type { EvalScope } from '../src/json-render/client/evaluator.js'
 import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
 import { buildInitialScope } from '../src/json-render/client/card-runtime.js'
@@ -24,33 +20,10 @@ import {
 import { formatChartValue } from '../src/json-render/client/data-format.js'
 import { arcPath, areaPath, chartAriaLabel, chartSummary, heatScale, linePath, monotonePath, showSliceLabel, sparklinePath, trendText } from '../src/json-render/client/chart-geometry.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
+import { jsonRenderClientRoot, setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-charts-')
-afterAll(() => cleanupDir(cacheDir))
-
-async function loadBundle<T>(entry: string, outName: string): Promise<T> {
-  const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, entry, cacheDir)
-  const modPath = join(cacheDir, outName)
-  writeFileSync(modPath, compiled.code, 'utf8')
-  return (await import(pathToFileURL(modPath).href)) as T
-}
-const { SpecNodeList } = await loadBundle<{ SpecNodeList: React.ComponentType<{ nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }> }>('spec-primitives.tsx', 'spec-primitives.mjs')
+const { React, ReactDOMClient, loadBundle } = await setupJsonRenderClient()
+const { SpecNodeList } = await loadBundle<{ SpecNodeList: React.ComponentType<{ nodes: NormalizedSpecNode[]; ctx: Record<string, unknown> }> }>('spec-primitives.tsx')
 
 type Dispatched = { rawAction: unknown; scope: EvalScope; pendingKey: string }
 function makeCtx(options: { scope?: EvalScope; locale?: 'en' | 'zh-CN'; onAction?: (a: unknown, s: EvalScope, k: string) => void; pendingKeys?: Set<string>; readOnly?: boolean } = {}) {
@@ -610,7 +583,7 @@ test('集成：根 data 经 $data 绑定进图表，onSelect state:set 写回 $s
 
 test('charts.css: 仅使用主题令牌、:hover 位于 hover 媒体查询内、无正 tabIndex 硬编码、Donut/Heatmap 尺寸受控', async () => {
   const { readFileSync } = await import('node:fs')
-  const css = readFileSync(resolve(clientRoot, 'charts.css'), 'utf8')
+  const css = readFileSync(join(jsonRenderClientRoot, 'charts.css'), 'utf8')
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, 'no hardcoded hex colours')
   assert.equal(/rgba?\(\s*\d/.test(css), false, 'no hardcoded rgb()/rgba() colours')
   assert.match(css, /\.jr-chart-donut-svg\s*\{[^}]*width:\s*auto/, 'donut svg overrides .jr-chart-svg width:100% so it stays at size px')
@@ -624,7 +597,7 @@ test('charts.css: 仅使用主题令牌、:hover 位于 hover 媒体查询内、
     const lastMedia = before.lastIndexOf('@media')
     assert.ok(lastMedia > -1 && lastMedia > before.lastIndexOf('\n}\n'), `":hover" must be gated by @media (hover: hover): ${rule.trim()}`)
   }
-  const chartsTsx = readFileSync(resolve(clientRoot, 'charts.tsx'), 'utf8')
+  const chartsTsx = readFileSync(join(jsonRenderClientRoot, 'charts.tsx'), 'utf8')
   assert.equal(/tabIndex=\{[1-9]/.test(chartsTsx), false, 'no positive tabIndex')
   assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(chartsTsx), false, 'zero emoji in chart UI')
 })

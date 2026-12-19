@@ -3,15 +3,10 @@
  * bind 读写 $state、乐观更新与失败回滚、原位报错重试、在途防重、只读预览禁交互、
  * 数字预算输入、危险动作确认、CheckboxGroup 延后统一提交、Tabs/Accordion 草稿保活、visible、secret 不绑定。
  */
-import assert from 'node:assert/strict'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import { writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
-import { afterAll, test } from 'vitest'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import './helpers/register-happy-dom.js'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { resetHappyDom } from '@helmx/test-kit/dom'
 import type { EvalScope } from '../src/json-render/client/evaluator.js'
 import type { SpecActionOutcome, SpecRenderContext } from '../src/json-render/client/primitive-context.js'
 import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
@@ -19,39 +14,16 @@ import {
   parseNumericInput, resolveCheckboxSubmitMode, resolveDangerConfirm, evalVisibleProp,
 } from '../src/json-render/client/control-model.js'
 
-ensureHappyDom()
+import { setupJsonRenderClient } from './helpers/json-render-client.js'
 
-const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-const HelmxUi = await import('@helmx/ui')
-const HelmxPluginClient = await import('@helmx/plugin-client')
-const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
-const React = req('react') as typeof import('react')
-const ReactDOMClient = req('react-dom/client') as { createRoot: (c: Element) => { render(n: import('react').ReactNode): void; unmount(): void } }
-
-const g = globalThis as Record<string, unknown>
-g[CLIENT_SHARED_GLOBALS['react']!] = React
-g[CLIENT_SHARED_GLOBALS['react/jsx-runtime']!] = req('react/jsx-runtime')
-g[CLIENT_SHARED_GLOBALS['@helmx/ui']!] = HelmxUi
-g[CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!] = HelmxPluginClient
-g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
-g['IS_REACT_ACT_ENVIRONMENT'] = true
-
-const clientRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client')
-const cacheDir = await makeTempDir('helmx-jr-controls-')
-afterAll(() => cleanupDir(cacheDir))
-const compiled = await compilePluginClientModule('builtin:json-render', clientRoot, 'spec-primitives.tsx', cacheDir)
-const modPath = join(cacheDir, 'spec-primitives.mjs')
-writeFileSync(modPath, compiled.code, 'utf8')
-const { SpecNodeList } = (await import(pathToFileURL(modPath).href)) as {
+const { React, ReactDOMClient, HelmxPluginClient, loadBundle } = await setupJsonRenderClient()
+const { SpecNodeList } = await loadBundle<{
   SpecNodeList: React.ComponentType<{ nodes: Array<Record<string, unknown>>; ctx: Record<string, unknown> }>
-}
+}>('spec-primitives.tsx')
 // The real chat entry (index.tsx -> JsonCardView -> primitives) for end-to-end binding tests (#207).
-const compiledIndex = await compilePluginClientModule('builtin:json-render', clientRoot, 'index.tsx', cacheDir)
-const indexPath = join(cacheDir, 'index.mjs')
-writeFileSync(indexPath, compiledIndex.code, 'utf8')
-const { JsonRenderCodeBlock } = (await import(pathToFileURL(indexPath).href)) as {
+const { JsonRenderCodeBlock } = await loadBundle<{
   JsonRenderCodeBlock: React.ComponentType<{ language: string; code: string; conversationId?: number; chrome?: 'standalone' | 'embedded'; readOnlyPreview?: boolean }>
-}
+}>('index.tsx')
 
 const EN = 'en' as const
 const ZH = 'zh-CN' as const
