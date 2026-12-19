@@ -977,6 +977,20 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     } finally { harness.uiStore.dispose() }
   })
 
+  test('xonsh foreground recommends Shell macros and accepts its explicit process scope', () => {
+    const bindings = [
+      makeKeybindingItem({ id: 'shell-macro', processes: ['shell'] }),
+      makeKeybindingItem({ id: 'xonsh-macro', processes: ['xonsh'] }),
+      makeKeybindingItem({ id: 'common-macro' }),
+    ]
+    const foregroundCommand = '/usr/bin/xonsh'
+    for (const [processOverride, expectedScope, mode] of [[undefined, 'shell', 'auto'], ['xonsh', 'xonsh', 'manual']] as const) {
+      const { context, recommended } = kb.partitionKeybindingsByProcess(bindings, { foregroundCommand, processOverride })
+      assert.deepEqual(context, { mode, detectedProcess: 'shell', effectiveProcess: expectedScope, activeScopes: [expectedScope] })
+      assert.deepEqual(recommended.map((binding) => binding.id), [`${expectedScope}-macro`, 'common-macro'])
+    }
+  })
+
   test('Process-scoped shortcuts auto-follow activeProcess, support manual process override in DesktopShortcutPopover, and allow custom process names in TerminalShortcutsDrawer', async () => {
     const savedPayloads: unknown[] = []
     const prefs: TerminalPreferencesDoc = {

@@ -18,7 +18,7 @@ import { INTERACTIVE_SHELL_COMMANDS, bracketedPasteFrame, normalizeCommandName, 
 import { decodeKeySequenceInput } from './mobile-helpers.ts'
 import { asRecord, opt, readFiniteNum, readStr, readTrimmed, readUniqueStringList } from './parse-helpers.ts'
 
-export { INTERACTIVE_SHELL_COMMANDS as CLIENT_INTERACTIVE_SHELLS, sanitizeBracketedPasteText, encodeNamedKeyToAnsi }
+export { sanitizeBracketedPasteText, encodeNamedKeyToAnsi }
 export { DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_PREFERENCES_DOC, cloneDefaultKeybindings }
 export const DEFAULT_SHORTCUT_STEP_DELAY_MS = 40
 export const DEFAULT_SENDBOX_SUBMIT_DELAY_MS = 40
@@ -27,6 +27,7 @@ export const MAX_SENDBOX_HEIGHT = 120
 export const MODIFIER_DOUBLE_TAP_MS = 350
 export const TERMINAL_TEMPLATE_SLOT_FORMATS = ['directory', 'file'] as const
 export const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
+export const CLIENT_INTERACTIVE_SHELLS: ReadonlySet<string> = new Set([...INTERACTIVE_SHELL_COMMANDS, 'xonsh'])
 export const MIN_DELAY_MS = 10
 export const MAX_DELAY_MS = 5000
 const MAX_SENDBOX_HISTORY = 30
@@ -354,7 +355,7 @@ export interface ResolvedTerminalProcessContext { mode: 'auto' | 'manual'; detec
 export function resolveTerminalProcessContext(options?: TerminalProcessContextOptions): ResolvedTerminalProcessContext {
   const normPreset = normalizeProcessScope(options?.activePresetId), normActive = normalizeProcessScope(options?.activeProcess)
   const rawFg = normalizeProcessScope(options?.foregroundCommand)
-  const normFg = rawFg !== '' ? (INTERACTIVE_SHELL_COMMANDS.has(rawFg) ? 'shell' : rawFg) : ''
+  const normFg = rawFg !== '' ? (CLIENT_INTERACTIVE_SHELLS.has(rawFg) ? 'shell' : rawFg) : ''
   const detectedProcess = normActive || normFg || normPreset || undefined
   const manual = normalizeProcessScope(options?.processOverride ?? undefined)
   if (manual !== '') return { mode: 'manual', ...opt('detectedProcess', detectedProcess), effectiveProcess: manual, activeScopes: [manual] }
