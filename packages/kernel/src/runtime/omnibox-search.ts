@@ -83,6 +83,8 @@ export interface OmniboxSearchOptions {
   readonly signal?: AbortSignal
   readonly redact?: (text: string) => string
   readonly providerTimeoutMs?: number
+  /** HTTP reports malformed surfaceParams before UTF-16 limits on surface IDs. */
+  readonly surfaceParamsFirst?: boolean
 }
 
 export interface OmniboxSurfaceQueryFields {
@@ -122,12 +124,16 @@ function parseStrictSurfaceField(field: string, value: unknown, maxLength: numbe
   return value
 }
 
-export function parseOmniboxSurfaceContext(input: OmniboxSurfaceQueryFields, opts: { required: true }): OmniboxSurfaceContext
-export function parseOmniboxSurfaceContext(input: OmniboxSurfaceQueryFields, opts?: { required?: boolean }): OmniboxSurfaceContext | undefined
+type SurfaceContextOptions = Pick<OmniboxSearchOptions, 'surfaceParamsFirst'> & { required?: boolean }
+
+export function parseOmniboxSurfaceContext(input: OmniboxSurfaceQueryFields, opts: SurfaceContextOptions & { required: true }): OmniboxSurfaceContext
+export function parseOmniboxSurfaceContext(input: OmniboxSurfaceQueryFields, opts?: SurfaceContextOptions): OmniboxSurfaceContext | undefined
 export function parseOmniboxSurfaceContext(
   input: OmniboxSurfaceQueryFields,
-  opts?: { required?: boolean },
+  opts?: SurfaceContextOptions,
 ): OmniboxSurfaceContext | undefined {
+  const readParams = () => input.surfaceParams !== undefined ? parseOmniboxSurfaceParams(input.surfaceParams as string) : undefined
+  const earlyParams = opts?.surfaceParamsFirst ? readParams() : undefined
   let conversationId: number | undefined
   if (input.conversationId !== undefined) {
     if (typeof input.conversationId !== 'number' || !Number.isSafeInteger(input.conversationId) || input.conversationId < 1) {
@@ -139,7 +145,7 @@ export function parseOmniboxSurfaceContext(
   const screenId = parseStrictSurfaceField('screenId', input.screenId, MAX_SURFACE_ENTITY_ID_LENGTH)
   const profileId = parseStrictSurfaceField('profileId', input.profileId, MAX_SURFACE_ID_LENGTH)
   const entityId = parseStrictSurfaceField('entityId', input.entityId, MAX_SURFACE_ENTITY_ID_LENGTH)
-  const params = input.surfaceParams !== undefined ? parseOmniboxSurfaceParams(input.surfaceParams as string) : undefined
+  const params = opts?.surfaceParamsFirst ? earlyParams : readParams()
 
   if (input.surface === undefined) {
     if (opts?.required === true) failVal(`surface is required (${OMNIBOX_SURFACE_KINDS.join('|')})`)
@@ -441,7 +447,7 @@ export async function runOmniboxSearch(
   const redact = options.redact ?? identityRedact
   const contextOnly = input.contextOnly === true
 
-  const rawSurface = parseOmniboxSurfaceContext(input, { required: false })
+  const rawSurface = parseOmniboxSurfaceContext(input, { surfaceParamsFirst: options.surfaceParamsFirst })
   const surface = rawSurface !== undefined ? redactSurfaceContext(rawSurface, redact) : undefined
   const activeConversationId = input.conversationId ?? surface?.conversationId
 
@@ -544,7 +550,8 @@ export async function runOmniboxSuggest(
   const totalLimit = requestedLimit ?? OMNIBOX_DEFAULT_LIMIT
   const timeoutMs = options.providerTimeoutMs ?? OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS
   const redact = options.redact ?? identityRedact
-  const surface = redactSurfaceContext(parseOmniboxSurfaceContext(input, { required: true }), redact)
+  const rawSurface = parseOmniboxSurfaceContext(input, { required: true, surfaceParamsFirst: options.surfaceParamsFirst })
+  const surface = redactSurfaceContext(rawSurface, redact)
 
   const scheduled = deps.plugins
     .consumeCapability<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID)

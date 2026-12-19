@@ -176,7 +176,11 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
   const profileReplace = createProfileReplaceCommand(kernel)
   const invokeSkillAction = (actionId: string, input: unknown) =>
     kernel.plugins.invokeAction('core:skills', actionId, input, undefined, { surface: 'http' })
-  const redactOpt = () => (kernel.stash ? { redact: (t: string) => kernel.stash!.redact(t) } : {})
+  const omniboxOptions = (request: Request) => ({
+    signal: request.signal,
+    surfaceParamsFirst: true,
+    redact: kernel.stash ? (text: string) => kernel.stash!.redact(text) : undefined,
+  })
 
   return {
     ...bindCoreOperationCommands(convCommands),
@@ -249,13 +253,13 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
       handle: (input, { route }) => runOmniboxSearch(
         kernel,
         input as unknown as OmniboxSearchQuery,
-        { signal: route.request.signal, ...redactOpt() },
+        omniboxOptions(route.request),
       ),
     },
     'omnibox.suggest': (input, { route }) => runOmniboxSuggest(
       kernel,
       input as unknown as OmniboxSuggestQuery,
-      { signal: route.request.signal, ...redactOpt() },
+      omniboxOptions(route.request),
     ),
 
     ...bindCoreOperationCommands(pluginCommands),
