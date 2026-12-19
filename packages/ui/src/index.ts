@@ -158,6 +158,7 @@ export {
   type MarkdownEditorHandle, type MarkdownEditorKeyContext, type MarkdownEditorMode,
   type MarkdownEditorProps, type MarkdownEditorToolbarLayout, type MarkdownEditorVariant,
 } from './primitives/MarkdownEditor.js'
+export type { MarkdownEditorSlashCommand } from './primitives/markdown-editor/config.js'
 export { MarkdownFrontmatterCard, type MarkdownFrontmatterCardProps } from './primitives/MarkdownFrontmatterCard.js'
 export {
   extractMarkdownFrontmatter, composeMarkdownWithFrontmatter,

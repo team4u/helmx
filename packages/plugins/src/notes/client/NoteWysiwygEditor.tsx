@@ -11,14 +11,14 @@ import {
 import {
   MarkdownEditor, UiLocaleProvider, resolveLocalizedText,
   type MarkdownEditorCursorContext, type MarkdownEditorHandle, type MarkdownEditorLoader,
-  type MarkdownEditorResolvedImage,
+  type MarkdownEditorResolvedImage, type MarkdownEditorSlashCommand,
 } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import { NOTES_COPY, NOTES_EDITOR_COPY } from './copy.ts'
 import { extractNoteAssetLinks, removeAssetReferencesFromMarkdown, type UploadedVaultAsset } from './asset-cache.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteLinkCompleter, type NoteLinkCompleterAnchorRect, type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
-import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, getNoteBasenameTitle } from './models.ts'
+import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, getNoteBasenameTitle, buildClientNoteLinkHref } from './models.ts'
 import { isPlainEscapeKey } from './shortcuts.ts'
 
 export interface NoteWysiwygEditorProps {
@@ -131,8 +131,12 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const [uploadingCount, setUploadingCount] = useState(0)
   const [linkState, setLinkState] = useState<{
-    open: boolean; query: string; items: NoteLinkCompleterItem[]; loading: boolean; anchorRect: NoteLinkCompleterAnchorRect | null
-  }>({ open: false, query: '', items: [], loading: false, anchorRect: null })
+    mode: 'inline' | 'search' | null
+    query: string
+    items: NoteLinkCompleterItem[]
+    loading: boolean
+    anchorRect: NoteLinkCompleterAnchorRect | null
+  }>({ mode: null, query: '', items: [], loading: false, anchorRect: null })
   const linkSearchReqSeqRef = useRef(0)
   const linkTriggerInfoRef = useRef<{ query: string; textBeforeLength: number } | null>(null)
 
@@ -146,11 +150,11 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const prevReloadSeqRef = useRef(reloadSeq)
   const composingRef = useRef(false)
 
-  const latestRef = useRef({ props, vaultId, draftContent, linkOpen: linkState.open })
-  latestRef.current = { props, vaultId, draftContent, linkOpen: linkState.open }
+  const latestRef = useRef({ props, vaultId, draftContent, linkMode: linkState.mode })
+  latestRef.current = { props, vaultId, draftContent, linkMode: linkState.mode }
 
   // Shared selection bar (inline formatting + Ask AI) lives inside `@helmx/ui`; it yields to the `[[` completer and AI completion.
-  const selectionBarEnabled = isActiveTab && !completing && !linkState.open
+  const selectionBarEnabled = isActiveTab && !completing && linkState.mode === null
 
   const assignEditorRef = useCallback((handle: MarkdownEditorHandle | null): void => {
     editorRef.current = handle
@@ -231,17 +235,22 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const closeLinkCompleter = useCallback((): void => {
     linkSearchReqSeqRef.current += 1
     linkTriggerInfoRef.current = null
-    setLinkState((s) => ({ ...s, open: false, loading: false }))
+    setLinkState((s) => ({ ...s, mode: null, loading: false }))
   }, [])
 
   const handlePickNoteLink = useCallback(
     (item: NoteLinkCompleterItem): void => {
       const trigger = linkTriggerInfoRef.current
+      const { linkMode, vaultId, props: { notePath = '' } } = latestRef.current
       closeLinkCompleter()
+      if (linkMode === 'search') {
+        const href = buildClientNoteLinkHref(vaultId, notePath, item.vault, item.path)
+        const text = item.title.replace(/[\r\n]+/g, ' ').trim() || getNoteBasenameTitle(item.path)
+        editorRef.current?.insertLink({ href, text })
+        return
+      }
       if (trigger === null) return
-      const mdLink = buildClientNoteMarkdownLink(
-        latestRef.current.vaultId, latestRef.current.props.notePath ?? '', item.vault, item.path, item.title,
-      )
+      const mdLink = buildClientNoteMarkdownLink(vaultId, notePath, item.vault, item.path, item.title)
       const rawTriggerToken = `[[${trigger.query}`
       const nextContent = replaceLastOccurrenceBeforeOffset(
         latestRef.current.draftContent, rawTriggerToken, mdLink, trigger.textBeforeLength,
@@ -253,30 +262,52 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     [closeLinkCompleter, commitFullDraft],
   )
 
-  const handleCursorContextChange = useCallback(
-    (cursorCtx: MarkdownEditorCursorContext): void => {
-      if (composingRef.current) return
-      const searchFn = latestRef.current.props.onSearchNotes
-      const match = searchFn !== undefined && !cursorCtx.inStructuredBlock
-        ? DOUBLE_BRACKET_TRIGGER_RE.exec(cursorCtx.textBeforeCursor)
-        : null
-      if (match === null || searchFn === undefined) {
-        if (latestRef.current.linkOpen) closeLinkCompleter()
-        return
-      }
-      const query = match[1] ?? ''
-      linkTriggerInfoRef.current = { query, textBeforeLength: cursorCtx.textBeforeCursor.length }
-      setLinkState((s) => ({ ...s, open: true, query, loading: true, anchorRect: getCaretViewportRect(containerRef.current) }))
-      const reqId = (linkSearchReqSeqRef.current += 1)
-      void searchFn(query)
-        .then((items) => { if (linkSearchReqSeqRef.current === reqId) setLinkState((s) => ({ ...s, items, loading: false })) })
-        .catch(() => { if (linkSearchReqSeqRef.current === reqId) setLinkState((s) => ({ ...s, items: [], loading: false })) })
-    },
-    [closeLinkCompleter],
-  )
+  const searchNoteLinks = useCallback((query: string, mode: 'inline' | 'search'): void => {
+    const searchFn = latestRef.current.props.onSearchNotes
+    if (searchFn === undefined) return
+    const anchorRect = getCaretViewportRect(containerRef.current)
+    setLinkState((s) => ({ ...s, mode, query, loading: true, anchorRect: mode === 'search' && s.mode === 'search' ? s.anchorRect : anchorRect }))
+    const reqId = ++linkSearchReqSeqRef.current
+    void searchFn(query)
+      .then((items) => { if (linkSearchReqSeqRef.current === reqId) setLinkState((s) => ({ ...s, items, loading: false })) })
+      .catch(() => { if (linkSearchReqSeqRef.current === reqId) setLinkState((s) => ({ ...s, items: [], loading: false })) })
+  }, [])
+
+  const handleSearchNoteLinks = useCallback((query: string): void => searchNoteLinks(query, 'search'), [searchNoteLinks])
+  const restoreEditorFocus = useCallback((): boolean => {
+    if (editorRef.current === null) return false
+    editorRef.current.focus()
+    return true
+  }, [])
+  const canSearchNotes = props.onSearchNotes !== undefined
+  const additionalSlashCommands = useMemo<ReadonlyArray<MarkdownEditorSlashCommand> | undefined>(() => canSearchNotes ? [{
+    id: 'link-note',
+    label: NOTES_EDITOR_COPY.insertNoteLink,
+    icon: 'link',
+    keywords: ['note', '笔记', '链接', '引用'],
+    onSelect: () => handleSearchNoteLinks(''),
+  }] : undefined, [canSearchNotes, handleSearchNoteLinks])
+
+  const handleCursorContextChange = useCallback((cursorCtx: MarkdownEditorCursorContext): void => {
+    if (composingRef.current || latestRef.current.linkMode === 'search') return
+    const match = latestRef.current.props.onSearchNotes !== undefined && !cursorCtx.inStructuredBlock
+      ? DOUBLE_BRACKET_TRIGGER_RE.exec(cursorCtx.textBeforeCursor)
+      : null
+    if (match === null) {
+      if (latestRef.current.linkMode === 'inline') closeLinkCompleter()
+      return
+    }
+    const query = match[1] ?? ''
+    linkTriggerInfoRef.current = { query, textBeforeLength: cursorCtx.textBeforeCursor.length }
+    searchNoteLinks(query, 'inline')
+  }, [closeLinkCompleter, searchNoteLinks])
+
+  useEffect(() => {
+    if (!isActiveTab) closeLinkCompleter()
+  }, [isActiveTab, closeLinkCompleter])
 
   const hasOpenInnerOverlay = useCallback((target: EventTarget | null): boolean => {
-    if (latestRef.current.linkOpen) return true
+    if (latestRef.current.linkMode !== null) return true
     if (containerRef.current?.querySelector('.helmx-popover-content, [data-notes-link-completer="true"], [data-md-find-bar="true"]') !== null) {
       return true
     }
@@ -299,7 +330,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const handleEditorKeyDown = useCallback(
     (event: KeyboardEvent, cursorCtx?: MarkdownEditorCursorContext): boolean | void => {
       if (event.defaultPrevented) return
-      if (latestRef.current.linkOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === 'Escape')) {
+      if (latestRef.current.linkMode === 'inline' && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === 'Escape')) {
         return true
       }
       if (
@@ -466,7 +497,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       >
         <MarkdownEditor
           ref={assignEditorRef} variant="document" className="notes-wysiwyg-root" allowSourceMode={false}
-          toolbarLayout="blocks" enableSelectionBar={selectionBarEnabled} loadingContent={loadingContent}
+          toolbarLayout="blocks" additionalSlashCommands={additionalSlashCommands} enableSelectionBar={selectionBarEnabled} loadingContent={loadingContent}
           onAskSelection={onAskSelection} askSelectionTitle={onAskSelection !== undefined ? resolveLocalizedText(NOTES_COPY.askAi, locale) : undefined}
           value={draftContent} placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)} onChange={handleEditorChange}
           headerSlot={headerSlot}
@@ -490,9 +521,11 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           loader={loader}
         />
         <NoteLinkCompleter
-          open={linkState.open} query={linkState.query} items={linkState.items} loading={linkState.loading}
+          open={linkState.mode !== null} query={linkState.query} items={linkState.items} loading={linkState.loading}
           locale={locale} currentVaultId={vaultId} anchorRect={linkState.anchorRect} inputRef={containerRef}
           onPick={handlePickNoteLink} onClose={closeLinkCompleter}
+          onSearchChange={linkState.mode === 'search' ? handleSearchNoteLinks : undefined}
+          onReturnFocus={restoreEditorFocus}
         />
       </div>
     </UiLocaleProvider>

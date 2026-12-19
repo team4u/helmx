@@ -100,9 +100,9 @@ export const MARKDOWN_EDITOR_COPY = {
   frontmatterTitle: { en: 'Metadata', 'zh-CN': '元数据' },
   frontmatterRemove: { en: 'Remove', 'zh-CN': '移除' },
   frontmatterTextareaLabel: { en: 'YAML frontmatter', 'zh-CN': 'YAML 元数据' },
-  slashMenuTitle: { en: 'Insert block', 'zh-CN': '插入块' },
+  slashMenuTitle: { en: 'Insert', 'zh-CN': '插入' },
   slashMenuHint: { en: 'Type to filter', 'zh-CN': '输入关键词筛选' },
-  slashMenuAria: { en: 'Insert block commands', 'zh-CN': '插入块命令列表' },
+  slashMenuAria: { en: 'Insert commands', 'zh-CN': '插入命令列表' },
   slashGroupBlocks: { en: 'Blocks', 'zh-CN': '内容块' },
   slashGroupCallouts: { en: 'Callouts', 'zh-CN': '提示框' },
   slashTable: { en: 'Table', 'zh-CN': '表格' },
@@ -232,28 +232,35 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
 
 // ---- Document slash-command catalog & strict empty-line trigger ----
 
-export type MarkdownSlashCommandId =
-  | 'table' | 'alert-note' | 'alert-tip' | 'alert-important'
-  | 'alert-warning' | 'alert-caution' | 'mermaid' | 'code-block' | 'upload'
 export type MarkdownSlashCommandGroup = 'blocks' | 'callouts'
 
-export interface MarkdownSlashCommandSpec {
-  readonly id: MarkdownSlashCommandId; readonly group: MarkdownSlashCommandGroup
-  readonly labelKey: MarkdownEditorCopyKey; readonly descKey?: MarkdownEditorCopyKey
-  readonly syntaxHint: string; readonly icon: HelmxIconName
-  readonly alertKind?: GitHubAlertKind; readonly requiresUpload?: boolean; readonly keywords: ReadonlyArray<string>
+export interface MarkdownEditorSlashCommand {
+  readonly id: string
+  readonly label: LocalizedText
+  readonly description?: LocalizedText
+  readonly icon: HelmxIconName
+  readonly keywords?: ReadonlyArray<string>
+  /** Called after the editor consumes the slash query at the caret. */
+  readonly onSelect: () => void
 }
 
-export const MARKDOWN_SLASH_COMMANDS: ReadonlyArray<MarkdownSlashCommandSpec> = [
-  { id: 'table', group: 'blocks', labelKey: 'slashTable', descKey: 'slashTableDesc', syntaxHint: '/table', icon: 'table', keywords: ['table', 'grid', 'tbl', '表格', '表'] },
-  { id: 'code-block', group: 'blocks', labelKey: 'slashCodeBlock', descKey: 'slashCodeBlockDesc', syntaxHint: '/code', icon: 'file-code', keywords: ['code', 'codeblock', 'fence', 'snippet', '代码', '代码块'] },
-  { id: 'mermaid', group: 'blocks', labelKey: 'slashMermaid', descKey: 'slashMermaidDesc', syntaxHint: '```mermaid', icon: 'workflow', keywords: ['mermaid', 'diagram', 'chart', 'flowchart', 'sequence', '图表', '流程图', '时序图'] },
-  { id: 'upload', group: 'blocks', labelKey: 'slashUpload', descKey: 'slashUploadDesc', syntaxHint: '/upload', icon: 'paperclip', requiresUpload: true, keywords: ['upload', 'image', 'img', 'file', 'attachment', '附件', '图片', '上传'] },
-  { id: 'alert-note', group: 'callouts', labelKey: 'slashAlertNote', descKey: 'slashAlertNoteDesc', syntaxHint: '> [!NOTE]', icon: 'info', alertKind: 'note', keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'] },
-  { id: 'alert-tip', group: 'callouts', labelKey: 'slashAlertTip', descKey: 'slashAlertTipDesc', syntaxHint: '> [!TIP]', icon: 'lightbulb', alertKind: 'tip', keywords: ['tip', 'callout', 'alert', '技巧', '建议'] },
-  { id: 'alert-important', group: 'callouts', labelKey: 'slashAlertImportant', descKey: 'slashAlertImportantDesc', syntaxHint: '> [!IMPORTANT]', icon: 'message-square-warning', alertKind: 'important', keywords: ['important', 'callout', 'alert', '重要'] },
-  { id: 'alert-warning', group: 'callouts', labelKey: 'slashAlertWarning', descKey: 'slashAlertWarningDesc', syntaxHint: '> [!WARNING]', icon: 'alert-triangle', alertKind: 'warning', keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'] },
-  { id: 'alert-caution', group: 'callouts', labelKey: 'slashAlertCaution', descKey: 'slashAlertCautionDesc', syntaxHint: '> [!CAUTION]', icon: 'octagon-alert', alertKind: 'caution', keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'] },
+export interface MarkdownSlashCommandSpec extends Omit<MarkdownEditorSlashCommand, 'onSelect'> {
+  readonly group: MarkdownSlashCommandGroup
+  readonly alertKind?: GitHubAlertKind
+  readonly requiresUpload?: boolean
+  readonly onSelect?: () => void
+}
+
+const MARKDOWN_SLASH_COMMANDS: ReadonlyArray<MarkdownSlashCommandSpec> = [
+  { id: 'table', group: 'blocks', label: MARKDOWN_EDITOR_COPY.slashTable, description: MARKDOWN_EDITOR_COPY.slashTableDesc, icon: 'table', keywords: ['table', 'grid', 'tbl', '表格', '表'] },
+  { id: 'code-block', group: 'blocks', label: MARKDOWN_EDITOR_COPY.slashCodeBlock, description: MARKDOWN_EDITOR_COPY.slashCodeBlockDesc, icon: 'file-code', keywords: ['code', 'codeblock', 'fence', 'snippet', '代码', '代码块'] },
+  { id: 'mermaid', group: 'blocks', label: MARKDOWN_EDITOR_COPY.slashMermaid, description: MARKDOWN_EDITOR_COPY.slashMermaidDesc, icon: 'workflow', keywords: ['mermaid', 'diagram', 'chart', 'flowchart', 'sequence', '图表', '流程图', '时序图'] },
+  { id: 'upload', group: 'blocks', label: MARKDOWN_EDITOR_COPY.slashUpload, description: MARKDOWN_EDITOR_COPY.slashUploadDesc, icon: 'paperclip', requiresUpload: true, keywords: ['upload', 'image', 'img', 'file', 'attachment', '附件', '图片', '上传'] },
+  { id: 'alert-note', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertNote, description: MARKDOWN_EDITOR_COPY.slashAlertNoteDesc, icon: 'info', alertKind: 'note', keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'] },
+  { id: 'alert-tip', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertTip, description: MARKDOWN_EDITOR_COPY.slashAlertTipDesc, icon: 'lightbulb', alertKind: 'tip', keywords: ['tip', 'callout', 'alert', '技巧', '建议'] },
+  { id: 'alert-important', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertImportant, description: MARKDOWN_EDITOR_COPY.slashAlertImportantDesc, icon: 'message-square-warning', alertKind: 'important', keywords: ['important', 'callout', 'alert', '重要'] },
+  { id: 'alert-warning', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertWarning, description: MARKDOWN_EDITOR_COPY.slashAlertWarningDesc, icon: 'alert-triangle', alertKind: 'warning', keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'] },
+  { id: 'alert-caution', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertCaution, description: MARKDOWN_EDITOR_COPY.slashAlertCautionDesc, icon: 'octagon-alert', alertKind: 'caution', keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'] },
 ] as const
 
 const EMPTY_LINE_SLASH_RE = /^\/([^\s/]*)$/
@@ -267,13 +274,16 @@ export function extractSlashCommandQuery(ctx: MarkdownEditorCursorContext): stri
   return EMPTY_LINE_SLASH_RE.exec(lastNl === -1 ? ctx.textBeforeCursor : ctx.textBeforeCursor.slice(lastNl + 1))?.[1] ?? null
 }
 
-export function filterMarkdownSlashCommands(rawQuery: string, options?: { allowUpload?: boolean }): ReadonlyArray<MarkdownSlashCommandSpec> {
-  const base = options?.allowUpload === true ? MARKDOWN_SLASH_COMMANDS : MARKDOWN_SLASH_COMMANDS.filter((i) => i.requiresUpload !== true)
+export function filterMarkdownSlashCommands(rawQuery: string, options?: { allowUpload?: boolean; additionalCommands?: ReadonlyArray<MarkdownEditorSlashCommand> }): ReadonlyArray<MarkdownSlashCommandSpec> {
+  const builtins = MARKDOWN_SLASH_COMMANDS.filter((item) => !item.requiresUpload || options?.allowUpload === true)
+  const extra = options?.additionalCommands?.map((item): MarkdownSlashCommandSpec => ({ ...item, group: 'blocks' })) ?? []
+  const base = [...extra, ...builtins]
   const q = rawQuery.trim().toLowerCase()
   return q === '' ? base : rankPrefixThenSubstring(base, q, (item) => [
-    item.id, MARKDOWN_EDITOR_COPY[item.labelKey].en.toLowerCase(), MARKDOWN_EDITOR_COPY[item.labelKey]['zh-CN'].toLowerCase(),
-    ...item.keywords.map((k) => k.toLowerCase()),
-  ])
+    item.id,
+    ...(typeof item.label === 'string' ? [item.label] : Object.values(item.label)),
+    ...(item.keywords ?? []),
+  ].map((term) => term.toLowerCase()))
 }
 
 // ---- Code block language catalog & search filter ----

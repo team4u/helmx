@@ -610,15 +610,50 @@ describe('notes-client-editor', () => {
     })
   })
 
-  test('Empty note shows localized / slash-command placeholder hint and typing / opens a single slash menu', async () => {
-    const emptyPath = 'inbox/2026-04/empty.md'; const mem = createNotesMemoryActions({ shaPrefix: 'sha-empty' })
-    mem.noteStore[emptyPath] = makeNoteFixture(emptyPath, 'empty', '', { sha256: 'sha-empty-1' })
-    await mountNote(emptyPath, { locale: 'zh-CN', onAction: mem.onAction }, async ({ stageHost }) => {
+  test('Note links use the same picker and Markdown targets from / and [[; dismissing / leaves the editor clean', async () => {
+    const sourcePath = 'topics/empty.md'
+    const target = { vault: 'default', path: 'topics/linked.md', title: 'Linked Guide' }
+    const remote = { vault: 'work', path: 'guides/Remote.md', title: 'Remote Guide' }
+    const mem = createNotesMemoryActions({
+      onAction: (id, input) => id === 'search' ? { hits: input['query'] === 'Remote' ? [remote] : [target] } : undefined,
+    })
+    mem.noteStore[sourcePath] = makeNoteFixture(sourcePath, 'empty', '', { sha256: 'sha-empty-1' })
+    await mountNote(sourcePath, { locale: 'zh-CN', onAction: mem.onAction }, async ({ stageHost }) => {
       await clickAndSettle(buttonByText(stageHost, '编辑')); const pm = await waitForProseMirror(stageHost)
       const ph = pm.getAttribute('data-placeholder') ?? ''
       assert.ok(pm.getAttribute('data-empty') === 'true' && ph.includes('/') && !EMOJI_RE.test(ph))
-      await setWysiwygBody(stageHost, '/'); await waitForCondition(() => stageHost.querySelector('[data-md-slash-menu="true"]') !== null)
-      assert.ok(pm.getAttribute('data-empty') === null && stageHost.querySelectorAll('[data-md-slash-menu="true"]').length === 1)
+      const slashMenu = '[data-md-slash-menu="true"]'
+      const picker = '[data-notes-link-completer="true"]'
+      const searchInput = () => stageHost.querySelector<HTMLInputElement>(`${picker} input[aria-label="搜索笔记"]`)
+      const typeSlash = async (text: string) => {
+        await setWysiwygBody(stageHost, text)
+        await waitForCondition(() => stageHost.querySelector(slashMenu) !== null)
+        assert.equal(stageHost.querySelectorAll(slashMenu).length, 1)
+      }
+
+      await typeSlash('/引用')
+      await actKey(pm, 'Enter')
+      await waitForCondition(() => searchInput() !== null)
+      assert.ok(stageHost.querySelector(slashMenu) === null)
+      await actKey(searchInput()!, 'Escape')
+      await waitForCondition(() => stageHost.querySelector(picker) === null)
+      assert.ok(stageHost.contains(pm), 'Escape keeps the note in edit mode')
+      assert.equal(getWysiwygBody(stageHost).trim(), '')
+
+      await typeSlash('原有正文\n\n/')
+      await actClick([...stageHost.querySelectorAll(`${slashMenu} [role="option"]`)].find((el) => el.textContent?.includes('插入笔记链接'))!)
+      await waitForCondition(() => searchInput() !== null)
+      await actType(searchInput()!, 'Remote')
+      await waitForCondition(() => stageHost.querySelector(`${picker} [role="option"]`)?.textContent?.includes('Remote Guide') === true)
+      await actKey(searchInput()!, 'Enter')
+      await waitForCondition(() => stageHost.querySelector(picker) === null)
+      assert.equal(getWysiwygBody(stageHost).trim(), '原有正文\n\n[Remote Guide](screen:builtin:notes/library?vault=work&path=guides%2FRemote.md)')
+
+      await setWysiwygBody(stageHost, '参见 [[Linked')
+      await waitForCondition(() => stageHost.querySelector(`${picker} [role="option"]`) !== null)
+      assert.ok(searchInput() === null)
+      await actKey(pm, 'Enter')
+      assert.equal(getWysiwygBody(stageHost).trim(), '参见 [Linked Guide](linked.md)')
     })
   })
 

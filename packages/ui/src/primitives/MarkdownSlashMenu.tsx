@@ -1,5 +1,5 @@
 /**
- * Non-focus-stealing `/` slash-command block inserter for `<MarkdownEditor />` (Fast Refresh compliant).
+ * Non-focus-stealing `/` slash-command menu for `<MarkdownEditor />` (Fast Refresh compliant).
  */
 import { useCallback, useMemo, type ReactNode } from 'react'
 import type { LocalizedText } from '@helmx/protocol/browser'
@@ -55,7 +55,7 @@ export function MarkdownSlashMenu({
 
   const renderRow = (item: MarkdownSlashCommandSpec, index: number): ReactNode => {
     const isActive = activeIndex === index
-    const desc = item.descKey !== undefined ? t(MARKDOWN_EDITOR_COPY[item.descKey]) : undefined
+    const desc = item.description !== undefined ? t(item.description) : undefined
     return (
       <PopoverItem
         key={item.id}
@@ -68,7 +68,7 @@ export function MarkdownSlashMenu({
         onMouseEnter={(e) => onActiveIndexChange(index, e)}
         onClick={() => onPickCommand(item)}
       >
-        <span className="popover-item-label">{t(MARKDOWN_EDITOR_COPY[item.labelKey])}</span>
+        <span className="popover-item-label">{t(item.label)}</span>
       </PopoverItem>
     )
   }

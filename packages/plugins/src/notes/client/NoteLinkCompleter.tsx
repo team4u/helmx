@@ -1,5 +1,5 @@
 /**
- * `[[` pure standard Markdown link picker (`NoteLinkCompleter`).
+ * Standard Markdown note link picker shared by inline completion and the slash menu.
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react'
@@ -9,6 +9,7 @@ import {
   type CompletionPopoverMeasurable, type CompletionPopoverRectLike,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
+import { NOTES_EDITOR_COPY } from './copy.ts'
 import { isVisibleElement } from './shortcuts.ts'
 
 export interface NoteLinkCompleterItem {
@@ -38,11 +39,13 @@ export interface NoteLinkCompleterProps {
   inputRef?: { current: HTMLElement | null }
   onPick: (item: NoteLinkCompleterItem) => void
   onClose: () => void
+  onSearchChange?: (query: string) => void
+  onReturnFocus?: () => boolean
   className?: string
 }
 
 const COMPLETER_COPY = {
-  title: { en: 'Link to note', 'zh-CN': '插入笔记链接' },
+  searchPlaceholder: { en: 'Search notes', 'zh-CN': '搜索笔记' },
   navHint: { en: '↑↓ · ↵ · Esc', 'zh-CN': '↑↓ 选 · ↵ 确认 · Esc 关' },
   loading: { en: 'Searching notes...', 'zh-CN': '正在搜索笔记...' },
   emptyTitle: { en: 'No matching notes', 'zh-CN': '未找到匹配笔记' },
@@ -59,7 +62,7 @@ function toAnchorRectLike(rect: NoteLinkCompleterAnchorRect | null): CompletionP
 }
 
 export function NoteLinkCompleter({
-  open, query, items, loading, locale = 'zh-CN', currentVaultId, anchorRect = null, inputRef, onPick, onClose, className,
+  open, query, items, loading, locale = 'zh-CN', currentVaultId, anchorRect = null, inputRef, onPick, onClose, onSearchChange, onReturnFocus, className,
 }: NoteLinkCompleterProps): ReactNode {
   const { active: screenActive } = useScreenTabHost()
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -72,6 +75,7 @@ export function NoteLinkCompleter({
   else delete virtualAnchorRef.current.contextElement
 
   const effectiveOpen = open && screenActive
+  const searchable = onSearchChange !== undefined
   const nav = useListKeyboardNav({
     count: items.length,
     initialIndex: items.length > 0 ? 0 : -1,
@@ -88,7 +92,7 @@ export function NoteLinkCompleter({
   navKeyDownRef.current = nav.onKeyDown
 
   useEffect(() => {
-    if (!effectiveOpen || typeof document === 'undefined') return
+    if (!effectiveOpen || searchable || typeof document === 'undefined') return
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (isImeComposingEvent(event) || !isVisibleElement(rootRef.current, { checkInert: true, checkVisibilityStyle: true })) return
       if (event.key === 'Escape') {
@@ -102,7 +106,7 @@ export function NoteLinkCompleter({
     // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): capture-phase [[ link completer navigation while caret stays in editor (gated by open/screenActive/visibility/IME)
     document.addEventListener('keydown', handleKeyDown, true)
     return () => document.removeEventListener('keydown', handleKeyDown, true)
-  }, [effectiveOpen])
+  }, [effectiveOpen, searchable])
 
   if (!effectiveOpen) return null
 
@@ -110,20 +114,32 @@ export function NoteLinkCompleter({
   const trimmedQuery = query.trim()
   const shellClass = className ? `notes-link-completer ${className}` : 'notes-link-completer'
 
+  const title = t(NOTES_EDITOR_COPY.insertNoteLink)
+
   return (
     <CompletionPopoverShell
       open={effectiveOpen} anchor={virtualAnchorRef.current} inputRef={inputRef}
-      side="bottom" align="start" sideOffset={6} escapeBehavior="prevent"
-      ariaLabel={t(COMPLETER_COPY.title)} className={shellClass} contentRef={rootRef}
-      contentProps={{ role: 'dialog', 'data-notes-link-completer': 'true' }}
-      onClose={onClose}
+      side="bottom" align="start" sideOffset={6} escapeBehavior={searchable ? 'stop' : 'prevent'}
+      ariaLabel={title} className={shellClass} contentRef={rootRef}
+      contentProps={{
+        role: 'dialog', 'data-notes-link-completer': 'true',
+        onKeyDown: searchable ? (event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement))) {
+            nav.onKeyDown(event)
+          }
+        } : undefined,
+      }}
+      header={(
+        <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t(COMPLETER_COPY.navHint)}</Kbd>}>
+          <span className="helmx-completion-header-title">
+            <span>{title}</span>
+            {!searchable && trimmedQuery !== '' ? <span className="helmx-completion-query mono">[[{trimmedQuery}</span> : null}
+          </span>
+        </PopoverHeader>
+      )}
+      search={onSearchChange === undefined ? undefined : { value: query, onChange: onSearchChange, placeholder: t(COMPLETER_COPY.searchPlaceholder) }}
+      onReturnFocus={onReturnFocus} onClose={onClose}
     >
-      <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t(COMPLETER_COPY.navHint)}</Kbd>}>
-        <span className="helmx-completion-header-title">
-          <span>{t(COMPLETER_COPY.title)}</span>
-          {trimmedQuery !== '' ? <span className="helmx-completion-query mono">[[{trimmedQuery}</span> : null}
-        </span>
-      </PopoverHeader>
       {loading ? (
         <div className="helmx-completion-state"><LoadingState label={t(COMPLETER_COPY.loading)} /></div>
       ) : items.length === 0 ? (

@@ -386,16 +386,20 @@ export function buildClientNoteMarkdownLink(
   const safeLabel =
     label.replace(/\r?\n+/g, ' ').replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]').trim() ||
     getNoteBasenameTitle(toRelPath)
+  return `[${safeLabel}](${buildClientNoteLinkHref(fromVaultId, fromRelPath, toVaultId, toRelPath)})`
+}
+
+export function buildClientNoteLinkHref(fromVaultId: string, fromRelPath: string, toVaultId: string, toRelPath: string): string {
   const normFrom = normalizeClientVaultId(fromVaultId)
   const normTo = normalizeClientVaultId(toVaultId)
-  if (normFrom !== normTo) return `[${safeLabel}](${buildClientNoteDeepLinkTarget(toRelPath, normTo)})`
+  if (normFrom !== normTo) return buildClientNoteDeepLinkTarget(toRelPath, normTo)
   const fromDirs = fromRelPath.split('/').slice(0, -1)
   const toParts = toRelPath.split('/')
   const toDirs = toParts.slice(0, -1)
   let common = 0
   while (common < fromDirs.length && common < toDirs.length && fromDirs[common] === toDirs[common]) common += 1
   const relSegs = [...Array<string>(fromDirs.length - common).fill('..'), ...toDirs.slice(common), toParts[toParts.length - 1] ?? toRelPath]
-  return `[${safeLabel}](${relSegs.map((s) => encodeURIComponent(s)).join('/')})`
+  return relSegs.map((segment) => encodeURIComponent(segment)).join('/')
 }
 
 export function formatModifiedTimestamp(modifiedAt: number, _locale: HelmxLocale): string {

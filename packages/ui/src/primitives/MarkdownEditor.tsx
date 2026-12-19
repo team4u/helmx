@@ -39,7 +39,7 @@ import {
   buildPresetQuickToken, extractSlashCommandQuery, filterMarkdownSlashCommands,
   filterTemplateSlotPresets, formatMarkdownToolbarTooltip, hasTrailingDoubleBraceTrigger,
   isStrictModModifier, resolveEditorShortcutKeyLower,
-  type MarkdownEditorCopyKey, type MarkdownSlashCommandSpec, type MarkdownToolbarGroupSpec,
+  type MarkdownEditorCopyKey, type MarkdownEditorSlashCommand, type MarkdownSlashCommandSpec, type MarkdownToolbarGroupSpec,
 } from './markdown-editor/config.js'
 import {
   extractFindSeedFromSelection, findClosestMatchIndex, findLiteralRangesInText,
@@ -112,6 +112,7 @@ export interface MarkdownEditorProps {
   highlightTemplateSlots?: boolean
   enableTemplateSlotInserter?: boolean
   enableSlashCommands?: boolean
+  additionalSlashCommands?: ReadonlyArray<MarkdownEditorSlashCommand>
   enableFindReplace?: boolean
   templateSlotFormats?: ReadonlyArray<TemplateSlotFormat>
   toolbarVisible?: boolean
@@ -261,7 +262,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       placeholder, disabled = false, readOnly = false, invalid, required, id,
       'aria-label': ariaLabelProp, 'aria-describedby': ariaDescribedByProp, 'aria-invalid': ariaInvalidProp,
       className, minRows, maxHeight, promptSafe = false, hardBreakStyle, highlightTemplateSlots = false,
-      enableTemplateSlotInserter = false, enableSlashCommands, enableFindReplace, templateSlotFormats,
+      enableTemplateSlotInserter = false, enableSlashCommands, additionalSlashCommands, enableFindReplace, templateSlotFormats,
       toolbarVisible, toolbarLayout = 'full', allowSourceMode = true, forceSourceFallback = false,
       enableSelectionBar = false, onAskSelection, askSelectionLabel, askSelectionTitle, loadingContent,
       headerSlot, belowEditorSlot, footerSlot, warningSlot,
@@ -363,7 +364,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     })
 
     const visibleSlotPresets = useMemo(() => filterTemplateSlotPresets(templateSlotFormats), [templateSlotFormats])
-    const visibleSlashItems = useMemo(() => filterMarkdownSlashCommands(slashQuery, { allowUpload: onUploadFiles !== undefined }), [slashQuery, onUploadFiles])
+    const slashOptions = useMemo(() => ({ allowUpload: onUploadFiles !== undefined, additionalCommands: additionalSlashCommands }), [onUploadFiles, additionalSlashCommands])
+    const visibleSlashItems = useMemo(() => filterMarkdownSlashCommands(slashQuery, slashOptions), [slashQuery, slashOptions])
     const sourceFindMatches = useMemo(() => (findOpen && effectiveMode === 'source' ? findLiteralRangesInText(value, findQuery, findMatchCase) : []), [findOpen, effectiveMode, value, findQuery, findMatchCase])
     const effectiveSourceActiveIndex = useMemo(() => {
       if (sourceFindMatches.length === 0) return -1
@@ -375,7 +377,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const latestRef = useRef({
       variant, value, effectiveMode, editorLoading, canEdit, showToolbar, linkOpen,
       findReplaceEnabled, findOpen, editorHost, supportsFrontmatter, allowSourceMode, forceSourceFallback, controlledMode,
-      enableTemplateSlotInserter, slashCommandsEnabled, visibleSlotPresets, visibleSlashItems,
+      enableTemplateSlotInserter, slashCommandsEnabled, slashOptions, visibleSlotPresets, visibleSlashItems,
       effectiveSourceActiveIndex, replaceDraft,
       onChange, onModeChange, onSave, onLinkClick, resolveImageSrc, onUploadFiles, onAskSelection,
       onEditorKeyDown, onCursorContextChange, onReady,
@@ -391,7 +393,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     Object.assign(latestRef.current, {
       variant, value, effectiveMode, editorLoading, canEdit, showToolbar, linkOpen,
       findReplaceEnabled, findOpen, editorHost, supportsFrontmatter, allowSourceMode, forceSourceFallback, controlledMode,
-      enableTemplateSlotInserter, slashCommandsEnabled, visibleSlotPresets, visibleSlashItems,
+      enableTemplateSlotInserter, slashCommandsEnabled, slashOptions, visibleSlotPresets, visibleSlashItems,
       effectiveSourceActiveIndex, replaceDraft,
       onChange, onModeChange, onSave, onLinkClick, resolveImageSrc, onUploadFiles, onAskSelection,
       onEditorKeyDown, onCursorContextChange, onReady,
@@ -695,7 +697,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const inst = editorRef.current
       if (!inst) return
       inst.replaceBeforeCursor(deleteChars, '')
-      if (item.id === 'table') inst.insertTable()
+      if (item.onSelect !== undefined) item.onSelect()
+      else if (item.id === 'table') inst.insertTable()
       else if (item.alertKind !== undefined) inst.insertAlert(item.alertKind)
       else if (item.id === 'mermaid') inst.insertCodeBlock('mermaid')
       else if (item.id === 'code-block') inst.insertCodeBlockWithLanguagePicker()
@@ -714,7 +717,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       if (!L.slashCommandsEnabled || !L.canEdit || L.effectiveMode !== 'wysiwyg') { if (rt.slashOpen) closeSlashMenu(); return }
       const query = extractSlashCommandQuery(ctx)
       if (query === null) { rt.slashDismissedPrefix = null; if (rt.slashOpen) closeSlashMenu(); return }
-      if (filterMarkdownSlashCommands(query, { allowUpload: L.onUploadFiles !== undefined }).length === 0) { if (rt.slashOpen) closeSlashMenu(); return }
+      if (filterMarkdownSlashCommands(query, L.slashOptions).length === 0) { if (rt.slashOpen) closeSlashMenu(); return }
       if (rt.slashOpen || (opts?.allowOpen === true && rt.slashDismissedPrefix !== ctx.textBeforeCursor)) {
         const liveRect = readLiveCaretRect()
         if (liveRect) rt.lastSlashCaretRect = liveRect

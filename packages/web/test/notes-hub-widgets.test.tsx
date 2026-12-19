@@ -225,7 +225,7 @@ describe('notes-hub-widgets', () => {
       e(mods.NoteLinkCompleter, { open: true, query: 'alpha', items: [{ vault: 'default', path: 'a.md', title: 'Alpha Note' }], loading: false, locale: 'en', onPick: noop, onClose: noop }),
       e(mods.PreviewSaveToNotesButton, { source: { kind: 'artifact', artifactId: 'art-ssr', conversationId: 1 }, name: 'doc.md', mime: 'text/markdown', markdown: true, loaded: true, surface: 'modal' }),
     ))))
-    for (const label of ['Outline', 'Mentioned by (1)', 'Link to note', 'Save to Notes']) assert.ok(html.includes(label))
+    for (const label of ['Outline', 'Mentioned by (1)', 'Insert note link', 'Save to Notes']) assert.ok(html.includes(label))
     assert.ok(!EMOJI_RE.test(html))
   })
 })

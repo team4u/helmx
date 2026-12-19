@@ -131,7 +131,7 @@ export function createDomWysiwygLoader(counters?: { mounts: number; destroys: nu
           findNextMatch: () => EMPTY_FIND, findPrevMatch: () => EMPTY_FIND, replaceCurrentMatch: () => EMPTY_FIND,
           replaceAllMatches: () => ({ replaced: 0, state: EMPTY_FIND }),
           insertImage: ({ src, alt }) => mutate(`${currentMd}\n\n![${alt ?? ''}](${src})`),
-          insertLink: ({ href, text }) => mutate(`${currentMd}\n\n[${text}](${href})`),
+          insertLink: ({ href, text }) => mutate(`${currentMd}[${text}](${href})`),
           undo: () => { const prev = undoStack.pop(); if (prev !== undefined) { redoStack.push(currentMd); mutate(prev, undefined, false) } },
           redo: () => { const next = redoStack.pop(); if (next !== undefined) { undoStack.push(currentMd); mutate(next, undefined, false) } },
           setEditable: (v) => pm.setAttribute('contenteditable', String(v)),
@@ -139,6 +139,7 @@ export function createDomWysiwygLoader(counters?: { mounts: number; destroys: nu
           setControlAttributes: (a) => { if (a.ariaLabel !== undefined) pm.setAttribute('aria-label', a.ariaLabel) },
           setMarkdown: (m) => { if (!destroyed && m !== currentMd) { currentMd = m; renderDom(currentMd) } },
           applyMarkdownEdit: (m) => mutate(m), getCursorContext: cursorCtx,
+          replaceBeforeCursor: (count, fragment) => mutate(`${currentMd.slice(0, Math.max(0, currentMd.length - count))}${fragment}`),
           insertText: (frag) => mutate(`${currentMd}${frag}`), replaceAllPlainText: (t) => mutate(t),
           focus: (pos) => { counters?.focusCalls?.push({ kind: 'focus', pos }); pm.focus() },
           focusAtPoint: (pt, fOpts) => {

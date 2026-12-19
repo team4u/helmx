@@ -155,6 +155,7 @@ export const NOTES_COPY = {
 } as const satisfies Record<string, LocalizedText>
 
 export const NOTES_EDITOR_COPY = {
+  insertNoteLink: { en: 'Insert note link', 'zh-CN': '插入笔记链接' },
   titleLabel: { en: 'Title', 'zh-CN': '标题' },
   titlePlaceholder: { en: 'Note title...', 'zh-CN': '输入笔记标题...' },
   bodyPlaceholder: { en: 'Start writing, or type / for tables, callouts, diagrams...', 'zh-CN': '输入正文，按 / 插入表格、提示框、图表或代码块...' },
