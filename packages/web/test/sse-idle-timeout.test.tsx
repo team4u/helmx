@@ -7,7 +7,7 @@ import { settle, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeSnapshotFrame } from './helpers/fixtures.js'
 import { withLiveStore } from './helpers/live-store-harness.js'
-import { controlledEventStream, eventStreamResponse } from './helpers/sse-stream.js'
+import { controlledEventStream, eventStreamResponse, hangingEventStream } from './helpers/sse-stream.js'
 
 const encoder = new TextEncoder()
 const snapshot = makeSnapshotFrame({ bootId: 'test-boot', seq: 1 })
@@ -56,6 +56,23 @@ test('readSseChunkWithDeadline: active chunks, idle timeout, and AbortSignal can
   assert.ok(Date.now() - t1 < 1000)
   await assert.rejects(() => readSseChunkWithDeadline(abortR, 60_000, ctrl.signal), isAbort)
   await abortR.cancel().catch(() => {})
+})
+
+test('hangingEventStream: cancelling runs teardown once when teardown also aborts the request', async () => {
+  const request = new AbortController()
+  let teardowns = 0
+  const reader = hangingEventStream(() => {}, {
+    signal: request.signal,
+    onTeardown() {
+      teardowns += 1
+      request.abort()
+    },
+  }).getReader()
+
+  await reader.cancel()
+
+  assert.equal(request.signal.aborted, true)
+  assert.equal(teardowns, 1)
 })
 
 test('Provider 闭环：挂起流 idle timeout 重连 401 登出 + online/visibilitychange 秒醒与陈旧流重连', async () => {

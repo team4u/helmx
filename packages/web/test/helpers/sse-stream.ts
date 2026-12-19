@@ -28,9 +28,10 @@ function openEventStream(options: HangingEventStreamOptions, emit?: (send: SseFr
 
   const detach = () => {
     const current = controller
+    if (current === undefined) return
     controller = undefined
-    onTeardown?.()
     signal?.removeEventListener('abort', end)
+    onTeardown?.()
     return current
   }
   const end = () => detach()?.close()
@@ -44,13 +45,13 @@ function openEventStream(options: HangingEventStreamOptions, emit?: (send: SseFr
         try {
           await emit(send)
         } catch (error) {
-          if (controller) detach()?.error(error instanceof Error ? error : new Error('测试 SSE 流 emit 失败'))
+          detach()?.error(error instanceof Error ? error : new Error('测试 SSE 流 emit 失败'))
         }
       })()
     },
-    cancel() { if (controller) detach() },
+    cancel() { detach() },
   })
-  return { stream, send, end: () => { if (controller) end() } }
+  return { stream, send, end }
 }
 
 export function hangingEventStream(
