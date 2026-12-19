@@ -279,6 +279,7 @@ function SearchSelectInner<T extends string = string>(props: MultiSelectProps<T>
     count: filteredOptions.length,
     enabled: s.isOpen || inline,
     resetKey: `${s.isOpen}:${searchTerm}`,
+    clearOutOfBounds: true,
     isDisabled: (index) => filteredOptions[index]?.disabled === true,
     onSelect: (index) => toggleValue(filteredOptions[index]!.value),
     scrollActiveItem: s.isOpen,

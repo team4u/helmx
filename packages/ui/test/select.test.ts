@@ -186,3 +186,32 @@ test('Select multiple DOM：单击、键盘导航、activedescendant、多语言
     assert.equal(reopenedSearch.getAttribute('aria-activedescendant'), null)
   })
 })
+
+test('Searchable Select requires a new highlight when options shrink past the active index', async () => {
+  const options = [...FIVE_OPTIONS, { value: 'f', label: 'Foxtrot' }]
+  const changed: string[] = []
+  const renderSelect = (available: SelectOption<string>[]) => e(Select, {
+    open: true, searchable: true, value: '', 'aria-label': 'Choose an option', options: available,
+    onChange: (event: SelectChangeEvent<string>) => changed.push(event.target.value),
+  })
+
+  await withMountedRoot(renderSelect(options), async ({ rerender }) => {
+    const listbox = document.querySelector<HTMLElement>('.helmx-select-popover [role="listbox"]')!
+    const search = document.querySelector<HTMLInputElement>('.helmx-select-search input')!
+    const active = () => search.getAttribute('aria-activedescendant')
+    await actKey(listbox, 'End')
+    assert.match(document.getElementById(active()!)?.textContent ?? '', /Foxtrot/)
+
+    await rerender(renderSelect(FIVE_OPTIONS))
+    assert.equal(active(), null)
+    assert.equal(listbox.getAttribute('aria-activedescendant'), null)
+    assert.equal((await actKey(search, 'Enter')).defaultPrevented, false)
+    assert.deepEqual(changed, [])
+
+    await actKey(search, 'ArrowDown')
+    assert.match(document.getElementById(active()!)?.textContent ?? '', /Alpha/)
+    assert.equal(listbox.getAttribute('aria-activedescendant'), active())
+    assert.equal((await actKey(search, 'Enter')).defaultPrevented, true)
+    assert.deepEqual(changed, ['a'])
+  })
+})

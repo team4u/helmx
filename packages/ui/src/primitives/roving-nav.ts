@@ -33,6 +33,8 @@ export interface UseListKeyboardNavOptions {
   scrollContainerRef?: RefObject<HTMLElement | null>
   /** Changing the list identity resets its uncontrolled highlight and mouse lock. */
   resetKey?: string
+  /** Drop the highlight when the active index falls beyond the end of a changing list. */
+  clearOutOfBounds?: boolean
   loop?: boolean
   activeIndex?: number
   onActiveIndexChange?: (index: number) => void
@@ -275,6 +277,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
     scrollOnKeyboardOnly = false,
     scrollContainerRef,
     resetKey,
+    clearOutOfBounds = false,
     loop = true,
     activeIndex: controlledActiveIndex,
     onActiveIndexChange,
@@ -289,7 +292,9 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
   const reset = selection.resetKey !== resetKey
   if (reset) setSelection({ resetKey, index: resolvedInitial })
   const internalIndex = reset ? resolvedInitial : selection.index
-  const effectiveActiveIndex = enabled ? clampNavIndex(isControlled ? controlledActiveIndex : internalIndex, count) : resolvedInitial
+  const activeIndex = controlledActiveIndex ?? internalIndex
+  const boundedIndex = clearOutOfBounds && activeIndex >= count ? -1 : clampNavIndex(activeIndex, count)
+  const effectiveActiveIndex = enabled ? boundedIndex : resolvedInitial
 
   const itemRefs = useRef<Array<HTMLElement | null>>([])
   const refCallbacks = useRef<Map<number, (node: HTMLElement | null) => void>>(new Map())
