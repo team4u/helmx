@@ -21,6 +21,7 @@ const domThreads = Math.ceil(maxWorkers / 2)
 
 const ISOLATED_FILES = [
   'packages/node/test/node-cli-sigint.test.ts',
+  'packages/test-kit/test/cleanup-test-tmux.test.ts',
   'packages/test-kit/test/test-kit.test.ts',
 ]
 

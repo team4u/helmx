@@ -69,7 +69,9 @@ test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enfor
   assert.deepEqual(allSel.vitestArgs, ['packages'])
   assert.deepEqual(allSel.passthrough, ['--bail=1'])
 
-  assert.deepEqual(resolveSuiteSelection(['--package', 'test-kit'], repoRoot).files, ['packages/test-kit/test/test-kit.test.ts'])
+  const testKitFiles = allFiles.filter((file) => file.startsWith('packages/test-kit/test/'))
+  assert.ok(testKitFiles.length > 0)
+  assert.deepEqual(resolveSuiteSelection(['--package', 'test-kit'], repoRoot).files, testKitFiles)
   const filesSel = resolveSuiteSelection(
     ['--files', 'packages/test-kit/test/test-kit.test.ts', 'packages/test-kit/test/test-kit.test.ts', '--force-process-isolation'],
     repoRoot,
@@ -139,6 +141,7 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
 
 test('run-tests.mjs & test-suites.mjs: end-to-end Vitest pass, --force-process-isolation, and failure exit codes', async () => {
   const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
+  const testKitFileCount = resolveSuiteSelection(['--package', 'test-kit'], repoRoot).files.length
   const scratchDir = path.join(repoRoot, '.helmx', 'test-scratch', `runner-e2e-${process.pid}-${Date.now()}`)
   mkdirSync(scratchDir, { recursive: true })
   const failingFixture = path.join(scratchDir, 'failing.test.ts')
@@ -152,7 +155,7 @@ test('run-tests.mjs & test-suites.mjs: end-to-end Vitest pass, --force-process-i
     ])
     assert.equal(directRes.status, 0, `run-tests.mjs failed:\n${directRes.stderr}\n${directRes.stdout}`)
     assert.equal(isoPkgRes.status, 0, `test-suites.mjs failed:\n${isoPkgRes.stderr}\n${isoPkgRes.stdout}`)
-    assert.match(isoPkgRes.stderr, /\[test-suites\] suite package\(test-kit\): 1 file\(s\) \[force-process-isolation\]/)
+    assert.ok(isoPkgRes.stderr.includes(`[test-suites] suite package(test-kit): ${testKitFileCount} file(s) [force-process-isolation]`), isoPkgRes.stderr)
     assert.notEqual(failRes.status, 0, `failing test must exit non-zero:\n${failRes.stderr}\n${failRes.stdout}`)
   } finally {
     rmSync(scratchDir, { recursive: true, force: true })

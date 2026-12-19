@@ -3,7 +3,7 @@
  * Does NOT register happy-dom at module top-level so Node-pool backend tests stay DOM-free.
  */
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import { PassThrough } from 'node:stream'
@@ -11,6 +11,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { createMemoryDoc, createProxyMock, createReactivePort, waitFor } from '@helmx/test-kit'
+import { cleanupTestTmuxServers } from '@helmx/test-kit/node'
 import {
   createReactDomHarness, ensureHappyDom, mockMatchMedia as stubMatchMedia,
   mustQuery, setNativeControlValue as sharedSetNativeControlValue, stubResizeObserver,
@@ -222,8 +223,13 @@ export function createLocalPosixProvider(nodeState: { online: boolean; platform?
   }
 }
 
-export function killTestTmuxServer(ownerId: string): void {
-  spawnSync('tmux', ['-L', tmuxSocketName(ownerId), 'kill-server'], { stdio: 'ignore' })
+/**
+ * Stop the tmux servers a test started on its own owner sockets and remove their leftover socket files.
+ * One failing owner never skips the others (see `cleanupTestTmuxServers`); tmux strands the socket file
+ * on every server exit, so stopping the server alone is not a cleanup.
+ */
+export function killTestTmuxServer(...ownerIds: string[]): Promise<void> {
+  return cleanupTestTmuxServers(ownerIds.map(tmuxSocketName))
 }
 
 export function createFakeTerminalPipeProvider(opts?: {

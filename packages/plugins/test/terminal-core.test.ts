@@ -1351,7 +1351,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
   it('probes real tmux & agy, runs UTF-8 roundtrip, read/hydration/Hook wait, owner isolation, restart CAS, and stop() keeping tmux alive', async (t) => {
     if (!REAL_TMUX_AVAILABLE) t.skip('requires a POSIX host with real tmux installed')
     const [ownerA, ownerB] = [`testa${randomBytes(4).toString('hex')}`, `testb${randomBytes(4).toString('hex')}`]
-    t.onTestFinished(async () => { killTestTmuxServer(ownerA); killTestTmuxServer(ownerB) })
+    t.onTestFinished(() => killTestTmuxServer(ownerA, ownerB))
 
     const nodeState = { online: true, platform: process.platform }
     const provider = createLocalPosixProvider(nodeState)
@@ -1452,7 +1452,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     if (!REAL_TMUX_AVAILABLE) t.skip('requires a POSIX host with real tmux installed')
     if (!REAL_AGY_AVAILABLE) t.skip('requires the real agy CLI on PATH')
     const owner = `testagy${randomBytes(4).toString('hex')}`
-    t.onTestFinished(async () => { killTestTmuxServer(owner) })
+    t.onTestFinished(() => killTestTmuxServer(owner))
 
     const provider = createLocalPosixProvider({ online: true, platform: process.platform })
     await withManager(provider, { ownerId: owner, debounceMs: 50 }, async ({ manager }) => {
@@ -1475,7 +1475,7 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
   it('retains >600 scrollback lines in real tmux, paginates/greps, enforces offline 409, runs send steps, and wakes wait(matchText)', async (t) => {
     if (!REAL_TMUX_AVAILABLE) t.skip('requires a POSIX host with real tmux installed')
     const owner = `testauto${randomBytes(4).toString('hex')}`
-    t.onTestFinished(async () => { killTestTmuxServer(owner) })
+    t.onTestFinished(() => killTestTmuxServer(owner))
 
     const nodeState = { online: true, platform: process.platform }
     const provider = createLocalPosixProvider(nodeState)

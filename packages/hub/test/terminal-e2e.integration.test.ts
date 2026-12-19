@@ -36,6 +36,7 @@ import {
   type TerminalWorkspaceFileItem,
 } from '@helmx/plugins/terminal'
 import { createNodeDaemon, type NodeDaemon } from '@helmx/node'
+import { cleanupTestTmuxServers } from '@helmx/test-kit/node'
 import {
   cleanupDir,
   makeConversationSummary,
@@ -50,9 +51,9 @@ import {
 const IS_WIN32_HOST = process.platform === 'win32'
 const TMUX_AVAILABLE = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).status === 0
 const hasAgyCli = () => { const r = spawnSync('sh', ['-c', 'command -v agy'], { encoding: 'utf8' }); return r.status === 0 && r.stdout.trim().length > 0 }
+const ownerSocketName = (ownerId: string) => `helmx-${ownerId}`
 const tmuxSocketExists = (ownerId: string, name: string) =>
-  spawnSync('tmux', ['-L', `helmx-${ownerId}`, 'has-session', '-t', name], { encoding: 'utf8' }).status === 0
-const killTmuxBestEffort = (ownerId: string) => { if (ownerId) try { spawnSync('tmux', ['-L', `helmx-${ownerId}`, 'kill-server'], { encoding: 'utf8' }) } catch {} }
+  spawnSync('tmux', ['-L', ownerSocketName(ownerId), 'has-session', '-t', name], { encoding: 'utf8' }).status === 0
 
 const isErr = (code: string, status: number) => (e: unknown): boolean => e instanceof HelmxError && e.code === code && e.status === status
 const termAction = <T = unknown>(kernel: HubHttpTestEnv['kernel'], id: string, input: unknown, ctx?: Record<string, unknown>) =>
@@ -201,8 +202,12 @@ test('builtin:terminal full-stack E2E (POSIX tmux): local+remote node, WS ticket
     await daemon?.close().catch(() => {})
     await hubEnv?.close().catch(() => {})
     await hubEnv2?.close().catch(() => {})
-    for (const id of ownerIds) killTmuxBestEffort(id)
-    await cleanupDir(root)
+    try {
+      // One failing owner must neither skip the other owners nor the temp dir cleanup; failures surface afterwards.
+      await cleanupTestTmuxServers([...ownerIds].map(ownerSocketName))
+    } finally {
+      await cleanupDir(root)
+    }
   })
 
   hubEnv = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
