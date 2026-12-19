@@ -4,10 +4,9 @@ import http from 'node:http'
 import os from 'node:os'
 import { mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
-import { WebSocket } from 'ws'
-import { createBirpc } from 'birpc'
-import { HelmxError, type NodeHealthSnapshot, type NodeHeartbeatInput, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
-import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway, tokenAuthenticator, type HubConnectionLocal } from '@helmx/envfabric'
+import { openNodeWsConnection } from '@helmx/test-kit/node-ws'
+import { HelmxError, type NodeHealthSnapshot, type NodeHeartbeatInput } from '@helmx/protocol'
+import { createEnvFabric, NodeRegistry, sanitizeNodeHealth, attachNodeWsGateway, tokenAuthenticator } from '@helmx/envfabric'
 import { createPlatform, NodeTokenService, type NodeTokenConfigPort } from '@helmx/platform'
 import { NodeManager } from '../src/runtime/node-manager.js'
 import { SecretStash } from '../src/services/index.js'
@@ -15,27 +14,8 @@ import { JsonConfigFile } from '@helmx/env-io'
 import { startHub } from '@helmx/hub-http'
 import { cleanupDir, deferred, sleep as delay, useTempDir } from './helpers.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
+import { RegistrySocket } from './helpers/registry-socket.js'
 import { testRegistryOf } from '@helmx/envfabric/testing'
-
-type WsLike = import('ws').WebSocket
-
-class RegistrySocket {
-  readonly #listeners = new Map<string, Set<() => void>>()
-  OPEN = 1
-  CLOSED = 3
-  readyState = 1
-  on(event: string, listener: () => void): void {
-    let set = this.#listeners.get(event)
-    if (!set) this.#listeners.set(event, (set = new Set()))
-    set.add(listener)
-  }
-  once(event: string, listener: () => void): void {
-    const wrapped = () => { this.#listeners.get(event)?.delete(wrapped); listener() }
-    this.on(event, wrapped)
-  }
-  emit(event: string): void { for (const fn of [...(this.#listeners.get(event) ?? [])]) fn() }
-  close(): void { this.readyState = 3; this.emit('close') }
-}
 
 const validHealth = (): NodeHealthSnapshot => ({
   collectedAt: Date.now(), uptimeSec: 1234, loadAvg: [0.5, 0.25, 0.125],
@@ -45,7 +25,7 @@ const validHealth = (): NodeHealthSnapshot => ({
 async function registerFake(registry: NodeRegistry, nodeId: string, health?: unknown) {
   const socket = new RegistrySocket()
   const result = await registry.register(
-    socket as unknown as WsLike,
+    socket.connection,
     { nodeId, token: `${nodeId}:secret`, hostname: 'probe', platform: 'test', ...(health !== undefined ? { health: health as NodeHealthSnapshot } : {}) },
     () => ({ $close() {} }) as never,
   )
@@ -53,33 +33,11 @@ async function registerFake(registry: NodeRegistry, nodeId: string, health?: unk
 }
 
 async function connectNode(url: string, nodeId: string, token = `${nodeId}:secret`) {
-  const ws = new WebSocket(`${url}/ws/node?nodeId=${encodeURIComponent(nodeId)}`)
-  await new Promise<void>((resolve, reject) => { ws.once('open', () => resolve()); ws.once('error', reject) })
-  const rpc = createBirpc<
-    { register(input: NodeRegisterInput): Promise<NodeRegisterResult>; heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean> },
-    HubConnectionLocal
-  >(
-    { onEnvExecOutput: () => undefined },
-    {
-      post: (data) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data)) },
-      on: (cb) => {
-        ws.on('message', (raw) => {
-          try { cb(JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as ArrayBuffer).toString('utf8')) as never) } catch { /* ignore */ }
-        })
-      },
-      serialize: (d) => d,
-      deserialize: (d) => d as never,
-      timeout: 10_000,
-    },
-  )
+  const { rpc, close } = await openNodeWsConnection(url, nodeId, { onEnvExecOutput: () => undefined })
   return {
-    ws,
-    register: (health?: unknown) => rpc.register({
-      nodeId, token, hostname: 'health-probe', platform: process.platform,
-      ...(health !== undefined ? { health: health as NodeHealthSnapshot } : {}),
-    }),
+    register: (health: NodeHealthSnapshot) => rpc.register({ nodeId, token, hostname: 'health-probe', platform: process.platform, health }),
     heartbeat: (input?: NodeHeartbeatInput) => rpc.heartbeat(nodeId, input),
-    close: () => { try { rpc.$close() } catch { /* noop */ } try { ws.close() } catch { /* noop */ } },
+    close,
   }
 }
 
@@ -175,14 +133,14 @@ test('NodeRegistry: register filtering, noteHeartbeat refresh/keep-alive/invalid
     assert.ok(registry.get('hb-node')!.lastSeenAt >= connBefore.lastSeenAt)
 
     const second = { ...validHealth(), uptimeSec: 999_999, collectedAt: Date.now() }
-    assert.equal(registry.noteHeartbeat('hb-node', socket as unknown as WsLike, { health: second }), true)
+    assert.equal(registry.noteHeartbeat('hb-node', socket.connection, { health: second }), true)
     assert.equal(registry.get('hb-node')!.health!.uptimeSec, 999_999)
     assert.ok(registry.get('hb-node')!.health!.collectedAt >= first.collectedAt)
 
     const keep = registry.get('hb-node')!.health
-    assert.equal(registry.noteHeartbeat('hb-node', socket as unknown as WsLike), true)
+    assert.equal(registry.noteHeartbeat('hb-node', socket.connection), true)
     assert.deepEqual(registry.get('hb-node')!.health, keep)
-    assert.equal(registry.noteHeartbeat('hb-node', socket as unknown as WsLike, { health: { ...validHealth(), memFreeBytes: Number.NaN } as never }), true)
+    assert.equal(registry.noteHeartbeat('hb-node', socket.connection, { health: { ...validHealth(), memFreeBytes: Number.NaN } as never }), true)
     assert.deepEqual(registry.get('hb-node')!.health, keep)
 
     // Forged heartbeats rejected
@@ -190,9 +148,9 @@ test('NodeRegistry: register filtering, noteHeartbeat refresh/keep-alive/invalid
     const a = await registerFake(registry, 'victim-node', victim)
     const b = await registerFake(registry, 'attacker-node')
     const stranger = new RegistrySocket()
-    assert.equal(registry.noteHeartbeat('victim-node', b.socket as unknown as WsLike, { health: { ...validHealth(), uptimeSec: 666 } }), false)
-    assert.equal(registry.noteHeartbeat('victim-node', stranger as unknown as WsLike, { health: validHealth() }), false)
-    assert.equal(registry.noteHeartbeat('ghost', a.socket as unknown as WsLike, { health: validHealth() }), false)
+    assert.equal(registry.noteHeartbeat('victim-node', b.socket.connection, { health: { ...validHealth(), uptimeSec: 666 } }), false)
+    assert.equal(registry.noteHeartbeat('victim-node', stranger.connection, { health: validHealth() }), false)
+    assert.equal(registry.noteHeartbeat('ghost', a.socket.connection, { health: validHealth() }), false)
     assert.deepEqual(registry.get('victim-node')?.health, victim)
   } finally {
     await registry.close()
@@ -359,7 +317,7 @@ test('NodeManager: token persistence atomicity, concurrent serialization, fail-c
   })
   nodes2.bindEvents()
   const regWith = (token: string) => testRegistryOf(fabric2).register(
-    new RegistrySocket() as unknown as WsLike, { nodeId: 'gpu-box', token, hostname: 'probe', platform: 'test' }, () => ({ $close() {} }) as never,
+    new RegistrySocket().connection, { nodeId: 'gpu-box', token, hostname: 'probe', platform: 'test' }, () => ({ $close() {} }) as never,
   )
   try {
     assert.deepEqual(await regWith('gpu-box:secret'), { accepted: false, reason: 'invalid token' })
@@ -398,18 +356,18 @@ test('NodeManager: token persistence atomicity, concurrent serialization, fail-c
     f3.published.length = 0
     t3.length = 0
 
-    testRegistryOf(f3.envFabric).noteHeartbeat('health-ev', reg.socket as unknown as WsLike, { health: initH })
+    testRegistryOf(f3.envFabric).noteHeartbeat('health-ev', reg.socket.connection, { health: initH })
     assert.equal(f3.published.length, 0)
     assert.equal(t3.length, 0)
 
-    testRegistryOf(f3.envFabric).noteHeartbeat('health-ev', reg.socket as unknown as WsLike, { health: { ...initH, uptimeSec: 250 } })
+    testRegistryOf(f3.envFabric).noteHeartbeat('health-ev', reg.socket.connection, { health: { ...initH, uptimeSec: 250 } })
     assert.equal(t3.length, 0)
     assert.equal((f3.published[0]!.payload as { node?: { health?: { uptimeSec?: number } } }).node?.health?.uptimeSec, 250)
 
     await delay(180)
-    assert.equal(testRegistryOf(f3.envFabric).noteHeartbeat('health-ev', reg.socket as unknown as WsLike), true)
+    assert.equal(testRegistryOf(f3.envFabric).noteHeartbeat('health-ev', reg.socket.connection), true)
     await delay(180)
-    assert.equal(testRegistryOf(f3.envFabric).noteHeartbeat('health-ev', reg.socket as unknown as WsLike), true)
+    assert.equal(testRegistryOf(f3.envFabric).noteHeartbeat('health-ev', reg.socket.connection), true)
     assert.equal(t3.length, 0)
     assert.ok(f3.envFabric.control.get('health-ev'))
     assert.equal(f3.envFabric.control.get('health-ev')!.health, undefined)

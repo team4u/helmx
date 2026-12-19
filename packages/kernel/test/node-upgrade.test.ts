@@ -22,29 +22,10 @@ import { startHub } from '@helmx/hub-http'
 import { hubVersion, normalizeExplicitVersion, compareStrictSemVer } from '../src/runtime/semver.js'
 import type { CleanupRegistrar } from './helpers.js'
 import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
+import { RegistrySocket } from './helpers/registry-socket.js'
 
 const waitFor = (cond: () => boolean | Promise<boolean>, timeoutMs: number, what: string) =>
   kitWaitFor(cond, { timeoutMs, intervalMs: 25, message: `wait timed out: ${what}` })
-
-type WsLike = import('ws').WebSocket
-
-class RegistrySocket {
-  readonly #listeners = new Map<string, Set<() => void>>()
-  OPEN = 1
-  CLOSED = 3
-  readyState = 1
-  on(event: string, listener: () => void): void {
-    let set = this.#listeners.get(event)
-    if (!set) this.#listeners.set(event, (set = new Set()))
-    set.add(listener)
-  }
-  once(event: string, listener: () => void): void {
-    const wrapped = () => { this.#listeners.get(event)?.delete(wrapped); listener() }
-    this.on(event, wrapped)
-  }
-  emit(event: string): void { for (const fn of [...(this.#listeners.get(event) ?? [])]) fn() }
-  close(): void { this.readyState = 3; this.emit('close') }
-}
 
 function useRegistry(t: CleanupRegistrar): NodeRegistry {
   const registry = new NodeRegistry({ authenticate: () => true })
@@ -59,7 +40,7 @@ async function registerRaw(
 ) {
   const socket = new RegistrySocket()
   const outcome = await registry.register(
-    socket as unknown as WsLike,
+    socket.connection,
     {
       nodeId, token: `${nodeId}:secret`, hostname: 'upgrade-probe', platform: 'test',
       ...(extra.version !== undefined ? { version: extra.version } : {}),
@@ -113,7 +94,7 @@ describe('node-upgrade (concurrent)', { concurrent: true }, () => {
 
     // Solo commit without waiter (local CLI upgrade) ACKs true
     const { socket: solo } = await registerRaw(registry, 'n-cli', { version: '2.0.0', upgradeAttemptId: 'cli-1' })
-    assert.equal(registry.noteHeartbeat('n-cli', solo as unknown as WsLike, {
+    assert.equal(registry.noteHeartbeat('n-cli', solo.connection, {
       upgradeCommit: { attemptId: 'cli-1', version: '2.0.0', previousVersion: '1.9.0', pid: 11 },
     }), true)
 
@@ -140,16 +121,16 @@ describe('node-upgrade (concurrent)', { concurrent: true }, () => {
       { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: -3 },
       { attemptId: 'a1' } as never,
     ]) {
-      assert.equal(registry.noteHeartbeat('u1', cand.socket as unknown as WsLike, { upgradeCommit: bad }), false)
+      assert.equal(registry.noteHeartbeat('u1', cand.socket.connection, { upgradeCommit: bad }), false)
     }
     const { socket: stranger } = await registerRaw(registry, 'u2', { version: '1.1.0', upgradeAttemptId: 'a1' })
-    assert.equal(registry.noteHeartbeat('u1', stranger as unknown as WsLike, {
+    assert.equal(registry.noteHeartbeat('u1', stranger.connection, {
       upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: 1 },
     }), false)
-    assert.equal(registry.noteHeartbeat('u1', cand.socket as unknown as WsLike, {}), true)
+    assert.equal(registry.noteHeartbeat('u1', cand.socket.connection, {}), true)
     assert.equal(registry.hasUpgradeWaiter('u1'), true)
 
-    assert.equal(registry.noteHeartbeat('u1', cand.socket as unknown as WsLike, {
+    assert.equal(registry.noteHeartbeat('u1', cand.socket.connection, {
       upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: 4242 },
     }), true)
     assert.deepEqual(await handle.result, { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true, pid: 4242 })
@@ -490,7 +471,7 @@ test('registry.openTunnel rejects malformed RPC results (502) and ws-gateway cat
   })
 
   const reg = await registry.register(
-    new RegistrySocket() as unknown as WsLike,
+    new RegistrySocket().connection,
     { nodeId: 't-malformed', token: 't-malformed:secret', hostname: 'h', platform: 'test' },
     () => ({ $close() {}, nodeTunnelOpen: async () => undefined as never }) as never,
   )

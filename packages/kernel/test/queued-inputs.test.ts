@@ -12,13 +12,11 @@ import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError, type ConversationLive } from '@helmx/protocol'
 import { MAX_INPUT_BYTES, MAX_INPUT_ENTRY_BYTES, MAX_QUEUED_INPUT_BYTES, MAX_QUEUED_INPUTS, submitDurableInput } from '../src/runtime/conversation-service/input-rewind.js'
-import { ConversationTracker } from '../src/runtime/conversations.js'
+import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { deriveConversationLive, type InboxItemLike } from '../src/runtime/entries.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { assertRejectsCode, deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
-import { findLive, holdNextTurn, makeConvMeta, registerHoldTool } from './helpers/conv-fixture.js'
+import { findLive, holdNextTurn, makeConvMeta, registerHoldTool, openTrackerHarness } from './helpers/conv-fixture.js'
 import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 const mirrorOf = (k: KernelRuntime, cid: number) => {
@@ -65,18 +63,12 @@ describe('deriveConversationLive queuedInputs', () => {
 
 describe('ConversationTracker & KernelRuntime queuedInputs', () => {
   it('ConversationTracker emits queued steer/followUp in live (steer first) and clears once consumed', async (t) => {
-    const db = await openHelmxDatabase(useTempDir(t, 'helmx-queued-'))
-    const store = new HelmxStore(db)
-    await store.load()
-    const { models, faux } = makeFauxModels()
-    const harness = await Harness.open(db.storage, { models: () => models, registry: createRegistry(), settings: { followUpMode: 'all', steeringMode: 'all' } }, BACKGROUND_CONTEXT)
-    harness.resume()
-    const lives: ConversationLive[] = []
-    const tracker = new ConversationTracker({
-      harness,
-      store,
-      events: { onSummaryChanged: () => {}, onInputCommitted: () => {}, onAssistantText: () => {}, onTurnSettled: () => {}, onLiveChanged: (l) => { lives.push(l) } },
+    const dir = useTempDir(t, 'helmx-queued-')
+    const { database: db, store, harness, faux, makeTracker } = await openTrackerHarness(dir, {
+      settings: { followUpMode: 'all', steeringMode: 'all' },
     })
+    const lives: ConversationLive[] = []
+    const tracker = makeTracker({ onLiveChanged: (live) => { lives.push(live) } })
     const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
     const id = conv.id as number
     t.onTestFinished(async () => {

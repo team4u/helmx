@@ -10,12 +10,10 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { WebSocket, type RawData } from 'ws'
 import { HelmxError, type PluginChannelConnection, type PluginDefinition } from '@helmx/protocol'
-import { PluginHost, ProcessTokenAuthority, SecretStash } from '@helmx/kernel'
-import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
-import { cleanupDir, makeTempDir, waitFor } from '@helmx/test-kit/node'
-import { isWsOriginAllowed, startHub, type NodeServerKernelTarget } from '../src/index.js'
+import { waitFor, type CleanupRegistrar } from '@helmx/test-kit/node'
+import { isWsOriginAllowed, startHub } from '../src/index.js'
 import { attachPluginChannelGateway } from '../src/ws-plugin-gateway.js'
-import { createHttpTestKernel } from './helpers/mock-kernel.js'
+import { createPluginHostHarness } from './helpers/mock-kernel.js'
 
 interface WsFrame { data: string | Uint8Array; isBinary: boolean }
 interface WsTestClient {
@@ -71,28 +69,24 @@ function connectWs(url: string, headers?: Record<string, string>): Promise<WsTes
 }
 
 async function createChannelHubHarness(
-  t: { onTestFinished: (fn: () => void | Promise<void>) => void },
+  t: CleanupRegistrar,
   options: { plugins: PluginDefinition[]; allowedWsOrigins?: readonly string[]; firstFrameTimeoutMs?: number },
 ) {
-  const dataDir = await makeTempDir('helmx-hub-channel-')
-  const stash = new SecretStash()
-  const processTokens = new ProcessTokenAuthority(dataDir)
-  const host = new PluginHost({
-    dataDir, docs: new MemoryDocStore(), redactText: (s) => stash.redact(s),
-    host: { ...createPluginHostBackendFixture(), emitEvent: () => {}, redact: (s) => stash.redact(s) },
+  const plugin = await createPluginHostHarness(undefined, options.plugins, {
+    prefix: 'helmx-hub-channel-', token: 'user-bearer-token',
   })
-  for (const def of options.plugins) await host.register(def, { enabled: true })
   const hub = await startHub({
-    kernel: createHttpTestKernel({
-      dataDir, auth: { verifyToken: async (tok: string) => tok === 'user-bearer-token' }, processTokens, plugins: host, stash,
-    }) as unknown as NodeServerKernelTarget,
+    kernel: plugin.kernel,
     port: 0,
     ...(options.allowedWsOrigins ? { allowedWsOrigins: options.allowedWsOrigins } : {}),
     ...(options.firstFrameTimeoutMs !== undefined ? { pluginChannelFirstFrameTimeoutMs: options.firstFrameTimeoutMs } : {}),
   })
-  t.onTestFinished(async () => { await hub.close().catch(() => {}); await host.dispose().catch(() => {}); await cleanupDir(dataDir) })
+  t.onTestFinished(async () => {
+    await hub.close().catch(() => {})
+    await plugin.close()
+  })
   return {
-    hub, host, processTokens, wsBaseUrl: hub.url.replace(/^http:/, 'ws:'),
+    host: plugin.host, processTokens: plugin.processTokens, wsBaseUrl: hub.url.replace(/^http:/, 'ws:'),
     requestTicket(pluginId: string, channelId: string, body: unknown, token: string | null = 'user-bearer-token', contentType = 'application/json') {
       const headers: Record<string, string> = {}
       if (token !== null) headers.authorization = `Bearer ${token}`

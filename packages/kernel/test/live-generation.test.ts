@@ -8,16 +8,12 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import type { ConversationEntry, ConversationLive, HelmxSnapshot } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { ConversationTracker } from '../src/runtime/conversations.js'
 import { deriveConversationLive, liveGenerationOf } from '../src/runtime/entries.js'
 import { EventHub } from '../src/runtime/events.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
-import { makeFauxModels, useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
-import { makeConvMeta } from './helpers/conv-fixture.js'
+import { useTempDir as allocTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
+import { makeConvMeta, openTrackerHarness } from './helpers/conv-fixture.js'
 
 describe('liveGenerationOf & deriveConversationLive: bounded projection', () => {
   const cases: Array<[string, unknown, number | undefined, Parameters<typeof liveGenerationOf>[2], unknown]> = [
@@ -201,19 +197,10 @@ describe('conversation.live generation event boundary validation', () => {
 describe('ConversationTracker real SDK: live frame generation facts', () => {
   async function openThrottled(t: CleanupRegistrar) {
     const dir = allocTempDir(t, 'helmx-live-generation-')
-    const db = await openHelmxDatabase(dir)
-    const store = new HelmxStore(db)
-    await store.load()
-    const { models, faux } = makeFauxModels({ tokensPerSecond: 20 })
-    const harness = await Harness.open(db.storage, { models: () => models, registry: createRegistry() }, BACKGROUND_CONTEXT)
-    harness.resume()
+    const { database: db, store, harness, faux, makeTracker } = await openTrackerHarness(dir, { fauxOptions: { tokensPerSecond: 20 } })
     const lives: ConversationLive[] = []
     const entries: ConversationEntry[] = []
-    const tracker = new ConversationTracker({
-      harness,
-      store,
-      events: { onSummaryChanged: () => {}, onInputCommitted: () => {}, onAssistantText: () => {}, onTurnSettled: () => {}, onLiveChanged: (l) => lives.push(l), onEntryCommitted: (_id, e) => entries.push(e) },
-    })
+    const tracker = makeTracker({ onLiveChanged: (live) => lives.push(live), onEntryCommitted: (_id, entry) => entries.push(entry) })
     const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
     const id = conv.id as number
     store.upsertConv(makeConvMeta(id))

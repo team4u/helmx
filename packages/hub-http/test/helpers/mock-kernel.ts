@@ -123,7 +123,7 @@ export function parseSseBlocks(text: string): Array<{ event: string; data: unkno
 
 export interface PluginHostHttpHarness {
   readonly dataDir: string; readonly host: PluginHost; readonly processTokens: ProcessTokenAuthority
-  readonly stash: SecretStash | undefined; readonly handle: (req: Request) => Promise<Response>
+  readonly kernel: KernelHttpTarget; readonly stash: SecretStash | undefined; readonly handle: (req: Request) => Promise<Response>
   req(path: string, init?: RequestInit): Promise<Response>
   postMcp(body: unknown, opts?: { token?: string; origin?: string; host?: string; rawBody?: string }): Promise<Response>
   close(): Promise<void>
@@ -155,14 +155,17 @@ export async function createPluginHostHarness(
   })
   for (const def of plugins) await host.register(def, { enabled: true })
   opts.extraCoreActions?.(host)
+  const kernel = createHttpTestKernel({
+    dataDir, auth: { verifyToken: async (tok: string) => tok === expectedToken }, processTokens, plugins: host, stash,
+  })
   const handle = createHubHandler({
-    kernel: createHttpTestKernel({ dataDir, auth: { verifyToken: async (tok: string) => tok === expectedToken }, processTokens, plugins: host, stash }),
+    kernel,
     ...(opts.productRoutes !== undefined ? { productRoutes: opts.productRoutes } : {}),
   })
   const close = async (): Promise<void> => { await host.dispose().catch(() => {}); await cleanupDir(dataDir) }
   t?.onTestFinished(close)
   return {
-    dataDir, host, processTokens, stash, handle, close,
+    dataDir, host, processTokens, kernel, stash, handle, close,
     req(path: string, init: RequestInit = {}) {
       const headers = new Headers(init.headers)
       if (!headers.has('authorization')) headers.set('authorization', `Bearer ${expectedToken}`)
