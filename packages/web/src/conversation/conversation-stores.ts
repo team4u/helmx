@@ -118,39 +118,7 @@ export function clearConversationFormDirty(key: string): void {
 }
 
 // ============================================================================
-// 2. Right-Stage Dirty Store
-// ============================================================================
-const rightStageDirtyTabs = new Set<string>()
-const rightStageDirtyEmitter = createEmitter()
-export const EMPTY_RIGHT_STAGE_DIRTY_KEYS: ReadonlyArray<string> = []
-let cachedRightStageDirtyKeys: ReadonlyArray<string> = EMPTY_RIGHT_STAGE_DIRTY_KEYS
-
-function notifyRightStageDirty(): void {
-  cachedRightStageDirtyKeys = rightStageDirtyTabs.size === 0 ? EMPTY_RIGHT_STAGE_DIRTY_KEYS : Array.from(rightStageDirtyTabs).sort()
-  rightStageDirtyEmitter.emit()
-}
-
-export function setRightStageTabDirty(tabKey: string, dirty: boolean): void {
-  if (dirty) {
-    if (rightStageDirtyTabs.has(tabKey)) return
-    rightStageDirtyTabs.add(tabKey)
-  } else if (!rightStageDirtyTabs.delete(tabKey)) {
-    return
-  }
-  notifyRightStageDirty()
-}
-
-export const clearRightStageTabDirty = (tabKey: string): void => setRightStageTabDirty(tabKey, false)
-export function resetRightStageDirty(): void {
-  if (rightStageDirtyTabs.size === 0) return
-  rightStageDirtyTabs.clear()
-  notifyRightStageDirty()
-}
-export const getRightStageDirtyKeys = (): ReadonlyArray<string> => cachedRightStageDirtyKeys
-export const subscribeRightStageDirty = rightStageDirtyEmitter.subscribe
-
-// ============================================================================
-// 3. Recoverable Composer Draft Store
+// 2. Recoverable Composer Draft Store
 // ============================================================================
 export interface RecoverableComposerDraft {
   conversationId: number
@@ -231,7 +199,7 @@ export function formatRecoverableDraftSummary(
 }
 
 // ============================================================================
-// 4. Composer Insert Bridge
+// 3. Composer Insert Bridge
 // ============================================================================
 const PENDING_TTL_MS = 15_000
 const MAX_PENDING_CONVERSATIONS = 16
@@ -382,7 +350,7 @@ export function clearPendingComposerInserts(conversationId?: number): void {
 }
 
 // ============================================================================
-// 5. Standby Draft & Focus Store + Pure Standby Helpers
+// 4. Standby Draft & Focus Store + Pure Standby Helpers
 // ============================================================================
 export interface StandbyLocalFile {
   key: string
@@ -990,7 +958,7 @@ export function initialStandbyProfileActiveIndex(
 }
 
 // ============================================================================
-// 6. Composer Controller & Focus Helpers
+// 5. Composer Controller & Focus Helpers
 // ============================================================================
 const focusRequestListeners = new WeakMap<object, () => void>()
 
@@ -1111,7 +1079,7 @@ export function useComposerController(bindings: ComposerControllerBindings): Com
 }
 
 // ============================================================================
-// 7. Session Draft Persistence & Input History
+// 6. Session Draft Persistence & Input History
 // ============================================================================
 export const COMPOSER_DRAFT_KEY = 'composer-draft' as const
 export const COMPOSER_INPUT_HISTORY_KEY = 'composer-input-history' as const
@@ -1301,7 +1269,7 @@ export function useComposerInputHistory(scopeKey: string): InputHistoryItem[] {
 }
 
 // ============================================================================
-// 8. Slash Menu Preferences & Fuzzy Partitioning
+// 7. Slash Menu Preferences & Fuzzy Partitioning
 // ============================================================================
 export const COMPOSER_SLASH_FAVORITES_KEY = 'composer-slash-favorites' as const
 export const COMPOSER_SLASH_RECENT_KEY = 'composer-slash-recent' as const

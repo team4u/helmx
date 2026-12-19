@@ -5,10 +5,10 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions, type RightStageFrame } from '../src/lib/types.js'
 import {
   activateRightStageTab, activeRightConversationId, activeRightStageFrame, activeRightWorkbenchTab, annotateRightStageFrame,
-  canPromoteRightFrame, closeOtherRightStageTabs, closeRightStageTab, closeRightStageTabsToRight,
+  canPromoteRightFrame, closeRightStageTab, closeRightStageTabSet,
   collectRightStageConversationFrameIds, collectRightStageConversationIds, computeRightStageKeptAliveKeys,
   DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, DEFAULT_WORKBENCH_TAB, EMPTY_RIGHT_STAGE,
-  excludePrimaryTargetFrame, getRememberedTabRightStage, isActiveRightWorkbench, isDuplicateOfPrimaryTarget,
+  excludePrimaryTargetFrame, isActiveRightWorkbench, isDuplicateOfPrimaryTarget,
   isOpeningCenterDrawer, isSkillsScopeChanged, MAX_REMEMBERED_TAB_RIGHT_STAGES, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES,
   MAX_RIGHT_STAGE_TABS, openRightStageTab, parsePluginWorkbenchTab, pinRightStageTab,
   pruneConversationFromRightStageMemory, pruneRightStageFrames, rekeyRightStageDocFrames, removeConversationFromRightStage,
@@ -68,9 +68,9 @@ test('帧键映射 + 页签打开/预览/固定/激活/关闭 + 容量淘汰 + �
   stage = closeRightStageTab(openRightStageTab(stage, { kind: 'conversation', conversationId: 9 }), 'c:9')
   assert.equal(stage.activeKey, 'wb:1:changes')
 
-  stage = closeRightStageTabsToRight(stage, 'wb:1:changes')
+  stage = closeRightStageTabSet(stage, new Set(['c:2']), 'wb:1:changes')
   assert.deepEqual(keysOf(stage), ['wb:1:artifacts', 'wb:1:changes'])
-  stage = closeOtherRightStageTabs(stage, 'wb:1:artifacts')
+  stage = closeRightStageTabSet(stage, new Set(['wb:1:changes']), 'wb:1:artifacts')
   assert.deepEqual(keysOf(stage), ['wb:1:artifacts'])
 
   // Capacity LRU eviction
@@ -148,18 +148,18 @@ test('历史策略、伴随记忆 LRU、主目标去重与插件裁剪', () => {
   setRememberedTabRightStage(mem, 'c/1', remembered, true, true, 2)
   setRememberedTabRightStage(mem, 'screen:builtin:notes/library', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'conversation', conversationId: 22 }), false, true, 2)
 
-  const r1 = getRememberedTabRightStage(mem, 'c/1')
+  const r1 = mem.get('c/1')
   assert.ok(r1?.collapsed && !r1.maximized && r1.stage.tabs.length === 3 && r1.stage.previewKey === 'file:1:README.md')
 
-  setRememberedTabRightStage(mem, 'settings:models', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 4, tab: 'files' }), false, true, 2)
-  assert.ok(getRememberedTabRightStage(mem, 'screen:builtin:notes/library') === undefined && getRememberedTabRightStage(mem, 'c/1') !== undefined && getRememberedTabRightStage(mem, 'settings:models')?.maximized)
+  setRememberedTabRightStage(mem, 'settings:models', openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 4, tab: 'files' }), false, true, 2, ['file:1:README.md'])
+  assert.ok(!mem.has('screen:builtin:notes/library') && mem.has('c/1') && mem.get('settings:models')?.maximized)
 
   pruneConversationFromRightStageMemory(mem, 2)
-  const afterPrune = getRememberedTabRightStage(mem, 'c/1')
+  const afterPrune = mem.get('c/1')
   assert.equal(afterPrune?.collapsed, true)
   assert.deepEqual(keysOf(afterPrune!.stage), ['wb:1:artifacts', 'file:1:README.md'])
   setRememberedTabRightStage(mem, 'c/1', EMPTY_RIGHT_STAGE, false, false, 2)
-  assert.equal(getRememberedTabRightStage(mem, 'c/1'), undefined)
+  assert.equal(mem.get('c/1'), undefined)
 
   // Duplicate & exclude checks across all 5 primary kinds
   const dupCases: Array<[RightStageFrame, Parameters<typeof isDuplicateOfPrimaryTarget>[1], boolean]> = [
@@ -241,7 +241,9 @@ test('replaceRightStageTab、reorderRightStageTab 与 right-stage-view-model 锁
   const clamped = reorderRightStageTab(moved, 'file:1:README.md', 99)
   assert.deepEqual(keysOf(clamped), ['wb:primary:artifacts', 'c:2', 'file:1:README.md'])
   assert.ok(reorderRightStageTab(clamped, 'c:2', 1) === clamped && reorderRightStageTab(clamped, 'missing', 0) === clamped && reorderRightStageTab(clamped, 'c:2', Number.NaN) === clamped)
-  assert.deepEqual(keysOf(closeRightStageTabsToRight(moved, 'wb:primary:artifacts')), ['file:1:README.md', 'wb:primary:artifacts'])
+  const closed = closeRightStageTabSet(activateRightStageTab(moved, 'c:2'), new Set(['c:2']), 'wb:primary:artifacts')
+  assert.deepEqual(keysOf(closed), ['file:1:README.md', 'wb:primary:artifacts'])
+  assert.equal(closed.activeKey, 'wb:primary:artifacts')
 
   // right-stage-view-model
   const en = createWebTranslator('en'), groupedUi = groupUiContributions([])

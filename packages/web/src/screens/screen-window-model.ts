@@ -1,12 +1,11 @@
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
+import { latestWindowUse, trimWindows } from '../lib/window-retention.js'
 
 export type ScreenResolvedTarget = Extract<ResolvedTarget, { kind: 'screen' }>
 
 export interface ScreenWindowEntry {
   readonly frameId: string
   tabKey: string
-  pluginId: string
-  screenId: string
   target: ScreenResolvedTarget
   lastUsedAt: number
 }
@@ -32,7 +31,7 @@ export function touchScreenWindows(
   dirtyKeys?: ReadonlySet<string>,
   busyKeys?: ReadonlySet<string>,
 ): ReadonlyArray<ScreenWindowEntry> {
-  const maxLastUsed = windows.length > 0 ? Math.max(...windows.map((w) => w.lastUsedAt)) : 0
+  const maxLastUsed = latestWindowUse(windows)
   const existing = windows.find((w) => w.tabKey === active.tabKey)
   if (
     existing !== undefined &&
@@ -48,8 +47,8 @@ export function touchScreenWindows(
       ? windows.find(
           (w) =>
             w.tabKey === active.replaceFromKey &&
-            w.pluginId === active.target.pluginId &&
-            w.screenId === active.target.screenId,
+            w.target.pluginId === active.target.pluginId &&
+            w.target.screenId === active.target.screenId,
         )
       : undefined
 
@@ -57,34 +56,16 @@ export function touchScreenWindows(
   const entry: ScreenWindowEntry = {
     frameId: existing?.frameId ?? replaceable?.frameId ?? allocateFrameId(windows, active.tabKey),
     tabKey: active.tabKey,
-    pluginId: active.target.pluginId,
-    screenId: active.target.screenId,
     target: existing !== undefined && isSameResolvedTarget(existing.target, active.target) ? existing.target : active.target,
     lastUsedAt: now,
   }
-  const next = existing !== undefined
-    ? windows.map((w) => (w.tabKey === active.tabKey ? entry : w))
-    : replaceable !== undefined
-      ? windows.map((w) => (w.frameId === replaceable.frameId ? entry : w))
-      : [...windows, entry]
-
-  while (next.length > limit) {
-    let idleIdx = -1
-    let busyIdx = -1
-    for (let i = 0; i < next.length; i++) {
-      const c = next[i]!
-      if (c.tabKey === active.tabKey || dirtyKeys?.has(c.tabKey)) continue
-      if (busyKeys?.has(c.tabKey)) {
-        if (busyIdx === -1 || c.lastUsedAt < next[busyIdx]!.lastUsedAt) busyIdx = i
-      } else if (idleIdx === -1 || c.lastUsedAt < next[idleIdx]!.lastUsedAt) {
-        idleIdx = i
-      }
-    }
-    const victim = idleIdx !== -1 ? idleIdx : busyIdx
-    if (victim === -1) break
-    next.splice(victim, 1)
-  }
-  return next
+  const next = windows.slice()
+  const previous = existing ?? replaceable
+  next[previous === undefined ? windows.length : windows.indexOf(previous)] = entry
+  return trimWindows(next, limit, (window) => {
+    if (window === entry || dirtyKeys?.has(window.tabKey)) return 'protected'
+    return busyKeys?.has(window.tabKey) ? 'busy' : 'idle'
+  })
 }
 
 export interface PruneScreenWindowsOptions {
@@ -103,7 +84,7 @@ export function pruneScreenWindows(
     if (options.openTabKeys && options.openTabKeys.size > 0 && entry.tabKey !== options.activeTabKey && !options.openTabKeys.has(entry.tabKey)) {
       return false
     }
-    if (options.screensLoaded && options.validScreenCoords && !options.validScreenCoords.has(`${entry.pluginId}/${entry.screenId}`)) {
+    if (options.screensLoaded && options.validScreenCoords && !options.validScreenCoords.has(`${entry.target.pluginId}/${entry.target.screenId}`)) {
       return false
     }
     return true

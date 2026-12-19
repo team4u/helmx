@@ -30,7 +30,6 @@ import {
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
-import { ConversationPane } from './conversation/ConversationPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
 import { RightStageShell, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
@@ -159,21 +158,14 @@ const WorkspaceFilePreviewModal = lazyWithRetry(() => lazy(() => import('./conve
 const SkillPreviewModal = lazyWithRetry(() => lazy(() => import('./skills/SkillPreviewModal.js').then((m) => ({ default: m.SkillPreviewModal }))), true)
 
 function renderPaneTarget(target: ResolvedTarget, options: { panel: 'primary' | 'split' } & RightStageTargetRenderOptions): ReactNode {
-  const { panel, visible, tabKey, onTabMetaChange, setBeforeTabClose, onPinTab, onCloseTab } = options
+  const { panel, ...tabOptions } = options
   const splitProps = panel === 'split' ? { isSplit: true as const } : {}
   switch (target.kind) {
-    case 'conversation': return panel === 'primary' ? null : <ConversationPane key={`split-conv-${target.conversationId}`} conversationId={target.conversationId} {...splitProps} />
+    case 'conversation': return null
     case 'agent': return <AgentStandbyPane key={standbyDraftKey({ panel, ...target })} profileId={target.profileId} nodeId={target.nodeId} cwd={target.cwd} {...splitProps} />
-    case 'screen': return panel === 'primary' ? null : (
-      <ScreenHost
-        key={`${panel}-screen-${target.pluginId}-${target.screenId}`} pluginId={target.pluginId} screenId={target.screenId}
-        visible={visible} tabKey={tabKey} onTabMetaChange={onTabMetaChange}
-        targetOverride={target}
-        {...(onPinTab !== undefined ? { onPinTab } : {})}
-        {...(onCloseTab !== undefined ? { onCloseTab } : {})}
-        {...(setBeforeTabClose !== undefined ? { setBeforeTabClose } : {})} {...splitProps}
-      />
-    )
+    case 'screen': return panel === 'split' ? (
+      <ScreenHost key={`${target.pluginId}/${target.screenId}`} pluginId={target.pluginId} screenId={target.screenId} targetOverride={target} isSplit {...tabOptions} />
+    ) : null
     case 'overview': return <ConversationOverview key={`${panel}-overview`} {...splitProps} />
     case 'plugins': return <PluginCenter key={`${panel}-plugins`} {...splitProps} />
     case 'profiles': return <ProfileCenter key={`${panel}-profiles`} {...splitProps} />

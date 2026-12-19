@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   KeepAliveBoundary, useIsomorphicLayoutEffect,
-  type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate,
 } from '@helmx/ui'
 import {
   useAuthConnection, useGroupedUi, useHelmxExternalStore, usePlugins, useWorkspaceTabs,
 } from '../lib/store-context.js'
-import type { HelmxExternalStore } from '../lib/helmx-store.js'
 import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import { ScreenHost } from './ScreenHost.js'
+import { useScreenTabBinding } from './use-screen-tab-binding.js'
 import {
   DEFAULT_SCREEN_WINDOW_LIMIT, pruneScreenWindows, touchScreenWindows,
   type ScreenResolvedTarget, type ScreenWindowEntry,
@@ -152,45 +151,9 @@ function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visib
     return () => { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId) }
   }, [visible])
 
-  // Metadata and close-guard bridge lives outside <Activity> so hiding preserves them until real unmount.
-  // A binding is scoped to one tab key: `replaceTarget` keeps this frame mounted and only swaps the key, so the
-  // outgoing binding is torn down (and its store entries released) before the child <Screen> publishes for the new
-  // one. The new binding is therefore live when that publish lands, which is what keeps a renamed document from
-  // inheriting the previous key's stale title / dirty state / close guard.
-  const [binding] = useState(() => ({
-    key: entry.tabKey, store: externalStore as HelmxExternalStore | null, live: false,
-    meta: null as ScreenTabMetaUpdate | null, guard: null as ScreenBeforeTabCloseHandler | null,
-  }))
-
-  const handleTabMetaChange = useCallback((meta: ScreenTabMetaUpdate) => {
-    binding.meta = meta
-    if (binding.live) binding.store?.setWorkspaceTabDynamicMeta(binding.key, meta)
-  }, [])
-
-  const handleSetBeforeTabClose = useCallback((handler: ScreenBeforeTabCloseHandler | null) => {
-    binding.guard = handler
-    if (binding.live) binding.store?.registerWorkspaceTabCloseGuard(binding.key, handler)
-  }, [])
-
+  const { onTabMetaChange, setBeforeTabClose } = useScreenTabBinding('primary', entry.tabKey)
   const handlePinTab = useCallback(() => externalStore?.actions.pinWorkspaceTab(entry.tabKey), [externalStore, entry.tabKey])
   const handleCloseTab = useCallback((options?: { force?: boolean }) => externalStore?.actions.closeWorkspaceTab(entry.tabKey, options), [externalStore, entry.tabKey])
-
-  useIsomorphicLayoutEffect(() => {
-    if (binding.key !== entry.tabKey || binding.store !== externalStore) {
-      binding.key = entry.tabKey
-      binding.store = externalStore
-      binding.meta = null
-      binding.guard = null
-    }
-    binding.live = true
-    if (binding.meta !== null) externalStore?.setWorkspaceTabDynamicMeta(entry.tabKey, binding.meta)
-    if (binding.guard !== null) externalStore?.registerWorkspaceTabCloseGuard(entry.tabKey, binding.guard)
-    return () => {
-      binding.live = false
-      binding.store?.setWorkspaceTabDynamicMeta(binding.key, null)
-      binding.store?.registerWorkspaceTabCloseGuard(binding.key, null)
-    }
-  }, [externalStore, entry.tabKey])
 
   return (
     <div
@@ -202,13 +165,13 @@ function ScreenWindowFrame({ entry, visible }: { entry: ScreenWindowEntry; visib
     >
       <KeepAliveBoundary active={visible}>
         <ScreenHost
-          pluginId={entry.pluginId}
-          screenId={entry.screenId}
+          pluginId={entry.target.pluginId}
+          screenId={entry.target.screenId}
           targetOverride={entry.target}
           visible={visible}
           tabKey={entry.tabKey}
-          onTabMetaChange={handleTabMetaChange}
-          setBeforeTabClose={handleSetBeforeTabClose}
+          onTabMetaChange={onTabMetaChange}
+          setBeforeTabClose={setBeforeTabClose}
           onPinTab={handlePinTab}
           onCloseTab={handleCloseTab}
         />

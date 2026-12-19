@@ -287,6 +287,31 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     store.dispose()
   })
 
+  it('restores a split document preview by keyParams even when its hash carries extra view state', () => {
+    setViewportWidth(1280)
+    const local = createMemoryUiStateStorage()
+    const session = createMemoryUiStateStorage()
+    const uiContributions = [{ pluginId: 'notes', surface: 'screen', spec: { id: 'library', label: 'Notes', workspaceTabs: { keyParams: ['note'], titleParam: 'note' } } }]
+    const source = seedAuthenticatedStore('#/c/1', { uiState: makeUiState(local, session), uiContributions })
+    const note = (note: string, anchor: string): ResolvedTarget => ({ kind: 'screen', pluginId: 'notes', screenId: 'library', params: { note, anchor } })
+    source.actions.openTarget(note('a.md', 'intro'), { split: true, tabMode: 'pinned' })
+    source.actions.openTarget(note('b.md', 'heading'), { split: true, tabMode: 'preview' })
+    const keyA = 'views:notes/library?note=a.md'
+    const keyB = 'views:notes/library?note=b.md'
+    assert.equal(source.getRightStage().previewKey, keyB)
+    const hash = formatLocationHash(source.getLocationState())
+    source.dispose()
+
+    const restored = seedAuthenticatedStore(hash, { uiState: makeUiState(local, session), uiContributions })
+    assert.deepEqual(restored.getRightStage().tabs.map(rightStageFrameKey), [keyA, keyB])
+    assert.deepEqual(restored.getRightStage().mru, [keyB, keyA])
+    assert.equal(restored.getRightStage().previewKey, keyB)
+    assert.deepEqual(restored.getNavSlice().rightTarget, note('b.md', 'heading'))
+    restored.actions.closeRightTab(keyB)
+    assert.deepEqual(restored.getNavSlice().rightTarget, note('a.md', 'intro'))
+    restored.dispose()
+  })
+
   it('persists dual-tier scenes across F5 reload, browser tabs, bare #/ cold boot, and back/forward navigation', () => {
     setViewportWidth(1280)
     const sharedLocal = createMemoryUiStateStorage()

@@ -124,11 +124,20 @@ export function partitionScreenParamsPatch(patch: Record<string, string | undefi
   return { validEntries, invalidKeys }
 }
 
+export function applyRouteParamsPatch<T extends { params?: Record<string, string> }>(
+  current: T,
+  validEntries: ReadonlyArray<[string, string | undefined]>,
+): T {
+  const next = { ...current.params }
+  for (const [key, value] of validEntries) {
+    if (value === undefined) delete next[key]
+    else if (value !== '') next[key] = value
+  }
+  if (Object.keys(next).length > 0) return { ...current, params: next }
+  const { params: _, ...base } = current
+  return base as T
+}
+
 export function applyScreenParamsPatch(current: ResolvedTarget, validEntries: ReadonlyArray<[string, string | undefined]>): ResolvedTarget {
-  if (current.kind !== 'screen' && current.kind !== 'overview') return current
-  const next: Record<string, string> = { ...(current.params ?? {}) }
-  for (const [k, v] of validEntries) { if (v === undefined) delete next[k]; else if (v !== '') next[k] = v }
-  const params = Object.keys(next).length > 0 ? next : undefined
-  if (current.kind === 'screen') return { kind: 'screen', pluginId: current.pluginId, screenId: current.screenId, ...(params ? { params } : {}) }
-  return params ? { kind: 'overview', params } : { kind: 'overview' }
+  return current.kind === 'screen' || current.kind === 'overview' ? applyRouteParamsPatch(current, validEntries) : current
 }

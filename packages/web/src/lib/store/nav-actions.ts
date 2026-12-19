@@ -8,7 +8,6 @@ import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/sh
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
-import { getRightStageDirtyKeys } from '../../conversation/conversation-stores.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
@@ -19,7 +18,6 @@ import {
   activeRightWorkbenchTab,
   closeRightStageTab,
   EMPTY_RIGHT_STAGE,
-  isActiveRightWorkbench,
   isDuplicateOfPrimaryTarget,
   normalizeWorkbenchTab,
   pinRightStageTab,
@@ -34,7 +32,7 @@ import {
   type RightStageState,
   type RightStageTabMode,
 } from '../right-stage-model.js'
-import { applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, type SpaceTargetInput } from '../space-navigation.js'
+import { applyRouteParamsPatch, applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, type SpaceTargetInput } from '../space-navigation.js'
 import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget, type SidebarSpace } from '../types.js'
 import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-model.js'
 import type { NavSlice, StoreUpdater } from './types.js'
@@ -133,20 +131,6 @@ export function createStoreNavActions(
   const revealPrimaryTargetFromSplit = (nav: NavSlice, shouldFocus = true, anchor?: { target: ResolvedTarget; highlightedEntry: NavSlice['highlightedEntry'] }): void => {
     const patch = primaryRevealPatch(nav, shouldFocus, anchor)
     if (Object.keys(patch).length > 0) patchNav(patch)
-  }
-
-  const applyRightStageUpdate = (nextStage: RightStageState, nextCollapsed = store.getNavSlice().rightCollapsed): void => {
-    const nav = store.getNavSlice()
-    const effectiveCollapsed = nextStage.tabs.length === 0 ? false : nextCollapsed
-    if (nextStage === nav.rightStage && effectiveCollapsed === nav.rightCollapsed) return
-    const activeWbTab = activeRightWorkbenchTab(nextStage)
-    const keepParams = nav.workbenchParams !== null && activeWbTab === nav.workbenchParams.tab
-    patchNav({
-      rightStage: nextStage,
-      rightCollapsed: effectiveCollapsed,
-      ...(activeWbTab !== undefined ? { workbenchTab: activeWbTab } : {}),
-      ...(!keepParams && nav.workbenchParams !== null ? { workbenchParams: null } : {}),
-    })
   }
 
   const commitRightStageInPlace = (fn: (s: RightStageState) => RightStageState): void => {
@@ -255,22 +239,22 @@ export function createStoreNavActions(
       })
     },
 
-    activateRightTab: (key) => applyRightStageUpdate(activateRightStageTab(store.getNavSlice().rightStage, key), false),
+    activateRightTab: (key) => patchNav({ rightStage: activateRightStageTab(store.getRightStage(), key), rightCollapsed: false }),
     pinRightTab: (key) => commitRightStageInPlace((s) => pinRightStageTab(s, key)),
     reorderRightTab: (fromKey, toIndex) => commitRightStageInPlace((s) => reorderRightStageTab(s, fromKey, toIndex)),
     // Guarded in the tabs controller: the one close path shared by `×`, menus, shortcuts, omnibox and ctx.closeScreen.
-    closeRightTab: (key, opts) => tabs.guardedCloseRightTabs([key], opts, (next) => applyRightStageUpdate(next)),
+    closeRightTab: (key, opts) => tabs.guardedCloseRightTabs([key], opts),
     closeOtherRightTabs: (keepKey, opts) => {
       const live = store.getRightStage().tabs.map(rightStageFrameKey)
       if (!live.includes(keepKey)) return
       const keys = live.filter((k) => k !== keepKey)
-      tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: keepKey }, (next) => applyRightStageUpdate(next))
+      tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: keepKey })
     },
     closeRightTabsToRight: (pivotKey, opts) => {
       const tabsNow = store.getNavSlice().rightStage.tabs
       const idx = tabsNow.findIndex((f) => rightStageFrameKey(f) === pivotKey)
       const keys = idx === -1 ? [] : tabsNow.slice(idx + 1).map(rightStageFrameKey)
-      tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: pivotKey }, (next) => applyRightStageUpdate(next))
+      tabs.guardedCloseRightTabs(keys, { ...opts, fallbackActiveKey: pivotKey })
     },
 
     promoteRightTargetToPrimary: (key) => {
@@ -279,7 +263,7 @@ export function createStoreNavActions(
       const nextPrimary = frame ? rightStageFrameAsResolvedTarget(frame) : null
       if (!(frame && nextPrimary)) return
       // Promoting removes the right frame; like swapping, never move a frame with unsaved edits away.
-      if (getRightStageDirtyKeys().includes(rightStageFrameKey(frame))) { tabs.notifyDirtyRightFrameBlocked(); return }
+      if (tabs.isRightTabDirty(rightStageFrameKey(frame))) { tabs.notifyDirtyRightFrameBlocked(); return }
       tabs.openPrimary(nextPrimary, { promotedRightFrameKey: rightStageFrameKey(frame) })
     },
 
@@ -305,10 +289,7 @@ export function createStoreNavActions(
         patchNav({ rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false, focusedPanel: 'primary', workbenchParams: null })
         return
       }
-      tabs.guardedCloseRightTabs(nav.rightStage.tabs.map(rightStageFrameKey), opts, (next) => {
-        if (next.tabs.length > 0) { applyRightStageUpdate(next); return }
-        patchNav({ rightStage: EMPTY_RIGHT_STAGE, rightCollapsed: false, rightMaximized: false, rightLocked: false, focusedPanel: 'primary', workbenchParams: null })
-      })
+      tabs.guardedCloseRightTabs(nav.rightStage.tabs.map(rightStageFrameKey), opts)
     },
 
     openFilePreview: (opts) => {
@@ -340,7 +321,7 @@ export function createStoreNavActions(
 
     setWorkbenchOpen: (update) => {
       const nav = store.getNavSlice()
-      const cur = nav.rightOpen && isActiveRightWorkbench(nav.rightStage)
+      const cur = nav.workbenchOpen
       const next = applyUpdater(cur, update)
       if (next === cur) return
       if (!next) publicNavActions.collapseRightStage()
@@ -400,7 +381,7 @@ export function createStoreNavActions(
         const current = store.getNavSlice()
         if (resolvedReplace) {
           const replaceKey = rightStageFrameKey(annotateRightStageFrame(resolvedReplace, screens))
-          const withoutFrom = getRightStageDirtyKeys().includes(replaceKey) ? current.rightStage : closeRightStageTab(current.rightStage, replaceKey)
+          const withoutFrom = tabs.isRightTabDirty(replaceKey) ? current.rightStage : closeRightStageTab(current.rightStage, replaceKey)
           if (withoutFrom !== current.rightStage) {
             const p = rightStageNavPatch(rightStagePlacementAfterDroppingFrames(current, withoutFrom))
             patchNav({ ...p, ...primaryRevealPatch({ ...current, ...p }, true, anchor) })
@@ -455,18 +436,8 @@ export function createStoreNavActions(
       const nav = store.getNavSlice()
       const activeRight = activeRightStageFrame(nav.rightStage)
       if (opts?.split && activeRight?.kind === 'workbench') {
-        const nextParams: Record<string, string> = { ...(activeRight.params ?? {}) }
-        for (const [k, v] of validEntries) { if (v === undefined) delete nextParams[k]; else if (v !== '') nextParams[k] = v }
-        const params = Object.keys(nextParams).length > 0 ? nextParams : undefined
         if (opts.push) store.pendingHistoryMode = 'push'
-        patchNav({
-          rightStage: replaceRightFrameParams(nav.rightStage, {
-            kind: 'workbench',
-            ...(activeRight.conversationId !== undefined ? { conversationId: activeRight.conversationId } : {}),
-            tab: activeRight.tab,
-            ...(params ? { params } : {}),
-          }),
-        })
+        patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, applyRouteParamsPatch(activeRight, validEntries)) })
         return
       }
       const currentTarget = opts?.split

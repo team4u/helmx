@@ -43,6 +43,7 @@ describe('right-stage-doc-tabs', () => {
     assert.equal(storeHandle!.rightStage.tabs.length, 2)
     assert.equal(storeHandle!.rightStage.activeKey, 'views:builtin:notes/library?path=inbox%2Fa.md')
 
+    await doAndSettle(() => { storeHandle!.setScreenParams({ anchor: 'section' }, { split: true }) })
     await doAndSettle(() => { storeHandle!.closeTarget('screen:builtin:notes/library?path=inbox%2Fa.md', { force: true }) })
     await waitForCondition(() => storeHandle!.rightStage.tabs.length === 1)
     assert.deepEqual(storeHandle!.rightStage.tabs.map(rightStageFrameKey), ['views:builtin:notes/library?path=inbox%2Fb.md'])
