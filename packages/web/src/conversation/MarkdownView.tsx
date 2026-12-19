@@ -363,8 +363,8 @@ function MarkdownTableWrap({ node, children, conversationId }: { node?: unknown;
     <div className="msg-md-table-wrap" data-overflow-left={overflow.left ? 'true' : undefined} data-overflow-right={overflow.right ? 'true' : undefined} data-wide-table={overflow.wide ? 'true' : undefined}>
       {overflow.wide ? (
         <div className="msg-md-table-bar">
-          {markdownSource !== null ? <CopyButton text={markdownSource} label={copySourceLabel} title={copySourceLabel} className="btn btn-secondary btn-xs" /> : null}
-          <Button variant="secondary" size="xs" icon="maximize-2" className="msg-md-table-expand-btn" onClick={() => {
+          {markdownSource !== null ? <CopyButton text={markdownSource} label={copySourceLabel} title={copySourceLabel} className="btn btn-ghost btn-xs" /> : null}
+          <Button variant="ghost" size="xs" icon="maximize-2" className="msg-md-table-expand-btn" onClick={() => {
             const host = scrollRef.current
             if (host !== null && !isTableHostHidden(host) && boundary?.isHidden() !== true) setExpanded({ ownerId })
           }}>
@@ -372,7 +372,7 @@ function MarkdownTableWrap({ node, children, conversationId }: { node?: unknown;
           </Button>
         </div>
       ) : markdownSource !== null ? (
-        <div className="msg-md-table-actions"><CopyButton text={markdownSource} ariaLabel={copySourceLabel} title={copySourceLabel} className="btn btn-secondary btn-icon-xs" /></div>
+        <div className="msg-md-table-actions"><CopyButton text={markdownSource} ariaLabel={copySourceLabel} title={copySourceLabel} className="btn btn-ghost btn-icon-xs" /></div>
       ) : null}
       <div ref={scrollRef} tabIndex={0} role="region" className="msg-md-table-scroll">
         <table ref={tableRef}>{children}</table>

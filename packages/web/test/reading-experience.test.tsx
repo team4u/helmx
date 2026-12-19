@@ -204,7 +204,7 @@ describe('reading-experience', () => {
       const whole = await mountDomRoot(tree(md))
       try {
         const chip = whole.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!
-        assert.ok(chip.classList.contains('btn-secondary') && chip.classList.contains('btn-icon-xs') && chip.getAttribute('aria-label') === 'Copy source' && chip.getAttribute('title') === 'Copy source')
+        assert.ok(chip.classList.contains('btn-ghost') && chip.classList.contains('btn-icon-xs') && chip.getAttribute('aria-label') === 'Copy source' && chip.getAttribute('title') === 'Copy source')
         assert.ok(whole.host.querySelector('.msg-md-table-bar') === null)
         await actClick(chip); await flushMicrotasks()
         assert.deepEqual([clipboard.lastText(), chip.getAttribute('data-copied')], [md, 'true'])
@@ -237,7 +237,8 @@ describe('reading-experience', () => {
         const bar = wide.host.querySelector<HTMLElement>('.msg-md-table-bar')!
         assert.ok(bar !== null && wide.host.querySelector('.msg-md-table-actions') === null)
         const barCopy = [...bar.querySelectorAll('button')].find((b) => b.textContent === 'Copy source')!
-        assert.ok(barCopy !== null)
+        const barExpand = wide.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!
+        assert.ok(barCopy !== null && barCopy.classList.contains('btn-ghost') && barExpand.classList.contains('btn-ghost'))
         await actClick(barCopy); await flushMicrotasks()
         assert.equal(clipboard.lastText(), wideMd)
         await actClick(wide.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!)

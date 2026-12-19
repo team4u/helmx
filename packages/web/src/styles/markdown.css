@@ -60,20 +60,31 @@
 .msg-ai-body .md-alert--warning { --md-alert-color: var(--md-alert-warning); }
 .msg-ai-body .md-alert--caution { --md-alert-color: var(--md-alert-caution); }
 .msg-ai-body code:not(pre code) { font-family: var(--font-mono); font-size: 13px; padding: 1.5px 5px; margin-inline: 1px; vertical-align: 0.01em; color: var(--prose-code-fg); background: var(--prose-code-bg); border: 1px solid var(--prose-code-border); border-radius: 4px; overflow-wrap: anywhere; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-.msg-md-table-wrap { --md-table-copy-size: var(--control-h-xs); --md-table-head-h: 34px; --md-table-bar-h: 29px; position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); margin: 12px 0; }
-.msg-md-table-bar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 3px 8px; background: var(--bg-subtle); border-bottom: 1px solid var(--line-2); }
-/* 非宽表的「复制源码」悬浮在表格右上角：指针设备悬停 / 键盘聚焦时显现，触屏常显；按钮尺寸与表头高度共用变量，避免触控放大或窄栏收缩时越出表头底线。 */
-.msg-md-table-actions { position: absolute; top: calc((var(--md-table-head-h) - var(--md-table-copy-size)) / 2); right: calc((var(--md-table-head-h) - var(--md-table-copy-size)) / 2); z-index: 2; display: inline-flex; opacity: 0; transition: opacity var(--dur-fast) ease; }
-.msg-md-table-actions .btn { width: var(--md-table-copy-size); height: var(--md-table-copy-size); padding: 0; }
+.msg-md-table-wrap { --md-table-copy-w: var(--control-h-xs); --md-table-copy-h: 20px; --md-table-copy-right: 8px; --md-table-head-h: 34px; --md-table-bar-h: 27px; position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); margin: 12px 0; }
+.msg-md-table-bar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-height: 26px; padding: 0 8px 0 12px; background: var(--bg-subtle); border-bottom: 1px solid var(--line-2); }
+.msg-md-table-bar .btn-ghost { flex: 0 0 auto; height: 20px; }
+.msg-md-table-bar .btn-ghost:not([data-copied='true']):not([data-copy-failed='true']) { color: var(--fg-muted); }
+.msg-md-table-bar .btn-ghost:not(.btn-icon, .btn-icon-sm, .btn-icon-xs) { padding: 0 6px; }
+/* 非宽表的「复制源码」以无框 ghost 图标融入表头右上角，并与代码块复制图标共用右缘对齐线与触控高度。 */
+.msg-md-table-actions { position: absolute; top: 0; right: 0; height: var(--md-table-head-h); padding: 0 var(--md-table-copy-right) 0 12px; z-index: 2; display: inline-flex; align-items: center; background: linear-gradient(90deg, transparent 0%, var(--bg-subtle) 36%); opacity: 0; transition: opacity var(--dur-fast) ease; }
+.msg-md-table-actions .btn { width: var(--md-table-copy-w); height: var(--md-table-copy-h); padding: 0; }
+.msg-md-table-actions .btn:not([data-copied='true']):not([data-copy-failed='true']) { color: var(--fg-muted); }
 .msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > thead > tr:first-child > th { box-sizing: border-box; height: calc(var(--md-table-head-h) + 1px); vertical-align: middle; }
-@media (hover: hover) { .msg-md-table-wrap:hover .msg-md-table-actions, .msg-md-table-wrap:focus-within .msg-md-table-actions { opacity: 1; } }
+@media (hover: hover) {
+  .msg-md-table-wrap:hover .msg-md-table-actions, .msg-md-table-wrap:focus-within .msg-md-table-actions { opacity: 1; }
+  .msg-md-table-bar .btn-ghost:hover:not(:disabled):not([data-copied='true']):not([data-copy-failed='true']),
+  .msg-md-table-actions .btn-ghost:hover:not(:disabled):not([data-copied='true']):not([data-copy-failed='true']) { background: var(--bg-hover); color: var(--fg); }
+}
 @media (hover: none) {
-  .msg-md-table-actions { opacity: 1; }
-  .msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > thead > tr:first-child > th:last-child { padding-right: calc(var(--md-table-copy-size) + 12px); }
+  .msg-md-table-actions { opacity: 1; background: none; padding-left: 0; }
+  .msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > thead > tr:first-child > th:last-child,
+  .msg-md-table-wrap:has(> .msg-md-table-actions) .msg-md-table-scroll > table > tbody > tr > td:last-child { padding-right: calc(var(--md-table-copy-w) + var(--md-table-copy-right) + 6px); }
 }
 @media (pointer: coarse) {
-  .msg-md-table-wrap { --md-table-copy-size: var(--control-h-sm); --md-table-head-h: 38px; --md-table-bar-h: 35px; }
-  .msg-md-table-bar .btn-xs { height: var(--control-h-sm); }
+  .msg-md-table-wrap { --md-table-copy-w: var(--control-h-sm); --md-table-copy-h: var(--control-h-sm); --md-table-copy-right: 6px; --md-table-head-h: 30px; --md-table-bar-h: 31px; }
+  .msg-md-table-bar { min-height: 30px; gap: 6px; padding: 1px 6px 1px 12px; }
+  .msg-md-table-bar .btn-ghost { height: var(--control-h-sm); min-width: var(--control-h-sm); }
+  .msg-md-table-bar .btn-ghost:not(.btn-icon, .btn-icon-sm, .btn-icon-xs) { padding: 0 8px; }
 }
 .msg-md-table-modal-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .msg-md-table-modal-body { flex: 1 1 auto; min-width: 0; min-height: 0; padding: 12px 16px; display: flex; flex-direction: column; overflow: hidden; }
