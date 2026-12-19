@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HelmxError, type ConversationSummary, type PluginSessionDocHandle } from '@helmx/protocol'
+import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type ConversationSummary, type PluginSessionDocHandle } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -308,49 +308,83 @@ test('分片瘦身与预览脱敏：剥离大 result、保留 preview，inspect 
   assert.ok(slimmed.outputPreview.includes('***'))
 })
 
-test('恢复同 ID 节点时保留 KV 中的执行句柄、详情输出及会话投影', async (t) => {
+test('恢复同 ID 节点时保留执行句柄、最新模型和详情终态', async (t) => {
   const records = createMemoryKvStore<RunHeader>()
   const updates: WorkflowRunSummary[] = []
   const handles = makeProjectionHandles()
-  const service = new WorkflowService({
-    dataDir, kv: records, autoRecoverOnRestart: false,
-    host: makeWorkflowServiceHost({
-      emitEvent(type, payload) {
-        assert.equal(type, 'workflow.updated')
-        const { run } = payload as { run: WorkflowRunSummary }
-        updates.push(run)
-        projection.upsertRun(run)
-      },
-    }),
+  const latestModel = 'openai/gpt-5-mini'
+  const oldModel = 'openai/gpt-5'
+  const resumes: AgentSpawnRequest[] = []
+  const host = makeWorkflowServiceHost({
+    getConversation: (id) => ({ ...makeConv(id, id === 1 ? undefined : 1), model: latestModel, thinkingLevel: 'off' }),
+    async spawnAgent(request) {
+      resumes.push(request)
+      request.onResolved?.({ conversationId: 103 })
+      return 'resumed'
+    },
+    emitEvent(type, payload) {
+      assert.equal(type, 'workflow.updated')
+      const { run } = payload as { run: WorkflowRunSummary }
+      updates.push(run)
+      projection.upsertRun(run)
+    },
   })
+  const service = new WorkflowService({ dataDir, kv: records, autoRecoverOnRestart: false, host })
   const projection = createRunsProjection({
     runsDoc: handles.runsDoc, badgesDoc: handles.badgesDoc,
     listRuns: () => service.listRuns(), listConversations: () => [makeConv(1)],
   })
   t.onTestFinished(() => service.close())
-  const cases = [
-    { id: 'wf_partial_native', target: { conversationId: 101 }, nodeId: 'local' },
-    { id: 'wf_partial_external', target: { executionId: 'external-1' }, nodeId: 'remote-1' },
+  const cases: Array<{ id: string; target: AgentExecutionInfo; nodeId: string; write: 'handle' | 'header' | 'detail' }> = [
+    { id: 'wf_partial_native', target: { conversationId: 101 }, nodeId: 'local', write: 'handle' },
+    { id: 'wf_partial_external', target: { executionId: 'external-1' }, nodeId: 'remote-1', write: 'handle' },
+    { id: 'wf_partial_model', target: { conversationId: 103 }, nodeId: 'local', write: 'header' },
+    { id: 'wf_partial_terminal', target: { conversationId: 104 }, nodeId: 'local', write: 'detail' },
   ]
   const output = { text: 'Full output from detail' }
   const schema = { type: 'object' }
-  for (const { id, target, nodeId } of cases) {
+  for (const { id, target, nodeId, write } of cases) {
     const effectiveCwd = join(dataDir, id)
     const execution = { ...target, nodeId, effectiveCwd }
     const worktree = { path: effectiveCwd, branch: 'helmx/spawn-test' }
     const node = { id: 'subagent-0', kind: 'agent', status: 'running' as const }
+    const older = { model: oldModel, thinkingLevel: 'high' }
+    const newer = { model: latestModel }
     records.set(id, {
       id, kind: 'subagent', name: id, conversationId: 1, status: 'running', phase: 'running', createdAt: 1, updatedAt: 2,
-      execution, nodes: [{ ...node, ...execution, worktree }],
+      modelRevision: write === 'header' ? 2 : write === 'detail' ? 1 : undefined,
+      execution, nodes: [{ ...node, ...execution, worktree, ...(write === 'header' ? newer : write === 'detail' ? older : {}) }],
     })
-    writeRunDetail(dataDir, id, { id, nodes: [{ ...node, nodeId: 'launch-request', output, schema }] })
+    const terminal = write === 'detail'
+    writeRunDetail(dataDir, id, {
+      id, modelRevision: terminal ? 2 : write === 'header' ? 1 : undefined,
+      nodes: [{
+        ...node, output, schema,
+        ...(write === 'handle' ? { nodeId: 'launch-request' } : { ...execution, worktree }),
+        ...(terminal ? { ...newer, status: 'done' as const, settledAt: 3, durationMs: 2 } : write === 'header' ? older : {}),
+      }],
+      subagentSpec: write === 'handle' ? undefined : {
+        agentId: 'agent-1', requestId: id, prompt: 'continue', model: terminal ? latestModel : oldModel,
+        ...(terminal ? {} : { effort: 'high' }),
+      },
+    })
   }
 
+  const modelRunId = 'wf_partial_model'
+  const reattachDir = join(dataDir, 'reattach')
+  const reattachKv = createMemoryKvStore<RunHeader>()
+  reattachKv.set(modelRunId, records.get(modelRunId)!)
+  writeRunDetail(reattachDir, modelRunId, readRunDetail(dataDir, modelRunId))
+
   await service.init()
-  for (const { id, target, nodeId } of cases) {
+  for (const { id, target, nodeId, write } of cases) {
     const effectiveCwd = join(dataDir, id)
     const inspected = service.getRun(id).nodes?.[0]
-    const persisted = readRunDetail(dataDir, id).nodes?.[0]
+    const detail = readRunDetail(dataDir, id)
+    const persisted = detail.nodes?.[0]
+    if (write !== 'handle') {
+      assert.deepEqual([detail.modelRevision, records.get(id)?.modelRevision, detail.subagentSpec?.model, detail.subagentSpec?.effort], [2, 2, latestModel, undefined])
+    }
     const summaryNodes = [
       records.get(id)?.nodes?.[0],
       service.listRuns().find((run) => run.id === id)?.nodes?.[0],
@@ -359,7 +393,10 @@ test('恢复同 ID 节点时保留 KV 中的执行句柄、详情输出及会话
     ]
     for (const node of [inspected, persisted, ...summaryNodes]) {
       assert.ok(node)
-      assert.equal(node.status, 'failed')
+      assert.equal(node.status, write === 'detail' ? 'done' : 'failed')
+      assert.equal(node.model, write === 'handle' ? undefined : latestModel)
+      assert.equal(node.thinkingLevel, undefined)
+      if (write === 'detail') assert.deepEqual([node.settledAt, node.durationMs], [3, 2])
       assert.equal(node.conversationId, target.conversationId)
       assert.equal(node.executionId, target.executionId)
       assert.equal(node.nodeId, nodeId)
@@ -376,6 +413,21 @@ test('恢复同 ID 节点时保留 KV 中的执行句柄、详情输出及会话
       assert.equal(node?.outputPreview, JSON.stringify(output))
     }
   }
+
+  const resumed = await service.run({ resumeFromRunId: modelRunId })
+  assert.equal(await service.wait(resumed.id), 'resumed')
+  assert.deepEqual(resumes.map(({ resume, model, effort }) => [resume, model, effort]), [['103', undefined, undefined]])
+  const resumedNode = service.getRun(resumed.id).nodes?.[0]
+  assert.deepEqual([resumedNode?.model, resumedNode?.thinkingLevel], [latestModel, undefined])
+
+  const reopened = new WorkflowService({ dataDir: reattachDir, kv: reattachKv, host: { ...host, emitEvent() {} } })
+  t.onTestFinished(() => reopened.close())
+  await reopened.init()
+  assert.equal(await reopened.wait(modelRunId), 'resumed')
+  assert.equal(resumes[1]?.reattach?.conversationId, 103)
+  const reattached = readRunDetail(reattachDir, modelRunId)
+  assert.deepEqual([reattached.modelRevision, reattached.subagentSpec?.model, reattached.subagentSpec?.effort], [2, latestModel, undefined])
+  assert.deepEqual([reattached.nodes?.[0]?.model, reattached.nodes?.[0]?.thinkingLevel], [latestModel, undefined])
 })
 
 test('增量投影 100 条滑窗与 run-badges 上限裁剪：零磁盘重读、保留全部 running 与最新终态', () => {

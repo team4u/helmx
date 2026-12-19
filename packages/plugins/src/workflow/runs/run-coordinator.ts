@@ -321,7 +321,8 @@ export class RunCoordinatorCore {
   createActiveRun(header: RunHeader, detail: RunDetail, releaseAdmission: () => void, writer?: JournalWriter): ActiveRun {
     const { nodes, progress } = progressOf(header, detail)
     const { nodes: _headerNodes, progress: _recentProgress, childConversationIds: _childIds, ...liveHeader } = header
-    const { nodes: _detailNodes, progress: _fullProgress, error: _detailError, subagentMeta, ...liveDetail } = detail
+    const { nodes: _detailNodes, progress: _fullProgress, error: _detailError, modelRevision, subagentMeta, ...liveDetail } = detail
+    if (modelRevision !== undefined && modelRevision > (liveHeader.modelRevision ?? 0)) liveHeader.modelRevision = modelRevision
     if (liveHeader.kind === 'subagent' && subagentMeta?.execution !== undefined) {
       const handle = liveHeader.execution
       const full = subagentMeta.execution
@@ -405,10 +406,18 @@ export class RunCoordinatorCore {
       ...run.detail,
       ...progress,
       error: header.error,
+      modelRevision: header.modelRevision,
       liveOutput: header.kind === 'workflow' && header.runtime === 'node' ? progress.nodes?.[0]?.streamOutput : undefined,
       subagentMeta: header.kind === 'subagent' && header.execution !== undefined
         ? compactObj({ agentType: header.agentType, execution: header.execution }) : undefined,
     })
+  }
+
+  setActiveNodeModel(run: ActiveRun, node: WorkflowNodeState, model: string | undefined, thinking: string | undefined): void {
+    applyNodeModelSpec(node, model, thinking)
+    patchSubagentModel(run.detail.subagentSpec, model, thinking)
+    run.header.modelRevision = (run.header.modelRevision ?? 0) + 1
+    run.header.updatedAt = Date.now()
   }
 
   persistRun(run: ActiveRun, headerFirst = false): Promise<void> {
@@ -1001,9 +1010,7 @@ export class WorkflowService {
     if (active !== undefined) {
       const node = active.progress.orderedNodes().find((candidate) => candidate.id === nodeId)
       if (node === undefined) return
-      applyNodeModelSpec(node, model, thinking)
-      patchSubagentModel(active.detail.subagentSpec, model, thinking)
-      active.header.updatedAt = Date.now()
+      this.core.setActiveNodeModel(active, node, model, thinking)
       await this.core.persistRun(active, true)
     } else {
       const header = { ...this.repo.getHeader(runId), updatedAt: Date.now() }
@@ -1019,8 +1026,9 @@ export class WorkflowService {
         detail.subagentSpec = { ...detail.subagentSpec }
         patchSubagentModel(detail.subagentSpec, model, thinking)
       }
-      await this.repo.saveDetail({ ...detail, ...graph })
-      this.repo.saveHeader({ ...header, ...graph })
+      const modelRevision = Math.max(header.modelRevision ?? 0, detail.modelRevision ?? 0) + 1
+      await this.repo.saveDetail({ ...detail, ...graph, modelRevision })
+      this.repo.saveHeader({ ...header, ...graph, modelRevision })
       await this.repo.flush()
     }
     const summary = active !== undefined ? this.core.liveSummaryOf(active) : this.getRun(runId)

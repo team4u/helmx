@@ -6,7 +6,7 @@ import { describe, it } from 'vitest'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { switchWorkflowModel, type SwitchModelHostPorts, type SwitchModelRunPorts } from '../src/workflow/switch-model.js'
-import { WorkflowService, createMemoryKvStore } from '../src/workflow/runs/index.js'
+import { WorkflowService, createMemoryKvStore, type RunHeader } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, deferred, makeConversationSummary, useTempDir } from './helpers/plugin-test-env.js'
 import { makeWorkflowServiceHost, readRunDetail } from './helpers/workflow-plugin-host-harness.js'
 
@@ -182,7 +182,7 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
 
 it('保留 DSL 节点切换后的模型和关闭的推理等级，后续 Gate 及结算共享同一状态', async (t) => {
   const dataDir = useTempDir(t, 'helmx-wf-dsl-model-')
-  const kv = createMemoryKvStore()
+  const kv = createMemoryKvStore<RunHeader>()
   const ready = deferred<void>()
   const triggerGate = deferred<void>()
   const gateReported = deferred<void>()
@@ -214,6 +214,7 @@ it('保留 DSL 节点切换后的模型和关闭的推理等级，后续 Gate �
   assert.equal(before.nodes?.[0]?.thinkingLevel, 'low')
   child = { ...child, model: 'openai/gpt-5-mini', thinkingLevel: 'off' }
   await svc.syncNodeModel(id, 'agent-0', { model: child.model, thinkingLevel: child.thinkingLevel })
+  assert.deepEqual([kv.get(id)?.modelRevision, readRunDetail(dataDir, id).modelRevision], [1, 1])
   triggerGate.resolve()
   await gateReported.promise
 

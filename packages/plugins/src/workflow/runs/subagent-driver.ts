@@ -29,7 +29,7 @@ import {
   isExternalSubagentWithoutConversation,
 } from './recovery.js'
 import { assertResumeConversationMatch, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
-import { applyNodeModelSpec, compactObj, newRunId, patchSubagentModel } from './run-repository.js'
+import { applyNodeModelSpec, compactObj, newRunId } from './run-repository.js'
 import { abortChildConversation, deriveSubagentNameFromPrompt, readConversationModelSpec, trackRunWork } from './spawn-bridge.js'
 import type {
   ActiveRun,
@@ -493,11 +493,9 @@ export class SubagentRunDriver {
               const applied = await restartReq.options.applyModelUpdate(childId)
               const nextAttempt = (node.attempt ?? 1) + 1
               node.attempt = nextAttempt
-              applyNodeModelSpec(node, redact(applied.model), applied.thinkingLevel)
+              this.core.setActiveNodeModel(run, node, redact(applied.model), applied.thinkingLevel)
               delete node.error
               gateResult = undefined
-              patchSubagentModel(spec, redact(applied.model), applied.thinkingLevel)
-              header.updatedAt = Date.now()
               await this.core.persistRun(run, true)
               this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
 

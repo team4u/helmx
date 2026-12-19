@@ -104,6 +104,8 @@ interface RunHeaderBase {
   phase: RunPhase
   createdAt: number
   updatedAt: number
+  /** Advances when a model switch changes the effective model or clears its thinking level. */
+  modelRevision?: number
   settledAt?: number
   error?: string
   errorCode?: string
@@ -153,6 +155,7 @@ export type RunHeader = SubagentRunHeader | DslWorkflowRunHeader
 /** Heavy per-run detail stored lazily on disk (`runs/<runId>.detail.json`). */
 export interface RunDetail {
   id: string
+  modelRevision?: number
   error?: string
   result?: unknown
   liveOutput?: string

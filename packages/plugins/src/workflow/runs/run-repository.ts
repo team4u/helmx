@@ -374,6 +374,7 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (typeof r['phase'] !== 'string' || !VALID_PHASES.has(r['phase'])) fail('phase invalid')
   if (!isFiniteNum(r['createdAt'])) fail('createdAt invalid')
   if (!isFiniteNum(r['updatedAt'])) fail('updatedAt invalid')
+  if (!isModelRevision(r['modelRevision'])) fail('modelRevision invalid')
   if (r['settledAt'] !== undefined && (!isFiniteNum(r['settledAt']) || (r['settledAt'] as number) < 0)) fail('settledAt invalid')
   if (r['errorCode'] !== undefined && typeof r['errorCode'] !== 'string') fail('errorCode invalid')
   if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') fail('resumable invalid')
@@ -395,7 +396,15 @@ export function childIdsOfHeader(header: RunHeader): number[] {
   return [...ids]
 }
 
-function mergeNodeExecution(detail: WorkflowNodeState, header: WorkflowNodeState): WorkflowNodeState {
+function isModelRevision(value: unknown): boolean {
+  return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+}
+
+function headerHasNewerModel(header: RunHeader, detail: RunDetail): boolean {
+  return (header.modelRevision ?? 0) > (detail.modelRevision ?? 0)
+}
+
+function mergeNode(detail: WorkflowNodeState, header: WorkflowNodeState, newerHeaderModel: boolean): WorkflowNodeState {
   // The resolved handle may already be durable while detail still describes the launch target.
   const hasHeaderHandle = header.conversationId !== undefined || header.executionId !== undefined
   const hasDetailHandle = detail.conversationId !== undefined || detail.executionId !== undefined
@@ -409,16 +418,19 @@ function mergeNodeExecution(detail: WorkflowNodeState, header: WorkflowNodeState
     nodeId: primary.nodeId ?? secondary.nodeId,
     effectiveCwd: primary.effectiveCwd ?? secondary.effectiveCwd,
     worktree: primary.worktree ?? secondary.worktree,
+    model: newerHeaderModel ? (header.model ?? detail.model) : detail.model,
+    thinkingLevel: newerHeaderModel ? header.thinkingLevel : detail.thinkingLevel,
   })
 }
 
 export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSnapshot {
   let nodes = detail.nodes?.length ? detail.nodes : header.nodes
   if (detail.nodes?.length && header.nodes?.length) {
+    const newerHeaderModel = headerHasNewerModel(header, detail)
     const byId = new Map(detail.nodes.map((node) => [node.id, node]))
     for (const observed of header.nodes) {
       const full = byId.get(observed.id)
-      byId.set(observed.id, full === undefined ? observed : mergeNodeExecution(full, observed))
+      byId.set(observed.id, full === undefined ? observed : mergeNode(full, observed, newerHeaderModel))
     }
     nodes = [...byId.values()]
     if (nodes.length > detail.nodes.length) {
@@ -439,6 +451,18 @@ export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSna
     if (extra.length > 0) progress = [...detailProgress!, ...extra]
   }
   return { nodes: nodes?.length ? nodes : undefined, progress }
+}
+
+function detailWithCurrentSubagentSpec(header: RunHeader, detail: RunDetail): RunDetail {
+  if (header.kind !== 'subagent' || detail.subagentSpec === undefined || !headerHasNewerModel(header, detail)) return detail
+  const observed = header.nodes?.[0]
+  if (observed === undefined) return detail
+  const old = detail.nodes?.find((node) => node.id === observed.id)
+  const node = old === undefined ? observed : mergeNode(old, observed, true)
+  if (node === old) return detail
+  const subagentSpec = { ...detail.subagentSpec }
+  patchSubagentModel(subagentSpec, node.model, node.thinkingLevel)
+  return { ...detail, subagentSpec }
 }
 
 export interface RunRepositoryOptions {
@@ -573,6 +597,7 @@ export class RunRepository {
       detail.argsRedacted === true || (detail.args !== undefined && JSON.stringify(redactedArgs) !== JSON.stringify(detail.args))
     const sanitized: RunDetail = compactObj({
       id: detail.id,
+      modelRevision: detail.modelRevision,
       error: detail.error !== undefined ? this.redact(detail.error) : undefined,
       result: detail.result !== undefined ? redactJsonValue(detail.result, this.redact) : undefined,
       liveOutput: detail.liveOutput !== undefined ? this.redact(detail.liveOutput) : undefined,
@@ -636,7 +661,7 @@ export class RunRepository {
     if (cached !== undefined) {
       this.detailLru.delete(header.id)
       this.detailLru.set(header.id, cached)
-      return cached.detail
+      return detailWithCurrentSubagentSpec(header, cached.detail)
     }
     const path = this.detailPathFor(header.id)
     const fail: (message: string) => never = (message) => {
@@ -676,11 +701,12 @@ export class RunRepository {
       fail(`workflow detail ${path} has corrupted shape or id mismatch`)
     }
     const detail = parsed as unknown as RunDetail
+    if (!isModelRevision(detail.modelRevision)) fail(`workflow detail ${path} has invalid modelRevision`)
     if (detail.subagentSpec?.nodeId !== undefined && !isValidNodeId(detail.subagentSpec.nodeId)) {
       fail(`workflow detail ${path} has invalid subagentSpec.nodeId`)
     }
     this.cacheDetail(detail, bytes)
-    return detail
+    return detailWithCurrentSubagentSpec(header, detail)
   }
 
   private evictDetail(runId: string): void {

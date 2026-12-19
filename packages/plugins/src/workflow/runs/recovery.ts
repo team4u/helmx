@@ -614,8 +614,9 @@ export class StartupRecoveryCoordinator {
               this.core.applyOutcome(header, detail, terminal)
               const graph = progressOf(header, detail)
               graph.nodes = settle(graph.nodes, header.error)
-              await repo.saveDetail({ ...detail, ...graph, error: header.error })
-              Object.assign(header, graph)
+              const modelRevision = Math.max(header.modelRevision ?? 0, detail.modelRevision ?? 0) || undefined
+              await repo.saveDetail({ ...detail, ...graph, modelRevision, error: header.error })
+              Object.assign(header, graph, { modelRevision })
             } catch (error) {
               if (!(error instanceof HelmxError) || (!isUnreadableDetail(error) && error.code !== 'workflow_budget_exceeded')) throw error
               header.status = 'failed'
