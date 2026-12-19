@@ -3,24 +3,43 @@ import type { WorkflowNodeState, WorkflowProgressEntry } from '../../contracts.j
 export interface RunProgressSnapshot {
   nodes?: WorkflowNodeState[]
   progress?: WorkflowProgressEntry[]
+  nodeEpoch?: number
+  progressEpoch?: number
+  progressCount?: number
+  /** Present when recovery retained progress on both sides of a gap. */
+  progressIndexes?: number[]
 }
 
 export class RunProgress {
   private readonly nodes = new Map<number, WorkflowNodeState>()
   private readonly timeline: WorkflowProgressEntry[] = []
   private nextEntry = 0
+  private nodeEpoch: number
+  private progressEpoch: number
+  private progressCount: number
 
-  constructor(private readonly timelineCap: number, private recovered: RunProgressSnapshot = {}) {}
+  constructor(private readonly timelineCap: number, private recovered: RunProgressSnapshot = {}) {
+    this.nodeEpoch = recovered.nodeEpoch ?? 0
+    this.progressEpoch = recovered.progressEpoch ?? 0
+    this.progressCount = recovered.progressCount ?? recovered.progress?.length ?? 0
+  }
 
   nodeAt(index: number): WorkflowNodeState | undefined { return this.nodes.get(index) }
 
-  setNode(index: number, node: WorkflowNodeState): void {
+  setNode(index: number, node: WorkflowNodeState, retainEpoch = false): void {
+    if (!retainEpoch && this.recovered.nodes !== undefined) this.nodeEpoch++
     delete this.recovered.nodes
     this.nodes.set(index, node)
   }
 
   append(entry: WorkflowProgressEntry): void {
-    delete this.recovered.progress
+    if (this.recovered.progress !== undefined) {
+      this.progressEpoch++
+      this.progressCount = 0
+      delete this.recovered.progress
+      delete this.recovered.progressIndexes
+    }
+    this.progressCount++
     this.timeline[this.nextEntry] = entry
     this.nextEntry = (this.nextEntry + 1) % this.timelineCap
   }
@@ -34,7 +53,14 @@ export class RunProgress {
     const nodes = this.orderedNodes()
     const progress = this.recovered.progress?.slice(-this.timelineCap) ??
       (this.timeline.length < this.timelineCap ? this.timeline.slice() : [...this.timeline.slice(this.nextEntry), ...this.timeline.slice(0, this.nextEntry)])
-    return { nodes: nodes.length > 0 ? nodes : undefined, progress: progress.length > 0 ? progress : undefined }
+    return {
+      nodes: nodes.length > 0 ? nodes : undefined,
+      progress: progress.length > 0 ? progress : undefined,
+      nodeEpoch: this.nodeEpoch,
+      progressEpoch: this.progressEpoch,
+      progressCount: this.progressCount,
+      progressIndexes: this.recovered.progressIndexes?.slice(-this.timelineCap),
+    }
   }
 
   settleInflight(settlement: InflightSettlement): void {

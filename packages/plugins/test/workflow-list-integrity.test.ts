@@ -19,7 +19,8 @@ import {
 } from './helpers/plugin-test-env.js'
 import { openHelmxApp } from './helpers/hub-app-harness.js'
 import { makeWorkflowServiceHost, runDetailPath, WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
-import { runCli } from './helpers/workflow-recovery-harness.js'
+import { nodeInvocation, repoRoot } from './helpers/plugin-seeder.js'
+import { runCli, workflowCliInvocation } from './helpers/workflow-recovery-harness.js'
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 const makeServiceHost = () => makeWorkflowServiceHost({ spawnAgent: async () => 'text', invokeAction: async () => { throw new Error('no actions') } })
@@ -37,6 +38,14 @@ const makeValidHeader = (over: Record<string, unknown> = {}): RunHeader => ({
   id: 'wf_aaaaaaaaaaaa', kind: 'workflow', name: 'valid', conversationId: 1,
   status: 'completed', phase: 'settled', createdAt: 1, updatedAt: 1, journalPath: '/tmp/wf_aaaaaaaaaaaa.jsonl', ...over,
 }) as RunHeader
+
+test('源码 CLI 使用工作区 tsconfig，强杀 seeder 保留调用方配置', () => {
+  const customConfig = join(repoRoot, 'external-tsconfig.json')
+  const env = { TSX_TSCONFIG_PATH: customConfig }
+  assert.equal(workflowCliInvocation(['--help'], env, false).env.TSX_TSCONFIG_PATH, join(repoRoot, 'tsconfig.dev.json'))
+  assert.equal(workflowCliInvocation(['--help'], env, true).env.TSX_TSCONFIG_PATH, customConfig)
+  assert.equal(nodeInvocation('seeder.mts', [], false, env).env.TSX_TSCONFIG_PATH, customConfig)
+})
 
 describe('WorkflowService listRuns integrity', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-list-int-'))

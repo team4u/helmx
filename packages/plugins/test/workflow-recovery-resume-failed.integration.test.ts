@@ -144,7 +144,15 @@ test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_REC
   const kv = createMemoryKvStore<RunHeader>()
   const makeMockHost = () => makeWorkflowServiceHost({
     cwd: dataDir,
-    spawnAgent: async (req) => { req.onResolved?.({ nodeId: 'local', conversationId: 66 }); return await new Promise<never>(() => {}) },
+    async spawnAgent(req) {
+      const signal = req.signal
+      assert.ok(signal)
+      signal.throwIfAborted()
+      return new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        req.onResolved?.({ nodeId: 'local', conversationId: 66 })
+      })
+    },
     abortConversationGuarded: async (id) => { abortedIds.push(id) },
     onBackgroundAgentSettled: async (s) => { settledReports.push(s) },
   })

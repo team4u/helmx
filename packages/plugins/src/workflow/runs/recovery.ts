@@ -16,7 +16,7 @@ import {
 import { MAX_JOURNAL_ANCESTORS, MAX_JOURNAL_BYTES, MAX_JOURNAL_ROWS, MAX_PROCESS_RUNS, tryReserveRun } from '../budgets.js'
 import type { DslRunDriver } from './dsl-driver.js'
 import { writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
-import { childIdsOfHeader, compactObj, progressOf } from './run-repository.js'
+import { childIdsOfHeader, compactObj, progressOf, subagentExecutionOf } from './run-repository.js'
 import type { SubagentRunDriver } from './subagent-driver.js'
 import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, SubagentRunHeader } from './types.js'
 
@@ -248,7 +248,7 @@ function workflowResumableVerdict(
 }
 
 export function isExternalSubagentWithoutConversation(header: SubagentRunHeader, detail: RunDetail): boolean {
-  const exec = header.execution ?? detail.subagentMeta?.execution
+  const exec = subagentExecutionOf(header, detail)
   if (exec?.conversationId !== undefined) return false
   if (exec?.executionId !== undefined) return true
   const agentType = header.agentType ?? detail.subagentSpec?.agentType
@@ -277,7 +277,7 @@ export function inspectRunResumability(
         return notResumable('missing_subagent_spec', 'subagent run interrupted by process restart（缺少持久化启动规格 subagentSpec，无法自动恢复）')
       }
       if (isExternalSubagentWithoutConversation(header, detail)) {
-        const execId = (header.execution ?? detail.subagentMeta?.execution)?.executionId
+        const execId = subagentExecutionOf(header, detail)?.executionId
         return execId !== undefined
           ? notResumable(
               'interrupted',
@@ -297,7 +297,7 @@ export function inspectRunResumability(
       if (header.status !== 'failed' && header.status !== 'aborted') {
         return notResumable('validation_error', `后台子代理 ${header.id} 当前状态为 ${header.status}，仅 failed/aborted 状态支持 resumeFromRunId 续接`)
       }
-      const exec = header.execution ?? detail.subagentMeta?.execution
+      const exec = subagentExecutionOf(header, detail)
       const resumeRef = exec?.executionId ?? (exec?.conversationId !== undefined ? String(exec.conversationId) : undefined)
       if (detail.subagentSpec === undefined || resumeRef === undefined) {
         return notResumable('validation_error', `后台子代理 ${header.id} 缺少可续接执行句柄或持久化规格（无法执行 resumeFromRunId）`)
@@ -326,7 +326,7 @@ export function inspectRunResumability(
 
   if (header.kind === 'subagent') {
     if (detail.subagentSpec === undefined) return notResumable('missing_subagent_spec', '缺少持久化规格 subagentSpec')
-    const exec = header.execution ?? detail.subagentMeta?.execution
+    const exec = subagentExecutionOf(header, detail)
     if (exec?.conversationId === undefined && exec?.executionId === undefined) {
       return notResumable('missing_execution_handle', '子会话尚未建立，无可执行续接句柄')
     }
@@ -608,15 +608,14 @@ export class StartupRecoveryCoordinator {
             header.updatedAt = now
             header.settledAt ??= now
             if (item.code === 'crash_recovery_limit') header.crashRecoveries = (header.crashRecoveries ?? 0) + 1
+            let saved: RunHeader
             try {
               if (item.unreadableDetail) throw new HelmxError(item.code, item.reason, 413)
               const detail = repo.loadDetail(header)
               this.core.applyOutcome(header, detail, terminal)
               const graph = progressOf(header, detail)
               graph.nodes = settle(graph.nodes, header.error)
-              const modelRevision = Math.max(header.modelRevision ?? 0, detail.modelRevision ?? 0) || undefined
-              await repo.saveDetail({ ...detail, ...graph, modelRevision, error: header.error })
-              Object.assign(header, graph, { modelRevision })
+              saved = await repo.checkpointRun({ ...header, ...graph }, { ...detail, ...graph, error: header.error })
             } catch (error) {
               if (!(error instanceof HelmxError) || (!isUnreadableDetail(error) && error.code !== 'workflow_budget_exceeded')) throw error
               header.status = 'failed'
@@ -625,9 +624,8 @@ export class StartupRecoveryCoordinator {
               delete header.nonResumableCode
               header.errorCode = error.code
               header.error = redact(error.message)
-              header.nodes = settle(header.nodes, header.error)
+              saved = repo.checkpointHeader({ ...header, nodes: settle(header.nodes, header.error) })
             }
-            const saved = repo.saveHeader(header)
             changed = true
             maybeQueueOutbox(saved)
             this.core.emitEventSafe('workflow.updated', { run: repo.summaryOfHeader(saved) })
@@ -724,7 +722,7 @@ export class StartupRecoveryCoordinator {
       writeRedactedStderr(this.core.deps.redact, `workflow ${header.id}: outbox detail unavailable`, error)
       detail = { id: header.id }
     }
-    await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail), () => { repo.saveHeader(header) })
+    await this.core.notifyParent(header, detail, () => repo.fullSummaryOf(header, detail))
   }
 
   private async flushOutboxNotifies(): Promise<void> {

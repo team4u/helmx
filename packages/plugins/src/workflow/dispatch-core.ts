@@ -23,7 +23,7 @@ import {
 import type { BackgroundPolicy } from './background.js'
 import { canonicalJsonStringify, EFFORT_LEVELS } from './dsl/index.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, deriveSubagentNameFromPrompt, type RunHeader, type WorkflowService } from './runs/index.js'
-import { compactObj } from './runs/run-repository.js'
+import { compactObj, subagentExecutionOf } from './runs/run-repository.js'
 
 export function executionOf(info: AgentExecutionInfo): Record<string, unknown> {
   const worktree = extractWorktreeExecutionMeta(info).worktree
@@ -391,7 +391,7 @@ function buildBackgroundSubagentOutcome(
     exec ??
     (() => {
       const loaded = workflows.loadRunHeaderAndDetail(runId)
-      return loaded.header.kind === 'subagent' ? (loaded.detail.subagentMeta?.execution ?? loaded.header.execution) : undefined
+      return loaded.header.kind === 'subagent' ? subagentExecutionOf(loaded.header, loaded.detail) : undefined
     })()
   const payload = compactObj({
     ok: true as const,

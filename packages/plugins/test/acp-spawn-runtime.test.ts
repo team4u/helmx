@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, test } from 'vitest'
+import { describe, test, type TestContext } from 'vitest'
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
@@ -40,12 +40,8 @@ const DEFAULT_TWO_MODELS = [
 ]
 
 describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness & FIFO queue', () => {
-  const cleanups: Array<() => Promise<void> | void> = []
-  afterEach(async () => { while (cleanups.length > 0) await cleanups.pop()!() })
-
-  async function setupHost(overrides?: Omit<AcpHostHarnessOptions, 'isReadOnly'> & { isPlanMode?: () => boolean }) {
-    const h = await createAcpHostHarness({ prefix: 'acp-runtime-', ...overrides, isReadOnly: overrides?.isPlanMode })
-    cleanups.push(h.dispose)
+  async function setupHost(t: TestContext, overrides?: Omit<AcpHostHarnessOptions, 'isReadOnly'> & { isPlanMode?: () => boolean }) {
+    const h = await createAcpHostHarness({ prefix: 'acp-runtime-', ...overrides, t, isReadOnly: overrides?.isPlanMode })
     const save = (id: string, extra?: Omit<SaveFakeAcpAgentInput, 'id'>) =>
       h.saveAgent({
         id,
@@ -56,8 +52,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     return { ...h, save }
   }
 
-  test('priority 250 resolves full model inheritance chain (explicit, Profile, fork, global default, tier/*) and enforces restrictToCwd', async () => {
-    const { host, tmp, save } = await setupHost({
+  test('priority 250 resolves full model inheritance chain (explicit, Profile, fork, global default, tier/*) and enforces restrictToCwd', async (t) => {
+    const { host, tmp, save } = await setupHost(t, {
       defaultModel: 'tier/coding',
       modelTiers: [{ id: 'coding', model: 'acp/remote-agy/fake-model-1', available: true }],
       extraProfiles: [{ id: 'coder', name: 'Coder', model: 'acp/profile-agy/fake-model-1' }],
@@ -83,7 +79,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     await host.runHookAround('agent_spawn', { parentConversationId: 1, agentType: 'coder', prompt: 'via profile' } satisfies AgentSpawnRequest, async () => 'ok')
     assert.deepEqual(observedAt200[1], { nodeId: 'remote-1', cwd: profileRepo })
 
-    const restricted = await setupHost({ restrictToNode: 'local' })
+    const restricted = await setupHost(t, { restrictToNode: 'local' })
     await restricted.save('remote-only', { defaultNodeId: 'remote-1' })
     await assertRejectsCode(
       () => restricted.host.runHookAround('agent_spawn', { parentConversationId: 1, prompt: 'blocked', model: 'acp/remote-only/fake-model-1' } satisfies AgentSpawnRequest, async () => 'ok'),
@@ -91,8 +87,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     )
   })
 
-  test('warm reuse, park, cold session/resume & session/load fallback (replay filtered) + model/thinking re-apply', async () => {
-    const { host, tmp, save, runProviderTurn } = await setupHost()
+  test('warm reuse, park, cold session/resume & session/load fallback (replay filtered) + model/thinking re-apply', async (t) => {
+    const { host, tmp, save, runProviderTurn } = await setupHost(t)
     const traceFile = join(tmp, 'trace.json')
     await save('fake', { env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '1' } })
 
@@ -137,20 +133,18 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     )
   })
 
-  test('image blocks forward/degrade, AbortSignal sends session/cancel, and agy soft-error settles error with redacted log tail', async () => {
-    const { tmp, save, runProviderTurn } = await setupHost({ pluginOpts: { cancelDrainMs: 150 } })
-    await save('img-ok', { env: { FAKE_ACP_IMAGES: '1' } })
-    await save('img-no', { env: { FAKE_ACP_IMAGES: '0' } })
-    const imgPrompt = [
+  test('image blocks forward/degrade, AbortSignal sends session/cancel, and agy soft-error settles error with redacted log tail', async (t) => {
+    const { tmp, save, runProviderTurn } = await setupHost(t, { pluginOpts: { cancelDrainMs: 150 } })
+    const imagePrompt = [
       { type: 'text' as const, text: 'check image' },
       { type: 'image' as const, data: Buffer.from([137, 80, 78, 71]).toString('base64'), mimeType: 'image/png' },
     ]
-    const okMsg = await runProviderTurn({ conversationId: 1, agentId: 'img-ok', prompt: imgPrompt })
-    const noMsg = await runProviderTurn({ conversationId: 2, agentId: 'img-no', prompt: imgPrompt })
-    assert.equal(okMsg.stopReason, 'stop')
-    assert.ok(assistantTextOf(okMsg).includes('images=1'))
-    assert.equal(noMsg.stopReason, 'stop')
-    assert.ok(assistantTextOf(noMsg).includes('images=0'))
+    for (const [agentId, conversationId, imageCount] of [['img-ok', 1, '1'], ['img-no', 2, '0']] as const) {
+      await save(agentId, { env: { FAKE_ACP_IMAGES: imageCount } })
+      const result = await runProviderTurn({ conversationId, agentId, prompt: imagePrompt })
+      assert.equal(result.stopReason, 'stop')
+      assert.ok(assistantTextOf(result).includes(`images=${imageCount}`), agentId)
+    }
 
     const traceFile = join(tmp, 'cancel-trace.json')
     await save('hang', { env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_HANG_MS: '5000' } })
@@ -168,8 +162,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.ok(softErrMsg.errorMessage?.includes('acp_upstream_error') && softErrMsg.errorMessage?.includes('custom upstream fault detail'))
   })
 
-  test('MODEL_MCP_READINESS_CAPABILITY_ID validates acp/* & tier/* models, supportsMcpHttp, and remote hubUrl', async () => {
-    const { host, save } = await setupHost({
+  test('MODEL_MCP_READINESS_CAPABILITY_ID validates acp/* & tier/* models, supportsMcpHttp, and remote hubUrl', async (t) => {
+    const { host, save } = await setupHost(t, {
       modelTiers: [
         { id: 'coding', model: 'acp/no-mcp-http/fake-model-1', available: true },
         { id: 'chat', model: 'faux/faux-1', available: true },
@@ -206,15 +200,15 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
       await assertRejectsCode(async () => { await readiness.assertConversationMcpReady({ modelRef, nodeId }) }, code, status)
     }
 
-    const withRemoteHub = await setupHost({ remoteHubUrl: 'https://hub.example.test' })
+    const withRemoteHub = await setupHost(t, { remoteHubUrl: 'https://hub.example.test' })
     await withRemoteHub.save('mcp-remote-ok', { env: { FAKE_ACP_MCP_HTTP: '1' } })
     await withRemoteHub.host.invokeAction(ACP_PLUGIN_ID, 'probe', { id: 'mcp-remote-ok' })
     const remoteReadiness = withRemoteHub.host.consumeCapability<ModelMcpReadinessCapability>(MODEL_MCP_READINESS_CAPABILITY_ID)[0]!.impl
     await remoteReadiness.assertConversationMcpReady({ modelRef: 'acp/mcp-remote-ok/fake-model-1', nodeId: 'remote-1' })
   })
 
-  test('cancellable FIFO capacity waiter queue serves concurrent async/child conversations in order, cancels on abort, and parks idle slots on archive', async () => {
-    const { host, tmp, issuedTokens, emitHostEvent, save, runProviderTurn, getRuntime } = await setupHost({
+  test('cancellable FIFO capacity waiter queue serves concurrent async/child conversations in order, cancels on abort, and parks idle slots on archive', async (t) => {
+    const { host, tmp, issuedTokens, emitHostEvent, save, runProviderTurn, getRuntime } = await setupHost(t, {
       parentProfile: { id: 'assistant', name: 'Assistant' },
     })
     const traceFile = join(tmp, 'fifo-trace.json')
@@ -268,8 +262,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.equal(getRuntime(30)?.processState, 'standby')
   })
 
-  test('probe auth flows: _meta.modelState on-demand auth, honest helmx clientInfo, and headless API key priority over chatgpt', async () => {
-    const { host, tmp } = await setupHost()
+  test('probe auth flows: _meta.modelState on-demand auth, honest helmx clientInfo, and headless API key priority over chatgpt', async (t) => {
+    const { host, tmp } = await setupHost(t)
     const probeEnv = (name: string, env: Record<string, string>) => {
       const trace = join(tmp, `${name}.json`)
       return host.invokeAction(ACP_PLUGIN_ID, 'probe', {
@@ -298,8 +292,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.equal((auths[0]!['params'] as Record<string, unknown>)['methodId'], 'codex-api-key')
   })
 
-  test('defaultCwd: save validation, pre-worktree cross-node fill, explicit nodeId alignment, no cross-node leak, restrictToCwd, probe cwd, and non-dirty update', async () => {
-    const { host, tmp, pipes, save } = await setupHost({ strictRemoteCwd: true })
+  test('defaultCwd: save validation, pre-worktree cross-node fill, explicit nodeId alignment, no cross-node leak, restrictToCwd, probe cwd, and non-dirty update', async (t) => {
+    const { host, tmp, pipes, save } = await setupHost(t, { strictRemoteCwd: true })
     const [remoteRepoDir, otherRepoDir, localPinnedDir] = ['remote-repo', 'other-repo', 'local-pinned'].map((d) => {
       const p = join(tmp, d); mkdirSync(p, { recursive: true }); return p
     }) as [string, string, string]
@@ -335,7 +329,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.equal(((await host.invokeAction(ACP_PLUGIN_ID, 'probe', { id: 'code2-agy' })) as { ok: boolean }).ok, true)
     assert.equal(pipes.openedInputs[beforeCalls]!.input.cwd, otherRepoDir)
 
-    const restricted = await setupHost({ restrictToCwd: join(tmp, 'sandbox-only') })
+    const restricted = await setupHost(t, { restrictToCwd: join(tmp, 'sandbox-only') })
     await restricted.save('escaped-local', { defaultNodeId: 'local', defaultCwd: localPinnedDir })
     await assertRejectsCode(
       () => restricted.host.runHookAround('agent_spawn', { parentConversationId: 1, prompt: 'blocked', model: 'acp/escaped-local/fake-model-1' } satisfies AgentSpawnRequest, async () => 'ok'),
@@ -343,9 +337,9 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     )
   })
 
-  test('conversation MCP: Plan Mode warm survival, Profile skills rebuild notice, honest mcpStatus, park revoke, and cold-resume plan exit', async () => {
+  test('conversation MCP: Plan Mode warm survival, Profile skills rebuild notice, honest mcpStatus, park revoke, and cold-resume plan exit', async (t) => {
     let planMode = false
-    const { host, tmp, issuedTokens, profileMap, emittedEvents, save, runProviderTurn, getRuntime } = await setupHost({
+    const { host, tmp, issuedTokens, profileMap, emittedEvents, save, runProviderTurn, getRuntime } = await setupHost(t, {
       parentProfile: { id: 'assistant', name: 'Assistant' },
       isPlanMode: () => planMode,
     })
@@ -421,8 +415,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.deepEqual(rEvs.filter((e) => e['event'] === 'session/set_mode').map((e) => e['modeId']), ['code'])
   })
 
-  test('slot open failures dispose minted hxr~ token & release capacity; live activeTurn redacts secrets with zero mid-turn acp_turns writes', async () => {
-    const { tmp, issuedTokens, secretFailures, save, runProviderTurn, getRuntime, getTurns } = await setupHost({
+  test('slot open failures dispose minted hxr~ token & release capacity; live activeTurn redacts secrets with zero mid-turn acp_turns writes', async (t) => {
+    const { tmp, issuedTokens, secretFailures, save, runProviderTurn, getRuntime, getTurns } = await setupHost(t, {
       parentProfile: { id: 'assistant', name: 'Assistant' },
     })
     const traceFile = join(tmp, 'open-failure.json')
@@ -498,8 +492,24 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     }
   })
 
-  test('effort routing Path A/B/C: probe aggregation, inline suffix lock without downgrade, bare fallback, dynamic configOptions, legacy set_model, and startup sanitization', async () => {
-    const { host, tmp, save, runProviderTurn } = await setupHost()
+  test('effort routing Path A/B/C: probe aggregation, inline suffix lock without downgrade, bare fallback, dynamic configOptions, legacy set_model, and startup sanitization', async (t) => {
+    const { host, tmp, save, runProviderTurn } = await setupHost(t)
+
+    type Turn = Omit<Parameters<typeof runProviderTurn>[0], 'agentId' | 'conversationId' | 'history' | 'prompt'> & {
+      prompt: string
+      contains: string[]
+    }
+    const runTurns = async (agentId: string, conversationId: number, turns: Turn[]) => {
+      const history: Message[] = []
+      let last: AssistantMessage | undefined
+      for (const { contains, ...input } of turns) {
+        last = await runProviderTurn({ agentId, conversationId, ...input, history })
+        const text = assistantTextOf(last)
+        for (const expected of contains) assert.ok(text.includes(expected), `${input.prompt}: ${expected}`)
+        history.push({ role: 'user', content: input.prompt, timestamp: history.length / 2 + 1 }, last)
+      }
+      return last
+    }
 
     // 1. Probe flat_variants
     const flatProbe = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
@@ -522,15 +532,16 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
         { id: 'gpt-oss-120b-medium', displayName: 'GPT OSS 120B (Medium)' },
       ],
     })
-    const fa1 = await runProviderTurn({ conversationId: 101, agentId: 'flat-agent', modelId: 'gemini-4-hydrogen', reasoning: 'off', prompt: 'path A off' })
-    const fa2 = await runProviderTurn({ conversationId: 101, agentId: 'flat-agent', modelId: 'gemini-4-hydrogen', reasoning: 'low', history: [{ role: 'user', content: 'path A off', timestamp: 1 }, fa1], prompt: 'path A low' })
-    const fa3 = await runProviderTurn({ conversationId: 101, agentId: 'flat-agent', modelId: 'gemini-4-hydrogen', reasoning: 'medium', history: [{ role: 'user', content: 'path A off', timestamp: 1 }, fa1, { role: 'user', content: 'path A low', timestamp: 2 }, fa2], prompt: 'path A med' })
-    const fb1 = await runProviderTurn({ conversationId: 102, agentId: 'flat-agent', modelId: 'gemini-4-hydrogen-high', reasoning: 'medium', prompt: 'path B locked' })
-    assert.ok(assistantTextOf(fa1).includes('model=gemini-4-hydrogen-high'))
-    assert.ok(assistantTextOf(fa2).includes('model=gemini-4-hydrogen-low'))
-    assert.ok(assistantTextOf(fa3).includes('model=gemini-4-hydrogen-high'))
-    assert.ok(assistantTextOf(fb1).includes('model=gemini-4-hydrogen-high'))
-    assert.equal(fb1.providerThinkingLevel, undefined)
+    await runTurns('flat-agent', 101, [
+      { modelId: 'gemini-4-hydrogen', reasoning: 'off', prompt: 'path A off', contains: ['model=gemini-4-hydrogen-high'] },
+      { modelId: 'gemini-4-hydrogen', reasoning: 'low', prompt: 'path A low', contains: ['model=gemini-4-hydrogen-low'] },
+      { modelId: 'gemini-4-hydrogen', reasoning: 'medium', prompt: 'path A med', contains: ['model=gemini-4-hydrogen-high'] },
+    ])
+    const locked = await runTurns('flat-agent', 102, [
+      { modelId: 'gemini-4-hydrogen-high', reasoning: 'medium', prompt: 'path B locked', contains: ['model=gemini-4-hydrogen-high'] },
+    ])
+    assert.ok(locked)
+    assert.equal(locked.providerThinkingLevel, undefined)
     assert.equal(readTrace(flatTrace).filter((e) => e['event'] === 'session/set_config_option' && (e['params'] as Record<string, unknown>)['configId'] === 'thought_level').length, 0)
 
     // 3. Path A2, B2, C against bare_dynamic (response delivery)
@@ -546,14 +557,12 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
       env: { FAKE_ACP_EFFORT_MODE: 'bare_dynamic', FAKE_ACP_CONFIG_UPDATE_DELIVERY: 'response' },
       selectedModels: [{ id: 'gemini-4-hydrogen', supportedThinkingValues: ['low', 'high'], effortModelIds: { low: 'gemini-4-hydrogen-low', high: 'gemini-4-hydrogen-high' }, defaultEffort: 'high' }],
     })
-    const da2 = await runProviderTurn({ conversationId: 206, agentId: 'dyn-family', modelId: 'gemini-4-hydrogen', reasoning: 'off', prompt: 'A2' })
-    assert.ok(assistantTextOf(da2).includes('model=gemini-4-hydrogen') && assistantTextOf(da2).includes('thinking=high'))
-    const db1 = await runProviderTurn({ conversationId: 201, agentId: 'dyn-resp', modelId: 'gemini-4-hydrogen-high', reasoning: 'low', prompt: 'B2' })
-    assert.ok(assistantTextOf(db1).includes('model=gemini-4-hydrogen') && assistantTextOf(db1).includes('thinking=high'))
-    const dc1 = await runProviderTurn({ conversationId: 202, agentId: 'dyn-resp', modelId: 'gemini-4-hydrogen', reasoning: 'medium', prompt: 'C1' })
-    assert.ok(assistantTextOf(dc1).includes('model=gemini-4-hydrogen') && assistantTextOf(dc1).includes('thinking=high'))
-    const dc2 = await runProviderTurn({ conversationId: 202, agentId: 'dyn-resp', modelId: 'claude-fast', reasoning: 'high', history: [{ role: 'user', content: 'C1', timestamp: 1 }, dc1], prompt: 'C2' })
-    assert.ok(assistantTextOf(dc2).includes('model=claude-fast') && assistantTextOf(dc2).includes('thinking= '))
+    await runTurns('dyn-family', 206, [{ modelId: 'gemini-4-hydrogen', reasoning: 'off', prompt: 'A2', contains: ['model=gemini-4-hydrogen', 'thinking=high'] }])
+    await runTurns('dyn-resp', 201, [{ modelId: 'gemini-4-hydrogen-high', reasoning: 'low', prompt: 'B2', contains: ['model=gemini-4-hydrogen', 'thinking=high'] }])
+    await runTurns('dyn-resp', 202, [
+      { modelId: 'gemini-4-hydrogen', reasoning: 'medium', prompt: 'C1', contains: ['model=gemini-4-hydrogen', 'thinking=high'] },
+      { modelId: 'claude-fast', reasoning: 'high', prompt: 'C2', contains: ['model=claude-fast', 'thinking= '] },
+    ])
 
     // 4. Dynamic config_option_update notifications (active turn + idle)
     await save('dyn-notif', {
@@ -563,12 +572,11 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
         { id: 'claude-fast', thinkingOptionId: 'thought_level', supportedThinkingValues: ['low', 'high'] },
       ],
     })
-    const dn1 = await runProviderTurn({ conversationId: 203, agentId: 'dyn-notif', modelId: 'gemini-4-hydrogen', reasoning: 'high', prompt: 'dn1' })
-    assert.ok(assistantTextOf(dn1).includes('thinking=high'))
-    const dn2 = await runProviderTurn({ conversationId: 203, agentId: 'dyn-notif', modelId: 'gemini-4-hydrogen', reasoning: 'medium', history: [{ role: 'user', content: 'dn1', timestamp: 1 }, dn1], prompt: 'dn2' })
-    assert.ok(assistantTextOf(dn2).includes('thinking=xhigh'))
-    const dn3 = await runProviderTurn({ conversationId: 203, agentId: 'dyn-notif', modelId: 'claude-fast', reasoning: 'high', history: [{ role: 'user', content: 'dn1', timestamp: 1 }, dn1, { role: 'user', content: 'dn2', timestamp: 2 }, dn2], prompt: 'dn3' })
-    assert.ok(assistantTextOf(dn3).includes('model=claude-fast'))
+    await runTurns('dyn-notif', 203, [
+      { modelId: 'gemini-4-hydrogen', reasoning: 'high', prompt: 'dn1', contains: ['thinking=high'] },
+      { modelId: 'gemini-4-hydrogen', reasoning: 'medium', prompt: 'dn2', contains: ['thinking=xhigh'] },
+      { modelId: 'claude-fast', reasoning: 'high', prompt: 'dn3', contains: ['model=claude-fast'] },
+    ])
 
     // 5. Legacy agent without configOptions -> session/set_model
     const legacyTrace = join(tmp, 'legacy-trace.json')
@@ -587,7 +595,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
 
     // 6. Startup sanitization + acp.save clears stale defaultThinkingLevel on locked models
     const polluted = (id: string) => ({ id, thinkingOptionId: 'thought_level', supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'] })
-    const staleSetup = await setupHost({
+    const staleSetup = await setupHost(t, {
       initialAgentsDoc: {
         version: 1,
         agents: [{
@@ -611,8 +619,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.equal(saveOut.agent.selectedModels[0]!.supportedThinkingValues, undefined)
   })
 
-  test('probe discovers exact per-model thought_level via set_config_option (response & notification), skips redundant RPCs on _meta, and refreshes saved selectedModels capabilities', async () => {
-    const { host, tmp, save } = await setupHost()
+  test('probe discovers exact per-model thought_level via set_config_option (response & notification), skips redundant RPCs on _meta, and refreshes saved selectedModels capabilities', async (t) => {
+    const { host, tmp, save } = await setupHost(t)
     type ProbeRes = { ok: boolean; availableModels: Array<{ id: string; supportedThinkingValues?: string[]; defaultEffort?: string }>; diagnostics: string[] }
     const runProbe = (input: Record<string, unknown>) => host.invokeAction(ACP_PLUGIN_ID, 'probe', input) as Promise<ProbeRes>
     const summarize = (models: ProbeRes['availableModels']) => models.map(({ id, supportedThinkingValues, defaultEffort }) => ({ id, supportedThinkingValues, defaultEffort }))
@@ -657,7 +665,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.equal(refreshed.defaultThinkingLevel, undefined)
   })
 
-  test('external-agent context capability passes live post-open MCP resolver, real turnCtx (nodeId, cwd), and isolates provider faults with redacted stderr warnings', async () => {
+  test('external-agent context capability passes live post-open MCP resolver, real turnCtx (nodeId, cwd), and isolates provider faults with redacted stderr warnings', async (t) => {
     const observedCalls: Array<{
       nodeId: string; cwd: string; isTopLevel: boolean; readOnly: boolean; mcpConnected: boolean
       notesTool: ReturnType<ExternalAgentContextInput['mcp']['resolveActionTool']>
@@ -695,7 +703,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
       },
     }
 
-    const { tmp, activeRedactions, save, runProviderTurn } = await setupHost({
+    const { tmp, activeRedactions, save, runProviderTurn } = await setupHost(t, {
       parentProfile: { id: 'assistant', name: 'Assistant', skills: ['notes'] },
       extraPlugins: [healthyPlugin, faultyPlugin],
     })

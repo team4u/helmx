@@ -254,7 +254,7 @@ export class SubagentRunDriver {
           model: specModel || undefined,
           gateCommand: spec.gate,
         })
-    run.progress.setNode(0, node)
+    run.progress.setNode(0, node, true)
     this.core.active.set(header.id, run)
 
     const { horizonGate } = this.driveSubagentRun(run, node, resumedSpec, { isReattach: true })

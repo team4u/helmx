@@ -31,7 +31,7 @@ import {
 } from '../../contracts.js'
 import { checkJsonBudget, encodeBoundedJson, MAX_DETAIL_BYTES, MAX_DETAIL_CACHE_BYTES } from '../budgets.js'
 import type { RunProgressSnapshot } from '../dsl/progress.js'
-import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase } from './types.js'
+import type { DslWorkflowRunHeader, PersistedSubagentSpec, RunDetail, RunHeader, RunPhase, SubagentRunHeader } from './types.js'
 
 export const REDACTED_VALUE_MARKER = '[REDACTED]'
 export const MAX_HEADER_NODES = 128
@@ -236,8 +236,13 @@ function compactHeader(header: RunHeader, redact?: (text: string) => string): Ru
   return compactObj({
     ...header,
     ...compactRunPresentation(header, MAX_HEADER_TEXT_CHARS, redact),
+    progressIndexes: header.progressIndexes?.slice(-MAX_HEADER_PROGRESS),
     childConversationIds: childIds.length > 0 ? childIds : undefined,
-    ...(header.kind === 'subagent' ? { execution: slimExecution(header.execution) } : {}),
+    ...(header.kind === 'subagent' ? {
+      execution: slimExecution(header.execution),
+      modelSpec: header.modelSpec !== undefined && redact !== undefined
+        ? redactJsonValue(header.modelSpec, redact) as SubagentRunHeader['modelSpec'] : header.modelSpec,
+    } : {}),
   })
 }
 
@@ -374,7 +379,7 @@ function validateHeader(key: string, value: unknown): RunHeader {
   if (typeof r['phase'] !== 'string' || !VALID_PHASES.has(r['phase'])) fail('phase invalid')
   if (!isFiniteNum(r['createdAt'])) fail('createdAt invalid')
   if (!isFiniteNum(r['updatedAt'])) fail('updatedAt invalid')
-  if (!isModelRevision(r['modelRevision'])) fail('modelRevision invalid')
+  if (!validSnapshot(r)) fail('invalid progress snapshot coordinates')
   if (r['settledAt'] !== undefined && (!isFiniteNum(r['settledAt']) || (r['settledAt'] as number) < 0)) fail('settledAt invalid')
   if (r['errorCode'] !== undefined && typeof r['errorCode'] !== 'string') fail('errorCode invalid')
   if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') fail('resumable invalid')
@@ -396,106 +401,101 @@ export function childIdsOfHeader(header: RunHeader): number[] {
   return [...ids]
 }
 
-function isModelRevision(value: unknown): boolean {
-  return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+function validSnapshot(record: Record<string, unknown>): boolean {
+  const coordinates = ['snapshotSeq', 'nodeEpoch', 'progressEpoch', 'progressCount']
+  if (!coordinates.every((key) => record[key] === undefined || (Number.isSafeInteger(record[key]) && (record[key] as number) >= 0))) return false
+  const indexes = record['progressIndexes']
+  if (indexes === undefined) return true
+  const count = record['progressCount']
+  const progress = record['progress']
+  return typeof count === 'number' && Array.isArray(progress) && Array.isArray(indexes) && indexes.length === progress.length &&
+    indexes.every((index, i) => Number.isSafeInteger(index) && index >= 0 && index < count && (i === 0 || index > indexes[i - 1]))
 }
 
-const NODE_PROGRESS = { pending: 0, running: 1, done: 2, failed: 2, aborted: 2 } as const
-
-function compareModelRevision(header: RunHeader, detail: RunDetail): number {
-  return (header.modelRevision ?? 0) - (detail.modelRevision ?? 0)
+function compareSnapshots(header: RunHeader, detail: RunDetail): number {
+  return (header.snapshotSeq ?? 0) - (detail.snapshotSeq ?? 0)
 }
 
-function retainFullText(full: string | undefined, compact: string | undefined, limit: number): string | undefined {
-  return full !== undefined && truncateText(full, limit) === compact ? full : compact
+function fullText(full: string | undefined, preview: string | undefined, limit: number): string | undefined {
+  return full !== undefined && truncateText(full, limit) === preview ? full : preview
 }
 
-function mergeNode(detail: WorkflowNodeState, header: WorkflowNodeState, modelRevisionDelta: number): WorkflowNodeState {
-  // Each attempt progresses monotonically. A retry can move a settled node back to pending.
-  const attemptDelta = (header.attempt ?? 1) - (detail.attempt ?? 1)
-  const progressDelta = NODE_PROGRESS[header.status] - NODE_PROGRESS[detail.status]
-  const timeDelta = (header.settledAt ?? header.startedAt ?? 0) - (detail.settledAt ?? detail.startedAt ?? 0)
-  const current = (attemptDelta || progressDelta || timeDelta) > 0 ? header : detail
-  const other = current === header ? detail : header
-  const hasHandle = (node: WorkflowNodeState) => node.conversationId !== undefined || node.executionId !== undefined
-  const sameBinding = current.conversationId === other.conversationId && current.executionId === other.executionId
-  const compatible = sameBinding || !hasHandle(current) || !hasHandle(other)
-  const sameAttempt = attemptDelta === 0 && compatible
-  const execution = compatible && !hasHandle(current) && hasHandle(other) ? other : current
-  const fallback = compatible ? (execution === current ? other : current) : undefined
-  const model = modelRevisionDelta === 0 || !compatible ? current : modelRevisionDelta > 0 ? header : detail
-  const previousModel = model === header ? detail.model : header.model
-  const gate = current.gate
-  const retainDetailOutput = current === detail || sameAttempt
-  const output = retainDetailOutput ? detail.output : undefined
-  const outputPreview = output === undefined ? (current.outputPreview ?? (sameAttempt ? other.outputPreview : undefined)) : detail.outputPreview
+function restoreNode(summary: WorkflowNodeState, detail: WorkflowNodeState | undefined): WorkflowNodeState {
+  if (detail === undefined || detail.kind !== summary.kind) return summary
+  // Schema is fixed for the logical node. Execution fields and output belong to one attempt.
+  const node = compactObj({ ...summary, schema: detail.schema })
+  if ((detail.attempt ?? 1) !== (summary.attempt ?? 1) ||
+      (detail.conversationId !== undefined && detail.conversationId !== summary.conversationId) ||
+      (detail.executionId !== undefined && detail.executionId !== summary.executionId)) return node
+  const gate = summary.gate
+  const output = summary.status === 'done' && detail.status === 'done' ? detail.output : undefined
   return compactObj({
-    ...detail,
-    status: current.status,
-    attempt: current.attempt,
-    cached: current.cached,
-    startedAt: current.startedAt,
-    settledAt: current.settledAt,
-    durationMs: current.durationMs,
-    tokens: current.tokens,
-    error: sameAttempt ? retainFullText(detail.error, current.error, MAX_HEADER_TEXT_CHARS) : current.error,
-    gate: gate !== undefined && sameAttempt && current === header
-      ? { ...gate, output: retainFullText(detail.gate?.output, gate.output, MAX_HEADER_TEXT_CHARS) ?? gate.output } : gate,
-    prompt: sameAttempt ? retainFullText(detail.prompt, current.prompt, MAX_HEADER_PROMPT_CHARS) : current.prompt,
+    ...node,
+    label: fullText(detail.label, summary.label, MAX_HEADER_TEXT_CHARS),
+    phaseTitle: fullText(detail.phaseTitle, summary.phaseTitle, MAX_HEADER_TEXT_CHARS),
+    gateCommand: fullText(detail.gateCommand, summary.gateCommand, MAX_HEADER_TEXT_CHARS),
+    agentType: fullText(detail.agentType, summary.agentType, MAX_HEADER_TEXT_CHARS),
+    model: fullText(detail.model, summary.model, MAX_HEADER_TEXT_CHARS),
+    thinkingLevel: fullText(detail.thinkingLevel, summary.thinkingLevel, MAX_HEADER_TEXT_CHARS),
+    prompt: fullText(detail.prompt, summary.prompt, MAX_HEADER_PROMPT_CHARS),
+    error: detail.settledAt === summary.settledAt ? fullText(detail.error, summary.error, MAX_HEADER_TEXT_CHARS) : summary.error,
+    gate: gate === undefined ? undefined : { ...gate, output: fullText(detail.gate?.output, gate.output, MAX_HEADER_TEXT_CHARS) ?? gate.output },
+    // A result belongs to a completed attempt. A preview alone never supplies a result.
     output,
-    streamOutput: retainDetailOutput ? detail.streamOutput : undefined,
-    outputPreview,
-    conversationId: execution.conversationId ?? fallback?.conversationId,
-    executionId: execution.executionId ?? fallback?.executionId,
-    nodeId: execution.nodeId ?? fallback?.nodeId,
-    effectiveCwd: execution.effectiveCwd ?? fallback?.effectiveCwd,
-    worktree: execution.worktree ?? fallback?.worktree,
-    model: model.model ?? (sameAttempt ? previousModel : undefined),
-    thinkingLevel: model.thinkingLevel,
+    outputPreview: output === undefined ? summary.outputPreview : detail.outputPreview,
+    streamOutput: detail.streamOutput,
   })
 }
 
-export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSnapshot {
-  let nodes = detail.nodes?.length ? detail.nodes : header.nodes
-  if (detail.nodes?.length && header.nodes?.length) {
-    const modelRevisionDelta = compareModelRevision(header, detail)
-    const byId = new Map(detail.nodes.map((node) => [node.id, node]))
-    for (const observed of header.nodes) {
-      const full = byId.get(observed.id)
-      byId.set(observed.id, full === undefined ? observed : mergeNode(full, observed, modelRevisionDelta))
-    }
-    nodes = [...byId.values()]
-    if (nodes.length > detail.nodes.length) {
-      const indexOf = (node: WorkflowNodeState) => Number(/-(\d+)$/.exec(node.id)?.[1] ?? Infinity)
-      nodes.sort((a, b) => indexOf(a) - indexOf(b))
-    }
+function mergeProgress(header: RunHeader, detail: RunDetail): Pick<RunProgressSnapshot, 'progress' | 'progressIndexes'> {
+  const entries = new Map<number, WorkflowProgressEntry>()
+  // Within one epoch, an index identifies an immutable entry. The detail supplies the full text.
+  for (const snapshot of [header, detail]) {
+    const progress = snapshot.progress ?? []
+    const start = (snapshot.progressCount ?? progress.length) - progress.length
+    progress.forEach((entry, index) => entries.set(snapshot.progressIndexes?.[index] ?? start + index, entry))
   }
-  const detailProgress = detail.progress
-  const headerProgress = header.progress
-  let progress = detailProgress?.length ? detailProgress : headerProgress
-  const detailTail = detailProgress?.at(-1)
-  if (detailTail !== undefined && headerProgress?.some((entry) => entry.at >= detailTail.at)) {
-    const textOf = (entry: WorkflowProgressEntry) => entry.kind === 'log' ? entry.message : entry.title
-    const tailText = truncateText(textOf(detailTail), MAX_HEADER_PROMPT_CHARS)
-    const overlap = headerProgress.findLastIndex((entry) => entry.at === detailTail.at && entry.kind === detailTail.kind &&
-      (entry.kind !== 'phase' || (detailTail.kind === 'phase' && entry.index === detailTail.index)) && textOf(entry) === tailText)
-    const extra = overlap >= 0 ? headerProgress.slice(overlap + 1) : headerProgress.filter((entry) => entry.at > detailTail.at)
-    if (extra.length > 0) progress = [...detailProgress!, ...extra]
+  const indexes = [...entries.keys()].sort((a, b) => a - b)
+  const end = header.progressCount ?? header.progress?.length ?? 0
+  return {
+    progress: indexes.map((index) => entries.get(index)!),
+    progressIndexes: indexes.every((index, i) => index === end - indexes.length + i) ? undefined : indexes,
   }
-  return { nodes: nodes?.length ? nodes : undefined, progress }
 }
 
-function detailWithCurrentSubagentSpec(header: RunHeader, detail: RunDetail): RunDetail {
-  if (header.kind !== 'subagent' || detail.subagentSpec === undefined) return detail
-  const modelRevisionDelta = compareModelRevision(header, detail)
-  if (modelRevisionDelta <= 0) return detail
-  const observed = header.nodes?.[0]
-  if (observed === undefined) return detail
-  const old = detail.nodes?.find((node) => node.id === observed.id)
-  const node = old === undefined ? observed : mergeNode(old, observed, modelRevisionDelta)
-  const subagentSpec = { ...detail.subagentSpec }
-  patchSubagentModel(subagentSpec, node.model, node.thinkingLevel)
-  return { ...detail, subagentSpec }
+export function progressOf(header: RunHeader, detail: RunDetail): RunProgressSnapshot {
+  // Detail is complete at its sequence. KV is a bounded prefix of nodes and tail of progress.
+  const ordering = compareSnapshots(header, detail)
+  const latest = ordering > 0 || (ordering === 0 && detail.snapshotSeq === undefined && detail.nodes === undefined && detail.progress === undefined)
+    ? header : detail
+  let { nodes } = latest
+  if (latest === header && (header.nodeEpoch ?? 0) === (detail.nodeEpoch ?? 0) && detail.nodes?.length) {
+    const byId = new Map(detail.nodes.map((node) => [node.id, node]))
+    for (const node of header.nodes ?? []) byId.set(node.id, restoreNode(node, byId.get(node.id)))
+    const indexOf = (node: WorkflowNodeState) => Number(/-(\d+)$/.exec(node.id)?.[1] ?? Infinity)
+    nodes = [...byId.values()].sort((a, b) => indexOf(a) - indexOf(b))
+  }
+  const { progress, progressIndexes } = latest === header && (header.progressEpoch ?? 0) === (detail.progressEpoch ?? 0) && detail.progress?.length
+    ? mergeProgress(header, detail) : latest
+  return { nodes, progress, progressIndexes, nodeEpoch: latest.nodeEpoch, progressEpoch: latest.progressEpoch, progressCount: latest.progressCount }
+}
+
+export function subagentExecutionOf(header: SubagentRunHeader, detail: RunDetail): AgentExecutionInfo | undefined {
+  const full = detail.subagentMeta?.execution
+  const handle = header.execution
+  if (compareSnapshots(header, detail) <= 0) return full ?? handle
+  if (handle === undefined || full === undefined) return handle ?? full
+  if (handle.conversationId !== full.conversationId || handle.executionId !== full.executionId) return handle
+  return compactObj({ ...full, ...handle, meta: full.meta ?? handle.meta })
+}
+
+function detailWithCurrentSubagentFacts(header: RunHeader, detail: RunDetail): RunDetail {
+  if (header.kind !== 'subagent' || compareSnapshots(header, detail) <= 0) return detail
+  const { modelSpec, agentType } = header
+  const execution = subagentExecutionOf(header, detail)
+  const subagentSpec = detail.subagentSpec !== undefined && modelSpec !== undefined
+    ? compactObj({ ...detail.subagentSpec, model: modelSpec.model, effort: modelSpec.effort }) : detail.subagentSpec
+  return compactObj({ ...detail, subagentSpec, subagentMeta: execution === undefined ? undefined : compactObj({ agentType, execution }) })
 }
 
 export interface RunRepositoryOptions {
@@ -513,6 +513,7 @@ export class RunRepository {
   private readonly onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
 
   private hydrated = false
+  private snapshotSeq = 0
   private readonly headers = new Map<string, RunHeader>()
   private readonly takenOverBy = new Map<string, string>()
   private readonly detailLru = new Map<string, { detail: RunDetail; bytes: number }>()
@@ -606,9 +607,49 @@ export class RunRepository {
     return match
   }
 
+  private nextSnapshot(header: RunHeader, detail?: RunDetail): number {
+    this.snapshotSeq = Math.max(this.snapshotSeq, header.snapshotSeq ?? 0, detail?.snapshotSeq ?? 0) + 1
+    return this.snapshotSeq
+  }
+
+  checkpointHeader(header: RunHeader): RunHeader {
+    return this.saveHeader({ ...header, snapshotSeq: this.nextSnapshot(header) })
+  }
+
+  checkpointRun(header: RunHeader, detail: RunDetail, headerFirst = false): Promise<RunHeader> {
+    const snapshotSeq = this.nextSnapshot(header, detail)
+    const captured = { ...header, snapshotSeq }
+    if (captured.kind === 'subagent') {
+      captured.execution = detail.subagentMeta?.execution ?? captured.execution
+      if (detail.subagentSpec !== undefined) captured.modelSpec = compactObj({ model: detail.subagentSpec.model, effort: detail.subagentSpec.effort })
+    }
+    const compact = compactHeader(captured, this.redact)
+    if (headerFirst) this.commitHeader(compact)
+    return this.saveDetail({ ...detail, snapshotSeq }).then(() => headerFirst ? this.getHeader(header.id) : this.commitHeader(compact))
+  }
+
   saveHeader(header: RunHeader): RunHeader {
+    return this.commitHeader(compactHeader(header, this.redact))
+  }
+
+  confirmParentNotification(runId: string, getSettledHeader?: () => RunHeader): void {
+    const header = this.tryGetHeader(runId)
+    if (header === undefined || header.notifiedAt !== undefined) return
+    const notifiedAt = Date.now()
+    if (header.status !== 'running') {
+      this.commitHeader({ ...header, notifiedAt })
+      return
+    }
+    // If detail I/O failed, commit the terminal facts with the acknowledgement so recovery cannot restart the run.
+    const settled = getSettledHeader?.()
+    if (settled !== undefined && settled.status !== 'running') this.checkpointHeader({ ...settled, notifiedAt })
+  }
+
+  private commitHeader(compact: RunHeader): RunHeader {
     this.ensureHydrated()
-    const compact = compactHeader(header, this.redact)
+    const current = this.headers.get(compact.id)
+    if (current !== undefined && (current.snapshotSeq ?? 0) > (compact.snapshotSeq ?? 0)) return current
+    if (current?.notifiedAt !== undefined) compact = { ...compact, notifiedAt: current.notifiedAt }
     this.kv.set(compact.id, compact)
     this.headers.set(compact.id, compact)
     if (compact.replayedFrom !== undefined) {
@@ -630,7 +671,7 @@ export class RunRepository {
       detail.argsRedacted === true || (detail.args !== undefined && JSON.stringify(redactedArgs) !== JSON.stringify(detail.args))
     const sanitized: RunDetail = compactObj({
       id: detail.id,
-      modelRevision: detail.modelRevision,
+      snapshotSeq: detail.snapshotSeq,
       error: detail.error !== undefined ? this.redact(detail.error) : undefined,
       result: detail.result !== undefined ? redactJsonValue(detail.result, this.redact) : undefined,
       liveOutput: detail.liveOutput !== undefined ? this.redact(detail.liveOutput) : undefined,
@@ -694,7 +735,7 @@ export class RunRepository {
     if (cached !== undefined) {
       this.detailLru.delete(header.id)
       this.detailLru.set(header.id, cached)
-      return detailWithCurrentSubagentSpec(header, cached.detail)
+      return detailWithCurrentSubagentFacts(header, cached.detail)
     }
     const path = this.detailPathFor(header.id)
     const fail: (message: string) => never = (message) => {
@@ -734,12 +775,12 @@ export class RunRepository {
       fail(`workflow detail ${path} has corrupted shape or id mismatch`)
     }
     const detail = parsed as unknown as RunDetail
-    if (!isModelRevision(detail.modelRevision)) fail(`workflow detail ${path} has invalid modelRevision`)
+    if (!validSnapshot(parsed)) fail(`workflow detail ${path} has invalid progress snapshot coordinates`)
     if (detail.subagentSpec?.nodeId !== undefined && !isValidNodeId(detail.subagentSpec.nodeId)) {
       fail(`workflow detail ${path} has invalid subagentSpec.nodeId`)
     }
     this.cacheDetail(detail, bytes)
-    return detailWithCurrentSubagentSpec(header, detail)
+    return detailWithCurrentSubagentFacts(header, detail)
   }
 
   private evictDetail(runId: string): void {
@@ -860,6 +901,10 @@ export class RunRepository {
 
   redactProgress(snapshot: RunProgressSnapshot): RunProgressSnapshot {
     return {
+      nodeEpoch: snapshot.nodeEpoch,
+      progressEpoch: snapshot.progressEpoch,
+      progressCount: snapshot.progressCount,
+      progressIndexes: snapshot.progressIndexes,
       nodes: snapshot.nodes?.map((node) => redactNodeForDetail(node, this.redact)),
       progress: snapshot.progress?.map((entry) => redactProgressEntry(entry, this.redact)),
     }
@@ -867,6 +912,7 @@ export class RunRepository {
 
   fullSummaryOf(header: RunHeader, detail = this.loadDetail(header), includeArgs = true): WorkflowRunSummary {
     const base = this.summaryOfHeader(header)
+    const { nodes, progress } = progressOf(header, detail)
     const argsRedacted = includeArgs && (detail.argsRedacted === true || containsRedactedMarker(detail.args))
     return compactObj({
       ...base,
@@ -877,7 +923,8 @@ export class RunRepository {
       liveOutput: detail.liveOutput,
       args: includeArgs ? detail.args : undefined,
       argsRedacted: argsRedacted ? true : undefined,
-      ...progressOf(header, detail),
+      nodes,
+      progress,
     })
   }
 }
