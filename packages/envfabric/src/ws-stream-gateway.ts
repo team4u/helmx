@@ -4,7 +4,7 @@
  */
 import type { Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
-import { WebSocketServer, createWebSocketStream, type WebSocket } from 'ws'
+import { createWebSocketStream, type WebSocket } from 'ws'
 import { attachWsKeepalive, decodeWsRawData } from '@helmx/env-io'
 import {
   HelmxError,
@@ -90,15 +90,6 @@ function attachNodeStreamGateway<THello extends { nodeId: string; token: string 
   config: NodeStreamGatewayConfig<THello>,
 ): NodeStreamGatewayHandle {
   const { label, path, helloMaxBytes, helloTimeoutMs, streamHighWaterMark, keepaliveIntervalMs, keepaliveMaxMissedPongs, log } = config
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 })
-  let closing: Promise<void> | undefined
-  const detachUpgradeRoute = attachWsUpgradeRoute(server, {
-    wss,
-    path,
-    isClosing: () => closing !== undefined,
-    onConnection: (ws) => handleConnection(ws),
-  })
-
   const fail = (ws: WebSocket, code: string, message: string): void => {
     try { ws.send(JSON.stringify({ type: 'error', code, message })) } catch { /* cleaned up on close */ }
     ws.close(4004, `${label} rejected`)
@@ -156,15 +147,7 @@ function attachNodeStreamGateway<THello extends { nodeId: string; token: string 
     })
   }
 
-  return {
-    close() {
-      return (closing ??= (async () => {
-        detachUpgradeRoute()
-        for (const socket of wss.clients) socket.terminate()
-        await new Promise<void>((resolve) => wss.close(() => resolve()))
-      })())
-    },
-  }
+  return attachWsUpgradeRoute(server, { path, maxPayload: 1024 * 1024, onConnection: handleConnection })
 }
 
 export function attachNodePipeGateway(server: HttpServer, options: NodePipeGatewayOptions): NodePipeGateway {

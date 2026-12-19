@@ -99,7 +99,6 @@ export async function createNodeDaemon(options: NodeDaemonOptions): Promise<Node
     getActiveWorkloadCount: () => connection.getActiveWorkloadCount(),
     applyDraining: (draining) => connection.applyDraining(draining),
     onResumeReconnect: () => connection.connect(),
-    onCommitConfirmed: () => connection.pushHeartbeatSoon(true),
   });
 
   connection = createDaemonConnectionManager({

@@ -56,12 +56,12 @@ export function openNodeWsStream(options: OpenNodeWsStreamOptions): Promise<Dupl
       ws?.removeListener('close', onClose);
     };
 
-    const fail = (error?: Error): void => {
+    const fail = (error?: Error, terminate = signal?.aborted === true): void => {
       if (settled) return;
       settled = true;
       detachHandshake();
       ws?.removeAllListeners('open');
-      closeOrTerminate(signal?.aborted === true);
+      closeOrTerminate(terminate);
       reject(error ?? codedError(`${label} WebSocket closed before handshake completed`, 'aborted'));
     };
 
@@ -98,11 +98,8 @@ export function openNodeWsStream(options: OpenNodeWsStreamOptions): Promise<Dupl
         resolve(streamHighWaterMark !== undefined ? createWebSocketStream(ws!, { highWaterMark: streamHighWaterMark }) : createWebSocketStream(ws!));
         return;
       }
-      detachHandshake();
-      settled = true;
-      closeOrTerminate(false);
       const detail = typeof record.message === 'string' ? record.message : JSON.stringify(frame).slice(0, 200);
-      reject(codedError(`${label} handshake rejected: ${detail}`, mapRejectionCode({ type: record.type, code: record.code })));
+      fail(codedError(`${label} handshake rejected: ${detail}`, mapRejectionCode({ type: record.type, code: record.code })), false);
     };
 
     if (signal?.aborted) { onAbort(); return; }

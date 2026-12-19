@@ -27,23 +27,12 @@ export interface ExecManagerOptions {
 
 export interface ExecManager {
   execOnce(input: EnvExecInput): Promise<RpcResult<EnvExecOk>>;
-  trackExec<T>(promise: Promise<T>): Promise<T>;
   abortExec(execId: string): void;
   abortAll(): void;
-  clearRunning(): void;
-  getExecWaiters(): Set<Promise<unknown>>;
-  getActiveExecCount(): number;
 }
 
 export function createExecManager({ leaseEnv, onExecOutput, maxOutputChunkChars, abortDrainGraceMs }: ExecManagerOptions): ExecManager {
   const running = new Map<string, AbortController>();
-  const execWaiters = new Set<Promise<unknown>>();
-
-  const trackExec = <T>(promise: Promise<T>): Promise<T> => {
-    execWaiters.add(promise);
-    void promise.finally(() => execWaiters.delete(promise)).catch(() => undefined);
-    return promise;
-  };
 
   const execOnce = async (input: EnvExecInput): Promise<RpcResult<EnvExecOk>> => {
     const { execId, command, cwd, timeout, spill, window } = input;
@@ -108,11 +97,7 @@ export function createExecManager({ leaseEnv, onExecOutput, maxOutputChunkChars,
 
   return {
     execOnce,
-    trackExec,
     abortExec: (execId) => running.get(execId)?.abort(new Error('aborted by hub')),
     abortAll: () => { for (const c of running.values()) c.abort(new Error('connection closed')); },
-    clearRunning: () => running.clear(),
-    getExecWaiters: () => execWaiters,
-    getActiveExecCount: () => execWaiters.size,
   };
 }

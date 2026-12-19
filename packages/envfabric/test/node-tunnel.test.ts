@@ -10,7 +10,7 @@ import { deferred } from '@helmx/test-kit'
 import type { CleanupRegistrar } from '@helmx/test-kit/node'
 import { attachNodeTunnelGateway, NodeRegistry, type HubConnectionLocal, type NodeRegistryOptions, type NodeSideFunctions } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
-import { normalizeTunnelHelloFrame } from '../src/ws-tunnel-gateway.js'
+import { normalizeTunnelHelloFrame } from '../src/ws-stream-gateway.js'
 import {
   createTestFabric, createTestRegistry, detailsOf, FakeSocket, listenHttpServer, openWs,
   registerFakeNode as registerSharedFakeNode, rejectsHelmx, sendWsFrame, startTcpServer,
@@ -89,6 +89,11 @@ test('openTunnel + acceptTunnel: offline 409, unimplemented 501, single-use cons
     await rejectsHelmx(registry.openTunnel(nodeId, { port }), code, status, (e) => !msgRe || msgRe.test(e.message))
     s.close()
   }
+
+  const syncFailure = await registerNode(registry, 'sync-failure', () => { throw new Error('cannot send') })
+  await rejectsHelmx(registry.openTunnel('sync-failure', { port: 9303 }), 'node_tunnel_connect_failed', 502, (e) => /cannot send/.test(e.message))
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 })
+  syncFailure.close()
 })
 
 test('openTunnel target validation, local direct TCP pass-through, and dispose teardown', async (t) => {

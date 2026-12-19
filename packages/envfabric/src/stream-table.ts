@@ -5,24 +5,18 @@
 import type { Duplex } from 'node:stream'
 import type { HelmxError } from '@helmx/protocol'
 
-export interface PendingStreamEntry {
-  readonly id: string
+interface StreamOwner {
   readonly nodeId: string
-  readonly epoch: number
-  readonly timeoutMs: number
-  readonly timer: NodeJS.Timeout
-  readonly grant: (duplex: Duplex) => void
-  readonly reject: (error: HelmxError) => void
-  settled: boolean
   readonly detachable?: boolean
 }
 
-export interface ActiveStreamEntry {
-  readonly id: string
-  readonly nodeId: string
-  readonly duplex: Duplex
-  readonly detachable?: boolean
+export interface PendingStreamEntry extends StreamOwner {
+  readonly epoch: number
+  readonly grant: (duplex: Duplex) => void
+  readonly reject: (error: HelmxError) => void
 }
+
+type StreamEntry = PendingStreamEntry | (StreamOwner & { readonly duplex: Duplex })
 
 export interface StreamFinalizeErrors {
   readonly pending: (nodeId: string, id: string) => HelmxError
@@ -46,97 +40,73 @@ const STREAM_RPC_ERRORS: Record<'tunnel' | 'pipe', Record<string, { code: string
 }
 
 export function streamRpcFailureOf(kind: 'tunnel' | 'pipe', errorCode: string): { code: string; status: number } {
-  return STREAM_RPC_ERRORS[kind][errorCode] ?? {
+  const errors = STREAM_RPC_ERRORS[kind]
+  if (Object.hasOwn(errors, errorCode)) return errors[errorCode]!
+  return {
     code: kind === 'tunnel' ? 'node_tunnel_connect_failed' : 'node_pipe_open_failed',
     status: 502,
   }
 }
 
 export class StreamTable {
-  readonly #pending = new Map<string, PendingStreamEntry>()
-  readonly #active = new Map<string, ActiveStreamEntry>()
+  readonly #entries = new Map<string, StreamEntry>()
 
-  addPending(pending: PendingStreamEntry): void {
-    this.#pending.set(pending.id, pending)
+  addPending(id: string, pending: PendingStreamEntry): void {
+    this.#entries.set(id, pending)
   }
 
   getPending(id: string): PendingStreamEntry | undefined {
-    return this.#pending.get(id)
+    const entry = this.#entries.get(id)
+    return entry && 'grant' in entry ? entry : undefined
   }
 
-  dropPending(id: string): void {
-    this.#pending.delete(id)
+  dropPending(id: string, pending: PendingStreamEntry): boolean {
+    return this.#entries.get(id) === pending && this.#entries.delete(id)
   }
 
   rejectPending(id: string, error: HelmxError): void {
-    this.#pending.get(id)?.reject(error)
+    this.getPending(id)?.reject(error)
   }
 
   activate(id: string, nodeId: string, duplex: Duplex, detachable = false): void {
-    this.#pending.delete(id)
-    const entry: ActiveStreamEntry = { id, nodeId, duplex, detachable }
-    this.#active.set(id, entry)
+    const entry = { nodeId, duplex, detachable }
+    this.#entries.set(id, entry)
     duplex.once('close', () => {
-      if (this.#active.get(id)?.duplex === duplex) this.#active.delete(id)
+      if (this.#entries.get(id) === entry) this.#entries.delete(id)
     })
   }
 
   grant(id: string, duplex: Duplex): void {
-    const pending = this.#pending.get(id)
-    if (pending === undefined) {
-      duplex.destroy()
-      return
-    }
-    pending.grant(duplex)
+    const pending = this.getPending(id)
+    if (pending) pending.grant(duplex)
+    else duplex.destroy()
   }
 
   finalize(match: (nodeId: string) => boolean, errors: StreamFinalizeErrors): void {
-    for (const [id, pending] of [...this.#pending]) {
-      if (!match(pending.nodeId)) continue
-      this.#pending.delete(id)
-      pending.reject(errors.pending(pending.nodeId, id))
-    }
-    for (const [id, active] of [...this.#active]) {
-      if (!match(active.nodeId)) continue
-      this.#active.delete(id)
-      active.duplex.destroy(errors.active(active.nodeId, id))
+    for (const [id, entry] of [...this.#entries]) {
+      if (!match(entry.nodeId)) continue
+      if ('duplex' in entry) {
+        this.#entries.delete(id)
+        entry.duplex.destroy(errors.active(entry.nodeId, id))
+      } else {
+        entry.reject(errors.pending(entry.nodeId, id))
+      }
     }
   }
 
-  some(predicate: (entry: PendingStreamEntry | ActiveStreamEntry) => boolean): boolean {
-    for (const entry of this.#pending.values()) if (predicate(entry)) return true
-    for (const entry of this.#active.values()) if (predicate(entry)) return true
+  some(predicate: (entry: StreamOwner) => boolean): boolean {
+    for (const entry of this.#entries.values()) if (predicate(entry)) return true
     return false
   }
 
-  countMatching(predicate: (entry: PendingStreamEntry | ActiveStreamEntry) => boolean): number {
-    let n = 0
-    for (const entry of this.#pending.values()) if (predicate(entry)) n += 1
-    for (const entry of this.#active.values()) if (predicate(entry)) n += 1
-    return n
+  countMatching(predicate: (entry: StreamOwner) => boolean): number {
+    let count = 0
+    for (const entry of this.#entries.values()) if (predicate(entry)) count += 1
+    return count
   }
 
   size(): { pending: number; active: number } {
-    return { pending: this.#pending.size, active: this.#active.size }
-  }
-}
-
-export class TunnelTable extends StreamTable {}
-
-export class PipeTable extends StreamTable {
-  override activate(id: string, nodeId: string, duplex: Duplex, detachable?: boolean): void
-  activate(id: string, nodeId: string, detachable: boolean, duplex: Duplex): void
-  activate(id: string, nodeId: string, a: Duplex | boolean, b?: Duplex | boolean): void {
-    if (typeof a === 'boolean') super.activate(id, nodeId, b as Duplex, a)
-    else super.activate(id, nodeId, a, b as boolean | undefined)
-  }
-
-  hasBlockingForNode(nodeId: string): boolean {
-    return this.some((e) => e.nodeId === nodeId && !e.detachable)
-  }
-
-  counts(): { pending: number; active: number; blocking: number } {
-    const { pending, active } = this.size()
-    return { pending, active, blocking: this.countMatching((e) => !e.detachable) }
+    const pending = this.countMatching((entry) => 'grant' in entry)
+    return { pending, active: this.#entries.size - pending }
   }
 }

@@ -3,11 +3,11 @@
  */
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { BinaryReader, DirReader, FileError, Result as SdkResult, TextLineReader } from '@earendil-works/pi-durable/env';
+import type { FileError, Result as SdkResult } from '@earendil-works/pi-durable/env';
 import { FILE_REVISION_RE, createNodePathUsageIo, scanLocalDirectoryTree, scanPathUsage, validateScanTreeOptions } from '@helmx/env-io';
-import type { EnvScanTreeResult, NodeEnvRpcFunctions, NodePathUsage, RpcResult, RpcTextLine } from '@helmx/protocol';
+import type { EnvScanTreeResult, NodeEnvRpcFunctions, NodePathUsage, RpcResult } from '@helmx/protocol';
 import { invalidInput, isRecord, rpcFail } from './env-rpc-shared.js';
-import type { ReaderHandle, ReaderRegistry } from './env-rpc-readers.js';
+import type { ReaderHandle, ReaderOf, ReaderRegistry } from './env-rpc-readers.js';
 import type { LocalExecutionEnv, StandardPathFileOps } from './local-env.js';
 
 export const MAX_BINARY_TRANSFER_BYTES = 64 * 1024 * 1024;
@@ -71,19 +71,19 @@ export function createFileRpcMethods({ envFor, readers, pathUsage }: FileRpcDeps
 
   const openReader = async <K extends ReaderHandle['kind']>(
     kind: K,
-    opened: Promise<SdkResult<Extract<ReaderHandle, { kind: K }>['reader'], FileError>>,
+    opened: Promise<SdkResult<ReaderOf<K>, FileError>>,
   ): Promise<RpcResult<{ readerId: string }>> => {
     const res = await opened;
     if (!res.ok) return rpcFail(res.error);
     return { ok: true, value: { readerId: await readers.putReader({ kind, reader: res.value } as ReaderHandle) } };
   };
 
-  const withReader = async <R extends TextLineReader | BinaryReader | DirReader, T>(
+  const withReader = async <K extends ReaderHandle['kind'], T>(
     readerId: string,
-    kind: ReaderHandle['kind'],
-    fn: (reader: R) => Promise<RpcResult<T>>,
+    kind: K,
+    fn: (reader: ReaderOf<K>) => Promise<RpcResult<T>>,
   ): Promise<RpcResult<T>> => {
-    const reader = readers.getReader<R>(readerId, kind);
+    const reader = readers.getReader(readerId, kind);
     return reader === undefined ? readerNotFound(readerId) : fn(reader);
   };
 
@@ -192,13 +192,13 @@ export function createFileRpcMethods({ envFor, readers, pathUsage }: FileRpcDeps
     envCreateTempFile: ({ prefix, suffix, cwd }) => unwrap(envFor(cwd).createTempFile({ prefix, suffix })),
 
     envOpenTextLineReader: ({ path: target, cwd }) => openReader('text', envFor(cwd).withResolvedPath(target, (p, ops) => ops.openTextLineReader(p, BACKGROUND_CONTEXT))),
-    envTextReaderRead: ({ readerId }) => withReader<TextLineReader, RpcTextLine | null>(readerId, 'text', (r) => unwrap(r.readLine(BACKGROUND_CONTEXT))),
+    envTextReaderRead: ({ readerId }) => withReader(readerId, 'text', (r) => unwrap(r.readLine(BACKGROUND_CONTEXT))),
     envTextReaderClose: closeReader,
 
     envOpenBinaryReader: ({ path: target, noFollow, cwd }) => openReader('binary', envFor(cwd).openBinaryReader(target, { noFollow })),
-    envBinaryReaderInfo: ({ readerId }) => withReader<BinaryReader, Awaited<ReturnType<BinaryReader['info']>> extends SdkResult<infer V, FileError> ? V : never>(readerId, 'binary', (r) => unwrap(r.info(BACKGROUND_CONTEXT))),
+    envBinaryReaderInfo: ({ readerId }) => withReader(readerId, 'binary', (r) => unwrap(r.info(BACKGROUND_CONTEXT))),
     envBinaryReaderRead: ({ readerId, offset, length }) =>
-      withReader<BinaryReader, { base64: string; byteLength: number }>(readerId, 'binary', async (r) => {
+      withReader(readerId, 'binary', async (r) => {
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || length > MAX_BINARY_TRANSFER_BYTES) {
           return invalidInput(`length must be a safe integer no greater than ${MAX_BINARY_TRANSFER_BYTES}`);
         }
@@ -210,7 +210,7 @@ export function createFileRpcMethods({ envFor, readers, pathUsage }: FileRpcDeps
         return { ok: true, value: { base64: Buffer.from(res.value).toString('base64'), byteLength: res.value.byteLength } };
       }),
     envBinaryReaderScanLines: ({ readerId, startLine, endLine }) =>
-      withReader<BinaryReader, Awaited<ReturnType<BinaryReader['scanLines']>> extends SdkResult<infer V, FileError> ? V : never>(
+      withReader(
         readerId,
         'binary',
         (r) => unwrap(r.scanLines({ startLine, ...(endLine === undefined ? {} : { endLine }) }, BACKGROUND_CONTEXT)),
@@ -219,7 +219,7 @@ export function createFileRpcMethods({ envFor, readers, pathUsage }: FileRpcDeps
 
     envOpenDirReader: ({ path: target, cwd }) => openReader('dir', envFor(cwd).openDirReader(target)),
     envDirReaderNext: ({ readerId, maxEntries }) =>
-      withReader<DirReader, Awaited<ReturnType<DirReader['next']>> extends SdkResult<infer V, FileError> ? V : never>(
+      withReader(
         readerId,
         'dir',
         (r) => unwrap(r.next(maxEntries, BACKGROUND_CONTEXT)),

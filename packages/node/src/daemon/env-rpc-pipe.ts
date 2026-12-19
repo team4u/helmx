@@ -28,8 +28,6 @@ interface ActivePipe {
   duplex?: Duplex;
   child?: ChildProcessWithoutNullStreams;
   graceTimer?: NodeJS.Timeout;
-  lifecycle: Promise<void>;
-  settle(): void;
 }
 
 export interface PipeHandlerOptions {
@@ -47,7 +45,6 @@ export interface PipeHandler {
   getBlockingPipeCount(): number;
   getActivePipeCount(): number;
   destroyAllPipes(): void;
-  getPipeWaiters(): Set<Promise<void>>;
 }
 
 function emitSpawnErrorAndClose(duplex: Duplex, message: string): void {
@@ -72,7 +69,6 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
       : DETACHABLE_TEARDOWN_GRACE_MS;
 
   const activePipes = new Map<string, ActivePipe>();
-  const pipeWaiters = new Set<Promise<void>>();
 
   const teardownPipe = (pipe: ActivePipe, { killChild = true, destroyDuplex = true } = {}): void => {
     if (activePipes.get(pipe.pipeId) !== pipe) return;
@@ -84,8 +80,6 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
       for (const s of [pipe.child.stdin, pipe.child.stdout, pipe.child.stderr]) { try { s.destroy(); } catch { /* ignore */ } }
     }
     if (destroyDuplex) safeDestroyDuplex(pipe.duplex);
-    pipeWaiters.delete(pipe.lifecycle);
-    pipe.settle();
   };
 
   const nodePipeOpen = async (raw: unknown): Promise<RpcResult<null>> => {
@@ -101,10 +95,7 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
     if (isDisposed()) return { ok: false, error: { code: 'aborted', message: 'server disposed' } };
     if (isDraining()) return { ok: false, error: drainingRejection('pipe processes') };
 
-    let settle!: () => void;
-    const lifecycle = new Promise<void>((r) => { settle = r; });
-    const pipe: ActivePipe = { pipeId, detachable: input.detachable, controller: new AbortController(), lifecycle, settle };
-    pipeWaiters.add(lifecycle);
+    const pipe: ActivePipe = { pipeId, detachable: input.detachable, controller: new AbortController() };
     activePipes.set(pipeId, pipe);
 
     const op = createBudgetedRpcOp(input.timeoutMs, () => {
@@ -207,6 +198,5 @@ export function createPipeHandler(options: PipeHandlerOptions): PipeHandler {
     getBlockingPipeCount: () => { let n = 0; for (const p of activePipes.values()) if (!p.detachable) n += 1; return n; },
     getActivePipeCount: () => activePipes.size,
     destroyAllPipes: () => { for (const p of [...activePipes.values()]) teardownPipe(p); },
-    getPipeWaiters: () => pipeWaiters,
   };
 }

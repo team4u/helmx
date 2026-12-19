@@ -1,6 +1,6 @@
 /** Node gateway: one birpc instance per `/ws/node` connection, shared by control plane and env RPC. */
 import type { Server as HttpServer } from 'node:http'
-import { WebSocketServer, type WebSocket } from 'ws'
+import type { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import type { NodeHeartbeatInput, NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
 import type { HubConnectionLocal, NodeRegistry, NodeSideFunctions } from './registry.js'
@@ -44,13 +44,10 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
     maxPayload = DEFAULT_MAX_WS_PAYLOAD_BYTES,
     log = (message: string) => console.error(`[helmx] node gateway: ${message}`),
   } = options
-  const wss = new WebSocketServer({ noServer: true, maxPayload })
-  let closing: Promise<void> | undefined
-  const detachUpgradeRoute = attachWsUpgradeRoute(server, {
-    wss,
-    path,
-    isClosing: () => closing !== undefined,
+  const route = attachWsUpgradeRoute(server, {
+    path, maxPayload,
     onConnection: (ws, url) => handleConnection(ws, url.searchParams.get('nodeId')),
+    onClose: () => registry.close(),
   })
 
   function handleConnection(ws: WebSocket, routedNodeId: string | null): void {
@@ -161,13 +158,6 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
 
   return {
     get onlineCount() { return registry.list().length },
-    close() {
-      return (closing ??= (async () => {
-        detachUpgradeRoute()
-        for (const socket of wss.clients) socket.terminate()
-        await registry.close()
-        await new Promise<void>((resolve) => wss.close(() => resolve()))
-      })())
-    },
+    close: route.close,
   }
 }
