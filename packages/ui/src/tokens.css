@@ -208,6 +208,9 @@
      高对比度模式由 base.css 中的 @media (forced-colors: active) 接管 */
   --border-focus: #c4c4ce;
   --focus-ring-soft: rgba(28, 28, 33, 0.03);
+  /* 文本输入框聚焦边：--border-focus 是键盘发丝环，淡到与静止的 --border-strong 几乎同色，
+     点击或 Tab 进输入框时需要一眼可辨的边框变化；仅输入类容器的 :focus-within / :focus 使用 */
+  --field-border-focus: #727280;
   --line-2: #ececf1;
 
   /* 分段控制器与导航滑轨阴影 */
@@ -363,6 +366,7 @@
      高对比度模式由 base.css 中的 @media (forced-colors: active) 接管 */
   --border-focus: #4c4c56;
   --focus-ring-soft: rgba(255, 255, 255, 0.04);
+  --field-border-focus: #8c8c9a;
   --line-2: #2b2b32;
 
   --seg-track: rgba(255, 255, 255, 0.03);

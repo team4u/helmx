@@ -14,7 +14,7 @@
 }
 .helmx-select-trigger:active:not(:disabled) { background: var(--bg-active); }
 .helmx-select-trigger:focus:not(:focus-visible) { outline: none; }
-.helmx-select-trigger:focus-visible { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
+.helmx-select-trigger:focus-visible { border-color: var(--field-border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .helmx-select-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
 .helmx-select-trigger[aria-invalid='true'] { border-color: var(--err); background: color-mix(in srgb, var(--err-bg) 35%, var(--bg-elevated)); }
 .helmx-select-trigger[aria-invalid='true']:focus-visible { border-color: var(--err); box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent); }

@@ -45,7 +45,7 @@
 }
 
 .term-sendbox-card--mod-active { border-color: var(--accent-border); }
-.term-sendbox-card:focus-within { border-color: var(--border-focus); }
+.term-sendbox-card:focus-within { border-color: var(--field-border-focus); }
 .term-sendbox-card--mod-active:focus-within { border-color: var(--accent); }
 
 .term-sendbox-root--desktop .term-sendbox-card {

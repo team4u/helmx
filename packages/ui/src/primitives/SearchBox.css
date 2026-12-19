@@ -4,7 +4,7 @@
   border-radius: var(--control-radius-md); border: 1px solid var(--border); background: var(--bg-elevated);
   color: var(--fg-muted); box-sizing: border-box; transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.search-box:focus-within { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); color: var(--fg); }
+.search-box:focus-within { border-color: var(--field-border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); color: var(--fg); }
 .search-box > svg { color: var(--fg-muted); pointer-events: none; flex-shrink: 0; }
 .search-box > .input, .search-box > input {
   flex: 1; min-width: 0; width: 100%; height: auto; min-height: 0; border: none; outline: none;
@@ -16,7 +16,7 @@
 .search-box-sm { height: var(--control-h-sm); padding: 0 8px; gap: 6px; border-radius: var(--control-radius-sm); }
 .search-box-sm > .input, .search-box-sm > input { font-size: var(--control-font-sm); }
 .search-box-subtle { background: var(--bg-muted); border-color: transparent; }
-.search-box-subtle:focus-within { background: var(--bg-elevated); border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
+.search-box-subtle:focus-within { background: var(--bg-elevated); border-color: var(--field-border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .search-box-frameless { background: transparent; border-color: transparent; border-radius: 0; padding: 0 2px; box-shadow: none; }
 .search-box-frameless:focus-within { background: transparent; border-color: transparent; box-shadow: none; color: var(--fg); }
 .search-box-frameless:focus-within > svg { color: var(--fg); }

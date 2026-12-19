@@ -11,7 +11,7 @@
 
 .helmx-input-wrap { display: flex; align-items: center; gap: 4px; height: var(--control-h-md); }
 .helmx-input-wrap:focus-within, .input:focus, .select:focus, .textarea:focus {
-  border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft);
+  border-color: var(--field-border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 .helmx-input-wrap.is-invalid, .input[aria-invalid='true'], .select[aria-invalid='true'], .textarea[aria-invalid='true'] {
   border-color: var(--err); background: color-mix(in srgb, var(--err-bg) 35%, var(--bg-elevated));

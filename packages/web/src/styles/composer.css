@@ -90,7 +90,7 @@
 .composer-shell { --composer-vvh: 100dvh; padding: 0 var(--conversation-gutter) max(14px, env(safe-area-inset-bottom)); background: var(--bg); }
 .composer-inner { max-width: var(--conversation-max-width); margin: 0 auto; display: flex; flex-direction: column; gap: 6px; position: relative; }
 .composer-box { position: relative; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 18px; display: flex; flex-direction: column; box-shadow: var(--shadow-sm); transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease; }
-.composer-box:focus-within { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
+.composer-box:focus-within { border-color: var(--field-border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .composer-box[data-expanded='true'] { box-shadow: var(--shadow-md); }
 .composer-box[data-dragging='true'] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .composer-drop-overlay { position: absolute; inset: 4px; border-radius: 14px; border: 1.5px dashed var(--accent); background: color-mix(in srgb, var(--bg-elevated) 90%, var(--accent) 10%); color: var(--fg); display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; font-weight: 500; pointer-events: none; z-index: var(--z-base); }

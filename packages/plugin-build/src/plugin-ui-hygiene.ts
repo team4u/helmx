@@ -47,7 +47,7 @@ const HOVER_FEATURE_RE = /\(\s*hover\s*:\s*(hover|none)\s*\)/g;
 const CSS_STRING_RE = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
 const ZERO_LENGTH_RE = /^0(?:[a-z%]+)?$/i;
 const BORDER_PROP_RE = /^border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?(?:-color)?$/;
-const FOCUS_TOKEN_RE = /--(?:border-focus|accent|focus-ring-soft)\b/;
+const FOCUS_TOKEN_RE = /--(?:border-focus|field-border-focus|accent|focus-ring-soft)\b/;
 const UNITLESS_OR_EM_RE = /^(\d+(?:\.\d+)?)(?:em)?$/i;
 const MIN_ELLIPSIS_LH = 1.35;
 
@@ -233,7 +233,7 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
     push(
       r.line,
       'focus-ring-erasure',
-      `":focus-visible" rule erases both outline and box-shadow without an explicit focus border/ring (border-color, border, --border-focus, --accent, or --focus-ring-soft): ${normSel(r.selector).slice(0, 120)}`,
+      `":focus-visible" rule erases both outline and box-shadow without an explicit focus border/ring (border-color, border, --border-focus, --field-border-focus, --accent, or --focus-ring-soft): ${normSel(r.selector).slice(0, 120)}`,
     );
   }
   return violations.sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));

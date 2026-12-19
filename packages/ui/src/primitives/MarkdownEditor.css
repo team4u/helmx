@@ -14,7 +14,7 @@
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 .helmx-md-root--document .helmx-md-surface:focus-within,
-.helmx-md-root--field:focus-within { border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
+.helmx-md-root--field:focus-within { border-color: var(--field-border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .helmx-md-root--document .helmx-md-host { min-height: 220px; padding: 14px 16px 20px; }
 .helmx-md-root--document .helmx-md-source-textarea { flex: 1 1 auto; min-height: 260px; max-height: var(--helmx-md-max-height); resize: vertical; font-size: 12.5px; line-height: 1.6; }
 
