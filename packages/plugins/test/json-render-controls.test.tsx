@@ -246,14 +246,21 @@ test('CheckboxGroup：默认延后统一提交，点击 Apply 才派发一次完
   assert.deepEqual((h.dispatched[0]!.scope as EvalScope).$value, ['x', 'y'])
 })
 
-test('CheckboxGroup submitOn:change：每次勾选立即派发', (t) => {
+test('CheckboxGroup submitOn:change keeps the bound selection usable after dispatch', async (t) => {
   const h = mount(t, {
     component: 'CheckboxGroup', submitOn: 'change', bind: 'tags', value: [], options: [{ label: 'X', value: 'x' }], action: { type: 'state:set', key: 'tags', value: '{$value}' },
   })
-  const box = h.container.querySelector('[role="checkbox"]') as HTMLButtonElement
-  React.act(() => box.click())
-  assert.equal(h.dispatched.length, 1)
-  assert.deepEqual(h.stateWrites[0], { key: 'tags', value: ['x'] })
+  const checkbox = () => {
+    const box = h.container.querySelector<HTMLButtonElement>('[role="checkbox"]')
+    assert.ok(box)
+    return box
+  }
+  await React.act(async () => checkbox().click())
+  assert.equal(checkbox().getAttribute('aria-checked'), 'true')
+  await React.act(async () => checkbox().click())
+  assert.equal(checkbox().getAttribute('aria-checked'), 'false')
+  assert.deepEqual(h.stateWrites, [{ key: 'tags', value: ['x'] }, { key: 'tags', value: [] }])
+  assert.deepEqual(h.dispatched.map(({ scope }) => scope['$value']), [['x'], []])
 })
 
 test('危险动作：danger 变体与 confirm 文案弹 ConfirmDialog，取消不派发、确认后派发', (t) => {

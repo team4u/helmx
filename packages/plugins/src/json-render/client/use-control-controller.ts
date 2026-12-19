@@ -6,15 +6,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SpecRenderContext, SpecActionOutcome } from './primitive-context.ts'
 import { isSafeStateKey } from './primitive-context.ts'
-import { JR_COPY, jrCopy, jrTr } from './copy.ts'
+import { jrCopy } from './copy.ts'
 import { evalVisibleProp, type VisibleResult } from './control-model.ts'
 import type { EvalScope } from './evaluator.ts'
 import { evaluateSpecValue } from './evaluator.ts'
 import { evaluateCondition } from './data-expr.ts'
-
-export type ActionOutcome = SpecActionOutcome
-/** Every runtime field is optional, so a minimal legacy `SpecRenderContext` (tests, old callers) stays assignable. */
-export type ControlContext = SpecRenderContext
 
 export interface ControlController<T> {
   /** Current committed value (from bind or evaluated prop). */
@@ -28,9 +24,8 @@ export interface ControlController<T> {
   readonly bindError: string | undefined
   /**
    * Apply a user gesture. Handles optimistic update, bind write, action dispatch, rollback and error surfacing.
-   * `toState` converts the control value into the shape stored under the bind key (defaults to the value itself).
    */
-  commit(next: T, action: unknown, buildScope: (value: T) => EvalScope, toState?: (value: T) => unknown): void
+  commit(next: T, action: unknown, buildScope: (value: T) => EvalScope): void
   retry(): void
   /** Re-submit from the control's current value (required for secret controls, which keep no stored attempt). */
   retryWith?(current: T, action: unknown, buildScope: (value: T) => EvalScope): void
@@ -38,13 +33,14 @@ export interface ControlController<T> {
 }
 
 interface Options<T> {
-  ctx: ControlContext
+  ctx: SpecRenderContext
   /** Evaluated `bind` prop (raw). */
   bind: unknown
   /** Evaluated `value` prop when not bound. */
   value: T
   areEqual: (a: T, b: T) => boolean
   pendingKey: string
+  decodeBoundValue?: (raw: unknown) => T | undefined
   /** When provided, overrides error copy for a failed action. */
   formatError?: (error: string) => string
   /**
@@ -54,22 +50,20 @@ interface Options<T> {
   secret?: boolean
 }
 
-const STRICT_EQUAL = (a: unknown, b: unknown): boolean => a === b
-
 /**
  * Read a bound value from the runtime state, falling back to the evaluated prop value.
  * Bind keys are validated so `__proto__` / `constructor` can never reach the state store.
  */
-export function readBoundValue<T>(ctx: ControlContext, bind: unknown, fallback: T): { value: T; bindKey?: string; error?: string } {
+function readBoundValue<T>(ctx: SpecRenderContext, bind: unknown, fallback: T, decode?: (raw: unknown) => T | undefined): { value: T; bindKey?: string; error?: string } {
   if (bind === undefined || bind === null) return { value: fallback }
   if (!isSafeStateKey(bind)) return { value: fallback, error: typeof bind === 'string' ? `bind "${bind}" is not a safe state key` : 'bind must be a string' }
   if (ctx.getState === undefined) return { value: fallback, bindKey: bind }
   const stored = ctx.getState(bind)
-  return { value: (stored === undefined ? fallback : stored) as T, bindKey: bind }
-}
-
-export function isContextReadOnly(ctx: ControlContext): boolean {
-  return ctx.readOnly === true
+  if (stored === undefined) return { value: fallback, bindKey: bind }
+  const value = decode === undefined ? stored as T : decode(stored)
+  return value === undefined
+    ? { value: fallback, bindKey: bind, error: `bind "${bind}" does not hold a supported value` }
+    : { value, bindKey: bind }
 }
 
 /**
@@ -80,7 +74,7 @@ export function isContextReadOnly(ctx: ControlContext): boolean {
  */
 export function useControlController<T>(options: Options<T>): ControlController<T> {
   const { ctx, bind, value, areEqual, pendingKey } = options
-  const bound = readBoundValue<T>(ctx, bind, value)
+  const bound = readBoundValue(ctx, bind, value, options.decodeBoundValue)
   const [optimistic, setOptimistic] = useState<T | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [bindWriteRejected, setBindWriteRejected] = useState(false)
@@ -97,10 +91,10 @@ export function useControlController<T>(options: Options<T>): ControlController<
   }, [bound.value, areEqual])
 
   const pending = ctx.isPending(pendingKey)
-  const readOnly = isContextReadOnly(ctx)
+  const readOnly = ctx.readOnly === true
   const shown = optimistic !== undefined ? optimistic : bound.value
 
-  const commit = useCallback((next: T, action: unknown, buildScope: (value: T) => EvalScope, toState?: (value: T) => unknown) => {
+  const commit = useCallback((next: T, action: unknown, buildScope: (value: T) => EvalScope) => {
     if (readOnly) {
       ctx.notify?.(jrCopy('previewReadonly', ctx.locale), 'info')
       return
@@ -112,7 +106,7 @@ export function useControlController<T>(options: Options<T>): ControlController<
     ctx.clearActionError?.(pendingKey)
     if (bound.bindKey !== undefined && ctx.setState !== undefined) {
       // Bind-only write is the whole effect when there is no action; a rejected key surfaces as a diagnostic.
-      const accepted = ctx.setState(bound.bindKey, toState !== undefined ? toState(next) : next)
+      const accepted = ctx.setState(bound.bindKey, next)
       if (!accepted) setBindWriteRejected(true)
     }
     if (action === undefined) {
@@ -188,9 +182,6 @@ export function useControlController<T>(options: Options<T>): ControlController<
   }
 }
 
-export const strictEqualValues = STRICT_EQUAL
-
-/** Evaluate the universal `visible` prop using the shared evaluator. */
 /**
  * Universal `visible` gate. Path/binding strings resolve through the shared evaluator; condition objects
  * (`{op:'eq',...}`, `{and|or|not}`) go through the shared `evaluateCondition` so `visible` and `validate_spec`
@@ -199,18 +190,10 @@ export const strictEqualValues = STRICT_EQUAL
  * hidden) nor silently dropped without a reason. Diagnostics are rendered in place, never `notify`-ed, so a
  * failing predicate cannot fan out repeated notifications on every render.
  */
-export function useVisibleResult(node: { props: Record<string, unknown> }, ctx: ControlContext): VisibleResult {
+export function useVisibleResult(node: { props: Record<string, unknown> }, ctx: SpecRenderContext): VisibleResult {
   return evalVisibleProp(
     node.props['visible'], ctx.scope,
     (expr, scope) => evaluateSpecValue(expr, scope),
     (expr, scope) => evaluateCondition(expr as Parameters<typeof evaluateCondition>[0], scope),
   )
 }
-
-/** Boolean form for callers that only need the gate (a failed predicate hides the node; see `useVisibleResult`). */
-export function useVisible(node: { props: Record<string, unknown> }, ctx: ControlContext): boolean {
-  return useVisibleResult(node, ctx).visible
-}
-
-export const readOnlyReason = (ctx: ControlContext): string => jrTr(ctx.locale, 'Read-only preview: actions are disabled.', '只读预览：已禁用动作提交。')
-export const CONTROL_COPY = JR_COPY

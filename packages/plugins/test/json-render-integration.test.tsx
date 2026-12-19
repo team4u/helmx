@@ -29,6 +29,8 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
       return { ok: true }
     },
     submitConversationInput: async (conversationId: number, input: { text: string }) => { dispatched.push({ actionId: 'helmx:send', input: undefined, conversationId, text: input.text }) },
+    setWorkbenchOpen: () => {},
+    setWorkbenchTab: () => {},
     notify: (message: string) => { notices.push(message) },
   } as unknown as Parameters<typeof HelmxPluginClient.createPluginClientContext>[0]
   const pluginCtx = HelmxPluginClient.createPluginClientContext(port, 'builtin:json-render', 19)
