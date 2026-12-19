@@ -1,6 +1,3 @@
-/**
- * Blob keep-alive & `useBlobResource` lifecycle tests under `@helmx/ui` `<KeepAliveBoundary>`.
- */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
@@ -11,14 +8,10 @@ import { flushMacrotask, waitForCondition, withMountedRoot } from './helpers/dom
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeTestStore } from './helpers/fixtures.js'
 import type { ImagePreviewSourceItem } from '../src/conversation/preview-blob-hooks.js'
-import type { BlobResourceState } from '../src/conversation/preview-blob-hooks.js'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, React })
 
-const { useRefreshablePreviewBlobLoad } = await import('../src/conversation/preview-blob-hooks.js')
-const { useBlobResource } = await import('../src/conversation/preview-blob-hooks.js')
-const { useKeepAliveBlobUrl } = await import('../src/conversation/preview-blob-hooks.js')
-const { useLocalFilePreviewUrls } = await import('../src/conversation/preview-blob-hooks.js')
+const { useKeepAliveBlobUrl, useLocalFilePreviewUrls, usePreviewBlob } = await import('../src/conversation/preview-blob-hooks.js')
 const { AttachmentChips } = await import('../src/conversation/TimelineAttachmentChips.js')
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { WorkbenchSurfaceBody } = await import('../src/conversation/WorkbenchView.js')
@@ -54,13 +47,13 @@ describe('blob keep-alive hooks & consumers', () => {
   beforeEach(() => { urlSpy = installObjectUrlSpy() })
   afterEach(() => { urlSpy.restore() })
 
-  test('useRefreshablePreviewBlobLoad: preserves URL across hide->show, revokes on key change & unmount, aborts in-flight on hide and reloads on wake', async () => {
+  test('usePreviewBlob: preserves URL across hide->show, revokes on key change & unmount, aborts in-flight on hide and reloads on wake', async () => {
     const phases: string[] = []
     let fetchCount = 0
     function PreviewProbe({ resetKey }: { resetKey: string }) {
-      const { state } = useRefreshablePreviewBlobLoad(resetKey, async () => {
+      const { state } = usePreviewBlob(resetKey, async () => {
         fetchCount += 1
-        return new Blob([`payload:${resetKey}:${fetchCount}`], { type: 'text/plain' })
+        return { blob: new Blob([`payload:${resetKey}:${fetchCount}`], { type: 'text/plain' }) }
       })
       phases.push(`${resetKey}:${state.phase}`)
       return <div data-testid="preview" data-phase={state.phase} data-url={state.phase === 'loaded' ? state.blobUrl : ''} />
@@ -93,13 +86,13 @@ describe('blob keep-alive hooks & consumers', () => {
     })
 
     // In-flight abort on hide & reload on wake
-    const firstDeferred = deferred<Blob>()
+    const firstDeferred = deferred<{ blob: Blob }>()
     const signals: AbortSignal[] = []
     let slowFetches = 0
     function SlowProbe() {
-      const { state } = useRefreshablePreviewBlobLoad('file:slow.png', (signal) => {
+      const { state } = usePreviewBlob('file:slow.png', (signal) => {
         slowFetches += 1; signals.push(signal)
-        return slowFetches === 1 ? firstDeferred.promise : Promise.resolve(new Blob(['png'], { type: 'image/png' }))
+        return slowFetches === 1 ? firstDeferred.promise : Promise.resolve({ blob: new Blob(['png'], { type: 'image/png' }) })
       })
       return <div data-testid="slow" data-url={state.phase === 'loaded' ? state.blobUrl : ''} />
     }
@@ -110,7 +103,7 @@ describe('blob keep-alive hooks & consumers', () => {
       assert.equal(signals[0]!.aborted, false)
       h2.setActive(false)
       assert.equal(signals[0]!.aborted, true)
-      firstDeferred.resolve(new Blob(['stale'], { type: 'image/png' }))
+      firstDeferred.resolve({ blob: new Blob(['stale'], { type: 'image/png' }) })
       await flush()
       assert.equal(urlSpy.created.length, createdBefore)
 
@@ -126,8 +119,7 @@ describe('blob keep-alive hooks & consumers', () => {
     })
   })
 
-  test('useKeepAliveBlobUrl, useLocalFilePreviewUrls & useBlobResource lifecycle', async () => {
-    // 1. useKeepAliveBlobUrl
+  test('thumbnail and local attachment URLs survive hide and release removed images', async () => {
     let fetches = 0, returnEmpty = false
     function BlobProbe({ cacheKey }: { cacheKey: string }) {
       const { url, mime, loading } = useKeepAliveBlobUrl(
@@ -157,7 +149,6 @@ describe('blob keep-alive hooks & consumers', () => {
       assert.deepEqual(urlSpy.revoked, [url1, url2])
     })
 
-    // 2. useLocalFilePreviewUrls
     const fileA = new File(['aaa'], 'a.png', { type: 'image/png' })
     const fileB = new File(['bbb'], 'b.png', { type: 'image/png' })
     let latestMap: ReadonlyMap<string, string> = new Map()
@@ -178,22 +169,7 @@ describe('blob keep-alive hooks & consumers', () => {
       assert.deepEqual(urlSpy.active(), [])
     })
 
-    // 3. useBlobResource
-    const signals: AbortSignal[] = []
-    const latest: { current: BlobResourceState } = { current: { status: 'idle' } }
-    function ResProbe({ enabled, resourceKey }: { enabled: boolean; resourceKey: string }) {
-      latest.current = useBlobResource(enabled, resourceKey, async (s) => { signals.push(s); return new Blob([resourceKey], { type: 'text/plain' }) })
-      return <span>{latest.current.status}</span>
-    }
-    const beforeCount = urlSpy.created.length
-    await withMountedRoot(<ResProbe enabled resourceKey="a.txt" />, async ({ rerender }) => {
-      assert.equal(latest.current.status, 'ready')
-      const u1 = urlSpy.created[beforeCount]!
-      if (latest.current.status === 'ready') assert.equal(latest.current.objectUrl, u1)
-      await rerender(<ResProbe enabled resourceKey="b.txt" />)
-      assert.ok(signals[0]?.aborted && urlSpy.revoked.includes(u1))
-    })
-    assert.deepEqual(urlSpy.active(), [])
+
   })
 
   test('AttachmentChips, MarkdownView inline media, and WorkbenchView ArtifactThumb keep blob URLs alive across hide->show and revoke on unmount', async () => {
