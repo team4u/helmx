@@ -22,12 +22,12 @@ export class WriteGuard {
   }
 
   async run<T>(write: () => Promise<T>): Promise<T> {
-    this.options.assertWritable?.()
+    this.check()
     return write()
   }
 
   runSync<T>(write: () => T): T {
-    this.options.assertWritable?.()
+    this.check()
     return write()
   }
 }
@@ -65,12 +65,10 @@ export interface LockedJsonStoreOptions<TState> {
 }
 
 /**
- * Serialized JSON file store enforcing `WriteGuard` at entry, inside the lock, and directly around
- * the final `atomicWriteJson` call. Supports in-process promise queuing or two-layer cross-process locks.
+ * Serialized JSON file store enforcing `WriteGuard` at entry, inside the lock, and before the write.
+ * The in-process lock serializes all store instances targeting the same file.
  */
 export class LockedJsonStore<TState> {
-  private queue: Promise<unknown> = Promise.resolve()
-
   constructor(private readonly opts: LockedJsonStoreOptions<TState>) {}
 
   get path(): string {
@@ -86,13 +84,18 @@ export class LockedJsonStore<TState> {
     return (await this.readRaw()).state
   }
 
-  private lock<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.opts.crossProcess) {
-      return withFileLock(this.opts.path, () => withProcessFileLock(this.opts.path, fn))
-    }
-    const run = this.queue.then(fn, fn)
-    this.queue = run.catch(() => undefined)
-    return run
+  private commit<TResult>(prepare: () => Promise<{ next?: unknown; result: TResult }>): Promise<TResult> {
+    return withFileLock(this.opts.path, () => {
+      const commit = async () => {
+        this.opts.guard.check()
+        const { next, result } = await prepare()
+        if (next !== undefined) {
+          await this.opts.guard.run(() => atomicWriteJson(this.opts.path, next, { mode: this.opts.mode }))
+        }
+        return result
+      }
+      return this.opts.crossProcess ? withProcessFileLock(this.opts.path, commit) : commit()
+    })
   }
 
   /** Serialized read-modify-write; omit `next` from the callback result to skip writing. */
@@ -100,26 +103,12 @@ export class LockedJsonStore<TState> {
     fn: (current: TState) => Promise<{ next?: unknown; result: TResult }> | { next?: unknown; result: TResult },
   ): Promise<TResult> {
     this.opts.guard.check()
-    return this.lock(async () => {
-      this.opts.guard.check()
-      const current = await this.read()
-      const outcome = await fn(current)
-      if (outcome.next !== undefined) {
-        const writeOpts = this.opts.mode !== undefined ? { mode: this.opts.mode } : undefined
-        await this.opts.guard.run(() => atomicWriteJson(this.opts.path, outcome.next, writeOpts))
-      }
-      return outcome.result
-    })
+    return this.commit(async () => fn(await this.read()))
   }
 
   /** Serialized overwrite without reading existing file content. */
-  async write<TResult>(payload: unknown, result: TResult): Promise<TResult> {
+  async write<TResult>(next: unknown, result: TResult): Promise<TResult> {
     this.opts.guard.check()
-    return this.lock(async () => {
-      this.opts.guard.check()
-      const writeOpts = this.opts.mode !== undefined ? { mode: this.opts.mode } : undefined
-      await this.opts.guard.run(() => atomicWriteJson(this.opts.path, payload, writeOpts))
-      return result
-    })
+    return this.commit(async () => ({ next, result }))
   }
 }

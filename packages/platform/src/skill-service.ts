@@ -101,8 +101,7 @@ function collectFiles(root: string, rel = '', subDirs?: StatStamp[]): string[] {
 export function defaultExternalSkillRoots(): string[] { return [join(homedir(), '.agents', 'skills')] }
 
 export class SkillService {
-  private readonly managedSkillIds = new Set<string>()
-  private readonly managedIdsByOwner = new Map<string, Set<string>>()
+  private readonly declaredSkills = new Map<string, Set<string>>()
   private readonly guard: WriteGuard
   private readonly summaryCache = new Map<string, CachedSkillSummary>()
 
@@ -283,13 +282,12 @@ export class SkillService {
       for (const { rel, content } of references) writeManagedFile(join(dir, rel), content)
       pruneUndeclaredFiles(join(dir, 'references'), new Set(references.map((r) => r.rel)), { prefix: 'references', skipHiddenAndReserved: false })
       this.summaryCache.delete(dir)
+      const owners = this.declaredSkills.get(asset.id) ?? new Set<string>()
+      this.declaredSkills.set(asset.id, owners)
       if (owner !== undefined) {
-        const declared = this.managedIdsByOwner.get(owner) ?? new Set<string>()
-        declared.add(asset.id)
-        this.managedIdsByOwner.set(owner, declared)
-        if (!options?.deferOwnerReconcile) removeRetiredManagedSkillDirs(rootReal, new Set([owner]), this.managedIdsByOwner, (d) => this.summaryCache.delete(d))
+        owners.add(owner)
+        if (!options?.deferOwnerReconcile) this.removeRetiredManagedSkills(rootReal, new Set([owner]))
       }
-      this.managedSkillIds.add(asset.id)
     })
   }
 
@@ -299,12 +297,12 @@ export class SkillService {
     if (owners.size === 0) return
     this.guard.runSync(() => {
       const rootReal = realpathOrNull(join(this.dataDir, 'skills'))
-      if (rootReal) removeRetiredManagedSkillDirs(rootReal, owners, this.managedIdsByOwner, (d) => this.summaryCache.delete(d))
+      if (rootReal) this.removeRetiredManagedSkills(rootReal, owners)
     })
   }
 
   private assertSkillMutable(skillId: string): void {
-    if (this.managedSkillIds.has(skillId)) {
+    if (this.declaredSkills.has(skillId)) {
       throw new HelmxError('managed_skill_readonly', `skill '${skillId}' is a managed system skill asset and cannot be written or deleted via normal APIs (synced from source at startup)`, 403, { skillId })
     }
     const owner = this.readDataDirManagedOwner(skillId)
@@ -318,12 +316,23 @@ export class SkillService {
     if (!rootReal) return undefined
     const dirStat = lstatOrNull(join(rootReal, skillId))
     if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined
-    const mdPath = join(rootReal, skillId, 'SKILL.md')
-    const mdStat = lstatOrNull(mdPath)
-    if (!mdStat || mdStat.isSymbolicLink() || !mdStat.isFile()) return undefined
-    let text: string
-    try { text = fs.readFileSync(mdPath, 'utf8') } catch (err) { if (isErrno(err, 'ENOENT')) return undefined; throw err }
-    try { return parseSkillFrontmatter(text).managedByPlugin } catch { return undefined }
+    return readManagedClaim(join(rootReal, skillId, 'SKILL.md'))
+  }
+
+  private removeRetiredManagedSkills(root: string, owners: ReadonlySet<string>): void {
+    let entries
+    try { entries = readdirSync(root, { withFileTypes: true }) } catch (err) {
+      if (isErrno(err, 'ENOENT')) return
+      throw err
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const dir = join(root, entry.name)
+      const owner = readManagedClaim(join(dir, 'SKILL.md'))
+      if (owner === undefined || !owners.has(owner) || this.declaredSkills.get(entry.name)?.has(owner)) continue
+      rmSync(dir, { recursive: true, force: true })
+      this.summaryCache.delete(dir)
+    }
   }
 
   private findInExternalRoots(skillId: string): SkillSummary | undefined {
@@ -529,27 +538,12 @@ function writeManagedFile(path: string, content: string): void {
   if (current !== content) atomicWriteFileSync(path, content)
 }
 
-function removeRetiredManagedSkillDirs(
-  skillsRoot: string,
-  owners: ReadonlySet<string>,
-  declaredByOwner: ReadonlyMap<string, ReadonlySet<string>>,
-  onRemoved?: (dir: string) => void,
-): void {
-  if (owners.size === 0) return
-  let entries
-  try { entries = readdirSync(skillsRoot, { withFileTypes: true }) } catch (err) { if (isErrno(err, 'ENOENT')) return; throw err }
-  for (const e of entries) {
-    if (!e.isDirectory()) continue
-    const mdPath = join(skillsRoot, e.name, 'SKILL.md')
-    if (!lstatOrNull(mdPath)?.isFile()) continue
-    let md: string | undefined
-    try { md = readFileSync(mdPath, 'utf8') } catch (err) { if (!isErrno(err, 'ENOENT')) throw err }
-    if (md === undefined) continue
-    let claimed: string | undefined
-    try { claimed = parseSkillFrontmatter(md).managedByPlugin } catch { continue }
-    if (claimed === undefined || !owners.has(claimed) || declaredByOwner.get(claimed)?.has(e.name)) continue
-    const removedDir = join(skillsRoot, e.name)
-    rmSync(removedDir, { recursive: true, force: true })
-    onRemoved?.(removedDir)
+function readManagedClaim(path: string): string | undefined {
+  if (!lstatOrNull(path)?.isFile()) return undefined
+  let text: string
+  try { text = readFileSync(path, 'utf8') } catch (err) {
+    if (isErrno(err, 'ENOENT')) return undefined
+    throw err
   }
+  try { return parseSkillFrontmatter(text).managedByPlugin } catch { return undefined }
 }

@@ -86,6 +86,17 @@ test('createPlatform assembles services, persists under dataDir, publishes chang
   assert.deepEqual(await platform.providerKeys.listAll(), { gw: 'sk-gw' })
 })
 
+test('template writes from separate services share one file transaction', async (t) => {
+  const dir = useTempDir(t, 'helmx-template-file-lock-')
+  const first = new TemplateService(dir)
+  const second = new TemplateService(dir)
+  await Promise.all([
+    first.save('first', { label: 'First', prompt: 'first prompt' }),
+    second.save('second', { label: 'Second', prompt: 'second prompt' }),
+  ])
+  assert.deepEqual((await first.list()).map(({ id }) => id).sort(), ['first', 'second'])
+})
+
 test('every default platform write entry consults the host guard once and rejects before touching disk', async (t) => {
   const dataDir = useTempDir(t, 'helmx-platform-guard-')
   let guardCalls = 0
@@ -122,7 +133,7 @@ test('every default platform write entry consults the host guard once and reject
 })
 
 test('queued-write & file-lock races: host closing while queued/waiting vetoes write with zero disk/memory mutation', async (t) => {
-  // 1. Instance queues (providers / templates)
+  // 1. File queues (providers / templates)
   const d1 = useTempDir(t, 'helmx-platform-queue-race-')
   for (const [label, start] of [
     ['gateways.save', (g: PlatformWriteOptions) => new ProviderService(d1, g).save([GATEWAY])],
