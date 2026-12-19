@@ -29,6 +29,10 @@ export interface UseListKeyboardNavOptions {
   initialIndex?: number
   focusItems?: boolean
   scrollActiveItem?: boolean
+  scrollOnKeyboardOnly?: boolean
+  scrollContainerRef?: RefObject<HTMLElement | null>
+  /** Changing the list identity resets its uncontrolled highlight and mouse lock. */
+  resetKey?: string
   loop?: boolean
   activeIndex?: number
   onActiveIndexChange?: (index: number) => void
@@ -268,6 +272,9 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
     initialIndex = -1,
     focusItems = false,
     scrollActiveItem = true,
+    scrollOnKeyboardOnly = false,
+    scrollContainerRef,
+    resetKey,
     loop = true,
     activeIndex: controlledActiveIndex,
     onActiveIndexChange,
@@ -278,60 +285,59 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
 
   const isControlled = controlledActiveIndex !== undefined
   const resolvedInitial = clampNavIndex(initialIndex, count)
-  const [internalIndex, setInternalIndex] = useState<number>(() => resolvedInitial)
+  const [selection, setSelection] = useState(() => ({ resetKey, index: resolvedInitial }))
+  const reset = selection.resetKey !== resetKey
+  if (reset) setSelection({ resetKey, index: resolvedInitial })
+  const internalIndex = reset ? resolvedInitial : selection.index
   const effectiveActiveIndex = enabled ? clampNavIndex(isControlled ? controlledActiveIndex : internalIndex, count) : resolvedInitial
 
   const itemRefs = useRef<Array<HTMLElement | null>>([])
   const refCallbacks = useRef<Map<number, (node: HTMLElement | null) => void>>(new Map())
-  const skipNextScrollRef = useRef(false)
+  const movement = useRef<'hover' | 'keyboard' | 'programmatic' | undefined>(undefined)
   const hoverGuard = useListHoverGuard()
-  const prevRef = useRef({ enabled, count })
-  const latestRef = useRef({ enabled, count, loop, isControlled, activeIndex: effectiveActiveIndex, onActiveIndexChange, onSelect, isDisabled })
-  latestRef.current = { enabled, count, loop, isControlled, activeIndex: effectiveActiveIndex, onActiveIndexChange, onSelect, isDisabled }
-
-  useEffect(() => {
-    if (!enabled) hoverGuard.unlock()
-  }, [enabled, hoverGuard])
+  const prevRef = useRef({ enabled, count, resetKey })
+  const latestRef = useRef({ enabled, count, resetKey, loop, isControlled, activeIndex: effectiveActiveIndex, onActiveIndexChange, onSelect, isDisabled })
+  latestRef.current = { enabled, count, resetKey, loop, isControlled, activeIndex: effectiveActiveIndex, onActiveIndexChange, onSelect, isDisabled }
 
   useEffect(() => {
     const prev = prevRef.current
-    prevRef.current = { enabled, count }
+    prevRef.current = { enabled, count, resetKey }
+    if (!enabled || prev.resetKey !== resetKey) {
+      movement.current = undefined
+      hoverGuard.unlock()
+    }
     if (!isControlled) {
-      const target = enabled ? clampNavIndex(internalIndex, count) : resolvedInitial
-      if (internalIndex !== target) setInternalIndex(target)
+      if (internalIndex !== effectiveActiveIndex) setSelection({ resetKey, index: effectiveActiveIndex })
       return
     }
-    const clamped = clampNavIndex(controlledActiveIndex, count)
-    if (!enabled) {
-      if ((prev.enabled || prev.count !== count) && controlledActiveIndex !== resolvedInitial) {
-        latestRef.current.onActiveIndexChange?.(resolvedInitial)
-      }
-    } else if (controlledActiveIndex !== clamped) {
-      latestRef.current.onActiveIndexChange?.(clamped)
+    if (enabled || prev.enabled || prev.count !== count) {
+      if (controlledActiveIndex !== effectiveActiveIndex) latestRef.current.onActiveIndexChange?.(effectiveActiveIndex)
     }
-  }, [enabled, count, resolvedInitial, isControlled, internalIndex, controlledActiveIndex])
+  }, [enabled, count, resetKey, hoverGuard, effectiveActiveIndex, isControlled, internalIndex, controlledActiveIndex])
 
   useEffect(() => {
-    if (skipNextScrollRef.current) {
-      skipNextScrollRef.current = false
-      return
+    const source = movement.current
+    movement.current = undefined
+    if (!enabled || effectiveActiveIndex < 0 || source === 'hover') return
+    if (scrollActiveItem && (!scrollOnKeyboardOnly || source === 'keyboard')) {
+      scrollListItemIntoView(itemRefs.current[effectiveActiveIndex], scrollContainerRef?.current)
     }
-    if (scrollActiveItem && enabled && effectiveActiveIndex >= 0) {
-      scrollListItemIntoView(itemRefs.current[effectiveActiveIndex])
-    }
-  }, [scrollActiveItem, enabled, effectiveActiveIndex])
+  }, [scrollActiveItem, scrollOnKeyboardOnly, scrollContainerRef, enabled, effectiveActiveIndex, resetKey])
 
-  const commitActiveIndex = useCallback((nextIndex: number, fromHover: boolean) => {
-    const { count: c, isControlled: ctrl, activeIndex: cur, onActiveIndexChange: onChange } = latestRef.current
-    const clamped = clampNavIndex(nextIndex, c)
-    if (fromHover && clamped !== cur) skipNextScrollRef.current = true
-    else if (!fromHover) skipNextScrollRef.current = false
-    if (!ctrl) setInternalIndex(clamped)
-    if (clamped !== cur) onChange?.(clamped)
+  const commitActiveIndex = useCallback((nextIndex: number, source: NonNullable<typeof movement.current>) => {
+    const current = latestRef.current
+    const next = clampNavIndex(nextIndex, current.count)
+    if (next === current.activeIndex) return
+    movement.current = source
+    if (!current.isControlled) {
+      current.activeIndex = next
+      setSelection({ resetKey: current.resetKey, index: next })
+    }
+    current.onActiveIndexChange?.(next)
   }, [])
 
   const setActiveIndex = useCallback((nextIndex: number) => {
-    commitActiveIndex(nextIndex, false)
+    commitActiveIndex(nextIndex, 'programmatic')
   }, [commitActiveIndex])
 
   const hoverIndex = useCallback((nextIndex: number, event?: ListHoverPointerEvent) => {
@@ -340,7 +346,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
     if (!en || c <= 0) return
     const clamped = clampNavIndex(nextIndex, c)
     if (clamped < 0 || dis?.(clamped) === true) return
-    commitActiveIndex(clamped, true)
+    commitActiveIndex(clamped, 'hover')
   }, [hoverGuard, commitActiveIndex])
 
   const onKeyDown = useCallback(
@@ -368,16 +374,14 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions): UseListK
           for (let i = 0; i < nowCount; i += 1) {
             const el = itemRefs.current[i]
             if (el !== null && el !== undefined && el.isConnected && el.contains(target)) {
-              if (nowDis?.(i) !== true) commitActiveIndex(i, true)
+              if (nowDis?.(i) !== true) commitActiveIndex(i, 'hover')
               return
             }
           }
         })
-        if (next >= 0) {
-          commitActiveIndex(next, false)
-          if (focusItems && event.target instanceof HTMLElement && itemRefs.current.includes(event.target)) {
-            itemRefs.current[next]?.focus({ preventScroll: true })
-          }
+        commitActiveIndex(next, 'keyboard')
+        if (next >= 0 && focusItems && event.target instanceof HTMLElement && itemRefs.current.includes(event.target)) {
+          itemRefs.current[next]?.focus({ preventScroll: true })
         }
       }
     },
