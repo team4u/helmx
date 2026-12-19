@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync, type Stats } from 'node:fs'
+import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -461,21 +461,26 @@ export async function cleanupTestTmuxServer(socketName: string): Promise<'remove
   )
   if (process.platform === 'win32') throw new Error('cleanupTestTmuxServer is POSIX-only; Windows terminal tests use psmux')
   const socketPath = tmuxTestSocketPath(socketName)
-  let stat: Stats
-  try {
-    stat = lstatSync(socketPath)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'
-    throw error
-  }
+  const stat = lstatSync(socketPath, { throwIfNoEntry: false })
+  if (stat === undefined) return 'absent'
   if (!stat.isSocket()) throw new Error(`${socketPath} exists but is not a socket; refusing to remove it`)
   const kill = spawnSync('tmux', ['-L', socketName, 'kill-server'], { encoding: 'utf8', timeout: TMUX_KILL_TIMEOUT_MS })
-  const killDiagnosis = `tmux kill-server status=${kill.status} signal=${kill.signal ?? 'none'}${kill.error === undefined ? '' : ` error=${kill.error.message}`} stderr=${kill.stderr.trim() || '(empty)'}`
+  const killDiagnosis = `tmux kill-server status=${kill.status} signal=${kill.signal ?? 'none'}${kill.error === undefined ? '' : ` error=${kill.error.message}`} stderr=${kill.stderr?.trim() || '(empty)'}`
   for (let attempt = 0; ; attempt += 1) {
     const probe = await probeUnixSocket(socketPath, TMUX_PROBE_TIMEOUT_MS)
     if (probe.state === 'absent') return 'absent'
     if (probe.state === 'refused') {
-      unlinkSync(socketPath)
+      const current = lstatSync(socketPath, { throwIfNoEntry: false })
+      if (current === undefined) return 'absent'
+      if (!current.isSocket() || current.dev !== stat.dev || current.ino !== stat.ino) {
+        throw new Error(`${socketPath} changed during cleanup; socket kept`)
+      }
+      try {
+        unlinkSync(socketPath)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'
+        throw error
+      }
       return 'removed'
     }
     if ((probe.state === 'listening' || probe.state === 'closing') && attempt < TMUX_PROBE_LISTENING_RETRIES) {

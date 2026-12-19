@@ -98,11 +98,18 @@ test('cleanupTestTmuxServer: removes the socket a dead server left behind and re
   const dead = uniqueName('helmx-cleanup-dead-')
   const deadPath = tmuxTestSocketPath(dead)
   const child = spawnUnstoppableListener(deadPath)
-  t.onTestFinished(() => { void stopListener(child) })
+  t.onTestFinished(() => stopListener(child))
   await waitFor(() => existsSync(deadPath))
   await stopListener(child)
   assert.ok(existsSync(deadPath) && !(await connects(deadPath)), 'stale socket: file present, nobody listening')
-  assert.equal(await cleanupTestTmuxServer(dead), 'removed')
+  const previousPath = process.env.PATH
+  process.env.PATH = join(deadPath, 'missing-bin')
+  try {
+    assert.equal(await cleanupTestTmuxServer(dead), 'removed')
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH
+    else process.env.PATH = previousPath
+  }
   assert.equal(existsSync(deadPath), false)
 
   // Whatever sits at the socket path but is not a socket is never removed.
@@ -119,7 +126,7 @@ test('cleanupTestTmuxServer: a server that survives kill-server keeps its socket
   const name = uniqueName('helmx-cleanup-stubborn-')
   const path = tmuxTestSocketPath(name)
   const child = spawnUnstoppableListener(path)
-  t.onTestFinished(() => { void stopListener(child) })
+  t.onTestFinished(() => stopListener(child))
   await waitFor(() => existsSync(path))
 
   await assert.rejects(cleanupTestTmuxServer(name), (err: unknown) => {
@@ -142,7 +149,7 @@ test('cleanupTestTmuxServers: one failing socket neither skips the others nor hi
   const stubbornPath = tmuxTestSocketPath(stubborn)
   startTmuxServer(live)
   const child = spawnUnstoppableListener(stubbornPath)
-  t.onTestFinished(() => { void stopListener(child) })
+  t.onTestFinished(() => stopListener(child))
   await waitFor(() => existsSync(stubbornPath))
 
   await assert.rejects(cleanupTestTmuxServers([live, stubborn]), (err: unknown) => {
