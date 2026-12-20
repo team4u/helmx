@@ -4,16 +4,17 @@
  */
 import assert from 'node:assert/strict'
 import { it, test } from 'vitest'
-import { CONVERSATION_CORE_OPERATIONS, HelmxError, type CoreOperationSpec } from '@helmx/protocol'
+import { CONVERSATION_CORE_OPERATIONS, HelmxError, REQUEST_SCHEMAS, type CoreOperationSpec } from '@helmx/protocol'
 import { createCoreRpcClient } from '@helmx/protocol/browser'
 import { createCoreOperationRouter, handleApi, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES } from '../src/index.js'
 import {
-  parseConversationCompactBody,
-  parseConversationInit,
-  parseConversationPatch,
-  parseConversationResetBody,
-  parseInputBody,
-  parseProfileBody,
+  assertBodySchema,
+  normalizeConversationCompactBody,
+  normalizeConversationInit,
+  normalizeConversationPatch,
+  normalizeConversationResetBody,
+  normalizeInputBody,
+  normalizeProfileBody,
   ValidationError,
 } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
@@ -29,6 +30,11 @@ import {
 // ---------------------------------------------------------------------------
 // Endpoint schema validation matrices (valid passthrough + 400 rejections)
 // ---------------------------------------------------------------------------
+
+function parseWith<T, R>(schema: Parameters<typeof assertBodySchema>[0], normalize: (parsed: T) => R, body: unknown): R {
+  assertBodySchema(schema, body, 'body')
+  return normalize(body as T)
+}
 
 const GOOD_PROVIDER = { id: 'faux', protocol: 'openai', baseUrl: 'https://api.example.com', models: ['m'], enabled: true }
 
@@ -300,12 +306,12 @@ test('UTF-16 code-unit length caps hold for fork/credential/forward and input/re
     assert.ok(Buffer.byteLength(JSON.stringify(body)) < 1024 * 1024)
     await expect400(kernel, 'POST', path, body)
   }
-  assert.throws(() => parseInputBody({ text: emoji.repeat(262145) }), ValidationError)
-  assert.throws(() => parseConversationResetBody({ handoff: emoji.repeat(262145) }), ValidationError)
-  assert.throws(() => parseConversationCompactBody({ instructions: emoji.repeat(262145) }), ValidationError)
-  assert.equal(parseInputBody({ text: emoji.repeat(262144) }).text.length, 524288)
-  assert.deepEqual(parseConversationResetBody({ handoff: emoji.repeat(262144) }), { handoff: emoji.repeat(262144) })
-  assert.deepEqual(parseConversationCompactBody({ instructions: emoji.repeat(262144) }), { instructions: emoji.repeat(262144) })
+  assert.throws(() => parseWith(REQUEST_SCHEMAS.conversationInput, normalizeInputBody, { text: emoji.repeat(262145) }), ValidationError)
+  assert.throws(() => parseWith(REQUEST_SCHEMAS.conversationReset, normalizeConversationResetBody, { handoff: emoji.repeat(262145) }), ValidationError)
+  assert.throws(() => parseWith(REQUEST_SCHEMAS.conversationCompact, normalizeConversationCompactBody, { instructions: emoji.repeat(262145) }), ValidationError)
+  assert.equal(parseWith(REQUEST_SCHEMAS.conversationInput, normalizeInputBody, { text: emoji.repeat(262144) }).text.length, 524288)
+  assert.deepEqual(parseWith(REQUEST_SCHEMAS.conversationReset, normalizeConversationResetBody, { handoff: emoji.repeat(262144) }), { handoff: emoji.repeat(262144) })
+  assert.deepEqual(parseWith(REQUEST_SCHEMAS.conversationCompact, normalizeConversationCompactBody, { instructions: emoji.repeat(262144) }), { instructions: emoji.repeat(262144) })
 })
 
 // ---------------------------------------------------------------------------
@@ -411,23 +417,26 @@ test('routing parity: Object.prototype guard, 404/405 matrix, empty body handlin
 })
 
 it('conversation & Profile parsers: thinkingLevel, slash-nested model IDs, and restrictToCwd', () => {
+  const parseInit = (body: unknown) => parseWith(REQUEST_SCHEMAS.conversationInit, normalizeConversationInit, body)
+  const parsePatch = (body: unknown) => parseWith(REQUEST_SCHEMAS.conversationPatch, normalizeConversationPatch, body)
+  const parseProfile = (body: unknown) => parseWith(REQUEST_SCHEMAS.profileCreate, normalizeProfileBody, body)
   for (const thinkingLevel of [null, 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
-    assert.deepEqual(parseConversationPatch({ thinkingLevel }), { thinkingLevel })
+    assert.deepEqual(parsePatch({ thinkingLevel }), { thinkingLevel })
   }
   for (const bad of [1, 'highest']) {
-    assert.throws(() => parseConversationPatch({ thinkingLevel: bad }))
-    assert.throws(() => parseProfileBody({ id: 'worker', thinkingLevel: bad }, { requireId: true }))
+    assert.throws(() => parsePatch({ thinkingLevel: bad }))
+    assert.throws(() => parseProfile({ id: 'worker', thinkingLevel: bad }))
   }
   const model = 'gateway/group/smart'
-  assert.equal(parseConversationInit({ model }).model, model)
-  assert.equal(parseConversationPatch({ model }).model, model)
-  assert.equal(parseProfileBody({ id: 'worker', model }, { requireId: true }).model, model)
-  assert.equal(parseProfileBody({ id: 'worker', thinkingLevel: 'high' }, { requireId: true }).thinkingLevel, 'high')
-  assert.equal(parseProfileBody({ id: 'worker', thinkingLevel: '' }, { requireId: true }).thinkingLevel, undefined)
-  assert.equal(parseProfileBody({ id: 'worker', restrictToCwd: true }, { requireId: true }).restrictToCwd, true)
-  assert.equal(parseProfileBody({ id: 'worker', restrictToCwd: false }, { requireId: true }).restrictToCwd, false)
-  assert.equal(parseProfileBody({ id: 'worker' }, { requireId: true }).restrictToCwd, undefined)
-  for (const bad of [null, 1, 'true']) assert.throws(() => parseProfileBody({ id: 'worker', restrictToCwd: bad }, { requireId: true }))
+  assert.equal(parseInit({ model }).model, model)
+  assert.equal(parsePatch({ model }).model, model)
+  assert.equal(parseProfile({ id: 'worker', model }).model, model)
+  assert.equal(parseProfile({ id: 'worker', thinkingLevel: 'high' }).thinkingLevel, 'high')
+  assert.equal(parseProfile({ id: 'worker', thinkingLevel: '' }).thinkingLevel, undefined)
+  assert.equal(parseProfile({ id: 'worker', restrictToCwd: true }).restrictToCwd, true)
+  assert.equal(parseProfile({ id: 'worker', restrictToCwd: false }).restrictToCwd, false)
+  assert.equal(parseProfile({ id: 'worker' }).restrictToCwd, undefined)
+  for (const bad of [null, 1, 'true']) assert.throws(() => parseProfile({ id: 'worker', restrictToCwd: bad }))
 })
 
 // ---------------------------------------------------------------------------

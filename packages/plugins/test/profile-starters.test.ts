@@ -2,7 +2,7 @@
  * Profile.starters 全链路边界测试：
  * 1. ProfileService.validateProfileInput / save / get：合法持久化、[] 保留、
  *    label trim 规范化、prompt 保留原文、超限/形状非法显式拒绝；
- * 2. HTTP 边界 parseProfileBody 同规（POST /api/profiles + GET 回读），
+ * 2. HTTP 边界 normalizeProfileBody 同规（POST /api/profiles + GET 回读），
  *    未知键 starters 形状错误 400（不静默丢弃）。
  */
 import { test } from 'vitest'

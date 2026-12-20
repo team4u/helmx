@@ -43,11 +43,6 @@ export function assertBodySchema(schema: JsonSchema | TSchema, value: unknown, w
   throw new ValidationError(`${what}: ${formatValidationIssues(issues)}${suffix}`, { errors: issues })
 }
 
-function parseBody<T extends TSchema>(schema: T, value: unknown, what: string): Static<T> {
-  assertBodySchema(schema, value, what)
-  return value as Static<T>
-}
-
 export function requireUtf16LengthAtMost(field: string, value: string, maxLength: number): void {
   if (value.length > maxLength) throw new ValidationError(`${field} length must be <= ${maxLength}`)
 }
@@ -83,16 +78,18 @@ export function isSafeRelativePath(path: string): boolean {
   return path.split('/').every((p) => p.length > 0 && p !== '.' && p !== '..')
 }
 
-function extractOptionalField<T>(
-  body: Record<string, unknown>,
-  key: string,
-  validate: (raw: unknown) => T,
-): { rest: Record<string, unknown>; value?: T } {
-  if (!Object.hasOwn(body, key)) return { rest: body }
-  const value = validate(body[key])
+export function extractOptionalExpectedStateSeq(body: Record<string, unknown>): {
+  rest: Record<string, unknown>
+  expectedStateSeq?: number
+} {
+  if (!Object.hasOwn(body, 'expectedStateSeq')) return { rest: body }
+  const raw = body['expectedStateSeq']
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
+    throw new ValidationError('expectedStateSeq must be a non-negative safe integer')
+  }
   const rest = { ...body }
-  delete rest[key]
-  return { rest, value }
+  delete rest['expectedStateSeq']
+  return { rest, expectedStateSeq: raw }
 }
 
 function extractConversationCommon(
@@ -123,23 +120,6 @@ export function normalizeConversationInit(
   })
 }
 
-export function parseConversationInit(body: Record<string, unknown>): ConversationInit {
-  return normalizeConversationInit(parseBody(REQUEST_SCHEMAS.conversationInit, body, 'conversation init body'))
-}
-
-export function extractOptionalExpectedStateSeq(body: Record<string, unknown>): {
-  rest: Record<string, unknown>
-  expectedStateSeq?: number
-} {
-  const { rest, value } = extractOptionalField(body, 'expectedStateSeq', (raw) => {
-    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
-      throw new ValidationError('expectedStateSeq must be a non-negative safe integer')
-    }
-    return raw
-  })
-  return value !== undefined ? { rest, expectedStateSeq: value } : { rest }
-}
-
 export function normalizeConversationPatch(
   parsed: Static<typeof REQUEST_SCHEMAS.conversationPatch>,
 ): ConversationPatch {
@@ -155,10 +135,6 @@ export function normalizeConversationPatch(
   return patch
 }
 
-export function parseConversationPatch(body: Record<string, unknown>): ConversationPatch {
-  return normalizeConversationPatch(parseBody(REQUEST_SCHEMAS.conversationPatch, body, 'conversation patch body'))
-}
-
 export type ConversationRuntimeModelTarget = { model: string; thinkingLevel?: string; resetOnRunEnd?: boolean } | null
 
 export function normalizeConversationRuntimeModelBody(
@@ -167,10 +143,6 @@ export function normalizeConversationRuntimeModelBody(
   return parsed.model === null
     ? null
     : pickDefined({ model: parsed.model, thinkingLevel: parsed.thinkingLevel, resetOnRunEnd: parsed.resetOnRunEnd })
-}
-
-export function parseConversationRuntimeModelBody(body: Record<string, unknown>): ConversationRuntimeModelTarget {
-  return normalizeConversationRuntimeModelBody(parseBody(REQUEST_SCHEMAS.conversationRuntimeModel, body, 'runtime model body'))
 }
 
 export function normalizeSkillSaveBody(
@@ -182,21 +154,9 @@ export function normalizeSkillSaveBody(
   })
 }
 
-export function parseSkillSaveBody(body: Record<string, unknown>): { skillMd: string; references?: Record<string, string> } {
-  return normalizeSkillSaveBody(parseBody(REQUEST_SCHEMAS.skillSave, body, 'skill save body'))
-}
-
-export function parseInputBody(body: Record<string, unknown>) {
-  return normalizeInputBody(parseBody(REQUEST_SCHEMAS.conversationInput, body, 'input body'))
-}
-
 export function normalizeRewriteBody(parsed: Static<typeof REQUEST_SCHEMAS.conversationRewrite>) {
   const { entryId, ...input } = parsed
   return { ...normalizeInputBody(input), replaceFromEntryId: entryId }
-}
-
-export function parseRewriteBody(body: Record<string, unknown>) {
-  return normalizeRewriteBody(parseBody(REQUEST_SCHEMAS.conversationRewrite, body, 'rewrite body'))
 }
 
 export function normalizeInputBody(parsed: Static<typeof REQUEST_SCHEMAS.conversationInput>) {
@@ -231,32 +191,13 @@ export function normalizeAskAnswerBody(parsed: Static<typeof REQUEST_SCHEMAS.ask
   return pickDefined({ answers, expectedStateSeq: parsed.expectedStateSeq })
 }
 
-export function parseAskAnswerBody(body: Record<string, unknown>): {
-  answers: Record<string, string | string[]>
-  expectedStateSeq?: number
-} {
-  return normalizeAskAnswerBody(parseBody(REQUEST_SCHEMAS.askAnswer, body, 'ask answer body'))
-}
-
 function normalizeOptionalTextActionBody<K extends 'handoff' | 'instructions'>(
   parsed: { [P in K]?: string },
   key: K,
-  expectedStateSeq?: number,
-): { [P in K]?: string } & { expectedStateSeq?: number } {
+): { [P in K]?: string } {
   const text = parsed[key]
   if (text !== undefined) requireUtf16LengthAtMost(key, text, 512 * 1024)
-  return pickDefined({ [key]: text, expectedStateSeq }) as { [P in K]?: string } & { expectedStateSeq?: number }
-}
-
-function parseOptionalTextActionBody<K extends 'handoff' | 'instructions'>(
-  body: Record<string, unknown>,
-  schema: typeof REQUEST_SCHEMAS.conversationReset | typeof REQUEST_SCHEMAS.conversationCompact,
-  key: K,
-  label: string,
-): { [P in K]?: string } & { expectedStateSeq?: number } {
-  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBody(schema, rest, label) as { [P in K]?: string }
-  return normalizeOptionalTextActionBody(parsed, key, expectedStateSeq)
+  return pickDefined({ [key]: text }) as { [P in K]?: string }
 }
 
 export const normalizeConversationResetBody = (parsed: Static<typeof REQUEST_SCHEMAS.conversationReset>) =>
@@ -265,36 +206,10 @@ export const normalizeConversationResetBody = (parsed: Static<typeof REQUEST_SCH
 export const normalizeConversationCompactBody = (parsed: Static<typeof REQUEST_SCHEMAS.conversationCompact>) =>
   normalizeOptionalTextActionBody(parsed, 'instructions')
 
-export const parseConversationResetBody = (body: Record<string, unknown>) =>
-  parseOptionalTextActionBody(body, REQUEST_SCHEMAS.conversationReset, 'handoff', 'reset body')
-
-export const parseConversationCompactBody = (body: Record<string, unknown>) =>
-  parseOptionalTextActionBody(body, REQUEST_SCHEMAS.conversationCompact, 'instructions', 'compact body')
-
 export function normalizeConversationForkBody(parsed: Static<typeof REQUEST_SCHEMAS.conversationFork>) {
   if (parsed.title !== undefined) requireUtf16LengthAtMost('title', parsed.title, 200)
   return pickDefined({ entryId: parsed.entryId, title: parsed.title, ownedBy: parsed.ownedBy })
 }
-
-export function parseConversationForkBody(body: Record<string, unknown>) {
-  return normalizeConversationForkBody(parseBody(REQUEST_SCHEMAS.conversationFork, body, 'fork body'))
-}
-
-function parseSubmissionMutationBody(
-  body: Record<string, unknown>,
-  schema: typeof REQUEST_SCHEMAS.conversationWithdraw | typeof REQUEST_SCHEMAS.conversationPromote,
-  label: string,
-): { submissionId: number; expectedStateSeq?: number } {
-  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBody(schema, rest, label)
-  return pickDefined({ submissionId: parsed.submissionId, expectedStateSeq })
-}
-
-export const parseConversationWithdrawBody = (body: Record<string, unknown>) =>
-  parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationWithdraw, 'withdraw body')
-
-export const parseConversationPromoteBody = (body: Record<string, unknown>) =>
-  parseSubmissionMutationBody(body, REQUEST_SCHEMAS.conversationPromote, 'promote body')
 
 const throwValidationError = (message: string): never => {
   throw new ValidationError(message)
@@ -328,12 +243,9 @@ export function normalizeProfileBody(
   }) as Profile
 }
 
-export function parseProfileBody(body: Record<string, unknown>, opts: { requireId: boolean }): Profile {
-  return normalizeProfileBody(parseBody(opts.requireId ? REQUEST_SCHEMAS.profileCreate : REQUEST_SCHEMAS.profileUpdate, body, 'profile body'))
-}
-
 export function parseActionInvokeBody(body: Record<string, unknown>): { input: unknown; conversationId?: number } {
-  const parsed = parseBody(REQUEST_SCHEMAS.actionInvoke, body, 'action invoke body')
+  assertBodySchema(REQUEST_SCHEMAS.actionInvoke, body, 'action invoke body')
+  const parsed = body as Static<typeof REQUEST_SCHEMAS.actionInvoke>
   return pickDefined({ input: parsed.input, conversationId: parsed.conversationId })
 }
 

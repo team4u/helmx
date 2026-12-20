@@ -19,13 +19,22 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { validateProfileInput } from '@helmx/protocol'
+import { REQUEST_SCHEMAS, validateProfileInput } from '@helmx/protocol'
 import {
-  parseConversationInit,
-  parseConversationPatch,
-  parseProfileBody,
+  assertBodySchema,
+  normalizeConversationInit,
+  normalizeConversationPatch,
   ValidationError,
 } from '@helmx/kernel'
+
+const parseInit = (body: unknown) => {
+  assertBodySchema(REQUEST_SCHEMAS.conversationInit, body, 'conversation init body')
+  return normalizeConversationInit(body as never)
+}
+const parsePatch = (body: unknown) => {
+  assertBodySchema(REQUEST_SCHEMAS.conversationPatch, body, 'conversation patch body')
+  return normalizeConversationPatch(body as never)
+}
 
 let root: string
 
@@ -38,7 +47,7 @@ afterAll(async () => {
 })
 
 // ---------------------------------------------------------------------------
-// 1. Conversation cwd cross-platform absolute paths (parseConversationInit / parseConversationPatch)
+// 1. Conversation cwd cross-platform absolute paths (conversationInit / conversationPatch)
 // ---------------------------------------------------------------------------
 
 describe('conversation cwd cross-platform absolute path validation', () => {
@@ -61,32 +70,32 @@ describe('conversation cwd cross-platform absolute path validation', () => {
 
   for (const [why, cwd] of valid) {
     it(`init cwd allows ${why} (${JSON.stringify(cwd)})`, () => {
-      const init = parseConversationInit({ cwd })
+      const init = parseInit({ cwd })
       assert.equal(init.cwd, cwd)
     })
     it(`patch cwd allows ${why} (${JSON.stringify(cwd)})`, () => {
-      const patch = parseConversationPatch({ cwd })
+      const patch = parsePatch({ cwd })
       assert.equal(patch.cwd, cwd)
     })
   }
 
   for (const [why, cwd] of invalid) {
     it(`init cwd rejects ${why} (${JSON.stringify(cwd)})`, () => {
-      assert.throws(() => parseConversationInit({ cwd }), ValidationError)
+      assert.throws(() => parseInit({ cwd }), ValidationError)
     })
     it(`patch cwd rejects ${why} (${JSON.stringify(cwd)})`, () => {
-      assert.throws(() => parseConversationPatch({ cwd }), ValidationError)
+      assert.throws(() => parsePatch({ cwd }), ValidationError)
     })
   }
 })
 
-test('validateProfileInput and parseProfileBody reject unknown fields like runtime', () => {
+test('validateProfileInput and profileCreate schema reject unknown fields like runtime', () => {
   assert.throws(
     () => validateProfileInput({ id: 'ws-bad', runtime: { kind: 'docker', agent: 'codex' } } as never),
     /unknown field 'runtime'/i,
   )
   assert.throws(
-    () => parseProfileBody({ id: 'ws-bad', runtime: { kind: 'docker', agent: 'codex' } }, { requireId: true }),
+    () => assertBodySchema(REQUEST_SCHEMAS.profileCreate, { id: 'ws-bad', runtime: { kind: 'docker', agent: 'codex' } }, 'profile body'),
     ValidationError,
   )
 })

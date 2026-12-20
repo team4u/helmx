@@ -41,7 +41,7 @@ function validateProfileStarter(item: unknown, at: string, fail: (message: strin
   return starter
 }
 
-/** Shared Profile starters validation (used by ProfileService and HTTP parseProfileBody). */
+/** Shared Profile starters validation (used by ProfileService and normalizeProfileBody). */
 export function validateProfileStarters(raw: unknown, opts: ProfileValidationOptions = {}): ProfileStarterPrompt[] {
   const prefix = opts.prefix ?? ''
   const fail = opts.fail ?? defaultFail

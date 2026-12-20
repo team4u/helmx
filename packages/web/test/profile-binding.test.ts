@@ -3,12 +3,17 @@ import { test } from 'vitest'
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Profile } from '@helmx/protocol'
+import { REQUEST_SCHEMAS, type Profile } from '@helmx/protocol'
 import { ProfileService } from '@helmx/platform'
-import { parseProfileBody } from '@helmx/kernel'
+import { assertBodySchema, normalizeProfileBody } from '@helmx/kernel'
 import { buildProfileSavePayload } from '../src/profiles/profile-center-model.js'
 import { MemoryStore } from '../../plugins/src/memory/store.js'
 import { createProfileFileHost } from '@helmx/platform/testing'
+
+const parseProfileCreate = (body: unknown) => {
+  assertBodySchema(REQUEST_SCHEMAS.profileCreate, body, 'profile body')
+  return normalizeProfileBody(body as never)
+}
 
 async function withTempProfileDir(prefix: string, fn: (dir: string, svc: ProfileService) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), prefix))
@@ -30,7 +35,7 @@ test('Profile persistence rejects unknown fields (runtime & memory) at HTTP and 
     await writeFile(join(profileDir, 'profile.json'), JSON.stringify(invalid))
     await assert.rejects(svc.get('old-target'), /unknown field.*runtime/)
 
-    assert.throws(() => parseProfileBody({ id: 'writer', name: '写手', memory: '# MEMORY' } as never, { requireId: true }), /memory/)
+    assert.throws(() => parseProfileCreate({ id: 'writer', name: '写手', memory: '# MEMORY' }), /memory/)
     await assert.rejects(() => svc.save({ id: 'writer', name: '写手', tags: [], memory: '# MEMORY' } as never), /unknown field.*memory/)
   })
 })
@@ -58,7 +63,7 @@ test('Profile rename preserves execution config without touching MEMORY.md; clea
       ['重构工人', 'community:reporter', 'zhipu/glm-4.6', 'gpu-node', '/srv/work', ['worker'], false, false],
     )
 
-    await svc.save(parseProfileBody({ ...payload, id: 'coder' }, { requireId: true }))
+    await svc.save(parseProfileCreate({ ...payload, id: 'coder' }))
     const after = await detailOf(svc, 'coder')
     assert.deepEqual(
       [after.name, after.managedByPlugin, after.model, after.nodeId, after.cwd, after.tags, after.system],

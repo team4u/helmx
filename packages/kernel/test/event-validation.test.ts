@@ -10,7 +10,7 @@ import {
   validateConversationTurnContextEvent,
 } from '../src/runtime/event-validation.js'
 import { assertHookPayload } from '../src/plugins/hooks.js'
-import { assertBodySchema, parseConversationForkBody, parseInputBody, ValidationError } from '../src/shared/request-validation.js'
+import { assertBodySchema, normalizeConversationForkBody, ValidationError } from '../src/shared/request-validation.js'
 
 const identity = (t: string) => t
 const BAD_NON_NEG_INTS: readonly unknown[] = [-1, 1.5, Number.NaN, '42', Number.MAX_SAFE_INTEGER + 1]
@@ -239,16 +239,20 @@ describe('live, session_doc, stream, turn_context, pruneUndefined & assertBodySc
     assert.ok(e1.status === 400 && e1.code === 'validation_error' && e1.message.startsWith('fork body: ') && e1.message.endsWith(' (unsupported field(s): rogue)'))
     assert.ok(((e1.details as { errors: Array<{ keyword?: string }> }).errors).some((i) => i.keyword === 'additionalProperties'))
 
-    const e2 = capture(() => parseInputBody({
+    const e2 = capture(() => assertBodySchema(REQUEST_SCHEMAS.conversationInput, {
       text: 'hi', rogueRoot: 1,
       references: [{ provider: 'core:workspace', id: 'a.ts', label: 'a.ts', rogueNested: 2 }, { provider: 'core:workspace', id: 'b.ts', label: 'b.ts', rogueNested: 3 }],
-    }))
+    }, 'input body'))
     assert.ok(e2.message.endsWith(' (unsupported field(s): rogueRoot, rogueNested)'))
 
-    const e3 = capture(() => parseConversationForkBody({ entryId: 0 }))
+    const parseFork = (body: unknown) => {
+      assertBodySchema(REQUEST_SCHEMAS.conversationFork, body, 'fork body')
+      return normalizeConversationForkBody(body as never)
+    }
+    const e3 = capture(() => parseFork({ entryId: 0 }))
     assert.match(e3.message, /\/entryId must be >= 1/)
     assert.doesNotMatch(e3.message, /unsupported field/)
-    assert.deepEqual(parseConversationForkBody({ entryId: 5, title: 'ok' }), { entryId: 5, title: 'ok' })
-    assert.deepEqual(parseConversationForkBody({}), {})
+    assert.deepEqual(parseFork({ entryId: 5, title: 'ok' }), { entryId: 5, title: 'ok' })
+    assert.deepEqual(parseFork({}), {})
   })
 })
