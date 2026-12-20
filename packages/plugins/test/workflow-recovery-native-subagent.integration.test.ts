@@ -10,8 +10,11 @@ import { createWorktreePlugin } from '../src/worktree.js'
 import { createGitTemplate, deferred, fauxToolMsg, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import {
-  ENVFABRIC_URL, KERNEL_URL, PI_AI_FAUX_URL, PLATFORM_URL, PLUGIN_BUILD_URL,
-  WORKFLOW_URL, WORKTREE_URL, readPersistedDetail, readPersistedHeader, spawnSigkillSeeder,
+  PI_AI_FAUX_URL,
+  buildWorkflowSeederOpenSnippet,
+  readPersistedDetail,
+  readPersistedHeader,
+  spawnSigkillSeeder,
 } from './helpers/workflow-recovery-harness.js'
 
 const gitTemplate = createGitTemplate()
@@ -118,16 +121,10 @@ describe('T1：原生后台单子代理（Worktree + Schema + Gate）close() 与
 
     const out = await spawnSigkillSeeder(seedDir, `import { setTimeout as delay } from 'node:timers/promises'
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(PI_AI_FAUX_URL)}
-import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
-import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_URL)}
-import { createPlatform } from ${JSON.stringify(PLATFORM_URL)}
-import { createPluginBuildProvider } from ${JSON.stringify(PLUGIN_BUILD_URL)}
-import { createWorkflowPlugin } from ${JSON.stringify(WORKFLOW_URL)}
-import { createWorktreePlugin } from ${JSON.stringify(WORKTREE_URL)}
+${buildWorkflowSeederOpenSnippet({ withWorktree: true })}
 const faux = fauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
 faux.setResponses([fauxAssistantMessage('这是一段极慢速流式回复用于在流式中途触发真实SIGKILL强杀现场验证后台子代理原位重挂恢复')])
-const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir: process.env.HELMX_DATA_DIR, cwd: process.env.HELMX_REPO_DIR, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
-await kernel.plugins.register(createWorkflowPlugin()); await kernel.plugins.register(createWorktreePlugin()); await kernel.start()
+const { kernel } = await openWorkflowApp({ dataDir: process.env.HELMX_DATA_DIR, cwd: process.env.HELMX_REPO_DIR, model: 'faux/faux-1', providers: [faux.provider] })
 const res = await kernel.plugins.executeTool('subagent', { prompt: '慢任务', isolation: 'worktree' }, { conversationId: 1, callId: 'call-sigkill-t1' })
 const { runId, execution: { conversationId: childId } } = res.structuredOutput
 for (let i = 0; i < 1000; i++) { await delay(2); if (faux.state.callCount >= 1 && kernel.conversations.getConversation(childId).status === 'working') break }

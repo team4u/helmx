@@ -74,6 +74,7 @@ export {
 }
 export const {
   ensureHappyDom,
+  actEvent,
   actClick,
   actKey,
   actType,

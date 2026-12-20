@@ -10,6 +10,17 @@ import {
 } from '../src/shell/mobile-drawer-gesture.js'
 import { resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
 import { actClick, actKey, flushMacrotask, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import {
+  actHashChange,
+  actPointerDown,
+  actSwipe,
+  actTouch,
+  dispatchTouch,
+  openListboxAndClick,
+  openMenuAndClick,
+  queryAllByRole,
+  queryByRole,
+} from './helpers/dom-interactions.js'
 import { stubFetchJson, type FetchJsonRouteEntry, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
@@ -23,36 +34,11 @@ const encoder = new TextEncoder()
 type HappyDomWindow = Window & { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }
 const VISIBLE_AUTO = () => ({ overflowX: 'visible', touchAction: 'auto' })
 
-function dispatchTouch(
-  target: EventTarget,
-  type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel',
-  points: Array<{ clientX: number; clientY: number }>,
-  timeStamp: number,
-): void {
-  const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as Record<string, unknown>
-  ev.touches = type === 'touchend' || type === 'touchcancel' ? [] : points
-  ev.changedTouches = points
-  Object.defineProperty(ev, 'timeStamp', { value: timeStamp, configurable: true })
-  target.dispatchEvent(ev as unknown as Event)
-}
-
 function swipe(target: EventTarget, pts: [[number, number], [number, number], [number, number]], t0: number): void {
   dispatchTouch(target, 'touchstart', [{ clientX: pts[0][0], clientY: pts[0][1] }], t0)
   dispatchTouch(target, 'touchmove', [{ clientX: pts[1][0], clientY: pts[1][1] }], t0 + 30)
   dispatchTouch(target, 'touchend', [{ clientX: pts[2][0], clientY: pts[2][1] }], t0 + 110)
 }
-
-const actSwipe = (t: EventTarget, pts: [[number, number], [number, number], [number, number]], t0: number) =>
-  act(async () => swipe(t, pts, t0))
-
-const sendKey = async (target: HTMLElement, key: string, extra?: KeyboardEventInit): Promise<KeyboardEvent> => {
-  const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra })
-  await act(async () => target.dispatchEvent(ev))
-  return ev
-}
-
-const pointerDown = (el: HTMLElement, extra?: PointerEventInit) =>
-  act(async () => { el.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true, ...extra })) })
 
 const visibleButtons = (root: HTMLElement, skipNegativeTabIndex = false): HTMLElement[] =>
   Array.from(root.querySelectorAll<HTMLElement>('button:not([disabled])')).filter((el) => {
@@ -63,30 +49,6 @@ const visibleButtons = (root: HTMLElement, skipNegativeTabIndex = false): HTMLEl
 
 const sseEvent = (event: string, payload: unknown): Uint8Array =>
   encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
-
-const navHash = async (hash: string): Promise<void> => {
-  window.history.replaceState(null, '', hash)
-  await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
-}
-
-async function openProfilePickerAndPick(trigger: HTMLElement, label: string): Promise<void> {
-  await actClick(trigger)
-  const findOption = () => [...document.querySelectorAll<HTMLElement>('.profile-picker-popover [role="option"]')].find((el) => el.textContent?.includes(label))
-  await waitForCondition(() => findOption() !== undefined)
-  await actClick(findOption()!)
-}
-
-async function openMenuAndPick(trigger: HTMLElement, matcher: string | RegExp): Promise<void> {
-  const match = (el: HTMLElement) => {
-    const t = el.textContent ?? ''
-    return typeof matcher === 'string' ? t.includes(matcher) : matcher.test(t)
-  }
-  await pointerDown(trigger)
-  await waitForCondition(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some(match))
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(match)!
-  assert.ok(item !== undefined)
-  await actClick(item)
-}
 
 interface MobileAppOptions {
   width?: number
@@ -480,19 +442,19 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     const focusables = visibleButtons(sidebar)
     assert.ok(focusables.length >= 2)
     const [first, last] = [focusables[0]!, focusables[focusables.length - 1]!]
-    assert.equal((await sendKey(sidebar, 'Tab')).defaultPrevented, true)
+    assert.equal((await actKey(sidebar, 'Tab')).defaultPrevented, true)
     assert.ok(document.activeElement === first)
     await act(async () => sidebar.focus())
-    assert.equal((await sendKey(sidebar, 'Tab', { shiftKey: true })).defaultPrevented, true)
+    assert.equal((await actKey(sidebar, 'Tab', { shiftKey: true })).defaultPrevented, true)
     assert.ok(document.activeElement === last)
     await act(async () => last.focus())
-    assert.equal((await sendKey(last, 'Tab')).defaultPrevented, true)
+    assert.equal((await actKey(last, 'Tab')).defaultPrevented, true)
     assert.ok(document.activeElement === first)
     await act(async () => first.focus())
-    assert.equal((await sendKey(first, 'Tab', { shiftKey: true })).defaultPrevented, true)
+    assert.equal((await actKey(first, 'Tab', { shiftKey: true })).defaultPrevented, true)
     assert.ok(document.activeElement === last)
 
-    assert.equal((await sendKey(last, 'Escape')).defaultPrevented, true)
+    assert.equal((await actKey(last, 'Escape')).defaultPrevented, true)
     sidebar = getSidebar()
     assert.ok(!shell.classList.contains('sidebar-open') && toggleBtn.getAttribute('aria-expanded') === 'false')
     assert.ok(sidebar.hasAttribute('inert') && sidebar.getAttribute('aria-hidden') === 'true' && !main.hasAttribute('inert') && main.getAttribute('aria-hidden') === null && document.activeElement === toggleBtn)
@@ -503,10 +465,10 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     await actClick(sidebar.querySelector<HTMLButtonElement>('.mobile-sidebar-close')!)
     assert.ok(!shell.classList.contains('sidebar-open') && document.activeElement === toggleBtn)
 
-    act(() => toggleBtn.click())
-    act(() => { getSidebar().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    await actClick(toggleBtn)
+    await actKey(getSidebar(), 'Escape')
     assert.ok(!shell.classList.contains('sidebar-open') && document.activeElement === toggleBtn)
-    act(() => toggleBtn.click())
+    await actClick(toggleBtn)
     sidebar = getSidebar()
     assert.ok(shell.classList.contains('sidebar-open') && document.activeElement === sidebar)
     let toggleFocusEvents = 0
@@ -521,7 +483,7 @@ test('mobile sidebar drawer: closed inert/visibility reachability, modal focus e
     await flushMacrotask(0)
     await actKey(sidebar, 'Tab')
     assert.ok(document.activeElement === visibleButtons(sidebar)[0])
-    await pointerDown(backdrop, { pointerType: 'mouse' })
+    await actPointerDown(backdrop, { pointerType: 'mouse' })
     assert.ok(shell.classList.contains('sidebar-open'))
     await actClick(backdrop)
     sidebar = getSidebar()
@@ -563,21 +525,21 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
 
       await actClick(toggleBtn)
       assert.ok(shell.classList.contains('sidebar-open'))
-      await openProfilePickerAndPick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
+      await openListboxAndClick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
       await waitStandbyFocus('coder', true)
       assert.ok(!main.hasAttribute('inert') && document.activeElement === standbyTa(container, 'coder') && document.activeElement !== toggleBtn)
 
       standbyTa(container, 'coder')!.blur()
       await actClick(toggleBtn)
-      await openProfilePickerAndPick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
+      await openListboxAndClick(container.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
       await waitStandbyFocus('coder', true)
 
-      await navHash('#/overview')
+      await actHashChange('#/overview')
       await waitForCondition(() => container.querySelector('button.overview-newtopic-btn') !== null)
-      await openProfilePickerAndPick(container.querySelector<HTMLButtonElement>('button.overview-newtopic-btn')!, 'Assistant')
+      await openListboxAndClick(container.querySelector<HTMLButtonElement>('button.overview-newtopic-btn')!, 'Assistant')
       await waitStandbyFocus('assistant')
 
-      await navHash('#/c/1')
+      await actHashChange('#/c/1')
       await waitForCondition(() => container.querySelector('[data-testid="mobile-nav-new"]') !== null)
       await actClick(container.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-new"]')!)
       await waitStandbyFocus('assistant')
@@ -585,9 +547,9 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       await actKey(window, 'k', { code: 'KeyK', ctrlKey: true })
       await waitForCondition(() =>
         document.querySelector('.palette-modal') !== null &&
-        [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [data-idx].nav-item')].some((o) => o.textContent?.includes('Open agent: Coder')))
+        queryByRole(document.querySelector('.palette-listbox')!, 'option', { name: 'Open agent: Coder' }) !== null)
       const modal = document.querySelector<HTMLElement>('.palette-modal')!
-      const coderIdx = [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [role="option"][data-idx]')]
+      const coderIdx = queryAllByRole(document.querySelector('.palette-listbox')!, 'option', { selector: '[role="option"][data-idx]' })
         .findIndex((o) => o.textContent?.includes('Open agent: Coder'))
       assert.ok(coderIdx >= 0)
       for (let i = 0; i < coderIdx; i++) await actKey(modal, 'ArrowDown')
@@ -628,14 +590,11 @@ test('tablet viewport (760px): keeps drawer swipe active, Composer sets enterKey
         assert.equal(container.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!.getAttribute('enterkeyhint'), 'send')
 
         const now = performance.now()
-        const mkTouch = (clientX: number, clientY: number) => ({ identifier: 1, clientX, clientY, target: shell }) as unknown as Touch
-        await act(async () => { shell.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [mkTouch(80, 220)] })) })
+        await actTouch(shell, 'touchstart', [{ clientX: 80, clientY: 220 }])
         await flushMacrotask(10)
-        await act(async () => {
-          shell.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, touches: [mkTouch(110, 222)] }))
-          shell.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, touches: [mkTouch(190, 224)] }))
-          shell.dispatchEvent(new TouchEvent('touchend', { bubbles: true, changedTouches: [mkTouch(190, 224)] }))
-        })
+        await actTouch(shell, 'touchmove', [{ clientX: 110, clientY: 222 }])
+        await actTouch(shell, 'touchmove', [{ clientX: 190, clientY: 224 }])
+        await actTouch(shell, 'touchend', [{ clientX: 190, clientY: 224 }])
         assert.ok(performance.now() - now < 600 && shell.classList.contains('sidebar-open'))
       },
     )
@@ -670,7 +629,7 @@ test('App mobile hamburger attention dot: prioritizes unread done over running a
       await act(async () => { pushEvent?.(sseEvent('conversation.deleted', { seq: 2, event: { type: 'conversation.deleted', conversationId: 8 } })) })
       await waitForCondition(() => container.querySelector('.mobile-nav-dot') === null)
 
-      await navHash('#/a/assistant')
+      await actHashChange('#/a/assistant')
       await waitForCondition(() => container.querySelector('.mobile-nav-dot[data-tone="working"]') !== null)
       assert.ok(toggleBtn.querySelector('.helmx-status-light.mobile-nav-dot[data-tone="working"]') !== null)
     },
@@ -692,7 +651,7 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
   }
   const triggerRowArchive = async (sidebar: HTMLElement): Promise<void> => {
     await waitForCondition(() => sidebar.querySelector<HTMLButtonElement>('.nav-item-row-actions button') !== null)
-    await openMenuAndPick(sidebar.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!, /Archive|归档/i)
+    await openMenuAndClick(sidebar.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!, /Archive|归档/i)
     await waitForCondition(() => document.querySelector('[data-helmx-toast-overlay] .toast-custom-action-btn') !== null)
   }
 
@@ -742,9 +701,9 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
       const [firstBtn, lastBtn] = [focusableButtons[0]!, focusableButtons[focusableButtons.length - 1]!]
       assert.ok(lastBtn === toastCloseBtn)
       await act(async () => { toastCloseBtn.focus() })
-      assert.equal((await sendKey(toastCloseBtn, 'Tab')).defaultPrevented, true)
+      assert.equal((await actKey(toastCloseBtn, 'Tab')).defaultPrevented, true)
       assert.ok(document.activeElement === firstBtn)
-      assert.equal((await sendKey(firstBtn, 'Tab', { shiftKey: true })).defaultPrevented, true)
+      assert.equal((await actKey(firstBtn, 'Tab', { shiftKey: true })).defaultPrevented, true)
       assert.ok(document.activeElement === toastCloseBtn)
 
       await act(async () => { undoBtn.focus() })
@@ -762,7 +721,7 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
       const secondUndoBtn = container.querySelector<HTMLButtonElement>('[data-helmx-toast-overlay] .toast-custom-action-btn')!
       await act(async () => { secondUndoBtn.focus() })
       assert.ok(document.activeElement === secondUndoBtn)
-      assert.equal((await sendKey(secondUndoBtn, 'Escape')).defaultPrevented, true)
+      assert.equal((await actKey(secondUndoBtn, 'Escape')).defaultPrevented, true)
       await waitForCondition(() => document.querySelector('[data-helmx-toast-overlay]') === null)
       assert.ok(shell.classList.contains('sidebar-open') && document.activeElement === sidebar)
 
@@ -776,7 +735,7 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
       const persistedOverlay = container.querySelector<HTMLElement>('[data-helmx-toast-overlay]')!
       const persistedItem = persistedOverlay.querySelector<HTMLElement>('.toast-item')!
       const backdrop = container.querySelector<HTMLElement>('.sidebar-backdrop')!
-      await pointerDown(backdrop, { pointerType: 'mouse' })
+      await actPointerDown(backdrop, { pointerType: 'mouse' })
       await actClick(backdrop)
       assert.ok(!shell.classList.contains('sidebar-open') && document.activeElement === toggleBtn)
       assert.equal(document.querySelectorAll('[data-helmx-toast-overlay]').length, 1)
@@ -795,7 +754,7 @@ test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope with
       assert.deepEqual(patchPayloads[1]?.tags, [])
 
       await act(async () => { sidebar.focus() })
-      assert.equal((await sendKey(sidebar, 'Escape')).defaultPrevented, true)
+      assert.equal((await actKey(sidebar, 'Escape')).defaultPrevented, true)
       assert.ok(!shell.classList.contains('sidebar-open') && document.activeElement === toggleBtn)
     },
   )

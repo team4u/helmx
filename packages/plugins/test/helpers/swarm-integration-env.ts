@@ -27,25 +27,12 @@ export const WORKTREE_ID = 'builtin:worktree'
 const seeder = makePluginSeeder(['mentions', 'workflow', 'worktree', 'swarm'])
 
 export function buildSwarmSeederOpenSnippet(): string {
-  return `
-import { KernelRuntime } from ${JSON.stringify(seeder.sourceUrl('kernel'))}
-import { createEnvFabric } from ${JSON.stringify(seeder.sourceUrl('envfabric'))}
-import { createPlatform } from ${JSON.stringify(seeder.sourceUrl('platform'))}
-import { createPluginBuildProvider } from ${JSON.stringify(seeder.sourceUrl('plugin-build'))}
-import { createMentionsPlugin } from ${JSON.stringify(seeder.sourceUrl('plugins', 'mentions'))}
-import { createWorkflowPlugin } from ${JSON.stringify(seeder.sourceUrl('plugins', 'workflow'))}
-import { createWorktreePlugin } from ${JSON.stringify(seeder.sourceUrl('plugins', 'worktree'))}
-import { createSwarmPlugin } from ${JSON.stringify(seeder.sourceUrl('plugins', 'swarm'))}
-async function openSwarmApp({ dataDir, cwd, model, providers }) {
-  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd, model, providers, autoResume: false })
-  await kernel.plugins.register(createMentionsPlugin())
-  await kernel.plugins.register(createWorkflowPlugin())
-  await kernel.plugins.register(createWorktreePlugin())
-  await kernel.plugins.register(createSwarmPlugin())
-  await kernel.start()
-  return { kernel, close: () => kernel.close() }
-}
-`
+  return seeder.openSnippet('openSwarmApp', [
+    { entry: 'mentions', factory: 'createMentionsPlugin' },
+    { entry: 'workflow', factory: 'createWorkflowPlugin' },
+    { entry: 'worktree', factory: 'createWorktreePlugin' },
+    { entry: 'swarm', factory: 'createSwarmPlugin' },
+  ])
 }
 
 export function spawnSigkillSeeder(

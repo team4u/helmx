@@ -18,6 +18,7 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
 import { computeDeletionImpact } from '../src/shell/bulk-delete-ops.js'
 import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks, mustQuery, resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { actPointerDown, getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
 import { controlledEventStream } from './helpers/sse-stream.js'
@@ -55,11 +56,7 @@ async function withApiStub<K extends keyof typeof conversationsApi, R>(overrides
 }
 
 async function openRowMenuAndClick(host: HTMLElement, itemText: string): Promise<void> {
-  const trigger = mustQuery<HTMLButtonElement>(host, 'button[aria-haspopup="menu"]')
-  await act(async () => trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(itemText))!
-  assert.ok(item !== undefined, `menu item "${itemText}" not found`)
-  await actClick(item)
+  await openMenuAndClick(mustQuery<HTMLButtonElement>(host, 'button[aria-haspopup="menu"]'), itemText)
   await flushMicrotasks()
 }
 
@@ -191,7 +188,7 @@ test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActi
     makeTestStore({ conversations: convs }),
     e(ConversationConfirmDialogs, { conversationId: 1, confirmAction: 'delete', onConfirmActionChange: () => {}, onConfirmReset: () => {}, onConfirmDelete: () => {} }),
     () => {
-      const text = mustQuery(document, '[role="alertdialog"]').textContent ?? ''
+      const text = getByRole(document, 'alertdialog').textContent ?? ''
       for (const s of ['#1 Root Alpha', 'Cascade deletes 2 derived sub-conversation(s).', '2 active run(s) will be aborted.', '2 pending approval(s) will be cancelled.', 'workspace files on disk are kept']) assert.ok(text.includes(s))
     },
   )
@@ -203,7 +200,7 @@ test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActi
   await withApiStub({ remove: ((id: number) => { removeCalls.push(id); return gate.promise }) as typeof conversationsApi.remove }, async () => {
     await withStoreRoot(store, e(ConversationRowActionsMenu, { conversation: c1, enableDelete: true }), async ({ host }) => {
       await openRowMenuAndClick(host, 'Delete conversation')
-      const dialog = mustQuery<HTMLElement>(document, '[role="alertdialog"]')
+      const dialog = getByRole(document, 'alertdialog')
       const impact = mustQuery<HTMLElement>(dialog, '.delete-impact-summary').textContent ?? ''
       for (const s of ['Target: #1 Root task', 'Cascade deletes 1 derived sub-conversation(s)', '1 active run(s) will be aborted', 'workspace files on disk are kept']) assert.ok(impact.includes(s))
       await actClick(buttonByText(dialog, 'Delete conversation')!); await flushMicrotasks()
@@ -409,7 +406,7 @@ test('ToastOverlay Escape, non-focus-stealing, custom action rejection, and moda
     assert.ok(store3.getNotices().length === 0 && document.activeElement === drawer2)
 
     const backdrop = mustQuery<HTMLElement>(host, '.sidebar-backdrop')
-    await act(async () => { backdrop.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })) })
+    await actPointerDown(backdrop)
     await actClick(backdrop)
     assert.ok(host.querySelector('aside.helmx-sidebar') === null && !mainEl.hasAttribute('inert') && mountCount === 1)
   })
