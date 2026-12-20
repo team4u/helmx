@@ -133,7 +133,8 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
     if (bindPending) return
     const profileId = currentConversation?.profileId
     if (!profileId) {
-      setBindError('当前会话缺少 Profile，无法打开新对话草稿')
+      ctx.notify(t(COPY.libBindConversationNoProfile), 'warning')
+      ctx.openScreen('profiles')
       return
     }
     setBindPending(true)

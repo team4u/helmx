@@ -159,6 +159,7 @@ export const COPY = {
   libModeConversation: L('Bind to new conversation', '绑定新会话'),
   libBindConversationHint: L('Create a new conversation with the current execution environment and continue there. The assistant will collect workflow parameters in that conversation.', '创建一个继承当前执行环境的新会话，并在新会话中继续。助手会在对话中收集工作流参数。'),
   libBindConversationAction: L('Continue in new conversation', '在新会话中继续'),
+  libBindConversationNoProfile: L('No profile is selected. Choose a profile to start a new conversation.', '当前没有选择角色预设，请先选择角色预设后开始新对话。'),
   libTargetNodeLabel: L('Compute node', '执行节点'),
   libTargetCwdLabel: L('Working directory', '工作目录'),
   libTargetCwdPlaceholder: L('Optional absolute path, e.g. /path/to/repo', '可选绝对路径，例如 /path/to/repo'),

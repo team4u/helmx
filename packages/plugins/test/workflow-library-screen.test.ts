@@ -307,6 +307,22 @@ test('绑定新会话打开标准草稿并预填工作流命令', async () => {
   })
 })
 
+test('缺少 Profile 时打开标准 Profile 选择页', async () => {
+  await mountLibrary({
+    conversationId: 14,
+    conversations: [makeConvSummary(14, { profileId: '' })],
+    onAction: (_pluginId, actionId) => actionId === 'list' ? { workflows: [{ name: 'profile-wf', description: 'Profile', updatedAt: 1, size: 100 }] } : actionId === 'get' ? { workflow: { name: 'profile-wf', description: 'Profile', updatedAt: 1, size: 100, script: 'return 1' } } : undefined,
+  }, { wf: 'profile-wf', conversationId: '14' }, async ({ h, ui }) => {
+    const drawer = ui.container.querySelector('.wf-lib-drawer')!
+    await actClick(submitRunButton(drawer))
+    await flushAct()
+    assert.deepEqual(h.log.screens, ['profiles'])
+    assert.equal(h.log.notices.at(-1)?.tone, 'warning')
+    assert.ok(h.log.notices.at(-1)?.message.includes('profile') || h.log.notices.at(-1)?.message.includes('角色'))
+    assert.equal(h.log.standbyOpens.length, 0)
+  })
+})
+
 test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实时刷新/Ask 审批/mark_read -> 带结果进对话', async () => {
   const initialRun = makeWfRun('wf_std_1', 'audit', { savedName: 'audit', nodeId: 'gpu-box', cwd: '/srv/app', profileId: 'ops', carrierConversationId: 41, updatedAt: 1100, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'running', conversationId: 42, startedAt: 1005 }] })
   const settledRun: WorkflowRunSummary = { ...initialRun, status: 'completed', updatedAt: 2000, result: 'Audit finished cleanly', hasResult: true, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'done', conversationId: 42, startedAt: 1005, settledAt: 1990 }] }
