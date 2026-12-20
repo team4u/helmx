@@ -20,14 +20,3 @@ export function schemaFlag(spec: CoreOperationSpec, name: string, overrides: Sch
   if (!base) throw missingSchemaFlagError(spec, name)
   return { ...base, ...(overrides.help !== undefined ? { help: overrides.help } : {}), ...(overrides.required !== undefined ? { required: overrides.required } : {}) }
 }
-
-export function schemaFlagsWithHelp(spec: CoreOperationSpec, help: Readonly<Record<string, string>>): FlagSpec[] {
-  const overridden = new Set<string>()
-  const flags = schemaFlagsForOperation(spec).map((flag) => {
-    if (!Object.hasOwn(help, flag.name)) return flag
-    overridden.add(flag.name)
-    return { ...flag, help: help[flag.name] }
-  })
-  for (const name of Object.keys(help)) if (!overridden.has(name)) throw missingSchemaFlagError(spec, name)
-  return flags
-}

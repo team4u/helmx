@@ -5,7 +5,6 @@
 import { useDeferredValue, useId, useMemo, useState, type ReactNode } from 'react'
 import { Badge, Button, Callout, CopyButton, HelmxIcon, ViewBoundary } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
-import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { jrTr } from './copy.ts'
 import { isDegradedNode, normalizeSpec, type NormalizedSpecNode } from './spec-normalize.ts'
 import type { SpecRenderContext } from './primitive-context.ts'
@@ -217,12 +216,4 @@ export function JsonStreamBlock({ code, language, chrome = 'standalone', streami
       </div>
     </ViewBoundary>
   )
-}
-
-/**
- * 宿主 markdown.codeBlock 协议适配：围栏未闭合（streaming 或 interrupted）期间接管渲染；
- * 调用方在两者皆缺省（已闭合）时走完整卡片路径。
- */
-export function JsonRenderStreamCodeBlock({ code, language, chrome, streaming, interrupted }: MarkdownCodeBlockProps): ReactNode {
-  return <JsonStreamBlock code={code} language={language} chrome={chrome} streaming={streaming} interrupted={interrupted} />
 }

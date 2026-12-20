@@ -19,7 +19,7 @@ import type {
 } from '@helmx/protocol'
 import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError } from '@helmx/envfabric'
 import { startHub } from '@helmx/hub-http'
-import { hubVersion, normalizeExplicitVersion, compareStrictSemVer } from '../src/runtime/semver.js'
+import { hubVersion, normalizeExplicitVersion } from '../src/runtime/semver.js'
 import type { CleanupRegistrar } from './helpers.js'
 import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 import { RegistrySocket } from './helpers/registry-socket.js'
@@ -58,19 +58,11 @@ const OK_UPGRADE_RPC: RpcResult<NodeUpgradeResult> = {
   value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true },
 }
 
-test('semver helpers: normalizeExplicitVersion, compareStrictSemVer, and hubVersion', () => {
+test('semver helpers: normalizeExplicitVersion and hubVersion', () => {
   assert.equal(normalizeExplicitVersion('1.2.3'), '1.2.3')
   assert.equal(normalizeExplicitVersion(' v1.2.3 '), '1.2.3')
   assert.equal(normalizeExplicitVersion('V2.0.0-rc.1+build.5'), '2.0.0-rc.1+build.5')
   for (const bad of ['1.2', 'vv1.2.3', 'latest', '1.2.3.4']) assert.throws(() => normalizeExplicitVersion(bad), /SemVer/)
-
-  for (const [a, b, expected] of [
-    ['1.2.3', '1.2.3', 0], ['0.9.9', '1.0.0', -1], ['1.10.0', '1.9.0', 1],
-    ['1.0.0-alpha', '1.0.0', -1], ['1.0.0-alpha.1', '1.0.0-alpha.2', -1],
-    ['1.0.0-2', '1.0.0-10', -1], ['1.0.0-alpha', '1.0.0-beta', -1],
-  ] as const) {
-    assert.equal(compareStrictSemVer(a, b), expected)
-  }
   assert.match(hubVersion(), /^\d+\.\d+\.\d+/)
 })
 

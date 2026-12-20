@@ -6,7 +6,7 @@ import { afterEach, test, vi } from 'vitest'
 import type { HostModelsSlice, HostNodesSlice, HostProfilesSlice } from '@helmx/protocol'
 import { createReactivePort } from '@helmx/test-kit'
 import {
-  SchemaFieldControl, appendMissingSelectReference, buildEnumSelectOptions, cleanStringListValues,
+  SchemaFieldControl, buildEnumSelectOptions, cleanStringListValues,
   resolveModelPickerCopy, resolveSchemaFieldCopy, type SchemaFieldDraftValue, type SchemaFieldSpec,
 } from '../src/index.js'
 import { buildResourceSelectOptions } from '../src/ui/schema-field-model.js'
@@ -28,11 +28,6 @@ test('schema-field-model & SSR: bilingual copy, string-list cleaning, missing re
     buildEnumSelectOptions([{ value: 'fast', label: 'fast' }], ['fast', 'legacy'], enField, { allowUnset: true, unsetValue: '__unset__', unsetLabel: '(unset)' }),
     [{ value: '__unset__', label: '(unset)' }, { value: 'fast', label: 'fast' }, { value: 'legacy', label: 'legacy (not found)' }],
   )
-  const extra = [{ value: 'a', label: 'a' }]
-  appendMissingSelectReference(extra, '  ', zhField.referenceNotFound)
-  assert.equal(extra.length, 1)
-  appendMissingSelectReference(extra, 'ghost', zhField.referenceNotFound)
-  assert.deepEqual(extra[1], { value: 'ghost', label: 'ghost（不存在）' })
   assert.deepEqual(
     buildResourceSelectOptions([{ id: 'n1', label: 'Node 1' }], 'stale-node', { allowUnset: true, unsetLabel: 'Default', missingLabel: (id) => `${id} (missing)` })
       .map(({ value, label }) => ({ value, label })),

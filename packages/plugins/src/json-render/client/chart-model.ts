@@ -52,10 +52,6 @@ export function readChartSeries(raw: unknown): ChartSeries[] {
   return out
 }
 
-/** Semantic tone cycle retained for explicit semantic contexts. */
-const SERIES_TONES: readonly ChartTone[] = ['accent', 'ok', 'warn', 'err']
-export const seriesToneByIndex = (index: number): ChartTone => SERIES_TONES[index % SERIES_TONES.length]!
-
 export interface ChartTruncation { shown: number; total: number; kind: 'rows' | 'series' | 'cells' }
 
 export interface ChartLimitResult<T> { items: T[]; truncated: ChartTruncation | null }
@@ -105,9 +101,6 @@ export const linearScale = (domain: ValueDomain, rangeMin: number, rangeMax: num
   const hi = Math.max(rangeMin, rangeMax)
   return Math.min(hi, Math.max(lo, out))
 }
-
-/** Index stride so at most `maxLabels` ticks are labelled on narrow viewports. */
-export const labelStride = (count: number, maxLabels: number): number => (count <= maxLabels ? 1 : Math.ceil(count / maxLabels))
 
 /** Pick evenly spaced x-axis indices keeping first and last while avoiding collision between the final two ticks. */
 export function thinLabelIndices(count: number, maxLabels: number): ReadonlySet<number> {

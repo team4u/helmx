@@ -1,5 +1,5 @@
 /**
- * Protocol-derived composite-handler flags (`schemaFlag`, `schemaFlagsWithHelp`),
+ * Protocol-derived composite-handler flags (`schemaFlag`),
  * composite command flag types & offline `--help`, `formatTableHuman`, and schema pre-validation.
  */
 import assert from 'node:assert/strict'
@@ -14,7 +14,7 @@ import {
 import { parseFlags, type FlagType } from '../src/args.js'
 import { coreCommands } from '../src/commands/index.js'
 import { commandsFromOperations, schemaFlagsForOperation } from '../src/commands/from-operations.js'
-import { schemaFlag, schemaFlagsWithHelp } from '../src/commands/schema-flag-overrides.js'
+import { schemaFlag } from '../src/commands/schema-flag-overrides.js'
 import { CliError } from '../src/errors.js'
 import type { Io } from '../src/options.js'
 import { formatTableHuman } from '../src/output.js'
@@ -23,7 +23,6 @@ import { assertMatches, openOfflineCli } from './helpers/cli-harness.js'
 const NODE_UPGRADE_SPEC = NODE_CORE_OPERATIONS.find((op) => op.key === 'nodes.upgrade')!
 const SEND_SPEC = CONVERSATION_CORE_OPERATIONS.find((op) => op.key === 'conversations.send')!
 const REWRITE_SPEC = CONVERSATION_CORE_OPERATIONS.find((op) => op.key === 'conversations.rewrite')!
-const FORK_SPEC = CONVERSATION_CORE_OPERATIONS.find((op) => op.key === 'conversations.fork')!
 const PLUGIN_CONFIG_SET_SPEC = PLUGIN_CORE_OPERATIONS.find((op) => op.key === 'plugins.config_set')!
 
 const DEMO_SPEC: CoreOperationSpec = {
@@ -43,7 +42,7 @@ const DEMO_SPEC: CoreOperationSpec = {
 const isTableConflict = (expected: RegExp) => (err: unknown) =>
   err instanceof CliError && err.code === 'command_table_conflict' && expected.test(err.message)
 
-test('schemaFlag & schemaFlagsWithHelp: protocol types/required preservation and conflict rejection', () => {
+test('schemaFlag: protocol types/required preservation and conflict rejection', () => {
   assert.deepEqual(schemaFlag(NODE_UPGRADE_SPEC, 'version', { help: 'cli help' }), { name: 'version', type: 'string', required: false, help: 'cli help' })
   assert.deepEqual(schemaFlag(SEND_SPEC, 'meta', { required: true }), { name: 'meta', type: 'json', required: true, help: 'Input metadata for plugin hooks. Omit for ordinary messages.' })
   assert.deepEqual(schemaFlag(REWRITE_SPEC, 'entry-id', { help: 'entry id' }), { name: 'entry-id', type: 'number', required: true, help: 'entry id' })
@@ -63,16 +62,6 @@ test('schemaFlag & schemaFlagsWithHelp: protocol types/required preservation and
   assert.throws(() => schemaFlag(PLUGIN_CONFIG_SET_SPEC, 'input', { help: 'values' }), isTableConflict(/plugins\.config_set.*--input/))
   assert.throws(() => schemaFlag(DEMO_SPEC, 'target'), isTableConflict(/demo\.run.*--target/))
   assert.throws(() => schemaFlag(DEMO_SPEC, 'nope'), isTableConflict(/demo\.run.*--nope/))
-
-  // schemaFlagsWithHelp preserves schema order & unlisted flags, rejects stale names
-  const [derivedEntryId, derivedTitle, derivedOwnership] = schemaFlagsForOperation(FORK_SPEC)
-  const forkFlags = schemaFlagsWithHelp(FORK_SPEC, { title: 'cli title help' })
-  assert.deepEqual(forkFlags, [derivedEntryId, { ...derivedTitle, help: 'cli title help' }, derivedOwnership])
-  assert.deepEqual(schemaFlagsWithHelp(DEMO_SPEC, { mode: 'cli mode', retries: 'cli retries' }), [
-    { name: 'mode', type: 'string', required: true, help: 'cli mode' },
-    { name: 'retries', type: 'number', required: false, help: 'cli retries' },
-  ])
-  assert.throws(() => schemaFlagsWithHelp(FORK_SPEC, { entry: 'stale' }), isTableConflict(/conversations\.fork.*--entry/))
 })
 
 test('composite commands expose protocol-derived flag types, offline --help, descriptions, and flagOrder guards', async (t) => {

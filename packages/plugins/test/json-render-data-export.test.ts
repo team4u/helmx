@@ -5,10 +5,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
-  formatChartValue, formatGroupedNumber, formatSignedDelta, formatSpecValue, formatSpecValueBy, isSpecValueFormat, toEpochMs, toFiniteNumber,
+  formatChartValue, formatGroupedNumber, formatSignedDelta, formatSpecValue, isSpecValueFormat, toEpochMs, toFiniteNumber,
 } from '../src/json-render/client/data-format.js'
 import {
-  CSV_BOM, ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, copyExportText, csvQuote, escapeCsvFormula, extensionFor,
+  CSV_BOM, ExportError, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, csvQuote, escapeCsvFormula, extensionFor,
   flattenExportData, isExportFormat, mimeTypeFor, rawNumericCell, safeExportFilename, serializeExport, toCsv, toJson, toMarkdown, type ExportColumn,
 } from '../src/json-render/client/data-export.js'
 
@@ -30,14 +30,11 @@ test('data-format: 数值/整数/紧凑/千分位与缺省占位', () => {
   assert.equal(formatSpecValue(1234.567891, { format: 'number', decimals: 99 }), '1,234.567891')
   assert.equal(formatSpecValue(1234.567, { format: 'number', decimals: -3 }), '1,235')
   assert.equal(formatSpecValue('1234.5', { format: 'number', decimals: 0 }), '1,235')
-  // text：字符串原样、对象 JSON、缺省空串（导出友好），位置形式 formatSpecValueBy 供表格/图表直接复用
+  // text：字符串原样、对象 JSON、缺省空串（导出友好）
   assert.equal(formatSpecValue('plain', { format: 'text' }), 'plain')
   assert.equal(formatSpecValue({ a: 1 }, { format: 'text' }), '{"a":1}')
   assert.equal(formatSpecValue(undefined, { format: 'text' }), '')
   assert.equal(formatSpecValue(null, { format: 'text' }), '')
-  assert.equal(formatSpecValueBy(0.42, 'percent'), '42.0%')
-  assert.equal(formatSpecValueBy(1234.5, 'currency', { unit: 'EUR', decimals: 0 }), 'EUR 1,235')
-  assert.equal(formatSpecValueBy(5, 'integer', { prefix: '≈', suffix: ' 个' }), '≈5 个')
   // 千分位
   assert.equal(formatGroupedNumber(1234567.891), '1,234,567.89')
   assert.equal(formatGroupedNumber(1234567, 'zh-CN'), '1,234,567')
@@ -247,14 +244,4 @@ test('data-export: serializeExport 统一入口、安全文件名、MIME/扩展�
   assert.throws(() => serializeExport(wide, { format: 'csv' }), ExportError)
   const huge = [{ v: 'x'.repeat(MAX_EXPORT_BYTES + 10) }]
   assert.throws(() => serializeExport(huge, { format: 'json' }), ExportError)
-  // 复制：注入写入器与失败路径
-})
-
-test('data-export: 复制序列化（注入写入器、剪贴板缺失返回 false）', async () => {
-  const result = serializeExport([{ a: 1 }], { format: 'csv' })
-  let captured = ''
-  assert.equal(await copyExportText(result, async (text) => { captured = text }), true)
-  assert.equal(captured, '\uFEFFa\r\n1')
-  assert.equal(await copyExportText(result, async () => { throw new Error('denied') }), false)
-  assert.equal(await copyExportText(result), false)
 })

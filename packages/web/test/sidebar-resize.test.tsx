@@ -9,7 +9,7 @@ import type { SidebarProps } from '../src/shell/Sidebar.js'
 import {
   DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_MAIN_STAGE_WIDTH, MIN_SIDEBAR_WIDTH,
   SIDEBAR_WIDTH_STATE_KEY, SIDEBAR_WIDTH_STEP, clampSidebarWidth, computeSidebarMaxWidth,
-  parsePersistedSidebarWidth, resolveSidebarResizeActive, stepSidebarWidth,
+  parsePersistedSidebarWidth, resolveSidebarResizeActive,
 } from '../src/shell/sidebar-width-model.js'
 import { actKey, ensureHappyDom, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -52,7 +52,7 @@ function cleanup(): void {
 }
 
 describe('sidebar-width-model pure helpers', () => {
-  test('computeSidebarMaxWidth, clampSidebarWidth, stepSidebarWidth, parsePersistedSidebarWidth, and resolveSidebarResizeActive', () => {
+  test('computeSidebarMaxWidth, clampSidebarWidth, parsePersistedSidebarWidth, and resolveSidebarResizeActive', () => {
     for (const [input, exp] of [
       [undefined, MAX_SIDEBAR_WIDTH], [null, MAX_SIDEBAR_WIDTH], [Number.NaN, MAX_SIDEBAR_WIDTH], [0, MAX_SIDEBAR_WIDTH],
       [1440, MAX_SIDEBAR_WIDTH], [MAX_SIDEBAR_WIDTH + MIN_MAIN_STAGE_WIDTH, MAX_SIDEBAR_WIDTH],
@@ -61,7 +61,6 @@ describe('sidebar-width-model pure helpers', () => {
 
     assert.ok(clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH) === 296 && clampSidebarWidth(100) === MIN_SIDEBAR_WIDTH && clampSidebarWidth(900) === MAX_SIDEBAR_WIDTH && clampSidebarWidth(312.6) === 313)
     assert.ok(clampSidebarWidth(Number.NaN) === DEFAULT_SIDEBAR_WIDTH && clampSidebarWidth(Number.POSITIVE_INFINITY) === DEFAULT_SIDEBAR_WIDTH && clampSidebarWidth(430, 880) === 880 - MIN_MAIN_STAGE_WIDTH && clampSidebarWidth(Number.NaN, 700) === MIN_SIDEBAR_WIDTH)
-    assert.ok(stepSidebarWidth(296, SIDEBAR_WIDTH_STEP) === 312 && stepSidebarWidth(296, -SIDEBAR_WIDTH_STEP) === 280 && stepSidebarWidth(244, -SIDEBAR_WIDTH_STEP) === MIN_SIDEBAR_WIDTH && stepSidebarWidth(436, SIDEBAR_WIDTH_STEP) === MAX_SIDEBAR_WIDTH && stepSidebarWidth(430, SIDEBAR_WIDTH_STEP, 880) === 880 - MIN_MAIN_STAGE_WIDTH)
 
     assert.ok(parsePersistedSidebarWidth(340) === 340 && parsePersistedSidebarWidth(180) === MIN_SIDEBAR_WIDTH && parsePersistedSidebarWidth(999) === MAX_SIDEBAR_WIDTH)
     for (const bad of ['340', null, undefined, Number.NaN, Number.POSITIVE_INFINITY, { width: 320 }]) assert.equal(parsePersistedSidebarWidth(bad), undefined)

@@ -10,7 +10,6 @@ import {
   INLINE_LINK_RE,
   MARKDOWN_EXT_RE,
   encodeMarkdownLinkPath,
-  escapeMarkdownLinkLabel,
   resolveRelativeHrefPath,
   stripCodeRegions,
   stripMarkdownDestinationTitle,
@@ -74,24 +73,6 @@ export function extractStandardMarkdownNoteLinks(
     out.push({ ...target, rawTarget })
   }
   return out
-}
-
-export function buildRelativeNoteMarkdownLink(
-  fromVaultId: string,
-  fromRelPath: string,
-  toVaultId: string,
-  toRelPath: string,
-  label: string,
-): string {
-  const normFromVault = normalizeVaultIdParam(fromVaultId)
-  const normToVault = normalizeVaultIdParam(toVaultId)
-  const normFromPath = normalizeNoteRelPath(fromRelPath)
-  const normToPath = normalizeNoteRelPath(toRelPath)
-  const safeLabel = escapeMarkdownLinkLabel(label, path.posix.basename(normToPath).replace(/\.md$/i, '') || normToPath)
-  if (normFromVault === normToVault) {
-    return `[${safeLabel}](${encodeMarkdownLinkPath(path.posix.relative(path.posix.dirname(normFromPath), normToPath))})`
-  }
-  return `[${safeLabel}](${buildNoteDeepLinkTarget(normToPath, normToVault)})`
 }
 
 function mapNonCodeSegments(markdown: string, transform: (nonCode: string) => string): string {
@@ -179,22 +160,6 @@ export function rewriteRelativeNoteLinksByMap(
     }),
   )
   return { markdown: rebuilt, updatedCount }
-}
-
-export function rewriteRelativeNoteLinksInMarkdown(
-  markdown: string,
-  ownerVaultId: string,
-  ownerRelPath: string,
-  oldTargetRelPath: string,
-  newTargetRelPath: string,
-): { markdown: string; updatedCount: number } {
-  if (!markdown || oldTargetRelPath === newTargetRelPath) return { markdown, updatedCount: 0 }
-  return rewriteRelativeNoteLinksByMap(
-    markdown,
-    ownerVaultId,
-    ownerRelPath,
-    new Map([[normalizeNoteRelPath(oldTargetRelPath), normalizeNoteRelPath(newTargetRelPath)]]),
-  )
 }
 
 export function rewriteMovedNoteOutgoingLinks(

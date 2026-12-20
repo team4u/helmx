@@ -22,7 +22,7 @@ import {
   MAX_NODE_SKILL_REFERENCES,
   MAX_NODE_SKILL_REFERENCE_DEPTH,
   NODE_SKILLS_RELATIVE_DIR,
-  readNodeSkillFile,
+  readNodeSkillFileWithMeta,
   scanNodeSkills,
   type NodeSkillsHostPort,
 } from '../src/runtime/node-skills.js'
@@ -441,7 +441,7 @@ test('node-skills optimizations (shadow skip, depth/ref caps, TTL cache) and dyn
   assert.ok(first.skills[0]!.references.includes(atCap) && !first.skills[0]!.references.includes(overDepth))
   assert.equal(listCalls, 1)
   fakeNow += 1_000; await scanNodeSkills(host, 'local', ws, scanOpts); assert.equal(listCalls, 1)
-  await assertRejectsCode(() => readNodeSkillFile(host, 'local', ws, 'newly-added-skill', 'SKILL.md'), 'not_found')
+  await assertRejectsCode(() => readNodeSkillFileWithMeta(host, 'local', ws, 'newly-added-skill', 'SKILL.md'), 'not_found')
   await scanNodeSkills(host, 'local', ws, scanOpts); assert.equal(listCalls, 2)
 
   // MAX_NODE_SKILL_REFERENCES early bailout
@@ -486,10 +486,10 @@ test('node-skills optimizations (shadow skip, depth/ref caps, TTL cache) and dyn
 
   const offHost = { ...rHost, nodeIpc: { isOnline: () => false } }
   for (const [fn, code] of [
-    [() => readNodeSkillFile(rHost, 'local', rWs, `../${sA}`, 'SKILL.md'), 'validation_error'],
-    [() => readNodeSkillFile(rHost, 'local', rWs, 'valid-id', `../${sA}`), 'validation_error'],
-    [() => readNodeSkillFile(rHost, 'local', rWs, `missing-${sA}`, 'SKILL.md'), 'not_found'],
-    [() => readNodeSkillFile(offHost, 'remote-1', rWs, `remote-${sA}`, 'SKILL.md'), 'node_offline'],
+    [() => readNodeSkillFileWithMeta(rHost, 'local', rWs, `../${sA}`, 'SKILL.md'), 'validation_error'],
+    [() => readNodeSkillFileWithMeta(rHost, 'local', rWs, 'valid-id', `../${sA}`), 'validation_error'],
+    [() => readNodeSkillFileWithMeta(rHost, 'local', rWs, `missing-${sA}`, 'SKILL.md'), 'not_found'],
+    [() => readNodeSkillFileWithMeta(offHost, 'remote-1', rWs, `remote-${sA}`, 'SKILL.md'), 'node_offline'],
   ] as const) {
     const err = (await assertRejectsCode(fn, code)) as HelmxError
     assert.equal(err.message.includes(sA) || JSON.stringify(err.details ?? {}).includes(sA), false)

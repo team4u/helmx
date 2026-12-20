@@ -10,24 +10,27 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'vitest'
 import type { ScopedNodeFs } from '@helmx/protocol'
-import { buildRelativeNoteMarkdownLink, extractStandardMarkdownNoteLinks, rewriteRelativeNoteLinksByMap } from '../src/notes/markdown-links.js'
+import { extractStandardMarkdownNoteLinks, rewriteRelativeNoteLinksByMap } from '../src/notes/markdown-links.js'
 import {
   NOTES_SEARCH_INDEX_FILENAME, NotesSearchIndex, makeNotesIndexReadNoteHook, resolveNotesIndexDbPath, toSectionCompletionItems,
   type NotesIndexVaultSyncTarget,
 } from '../src/notes/search-index.js'
 import { buildMarkdownSections } from '../src/notes/markdown-headings.js'
 import { buildNoteDeepLinkTarget } from '../src/notes/sources.js'
-import { scanVaultNotesWithFs } from '../src/notes/vault.js'
+import { scanVaultTreeEntriesWithFs } from '../src/notes/vault.js'
 import { openNotesFsHost, openNotesTestDir, writeTestFiles } from './helpers/notes-test-harness.js'
 
 const sha256Hex = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
 
-async function fsSyncTarget(fs: ScopedNodeFs, id: string): Promise<NotesIndexVaultSyncTarget> {
-  const scan = await scanVaultNotesWithFs(fs)
-  return { id, readNote: makeNotesIndexReadNoteHook(fs), scannedNotes: scan.allNotes }
+async function scanCandidates(fs: ScopedNodeFs) {
+  return (await scanVaultTreeEntriesWithFs(fs)).entries.map((e) => ({ path: e.relPath, modifiedAt: e.mtimeMs, size: e.size }))
 }
 
-test('markdown-links: extracts standard links only (zero WikiLinks) and round-trips relative & cross-vault deep links', () => {
+async function fsSyncTarget(fs: ScopedNodeFs, id: string): Promise<NotesIndexVaultSyncTarget> {
+  return { id, readNote: makeNotesIndexReadNoteHook(fs), scannedNotes: await scanCandidates(fs) }
+}
+
+test('markdown-links: extracts standard links only (zero WikiLinks) and rewrites renamed deep links', () => {
   const md = [
     '# 架构总览', '',
     '[核心设计](./design.md)、[上级索引](../index.md#overview)、[带空格](<sub/My Note (1).md> "title")、[再次引用](./design.md#section-2)。',
@@ -41,15 +44,6 @@ test('markdown-links: extracts standard links only (zero WikiLinks) and round-tr
   assert.deepEqual(extractStandardMarkdownNoteLinks(md, 'default', 'topics/overview.md').map((l) => `${l.toVault}:${l.toPath}`), [
     'default:topics/design.md', 'default:index.md', 'default:topics/sub/My Note (1).md', 'default:topics/spec.md', 'work-docs:adr/001.md',
   ])
-
-  const same = buildRelativeNoteMarkdownLink('default', 'inbox/2026-12/capture.md', 'default', 'topics/缓存 (v2) 设计.md', '缓存 [核心] 设计')
-  const toExt = buildRelativeNoteMarkdownLink('default', 'topics/overview.md', 'work-docs', 'specs/api.md', 'API 规范')
-  const toDef = buildRelativeNoteMarkdownLink('work-docs', 'specs/api.md', 'default', 'topics/overview.md', '总览')
-  assert.equal(same, '[缓存 \\[核心\\] 设计](../../topics/缓存%20%28v2%29%20设计.md)')
-  assert.equal(toExt, '[API 规范](screen:builtin:notes/library?vault=work-docs&path=specs%2Fapi.md)')
-  assert.equal(toDef, '[总览](screen:builtin:notes/library?path=topics%2Foverview.md)')
-  assert.deepEqual(extractStandardMarkdownNoteLinks(`${same}\n${toExt}`, 'default', 'inbox/2026-12/capture.md').map((l) => `${l.toVault}:${l.toPath}`), ['default:topics/缓存 (v2) 设计.md', 'work-docs:specs/api.md'])
-  assert.deepEqual(extractStandardMarkdownNoteLinks(toDef, 'work-docs', 'specs/api.md').map((l) => `${l.toVault}:${l.toPath}`), ['default:topics/overview.md'])
 
   // A same-vault rename re-points a deep link and carries its location params verbatim; other-vault deep links are left alone.
   const rev = sha256Hex('x')
@@ -252,7 +246,7 @@ test('search-index: backlinks keep every reference occurrence with its Markdown 
 
   // Renaming the referencing note moves its occurrences (same source lines); rewriting the target's incoming links re-points them.
   const fixGuideMtime = (name: string) => utimes(path.join(defaultVault, 'topics', name), new Date(1_700_000_002_000), new Date(1_700_000_002_000))
-  const resyncDefault = async () => idx.syncVault('default', defaultTarget, (await scanVaultNotesWithFs(host.fsFor(defaultVault))).allNotes)
+  const resyncDefault = async () => idx.syncVault('default', defaultTarget, await scanCandidates(host.fsFor(defaultVault)))
   await rm(path.join(defaultVault, 'topics/guide.md'))
   await writeTestFiles(defaultVault, { 'topics/guide-renamed.md': guide.replace('[顶部引用](./core.md)', '[顶部引用](./core.md) ') })
   await fixGuideMtime('guide-renamed.md')

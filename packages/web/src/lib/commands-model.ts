@@ -88,32 +88,6 @@ export function formatPluginCommandLabel(cmd: QualifiedCommand, locale: HelmxLoc
   return cmd.spec.slash !== undefined ? `/${cmd.spec.slash} · ${title}` : title
 }
 
-function isSubsequence(haystack: string, needle: string): boolean {
-  let pos = 0
-  for (let i = 0; i < needle.length; i += 1) {
-    const found = haystack.indexOf(needle[i]!, pos)
-    if (found === -1) return false
-    pos = found + 1
-  }
-  return true
-}
-
-function scoreSlashMenuItem(item: SlashMenuItem, q: string): number {
-  const l = item.label.toLowerCase(), id = item.id.toLowerCase()
-  const lc = l.startsWith('/') ? l.slice(1) : l, ic = id.startsWith('/') ? id.slice(1) : id
-  const s = item.searchText?.toLowerCase() ?? ''
-  if (lc.startsWith(q) || ic.startsWith(q) || l.startsWith(q)) return 3
-  if (l.includes(q) || id.includes(q) || (s && s.includes(q))) return 2
-  if (isSubsequence(lc, q) || (s && isSubsequence(s, q))) return 1
-  return 0
-}
-
-export function filterSlashMenuItems<T extends SlashMenuItem>(items: ReadonlyArray<T>, query: string): T[] {
-  const q = query.trim().toLowerCase()
-  if (!q) return [...items]
-  return items.map((item) => ({ item, score: scoreSlashMenuItem(item, q) })).filter((e) => e.score > 0).sort((a, b) => b.score - a.score).map((e) => e.item)
-}
-
 export function buildSlashMenuItems(
   visibleSkills: ReadonlyArray<{ id: string; name: string; description?: string }>,
   pluginSlash: ReadonlyArray<QualifiedCommand>,

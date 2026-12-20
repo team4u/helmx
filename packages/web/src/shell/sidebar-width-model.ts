@@ -16,9 +16,6 @@ export function clampSidebarWidth(raw: number, viewportWidth?: number | null): n
   return Math.round(Math.min(maxWidth, Math.max(MIN_SIDEBAR_WIDTH, raw)))
 }
 
-export const stepSidebarWidth = (current: number, delta: number, viewportWidth?: number | null): number =>
-  clampSidebarWidth(clampSidebarWidth(current, viewportWidth) + delta, viewportWidth)
-
 export const parsePersistedSidebarWidth = (raw: unknown): number | undefined =>
   typeof raw === 'number' && Number.isFinite(raw) ? clampSidebarWidth(raw) : undefined
 

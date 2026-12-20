@@ -683,11 +683,3 @@ export function normalizeAcpToolCallSteps(
   }
   return [makeStep(toolName, normalizedInput, clampResult(envelope.text))]
 }
-
-/** Normalize a single ACP tool call into its primary `AcpNormalizedToolStep`. */
-export function normalizeAcpToolCall(
-  raw: AcpRawToolCallState,
-  opts: NormalizeAcpToolCallOptions,
-): AcpNormalizedToolStep {
-  return normalizeAcpToolCallSteps(raw, opts)[0]!
-}

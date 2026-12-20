@@ -226,13 +226,6 @@ export function classifyAcpSoftError(
   return { errorCode: sessionInvalidated ? 'acp_session_lost' : 'acp_upstream_error', message, sessionInvalidated }
 }
 
-export const extractAgySoftErrorDetail = (
-  text: string,
-  usage: AcpUsage | undefined,
-  logFilePath: string | undefined,
-  redact: (s: string) => string,
-): string | undefined => classifyAcpSoftError(text, usage, logFilePath, redact)?.message
-
 export function isAcpSessionInvalidatedError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
   const rec = err as { code?: unknown; message?: unknown; details?: unknown }

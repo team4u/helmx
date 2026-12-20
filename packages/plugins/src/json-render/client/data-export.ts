@@ -291,12 +291,3 @@ export function downloadExport(result: ExportResult, doc: Pick<Document, 'create
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1_000)
 }
-
-/** Clipboard text for "copy as …": CSV is copied verbatim (with the formula guard intact so pasting into sheets is safe). */
-export async function copyExportText(result: ExportResult, writeText?: (text: string) => Promise<void>): Promise<boolean> {
-  try {
-    if (writeText) { await writeText(result.text); return true }
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) { await navigator.clipboard.writeText(result.text); return true }
-    return false
-  } catch { return false }
-}

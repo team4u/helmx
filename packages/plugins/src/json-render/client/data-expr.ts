@@ -103,12 +103,6 @@ const unwrapRef = (operand: unknown, scope: EvalScope, budget: Budget, depth: nu
   return operand
 }
 
-/** Literal-or-`$ref` operand with a default: missing/null/undefined resolves to `fallback` (never throws). */
-export function resolveOperand(operand: unknown, scope: EvalScope, fallback?: unknown): unknown {
-  const value = unwrapRef(operand, scope, new Budget(), 0)
-  return value === undefined || value === null ? fallback : value
-}
-
 // ---------------------------------------------------------------------------
 // Comparison
 // ---------------------------------------------------------------------------
@@ -336,22 +330,6 @@ export function evalAggregate(expr: AggregateExpr, scope: EvalScope, budget: Bud
     case 'max': return Math.max(...values)
     default: throw new ExprError(`unknown aggregate operator: ${String(expr.op)}`)
   }
-}
-
-/** Summary statistics used by Table footers: count / sum / avg / min / max over one numeric column, all at once. */
-export function summarizeColumn(rows: ReadonlyArray<Record<string, unknown>>, field: string): { count: number; sum: number; avg: number | null; min: number | null; max: number | null } {
-  let sum = 0
-  let min: number | null = null
-  let max: number | null = null
-  let n = 0
-  for (const row of rows) {
-    const v = toNumberOrNull(readRowField(row, field))
-    if (v === null) continue
-    n++; sum += v
-    if (min === null || v < min) min = v
-    if (max === null || v > max) max = v
-  }
-  return { count: n, sum, avg: n === 0 ? null : sum / n, min, max }
 }
 
 // ---------------------------------------------------------------------------

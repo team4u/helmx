@@ -12,7 +12,6 @@ import {
 } from '@helmx/protocol'
 import {
   extractBashExitHeader,
-  normalizeAcpToolCall,
   normalizeAcpToolCallSteps,
   parseMaybeJson,
   unwrapAcpToolOutput,
@@ -28,14 +27,13 @@ import type { AcpSessionRuntimeDoc, AcpTurnTrace, AcpTurnsSessionDoc } from '../
 const identityRedact = (s: string): string => s
 const secretRedact = (s: string): string => s.replace(/SUPER_SECRET/g, '[REDACTED]')
 
-type NormInput = Parameters<typeof normalizeAcpToolCall>[0]
-type NormOpts = Partial<Parameters<typeof normalizeAcpToolCall>[1]>
-
-const normCall = (call: Partial<NormInput> & { toolCallId: string }, opts: NormOpts = {}) =>
-  normalizeAcpToolCall({ kind: 'edit', status: 'completed', ...call }, { afterContentIndex: 0, nodeId: 'local', redact: identityRedact, ...opts })
+type NormInput = Parameters<typeof normalizeAcpToolCallSteps>[0]
+type NormOpts = Partial<Parameters<typeof normalizeAcpToolCallSteps>[1]>
 
 const normSteps = (call: Partial<NormInput> & { toolCallId: string }, opts: NormOpts = {}) =>
   normalizeAcpToolCallSteps({ kind: 'edit', status: 'completed', ...call }, { afterContentIndex: 0, nodeId: 'local', redact: identityRedact, ...opts })
+
+const normCall = (call: Partial<NormInput> & { toolCallId: string }, opts: NormOpts = {}) => normSteps(call, opts)[0]!
 
 function expectEdit(meta: unknown) {
   assert.ok(meta !== undefined)

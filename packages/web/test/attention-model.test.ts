@@ -17,8 +17,9 @@ import { resolveBackgroundTabsStatusLight } from '../src/shell/workspace-tabs-mo
 import type { SidebarViewItem } from '../src/shell/sidebar-model.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import {
-  aggregateAttentionTrees, buildAttentionModel, buildMobileNavAttention, buildScreenEntriesAttention,
+  aggregateAttentionTrees, buildAttentionModel, buildScreenEntriesAttention,
   collectMobileNavAttentionDocs, collectViewedConversationIds, composeAttentionSummary, composeHonestTreeSummary,
+  mergeConversationAndScreenAttention,
   type GlobalAttentionIndicator, type MobileNavAttentionIndicator,
 } from '../src/shell/attention-model.js'
 import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
@@ -380,7 +381,7 @@ test('rail quick entries, sidebar.item badge pure/DOM contracts, and ScreenSpec.
   })
 })
 
-test('buildMobileNavAttention, useMobileNavAttention, buildScreenEntriesAttention, and Sidebar views-space StatusLight', async () => {
+test('mergeConversationAndScreenAttention, useMobileNavAttention, buildScreenEntriesAttention, and Sidebar views-space StatusLight', async () => {
   const calmConv: GlobalAttentionIndicator = { needsAttentionCount: 0, runningCount: 0, unreadDoneCount: 0, totalCount: 0, tone: null }
   const workingConv: GlobalAttentionIndicator = { needsAttentionCount: 0, runningCount: 1, unreadDoneCount: 0, totalCount: 1, tone: 'working' }
   const runnerScreen = { pluginId: 'ext:runner', spec: { id: 'workspace', label: { en: 'Terminals', 'zh-CN': '终端' }, workspaceTabs: { keyParams: ['id'], requiredKeyParams: ['id'], itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id' } } } satisfies ScreenSpec }
@@ -390,8 +391,8 @@ test('buildMobileNavAttention, useMobileNavAttention, buildScreenEntriesAttentio
     { pluginId: 'ext:monitor', label: 'Monitor', target: { kind: 'screen' as const, pluginId: 'ext:monitor', screenId: 'dashboard' }, badge: { doc: 'alerts', countField: 'count', toneField: 'tone', dotField: 'active', summaryField: 'summary' } },
   ]
   const screens = [runnerScreen, monitorScreen]
-  const mobile = (pluginDocs: Record<string, unknown>, opts: { conv?: GlobalAttentionIndicator; viewed?: Parameters<typeof buildMobileNavAttention>[0]['viewedScreenTargets'] } = {}) =>
-    buildMobileNavAttention({ conversationIndicator: opts.conv ?? calmConv, entries, screens, pluginDocs, viewedScreenTargets: opts.viewed ?? [], locale: 'en', t: enT })
+  const mobile = (pluginDocs: Record<string, unknown>, opts: { conv?: GlobalAttentionIndicator; viewed?: Parameters<typeof buildScreenEntriesAttention>[0]['viewedScreenTargets'] } = {}) =>
+    mergeConversationAndScreenAttention(opts.conv ?? calmConv, buildScreenEntriesAttention({ entries, screens, pluginDocs, viewedScreenTargets: opts.viewed ?? [], locale: 'en' }), enT)
 
   assert.deepEqual(collectMobileNavAttentionDocs(entries, screens).map((r) => `${r.pluginId}/${r.doc}`), ['ext:runner/summary', 'ext:monitor/alerts'])
   assert.deepEqual(mobile({ 'ext:runner/summary': { terminals: [{ id: 't1', statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } }, { id: 't2', statusTone: 'idle', statusLabel: { en: 'Offline', 'zh-CN': '离线' } }] } }), { tone: 'working', summary: 'Terminals · Working' })

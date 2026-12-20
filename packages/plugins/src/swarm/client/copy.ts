@@ -55,7 +55,6 @@ export const TRAY_REGION_ARIA = L('Swarm collaboration in flight', '协同任务
 export const TRAY_COLLAPSE = L('Collapse', '收起')
 export const TRAY_EXPAND = L('Expand', '展开')
 export const TRAY_WORKBENCH = L('Workbench', '工作台')
-export const ACTION_ABORT = L('Abort', '中止')
 
 export const trayCount = (blocked: number, working: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   blocked > 0
@@ -64,9 +63,6 @@ export const trayCount = (blocked: number, working: number, locale: HelmxLocale 
 export const trayToggleLabel = (expanded: boolean, countText: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   T(locale, `${expanded ? 'Collapse' : 'Expand'} swarm activity — ${countText}`, `${expanded ? '收起' : '展开'}协同任务 — ${countText}`)
 export const trayRowOpenLabel = traceOpenMemberLabel
-export const trayAbortFailed = (err: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `Abort failed: ${err}`, `中止失败：${err}`)
-export const trayAbortStillSettling = (memberName: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
-  T(locale, `Abort requested for @${memberName}, but the worker has not settled to idle yet.`, `已向 @${memberName} 发送中止请求，但成员尚未完全进入空闲状态。`)
 export const trayProgress = (done: number, total: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(locale, `${done}/${total} delivered`, `已交付 ${done}/${total}`)
 // Workbench orchestration panel
 export const PANEL_EMPTY_TITLE = L('No swarm group in this conversation', '当前会话没有协同编组')

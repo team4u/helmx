@@ -43,7 +43,6 @@ import {
   TerminalActor,
   buildHydrationSnapshotPayload,
   isPassiveTerminalInput,
-  isPureMouseWheelInput,
   mergePresetModelItems,
   parseAgyModelsOutput,
   type TerminalEnvExecResult,
@@ -1568,14 +1567,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
       assert.equal(mob.concatBinaryUtf8(), 'line-1\r\nline-2\r\nprompt$ \x1b[0m\x1b[?25h\x1b[3;4H')
     } finally { preActor.dispose() }
 
-    // 2. isPureMouseWheelInput & wheel attention guard
-    for (const [inp, exp] of [
-      [{ text: '\x1b[<64;10;5M' }, true], [{ text: '\x1b[<64;10;5M\x1b[<65;10;5M\x1b[<66;1;2M\x1b[<67;3;4M' }, true],
-      [{ text: enc.encode('\x1b[<64;10;5M\x1b[<64;10;5M') }, true], [{ text: '\x1b[<64;10;5M', enter: true }, false],
-      [{ text: '\x1b[<64;10;5M', keys: ['Up'] }, false], [{ text: '\x1b[<64;10;5M', steps: [{ text: 'a' }] }, false],
-      [{ text: '\x1b[<64;10;5Mhello' }, false], [{ text: '\x1b[<0;10;5M' }, false], [{ text: '' }, false], [{}, false],
-    ] as Array<[Parameters<typeof isPureMouseWheelInput>[0], boolean]>) assert.equal(isPureMouseWheelInput(inp), exp)
-
+    // 2. wheel attention guard
     const wh = makeFakeTmuxProvider({ paneMeta: tmuxPaneMetaLine({ width: 80, height: 24, fgCmd: 'claude', title: 'claude', hook: 'needs_attention:Approve deploy?' }) })
     const whActor = makeTestActor(wh.provider, { session: { id: 'term_wheel_attention' } })
     try {

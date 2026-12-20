@@ -99,7 +99,6 @@ export const SPEC_ROOT_REFRESH_KEYS = Object.freeze(['refresh'] as const)
 export const BIND_KEY_PATTERN = STATE_KEY_RE
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype'])
 
-export const SAFE_STATE_KEY_PATTERN = STATE_KEY_RE
 export const isValidBindKey = isSafeStateKey
 
 // ---------------------------------------------------------------------------
@@ -526,7 +525,6 @@ export function isRootOnlyKey(component: string, key: string): boolean {
 }
 
 export const SPEC_COMPONENT_NAMES: readonly string[] = Object.freeze(Object.keys(SPEC_COMPONENTS).sort())
-export const isSpecComponentName = (name: string): boolean => Object.hasOwn(SPEC_COMPONENTS, name)
 
 // ---------------------------------------------------------------------------
 // 动作指令契约

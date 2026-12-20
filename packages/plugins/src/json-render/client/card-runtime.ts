@@ -12,9 +12,6 @@ export const DATA_SCOPE_KEY = '$data'
 
 export const SECRET_VALUE_PLACEHOLDER = '[secret]'
 
-/** Snapshot provenance for `snapshotAt`: the initial snapshot is the message emit time (unknown to the client). */
-export const INITIAL_SNAPSHOT_AT: string | undefined = undefined
-
 export type StateMap = Readonly<Record<string, unknown>>
 
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -176,9 +173,6 @@ export function redactSecrets<T>(value: T, depth = SECRET_MAX_SCAN_DEPTH, keyHin
   }
   return out as T
 }
-
-/** Whether a raw action's evaluated `input` contains a secret control value under the given key names. */
-export const secretInputKeys = (secretFields: ReadonlySet<string>): ReadonlySet<string> => secretFields
 
 // ---------------------------------------------------------------------------
 // Late-result ordering: each dispatch gets a monotonically increasing sequence; results older than the

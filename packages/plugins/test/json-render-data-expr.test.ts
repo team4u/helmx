@@ -6,7 +6,7 @@ import { test } from 'vitest'
 import {
   ExprError, MAX_AGGREGATE_ROWS, MAX_EXPR_DEPTH, MAX_EXPR_NODES,
   applyFilterExpr, evaluateComputedValue, evaluateCondition, evalAggregate, evalArith, filterRows,
-  looseEquals, readRowField, summarizeColumn,
+  looseEquals, readRowField,
 } from '../src/json-render/client/data-expr.js'
 import { evaluateSpecValue, isSafeStateKey, SCOPE_ROOTS, type EvalScope } from '../src/json-render/client/evaluator.js'
 import {
@@ -195,9 +195,6 @@ test('data-expr: 筛选与聚合 sum/avg/count/min/max、where 组合与空结�
   assert.throws(() => evalAggregate({ data: [], op: 'sum', field: '' }, scope), ExprError)
   // 字面量数组也可作为 data
   assert.equal(evalAggregate({ data: [{ v: 1 }, { v: 2 }, { v: 3 }], op: 'sum', field: 'v' }, scope), 6)
-  // summarizeColumn 一次得到全部统计
-  assert.deepEqual(summarizeColumn(scope.$data!['rows'] as Array<Record<string, unknown>>, 'amount'), { count: 3, sum: 460, avg: 460 / 3, min: 40, max: 300 })
-  assert.deepEqual(summarizeColumn([], 'amount'), { count: 0, sum: 0, avg: null, min: null, max: null })
   // readRowField 安全路径
   assert.equal(readRowField({ a: { b: [10, 20] } }, 'a.b.1'), 20)
   assert.equal(readRowField({ a: [1, 2] }, 'a.length'), 2)
