@@ -155,7 +155,8 @@
   .turn-touched-files > [data-overflow-chip='true'] { display: inline-flex; }
   .turn-touched-file-chip { flex: 0 0 auto; height: auto; min-height: var(--control-h-sm); max-width: 240px; padding-inline: 8px; }
   .turn-touched-path-compact { display: inline; }
-  .turn-touched-files-wrap[data-single='true'] .turn-touched-files-head { display: none; }
+  /* 单文件仍保留「本轮变更 · 1 个文件」标题；合计与唯一 chip 的数字相同，标题行不再重复展示。 */
+  .turn-touched-files-wrap[data-single='true'] .turn-touched-files-head > .turn-touched-file-stats { display: none; }
   .turn-touched-files-wrap[data-single='true'] .turn-touched-files { overflow-x: visible; padding: 0; margin: 0; }
   .turn-touched-files-wrap[data-single='true'] .turn-touched-file-chip { flex: 1 1 auto; width: 100%; max-width: 100%; min-width: 0; min-height: var(--control-h-md); padding-inline: 10px; justify-content: flex-start; }
   .turn-touched-files-wrap[data-single='true'] .turn-touched-file-path { flex: 1 1 auto; max-width: none; text-align: left; }
