@@ -10,8 +10,10 @@ import { createMemoryKvStore, WorkflowService, type RunHeader } from '../src/wor
 import { deferred, fauxToolMsg, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 import { makeWorkflowServiceHost, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import {
-  ENVFABRIC_URL, KERNEL_URL, PI_AI_FAUX_URL, PLATFORM_URL, PLUGIN_BUILD_URL,
-  WORKFLOW_URL, readPersistedHeader, spawnSigkillSeeder,
+  PI_AI_FAUX_URL,
+  buildWorkflowSeederOpenSnippet,
+  readPersistedHeader,
+  spawnSigkillSeeder,
 } from './helpers/workflow-recovery-harness.js'
 
 const makeHoldToolPlugin = (id: string, toolName: string, onEnter?: () => void): PluginDefinition => ({
@@ -104,17 +106,12 @@ describe('T2 / T3：DSL 工作流与同步子代理跨重启原位续跑与幂�
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(PI_AI_FAUX_URL)}
-import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
-import { createEnvFabric } from ${JSON.stringify(ENVFABRIC_URL)}
-import { createPlatform } from ${JSON.stringify(PLATFORM_URL)}
-import { createPluginBuildProvider } from ${JSON.stringify(PLUGIN_BUILD_URL)}
-import { createWorkflowPlugin } from ${JSON.stringify(WORKFLOW_URL)}
+${buildWorkflowSeederOpenSnippet()}
 const dataDir = process.env.HELMX_DATA_DIR
 const faux = fauxProvider({ tokensPerSecond: 2, tokenSize: { min: 2, max: 2 } })
 let callIdx = 0
 faux.setResponses([fauxAssistantMessage('FAST_STAGE_1'), async () => { callIdx++; await delay(60_000); return fauxAssistantMessage('NEVER') }])
-const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
-await kernel.plugins.register(createWorkflowPlugin()); await kernel.start()
+const { kernel } = await openWorkflowApp({ dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
 const { run } = await kernel.plugins.invokeAction('builtin:workflow', 'run', { conversationId: 1, script: 'export const meta = { name: "t2-kill", description: "sigkill" }\\nconst a = await agent("s1")\\nconst b = await agent("s2:" + a)\\nreturn a + "|" + b' })
 const jPath = join(dataDir, 'plugins', 'builtin%3Aworkflow', 'runs', run.id + '.jsonl')
 for (let i = 0; i < 1500; i++) { await delay(2); if (callIdx >= 1) { try { if (readFileSync(jPath, 'utf8').split('\\n').filter(Boolean).length >= 3) break } catch {} } }

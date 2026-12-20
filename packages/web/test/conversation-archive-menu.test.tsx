@@ -10,6 +10,7 @@ import type { ConversationSummary } from '@helmx/protocol'
 import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
 import { clearWindowUiStateStorage } from './helpers/store.js'
 import { actClick, flushMacrotask, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actHashChange, actPointerDown, getByRole, openMenuAndClick, queryAllByRole, queryByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { setOverviewBatchMode } from './helpers/overview-harness.js'
 import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
@@ -110,16 +111,9 @@ async function mount(hash: string) {
   mounted = await mountDomRoot(e(HelmxStoreProvider, null, e(App)))
   await settle()
 }
-async function openMenu(paneIndex = 0) {
-  const btn = document.querySelectorAll<HTMLButtonElement>('.pane-more-menu button[aria-label="More conversation actions"]')[paneIndex]!
-  assert.ok(btn)
-  await act(async () => btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
-}
-async function clickMenuItem(label: string) {
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label))!
-  assert.ok(item, `菜单中应显示「${label}」`)
-  await actClick(item); await settle()
-}
+const menuTrigger = (paneIndex = 0) => queryAllByRole<HTMLButtonElement>(document, 'button', { name: 'More conversation actions', exact: true })[paneIndex]!
+const openMenu = async (paneIndex = 0) => { const btn = menuTrigger(paneIndex); assert.ok(btn); await actPointerDown(btn) }
+const archiveMenuAction = async (label: string, paneIndex = 0) => { const btn = menuTrigger(paneIndex); assert.ok(btn); await openMenuAndClick(btn, label); await settle() }
 const pushUpsert = async (conv: ConversationSummary) => { await act(async () => { sendEvent?.(eventFrame({ type: 'conversation.upsert', conversation: conv })); await flushMacrotask(0) }); await settle() }
 
 describe('conversation-archive-menu', () => {
@@ -149,7 +143,7 @@ describe('conversation-archive-menu', () => {
     // 1. 本机主屏归档 replace 跳待命
     spyHistory()
     conversations = [summary(1, { tags: ['important'] })]
-    await mount('#/c/1'); await openMenu(); await clickMenuItem('Archive conversation')
+    await mount('#/c/1'); await archiveMenuAction('Archive conversation')
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important', ARCHIVED_TAG] } }])
     assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' })
     assert.ok(observed?.notices.some((n) => n.title === 'Conversations archived'))
@@ -160,30 +154,29 @@ describe('conversation-archive-menu', () => {
     // 2. 远端主屏归档继承节点与目录
     mounted?.unmount(); patchRequests = []; historyLog = []
     conversations = [summary(3, { nodeId: 'remote-node', cwd: '/remote/work' })]
-    await mount('#/c/3'); await openMenu(); await clickMenuItem('Archive conversation')
+    await mount('#/c/3'); await archiveMenuAction('Archive conversation')
     assert.deepEqual(observed?.primary, { kind: 'agent', profileId: 'assistant', nodeId: 'remote-node', cwd: '/remote/work' })
     assert.equal(window.location.hash, `#/a/assistant?node=remote-node&cwd=${encodeURIComponent('/remote/work')}`)
 
     // 3. 右舞台单页归档替换为待命，堆叠右舞台剥离栈顶保留下层帧
     mounted?.unmount(); patchRequests = []
     conversations = [summary(1), summary(2)]
-    await mount('#/c/1?right=c/2'); await openMenu(1); await clickMenuItem('Archive conversation')
+    await mount('#/c/1?right=c/2'); await archiveMenuAction('Archive conversation', 1)
     assert.equal(patchRequests[0]?.url, '/api/conversations/2')
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     assert.deepEqual(observed?.split, { kind: 'agent', profileId: 'assistant', cwd: '/tmp' })
 
     mounted?.unmount(); patchRequests = []
     await mount('#/c/1?right=wb/artifacts')
-    window.history.replaceState(null, '', '#/c/1?right=c/2')
-    await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange'))); await settle()
-    await openMenu(1); await clickMenuItem('Archive conversation')
+    await actHashChange('#/c/1?right=c/2'); await settle()
+    await archiveMenuAction('Archive conversation', 1)
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     assert.deepEqual(observed?.rightStage.tabs, [{ kind: 'workbench', tab: 'artifacts' }])
 
     // 4. 恢复已归档会话不导航
     mounted?.unmount(); patchRequests = []
     conversations = [summary(1, { tags: ['important', ARCHIVED_TAG] })]
-    await mount('#/c/1'); await openMenu(); await clickMenuItem('Restore conversation')
+    await mount('#/c/1'); await archiveMenuAction('Restore conversation')
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/1', method: 'PATCH', body: { tags: ['important'] } }])
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 1 })
     assert.ok(observed?.notices.some((n) => n.title === 'Conversations restored'))
@@ -195,24 +188,23 @@ describe('conversation-archive-menu', () => {
     assert.equal(document.querySelectorAll('.overview-card').length, 2)
     await setOverviewBatchMode(document, true); await settle()
 
-    const barBtn = (pred: (b: HTMLButtonElement) => boolean) =>
-      [...document.querySelectorAll<HTMLButtonElement>('.overview-batch-bar .batch-bar-actions .btn')].find(pred)!
-    const restoreBtn = barBtn((b) => Boolean(b.textContent?.startsWith('Restore')))
-    const deleteBtn = barBtn((b) => Boolean(b.textContent?.startsWith('Delete')))
+    const batchBar = document.querySelector('.overview-batch-bar .batch-bar-actions')!
+    const restoreBtn = getByRole<HTMLButtonElement>(batchBar, 'button', { name: /^Restore/ })
+    const deleteBtn = getByRole<HTMLButtonElement>(batchBar, 'button', { name: /^Delete/ })
     assert.ok(restoreBtn.disabled && deleteBtn.disabled)
 
-    await actClick(barBtn((b) => b.textContent === 'Select all')); await settle()
+    await actClick(getByRole(batchBar, 'button', { name: 'Select all', exact: true })); await settle()
     assert.ok(!restoreBtn.disabled && restoreBtn.textContent === 'Restore (2)' && !deleteBtn.disabled && deleteBtn.textContent === 'Delete (2)')
 
-    const dialogBtn = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label)!
     await actClick(deleteBtn); await settle()
-    assert.ok(document.querySelector('[role="alertdialog"]')?.textContent?.includes('Delete 2 selected conversations?'))
-    await actClick(dialogBtn('Cancel')); await settle()
+    const confirmDialog = getByRole(document, 'alertdialog')
+    assert.ok(confirmDialog.textContent?.includes('Delete 2 selected conversations?'))
+    await actClick(getByRole(confirmDialog, 'button', { name: 'Cancel', exact: true })); await settle()
     assert.deepEqual(deleteRequests, [])
-    assert.ok(document.querySelector('[role="alertdialog"]') === null)
+    assert.ok(queryByRole(document, 'alertdialog') === null)
 
     await actClick(deleteBtn); await settle()
-    await actClick(dialogBtn('Delete conversation')); await settle()
+    await actClick(getByRole(getByRole(document, 'alertdialog'), 'button', { name: 'Delete conversation', exact: true })); await settle()
     assert.deepEqual(deleteRequests, ['/api/conversations/bulk-delete'])
     assert.ok(document.querySelectorAll('.overview-card').length === 0 && document.body.textContent?.includes('No archived conversations') && observed?.notices.some((n) => n.title === 'Bulk delete completed'))
 
@@ -221,8 +213,9 @@ describe('conversation-archive-menu', () => {
     conversations = [summary(1), summary(2, { tags: ['keep', ARCHIVED_TAG] })]
     await mount('#/overview?sp.bucket=archived')
     await setOverviewBatchMode(document, true); await settle()
-    await actClick(barBtn((b) => b.textContent === 'Select all')); await settle()
-    await actClick(barBtn((b) => Boolean(b.textContent?.startsWith('Restore')))); await settle()
+    const nextBatchBar = document.querySelector('.overview-batch-bar .batch-bar-actions')!
+    await actClick(getByRole(nextBatchBar, 'button', { name: 'Select all', exact: true })); await settle()
+    await actClick(getByRole(nextBatchBar, 'button', { name: /^Restore/ })); await settle()
     assert.deepEqual(patchRequests, [{ url: '/api/conversations/2', method: 'PATCH', body: { tags: ['keep'] } }])
     assert.ok(observed?.notices.some((n) => n.title === 'Bulk Restore completed'))
   })
@@ -241,17 +234,17 @@ describe('conversation-archive-menu', () => {
     outsideBtn.addEventListener('click', () => { outsideClicks += 1; outsideBtn.focus() })
     document.body.appendChild(outsideBtn)
     await openMenu()
-    assert.ok(document.querySelector('[role="menu"]') && document.body.style.pointerEvents !== 'none')
-    const menuTrigger = document.querySelector<HTMLButtonElement>('.pane-more-menu button[aria-label="More conversation actions"]')!
-    await act(async () => { outsideBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })); outsideBtn.click() })
+    assert.ok(queryByRole(document, 'menu') && document.body.style.pointerEvents !== 'none')
+    const trigger = menuTrigger()
+    await actPointerDown(outsideBtn); await actClick(outsideBtn)
     await settle()
-    assert.ok(outsideClicks === 1 && !document.querySelector('[role="menu"]') && document.activeElement !== menuTrigger)
+    assert.ok(outsideClicks === 1 && !queryByRole(document, 'menu') && document.activeElement !== trigger)
     outsideBtn.remove()
 
     // 在途归档切换保护
     mounted?.unmount(); holdPatch = true
     conversations = [summary(1), summary(2)]
-    await mount('#/c/1'); await openMenu(); await clickMenuItem('Archive conversation')
+    await mount('#/c/1'); await archiveMenuAction('Archive conversation')
     await act(async () => navigateTo?.({ kind: 'conversation', conversationId: 2 })); await settle()
     await act(async () => { for (const req of pendingPatches.splice(0)) req.complete(); await flushMacrotask(0) }); await settle()
     assert.deepEqual(observed?.primary, { kind: 'conversation', conversationId: 2 })
@@ -260,10 +253,10 @@ describe('conversation-archive-menu', () => {
     mounted?.unmount(); holdPatch = false
     conversations = [summary(1, { ownedBy: 'helmx' }), summary(2, { parentConversationId: 1 })]
     await mount('#/c/1'); await openMenu()
-    assert.equal([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((el) => el.textContent?.includes('Archive conversation')), false)
+    assert.equal(queryByRole(document, 'menuitem', { name: 'Archive conversation' }), null)
     window.history.replaceState(null, '', '#/c/2')
     await mounted!.rerender(e(HelmxStoreProvider, null, e(App))); await settle()
     await openMenu()
-    assert.equal([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((el) => el.textContent?.includes('Archive conversation')), false)
+    assert.equal(queryByRole(document, 'menuitem', { name: 'Archive conversation' }), null)
   })
 })
