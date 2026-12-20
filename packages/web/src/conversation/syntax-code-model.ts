@@ -1,7 +1,6 @@
-/** Pure diff/line-splitting helpers for SyntaxCode; highlight aliases & HTML line splitting come from `@helmx/ui`. */
-import { resolveHighlightLanguage, splitHighlightedHtmlLines } from '@helmx/ui'
+/** Pure diff and line-splitting helpers for SyntaxCode. */
+import { resolveHighlightLanguage } from '@helmx/ui'
 
-export { resolveHighlightLanguage, splitHighlightedHtmlLines }
 export interface CodeLineRange { start: number; end?: number }
 export type DiffLineKind = 'add' | 'del' | 'meta'
 

@@ -4,7 +4,7 @@ import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, describe, test } from 'vitest'
 import {
-  EXTRA_HIGHLIGHT_LANGUAGE_NAMES, GITHUB_ALERT_ESCAPED_RE, GITHUB_ALERT_ICONS, GITHUB_ALERT_KINDS,
+  GITHUB_ALERT_ICONS, GITHUB_ALERT_KINDS,
   Field, KeepAliveBoundary, MarkdownEditor, MarkdownEditorHostProvider, UiLocaleProvider,
   createMarkdownEditorLoader, isGitHubAlertKind, isMarkdownFenceClose, matchMarkdownFenceOpen,
   preloadMarkdownEditorRuntime, resolveHighlightLanguage, splitHighlightedHtmlLines,
@@ -1097,7 +1097,6 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
   })
 
   test('shared highlight-shared and markdown-syntax single-source helpers enforce aliases, HTML line splitting, alerts, and fences', () => {
-    assert.equal(EXTRA_HIGHLIGHT_LANGUAGE_NAMES.length, 10)
     assert.deepEqual(['docker', 'proto', 'ps1', 'ex', 'vue'].map(resolveHighlightLanguage), ['dockerfile', 'protobuf', 'powershell', 'elixir', 'xml'])
     assert.deepEqual(
       splitHighlightedHtmlLines('<span class="hljs-string">l1\nl2</span>\nplain\n', true),
@@ -1106,7 +1105,7 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
     assert.deepEqual([...GITHUB_ALERT_KINDS], ['note', 'tip', 'important', 'warning', 'caution'])
     for (const kind of GITHUB_ALERT_KINDS) assert.ok(isGitHubAlertKind(kind) && GITHUB_ALERT_ICONS[kind].length > 0)
     assert.ok(!isGitHubAlertKind('info'))
-    assert.equal('> \\[!IMPORTANT\\]'.replace(GITHUB_ALERT_ESCAPED_RE, '$1[$2]$3'), '> [!IMPORTANT]')
+    assert.equal(postProcessSerializedMarkdown('> \\[!IMPORTANT\\]'), '> [!IMPORTANT]')
 
     const backtick = matchMarkdownFenceOpen('```ts')!
     assert.deepEqual(backtick, { char: '`', length: 3, indent: 0 })

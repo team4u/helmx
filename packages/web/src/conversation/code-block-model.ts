@@ -1,5 +1,6 @@
 /** Pure helpers for StandardCodeBlock: two-state fold (preview / expanded), download filename, and diff/touched-file links. */
-import { isDiffLanguage, resolveHighlightLanguage, splitCodeLines } from './syntax-code-model.js'
+import { resolveHighlightLanguage } from '@helmx/ui'
+import { isDiffLanguage, splitCodeLines } from './syntax-code-model.js'
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
 export const CODE_BLOCK_AUTO_FOLD_LINES = 36

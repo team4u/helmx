@@ -7,8 +7,9 @@ import { afterAll, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useEffect } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
+import { GITHUB_ALERT_KINDS, isGitHubAlertKind } from '@helmx/ui'
 import {
-  GITHUB_ALERT_TYPES, extractAstHeadings, extractTableMarkdownSource, isGithubAlertType, remarkGithubAlerts,
+  extractAstHeadings, extractTableMarkdownSource, remarkGithubAlerts,
   remarkHeadingIndices, slugifyMarkdownHeading, splitStreamingMarkdownBlocks,
 } from '../src/conversation/markdown-model.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
@@ -231,8 +232,8 @@ describe('markdown-streaming', () => {
   })
 
   test('GitHub Alerts、表格溢出监听、重复标题 Slug 与空行占位 <br /> 折行', async () => {
-    assert.deepEqual([...GITHUB_ALERT_TYPES], ['note', 'tip', 'important', 'warning', 'caution'])
-    assert.ok(isGithubAlertType('note') && isGithubAlertType('caution') && !isGithubAlertType('unknown') && !isGithubAlertType(null) && typeof remarkGithubAlerts === 'function')
+    assert.deepEqual([...GITHUB_ALERT_KINDS], ['note', 'tip', 'important', 'warning', 'caution'])
+    assert.ok(isGitHubAlertKind('note') && isGitHubAlertKind('caution') && !isGitHubAlertKind('unknown') && !isGitHubAlertKind(null) && typeof remarkGithubAlerts === 'function')
 
     for (const [marker, type, enTitle, zhTitle] of [
       ['NOTE', 'note', 'Note', '说明'], ['tip', 'tip', 'Tip', '提示'], ['Important', 'important', 'Important', '重要'], ['WARNING', 'warning', 'Warning', '警告'], ['cAuTiOn', 'caution', 'Caution', '警示'],

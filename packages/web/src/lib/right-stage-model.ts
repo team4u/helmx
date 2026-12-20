@@ -4,7 +4,6 @@ import {
   type TabStripState,
 } from '@helmx/ui'
 import { screenDocumentQuery } from './screen-document-key.js'
-import { promoteTabMru, reconcileClosedActiveKey, rekeyTabCollection, replaceItemAt, replaceTabInPlace } from './tab-group-primitives.js'
 import { normalizeTabMru } from './tab-mru.js'
 import {
   isPrototypeParamKey,
@@ -173,16 +172,23 @@ export function rekeyRightStageDocFrames(
   stage: RightStageState,
   screens: RightStageScreenCatalog | undefined,
 ): { stage: RightStageState; rekeyed: Map<string, string> } {
-  if (!screens || screens.length === 0 || stage.tabs.length === 0) return { stage, rekeyed: new Map() }
-  const result = rekeyTabCollection(
-    stage,
-    rightStageFrameKey,
-    (frame) => annotateRightStageFrame(frame, screens),
-    (existing, incoming, oldKey) => (oldKey === stage.activeKey ? incoming : existing),
-    { appendMissingMru: true },
-  )
-  if (result.rekeyed.size === 0) return { stage, rekeyed: result.rekeyed }
-  return { stage: makeState(result.tabs, result.activeKey, result.mru, result.previewKey), rekeyed: result.rekeyed }
+  const rekeyed = new Map<string, string>()
+  if (!screens || screens.length === 0 || stage.tabs.length === 0) return { stage, rekeyed }
+  const byKey = new Map<string, RightStageFrame>()
+  for (const frame of stage.tabs) {
+    const oldKey = rightStageFrameKey(frame)
+    const next = annotateRightStageFrame(frame, screens)
+    const nextKey = rightStageFrameKey(next)
+    if (nextKey !== oldKey) rekeyed.set(oldKey, nextKey)
+    if (!byKey.has(nextKey) || oldKey === stage.activeKey) byKey.set(nextKey, next)
+  }
+  if (rekeyed.size === 0) return { stage, rekeyed }
+  const remap = (key: string): string => rekeyed.get(key) ?? key
+  const keys = new Set(byKey.keys())
+  const mru = normalizeTabMru(stage.mru.map(remap), keys, keys)
+  const active = remap(stage.activeKey)
+  const preview = stage.previewKey === undefined ? undefined : remap(stage.previewKey)
+  return { stage: makeState([...byKey.values()], keys.has(active) ? active : mru[0]!, mru, preview), rekeyed }
 }
 
 export const isSameRightStageFrameIdentity = (a: RightStageFrame, b: RightStageFrame): boolean =>
@@ -217,8 +223,10 @@ export function isSameRightStageState(a: RightStageState, b: RightStageState): b
   )
 }
 
-const touchMru = (mru: readonly string[], tabs: readonly RightStageFrame[], promoteKey?: string): string[] =>
-  promoteTabMru(mru, tabs, rightStageFrameKey, { promoteKey, appendMissing: true })
+function touchMru(mru: readonly string[], tabs: readonly RightStageFrame[], promoteKey?: string): string[] {
+  const valid = new Set(tabs.map(rightStageFrameKey))
+  return normalizeTabMru([promoteKey, ...mru], valid, valid)
+}
 
 function makeState(
   tabs: readonly RightStageFrame[],
@@ -314,6 +322,26 @@ export function reorderRightStageTab(stage: RightStageState, fromKey: string, to
   return { ...stage, tabs: updated.tabs.map((tab) => framesByKey.get(tab.key)!) }
 }
 
+function pickSurvivingActiveKey(
+  prevTabs: readonly RightStageFrame[],
+  nextTabs: readonly RightStageFrame[],
+  prevActiveKey: string,
+  prevMru: readonly string[],
+  surviving: ReadonlySet<string>,
+  fallbackActiveKey?: string,
+): string {
+  if (surviving.has(prevActiveKey)) return prevActiveKey
+  if (fallbackActiveKey !== undefined && surviving.has(fallbackActiveKey)) return fallbackActiveKey
+  const mruHit = prevMru.find((k) => k !== prevActiveKey && surviving.has(k))
+  if (mruHit !== undefined) return mruHit
+  const idx = prevTabs.findIndex((t) => rightStageFrameKey(t) === prevActiveKey)
+  if (idx !== -1) {
+    for (let i = idx - 1; i >= 0; i -= 1) { const k = rightStageFrameKey(prevTabs[i]!); if (surviving.has(k)) return k }
+    for (let i = idx + 1; i < prevTabs.length; i += 1) { const k = rightStageFrameKey(prevTabs[i]!); if (surviving.has(k)) return k }
+  }
+  return rightStageFrameKey(nextTabs[0]!)
+}
+
 export function pruneRightStageFrames(
   stage: RightStageState,
   shouldPrune: (frame: RightStageFrame) => boolean,
@@ -323,11 +351,7 @@ export function pruneRightStageFrames(
   if (tabs.length === stage.tabs.length) return stage
   if (tabs.length === 0) return EMPTY_RIGHT_STAGE
   const surviving = new Set(tabs.map(rightStageFrameKey))
-  const activeKey = reconcileClosedActiveKey(stage.tabs, tabs, stage.activeKey, rightStageFrameKey, {
-    mru: stage.mru,
-    fallbackActiveKey,
-    neighborOrder: 'left-then-right',
-  })
+  const activeKey = pickSurvivingActiveKey(stage.tabs, tabs, stage.activeKey, stage.mru, surviving, fallbackActiveKey)
   const previewKey = stage.previewKey !== undefined && surviving.has(stage.previewKey) ? stage.previewKey : undefined
   return makeState(tabs, activeKey, touchMru(stage.mru, tabs, activeKey !== stage.activeKey ? activeKey : undefined), previewKey)
 }
@@ -351,15 +375,17 @@ export function replaceRightStageTab(
   if (fromIdx === -1) return openRightStageTab(stage, normalized, opts)
   if (fromKey === nextKey) {
     const nextPreview = stage.previewKey === fromKey && opts?.mode === 'pinned' ? undefined : stage.previewKey
-    const nextTabs = replaceItemAt(stage.tabs, fromIdx, normalized)
+    const nextTabs = stage.tabs.slice()
+    nextTabs[fromIdx] = normalized
     const next = makeState(nextTabs, nextKey, touchMru(stage.mru, nextTabs, nextKey), nextPreview)
     return isSameRightStageState(stage, next) ? stage : next
   }
   const existingNextIdx = stage.tabs.findIndex((t) => rightStageFrameKey(t) === nextKey)
   if (existingNextIdx === -1) {
-    const replaced = replaceTabInPlace(stage.tabs, stage.mru, fromIdx, normalized, rightStageFrameKey, { appendMissingMru: true })
+    const nextTabs = stage.tabs.slice()
+    nextTabs[fromIdx] = normalized
     const nextPreview = stage.previewKey === fromKey ? (opts?.mode === 'pinned' ? undefined : nextKey) : stage.previewKey
-    return makeState(replaced.tabs, replaced.activeKey, replaced.mru, nextPreview)
+    return makeState(nextTabs, nextKey, touchMru(stage.mru, nextTabs, nextKey), nextPreview)
   }
   const effectiveMode: RightStageTabMode = opts?.mode === 'pinned' || stage.previewKey !== fromKey ? 'pinned' : 'preview'
   return openRightStageTab(closeRightStageTab(stage, fromKey), normalized, { mode: effectiveMode })
@@ -396,7 +422,8 @@ export function replaceRightFrameParams(
       ? { ...annotated, rightStageKey: existing.rightStageKey }
       : annotated
   if (isSameRightStageFrame(existing, normalized) && rightStageFrameKey(existing) === rightStageFrameKey(normalized)) return stage
-  const nextTabs = replaceItemAt(stage.tabs, idx, normalized)
+  const nextTabs = stage.tabs.slice()
+  nextTabs[idx] = normalized
   const nextKey = rightStageFrameKey(normalized)
   const prevKey = rightStageFrameKey(existing)
   if (nextKey === prevKey) return { ...stage, tabs: nextTabs }

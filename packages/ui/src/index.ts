@@ -273,16 +273,9 @@ export { ExecutionCard, type ExecutionCardProps, type ExecutionCardTone } from '
 export { OutlineTreeRow, type OutlineTreeRowProps } from './primitives/OutlineTreeRow.js'
 export { findOutlineReadingIndex, getOutlineHeadingParents, getOutlineReadingLine, listenForOutlineScrollInput, useOutlineTree, type OutlineTreeItem } from './primitives/outline-tree.js'
 export {
-  EXTRA_HIGHLIGHT_LANGUAGE_NAMES, HIGHLIGHT_LANGUAGE_ALIASES,
-  resolveHighlightLanguage, registerExtraHighlightLanguages,
-  getLoadedExtendedHighlightJs, loadExtendedHighlightJs,
-  splitHighlightedHtmlLines,
-  type ExtraHighlightLanguageName,
+  resolveHighlightLanguage, getLoadedExtendedHighlightJs, loadExtendedHighlightJs, splitHighlightedHtmlLines,
 } from './primitives/highlight-shared.js'
 export {
-  GITHUB_ALERT_KINDS, GITHUB_ALERT_ICONS, isGitHubAlertKind,
-  GITHUB_ALERT_MARKER_RE, GITHUB_ALERT_HEADER_RE, GITHUB_ALERT_PREFIX_RE, GITHUB_ALERT_ESCAPED_RE,
-  MARKDOWN_BLOCKQUOTE_PREFIX_RE, MARKDOWN_FENCE_MARKER_RE, MARKDOWN_FENCE_CLOSE_RE,
-  matchMarkdownFenceOpen, isMarkdownFenceClose,
-  type FenceMarkerState, type MarkdownFenceMatchOptions,
+  GITHUB_ALERT_KINDS, GITHUB_ALERT_ICONS, isGitHubAlertKind, GITHUB_ALERT_MARKER_RE, GITHUB_ALERT_HEADER_RE,
+  matchMarkdownFenceOpen, isMarkdownFenceClose, type FenceMarkerState,
 } from './primitives/markdown-syntax.js'
