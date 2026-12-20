@@ -1,7 +1,8 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { actClick, actKey, buttonByText, ensureHappyDom, flushMacrotask, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, buttonByText, ensureHappyDom, flushMacrotask, queryByText, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { getByRole, openListboxAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeSkill as baseMakeSkill, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 
@@ -30,7 +31,7 @@ import {
 
 // Dynamically loaded after ensureHappyDom() because Radix Select/HelmxIcon read window/document on import.
 const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { clickCategoryTab, fillToolbarSearch, mountWithTestStore } = await import('./helpers/center-harness.js')
+const { clickCategoryTab, fillToolbarSearch, withTestStore } = await import('./helpers/center-harness.js')
 const { SkillCard } = await import('../src/skills/SkillCard.js')
 const { SkillDetailDrawer } = await import('../src/skills/SkillDetailDrawer.js')
 const { SkillCenter } = await import('../src/skills/SkillCenter.js')
@@ -54,18 +55,6 @@ async function withDrawer(props: Record<string, unknown>, fn: (host: HTMLElement
     e(HelmxExternalStoreContext.Provider, { value: makeTestStore() }, e(SkillDetailDrawer, { open: true, inline: true, onClose: () => {}, ...props } as never)),
     async ({ host }) => fn(host),
   )
-}
-
-async function chooseSelectOption(host: HTMLElement, selector: string, optionText: string): Promise<string[]> {
-  const trigger = host.querySelector<HTMLElement>(`${selector} .helmx-select-trigger`)!
-  assert.ok(trigger, selector)
-  await actKey(trigger, 'Enter')
-  const options = [...host.querySelectorAll<HTMLElement>('[role="option"]')]
-  const labels = options.map((el) => el.textContent ?? '')
-  const target = options.find((el) => el.textContent?.includes(optionText))!
-  assert.ok(target, `${optionText} in ${JSON.stringify(labels)}`)
-  await actKey(target, 'Enter')
-  return labels
 }
 
 const mockSkills: [SkillSummary, SkillSummary, SkillSummary, SkillSummary, SkillSummary, SkillSummary] = [
@@ -328,14 +317,14 @@ test('SkillDetailDrawer: SSR/layout, frontmatter KvGrid, Rich/Source toggle, fil
   await withDrawer({ skill: mockSkills[0], readSkill: async (id: string, path?: string) => { readCalls.push({ id, path }); return { text: lib[path ?? ''] ?? '' } } }, async (host) => {
     assert.deepEqual(readCalls, [{ id: 'helmx-cli', path: undefined }])
     assert.ok(host.querySelector('.skill-reader-doc')?.textContent?.includes('Main file') && host.querySelector('.skill-reader-index')?.textContent?.includes('1/3') && host.querySelector('.skill-reader-lines')?.textContent?.includes('3 lines'))
-    await chooseSelectOption(host, '.skill-file-select', 'cli-reference.md')
+    await openListboxAndClick(host.querySelector('.skill-file-select .helmx-select-trigger'), 'cli-reference.md', { scope: host })
     assert.ok(readCalls[1]!.path === 'references/cli-reference.md' && host.querySelector('.skill-reader-doc')?.textContent?.includes('CLI 参考') && host.querySelector('.skill-reader-index')?.textContent?.includes('2/3') && host.querySelector('.skill-reader-lines')?.textContent?.includes('5 lines'))
-    await chooseSelectOption(host, '.skill-file-select', 'generative-ui.md')
+    await openListboxAndClick(host.querySelector('.skill-file-select .helmx-select-trigger'), 'generative-ui.md', { scope: host })
     assert.ok(readCalls[2]!.path === 'references/generative-ui.md' && host.querySelector('.skill-reader-index')?.textContent?.includes('3/3'))
   })
 
   await withDrawer({ skill: makeSkill({ id: 'ops-scripts', name: '运维脚本集', references: ['scripts/deploy.py'] }), readSkill: async (_id: string, path?: string) => ({ text: path === 'scripts/deploy.py' ? 'print("deploy")' : '# Main file' }) }, async (host) => {
-    await chooseSelectOption(host, '.skill-file-select', 'deploy.py')
+    await openListboxAndClick(host.querySelector('.skill-file-select .helmx-select-trigger'), 'deploy.py', { scope: host })
     const codeWrap = host.querySelector<HTMLElement>('.skill-reader-code .code-block-wrap')!
     const wrapBtn = host.querySelector<HTMLButtonElement>('.skill-reader-toolbar .skill-reader-wrap-toggle')!
     assert.ok(host.querySelector('.skill-reader-body')?.getAttribute('data-mode') === 'source' && codeWrap.querySelector('.code-block-header') === null && codeWrap.getAttribute('data-headless') === 'true' && codeWrap.textContent?.includes('print("deploy")') && host.querySelector('.skill-reader-mode') === null)
@@ -358,7 +347,7 @@ test('SkillDetailDrawer: SSR/layout, frontmatter KvGrid, Rich/Source toggle, fil
   const slow = deferred<{ text: string }>()
   const fast = deferred<{ text: string }>()
   await withDrawer({ skill: mockSkills[1], readSkill: async () => (++callCount === 1 ? slow.promise : fast.promise) }, async (host) => {
-    await chooseSelectOption(host, '.skill-file-select', 'checklist.md')
+    await openListboxAndClick(host.querySelector('.skill-file-select .helmx-select-trigger'), 'checklist.md', { scope: host })
     assert.equal(callCount, 2)
     await act(async () => fast.resolve({ text: '快速新请求内容' }))
     assert.ok(host.querySelector('.skill-reader-body')?.textContent?.includes('快速新请求内容'))
@@ -463,9 +452,11 @@ test('SkillCenter: node selector, merged catalog, diagnostics, detail read, retr
     const store = makeScopedStore(undefined)
     await withSkillCenter(store, async (host) => {
       assert.ok(stub.calls.length === 0 && host.querySelector('[data-skill-id="helmx-cli"]') !== null && host.querySelector('.skill-scope-diagnostics') === null)
-      const opts = await chooseSelectOption(host, '.skill-scope-select', 'code2')
+      await actClick(host.querySelector('.skill-scope-select .helmx-select-trigger'))
+      const opts = queryAllByRole(host, 'option').map((el) => el.textContent ?? '')
       for (const expected of ['Hub (global)', 'code2', 'lx']) assert.ok(opts.some((t) => t.includes(expected)))
       for (const forbidden of ['offline-box', '不要出现在节点下拉里的会话标题', '/should/not/appear/in/dropdown']) assert.ok(!opts.some((t) => t.includes(forbidden)))
+      await actClick(getByRole(host, 'option', { name: 'code2' }))
       await flushMacrotask()
       assert.deepEqual(store.getPrimaryTarget(), { kind: 'skills', nodeId: 'code2' })
       assert.ok(host.querySelector('[data-skill-id="helmx-cli"]') && host.querySelector('[data-skill-id="deploy-runbook"]'))
@@ -480,7 +471,7 @@ test('SkillCenter: node selector, merged catalog, diagnostics, detail read, retr
     async (stub) => {
       const store = makeScopedStore('code2')
       await withSkillCenter(store, async (host) => {
-        assert.ok([...host.querySelectorAll('.tabs-pill')].find((p) => p.textContent?.includes('Node'))?.textContent?.includes('1'))
+        assert.ok(queryByText(host, 'Node', '.tabs-pill')?.textContent?.includes('1'))
         assert.ok(host.querySelector('[data-skill-id="deploy-runbook"]')?.textContent?.includes('Node'))
         const diag = host.querySelector('.skill-scope-diagnostics')!.textContent ?? ''
         assert.ok(diag.includes('目标节点 code2 当前离线') && diag.includes('code-review') && stub.calls.filter((c) => c.kind === 'catalog').length === 1)
@@ -558,18 +549,18 @@ test('SkillDetailDrawer & SkillCenter: bidirectional owner navigation in primary
   const primary = { kind: 'conversation' as const, conversationId: 99 }
 
   const opened: unknown[] = []
-  const mounted = await mountWithTestStore(
+  await withTestStore(
     e(SkillDetailDrawer, { skill: coreSkill, open: true, inline: true, initialContent: '# Helmx CLI', readSkill: async () => ({ text: '# Helmx CLI' }), onClose: () => {} }),
     { primaryTarget: { kind: 'skills', skillId: 'helmx-cli' } },
+    async ({ store, container, rerender }) => {
+      stubStoreActions(store, { openTarget: (target) => { opened.push(target) } })
+      await actClick(buttonByText(container, 'Inspect core capability'))
+      assert.deepEqual(opened.at(-1), coreTarget)
+      await rerender(e(SkillDetailDrawer, { skill: pluginSkill, open: true, inline: true, initialContent: '# Workflow', readSkill: async () => ({ text: '# Workflow' }), onClose: () => {} }))
+      await actClick(buttonByText(container, 'Inspect plugin'))
+      assert.deepEqual(opened.at(-1), pluginTarget)
+    },
   )
-  stubStoreActions(mounted.store, { openTarget: (target) => { opened.push(target) } })
-  try {
-    await actClick(buttonByText(mounted.container, 'Inspect core capability'))
-    assert.deepEqual(opened.at(-1), coreTarget)
-    await mounted.rerender(e(SkillDetailDrawer, { skill: pluginSkill, open: true, inline: true, initialContent: '# Workflow', readSkill: async () => ({ text: '# Workflow' }), onClose: () => {} }))
-    await actClick(buttonByText(mounted.container, 'Inspect plugin'))
-    assert.deepEqual(opened.at(-1), pluginTarget)
-  } finally { await mounted.unmount() }
 
   const spyOpenTarget = (store: HelmxExternalStore) => {
     const calls: Array<{ target: unknown; opts: unknown }> = []

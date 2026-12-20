@@ -5,7 +5,8 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
 import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
-import { actClick, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, flushMacrotask, mountDomRoot, resetHappyDom, settle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
 import type { ActiveModal, ResolvedTarget, RightStageState } from '../src/lib/types.js'
@@ -75,11 +76,6 @@ function App(): React.ReactNode {
   return e(React.Fragment, null, pane(store.primaryTarget, 'primary'), pane(store.rightTarget, 'split', { isSplit: true }))
 }
 
-const settle = async () => {
-  await flushMacrotask()
-  await flushMacrotask()
-}
-
 async function mount(hash: string): Promise<void> {
   window.history.replaceState(null, '', hash)
   installFetch()
@@ -90,13 +86,8 @@ async function mount(hash: string): Promise<void> {
 async function clickDelete(paneIndex: number): Promise<void> {
   const btn = document.querySelectorAll<HTMLButtonElement>('.pane-more-menu button[aria-label="More conversation actions"]')[paneIndex]
   assert.ok(btn, `第 ${paneIndex} 个会话窗格应有更多操作按钮`)
-  await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  const delItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((i) => i.textContent?.includes('Delete conversation'))
-  assert.ok(delItem, '菜单中应显示删除会话操作')
-  await actClick(delItem)
-  const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === 'Delete conversation')
-  assert.ok(confirm, '确认对话框应显示删除会话按钮')
-  await actClick(confirm)
+  await openMenuAndClick(btn, 'Delete conversation')
+  await actClick(getByRole(document, 'button', { name: 'Delete conversation', exact: true, selector: '[role="alertdialog"] button' }))
   await settle()
   assert.ok(deleteRequest, '真实 ConversationPane 应调用删除 API')
 }
