@@ -231,6 +231,10 @@ async function hasConfirmedWorkflowAsk(
     entry.kind === 'helmx.input' && isPlainObject(entry.data) && entry.data['id'] === inputId,
   )
   if (inputIndex < 0) return false
+  const latestHumanInputIndex = detail.entries.findLastIndex((entry) =>
+    entry.kind === 'helmx.input' && isPlainObject(entry.data) && entry.data['origin'] === 'human',
+  )
+  if (latestHumanInputIndex !== inputIndex) return false
   const calls = new Map<string, { question: string }>()
   const results = new Map<string, string>()
   for (const entry of detail.entries.slice(inputIndex + 1)) {

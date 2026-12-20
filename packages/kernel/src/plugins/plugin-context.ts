@@ -116,6 +116,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
   }
 
   const composerIntentIds = new Set<string>()
+  const composerIntentMetaKeys = new Set<string>()
   const registerComposerIntent = (spec: ComposerIntentSpec): void => {
     assertOpen(`declare composer intent ${spec.id}`)
     if (typeof spec.id !== 'string' || spec.id.trim() === '' || typeof spec.metaKey !== 'string' || spec.metaKey.trim() === '' ||
@@ -128,7 +129,11 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
     if (composerIntentIds.has(spec.id)) {
       throw new HelmxError('duplicate_composer_intent', `Plugin ${pluginId} already declared composer intent ${spec.id}`, 409, { pluginId, id: spec.id })
     }
+    if (composerIntentMetaKeys.has(spec.metaKey)) {
+      throw new HelmxError('duplicate_composer_intent', `Plugin ${pluginId} already uses composer intent metaKey ${spec.metaKey}`, 409, { pluginId, metaKey: spec.metaKey })
+    }
     composerIntentIds.add(spec.id)
+    composerIntentMetaKeys.add(spec.metaKey)
     const registrationId = `${pluginId}:${spec.id}`
     const sectionId = `composer.intent.${registrationId}`
     const isJsonSafe = (value: unknown, depth = 0): boolean => {
@@ -169,7 +174,8 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       if (match === undefined) {
         await spec.clear?.(payload.conversationId)
         const nextMeta = updateIntentMeta(payload.input)
-        if (nextMeta[COMPOSER_INTENT_META_KEY] === undefined && payload.input.meta?.[COMPOSER_INTENT_META_KEY] === undefined) return { action: 'continue' as const }
+        delete nextMeta[spec.metaKey]
+        if (nextMeta[COMPOSER_INTENT_META_KEY] === undefined && nextMeta[spec.metaKey] === undefined && payload.input.meta?.[COMPOSER_INTENT_META_KEY] === undefined && payload.input.meta?.[spec.metaKey] === undefined) return { action: 'continue' as const }
         return { action: 'transform' as const, value: { ...payload, input: { ...payload.input, meta: nextMeta } } }
       }
       if (typeof match !== 'object' || match === null || Array.isArray(match) || typeof match.name !== 'string' || match.name.trim() === '' ||
