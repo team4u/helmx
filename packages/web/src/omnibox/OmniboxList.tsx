@@ -1,35 +1,24 @@
 import React from 'react'
 import { Button, HelmxIcon } from '@helmx/ui'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { ResolvedTarget } from '../lib/types.js'
-import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { omniboxGroupLabelKey } from './omnibox-labels.js'
-import { OmniboxRow } from './OmniboxRow.js'
+import { OmniboxRow, type OmniboxRowProps } from './OmniboxRow.js'
 import type { DedicatedOmniboxScope, OmniboxItem, OmniboxSection } from './types.js'
 
-export interface OmniboxListProps {
+export interface OmniboxListProps extends Pick<
+  OmniboxRowProps,
+  | 'searchText' | 'navRowTitle' | 'background' | 't'
+  | 'onExecute' | 'onCloseTab' | 'onPreviewItem' | 'onStartRename' | 'onCommitRename'
+  | 'onCancelRename' | 'onToggleArchive' | 'onCopyText' | 'onDismissIndicator' | 'onHover'
+> {
   listboxId: string
   rows: ReadonlyArray<OmniboxItem>
   sections: ReadonlyArray<OmniboxSection>
-  searchText: string
   selectedIdx: number
   renamingItemId?: string | null
   rowIndexById: ReadonlyMap<string, number>
-  navRowTitle: string
-  background: ConversationBackgroundIndex
-  t: WebMessageTranslator
-  onExecute: (item: OmniboxItem, options?: { forceSplit?: boolean; secondary?: boolean }) => void
-  onCloseTab?: (tabKey: string) => void
-  onPreviewItem?: (item: OmniboxItem) => void
-  onStartRename?: (item: OmniboxItem) => void
-  onCommitRename?: (item: OmniboxItem, nextTitle: string) => Promise<boolean> | boolean
-  onCancelRename?: () => void
-  onToggleArchive?: (item: OmniboxItem) => void
-  onCopyText?: (text: string) => void
-  onDismissIndicator?: (item: OmniboxItem) => void
   onSectionAction?: (actionId: 'mark-all-done-read') => void
   onOpenDirectory?: (target: ResolvedTarget) => void
-  onHover: (rowId: string, clientX: number, clientY: number, fromMove: boolean) => void
   onJumpScope: (scope: DedicatedOmniboxScope) => void
   onEnableContextOnly?: () => void
   showLoadMore?: boolean

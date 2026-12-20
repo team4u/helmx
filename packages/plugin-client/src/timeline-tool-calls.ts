@@ -4,7 +4,7 @@
  */
 import { createContext, useContext } from 'react'
 import type { TimelineToolCallStatus, TimelineToolCallSummary } from '@helmx/protocol/browser'
-import { isPlainRecord } from './internal/decode.js'
+import { isPlainRecord } from './client-utils.js'
 import { NOOP_UNSUBSCRIBE, useKeyedHostSubscription } from './internal/hooks.js'
 
 export interface TimelineToolCallsStore {

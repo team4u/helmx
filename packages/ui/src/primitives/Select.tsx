@@ -6,7 +6,7 @@ import { uiCopy } from '../ui-copy.js'
 import { FieldContext, mergeAriaDescribedBy, useFieldContext } from './field-context.js'
 import { Popover, PopoverContent, PopoverTrigger } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
-import { useListKeyboardNav } from './use-list-keyboard-nav.js'
+import { useListKeyboardNav } from './roving-nav.js'
 import {
   isImeComposingEvent,
   useOverlayChildStyle,

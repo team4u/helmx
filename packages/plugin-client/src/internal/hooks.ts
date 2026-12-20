@@ -5,7 +5,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import type { ScopedCopyBundle } from './scoped-copy.js'
-import { isAbortError } from './decode.js'
+
+const isAbortError = (error: unknown, signal?: AbortSignal): boolean =>
+  Boolean(signal?.aborted) || (error instanceof Error && error.name === 'AbortError')
 
 export const NOOP_UNSUBSCRIBE = (): void => {}
 export const UNDEFINED_SNAPSHOT = (): undefined => undefined

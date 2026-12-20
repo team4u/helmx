@@ -3,7 +3,7 @@
  * error capture, unmount safety, and optional error toast notifications.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { formatErrorMessage } from '../internal/decode.js'
+import { formatErrorMessage } from '../client-utils.js'
 import { useLatest } from '../internal/hooks.js'
 import { usePluginContext } from '../plugin-context.js'
 

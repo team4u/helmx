@@ -93,15 +93,13 @@ export {
 } from './primitives/CompletionPopoverShell.js'
 export {
   scrollListItemIntoView,
+  useArrowItemNavigation,
   useListHoverGuard,
   useListKeyboardNav,
-  type ListHoverGuard, type ListHoverPointerEvent,
+  type ArrowItemNavigationOrientation, type ListHoverGuard, type ListHoverPointerEvent,
+  type UseArrowItemNavigationOptions, type UseArrowItemNavigationResult,
   type UseListKeyboardNavKeyEvent, type UseListKeyboardNavOptions, type UseListKeyboardNavResult,
-} from './primitives/use-list-keyboard-nav.js'
-export {
-  useArrowItemNavigation,
-  type ArrowItemNavigationOrientation, type UseArrowItemNavigationOptions, type UseArrowItemNavigationResult,
-} from './primitives/use-arrow-item-navigation.js'
+} from './primitives/roving-nav.js'
 export {
   Tooltip, TooltipProvider, TooltipRoot, TooltipTrigger, TooltipContent,
   type TooltipProps, type TooltipProviderProps, type TooltipContentProps,
