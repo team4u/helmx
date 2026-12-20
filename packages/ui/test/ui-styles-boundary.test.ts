@@ -35,6 +35,13 @@ const UI_HOST_EXPORTS = [
   'useHasDockedModalWindow', 'ModalWindowProvider', 'ModalDockStageSlot', 'ModalMinimizedBar',
   'MarkdownEditorHostContext', 'MarkdownEditorHostProvider', 'useMarkdownEditorHost',
   'scrollListItemIntoView', 'useListHoverGuard', 'useHorizontalOverflow', 'DISCLOSURE_SCROLLING_ATTR',
+  'EXTRA_HIGHLIGHT_LANGUAGE_NAMES', 'HIGHLIGHT_LANGUAGE_ALIASES', 'resolveHighlightLanguage',
+  'registerExtraHighlightLanguages', 'getLoadedExtendedHighlightJs', 'loadExtendedHighlightJs',
+  'splitHighlightedHtmlLines',
+  'GITHUB_ALERT_KINDS', 'GITHUB_ALERT_ICONS', 'isGitHubAlertKind',
+  'GITHUB_ALERT_MARKER_RE', 'GITHUB_ALERT_HEADER_RE', 'GITHUB_ALERT_PREFIX_RE', 'GITHUB_ALERT_ESCAPED_RE',
+  'MARKDOWN_BLOCKQUOTE_PREFIX_RE', 'MARKDOWN_FENCE_MARKER_RE', 'MARKDOWN_FENCE_CLOSE_RE',
+  'matchMarkdownFenceOpen', 'isMarkdownFenceClose',
 ] as const
 
 const UI_SEMANTIC_CLASS_ALLOWLIST: Readonly<Record<string, string>> = {

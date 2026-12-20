@@ -1,5 +1,9 @@
 /** MarkdownView heading indexing, remark plugins, and streaming block splitting (zero React deps). */
 import { allocateHeadingSlug, extractMdastHeadingText, parseMarkdownAst, slugifyMarkdownHeading, type MarkdownAstNode } from '@helmx/plugin-client/pure'
+import {
+  GITHUB_ALERT_HEADER_RE, GITHUB_ALERT_KINDS, GITHUB_ALERT_MARKER_RE, isGitHubAlertKind,
+  isMarkdownFenceClose, matchMarkdownFenceOpen, type FenceMarkerState, type GitHubAlertKind,
+} from '@helmx/ui'
 
 export { allocateHeadingSlug, extractMdastHeadingText, slugifyMarkdownHeading }
 
@@ -31,12 +35,10 @@ function decodeHeadingSlugSeed(seed: string | undefined): Map<string, number> {
   return occ
 }
 
-export const GITHUB_ALERT_TYPES = ['note', 'tip', 'important', 'warning', 'caution'] as const
-export type GithubAlertType = (typeof GITHUB_ALERT_TYPES)[number]
-const GITHUB_ALERT_TYPE_SET: ReadonlySet<string> = new Set(GITHUB_ALERT_TYPES)
-export const isGithubAlertType = (v: unknown): v is GithubAlertType => typeof v === 'string' && GITHUB_ALERT_TYPE_SET.has(v)
+export const GITHUB_ALERT_TYPES = GITHUB_ALERT_KINDS
+export type GithubAlertType = GitHubAlertKind
+export const isGithubAlertType = isGitHubAlertKind
 
-const GITHUB_ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n|$)/i
 const TRAILING_NEWLINE_RE = /\r?\n$/
 const BR_HTML_ONLY_RE = /^<br\s*\/?\s*>$/i
 const BLOCK_BR_CONTAINERS: ReadonlySet<string> = new Set(['root', 'blockquote'])
@@ -207,10 +209,8 @@ export function extractBlockHeadingStats(source: string): BlockHeadingStats {
 
 const CONTAINER_PREFIX_RE = /^(?: {0,3}> ?| {1,8}|[-*+] |\d{1,9}[.\)] )/
 const BLOCKQUOTE_PREFIX_RE = /^ {0,3}>/
-const GITHUB_ALERT_HEADER_RE = /^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i
 const RAW_HTML_BLOCK_START_RE = /^ {0,3}<[A-Za-z!?/]/
 const STANDALONE_BR_LINE_RE = /^ {0,3}<br\s*\/?\s*>[ \t]*$/i
-const FENCE_MARKER_RE = /^ {0,3}(`{3,}|~{3,})/
 const LIST_ITEM_CONT_RE = /^(?:[ \t]|(?:[-*+]|\d{1,9}[.\)])(?:[ \t]|$))/
 
 function stripContainerPrefixes(line: string): string {
@@ -238,34 +238,24 @@ export function extractTableMarkdownSource(source: string, position: MarkdownNod
   return source.slice(start, end).split('\n').map((line) => line.replace(BLOCKQUOTE_MARKS_RE, '')).join('\n')
 }
 
-const CLOSING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
-
-/**
- * 判断 react-markdown 交给 `pre` 的围栏代码块节点是否已闭合。
- * mdast 把闭合围栏行计入 code 节点，因此 `end` 行本身必须是纯围栏行才算闭合；
- * 流式截断时 `end` 落在内容行（或尾随空行）上。
- * 引用块 / 列表项内的围栏原始行带容器前缀（`> ` 与 list marker），先剥离再匹配。
- */
 export function isFencedCodeBlockClosed(blockText: string, position: MarkdownNodePosition): boolean {
   const lines = blockText.split('\n')
   const rawOpen = lines[position.start.line - 1]
   const rawEnd = lines[position.end.line - 1]
   if (rawOpen === undefined || rawEnd === undefined) return true
-  const openMarker = FENCE_MARKER_RE.exec(stripContainerPrefixes(rawOpen))?.[1]
-  const closeMarker = CLOSING_FENCE_RE.exec(stripContainerPrefixes(rawEnd))?.[1]
-  if (openMarker === undefined || closeMarker === undefined) return false
-  return closeMarker[0] === openMarker[0] && closeMarker.length >= openMarker.length
+  const openFence = matchMarkdownFenceOpen(stripContainerPrefixes(rawOpen))
+  if (openFence === null) return false
+  return isMarkdownFenceClose(stripContainerPrefixes(rawEnd), openFence)
 }
 
 export function splitStreamingMarkdownBlocks(text: string): string[] {
   if (text.includes('\r')) return [text]
   const blocks: string[] = []
-  let blockStart = 0, lineStart = 0, fenceChar: '`' | '~' | null = null, fenceLength = 0, fenceIndent = 0, afterBlankLine = false
+  let blockStart = 0, lineStart = 0, activeFence: FenceMarkerState | null = null, afterBlankLine = false
   for (const line of text.split('\n')) {
-    if (fenceChar !== null) {
-      if (/\S/.test(line.slice(0, fenceIndent))) return [text]
-      const marker = FENCE_MARKER_RE.exec(line)?.[1] ?? ''
-      if (marker !== '' && marker[0] === fenceChar && marker.length >= fenceLength && line.trim() === marker) fenceChar = null
+    if (activeFence !== null) {
+      if (/\S/.test(line.slice(0, activeFence.indent))) return [text]
+      if (isMarkdownFenceClose(line, activeFence)) activeFence = null
     } else if (line.trim() === '') {
       afterBlankLine = true
     } else {
@@ -277,13 +267,8 @@ export function splitStreamingMarkdownBlocks(text: string): string[] {
         if (candidate.trim() !== '') { blocks.push(candidate); blockStart = lineStart }
       }
       afterBlankLine = false
-      const marker = FENCE_MARKER_RE.exec(line)?.[1] ?? ''
-      if (marker !== '') {
-        const info = line.slice(line.indexOf(marker) + marker.length)
-        if (!(marker[0] === '`' && info.includes('`'))) {
-          fenceChar = marker[0] as '`' | '~'; fenceLength = marker.length; fenceIndent = line.indexOf(marker)
-        }
-      }
+      const opened = matchMarkdownFenceOpen(line)
+      if (opened !== null) activeFence = opened
     }
     lineStart += line.length + 1
   }

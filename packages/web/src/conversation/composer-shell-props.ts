@@ -45,7 +45,7 @@ import { focusComposerInput } from './conversation-stores.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
 import { mergePromptTemplates, presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset, type ResolvedPromptTemplate } from './prompt-templates-model.js'
 import { slashMenuSkillsWithScope } from './slash-menu-skills.js'
-import type { TemplateSessionState } from './template-slots-model.js'
+import { updateTemplateSessionValue, type TemplateSessionState } from './template-slots-model.js'
 import { useComposerAttachments, type UseComposerAttachmentsResult } from './use-composer-attachments.js'
 import { autoGrowTextarea, useComposerPopovers, useElementWidthResize, type UseComposerPopoversResult } from './use-composer-popovers.js'
 
@@ -121,6 +121,17 @@ export const buildComposerCompletionGroup = (c: UseComposerCompletionsResult): C
   onCloseCompletion: c.closeCompletionPopover,
 })
 
+export interface ComposerTemplateHandleLike {
+  readonly validateAndFocusMissing: () => boolean
+}
+
+export function validateComposerTemplate(
+  session: TemplateSessionState | undefined,
+  handleRef: React.RefObject<ComposerTemplateHandleLike | null>,
+): boolean {
+  return session === undefined || handleRef.current === null || handleRef.current.validateAndFocusMissing()
+}
+
 export function useTemplateExitFocus(
   templateSession: TemplateSessionState | undefined,
   textareaRef: React.RefObject<HTMLTextAreaElement | null>,
@@ -133,6 +144,34 @@ export function useTemplateExitFocus(
     focusComposerInput(textareaRef, mode)
   }, [templateSession, textareaRef])
   return useCallback((mode: 'end' | 'start' | null) => { pendingRef.current = mode }, [])
+}
+
+export function useComposerTemplateControls(opts: {
+  templateSession: TemplateSessionState | undefined
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>
+  readSession: () => TemplateSessionState | undefined
+  onPatch: (patch: { text?: string; templateSession: TemplateSessionState | undefined }) => void
+  onClear?: () => void
+}) {
+  const { templateSession, textareaRef, readSession, onPatch, onClear } = opts
+  const scheduleExitFocus = useTemplateExitFocus(templateSession, textareaRef)
+  const updateTemplateSlot = useCallback((name: string, value: string): void => {
+    const current = readSession()
+    if (!current) return
+    const next = updateTemplateSessionValue(current, name, value)
+    onPatch({ text: next.text, templateSession: next.session })
+  }, [onPatch, readSession])
+  const exitTemplateToPlainText = useCallback((): void => {
+    if (!readSession()) return
+    scheduleExitFocus('end')
+    onPatch({ templateSession: undefined })
+  }, [onPatch, readSession, scheduleExitFocus])
+  const clearTemplateSession = useCallback((): void => {
+    scheduleExitFocus('start')
+    if (onClear) onClear()
+    else onPatch({ text: '', templateSession: undefined })
+  }, [onClear, onPatch, scheduleExitFocus])
+  return { scheduleExitFocus, updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession }
 }
 
 /** Shared authorized-artifact drop resolver for Composer and StandbyComposer. */

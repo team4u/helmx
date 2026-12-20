@@ -34,7 +34,7 @@ import { useHideKeyboardHints, useMediaQuery } from '../lib/use-media-query.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useAskDockPendingKey } from './ask-dock-model.js'
 import { AskDock } from './AskDock.js'
-import { ComposerCommandBanner } from './ComposerCommandBanner.js'
+import { ComposerCommandBanner, ComposerRecoveryBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem, type ComposerUploadTaskItem } from './ComposerInputShell.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
@@ -53,7 +53,7 @@ import {
   type NextTurnModelOverride,
 } from './composer-model.js'
 import { useComposerSend, type ComposerPrefill } from './composer-send.js'
-import { useComposerArtifactDrop, useComposerShellWiring } from './composer-shell-props.js'
+import { useComposerArtifactDrop, useComposerShellWiring, validateComposerTemplate } from './composer-shell-props.js'
 import {
   buildMergedInputHistory,
   conversationDraftScopeKey,
@@ -206,7 +206,7 @@ export const Composer = memo(function Composer({
   const conversationScope = useMemo(() => conversationSkillScope(conversation), [conversation.nodeId, conversation.cwd])
   const sendWithTemplateValidation = useCallback(
     async (busyMode?: WhenBusy, strict?: boolean): Promise<void> => {
-      if (sendState.templateSession !== undefined && templateHandleRef.current && !templateHandleRef.current.validateAndFocusMissing()) {
+      if (!validateComposerTemplate(sendState.templateSession, templateHandleRef)) {
         if (strict) throw new Error(t('composer.send.busyOrEmpty'))
         return
       }
@@ -439,27 +439,22 @@ export const Composer = memo(function Composer({
               <>
                 {sendState.runningCommand !== null ? <ComposerCommandBanner command={sendState.runningCommand} /> : null}
                 {sendState.recoverableDraft !== null ? (
-                  <div className="composer-recovery-banner" role="status">
-                    <span className="composer-edit-banner-text">
-                      <HelmxIcon name="rotate-ccw" size={12} />
-                      <span>{t(sendState.recoverableDraft.kind === 'failed' ? 'composer.send.recoverableBannerFailed' : 'composer.send.recoverableBannerWithdrawn')}</span>
-                    </span>
-                    <span className="composer-recovery-actions">
-                      <Button variant="secondary" size="xs" onClick={sendState.restoreRecoverableDraft}>{t('composer.send.restoreDraft')}</Button>
-                      <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissRecoverableDraft}>{t('composer.send.dismissDraft')}</Button>
-                    </span>
-                  </div>
+                  <ComposerRecoveryBanner
+                    icon="rotate-ccw"
+                    text={t(sendState.recoverableDraft.kind === 'failed' ? 'composer.send.recoverableBannerFailed' : 'composer.send.recoverableBannerWithdrawn')}
+                  >
+                    <Button variant="secondary" size="xs" onClick={sendState.restoreRecoverableDraft}>{t('composer.send.restoreDraft')}</Button>
+                    <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissRecoverableDraft}>{t('composer.send.dismissDraft')}</Button>
+                  </ComposerRecoveryBanner>
                 ) : sendState.savedSessionDraft !== null && sendState.editingEntryId === null ? (
-                  <div className="composer-recovery-banner composer-session-draft-banner" role="status">
-                    <span className="composer-edit-banner-text">
-                      <HelmxIcon name="history" size={12} />
-                      <span>{t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}</span>
-                    </span>
-                    <span className="composer-recovery-actions">
-                      <Button variant="secondary" size="xs" onClick={sendState.restoreSavedSessionDraft}>{t('composer.send.restoreDraft')}</Button>
-                      <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>{t('composer.send.dismissDraft')}</Button>
-                    </span>
-                  </div>
+                  <ComposerRecoveryBanner
+                    icon="history"
+                    className="composer-session-draft-banner"
+                    text={t('composer.draft.savedSessionBanner', { preview: sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) || t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }) })}
+                  >
+                    <Button variant="secondary" size="xs" onClick={sendState.restoreSavedSessionDraft}>{t('composer.send.restoreDraft')}</Button>
+                    <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>{t('composer.send.dismissDraft')}</Button>
+                  </ComposerRecoveryBanner>
                 ) : null}
                 {sendState.editingEntryId !== null ? (
                   <div className="composer-edit-banner" role="status">

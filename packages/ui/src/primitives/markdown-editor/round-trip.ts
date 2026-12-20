@@ -17,13 +17,12 @@
  *    space entities (`&#x20;` / `&#x09;`) are decoded back to literal spaces/tabs.
  */
 import { findTemplateSlotOccurrences } from '@helmx/protocol/browser'
+import {
+  GITHUB_ALERT_ESCAPED_RE, isMarkdownFenceClose, matchMarkdownFenceOpen, type FenceMarkerState,
+} from '../markdown-syntax.js'
 import type { MarkdownHardBreakStyle, MarkdownSerializationOptions } from './types.js'
 
-const GITHUB_ALERT_ESCAPED_RE =
-  /^([ \t]*(?:>[ \t]*)+)\\\[(!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION))\\?\]([ \t]*)$/i
-
-const FENCE_OPEN_RE = /^(?:[ \t]*>[ \t]?)*[ \t]{0,3}(`{3,}|~{3,})(.*)$/
-const BLOCKQUOTE_PREFIX_RE = /^(?:[ \t]*>[ \t]?)*[ \t]{0,3}/
+const ROUND_TRIP_FENCE_OPTIONS = { allowBlockquote: true, allowTabIndent: true } as const
 const LIST_OR_QUOTE_LINE_RE = /^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+|>[ \t]?)/
 const STANDALONE_XML_TAG_LINE_RE = /^<\/?[A-Za-z_][A-Za-z0-9_.:-]*(?:\s[^>\r\n]*?)?\/?>[ \t]*$/
 const ESCAPED_XML_TAG_RE = /\\<(\/?[A-Za-z_][A-Za-z0-9_.:-]*(?:\s[^>\r\n]*?)?\/?)>/g
@@ -173,8 +172,7 @@ export function preProcessMarkdownForParse(
 
   const lines = markdown.split('\n')
   const outLines: string[] = []
-  let activeFenceChar: '`' | '~' | null = null
-  let activeFenceLen = 0
+  let activeFence: FenceMarkerState | null = null
   let inListOrQuoteContinuation = false
   let inPlainParagraph = false
   let slotCounter = 0
@@ -182,33 +180,19 @@ export function preProcessMarkdownForParse(
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!
 
-    if (activeFenceChar !== null) {
-      const stripped = line.replace(BLOCKQUOTE_PREFIX_RE, '')
-      const closeRe =
-        activeFenceChar === '`'
-          ? new RegExp(`^\`{${activeFenceLen},}[ \\t]*$`)
-          : new RegExp(`^~{${activeFenceLen},}[ \\t]*$`)
-      if (closeRe.test(stripped)) {
-        activeFenceChar = null
-        activeFenceLen = 0
-      }
+    if (activeFence !== null) {
+      if (isMarkdownFenceClose(line, activeFence, ROUND_TRIP_FENCE_OPTIONS)) activeFence = null
       outLines.push(line)
       continue
     }
 
-    const fenceMatch = FENCE_OPEN_RE.exec(line)
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!
-      const rest = fenceMatch[2] ?? ''
-      const char = marker[0] as '`' | '~'
-      if (char === '~' || !rest.includes('`')) {
-        activeFenceChar = char
-        activeFenceLen = marker.length
-        inListOrQuoteContinuation = false
-        inPlainParagraph = false
-        outLines.push(line)
-        continue
-      }
+    const opened = matchMarkdownFenceOpen(line, ROUND_TRIP_FENCE_OPTIONS)
+    if (opened !== null) {
+      activeFence = opened
+      inListOrQuoteContinuation = false
+      inPlainParagraph = false
+      outLines.push(line)
+      continue
     }
 
     if (line.trim() === '') {
@@ -317,34 +301,19 @@ export function postProcessSerializedMarkdown(
   if (markdown === '') return ''
 
   const lines = markdown.split('\n')
-  let activeFenceChar: '`' | '~' | null = null
-  let activeFenceLen = 0
+  let activeFence: FenceMarkerState | null = null
 
   for (let i = 0; i < lines.length; i += 1) {
     let line = lines[i]!
-    if (activeFenceChar !== null) {
-      const stripped = line.replace(BLOCKQUOTE_PREFIX_RE, '')
-      const closeRe =
-        activeFenceChar === '`'
-          ? new RegExp(`^\`{${activeFenceLen},}[ \\t]*$`)
-          : new RegExp(`^~{${activeFenceLen},}[ \\t]*$`)
-      if (closeRe.test(stripped)) {
-        activeFenceChar = null
-        activeFenceLen = 0
-      }
+    if (activeFence !== null) {
+      if (isMarkdownFenceClose(line, activeFence, ROUND_TRIP_FENCE_OPTIONS)) activeFence = null
       continue
     }
 
-    const fenceMatch = FENCE_OPEN_RE.exec(line)
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!
-      const rest = fenceMatch[2] ?? ''
-      const char = marker[0] as '`' | '~'
-      if (char === '~' || !rest.includes('`')) {
-        activeFenceChar = char
-        activeFenceLen = marker.length
-        continue
-      }
+    const opened = matchMarkdownFenceOpen(line, ROUND_TRIP_FENCE_OPTIONS)
+    if (opened !== null) {
+      activeFence = opened
+      continue
     }
 
     if (line.includes('\\[!')) {

@@ -24,9 +24,14 @@ import { useStoreActions } from '../../lib/store-context.js'
 import { useHideKeyboardHints } from '../../lib/use-media-query.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
-import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
+import { ComposerCommandBanner, ComposerRecoveryBanner } from '../ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
-import { useComposerArtifactDrop, useComposerShellWiring, useTemplateExitFocus } from '../composer-shell-props.js'
+import {
+  useComposerArtifactDrop,
+  useComposerShellWiring,
+  useComposerTemplateControls,
+  validateComposerTemplate,
+} from '../composer-shell-props.js'
 import { mergeContextReferences, removeContextReference } from '../context-references.js'
 import {
   buildMergedInputHistory,
@@ -46,7 +51,6 @@ import {
 import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import { StandbyModelPicker } from '../StandbyControls.js'
 import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../TemplateSlotComposer.js'
-import { updateTemplateSessionValue } from '../template-slots-model.js'
 import { useLocalFilePreviewUrls } from '../preview-blob-hooks.js'
 import { buildStandbyAttachmentItems } from './standby-hooks.js'
 
@@ -177,27 +181,29 @@ export function StandbyComposer({
 
   const fallbackTemplateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const templateHandleRef = templateHandleRefProp ?? fallbackTemplateHandleRef
-  const scheduleExitFocus = useTemplateExitFocus(draft.templateSession, textareaRef)
-
-  const handleTemplateSlotChange = useCallback((name: string, value: string): void => {
-    const cur = getStandbyDraft(draftKey).templateSession
-    if (!cur) return
-    const next = updateTemplateSessionValue(cur, name, value)
-    updateStandbyDraft(draftKey, { templateSession: next.session, text: next.text })
-  }, [draftKey])
-  const handleExitTemplateToPlainText = useCallback(() => { scheduleExitFocus('end'); updateStandbyDraft(draftKey, { templateSession: undefined }) }, [draftKey, scheduleExitFocus])
-  const handleClearTemplateSession = useCallback(() => {
-    scheduleExitFocus('start')
+  const readTemplateSession = useCallback(() => getStandbyDraft(draftKey).templateSession, [draftKey])
+  const patchTemplateDraft = useCallback(
+    (patch: { text?: string; templateSession: StandbyDraftState['templateSession'] }) => updateStandbyDraft(draftKey, patch),
+    [draftKey],
+  )
+  const clearStandbyTemplate = useCallback(() => {
     const rollback = getStandbyDraft(draftKey).templateModelRollback
     updateStandbyDraft(draftKey, {
       text: '',
       templateSession: undefined,
       ...(rollback ? { model: rollback.model, thinkingLevel: rollback.thinkingLevel, nextTurnModel: rollback.nextTurnModel, nextTurnThinkingLevel: rollback.nextTurnThinkingLevel, templateModelRollback: undefined } : {}),
     })
-  }, [draftKey, scheduleExitFocus])
+  }, [draftKey])
+  const { updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession } = useComposerTemplateControls({
+    templateSession: draft.templateSession,
+    textareaRef,
+    readSession: readTemplateSession,
+    onPatch: patchTemplateDraft,
+    onClear: clearStandbyTemplate,
+  })
 
   const handleSend = useCallback(() => {
-    if (getStandbyDraft(draftKey).templateSession !== undefined && templateHandleRef.current && !templateHandleRef.current.validateAndFocusMissing()) return
+    if (!validateComposerTemplate(getStandbyDraft(draftKey).templateSession, templateHandleRef)) return
     if (!sendDisabled) onSend()
   }, [draftKey, onSend, sendDisabled, templateHandleRef])
 
@@ -247,77 +253,71 @@ export function StandbyComposer({
 
   return (
     <ComposerInputShell
-        {...wiring.shellProps}
-        attachments={attachmentItems}
-        slots={{
-          aboveBox: (
+      {...wiring.shellProps}
+      attachments={attachmentItems}
+      slots={{
+        aboveBox: (
+          <>
+            {draft.conversationId !== undefined ? (
+              <div className="agent-standby-anchored callout" role="status">
+                <HelmxIcon name="lock" size={12} />
+                <span className="agent-standby-anchored-text">{t('composer.standby.anchoredNotice', { id: draft.conversationId })}</span>
+                <div className="agent-standby-callout-actions">
+                  <Tooltip content={t('composer.standby.startOverHint')} side="top">
+                    <Button size="sm" variant="ghost" disabled={draft.sending} onClick={() => { releaseStandbyAnchor(draftKey) }}>{t('composer.standby.startOver')}</Button>
+                  </Tooltip>
+                  <Tooltip content={t('composer.standby.openCreatedInPanel')} side="top">
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        if (draft.conversationId === undefined) return
+                        const targetConversationId = draft.conversationId
+                        if (!hasContent) clearStandbyDraft(draftKey)
+                        openTarget({ kind: 'conversation', conversationId: targetConversationId }, isSplit ? { split: true } : undefined)
+                      }}
+                    >
+                      {t('composer.standby.viewConversation')}
+                    </Button>
+                  </Tooltip>
+                </div>
+              </div>
+            ) : null}
+            {draft.error !== null ? (
+              <div className="agent-standby-error callout callout-error" role="alert">
+                <span className="agent-standby-error-text">{draft.error}</span>
+                <div className="agent-standby-callout-actions">
+                  <Button size="sm" disabled={sendDisabled} onClick={handleSend}>{t('common.retry')}</Button>
+                  <IconButton size="sm" variant="ghost" icon={<HelmxIcon name="x" size={12} />} label={t('common.close')} onClick={() => updateStandbyDraft(draftKey, { error: null })} />
+                </div>
+              </div>
+            ) : null}
+          </>
+        ),
+        boxBanner:
+          runningCommand !== null || restoredSessionDraft ? (
             <>
-              {draft.conversationId !== undefined ? (
-                <div className="agent-standby-anchored callout" role="status">
-                  <HelmxIcon name="lock" size={12} />
-                  <span className="agent-standby-anchored-text">{t('composer.standby.anchoredNotice', { id: draft.conversationId })}</span>
-                  <div className="agent-standby-callout-actions">
-                    <Tooltip content={t('composer.standby.startOverHint')} side="top">
-                      <Button size="sm" variant="ghost" disabled={draft.sending} onClick={() => { releaseStandbyAnchor(draftKey) }}>{t('composer.standby.startOver')}</Button>
-                    </Tooltip>
-                    <Tooltip content={t('composer.standby.openCreatedInPanel')} side="top">
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          if (draft.conversationId === undefined) return
-                          const targetConversationId = draft.conversationId
-                          if (!hasContent) clearStandbyDraft(draftKey)
-                          openTarget({ kind: 'conversation', conversationId: targetConversationId }, isSplit ? { split: true } : undefined)
-                        }}
-                      >
-                        {t('composer.standby.viewConversation')}
-                      </Button>
-                    </Tooltip>
-                  </div>
-                </div>
-              ) : null}
-              {draft.error !== null ? (
-                <div className="agent-standby-error callout callout-error" role="alert">
-                  <span className="agent-standby-error-text">{draft.error}</span>
-                  <div className="agent-standby-callout-actions">
-                    <Button size="sm" disabled={sendDisabled} onClick={handleSend}>{t('common.retry')}</Button>
-                    <IconButton size="sm" variant="ghost" icon={<HelmxIcon name="x" size={12} />} label={t('common.close')} onClick={() => updateStandbyDraft(draftKey, { error: null })} />
-                  </div>
-                </div>
+              {runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : null}
+              {restoredSessionDraft ? (
+                <ComposerRecoveryBanner icon="history" className="composer-session-draft-banner" text={t('composer.draft.restoredBanner')}>
+                  <Button variant="ghost" size="xs" icon="x" onClick={handleClearRestoredDraft}>{t('composer.draft.clearRestored')}</Button>
+                </ComposerRecoveryBanner>
               ) : null}
             </>
-          ),
-          boxBanner:
-            runningCommand !== null || restoredSessionDraft ? (
-              <>
-                {runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : null}
-                {restoredSessionDraft ? (
-                  <div className="composer-recovery-banner composer-session-draft-banner" role="status">
-                    <span className="composer-edit-banner-text">
-                      <HelmxIcon name="history" size={12} />
-                      <span>{t('composer.draft.restoredBanner')}</span>
-                    </span>
-                    <span className="composer-recovery-actions">
-                      <Button variant="ghost" size="xs" icon="x" onClick={handleClearRestoredDraft}>{t('composer.draft.clearRestored')}</Button>
-                    </span>
-                  </div>
-                ) : null}
-              </>
-            ) : undefined,
-          templateEditor:
-            draft.templateSession !== undefined ? (
-              <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={handleTemplateSlotChange} onSubmit={handleSend} onEditAsText={handleExitTemplateToPlainText} onClear={handleClearTemplateSession} onPasteFiles={wiring.onPaste} />
-            ) : undefined,
-          modelPicker: (
-            <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
-          ),
-          history: { items: mergedStandbyHistory, disabled: busy || draft.templateSession !== undefined, onSelect: handleHistoryRecall },
-          toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={draftSlotProps satisfies ComposerToolbarSlotProps} />,
-          sendControls: (
-            <span className="composer-toolbar-right">
-              <IconButton variant="primary" size="md" pill pending={inFlight} disabled={sendDisabled} className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />} onClick={handleSend} title={envError ?? t(hideShortcutHints ? 'composer.standby.sendTitleMobile' : 'composer.standby.sendTitle')} aria-label={busy ? t('composer.standby.sendingAria') : runningCommand !== null ? t('composer.command.runningAria') : t('composer.sendControls.send')} />
-            </span>
-          ),
+          ) : undefined,
+        templateEditor:
+          draft.templateSession !== undefined ? (
+            <TemplateSlotComposer handleRef={templateHandleRef} session={draft.templateSession} disabled={busy} browseNodeId={browseNodeId} onSlotChange={updateTemplateSlot} onSubmit={handleSend} onEditAsText={exitTemplateToPlainText} onClear={clearTemplateSession} onPasteFiles={wiring.onPaste} />
+          ) : undefined,
+        modelPicker: (
+          <StandbyModelPicker draftKey={draftKey} draft={draft} profile={profile} modelDefaults={modelDefaults} anchoredConversation={anchoredConversation} disabled={busy} isSplit={isSplit} onReturnFocus={wiring.returnFocusToTextarea} />
+        ),
+        history: { items: mergedStandbyHistory, disabled: busy || draft.templateSession !== undefined, onSelect: handleHistoryRecall },
+        toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={draftSlotProps satisfies ComposerToolbarSlotProps} />,
+        sendControls: (
+          <span className="composer-toolbar-right">
+            <IconButton variant="primary" size="md" pill pending={inFlight} disabled={sendDisabled} className="btn-send" icon={<HelmxIcon name="arrow-up" size={18} />} onClick={handleSend} title={envError ?? t(hideShortcutHints ? 'composer.standby.sendTitleMobile' : 'composer.standby.sendTitle')} aria-label={busy ? t('composer.standby.sendingAria') : runningCommand !== null ? t('composer.command.runningAria') : t('composer.sendControls.send')} />
+          </span>
+        ),
         statusRow: <PluginSlot {...slotBase} name={COMPOSER_STATUS_SLOT} className="composer-status-slot" slotProps={{ effectiveModel, profileId: profile.id } satisfies ComposerStatusSlotProps} />,
       }}
     />

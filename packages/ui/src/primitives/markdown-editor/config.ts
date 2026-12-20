@@ -7,6 +7,7 @@ import {
   type LocalizedText, type TemplateSlotFormat, type TemplateSlotKind,
 } from '@helmx/protocol/browser'
 import type { HelmxIconName } from '../../icons.js'
+import { GITHUB_ALERT_ICONS } from '../markdown-syntax.js'
 import type {
   GitHubAlertKind, MarkdownEditorActiveState, MarkdownEditorCursorContext, MarkdownWysiwygEditorInstance,
 } from './types.js'
@@ -256,11 +257,11 @@ const MARKDOWN_SLASH_COMMANDS: ReadonlyArray<MarkdownSlashCommandSpec> = [
   { id: 'code-block', group: 'blocks', label: MARKDOWN_EDITOR_COPY.slashCodeBlock, description: MARKDOWN_EDITOR_COPY.slashCodeBlockDesc, icon: 'file-code', keywords: ['code', 'codeblock', 'fence', 'snippet', '代码', '代码块'] },
   { id: 'mermaid', group: 'blocks', label: MARKDOWN_EDITOR_COPY.slashMermaid, description: MARKDOWN_EDITOR_COPY.slashMermaidDesc, icon: 'workflow', keywords: ['mermaid', 'diagram', 'chart', 'flowchart', 'sequence', '图表', '流程图', '时序图'] },
   { id: 'upload', group: 'blocks', label: MARKDOWN_EDITOR_COPY.slashUpload, description: MARKDOWN_EDITOR_COPY.slashUploadDesc, icon: 'paperclip', requiresUpload: true, keywords: ['upload', 'image', 'img', 'file', 'attachment', '附件', '图片', '上传'] },
-  { id: 'alert-note', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertNote, description: MARKDOWN_EDITOR_COPY.slashAlertNoteDesc, icon: 'info', alertKind: 'note', keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'] },
-  { id: 'alert-tip', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertTip, description: MARKDOWN_EDITOR_COPY.slashAlertTipDesc, icon: 'lightbulb', alertKind: 'tip', keywords: ['tip', 'callout', 'alert', '技巧', '建议'] },
-  { id: 'alert-important', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertImportant, description: MARKDOWN_EDITOR_COPY.slashAlertImportantDesc, icon: 'message-square-warning', alertKind: 'important', keywords: ['important', 'callout', 'alert', '重要'] },
-  { id: 'alert-warning', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertWarning, description: MARKDOWN_EDITOR_COPY.slashAlertWarningDesc, icon: 'alert-triangle', alertKind: 'warning', keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'] },
-  { id: 'alert-caution', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertCaution, description: MARKDOWN_EDITOR_COPY.slashAlertCautionDesc, icon: 'octagon-alert', alertKind: 'caution', keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'] },
+  { id: 'alert-note', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertNote, description: MARKDOWN_EDITOR_COPY.slashAlertNoteDesc, icon: GITHUB_ALERT_ICONS.note, alertKind: 'note', keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'] },
+  { id: 'alert-tip', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertTip, description: MARKDOWN_EDITOR_COPY.slashAlertTipDesc, icon: GITHUB_ALERT_ICONS.tip, alertKind: 'tip', keywords: ['tip', 'callout', 'alert', '技巧', '建议'] },
+  { id: 'alert-important', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertImportant, description: MARKDOWN_EDITOR_COPY.slashAlertImportantDesc, icon: GITHUB_ALERT_ICONS.important, alertKind: 'important', keywords: ['important', 'callout', 'alert', '重要'] },
+  { id: 'alert-warning', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertWarning, description: MARKDOWN_EDITOR_COPY.slashAlertWarningDesc, icon: GITHUB_ALERT_ICONS.warning, alertKind: 'warning', keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'] },
+  { id: 'alert-caution', group: 'callouts', label: MARKDOWN_EDITOR_COPY.slashAlertCaution, description: MARKDOWN_EDITOR_COPY.slashAlertCautionDesc, icon: GITHUB_ALERT_ICONS.caution, alertKind: 'caution', keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'] },
 ] as const
 
 const EMPTY_LINE_SLASH_RE = /^\/([^\s/]*)$/
