@@ -4,7 +4,8 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, actKey, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, flushMacrotask, flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import { actHashChange, actPointerDown, openMenuAndClick } from './helpers/dom-interactions.js'
 import { readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { createShortcutsAppHarness, dispatchWindowKey, makeShortcutConversation, modInit, type FetchHarnessOptions } from './helpers/shortcuts-harness.js'
 import {
@@ -90,11 +91,6 @@ function appendDom(html: string): HTMLElement {
 async function withDom<T>(html: string, fn: (el: HTMLElement) => Promise<T> | T): Promise<T> {
   const el = appendDom(html)
   try { return await fn(el) } finally { el.remove() }
-}
-
-const navigateHash = async (hash: string) => {
-  window.history.replaceState(null, '', hash)
-  await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
 }
 
 const waitWbReady = () =>
@@ -223,7 +219,7 @@ describe('helmx-store-shortcuts', () => {
 
     const splitInput = document.querySelector<HTMLElement>('[data-testid="split-input"]')!
     const primaryInput = document.querySelector<HTMLElement>('[data-testid="primary-input"]')!
-    await act(async () => splitInput.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+    await actPointerDown(splitInput)
     assert.equal(capturedStore?.focusedPanel, 'split')
 
     await withShortcutListener(async (fired) => {
@@ -245,9 +241,9 @@ describe('helmx-store-shortcuts', () => {
         assert.deepEqual([dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, fired.length], [false, n])
       })
 
-      await act(async () => primaryInput.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
+      await actEvent(primaryInput, new FocusEvent('focusin', { bubbles: true }))
       assert.equal(capturedStore?.focusedPanel, 'primary')
-      await act(async () => splitInput.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+      await actPointerDown(splitInput)
       assert.equal(capturedStore?.focusedPanel, 'split')
       await act(async () => capturedStore?.closeRightStage())
       assert.deepEqual([capturedStore?.rightTarget, capturedStore?.focusedPanel], [null, 'primary'])
@@ -564,7 +560,7 @@ describe('helmx-store-shortcuts', () => {
     assert.match(wbView.textContent ?? '', /primary-artifact\.md/)
 
     // Ctrl+; and Mod+I routing when right workbench is focused, plus claimable Mod+I when maximized
-    const focusWb = async () => { primaryTa.blur(); await act(async () => wbView.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))) }
+    const focusWb = async () => { primaryTa.blur(); await actPointerDown(wbView) }
     await focusWb()
     assert.ok(document.activeElement !== primaryTa)
     assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
@@ -606,7 +602,7 @@ describe('helmx-store-shortcuts', () => {
       await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
 
       // Switch right tab -> primary wb hidden in <Activity> + split-artifact loads + Esc un-maximize still works
-      await navigateHash('#/c/1?right=wb%402%2Fartifacts')
+      await actHashChange('#/c/1?right=wb%402%2Fartifacts')
       await waitForCondition(() =>
         harness.getArtifactRequests().includes(2) &&
         rightPane.querySelector('.right-stage-frame[hidden] .chg-files-list[role="listbox"]') !== null &&
@@ -616,7 +612,7 @@ describe('helmx-store-shortcuts', () => {
       await waitForCondition(() => panesEl.classList.contains('is-right-maximized'))
       assert.equal(dispatchWindowKey({ key: 'Escape' }).defaultPrevented, true)
       await waitForCondition(() => !panesEl.classList.contains('is-right-maximized'))
-      await act(async () => primaryTa.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
+      await actEvent(primaryTa, new FocusEvent('focusin', { bubbles: true }))
       const n2 = fired.length
       assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, true)
       assert.deepEqual(fired.slice(n2), [{ action: 'toggle-plus-menu', panel: 'primary' }])
@@ -665,15 +661,10 @@ describe('helmx-store-shortcuts', () => {
     // Standby sidebar toggle + refocus without wiping draft + without builtin:plan omits Ctrl+.
     const planUi: PluginUiContribution[] = [{ pluginId: 'builtin:plan', surface: 'commandPalette', spec: { id: 'toggle-plan-mode', title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' }, shortcut: 'Ctrl+.', actionId: 'toggle', scope: {} } }]
     const readyStandby = () => harness.getHost()?.querySelector('[data-testid="rail-more-toggle"]') !== null && harness.getSendEvent() !== undefined
-    const openShortcutsFromRail = async (): Promise<void> => {
-      await act(async () => harness.getHost()!.querySelector<HTMLButtonElement>('[data-testid="rail-more-toggle"]')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
-      await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-      await actClick([...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes('All shortcuts'))!)
-    }
     harness.unmountOnly()
     await harness.mountApp('#/a/assistant', readyStandby, { ui: planUi })
     const host = harness.getHost()!
-    await openShortcutsFromRail()
+    await openMenuAndClick(host.querySelector('[data-testid="rail-more-toggle"]'), 'All shortcuts')
     await waitForCondition(() => (document.querySelector('.shortcuts-modal')?.textContent ?? '').includes('Toggle Plan mode'))
     assert.ok((document.querySelector('.shortcuts-modal')?.textContent ?? '').includes('Ctrl+.'))
     dispatchWindowKey(modInit('/'))
@@ -688,7 +679,7 @@ describe('helmx-store-shortcuts', () => {
 
     harness.unmountOnly()
     await harness.mountApp('#/a/assistant', readyStandby, { ui: [] })
-    await openShortcutsFromRail()
+    await openMenuAndClick(harness.getHost()!.querySelector('[data-testid="rail-more-toggle"]'), 'All shortcuts')
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
     const textNoPlan = document.querySelector<HTMLElement>('.shortcuts-modal')!.textContent ?? ''
     assert.ok(textNoPlan.includes('Keyboard shortcuts') && !textNoPlan.includes('Ctrl+.') && !textNoPlan.includes('Toggle Plan mode'))
