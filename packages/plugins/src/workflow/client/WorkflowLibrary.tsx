@@ -64,10 +64,6 @@ const readErrName = (err: unknown): string | undefined => {
   const n = asPlainRecord(asPlainRecord(err)?.['details'])?.['name']
   return typeof n === 'string' && n.trim() ? n.trim() : undefined
 }
-const createdConversationId = (raw: unknown): number | undefined => {
-  const rec = asPlainRecord(raw), candidate = rec?.['id'] ?? asPlainRecord(rec?.['conversation'])?.['id']
-  return typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate > 0 ? candidate : undefined
-}
 const seedDraft = (seed?: WorkflowRunSeed) => ({
   mode: seed?.mode ?? ('standalone' as RunTargetMode), nodeId: seed?.nodeId ?? 'local',
   cwd: seed?.cwd ?? '', profileId: seed?.profileId ?? '', conversationId: seed?.conversationId !== undefined ? String(seed.conversationId) : '',
@@ -133,33 +129,22 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
       onError: argsState.applyServerError,
     })
   }
-  const handleBindNewConversation = async () => {
+  const handleBindNewConversation = () => {
     if (bindPending) return
+    const profileId = currentConversation?.profileId
+    if (!profileId) {
+      setBindError('当前会话缺少 Profile，无法打开新对话草稿')
+      return
+    }
     setBindPending(true)
     setBindError(undefined)
     try {
-      const hasRuntimeModel = currentConversation?.runtimeModelOverride === true
-      const created = await ctx.callAction('create', {
-        title: item.name,
-        ...(currentConversation?.profileId ? { profileId: currentConversation.profileId } : {}),
+      ctx.openAgentStandby(profileId, {
         ...(currentConversation?.nodeId ? { nodeId: currentConversation.nodeId } : {}),
         ...(currentConversation?.cwd ? { cwd: currentConversation.cwd } : {}),
-        ...(!hasRuntimeModel && currentConversation?.model ? { model: currentConversation.effectiveModelRef ?? currentConversation.model } : {}),
-      }, { pluginId: 'core:conversations' })
-      const conversationId = createdConversationId(created)
-      if (conversationId === undefined) throw new Error('core:conversations.create returned invalid conversation payload')
-      if (hasRuntimeModel && currentConversation?.model) {
-        await ctx.callAction('runtime_model', {
-          conversationId,
-          model: currentConversation.model,
-          ...(currentConversation.thinkingLevel ? { thinkingLevel: currentConversation.thinkingLevel } : {}),
-          ...(currentConversation.runtimeModelResetOnRunEnd !== undefined ? { resetOnRunEnd: currentConversation.runtimeModelResetOnRunEnd } : {}),
-        }, { pluginId: 'core:conversations' })
-      } else if (currentConversation?.thinkingLevelOverride && currentConversation.thinkingLevel) {
-        await ctx.callAction('update', { conversationId, thinkingLevel: currentConversation.thinkingLevel }, { pluginId: 'core:conversations' })
-      }
-      ctx.insertComposerText(conversationId, `/workflow:${item.name} `)
-      ctx.openScreen(`conversation:${conversationId}`)
+        appendText: `/workflow:${item.name} `,
+        dedupeToken: `workflow:${item.name}`,
+      })
     } catch (error) {
       setBindError(error instanceof Error ? error.message : String(error))
     } finally {

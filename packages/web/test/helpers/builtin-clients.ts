@@ -334,7 +334,6 @@ export function createBuiltinHostHarness(options: {
     submitConversationInput: async (conversationId, input) => {
       logs.submissions.push({ conversationId, text: input.text, whenBusy: input.whenBusy })
     },
-    insertComposerText: () => {},
     openTarget: (target, opts) => {
       if (opts?.split === true) {
         logs.events.push(`openSplitScreen:${target}`)
@@ -387,7 +386,6 @@ export function createBuiltinHostHarness(options: {
         whenBusy: submitOpts?.whenBusy,
       }),
     openScreen: (target) => port.openTarget(target),
-    insertComposerText: (conversationId, text) => port.insertComposerText(conversationId, text),
     openSplitScreen: (target) => port.openTarget(target, { split: true }),
     openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
     openConversationDrawer: () => {},

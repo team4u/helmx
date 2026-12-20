@@ -94,7 +94,7 @@ describe('helmx-store-rerender-isolation', () => {
     const pluginStubCtx: NonNullable<React.ContextType<typeof PluginClientContext>> = {
       pluginId: 'test:plugin', callAction: async () => undefined,
       fetchRoute: async () => { throw new Error('fetchRoute not implemented in test stub') },
-      openScreen: () => {}, insertComposerText: () => {}, openConversationDrawer: () => {}, openSplitScreen: () => {},
+      openScreen: () => {}, openConversationDrawer: () => {}, openSplitScreen: () => {},
       openAgentStandby: () => {}, openArtifact: () => {}, openWorkbench: () => {}, closeWorkbench: () => {},
       notify: () => {}, submitInput: async () => {}, getPluginSessionDoc: async () => undefined, getPluginDoc: async () => undefined,
       theme: 'dark', locale: 'en', translate: (t: LocalizedText) => (typeof t === 'string' ? t : ''),

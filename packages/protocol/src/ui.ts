@@ -618,7 +618,6 @@ export interface PluginClientContext {
   requestChannelTicket?(channelId: string, scope?: Record<string, unknown>): Promise<{ ticket: string; expiresAt: number }>
   submitInput(text: string, options?: { conversationId?: number; whenBusy?: WhenBusy }): Promise<void>
   openScreen(target: string, options?: OpenScreenOptions): void
-  insertComposerText(conversationId: number, text: string): void
   closeScreen?(target: string, options?: CloseScreenOptions): void
   openSplitScreen(target: string, options?: OpenScreenOptions): void
   openAgentStandby(profileId: string, options?: OpenAgentStandbyOptions): void

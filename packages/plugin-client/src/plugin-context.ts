@@ -121,7 +121,6 @@ export function createPluginClientContext(
       await port.submitConversationInput(target, { text, ...(options?.whenBusy !== undefined ? { whenBusy: options.whenBusy } : {}) })
     },
     openScreen: (target, options) => port.openTarget(target, options),
-    insertComposerText: (targetConversationId, text) => port.insertComposerText(targetConversationId, text),
     ...(port.closeTarget !== undefined ? { closeScreen: (target, options) => port.closeTarget!(target, options) } : {}),
     openSplitScreen: (target, options) => port.openTarget(target, { ...options, split: true }),
     openAgentStandby: (profileId, options) => {

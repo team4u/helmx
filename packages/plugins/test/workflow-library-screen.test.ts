@@ -52,10 +52,8 @@ const submitRunButton = (scope: ParentNode): HTMLButtonElement => {
 
 function singleWorkflowActions(name: string, description: string, inputSchema: Record<string, unknown>, runId: string) {
   const wf = { name, description, updatedAt: 100, size: 512, inputSchema }
-  return (pluginId: string, actionId: string) =>
-    pluginId === 'core:conversations' && actionId === 'create' ? makeConvSummary(99, { title: name })
-    : pluginId === 'core:conversations' && actionId === 'send' ? { ok: true }
-    : actionId === 'list' ? { workflows: [wf] }
+  return (_pluginId: string, actionId: string) =>
+    actionId === 'list' ? { workflows: [wf] }
     : actionId === 'get' ? { workflow: { ...wf, script: `export const meta = { name: "${name}", description: "${description}" }\nreturn args` } }
     : actionId === 'run' ? { run: makeWfRun(runId, name, { savedName: name, createdAt: 1, updatedAt: 1 }) }
     : undefined
@@ -225,7 +223,7 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
     onAction: (_p, id, input) =>
       id === 'list' ? LIST_RAW
       : id === 'get' ? ((input as { name?: string }).name === 'audit' ? { workflow: { name: 'audit', canRunWithoutArgs: true, description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024, script: 'export const meta = { name: "audit", description: "审计流程" }\nreturn 2' } } : GET_RESULT)
-      : id === 'create' ? { id: 88, title: 'release' } : id === 'delete' ? { deleted: true, name: 'release', path: '/data/workflows/release.js' } : undefined,
+      : id === 'delete' ? { deleted: true, name: 'release', path: '/data/workflows/release.js' } : undefined,
   }, { wf: 'release' }, async ({ h, props, ui }) => {
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
     assert.ok(drawer.querySelectorAll('textarea').length === 0 && !submitRunButton(drawer).disabled)
@@ -235,10 +233,12 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
     const bindButton = buttonByText(drawer, 'Continue in new conversation')
     await actClick(bindButton)
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((action) => action.actionId === 'create').at(-1)?.input, { title: 'release', profileId: 'coder', cwd: '/tmp' })
-    assert.deepEqual(h.log.composerInserts.at(-1), { conversationId: 88, text: '/workflow:release ' })
-    assert.equal(h.log.actions.some((action) => action.actionId === 'send'), false)
-    assert.deepEqual(h.log.screens.at(-1), 'conversation:88')
+    assert.deepEqual(h.log.standbyOpens.at(-1), {
+      profileId: 'coder',
+      options: { cwd: '/tmp', appendText: '/workflow:release ', dedupeToken: 'workflow:release' },
+    })
+    assert.equal(h.log.actions.some((action) => action.pluginId === 'core:conversations'), false)
+    assert.deepEqual(h.log.screens, [])
     await actClick(buttonByText(drawer, 'Standalone'))
 
     await actClick(buttonByText(drawer, 'JSON'))
@@ -271,7 +271,6 @@ test('命令区打开工作流库后：列表选择工作流并默认绑定当�
     onAction: (_pluginId, actionId, input) => {
       if (actionId === 'list') return { workflows: [{ name: 'audit', description: 'Run audit', updatedAt: 1, size: 100 }] }
       if (actionId === 'get') return { workflow: { name: 'audit', description: 'Run audit', updatedAt: 1, size: 100, script: 'export const meta = { name: "audit" }\\nreturn 1' } }
-      if (actionId === 'create') return { id: 8, title: 'audit' }
       return undefined
     },
   }, { conversationId: '7' }, async ({ h, ui, rerender }) => {
@@ -282,27 +281,29 @@ test('命令区打开工作流库后：列表选择工作流并默认绑定当�
     const drawer = ui.container.querySelector('.wf-lib-drawer')!
     await actClick(submitRunButton(ui.container))
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((action) => action.actionId === 'create').at(-1)?.input, { title: 'audit', profileId: 'coder', cwd: '/tmp' })
-    assert.deepEqual(h.log.composerInserts.at(-1), { conversationId: 8, text: '/workflow:audit ' })
-    assert.equal(h.log.actions.some((action) => action.actionId === 'send'), false)
-    assert.deepEqual(h.log.screens.at(-1), 'conversation:8')
+    assert.deepEqual(h.log.standbyOpens.at(-1), {
+      profileId: 'coder',
+      options: { cwd: '/tmp', appendText: '/workflow:audit ', dedupeToken: 'workflow:audit' },
+    })
+    assert.equal(h.log.actions.some((action) => action.pluginId === 'core:conversations'), false)
+    assert.deepEqual(h.log.screens, [])
   })
 })
 
-test('绑定新会话继承临时模型与思考等级，并保留自动复位', async () => {
+test('绑定新会话打开标准草稿并预填工作流命令', async () => {
   await mountLibrary({
     conversationId: 12,
-    conversations: [makeConvSummary(12, { model: 'faux/runtime', runtimeModelOverride: true, runtimeModelResetOnRunEnd: true, thinkingLevel: 'high' })],
-    onAction: (_pluginId, actionId) => actionId === 'list' ? { workflows: [{ name: 'runtime-wf', description: 'Runtime', updatedAt: 1, size: 100 }] } : actionId === 'get' ? { workflow: { name: 'runtime-wf', description: 'Runtime', updatedAt: 1, size: 100, script: 'return 1' } } : actionId === 'create' ? { id: 13 } : undefined,
+    conversations: [makeConvSummary(12, { model: 'faux/runtime', runtimeModelOverride: true, thinkingLevel: 'high' })],
+    onAction: (_pluginId, actionId) => actionId === 'list' ? { workflows: [{ name: 'runtime-wf', description: 'Runtime', updatedAt: 1, size: 100 }] } : actionId === 'get' ? { workflow: { name: 'runtime-wf', description: 'Runtime', updatedAt: 1, size: 100, script: 'return 1' } } : undefined,
   }, { wf: 'runtime-wf', conversationId: '12' }, async ({ h, ui }) => {
     const drawer = ui.container.querySelector('.wf-lib-drawer')!
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((action) => action.pluginId === 'core:conversations').map((action) => [action.actionId, action.input]), [
-      ['create', { title: 'runtime-wf', profileId: 'coder', cwd: '/tmp' }],
-      ['runtime_model', { conversationId: 13, model: 'faux/runtime', thinkingLevel: 'high', resetOnRunEnd: true }],
-    ])
-    assert.deepEqual(h.log.composerInserts.at(-1), { conversationId: 13, text: '/workflow:runtime-wf ' })
+    assert.deepEqual(h.log.standbyOpens.at(-1), {
+      profileId: 'coder',
+      options: { cwd: '/tmp', appendText: '/workflow:runtime-wf ', dedupeToken: 'workflow:runtime-wf' },
+    })
+    assert.equal(h.log.actions.some((action) => action.pluginId === 'core:conversations'), false)
   })
 })
 
@@ -508,10 +509,12 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     assert.ok(drawer2.textContent?.includes('创建一个继承当前执行环境的新会话'))
     await actClick(ui.container.querySelector<HTMLButtonElement>('button[data-action="bind-new-conversation"]')!)
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'create').at(-1)?.input, { title: 'dir-wf', profileId: 'coder', nodeId: 'build-box', cwd: '/tmp' })
-    assert.deepEqual(h.log.composerInserts.at(-1), { conversationId: 99, text: '/workflow:dir-wf ' })
-    assert.equal(h.log.actions.some((a) => a.actionId === 'send'), false)
-    assert.deepEqual(h.log.screens.at(-1), 'conversation:99')
+    assert.deepEqual(h.log.standbyOpens.at(-1), {
+      profileId: 'coder',
+      options: { nodeId: 'build-box', cwd: '/tmp', appendText: '/workflow:dir-wf ', dedupeToken: 'workflow:dir-wf' },
+    })
+    assert.equal(h.log.actions.some((a) => a.pluginId === 'core:conversations'), false)
+    assert.deepEqual(h.log.screens, [])
   })
 
   dirCalls.length = 0
