@@ -5,11 +5,11 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
-import { act } from 'react'
 import type { ConversationSummary, Profile, PromptTemplate } from '@helmx/protocol'
 import { actClick, ensureHappyDom, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { actPointerDown, findByRole, queryByRole } from './helpers/dom-interactions.js'
 import { makeConversation } from './helpers/fixtures.js'
-import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { findVisibleComposerEditor, readComposerText, setComposerSelection, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 
 ensureHappyDom()
 
@@ -30,19 +30,15 @@ const makeConv = (id: number, patch: Partial<ConversationSummary> = {}): Convers
 
 /** `+` → "Prompt templates" opens the searchable picker over the template items; the `+` menu itself never lists templates. */
 async function openPlusAndClick(host: HTMLElement, text: string, checkAutoSend = false): Promise<void> {
-  act(() => host.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
-  await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length > 0)
-  const items = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-  assert.ok(!items.some((el) => (el.textContent ?? '').includes(text)), 'plus menu must not list templates directly')
-  const entry = items.find((el) => el.classList.contains('composer-plus-menu-templates-item'))!
-  assert.ok(entry !== undefined)
-  await act(async () => { entry.click(); await Promise.resolve() })
-  const option = (): HTMLElement | undefined => [...document.body.querySelectorAll<HTMLElement>('.composer-template-popover [role="option"]')].find((el) => (el.textContent ?? '').includes(text))
-  await waitForCondition(() => option() !== undefined)
+  await actPointerDown(host.querySelector('button.composer-plus-trigger'))
+  const entry = await findByRole(document.body, 'menuitem', { selector: '.composer-plus-menu-templates-item' })
+  assert.ok(queryByRole(document.body, 'menuitem', { name: text }) === null, 'plus menu must not list templates directly')
+  await actClick(entry)
+  const opt = await findByRole(document.body, 'option', { name: text, selector: '.composer-template-popover [role="option"]' })
   // Opening the picker never edits the draft; auto-send stays visible as a row hint
   assert.ok(document.body.querySelector('.composer-template-popover .helmx-completion-search input') !== null)
-  if (checkAutoSend) assert.ok((option()!.textContent ?? '').includes('Auto-send'))
-  await act(async () => { option()!.click(); await Promise.resolve() })
+  if (checkAutoSend) assert.ok((opt.textContent ?? '').includes('Auto-send'))
+  await actClick(opt)
 }
 
 describe('prompt template autoSend', () => {
@@ -70,10 +66,9 @@ describe('prompt template autoSend', () => {
     })
 
     const pickSlash = async (label: string, checkAutoSend = false) => {
-      await waitForCondition(() => [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].some((el) => (el.textContent ?? '').includes(label)))
-      const opt = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes(label))!
+      const opt = await findByRole(document.body, 'option', { name: label })
       if (checkAutoSend) assert.ok((opt.textContent ?? '').includes('Auto-send'))
-      await act(async () => { opt.click(); await Promise.resolve() })
+      await actClick(opt)
     }
 
     try {
@@ -89,19 +84,19 @@ describe('prompt template autoSend', () => {
         assert.equal(readComposerText(ed()), '')
 
         // Non-empty draft, working, pendingAsk -> fall back to filling editor without sending
-        act(() => setComposerText(ed(), 'Context first: '))
+        await typeComposerText(ed(), 'Context first: ')
         await openPlusAndClick(host, 'Quick Review')
         assert.equal(submits.length, 1)
         assert.equal(readComposerText(ed()), 'Context first: Run a quick review of recent changes.')
         // A full selection is replaced by the pick only (auto-send never fires over replaced text)
-        act(() => setComposerText(ed(), 'obsolete selection'))
-        await act(async () => { ed().focus(); ed().setSelectionRange(0, ed().value.length) })
+        await typeComposerText(ed(), 'obsolete selection')
+        setComposerSelection(ed(), 0, ed().value.length)
         await openPlusAndClick(host, 'Quick Review')
         assert.equal(submits.length, 1)
         assert.equal(readComposerText(ed()), 'Run a quick review of recent changes.')
 
         for (const patch of [{ status: 'working' as const }, { status: 'idle' as const, pendingAskCount: 1 }]) {
-          act(() => setComposerText(ed(), ''))
+          await typeComposerText(ed(), '')
           await rerender(e(Composer, { conversation: makeConv(42, patch), prefill: null }))
           await openPlusAndClick(host, 'Quick Review')
           assert.equal(submits.length, 1)
@@ -109,7 +104,7 @@ describe('prompt template autoSend', () => {
         }
 
         // Prefill autoSend fires once per tick
-        act(() => setComposerText(ed(), ''))
+        await typeComposerText(ed(), '')
         const idle = makeConv(42, { status: 'idle', pendingAskCount: 0 })
         const prefill = { text: 'Daily status check', tick: 7, onlyIfEmpty: true, activateTemplate: true, autoSend: true }
         await rerender(e(Composer, { conversation: idle, prefill }))
@@ -120,19 +115,19 @@ describe('prompt template autoSend', () => {
         assert.equal(submits.length, 2)
 
         // Slash menu autoSend, prefix fallback, and failure rollback
-        act(() => setComposerText(ed(), '/triage'))
+        await typeComposerText(ed(), '/triage')
         await pickSlash('Triage Now', true)
         await waitForCondition(() => submits.length === 3)
         assert.deepEqual(submits[2]!.body, { text: 'Triage all open issues.', model: 'anthropic/claude-opus-4-6', thinkingLevel: 'medium', modelScope: 'nextTurn' })
         assert.equal(readComposerText(ed()), '')
 
-        act(() => setComposerText(ed(), 'Prefix /triage'))
+        await typeComposerText(ed(), 'Prefix /triage')
         await pickSlash('Triage Now')
         assert.equal(submits.length, 3)
         assert.equal(readComposerText(ed()), 'Prefix Triage all open issues.')
 
         failNext = true
-        act(() => setComposerText(ed(), ''))
+        await typeComposerText(ed(), '')
         await openPlusAndClick(host, 'Triage Now')
         await waitForCondition(() => submits.length === 4 && readComposerText(ed()) === 'Triage all open issues.')
       })

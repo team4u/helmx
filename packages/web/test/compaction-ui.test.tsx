@@ -1,10 +1,10 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, test } from 'vitest'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
-import { act } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
-import { actClick, actKey, mountDomRoot, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actKey, ensureHappyDom, flushAct, flushMacrotask, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { actPointerDown, getByRole } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation as makeBaseConv, makeSnapshot } from './helpers/fixtures.js'
 import { makeTestStore } from './helpers/store.js'
@@ -13,21 +13,19 @@ import type { HelmxStoreValue, ToastNotice } from '../src/lib/types.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { getComposerPlaceholder, parseCompactSlashCommand } from '../src/conversation/composer-model.js'
-import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { findVisibleComposerEditor, readComposerText, typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { TimelineFixture as ConversationTimeline } from './helpers/timeline-fixture.js'
 import { Composer } from '../src/conversation/Composer.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 
+ensureHappyDom()
 const enT = createWebTranslator('en')
 const e = React.createElement
-class NoopResizeObserver { observe() {} unobserve() {} disconnect() {} }
 
 describe('compaction-ui', () => {
-  let savedRO: unknown
-  beforeEach(() => { savedRO = globalThis.ResizeObserver; (globalThis as { ResizeObserver?: unknown }).ResizeObserver = NoopResizeObserver })
-  afterEach(() => { document.body.innerHTML = ''; window.history.replaceState(null, '', '/'); (globalThis as { ResizeObserver?: unknown }).ResizeObserver = savedRO })
+  afterEach(() => resetHappyDom())
 
   const makeConv = (overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
     makeBaseConv(overrides.id ?? 1, { title: '会话 1', cwd: '/tmp', model: 'faux/faux-1', thinkingLevel: '', completionSeq: 0, createdAt: 1, updatedAt: 1, ...overrides })
@@ -46,9 +44,9 @@ describe('compaction-ui', () => {
     })
   }
   async function typeAndSend(ta: HTMLElement, text: string, init: KeyboardEventInit = {}) {
-    await act(async () => { setComposerText(ta, text) })
+    await typeComposerText(ta, text)
     await actKey(ta, 'Enter', init)
-    await act(async () => {})
+    await flushAct(1)
   }
 
   test('parseCompactSlashCommand & ConversationTimeline pending divider ordering + scroll anchor', async () => {
@@ -79,16 +77,15 @@ describe('compaction-ui', () => {
     const baseConv = makeConv({ status: 'idle', contextUsage: { tokens: 50_000, contextWindow: 100_000, compacting: false } })
     const s2 = makeStore(baseConv, { conversationDetails: { 1: { ...baseConv, entries: [entries[0]!] } } })
     const renderTl = (c: ConversationSummary) => e(HostStoreProviders, { value: s2 }, e(ConversationTimeline, { conversation: c, detailEntries: [entries[0]!], onRequestEdit: () => {} }))
-    const mounted = await mountDomRoot(renderTl(baseConv))
-    try {
-      const scroller = mounted.host.querySelector<HTMLElement>('.timeline-scroll')!
+    await withMountedRoot(renderTl(baseConv), async ({ host, rerender }) => {
+      const scroller = host.querySelector<HTMLElement>('.timeline-scroll')!
       let scrollHeight = 200
       Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
       Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => scrollHeight })
       scrollHeight = 260
-      await mounted.rerender(renderTl(conv))
+      await rerender(renderTl(conv))
       assert.equal(scroller.scrollTop, 260)
-    } finally { mounted.unmount() }
+    })
   })
 
   test('Composer: compacting=true busy/steer/followUp + /compact instructions & repeat block', async (t) => {
@@ -99,7 +96,7 @@ describe('compaction-ui', () => {
     await withMountedRoot(e(HostStoreProviders, { value: makeStore(compactingConv) }, e(Composer, { conversation: compactingConv, prefill: null })), async ({ host }) => {
       const ta = await waitForComposerEditor(host)
       assert.ok(ta.placeholder === getComposerPlaceholder(true, false, enT) && host.querySelector('button.composer-abort-button[aria-label="Stop the current execution"]') !== null)
-      await act(async () => { setComposerText(ta, '精简后跟进') })
+      await typeComposerText(ta, '精简后跟进')
       assert.ok(host.querySelector('button.composer-steer-action') !== null)
       await actKey(ta, 'Enter')
       assert.equal(captured.length, 1)
@@ -113,9 +110,8 @@ describe('compaction-ui', () => {
     const idleConv = makeConv({ status: 'idle', contextUsage: { tokens: 30_000, contextWindow: 100_000, compacting: false } })
     const store = makeStore(idleConv)
     const renderComp = (c: ConversationSummary) => e(HostStoreProviders, { value: store }, e(Composer, { conversation: c, prefill: null }))
-    const mounted = await mountDomRoot(renderComp(idleConv))
-    try {
-      const ta = await waitForComposerEditor(mounted.host)
+    await withMountedRoot(renderComp(idleConv), async ({ host, rerender }) => {
+      const ta = await waitForComposerEditor(host)
       await typeAndSend(ta, '/compact 保留测试与错误日志')
       assert.equal(captured.length, 1)
       assert.ok(captured[0]!.path === '/api/conversations/1/compact' && readComposerText(ta) === '')
@@ -126,12 +122,12 @@ describe('compaction-ui', () => {
       assert.equal(captured.length, 2)
       assert.ok(captured[1]!.path === '/api/conversations/1/compact' && captured[1]!.body === undefined)
 
-      await mounted.rerender(renderComp(compactingConv))
-      const activeTa = findVisibleComposerEditor(mounted.host)!
+      await rerender(renderComp(compactingConv))
+      const activeTa = findVisibleComposerEditor(host)!
       await typeAndSend(activeTa, '/compact 再精简一次')
       assert.ok(captured.length === 2 && readComposerText(activeTa) === '')
       assert.ok(store.getNotices().some((n) => n.level === 'info' && n.title === 'Context compaction in progress' && n.target?.kind === 'conversation' && n.target.conversationId === 1))
-    } finally { mounted.unmount() }
+    })
   })
 
   test('ConversationPane: compacting=true disables menu item with spinner and renders pending divider', async () => {
@@ -151,12 +147,11 @@ describe('compaction-ui', () => {
     }, async () => {
       window.history.replaceState(null, '', '#/c/1')
       await withMountedRoot(e(HelmxStoreProvider, null, e(ConversationPane, { conversationId: 1 })), async ({ host }) => {
-        await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+        await flushMacrotask(30)
         assert.match(host.querySelector('.context-divider-label')?.textContent ?? '', /Compacting context…/)
-        const menuBtn = document.querySelector<HTMLButtonElement>('.pane-more-menu button[aria-label="More conversation actions"]')!
-        await act(async () => { menuBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-        const compactItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('Compacting context…'))!
-        assert.ok(compactItem !== undefined && compactItem.getAttribute('aria-disabled') === 'true' && compactItem.querySelector('svg.spin-slow') !== null)
+        await actPointerDown(document.querySelector('.pane-more-menu button[aria-label="More conversation actions"]'))
+        const compactItem = getByRole(document, 'menuitem', { name: 'Compacting context…' })
+        assert.ok(compactItem.getAttribute('aria-disabled') === 'true' && compactItem.querySelector('svg.spin-slow') !== null)
         await actClick(compactItem)
         assert.equal(compactCalls.length, 0)
       })

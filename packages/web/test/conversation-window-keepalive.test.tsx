@@ -5,7 +5,8 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
-import { actClick, flushMicrotasks, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, flushMicrotasks, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actHashChange, openMenuAndClick } from './helpers/dom-interactions.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { deferred, makeAssistantEntry, makeConversation, makeSnapshotFrame, makeUserEntry } from './helpers/fixtures.js'
 import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -122,7 +123,7 @@ async function openConv(conversationId: number) {
   if (p?.querySelector('.composer-editor-host')) await waitForComposerEditor(p)
 }
 async function navHash(hash: string) {
-  await act(async () => { window.location.hash = hash; window.dispatchEvent(new Event('hashchange')) })
+  await actHashChange(hash)
   await flushMicrotasks()
   if (mounted) await waitForVisiblePaneEditors()
 }
@@ -131,13 +132,13 @@ const pushEvent = async (seq: number, event: unknown) => { await act(async () =>
 
 describe('conversation-window-keepalive', () => {
   afterEach(() => {
-    mounted?.unmount(); mounted = undefined; document.body.innerHTML = ''
-    window.history.replaceState(null, '', '/')
+    mounted?.unmount(); mounted = undefined
     mediaHandle?.restore(); mediaHandle = undefined
     restoreFetch?.(); restoreFetch = undefined
     sendEvent = navigateTo = storeRef = undefined
     detailEntriesOverride = {}
     conversations = [summary(1), summary(2), summary(3), summary(4)]
+    resetHappyDom()
   })
 
   test('A -> B -> A 保活 scroller/滚动位/草稿，StrictMode 双挂、非会话往返、LRU 淘汰与分屏缓存保护', async () => {
@@ -220,13 +221,7 @@ describe('conversation-window-keepalive', () => {
     await mount('#/c/1')
     const ep = findPane(1)!
     // 历史消息的「编辑并重发」位于页脚「更多」菜单内（Radix 浮层挂 document.body）。
-    const requestEdit = async () => {
-      await act(async () => { ep.querySelector<HTMLButtonElement>('.msg-human-footer .msg-more-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-      await flushMicrotasks()
-      await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
-      await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Edit and resend'))!)
-      await flushMicrotasks()
-    }
+    const requestEdit = async () => { await openMenuAndClick(ep.querySelector('.msg-human-footer .msg-more-trigger'), 'Edit and resend'); await flushMicrotasks() }
     await requestEdit()
     await openConv(2); await openConv(1)
     assert.ok(readComposerText(paneTextarea(ep)) === 'steer message' && ep.querySelector('.composer-edit-banner'))

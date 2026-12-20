@@ -4,7 +4,8 @@ import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginUiContribution, Profile } from '@helmx/protocol'
-import { actClick, ensureHappyDom, flushMacrotask, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot, resetHappyDom, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actPointerDown, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeConversation, makeTestStore, type TestStoreOverrides } from './helpers/fixtures.js'
 import {
   buildWorkspaceTabGroups, buildWorkspaceTabMruKeys, createEmptyWorkspaceTabsState,
@@ -23,22 +24,19 @@ const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspac
 const { ConversationPaneActions } = await import('../src/conversation/conversation-pane/ConversationPaneActions.js')
 const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 
-const origMatchMedia = window.matchMedia
-const origInnerWidth = window.innerWidth
+let mediaMock: MockMatchMediaHandle | undefined
 let mounted: MountedDomRoot | undefined
 let activeStore: HelmxExternalStore | undefined
 
 function setViewportWidth(width: number, coarse = width <= 860): void {
-  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
-  window.matchMedia = ((query: string) => {
-    let matches = false
+  mediaMock?.restore()
+  mediaMock = mockMatchMedia((query) => {
     const maxMatch = /\(max-width:\s*(\d+)px\)/.exec(query)
-    if (maxMatch !== null) matches = width <= Number(maxMatch[1])
+    if (maxMatch !== null) return width <= Number(maxMatch[1])
     const minMatch = /\(min-width:\s*(\d+)px\)/.exec(query)
-    if (minMatch !== null) matches = width >= Number(minMatch[1])
-    if (query.includes('pointer: coarse')) matches = coarse
-    return { matches, media: query, onchange: null, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false } as unknown as MediaQueryList
-  }) as typeof window.matchMedia
+    if (minMatch !== null) return width >= Number(minMatch[1])
+    return query.includes('pointer: coarse') && coarse
+  }, { innerWidth: width })
 }
 
 async function mount(element: React.ReactElement): Promise<HTMLElement> {
@@ -54,14 +52,7 @@ const mountMobileScreen = (store: HelmxExternalStore, title: string, children?: 
 )
 
 const clickAndFlush = async (el: HTMLElement) => { await actClick(el); await flushMacrotask(0) }
-const openPointerMenu = async (trigger: HTMLElement) => {
-  await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  await flushMacrotask(0)
-}
-const dispatchWinEvent = async (type: 'popstate' | 'hashchange') => {
-  await act(async () => { window.dispatchEvent(new Event(type)) })
-  await flushMacrotask(0)
-}
+const dispatchWinEvent = async (type: 'popstate' | 'hashchange') => { await actEvent(window, new Event(type)); await flushMacrotask(0) }
 
 const DEFAULT_PROFILES: Profile[] = [
   { id: 'assistant', name: 'Personal Assistant', description: '', systemPrompt: '', allowedTools: [] } as unknown as Profile,
@@ -97,9 +88,9 @@ describe('mobile-workspace-tabs', () => {
     if (mounted) { await mounted.unmount(); mounted = undefined }
     activeStore?.dispose()
     activeStore = undefined
-    document.body.innerHTML = ''
-    window.matchMedia = origMatchMedia
-    Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
+    mediaMock?.restore()
+    mediaMock = undefined
+    resetHappyDom()
   })
 
   test('pure helpers: background status priority, MRU ordering with active first, and subtitle derivation', () => {
@@ -253,8 +244,9 @@ describe('mobile-workspace-tabs', () => {
     await actClick(workbenchBtn)
     assert.equal(workbenchCount, 1)
 
-    await openPointerMenu(host.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')!)
-    const menuItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
+    await actPointerDown(host.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]'))
+    await flushMacrotask(0)
+    const menuItems = queryAllByRole<HTMLElement>(document, 'menuitem', { selector: '.pane-more-popover [role="menuitem"]' })
     // "New topic (/new)" leads the menu and commits through the same handler as `/new`; outline stays out
     // of the menu when there is nothing to outline.
     assert.equal(menuItems[0]?.textContent, 'New topic (/new)')
@@ -279,7 +271,7 @@ describe('mobile-workspace-tabs', () => {
     const host = await mountMobileScreen(store, 'Clean Chat')
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
     const closeDirtyBtn = host.querySelector<HTMLButtonElement>(`[data-tab-key="${dirtyKey}"] .helmx-tab-switcher-close`)!
-    await act(async () => { closeDirtyBtn.click(); await flushMacrotask(0) })
+    await clickAndFlush(closeDirtyBtn)
     await flushMacrotask(0)
     assert.ok(store.getWorkspaceTabs().strip.activeKey === dirtyKey && host.querySelector('.mobile-workspace-tab-switcher') === null)
   })
@@ -331,10 +323,7 @@ describe('mobile-workspace-tabs', () => {
 
     store.setWorkspaceTabDynamicMeta(archKey, { title: 'arch.md', dirty: true })
     store.registerWorkspaceTabCloseGuard(archKey, async () => false)
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>(`${notesGroupSel} .helmx-tab-switcher-group-close`)!.click()
-      await flushMacrotask(0)
-    })
+    await clickAndFlush(host.querySelector<HTMLButtonElement>(`${notesGroupSel} .helmx-tab-switcher-group-close`)!)
     await flushMacrotask(0)
     assert.ok(store.getWorkspaceTabs().strip.activeKey === archKey && host.querySelector('.mobile-workspace-tab-switcher') === null &&
       !store.getWorkspaceTabs().strip.tabs.some((tab) => tab.key.includes('plan.md')))
@@ -369,8 +358,9 @@ describe('mobile-workspace-tabs', () => {
 
     const moreBtn = sw2.querySelector<HTMLButtonElement>('.helmx-tab-switcher-more-btn')!
     assert.equal(moreBtn.getAttribute('aria-label'), 'Tab actions')
-    await openPointerMenu(moreBtn)
-    const menuItems = [...sw2.querySelectorAll<HTMLElement>('.helmx-tab-switcher-menu [role="menuitem"]')]
+    await actPointerDown(moreBtn)
+    await flushMacrotask(0)
+    const menuItems = queryAllByRole<HTMLElement>(sw2, 'menuitem', { selector: '.helmx-tab-switcher-menu [role="menuitem"]' })
     assert.deepEqual(menuItems.map((el) => el.textContent?.trim()), ['Move to right panel', 'Reopen closed tab', 'Close others', 'Close all'])
     assert.ok(menuItems.every((el) => !el.classList.contains('helmx-dropdown-item-danger')))
 
@@ -378,8 +368,8 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(store.getWorkspaceTabs().strip.activeKey === 'c/3' && host.querySelector('.mobile-workspace-tab-switcher') === null)
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
-    await openPointerMenu(host.querySelector<HTMLButtonElement>('.mobile-workspace-tab-switcher .helmx-tab-switcher-more-btn')!)
-    await clickAndFlush([...host.querySelectorAll<HTMLElement>('.helmx-tab-switcher-menu [role="menuitem"]')].find((el) => el.textContent?.trim() === 'Close others')!)
+    await openMenuAndClick(host.querySelector('.mobile-workspace-tab-switcher .helmx-tab-switcher-more-btn'), 'Close others', { scope: host, exact: true })
+    await flushMacrotask(0)
     assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((tab) => tab.key), ['c/3'])
   })
 
