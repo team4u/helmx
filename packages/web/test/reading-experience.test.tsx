@@ -34,12 +34,12 @@ import { TimelineHumanMessage } from '../src/conversation/TimelineHumanMessage.j
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { TurnTouchedFilesContext } from '../src/conversation/turn-touched-files-context.js'
 import { pinElementViewportTop } from '../src/lib/dom-scroll.js'
-import { actClick, actKey, flushMacrotask, flushMicrotasks, makeRect, mockMatchMedia, mountDomRoot, waitForCondition, withMockClipboard } from './helpers/dom-harness.js'
+import { actClick, actEvent, buttonByText, flushMacrotask, flushMicrotasks, makeRect, mockMatchMedia, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { actPointerDown, getByLabel, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const e = React.createElement
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
@@ -154,42 +154,37 @@ describe('reading-experience', () => {
       const store2 = makeTestStore({ conversations: [conv2], conversationDetails: { [conv2.id]: { ...conv2, entries: [e3, e4] } } })
       const renderTl = (detailEntries: ConversationEntry[], outlineScrollRequest?: OutlineScrollRequest) =>
         e(HostStoreProviders, { value: store2 }, e(ConversationTimeline, { conversation: conv2, detailEntries, outlineScrollRequest, onRequestEdit: () => {} }))
-      const m2 = await mountDomRoot(renderTl([e3, e4]))
-      try {
-        const scroller = m2.host.querySelector<HTMLElement>('.timeline-scroll')!
+      await withMountedRoot(renderTl([e3, e4]), async ({ host, rerender }) => {
+        const scroller = host.querySelector<HTMLElement>('.timeline-scroll')!
         let top2 = 880
         Object.defineProperties(scroller, { scrollHeight: { configurable: true, get: () => 1600 }, clientHeight: { configurable: true, get: () => 600 }, scrollTop: { configurable: true, get: () => top2, set: (v: number) => { top2 = Math.max(0, Math.min(v, 1000)) } } })
         scroller.scrollTo = ((opts?: ScrollToOptions) => { if (opts?.top !== undefined) top2 = opts.top }) as HTMLElement['scrollTo']
-        await act(async () => {
-          const wheel = new Event('wheel', { bubbles: true })
-          Object.defineProperty(wheel, 'deltaY', { value: -120 })
-          scroller.dispatchEvent(wheel)
-          top2 = 880
-          scroller.dispatchEvent(new Event('scroll'))
-        })
-        assert.ok(m2.host.querySelector('.timeline-scroll-bottom-btn') === null)
+        await actEvent(scroller, new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
+        top2 = 880
+        await actEvent(scroller, new Event('scroll'))
+        assert.ok(host.querySelector('.timeline-scroll-bottom-btn') === null)
 
         const prepended = [e1, e2, e3, e4]
-        await m2.rerender(renderTl(prepended))
-        assert.ok(m2.host.querySelector('.timeline-scroll-bottom-btn') === null)
+        await rerender(renderTl(prepended))
+        assert.ok(host.querySelector('.timeline-scroll-bottom-btn') === null)
 
         const appended = [...prepended, { id: 14, kind: 'helmx.input' as const, data: { id: 'in-14', text: '定时触发更新', origin: 'trigger' as const }, createdAt: 1000 }, assistantEntry(15, '新回复')]
-        await m2.rerender(renderTl(appended))
-        const pill = m2.host.querySelector<HTMLButtonElement>('.timeline-scroll-bottom-btn--pill')!
+        await rerender(renderTl(appended))
+        const pill = host.querySelector<HTMLButtonElement>('.timeline-scroll-bottom-btn--pill')!
         assert.match(pill.textContent ?? '', /2/)
         await actClick(pill)
-        assert.ok(m2.host.querySelector('.timeline-scroll-bottom-btn') === null)
+        assert.ok(host.querySelector('.timeline-scroll-bottom-btn') === null)
 
         await act(async () => { store2.actions.openTarget({ kind: 'conversation', conversationId: conv2.id }, { highlightEntryId: 99999 }) })
         await flushMacrotask(10)
-        assert.ok(scrolledEls.includes(m2.host.querySelector<HTMLElement>('.timeline-error-notice-wrap')!))
+        assert.ok(scrolledEls.includes(host.querySelector<HTMLElement>('.timeline-error-notice-wrap')!))
 
-        const aWrap = m2.host.querySelector<HTMLElement>('[data-entry-id="15"]')!
+        const aWrap = host.querySelector<HTMLElement>('[data-entry-id="15"]')!
         const reveals: unknown[] = []
         aWrap.addEventListener('helmx:reveal-outline-card', (ev) => reveals.push((ev as CustomEvent).detail))
-        await m2.rerender(renderTl(appended, { entryId: '15', cardId: 'batch-tool-1', tick: 1 }))
+        await rerender(renderTl(appended, { entryId: '15', cardId: 'batch-tool-1', tick: 1 }))
         assert.deepEqual(reveals, [{ cardId: 'batch-tool-1' }])
-      } finally { m2.unmount() }
+      })
     } finally {
       ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = savedIO
       HTMLElement.prototype.scrollIntoView = origScrollIntoView
@@ -202,61 +197,57 @@ describe('reading-experience', () => {
     const tree = (text: string, streaming?: boolean) => e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 1, streaming }))
     await withMockClipboard(async (clipboard) => {
       // 整篇路径（从未流式）按正文切片；悬浮入口为图标态，aria-label / title 具名
-      const whole = await mountDomRoot(tree(md))
-      try {
-        const wrap = whole.host.querySelector<HTMLElement>('.msg-md-table-wrap')!
-        const chip = whole.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!
+      await withMountedRoot(tree(md), async ({ host }) => {
+        const wrap = host.querySelector<HTMLElement>('.msg-md-table-wrap')!
+        const chip = host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!
         assert.ok(wrap.getAttribute('data-table-copy') === 'true')
         assert.ok(chip.classList.contains('btn-ghost') && chip.classList.contains('btn-icon-xs') && chip.getAttribute('aria-label') === 'Copy source' && chip.getAttribute('title') === 'Copy source')
-        assert.ok(whole.host.querySelector('.msg-md-table-bar') === null)
+        assert.ok(host.querySelector('.msg-md-table-bar') === null)
         await actClick(chip); await flushMicrotasks()
         assert.deepEqual([clipboard.lastText(), chip.getAttribute('data-copied')], [md, 'true'])
-      } finally { whole.unmount() }
+      })
 
       // 流式末块仍在生成时不提供复制；流式结束后留在分块路径，仍按块原文切片
-      const live = await mountDomRoot(tree(md, true))
-      try {
-        assert.ok(live.host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === null)
-        assert.ok(live.host.querySelector('.msg-md-table-actions') === null && live.host.querySelector('.msg-md-table-bar') === null)
-        await live.rerender(tree(md, false))
-        assert.ok(live.host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === 'true')
-        await actClick(live.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!); await flushMicrotasks()
+      await withMountedRoot(tree(md, true), async ({ host, rerender }) => {
+        assert.ok(host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === null)
+        assert.ok(host.querySelector('.msg-md-table-actions') === null && host.querySelector('.msg-md-table-bar') === null)
+        await rerender(tree(md, false))
+        assert.ok(host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === 'true')
+        await actClick(host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!); await flushMicrotasks()
         assert.equal(clipboard.lastText(), md)
-      } finally { live.unmount() }
+      })
 
       // 引用块内的表格：续行 `> ` 剥离后复制
-      const quoted = await mountDomRoot(tree('> | a | b |\n> | --- | --- |\n> | 1 | 2 |'))
-      try {
-        assert.ok(quoted.host.querySelector('blockquote') !== null)
-        await actClick(quoted.host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!); await flushMicrotasks()
+      await withMountedRoot(tree('> | a | b |\n> | --- | --- |\n> | 1 | 2 |'), async ({ host }) => {
+        assert.ok(host.querySelector('blockquote') !== null)
+        await actClick(host.querySelector<HTMLButtonElement>('.msg-md-table-actions button')!); await flushMicrotasks()
         assert.equal(clipboard.lastText(), '| a | b |\n| --- | --- |\n| 1 | 2 |')
-      } finally { quoted.unmount() }
+      })
 
       // 宽表：复制入口进入顶栏；展开弹层提供「复制源码 / 复制 CSV」菜单
       const wideMd = '| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |'
-      const wide = await mountDomRoot(tree(wideMd))
-      try {
-        const scroller = wide.host.querySelector<HTMLElement>('.msg-md-table-scroll')!
+      await withMountedRoot(tree(wideMd), async ({ host }) => {
+        const scroller = host.querySelector<HTMLElement>('.msg-md-table-scroll')!
         Object.defineProperties(scroller, { clientWidth: { configurable: true, get: () => 280 }, scrollWidth: { configurable: true, get: () => 680 }, scrollLeft: { configurable: true, get: () => 0 } })
-        await act(async () => { window.dispatchEvent(new Event('resize')) })
-        const bar = wide.host.querySelector<HTMLElement>('.msg-md-table-bar')!
-        assert.ok(bar !== null && wide.host.querySelector('.msg-md-table-actions') === null)
-        assert.ok(wide.host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === 'true')
-        const barCopy = [...bar.querySelectorAll('button')].find((b) => b.textContent === 'Copy source')!
-        const barExpand = wide.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!
+        await actEvent(window, new Event('resize'))
+        const bar = host.querySelector<HTMLElement>('.msg-md-table-bar')!
+        assert.ok(bar !== null && host.querySelector('.msg-md-table-actions') === null)
+        assert.ok(host.querySelector('.msg-md-table-wrap')?.getAttribute('data-table-copy') === 'true')
+        const barCopy = buttonByText(bar, /^Copy source$/)
+        const barExpand = host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!
         assert.ok(barCopy !== null && barCopy.classList.contains('btn-ghost') && barExpand.classList.contains('btn-ghost'))
         await actClick(barCopy); await flushMicrotasks()
         assert.equal(clipboard.lastText(), wideMd)
-        await actClick(wide.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!)
+        await actClick(host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!)
         const trigger = document.querySelector<HTMLButtonElement>('.helmx-modal-fullscreen .helmx-copy-menu-trigger')!
         assert.ok(trigger !== null && trigger.textContent === 'Copy')
-        await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })); await flushMicrotasks() })
-        await waitForCondition(() => document.querySelectorAll('[role="menuitem"]').length === 2)
-        const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        await actPointerDown(trigger)
+        await waitForCondition(() => queryAllByRole(document, 'menuitem').length === 2)
+        const items = queryAllByRole(document, 'menuitem')
         assert.deepEqual(items.map((el) => el.textContent), ['Copy source', 'Copy CSV'])
         await actClick(items[0]!); await flushMicrotasks()
         assert.equal(clipboard.lastText(), wideMd)
-      } finally { wide.unmount() }
+      })
     })
   })
 
@@ -264,13 +255,12 @@ describe('reading-experience', () => {
     const store = makeTestStore()
     const md = '| A | B | C | D |\n|---|---|---|---|\n| 1 | 2 | 3 | "hi,all" |'
     const tree = (text: string) => e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 1, streaming: true }))
-    const m = await mountDomRoot(tree(md))
     const dlStub = stubCreateObjectUrl()
-    try {
-      const scroller = m.host.querySelector<HTMLElement>('.msg-md-table-scroll')!
+    await withMountedRoot(tree(md), async ({ host, rerender }) => {
+      const scroller = host.querySelector<HTMLElement>('.msg-md-table-scroll')!
       Object.defineProperties(scroller, { clientWidth: { configurable: true, get: () => 280 }, scrollWidth: { configurable: true, get: () => 680 }, scrollLeft: { configurable: true, get: () => 0 } })
-      await act(async () => { window.dispatchEvent(new Event('resize')) })
-      await actClick(m.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!)
+      await actEvent(window, new Event('resize'))
+      await actClick(host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!)
 
       const modal = document.querySelector<HTMLElement>('.helmx-modal-fullscreen')!
       const scrollRegion = modal.querySelector<HTMLElement>('.msg-md-table-modal-scroll')!
@@ -281,11 +271,11 @@ describe('reading-experience', () => {
       assert.equal(scrollRegion.dataset.freezeFirstCol, undefined)
       await actClick(chips[1]!)
       assert.equal(scrollRegion.dataset.wrapCells, 'true')
-      await m.rerender(tree(`${md}\n| 4 | 5 | 6 | streamed |`))
+      await rerender(tree(`${md}\n| 4 | 5 | 6 | streamed |`))
       assert.ok(document.querySelector('.helmx-modal-fullscreen') === modal && /4 cols × 3 rows/.test(modal.textContent ?? '') && /streamed/.test(scrollRegion.textContent ?? ''))
-      await actClick([...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.includes('Download CSV'))!)
+      await actClick(getByLabel(modal, 'Download CSV', { selector: 'button' }))
       assert.ok(dlStub.calls.length === 1 && /text\/csv/.test(dlStub.calls[0]!.type) && (await dlStub.calls[0]!.text()) === 'A,B,C,D\n1,2,3,"""hi,all"""\n4,5,6,streamed')
-    } finally { m.unmount() }
+    })
 
     // Activity hide & inert split close wide table & unregister minimized windows
     const kaTree = (staged: boolean, inert = false) => e(HostStoreProviders, { value: store },
@@ -294,78 +284,78 @@ describe('reading-experience', () => {
         e('button', { type: 'button', 'data-helmx-panel': 'primary', tabIndex: 0 }, 'Other pane'),
         e(ModalMinimizedBar),
       ))
-    const mKa = await mountDomRoot(kaTree(true))
-    try {
-      const scroller = mKa.host.querySelector<HTMLElement>('.msg-md-table-scroll')!
+    await withMountedRoot(kaTree(true), async ({ host, rerender }) => {
+      const scroller = host.querySelector<HTMLElement>('.msg-md-table-scroll')!
       Object.defineProperties(scroller, { clientWidth: { value: 280 }, scrollWidth: { value: 680 } })
-      await act(async () => { window.dispatchEvent(new Event('resize')) })
-      const expand = mKa.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!
+      await actEvent(window, new Event('resize'))
+      const expand = host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!
       const openTbl = async () => { await act(async () => expand.focus()); await actClick(expand); assert.ok(document.querySelector('.helmx-modal-fullscreen') !== null) }
       await openTbl()
-      await mKa.rerender(kaTree(false))
+      await rerender(kaTree(false))
       assert.ok(document.querySelector('.helmx-modal-fullscreen') === null)
-      await act(async () => { await flushMacrotask() })
-      assert.ok(document.activeElement === mKa.host.querySelector('[data-helmx-panel]'))
-      await mKa.rerender(kaTree(true))
+      await flushMacrotask()
+      assert.ok(document.activeElement === host.querySelector('[data-helmx-panel]'))
+      await rerender(kaTree(true))
       assert.ok(document.querySelector('.helmx-modal-fullscreen') === null)
       await openTbl()
       await actClick(document.querySelector<HTMLButtonElement>('.helmx-modal-fullscreen button[aria-label="Minimize"]')!)
       assert.ok(document.querySelector('[data-modal-restore-id]') !== null)
-      await mKa.rerender(kaTree(true, true))
-      await act(async () => { await flushMacrotask() })
+      await rerender(kaTree(true, true))
+      await flushMacrotask()
       assert.ok(document.querySelector('[data-modal-restore-id]') === null)
-      await mKa.rerender(kaTree(true))
+      await rerender(kaTree(true))
       await openTbl()
-    } finally { mKa.unmount() }
+    })
 
     // StandardCodeBlock auto-fold, fold viewport pin, download & changes workbench jump
     const cbStore = makeTestStore({ conversations: [makeConv(1)], plugins: [realChangesPlugin], uiContributions: [realChangesPanel] })
     const longDiff = ['--- a/src/feature.ts', '+++ b/src/feature.ts', '@@ -1,3 +1,3 @@', ...Array.from({ length: 40 }, (_, i) => `+line ${i + 1}`)].join('\n')
-    const mCb = await mountDomRoot(e(HostStoreProviders, { value: cbStore },
-      e(TurnTouchedFilesContext.Provider, { value: [{ conversationId: 1, path: 'src/feature.ts', displayPath: 'src/feature.ts', outsideCwd: false, kind: 'edit' as const, addedLines: 40, removedLines: 0 }] },
-        e('div', { className: 'fake-scroller', style: { overflowY: 'auto' } }, e(StandardCodeBlock, { language: 'diff', code: longDiff, conversationId: 1 })))))
     try {
-      const wrap = mCb.host.querySelector<HTMLElement>('.code-block-wrap')!
-      const body = mCb.host.querySelector<HTMLElement>('.code-block-body')!
-      const foldBtn = mCb.host.querySelector<HTMLButtonElement>('button.code-block-collapse-btn')!
-      // 模拟时间线滚动几何：块自然位置随 scrollTop 上移，头部 sticky 在 -20px，展开块高 900 / 预览块高 300
-      const scroller = mCb.host.querySelector<HTMLElement>('.fake-scroller')!
-      let scrollTop = 0
-      const scrollWrites: number[] = []
-      Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v; scrollWrites.push(v) } })
-      const header = wrap.querySelector<HTMLElement>('.code-block-header')!
-      const headerTop = (): number => {
-        const natural = 1000 - scrollTop
-        const height = wrap.dataset.foldMode === 'expanded' ? 900 : 300
-        return natural > -20 ? natural : natural + height >= 6 ? -20 : natural + height - 26
-      }
-      header.getBoundingClientRect = () => makeRect(0, 26, { top: headerTop() })
-      assert.ok(wrap.dataset.foldMode === 'preview' && mCb.host.querySelector('.code-block-line-meta')?.textContent?.includes('43'))
-      assert.ok(foldBtn.getAttribute('aria-expanded') === 'false' && foldBtn.getAttribute('aria-label') === 'Expand code block')
-      assert.ok(body.textContent!.includes('+line 11') && !body.textContent!.includes('+line 12'))
-      await actClick(mCb.host.querySelector<HTMLButtonElement>('.code-block-expand-bar')!)
-      assert.equal(wrap.dataset.foldMode, 'expanded')
-      assert.ok(body.textContent!.includes('+line 40') && foldBtn.getAttribute('aria-expanded') === 'true')
-      // 展开后再点头部折叠：回到 14 行预览而不是零行，再点一次重新展开
-      await actClick(foldBtn)
-      assert.ok(wrap.dataset.foldMode === 'preview' && body.textContent!.includes('+line 11') && !body.textContent!.includes('+line 12'))
-      assert.ok(mCb.host.querySelector('.code-block-expand-bar') !== null && foldBtn.getAttribute('aria-label') === 'Expand code block')
-      await actClick(foldBtn)
-      assert.ok(wrap.dataset.foldMode === 'expanded' && body.textContent!.includes('+line 40'))
-      // 头部没离开原位时绝不碰滚动位置
-      assert.deepEqual(scrollWrites, [])
-      // 在展开的长块里向下滚动后从 sticky 头部折叠：钉回头部，而不是让视口停在代码块下方的内容上
-      scrollTop = 1400
-      assert.ok(headerTop() === -20)
-      await actClick(foldBtn)
-      assert.ok(wrap.dataset.foldMode === 'preview' && headerTop() === -20)
-      assert.deepEqual(scrollWrites, [1294])
-      await actClick(mCb.host.querySelector<HTMLButtonElement>('button[aria-label*="Download"]')!)
-      assert.equal(dlStub.calls.length, 2)
-      await actClick(mCb.host.querySelector<HTMLButtonElement>('button.code-block-changes-btn')!)
-      assert.deepEqual([cbStore.getNavSlice().workbenchTab, cbStore.getNavSlice().workbenchParams],
-        ['plugin:builtin:changes/changes', { conversationId: 1, tab: 'plugin:builtin:changes/changes', params: { scope: 'working', file: 'src/feature.ts' } }])
-    } finally { dlStub.restore(); mCb.unmount() }
+      await withMountedRoot(e(HostStoreProviders, { value: cbStore },
+        e(TurnTouchedFilesContext.Provider, { value: [{ conversationId: 1, path: 'src/feature.ts', displayPath: 'src/feature.ts', outsideCwd: false, kind: 'edit' as const, addedLines: 40, removedLines: 0 }] },
+          e('div', { className: 'fake-scroller', style: { overflowY: 'auto' } }, e(StandardCodeBlock, { language: 'diff', code: longDiff, conversationId: 1 })))), async ({ host }) => {
+        const wrap = host.querySelector<HTMLElement>('.code-block-wrap')!
+        const body = host.querySelector<HTMLElement>('.code-block-body')!
+        const foldBtn = host.querySelector<HTMLButtonElement>('button.code-block-collapse-btn')!
+        // 模拟时间线滚动几何：块自然位置随 scrollTop 上移，头部 sticky 在 -20px，展开块高 900 / 预览块高 300
+        const scroller = host.querySelector<HTMLElement>('.fake-scroller')!
+        let scrollTop = 0
+        const scrollWrites: number[] = []
+        Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v; scrollWrites.push(v) } })
+        const header = wrap.querySelector<HTMLElement>('.code-block-header')!
+        const headerTop = (): number => {
+          const natural = 1000 - scrollTop
+          const height = wrap.dataset.foldMode === 'expanded' ? 900 : 300
+          return natural > -20 ? natural : natural + height >= 6 ? -20 : natural + height - 26
+        }
+        header.getBoundingClientRect = () => makeRect(0, 26, { top: headerTop() })
+        assert.ok(wrap.dataset.foldMode === 'preview' && host.querySelector('.code-block-line-meta')?.textContent?.includes('43'))
+        assert.ok(foldBtn.getAttribute('aria-expanded') === 'false' && foldBtn.getAttribute('aria-label') === 'Expand code block')
+        assert.ok(body.textContent!.includes('+line 11') && !body.textContent!.includes('+line 12'))
+        await actClick(host.querySelector<HTMLButtonElement>('.code-block-expand-bar')!)
+        assert.equal(wrap.dataset.foldMode, 'expanded')
+        assert.ok(body.textContent!.includes('+line 40') && foldBtn.getAttribute('aria-expanded') === 'true')
+        // 展开后再点头部折叠：回到 14 行预览而不是零行，再点一次重新展开
+        await actClick(foldBtn)
+        assert.ok(wrap.dataset.foldMode === 'preview' && body.textContent!.includes('+line 11') && !body.textContent!.includes('+line 12'))
+        assert.ok(host.querySelector('.code-block-expand-bar') !== null && foldBtn.getAttribute('aria-label') === 'Expand code block')
+        await actClick(foldBtn)
+        assert.ok(wrap.dataset.foldMode === 'expanded' && body.textContent!.includes('+line 40'))
+        // 头部没离开原位时绝不碰滚动位置
+        assert.deepEqual(scrollWrites, [])
+        // 在展开的长块里向下滚动后从 sticky 头部折叠：钉回头部，而不是让视口停在代码块下方的内容上
+        scrollTop = 1400
+        assert.ok(headerTop() === -20)
+        await actClick(foldBtn)
+        assert.ok(wrap.dataset.foldMode === 'preview' && headerTop() === -20)
+        assert.deepEqual(scrollWrites, [1294])
+        await actClick(host.querySelector<HTMLButtonElement>('button[aria-label*="Download"]')!)
+        assert.equal(dlStub.calls.length, 2)
+        await actClick(host.querySelector<HTMLButtonElement>('button.code-block-changes-btn')!)
+        assert.deepEqual([cbStore.getNavSlice().workbenchTab, cbStore.getNavSlice().workbenchParams],
+          ['plugin:builtin:changes/changes', { conversationId: 1, tab: 'plugin:builtin:changes/changes', params: { scope: 'working', file: 'src/feature.ts' } }])
+      })
+    } finally { dlStub.restore() }
 
     // pinElementViewportTop：内层滚到头时由外层补齐，非滚动祖先跳过
     const outer = Object.assign(document.createElement('div'), { className: 'pin-outer' }); outer.style.overflowY = 'auto'
@@ -398,22 +388,23 @@ describe('reading-experience', () => {
     const item = buildTimelineItems([humanEntry(901, '请参考上下文', { references: refs })])[0]!
     assert.equal(item.kind, 'human')
     const mm = mockMatchMedia((q) => q.includes('min-width'))
-    const mRef = await mountDomRoot(e(HostStoreProviders, { value: refStore }, e('div', { 'data-helmx-panel': 'split' }, e(TimelineHumanMessage, { conversation: conv, item, onRequestEdit: () => {}, onForkFromHere: async () => {}, onWithdrawQueuedEdit: async () => {} }))))
     try {
-      assert.ok(mRef.host.querySelector('[role="link"][aria-disabled="true"]') !== null)
-      const chipBtns = [...mRef.host.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
-      assert.equal(chipBtns.length, 3)
-      await actClick(chipBtns[1]!)
-      assert.ok(refStore.getNavSlice().rightOpen)
-      assert.deepEqual(refStore.getNavSlice().rightStage.tabs[0], { kind: 'artifact', artifactId: 'art-42', conversationId: conv.id })
-      await withFetchStub(async () => jsonOk({ ok: true, workspacePath: 'src/main.ts', resolvedPath: 'src/main.ts', insideCwd: true, content: 'export const ok = 1\n', mime: 'text/typescript', size: 20 }), async () => {
-        await actClick(chipBtns[0]!, { metaKey: true })
-        await flushMacrotask(10)
+      await withMountedRoot(e(HostStoreProviders, { value: refStore }, e('div', { 'data-helmx-panel': 'split' }, e(TimelineHumanMessage, { conversation: conv, item, onRequestEdit: () => {}, onForkFromHere: async () => {}, onWithdrawQueuedEdit: async () => {} }))), async ({ host }) => {
+        assert.ok(host.querySelector('[role="link"][aria-disabled="true"]') !== null)
+        const chipBtns = [...host.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
+        assert.equal(chipBtns.length, 3)
+        await actClick(chipBtns[1]!)
+        assert.ok(refStore.getNavSlice().rightOpen)
+        assert.deepEqual(refStore.getNavSlice().rightStage.tabs[0], { kind: 'artifact', artifactId: 'art-42', conversationId: conv.id })
+        await withFetchStub(async () => jsonOk({ ok: true, workspacePath: 'src/main.ts', resolvedPath: 'src/main.ts', insideCwd: true, content: 'export const ok = 1\n', mime: 'text/typescript', size: 20 }), async () => {
+          await actClick(chipBtns[0]!, { metaKey: true })
+          await flushMacrotask(10)
+        })
+        assert.deepEqual(refStore.getNavSlice().rightStage.tabs.at(-1), { kind: 'file', conversationId: conv.id, path: 'src/main.ts', startLine: 10, endLine: 25 })
+        assert.notEqual(refStore.getNavSlice().rightStage.previewKey, refStore.getNavSlice().rightStage.activeKey)
+        await actClick(chipBtns[2]!)
+        assert.deepEqual(refStore.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
       })
-      assert.deepEqual(refStore.getNavSlice().rightStage.tabs.at(-1), { kind: 'file', conversationId: conv.id, path: 'src/main.ts', startLine: 10, endLine: 25 })
-      assert.notEqual(refStore.getNavSlice().rightStage.previewKey, refStore.getNavSlice().rightStage.activeKey)
-      await actClick(chipBtns[2]!)
-      assert.deepEqual(refStore.getNavSlice().rightTarget, { kind: 'conversation', conversationId: 11 })
-    } finally { mm.restore(); mRef.unmount() }
+    } finally { mm.restore() }
   })
 })

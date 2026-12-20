@@ -11,18 +11,8 @@ import { afterEach, describe, it } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary, Profile, ToolEditDiff } from '@helmx/protocol/browser'
-import {
-  actClick,
-  ensureHappyDom,
-  flushMacrotask,
-  flushMicrotasks,
-  mockMatchMedia,
-  mountDomRoot,
-  resetHappyDom,
-  waitForCondition,
-  withMockClipboard,
-  type MountedDomRoot,
-} from './helpers/dom-harness.js'
+import { actClick, actEvent, ensureHappyDom, flushMacrotask, flushMicrotasks, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actPointerDown, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import {
   makeConversation as makeBaseConv,
@@ -85,15 +75,10 @@ const humanRow = (item: HumanInputItem, conversation: ConversationSummary, extra
   e(TimelineHumanMessage, { item, conversation, onRequestEdit: noop, onForkFromHere: asyncNoop, onWithdrawQueuedEdit: asyncNoop, ...extra })
 
 /** 历史消息的「更多」菜单（Radix 浮层挂 document.body）；按中英文标签任一匹配菜单项。 */
-const openMsgMenu = async (scope: Element) => {
-  const btn = scope.querySelector<HTMLButtonElement>('.msg-more-trigger')!
-  await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  await flushMicrotasks()
-  await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
+const pickMsgMenuItem = async (scope: Element, matcher: RegExp) => {
+  await openMenuAndClick(scope.querySelector('.msg-more-trigger'), matcher)
+  await flushMacrotask(0)
 }
-const msgMenuItem = (...labels: string[]) =>
-  [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((el) => labels.includes((el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim()))!
-const pickMsgMenuItem = async (...labels: string[]) => { await actClick(msgMenuItem(...labels)); await flushMacrotask(0) }
 
 function makeShellProps(overrides: Partial<React.ComponentProps<typeof ComposerInputShell>> = {}): React.ComponentProps<typeof ComposerInputShell> {
   return {
@@ -318,19 +303,14 @@ describe('WebUI conversation UX improvements', () => {
       const menuTrigger = host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button.helmx-copy-menu-trigger')!
       assert.equal(menuTrigger.getAttribute('aria-haspopup'), 'menu')
 
-      const openCopyMenu = async () => {
-        await act(async () => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })); await flushMicrotasks() })
-        await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2)
-        return [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      }
-      const firstItems = await openCopyMenu()
+      await actPointerDown(menuTrigger)
+      await waitForCondition(() => queryAllByRole(document.body, 'menuitem').length === 2)
+      const firstItems = queryAllByRole(document.body, 'menuitem')
       assert.ok(firstItems[0]?.textContent?.includes('Copy final reply') && firstItems[1]?.textContent?.includes('Copy full response'))
-      await actClick(firstItems[0])
-      await flushMicrotasks()
+      await actClick(firstItems[0]); await flushMicrotasks()
       assert.equal(copied[0], 'Final answer')
       await flushMacrotask()
-      await actClick((await openCopyMenu())[1])
-      await flushMicrotasks()
+      await openMenuAndClick(menuTrigger, 'Copy full response'); await flushMicrotasks()
       assert.equal(copied[1], 'First step intro\n\nFinal answer')
       await flushMacrotask()
 
@@ -386,7 +366,8 @@ describe('WebUI conversation UX improvements', () => {
       ))
       const imgs = [zHost.querySelector<HTMLImageElement>('img.image-lightbox-img')!, zHost.querySelector<HTMLImageElement>('img.preview-modal-image')!]
       for (const img of imgs) Object.defineProperties(img, { naturalWidth: { configurable: true, value: 2400 }, naturalHeight: { configurable: true, value: 1200 } })
-      await act(async () => { for (const img of imgs) img.dispatchEvent(new Event('load')); await flushMicrotasks() })
+      for (const img of imgs) await actEvent(img, new Event('load'))
+      await flushMicrotasks()
       const planes = [zHost.querySelector<HTMLDivElement>('.image-lightbox-stage .helmx-zoom-plane')!, zHost.querySelector<HTMLDivElement>('.preview-modal-image-stage .helmx-zoom-plane')!]
       for (const pl of planes) assert.deepEqual([pl.classList.contains('helmx-zoom-plane-sized'), pl.style.width, pl.style.height, pl.style.transform], [true, '1000px', '500px', 'translate(0px, 0px)'])
       const zoomInSel = 'button[aria-label*="Zoom in"], button[aria-label*="放大"]'
@@ -453,8 +434,8 @@ describe('WebUI conversation UX improvements', () => {
       assert.ok(rows[0]!.querySelector('.msg-ai-body .msg-human-skill-chip') === null)
       await actClick(chip0)
       assert.deepEqual([openReqs.length, store.getSnapshot().activeModal], [0, { kind: 'skill-preview', skillId: 'git-commit', conversationId: 77 }])
-      await openMsgMenu(rows[0]!); await pickMsgMenuItem('复制消息', 'Copy message')
-      await openMsgMenu(rows[0]!); await pickMsgMenuItem('编辑并重发', 'Edit and resend')
+      await pickMsgMenuItem(rows[0]!, /复制消息|Copy message/)
+      await pickMsgMenuItem(rows[0]!, /编辑并重发|Edit and resend/)
       assert.deepEqual([copied[0], editReqs[0]], ['/skill:git-commit 请帮我检查 staged diff', { text: '/skill:git-commit 请帮我检查 staged diff', entryId: 101 }])
 
       // Rows 1..5: multi, bare, unknown, mid-sentence, agent-raw
@@ -479,8 +460,8 @@ describe('WebUI conversation UX improvements', () => {
       assert.deepEqual(previewReqs[0], { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
       await actClick(refChips[1])
       assert.deepEqual(openReqs[0], { target: 'screen:plugin:docs/library?path=topics%2Foverview.md', opts: { split: true } })
-      await openMsgMenu(rows[6]!); await pickMsgMenuItem('复制消息', 'Copy message')
-      await openMsgMenu(rows[6]!); await pickMsgMenuItem('编辑并重发', 'Edit and resend')
+      await pickMsgMenuItem(rows[6]!, /复制消息|Copy message/)
+      await pickMsgMenuItem(rows[6]!, /编辑并重发|Edit and resend/)
       assert.deepEqual([copied[1], editReqs[1]], [combinedText, { text: combinedText, entryId: 201, references: [wsRef, docRef] }])
 
       // Rows 7..8: ref-only + static ref, external link unaffected

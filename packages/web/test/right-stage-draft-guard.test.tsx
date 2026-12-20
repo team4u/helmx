@@ -16,6 +16,7 @@ import { ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, Dro
 import { useScreenParams } from '@helmx/plugin-client'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import { actClick, actKey, actType, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { actPointerDown, getByRole, openMenuAndClick } from './helpers/dom-interactions.js'
 import { mountSharedPluginNamespaces } from './helpers/builtin-clients.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
@@ -104,7 +105,6 @@ const activeFrame = (): HTMLElement => q('.right-stage-frame[data-right-frame-vi
 /** Document paths whose frame instance is currently mounted (hidden frames included). */
 const mountedPaths = (): string[] => qa('[data-testid="doc-path"]').map((el) => el.textContent ?? '')
 const visibleDocPath = (): string => q('[data-testid="doc-path"]', activeFrame())?.textContent ?? ''
-const stageRoot = (): ParentNode => q('.right-stage-shell.is-inline') ?? document
 const draftInput = (path: string): HTMLInputElement => {
   const frame = qa<HTMLElement>('.right-stage-frame').find((f) => q('[data-testid="doc-path"]', f)?.textContent === path)
   assert.ok(frame !== undefined, `no frame for ${path}`)
@@ -113,11 +113,7 @@ const draftInput = (path: string): HTMLInputElement => {
 const openDoc = (path: string, opts?: { tabMode?: 'preview' | 'pinned' }) => doAndSettle(() => S().openTarget(
   { kind: 'screen', pluginId: PLUGIN, screenId: 'docs', params: { path } }, { split: true, ...(opts?.tabMode ? { tabMode: opts.tabMode } : {}) },
 ))
-const dialogButton = (text: string): HTMLButtonElement => {
-  const btn = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => (b.textContent ?? '').trim() === text)
-  assert.ok(btn !== undefined, `no alertdialog button "${text}"`)
-  return btn
-}
+const dialogButton = (name: string): HTMLButtonElement => getByRole<HTMLButtonElement>(getByRole(document, 'alertdialog'), 'button', { name, exact: true })
 const closeBtn = (path: string): HTMLButtonElement => q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey(path)}"] .helmx-tab-strip-close`)!
 async function mountDrafts(hash: string): Promise<void> {
   seedPluginClientModule(PLUGIN, MODULE, { DocsScreen }, HASH)
@@ -243,9 +239,7 @@ describe('right-stage-draft-guard', () => {
     await actClick(dialogButton('Keep editing'))
     await waitForCondition(() => q('[role="alertdialog"]') === null)
     await actClick(q<HTMLButtonElement>(`.helmx-tab-strip-item[data-tab-key="${frameKey('b.md')}"] [role="tab"]`)!)
-    await act(async () => { q<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-menu-btn')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })) })
-    await waitForCondition(() => qa('[role="menuitem"]', document.body).length > 0)
-    await actClick(qa<HTMLElement>('[role="menuitem"]', document.body).find((el) => el.textContent?.trim() === 'Close all')!)
+    await openMenuAndClick(q('.right-stage-tab-bar .helmx-tab-strip-menu-btn'), 'Close all', { exact: true })
     await waitForCondition(() => q('[role="alertdialog"]') !== null && S().rightStage.activeKey === frameKey('a.md'))
     assert.equal(qa('[role="alertdialog"]').length, 1)
     assert.deepEqual(control.guards, ['a.md', 'a.md', 'a.md'])
@@ -342,7 +336,7 @@ describe('right-stage-draft-guard', () => {
     assert.ok(draftInput('m.md') === input && input.value === 'keep this draft' && qa('[data-testid="doc-path"]').length === 1)
 
     // An open menu inside the stage is dismissed when the stage collapses.
-    await act(async () => { q<HTMLButtonElement>('.right-stage-overlay-dialog [data-testid="doc-more"]')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })) })
+    await actPointerDown(q('.right-stage-overlay-dialog [data-testid="doc-more"]'))
     await waitForCondition(() => qa('[role="menuitem"]', document.body).length > 0)
     await actClick(q<HTMLButtonElement>('.right-stage-back-btn')!)
     await waitForCondition(() => q('.right-stage-overlay-dialog') === null)

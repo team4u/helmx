@@ -8,6 +8,7 @@ import { UiStateStore } from '@helmx/ui'
 import { getLastCreatedProfileId, recordLastCreatedProfile } from '../src/profiles/last-created-profile.js'
 import { act } from 'react'
 import { actClick, actKey, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { getByLabel, getByText, openListboxAndClick, openMenuAndClick } from './helpers/dom-interactions.js'
 import { findVisibleComposerEditor, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import {
   MAIN_LABEL, clickButton, dropFiles, hasNotice, makeGate, mountStandbyApp, mountStandbyPane, pressEnter,
@@ -24,22 +25,14 @@ const TWO_MODELS = {
 const q = <T extends Element = HTMLElement>(s: string) => document.querySelector<T>(s)
 const typeAndSend = async (input: HTMLTextAreaElement, text: string) => { act(() => { typeInto(input, text) }); await act(async () => { pressEnter(input) }) }
 
-async function openNewTopicAndPick(label: string) {
-  await actClick(q<HTMLButtonElement>('.sidebar-new-topic-btn')!)
-  await settle()
-  await actClick([...document.querySelectorAll<HTMLElement>('.profile-picker-popover [role="option"]')].find((el) => el.textContent?.includes(label))!)
-  await settle()
-}
+const openNewTopicAndPick = async (label: string) => { await openListboxAndClick(q('.sidebar-new-topic-btn'), label); await settle() }
 
 async function pickModelLevel(modelSubstr: string, level: string, tempTab = false) {
   clickButton('button.composer-model-button')
   const pop = document.body.querySelector<HTMLElement>('.composer-model-popover')!
-  if (tempTab) {
-    await actClick([...pop.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find((b) => b.textContent?.trim() === 'Temp')!)
-    await settle()
-  }
-  const row = [...pop.querySelectorAll<HTMLElement>('.composer-model-row')].find((r) => r.querySelector('.composer-model-row-main')?.textContent?.includes(modelSubstr))!
-  await actClick([...row.querySelectorAll<HTMLButtonElement>('.composer-model-level-chip')].find((b) => b.textContent?.trim() === level)!)
+  if (tempTab) { await actClick(getByText(pop, /^Temp$/, '[role="radio"], button')); await settle() }
+  const row = getByText(pop, modelSubstr, '.composer-model-row')
+  await actClick(getByText(row, new RegExp(`^${level}$`), '.composer-model-level-chip'))
   await settle()
 }
 
@@ -187,9 +180,7 @@ describe('agent-standby', () => {
 
     // The top bar `···` menu keeps "New topic" as an entry with the same commit as `/new`: role only, default environment.
     await mountStandbyApp('#/c/3')
-    assert.ok(q('.conversation-topbar button[aria-label="More conversation actions"]') !== null)
-    await act(async () => { q<HTMLButtonElement>('.conversation-topbar button[aria-label="More conversation actions"]')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-    await actClick([...document.body.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) => el.textContent?.includes('New topic (/new)'))!)
+    await openMenuAndClick(getByLabel(document, 'More conversation actions'), 'New topic (/new)')
     await settle()
     assert.ok(window.location.hash === '#/a/assistant' && state.resetCalls.length + state.createCalls.length === 0 && q('.agent-standby-pane') !== null)
     // The standby composer takes the focus ticket; the closed menu does not pull focus back.
@@ -231,10 +222,10 @@ describe('agent-standby', () => {
     state.modelsOverride = { ...TWO_MODELS, defaultModel: 'faux/glm-4.6' }
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     clickButton('button.composer-model-button')
-    await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => b.textContent?.includes('claude-opus-4-6'))!); await settle()
+    await actClick(buttonByText(document.body, 'claude-opus-4-6')); await settle()
     assert.ok(q('button.composer-model-button')?.textContent?.includes('claude-opus-4-6'))
     clickButton('button.composer-model-button')
-    const resetBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button.composer-model-reset')].find((b) => b.textContent?.includes('Follow profile default'))!
+    const resetBtn = buttonByText(document.body, 'Follow profile default')
     assert.equal(resetBtn.disabled, false); await actClick(resetBtn); await settle()
     assert.ok(q('button.composer-model-button')?.textContent?.includes('glm-4.6'))
     await typeAndSend(textarea(MAIN_LABEL), 'Default model发送')

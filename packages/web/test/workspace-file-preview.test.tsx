@@ -9,7 +9,8 @@ import { ModalMinimizedBar, ModalWindowProvider, ModalWindowRegistry } from '@he
 import type { ActiveModal } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { setStoredToken } from '../src/lib/api.js'
-import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, makeRect, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, makeRect, withMountedRoot } from './helpers/dom-harness.js'
+import { getByRole, openMenuAndClick, queryByRole } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 
@@ -31,14 +32,7 @@ async function flush(rounds = 8): Promise<void> {
 }
 const clickAndFlush = async (el: Element | null | undefined) => { await actClick(el); await flush() }
 /** 「刷新文件」是次级操作，收在预览工具条/头部的「更多」菜单里；复制、引用、下载保持内联。 */
-const openPreviewMore = async () => {
-  await act(async () => { document.querySelector<HTMLButtonElement>('button.preview-more-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  await flush()
-}
-const refreshViaMenu = async () => {
-  await openPreviewMore()
-  await clickAndFlush([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Refresh file')))
-}
+const refreshViaMenu = async () => { await openMenuAndClick(document.querySelector('button.preview-more-trigger'), 'Refresh file'); await flush() }
 
 afterEach(() => {
   setStoredToken(null)
@@ -100,7 +94,7 @@ describe('MarkdownView workspace file links and inline images', () => {
     await withFilePreviewFetch(async (calls) => {
       const text = '[Outside](../../outside.md) [Missing](./missing.md) [First](./slow.md) [Second](./guide.md#L3) [Leaving](./leaving.md) [Web](https://example.com/)'
       await withMountedRoot(e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 1, workspaceBaseDir: 'docs' })), async ({ host }) => {
-        const chip = (label: string) => [...host.querySelectorAll('button.attachment-chip')].find((el) => el.textContent === label)
+        const chip = (label: string) => queryByRole(host, 'button', { name: label, exact: true, selector: 'button.attachment-chip' })
         const origin = store.getNavSlice()
         const outside = host.querySelector('a[data-helmx-link-target="../../outside.md"]')
         assert.ok(outside && !outside.hasAttribute('href') && host.querySelector('a[href="https://example.com/"]')?.getAttribute('target') === '_blank')
@@ -347,9 +341,8 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
         await withMountedRoot(previewModalEl(store, { conversationId: 3, path: 'docs/guide.md', onClose: () => { closes += 1 }, inline: true }), async () => {
           await flush()
           assert.ok(document.querySelector('.helmx-tabs-segmented.helmx-tabs-sm') !== null)
-          const chips = [...document.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-          await clickAndFlush(chips.find((c) => (c.textContent ?? '').includes('API')))
-          await clickAndFlush(chips.find((c) => (c.textContent ?? '').includes('Root')))
+          await clickAndFlush(getByRole(document, 'button', { name: 'API', selector: 'button.attachment-chip' }))
+          await clickAndFlush(getByRole(document, 'button', { name: 'Root', selector: 'button.attachment-chip' }))
           assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 3, path: 'docs/api.md', startLine: 3 }, { kind: 'workspace-file', conversationId: 3, path: 'README.md' }])
 
           await clickAndFlush(document.querySelector<HTMLButtonElement>('button[aria-label*="Markdown outline"]'))
@@ -413,9 +406,9 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
             await clickAndFlush(outlineRows().find((row) => row.textContent === 'Details'))
             assert.ok(scrolled.at(-1) === document.querySelector('.code-line[data-line="7"]'))
 
-            const richTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => el.textContent?.includes('Rich text'))!
-            await act(async () => { richTab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true })); richTab.click() })
-            await flush()
+            const richTab = getByRole<HTMLButtonElement>(document, 'tab', { name: 'Rich text' })
+            await actEvent(richTab, new MouseEvent('mousedown', { button: 0, bubbles: true }))
+            await clickAndFlush(richTab)
             assert.ok(document.querySelector('.artifact-markdown-preview') && !document.querySelector('.preview-modal-code') && document.querySelector('.artifact-markdown-preview h2')?.textContent === 'v0.6.0')
             const richOutline = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')!
             assert.ok((document.querySelector('.helmx-tabs-segmented')!.compareDocumentPosition(richOutline) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
@@ -434,14 +427,11 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
             await clickAndFlush(outlineRows().find((row) => row.textContent === 'Details'))
             assert.ok(scrolled.at(-1) === body.querySelector('.artifact-markdown-preview h4'))
             body.scrollTop = 750
-            await act(async () => { body.dispatchEvent(new Event('scroll')); await flushMacrotask(30) })
+            await actEvent(body, new Event('scroll')); await flushMacrotask(30)
             await clickAndFlush(richOutline)
             assert.deepEqual(current(), ['Details'])
-            await act(async () => {
-              body.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }))
-              body.dispatchEvent(new Event('scroll'))
-              await flushMacrotask(30)
-            })
+            await actEvent(body, new WheelEvent('wheel', { deltaY: -10 }))
+            await actEvent(body, new Event('scroll')); await flushMacrotask(30)
             assert.deepEqual(current(), ['v0.6.0'])
           } finally { HTMLElement.prototype.scrollIntoView = origScroll }
         })
@@ -485,13 +475,11 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           assert.ok(document.querySelector('.artifact-markdown-preview') === prev && body.scrollTop === 240 && /Version 3/.test(prev.textContent ?? ''))
 
           currentContent = '# Version 4\n\nFocus updated body'
-          await act(async () => { window.dispatchEvent(new Event('focus')) })
-          await flush()
+          await actEvent(window, new Event('focus')); await flush()
           assert.equal(fetchCount, 5)
           assert.ok(document.querySelector('.artifact-markdown-preview') === prev && /Version 4/.test(prev.textContent ?? ''))
 
-          await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
-          await flush()
+          await actEvent(document, new Event('visibilitychange')); await flush()
           assert.equal(fetchCount, 5)
         })
       })
@@ -507,8 +495,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           await flush()
           assert.match(document.body.textContent ?? '', /Stable Doc/)
           failNext = true
-          await act(async () => { window.dispatchEvent(new Event('focus')) })
-          await flush()
+          await actEvent(window, new Event('focus')); await flush()
           assert.ok(/Stable Doc/.test(document.body.textContent ?? '') && /Sync failed/.test(document.body.textContent ?? '') && store.getNotices().length === 0)
           await refreshViaMenu()
           assert.ok(store.getNotices().length === 1 && /Temporarily missing/.test(store.getNotices()[0]!.body ?? ''))
