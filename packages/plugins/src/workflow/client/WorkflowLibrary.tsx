@@ -252,6 +252,13 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   const [confirmRunPreset, setConfirmRunPreset] = useState<WorkflowPresetView | undefined>(undefined)
   const [pendingOverwrite, setPendingOverwrite] = useState<{ script: string; name: string } | undefined>(undefined)
   const [localImportError, setLocalImportError] = useState<string | undefined>(undefined)
+  const commandRunSeed = useMemo<WorkflowRunSeed | undefined>(() => {
+    const workflowName = props.params['wf']?.trim()
+    const rawConversationId = props.params['conversationId']
+    const conversationId = rawConversationId !== undefined ? Number(rawConversationId) : undefined
+    if (!workflowName || conversationId === undefined || !Number.isSafeInteger(conversationId) || conversationId <= 0) return undefined
+    return { workflowName, mode: 'conversation', conversationId, nonce: 0 }
+  }, [props.params['conversationId'], props.params['wf']])
 
   const drawer = useScreenDrawer({ param: 'wf', hasItem: (name) => items === undefined || items.some((i) => i.name === name), scope: props })
   const runDrawer = useScreenDrawer({ param: 'run', hasItem: () => true, scope: props })
@@ -531,7 +538,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
       ) : null}
       {selectedItem ? (
         <WorkflowLibraryDrawer
-          item={selectedItem} initialRunSeed={runDraftSeed} inline={props.inlineDrawer}
+          item={selectedItem} initialRunSeed={runDraftSeed ?? commandRunSeed} inline={props.inlineDrawer}
           onClose={() => { setRunDraftSeed(undefined); drawer.close() }}
           onDeleted={() => { void reload(); void presetsQuery.reload(); drawer.close() }}
           onRunStarted={(s) => { if (s) setCachedRunsById((p) => ({ ...p, [s.id]: s })); setRunDraftSeed(undefined); drawer.close() }}

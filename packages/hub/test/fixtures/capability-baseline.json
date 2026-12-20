@@ -3555,6 +3555,7 @@
     "builtin:triggers:plugin.slot:profile-triggers-section",
     "builtin:triggers:screen:manager",
     "builtin:triggers:sidebar.item:triggers-manager",
+    "builtin:workflow:commandPalette:run-workflow",
     "builtin:workflow:commandPalette:view-definitions",
     "builtin:workflow:commandPalette:view-runs",
     "builtin:workflow:plugin.slot:active-tray",

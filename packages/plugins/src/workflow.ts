@@ -52,6 +52,7 @@ import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME,
 export { WORKFLOW_PLUGIN_ID, WORKFLOW_SKILL_ID }
 
 const WORKFLOW_LIBRARY_SCREEN_ID = 'library' as const
+const WORKFLOW_RUN_COMMAND_ID = 'run-workflow' as const
 
 function readIntConfig(ctx: HelmxPluginContext, key: string, min: number, max: number, fallback: number): number {
   const raw = ctx.getConfig()[key]
@@ -118,6 +119,19 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
       markRead: { actionId: 'mark_read', itemIdParam: 'runId', allParam: 'all', tones: ['done', 'failed'] },
     },
     client: { module: 'library.tsx', export: 'WorkflowLibraryScreen' },
+  })
+  ctx.ui.command({
+    id: WORKFLOW_RUN_COMMAND_ID,
+    title: { en: 'Run Workflow', 'zh-CN': '运行工作流' },
+    description: { en: 'Open the workflow launcher and optionally select a saved workflow by name.', 'zh-CN': '打开工作流启动器，也可以按名称直接选择已保存的工作流。' },
+    icon: 'workflow',
+    slash: 'workflow',
+    acceptsArgs: true,
+    argField: 'name',
+    actionId: 'run',
+    requiresClient: true,
+    surfaces: ['conversation', 'agent'],
+    keywords: ['workflow', 'workflows', 'run', 'launch', 'execute', '工作流', '运行', '启动', '执行'],
   })
   ctx.ui.command({
     id: 'view-definitions',

@@ -248,6 +248,22 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   assert.notEqual(wtActions.get('cleanup_worktree')?.idempotent, true)
   assert.deepEqual(host.listUi().filter((u) => u.pluginId === 'builtin:worktree'), [])
 
+  const workflowUi = host.listUi().filter((u) => u.pluginId === WORKFLOW_PLUGIN_ID)
+  const runWorkflowCommand = workflowUi.find((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === 'run-workflow')
+  const runWorkflowSpec = runWorkflowCommand?.spec as {
+    title?: unknown; slash?: string; acceptsArgs?: boolean; actionId?: string; requiresClient?: boolean; icon?: string
+  } | undefined
+  assert.deepEqual(
+    runWorkflowSpec === undefined ? undefined : {
+      title: runWorkflowSpec.title, slash: runWorkflowSpec.slash, acceptsArgs: runWorkflowSpec.acceptsArgs,
+      actionId: runWorkflowSpec.actionId, requiresClient: runWorkflowSpec.requiresClient, icon: runWorkflowSpec.icon,
+    },
+    {
+      title: { en: 'Run Workflow', 'zh-CN': '运行工作流' }, slash: 'workflow', acceptsArgs: true,
+      actionId: 'run', requiresClient: true, icon: 'workflow',
+    },
+  )
+
   const chgActions = byId('builtin:changes')
   assert.ok(chgActions.get('inspect_workspace')?.idempotent === true && chgActions.get('inspect_workspace_file')?.idempotent === true)
   const chgUi = host.listUi().filter((u) => u.pluginId === 'builtin:changes')
