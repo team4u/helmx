@@ -1,9 +1,11 @@
 /**
  * Pure TypeScript contracts for `<MarkdownEditor />`, its lazy loader, and its Headless Milkdown runtime.
  */
+import type { GitHubAlertKind } from '../markdown-syntax.js'
+
+export type { GitHubAlertKind }
 export type MarkdownHardBreakStyle = 'backslash' | 'newline'
 export type MarkdownTableAlignment = 'left' | 'center' | 'right'
-export type GitHubAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
 export type GitHubAlertLabels = Readonly<Record<GitHubAlertKind, string>>
 export type HljsTokenKind =
   | 'comment' | 'keyword' | 'title' | 'type' | 'string'

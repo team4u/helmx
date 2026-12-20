@@ -2,6 +2,7 @@
  * Pure per-turn file-change extractor for `builtin:changes` (`scope: 'turn'`).
  * Zero React/DOM dependencies (Fast Refresh safe).
  */
+import { isPosInt } from '@helmx/plugin-client'
 import type { ConversationEntry, ToolDiffRow, ToolEditDiff } from '@helmx/protocol/browser'
 import type { GitDiffFileEntry, GitDiffFileResult, GitDiffHunk, GitDiffHunkRow } from '../../contracts-types.js'
 import { asObj } from './diff-model.ts'
@@ -21,7 +22,6 @@ export interface ConversationTurnChangeGroup {
 const MAX_WRITE_PREVIEW_LINES = 400
 const trimmedStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
 const normSlashes = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '')
-const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 const finiteOrZero = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 
 function filterActiveEntries(entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] {

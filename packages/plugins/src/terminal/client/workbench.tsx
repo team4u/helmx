@@ -2,7 +2,7 @@
  * Conversation right-stage Workbench Terminal panel (`workbenchPanel` id `'terminal'`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import './xterm.css'
+import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'

@@ -5,7 +5,6 @@ import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_ID_INPUT_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
-  cloneProtocolJsonSchema,
   defineCoreOp,
   reqPos,
   withIdSchema,
@@ -34,7 +33,7 @@ export const ASK_CORE_OPERATIONS = [
     description: 'Answer a pending AskDoc approval request (supports optional CAS expectedStateSeq; self-approval of caller conversation is forbidden)',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.askAnswer),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
-    http: { pathValidators: { askId: 'id' }, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.askAnswer) },
+    http: { pathValidators: { askId: 'id' }, bodySchema: REQUEST_SCHEMAS.askAnswer },
     cli: { command: ['asks', 'answer'], positional: reqPos('id', 'id') },
   }),
 ] as const satisfies readonly CoreOperationSpec[]

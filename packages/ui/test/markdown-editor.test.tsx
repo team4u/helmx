@@ -4,8 +4,10 @@ import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, describe, test } from 'vitest'
 import {
+  EXTRA_HIGHLIGHT_LANGUAGE_NAMES, GITHUB_ALERT_ESCAPED_RE, GITHUB_ALERT_ICONS, GITHUB_ALERT_KINDS,
   Field, KeepAliveBoundary, MarkdownEditor, MarkdownEditorHostProvider, UiLocaleProvider,
-  createMarkdownEditorLoader, preloadMarkdownEditorRuntime,
+  createMarkdownEditorLoader, isGitHubAlertKind, isMarkdownFenceClose, matchMarkdownFenceOpen,
+  preloadMarkdownEditorRuntime, resolveHighlightLanguage, splitHighlightedHtmlLines,
   type MarkdownEditorHandle, type MarkdownEditorKeyContext, type MarkdownEditorRuntime,
   type MarkdownHardBreakStyle, type MarkdownWysiwygEditorInstance,
 } from '../src/index.js'
@@ -1092,5 +1094,26 @@ describe('MarkdownEditor shared keymap, selectDomRange, incremental serializatio
       await waitQ(host, '[data-md-slash-menu="true"]')
       await actKey(pm, 'Enter'); await waitNoQ(host, '[data-md-slash-menu="true"]')
     })
+  })
+
+  test('shared highlight-shared and markdown-syntax single-source helpers enforce aliases, HTML line splitting, alerts, and fences', () => {
+    assert.equal(EXTRA_HIGHLIGHT_LANGUAGE_NAMES.length, 10)
+    assert.deepEqual(['docker', 'proto', 'ps1', 'ex', 'vue'].map(resolveHighlightLanguage), ['dockerfile', 'protobuf', 'powershell', 'elixir', 'xml'])
+    assert.deepEqual(
+      splitHighlightedHtmlLines('<span class="hljs-string">l1\nl2</span>\nplain\n', true),
+      ['<span class="hljs-string">l1</span>', '<span class="hljs-string">l2</span>', 'plain'],
+    )
+    assert.deepEqual([...GITHUB_ALERT_KINDS], ['note', 'tip', 'important', 'warning', 'caution'])
+    for (const kind of GITHUB_ALERT_KINDS) assert.ok(isGitHubAlertKind(kind) && GITHUB_ALERT_ICONS[kind].length > 0)
+    assert.ok(!isGitHubAlertKind('info'))
+    assert.equal('> \\[!IMPORTANT\\]'.replace(GITHUB_ALERT_ESCAPED_RE, '$1[$2]$3'), '> [!IMPORTANT]')
+
+    const backtick = matchMarkdownFenceOpen('```ts')!
+    assert.deepEqual(backtick, { char: '`', length: 3, indent: 0 })
+    assert.equal(matchMarkdownFenceOpen('```info`bad'), null)
+    assert.equal(matchMarkdownFenceOpen('    ```ts'), null)
+    assert.deepEqual(matchMarkdownFenceOpen('> ```py', { allowBlockquote: true }), { char: '`', length: 3, indent: 0 })
+    assert.ok(isMarkdownFenceClose('````  ', backtick) && !isMarkdownFenceClose('```ts', backtick))
+    assert.ok(isMarkdownFenceClose('> ```', backtick, { allowBlockquote: true, allowTabIndent: true }))
   })
 })

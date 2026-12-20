@@ -8,7 +8,8 @@ import * as React from 'react'
 import { resetHappyDom, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { SyntaxCode } from '../src/conversation/SyntaxCode.js'
 import { languageFromFilename } from '../src/conversation/code-language.js'
-import { classifyDiffLine, resolveHighlightLanguage } from '../src/conversation/syntax-code-model.js'
+import { resolveHighlightLanguage as uiResolveHighlightLanguage, splitHighlightedHtmlLines as uiSplitHighlightedHtmlLines } from '@helmx/ui'
+import { classifyDiffLine, resolveHighlightLanguage, splitHighlightedHtmlLines } from '../src/conversation/syntax-code-model.js'
 
 const e = React.createElement
 afterEach(() => resetHappyDom())
@@ -28,8 +29,13 @@ test('流式增量同帧高亮、缓存命中首帧高亮、扩展语言别名�
     assert.ok(codeEl(host).querySelector('span') !== null && codeEl(host).textContent === head)
   })
 
-  // 扩展语言与别名
+  // 扩展语言与别名（与 @helmx/ui 单真源一致）
+  assert.ok(resolveHighlightLanguage === uiResolveHighlightLanguage && splitHighlightedHtmlLines === uiSplitHighlightedHtmlLines)
   assert.deepEqual(['docker', 'proto', 'vue', 'svelte'].map(resolveHighlightLanguage), ['dockerfile', 'protobuf', 'xml', 'xml'])
+  assert.deepEqual(
+    splitHighlightedHtmlLines('<span class="hljs-comment">a\nb</span>\n', true),
+    ['<span class="hljs-comment">a</span>', '<span class="hljs-comment">b</span>'],
+  )
   assert.deepEqual(['Dockerfile', 'deploy/Dockerfile.prod', 'service.proto'].map(languageFromFilename), ['dockerfile', 'dockerfile', 'protobuf'])
   const dockerSrc = 'FROM node:22-alpine\nRUN npm ci\n', protoSrc = 'syntax = "proto3";\nmessage Ping { string id = 1; }\n'
   await withMountedRoot(e(SyntaxCode, { code: dockerSrc, language: 'docker' }), async ({ host, rerender }) => {

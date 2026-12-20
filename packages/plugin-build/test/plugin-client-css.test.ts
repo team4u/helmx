@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readdirSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import { PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
 import { useTempDir } from '@helmx/test-kit/node'
-import { compilePluginClientModule } from '../src/index.js'
+import { buildPluginStandaloneBundle, clearClientCompilerMemoryCache, compilePluginClientModule } from '../src/index.js'
 import { DEPS_LIST_VERSION } from '../src/client-cache.js'
-import { assertCompileFails, evalBundle, readJson, writeFiles, writeJson } from './helpers/plugin-fixtures.js'
+import { assertCompileFails, evalBundle, readJson, writeFakePkg, writeFiles, writeJson } from './helpers/plugin-fixtures.js'
 
 let dataDir: string
 
@@ -162,5 +162,118 @@ describe('plugin-client-css compiler tests', { concurrent: true }, () => {
     assert.equal(after.contentHash, fresh.contentHash)
     assert.equal(after.code, fresh.code)
     assert.match((await evalBundle(after.code))[PLUGIN_CLIENT_CSS_EXPORT] as string, /\.v3/)
+  })
+
+  test('authorized npmRoots CSS imports are resolved, scoped, cache-invalidated, and bundled; undeclared/escape/non-CSS paths stay rejected', async (t) => {
+    const workDir = await realpath(useTempDir(t, 'helmx-npm-css-'))
+    const cacheDir = join(workDir, 'cache')
+    const outsideDir = join(workDir, 'outside')
+    writeFiles(outsideDir, { 'secret.css': '.secret { color: red }\n' })
+
+    const pluginDir = join(workDir, 'plugin')
+    const clientRoot = join(pluginDir, 'client')
+    const nmDir = join(pluginDir, 'node_modules')
+
+    writeFakePkg(nmDir, '@scope/css-pkg', {
+      'index.js': 'export const ok = true\n',
+      'lib/internal.js': 'export const internal = "hidden"\n',
+      'css/parts/base.css': '.npm-base { color: rgb(1, 2, 3); }\n',
+      'css/theme.css': '@import "./parts/base.css";\n@keyframes spin { from { opacity: 0.2; } to { opacity: 1; } }\n.npm-term { animation: spin 1s linear infinite; mask-image: url("data:image/svg+xml;utf8,<svg/>"); }\n',
+      'css/bad-asset.css': '.bad-asset { background: url(./icon.png); }\n',
+      'css/bad-import.css': '@import "../../../../../outside/secret.css";\n.bad-import { color: red; }\n',
+    })
+    writeFakePkg(
+      nmDir,
+      'exp-css-pkg',
+      {
+        'index.js': 'export const expOk = true\n',
+        'dist/style.css': '.exp-style { color: rgb(4, 5, 6); }\n',
+        'secret.css': '.exp-secret { color: red; }\n',
+      },
+      { exports: { '.': './index.js', './style.css': { style: './dist/style.css' } } },
+    )
+    writeFakePkg(nmDir, 'undeclared-pkg', {
+      'index.js': 'export const nope = true\n',
+      'style.css': '.undeclared { color: red; }\n',
+    })
+    await symlink(join(outsideDir, 'secret.css'), join(nmDir, '@scope', 'css-pkg', 'css', 'escape.css'))
+    await symlink(join(nmDir, '@scope', 'css-pkg', 'lib', 'internal.js'), join(nmDir, '@scope', 'css-pkg', 'css', 'fake.css'))
+
+    const npmRoots = [{ packageRoot: pluginDir, specifiers: ['@scope/css-pkg', 'exp-css-pkg'] }]
+
+    // 1. JS import + CSS @import + exports["./style.css"].style condition all bundle & scope into @layer plugin-ui.
+    writePluginSource(clientRoot, {
+      'local.css': '@import "exp-css-pkg/style.css";\n.local-override { color: rgb(7, 8, 9); }\n',
+    }, ['@scope/css-pkg/css/theme.css', './local.css'])
+    const first = await compilePluginClientModule('test:npm-css', clientRoot, 'index.tsx', cacheDir, { npmRoots })
+    const firstCss = (await evalBundle(first.code))[PLUGIN_CLIENT_CSS_EXPORT] as string
+    assert.match(firstCss, /^@layer plugin-ui \{[\s\S]*\}$/)
+    assert.ok(firstCss.includes(':where([data-plugin-id="test:npm-css"]) .npm-base'))
+    assert.ok(firstCss.includes(':where([data-plugin-id="test:npm-css"]) .npm-term'))
+    assert.ok(firstCss.includes(':where([data-plugin-id="test:npm-css"]) .exp-style'))
+    assert.ok(firstCss.indexOf('.npm-term') < firstCss.indexOf('.local-override'))
+    assert.match(firstCss, /url\(data:image\/svg\+xml;utf8,<svg\/>\)/)
+    const kf = firstCss.match(/@keyframes\s+([a-zA-Z0-9_-]+)/)?.[1]
+    assert.ok(kf && kf !== 'spin' && kf.endsWith('-spin') && firstCss.includes(`animation: ${kf} 1s linear infinite`))
+
+    // 2. Editing the npm CSS (both direct and nested @import) invalidates memory and disk caches.
+    await writeFile(join(nmDir, '@scope', 'css-pkg', 'css', 'parts', 'base.css'), '.npm-base { color: rgb(11, 22, 33); }\n')
+    const afterNested = await compilePluginClientModule('test:npm-css', clientRoot, 'index.tsx', cacheDir, { npmRoots })
+    assert.notEqual(afterNested.contentHash, first.contentHash)
+    assert.ok(((await evalBundle(afterNested.code))[PLUGIN_CLIENT_CSS_EXPORT] as string).includes('rgb(11, 22, 33)'))
+
+    clearClientCompilerMemoryCache()
+    await writeFile(join(nmDir, 'exp-css-pkg', 'dist', 'style.css'), '.exp-style { color: rgb(44, 55, 66); }\n')
+    const afterDisk = await compilePluginClientModule('test:npm-css', clientRoot, 'index.tsx', cacheDir, { npmRoots })
+    assert.notEqual(afterDisk.contentHash, afterNested.contentHash)
+    assert.ok(((await evalBundle(afterDisk.code))[PLUGIN_CLIENT_CSS_EXPORT] as string).includes('rgb(44, 55, 66)'))
+
+    // 3. Standalone bundle also resolves and scopes declared clientDependencies CSS subpaths.
+    const standalonePluginDir = join(workDir, 'standalone-npm-css')
+    writeJson(join(standalonePluginDir, 'plugin.json'), {
+      id: 'standalone-npm-css',
+      version: '1.0.0',
+      main: 'index.mjs',
+      clientRoot: './client',
+      clientDependencies: ['@scope/css-pkg'],
+    })
+    writeFiles(standalonePluginDir, {
+      'index.mjs': 'export default { id: "standalone-npm-css", definePlugin(ctx) { ctx.ui.screen({ id: "main", client: { module: "index.tsx", export: "Widget" } }) } }\n',
+      'client/index.tsx': 'import "@scope/css-pkg/css/theme.css"\nexport function Widget() { return "ok" }\n',
+    })
+    writeFakePkg(join(standalonePluginDir, 'node_modules'), '@scope/css-pkg', {
+      'index.js': 'export const ok = true\n',
+      'css/parts/base.css': '.standalone-base { color: red; }\n',
+      'css/theme.css': '@import "./parts/base.css";\n.standalone-term { color: blue; }\n',
+    })
+    const standaloneOut = join(workDir, 'standalone-out')
+    const standaloneRes = await buildPluginStandaloneBundle({ pluginDir: standalonePluginDir, outDir: standaloneOut })
+    const standaloneManifest = readJson<{ modules: Record<string, { entryFile: string }> }>(join(standaloneOut, 'dist-client', 'manifest.json'))
+    const standaloneJs = await readFile(join(standaloneOut, 'dist-client', standaloneManifest.modules['index.tsx']!.entryFile), 'utf8')
+    assert.equal(standaloneRes.hasClient, true)
+    assert.ok(standaloneJs.includes(':where([data-plugin-id=\\"standalone-npm-css\\"]) .standalone-base'))
+    assert.ok(standaloneJs.includes(':where([data-plugin-id=\\"standalone-npm-css\\"]) .standalone-term'))
+
+    // 4. Negative security cases stay strictly rejected.
+    const badCases: ReadonlyArray<[string, string, RegExp, typeof npmRoots]> = [
+      ['empty-roots', "import '@scope/css-pkg/css/theme.css'\nexport const v = 1\n", /reject bare dependency/, []],
+      ['undeclared-pkg-css', "import 'undeclared-pkg/style.css'\nexport const v = 1\n", /reject bare dependency/, npmRoots],
+      ['unexported-css', "import 'exp-css-pkg/secret.css'\nexport const v = 1\n", /reject bare dependency/, npmRoots],
+      ['non-css-subpath', "import '@scope/css-pkg/lib/internal.js'\nexport const v = 1\n", /reject bare dependency/, npmRoots],
+      ['traversal-css', "import '@scope/css-pkg/../undeclared-pkg/style.css'\nexport const v = 1\n", /reject bare dependency/, npmRoots],
+      ['dot-segment-css', "import '@scope/css-pkg/./css/theme.css'\nexport const v = 1\n", /reject bare dependency/, npmRoots],
+      ['nested-nm-css', "import '@scope/css-pkg/node_modules/evil/evil.css'\nexport const v = 1\n", /reject bare dependency/, npmRoots],
+      ['symlink-escape-css', "import '@scope/css-pkg/css/escape.css'\nexport const v = 1\n", /reject bare dependency/, npmRoots],
+      ['symlink-to-js', "import '@scope/css-pkg/css/fake.css'\nexport const v = 1\n", /reject bare dependency/, npmRoots],
+      ['npm-local-asset-url', "import '@scope/css-pkg/css/bad-asset.css'\nexport const v = 1\n", /asset reference/, npmRoots],
+      ['npm-import-escape', "import '@scope/css-pkg/css/bad-import.css'\nexport const v = 1\n", /out of bounds/, npmRoots],
+    ]
+    await Promise.all(
+      badCases.map(async ([name, code, pat, roots]) => {
+        const badRoot = join(workDir, `bad-${name}`)
+        writeFiles(badRoot, { 'index.tsx': code })
+        await assertCompileFails(`test:npm-css-bad-${name}`, badRoot, 'index.tsx', cacheDir, pat, roots, name)
+      }),
+    )
   })
 })

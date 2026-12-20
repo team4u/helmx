@@ -740,4 +740,8 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'usePanelShortcut', 'usePluginCommand', 'useComposerCommand',
   'PluginSlot', 'PluginScope', 'MarkdownView', 'MarkdownText', 'CodeBlockView', 'ConversationActivityLine', 'ToolCallDetails',
   'formatNavigationTargetHash', 'parseNavigationTarget', 'readMarkdownDocumentHeadings', 'slugifyMarkdownHeading',
+  'isRecord', 'asRecord', 'isPosInt', 'isNonNegInt',
+  'readString', 'readNonEmptyString', 'readTrimmedString', 'readTrimmedStrings', 'readEnumValue',
+  'formatErrorMessage', 'utf8ByteLength', 'truncateText', 'pad2',
+  'getBoundedCacheEntry', 'putBoundedCacheEntry',
 ] as const

@@ -2,6 +2,7 @@
  * Pure data models, boundary parsers, and URL/path helpers for `builtin:changes`.
  * Zero React/DOM dependencies; self-contained inside `changes/client/` (Fast Refresh compliant).
  */
+import { asRecord, isNonNegInt } from '@helmx/plugin-client'
 import {
   GIT_DIFF_FILE_KINDS, GIT_DIFF_FILE_STATUSES, GIT_DIFF_LIMIT_REASONS, GIT_DIFF_ROW_KINDS, GIT_DIFF_SUMMARY_COUNTS,
   NON_GIT_REASONS, WORKSPACE_DIFF_BASES, WORKSPACE_DIFF_SCOPES,
@@ -44,12 +45,12 @@ export type ChangesTargetSelection =
   | { kind: 'workspace'; terminalId: string; conversationId?: undefined }
 
 type Decoder<T> = (v: unknown) => T | undefined
-export const asObj = (v: unknown): Record<string, unknown> | undefined =>
-  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+export { asRecord as asObj }
+const asObj = asRecord
 const asStr: Decoder<string> = (v) => (typeof v === 'string' ? v : undefined)
 export const asNonEmpty: Decoder<string> = (v) => (typeof v === 'string' && v.trim() !== '' ? v : undefined)
 const asNonEmptyRaw: Decoder<string> = (v) => (typeof v === 'string' && v !== '' ? v : undefined)
-const asInt: Decoder<number> = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined)
+const asInt: Decoder<number> = (v) => (isNonNegInt(v) ? v : undefined)
 const asNum: Decoder<number> = (v) => (typeof v === 'number' ? v : undefined)
 const asBool: Decoder<boolean> = (v) => (typeof v === 'boolean' ? v : undefined)
 const asTrue: Decoder<true> = (v) => (v === true ? true : undefined)

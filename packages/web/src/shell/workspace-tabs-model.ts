@@ -38,7 +38,7 @@ import {
   type RightStageFrame,
   type RightStageState,
 } from '../lib/right-stage-model.js'
-import { normalizeTabMru } from '../lib/tab-mru.js'
+import { promoteTabMru, rekeyTabCollection, replaceTabInPlace } from '../lib/tab-group-primitives.js'
 import { screenDocumentQuery } from '../lib/screen-document-key.js'
 import {
   CENTER_TARGETS,
@@ -903,16 +903,16 @@ function refreshAllTabMetadata(
   return next
 }
 
-const commitStripSlot = (strip: TabStripState, tabs: TabStripItem[], item: TabStripItem, dropKey?: string): TabStripState => {
-  const restMru = strip.mru.filter((k) => k !== item.key && k !== dropKey)
-  return { tabs, activeKey: item.key, mru: item.fixed === true ? restMru : [item.key, ...restMru] }
-}
+const tabItemKey = (tab: TabStripItem): string => tab.key
 
-function replaceTabAtIndexInPlace(strip: TabStripState, idx: number, item: TabStripItem): TabStripState {
-  const nextTabs = strip.tabs.slice()
-  nextTabs[idx] = item
-  return commitStripSlot(strip, nextTabs, item, strip.tabs[idx]!.key)
-}
+const commitStripSlot = (strip: TabStripState, tabs: TabStripItem[], item: TabStripItem, dropKey?: string): TabStripState => ({
+  tabs,
+  activeKey: item.key,
+  mru: promoteTabMru(strip.mru, tabs, tabItemKey, { promoteKey: item.fixed === true ? undefined : item.key, dropKey }),
+})
+
+const replaceTabAtIndexInPlace = (strip: TabStripState, idx: number, item: TabStripItem): TabStripState =>
+  replaceTabInPlace(strip.tabs, strip.mru, idx, item, tabItemKey, { isFixed: item.fixed === true })
 
 function insertTabAfterActiveWithoutReplacingPreview(strip: TabStripState, item: TabStripItem): TabStripState {
   let lastFixed = -1
@@ -945,40 +945,28 @@ export function rekeyPreCatalogScreenTabs(
   state: WorkspaceTabsControllerState,
   screens: ScreenEntries,
 ): { state: WorkspaceTabsControllerState; rekeyed: Map<string, string> } {
-  const rekeyed = new Map<string, string>()
-  if (!screens.length || !state.strip.tabs.length) return { state, rekeyed }
-  for (const tab of state.strip.tabs) {
-    const target = tab.key.startsWith('screen:') ? state.targetByKey[tab.key] : undefined
-    if (target?.kind !== 'screen') continue
-    const canonical = targetToWorkspaceTabKey(target, screens)
-    if (canonical !== tab.key) rekeyed.set(tab.key, canonical)
-  }
-  if (rekeyed.size === 0) return { state, rekeyed }
-  const nextTabs: TabStripItem[] = []
-  const indexByKey = new Map<string, number>()
-  for (const tab of state.strip.tabs) {
-    const mapped = rekeyed.get(tab.key) ?? tab.key
-    const existingIdx = indexByKey.get(mapped)
-    if (existingIdx !== undefined) {
-      if (nextTabs[existingIdx]!.preview === true && tab.preview !== true) nextTabs[existingIdx] = { ...nextTabs[existingIdx]!, preview: false }
-      continue
-    }
-    indexByKey.set(mapped, nextTabs.length)
-    nextTabs.push(mapped === tab.key ? tab : { ...tab, key: mapped })
-  }
+  if (!screens.length || !state.strip.tabs.length) return { state, rekeyed: new Map() }
+  const result = rekeyTabCollection(
+    state.strip,
+    tabItemKey,
+    (tab) => {
+      const target = tab.key.startsWith('screen:') ? state.targetByKey[tab.key] : undefined
+      if (target?.kind !== 'screen') return tab
+      const canonical = targetToWorkspaceTabKey(target, screens)
+      return canonical === tab.key ? tab : { ...tab, key: canonical }
+    },
+    (existing, incoming) => (existing.preview === true && incoming.preview !== true ? { ...existing, preview: false } : existing),
+  )
+  if (result.rekeyed.size === 0) return { state, rekeyed: result.rekeyed }
   return {
     state: {
       ...state,
-      strip: {
-        tabs: nextTabs,
-        activeKey: rekeyed.get(state.strip.activeKey) ?? state.strip.activeKey,
-        mru: normalizeTabMru(state.strip.mru.map((k) => rekeyed.get(k) ?? k), new Set(indexByKey.keys())),
-      },
-      targetByKey: remapRecordKeys(state.targetByKey, rekeyed),
-      persistedLabels: remapRecordKeys(state.persistedLabels, rekeyed),
-      suppressedAutoPinKeys: Array.from(new Set(state.suppressedAutoPinKeys.map((k) => rekeyed.get(k) ?? k))),
+      strip: { tabs: result.tabs, activeKey: result.activeKey, mru: result.mru },
+      targetByKey: remapRecordKeys(state.targetByKey, result.rekeyed),
+      persistedLabels: remapRecordKeys(state.persistedLabels, result.rekeyed),
+      suppressedAutoPinKeys: Array.from(new Set(state.suppressedAutoPinKeys.map((k) => result.rekeyed.get(k) ?? k))),
     },
-    rekeyed,
+    rekeyed: result.rekeyed,
   }
 }
 
@@ -1344,7 +1332,7 @@ export function resolveBackgroundTabsStatusLight(tabs: ReadonlyArray<TabStripIte
 }
 
 export const buildWorkspaceTabMruKeys = (strip: TabStripState): string[] =>
-  normalizeTabMru(strip.activeKey ? [strip.activeKey, ...strip.mru] : strip.mru, new Set(strip.tabs.map((t) => t.key)))
+  promoteTabMru(strip.mru, strip.tabs, tabItemKey, { promoteKey: strip.activeKey || undefined })
 
 function resolveScreenTabSubtitleParts(key: string, catalog: WorkspaceTabsCatalog) {
   const parsed = parseScreenTabKey(key)

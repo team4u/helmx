@@ -2,6 +2,7 @@
  * Pure data models, doc parsers, draft helpers, and validation for `builtin:acp` client UI.
  * Zero component exports (Fast Refresh friendly); zero runtime `@helmx/protocol` imports.
  */
+import { isRecord } from '@helmx/plugin-client'
 import type { HelmxLocale, HostNodesSlice, LocalizedText } from '@helmx/protocol/browser'
 import type { SelectOption, StatusLightTone } from '@helmx/ui'
 import type {
@@ -141,7 +142,6 @@ export interface AcpAgentDraft {
   defaultThinkingLevel: string
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const asTrim = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
 const asNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)

@@ -2,7 +2,7 @@
  * Declarative Core Operation specifications for the `preferences` domain.
  */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
-import { cloneProtocolJsonSchema, defineCoreOp, type CoreOperationSpec } from './types.js'
+import { defineCoreOp, type CoreOperationSpec } from './types.js'
 
 export const PREFERENCE_CORE_OPERATIONS = [
   defineCoreOp('preferences.ui_get', {
@@ -17,8 +17,8 @@ export const PREFERENCE_CORE_OPERATIONS = [
   }),
   defineCoreOp('preferences.ui_update', {
     description: 'Replace server-persisted Web UI preferences (Activity Rail pinned sidebar view overrides and order)',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.uiPreferencesPut),
-    http: { bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.uiPreferencesPut), methodNotAllowed: true },
+    inputSchema: REQUEST_SCHEMAS.uiPreferencesPut,
+    http: { bodySchema: REQUEST_SCHEMAS.uiPreferencesPut, methodNotAllowed: true },
     cli: {
       command: ['preferences', 'ui'],
       sharedCommand: true,

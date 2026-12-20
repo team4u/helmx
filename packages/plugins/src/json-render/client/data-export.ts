@@ -7,6 +7,7 @@
  * unquoted and unguarded so spreadsheets keep them computable — including negatives like `-2` and `-¥2.00`'s
  * raw `-2`; the guard only ever applies to non-numeric text.
  */
+import { isRecord, pad2 } from '@helmx/plugin-client'
 import { formatSpecValue, isSpecValueFormat, toEpochMs, toFiniteNumber, type SpecValueFormat } from './data-format.ts'
 import {
   EXPORT_FORMATS, MAX_EXPORT_BYTES, MAX_EXPORT_CELL_LENGTH, MAX_EXPORT_CELLS, NUMERIC_VALUE_FORMATS,
@@ -42,8 +43,6 @@ export interface FlatTable {
   columns: Array<{ key: string; label: string; format?: SpecValueFormat; decimals?: number }>
   rows: Array<Record<string, unknown>>
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 /**
  * Normalise export data to `{ columns, rows }`:
@@ -84,7 +83,6 @@ export const rawNumericCell = (value: unknown, col: { format?: SpecValueFormat }
   return null
 }
 
-const pad2 = (n: number): string => String(n).padStart(2, '0')
 /** Machine-readable ISO form of a date/datetime cell (`2024-05-01`, `2024-05-01T09:07`) for raw CSV export. */
 const isoDateCell = (value: unknown, withTime: boolean): string | null => {
   const ms = toEpochMs(value)

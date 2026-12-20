@@ -59,5 +59,29 @@ export function makePluginSeeder(plugins: readonly string[]) {
       })
     })
   }
-  return { useDist, sourceUrl, start }
+  function openSnippet(
+    fnName: string,
+    pluginFactories: readonly { entry: string; factory: string }[],
+  ): string {
+    const pluginImports = pluginFactories
+      .map(({ entry, factory }) => `import { ${factory} } from ${JSON.stringify(sourceUrl('plugins', entry))}`)
+      .join('\n')
+    const registrations = pluginFactories
+      .map(({ factory }) => `  await kernel.plugins.register(${factory}())`)
+      .join('\n')
+    return `
+import { KernelRuntime } from ${JSON.stringify(sourceUrl('kernel'))}
+import { createEnvFabric } from ${JSON.stringify(sourceUrl('envfabric'))}
+import { createPlatform } from ${JSON.stringify(sourceUrl('platform'))}
+import { createPluginBuildProvider } from ${JSON.stringify(sourceUrl('plugin-build'))}
+${pluginImports}
+async function ${fnName}({ dataDir, cwd, model, providers }) {
+  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd, model, providers, autoResume: false })
+${registrations}
+  await kernel.start()
+  return { kernel, close: () => kernel.close() }
+}
+`
+  }
+  return { useDist, sourceUrl, openSnippet, start }
 }

@@ -2,9 +2,13 @@ import type { ScanPosts } from '../../src/swarm/board-storage.js'
 /** `builtin:swarm` 纯内存单测与 DOM 客户端单测共享基座。 */
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import {
+  compileAndImportPluginClient,
+  loadSharedPluginClientDeps,
+  syncSharedPluginClientGlobals,
+} from './plugin-client-runtime.js'
 import { getCurrentTest } from 'vitest/suite'
 import { HelmxError, type ConversationSummary, type HelmxPluginContext, type PluginClientContext as PluginClientContextType } from '@helmx/protocol'
 import { createMemoryDoc, createProxyMock, makeConversationSummary } from '@helmx/test-kit'
@@ -339,27 +343,21 @@ export function mountSwarmPluginDefinition(
 
 /** Lazy DOM/React compiler & provider harness for swarm client TSX tests (zero top-level DOM side effects). */
 export async function setupSwarmClientRuntime(cacheDir: string, entries: readonly string[]) {
-  const { CLIENT_SHARED_GLOBALS, compilePluginClientModule } = await import('@helmx/plugin-build')
-  const req = createRequire(new URL('../../../plugin-client/package.json', import.meta.url))
-  const React = req('react') as typeof import('react')
-  const ReactDOMClient = req('react-dom/client') as { createRoot: (container: Element) => { render(node: import('react').ReactNode): void; unmount(): void } }
-  const HelmxUi = await import('@helmx/ui')
-  const HelmxPluginClient = await import('@helmx/plugin-client')
-  const g = globalThis as Record<string, unknown>
-  Object.assign(g, {
-    [CLIENT_SHARED_GLOBALS['react']!]: React, [CLIENT_SHARED_GLOBALS['react/jsx-runtime']!]: req('react/jsx-runtime'),
-    [CLIENT_SHARED_GLOBALS['@helmx/ui']!]: HelmxUi, [CLIENT_SHARED_GLOBALS['@helmx/plugin-client']!]: HelmxPluginClient,
-    [CLIENT_SHARED_GLOBALS['lucide-react']!]: req('lucide-react'), IS_REACT_ACT_ENVIRONMENT: true,
-  })
+  const deps = await loadSharedPluginClientDeps()
+  syncSharedPluginClientGlobals(deps)
   const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/swarm/client')
-  const compiled = await Promise.all(entries.map((entry) => compilePluginClientModule(SWARM_PLUGIN_ID, clientDir, entry, cacheDir)))
+  const loaded = await Promise.all(
+    entries.map((entry) => compileAndImportPluginClient(deps, SWARM_PLUGIN_ID, clientDir, entry, cacheDir)),
+  )
   const modules: Record<string, Record<string, unknown>> = {}
-  for (let i = 0; i < entries.length; i += 1) {
-    const outPath = join(cacheDir, entries[i]!.replace(/\.tsx?$/, '.mjs'))
-    writeFileSync(outPath, compiled[i]!.code, 'utf8')
-    modules[entries[i]!] = (await import(pathToFileURL(outPath).href)) as Record<string, unknown>
+  for (let i = 0; i < entries.length; i += 1) modules[entries[i]!] = loaded[i]!
+  return {
+    React: deps.React,
+    ReactDOMClient: deps.ReactDOMClient,
+    HelmxUi: deps.HelmxUi,
+    HelmxPluginClient: deps.HelmxPluginClient,
+    modules,
   }
-  return { React, ReactDOMClient, HelmxUi, HelmxPluginClient, modules }
 }
 
 const EMPTY_SESSION_STATE = { hasValue: false as const, deleted: false as const, connected: false as const }

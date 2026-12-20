@@ -12,6 +12,9 @@ import {
   actClick, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, flushMicrotasks,
   mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot,
 } from './helpers/dom-harness.js'
+import {
+  actDoubleClick, actHover, actTouch, getByLabel, openMenuAndClick, queryByRole,
+} from './helpers/dom-interactions.js'
 import { resetStandbyDrafts } from '../src/conversation/conversation-stores.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
@@ -55,20 +58,8 @@ afterEach(() => {
   resetHappyDom()
 })
 
-const openPointerDropdown = async (trigger: HTMLElement) => {
-  await act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })); trigger.click() })
-  await flushMicrotasks()
-}
-
-async function dispatchTouch(target: Element, type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel', clientX: number, clientY: number): Promise<void> {
-  const touch = { identifier: 1, target, clientX, clientY, pageX: clientX, pageY: clientY, screenX: clientX, screenY: clientY, radiusX: 4, radiusY: 4, rotationAngle: 0, force: 1 } as unknown as Touch
-  const touches = type === 'touchend' || type === 'touchcancel' ? [] : [touch]
-  const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent
-  Object.defineProperty(ev, 'touches', { value: touches })
-  Object.defineProperty(ev, 'targetTouches', { value: touches })
-  Object.defineProperty(ev, 'changedTouches', { value: [touch] })
-  await act(async () => { target.dispatchEvent(ev) })
-}
+const touch = (target: Element, type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel', clientX: number, clientY: number) =>
+  actTouch(target, type, [{ clientX, clientY }])
 
 const findRowByTitle = (c: HTMLElement, title: string): HTMLElement =>
   c.querySelector<HTMLButtonElement>(`button.sidebar-overview-open[title="${title}"]`)!.closest<HTMLElement>('.nav-item.sidebar-overview-item')!
@@ -116,8 +107,7 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     const runningMeta = pinnedRow.querySelector('.helmx-working-set-row-meta')!
     assert.ok(runningMeta.querySelector('.sidebar-overview-meta-profile')?.textContent === '编码专员' && pinnedRow.querySelector('.helmx-working-set-row-head time') === null)
 
-    await openPointerDropdown(dupRow.querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]')!)
-    await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes('置顶会话'))!)
+    await openMenuAndClick(dupRow.querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]'), '置顶会话', { clickTrigger: true })
     await flushMicrotasks()
     assert.deepEqual(patches[0], { id: 1, body: { pinned: true } })
 
@@ -126,7 +116,7 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     assert.equal(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY), 'project')
     const projLabels = [...container.querySelectorAll('.sidebar-overview-section-title')].map((n) => n.textContent)
     assert.ok(['已置顶', 'work/app', 'docs'].every((l) => projLabels.includes(l)))
-    await actClick(container.querySelector<HTMLButtonElement>('button[aria-label="会话总览"]')!)
+    await actClick(getByLabel(container, '会话总览', { selector: 'button', exact: true }))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'project' } })
 
     await act(async () => { store.actions.openTarget({ kind: 'conversation', conversationId: 1 }) })
@@ -134,7 +124,7 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     assert.equal(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY), 'date')
     const dateLabels = [...container.querySelectorAll('.sidebar-overview-section-title')].map((n) => n.textContent)
     assert.ok(['已置顶', '今天', '昨天'].every((l) => dateLabels.includes(l)))
-    await actClick(container.querySelector<HTMLButtonElement>('button[aria-label="会话总览"]')!)
+    await actClick(getByLabel(container, '会话总览', { selector: 'button', exact: true }))
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   } finally { restore() }
 })
@@ -146,7 +136,7 @@ test('inline rename via double-click, menu, and F2 with IME & Escape guards and 
   try {
     const container = await renderList(store, () => { navigateCount += 1 })
     const openBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="旧标题"]')!
-    await act(async () => { openBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })) })
+    await actDoubleClick(openBtn)
     const input1 = container.querySelector<HTMLInputElement>('input.sidebar-rename-input')!
     assert.ok(navigateCount === 0 && input1 !== null && document.activeElement === input1)
 
@@ -167,8 +157,7 @@ test('inline rename via double-click, menu, and F2 with IME & Escape guards and 
     await flushMicrotasks()
     assert.deepEqual(patches, [{ id: 7, body: { title: '新会话名称' } }])
 
-    await openPointerDropdown(findRowByTitle(container, '旧标题').querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]')!)
-    await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.trim() === '重命名')!)
+    await openMenuAndClick(findRowByTitle(container, '旧标题').querySelector<HTMLButtonElement>('.nav-item-row-actions button[aria-haspopup="menu"]'), '重命名', { exact: true, clickTrigger: true })
     await flushMacrotask(0)
     const input3 = container.querySelector<HTMLInputElement>('input.sidebar-rename-input')!
     assert.ok(input3 !== null && document.activeElement === input3)
@@ -250,10 +239,7 @@ test('hover preview tooltip preserves button title attribute and shows conversat
   const container = await renderList(store)
   assert.equal(container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="预览测试会话"]')!.getAttribute('title'), '预览测试会话')
   const row = findRowByTitle(container, '预览测试会话')
-  await act(async () => {
-    row.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-    row.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
-  })
+  await actHover(row)
   await waitForCondition(() => document.body.querySelector('.sidebar-hover-preview-card') !== null, 1500)
   const card = document.body.querySelector('.sidebar-hover-preview-card')!
   assert.ok(card.textContent?.includes('#50') && card.textContent?.includes('/repo/preview') && card.textContent?.includes('anthropic/claude-sonnet-4'))
@@ -271,35 +257,35 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
     const row = findRowByTitle(container, '触屏目标会话')
     assert.equal(row.getAttribute('data-swipe-ignore'), 'true')
 
-    await dispatchTouch(row, 'touchstart', 140, 120)
+    await touch(row, 'touchstart', 140, 120)
     await act(async () => { await new Promise((r) => setTimeout(r, ROW_LONG_PRESS_DELAY_MS + 40)) })
-    await dispatchTouch(row, 'touchend', 140, 120)
-    const menu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    await touch(row, 'touchend', 140, 120)
+    const menu = queryByRole(document.body, 'menu')!
     assert.ok(row.getAttribute('data-context-menu-open') === 'true' && menu !== null)
-    await act(async () => { row.click() })
+    await actClick(row)
     assert.equal(navigateCount, 0)
     await actKey(menu, 'Escape')
-    await waitForCondition(() => document.body.querySelector('[role="menu"]') === null)
+    await waitForCondition(() => queryByRole(document.body, 'menu') === null)
     await flushMacrotask(0)
     await act(async () => { await new Promise((r) => setTimeout(r, 460)) })
 
-    await dispatchTouch(row, 'touchstart', 160, 120)
-    await dispatchTouch(row, 'touchmove', 130, 121)
+    await touch(row, 'touchstart', 160, 120)
+    await touch(row, 'touchmove', 130, 121)
     assert.ok(container.querySelector('.sidebar-swipe-left') !== null)
-    await dispatchTouch(row, 'touchend', 130, 121)
+    await touch(row, 'touchend', 130, 121)
     assert.equal(patches.length, 0)
 
-    await dispatchTouch(row, 'touchstart', 80, 120)
-    await dispatchTouch(row, 'touchmove', 190, 122)
+    await touch(row, 'touchstart', 80, 120)
+    await touch(row, 'touchmove', 190, 122)
     assert.ok(container.querySelector('.sidebar-swipe-right.is-ready') !== null)
-    await dispatchTouch(row, 'touchend', 190, 122)
+    await touch(row, 'touchend', 190, 122)
     await flushMicrotasks()
     assert.deepEqual(patches[0], { id: 2, body: { pinned: true } })
 
-    await dispatchTouch(row, 'touchstart', 200, 120)
-    await dispatchTouch(row, 'touchmove', 90, 121)
+    await touch(row, 'touchstart', 200, 120)
+    await touch(row, 'touchmove', 90, 121)
     assert.ok(container.querySelector('.sidebar-swipe-left.is-ready') !== null)
-    await dispatchTouch(row, 'touchend', 90, 121)
+    await touch(row, 'touchend', 90, 121)
     await flushMicrotasks()
     assert.deepEqual(patches[1], { id: 2, body: { tags: [ARCHIVED_TAG] } })
     assert.equal(store.getNotices().find((n) => n.tag === 'archive-single:2')?.action?.label, '撤销')
@@ -350,10 +336,7 @@ test('idle rows are single-line; role label only when ambiguous; remote node kep
   assert.ok(container.querySelector('[data-conversation-id="61"]') !== null)
 
   // 悬停预览：本机不再是常驻信息，远程节点仍可见
-  await act(async () => {
-    localRow.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-    localRow.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))
-  })
+  await actHover(localRow)
   await waitForCondition(() => document.body.querySelector('.sidebar-hover-preview-card') !== null, 1500)
   assert.ok(!document.body.querySelector('.sidebar-hover-preview-card')!.textContent!.includes('本机'))
 })
@@ -388,7 +371,7 @@ test('desktop double-click sequence: preceding clicks never mutate wrong convers
 
     await actClick(slot0())
     assert.ok(container.querySelector('input.sidebar-rename-input') === null && patches.length === 0 && slot0().getAttribute('title') === '未读会话七')
-    await act(async () => { slot0().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })) })
+    await actDoubleClick(slot0())
     const input7 = container.querySelector<HTMLInputElement>('[data-conversation-id="7"] input.sidebar-rename-input')!
     assert.ok(input7 !== null && document.activeElement === input7 && container.querySelector('[data-conversation-id="8"] input.sidebar-rename-input') === null)
 
@@ -397,7 +380,7 @@ test('desktop double-click sequence: preceding clicks never mutate wrong convers
     await act(async () => { input7.blur(); btn8.focus() })
     await actClick(btn8)
     await actClick(btn8)
-    await act(async () => { btn8.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })) })
+    await actDoubleClick(btn8)
     assert.equal(container.querySelector<HTMLInputElement>('[data-conversation-id="8"] input.sidebar-rename-input')?.disabled, false)
 
     firstPatchGate.resolve()
@@ -456,9 +439,9 @@ test('App mobile drawer swipe-left archive keeps Undo toast reachable and restor
       await waitForCondition(() => findRowByTitle(mobileRoot.container, '待归档会话') !== null)
 
       const row = findRowByTitle(mobileRoot.container, '待归档会话')
-      await dispatchTouch(row, 'touchstart', 210, 140)
-      await dispatchTouch(row, 'touchmove', 90, 141)
-      await dispatchTouch(row, 'touchend', 90, 141)
+      await touch(row, 'touchstart', 210, 140)
+      await touch(row, 'touchmove', 90, 141)
+      await touch(row, 'touchend', 90, 141)
       await flushMicrotasks()
       assert.equal(patches[0]?.id, 2)
       assert.deepEqual(patches[0]?.body.tags, [ARCHIVED_TAG])

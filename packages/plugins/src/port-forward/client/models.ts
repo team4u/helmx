@@ -2,6 +2,7 @@
  * Pure data models and helpers for `builtin:port-forward` client UI
  * (Fast Refresh friendly; zero runtime `@helmx/protocol` imports).
  */
+import { isRecord } from '@helmx/plugin-client'
 import type { NodeInfo } from '@helmx/protocol/browser'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale, type SelectOption, type StatusLightTone } from '@helmx/ui'
 import type { PortForwardListenerState, PortForwardRule, PortForwardRuntimeEntry } from '../contracts.js'
@@ -41,7 +42,6 @@ export type ValidatedDraftResult =
   | { ok: true; payload: { name?: string; nodeId: string; listenHost: string; listenPort: number; targetHost: string; targetPort: number; enabled: boolean } }
   | { ok: false; errorCode: DraftValidationErrorCode }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const asNum = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
 const asFinite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)

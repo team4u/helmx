@@ -10,6 +10,7 @@ import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { PluginHost } from '@helmx/kernel'
 import { hostBackendStub } from '@helmx/kernel/testing'
 import { createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir } from '@helmx/plugin-build'
+import { putBoundedCacheEntry } from '@helmx/plugin-client/pure'
 import { createMermaidPlugin } from '../src/mermaid.js'
 import { MemoryDocStore, deferred, waitFor } from './helpers/plugin-test-env.js'
 
@@ -83,7 +84,12 @@ function createComponentHarness<P>(initialProps: P) {
   const makeEl = (type: unknown, props: Record<string, unknown>) => ({ type, props })
   g.__helmx_shared_react_jsx_runtime = { jsx: makeEl, jsxs: makeEl, Fragment: Symbol.for('react.fragment') }
   g.__helmx_shared_ui = { resolveLocalizedText: (lt: Record<string, string>, locale: string) => lt[locale] ?? lt.en ?? '', ...ui }
-  g.__helmx_shared_plugin_client = { usePluginContext: () => ({ theme: 'dark' }), usePluginLocale: () => 'en', usePluginTranslator: () => (lt: Record<string, string>) => lt.en ?? '' }
+  g.__helmx_shared_plugin_client = {
+    usePluginContext: () => ({ theme: 'dark' }),
+    usePluginLocale: () => 'en',
+    usePluginTranslator: () => (lt: Record<string, string>) => lt.en ?? '',
+    putBoundedCacheEntry,
+  }
 
   const render = (Component: (props: P) => unknown, nextProps: P = currentProps): unknown => {
     currentProps = nextProps

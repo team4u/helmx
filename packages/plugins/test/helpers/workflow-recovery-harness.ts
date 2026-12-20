@@ -8,12 +8,11 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { KernelRuntime } from '@helmx/kernel'
 import type { RunHeader } from '../../src/workflow/runs/index.js'
-import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
-import { openMinimalRuntime, type FauxProviderHandle } from './plugin-test-env.js'
+import { type FauxProviderHandle } from './plugin-test-env.js'
 
 import { makePluginSeeder, nodeInvocation, pluginsDir, repoRoot, sourceTsconfig } from './plugin-seeder.js'
-import { readRunDetail } from './workflow-plugin-host-harness.js'
+import { openWorkflowRuntime, readRunDetail } from './workflow-plugin-host-harness.js'
 export { PI_AI_FAUX_URL } from './plugin-seeder.js'
 
 const seeder = makePluginSeeder(['workflow', 'worktree'])
@@ -27,6 +26,12 @@ export const ENVFABRIC_URL = seeder.sourceUrl('envfabric')
 export const PLUGIN_BUILD_URL = seeder.sourceUrl('plugin-build')
 export const WORKFLOW_URL = seeder.sourceUrl('plugins', 'workflow')
 export const WORKTREE_URL = seeder.sourceUrl('plugins', 'worktree')
+
+export function buildWorkflowSeederOpenSnippet(options: { withWorktree?: boolean } = {}): string {
+  const plugins = [{ entry: 'workflow', factory: 'createWorkflowPlugin' }]
+  if (options.withWorktree) plugins.push({ entry: 'worktree', factory: 'createWorktreePlugin' })
+  return seeder.openSnippet('openWorkflowApp', plugins)
+}
 
 export const readPersistedDetail = (dataDir: string, runId: string) =>
   readRunDetail(join(dataDir, 'plugins', 'builtin%3Aworkflow'), runId)
@@ -69,4 +74,4 @@ export async function spawnSigkillSeeder(
 }
 
 export const openWorkflowHubRuntime = (dataDir: string, faux: FauxProviderHandle) =>
-  openMinimalRuntime([createWorkflowPlugin(), createWorktreePlugin()], { dataDir, faux })
+  openWorkflowRuntime({ dataDir, faux, extraPlugins: [createWorktreePlugin()], autoStart: true })

@@ -4,6 +4,7 @@
  * driven and happy-dom safe; each chart is a handful of paths, and accessibility (keyboard, SR data table) is first-class.
  */
 import { useMemo, useState, type ReactNode } from 'react'
+import { truncateText } from '@helmx/plugin-client'
 import { Badge, Callout, HelmxIcon, Tooltip } from '@helmx/ui'
 import { str } from './primitive-context.ts'
 import { evaluateComputedValue } from './data-expr.ts'
@@ -33,7 +34,7 @@ const dash = (v: number | null, fmt: (n: number) => string): string => (v === nu
 
 function truncateLabel(label: unknown, max = 10): string {
   const s = label === undefined || label === null ? '' : typeof label === 'string' ? label : String(label)
-  return s.length > max ? `${s.slice(0, Math.max(1, max - 1))}…` : s
+  return truncateText(s, max)
 }
 
 function toggleKey(prev: ReadonlySet<string>, key: string, minVisible: number, visibleCount: number): ReadonlySet<string> {

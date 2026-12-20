@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { formatNavigationTargetHash, parseNavigationTarget, type ParsedNavigationTarget } from '@helmx/protocol/browser'
 import {
-  Badge, Button, CopyButton, extractMarkdownFrontmatter, HelmxIcon, MarkdownFrontmatterCard,
+  Badge, Button, CopyButton, extractMarkdownFrontmatter, GITHUB_ALERT_ICONS, HelmxIcon, MarkdownFrontmatterCard,
   ModalDialog, PaneToolbar, ToggleChip, useKeepAliveBoundary, type HelmxIconName,
 } from '@helmx/ui'
 import { parseArtifactUrl, type MarkdownViewProps } from '@helmx/plugin-client'
@@ -35,11 +35,11 @@ import { isDisallowedFileUrl, resolveWorkspaceFileRef, type ResolvedWorkspaceFil
 export type { MarkdownViewProps }
 
 const GITHUB_ALERT_META: Record<GithubAlertType, { icon: HelmxIconName; labelKey: WebMessageKey }> = {
-  note: { icon: 'info', labelKey: 'conv.markdown.alertNote' },
-  tip: { icon: 'lightbulb', labelKey: 'conv.markdown.alertTip' },
-  important: { icon: 'message-square-warning', labelKey: 'conv.markdown.alertImportant' },
-  warning: { icon: 'alert-triangle', labelKey: 'conv.markdown.alertWarning' },
-  caution: { icon: 'octagon-alert', labelKey: 'conv.markdown.alertCaution' },
+  note: { icon: GITHUB_ALERT_ICONS.note, labelKey: 'conv.markdown.alertNote' },
+  tip: { icon: GITHUB_ALERT_ICONS.tip, labelKey: 'conv.markdown.alertTip' },
+  important: { icon: GITHUB_ALERT_ICONS.important, labelKey: 'conv.markdown.alertImportant' },
+  warning: { icon: GITHUB_ALERT_ICONS.warning, labelKey: 'conv.markdown.alertWarning' },
+  caution: { icon: GITHUB_ALERT_ICONS.caution, labelKey: 'conv.markdown.alertCaution' },
 }
 const wholeDocPlugins: Options['remarkPlugins'] = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs]
 const wholeDocBreaksPlugins: Options['remarkPlugins'] = [remarkGfm, remarkEmptyLineBreaks, remarkGithubAlerts, remarkBreaks, remarkHeadingIndices, remarkHeadingSlugs]

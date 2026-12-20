@@ -1,4 +1,5 @@
 /** Pure parsers and attention-gated view-model helpers for `builtin:btw` (zero React/DOM deps). */
+import { isPosInt, isRecord, readTrimmedString, truncateText } from '@helmx/plugin-client'
 import type { ConversationDetail, ConversationEntry, ConversationSummary, TimelineRendererProps } from '@helmx/protocol/browser'
 import type { HelmxLocale } from '@helmx/ui'
 import { BTW_COPY, resolveBtwCopy } from './copy.ts'
@@ -10,14 +11,12 @@ const BTW_SLASH_PROFILE_RE = /^@([a-z0-9][a-z0-9-]{0,63})\s+([\s\S]+)$/
 const MAX_CHECKLIST_ITEMS = 50
 const MAX_CHECKLIST_ITEM_CHARS = 2_000
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
-const isPositiveSafeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1
+const isPlainObject = isRecord
+const isPositiveSafeInt = isPosInt
 const collapseSingleLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
-const truncateEllipsis = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`)
-const trimmedStr = (obj: Record<string, unknown> | undefined, key: string): string | undefined => {
-  const v = obj?.[key]
-  return typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined
-}
+const truncateEllipsis = (text: string, max: number): string => truncateText(text, max, { trimEnd: true })
+const trimmedStr = (obj: Record<string, unknown> | undefined, key: string): string | undefined =>
+  obj ? readTrimmedString(obj, key) : undefined
 
 export const isBtwConversation = (summary: ConversationSummary | undefined): boolean =>
   summary !== undefined && summary.ownedBy === 'helmx' && summary.tags.includes(BTW_TAG)

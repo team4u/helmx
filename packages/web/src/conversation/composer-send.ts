@@ -37,7 +37,7 @@ import {
   type TemplateApplyDecision,
   type TemplateApplyReasonKey,
 } from './composer-model.js'
-import { useTemplateExitFocus } from './composer-shell-props.js'
+import { useComposerTemplateControls } from './composer-shell-props.js'
 import { mergeContextReferences, removeContextReference } from './context-references.js'
 import {
   clearComposerDirty,
@@ -61,7 +61,7 @@ import type { ConversationDirtySink } from './conversation-window-model.js'
 import { isConversationTailTrimmed } from './entry-window-model.js'
 import { dispatchPluginSlashCommand } from './plugin-command-exec.js'
 import { presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset } from './prompt-templates-model.js'
-import { updateTemplateSessionValue, type TemplateSessionState } from './template-slots-model.js'
+import type { TemplateSessionState } from './template-slots-model.js'
 import type { EditRequestTarget } from './timeline-model.js'
 
 export interface UploadFileTask {
@@ -195,7 +195,18 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const lastPrefillTickRef = useRef<number | null>(null)
   const prevConvIdRef = useRef(conversationId)
   const restoredOnMountRef = useRef<string | null>(null)
-  const scheduleExitFocus = useTemplateExitFocus(templateSession, textareaRef)
+  const readTemplateSession = useCallback(() => draftRef.current.templateSession, [])
+  const handleClearTemplate = useCallback(() => {
+    patchDraft({ text: '', templateSession: undefined })
+    onClearTemplatePreset?.()
+  }, [onClearTemplatePreset, patchDraft])
+  const { scheduleExitFocus, updateTemplateSlot, exitTemplateToPlainText, clearTemplateSession } = useComposerTemplateControls({
+    templateSession,
+    textareaRef,
+    readSession: readTemplateSession,
+    onPatch: patchDraft,
+    onClear: handleClearTemplate,
+  })
   const recoverableDraft = useRecoverableDraft(conversationId)
   const draftPersistence = useComposerDraftPersistence()
   const sessionScopeKey = conversationDraftScopeKey(conversationId)
@@ -343,25 +354,6 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     setSavedSessionDraft(null)
     patchDraft({ text: next, templateSession: undefined })
   }, [patchDraft])
-
-  const updateTemplateSlot = useCallback((name: string, value: string) => {
-    const current = draftRef.current.templateSession
-    if (!current) return
-    const next = updateTemplateSessionValue(current, name, value)
-    patchDraft({ text: next.text, templateSession: next.session })
-  }, [patchDraft])
-
-  const exitTemplateToPlainText = useCallback(() => {
-    if (!draftRef.current.templateSession) return
-    scheduleExitFocus('end')
-    patchDraft({ templateSession: undefined })
-  }, [scheduleExitFocus, patchDraft])
-
-  const clearTemplateSession = useCallback(() => {
-    scheduleExitFocus('start')
-    patchDraft({ text: '', templateSession: undefined })
-    onClearTemplatePreset?.()
-  }, [onClearTemplatePreset, scheduleExitFocus, patchDraft])
 
   const insertTextState = useCallback((fragment: string) => {
     const { text: current, templateSession: activeTemplate } = draftRef.current

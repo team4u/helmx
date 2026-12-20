@@ -14,9 +14,12 @@ import {
   buildComposerDraftGroup,
   buildComposerPlusMenuGroup,
   useComposerShellWiring,
+  useComposerTemplateControls,
   useTemplateExitFocus,
+  validateComposerTemplate,
   type ComposerShellWiringInput,
   type ComposerShellWiringResult,
+  type ComposerTemplateHandleLike,
   type UseComposerCompletionsResult,
 } from '../src/conversation/composer-shell-props.js'
 import { createTemplateSession, type TemplateSessionState } from '../src/conversation/template-slots-model.js'
@@ -185,6 +188,58 @@ test('useTemplateExitFocus: focuses textarea at end/start after exiting template
       await rerender(e(Probe, { s: session }))
       ta.blur(); schedule('end'); schedule(null); await rerender(e(Probe, { s: undefined }))
       assert.ok(document.activeElement !== ta)
+    })
+  } finally { ta.remove() }
+})
+
+test('validateComposerTemplate & useComposerTemplateControls: validation, slot updates, exit-to-text, and clear', async () => {
+  let validCalls = 0
+  let validResult = false
+  const handleRef = { current: { validateAndFocusMissing: () => { validCalls += 1; return validResult } } as ComposerTemplateHandleLike | null }
+  const session = createTemplateSession('Fix {{item}}')!.session
+  assert.equal(validateComposerTemplate(undefined, handleRef), true)
+  assert.equal(validCalls, 0)
+  assert.equal(validateComposerTemplate(session, { current: null }), true)
+  assert.equal(validateComposerTemplate(session, handleRef), false)
+  validResult = true
+  assert.equal(validateComposerTemplate(session, handleRef), true)
+  assert.equal(validCalls, 2)
+
+  const ta = Object.assign(document.createElement('textarea'), { value: '' })
+  document.body.appendChild(ta)
+  const taRef = { current: ta as HTMLTextAreaElement | null }
+  const sessionRef = { current: session as TemplateSessionState | undefined }
+  const patches: Array<{ text?: string; templateSession: TemplateSessionState | undefined }> = []
+  let cleared = 0
+  let controls!: ReturnType<typeof useComposerTemplateControls>
+  const Probe = ({ s }: { s: TemplateSessionState | undefined }) => {
+    controls = useComposerTemplateControls({
+      templateSession: s,
+      textareaRef: taRef,
+      readSession: () => sessionRef.current,
+      onPatch: (patch) => { patches.push(patch); sessionRef.current = patch.templateSession },
+      onClear: () => { cleared += 1; sessionRef.current = undefined },
+    })
+    return null
+  }
+  try {
+    await withMountedRoot(e(Probe, { s: session }), async ({ rerender }) => {
+      controls.updateTemplateSlot('item', 'bug')
+      assert.equal(patches.at(-1)?.text, 'Fix bug')
+      assert.ok(sessionRef.current !== undefined)
+      ta.value = patches.at(-1)!.text!
+      ta.blur()
+      controls.exitTemplateToPlainText()
+      await rerender(e(Probe, { s: undefined }))
+      assert.ok(document.activeElement === ta && ta.selectionStart === ta.value.length)
+
+      sessionRef.current = session
+      await rerender(e(Probe, { s: session }))
+      ta.blur()
+      controls.clearTemplateSession()
+      await rerender(e(Probe, { s: undefined }))
+      assert.equal(cleared, 1)
+      assert.ok(document.activeElement === ta && ta.selectionStart === 0)
     })
   } finally { ta.remove() }
 })

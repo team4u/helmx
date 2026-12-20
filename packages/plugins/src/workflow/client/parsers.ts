@@ -3,7 +3,10 @@
  * (zero React/DOM dependencies; strict validation at every external boundary).
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
-import { formatModelShortName } from '@helmx/plugin-client'
+import {
+  asRecord, formatErrorMessage, formatModelShortName, isNonNegInt, isPosInt, readEnumValue,
+  readNonEmptyString, readString, readTrimmedString, readTrimmedStrings, truncateText,
+} from '@helmx/plugin-client'
 import type { ConversationSummary, TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import type { SavedWorkflowDetail, SavedWorkflowSummary } from '../../contracts.js'
 import type { WorkflowPresetHealthStatus, WorkflowPresetLastRun, WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
@@ -13,29 +16,21 @@ import { parseWorkflowDateRules } from './date-rule-model.js'
 // Compact default-safe boundary decoder primitives
 type Rec = Record<string, unknown>
 const opt = <K extends string, V>(k: K, v: V | undefined): Partial<Record<K, V>> => (v !== undefined ? ({ [k]: v } as Record<K, V>) : {})
-export const asPlainRecord = (v: unknown): Rec | undefined => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : undefined)
-export const inspectString = (r: Rec, k: string): string | undefined => (typeof r[k] === 'string' && r[k].trim() !== '' ? r[k].trim() : undefined)
+export { asRecord as asPlainRecord, readTrimmedString as inspectString }
 export const inputString = (input: unknown, key: string): string | undefined => {
-  const r = asPlainRecord(input)
-  return r ? inspectString(r, key) : undefined
+  const r = asRecord(input)
+  return r ? readTrimmedString(r, key) : undefined
 }
-const rec = asPlainRecord
-const str = inspectString
-const rawStr = (r: Rec, k: string): string | undefined => (typeof r[k] === 'string' ? r[k] : undefined)
-const nonEmpty = (r: Rec, k: string): string | undefined => (typeof r[k] === 'string' && r[k] !== '' ? r[k] : undefined)
+const rec = asRecord
+const str = readTrimmedString
+const rawStr = readString
+const nonEmpty = readNonEmptyString
 const num = (r: Rec, k: string): number | undefined => (typeof r[k] === 'number' ? r[k] : undefined)
-const posInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined)
-const nonNegInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined)
+const posInt = (v: unknown): number | undefined => (isPosInt(v) ? v : undefined)
+const nonNegInt = (v: unknown): number | undefined => (isNonNegInt(v) ? v : undefined)
 const bool = (r: Rec, k: string): boolean | undefined => (typeof r[k] === 'boolean' ? r[k] : undefined)
-const enm = <T extends string>(v: unknown, valid: ReadonlySet<T>): T | undefined => (typeof v === 'string' && valid.has(v as T) ? (v as T) : undefined)
-const pickStr = <K extends string>(r: Rec, keys: readonly K[]): Partial<Record<K, string>> => {
-  const out: Partial<Record<K, string>> = {}
-  for (const k of keys) {
-    const v = str(r, k)
-    if (v !== undefined) out[k] = v
-  }
-  return out
-}
+const enm = readEnumValue
+const pickStr = readTrimmedStrings
 function arr<T>(v: unknown, parseItem: (item: unknown) => T | undefined): T[] | undefined {
   if (!Array.isArray(v)) return undefined
   const out: T[] = []
@@ -60,7 +55,7 @@ const filterByQuery = <T>(items: ReadonlyArray<T>, query: string, fields: (item:
 }
 
 // Text & formatting primitives
-const truncate = (text: string, maxChars: number): string => (text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}…`)
+const truncate = truncateText
 export const firstLineOf = (text: string, maxChars = 120): string => truncate(text.trim().split(/\r?\n/, 1)[0]?.trim() ?? '', maxChars)
 export const stripStructuredOutputContract = (text: string): string => text.replace(/<structured_output_contract>[\s\S]*?<\/structured_output_contract>/gi, '').trim()
 export const cleanInlineMarkdown = (text: string): string =>
@@ -257,7 +252,7 @@ export function parseWorkflowArgsInput(text: string, locale: HelmxLocale = DEFAU
   try {
     return { ok: true, args: JSON.parse(trimmed) as unknown }
   } catch (error) {
-    return { ok: false, error: libArgsInvalidJson(error instanceof Error ? error.message : String(error), locale) }
+    return { ok: false, error: libArgsInvalidJson(formatErrorMessage(error), locale) }
   }
 }
 

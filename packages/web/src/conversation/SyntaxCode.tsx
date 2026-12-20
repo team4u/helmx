@@ -1,41 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HLJSApi } from 'highlight.js'
-import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
-  classifyDiffLine, isDiffLanguage, resolveHighlightLanguage, splitCodeLines,
-  splitHighlightedHtmlLines, type CodeLineRange, type DiffLineKind,
-} from './syntax-code-model.js'
+  getLoadedExtendedHighlightJs, loadExtendedHighlightJs, resolveHighlightLanguage, splitHighlightedHtmlLines,
+} from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { classifyDiffLine, isDiffLanguage, splitCodeLines, type CodeLineRange, type DiffLineKind } from './syntax-code-model.js'
 
 export type { CodeLineRange }
-
-let commonHighlighter: HLJSApi | null = null
-let commonHighlighterPromise: Promise<HLJSApi> | null = null
-
-function loadCommonHighlighter(): Promise<HLJSApi> {
-  if (commonHighlighter !== null) return Promise.resolve(commonHighlighter)
-  commonHighlighterPromise ??= Promise.all([
-    import('highlight.js/lib/common'),
-    import('highlight.js/lib/languages/dockerfile'),
-    import('highlight.js/lib/languages/protobuf'),
-    import('highlight.js/lib/languages/nginx'),
-    import('highlight.js/lib/languages/powershell'),
-    import('highlight.js/lib/languages/cmake'),
-    import('highlight.js/lib/languages/dart'),
-    import('highlight.js/lib/languages/elixir'),
-    import('highlight.js/lib/languages/groovy'),
-    import('highlight.js/lib/languages/nix'),
-    import('highlight.js/lib/languages/scala'),
-  ])
-    .then(([common, ...extra]) => {
-      const names = ['dockerfile', 'protobuf', 'nginx', 'powershell', 'cmake', 'dart', 'elixir', 'groovy', 'nix', 'scala'] as const
-      const hljs = common.default
-      names.forEach((name, idx) => hljs.registerLanguage(name, extra[idx]!.default))
-      commonHighlighter = hljs
-      return hljs
-    })
-    .catch((err: unknown) => { commonHighlighterPromise = null; throw err })
-  return commonHighlighterPromise
-}
 
 export interface SyntaxCodeProps {
   code: string; language: string; showLineNumbers?: boolean; highlightLines?: CodeLineRange; wrap?: boolean
@@ -45,7 +16,7 @@ const diffRowClass = (kind: DiffLineKind | null, prefix: 'code-diff-line' | 'cod
   kind === null ? '' : prefix === 'code-diff-line' ? ` code-diff-line--${kind}` : ` code-line--diff-${kind}`
 
 export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wrap = false }: SyntaxCodeProps) {
-  const [highlighter, setHighlighter] = useState<HLJSApi | null>(() => commonHighlighter)
+  const [highlighter, setHighlighter] = useState<HLJSApi | null>(() => getLoadedExtendedHighlightJs())
   const [error, setError] = useState(false)
   const { t } = useWebLocale()
   const startLineRef = useRef<HTMLDivElement | null>(null)
@@ -58,7 +29,7 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
     setError(false)
     if (resolvedLanguage === '') return
     let active = true
-    void loadCommonHighlighter()
+    void loadExtendedHighlightJs()
       .then((loaded) => { if (active) setHighlighter(loaded) })
       .catch(() => { if (active) setError(true) })
     return () => { active = false }
