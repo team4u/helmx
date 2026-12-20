@@ -284,7 +284,7 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
       externalTraces: { live: liveTrace },
     })
     assert.deepEqual(itemOrder(liveItems), [{ kind: 'human', key: 'human:id:in-101' }, { kind: 'assistant', key: 'turn:human:id:in-101' }, { kind: 'human', key: 'human:id:in-102' }, { kind: 'assistant', key: 'turn:human:id:in-102' }])
-    assert.deepEqual([(liveItems[1] as AssistantTurn).live, (liveItems[3] as AssistantTurn).live, toolIdsOf(liveItems[1] as AssistantTurn), toolIdsOf(liveItems[3] as AssistantTurn)], [false, true, ['pre-read'], ['post-edit']])
+    assert.deepEqual([(liveItems[1] as AssistantTurn).live, (liveItems[3] as AssistantTurn).live, (liveItems[1] as AssistantTurn).isFinalChunk, (liveItems[3] as AssistantTurn).isFinalChunk, toolIdsOf(liveItems[1] as AssistantTurn), toolIdsOf(liveItems[3] as AssistantTurn)], [false, true, false, true, ['pre-read'], ['post-edit']])
     const steerItem = liveItems[2] as HumanInputItem
     assert.deepEqual([steerItem.entryId, steerItem.queuedMode, steerItem.meta, steerItem.attachments?.length], [102, undefined, { source: 'steer-meta' }, 1])
 

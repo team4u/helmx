@@ -92,6 +92,8 @@ export interface AssistantTurn {
   entryIds: number[]
   segments: AssistantSegment[]
   live: boolean
+  /** steer 分片中只有最后一个非空分片可以承担最终回答语义。 */
+  isFinalChunk?: boolean
   /** 输出以中止/失败收尾且保留了截断文本：未闭合代码块据此与「仍在生成」区分（闭合代码块不受影响）。 */
   interrupted?: boolean
   model?: AssistantModelIdentity
@@ -607,7 +609,7 @@ export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): 
       flush()
       const last = out.at(-1)
       if (last?.kind === 'text') last.text += seg.text
-      else out.push({ kind: 'text', key: `text:${out.length}`, text: seg.text })
+      else out.push({ kind: 'text', key: `text:${out.filter((item) => item.kind === 'text').length}`, text: seg.text })
       continue
     }
     const step: FoldableStep =
@@ -767,6 +769,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
       entryIds: [...acc.entryIds],
       segments,
       live: chunkLive,
+      ...(hasSplits ? { isFinalChunk: tail } : {}),
       ...(interrupted && tail ? { interrupted: true } : {}),
       ...(turnModel ? { model: turnModel } : {}),
       ...(withTiming && acc.startedAt !== undefined ? { startedAt: acc.startedAt } : {}),

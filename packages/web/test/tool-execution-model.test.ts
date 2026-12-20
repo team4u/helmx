@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { AssistantSegment, AssistantTurn, FoldableStep, ToolTrace } from '../src/conversation/timeline-model.js'
 import {
-  buildStepGroupNodes, describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments,
+  buildStepGroupNodes, describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
   resolveBatchableTaskKind, shouldFlattenSingleToolRun, summarizeToolCollection,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
@@ -63,6 +63,34 @@ test('extractToolTargetLabel & summarizeToolCollection: target extraction, sensi
     trace({ key: 'e2', toolName: 'edit', status: 'error', isError: true, presentationMeta: validEditMeta(99, 99) }),
   ])
   assert.ok(editStats.diffAddedLines === 4 && editStats.diffRemovedLines === 1 && editStats.errorCount === 1)
+})
+
+test('presentAssistantTurn separates process text and final answer while preserving failure and live guards', () => {
+  const text = (key: string, value: string): AssistantSegment => ({ kind: 'text', key, text: value })
+  const steps = (key: string, status: ToolTrace['status'] = 'done'): AssistantSegment => ({
+    kind: 'step-group', key, stepCount: 1, steps: [{ kind: 'tool', tool: trace({ key: `${key}:tool`, status }) }],
+  })
+  const plain: AssistantTurn = { kind: 'assistant', key: 'turn:plain', entryIds: [1], live: false, segments: [text('answer', '答案')] }
+  assert.deepEqual(presentAssistantTurn(plain).answerBlocks.map((b) => b.text), ['答案'])
+
+  const mixed: AssistantTurn = {
+    kind: 'assistant', key: 'turn:mixed', entryIds: [2], live: false,
+    segments: [text('intro', '先检查'), steps('work'), text('answer', '完成结果')],
+  }
+  const mixedView = presentAssistantTurn(mixed)
+  assert.deepEqual(mixedView.processBlocks.map((b) => b.kind), ['text', 'step-group'])
+  assert.deepEqual(mixedView.answerBlocks.map((b) => b.text), ['完成结果'])
+  assert.equal(mixedView.answerState, 'complete')
+
+  const failed: AssistantTurn = {
+    kind: 'assistant', key: 'turn:failed', entryIds: [3], live: false,
+    segments: [text('partial', '半截输出'), { kind: 'failure', key: 'failure:3', attempts: [{ key: 'attempt:3', message: 'failed' }] }],
+  }
+  assert.deepEqual(presentAssistantTurn(failed).answerBlocks, [])
+  assert.equal(presentAssistantTurn({ ...mixed, interrupted: true }).answerState, 'interrupted')
+  assert.deepEqual(presentAssistantTurn({ ...mixed, isFinalChunk: false }).answerBlocks, [])
+  assert.deepEqual(presentAssistantTurn({ ...mixed, live: true, segments: [text('intro', '阶段'), steps('running', 'running'), text('live', '暂定')] }).answerBlocks, [])
+  assert.deepEqual(presentAssistantTurn(mixed, { blocked: true }).answerBlocks, [])
 })
 
 test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched files & turn execution summary', () => {

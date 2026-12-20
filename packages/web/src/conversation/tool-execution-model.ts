@@ -164,6 +164,58 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
   return blocks
 }
 
+export type AssistantTurnAnswerState = 'provisional' | 'complete' | 'interrupted' | 'empty'
+export interface AssistantTurnPresentation {
+  readonly processBlocks: ReadonlyArray<TurnRenderBlock>
+  readonly answerBlocks: ReadonlyArray<Extract<TurnRenderBlock, { kind: 'text' }>>
+  readonly hasProcess: boolean
+  readonly hasOpenProcess: boolean
+  readonly answerState: AssistantTurnAnswerState
+}
+
+function hasRunningTool(block: TurnRenderBlock): boolean {
+  if (block.kind === 'tool' || block.kind === 'tool-batch') {
+    const tools = block.kind === 'tool' ? [block.tool] : block.tools
+    return tools.some((tool) => tool.status === 'running' || tool.status === 'unknown')
+  }
+  if (block.kind === 'step-group') return block.segment.steps.some((step) => step.kind === 'tool' && (step.tool.status === 'running' || step.tool.status === 'unknown'))
+  return false
+}
+
+/**
+ * Projects one assistant turn into a compact execution section and a readable answer section.
+ * The projection stays in Web because persisted entries and live frames describe facts, not presentation roles.
+ */
+export function presentAssistantTurn(turn: AssistantTurn, options: { blocked?: boolean } = {}): AssistantTurnPresentation {
+  const blocks = groupTurnRenderSegments(turn.segments)
+  const lastProcessIndex = blocks.findLastIndex((block) => block.kind !== 'text')
+  const hasFailure = blocks.some((block) => block.kind === 'failure')
+  const hasOpenProcess = blocks.some(hasRunningTool)
+  const canPresentAnswer =
+    turn.isFinalChunk !== false &&
+    turn.interrupted !== true &&
+    !hasFailure &&
+    !hasOpenProcess &&
+    options.blocked !== true
+  const processBlocks = canPresentAnswer
+    ? blocks.slice(0, lastProcessIndex + 1)
+    : blocks
+  const answerBlocks = canPresentAnswer && lastProcessIndex < blocks.length - 1
+    ? blocks.slice(lastProcessIndex + 1).filter((block): block is Extract<TurnRenderBlock, { kind: 'text' }> => block.kind === 'text')
+    : canPresentAnswer && lastProcessIndex < 0
+      ? blocks.filter((block): block is Extract<TurnRenderBlock, { kind: 'text' }> => block.kind === 'text')
+      : []
+  const hasProcess = processBlocks.length > 0 && (processBlocks.some((block) => block.kind !== 'text') || !canPresentAnswer)
+  const answerState: AssistantTurnAnswerState = turn.interrupted === true
+    ? 'interrupted'
+    : answerBlocks.length === 0
+      ? 'empty'
+      : turn.live
+        ? 'provisional'
+        : 'complete'
+  return { processBlocks, answerBlocks, hasProcess, hasOpenProcess: hasOpenProcess || options.blocked === true, answerState }
+}
+
 export function toolLinePresentation(tool: ToolTrace) {
   const error = isToolFailed(tool)
   return {
