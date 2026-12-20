@@ -252,13 +252,14 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   const [confirmRunPreset, setConfirmRunPreset] = useState<WorkflowPresetView | undefined>(undefined)
   const [pendingOverwrite, setPendingOverwrite] = useState<{ script: string; name: string } | undefined>(undefined)
   const [localImportError, setLocalImportError] = useState<string | undefined>(undefined)
+  const rawWfParam = props.params['wf']
+  const rawConversationIdParam = props.params['conversationId']
   const commandRunSeed = useMemo<WorkflowRunSeed | undefined>(() => {
-    const workflowName = props.params['wf']?.trim()
-    const rawConversationId = props.params['conversationId']
-    const conversationId = rawConversationId !== undefined ? Number(rawConversationId) : undefined
+    const workflowName = rawWfParam?.trim()
+    const conversationId = rawConversationIdParam !== undefined ? Number(rawConversationIdParam) : undefined
     if (!workflowName || conversationId === undefined || !Number.isSafeInteger(conversationId) || conversationId <= 0) return undefined
     return { workflowName, mode: 'conversation', conversationId, nonce: 0 }
-  }, [props.params['conversationId'], props.params['wf']])
+  }, [rawConversationIdParam, rawWfParam])
 
   const drawer = useScreenDrawer({ param: 'wf', hasItem: (name) => items === undefined || items.some((i) => i.name === name), scope: props })
   const runDrawer = useScreenDrawer({ param: 'run', hasItem: () => true, scope: props })

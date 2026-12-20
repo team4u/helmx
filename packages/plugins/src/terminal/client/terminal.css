@@ -180,6 +180,17 @@
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
+.term-canvas-host .xterm {
+  cursor: var(--cursor-text, text);
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+.term-canvas-host .xterm .xterm-screen,
+.term-canvas-host .xterm .xterm-viewport,
+.term-canvas-host .xterm .xterm-scrollable-element { touch-action: none; }
 .term-canvas-host .xterm .xterm-scrollable-element,
 .term-canvas-host .xterm .xterm-viewport { background: var(--term-canvas-bg); background-color: var(--term-canvas-bg); }
 .term-canvas-host .xterm .xterm-scrollable-element > .xterm-scrollbar.xterm-vertical { width: 8px !important; }
@@ -192,6 +203,10 @@
   background-clip: padding-box !important;
 }
 .term-canvas-host .xterm .composition-view { background: var(--term-canvas-bg); color: var(--term-canvas-fg); }
+
+@media (max-width: 860px), (pointer: coarse) {
+  .term-canvas-host .xterm .xterm-scrollable-element > .xterm-scrollbar { display: none; }
+}
 
 .term-floating-pill {
   z-index: var(--z-floating);
