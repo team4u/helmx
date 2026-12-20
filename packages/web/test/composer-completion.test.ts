@@ -243,7 +243,7 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
       assert.match(app.host.querySelector('.composer-popover')?.textContent ?? '', /deploy staging/)
       await app.key('Enter')
       await flushAct(1)
-      assert.equal(readComposerText(app.ta()), '/workflow:deploy-staging')
+      assert.equal(readComposerText(app.ta()), '/workflow:deploy-staging ')
     })
 
     // @ shows plugin doc-source only, never artifacts; Enter picks without sending; subsequent Enter sends

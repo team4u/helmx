@@ -387,7 +387,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
       hint: entry.item.hint,
       icon: entry.item.icon,
       searchText: [entry.item.insertText, entry.item.id, entry.item.hint].filter(Boolean).join(' '),
-      apply: entry.item.insertText,
+      apply: entry.item.insertText.endsWith(' ') ? entry.item.insertText : `${entry.item.insertText} `,
     })) : [],
     [popovers.slashOpen, popovers.completionSnapshot.items],
   )
