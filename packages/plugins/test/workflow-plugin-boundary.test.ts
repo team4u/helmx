@@ -252,10 +252,10 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   assert.equal(workflowUi.some((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === 'run-workflow'), false)
 
   const workflowPicker = workflowUi.find((u) => u.surface === 'composer.completer' && (u.spec as { id?: string }).id === 'workflow-picker')
-  const workflowPickerSpec = workflowPicker?.spec as { trigger?: string; source?: { kind?: string; actionId?: string }; icon?: string }
+  const workflowPickerSpec = workflowPicker?.spec as { trigger?: string; queryPrefix?: string; source?: { kind?: string; actionId?: string }; icon?: string }
   assert.deepEqual(
-    workflowPickerSpec === undefined ? undefined : { trigger: workflowPickerSpec.trigger, source: workflowPickerSpec.source, icon: workflowPickerSpec.icon },
-    { trigger: '/', source: { kind: 'action', actionId: 'complete_workflows' }, icon: 'workflow' },
+    workflowPickerSpec === undefined ? undefined : { trigger: workflowPickerSpec.trigger, queryPrefix: workflowPickerSpec.queryPrefix, source: workflowPickerSpec.source, icon: workflowPickerSpec.icon },
+    { trigger: '/', queryPrefix: 'workflow:', source: { kind: 'action', actionId: 'complete_workflows' }, icon: 'workflow' },
   )
 
   const chgActions = byId('builtin:changes')

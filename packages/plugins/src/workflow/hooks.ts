@@ -7,6 +7,7 @@ import {
   isPlainObject,
   type AskSpec,
   type HelmxPluginContext,
+  type JsonSafeObject,
   type PluginSessionDocHandle,
   type ProvidedCapability,
 } from '@helmx/protocol'
@@ -33,7 +34,7 @@ import { compactObj } from './runs/run-repository.js'
 import { buildStandalonePendingAskNotification, findActiveStandaloneRunForConversation } from './standalone-notify.js'
 
 export const WORKFLOW_REQUEST_META_KEY = 'builtin:workflow.request' as const
-export const WORKFLOW_REQUEST_SECTION_ID = 'workflow.request' as const
+export const WORKFLOW_REQUEST_SECTION_ID = 'composer.intent.builtin:workflow:workflow' as const
 
 interface WorkflowRequestMeta {
   name: string
@@ -50,19 +51,6 @@ function parseWorkflowRequest(text: string): { name: string; context?: string } 
   return { name: match[1]!, ...(context ? { context } : {}) }
 }
 
-function workflowRequestOf(input: { origin: string; text: string; meta?: Record<string, unknown> }): WorkflowRequestMeta | undefined {
-  if (input.origin !== 'human' || !isPlainObject(input.meta)) return undefined
-  const parsed = parseWorkflowRequest(input.text)
-  const raw = input.meta[WORKFLOW_REQUEST_META_KEY]
-  if (parsed === undefined || !isPlainObject(raw) || raw['name'] !== parsed.name) return undefined
-  return {
-    name: raw['name'],
-    ...(typeof raw['description'] === 'string' ? { description: raw['description'] } : {}),
-    ...(typeof raw['whenToUse'] === 'string' ? { whenToUse: raw['whenToUse'] } : {}),
-    ...(raw['inputSchema'] !== undefined ? { inputSchema: raw['inputSchema'] } : {}),
-    ...(typeof raw['context'] === 'string' ? { context: raw['context'] } : {}),
-  }
-}
 
 function renderWorkflowRequestSection(request: WorkflowRequestMeta): string {
   const schema = request.inputSchema ?? { type: 'object', properties: {} }
@@ -262,48 +250,44 @@ export function registerWorkflowHooks(
 ): void {
   const { registry, workflows, projection, workflowRequestDoc } = deps
 
-  ctx.hook.onInput(async (payload) => {
-    if (payload.input.origin !== 'human') return { action: 'continue' }
-    const parsed = parseWorkflowRequest(payload.input.text)
-    if (parsed === undefined) {
-      if (workflowRequestDoc.get(payload.conversationId) !== null) {
-        workflowRequestDoc.delete(payload.conversationId)
-        await workflowRequestDoc.flush()
+  ctx.composerIntent({
+    id: 'workflow',
+    metaKey: WORKFLOW_REQUEST_META_KEY,
+    match(input) {
+      if (input.origin !== 'human') return undefined
+      return parseWorkflowRequest(input.text)
+    },
+    async resolve({ conversationId, input, match }) {
+      let workflow
+      try {
+        workflow = workflows.get(match.name)
+      } catch (error) {
+        if (error instanceof HelmxError && error.code === 'not_found') {
+          return { blockReason: `工作流「${match.name}」不存在，请从 /workflow: 候选中选择已保存的工作流。` }
+        }
+        throw error
       }
-      return { action: 'continue' }
-    }
-    let workflow
-    try {
-      workflow = workflows.get(parsed.name)
-    } catch (error) {
-      if (error instanceof HelmxError && error.code === 'not_found') {
-        return { action: 'block', reason: `工作流「${parsed.name}」不存在，请从 /workflow: 候选中选择已保存的工作流。` }
+      if (workflow.metadataError !== undefined) return { blockReason: `工作流「${match.name}」元数据无效：${workflow.metadataError}` }
+      const request: WorkflowRequestMeta = {
+        name: workflow.name,
+        ...(workflow.description !== undefined ? { description: workflow.description } : {}),
+        ...(workflow.whenToUse !== undefined ? { whenToUse: workflow.whenToUse } : {}),
+        ...(workflow.inputSchema !== undefined ? { inputSchema: workflow.inputSchema } : {}),
+        ...(match.context !== undefined ? { context: match.context } : {}),
       }
-      throw error
-    }
-    if (workflow.metadataError !== undefined) {
-      return { action: 'block', reason: `工作流「${parsed.name}」元数据无效：${workflow.metadataError}` }
-    }
-    const request: WorkflowRequestMeta = {
-      name: workflow.name,
-      ...(workflow.description !== undefined ? { description: workflow.description } : {}),
-      ...(workflow.whenToUse !== undefined ? { whenToUse: workflow.whenToUse } : {}),
-      ...(workflow.inputSchema !== undefined ? { inputSchema: workflow.inputSchema } : {}),
-      ...(parsed.context !== undefined ? { context: parsed.context } : {}),
-    }
-    workflowRequestDoc.set(payload.conversationId, { name: workflow.name, inputId: payload.input.id })
-    await workflowRequestDoc.flush()
-    return {
-      action: 'transform',
-      value: {
-        ...payload,
-        input: {
-          ...payload.input,
-          meta: { ...payload.input.meta, [WORKFLOW_REQUEST_META_KEY]: request },
-        },
-      },
-    }
-  }, { priority: -40 })
+      workflowRequestDoc.set(conversationId, { name: workflow.name, inputId: input.id })
+      await workflowRequestDoc.flush()
+      return {
+        data: request as unknown as JsonSafeObject,
+        section: renderWorkflowRequestSection(request),
+      }
+    },
+    async clear(conversationId) {
+      if (workflowRequestDoc.get(conversationId) === null) return
+      workflowRequestDoc.delete(conversationId)
+      await workflowRequestDoc.flush()
+    },
+  })
 
   ctx.hook.onAgentSpawn(
     async (request, next) => {
@@ -350,14 +334,6 @@ export function registerWorkflowHooks(
   )
 
   ctx.hook.onBeforeTurn((turn) => {
-    const latestHumanInput = [...turn.inputs].reverse().find((input) => input.origin === 'human')
-    const workflowRequest = latestHumanInput === undefined ? undefined : workflowRequestOf(latestHumanInput)
-    const workflowSection = workflowRequest === undefined ? undefined : { id: WORKFLOW_REQUEST_SECTION_ID, text: renderWorkflowRequestSection(workflowRequest) }
-    const withoutWorkflowSection = turn.sections.filter((section) => section.id !== WORKFLOW_REQUEST_SECTION_ID)
-    const existingWorkflowSection = turn.sections.find((section) => section.id === WORKFLOW_REQUEST_SECTION_ID)
-    const workflowSectionChanged = workflowSection !== undefined
-      ? existingWorkflowSection?.text !== workflowSection.text
-      : existingWorkflowSection !== undefined
     const drop = new Set<string>()
     const facts = registry.depthFactsOf(turn.conversation.id)
     const isLeaf = facts.managed && facts.depth >= facts.maxSubagentDepth
@@ -371,17 +347,15 @@ export function registerWorkflowHooks(
     const tools = drop.size > 0 ? turn.tools.filter((t) => !drop.has(t.name)) : turn.tools
     const toolsChanged = tools.length !== turn.tools.length
     const forkedSectionChanged = facts.managed && facts.forked && !turn.sections.some((s) => s.id === WORKFLOW_FORKED_CONTEXT_SECTION_ID)
-    const sectionsChanged = workflowSectionChanged || forkedSectionChanged
-    if (!toolsChanged && !sectionsChanged) return
-    const nextSections = [...withoutWorkflowSection]
-    if (workflowSection !== undefined) nextSections.push(workflowSection)
+    if (!toolsChanged && !forkedSectionChanged) return
+    const nextSections = [...turn.sections]
     if (forkedSectionChanged) nextSections.push({ id: WORKFLOW_FORKED_CONTEXT_SECTION_ID, text: WORKFLOW_FORKED_CONTEXT_SECTION })
     return {
       action: 'transform',
       value: {
         ...turn,
         ...(toolsChanged ? { tools } : {}),
-        ...(sectionsChanged ? { sections: nextSections } : {}),
+        ...(forkedSectionChanged ? { sections: nextSections } : {}),
       },
     }
   })

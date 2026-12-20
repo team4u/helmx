@@ -155,14 +155,27 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   const { locale, t } = useWebLocale()
   const trigger = token === null ? null : token.trigger
   const query = token?.query ?? ''
-  // '/' is used by the workflow name picker. The host still renders the slash
-  // command popover, while dynamic workflow items are merged into that menu.
-  const active = trigger === '@' || trigger === '#' || trigger === ':' || (trigger === '/' && query.toLowerCase().startsWith('workflow:'))
 
   // ---- All in-scope sources (trigger + scope filter, stable priority desc) ----
+  const triggerSources = useMemo(
+    () => (trigger !== null ? completersForTrigger(completers, trigger, conversation, scopeTarget) : []),
+    [trigger, completers, conversation, scopeTarget],
+  )
+  const active = trigger === '@' || trigger === '#' || trigger === ':' || (
+    trigger === '/' && triggerSources.some((source) => {
+      const prefix = source.spec.queryPrefix
+      return typeof prefix === 'string' && query.toLowerCase().startsWith(prefix.toLowerCase())
+    })
+  )
   const sources = useMemo(
-    () => (active && trigger !== null ? completersForTrigger(completers, trigger, conversation, scopeTarget) : []),
-    [active, trigger, completers, conversation, scopeTarget],
+    () => active
+      ? triggerSources.filter((source) => {
+          if (trigger !== '/') return true
+          const prefix = source.spec.queryPrefix
+          return typeof prefix === 'string' && query.toLowerCase().startsWith(prefix.toLowerCase())
+        })
+      : [],
+    [active, trigger, triggerSources, query],
   )
   const hasSources = sources.length > 0
   const categories = useMemo(

@@ -1,8 +1,12 @@
 import {
+  COMPOSER_INTENT_META_KEY,
   HelmxError,
+  isPlainObject,
   KNOWN_PLUGIN_UI_SURFACES,
   UI_SURFACES,
   normalizePluginConfigSchema,
+  type ComposerIntentBlock,
+  type ComposerIntentSpec,
   type HelmxPluginContext,
   type HookHandler,
   type HookName,
@@ -111,6 +115,115 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
     };
   }
 
+  const composerIntentIds = new Set<string>()
+  const registerComposerIntent = (spec: ComposerIntentSpec): void => {
+    assertOpen(`declare composer intent ${spec.id}`)
+    if (typeof spec.id !== 'string' || spec.id.trim() === '' || typeof spec.metaKey !== 'string' || spec.metaKey.trim() === '' ||
+      spec.metaKey === COMPOSER_INTENT_META_KEY || !spec.metaKey.startsWith(`${pluginId}.`)) {
+      throw new HelmxError('invalid_composer_intent', `Plugin ${pluginId} composer intent metaKey must be namespaced as ${pluginId}.<name>`, 400, { pluginId })
+    }
+    if (typeof spec.match !== 'function' || typeof spec.resolve !== 'function') {
+      throw new HelmxError('invalid_composer_intent', `Plugin ${pluginId} composer intent ${spec.id} requires match and resolve functions`, 400, { pluginId, id: spec.id })
+    }
+    if (composerIntentIds.has(spec.id)) {
+      throw new HelmxError('duplicate_composer_intent', `Plugin ${pluginId} already declared composer intent ${spec.id}`, 409, { pluginId, id: spec.id })
+    }
+    composerIntentIds.add(spec.id)
+    const registrationId = `${pluginId}:${spec.id}`
+    const sectionId = `composer.intent.${registrationId}`
+    const isJsonSafe = (value: unknown, depth = 0): boolean => {
+      if (depth > 8) return false
+      if (value === null || typeof value === 'string' || typeof value === 'boolean') return true
+      if (typeof value === 'number') return Number.isFinite(value)
+      if (Array.isArray(value)) return value.length <= 1024 && value.every((item) => isJsonSafe(item, depth + 1))
+      if (typeof value !== 'object') return false
+      const proto = Object.getPrototypeOf(value)
+      return (proto === Object.prototype || proto === null) && Object.keys(value).length <= 64 && Object.values(value).every((item) => item !== undefined && isJsonSafe(item, depth + 1))
+    }
+    type IntentEnvelopeEntry = { name: string; sectionId: string; section?: string }
+    const readEnvelope = (meta: Record<string, unknown> | undefined): Record<string, IntentEnvelopeEntry> => {
+      const raw = meta?.[COMPOSER_INTENT_META_KEY]
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
+      const out: Record<string, IntentEnvelopeEntry> = {}
+      for (const [key, value] of Object.entries(raw)) {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) continue
+        const entry = value as Record<string, unknown>
+        if (typeof entry['name'] !== 'string' || typeof entry['sectionId'] !== 'string') continue
+        if (entry['section'] !== undefined && typeof entry['section'] !== 'string') continue
+        out[key] = { name: entry['name'], sectionId: entry['sectionId'], ...(entry['section'] !== undefined ? { section: entry['section'] } : {}) }
+      }
+      return out
+    }
+    const updateIntentMeta = (input: { meta?: Record<string, unknown> }, entry?: IntentEnvelopeEntry): Record<string, unknown> => {
+      const nextMeta = { ...(input.meta ?? {}) } as Record<string, unknown>
+      const envelope = readEnvelope(input.meta)
+      if (entry === undefined) delete envelope[registrationId]
+      else envelope[registrationId] = entry
+      if (Object.keys(envelope).length === 0) delete nextMeta[COMPOSER_INTENT_META_KEY]
+      else nextMeta[COMPOSER_INTENT_META_KEY] = envelope
+      return nextMeta
+    }
+    addHook('input', async (payload) => {
+      if (payload.input.origin !== 'human') return { action: 'continue' as const }
+      const match = spec.match(payload.input)
+      if (match === undefined) {
+        await spec.clear?.(payload.conversationId)
+        const nextMeta = updateIntentMeta(payload.input)
+        if (nextMeta[COMPOSER_INTENT_META_KEY] === undefined && payload.input.meta?.[COMPOSER_INTENT_META_KEY] === undefined) return { action: 'continue' as const }
+        return { action: 'transform' as const, value: { ...payload, input: { ...payload.input, meta: nextMeta } } }
+      }
+      if (typeof match !== 'object' || match === null || Array.isArray(match) || typeof match.name !== 'string' || match.name.trim() === '' ||
+        (match.context !== undefined && typeof match.context !== 'string')) {
+        throw new HelmxError('invalid_composer_intent', `Plugin ${pluginId} composer intent ${spec.id} returned an invalid match`, 500, { pluginId, id: spec.id })
+      }
+      const resolution = await spec.resolve({ conversationId: payload.conversationId, input: payload.input, match })
+      if (resolution === undefined) {
+        const nextMeta = updateIntentMeta(payload.input)
+        return { action: 'transform' as const, value: { ...payload, input: { ...payload.input, meta: nextMeta } } }
+      }
+      if (typeof resolution !== 'object' || resolution === null || Array.isArray(resolution)) {
+        throw new HelmxError('invalid_composer_intent', `Plugin ${pluginId} composer intent ${spec.id} returned an invalid resolution`, 500, { pluginId, id: spec.id })
+      }
+      if ('blockReason' in resolution) {
+        const blocked = resolution as ComposerIntentBlock
+        if (typeof blocked.blockReason !== 'string' || blocked.blockReason.trim() === '') {
+          throw new HelmxError('invalid_composer_intent', `Plugin ${pluginId} composer intent ${spec.id} returned an empty block reason`, 500, { pluginId, id: spec.id })
+        }
+        return { action: 'block' as const, reason: blocked.blockReason }
+      }
+      if (resolution.data !== undefined && (!isPlainObject(resolution.data) || !isJsonSafe(resolution.data))) {
+        throw new HelmxError('invalid_composer_intent', `Plugin ${pluginId} composer intent ${spec.id} returned non-JSON-safe data`, 500, { pluginId, id: spec.id })
+      }
+      if (resolution.section !== undefined && (typeof resolution.section !== 'string' || resolution.section.length > 65_536)) {
+        throw new HelmxError('invalid_composer_intent', `Plugin ${pluginId} composer intent ${spec.id} returned an invalid section`, 500, { pluginId, id: spec.id })
+      }
+      const nextMeta = updateIntentMeta(payload.input, {
+        name: match.name,
+        sectionId,
+        ...(resolution.section !== undefined ? { section: resolution.section } : {}),
+      })
+      if (resolution.data === undefined) delete nextMeta[spec.metaKey]
+      else nextMeta[spec.metaKey] = resolution.data
+      return { action: 'transform' as const, value: { ...payload, input: { ...payload.input, meta: nextMeta } } }
+    }, { priority: -40 })
+    addHook('before_turn', (turn) => {
+      const latestHumanInput = [...turn.inputs].reverse().find((input) => input.origin === 'human')
+      const matched = latestHumanInput === undefined ? undefined : spec.match(latestHumanInput)
+      const entry = readEnvelope(latestHumanInput?.meta)[registrationId]
+      const section = matched !== undefined && entry !== undefined && matched.name === entry.name && entry.sectionId === sectionId && entry.section !== undefined
+        ? { id: sectionId, text: entry.section }
+        : undefined
+      const withoutOwnSection = turn.sections.filter((item) => item.id !== sectionId)
+      const existing = turn.sections.find((item) => item.id === sectionId)
+      if (section === undefined) {
+        if (existing === undefined) return
+        return { action: 'transform' as const, value: { ...turn, sections: withoutOwnSection } }
+      }
+      if (existing?.text === section.text && existing.id === section.id) return
+      return { action: 'transform' as const, value: { ...turn, sections: [...withoutOwnSection, section] } }
+    }, { priority: -40 })
+  }
+
   return {
     pluginId,
     dataDir: state.dataDir,
@@ -145,6 +258,7 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       assertContextUsable(state, epoch, `onCapabilityChanged ${capabilityId}`);
       return trackRelease(capabilityServiceRegistry.onCapabilityChanged(capabilityId, listener));
     },
+    composerIntent: registerComposerIntent,
     service: (spec: PluginServiceSpec) => {
       assertOpen(`declare service ${spec.id}`);
       assertValidId('service', spec.id);

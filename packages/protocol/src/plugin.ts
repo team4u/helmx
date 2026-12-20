@@ -48,7 +48,7 @@ import type {
 import type { HostEventEmitPayload, HostEventMap } from './events.js'
 import type { ConversationSearchOptions, ConversationSearchResponse, ConversationWithdrawResponse } from './http.js'
 import type { ExecutionText, LocalizedText } from './locale.js'
-import type { AgentNamespacedMeta } from './meta.js'
+import type { AgentNamespacedMeta, JsonSafeObject } from './meta.js'
 import type { PipeProcessHandle } from './pipe-process.js'
 import type { BuildPluginStandaloneBundleOptions, BuildPluginStandaloneBundleResult } from './plugin-build.js'
 import type {
@@ -148,6 +148,42 @@ export interface PluginHookRegistry {
   onBeforeTurn(fn: BeforeTurnHookHandler, opts?: HookOptions): void
   onAgentSpawn(fn: AgentSpawnHookHandler, opts?: HookOptions): void
   onTurnSettled(fn: TurnSettledHookHandler, opts?: HookOptions): void
+}
+
+/** A named Composer resource intent. The host owns input transformation and section lifetime. */
+export interface ComposerIntentMatch {
+  name: string
+  context?: string
+}
+
+export interface ComposerIntentResolution {
+  /** Plugin-owned JSON-safe payload written under `metaKey`. */
+  data?: JsonSafeObject
+  /** Optional agent-facing section. The host replaces this section on every turn. */
+  section?: string
+}
+
+export interface ComposerIntentBlock {
+  blockReason: string
+}
+
+export interface ComposerIntentResolveRequest {
+  conversationId: number
+  input: ConversationInput
+  match: ComposerIntentMatch
+}
+
+export interface ComposerIntentSpec {
+  /** Stable plugin-local name, for example `workflow` or `skill`. */
+  id: string
+  /** Namespaced input metadata key owned by this registration. */
+  metaKey: string
+  /** Optional callback used to recognize the submitted human input. */
+  match(input: ConversationInput): ComposerIntentMatch | undefined
+  /** Resolve and optionally enrich the request before it reaches the Agent. */
+  resolve(request: ComposerIntentResolveRequest): MaybePromise<ComposerIntentResolution | ComposerIntentBlock | undefined>
+  /** Clear plugin-owned pending state when another human input arrives. */
+  clear?(conversationId: number): MaybePromise<void>
 }
 
 export interface PluginActionContext {
@@ -625,6 +661,7 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
   provide<T>(capabilityId: string, impl: T): () => void
   consume<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>>
   onCapabilityChanged(capabilityId: string, listener: () => void): () => void
+  composerIntent(spec: ComposerIntentSpec): void
   service(spec: PluginServiceSpec): void
   provider(provider: Provider, options?: PluginProviderOptions): void
   ui: PluginUiRegistry

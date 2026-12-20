@@ -126,6 +126,7 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
     label: { en: 'Workflows', 'zh-CN': '工作流' },
     icon: 'workflow',
     trigger: '/',
+    queryPrefix: 'workflow:',
     priority: 90,
     source: { kind: 'action', actionId: 'complete_workflows' },
   })

@@ -118,6 +118,7 @@ export class PluginHost {
   protected uiRegistry: UiRegistry;
   protected configStore?: PluginConfigStore;
   private configWriteMutex = createKeyedMutex<string>();
+  private inputHookMutex = createKeyedMutex<number>();
   protected disposed = false;
   protected registerSeq = 0;
   protected servicesPrepared = false;
@@ -478,6 +479,15 @@ export class PluginHost {
 
   async runHook<K extends HookName>(name: K, payload: HookPayloadMap[K] | (() => MaybePromise<HookPayloadMap[K]>)): Promise<HookResult<HookPayloadMap[K]>> {
     this.assertNotDisposed();
+    if (name === 'input') {
+      const resolved = typeof payload === 'function' ? await payload() : payload
+      const inputPayload = resolved as HookPayloadMap['input']
+      return this.inputHookMutex.run(inputPayload.conversationId, () => this.runHookUnlocked('input', inputPayload)) as Promise<HookResult<HookPayloadMap[K]>>
+    }
+    return this.runHookUnlocked(name, payload)
+  }
+
+  private async runHookUnlocked<K extends HookName>(name: K, payload: HookPayloadMap[K] | (() => MaybePromise<HookPayloadMap[K]>)): Promise<HookResult<HookPayloadMap[K]>> {
     const { pipeline, participants } = this.activeHookParticipants(name);
     if (participants.length === 0) { if (typeof payload === 'function') await payload(); return { action: 'continue' }; }
     const snapshot = new Set(participants);

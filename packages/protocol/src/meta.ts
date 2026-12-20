@@ -18,6 +18,9 @@ export type JsonSafeValue =
   | { readonly [key: string]: JsonSafeValue | undefined }
 
 export type JsonSafeObject = { readonly [key: string]: JsonSafeValue | undefined }
+
+/** Metadata envelope written by the host for a registered Composer intent. */
+export const COMPOSER_INTENT_META_KEY = 'helmx.composer.intent' as const
 export type AgentNamespacedMeta = Readonly<Record<string, JsonSafeObject>>
 
 const MAX_META_DEPTH = 8

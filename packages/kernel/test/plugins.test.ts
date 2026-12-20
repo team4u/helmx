@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
+  COMPOSER_INTENT_META_KEY,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
   s,
@@ -256,6 +257,58 @@ test('LocalizedText validation on plugin definitions and ctx.configSchema fields
   ])
 })
 
+test('composerIntent: transforms named human input and owns agent section lifetime', async (t) => {
+  const { host } = await openTestPluginHost(t)
+  const cleared: number[] = []
+  await host.register({
+    id: 'p:intent',
+    definePlugin: (ctx) => {
+      ctx.composerIntent({
+        id: 'deploy',
+        metaKey: 'p:intent.deploy',
+        match: (input) => {
+          const hit = /^\/deploy:(\S+)(?:\s+([\s\S]*))?$/.exec(input.text.trim())
+          return input.origin === 'human' && hit !== null ? { name: hit[1]!, ...(hit[2] ? { context: hit[2] } : {}) } : undefined
+        },
+        resolve: ({ match }) => ({
+          data: { name: match.name },
+          section: `<deploy_request name="${match.name}">${match.context ?? ''}</deploy_request>`,
+        }),
+        clear: (conversationId) => { cleared.push(conversationId) },
+      })
+    },
+  })
+  await host.register({
+    id: 'p:intent-two',
+    definePlugin: (ctx) => ctx.composerIntent({
+      id: 'audit', metaKey: 'p:intent-two.audit',
+      match: (input) => input.origin === 'human' && input.text.startsWith('/deploy:') ? { name: 'audit' } : undefined,
+      resolve: () => ({ data: { enabled: true }, section: '<audit_request>enabled</audit_request>' }),
+    }),
+  })
+  const transformed = await host.runHook('input', { conversationId: 7, input: { id: 'intent-1', text: '/deploy:staging check logs', origin: 'human', createdAt: 1 } })
+  assert.equal(transformed.action, 'transform')
+  if (transformed.action === 'transform') {
+    assert.deepEqual(transformed.value.input.meta?.['p:intent.deploy'], { name: 'staging' })
+    assert.deepEqual(transformed.value.input.meta?.['helmx.composer.intent'], {
+      'p:intent:deploy': { name: 'staging', sectionId: 'composer.intent.p:intent:deploy', section: '<deploy_request name="staging">check logs</deploy_request>' },
+      'p:intent-two:audit': { name: 'audit', sectionId: 'composer.intent.p:intent-two:audit', section: '<audit_request>enabled</audit_request>' },
+    })
+    const before = await host.runHook('before_turn', beforeTurnPayload(makeConversation(7), [transformed.value.input]))
+    assert.equal(before.action, 'transform')
+    if (before.action === 'transform') assert.deepEqual(before.value.sections, [
+      { id: 'composer.intent.p:intent:deploy', text: '<deploy_request name="staging">check logs</deploy_request>' },
+      { id: 'composer.intent.p:intent-two:audit', text: '<audit_request>enabled</audit_request>' },
+    ])
+  }
+  const ordinary = { id: 'intent-2', text: 'ordinary input', origin: 'human' as const, createdAt: 2 }
+  assert.equal((await host.runHook('input', { conversationId: 7, input: ordinary })).action, 'transform')
+  assert.deepEqual(cleared, [7])
+  const clearedTurn = await host.runHook('before_turn', beforeTurnPayload(makeConversation(7), [ordinary]))
+  assert.equal(clearedTurn.action, 'transform')
+  if (clearedTurn.action === 'transform') assert.deepEqual(clearedTurn.value.sections, [])
+})
+
 test('hook payload boundaries: model empty string, integer/seq bounds, agent_spawn, attachments/meta, and input pipeline defense', async (t) => {
   const { host } = await openTestPluginHost(t)
   let ranBt = false
@@ -316,6 +369,12 @@ test('hook payload boundaries: model empty string, integer/seq bounds, agent_spa
     await rejectsCode(() => host.runHook('input', { conversationId: 1, input: baseInput }), 'invalid_hook_result')
     await rejectsCode(() => host.runHook('before_turn', beforeTurnPayload(makeConversation(1), [bad])), 'invalid_hook_result')
   }
+
+  await rejectsCode(() => prepareInput({
+    stash: { redact: (value) => value },
+    runInputHook: async () => ({ action: 'continue' }),
+    resolveAuthorizedAttachments: async () => [],
+  }, 1, 'hi', { meta: { [COMPOSER_INTENT_META_KEY]: {} } }, undefined), 'validation_error')
 
   // Input preparation checks attachments even when the hook result bypasses PluginHost.
   for (const badAttachments of ['not-array', [null], [{ id: '', name: 'a', mimeType: 'text/plain', size: 1 }]]) {

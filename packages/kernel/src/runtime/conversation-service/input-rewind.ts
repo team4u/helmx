@@ -11,7 +11,7 @@ import {
 } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import {
-  HelmxError, PROMPT_MODEL_SCOPES, deriveConversationTitle, formatSkillFilesIndex, isPlainObject,
+  COMPOSER_INTENT_META_KEY, HelmxError, PROMPT_MODEL_SCOPES, deriveConversationTitle, formatSkillFilesIndex, isPlainObject,
   parseLeadingSkillInvocations, redactJsonValue, type ArtifactMetadata, type ContextReference,
   type ConversationAttachmentRef, type ConversationInput, type ConversationInputAdmission, type ConversationInputChannel,
   type ConversationSubmissionAccepted, type ConversationPatch,
@@ -379,6 +379,9 @@ export async function prepareInput(
   initialAttachments: Array<{ ref: ConversationAttachmentRef; metadata: ArtifactMetadata }> | undefined,
 ) {
   const origin = opts?.origin ?? 'human'
+  if (opts?.meta !== undefined && Object.hasOwn(opts.meta, COMPOSER_INTENT_META_KEY)) {
+    throw new HelmxError('validation_error', `input.meta.${COMPOSER_INTENT_META_KEY} is reserved for the Composer intent host`, 400)
+  }
   if (opts?.requestId !== undefined && (typeof opts.requestId !== 'string' || opts.requestId.trim() === '')) {
     throw new HelmxError('validation_error', 'internal requestId must be a non-empty string', 400)
   }

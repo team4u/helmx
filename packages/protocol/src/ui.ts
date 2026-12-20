@@ -179,6 +179,8 @@ export interface ComposerCompleterSpec extends Omit<UiSpecBase, 'client'> {
   label: LocalizedText
   icon?: string
   trigger: ComposerCompleterTrigger
+  /** Optional query prefix after the trigger, for named slash intents such as `workflow:`. */
+  queryPrefix?: string
   priority?: number
   source: ComposerCompletionSource
   purpose?: ComposerCompleterPurpose

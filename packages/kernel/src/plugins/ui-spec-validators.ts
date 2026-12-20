@@ -261,6 +261,7 @@ const TOOL_VIEW_RULES: readonly PathRule[] = [
 
 const COMPOSER_COMPLETER_RULES: readonly PathRule[] = [
   ['/trigger', "trigger only allows '/' | '@' | '#' | ':'", (c, id, s) => ({ pluginId: c.pluginId, id, trigger: String(s['trigger']) })],
+  ['/queryPrefix', 'queryPrefix must be a non-empty token without whitespace and no longer than 64 characters', (c, id, s) => ({ pluginId: c.pluginId, id, queryPrefix: s['queryPrefix'] })],
   ['/purpose', "purpose only allows 'workspace-files'", (c, id, s) => ({ pluginId: c.pluginId, id, purpose: s['purpose'] })],
 ];
 
@@ -299,6 +300,14 @@ function validateComposerCompleterSpec(spec: Record<string, unknown>, id: string
     failCtx(ctx, 'disallows declaring client (completions render uniformly via host data sources)', { pluginId, id, field: 'client' });
   }
   validateWithRules('composer.completer', spec, id, ctx, COMPOSER_COMPLETER_RULES, (s) => diagnoseCompleterSource(s['source'], id, pluginId));
+  const trigger = spec['trigger']
+  const queryPrefix = spec['queryPrefix']
+  if (trigger === '/' && typeof queryPrefix !== 'string') {
+    failCtx(ctx, "trigger '/' requires queryPrefix", { pluginId, id, trigger })
+  }
+  if (trigger !== '/' && queryPrefix !== undefined) {
+    failCtx(ctx, "queryPrefix is only allowed with trigger '/'", { pluginId, id, trigger, queryPrefix })
+  }
   const source = spec['source'] as Record<string, unknown>;
   if (spec['purpose'] === 'workspace-files' && source['kind'] !== 'action') {
     failCtx(ctx, "purpose 'workspace-files' requires source.kind === 'action'", { pluginId, id, purpose: spec['purpose'], kind: source['kind'] });

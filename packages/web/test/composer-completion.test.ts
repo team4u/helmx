@@ -219,7 +219,7 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
   try {
     // Dynamic slash candidates reuse the shared CommandPopover and write the complete command back to the draft.
     await withComposerApp(conv(11), {
-      ui: [actionCompleter('builtin:workflow', '/', 'complete_workflows')],
+      ui: [actionCompleter('builtin:workflow', '/', 'complete_workflows', { queryPrefix: 'workflow:' })],
       actions: [manifest('builtin:workflow', 'complete_workflows')],
       invokePluginAction: async () => ({ items: [{ id: 'workflow:deploy', label: 'deploy staging', insertText: '/workflow:deploy-staging', hint: '发布到测试环境', icon: 'workflow' }] }),
     }, async (app) => {
