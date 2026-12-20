@@ -27,6 +27,10 @@ test('composer.completer & plugin.slot: valid sources/targets pass; disallowed c
   assert.equal(ui.listUi().length, 5)
   throwsCode(() => ui.registerUi('p1', 'composer.completer', { id: 'bad-prefix-trigger', label: 'x', trigger: '@', queryPrefix: 'deploy:', source: { kind: 'action', actionId: 'complete' } }), 'invalid_ui_spec')
   throwsCode(() => ui.registerUi('p1', 'composer.completer', { id: 'missing-prefix', label: 'x', trigger: '/', source: { kind: 'action', actionId: 'complete' } }), 'invalid_ui_spec')
+  throwsCode(() => ui.registerUi('p1', 'composer.completer', {
+    id: 'bad-namespace', label: 'x', trigger: '/', queryPrefix: 'workflow:',
+    namespace: { label: 'Workflow', canonicalPrefix: 'deploy:' }, source: { kind: 'action', actionId: 'complete' },
+  }), 'invalid_ui_spec')
 
   for (const [surface, spec, root, code] of [
     ['composer.completer', { id: 'bad-label', trigger: '@', source: { kind: 'action', actionId: 'x' } }, undefined, 'invalid_ui_spec'],

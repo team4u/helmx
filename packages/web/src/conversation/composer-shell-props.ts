@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type * as React from 'react'
 import {
   COMPOSER_MENU_SLOT,
+  resolveLocalizedText,
   type ContextReference,
   type ConversationScopeTarget,
   type ConversationSummary,
@@ -14,6 +15,7 @@ import {
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { buildSlashMenuItems, findComposerShortcutCommand, type QualifiedCommand, type SlashMenuItem } from '../lib/commands-model.js'
+import { completersForTrigger } from './composer-completion-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   useConversations,
@@ -316,6 +318,14 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
     (tpl: ResolvedPromptTemplate): void => input.onApplyStarter?.(tpl.prompt, presetOfTemplate(tpl), tpl.autoSend === true ? { autoSend: true } : undefined),
     [input.onApplyStarter],
   )
+  const namespaceSources = useMemo(
+    () => completersForTrigger(groupedUi.composerCompleters, '/', input.conversation, input.scopeTarget).filter((item) => item.spec.namespace !== undefined),
+    [groupedUi.composerCompleters, input.conversation, input.scopeTarget],
+  )
+  const namespacePrefixes = useMemo(
+    () => new Set(namespaceSources.map((item) => item.spec.namespace!.canonicalPrefix)),
+    [namespaceSources],
+  )
 
   const popovers = useComposerPopovers({
     textareaRef,
@@ -326,6 +336,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
     conversation: input.conversation,
     scopeTarget: input.scopeTarget,
     profileId: input.profile?.id,
+    namespacePrefixes,
     resetKey: input.resetKey,
     onStageReference: input.onStageReference,
     disabled: locked ?? false,
@@ -344,6 +355,30 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
       }),
     [availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, input.onApplySlashTemplate, mergedTemplates, handleSelectSlashTemplate],
   )
+  const namespaceSlashMenuItems = useMemo<SlashMenuItem[]>(() => {
+    if (!popovers.slashOpen) return []
+    const query = popovers.popoverQuery.toLowerCase()
+    const seen = new Set<string>()
+    const items: SlashMenuItem[] = []
+    for (const completer of namespaceSources) {
+      const namespace = completer.spec.namespace
+      if (namespace === undefined || seen.has(namespace.canonicalPrefix)) continue
+      if (query.startsWith(namespace.canonicalPrefix.toLowerCase())) continue
+      seen.add(namespace.canonicalPrefix)
+      const label = resolveLocalizedText(namespace.label, locale)
+      const description = namespace.description === undefined ? undefined : resolveLocalizedText(namespace.description, locale)
+      items.push({
+        id: `namespace:${namespace.canonicalPrefix}`,
+        label,
+        plainLabel: true,
+        hint: description,
+        icon: namespace.icon ?? completer.spec.icon,
+        searchText: [namespace.canonicalPrefix.slice(0, -1), ...(namespace.aliases ?? []), label, description].filter(Boolean).join(' '),
+        apply: `/${namespace.canonicalPrefix}`,
+      })
+    }
+    return items
+  }, [locale, namespaceSources, popovers.popoverQuery, popovers.slashOpen])
   const dynamicSlashMenuItems = useMemo<SlashMenuItem[]>(
     () => popovers.slashOpen ? popovers.completionSnapshot.items.map((entry) => ({
       id: `completion:${entry.key}`,
@@ -357,8 +392,8 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
     [popovers.slashOpen, popovers.completionSnapshot.items],
   )
   const slashMenuItems = useMemo(
-    () => [...staticSlashMenuItems, ...dynamicSlashMenuItems],
-    [staticSlashMenuItems, dynamicSlashMenuItems],
+    () => [...staticSlashMenuItems, ...namespaceSlashMenuItems, ...dynamicSlashMenuItems],
+    [staticSlashMenuItems, namespaceSlashMenuItems, dynamicSlashMenuItems],
   )
   const completions: UseComposerCompletionsResult = { ...popovers, slashMenuItems }
 

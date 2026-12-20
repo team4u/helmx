@@ -308,6 +308,21 @@ function validateComposerCompleterSpec(spec: Record<string, unknown>, id: string
   if (trigger !== '/' && queryPrefix !== undefined) {
     failCtx(ctx, "queryPrefix is only allowed with trigger '/'", { pluginId, id, trigger, queryPrefix })
   }
+  const namespace = spec['namespace']
+  if (namespace !== undefined) {
+    if (trigger !== '/' || typeof queryPrefix !== 'string' || !isPlainObject(namespace)) {
+      failCtx(ctx, "namespace requires trigger '/' and queryPrefix", { pluginId, id })
+    }
+    if (parseNonEmptyLocalizedText(namespace['label']) === undefined || typeof namespace['canonicalPrefix'] !== 'string') {
+      failCtx(ctx, 'namespace requires a non-empty label and canonicalPrefix', { pluginId, id })
+    }
+    if (namespace['canonicalPrefix'] !== queryPrefix) {
+      failCtx(ctx, 'namespace.canonicalPrefix must equal queryPrefix', { pluginId, id, canonicalPrefix: namespace['canonicalPrefix'], queryPrefix })
+    }
+    if (namespace['aliases'] !== undefined && (!Array.isArray(namespace['aliases']) || namespace['aliases'].some((alias) => typeof alias !== 'string'))) {
+      failCtx(ctx, 'namespace.aliases must be a string array', { pluginId, id })
+    }
+  }
   const source = spec['source'] as Record<string, unknown>;
   if (spec['purpose'] === 'workspace-files' && source['kind'] !== 'action') {
     failCtx(ctx, "purpose 'workspace-files' requires source.kind === 'action'", { pluginId, id, purpose: spec['purpose'], kind: source['kind'] });

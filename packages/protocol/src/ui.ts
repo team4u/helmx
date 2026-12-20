@@ -172,6 +172,14 @@ export type ComposerCompletionSource =
   | { kind: 'action'; actionId: string; actionPluginId?: string }
   | { kind: ComposerCompleterDocKind; name: string; itemsField: string }
 
+export interface ComposerCompleterNamespaceSpec {
+  label: LocalizedText
+  description?: LocalizedText
+  aliases?: string[]
+  canonicalPrefix: string
+  icon?: string
+}
+
 export const COMPOSER_COMPLETER_PURPOSES = ['workspace-files'] as const
 export type ComposerCompleterPurpose = (typeof COMPOSER_COMPLETER_PURPOSES)[number]
 
@@ -181,6 +189,7 @@ export interface ComposerCompleterSpec extends Omit<UiSpecBase, 'client'> {
   trigger: ComposerCompleterTrigger
   /** Optional query prefix after the trigger, for named slash intents such as `workflow:`. */
   queryPrefix?: string
+  namespace?: ComposerCompleterNamespaceSpec
   priority?: number
   source: ComposerCompletionSource
   purpose?: ComposerCompleterPurpose

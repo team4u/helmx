@@ -40,6 +40,7 @@ export interface UseComposerPopoversInput {
   conversation: ConversationSummary | undefined
   scopeTarget?: ConversationScopeTarget
   profileId?: string
+  namespacePrefixes?: ReadonlySet<string>
   resetKey: string | number
   onStageReference?: (reference: ContextReference) => void
   disabled?: boolean
@@ -73,6 +74,7 @@ export function useComposerPopovers({
   conversation,
   scopeTarget,
   profileId,
+  namespacePrefixes,
   resetKey,
   onStageReference,
   disabled = false,
@@ -111,18 +113,25 @@ export function useComposerPopovers({
     setCompletionToken(token)
   }, [disabled, resetPopovers])
 
-  const applyReplacement = (replacer: (text: string, caret: number) => { next: string; nextCaret: number }, close: () => void) => {
+  const applyReplacement = (replacer: (text: string, caret: number) => { next: string; nextCaret: number }, close: (next: string, nextCaret: number) => void) => {
     const el = textareaRef.current
-    if (!el) { close(); return }
+    if (!el) { close('', 0); return }
     const text = readLiveDraft()
     const { next, nextCaret } = replacer(text, el.selectionStart ?? text.length)
     setDraftState(next)
-    close()
+    close(next, nextCaret)
     focusWithCaret(el, nextCaret)
   }
 
   const applySlashPick = useStableCallback((apply: string) =>
-    applyReplacement((t, c) => replaceSlashToken(t, c, apply), () => {
+    applyReplacement((t, c) => replaceSlashToken(t, c, apply), (_next, nextCaret) => {
+      if (apply.startsWith('/') && apply.endsWith(':') && namespacePrefixes?.has(apply.slice(1)) === true) {
+        const query = apply.slice(1)
+        setSlashQuery(query)
+        setCompletionToken({ trigger: '/', query, tokenStart: nextCaret - query.length - 1 })
+        setLockedSourceKey(null)
+        return
+      }
       setSlashQuery(null)
       setCompletionToken(null)
       setLockedSourceKey(null)

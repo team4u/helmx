@@ -252,10 +252,10 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   assert.equal(workflowUi.some((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === 'run-workflow'), false)
 
   const workflowPicker = workflowUi.find((u) => u.surface === 'composer.completer' && (u.spec as { id?: string }).id === 'workflow-picker')
-  const workflowPickerSpec = workflowPicker?.spec as { trigger?: string; queryPrefix?: string; source?: { kind?: string; actionId?: string }; icon?: string }
+  const workflowPickerSpec = workflowPicker?.spec as { trigger?: string; queryPrefix?: string; namespace?: { canonicalPrefix?: string; aliases?: string[] }; source?: { kind?: string; actionId?: string }; icon?: string }
   assert.deepEqual(
-    workflowPickerSpec === undefined ? undefined : { trigger: workflowPickerSpec.trigger, queryPrefix: workflowPickerSpec.queryPrefix, source: workflowPickerSpec.source, icon: workflowPickerSpec.icon },
-    { trigger: '/', queryPrefix: 'workflow:', source: { kind: 'action', actionId: 'complete_workflows' }, icon: 'workflow' },
+    workflowPickerSpec === undefined ? undefined : { trigger: workflowPickerSpec.trigger, queryPrefix: workflowPickerSpec.queryPrefix, namespace: workflowPickerSpec.namespace, source: workflowPickerSpec.source, icon: workflowPickerSpec.icon },
+    { trigger: '/', queryPrefix: 'workflow:', namespace: { label: { en: 'Workflows', 'zh-CN': '工作流' }, description: { en: 'Run a saved workflow', 'zh-CN': '运行已保存的工作流' }, aliases: ['flow', 'wf'], canonicalPrefix: 'workflow:', icon: 'workflow' }, source: { kind: 'action', actionId: 'complete_workflows' }, icon: 'workflow' },
   )
 
   const chgActions = byId('builtin:changes')

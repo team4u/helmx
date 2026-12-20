@@ -127,6 +127,13 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
     icon: 'workflow',
     trigger: '/',
     queryPrefix: 'workflow:',
+    namespace: {
+      label: { en: 'Workflows', 'zh-CN': '工作流' },
+      description: { en: 'Run a saved workflow', 'zh-CN': '运行已保存的工作流' },
+      aliases: ['flow', 'wf'],
+      canonicalPrefix: 'workflow:',
+      icon: 'workflow',
+    },
     priority: 90,
     source: { kind: 'action', actionId: 'complete_workflows' },
   })
