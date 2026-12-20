@@ -25,7 +25,3 @@ export function loadCoreSkillAsset(
     references: Object.fromEntries(referencePaths.map((path) => [path, readAsset(id, join('references', path))])),
   }
 }
-
-export function readCoreSkillAsset(skillId: string, relativePath: string): string {
-  return readAsset(skillId, relativePath)
-}

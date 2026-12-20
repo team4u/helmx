@@ -3,7 +3,7 @@
  * Zero React/DOM/Radix dependencies; safe for `@helmx/plugin-client/pure`.
  */
 import { activeSchemaFieldBranch, DEFAULT_HELMX_LOCALE, isSchemaDateRangeReversed, isSchemaTemporalValue, isSchemaTimezoneValue, parseNonEmptyLocalizedText, readSchemaFieldCondition, resolveLocalizedText, schemaFormMetadataIssue, schemaValuePath, type HelmxLocale, type LocalizedText, type SchemaDateRangeWidget, type SchemaFieldCondition } from '@helmx/protocol/browser'
-import { asPlainRecord, dFiniteNumber, dNonNegInt, dOptionalTrimmedString, formatErrorMessage } from '../internal/decode.js'
+import { asPlainRecord, dFiniteNumber, dNonNegInt, dOptionalTrimmedString, formatErrorMessage } from '../client-utils.js'
 import { createScopedCopy, formatCopyTemplate, type ScopedCopyStrings } from '../internal/scoped-copy.js'
 import type { SchemaFieldDraftValue, SchemaFieldSpec } from './schema-field-model.js'
 import { schemaFormRangeEndpoints } from './schema-form-range.js'

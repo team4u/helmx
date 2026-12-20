@@ -7,9 +7,8 @@ import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Button } from './Button.js'
 import { Input } from './Input.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverHeader, PopoverItem, PopoverPortal, PopoverTrigger } from './Popover.js'
-import type { ListHoverPointerEvent } from './roving-nav.js'
+import type { ListHoverPointerEvent, UseListKeyboardNavKeyEvent } from './roving-nav.js'
 import { Select, type SelectOption } from './Select.js'
-import type { UseListKeyboardNavKeyEvent } from './use-list-keyboard-nav.js'
 import {
   MARKDOWN_EDITOR_COPY, buildCustomSlotToken, buildPresetQuickToken,
   filterTemplateSlotPresets, findTemplateSlotPreset, type TemplateSlotPresetId,

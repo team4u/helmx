@@ -33,7 +33,7 @@ import {
 import type { TabStripItem } from './tab-strip-model.js'
 import { isImeComposingEvent, type SegmentedControlItem } from './primitive-helpers.js'
 import { useTabSwipe } from './use-horizontal-swipe.js'
-import { useListKeyboardNav } from './use-list-keyboard-nav.js'
+import { useListKeyboardNav } from './roving-nav.js'
 
 export type TabSwitcherItem = TabStripItem
 

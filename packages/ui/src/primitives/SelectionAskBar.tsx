@@ -7,7 +7,7 @@ import { resolveLocalizedText, useUiLocale, type HelmxLocale } from '../ui-local
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { Button, IconButton } from './Button.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
-import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
+import { useArrowItemNavigation } from './roving-nav.js'
 import { computeTouchSelectionLayout, readSelectionVisualViewport } from './use-selection-ask.js'
 
 export type SelectionAskBarPlacement = 'floating' | 'touch-floating' | 'bottom-dock'

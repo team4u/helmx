@@ -8,7 +8,7 @@ import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Popover, PopoverAnchor, PopoverContent, PopoverItem, PopoverPortal } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
-import { useListKeyboardNav } from './use-list-keyboard-nav.js'
+import { useListKeyboardNav } from './roving-nav.js'
 import { filterCodeBlockLanguages, MARKDOWN_EDITOR_COPY } from './markdown-editor/config.js'
 
 export interface CodeLanguagePickerProps {
