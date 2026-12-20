@@ -77,6 +77,16 @@ import {
   stubResizeObserver,
   withMockClipboard,
 } from '../src/dom.js'
+import {
+  collectClassTokensInDir,
+  collectDefinedCssClasses,
+  extractCssVarDefs,
+  extractCssVarRefs,
+  listCssFiles,
+  listSourceFiles,
+  scanCssVarClosure,
+  stripCssComments,
+} from '../src/style-boundary.js'
 
 const SRC_INDEX_PATH = fileURLToPath(new URL('../src/index.ts', import.meta.url))
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
@@ -1147,4 +1157,46 @@ test('@helmx/test-kit/dom unified DOM primitives: queries, controls, stubs, stor
   })
 
   resetHappyDom()
+})
+
+test('@helmx/test-kit/style-boundary: AST class token extraction, CSS class/var parsing, and closure scan', (t) => {
+  const root = useTempDir(t, 'helmx-test-kit-style-')
+  const cssPath = join(root, 'a.css')
+  const tsxPath = join(root, 'comp.tsx')
+  writeFileSync(
+    cssPath,
+    '/* .commented-class --commented-var: 1 */\n:root { --accent: #fff; }\n.btn-primary, .card-active { color: var(--accent); border-color: var(--missing, #000); }\n',
+    'utf8',
+  )
+  writeFileSync(
+    tsxPath,
+    [
+      "const VARIANT_MAP = { a: 'card-active', b: 'card-muted' } as const",
+      "const base = 'btn-primary'",
+      "export function Demo({ extraClassName = 'extra-default', flag }: { extraClassName?: string; flag?: boolean }) {",
+      "  const cls = joinClass(base, flag ? VARIANT_MAP['a'] : ['arr-cls'].filter(Boolean).join(' '))",
+      '  return <div className={`${cls} prefix-${flag}-tail`} style={{ color: "var(--runtime-var)" }} />',
+      '}',
+    ].join('\n'),
+    'utf8',
+  )
+
+  assert.equal(stripCssComments('a/*x\ny*/b').split('\n').length, 2)
+  assert.deepEqual([...collectDefinedCssClasses(listCssFiles(root))].sort(), ['btn-primary', 'card-active'])
+  assert.deepEqual([...extractCssVarDefs(readFileSync(cssPath, 'utf8'))], ['--accent'])
+  assert.deepEqual(extractCssVarRefs('color: var(--a, var(--b));'), [{ name: '--a', line: 1 }, { name: '--b', line: 1 }])
+
+  const scanned = collectClassTokensInDir(ts, root)
+  assert.deepEqual([...scanned.tokens].sort(), ['arr-cls', 'btn-primary', 'card-active', 'card-muted', 'extra-default'])
+  assert.deepEqual([...(scanned.origins.get('btn-primary') ?? [])], ['comp.tsx'])
+
+  const closure = scanCssVarClosure({
+    cssFiles: listCssFiles(root),
+    sourceFiles: listSourceFiles(root),
+    baseDir: root,
+    allowlist: { '--runtime-var': 'inline runtime variable' },
+  })
+  assert.deepEqual([...closure.defined], ['--accent'])
+  assert.deepEqual([...closure.referenced].sort(), ['--accent', '--missing', '--runtime-var'])
+  assert.deepEqual(closure.violations, ['a.css:3: undefined CSS variable --missing'])
 })

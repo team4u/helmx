@@ -54,7 +54,6 @@ interface BaselineGlobals {
 
 let registered = false
 let baseline: BaselineGlobals | undefined
-let configuredAdapter: ReactDomAdapter | undefined
 
 function captureBaseline(): void {
   if (baseline !== undefined) return
@@ -137,11 +136,6 @@ export function resetHappyDom(options?: HappyDomOptions): void {
   g.IS_REACT_ACT_ENVIRONMENT = true
   g.ResizeObserver = NoopResizeObserver
   resetDomEnvironment()
-}
-
-/** Configure the default React adapter used by top-level DOM mounting/act helpers. */
-export function configureReactDomHarness(adapter: ReactDomAdapter | undefined): void {
-  configuredAdapter = adapter
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +269,7 @@ export function mockMatchMedia(
   return {
     notify: async () => {
       const run = () => { for (const { mql, cb } of [...listeners]) cb.call(mql, { matches: mql.matches, media: mql.media }) }
-      const actFn = opts?.act ?? configuredAdapter?.act
+      const actFn = opts?.act
       if (actFn) await actFn(run)
       else run()
     },
@@ -405,15 +399,11 @@ export interface ActKeyOptions extends KeyboardEventInit { type?: 'keydown' | 'k
 export interface ActTypeOptions { dispatchChange?: boolean; setSelectionRange?: boolean }
 
 function createDomActions<TRoot extends ReactRootLike = ReactRootLike, TElement = unknown>(
-  getAdapter: () => ReactDomAdapter<TRoot> | undefined,
+  adapter: ReactDomAdapter<TRoot>,
 ) {
-  const reactOpts = (): HappyDomOptions | undefined => {
-    const react = getAdapter()?.react
-    return react !== undefined ? { react } : undefined
-  }
+  const reactOpts = (): HappyDomOptions | undefined => (adapter.react !== undefined ? { react: adapter.react } : undefined)
   const runAct = async (fn: () => void | Promise<void>): Promise<void> => {
-    const actFn = getAdapter()?.act
-    if (actFn) await actFn(async () => { await fn() })
+    if (adapter.act) await adapter.act(async () => { await fn() })
     else await fn()
   }
   const flushAct = (turns = 2): Promise<void> =>
@@ -446,9 +436,8 @@ function createDomActions<TRoot extends ReactRootLike = ReactRootLike, TElement 
     element: TElement,
     opts?: MountDomOptions,
   ): Promise<MountedDomRoot<TRoot, TElement>> => {
-    const adapter = getAdapter()
     ensureHappyDom(reactOpts())
-    if (!adapter?.loadCreateRoot) throw new Error('mountDomRoot: adapter.loadCreateRoot is not configured')
+    if (!adapter.loadCreateRoot) throw new Error('mountDomRoot: adapter.loadCreateRoot is not configured')
     const createRoot = await adapter.loadCreateRoot()
     const host = document.createElement('div')
     if (opts?.className) host.className = opts.className
@@ -555,22 +544,5 @@ export function createReactDomHarness<
   TRoot extends ReactRootLike = ReactRootLike,
   TElement = unknown,
 >(adapter: ReactDomAdapter<TRoot>): ReactDomHarness<TRoot, TElement> {
-  return createDomActions<TRoot, TElement>(() => adapter)
+  return createDomActions<TRoot, TElement>(adapter)
 }
-
-const defaultActions = createDomActions(() => configuredAdapter)
-export const {
-  mountDomRoot,
-  withMountedRoot,
-  actRender,
-  actEvent,
-  actClick,
-  actKey,
-  actType,
-  actChange,
-  flushAct,
-  flushMicrotasks,
-  flushMacrotask,
-  settle,
-  waitForCondition,
-} = defaultActions
