@@ -52,12 +52,6 @@ const SHELL_COPY: Record<ShellCopyKey, LocalizedText> = {
   pinnedConversationScope: { en: 'Scoped to this conversation', 'zh-CN': '仅限本会话' },
 }
 
-export type ShellCopy = Readonly<Record<ShellCopyKey, string>>
-export const shellCopy = (locale: HelmxLocale): ShellCopy => {
-  const out = {} as Record<ShellCopyKey, string>
-  for (const key of Object.keys(SHELL_COPY) as ShellCopyKey[]) out[key] = resolveLocalizedText(SHELL_COPY[key], locale)
-  return out
-}
 export const shellTr = (locale: HelmxLocale, key: ShellCopyKey, vars?: Record<string, string | number>): string => {
   let text = resolveLocalizedText(SHELL_COPY[key], locale)
   if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, String(v))

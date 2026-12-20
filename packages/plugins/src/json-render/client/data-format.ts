@@ -155,11 +155,6 @@ export function formatSpecValue(value: unknown, options: FormatSpecValueOptions 
   }
 }
 
-/** Positional form matching table/chart `FormatCellFn` so those modules can delegate without an adapter. */
-export function formatSpecValueBy(value: unknown, format: SpecValueFormat, opts: Omit<FormatSpecValueOptions, 'format'> = {}): string {
-  return formatSpecValue(value, { ...opts, format })
-}
-
 /** Compact number for chart axes/tooltips (short, locale-grouped). */
 export function formatChartValue(value: unknown, format: SpecValueFormat = 'number', opts: FormatSpecValueOptions = {}): string {
   return formatSpecValue(value, { ...opts, format })

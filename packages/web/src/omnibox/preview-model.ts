@@ -119,9 +119,3 @@ export function slicePreviewFileText(raw: string, forceTruncated = false): { tex
   const visible = lines.slice(0, OMNIBOX_PREVIEW_MAX_FILE_LINES)
   return { text: visible.join('\n'), truncated: true, shownLines: visible.length }
 }
-
-export function isLikelyTextBlob(blob: Blob): boolean {
-  if (blob.size > OMNIBOX_PREVIEW_MAX_FILE_BYTES) return false
-  const mime = (blob.type || '').toLowerCase()
-  return mime === '' || mime.startsWith('text/') || /json|javascript|typescript|xml|yaml|toml|svg/.test(mime) || mime === 'application/octet-stream'
-}

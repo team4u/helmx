@@ -24,7 +24,7 @@ import {
   IGNORED_WORKSPACE_DIRS, MENTIONS_CATALOG_SECTION_ID, MENTIONS_COMPLETER_ID, MENTIONS_PLUGIN_ID,
   PROFILE_SUMMARY_MAX_CODEPOINTS, WORKSPACE_FILES_COMPLETER_ID, artifactCompletionIcon,
   createMentionsPlugin, createWorkspaceFileCache, describeHint, describePosition, extractSystemSummary,
-  formatArtifactByteSize, isArtifactTextMime, isCollaborationCandidate, isIgnoredWorkspaceDir,
+  formatArtifactByteSize, isArtifactTextMime, isCollaborationCandidate,
   normalizeWorkspaceRelPath, parseArtifactReferenceId, posixBasename, rankAndFilterArtifacts,
   rankWorkspaceFiles, renderProfileCatalogSection, scanWorkspaceFiles, toArtifactCompletionItem,
   toCatalogEntry, toWorkspaceFileCompletionItem, truncateCodePoints, workspaceFileIcon,
@@ -106,8 +106,8 @@ test('pure helpers: extractSystemSummary, catalog rendering, workspace-files ran
   assert.equal(normalizeWorkspaceRelPath('/packages//plugins/src/mentions.ts'), 'packages/plugins/src/mentions.ts')
   assert.equal(posixBasename('packages/plugins/src/mentions.ts'), 'mentions.ts')
   for (const [p, icon] of [['README.md', 'file-text'], ['docs/guide.mdx', 'file-text'], ['docs/api.RST', 'file-text'], ['src/mentions.ts', 'file-code'], ['Makefile', 'file-code']] as const) assert.equal(workspaceFileIcon(p), icon)
-  for (const d of ['.git', 'node_modules', 'dist', 'build', 'target', 'vendor', '__pycache__', '.next', 'coverage', '.turbo', '.helmx-worktrees', '.vscode', '.hidden']) assert.equal(isIgnoredWorkspaceDir(d), true)
-  assert.ok(IGNORED_WORKSPACE_DIRS.has('node_modules') && !isIgnoredWorkspaceDir('src'))
+  for (const d of ['.git', 'node_modules', 'dist', 'build', 'target', 'vendor', '__pycache__', '.next', 'coverage', '.turbo', '.helmx-worktrees']) assert.equal(IGNORED_WORKSPACE_DIRS.has(d), true)
+  assert.equal(IGNORED_WORKSPACE_DIRS.has('src'), false)
   assert.deepEqual(rankWorkspaceFiles(['pnpm-lock.yaml', '.gitignore', 'a/b/c/deep.ts', 'src/index.ts', 'package.json', 'README.md', 'AGENTS.md'], '').slice(0, 4), ['AGENTS.md', 'README.md', 'package.json', 'src/index.ts'])
   assert.equal(rankWorkspaceFiles(Array.from({ length: 60 }, (_, i) => `src/f-${i}.ts`), '').length, 30)
   assert.deepEqual(rankWorkspaceFiles(['packages/mentions/src/catalog.ts', 'packages/plugins/src/my-mentions.ts', 'packages/plugins/test/mentions-plugin.test.ts', 'packages/plugins/src/mentions.ts'], 'mentions'), ['packages/plugins/src/mentions.ts', 'packages/plugins/test/mentions-plugin.test.ts', 'packages/plugins/src/my-mentions.ts', 'packages/mentions/src/catalog.ts'])

@@ -255,8 +255,6 @@ export function parseBoardReadPage(raw: unknown) {
   return { groupId: raw.groupId, headSeq: raw.headSeq, posts, nextSinceSeq: raw.nextSinceSeq, nextBeforeSeq: raw.nextBeforeSeq }
 }
 
-export const parseBoardReadPosts = (raw: unknown): BoardPost[] | undefined => parseBoardReadPage(raw)?.posts
-
 export function mergeBoardViewWithRead(view: BoardViewDoc, readPosts: ReadonlyArray<BoardPost>): BoardViewDoc {
   if (readPosts.length === 0) return view
   const bySeq = new Map<number, BoardPost>(view.posts.map((p) => [p.seq, p]))

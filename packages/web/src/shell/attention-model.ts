@@ -306,14 +306,3 @@ export function mergeConversationAndScreenAttention(
   }
   return { tone: bestTone, summary: parts.join(' · ') }
 }
-
-export const buildMobileNavAttention = (input: {
-  conversationIndicator: GlobalAttentionIndicator
-  entries: ReadonlyArray<MobileNavScreenEntry>
-  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
-  pluginDocs: Readonly<Record<string, unknown>>
-  viewedScreenTargets: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
-  locale: HelmxLocale
-  t: WebMessageTranslator
-}): MobileNavAttentionIndicator =>
-  mergeConversationAndScreenAttention(input.conversationIndicator, buildScreenEntriesAttention(input), input.t)

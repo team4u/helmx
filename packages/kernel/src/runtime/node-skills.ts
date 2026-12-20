@@ -307,12 +307,6 @@ export async function readNodeSkillFileWithMeta(
   }
 }
 
-export async function readNodeSkillFile(
-  host: NodeSkillsHostPort, nodeIdInput: string | undefined, cwd: string, skillId: string, path: string, options?: NodeSkillScanOptions,
-): Promise<string> {
-  return (await readNodeSkillFileWithMeta(host, nodeIdInput, cwd, skillId, path, options)).text
-}
-
 async function readNodeSkillFileInner(
   host: NodeSkillsHostPort, nodeIdInput: string | undefined, cwd: string, skillId: string, path: string, options?: ReadNodeSkillOptions,
 ): Promise<{ text: string; references?: string[] }> {

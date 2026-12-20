@@ -172,7 +172,7 @@ const toModels = (c: ModelsCatalogOverride): ModelDescriptor[] =>
   c.models.map((m) => ({ id: `${m.provider}/${m.modelId}`, provider: m.provider, modelId: m.modelId, available: m.available, thinkingLevels: c.thinkingLevels[`${m.provider}/${m.modelId}`] ?? ['off'] }))
 
 export async function mountStandbyPane(primaryTarget: ResolvedTarget = { kind: 'agent', profileId: 'assistant' }, overrides: TestStoreOverrides = {}): Promise<HelmxExternalStore> {
-  const [{ AgentStandbyPane }, { HostStoreProviders }, { usePrimaryTarget, useRightTarget }] = await Promise.all([
+  const [{ AgentStandbyPane }, { HostStoreProviders }, { useLocationTargets }] = await Promise.all([
     import('../../src/conversation/AgentStandbyPane.js'), import('./host-store.js'), import('../../src/lib/store-context.js'),
   ])
   installStandbyFetch()
@@ -186,7 +186,7 @@ export async function mountStandbyPane(primaryTarget: ResolvedTarget = { kind: '
     conversations: standbyState.conversations, primaryTarget, focusedPanel: 'primary', ...overrides,
   }))
   const Host = (): React.ReactNode => {
-    const [primary, right] = [usePrimaryTarget(), useRightTarget()]
+    const { primaryTarget: primary, rightTarget: right } = useLocationTargets()
     const pane = (t: ResolvedTarget | null, isSplit: boolean) =>
       t?.kind === 'agent'
         ? e('div', { className: isSplit ? 'helmx-right-pane' : undefined, 'data-helmx-panel': isSplit ? 'split' : 'primary' },

@@ -10,7 +10,7 @@ import {
 } from '@helmx/ui'
 import { PluginClientHostContext, type PluginClientNodesPort } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
-import { formatErrorMessage } from '../internal/decode.js'
+import { formatErrorMessage } from '../client-utils.js'
 import { useAsyncRequest, useLatest, useResolvedCopy } from '../internal/hooks.js'
 import {
   DIRECTORY_PICKER_COPY, ancestorPathsOf, filterDirectoryEntries, findMatchingFileEntry,

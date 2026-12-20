@@ -2,7 +2,7 @@ import { useRef, type ReactElement, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { Dialog, DialogTitle, DialogTrigger } from './Dialog.js'
 import { MobileSheet } from './MobileSheet.js'
-import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
+import { useArrowItemNavigation } from './roving-nav.js'
 
 export interface MobileActionSheetItem {
   id: string

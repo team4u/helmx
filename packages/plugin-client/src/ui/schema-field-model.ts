@@ -59,22 +59,9 @@ export const SCHEMA_FIELD_COPY = createScopedCopy<
   },
 })
 
-export const DEFAULT_SCHEMA_FIELD_COPY: Readonly<SchemaFieldControlCopy> = SCHEMA_FIELD_COPY.en
-export const ZH_CN_SCHEMA_FIELD_COPY: Readonly<SchemaFieldControlCopy> = SCHEMA_FIELD_COPY.zhCN
 export const resolveSchemaFieldCopy = (locale: HelmxLocale): SchemaFieldControlCopy => SCHEMA_FIELD_COPY.resolve(locale)
 export const mergeSchemaFieldCopy = (base: SchemaFieldControlCopy, override?: SchemaFieldControlCopyOverride): SchemaFieldControlCopy =>
   SCHEMA_FIELD_COPY.merge(base, override)
-
-export function appendMissingSelectReference(
-  list: SchemaFieldSelectOption[],
-  current: string | undefined,
-  referenceNotFoundTemplate: string,
-): void {
-  const trimmed = current?.trim() ?? ''
-  if (trimmed !== '' && !list.some((opt) => opt.value === trimmed)) {
-    list.push({ value: trimmed, label: formatCopyTemplate(referenceNotFoundTemplate, { value: trimmed }) })
-  }
-}
 
 export interface BuildResourceSelectOptionsConfig {
   readonly allowUnset?: boolean

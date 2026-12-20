@@ -7,7 +7,7 @@ import {
   CardGrid, Dialog, DialogContent, DialogPortal, DialogTitle, List, ListRow, SelectCard, Switch,
   useArrowItemNavigation, useListKeyboardNav,
 } from '../src/index.js'
-import { applyRovingTabIndex, resolveGridNavigationNeighbor } from '../src/primitives/use-arrow-item-navigation.js'
+import { applyRovingTabIndex, resolveGridNavigationNeighbor } from '../src/primitives/roving-nav.js'
 
 afterEach(() => resetHappyDom())
 

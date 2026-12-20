@@ -419,11 +419,6 @@ export function serializeTableRows(
   }).text
 }
 
-/** JSON export keeps raw typed values (no formatting) so downstream tools can consume numbers. */
-export function projectRows(rows: Record<string, unknown>[], columns: Array<{ key: string; label: string }>): Array<Record<string, unknown>> {
-  return rows.map((row) => Object.fromEntries(columns.map((c) => [c.label || c.key, readRowPath(row, c.key)])))
-}
-
 /* ------------------------------- formatting ------------------------------- */
 
 export type FormatCellOptions = { decimals?: number; locale?: HelmxLocale; unit?: string; prefix?: string; suffix?: string; currency?: string }

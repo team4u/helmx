@@ -40,9 +40,6 @@ const formatVersionBadge = (prefix: 'tmux' | 'psmux', version: string): string =
   return new RegExp(`^${prefix}\\b`, 'i').test(trimmed) ? trimmed : `${prefix} ${trimmed}`
 }
 
-export const formatTmuxVersionBadge = (version: string): string => formatVersionBadge('tmux', version)
-export const formatPsmuxVersionBadge = (version: string): string => formatVersionBadge('psmux', version)
-
 export function formatBackendCommitLabel(buildCommit: string | undefined): string | undefined {
   const trimmed = buildCommit?.trim() ?? ''
   return /^[0-9a-fA-F]{7,40}$/.test(trimmed) ? trimmed.slice(0, 7) : trimmed !== '' ? trimmed : undefined

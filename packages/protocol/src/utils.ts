@@ -41,7 +41,6 @@ export function formatModelShortName(modelRef: string | undefined): string {
   return trimmed
 }
 
-export const isValidEnvName = (name: string): boolean => ENV_NAME_REGEX.test(name)
 export const compareCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
 export function codePointLength(text: string): number {

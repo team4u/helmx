@@ -15,8 +15,6 @@ import {
   type HelmxSnapshot,
   type HelmxTransientLiveDeltaFrame,
   type HelmxTransientLiveFrame,
-  type LocalizedText,
-  type NotificationEvent,
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import {
@@ -54,7 +52,7 @@ import {
 import { standbyFallbackTarget } from './space-navigation.js'
 import { readResilientSseStream } from './sse-stream.js'
 import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
-import { modalConversationId, type ToastNotice } from './types.js'
+import { modalConversationId } from './types.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
 
 export interface UseSseEventsOptions {
@@ -264,19 +262,6 @@ function handleResumedFrame(payload: unknown, ctx: FrameHandlerContext): void {
   observeLiveFrameClocks(resumed.conversationLives)
   ctx.resetRetry()
   if (store.getLiveState().seq >= resumed.headSeq) ctx.announceLive()
-}
-
-export function notificationEventToToastNotice(
-  event: NotificationEvent,
-  translate: (text: LocalizedText) => string,
-): Omit<ToastNotice, 'id' | 'createdAt'> {
-  const { conversationId, title, body, browser: _b, suppressWhenViewing: _s, ...rest } = event
-  return {
-    ...rest,
-    title: translate(title),
-    ...(body !== undefined ? { body: translate(body) } : {}),
-    ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}),
-  }
 }
 
 function dispatchFrameSideEffects(

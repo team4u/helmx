@@ -11,7 +11,6 @@ export interface MobileNavTabCountMeta {
 }
 
 export const MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX = 120
-const NON_KEYBOARD_INPUT_TYPES = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'])
 
 export function formatMobileNavTabCount(count: number): MobileNavTabCountMeta {
   if (!Number.isFinite(count) || count <= 0) return { text: '0', overflow: false, empty: true }
@@ -58,17 +57,6 @@ export function resolveMobileConversationsJumpTarget(input: {
     pickLatest(active.filter((c) => c.parentConversationId === undefined && (c.ownedBy ?? 'human') === 'human')) ??
     pickLatest(active)
   return chosen ? { kind: 'conversation', conversationId: chosen.id } : null
-}
-
-export function isSoftKeyboardEditableElement(el: Element | null | undefined): boolean {
-  if (!el) return false
-  if (el.tagName === 'TEXTAREA') return !(el as HTMLTextAreaElement).disabled && !(el as HTMLTextAreaElement).readOnly
-  if (el.tagName === 'INPUT') {
-    const i = el as HTMLInputElement
-    return !i.disabled && !i.readOnly && !NON_KEYBOARD_INPUT_TYPES.has((i.type || 'text').toLowerCase())
-  }
-  const attr = el.getAttribute('contenteditable')
-  return (el as HTMLElement).isContentEditable === true || (attr !== null && attr.trim().toLowerCase() !== 'false')
 }
 
 export const isVisualViewportKeyboardOpen = (innerHeight: number, vvHeight: number | null | undefined): boolean =>

@@ -11,8 +11,6 @@ export interface AppearancePreferences {
   readonly fontSize: ReadingFontSize
 }
 
-export const UI_DENSITY_VALUES: readonly UiDensity[] = ['comfortable', 'standard', 'compact']
-export const READING_FONT_SIZE_VALUES: readonly ReadingFontSize[] = ['sm', 'md', 'lg']
 export const DEFAULT_APPEARANCE_PREFERENCES: AppearancePreferences = { density: 'standard', fontSize: 'md' }
 export const APPEARANCE_STATE_OWNER = 'host'
 export const APPEARANCE_STATE_KEY = 'appearance'
@@ -79,12 +77,9 @@ export function useAppearancePreferences(): UseAppearancePreferencesResult {
   return { preferences, isDefault: isDefaultAppearancePreferences(preferences), setDensity, setFontSize, resetAppearance }
 }
 
-export interface OptionalThemeControls {
+export interface OptionalHostPreferences {
   readonly themePreference: ThemePreference
   readonly setThemePreference: (pref: ThemePreference) => void
-}
-
-export interface OptionalHostPreferences extends OptionalThemeControls {
   readonly localePreference: LocalePreference
   readonly setLocalePreference: (pref: LocalePreference) => void
   readonly quietNotifyEnabled: boolean
@@ -100,9 +95,4 @@ export function useOptionalHostPreferences(): OptionalHostPreferences | null {
     localePreference: prefs.localePreference, setLocalePreference: actions.setLocalePreference,
     quietNotifyEnabled: prefs.quietNotifyEnabled, setQuietNotify: actions.setQuietNotify,
   }
-}
-
-export function useOptionalThemeControls(): OptionalThemeControls | null {
-  const host = useOptionalHostPreferences()
-  return host === null ? null : { themePreference: host.themePreference, setThemePreference: host.setThemePreference }
 }

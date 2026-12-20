@@ -144,7 +144,6 @@ export const MARKDOWN_EDITOR_COPY = {
 
 export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY
 export const MARKDOWN_TOOLBAR_LINK_SHORTCUT = 'Mod+Shift+K' as const
-export const MARKDOWN_TASK_TOGGLE_CHECKED_SHORTCUT = 'Mod+Shift+Enter' as const
 
 export interface EditorShortcutKeyEventLike {
   readonly key: string; readonly code?: string

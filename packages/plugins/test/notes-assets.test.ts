@@ -9,7 +9,7 @@ import { test } from 'vitest'
 import {
   DELETE_ASSET_INPUT_SCHEMA, DELETE_ASSET_OUTPUT_SCHEMA, IMPORT_ASSET_INPUT_SCHEMA, IMPORT_ASSET_OUTPUT_SCHEMA,
   LIST_ASSETS_INPUT_SCHEMA, LIST_ASSETS_OUTPUT_SCHEMA, NOTES_ASSET_DIR, NOTES_MAX_ASSET_BYTES, NOTES_MAX_SCAN_ASSETS,
-  buildAssetContentDisposition, buildAssetDownloadResponse, buildRelativeAssetMarkdownLink, computeRelativeAssetPath,
+  buildAssetContentDisposition, buildAssetStreamDownloadResponse, buildRelativeAssetMarkdownLink, computeRelativeAssetPath,
   deleteVaultAssetWithinVaultLockWithFs, deleteVaultAssetWithFs, importVaultAssetWithFs, listVaultAssetsWithFs,
   normalizeAssetRelPath, openVaultAssetStreamWithFs, queryVaultAssetsWithFs, readAssetUploadStreamWithLimit,
   sanitizeAssetFilename, sniffAssetMime, writeVaultAssetWithFs,
@@ -111,29 +111,45 @@ test('HTTP download response (RFC 5987, ETag/304, nosniff, forced attachment) an
   const zhDisp = buildAssetContentDisposition('架构图 (2026) "v1"\r\n.png', false)
   assert.ok(/^attachment; filename="[^"]+"; filename\*=UTF-8''/.test(zhDisp) && !/[\r\n]/.test(zhDisp))
 
-  const pngAsset = { path: 'assets/2026-12/a.png', name: 'a.png', bytes: PNG_BYTES, mime: 'image/png', inlineSafe: true, size: PNG_BYTES.byteLength, sha256: 'abc123', modifiedAt: 1700000000000 }
-  const inlineRes = buildAssetDownloadResponse(pngAsset)
-  assert.deepEqual([inlineRes.status, inlineRes.headers.get('content-type'), inlineRes.headers.get('x-content-type-options'), inlineRes.headers.get('cache-control'), inlineRes.headers.get('etag')], [200, 'image/png', 'nosniff', 'private, no-cache', '"abc123"'])
+  const makeStreamRes = (bytes: Uint8Array, mimeType: string, inlineSafe: boolean) => {
+    let closed = false
+    return {
+      res: {
+        stream: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(bytes); c.close() } }),
+        headBytes: bytes,
+        mimeType,
+        inlineSafe,
+        size: bytes.byteLength,
+        mtimeMs: 1700000000000,
+        close: async () => { closed = true },
+      },
+      wasClosed: () => closed,
+    }
+  }
+  const inlineRes = await buildAssetStreamDownloadResponse(makeStreamRes(PNG_BYTES, 'image/png', true).res, 'assets/2026-12/a.png')
+  const etag = inlineRes.headers.get('etag')!
+  assert.match(etag, /^"[0-9a-f]{64}"$/)
+  assert.deepEqual([inlineRes.status, inlineRes.headers.get('content-type'), inlineRes.headers.get('x-content-type-options'), inlineRes.headers.get('cache-control')], [200, 'image/png', 'nosniff', 'private, no-cache'])
   assert.match(inlineRes.headers.get('content-disposition') ?? '', /^inline;/)
   assert.deepEqual(new Uint8Array(await inlineRes.arrayBuffer()), PNG_BYTES)
 
-  const dlRes = buildAssetDownloadResponse(pngAsset, { download: true })
+  const dlRes = await buildAssetStreamDownloadResponse(makeStreamRes(PNG_BYTES, 'image/png', true).res, 'assets/2026-12/a.png', { download: true })
   assert.equal(dlRes.headers.get('content-type'), 'application/octet-stream')
   assert.match(dlRes.headers.get('content-disposition') ?? '', /^attachment;/)
 
-  for (const inm of ['"abc123"', 'W/"abc123"', '"other", "abc123"', '*']) {
-    const r = buildAssetDownloadResponse(pngAsset, { ifNoneMatch: inm })
-    assert.equal(r.status, 304)
-    assert.equal((await r.arrayBuffer()).byteLength, 0)
+  for (const inm of [etag, `W/${etag}`, `"other", ${etag}`, '*']) {
+    const s = makeStreamRes(PNG_BYTES, 'image/png', true)
+    const r = await buildAssetStreamDownloadResponse(s.res, 'assets/2026-12/a.png', { ifNoneMatch: inm })
+    assert.ok(r.status === 304 && s.wasClosed() && (await r.arrayBuffer()).byteLength === 0)
   }
-  assert.equal(buildAssetDownloadResponse(pngAsset, { ifNoneMatch: '"different"' }).status, 200)
+  assert.equal((await buildAssetStreamDownloadResponse(makeStreamRes(PNG_BYTES, 'image/png', true).res, 'assets/2026-12/a.png', { ifNoneMatch: '"different"' })).status, 200)
 
-  const svgRes = buildAssetDownloadResponse({ ...pngAsset, name: 'd.svg', bytes: SVG_BYTES, mime: 'image/svg+xml', inlineSafe: false, size: SVG_BYTES.byteLength }, { download: false })
+  const svgRes = await buildAssetStreamDownloadResponse(makeStreamRes(SVG_BYTES, 'image/svg+xml', false).res, 'assets/2026-12/d.svg', { download: false })
   assert.equal(svgRes.headers.get('content-type'), 'application/octet-stream')
   assert.match(svgRes.headers.get('content-disposition') ?? '', /^attachment;/)
 
   const gbkCsv = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4, 0x2c, 0x31, 0x0a])
-  const csvRes = buildAssetDownloadResponse({ ...pngAsset, name: '报表.csv', bytes: gbkCsv, mime: 'text/csv', inlineSafe: false, size: gbkCsv.byteLength })
+  const csvRes = await buildAssetStreamDownloadResponse(makeStreamRes(gbkCsv, 'text/csv', false).res, 'assets/2026-12/报表.csv')
   assert.deepEqual(new Uint8Array(await csvRes.arrayBuffer()), gbkCsv)
 
   // Streaming upload + fast Content-Length reject + mid-stream abort

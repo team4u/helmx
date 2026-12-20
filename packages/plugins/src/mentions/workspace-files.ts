@@ -12,7 +12,6 @@ import {
 export const WORKSPACE_FILES_MAX_SCAN = 2500
 export const WORKSPACE_FILES_MAX_RESULTS = 30
 export const WORKSPACE_FILES_CACHE_TTL_MS = 3000
-export const WORKSPACE_FILES_MAX_DEPTH = 12
 const WORKSPACE_CACHE_MAX_ENTRIES = 64
 const MAX_REF_ID_LENGTH = 1024
 const MAX_REF_LABEL_LENGTH = 256
@@ -30,7 +29,6 @@ const SOURCE_FILE_EXT_RE =
 const CONFIG_FILE_EXT_RE = /\.(?:json|jsonc|yaml|yml|toml|ini|env)$/i
 const LOCKFILE_RE = /(?:^|\/)(?:pnpm-lock\.ya?ml|package-lock\.json|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum)$/i
 
-export const isIgnoredWorkspaceDir = (name: string): boolean => name.startsWith('.') || IGNORED_WORKSPACE_DIRS.has(name)
 export const normalizeWorkspaceRelPath = (relPath: string): string => relPath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/')
 export const posixBasename = (relPath: string): string => { const i = relPath.lastIndexOf('/'); return i >= 0 ? relPath.slice(i + 1) : relPath }
 export const workspaceFileIcon = (relPath: string): 'file-text' | 'file-code' => (TEXT_FILE_EXT_RE.test(posixBasename(relPath)) ? 'file-text' : 'file-code')

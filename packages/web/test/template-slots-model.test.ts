@@ -16,7 +16,7 @@ import {
 } from '../src/conversation/template-slots-model.js'
 import { formatTemplateModelBadge, mergePromptTemplates, presetOfTemplate, selectEmptyPinnedStarters } from '../src/conversation/prompt-templates-model.js'
 import { detectCompletionToken } from '../src/conversation/composer-completion-model.js'
-import { buildSlashMenuItems, filterSlashMenuItems, removeTokenBeforeCaret } from '../src/lib/commands-model.js'
+import { buildSlashMenuItems, removeTokenBeforeCaret } from '../src/lib/commands-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 
 describe('template-slots-model', () => {
@@ -152,11 +152,10 @@ describe('template-slots-model', () => {
 
     const picked: string[] = []
     const slashItems = buildSlashMenuItems([], [], () => {}, 'zh-CN', createWebTranslator('zh-CN'), { templates: merged, onSelectTemplate: (tpl) => picked.push(tpl.key) })
-    const bySubstr = filterSlashMenuItems(slashItems, '代码')
-    assert.deepEqual([bySubstr[0]?.label, bySubstr[0]?.badge, bySubstr[0]?.apply], ['角色代码审查', '角色', undefined])
-    assert.deepEqual([filterSlashMenuItems(slashItems, '每总')[0]?.label, filterSlashMenuItems(slashItems, '每总')[0]?.badge], ['每日进度总结', '通用'])
-    assert.equal(filterSlashMenuItems(slashItems, 'daily')[0]?.label, '每日进度总结')
-    bySubstr[0]?.run?.()
+    const [profileTpl, globalTpl] = slashItems.filter((item) => item.kind === 'template')
+    assert.deepEqual([profileTpl?.label, profileTpl?.badge, profileTpl?.apply], ['角色代码审查', '角色', undefined])
+    assert.deepEqual([globalTpl?.label, globalTpl?.badge, globalTpl?.searchText], ['每日进度总结', '通用', '每日进度总结 daily-summary'])
+    profileTpl?.run?.()
     assert.deepEqual(picked, [merged[0]!.key])
 
     assert.deepEqual(detectCompletionToken('/代码评审'), { trigger: '/', query: '代码评审', tokenStart: 0 })

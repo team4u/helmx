@@ -15,7 +15,6 @@ import {
   type NoteRenameResult,
   type NoteRetainedAsset,
   type NoteSaveResult,
-  type NotesIndexResult,
   type NoteSummary,
   type NoteTreeNode,
   type RenameNoteInput,
@@ -43,11 +42,6 @@ export interface NoteDocSnapshot {
   size: number
 }
 
-export interface ScannedNoteRecord extends NoteSummary { searchBody?: string }
-export interface ScannedVaultResult extends Omit<NotesIndexResult, 'vault' | 'nodeId' | 'target'> {
-  dirs: string[]
-  allNotes: ScannedNoteRecord[]
-}
 export interface VaultAssetReferenceScanResult {
   referencesByAsset: Map<string, string[]>
   scanComplete: boolean
@@ -202,16 +196,6 @@ export function buildVaultTree(notes: readonly NoteSummary[], extraDirs: readonl
   return finalize(root).nodes
 }
 
-export function formatLocalIsoTimestamp(date: Date): string {
-  const offsetMin = -date.getTimezoneOffset()
-  const abs = Math.abs(offsetMin)
-  return (
-    `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}` +
-    `T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}` +
-    `${offsetMin >= 0 ? '+' : '-'}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`
-  )
-}
-
 export function mapScopedFsNoteError(err: unknown, relPath?: string): never {
   if (err instanceof HelmxError) {
     const details = { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) }
@@ -299,47 +283,6 @@ export async function scanVaultTreeEntriesWithFs(
     .filter((e) => e.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(e.relPath))
     .map((e) => ({ relPath: e.relPath, mtimeMs: Math.round(e.mtimeMs), size: e.size }))
   return { vaultDir: fs.rootPath, entries, dirs }
-}
-
-export async function scanVaultNotesWithFs(
-  fs: ScopedNodeFs,
-  options: { signal?: AbortSignal; includeBody?: boolean; maxSearchBodyChars?: number } = {},
-): Promise<ScannedVaultResult> {
-  const { signal, includeBody = false, maxSearchBodyChars = 16_384 } = options
-  const empty: ScannedVaultResult = { vaultDir: fs.rootPath, notes: [], dirs: [], tree: [], allNotes: [] }
-  if (signal?.aborted) return empty
-  const snap = await scanVaultTreeEntriesWithFs(fs, { signal })
-  if (signal?.aborted) return empty
-
-  const allNotes: ScannedNoteRecord[] = []
-  await runWithConcurrency(snap.entries, FS_CONCURRENT_READS, signal, async (entry) => {
-    if (signal?.aborted) return
-    let read
-    try {
-      read = await fs.readText(entry.relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal })
-    } catch (err) {
-      if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) throw err
-      return
-    }
-    const parsed = parseNoteMarkdown(read.content, entry.relPath)
-    const slashIdx = entry.relPath.lastIndexOf('/')
-    allNotes.push({
-      path: entry.relPath,
-      title: parsed.title,
-      excerpt: parsed.excerpt,
-      ...(parsed.preview ? { preview: parsed.preview } : {}),
-      modifiedAt: Math.round(read.mtimeMs),
-      size: read.size,
-      folder: slashIdx === -1 ? '' : entry.relPath.slice(0, slashIdx),
-      ...(includeBody ? { searchBody: parsed.body.length > maxSearchBodyChars ? parsed.body.slice(0, maxSearchBodyChars) : parsed.body } : {}),
-    })
-  })
-  if (signal?.aborted) return empty
-
-  const notes: NoteSummary[] = allNotes
-    .map(({ searchBody: _ignored, ...summary }) => summary)
-    .sort((a, b) => b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path))
-  return { vaultDir: fs.rootPath, notes, dirs: snap.dirs, tree: buildVaultTree(notes, snap.dirs), allNotes }
 }
 
 export async function scanVaultAssetReferencesWithFs(

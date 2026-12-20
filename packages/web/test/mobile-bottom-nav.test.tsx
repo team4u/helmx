@@ -9,7 +9,7 @@ import { recordLastCreatedProfile } from '../src/profiles/last-created-profile.j
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
   MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX, activeMobileBottomNavTab, formatMobileNavTabCount,
-  isSoftKeyboardEditableElement, isVisualViewportKeyboardOpen, resolveMobileConversationsJumpTarget,
+  isVisualViewportKeyboardOpen, resolveMobileConversationsJumpTarget,
 } from '../src/shell/mobile-bottom-nav-model.js'
 import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
@@ -122,11 +122,6 @@ describe('mobile-bottom-nav', () => {
     assert.deepEqual(jump, { kind: 'conversation', conversationId: 2 })
     assert.equal(isVisualViewportKeyboardOpen(844, 844 - MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX - 1), true)
     assert.equal(isVisualViewportKeyboardOpen(844, 844), false)
-
-    const textInput = Object.assign(document.createElement('input'), { type: 'text' })
-    const fileInput = Object.assign(document.createElement('input'), { type: 'file' })
-    assert.equal(isSoftKeyboardEditableElement(textInput), true)
-    assert.equal(isSoftKeyboardEditableElement(fileInput), false)
   })
 
   test('App on mobile viewport renders Chats / Tabs / New / Apps / Settings, deduplicates topbar [N], and restores topbar [N] when hidden', async () => {

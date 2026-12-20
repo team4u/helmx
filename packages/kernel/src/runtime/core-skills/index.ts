@@ -15,49 +15,44 @@
  */
 import { HelmxError, isValidCoreOwnerId, parseSkillFrontmatter, type SkillBundleAsset } from '@helmx/protocol'
 import type { ManagedSkillStore } from '../../platform-ports.js'
-import { CONVERSATIONS_SKILL_ASSET, CONVERSATIONS_SKILL_ID, CONVERSATIONS_SKILL_MD, CONVERSATIONS_SKILL_OWNER } from './conversations.js'
-import { HELMX_CLI_SKILL_ASSET, HELMX_CLI_SKILL_AUTHORING_MD, HELMX_CLI_SKILL_ID, HELMX_CLI_SKILL_MD, HELMX_CLI_SKILL_OWNER } from './helmx-cli.js'
-import { NODES_SKILL_ASSET, NODES_SKILL_ID, NODES_SKILL_MD, NODES_SKILL_OWNER } from './nodes.js'
-import {
-  PLUGIN_DEV_BACKEND_API_MD,
-  PLUGIN_DEV_CODE_SPLITTING_MD,
-  PLUGIN_DEV_FRONTEND_SDK_MD,
-  PLUGIN_DEV_SKILL_ASSET,
-  PLUGIN_DEV_SKILL_ID,
-  PLUGIN_DEV_SKILL_MD,
-  PLUGIN_DEV_SKILL_OWNER,
-} from './plugin-dev.js'
-import { PROFILES_SKILL_ASSET, PROFILES_SKILL_ID, PROFILES_SKILL_MD, PROFILES_SKILL_OWNER } from './profiles.js'
+import { loadCoreSkillAsset } from './assets.js'
 
-export {
-  HELMX_CLI_SKILL_ID,
-  HELMX_CLI_SKILL_OWNER,
-  HELMX_CLI_SKILL_ASSET,
-  HELMX_CLI_SKILL_MD,
-  HELMX_CLI_SKILL_AUTHORING_MD,
-  PLUGIN_DEV_SKILL_ID,
-  PLUGIN_DEV_SKILL_OWNER,
-  PLUGIN_DEV_SKILL_ASSET,
-  PLUGIN_DEV_SKILL_MD,
-  PLUGIN_DEV_BACKEND_API_MD,
-  PLUGIN_DEV_FRONTEND_SDK_MD,
-  PLUGIN_DEV_CODE_SPLITTING_MD,
-  CONVERSATIONS_SKILL_ID,
-  CONVERSATIONS_SKILL_OWNER,
-  CONVERSATIONS_SKILL_ASSET,
-  CONVERSATIONS_SKILL_MD,
-  NODES_SKILL_ID,
-  NODES_SKILL_OWNER,
-  NODES_SKILL_ASSET,
-  NODES_SKILL_MD,
-  PROFILES_SKILL_ID,
-  PROFILES_SKILL_OWNER,
-  PROFILES_SKILL_ASSET,
-  PROFILES_SKILL_MD,
-}
+export const HELMX_CLI_SKILL_ID = 'helmx-cli'
+export const HELMX_CLI_SKILL_OWNER = 'core:host'
+export const HELMX_CLI_SKILL_ASSET = loadCoreSkillAsset(HELMX_CLI_SKILL_ID, ['skill-authoring.md'])
+export const HELMX_CLI_SKILL_MD = HELMX_CLI_SKILL_ASSET.skillMd
+export const HELMX_CLI_SKILL_AUTHORING_MD = HELMX_CLI_SKILL_ASSET.references['skill-authoring.md']!
 
+export const PLUGIN_DEV_SKILL_ID = 'plugin-dev'
+export const PLUGIN_DEV_SKILL_OWNER = 'core:plugins'
+export const PLUGIN_DEV_SKILL_ASSET = loadCoreSkillAsset(PLUGIN_DEV_SKILL_ID, [
+  'backend-api.md',
+  'frontend-sdk.md',
+  'ui-hig.md',
+  'ui-patterns.md',
+  'code-splitting.md',
+])
+export const PLUGIN_DEV_SKILL_MD = PLUGIN_DEV_SKILL_ASSET.skillMd
+export const PLUGIN_DEV_BACKEND_API_MD = PLUGIN_DEV_SKILL_ASSET.references['backend-api.md']!
+export const PLUGIN_DEV_FRONTEND_SDK_MD = PLUGIN_DEV_SKILL_ASSET.references['frontend-sdk.md']!
+export const PLUGIN_DEV_CODE_SPLITTING_MD = PLUGIN_DEV_SKILL_ASSET.references['code-splitting.md']!
 export const HELMX_UI_HIG_BODY_MD = PLUGIN_DEV_SKILL_ASSET.references['ui-hig.md']!
 export const HELMX_UI_HIG_PATTERNS_MD = PLUGIN_DEV_SKILL_ASSET.references['ui-patterns.md']!
+
+export const CONVERSATIONS_SKILL_ID = 'conversations'
+export const CONVERSATIONS_SKILL_OWNER = 'core:conversations'
+export const CONVERSATIONS_SKILL_ASSET = loadCoreSkillAsset(CONVERSATIONS_SKILL_ID)
+export const CONVERSATIONS_SKILL_MD = CONVERSATIONS_SKILL_ASSET.skillMd
+
+export const NODES_SKILL_ID = 'nodes'
+export const NODES_SKILL_OWNER = 'core:nodes'
+export const NODES_SKILL_ASSET = loadCoreSkillAsset(NODES_SKILL_ID)
+export const NODES_SKILL_MD = NODES_SKILL_ASSET.skillMd
+
+export const PROFILES_SKILL_ID = 'profiles'
+export const PROFILES_SKILL_OWNER = 'core:profiles'
+export const PROFILES_SKILL_ASSET = loadCoreSkillAsset(PROFILES_SKILL_ID)
+export const PROFILES_SKILL_MD = PROFILES_SKILL_ASSET.skillMd
 
 export interface CoreManagedSkillEntry {
   readonly owner: string

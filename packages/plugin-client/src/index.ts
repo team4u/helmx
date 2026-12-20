@@ -73,7 +73,7 @@ export type { DefaultThinkingLevelChain, HelmxPanel, HelmxShortcutEventDetail, M
 export { SchemaFieldControl } from './ui/SchemaFieldControl.js'
 export type { SchemaFieldControlProps } from './ui/SchemaFieldControl.js'
 export {
-  appendMissingSelectReference, buildEnumSelectOptions, buildNodeSelectOptions, buildProfileSelectOptions,
+  buildEnumSelectOptions, buildNodeSelectOptions, buildProfileSelectOptions,
   cleanStringListValues, formatStringListDraft, mergeSchemaFieldCopy, resolveSchemaFieldCopy, splitStringListDraft,
 } from './ui/schema-field-model.js'
 export type {

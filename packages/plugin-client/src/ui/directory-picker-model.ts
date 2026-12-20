@@ -78,8 +78,6 @@ const DIRECTORY_PICKER_COPY_ENTRIES = {
 export type DirectoryPickerCopy = ScopedCopyStrings<typeof DIRECTORY_PICKER_COPY_ENTRIES>
 
 export const DIRECTORY_PICKER_COPY = createScopedCopy(DIRECTORY_PICKER_COPY_ENTRIES)
-export const DEFAULT_DIRECTORY_PICKER_COPY: Readonly<DirectoryPickerCopy> = DIRECTORY_PICKER_COPY.en
-export const ZH_CN_DIRECTORY_PICKER_COPY: Readonly<DirectoryPickerCopy> = DIRECTORY_PICKER_COPY.zhCN
 export const resolveDirectoryPickerCopy = (locale: HelmxLocale): DirectoryPickerCopy => DIRECTORY_PICKER_COPY.resolve(locale)
 export const mergeDirectoryPickerCopy = (base: DirectoryPickerCopy, override?: Partial<DirectoryPickerCopy>): DirectoryPickerCopy =>
   DIRECTORY_PICKER_COPY.merge(base, override)

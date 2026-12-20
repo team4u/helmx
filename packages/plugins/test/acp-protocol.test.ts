@@ -45,7 +45,6 @@ import {
   buildInitializeParams,
   classifyAcpSoftError,
   closestEffort,
-  extractAgySoftErrorDetail,
   extractConfigOptionsState,
   extractInlineModelEffort,
   findReadOnlySessionModeId,
@@ -213,9 +212,9 @@ describe('acp launch preparation & usage settlement', () => {
       assert.equal(claudeLaunch.logFilePath, undefined)
 
       writeFileSync(launch.logFilePath, 'line1\nERROR backend key=SECRET_XYZ failed\n', 'utf8')
-      const softErr = extractAgySoftErrorDetail(AGY_SOFT_ERROR_MARKER, undefined, launch.logFilePath, (s) => s.replace(/SECRET_XYZ/g, '[REDACTED]'))
+      const softErr = classifyAcpSoftError(AGY_SOFT_ERROR_MARKER, undefined, launch.logFilePath, (s) => s.replace(/SECRET_XYZ/g, '[REDACTED]'))?.message
       assert.ok(softErr !== undefined && softErr.includes('[REDACTED]') && !softErr.includes('SECRET_XYZ'))
-      assert.equal(extractAgySoftErrorDetail(`Summary mentions: ${AGY_SOFT_ERROR_MARKER}`, { inputTokens: 100, outputTokens: 20, totalTokens: 120 }, launch.logFilePath, (s) => s), undefined)
+      assert.equal(classifyAcpSoftError(`Summary mentions: ${AGY_SOFT_ERROR_MARKER}`, { inputTokens: 100, outputTokens: 20, totalTokens: 120 }, launch.logFilePath, (s) => s), undefined)
       launch.cleanupLogFile?.()
     } finally {
       await cleanupDir(tmp)
@@ -350,7 +349,7 @@ describe('acp model whitelist, cursor routing, budgets, and read-only ask-bridge
     const occOnly = { sessionUpdate: 'usage_update', used: 25000, size: 1_000_000 }
     assert.equal(settleAcpUsage(occOnly), undefined)
     assert.deepEqual(settleAcpUsage({ ...occOnly, inputTokens: 100, outputTokens: 50, thoughtTokens: 20 }), { inputTokens: 100, outputTokens: 50, thoughtTokens: 20, totalTokens: 150 })
-    assert.equal(extractAgySoftErrorDetail(AGY_SOFT_ERROR_MARKER, settleAcpUsage(occOnly), undefined, (s) => s), AGY_SOFT_ERROR_MARKER)
+    assert.equal(classifyAcpSoftError(AGY_SOFT_ERROR_MARKER, settleAcpUsage(occOnly), undefined, (s) => s)?.message, AGY_SOFT_ERROR_MARKER)
 
     assert.equal(parseSessionOpenResult({ sessionId: 's_cfg', configOptions: [{ id: 'model', category: 'model', currentValue: 'm-active', options: [{ value: 'm-active', name: 'Active' }, { value: 'm-other', name: 'Other' }] }] }).currentModelId, 'm-active')
     assert.equal(parseSessionOpenResult({ sessionId: 's_mod', models: { currentModelId: 'm-beta', availableModels: [{ id: 'm-alpha' }, { id: 'm-beta' }] } }).currentModelId, 'm-beta')

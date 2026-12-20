@@ -1,6 +1,5 @@
 import {
   HelmxError,
-  compareStrictSemver as compareStrictSemverShared,
   isStrictSemver as isStrictSemverShared,
   stripSemverVPrefix,
   type NodeUpgradeCheckResult,
@@ -18,13 +17,6 @@ export function normalizeExplicitVersion(raw: string): string {
     throw new HelmxError('validation_error', `targetVersion must be strict SemVer (optional single 'v' prefix allowed, e.g. 1.2.3 or v1.2.3), got "${raw}"`, 400, { targetVersion: raw })
   }
   return bare
-}
-
-export function compareStrictSemVer(a: string, b: string): number {
-  for (const v of [a, b]) {
-    if (!isStrictSemverShared(v)) throw new HelmxError('validation_error', `Internal error: non-strict SemVer passed to compare: ${v}`, 500)
-  }
-  return compareStrictSemverShared(a, b)
 }
 
 let cachedHubVersion: string | undefined

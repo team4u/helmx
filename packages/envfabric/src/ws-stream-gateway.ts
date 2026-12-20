@@ -73,9 +73,6 @@ export function normalizeHelloFrame(
   }
 }
 
-export const normalizePipeHelloFrame = (raw: unknown, maxBytes = NODE_PIPE_HELLO_MAX_BYTES) =>
-  normalizeHelloFrame(raw, 'pipe', maxBytes)
-
 export const normalizeTunnelHelloFrame = (raw: unknown, maxBytes = TUNNEL_HELLO_MAX_BYTES) =>
   normalizeHelloFrame(raw, 'tunnel', maxBytes)
 

@@ -3,7 +3,6 @@
  */
 import { isImeComposingEvent } from '@helmx/ui'
 
-export type NotesSingleKeyAction = 'new-note' | 'edit-note' | 'ask-ai' | 'note-history'
 export interface VisibilityOptions { checkInert?: boolean; checkVisibilityStyle?: boolean }
 export interface EscapeKeyEventShape {
   key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; repeat?: boolean; isComposing?: boolean; keyCode?: number
@@ -12,17 +11,6 @@ export interface EscapeKeyEventShape {
 const BLOCKING_OVERLAY_SELECTOR = '[role="alertdialog"], [role="dialog"], [role="menu"], [role="listbox"], .helmx-popover-content, .helmx-dropdown-content, .helmx-select-popover'
 const OVERLAY_POPUP_SELECTOR = '.helmx-popover-content, .helmx-select-popover, .helmx-dropdown-content, .composer-popover, [role="dialog"]:not(.right-stage-overlay-dialog), [data-radix-popper-content-wrapper]'
 const INFLOW_STAGE_SELECTOR = '.helmx-workbench-view, .helmx-pane'
-
-export function isEditableShortcutTarget(target: EventTarget | null): boolean {
-  if (typeof Element === 'undefined' || !(target instanceof Element)) return false
-  if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return true
-  if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable) return true
-  const attr = target.getAttribute('contenteditable')
-  if (attr !== null && attr.trim().toLowerCase() !== 'false') return true
-  const host = target.closest('[contenteditable]')
-  if (host && host.getAttribute('contenteditable')?.trim().toLowerCase() !== 'false') return true
-  return target.closest('[role="textbox"]') !== null
-}
 
 export function isVisibleElement(el: Element | null, options?: VisibilityOptions): boolean {
   if (!el || !el.isConnected) return false
@@ -63,21 +51,6 @@ export function isNotesShortcutScopeActive(workspaceEl: HTMLElement | null): boo
     if (activePanel && activePanel !== ownPanel) return false
   }
   return true
-}
-
-export function resolveNotesSingleKeyAction(
-  event: KeyboardEvent,
-  state: { hasActiveNote: boolean; editing: boolean },
-): NotesSingleKeyAction | null {
-  if (event.defaultPrevented || event.repeat || isImeComposingEvent(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || state.editing) return null
-  const doc = event.target instanceof Element ? event.target.ownerDocument : typeof document !== 'undefined' ? document : undefined
-  if (isEditableShortcutTarget(event.target) || (doc && isEditableShortcutTarget(doc.activeElement))) return null
-  const key = event.key.toLowerCase()
-  if (key === 'n') return 'new-note'
-  if (state.hasActiveNote && key === 'e') return 'edit-note'
-  if (state.hasActiveNote && key === 'a') return 'ask-ai'
-  if (state.hasActiveNote && key === 'h') return 'note-history'
-  return null
 }
 
 export const isPlainEscapeKey = (event: EscapeKeyEventShape): boolean =>

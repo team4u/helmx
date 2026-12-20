@@ -10,7 +10,7 @@ import { withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin } from './helpers/fixtures.js'
 import { mountWithTestStore, withTestStore } from './helpers/center-harness.js'
 import {
-  buildProfileCategoryCounts, buildProfileCategoryTabs, filterProfiles, formatProfileLocation,
+  buildProfileCategoryCounts, filterProfiles, formatProfileLocation,
   formatShortModelName, isProfileManagingPluginDisabled, isSystemProfile, profileIdValid,
   resolveEffectiveProfileModel, resolveProfileModel,
 } from '../src/profiles/profile-center-model.js'
@@ -85,7 +85,6 @@ test('profile-center-model: system detection, tabs, model resolution, filtering,
     ],
     [true, true, true, true, false, false],
   )
-  assert.deepEqual(buildProfileCategoryTabs(enT).map((t) => t.key), ['all', 'system', 'custom'])
   assert.deepEqual(
     [resolveProfileModel({ id: 'a', defaultModel: 'm1', model: 'm2' }), resolveProfileModel({ id: 'b', model: 'm2' }), resolveProfileModel({ id: 'c' })],
     ['m1', 'm2', undefined],

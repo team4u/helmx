@@ -96,7 +96,6 @@ export type ListVaultAssetsInput = Infer<typeof LIST_ASSETS_INPUT_SCHEMA>
 export interface NotesListAssetsResult extends Omit<Infer<typeof LIST_ASSETS_OUTPUT_SCHEMA>, 'vaultDir'> { vaultDir: string }
 export interface WriteVaultAssetInput { filename: string; bytes: Uint8Array; notePath?: string; now?: Date }
 export interface WriteVaultAssetResult extends NoteAssetSummary { sha256: string; relativePath?: string; markdownLink?: string }
-export interface ReadVaultAssetResult extends NoteAssetSummary { bytes: Uint8Array; sha256: string }
 export interface ImportVaultAssetInput extends Infer<typeof IMPORT_ASSET_INPUT_SCHEMA> { now?: Date }
 export type DeleteVaultAssetResult = Infer<typeof DELETE_ASSET_OUTPUT_SCHEMA>
 export type DeleteVaultAssetInput = Infer<typeof DELETE_ASSET_INPUT_SCHEMA>
@@ -246,17 +245,6 @@ function buildBinaryResponse(
       'x-content-type-options': 'nosniff',
     },
   })
-}
-
-export function buildAssetDownloadResponse(
-  asset: ReadVaultAssetResult,
-  options: { download?: boolean; ifNoneMatch?: string | null } = {},
-): Response {
-  const etag = `"${asset.sha256}"`
-  if (matchesIfNoneMatch(options.ifNoneMatch, etag)) return buildNotModifiedResponse(etag)
-  const body = new Uint8Array(new ArrayBuffer(asset.bytes.byteLength))
-  body.set(asset.bytes)
-  return buildBinaryResponse(body, { name: asset.name, mime: asset.mime, inlineSafe: asset.inlineSafe, size: body.byteLength, etag, download: options.download })
 }
 
 export async function readAssetUploadStreamWithLimit(request: Request, maxBytes = NOTES_MAX_ASSET_BYTES): Promise<Uint8Array> {

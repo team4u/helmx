@@ -41,11 +41,6 @@ function load(conversationId: number, submissionId: number, signal: AbortSignal)
   return task
 }
 
-/** 排队项离开队列后缓存即失效，避免同一 submissionId 在不同会话状态下串用。 */
-export function forgetQueuedInput(conversationId: number, submissionId: number): void {
-  cache.delete(`${conversationId}:${submissionId}`)
-}
-
 /**
  * @param queued 该排队项是否仍处于队列中（已送达后传 `false`，以落地条目为准）
  * @param truncated 实时预览是否被裁剪

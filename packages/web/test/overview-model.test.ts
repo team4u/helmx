@@ -8,7 +8,7 @@ import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
 import {
-  buildArchivedOverviewCards, buildOverviewActiveFilters, buildOverviewCards, buildSidebarGroupedWorkingSet, buildSidebarWorkingSet,
+  buildArchivedOverviewCards, buildOverviewActiveFilters, buildOverviewCards, buildSidebarGroupedWorkingSet,
   filterOverviewCards, groupOverviewCards, isOverviewDescendantActive, isOverviewLongRunning, isOverviewLongWaiting,
   loadSidebarGroupBy, overviewBucketCounts, overviewDescendantMatchesQuery, overviewFilterAvailability, overviewFilterParamsRepair,
   overviewNodeKey, overviewNodeOptions, overviewProfileOptions, overviewProjectKey, overviewProjectLabel,
@@ -270,30 +270,18 @@ test('resolveSidebarOverviewDescendants / PrimaryTarget：活跃与命中浮现�
   assert.deepEqual([wideCol.visible.map((i) => i.conv.id), wideCol.hiddenCount, vis(wideCard!, false, [317]), vis(wideCard!, true, []).length], [[200, 201, 202], 15, [200, 201, 217], 18])
 })
 
-test('buildNewTopicCandidates / buildSidebarWorkingSet / buildSidebarGroupedWorkingSet 与分组持久化', () => {
+test('buildNewTopicCandidates / buildSidebarGroupedWorkingSet 与分组持久化', () => {
   assert.deepEqual(buildNewTopicCandidates({
     profiles: [...BASE_PROFILES, { id: 'writer', name: '写作助手' }, { id: 'hidden', name: '已停用插件角色', managedByPlugin: 'builtin:off' }],
     conversations: [conv({ id: 1, profileId: 'assistant', updatedAt: 5000 }), conv({ id: 2, profileId: 'coder', updatedAt: 9000 }), conv({ id: 3, profileId: 'writer', updatedAt: 12000, tags: [ARCHIVED_TAG] })],
     plugins: [{ id: 'builtin:off', enabled: false }], locale: 'zh-CN',
   }, 'writer').map((c) => c.profileId), ['writer', 'assistant', 'coder'])
 
-  const quietList = Array.from({ length: SIDEBAR_RECENT_QUIET_LIMIT + 4 }, (_, i) => conv({ id: 100 + i, title: `安静对话 ${100 + i}`, createdAt: (100 + i) * 1000, updatedAt: i === 0 ? 999_999 : (100 + i) * 1000 }))
-  const wsCards = buildCards([conv({ id: 1, status: 'blocked', pendingAskCount: 1, createdAt: 100, updatedAt: 100 }), conv({ id: 2, status: 'working', createdAt: 200, updatedAt: 200 }), ...quietList, conv({ id: 901, parentConversationId: 101, createdAt: 101_100, updatedAt: 101_100 })])
-  const defWs = buildSidebarWorkingSet({ cards: wsCards, activeConversationIds: new Set() })
-  assert.deepEqual([defWs.searchActive, defWs.totalRootCount, defWs.omittedQuietCount, idsOf(defWs.cards.slice(0, 3)), defWs.cards.length], [false, SIDEBAR_RECENT_QUIET_LIMIT + 6, 4, [1, 2, 100], 2 + SIDEBAR_RECENT_QUIET_LIMIT])
-  const viewedWs = buildSidebarWorkingSet({ cards: wsCards, activeConversationIds: new Set([901]) })
-  assert.deepEqual([viewedWs.cards.some((c) => c.root.id === 101), viewedWs.omittedQuietCount], [true, 3])
-  const searchWs = buildSidebarWorkingSet({ cards: wsCards, activeConversationIds: new Set(), query: '安静对话 102' })
-  assert.deepEqual([searchWs.searchActive, searchWs.omittedQuietCount, idsOf(searchWs.cards)], [true, 0, [102]])
-
   const mixedConvs = [
     conv({ id: 1, title: '人类对话', profileId: 'assistant', createdAt: 1000, updatedAt: 1000 }),
     conv({ id: 2, title: 'Cron · deploy', profileId: 'coder', ownedBy: 'helmx', tags: ['trigger', 'cron:deploy'], status: 'working', createdAt: 5000, updatedAt: 5000 }),
     conv({ id: 3, title: 'Cron · alert', profileId: 'coder', ownedBy: 'helmx', tags: ['trigger', 'cron:alert'], status: 'error', createdAt: 6000, updatedAt: 6000 }),
   ]
-  const mixedCards = buildCards(mixedConvs)
-  assert.deepEqual(idsOf(buildSidebarWorkingSet({ cards: mixedCards, activeConversationIds: new Set([2]) }).cards), [1])
-  assert.deepEqual(buildSidebarWorkingSet({ cards: mixedCards, activeConversationIds: new Set(), query: 'Cron' }).cards, [])
   assert.deepEqual(buildNewTopicCandidates({ profiles: BASE_PROFILES, plugins: [], conversations: mixedConvs, locale: 'en' }).map((c) => c.profileId), ['assistant', 'coder'])
 
   // 分组工作集与 group-by 存储持久化

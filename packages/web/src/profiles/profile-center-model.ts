@@ -37,11 +37,6 @@ export const resolveProfileModel = (p: Profile): string | undefined => p.default
 export const formatShortModelName = (model: string | undefined): string | undefined => formatModelShortName(model) || undefined
 export const profileIdValid = (id: string): boolean => id !== 'new' && id !== 'templates' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id)
 export const startersAtLimit = (drafts: StarterDraft[]): boolean => drafts.length >= PROFILE_STARTERS_MAX_ITEMS
-export const buildProfileCategoryTabs = (t: WebMessageTranslator): Array<{ key: ProfileCategoryTab; label: string }> => [
-  { key: 'all', label: t('common.all') },
-  { key: 'system', label: t('common.builtIn') },
-  { key: 'custom', label: t('profiles.tab.custom') },
-]
 
 export function filterProfiles(profiles: Profile[], { query, categoryTab }: { query: string; categoryTab: ProfileCategoryTab }): Profile[] {
   return profiles.filter((p) => {

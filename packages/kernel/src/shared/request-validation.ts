@@ -78,20 +78,6 @@ export function isSafeRelativePath(path: string): boolean {
   return path.split('/').every((p) => p.length > 0 && p !== '.' && p !== '..')
 }
 
-export function extractOptionalExpectedStateSeq(body: Record<string, unknown>): {
-  rest: Record<string, unknown>
-  expectedStateSeq?: number
-} {
-  if (!Object.hasOwn(body, 'expectedStateSeq')) return { rest: body }
-  const raw = body['expectedStateSeq']
-  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
-    throw new ValidationError('expectedStateSeq must be a non-negative safe integer')
-  }
-  const rest = { ...body }
-  delete rest['expectedStateSeq']
-  return { rest, expectedStateSeq: raw }
-}
-
 function extractConversationCommon(
   parsed: Static<typeof REQUEST_SCHEMAS.conversationInit> | Static<typeof REQUEST_SCHEMAS.conversationPatch>,
 ): ConversationInit {

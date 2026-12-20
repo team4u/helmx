@@ -15,7 +15,7 @@ import {
 } from '@helmx/protocol/browser'
 import { scrollListItemIntoView, useListHoverGuard, type ListHoverPointerEvent } from '@helmx/ui'
 import type { PluginClientModelsPort } from '../host-port.js'
-import { formatErrorMessage } from '../internal/decode.js'
+import { formatErrorMessage } from '../client-utils.js'
 import { useAsyncRequest, useLatest } from '../internal/hooks.js'
 import { createScopedCopy, formatCopyTemplate, type ScopedCopyStrings } from '../internal/scoped-copy.js'
 

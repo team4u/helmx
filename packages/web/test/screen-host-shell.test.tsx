@@ -326,24 +326,6 @@ describe('screen-host-shell', () => {
     host = await mount(<HostStoreProviders value={stackStore}><ToastOverlay /></HostStoreProviders>)
     assert.deepEqual([...host.querySelectorAll('.toast-item')].map((el) => el.getAttribute('data-notice-id')), ['n-5', 'n-4', 'n-3', 'n-2'])
 
-    const { notificationEventToToastNotice } = await import('../src/lib/use-sse-events.js')
-    const localizedEvent = {
-      type: 'notification' as const, level: 'warning' as const, view: 'nodes:mac',
-      title: { en: 'Auto-upgrade failed for node mac', 'zh-CN': '节点 mac 自动升级失败' },
-      body: { en: 'Open node details.', 'zh-CN': '查看节点详情。' },
-    }
-    const i18nStore = makeTestStore({ locale: 'zh-CN' })
-    try {
-      i18nStore.pushNotice(notificationEventToToastNotice(localizedEvent, i18nStore.translate))
-      i18nStore.pushNotice(notificationEventToToastNotice(localizedEvent, i18nStore.translate))
-      assert.ok(i18nStore.getNotices().length === 1 && i18nStore.getNotices()[0]?.title === '节点 mac 自动升级失败' && i18nStore.getNotices()[0]?.body === '查看节点详情。' && i18nStore.getNotices()[0]?.view === 'nodes:mac')
-      host = await mount(<HostStoreProviders value={i18nStore}><ToastOverlay /></HostStoreProviders>)
-      assert.ok(host.querySelector('.toast-title')?.textContent === '节点 mac 自动升级失败' && host.querySelector('.toast-body')?.textContent === '查看节点详情。')
-      i18nStore.setLocale('en')
-      const enNotice = notificationEventToToastNotice(localizedEvent, i18nStore.translate)
-      assert.ok(enNotice.title === 'Auto-upgrade failed for node mac' && enNotice.body === 'Open node details.')
-    } finally { i18nStore.dispose() }
-
     let toggleCount = 0
     for (const [collapsed, btnSel] of [[false, '.desktop-sidebar-collapse-btn'], [true, '.desktop-sidebar-expand-btn']] as const) {
       const s = makeTestStore({ sidebarCollapsed: collapsed })

@@ -34,7 +34,7 @@ import {
   type TabMenuLabels,
 } from './tab-group-model.js'
 import { firstNonFixedIndex, type TabStripItem } from './tab-strip-model.js'
-import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
+import { useArrowItemNavigation } from './roving-nav.js'
 import { useHorizontalOverflow } from './use-horizontal-overflow.js'
 import { useTabStripReorder } from './use-tab-strip-reorder.js'
 

@@ -25,7 +25,7 @@ import {
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
 import { NOTES_MAX_ASSET_BYTES, buildRelativeAssetMarkdownLink, type DeleteVaultAssetResult, type NotesListAssetsResult, type WriteVaultAssetResult } from '../src/notes/assets.js'
 import { parseNoteMarkdown, sanitizeNoteFilenameTitle, validateNoteFilenameTitle } from '../src/notes/note-markdown.js'
-import { rewriteRelativeNoteLinksInMarkdown } from '../src/notes/markdown-links.js'
+import { rewriteRelativeNoteLinksByMap } from '../src/notes/markdown-links.js'
 import {
   NOTES_DEFAULT_VAULT_ID, NOTES_MAX_FILE_BYTES, NOTES_PLUGIN_ID, NOTES_PROFILE_ID, NOTES_SKILL_ID,
   NOTES_SOURCES_DOC, NOTES_VAULT_SUBDIRS, type CaptureConversationResult, type EditNoteResult,
@@ -73,9 +73,9 @@ test('note-markdown parser, filename validation, link rewriting, path normalizat
   assert.equal(sanitizeNoteFilenameTitle('Design Draft: v1 / API?'), 'Design Draft- v1 - API')
   assert.equal(sanitizeNoteFilenameTitle('   '), 'Untitled')
 
-  const rw = rewriteRelativeNoteLinksInMarkdown(
+  const rw = rewriteRelativeNoteLinksByMap(
     'See [Old](./old-note.md#sec-1 "H") & [Sub](../topics/old-note.md).\n[Deep](screen:builtin:notes/library?path=topics%2Fold-note.md).\n[Other](screen:builtin:notes/library?vault=other&path=topics%2Fold-note.md).\n```md\n[Code](./old-note.md)\n```\n`[Code](./old-note.md)`',
-    'default', 'topics/index.md', 'topics/old-note.md', 'topics/新标题.md',
+    'default', 'topics/index.md', new Map([['topics/old-note.md', 'topics/新标题.md']]),
   )
   assert.ok(rw.updatedCount === 3 && rw.markdown.includes('[Old](新标题.md#sec-1 "H")') && rw.markdown.includes('[Sub](新标题.md)') && rw.markdown.includes('topics%2F%E6%96%B0%E6%A0%87%E9%A2%98.md') && rw.markdown.includes('vault=other&path=topics%2Fold-note.md') && rw.markdown.includes('[Code](./old-note.md)'))
 

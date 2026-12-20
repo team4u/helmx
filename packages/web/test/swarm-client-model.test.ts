@@ -7,7 +7,7 @@ import { COMPOSER_DOCK_SLOT, parseNonEmptyLocalizedText, type HelmxPluginContext
 import {
   SWARM_INDEX_CLOSED_GROUPS_CAP, boardProgressOf, countClosedGroupsInIndex, formatSwarmGroupOptionLabels,
   isMemberDelivered, isMemberStandby, listCoordinatorGroupOptions, mergeSwarmGroupOptions, parseBoardPost,
-  parseBoardReadPosts, parseBoardReportMeta, parseBoardView, parseListGroupsResponse, parseSilentExitNudgeMeta,
+  parseBoardReadPage, parseBoardReportMeta, parseBoardView, parseListGroupsResponse, parseSilentExitNudgeMeta,
   postDigestLine, summarizeBoardReportHeader,
 } from '../../plugins/src/swarm/client/board-model.js'
 import { MAX_INDEX_CLOSED_GROUPS } from '../../plugins/src/swarm/contracts.js'
@@ -102,7 +102,7 @@ describe('swarm-client-model', () => {
       parseBoardView({ group: null }), parseBoardView(undefined),
       parseBoardView(boardViewFixture({ group: makeGroup({ status: 'weird' }) })),
       parseBoardPost({ ...samplePost, kind: 'invented' }), parseBoardPost({ ...samplePost, from: '' }),
-      parseBoardReadPosts({ posts: [{ ...samplePost, kind: 'bad' }] }),
+      parseBoardReadPage({ groupId: 'g1', headSeq: 1, posts: [{ ...samplePost, kind: 'bad' }] }),
     ]) assert.equal(bad, undefined)
 
     const baseMember = validView.members[0]!

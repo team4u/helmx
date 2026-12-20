@@ -11,9 +11,9 @@ import type { ModelDescriptor } from '../src/lib/api.js'
 import { ModelCard } from '../src/models/ModelCard.js'
 import { ModelCenter } from '../src/models/ModelCenter.js'
 import {
-  buildDefaultProviders, buildMergedProviders, buildProviderCategoryCounts, buildProviderFilterTabs,
+  buildDefaultProviders, buildMergedProviders, buildProviderCategoryCounts,
   filterProviders, isProviderFilterEligible, parseCustomModelIds, sortProvidersConfiguredFirst,
-  summarizeCardModels, validateCustomGatewayInput, type ProviderItem,
+  summarizeCardModels, validateProviderDrawerDraft, type ProviderItem,
 } from '../src/models/model-center-model.js'
 import { ModelDetailDrawer } from '../src/models/ModelDetailDrawer.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -69,7 +69,7 @@ test('model-center-model: presets, custom validation, filter eligibility, fuzzy 
   for (const p of DEFAULT_PROVIDERS) assert.equal(p.pluginId, undefined, p.id)
 
   assert.deepEqual(parseCustomModelIds('gpt-4o, claude-3\nqwen-72b, gpt-4o'), ['gpt-4o', 'claude-3', 'qwen-72b'])
-  const checkGw = (id: string) => validateCustomGatewayInput({ id, baseUrl: 'http://127.0.0.1:8000/v1', modelsText: 'qwen-72b', isNew: true, existingIds: [] }, enT)
+  const checkGw = (id: string) => validateProviderDrawerDraft({ isNewCustom: true, isCustom: true, providerId: id, customId: id, baseUrl: 'http://127.0.0.1:8000/v1', customModelsText: 'qwen-72b', apiKey: '', existingIds: [] }, enT).firstError
   assert.equal(checkGw('vllm-local'), null)
   for (const bad of ['BAD ID', 'new', 'defaults']) assert.notEqual(checkGw(bad), null, bad)
 
@@ -137,8 +137,6 @@ test('model-center-model: presets, custom validation, filter eligibility, fuzzy 
   const zhAnth = buildDefaultProviders(zhT).find((p) => p.id === 'anthropic')
   assert.equal(zhAnth?.description, 'Claude 系列前沿模型，支持超长上下文窗口与深度逻辑推理。')
   assert.deepEqual(zhAnth?.models?.[0]?.tags, ['混合推理', '代码', '200K'])
-  assert.deepEqual(buildProviderFilterTabs(zhT).map((t) => t.label), ['全部', '已配置'])
-  assert.deepEqual(buildProviderFilterTabs(enT).map((t) => t.label), ['All', 'Configured'])
   const zhMerged = buildMergedProviders([{ id: 'magpie', name: 'Magpie', configured: false, modelsCount: 0 }], [{ id: 'magpie', configured: true }], [], [makeModel('magpie', 'glm-4.6', { thinkingLevels: ['off', 'high'], contextWindow: 200_000, label: 'GLM 4.6' })], undefined, zhT)
   assert.deepEqual(zhMerged.find((p) => p.id === 'magpie')?.models?.[0]?.tags, ['思考模型', '200k 上下文'])
   const zhDyn = buildMergedProviders([], [], [], [], [{ id: 'dyn-x', name: 'DynX', modelCount: 0, dynamic: true, authMethods: [] }], zhT)

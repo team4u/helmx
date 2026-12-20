@@ -81,13 +81,6 @@ export interface OverviewFilterState {
   groupBy: OverviewGroupBy
 }
 
-export interface SidebarWorkingSet {
-  cards: OverviewCard[]
-  totalRootCount: number
-  omittedQuietCount: number
-  searchActive: boolean
-}
-
 export interface SidebarWorkingSetGroup extends Omit<OverviewCardGroup, 'kind'> {
   kind: OverviewCardGroup['kind'] | 'pinned' | 'date'
   profileId?: string
@@ -529,20 +522,6 @@ const searchHumanCards = (humanCards: ReadonlyArray<OverviewCard>, query: string
 
 const sortSidebarCards = (cards: ReadonlyArray<OverviewCard>): OverviewCard[] =>
   [...cards].sort((a, b) => CARD_BUCKET_ORDER[a.bucket] - CARD_BUCKET_ORDER[b.bucket] || b.root.updatedAt - a.root.updatedAt || b.root.createdAt - a.root.createdAt || b.root.id - a.root.id)
-
-export function buildSidebarWorkingSet(input: {
-  cards: ReadonlyArray<OverviewCard>
-  activeConversationIds: ReadonlySet<number>
-  query?: string
-  recentLimit?: number
-}): SidebarWorkingSet {
-  const { cards, activeConversationIds, query = '', recentLimit = SIDEBAR_RECENT_QUIET_LIMIT } = input
-  const human = cards.filter((c) => !c.automated)
-  const trimmed = query.trim()
-  if (trimmed) return { cards: searchHumanCards(human, trimmed), totalRootCount: human.length, omittedQuietCount: 0, searchActive: true }
-  const sliced = sliceQuietGroup(human, activeConversationIds, recentLimit)
-  return { cards: sliced.cards, totalRootCount: human.length, omittedQuietCount: sliced.omittedQuietCount, searchActive: false }
-}
 
 export function buildSidebarGroupedWorkingSet(input: {
   groupBy: SidebarGroupBy

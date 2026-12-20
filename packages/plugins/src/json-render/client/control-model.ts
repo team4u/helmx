@@ -121,14 +121,3 @@ export function resolveDangerConfirm(
   }
   return { title: fallbackTitle }
 }
-
-export interface OptimisticToggleState<T> {
-  readonly committed: T
-  readonly pending: boolean
-  readonly error: string | undefined
-}
-
-/** Classify the next optimistic state for a toggle-like control after a user gesture. */
-export function nextOptimisticToggle<T>(committed: T, next: T, areEqual: (a: T, b: T) => boolean): { changed: boolean; next: T } {
-  return { changed: !areEqual(committed, next), next }
-}

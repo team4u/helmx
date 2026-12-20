@@ -94,8 +94,6 @@ export const chgSpecialFileDetail = (fileKind: string, locale: HelmxLocale = DEF
     : fmt(`Entry is not a regular file (${fileKind}).`, `该条目不是普通文件（${fileKind}）。`, locale)
 export const chgBytesLabel = (bytes: number): string =>
   bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
-export const chgSlotBrief = (branch: string, nodeId: string | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
-  nodeId && nodeId !== 'local' ? fmt(`${branch} on ${nodeId}`, `${branch} · 节点 ${nodeId}`, locale) : branch
 export const chgInspectTitle = (targetLabel: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   fmt(`View changes: ${targetLabel}`, `查看改动：${targetLabel}`, locale)
 export const chgPreviewGitDiffTitle = (additions: number, deletions: number, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string => {

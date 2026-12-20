@@ -83,18 +83,6 @@ export function validateProviderDrawerDraft(
   }
 }
 
-export const validateCustomGatewayInput = (
-  input: { id: string; baseUrl: string; modelsText: string; isNew: boolean; existingIds?: ReadonlyArray<string> },
-  t: WebMessageTranslator,
-): string | null =>
-  validateProviderDrawerDraft(
-    {
-      isNewCustom: input.isNew, isCustom: true, providerId: input.id, customId: input.id,
-      baseUrl: input.baseUrl, customModelsText: input.modelsText, apiKey: '', existingIds: input.existingIds,
-    },
-    t,
-  ).firstError
-
 export function isProviderFilterEligible(
   provider: ProviderItem | null | undefined,
   catalogModels: ReadonlyArray<ModelDescriptor> = [],
@@ -104,11 +92,6 @@ export function isProviderFilterEligible(
   const key = provider.id.toLowerCase()
   return catalogModels.some((m) => m.provider.toLowerCase() === key)
 }
-
-export const buildProviderFilterTabs = (t: WebMessageTranslator): Array<{ key: ProviderFilterTab; label: string }> => [
-  { key: 'all', label: t('common.all') },
-  { key: 'configured', label: t('status.configured') },
-]
 
 type PresetModelSeed = readonly [id: string, name: string, tags: ReadonlyArray<WebMessageKey | `=${string}`>]
 type PresetProviderSeed = readonly [id: string, name: string, descKey: WebMessageKey, models: ReadonlyArray<PresetModelSeed>, baseUrl?: string, dynamic?: boolean]

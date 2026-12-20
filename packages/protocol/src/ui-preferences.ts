@@ -16,15 +16,6 @@ export interface UiPreferences {
   sidebarViews: SidebarViewsPreference
 }
 
-export const EMPTY_SIDEBAR_VIEWS_PREFERENCE: Readonly<{
-  readonly pinnedOverrides: Readonly<Record<string, boolean>>
-  readonly pinnedOrder: readonly string[]
-}> = Object.freeze({ pinnedOverrides: Object.freeze({}), pinnedOrder: Object.freeze([]) })
-
-export const DEFAULT_UI_PREFERENCES: Readonly<{
-  readonly sidebarViews: typeof EMPTY_SIDEBAR_VIEWS_PREFERENCE
-}> = Object.freeze({ sidebarViews: EMPTY_SIDEBAR_VIEWS_PREFERENCE })
-
 export function isValidSidebarViewScreenKey(key: unknown): key is string {
   if (typeof key !== 'string' || !SIDEBAR_VIEW_SCREEN_KEY_REGEX.test(key) || /[\x00-\x1f\x7f]/.test(key)) return false
   if (FORBIDDEN_JSON_KEY_SET.has(key)) return false
