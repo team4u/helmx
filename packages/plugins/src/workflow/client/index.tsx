@@ -11,4 +11,4 @@ export {
   WorkflowSwitchModelToolView,
   WorkflowToolView,
 } from './ToolTraceRows.js'
-export { WorkflowActiveTray } from './WorkflowActiveTray.js'
+export { WorkflowActiveTray, WorkflowCommandBridge } from './WorkflowActiveTray.js'

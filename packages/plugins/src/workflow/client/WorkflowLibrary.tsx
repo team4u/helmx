@@ -252,13 +252,16 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   const [confirmRunPreset, setConfirmRunPreset] = useState<WorkflowPresetView | undefined>(undefined)
   const [pendingOverwrite, setPendingOverwrite] = useState<{ script: string; name: string } | undefined>(undefined)
   const [localImportError, setLocalImportError] = useState<string | undefined>(undefined)
+  const commandConversationId = useMemo(() => {
+    const raw = props.params['conversationId']
+    const value = raw !== undefined ? Number(raw) : undefined
+    return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined
+  }, [props.params['conversationId']])
   const commandRunSeed = useMemo<WorkflowRunSeed | undefined>(() => {
     const workflowName = props.params['wf']?.trim()
-    const rawConversationId = props.params['conversationId']
-    const conversationId = rawConversationId !== undefined ? Number(rawConversationId) : undefined
-    if (!workflowName || conversationId === undefined || !Number.isSafeInteger(conversationId) || conversationId <= 0) return undefined
-    return { workflowName, mode: 'conversation', conversationId, nonce: 0 }
-  }, [props.params['conversationId'], props.params['wf']])
+    if (!workflowName || commandConversationId === undefined) return undefined
+    return { workflowName, mode: 'conversation', conversationId: commandConversationId, nonce: 0 }
+  }, [commandConversationId, props.params['wf']])
 
   const drawer = useScreenDrawer({ param: 'wf', hasItem: (name) => items === undefined || items.some((i) => i.name === name), scope: props })
   const runDrawer = useScreenDrawer({ param: 'run', hasItem: () => true, scope: props })
@@ -343,7 +346,9 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     runDrawer.openItem(run.id, clearOthers('run'))
   }
   const openWf = (name: string) => {
-    setRunDraftSeed(undefined)
+    setRunDraftSeed(commandConversationId === undefined ? undefined : {
+      workflowName: name, mode: 'conversation', conversationId: commandConversationId, nonce: ++runSeedNonce.current,
+    })
     drawer.openItem(name, clearOthers('wf', true))
   }
   const openPreset = (id: string) => {

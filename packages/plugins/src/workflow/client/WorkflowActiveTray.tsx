@@ -4,7 +4,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ComposerScopeProps } from '@helmx/protocol/browser'
+import type { ComposerScopeProps, ComposerStatusSlotProps } from '@helmx/protocol/browser'
 import { Button, DockTray, DockTrayRow, formatStopwatchMs } from '@helmx/ui'
 import { ConversationActivityLine, useComposerCommand, useConversations, usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
 import { COPY, STATUS_COPY, statusLabel, traceOpenChildLabel, traceOpenWorkbenchRunLabel, trayAwaitingElapsed, trayCountLabel } from './copy.js'
@@ -87,17 +87,19 @@ function ActiveTrayInner({ conversationId, summary }: { conversationId: number; 
   )
 }
 
+export function WorkflowCommandBridge(props: Partial<ComposerStatusSlotProps>): ReactNode {
+  const ctx = usePluginContext()
+  const conversationId = props.conversation?.id ?? ctx.conversationId
+  useComposerCommand('run-workflow', () => {
+    const query = conversationId !== undefined ? `conversationId=${conversationId}` : ''
+    ctx.openScreen(`screen:builtin:workflow/library${query ? `?${query}` : ''}`)
+  })
+  return null
+}
+
 export function WorkflowActiveTray(props: Partial<ComposerScopeProps>): ReactNode {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const conversationId = props.conversation?.id ?? ctx.conversationId
-  useComposerCommand('run-workflow', (meta) => {
-    const name = meta?.args?.trim()
-    const query = [
-      name ? `wf=${encodeURIComponent(name)}` : undefined,
-      conversationId !== undefined ? `conversationId=${conversationId}` : undefined,
-    ].filter(Boolean).join('&')
-    ctx.openScreen(`screen:builtin:workflow/library${query ? `?${query}` : ''}`)
-  })
   const { runs } = useWorkflowRunsDoc(conversationId)
   const conversations = useConversations()
   const summary = useMemo(() => (conversationId === undefined ? undefined : buildActiveTraySummary({ rootConversationId: conversationId, conversations, runs }, locale)), [conversationId, conversations, runs, locale])

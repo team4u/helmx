@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationLive } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
-import { React, act, createWorkflowHostHarness, findButtonByText, importWorkflowSurfaces, makeConvSummary, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
+import { React, SDK, act, createWorkflowHostHarness, findButtonByText, flushAct, importWorkflowSurfaces, makeConvSummary, makeWorkflowRunSummary, mountSharedPluginNamespaces } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
 mountSharedPluginNamespaces({ realHooks: true })
 const mod = await importWorkflowSurfaces(['index.tsx', 'workbench.tsx'], undefined, { realHooks: true })
 const WorkflowActiveTray = mod['WorkflowActiveTray'] as React.ComponentType<Record<string, unknown>>
+const WorkflowCommandBridge = mod['WorkflowCommandBridge'] as React.ComponentType<Record<string, unknown>>
 const SubagentToolView = mod['SubagentToolView'] as React.ComponentType<Record<string, unknown>>
 const WorkflowWorkbenchPanel = mod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
 
@@ -18,6 +19,19 @@ const subRun = (id: string, convId: number, childId: number, extra: Partial<Work
 const liveBash = (conversationId: number, command: string): ConversationLive =>
   ({ conversationId, text: '', tools: [{ callId: `c${conversationId}`, toolName: 'bash', input: { command }, status: 'running' }], updatedAt: 1 })
 const rootConv = makeConvSummary(1, { ownedBy: 'human' })
+
+test('WorkflowCommandBridge：会话和 Standby 公共状态插槽都能打开可搜索工作流库', async () => {
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [rootConv], locale: 'en' })
+  const registry = SDK.createComposerCommandRegistry()
+  await h.withMounted(
+    e(SDK.ComposerCommandContext.Provider, { value: registry }, e(WorkflowCommandBridge, { conversation: rootConv })),
+    async () => {
+      await flushAct()
+      await act(async () => { registry.invoke('builtin:workflow', 'run-workflow') })
+      assert.deepEqual(h.log.screens, ['screen:builtin:workflow/library?conversationId=1'])
+    },
+  )
+})
 
 test('WorkflowActiveTray：无在途归零 0px，在途展示 DockTray、导航与收敛消失（行内零中止按钮）', async () => {
   const runningSub = subRun('wf_tray_sub_11', 1, 11)

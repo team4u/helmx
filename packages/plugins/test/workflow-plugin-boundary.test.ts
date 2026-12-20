@@ -255,11 +255,11 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   } | undefined
   assert.deepEqual(
     runWorkflowSpec === undefined ? undefined : {
-      title: runWorkflowSpec.title, slash: runWorkflowSpec.slash, acceptsArgs: runWorkflowSpec.acceptsArgs,
+      title: runWorkflowSpec.title, slash: runWorkflowSpec.slash,
       actionId: runWorkflowSpec.actionId, requiresClient: runWorkflowSpec.requiresClient, icon: runWorkflowSpec.icon,
     },
     {
-      title: { en: 'Run Workflow', 'zh-CN': '运行工作流' }, slash: 'workflow', acceptsArgs: true,
+      title: { en: 'Run Workflow', 'zh-CN': '运行工作流' }, slash: 'workflow',
       actionId: 'run', requiresClient: true, icon: 'workflow',
     },
   )

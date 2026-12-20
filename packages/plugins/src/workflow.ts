@@ -4,6 +4,7 @@
 import { availableParallelism } from 'node:os'
 import {
   COMPOSER_DOCK_SLOT,
+  COMPOSER_STATUS_SLOT,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
@@ -83,6 +84,7 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
   ctx.ui.toolView({ id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'SubagentToolView' } })
   ctx.ui.toolView({ id: 'workflow-card', toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowToolView' } })
   ctx.ui.toolView({ id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' } })
+  ctx.ui.slot({ id: 'command-bridge', target: COMPOSER_STATUS_SLOT, order: 0, client: { module: 'index.tsx', export: 'WorkflowCommandBridge' } })
   ctx.ui.slot({ id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'index.tsx', export: 'WorkflowActiveTray' } })
   ctx.ui.workbenchPanel({
     id: 'tasks',
@@ -123,11 +125,9 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
   ctx.ui.command({
     id: WORKFLOW_RUN_COMMAND_ID,
     title: { en: 'Run Workflow', 'zh-CN': '运行工作流' },
-    description: { en: 'Open the workflow launcher and optionally select a saved workflow by name.', 'zh-CN': '打开工作流启动器，也可以按名称直接选择已保存的工作流。' },
+    description: { en: 'Open the searchable workflow launcher and choose a saved workflow to run.', 'zh-CN': '打开可搜索的工作流启动器，选择要运行的已保存工作流。' },
     icon: 'workflow',
     slash: 'workflow',
-    acceptsArgs: true,
-    argField: 'name',
     actionId: 'run',
     requiresClient: true,
     surfaces: ['conversation', 'agent'],
