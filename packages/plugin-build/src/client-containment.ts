@@ -2,7 +2,7 @@
  * Esbuild plugins and containment/resolution policy for `client.tsx` compilation:
  * shared dependency shims, `clientRoot`/controlled-npm realpath containment, and CSS asset policy.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { PLUGIN_CLIENT_CSS_EXPORT, isAbsoluteTargetPath, type PluginClientNpmRoot } from '@helmx/protocol';
 import type { OnResolveResult, Plugin as EsbuildPlugin } from 'esbuild';
@@ -31,6 +31,10 @@ export const CLIENT_SHARED_GLOBALS: Readonly<Record<string, string>> = Object.fr
 const esbuildErr = (text: string): OnResolveResult => ({ errors: [{ text }] });
 const isRelativeSpec = (s: string) => s === '.' || s === '..' || /^\.\.?[\\/]/.test(s);
 const isSimpleInternalRelative = (s: string) => (s.startsWith('./') || s.startsWith('.\\')) && !s.split(/[\\/]/).some((p) => p === '..' || p === 'node_modules');
+const isSafeCssSubpath = (sub: string): boolean => {
+  if (!sub || !/\.css$/i.test(sub) || sub.includes('\\')) return false;
+  return sub.split('/').every((p) => p.length > 0 && p !== '.' && p !== '..' && p !== 'node_modules');
+};
 
 export function appendCssExport(js: string, css: string): string {
   if (!css.length) return js;
@@ -161,22 +165,27 @@ export function containmentPlugin(
   };
 
   const resolveDeclaredNpm = (spec: string): { path: string; pkgDir: string } | null => {
+    const { pkg, sub } = splitNpmSpecifier(spec);
+    const allowPkgCssSubpath = isSafeCssSubpath(sub);
     for (const root of npmRoots) {
-      if (!root.specifiers.includes(spec)) continue;
+      const exactMatch = root.specifiers.includes(spec);
+      // Permit `.css` subpaths (e.g. `@xterm/xterm/css/xterm.css`) when the owning package itself is declared in `npmRoots`.
+      if (!exactMatch && !(allowPkgCssSubpath && root.specifiers.includes(pkg))) continue;
       const nmReal = realpathOf(join(root.packageRoot, 'node_modules'));
       if (!nmReal) continue;
-      const { pkg, sub } = splitNpmSpecifier(spec);
       const pkgCandidate = resolve(nmReal, pkg);
       const pkgReal = isInside(nmReal, pkgCandidate) ? realpathOf(pkgCandidate) : null;
       const pkgJson = pkgReal ? pkgJsonOf(pkgReal) : null;
       if (!pkgReal || !pkgJson) continue;
       const candidates: string[] = [];
       const exp = pkgJson['exports'];
+      const hasExports = exp !== undefined && exp !== null;
       if (exp && typeof exp === 'object' && !Array.isArray(exp)) {
         const entry = (exp as Record<string, unknown>)[sub ? `./${sub}` : '.'];
+        const condKeys = allowPkgCssSubpath ? ['style', 'import', 'default'] : ['import', 'default'];
         if (typeof entry === 'string') candidates.push(entry);
         else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-          for (const key of ['import', 'default']) {
+          for (const key of condKeys) {
             const hit = readExportTarget((entry as Record<string, unknown>)[key]);
             if (hit) candidates.push(hit);
           }
@@ -185,11 +194,15 @@ export function containmentPlugin(
       if (!sub) {
         if (typeof pkgJson['module'] === 'string') candidates.push(pkgJson['module']);
         if (typeof pkgJson['main'] === 'string') candidates.push(pkgJson['main']);
-      } else candidates.push(`./${sub}`);
+      } else if (exactMatch || !hasExports) {
+        candidates.push(`./${sub}`);
+      }
       for (const rel of candidates) {
         if (!rel) continue;
         const real = realpathOf(join(pkgReal, rel.startsWith('./') ? rel.slice(2) : rel));
-        if (real && isInside(pkgReal, real) && existsSync(real)) return { path: real, pkgDir: pkgReal };
+        if (!real || !isInside(pkgReal, real) || !isRegFile(real)) continue;
+        if (!exactMatch && (!/\.css$/i.test(real) || !isInsideClientSource(pkgReal, real))) continue;
+        return { path: real, pkgDir: pkgReal };
       }
     }
     return null;
