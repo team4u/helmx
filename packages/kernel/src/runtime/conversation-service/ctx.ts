@@ -164,14 +164,15 @@ export function createConversationCtx(o: ConversationServiceOptions): Conversati
     summaryWithOwnership: (id) => ctx.withOwnership(o.tracker.summaryOf(id)),
     withOwnership: (summary) => {
       const ownedBy = o.ownershipOf(summary.id)
-      const hasRuntime = runtimeModelOverrides.has(summary.id)
+      const runtimeOverride = runtimeModelOverrides.get(summary.id)
+      const hasRuntime = runtimeOverride !== undefined
       const effectiveModelRef = effectiveModelRefs.get(summary.id)
       const forkedFrom = ctx.forkSourceOf(summary.id)
       const { runtimeModelOverride: _r, effectiveModelRef: _e, forkedFrom: _f, ...base } = summary
       return {
         ...base,
         ownedBy,
-        ...(hasRuntime ? { runtimeModelOverride: true as const } : {}),
+        ...(hasRuntime ? { runtimeModelOverride: true as const, runtimeModelResetOnRunEnd: runtimeOverride.resetOnRunEnd } : {}),
         ...(effectiveModelRef !== undefined ? { effectiveModelRef } : {}),
         ...(forkedFrom !== undefined ? { forkedFrom } : {}),
       }

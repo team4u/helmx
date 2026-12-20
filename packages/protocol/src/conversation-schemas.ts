@@ -65,6 +65,7 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
     modelOverride: TB.optStr,
     effectiveModelRef: TB.optStr,
     runtimeModelOverride: TB.optBool,
+    runtimeModelResetOnRunEnd: TB.optBool,
     thinkingLevel: TB.str,
     thinkingLevelOverride: TB.optStr,
     status: TB.en(CONVERSATION_STATUSES),

@@ -289,6 +289,23 @@ test('命令区打开工作流库后：列表选择工作流并默认绑定当�
   })
 })
 
+test('绑定新会话继承临时模型与思考等级，并保留自动复位', async () => {
+  await mountLibrary({
+    conversationId: 12,
+    conversations: [makeConvSummary(12, { model: 'faux/runtime', runtimeModelOverride: true, runtimeModelResetOnRunEnd: true, thinkingLevel: 'high' })],
+    onAction: (_pluginId, actionId) => actionId === 'list' ? { workflows: [{ name: 'runtime-wf', description: 'Runtime', updatedAt: 1, size: 100 }] } : actionId === 'get' ? { workflow: { name: 'runtime-wf', description: 'Runtime', updatedAt: 1, size: 100, script: 'return 1' } } : actionId === 'create' ? { id: 13 } : undefined,
+  }, { wf: 'runtime-wf', conversationId: '12' }, async ({ h, ui }) => {
+    const drawer = ui.container.querySelector('.wf-lib-drawer')!
+    await actClick(submitRunButton(drawer))
+    await flushAct()
+    assert.deepEqual(h.log.actions.filter((action) => action.pluginId === 'core:conversations').map((action) => [action.actionId, action.input]), [
+      ['create', { title: 'runtime-wf', profileId: 'coder', cwd: '/tmp' }],
+      ['runtime_model', { conversationId: 13, model: 'faux/runtime', thinkingLevel: 'high', resetOnRunEnd: true }],
+    ])
+    assert.deepEqual(h.log.composerInserts.at(-1), { conversationId: 13, text: '/workflow:runtime-wf ' })
+  })
+})
+
 test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实时刷新/Ask 审批/mark_read -> 带结果进对话', async () => {
   const initialRun = makeWfRun('wf_std_1', 'audit', { savedName: 'audit', nodeId: 'gpu-box', cwd: '/srv/app', profileId: 'ops', carrierConversationId: 41, updatedAt: 1100, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'running', conversationId: 42, startedAt: 1005 }] })
   const settledRun: WorkflowRunSummary = { ...initialRun, status: 'completed', updatedAt: 2000, result: 'Audit finished cleanly', hasResult: true, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'done', conversationId: 42, startedAt: 1005, settledAt: 1990 }] }

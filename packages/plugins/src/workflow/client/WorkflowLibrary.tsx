@@ -138,15 +138,26 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
     setBindPending(true)
     setBindError(undefined)
     try {
+      const hasRuntimeModel = currentConversation?.runtimeModelOverride === true
       const created = await ctx.callAction('create', {
         title: item.name,
         ...(currentConversation?.profileId ? { profileId: currentConversation.profileId } : {}),
         ...(currentConversation?.nodeId ? { nodeId: currentConversation.nodeId } : {}),
         ...(currentConversation?.cwd ? { cwd: currentConversation.cwd } : {}),
-        ...(currentConversation?.model ? { model: currentConversation.model } : {}),
+        ...(!hasRuntimeModel && currentConversation?.model ? { model: currentConversation.effectiveModelRef ?? currentConversation.model } : {}),
       }, { pluginId: 'core:conversations' })
       const conversationId = createdConversationId(created)
       if (conversationId === undefined) throw new Error('core:conversations.create returned invalid conversation payload')
+      if (hasRuntimeModel && currentConversation?.model) {
+        await ctx.callAction('runtime_model', {
+          conversationId,
+          model: currentConversation.model,
+          ...(currentConversation.thinkingLevel ? { thinkingLevel: currentConversation.thinkingLevel } : {}),
+          ...(currentConversation.runtimeModelResetOnRunEnd !== undefined ? { resetOnRunEnd: currentConversation.runtimeModelResetOnRunEnd } : {}),
+        }, { pluginId: 'core:conversations' })
+      } else if (currentConversation?.thinkingLevelOverride && currentConversation.thinkingLevel) {
+        await ctx.callAction('update', { conversationId, thinkingLevel: currentConversation.thinkingLevel }, { pluginId: 'core:conversations' })
+      }
       ctx.insertComposerText(conversationId, `/workflow:${item.name} `)
       ctx.openScreen(`conversation:${conversationId}`)
     } catch (error) {

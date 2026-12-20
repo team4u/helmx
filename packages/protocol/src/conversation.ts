@@ -61,6 +61,7 @@ export interface ConversationSummary {
   modelOverride?: string
   effectiveModelRef?: string
   runtimeModelOverride?: boolean
+  runtimeModelResetOnRunEnd?: boolean
   thinkingLevel: string
   thinkingLevelOverride?: string
   status: ConversationStatus
