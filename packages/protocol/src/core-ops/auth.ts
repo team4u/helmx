@@ -5,7 +5,7 @@
  * so models and plugins can never initialize passwords or mint authentication tokens.
  */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
-import { cloneProtocolJsonSchema, defineCoreOp, type CoreOperationSpec } from './types.js'
+import { defineCoreOp, type CoreOperationSpec } from './types.js'
 
 export const AUTH_CORE_OPERATIONS = [
   defineCoreOp('auth.status', {
@@ -18,13 +18,13 @@ export const AUTH_CORE_OPERATIONS = [
   }),
   defineCoreOp('auth.setup', {
     description: 'Initialize the admin password and log in (POST /api/auth/setup)',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.authPassword),
+    inputSchema: REQUEST_SCHEMAS.authPassword,
     cli: { command: ['setup'] },
     action: false,
   }),
   defineCoreOp('auth.login', {
     description: 'Log in and save credentials (POST /api/auth/login)',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.authPassword),
+    inputSchema: REQUEST_SCHEMAS.authPassword,
     cli: { command: ['login'] },
     action: false,
   }),

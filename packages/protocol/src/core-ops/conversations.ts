@@ -10,7 +10,6 @@ import {
   CORE_CONV_ID_INPUT_SCHEMA,
   CORE_EMPTY_INPUT_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
-  cloneProtocolJsonSchema,
   defineCoreOp,
   extendCoreObjectSchema,
   optPos,
@@ -25,7 +24,7 @@ const SUBMISSION_ACCEPTED = s.object({ status: s.literal('accepted'), submission
 const INPUT_HANDLED = s.object({ status: s.literal('handled') })
 const INPUT_COMPLETED = s.object({ status: s.literal('completed'), conversationId: POS_INT, submissionId: POS_INT, entryId: POS_INT, text: s.string() })
 const SEND_OUTPUT = s.union([SUBMISSION_ACCEPTED, INPUT_HANDLED, INPUT_COMPLETED])
-const SUMMARY_OUTPUT = cloneProtocolJsonSchema(CONVERSATION_DTO_SCHEMAS.summary)
+const SUMMARY_OUTPUT = CONVERSATION_DTO_SCHEMAS.summary as unknown as JsonSchema
 const ENTRY_PLACEMENT = { entryId: s.optional(POS_INT) }
 
 const CONV_PATH = { pathValidators: { id: 'positiveInt' as const } }
@@ -43,15 +42,15 @@ export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.search', {
     description:
       'Full-text FTS5 search across conversation titles and message bodies (supports optional conversationId, profileId, ownedBy, topLevelOnly, tag, updatedAfter, updatedBefore, limit, offset, maxPerConversation; scoped searches use a per-conversation cap only when supplied; returns { hits, hasMore })',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationSearchQuery),
+    inputSchema: REQUEST_SCHEMAS.conversationSearchQuery,
     cli: { command: ['search'], positional: reqPos('q', 'query'), flagAliases: { conversationId: 'conversation', profileId: 'profile', topLevelOnly: 'top-level' } },
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.list', {
     description:
       'List conversation summaries with independent level, ownedBy and direct parent filters. Defaults to all owners and levels, newest updated first, 50 per page. Pass nextCursor as cursor to fetch the next page.',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationListQuery),
-    outputSchema: cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.list),
+    inputSchema: REQUEST_SCHEMAS.conversationListQuery,
+    outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.list,
     http: { methodNotAllowed: true, strictQuery: true },
     cli: {
       command: ['conversations', 'list'],
@@ -79,7 +78,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
         ] },
       ] } },
     ),
-    outputSchema: cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.get),
+    outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.get,
     http: { ...CONV_PATH, methodNotAllowed: true, strictQuery: true },
     cli: { command: ['conversations', 'get'], positional: CONV_POS },
     action: { idempotent: true, readOnly: true },
@@ -87,7 +86,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.entry', {
     description: 'Read a single untruncated timeline entry from a conversation',
     inputSchema: s.object({ conversationId: POS_INT, entryId: POS_INT }),
-    outputSchema: cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.entry),
+    outputSchema: CONVERSATION_READ_OUTPUT_SCHEMAS.entry,
     http: { pathValidators: { id: 'positiveInt', entryId: 'positiveInt' } },
     cli: { command: ['conversations', 'entry'], positional: [{ field: 'conversationId', required: false, label: 'id' }, { field: 'entryId', required: true, label: 'entryId' }] },
     action: { idempotent: true, readOnly: true },
@@ -96,13 +95,13 @@ export const CONVERSATION_CORE_OPERATIONS = [
     description:
       'Read one still-queued input (steer or followUp) by submissionId with its full untruncated text and metadata. Returns null once the submission has left the queue; read the placed entry by entryId instead.',
     inputSchema: convMutationInput(REQUEST_SCHEMAS.conversationQueuedInput),
-    outputSchema: { anyOf: [cloneProtocolJsonSchema(CONVERSATION_READ_OUTPUT_SCHEMAS.queuedInput), { type: 'null' }] },
+    outputSchema: { anyOf: [CONVERSATION_READ_OUTPUT_SCHEMAS.queuedInput as unknown as JsonSchema, { type: 'null' }] },
     cli: { command: ['conversations', 'queued-input'], positional: CONV_POS },
     action: { idempotent: true, readOnly: true },
   }),
   defineCoreOp('conversations.create', {
     description: 'Create a new conversation (defaults to ownedBy="human" unless explicitly specified)',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationInit),
+    inputSchema: REQUEST_SCHEMAS.conversationInit,
     http: { status: 201, methodNotAllowed: true },
     cli: { command: ['conversations', 'create'], flagAliases: { nodeId: 'node' } },
     outputSchema: SUMMARY_OUTPUT,
@@ -213,7 +212,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.bulk_delete', {
     description:
       'Delete one or more conversations (POST /api/conversations/bulk-delete; cascades derived child conversations; plugin-managed conversations are protected and reported per item)',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationBulkDelete),
+    inputSchema: REQUEST_SCHEMAS.conversationBulkDelete,
     outputSchema: s.object({ deleted: s.array(POS_INT), failures: s.array(s.object({ id: POS_INT, code: s.string(), message: s.string() })) }),
     http: { methodNotAllowed: true },
     cli: { command: ['conversations', 'delete'], positional: optPos('ids', 'id...'), sharedCommand: true },
@@ -237,7 +236,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
   defineCoreOp('conversations.grep', {
     description:
       'Find visible messages and individual tool calls or results in 1–20 conversations. Provide literal pattern or a role/tool filter. Thinking requires an explicit role. Scans newest first within each conversation. Reuse the query with nextCursor to continue.',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationGrep),
+    inputSchema: REQUEST_SCHEMAS.conversationGrep,
     cli: { command: ['conversations', 'grep'], positional: optPos('conversationIds', 'id...') },
     action: { idempotent: true, readOnly: true },
   }),

@@ -53,7 +53,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
 
   const serverOnlyRuntimeExports = `
     UI_SPEC_PATTERNS UI_SPEC_SCHEMAS COMPOSER_COMPLETION_ITEM_SCHEMA REQUEST_SCHEMA_PATTERNS CORE_NODE_ID_SCHEMA CORE_SKILL_ID_SCHEMA
-    cloneProtocolJsonSchema extendCoreObjectSchema SKILL_KITS_STATUS_OPERATION SKILL_KITS_RECORD_OPERATION SKILL_KITS_EXPORT_OPERATION REQUEST_SCHEMAS
+    extendCoreObjectSchema SKILL_KITS_STATUS_OPERATION SKILL_KITS_RECORD_OPERATION SKILL_KITS_EXPORT_OPERATION REQUEST_SCHEMAS
     ACTION_SPEC_SCHEMAS ACTION_CLI_RESERVED_FLAG_NAMES actionCliKebabCase validateActionCliExtensions CORE_EVENT_PAYLOADS EVENT_PAYLOAD_SCHEMAS CONVERSATION_DTO_SCHEMAS CONVERSATION_READ_OUTPUT_SCHEMAS
     assertBoundedPresentationMeta assertSchemaCompilable compileValidator checkSchema formatValidationIssues findIssueByPathPrefix
     parseOrThrow validateOrThrow normalizePluginConfigSchema resolvePluginConfig assertPluginConfigData pluginConfigProperties pluginConfigMetadata ownValue NODE_CORE_OPERATIONS CONVERSATION_CORE_OPERATIONS

@@ -1,4 +1,5 @@
 /** Declarative Core Operation Contract driving Hub HTTP API + `core:*` Actions + Static Core CLI (server/CLI-only). */
+import type { TSchema } from 'typebox'
 import type { ConversationScope } from '../conversation.js'
 import { FORWARD_ID_PATTERN } from '../core-input-rules.js'
 import { CORE_HTTP_ROUTES, type CoreHttpRouteDescriptor, type CoreHttpRouteKey } from '../core-rpc-routes.js'
@@ -102,26 +103,24 @@ export const CORE_NODE_ID_INPUT_SCHEMA = s.object({ id: CORE_NODE_ID_SCHEMA })
 export const CORE_FORWARD_ID_INPUT_SCHEMA = s.object({ id: CORE_FORWARD_ID_SCHEMA })
 export const CORE_CONV_ID_INPUT_SCHEMA = s.object({ conversationId: SCHEMA_PRIMITIVES.safePositiveInt })
 
-export const cloneProtocolJsonSchema = (schema: unknown): JsonSchema => JSON.parse(JSON.stringify(schema)) as JsonSchema
-
 export function extendCoreObjectSchema(
   base: unknown,
   extraProperties: Record<string, JsonSchema>,
   extraRequired: readonly string[] = [],
 ): JsonSchema {
-  const cloned = cloneProtocolJsonSchema(base)
-  const baseProps = (cloned.properties ?? {}) as Record<string, unknown>
-  const baseRequired = Array.isArray(cloned.required) ? (cloned.required as string[]) : []
+  const schema = base as JsonSchema
+  const baseProps = (schema.properties ?? {}) as Record<string, unknown>
+  const baseRequired = Array.isArray(schema.required) ? (schema.required as string[]) : []
   const required = [...new Set([...extraRequired, ...baseRequired])]
   return {
     type: 'object',
     properties: { ...extraProperties, ...baseProps },
     ...(required.length > 0 ? { required } : {}),
     additionalProperties: false,
-    ...(cloned.oneOf !== undefined ? { oneOf: cloned.oneOf } : {}),
-    ...(cloned.anyOf !== undefined ? { anyOf: cloned.anyOf } : {}),
-    ...(cloned.allOf !== undefined ? { allOf: cloned.allOf } : {}),
-    ...(cloned.not !== undefined ? { not: cloned.not } : {}),
+    ...(schema.oneOf !== undefined ? { oneOf: schema.oneOf } : {}),
+    ...(schema.anyOf !== undefined ? { anyOf: schema.anyOf } : {}),
+    ...(schema.allOf !== undefined ? { allOf: schema.allOf } : {}),
+    ...(schema.not !== undefined ? { not: schema.not } : {}),
   }
 }
 
@@ -138,9 +137,9 @@ export interface DefineCoreOpInput<
   TDelegate extends CoreOperationDelegate | undefined = undefined,
 > {
   readonly description: ExecutionText
-  readonly inputSchema?: JsonSchema
-  readonly outputSchema?: JsonSchema
-  readonly http?: Omit<CoreOperationHttpSpec, 'method' | 'path'>
+  readonly inputSchema?: JsonSchema | TSchema
+  readonly outputSchema?: JsonSchema | TSchema
+  readonly http?: Omit<CoreOperationHttpSpec, 'method' | 'path' | 'bodySchema'> & { readonly bodySchema?: JsonSchema | TSchema }
   readonly cli: CoreOperationCliSpec
   readonly action?: TAction
   readonly delegate?: TDelegate

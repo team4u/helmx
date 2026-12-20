@@ -7,7 +7,6 @@ import {
   CORE_ID_SCHEMA,
   CORE_OBJECT_OUTPUT_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
-  cloneProtocolJsonSchema,
   defineCoreOp,
   extendCoreObjectSchema,
   optPos,
@@ -64,7 +63,7 @@ export const PLUGIN_CORE_OPERATIONS = [
   }),
   defineCoreOp('plugins.doctor', {
     description: 'Run static dry-run diagnostics on an external plugin directory or registered external plugin ID',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginDoctor),
+    inputSchema: REQUEST_SCHEMAS.pluginDoctor,
     cli: { command: ['plugins', 'doctor'] },
     action: { idempotent: true, inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.pluginDoctor, { target: NON_WHITESPACE_STRING_SCHEMA }) },
   }),
@@ -72,7 +71,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     description: 'Patch plugin config',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginConfigPut),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
-    http: { ...ID_PATH, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginConfigPut), methodNotAllowed: true },
+    http: { ...ID_PATH, bodySchema: REQUEST_SCHEMAS.pluginConfigPut, methodNotAllowed: true },
     cli: { command: ['plugins', 'config'], positional: ID_POS, flagAliases: { values: 'input' }, sharedCommand: true },
   }),
   defineCoreOp('plugins.enable', {
@@ -86,7 +85,7 @@ export const PLUGIN_CORE_OPERATIONS = [
     description: 'Disable a registered plugin (pass force: true to bypass persistent resource-in-use warnings; live tasks still block)',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginDisable),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
-    http: { ...ID_PATH, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginDisable) },
+    http: { ...ID_PATH, bodySchema: REQUEST_SCHEMAS.pluginDisable },
     cli: { command: ['plugins', 'disable'], positional: ID_POS, http: { queryParams: [] } },
   }),
   defineCoreOp('plugins.reload', {
@@ -101,14 +100,14 @@ export const PLUGIN_CORE_OPERATIONS = [
   }),
   defineCoreOp('plugins.install', {
     description: 'Install and register an external plugin package from npm, git, or local path',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginInstall),
+    inputSchema: REQUEST_SCHEMAS.pluginInstall,
     cli: { command: ['plugins', 'install'], positional: reqPos('source', 'source') },
     action: false,
   }),
   defineCoreOp('plugins.update', {
     description: 'Update an installed external plugin package and reload when files changed',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.pluginUpdate),
-    http: { ...ID_PATH, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.pluginUpdate) },
+    http: { ...ID_PATH, bodySchema: REQUEST_SCHEMAS.pluginUpdate },
     cli: { command: ['plugins', 'update'], positional: optPos('id', 'id'), sharedCommand: true, http: { bodyMode: 'required' } },
     action: false,
   }),

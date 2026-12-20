@@ -25,7 +25,7 @@ import {
 import type { ProfileCatalogPort, ProfileMutationHooks, TemplateStorePort } from '../../platform-ports.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
 import { pickDefined, stripUndefinedProperties } from '../../shared/json.js'
-import { parseDocNameParam, parseProfileBody } from '../../shared/request-validation.js'
+import { normalizeProfileBody, parseDocNameParam } from '../../shared/request-validation.js'
 import type { AskService } from '../asks.js'
 import type { ConversationService } from '../conversation-service.js'
 import { assertNotSelfConversationId, readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
@@ -207,8 +207,8 @@ export function createProfileCommands(deps: ProfileCommandsDeps): CoreOperationC
   return {
     'profiles.list': () => deps.profiles.list(),
     'profiles.get': (input) => deps.profiles.getEnriched(input.id as string),
-    'profiles.create': (input) => deps.profiles.createProfile(parseProfileBody(input, { requireId: true }), hooks),
-    'profiles.update': (input) => deps.profiles.patchProfile(input.id as string, input, parseProfileBody(input, { requireId: false }), hooks),
+    'profiles.create': (input) => deps.profiles.createProfile(normalizeProfileBody(input as Parameters<typeof normalizeProfileBody>[0]), hooks),
+    'profiles.update': (input) => deps.profiles.patchProfile(input.id as string, input, normalizeProfileBody(input as Parameters<typeof normalizeProfileBody>[0]), hooks),
     'profiles.delete': async (input) => {
       await deps.profiles.deleteProfile(input.id as string, hooks)
       return { ok: true }
@@ -218,7 +218,7 @@ export function createProfileCommands(deps: ProfileCommandsDeps): CoreOperationC
 
 export function createProfileReplaceCommand(deps: ProfileCommandsDeps): CoreOperationCommand {
   const hooks = profileHooks(deps)
-  return ({ profileId, ...body }) => deps.profiles.replaceProfile(profileId as string, parseProfileBody(body, { requireId: false }), hooks)
+  return ({ profileId, ...body }) => deps.profiles.replaceProfile(profileId as string, normalizeProfileBody(body as Parameters<typeof normalizeProfileBody>[0]), hooks)
 }
 
 export type TemplateCommandsDeps = {
