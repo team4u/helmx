@@ -1,19 +1,13 @@
 /** Local defensive JSON readers confined strictly inside `terminal/client/` (zero containment escape). */
+import {
+  asRecord, readEnumValue, readString, readTrimmedString, readTrimmedStrings,
+} from '@helmx/plugin-client'
+
+export {
+  asRecord, readString as readStr, readTrimmedString as readTrimmed, readTrimmedStrings as readTrimmedFields,
+}
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
-
-export const asRecord = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
-
-export const readStr = (rec: Record<string, unknown>, key: string): string | undefined =>
-  typeof rec[key] === 'string' ? (rec[key] as string) : undefined
-
-export const readTrimmed = (rec: Record<string, unknown>, key: string): string | undefined => {
-  const v = rec[key]
-  if (typeof v !== 'string') return undefined
-  const t = v.trim()
-  return t !== '' ? t : undefined
-}
 
 /** Return the raw string only when non-blank (preserves leading/trailing whitespace unlike `readTrimmed`). */
 export const readNonBlank = (rec: Record<string, unknown>, key: string): string | undefined =>
@@ -50,7 +44,7 @@ export const readEnum = <T extends string>(rec: Record<string, unknown>, key: st
   readOptEnum(rec, key, allowed) ?? fallback
 
 export const readOptEnum = <T extends string>(rec: Record<string, unknown>, key: string, allowed: ReadonlySet<T>): T | undefined =>
-  typeof rec[key] === 'string' && allowed.has(rec[key] as T) ? (rec[key] as T) : undefined
+  readEnumValue(rec[key], allowed)
 
 export function readUniqueStringList(rec: Record<string, unknown>, key: string, maxItems?: number): string[] {
   const v = rec[key]
@@ -76,15 +70,6 @@ export function compactObj<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v
   return out as T
-}
-
-export function readTrimmedFields<K extends string>(rec: Record<string, unknown>, keys: readonly K[]): Partial<Record<K, string>> {
-  const out: Partial<Record<K, string>> = {}
-  for (const k of keys) {
-    const v = readTrimmed(rec, k)
-    if (v !== undefined) out[k] = v
-  }
-  return out
 }
 
 /** True when `el` is connected and not hidden by `hidden`, `inert`, `aria-hidden`, or CSS display/visibility. */

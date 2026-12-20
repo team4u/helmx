@@ -1,4 +1,5 @@
 /** Pure Table model for builtin:json-render: limits, column/row normalization, sorting, filtering, paging, summary and export serialization (no React). */
+import { asRecord } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/ui'
 import { SPEC_LIMITS } from '../spec-contract.js'
 import { readRowField } from './data-expr.ts'
@@ -49,8 +50,6 @@ export interface TableLimitsNotice { kind: 'rows' | 'columns' | 'rowKey'; messag
 export interface PaginationSpec { pageSize: number; pageSizeOptions: number[]; showTotal: boolean }
 export interface ExternalFilter { field: string; value: unknown; allValue: unknown }
 
-const asRecord = (v: unknown): Record<string, unknown> | null =>
-  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback)
 
 
@@ -68,7 +67,7 @@ export function parseColumns(raw: unknown, rowSample: Record<string, unknown> | 
   const notices: TableLimitsNotice[] = []
   let list: Array<Record<string, unknown>>
   if (Array.isArray(raw)) {
-    list = raw.map(asRecord).filter((c): c is Record<string, unknown> => c !== null && str(c['key']) !== '')
+    list = raw.map(asRecord).filter((c): c is Record<string, unknown> => c !== undefined && str(c['key']) !== '')
   } else if (rowSample) {
     list = Object.keys(rowSample).map((key) => ({ key }))
   } else {
@@ -124,7 +123,7 @@ export function parseColumns(raw: unknown, rowSample: Record<string, unknown> | 
 /** Normalize rows: object rows only; cap at MAX_TABLE_ROWS with an explicit notice (never silently truncate). */
 export function parseRows(raw: unknown, locale: HelmxLocale): { rows: Record<string, unknown>[]; total: number; notices: TableLimitsNotice[] } {
   const list = Array.isArray(raw) ? raw : []
-  const objects = list.map(asRecord).filter((r): r is Record<string, unknown> => r !== null)
+  const objects = list.map(asRecord).filter((r): r is Record<string, unknown> => r !== undefined)
   const notices: TableLimitsNotice[] = []
   if (list.length > MAX_TABLE_ROWS) {
     notices.push({
@@ -332,7 +331,7 @@ export interface SummaryCell { key: string; label: string; value: number | undef
 export function computeSummary(rows: Record<string, unknown>[], columns: ColumnSpec[], rawSummary: unknown): { cells: SummaryCell[]; notices: TableLimitsNotice[] } {
   const notices: TableLimitsNotice[] = []
   if (!Array.isArray(rawSummary)) return { cells: [], notices }
-  const list = rawSummary.map(asRecord).filter((s): s is Record<string, unknown> => s !== null && str(s['key']) !== '' && AGG_KINDS.has(str(s['agg'], 'sum')))
+  const list = rawSummary.map(asRecord).filter((s): s is Record<string, unknown> => s !== undefined && str(s['key']) !== '' && AGG_KINDS.has(str(s['agg'], 'sum')))
   if (list.length > MAX_SUMMARY_ROWS) {
     notices.push({ kind: 'rows', message: `Too many summary definitions; only the first ${MAX_SUMMARY_ROWS} are shown` })
   }

@@ -4,6 +4,7 @@
  * 结构与契约校验单一真源在 `../spec-contract.ts`（纯 TS，服务端 validate_spec 同源）；
  * 本模块只负责：把诊断翻译为当前 locale、**局部降级**无效子树（保留有效兄弟）。
  */
+import { asRecord } from '@helmx/plugin-client'
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { jrCopy, jrTr } from './copy.ts'
 import {
@@ -33,9 +34,6 @@ export interface NormalizedSpec {
 }
 
 export const isDegradedNode = (node: NormalizedSpecNode): boolean => node.component === DEGRADED_COMPONENT
-
-const asRecord = (v: unknown): Record<string, unknown> | null =>
-  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 
 const readComponentName = (node: Record<string, unknown>): string => {
   const raw = node['component'] ?? node['type']

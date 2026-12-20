@@ -1,6 +1,9 @@
 /**
  * Pure domain models and strict boundary parsers for builtin:swarm client surfaces (Fast Refresh compliant).
  */
+import {
+  isNonNegInt, isPosInt, isRecord, readEnumValue, readNonEmptyString, truncateText,
+} from '@helmx/plugin-client'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { BOARD_POST_KINDS, MEMBER_LIVE_STATES } from '../contracts-types.js'
 import type {
@@ -34,19 +37,18 @@ export interface SilentExitNudgeReceiptMeta {
   renderer?: string; groupId?: string; workerName?: string; taskSeq?: number; attempt?: number; rawText: string
 }
 
-export const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
-export const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
-export const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+export { isRecord as isPlainObject, isPosInt, isNonNegInt }
+const isPlainObject = isRecord
 const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v !== ''
 const isFinNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const isNonEmptyStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every(isNonEmptyStr)
 const opt = <T>(v: unknown, pred: (x: unknown) => x is T): v is T | undefined => v === undefined || pred(v)
 const optNonNegFin = (v: unknown): number | undefined => (isFinNum(v) && v >= 0 ? v : undefined)
 const optNonNegInt = (v: unknown): number | undefined => (isNonNegInt(v) ? v : undefined)
-const readStr = (r: Record<string, unknown> | undefined, k: string): string | undefined => (isNonEmptyStr(r?.[k]) ? (r![k] as string) : undefined)
+const readStr = (r: Record<string, unknown> | undefined, k: string): string | undefined => (r ? readNonEmptyString(r, k) : undefined)
 const readPosInt = (r: Record<string, unknown> | undefined, k: string): number | undefined => (isPosInt(r?.[k]) ? (r![k] as number) : undefined)
 const readNonNegInt = (r: Record<string, unknown> | undefined, k: string): number | undefined => (isNonNegInt(r?.[k]) ? (r![k] as number) : undefined)
-const readEnum = <T extends string>(v: unknown, set: ReadonlySet<T>): T | undefined => (typeof v === 'string' && set.has(v as T) ? (v as T) : undefined)
+const readEnum = readEnumValue
 const isStr = (v: unknown): v is string => typeof v === 'string'
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
 
@@ -521,7 +523,7 @@ export function previewPostBody(body: string): string {
 
 export function postDigestLine(body: string, maxChars = 120): string {
   const first = body.split(/\r?\n/).map((l) => l.replaceAll(/\s+/g, ' ').trim()).find(Boolean) ?? ''
-  return first.length <= maxChars ? first : `${first.slice(0, maxChars - 1)}…`
+  return truncateText(first, maxChars)
 }
 
 export const postKindBadgeTone = (k: BoardPostKind): 'ok' | 'err' | 'warn' | 'accent' | 'neutral' =>

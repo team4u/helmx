@@ -2,6 +2,7 @@
  * Pure helpers, request builders, bounded LRU cache, and param adapters for `builtin:changes`.
  * Zero React/DOM dependencies (Fast Refresh compliant).
  */
+import { getBoundedCacheEntry, putBoundedCacheEntry as putBoundedEntry } from '@helmx/plugin-client'
 import type { WorkspaceDiffScope, WorktreeDiffScope } from '../../contracts-types.js'
 import { asObj, normalizeWorkspaceScopeParam, normalizeWorktreeScopeParam, parseWorkspaceDiffScope, parseWorktreeDiffScope, type ChangesTargetSelection, type ManagedWorktreeSummaryView } from './diff-model.ts'
 
@@ -181,21 +182,8 @@ export const filterActiveWorktreesForConversation = (worktrees: readonly Managed
 export const formatWorktreeBranchLabel = (wt: Pick<ManagedWorktreeSummaryView, 'branch' | 'nodeId'>): string =>
   wt.nodeId && wt.nodeId !== 'local' ? `${wt.branch} (${wt.nodeId})` : wt.branch
 
-export function getBoundedCacheEntry<K, V>(cache: Map<K, V>, key: K): V | undefined {
-  const existing = cache.get(key)
-  if (existing === undefined) return undefined
-  cache.delete(key)
-  cache.set(key, existing)
-  return existing
-}
+export { getBoundedCacheEntry }
 
 export function putBoundedCacheEntry<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number = MAX_FILE_CACHE_ENTRIES): void {
-  if (maxEntries <= 0) return
-  cache.delete(key)
-  cache.set(key, value)
-  while (cache.size > maxEntries) {
-    const oldestKey = cache.keys().next().value
-    if (oldestKey === undefined) break
-    cache.delete(oldestKey)
-  }
+  putBoundedEntry(cache, key, value, maxEntries)
 }

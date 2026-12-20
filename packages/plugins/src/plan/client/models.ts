@@ -2,6 +2,9 @@
  * Pure runtime parsers, eligibility guards, and presentation helpers for builtin:plan client.
  * Zero React or DOM dependencies (Fast Refresh friendly).
  */
+import {
+  formatErrorMessage, isNonNegInt, isPosInt, isRecord, truncateText, utf8ByteLength,
+} from '@helmx/plugin-client'
 import type { BadgeTone, StatusLightTone } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
@@ -10,9 +13,8 @@ import {
   type PlanHandoffSource, type PlanProposeOutcome, type PlanSessionView, type PlanToolPresentationMeta,
 } from './types.ts'
 
-export const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
-const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
-const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+export { isRecord as isPlainObject, utf8ByteLength, formatErrorMessage as errorMessage }
+const isPlainObject = isRecord
 const isTs = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
 
@@ -142,8 +144,6 @@ export function parseHandoffDraft(raw: unknown): PlanHandoffDraft | undefined {
   }
 }
 
-export const utf8ByteLength = (text: string): number => new TextEncoder().encode(text).length
-
 export type PlanHandoffInputIssue = 'title' | 'draft'
 
 /** Validate the user-confirmed opening message against the server's `handoff` input bounds before submitting. */
@@ -153,8 +153,6 @@ export function validateHandoffDraftInput(title: string, text: string): PlanHand
   if (text.trim() === '' || utf8ByteLength(text) > PLAN_HANDOFF_DRAFT_MAX_BYTES) return 'draft'
   return undefined
 }
-
-export const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 /** Host action errors carry `code` (CoreRpcError); the server refuses a confirmed draft whose target moved (409). */
 export const isHandoffTargetChangedError = (err: unknown): boolean =>
@@ -166,7 +164,7 @@ export function extractFirstErrorLine(result: unknown): string | undefined {
   if (typeof result !== 'string') return undefined
   for (const line of result.split(/\r?\n/)) {
     const trimmed = line.trim()
-    if (trimmed !== '') return trimmed.length > 200 ? `${trimmed.slice(0, 199)}…` : trimmed
+    if (trimmed !== '') return truncateText(trimmed, 200)
   }
   return undefined
 }

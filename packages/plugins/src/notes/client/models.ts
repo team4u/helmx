@@ -2,6 +2,7 @@
  * Pure client-side data models, session predicates, folder/search filtering,
  * relative Markdown link resolution, and formatting helpers for `builtin:notes`.
  */
+import { asRecord, pad2 } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import type {
   NoteReadResult,
@@ -93,11 +94,8 @@ export const isNoteSessionDirty = (s: NoteTabSession | undefined): boolean =>
   isNoteContentDirty(s) || hasPendingTitleRename(s)
 
 // Default-safe DTO helpers
-const asRecord = (v: unknown): Record<string, unknown> | null =>
-  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback)
 const num = (v: unknown, fallback = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
-const pad2 = (n: number): string => String(n).padStart(2, '0')
 
 export const readMetaRev = (doc: unknown): number => num(asRecord(doc)?.['rev'], 0)
 
@@ -132,7 +130,7 @@ function readErrorParts(err: unknown): { code: unknown; status: unknown; message
     code: rec['code'] ?? inner?.['code'],
     status: rec['status'],
     message: str(rec['message']),
-    details: asRecord(rec['details']) ?? asRecord(inner?.['details']) ?? undefined,
+    details: asRecord(rec['details']) ?? asRecord(inner?.['details']),
   }
 }
 

@@ -1,4 +1,5 @@
 /** Self-contained client models, safe parsers, formatters, usage resolver, and section sorters for builtin:context-receipt. */
+import { isRecord } from '@helmx/plugin-client'
 import type { ConversationContextUsage } from '@helmx/protocol/browser'
 import {
   CONTEXT_RECEIPT_BASELINE_STATUSES, CONTEXT_RECEIPT_OUTCOMES, CONTEXT_RECEIPT_RESET_REASONS, CONTEXT_RECEIPT_SECTION_DIFFS,
@@ -14,7 +15,7 @@ const OUTCOMES = new Set<string>(CONTEXT_RECEIPT_OUTCOMES)
 const BASELINE_STATUSES = new Set<string>(CONTEXT_RECEIPT_BASELINE_STATUSES)
 const RESET_REASONS = new Set<string>(CONTEXT_RECEIPT_RESET_REASONS)
 
-const isPlainRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isPlainRecord = isRecord
 const isNonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 const isSignedInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v)
 const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === 'string')

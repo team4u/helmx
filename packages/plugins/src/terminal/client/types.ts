@@ -2,6 +2,7 @@
  * Client-side DTOs, WS channel protocol types, 3-axis status helpers,
  * persisted-state parsers, and bilingual UI copy for `builtin:terminal` (pure TS).
  */
+import { pad2 } from '@helmx/plugin-client'
 import { formatTime, resolveLocalizedText, type BadgeTone, type HelmxIconName, type HelmxLocale, type LocalizedText, type StatusLightTone } from '@helmx/ui'
 import type { HostNodesSlice, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
 import type {
@@ -469,8 +470,7 @@ export function formatTerminalFullTimestamp(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   const d = new Date(ms)
   if (Number.isNaN(d.getTime())) return ''
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
 export interface TerminalPopoverStatusDetail { text: string; isWarn: boolean }

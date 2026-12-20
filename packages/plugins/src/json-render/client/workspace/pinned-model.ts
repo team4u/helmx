@@ -5,6 +5,7 @@
  * carry action results (`$result`), secrets, or `$data` snapshots, so reopening a historical card
  * is always a fresh render of the declared snapshot with no automatic side effects.
  */
+import { truncateText } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/ui'
 import { isSafeStateKey } from '../primitive-context.ts'
 import { shellTr } from '../shell-copy.ts'
@@ -119,7 +120,7 @@ export function derivePinnedTitle(spec: unknown, fallback: string): string {
   for (const candidate of candidates) {
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim()
-      if (trimmed !== '') return trimmed.length > PINNED_CARD_TITLE_MAX_CHARS ? `${trimmed.slice(0, PINNED_CARD_TITLE_MAX_CHARS - 1)}…` : trimmed
+      if (trimmed !== '') return truncateText(trimmed, PINNED_CARD_TITLE_MAX_CHARS)
     }
   }
   return fallback

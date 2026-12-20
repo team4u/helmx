@@ -1,4 +1,5 @@
 /** Display copy for the builtin:memory profile section (Fast Refresh friendly). */
+import { pad2 } from '@helmx/plugin-client'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import { DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS } from './models.js'
 
@@ -69,7 +70,7 @@ export const memoryLineCount = (lines: number, locale: HelmxLocale): string => l
 
 export function memoryDreamSchedule(config: { enabled: boolean; hour: number; timezone: string }, locale: HelmxLocale): string {
   if (!config.enabled) return loc('paused', '已暂停', locale)
-  const hh = String(config.hour).padStart(2, '0')
+  const hh = pad2(config.hour)
   return `${loc(`daily ${hh}:00`, `每天 ${hh}:00`, locale)} · ${config.timezone}`
 }
 
