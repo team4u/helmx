@@ -52,8 +52,10 @@ const submitRunButton = (scope: ParentNode): HTMLButtonElement => {
 
 function singleWorkflowActions(name: string, description: string, inputSchema: Record<string, unknown>, runId: string) {
   const wf = { name, description, updatedAt: 100, size: 512, inputSchema }
-  return (_pluginId: string, actionId: string) =>
-    actionId === 'list' ? { workflows: [wf] }
+  return (pluginId: string, actionId: string) =>
+    pluginId === 'core:conversations' && actionId === 'create' ? makeConvSummary(99, { title: name })
+    : pluginId === 'core:conversations' && actionId === 'send' ? { ok: true }
+    : actionId === 'list' ? { workflows: [wf] }
     : actionId === 'get' ? { workflow: { ...wf, script: `export const meta = { name: "${name}", description: "${description}" }\nreturn args` } }
     : actionId === 'run' ? { run: makeWfRun(runId, name, { savedName: name, createdAt: 1, updatedAt: 1 }) }
     : undefined
@@ -219,16 +221,24 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
   }, { inlineDrawer: false, initialTicks: 1 })
 
   await mountLibrary({
+    conversations: [makeConvSummary(1)],
     onAction: (_p, id, input) =>
       id === 'list' ? LIST_RAW
       : id === 'get' ? ((input as { name?: string }).name === 'audit' ? { workflow: { name: 'audit', canRunWithoutArgs: true, description: '审计流程', updatedAt: 1_700_000_000_000, size: 1024, script: 'export const meta = { name: "audit", description: "审计流程" }\nreturn 2' } } : GET_RESULT)
-      : id === 'delete' ? { deleted: true, name: 'release', path: '/data/workflows/release.js' } : undefined,
+      : id === 'create' ? { id: 88, title: 'release' } : id === 'delete' ? { deleted: true, name: 'release', path: '/data/workflows/release.js' } : undefined,
   }, { wf: 'release' }, async ({ h, props, ui }) => {
     const drawer = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
     assert.ok(drawer.querySelectorAll('textarea').length === 0 && !submitRunButton(drawer).disabled)
     assert.deepEqual(h.log.actions.find((c) => c.actionId === 'get')?.input, { name: 'release' })
-    await actClick(buttonByText(drawer, 'Bind to conversation'))
-    assert.equal(submitRunButton(drawer).disabled, true)
+    await actClick(buttonByText(drawer, 'Bind to new conversation'))
+    assert.ok(drawer.textContent?.includes('Create a new conversation'))
+    const bindButton = buttonByText(drawer, 'Continue in new conversation')
+    await actClick(bindButton)
+    await flushAct()
+    assert.deepEqual(h.log.actions.filter((action) => action.actionId === 'create').at(-1)?.input, { title: 'release', profileId: 'coder', cwd: '/tmp' })
+    assert.deepEqual(h.log.composerInserts.at(-1), { conversationId: 88, text: '/workflow:release ' })
+    assert.equal(h.log.actions.some((action) => action.actionId === 'send'), false)
+    assert.deepEqual(h.log.screens.at(-1), 'conversation:88')
     await actClick(buttonByText(drawer, 'Standalone'))
 
     await actClick(buttonByText(drawer, 'JSON'))
@@ -257,11 +267,11 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
 
 test('命令区打开工作流库后：列表选择工作流并默认绑定当前会话', async () => {
   await mountLibrary({
-    conversations: [makeConvSummary(7, { title: '当前会话' })],
+    conversationId: 7, conversations: [makeConvSummary(7, { title: '当前会话' })],
     onAction: (_pluginId, actionId, input) => {
       if (actionId === 'list') return { workflows: [{ name: 'audit', description: 'Run audit', updatedAt: 1, size: 100 }] }
       if (actionId === 'get') return { workflow: { name: 'audit', description: 'Run audit', updatedAt: 1, size: 100, script: 'export const meta = { name: "audit" }\\nreturn 1' } }
-      if (actionId === 'run') return { run: makeWfRun('wf_command_1', 'audit', { conversationId: 7 }) }
+      if (actionId === 'create') return { id: 8, title: 'audit' }
       return undefined
     },
   }, { conversationId: '7' }, async ({ h, ui, rerender }) => {
@@ -270,9 +280,12 @@ test('命令区打开工作流库后：列表选择工作流并默认绑定当�
     await actClick(workflowTrigger)
     await rerender()
     const drawer = ui.container.querySelector('.wf-lib-drawer')!
-    await actClick(submitRunButton(drawer))
+    await actClick(submitRunButton(ui.container))
     await flushAct()
-    assert.deepEqual(h.log.actions.find((action) => action.actionId === 'run')?.input, { name: 'audit', conversationId: 7 })
+    assert.deepEqual(h.log.actions.filter((action) => action.actionId === 'create').at(-1)?.input, { title: 'audit', profileId: 'coder', cwd: '/tmp' })
+    assert.deepEqual(h.log.composerInserts.at(-1), { conversationId: 8, text: '/workflow:audit ' })
+    assert.equal(h.log.actions.some((action) => action.actionId === 'send'), false)
+    assert.deepEqual(h.log.screens.at(-1), 'conversation:8')
   })
 })
 
@@ -474,12 +487,14 @@ test('工作流库表单：富控件与 JSON 未知字段拦截；DirectoryInput
     ui.rerender(e(WorkflowLibraryScreen, { ...makeScreenProps({ wf: 'dir-wf' }), inlineDrawer: true }))
     await flushAct(2)
     const drawer2 = ui.container.querySelector<HTMLElement>('.wf-lib-drawer')!
-    await actClick(exactButton(drawer2, '绑定会话'))
-    await selectComboboxOption(drawer2, drawer2.querySelector<HTMLButtonElement>('button[aria-label="目标会话"]')!, '构建盒会话')
-    await pick(drawer2, drawer2.querySelector<HTMLButtonElement>('.wf-args-form-fields button.cwd-picker-trigger')!, '/home/builder/project', 'build-box')
-    await actClick(submitRunButton(drawer2))
+    await actClick(exactButton(drawer2, '绑定新会话'))
+    assert.ok(drawer2.textContent?.includes('创建一个继承当前执行环境的新会话'))
+    await actClick(ui.container.querySelector<HTMLButtonElement>('button[data-action="bind-new-conversation"]')!)
     await flushAct()
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { name: 'dir-wf', conversationId: 7, args: { repoDir: '/home/builder/project' } })
+    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'create').at(-1)?.input, { title: 'dir-wf', profileId: 'coder', nodeId: 'build-box', cwd: '/tmp' })
+    assert.deepEqual(h.log.composerInserts.at(-1), { conversationId: 99, text: '/workflow:dir-wf ' })
+    assert.equal(h.log.actions.some((a) => a.actionId === 'send'), false)
+    assert.deepEqual(h.log.screens.at(-1), 'conversation:99')
   })
 
   dirCalls.length = 0

@@ -279,6 +279,7 @@ export function makeSpyHost(overrides: SpyHostOverrides = {}): SpyPluginClientCo
         await overrides.submitInput(text, options)
       }
     },
+    insertComposerText: () => {},
     openScreen: (target, options) => {
       openScreenCalls.push({ target, ...(options !== undefined ? { options } : {}) })
       overrides.openScreen?.(target, options)

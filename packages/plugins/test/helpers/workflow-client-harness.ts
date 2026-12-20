@@ -233,6 +233,7 @@ export interface WorkflowHostLog {
   notices: Array<{ message: string; tone: string; options?: PluginNotifyOptions }>
   loadDetailCalls: number[]
   liveSubscriptions: number[]
+  composerInserts: Array<{ conversationId: number; text: string }>
   activeToolCallIds: Set<string>
 }
 
@@ -259,7 +260,7 @@ export function createWorkflowHostHarness(init: {
   const timelineToolCallsStore = SDK.createTimelineToolCallsStore(init.timelineToolCalls)
   const log: WorkflowHostLog = {
     actions: [], drawers: [], workbenchTabs: [], workbenchOpens: [], workbenchParams: [],
-    screens: [], splitScreens: [], notices: [], loadDetailCalls: [], liveSubscriptions: [], activeToolCallIds,
+    screens: [], splitScreens: [], notices: [], loadDetailCalls: [], liveSubscriptions: [], composerInserts: [], activeToolCallIds,
   }
   let currentConversations = init.conversations ?? [makeConvSummary(init.conversationId, { ownedBy: 'human' })]
   const emptyRuns: WorkflowRunSummary[] = []
@@ -339,6 +340,7 @@ export function createWorkflowHostHarness(init: {
     getPluginSessionDoc: async (_p: string, _d: string, convId: number) => ({ runs: sessionRuns.get(convId) ?? emptyRuns }),
     subscribeSessionDoc: (_key: unknown, listener: () => void) => subSet(listeners, listener),
     getSessionDocState: getState,
+    insertComposerText: (conversationId: number, text: string) => { log.composerInserts.push({ conversationId, text }) },
     invokePluginAction: async (pluginId: string, actionId: string, input: unknown) => {
       log.actions.push({ pluginId, actionId, input })
       if (init.onAction !== undefined) {

@@ -114,6 +114,7 @@ export interface PluginClientActionPort {
 
 export interface PluginClientNavigationPort {
   openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions): void
+  insertComposerText(conversationId: number, text: string): void
   closeTarget?(target: string, options?: CloseScreenOptions): void
   openAgentStandby(profileId: string, options?: OpenAgentStandbyOptions): void
   openConversationDrawer(conversationId: number): void

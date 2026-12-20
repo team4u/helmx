@@ -6,7 +6,7 @@ import { mergeContextReferences } from '../conversation/context-references.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
-import { getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey, updateStandbyDraft, type StandbyDraftState } from '../conversation/conversation-stores.js'
+import { dispatchComposerInsert, getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey, updateStandbyDraft, type StandbyDraftState } from '../conversation/conversation-stores.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
@@ -105,6 +105,9 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     },
     submitConversationInput: async (conversationId, input) => {
       await pluginsApi.invokeAction('core:conversations', 'send', { conversationId, ...input }, conversationId)
+    },
+    insertComposerText: (conversationId, text) => {
+      dispatchComposerInsert({ conversationId, insertText: text, focus: true })
     },
     openTarget: (target, options) => {
       const split = resolveSplit(options?.split === true)

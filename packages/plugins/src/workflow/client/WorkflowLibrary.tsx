@@ -18,7 +18,7 @@ import { WorkflowRunDrawer } from './WorkflowRunDrawer.js'
 import {
   COPY, SPIN_CLASS, dateRuleIssueMessage, libDeleteConfirmDesc, libDeletedNotice, libDetailInvalid, libImportEmptyFile,
   libImportInvalidResponse, libImportOverwriteDesc, libImportReadFailed, libImportSavedNotice, libImportTooLarge,
-  libMetadataErrorText, libNoMatch, libPhasesSummary, libPickConversationFirst, libRunStarted, libRunsNoMatch,
+  libMetadataErrorText, libNoMatch, libPhasesSummary, libRunsNoMatch,
   libRunsResumeFailedStandaloneLabel, libRunsSubtitle, libSchemaFieldsBadge, libSubtitle, presetRunConfirmDesc, statusLabel,
 } from './copy.js'
 import {
@@ -31,7 +31,7 @@ import {
 } from './hooks.js'
 import { executionLightStatus, extractSchemaFormFields, statusFromRun } from './models.js'
 import {
-  asPlainRecord, buildWorkflowEditRequest, buildWorkflowRunTargetOptions, canQuickRunWorkflow, filterSavedWorkflows,
+  asPlainRecord, buildWorkflowEditRequest, canQuickRunWorkflow, filterSavedWorkflows,
   filterWorkflowPresets, filterWorkflowRuns, firstLineOf, parseWorkflowDetail, parseWorkflowRunResult,
   parseWorkflowSaveResult, type SavedWorkflowDetailView, type SavedWorkflowView,
 } from './parsers.js'
@@ -64,6 +64,10 @@ const readErrName = (err: unknown): string | undefined => {
   const n = asPlainRecord(asPlainRecord(err)?.['details'])?.['name']
   return typeof n === 'string' && n.trim() ? n.trim() : undefined
 }
+const createdConversationId = (raw: unknown): number | undefined => {
+  const rec = asPlainRecord(raw), candidate = rec?.['id'] ?? asPlainRecord(rec?.['conversation'])?.['id']
+  return typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate > 0 ? candidate : undefined
+}
 const seedDraft = (seed?: WorkflowRunSeed) => ({
   mode: seed?.mode ?? ('standalone' as RunTargetMode), nodeId: seed?.nodeId ?? 'local',
   cwd: seed?.cwd ?? '', profileId: seed?.profileId ?? '', conversationId: seed?.conversationId !== undefined ? String(seed.conversationId) : '',
@@ -78,6 +82,8 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
   const [draft, setDraft] = useState(() => seedDraft(initialRunSeed?.workflowName === item.name ? initialRunSeed : undefined))
   const patchDraft = (patch: Partial<typeof draft>) => setDraft((p) => ({ ...p, ...patch }))
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [bindPending, setBindPending] = useState(false)
+  const [bindError, setBindError] = useState<string | undefined>(undefined)
   // 改参重跑与历史回填不带规则：日期已物化进 args，需要时在此重新选择。
   const [dateRules, setDateRules] = useState<WorkflowDateRuleDraft[]>([])
 
@@ -88,7 +94,8 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
   }, { key: item.name, resetKey: item.name, keepLoadingOnReload: true })
   const detail = detailReq.data
   const argsState = useWorkflowArgsState(detail?.inputSchema ?? item.inputSchema)
-  const { conversations, conversationsById } = useConversationsById(), signal = useWorkflowRunsSignal()
+  const { conversationsById } = useConversationsById(), signal = useWorkflowRunsSignal()
+  const currentConversation = ctx.conversationId !== undefined ? conversationsById.get(ctx.conversationId) : undefined
   const runCtl = useWorkflowAction(() => COPY.run, false), deleteCtl = useWorkflowAction(() => COPY.delete, false)
   const itemSchemaRef = useLatestRef(item.inputSchema), seedRef = useLatestRef(initialRunSeed), clearDelErrRef = useLatestRef(deleteCtl.clearError)
 
@@ -102,9 +109,8 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
   useEffect(() => { argsState.mergeDefaults(detail?.inputSchema) }, [detail?.inputSchema, argsState.mergeDefaults])
 
   const defRunsQuery = useWorkflowRunsQuery({ savedName: item.name, limit: 50, enabled: drawerTab === 'runs', refreshKey: signal?.rev ?? 0 })
-  const conversationOptions = useMemo(() => buildWorkflowRunTargetOptions(conversations), [conversations])
   const editRequestText = useMemo(() => buildWorkflowEditRequest(item.name, { description: detail?.description }, locale), [item.name, detail?.description, locale])
-  const effectiveBrowseNodeId = draft.mode === 'standalone' ? draft.nodeId || 'local' : (draft.conversationId ? conversationsById.get(Number(draft.conversationId))?.nodeId : undefined) || 'local'
+  const effectiveBrowseNodeId = draft.nodeId || currentConversation?.nodeId || 'local'
 
   const governedDateFields = useMemo(() => dateRuleDraftPointers(dateRules), [dateRules])
   const dateFields = useMemo(() => collectWorkflowDateFields(argsState.fields), [argsState.fields])
@@ -116,19 +122,38 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
   }
 
   const handleRun = () => {
-    if (draft.mode === 'conversation' && !draft.conversationId) return argsState.setError(libPickConversationFirst(locale))
     const rules = buildDateRules()
     if (rules === undefined) return
     const resolved = argsState.resolveArgs({ omitPaths: [...governedDateFields] })
     if (!resolved.ok) return
     const dateRulePayload = rules.length > 0 ? { dateRules: rules } : {}
-    const payload: Record<string, unknown> = draft.mode === 'conversation'
-      ? { name: item.name, conversationId: Number(draft.conversationId), ...(resolved.args !== undefined ? { args: resolved.args } : {}), ...dateRulePayload }
-      : { name: item.name, ...buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }), ...dateRulePayload }
+    const payload: Record<string, unknown> = { name: item.name, ...buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }), ...dateRulePayload }
     void runCtl.run('run', payload, {
-      onSuccess: (raw) => { if (draft.mode === 'conversation') ctx.notify(libRunStarted(item.name, draft.conversationId, locale)); onRunStarted(parseWorkflowRunResult(raw)) },
+      onSuccess: (raw) => { onRunStarted(parseWorkflowRunResult(raw)) },
       onError: argsState.applyServerError,
     })
+  }
+  const handleBindNewConversation = async () => {
+    if (bindPending) return
+    setBindPending(true)
+    setBindError(undefined)
+    try {
+      const created = await ctx.callAction('create', {
+        title: item.name,
+        ...(currentConversation?.profileId ? { profileId: currentConversation.profileId } : {}),
+        ...(currentConversation?.nodeId ? { nodeId: currentConversation.nodeId } : {}),
+        ...(currentConversation?.cwd ? { cwd: currentConversation.cwd } : {}),
+        ...(currentConversation?.model ? { model: currentConversation.model } : {}),
+      }, { pluginId: 'core:conversations' })
+      const conversationId = createdConversationId(created)
+      if (conversationId === undefined) throw new Error('core:conversations.create returned invalid conversation payload')
+      ctx.insertComposerText(conversationId, `/workflow:${item.name} `)
+      ctx.openScreen(`conversation:${conversationId}`)
+    } catch (error) {
+      setBindError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBindPending(false)
+    }
   }
   const handleSaveAsPreset = () => {
     const rules = buildDateRules()
@@ -148,11 +173,9 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
     ...(whenToUse !== undefined ? [{ key: t(COPY.libKvWhenToUse), value: whenToUse }] : []),
     { key: t(COPY.libKvPhases), value: phases ? phases.map((p) => p.title).join(' → ') : t(COPY.libPhasesUndeclared) },
   ]
-  const runBlocked = draft.mode === 'conversation' && conversationOptions.length === 0
-
   return (
     <DetailDrawer
-      open inline={inline} closeWatcher={false} onClose={onClose} onSubmit={drawerTab === 'run' && !runBlocked && !runCtl.pending ? handleRun : undefined}
+      open inline={inline} closeWatcher={false} onClose={onClose} onSubmit={drawerTab === 'run' && !runCtl.pending && !bindPending ? (draft.mode === 'conversation' ? handleBindNewConversation : handleRun) : undefined}
       className="wf-lib-drawer" title={item.name} meta={item.path ?? item.name} closeLabel={t(COPY.close)}
       titleExtra={
         <>
@@ -190,7 +213,13 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
           {(detail?.description ?? item.description) ? <div className="text-muted">{detail?.description ?? item.description}</div> : null}
           <WorkflowLaunchForm
             sectioned mode={draft.mode} onModeChange={(mode) => patchDraft({ mode })}
-            conversationId={draft.conversationId} onConversationIdChange={(conversationId) => patchDraft({ conversationId })} conversationOptions={conversationOptions}
+            conversationContent={
+              <div className="flex-col gap-2">
+                <div className="text-muted">{t(COPY.libBindConversationHint)}</div>
+                {bindError ? <Callout tone="err">{bindError}</Callout> : null}
+              </div>
+            }
+            showArgsInConversation={false}
             nodeId={draft.nodeId} onNodeIdChange={(nodeId) => patchDraft({ nodeId })}
             profileId={draft.profileId} onProfileIdChange={(profileId) => patchDraft({ profileId })}
             cwd={draft.cwd} onCwdChange={(cwd) => patchDraft({ cwd })}
@@ -201,7 +230,11 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
             {draft.mode === 'standalone' && item.metadataError === undefined ? (
               <Button variant="secondary" size="md" icon="bookmark-plus" disabled={runCtl.pending} onClick={handleSaveAsPreset}>{t(COPY.libSaveAsPreset)}</Button>
             ) : null}
-            <Button variant="primary" size="md" icon="play" data-action="run" pending={runCtl.pending} disabled={runBlocked} title={runBlocked ? t(COPY.libNoConversations) : undefined} onClick={handleRun}>{t(COPY.run)}</Button>
+            {draft.mode === 'conversation' ? (
+              <Button variant="primary" size="md" icon="message-square" data-action="bind-new-conversation" pending={bindPending} onClick={handleBindNewConversation}>{t(COPY.libBindConversationAction)}</Button>
+            ) : (
+              <Button variant="primary" size="md" icon="play" data-action="run" pending={runCtl.pending} onClick={handleRun}>{t(COPY.run)}</Button>
+            )}
           </div>
         </TabsContent>
         <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">

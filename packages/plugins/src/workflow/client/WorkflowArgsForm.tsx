@@ -83,16 +83,17 @@ export function WorkflowTargetFields({ nodeId, onNodeIdChange, profileId, onProf
 
 export interface WorkflowLaunchFormProps extends WorkflowTargetFieldsProps {
   argsState: WorkflowArgsStateResult; browseNodeId?: string; mode?: RunTargetMode; onModeChange?: (mode: RunTargetMode) => void
-  conversationId?: string; onConversationIdChange?: (id: string) => void; conversationOptions?: ReadonlyArray<{ value: string; label: string }>; sectioned?: boolean
+  conversationId?: string; onConversationIdChange?: (id: string) => void; conversationOptions?: ReadonlyArray<{ value: string; label: string }>
+  conversationContent?: ReactNode; showArgsInConversation?: boolean; sectioned?: boolean
   /** 相对日期规则草稿；两者同时提供时才渲染规则编辑器。 */
   dateRules?: ReadonlyArray<WorkflowDateRuleDraft>; onDateRulesChange?: (next: WorkflowDateRuleDraft[]) => void
 }
 
 export function WorkflowLaunchForm(props: WorkflowLaunchFormProps): ReactNode {
   const { t } = useT()
-  const { argsState, browseNodeId, mode = 'standalone', onModeChange, conversationId = '', onConversationIdChange, conversationOptions = [], sectioned = false, dateRules, onDateRulesChange, ...targetProps } = props
+  const { argsState, browseNodeId, mode = 'standalone', onModeChange, conversationId = '', onConversationIdChange, conversationOptions = [], conversationContent, showArgsInConversation = true, sectioned = false, dateRules, onDateRulesChange, ...targetProps } = props
   const governedDateFields = useMemo(() => dateRuleDraftPointers(dateRules ?? []), [dateRules])
-  const targetBlock = mode === 'standalone' ? <WorkflowTargetFields {...targetProps} /> : (
+  const targetBlock = mode === 'standalone' ? <WorkflowTargetFields {...targetProps} /> : conversationContent ?? (
     <Field label={t(COPY.libRunSelectAria)}>
       <Select
         size={targetProps.selectSize ?? 'sm'} inline={targetProps.inline} value={conversationId} options={conversationOptions}
@@ -115,7 +116,7 @@ export function WorkflowLaunchForm(props: WorkflowLaunchFormProps): ReactNode {
       {targetBlock}
     </>
   ) : targetBlock
-  const argsBlock = (
+  const argsBlock = mode === 'conversation' && !showArgsInConversation ? null : (
     <WorkflowArgsForm state={argsState} inline={targetProps.inline} browseNodeId={browseNodeId ?? (targetProps.nodeId || 'local')} governedDateFields={governedDateFields} />
   )
   const dateRulesBlock = dateRules !== undefined && onDateRulesChange !== undefined

@@ -156,7 +156,9 @@ export const COPY = {
   libDrawerTabSource: L('Source', '定义与源码'),
   libModeLabel: L('Execution mode', '运行模式'),
   libModeStandalone: L('Standalone', '独立运行'),
-  libModeConversation: L('Bind to conversation', '绑定会话'),
+  libModeConversation: L('Bind to new conversation', '绑定新会话'),
+  libBindConversationHint: L('Create a new conversation with the current execution environment and continue there. The assistant will collect workflow parameters in that conversation.', '创建一个继承当前执行环境的新会话，并在新会话中继续。助手会在对话中收集工作流参数。'),
+  libBindConversationAction: L('Continue in new conversation', '在新会话中继续'),
   libTargetNodeLabel: L('Compute node', '执行节点'),
   libTargetCwdLabel: L('Working directory', '工作目录'),
   libTargetCwdPlaceholder: L('Optional absolute path, e.g. /path/to/repo', '可选绝对路径，例如 /path/to/repo'),
@@ -311,8 +313,6 @@ export const libNoMatch = (q: string, l: HelmxLocale = D) => loc(l, `No workflow
 export const libPhasesSummary = (n: number, titles: string, l: HelmxLocale = D) => loc(l, `${n} phases: ${titles}`, `${n} 阶段：${titles}`)
 export const libMetadataErrorText = (err: string, l: HelmxLocale = D) => loc(l, `Metadata error: ${err}`, `元数据错误：${err}`)
 export const libArgsInvalidJson = (err: string, l: HelmxLocale = D) => loc(l, `Invalid JSON arguments: ${err}`, `参数 JSON 格式无效：${err}`)
-export const libPickConversationFirst = (l: HelmxLocale = D) => loc(l, 'Select a target conversation first', '请先选择一个目标会话')
-export const libRunStarted = (name: string, convId: string, l: HelmxLocale = D) => loc(l, `Started workflow ${name} in conversation #${convId}`, `已在会话 #${convId} 启动工作流 ${name}`)
 export const libRunsSubtitle = (n: number, running: number, l: HelmxLocale = D) =>
   running > 0 ? loc(l, `${n} run${n === 1 ? '' : 's'} (${running} running)`, `共 ${n} 条运行（${running} 运行中）`) : loc(l, `${n} run${n === 1 ? '' : 's'}`, `共 ${n} 条运行记录`)
 export const libRunsNoMatch = (q: string, l: HelmxLocale = D) => loc(l, `No runs matching "${q}"`, `未找到匹配 “${q}” 的运行记录`)
