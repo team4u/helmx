@@ -10,6 +10,7 @@ import {
   readSchemaFieldCondition, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, validateOrThrow, type JsonSchema, type SchemaFormInputIssue,
 } from '@helmx/protocol'
 import { HARD_MAX_SUBAGENT_DEPTH } from '../../contracts.js'
+import { validateBoundaryValue } from './boundary-core.js'
 import { extractMeta, hasDefaultExport } from './meta.js'
 import type {
   CompiledSchema, JournalAgentExecution, JournalScope,
@@ -297,40 +298,12 @@ function mergePlainObjects(
   return out
 }
 
-const boundaryError = (what: string, path: string): WorkflowRuntimeError =>
-  new WorkflowRuntimeError(`Cannot pass ${what} across the workflow VM boundary (at ${path}).`)
-
-const REJECTED_PRIMITIVES: Readonly<Record<string, string>> = { bigint: 'a BigInt', symbol: 'a symbol', function: 'a function' }
-
-function walkBoundary(value: unknown, path: string, seen: Set<object>, allowRootUndefined: boolean): void {
-  if (value === null) return
-  const kind = typeof value
-  if (kind === 'string' || kind === 'boolean') return
-  if (kind === 'number') { if (!Number.isFinite(value)) throw boundaryError('a non-finite number', path); return }
-  if (kind === 'undefined') { if (!allowRootUndefined) throw boundaryError('undefined', path); return }
-  if (kind !== 'object') throw boundaryError(REJECTED_PRIMITIVES[kind] ?? `a ${kind}`, path)
-  const object = value as object
-  if (seen.has(object)) throw boundaryError('a circular structure', path)
-  seen.add(object)
-  if (Object.getOwnPropertySymbols(object).length > 0) throw boundaryError('an object with symbol keys', path)
-  if (Array.isArray(object)) {
-    for (let i = 0; i < object.length; i++) {
-      if (!Object.hasOwn(object, i)) throw boundaryError('a sparse array', `${path}[${i}]`)
-      walkBoundary(object[i], `${path}[${i}]`, seen, false)
-    }
-  } else {
-    const proto = Object.getPrototypeOf(object)
-    if (proto !== null && proto !== Object.prototype) throw boundaryError('a non-plain object', path)
-    for (const [key, entry] of Object.entries(object)) {
-      if (FORBIDDEN_JSON_KEY_SET.has(key)) throw boundaryError(`the forbidden prototype key "${key}"`, `${path}.${key}`)
-      walkBoundary(entry, `${path}.${key}`, seen, false)
-    }
-  }
-  seen.delete(object)
-}
-
 export function assertBoundarySafe(value: unknown, path: string, allowRootUndefined = path === 'args'): void {
-  walkBoundary(value, path, new Set(), allowRootUndefined)
+  validateBoundaryValue(value, path, {
+    allowRootUndefined,
+    forbiddenKeys: FORBIDDEN_JSON_KEY_SET,
+    createError: (message) => new WorkflowRuntimeError(message),
+  })
 }
 
 export const defaultWorkflowConcurrency = (cpuCount = availableParallelism()): number =>
