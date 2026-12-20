@@ -16,6 +16,7 @@ import { ensureHappyDom, makeRect, resetHappyDom } from '@helmx/test-kit/dom'
 import { deferred, waitFor } from '@helmx/test-kit'
 import { buildPluginClientBundleDir } from '@helmx/plugin-build'
 import type { ConversationSummary, PluginSummary } from '@helmx/protocol/browser'
+import { asRecord, readTrimmedString } from '@helmx/plugin-client'
 import { KeepAliveBoundary, type ScreenHostState, type ScreenTabMetaUpdate } from '@helmx/ui'
 import {
   EMOJI_RE, assertTaLocked, assertTextMatches, byTestId, clickTestId, hasTestId, makeScreenDocs, mustButtonByText, patchDescriptors,
@@ -2848,8 +2849,8 @@ describe('builtin:terminal client frontend', () => {
 describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
   test('parse-helpers normalizes primitive fields defensively without throwing on malformed payloads', async () => {
     const p = await import('../src/terminal/client/parse-helpers.ts')
-    assert.deepEqual([p.asRecord(null), p.asRecord([]), p.asRecord({ a: 1 })], [undefined, undefined, { a: 1 }])
-    assert.deepEqual([p.readTrimmed({ x: '  ok  ' }, 'x'), p.readTrimmed({ x: '   ' }, 'x')], ['ok', undefined])
+    assert.deepEqual([asRecord(null), asRecord([]), asRecord({ a: 1 })], [undefined, undefined, { a: 1 }])
+    assert.deepEqual([readTrimmedString({ x: '  ok  ' }, 'x'), readTrimmedString({ x: '   ' }, 'x')], ['ok', undefined])
     assert.deepEqual([p.readFiniteNum({ n: Number.NaN }, 'n', 7), p.readSafeInt({ n: 3.5 }, 'n')], [7, undefined])
     const set = new Set(['working', 'idle'] as const)
     assert.deepEqual([p.readEnum({ s: 'working' }, 's', set, 'idle'), p.readEnum({ s: 'bogus' }, 's', set, 'idle')], ['working', 'idle'])

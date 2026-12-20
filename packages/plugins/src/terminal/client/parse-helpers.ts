@@ -1,15 +1,9 @@
 /** Local defensive JSON readers confined strictly inside `terminal/client/` (zero containment escape). */
-import {
-  asRecord, readEnumValue, readString, readTrimmedString, readTrimmedStrings,
-} from '@helmx/plugin-client'
-
-export {
-  asRecord, readString as readStr, readTrimmedString as readTrimmed, readTrimmedStrings as readTrimmedFields,
-}
+import { asRecord, readEnumValue } from '@helmx/plugin-client'
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
-/** Return the raw string only when non-blank (preserves leading/trailing whitespace unlike `readTrimmed`). */
+/** Return the raw string only when non-blank (preserves leading/trailing whitespace unlike `readTrimmedString`). */
 export const readNonBlank = (rec: Record<string, unknown>, key: string): string | undefined =>
   typeof rec[key] === 'string' && (rec[key] as string).trim() !== '' ? (rec[key] as string) : undefined
 

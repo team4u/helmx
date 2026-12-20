@@ -2,7 +2,7 @@
  * Client-side DTOs, WS channel protocol types, 3-axis status helpers,
  * persisted-state parsers, and bilingual UI copy for `builtin:terminal` (pure TS).
  */
-import { pad2 } from '@helmx/plugin-client'
+import { asRecord, pad2, readString, readTrimmedString, readTrimmedStrings } from '@helmx/plugin-client'
 import { formatTime, resolveLocalizedText, type BadgeTone, type HelmxIconName, type HelmxLocale, type LocalizedText, type StatusLightTone } from '@helmx/ui'
 import type { HostNodesSlice, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
 import type {
@@ -19,8 +19,8 @@ import {
 import { resolveTerminalStatus, TERMINAL_OFFLINE_DETAIL, TERMINAL_STATUS } from '../terminal-status.js'
 import { BUILTIN_DEFAULT_PRESETS, resolvePublicPresets } from '../public-presets.js'
 import {
-  asRecord, compactObj, parseRecordList, readEnum, readFiniteNum, readNonBlank, readNonNegInt,
-  readOptBool, readOptEnum, readOptFiniteNum, readSafeInt, readStr, readTrimmed, readTrimmedFields,
+  compactObj, parseRecordList, readEnum, readFiniteNum, readNonBlank, readNonNegInt,
+  readOptBool, readOptEnum, readOptFiniteNum, readSafeInt,
 } from './parse-helpers.ts'
 import { normalizeWorkspaceCwd, terminalFolderName, terminalParentAndFolder } from '../terminal-paths.js'
 import type { ProbeCapabilitiesSummary } from './backend-guide.ts'
@@ -106,22 +106,22 @@ export function parseAgentSignal(raw: unknown): TerminalAgentSignal {
 
 export function parseSessionsDoc(raw: unknown): TerminalSession[] {
   return parseRecordList(raw, 'items', (item) => {
-    const id = readTrimmed(item, 'id')
-    const nodeId = readTrimmed(item, 'nodeId')
+    const id = readTrimmedString(item, 'id')
+    const nodeId = readTrimmedString(item, 'nodeId')
     if (!id || !nodeId) return undefined
     return compactObj({
       id, nodeId,
-      cwd: readStr(item, 'cwd') ?? '',
+      cwd: readString(item, 'cwd') ?? '',
       title: readNonBlank(item, 'title') ?? id,
       presetId: readNonBlank(item, 'presetId') ?? 'shell',
-      tmuxSessionName: readStr(item, 'tmuxSessionName') ?? '',
-      ownerId: readStr(item, 'ownerId') ?? '',
+      tmuxSessionName: readString(item, 'tmuxSessionName') ?? '',
+      ownerId: readString(item, 'ownerId') ?? '',
       generation: readFiniteNum(item, 'generation', 1),
-      requestId: readStr(item, 'requestId'),
+      requestId: readString(item, 'requestId'),
       conversationId: readSafeInt(item, 'conversationId'),
       createdAt: readFiniteNum(item, 'createdAt', 0),
       desiredState: item['desiredState'] === 'closing' ? ('closing' as const) : ('open' as const),
-      model: readTrimmed(item, 'model'),
+      model: readTrimmedString(item, 'model'),
     })
   })
 }
@@ -134,10 +134,10 @@ export function parseSummaryDoc(raw: unknown): TerminalSummarySnapshot {
   if (!rec || !Array.isArray(rec['terminals'])) return { attentionCount: 0, byId }
   for (const entryRaw of rec['terminals']) {
     const entry = asRecord(entryRaw)
-    const id = entry ? readStr(entry, 'id') : undefined
+    const id = entry ? readString(entry, 'id') : undefined
     if (!entry || !id) continue
     byId.set(id, compactObj({
-      id, title: readStr(entry, 'title') || undefined,
+      id, title: readString(entry, 'title') || undefined,
       processState: normalizeProcessState(entry['processState']),
       signalKind: normalizeSignalKind(entry['signalKind']),
       unreadAttention: entry['unreadAttention'] === true,
@@ -150,19 +150,19 @@ export function parseSummaryDoc(raw: unknown): TerminalSummarySnapshot {
 export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
   const hidden = asRecord(raw)?.['hiddenBuiltinIds']
   const items = parseRecordList(raw, 'items', (item) => {
-    const id = readTrimmed(item, 'id')
-    const name = readTrimmed(item, 'name')
+    const id = readTrimmedString(item, 'id')
+    const name = readTrimmedString(item, 'name')
     if (!id || !name) return undefined
     const strings = (value: unknown): string[] | undefined =>
       Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
     return compactObj({
-      id, name, ...readTrimmedFields(item, ['icon', 'probeBinary', 'modelFlag', 'defaultModel']),
+      id, name, ...readTrimmedStrings(item, ['icon', 'probeBinary', 'modelFlag', 'defaultModel']),
       statusStrategy: readOptEnum(item, 'statusStrategy', VALID_STRATEGIES),
       blockedPatterns: strings(item['blockedPatterns']),
       workingPatterns: strings(item['workingPatterns']),
       models: Array.isArray(item['models']) ? parseRecordList(item, 'models', (model) => {
-        const id = readTrimmed(model, 'id')
-        return id ? { id, label: readTrimmed(model, 'label') ?? id } : undefined
+        const id = readTrimmedString(model, 'id')
+        return id ? { id, label: readTrimmedString(model, 'label') ?? id } : undefined
       }) : undefined,
     })
   })
@@ -213,20 +213,20 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
     return { nodeId, online: false, capabilities: { platform: '', supported: false, backend: 'tmux', status: 'error', available: false }, presets: [] }
   }
   const presets = parseRecordList(rec, 'presets', (p) => {
-    const id = readStr(p, 'id')
+    const id = readString(p, 'id')
     return id !== undefined ? { id, available: p['available'] === true } : undefined
   })
   const backend = readOptEnum(caps, 'backend', BACKENDS)
   const supported = backend !== undefined && caps['supported'] === true
   const status = supported ? readEnum(caps, 'status', BACKEND_STATUSES, 'error') : 'error'
   return {
-    nodeId: readStr(rec, 'nodeId') || nodeId,
+    nodeId: readString(rec, 'nodeId') || nodeId,
     online: rec['online'] === true,
     capabilities: compactObj({
-      platform: readStr(caps, 'platform') ?? '', supported,
+      platform: readString(caps, 'platform') ?? '', supported,
       backend: backend ?? 'tmux',
       status, available: supported && status === 'ready' && caps['available'] === true,
-      version: readStr(caps, 'version'), ...readTrimmedFields(caps, PROBE_TRIMMED_KEYS),
+      version: readString(caps, 'version'), ...readTrimmedStrings(caps, PROBE_TRIMMED_KEYS),
     }),
     presets,
   }
@@ -426,7 +426,7 @@ export const sortTerminalsByCreatedAt = (items: readonly TerminalListItem[]): Te
 export function parseTerminalRuntimeDetail(raw: unknown): TerminalRuntimeDetail | undefined {
   const e = asRecord(raw)
   if (!e) return undefined
-  const id = readTrimmed(e, 'id')
+  const id = readTrimmedString(e, 'id')
   if (!id) return undefined
   const clients = readOptFiniteNum(e, 'attachedClients')
   const exitCodeValid = e['exitCode'] === null || (typeof e['exitCode'] === 'number' && Number.isFinite(e['exitCode']))

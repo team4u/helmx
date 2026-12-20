@@ -4,8 +4,9 @@ import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { formatNavigationTargetHash, parseNavigationTarget, type ParsedNavigationTarget } from '@helmx/protocol/browser'
 import {
-  Badge, Button, CopyButton, extractMarkdownFrontmatter, GITHUB_ALERT_ICONS, HelmxIcon, MarkdownFrontmatterCard,
-  ModalDialog, PaneToolbar, ToggleChip, useKeepAliveBoundary, type HelmxIconName,
+  Badge, Button, CopyButton, extractMarkdownFrontmatter, GITHUB_ALERT_ICONS, HelmxIcon, isGitHubAlertKind,
+  MarkdownFrontmatterCard, ModalDialog, PaneToolbar, ToggleChip, useKeepAliveBoundary,
+  type GitHubAlertKind, type HelmxIconName,
 } from '@helmx/ui'
 import { parseArtifactUrl, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { WebMessageKey } from '../i18n/catalog.js'
@@ -22,9 +23,9 @@ import { resolveScreenTargetMeta } from './context-references.js'
 import { useConversationVisibility } from './conversation-visibility-context.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import {
-  allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, extractTableMarkdownSource, isFencedCodeBlockClosed, isGithubAlertType,
+  allocateHeadingSlug, encodeHeadingSlugSeed, extractBlockHeadingStats, extractTableMarkdownSource, isFencedCodeBlockClosed,
   rehypeMarkdownSourcePositions, remarkEmptyLineBreaks, remarkGithubAlerts, remarkHeadingIndices, remarkHeadingSlugs,
-  splitStreamingMarkdownBlocks, type BlockHeadingStats, type GithubAlertType, type MarkdownNodePosition,
+  splitStreamingMarkdownBlocks, type BlockHeadingStats, type MarkdownNodePosition,
 } from './markdown-model.js'
 import { openWorkspaceFileVerified, useKeepAliveBlobUrl } from './preview-blob-hooks.js'
 import { StandardCodeBlock } from './StandardCodeBlock.js'
@@ -34,7 +35,7 @@ import { isDisallowedFileUrl, resolveWorkspaceFileRef, type ResolvedWorkspaceFil
 
 export type { MarkdownViewProps }
 
-const GITHUB_ALERT_META: Record<GithubAlertType, { icon: HelmxIconName; labelKey: WebMessageKey }> = {
+const GITHUB_ALERT_META: Record<GitHubAlertKind, { icon: HelmxIconName; labelKey: WebMessageKey }> = {
   note: { icon: GITHUB_ALERT_ICONS.note, labelKey: 'conv.markdown.alertNote' },
   tip: { icon: GITHUB_ALERT_ICONS.tip, labelKey: 'conv.markdown.alertTip' },
   important: { icon: GITHUB_ALERT_ICONS.important, labelKey: 'conv.markdown.alertImportant' },
@@ -633,7 +634,7 @@ export const MarkdownView = memo(function MarkdownView({
       blockquote: ({ children, ...rest }) => {
         const rawAlert = (rest as Record<string, unknown>)['data-alert']
         const positions = markdownSourceLineProps(rest)
-        if (!isGithubAlertType(rawAlert)) return <blockquote {...positions}>{children}</blockquote>
+        if (!isGitHubAlertKind(rawAlert)) return <blockquote {...positions}>{children}</blockquote>
         const meta = GITHUB_ALERT_META[rawAlert]
         const hasBody = Children.toArray(children).some((c) => typeof c !== 'string' || c.trim() !== '')
         return (

@@ -4,6 +4,7 @@
  * mobile textarea hard-lock, `@`/`/` helpers, and bilingual UI copy for `builtin:terminal`.
  * Pure TypeScript module (zero React components; Fast Refresh safe).
  */
+import { asRecord, readString, readTrimmedString } from '@helmx/plugin-client'
 import type { HelmxIconName, LocalizedText } from '@helmx/ui'
 import {
   BASE_KEY_SPECS, FN_SEQS, encodeNamedKeyToAnsi,
@@ -16,7 +17,7 @@ import type {
 } from '../contracts.js'
 import { INTERACTIVE_SHELL_COMMANDS, bracketedPasteFrame, normalizeCommandName, sanitizeBracketedPasteText } from '../terminal-input.js'
 import { decodeKeySequenceInput } from './mobile-helpers.ts'
-import { asRecord, opt, readFiniteNum, readStr, readTrimmed, readUniqueStringList } from './parse-helpers.ts'
+import { opt, readFiniteNum, readUniqueStringList } from './parse-helpers.ts'
 
 export { sanitizeBracketedPasteText, encodeNamedKeyToAnsi }
 export { DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS, MAX_KEYBINDING_STEPS, TERMINAL_PREFERENCES_DOC, cloneDefaultKeybindings }
@@ -219,7 +220,7 @@ export function getStepDelayMs(step: TerminalKeybindingStep): number {
 function parseKeybindingStep(raw: unknown): TerminalKeybindingStep | null {
   const rec = asRecord(raw), kind = rec?.['kind']
   if (!rec || (kind !== 'key' && kind !== 'text' && kind !== 'delay' && kind !== 'raw')) return null
-  const val = readStr(rec, 'value') ?? ''
+  const val = readString(rec, 'value') ?? ''
   if (kind === 'delay') { const ms = clampDelayMs(rec['delayMs'] !== undefined ? rec['delayMs'] : val); return { kind: 'delay', value: String(ms), delayMs: ms } }
   if (kind === 'key') { const t = val.trim(); return isAllowedNamedKey(t) ? { kind: 'key', value: t } : null }
   return val === '' ? null : { kind, value: val.slice(0, MAX_STEP_TEXT_LENGTH) }
@@ -250,12 +251,12 @@ export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
     const seenIds = new Set<string>()
     keybindings = []
     for (const entry of rec['keybindings']) {
-      const item = asRecord(entry), id = item ? readTrimmed(item, 'id') : undefined, label = item ? readTrimmed(item, 'label') : undefined
+      const item = asRecord(entry), id = item ? readTrimmedString(item, 'id') : undefined, label = item ? readTrimmedString(item, 'label') : undefined
       if (!item || !Array.isArray(item['steps']) || !id || !label || seenIds.has(id)) continue
       const steps: TerminalKeybindingStep[] = []
       for (const s of item['steps']) { if (steps.length >= MAX_KEYBINDING_STEPS) break; const p = parseKeybindingStep(s); if (p) steps.push(p) }
       if (steps.length === 0) continue
-      const rawIcon = readTrimmed(item, 'icon'), icon = rawIcon && /^[a-z0-9][a-z0-9-]{0,31}$/.test(rawIcon) ? rawIcon : undefined
+      const rawIcon = readTrimmedString(item, 'icon'), icon = rawIcon && /^[a-z0-9][a-z0-9-]{0,31}$/.test(rawIcon) ? rawIcon : undefined
       const processes = Array.isArray(item['processes']) ? collectUniqueScopes(item['processes'], 16) : []
       const target: TerminalKeybindingTarget | undefined = item['target'] === 'sendbox' || item['target'] === 'terminal' ? item['target'] : undefined
       seenIds.add(id)

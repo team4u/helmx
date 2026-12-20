@@ -1,7 +1,7 @@
 /** MarkdownView heading indexing, remark plugins, and streaming block splitting (zero React deps). */
 import { allocateHeadingSlug, extractMdastHeadingText, parseMarkdownAst, slugifyMarkdownHeading, type MarkdownAstNode } from '@helmx/plugin-client/pure'
 import {
-  GITHUB_ALERT_HEADER_RE, GITHUB_ALERT_KINDS, GITHUB_ALERT_MARKER_RE, isGitHubAlertKind,
+  GITHUB_ALERT_HEADER_RE, GITHUB_ALERT_MARKER_RE,
   isMarkdownFenceClose, matchMarkdownFenceOpen, type FenceMarkerState, type GitHubAlertKind,
 } from '@helmx/ui'
 
@@ -34,10 +34,6 @@ function decodeHeadingSlugSeed(seed: string | undefined): Map<string, number> {
   }
   return occ
 }
-
-export const GITHUB_ALERT_TYPES = GITHUB_ALERT_KINDS
-export type GithubAlertType = GitHubAlertKind
-export const isGithubAlertType = isGitHubAlertKind
 
 const TRAILING_NEWLINE_RE = /\r?\n$/
 const BR_HTML_ONLY_RE = /^<br\s*\/?\s*>$/i
@@ -90,7 +86,7 @@ export function remarkGithubAlerts() {
             const consumedNewline = TRAILING_NEWLINE_RE.test(match[0])
             const secondInline = firstChild!.children![1]
             if (!(remainder === '' && !consumedNewline && secondInline !== undefined && secondInline.type !== 'break')) {
-              const alertType = match[1]!.toLowerCase() as GithubAlertType
+              const alertType = match[1]!.toLowerCase() as GitHubAlertKind
               if (remainder.length > 0) firstInline.value = remainder
               else {
                 firstChild!.children!.splice(0, !consumedNewline && secondInline?.type === 'break' ? 2 : 1)
