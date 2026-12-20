@@ -122,9 +122,17 @@ export function useComposerPopovers({
   }
 
   const applySlashPick = useStableCallback((apply: string) =>
-    applyReplacement((t, c) => replaceSlashToken(t, c, apply), () => setSlashQuery(null)),
+    applyReplacement((t, c) => replaceSlashToken(t, c, apply), () => {
+      setSlashQuery(null)
+      setCompletionToken(null)
+      setLockedSourceKey(null)
+    }),
   )
-  const closeSlashPopover = useStableCallback(() => setSlashQuery(null))
+  const closeSlashPopover = useStableCallback(() => {
+    setSlashQuery(null)
+    setCompletionToken(null)
+    setLockedSourceKey(null)
+  })
   const clearCompletionState = () => {
     tokenSessionRef.current = null
     setCompletionToken(null)
@@ -160,7 +168,7 @@ export function useComposerPopovers({
 
   const completionSnapshot = useComposerCompletionSources({ token: completionToken, completers, lockedSourceKey, conversation, scopeTarget, profileId })
   const slashOpen = slashQuery !== null
-  const completionOpen = completionSnapshot.hasSources
+  const completionOpen = completionToken?.trigger !== '/' && completionSnapshot.hasSources
   const completionTrigger = completionToken && completionToken.trigger !== '/' ? completionToken.trigger : '@'
 
   const handleTextareaKeyUp = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {

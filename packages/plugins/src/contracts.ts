@@ -75,6 +75,13 @@ export {
 // ---------------------------------------------------------------------------
 
 /** builtin:workflow/list 动作返回的已保存工作流摘要。 */
+export const WORKFLOW_REQUEST_SESSION_DOC = 'workflow-request' as const
+
+export interface WorkflowRequestSessionState {
+  name: string
+  inputId: string
+}
+
 export interface SavedWorkflowSummary {
   name: string
   path?: string

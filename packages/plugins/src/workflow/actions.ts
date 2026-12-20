@@ -4,13 +4,15 @@
 import {
   HelmxError,
   SCHEMA_PRIMITIVES,
+  isPlainObject,
   matchesSearchQuery,
   s,
   type HelmxPluginContext,
   type Infer,
+  type PluginSessionDocHandle,
   type PluginActionCliPositionalSpec,
 } from '@helmx/protocol'
-import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRunSummary } from '../contracts.js'
+import { WORKFLOW_DATE_RULES_SCHEMA, type WorkflowRequestSessionState, type WorkflowRunSummary } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
 import {
   InflightSubagentRegistry,
@@ -114,6 +116,7 @@ const RUN_ACTION_INPUT_SCHEMA = s.object({
   cwd: s.optional(s.string({ description: 'Working directory for standalone runs (mutually exclusive with conversationId)' })),
   profileId: s.optional(s.string({ description: 'Profile ID for standalone runs (mutually exclusive with conversationId)' })),
   wait: s.optional(s.boolean({ description: 'Wait for the terminal state and return the latest run (failed/aborted throw)' })),
+  confirm: s.optional(s.boolean({ description: 'Required when launching a workflow selected through /workflow: after the user explicitly confirms the final arguments' })),
 })
 
 const PRESET_SAVE_INPUT_SCHEMA = s.object({
@@ -199,6 +202,7 @@ export interface WorkflowActionDeps {
   inflightSubagents?: InflightSubagentRegistry
   syncRunsDoc?: () => void
   projection?: Pick<RunsProjection, 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
+  workflowRequestDoc?: PluginSessionDocHandle<WorkflowRequestSessionState | null>
 }
 
 function assertConversationIdConsistent(inputConvId: number | undefined, contextConvId: number | undefined): void {
@@ -210,6 +214,64 @@ function assertConversationIdConsistent(inputConvId: number | undefined, context
       { inputConversationId: inputConvId, contextConversationId: contextConvId },
     )
   }
+}
+
+function stableJson(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (isPlainObject(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`
+  return JSON.stringify(value) ?? 'null'
+}
+
+async function hasConfirmedWorkflowAsk(
+  ctx: HelmxPluginContext, conversationId: number, inputId: string, workflowName: string, args: unknown,
+): Promise<boolean> {
+  const detail = await ctx.host.getConversationDetail(conversationId, { limit: 200, view: 'full' })
+  const inputIndex = detail.entries.findIndex((entry) =>
+    entry.kind === 'helmx.input' && isPlainObject(entry.data) && entry.data['id'] === inputId,
+  )
+  if (inputIndex < 0) return false
+  const calls = new Map<string, { question: string }>()
+  const results = new Map<string, string>()
+  for (const entry of detail.entries.slice(inputIndex + 1)) {
+    if (!Array.isArray(entry.model)) continue
+    for (const message of entry.model) {
+      if (!isPlainObject(message)) continue
+      if (message['role'] === 'assistant' && Array.isArray(message['content'])) {
+        for (const block of message['content']) {
+          if (!isPlainObject(block) || block['type'] !== 'toolCall' || block['name'] !== 'ask_user' || typeof block['id'] !== 'string') continue
+          const input = block['arguments']
+          if (!isPlainObject(input) || !Array.isArray(input['questions'])) continue
+          const question = input['questions'][0]
+          if (input['questions'].length === 1 && isPlainObject(question) && question['type'] === 'confirm' && typeof question['question'] === 'string') {
+            calls.set(block['id'], { question: question['question'] })
+          }
+        }
+      }
+      if (message['role'] === 'toolResult' && message['toolName'] === 'ask_user' && message['isError'] !== true && typeof message['toolCallId'] === 'string') {
+        const content = message['content']
+        const text = typeof content === 'string'
+          ? content
+          : Array.isArray(content)
+            ? content.filter((part) => isPlainObject(part) && typeof part['text'] === 'string').map((part) => part['text']).join('\n')
+            : ''
+        results.set(message['toolCallId'], text)
+      }
+    }
+  }
+  for (const [callId, call] of [...calls.entries()].reverse()) {
+    const answerText = results.get(callId) ?? ''
+    if (!/(?:^|\n)- .*:\s*Yes\s*$/im.test(answerText)) continue
+    const marker = /<workflow_confirm>([\s\S]*?)<\/workflow_confirm>/.exec(call.question)
+    if (!marker) continue
+    try {
+      const confirmation = JSON.parse(marker[1]!) as { name?: unknown; args?: unknown }
+      if (Object.hasOwn(confirmation, 'args') && confirmation.name === workflowName && stableJson(confirmation.args) === stableJson(args ?? {})) return true
+    } catch {
+      continue
+    }
+  }
+  return false
 }
 
 export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowActionDeps): void {
@@ -383,7 +445,27 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
     },
     async handler(input, context) {
-      const { wait, ...request } = input
+      const { wait, confirm, ...request } = input
+      const targetConversationId = request.conversationId ?? context.conversationId
+      const pendingRequest = targetConversationId === undefined ? undefined : deps.workflowRequestDoc?.get(targetConversationId)
+      if (pendingRequest !== undefined && pendingRequest !== null && targetConversationId !== undefined) {
+        if (request.name !== pendingRequest.name || confirm !== true) {
+          throw new HelmxError('workflow_confirmation_required', `工作流「${pendingRequest.name}」必须先由用户明确确认最终参数后才能运行`, 409, {
+            conversationId: targetConversationId, name: pendingRequest.name,
+          })
+        }
+        deps.workflowRequestDoc?.delete(targetConversationId)
+        await deps.workflowRequestDoc?.flush()
+        if (!(await hasConfirmedWorkflowAsk(ctx, targetConversationId, pendingRequest.inputId, pendingRequest.name, request.args))) {
+          throw new HelmxError('workflow_confirmation_required', `工作流「${pendingRequest.name}」必须先由用户明确确认最终参数后才能运行`, 409, {
+            conversationId: targetConversationId, name: pendingRequest.name,
+          })
+        }
+      } else if (confirm === true) {
+        throw new HelmxError('workflow_confirmation_required', 'confirm:true 只能用于当前会话中已确认的 /workflow:<name> 请求', 409, {
+          conversationId: targetConversationId,
+        })
+      }
       if (request.label !== undefined && (typeof request.label !== 'string' || request.label.trim() === '')) {
         throw new HelmxError('validation_error', 'label 必须为非空字符串', 400, { label: request.label })
       }

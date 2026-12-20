@@ -2628,6 +2628,7 @@
       "visibility": "public",
       "inputFields": [
         "args",
+        "confirm",
         "conversationId",
         "cwd",
         "dateRules",

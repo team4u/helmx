@@ -157,7 +157,7 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   const query = token?.query ?? ''
   // '/' is used by the workflow name picker. The host still renders the slash
   // command popover, while dynamic workflow items are merged into that menu.
-  const active = trigger === '/' || trigger === '@' || trigger === '#' || trigger === ':'
+  const active = trigger === '@' || trigger === '#' || trigger === ':' || (trigger === '/' && query.toLowerCase().startsWith('workflow:'))
 
   // ---- All in-scope sources (trigger + scope filter, stable priority desc) ----
   const sources = useMemo(
@@ -500,10 +500,8 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
           errors.push({ source: sourceId, message: error })
           continue
         }
-        const items = actionState.contextKey === contextKey ? actionState.results[sourceId] : undefined
-        const staleEmpty =
-          actionState.loading && actionState.query !== query && (items === undefined || items.length === 0)
-        if (items !== undefined && !staleEmpty) {
+        const items = actionState.contextKey === contextKey && actionState.query === query ? actionState.results[sourceId] : undefined
+        if (items !== undefined) {
           // The server already filtered by query; the client does not filter
           // again (preserving server-side fuzzy / pinyin matching semantics).
           groups.push({

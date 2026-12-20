@@ -25,11 +25,13 @@ import {
   WORKFLOW_RUNS_DOC,
   WORKFLOW_RUNS_SIGNAL_DOC,
   WORKFLOW_RUN_BADGES_DOC,
+  WORKFLOW_REQUEST_SESSION_DOC,
   WORKFLOW_SKILL_ID,
   type ConversationDepthCapability,
   type ConversationSpawnGuardCapability,
   type PlanningOrchestrationToolsCapability,
   type WorkflowPreset,
+  type WorkflowRequestSessionState,
   type WorkflowRunSessionDocState,
   type WorkflowRunsSignalDocState,
 } from './contracts.js'
@@ -169,6 +171,7 @@ export function createWorkflowPlugin(): PluginDefinition {
       const runsKv = ctx.kv<RunHeader>('runs')
       const presetsKv = ctx.kv<WorkflowPreset>('presets')
       const depthDoc = ctx.sessionDoc<ManagedSubagentEntry | null>('depth', null, { public: false, durable: true })
+      const workflowRequestDoc = ctx.sessionDoc<WorkflowRequestSessionState | null>(WORKFLOW_REQUEST_SESSION_DOC, null, { public: false, durable: true })
 
       const defaultConcurrency = Math.max(2, Math.min(32, availableParallelism() * 2))
       ctx.configSchema({
@@ -287,7 +290,7 @@ export function createWorkflowPlugin(): PluginDefinition {
         }),
       })
 
-      registerWorkflowHooks(ctx, { registry, workflows, projection })
+      registerWorkflowHooks(ctx, { registry, workflows, projection, workflowRequestDoc })
 
       ctx.service({
         id: 'workflow-engine',
@@ -352,7 +355,7 @@ export function createWorkflowPlugin(): PluginDefinition {
           redact: (text) => ctx.host.redact(text),
         }),
       )
-      registerWorkflowActions(ctx, { ...sharedDispatchDeps, projection })
+      registerWorkflowActions(ctx, { ...sharedDispatchDeps, projection, workflowRequestDoc })
       registerWorkflowUi(ctx)
     },
   }

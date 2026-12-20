@@ -301,6 +301,10 @@ test('动作注册（workflow / worktree / changes）与工作流库 save/list/g
   })
   assert.equal(beforeTurn.action, 'transform')
   assert.match(beforeTurn.action === 'transform' ? beforeTurn.value.sections.find((section) => section.id === WORKFLOW_REQUEST_SECTION_ID)?.text ?? '' : '', /Input schema/)
+  await assertRejectsCode(
+    () => host.invokeAction(WORKFLOW_PLUGIN_ID, 'run', { name: 'release', conversationId: 1 }),
+    'workflow_confirmation_required',
+  )
   await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script }), 'workflow_already_exists')
   await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script, bogus: 1 }), 'validation_error')
 

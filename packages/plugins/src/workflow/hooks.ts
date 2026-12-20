@@ -13,6 +13,7 @@ import {
 import {
   DISPATCH_TOOLS_CAPABILITY_ID,
   HARD_MAX_SUBAGENT_DEPTH,
+  type WorkflowRequestSessionState,
   collectCapabilityToolNames,
   parseWorkflowSpawnMeta,
   type ConversationDepthCapability,
@@ -49,10 +50,11 @@ function parseWorkflowRequest(text: string): { name: string; context?: string } 
   return { name: match[1]!, ...(context ? { context } : {}) }
 }
 
-function workflowRequestOf(input: { origin: string; meta?: Record<string, unknown> }): WorkflowRequestMeta | undefined {
+function workflowRequestOf(input: { origin: string; text: string; meta?: Record<string, unknown> }): WorkflowRequestMeta | undefined {
   if (input.origin !== 'human' || !isPlainObject(input.meta)) return undefined
+  const parsed = parseWorkflowRequest(input.text)
   const raw = input.meta[WORKFLOW_REQUEST_META_KEY]
-  if (!isPlainObject(raw) || typeof raw['name'] !== 'string') return undefined
+  if (parsed === undefined || !isPlainObject(raw) || raw['name'] !== parsed.name) return undefined
   return {
     name: raw['name'],
     ...(typeof raw['description'] === 'string' ? { description: raw['description'] } : {}),
@@ -72,8 +74,8 @@ function renderWorkflowRequestSection(request: WorkflowRequestMeta): string {
     `Input schema: ${escapeXml(JSON.stringify(schema))}`,
     request.context ? `Additional user context: ${escapeXml(request.context)}` : undefined,
     'Read the input schema and use the current conversation context to propose values. Ask for every missing or ambiguous value one at a time.',
-    'Before starting, summarize the final arguments and ask the user for explicit confirmation, even when all values are available or the workflow has no required fields.',
-    'After explicit confirmation, call run_action with actionId "builtin:workflow.run" and the saved name, confirmed args, and current conversationId. The server performs the final inputSchema validation.',
+    'Before starting, use ask_user with one confirm question after summarizing the final arguments, even when all values are available or the workflow has no required fields. The question must include one exact machine-readable line `<workflow_confirm>{"name":"WORKFLOW_NAME","args":<canonical JSON arguments>}</workflow_confirm>` with the final arguments. Do not treat a free-form reply, a tool result, or inferred intent as confirmation.',
+    'Only after ask_user returns Yes, call run_action with actionId "builtin:workflow.run" and the saved name, confirmed args, current conversationId, and confirm: true. The server checks the confirmation result and performs the final inputSchema validation.',
     '</workflow_request>',
   ].filter((line): line is string => line !== undefined).join('\n')
 }
@@ -253,14 +255,23 @@ export const WORKFLOW_FORKED_CONTEXT_SECTION = [
 
 export function registerWorkflowHooks(
   ctx: HelmxPluginContext,
-  deps: { registry: ManagedSubagentRegistry; workflows: WorkflowService; projection: RunsProjection },
+  deps: {
+    registry: ManagedSubagentRegistry; workflows: WorkflowService; projection: RunsProjection
+    workflowRequestDoc: PluginSessionDocHandle<WorkflowRequestSessionState | null>
+  },
 ): void {
-  const { registry, workflows, projection } = deps
+  const { registry, workflows, projection, workflowRequestDoc } = deps
 
   ctx.hook.onInput(async (payload) => {
     if (payload.input.origin !== 'human') return { action: 'continue' }
     const parsed = parseWorkflowRequest(payload.input.text)
-    if (parsed === undefined) return { action: 'continue' }
+    if (parsed === undefined) {
+      if (workflowRequestDoc.get(payload.conversationId) !== null) {
+        workflowRequestDoc.delete(payload.conversationId)
+        await workflowRequestDoc.flush()
+      }
+      return { action: 'continue' }
+    }
     let workflow
     try {
       workflow = workflows.get(parsed.name)
@@ -280,6 +291,8 @@ export function registerWorkflowHooks(
       ...(workflow.inputSchema !== undefined ? { inputSchema: workflow.inputSchema } : {}),
       ...(parsed.context !== undefined ? { context: parsed.context } : {}),
     }
+    workflowRequestDoc.set(payload.conversationId, { name: workflow.name, inputId: payload.input.id })
+    await workflowRequestDoc.flush()
     return {
       action: 'transform',
       value: {
@@ -337,7 +350,8 @@ export function registerWorkflowHooks(
   )
 
   ctx.hook.onBeforeTurn((turn) => {
-    const workflowRequest = [...turn.inputs].reverse().map(workflowRequestOf).find((request): request is WorkflowRequestMeta => request !== undefined)
+    const latestHumanInput = [...turn.inputs].reverse().find((input) => input.origin === 'human')
+    const workflowRequest = latestHumanInput === undefined ? undefined : workflowRequestOf(latestHumanInput)
     const workflowSection = workflowRequest === undefined ? undefined : { id: WORKFLOW_REQUEST_SECTION_ID, text: renderWorkflowRequestSection(workflowRequest) }
     const withoutWorkflowSection = turn.sections.filter((section) => section.id !== WORKFLOW_REQUEST_SECTION_ID)
     const existingWorkflowSection = turn.sections.find((section) => section.id === WORKFLOW_REQUEST_SECTION_ID)
