@@ -98,7 +98,7 @@ export function useComposerPopovers({
     if (token.trigger === '/') {
       setSlashQuery(token.query)
       tokenSessionRef.current = null
-      setCompletionToken(null)
+      setCompletionToken(token)
       setLockedSourceKey(null)
       return
     }

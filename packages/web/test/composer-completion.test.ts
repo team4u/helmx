@@ -56,6 +56,7 @@ test('pure model: token detection, replacement, trigger/scope sorting, validatio
     ['#标签', { trigger: '#', query: '标签', tokenStart: 0 }],
     [':命令', { trigger: ':', query: '命令', tokenStart: 0 }],
     ['/arc', { trigger: '/', query: 'arc', tokenStart: 0 }],
+    ['/workflow:发布', { trigger: '/', query: 'workflow:发布', tokenStart: 0 }],
   ] as const) {
     assert.deepEqual(detectCompletionToken(input), expected)
   }
@@ -216,6 +217,22 @@ test('interaction: @ doc source (no artifacts), Enter picks without sending, no-
   let submitCalls = 0
   conversationsApi.submitInput = (async () => { submitCalls++; return { id: 1, text: '', role: 'user', createdAt: Date.now() } as never }) as never
   try {
+    // Dynamic slash candidates reuse the shared CommandPopover and write the complete command back to the draft.
+    await withComposerApp(conv(11), {
+      ui: [actionCompleter('builtin:workflow', '/', 'complete_workflows')],
+      actions: [manifest('builtin:workflow', 'complete_workflows')],
+      invokePluginAction: async () => ({ items: [{ id: 'workflow:deploy', label: 'deploy staging', insertText: '/workflow:deploy-staging', hint: '发布到测试环境', icon: 'workflow' }] }),
+    }, async (app) => {
+      assert.deepEqual(app.store.getGroupedUi().composerCompleters.map((item) => [item.pluginId, item.spec.trigger]), [['builtin:workflow', '/']])
+      await app.type('/workflow:发布')
+      await flushMacrotask(220)
+      await flushAct(1)
+      assert.match(app.host.querySelector('.composer-popover')?.textContent ?? '', /deploy staging/)
+      await app.key('Enter')
+      await flushAct(1)
+      assert.equal(readComposerText(app.ta()), '/workflow:deploy-staging')
+    })
+
     // @ shows plugin doc-source only, never artifacts; Enter picks without sending; subsequent Enter sends
     await withComposerApp(conv(1), {
       ui: [docCompleter('p1', '@', 'catalog')],

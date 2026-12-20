@@ -29,7 +29,7 @@ import type { QualifiedUiSpec } from '../lib/types.js'
 import { matchesUiScope } from '../lib/types.js'
 import { normalizeContextReference } from './context-references.js'
 
-export type CompletionTrigger = '@' | '#' | ':'
+export type CompletionTrigger = '/' | '@' | '#' | ':'
 
 /** Visible candidate cap inside a single-source or locked-group popover:
  * keyboard cycling stays within this scrollable list. */

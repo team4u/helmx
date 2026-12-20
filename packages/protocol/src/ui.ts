@@ -162,7 +162,7 @@ export interface ComposerCompletionResult {
   items: ComposerCompletionItem[]
 }
 
-export const COMPOSER_COMPLETER_TRIGGERS = ['@', '#', ':'] as const
+export const COMPOSER_COMPLETER_TRIGGERS = ['/', '@', '#', ':'] as const
 export type ComposerCompleterTrigger = (typeof COMPOSER_COMPLETER_TRIGGERS)[number]
 
 export const COMPOSER_COMPLETER_DOC_KINDS = ['doc', 'sessionDoc'] as const

@@ -260,7 +260,7 @@ const TOOL_VIEW_RULES: readonly PathRule[] = [
 ];
 
 const COMPOSER_COMPLETER_RULES: readonly PathRule[] = [
-  ['/trigger', "trigger only allows '@' | '#' | ':' ('/' is reserved for commands and skills)", (c, id, s) => ({ pluginId: c.pluginId, id, trigger: String(s['trigger']) })],
+  ['/trigger', "trigger only allows '/' | '@' | '#' | ':'", (c, id, s) => ({ pluginId: c.pluginId, id, trigger: String(s['trigger']) })],
   ['/purpose', "purpose only allows 'workspace-files'", (c, id, s) => ({ pluginId: c.pluginId, id, purpose: s['purpose'] })],
 ];
 

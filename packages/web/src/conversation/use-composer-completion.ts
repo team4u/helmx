@@ -155,9 +155,9 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   const { locale, t } = useWebLocale()
   const trigger = token === null ? null : token.trigger
   const query = token?.query ?? ''
-  // '/' goes through the existing slash popover's three-source logic; this
-  // hook only serves the '@' '#' ':' plugin completion sources.
-  const active = trigger === '@' || trigger === '#' || trigger === ':'
+  // '/' is used by the workflow name picker. The host still renders the slash
+  // command popover, while dynamic workflow items are merged into that menu.
+  const active = trigger === '/' || trigger === '@' || trigger === '#' || trigger === ':'
 
   // ---- All in-scope sources (trigger + scope filter, stable priority desc) ----
   const sources = useMemo(

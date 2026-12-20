@@ -43,6 +43,16 @@ const switchModelPresentationMetaSchema = s.object({
 const RUN_ID_INPUT_SCHEMA = s.object({ runId: s.string({ description: 'Run ID' }) })
 const RUN_OUTPUT_SCHEMA = s.object({ run: s.anyObject() })
 const WORKFLOW_NAME_INPUT_SCHEMA = s.object({ name: s.string({ description: 'Saved workflow name' }) })
+const WORKFLOW_COMPLETION_INPUT_SCHEMA = s.object({
+  query: s.optional(s.string({ description: 'Slash-command query, including the workflow command prefix' })),
+  conversationId: s.optional(s.integer({ minimum: 1, description: 'Calling conversation ID supplied by Composer' })),
+  profileId: s.optional(s.string({ minLength: 1, description: 'Calling standby Profile ID supplied by Composer' })),
+})
+const WORKFLOW_COMPLETION_OUTPUT_SCHEMA = s.object({
+  items: s.array(s.object({
+    id: s.string(), label: s.string(), insertText: s.string(), hint: s.optional(s.string()), icon: s.optional(s.string()),
+  })),
+})
 const LIST_OUTPUT_SCHEMA = s.object({ workflows: s.array(s.anyObject()) })
 const GET_OUTPUT_SCHEMA = s.object({ workflow: s.anyObject() })
 const SAVE_OUTPUT_SCHEMA = s.object({ created: s.boolean(), workflow: s.anyObject() })
@@ -215,6 +225,32 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     }
     return target
   }
+
+  ctx.action<Infer<typeof WORKFLOW_COMPLETION_INPUT_SCHEMA>, Infer<typeof WORKFLOW_COMPLETION_OUTPUT_SCHEMA>>({
+    id: 'complete_workflows',
+    description: 'List saved workflows for the Composer slash-command picker',
+    exposeToPrompt: false,
+    visibility: 'ui',
+    idempotent: true,
+    inputSchema: WORKFLOW_COMPLETION_INPUT_SCHEMA,
+    outputSchema: WORKFLOW_COMPLETION_OUTPUT_SCHEMA,
+    handler: (input) => {
+      const match = /^workflow:(.*)$/i.exec(input.query?.trim() ?? '')
+      if (match === null) return { items: [] }
+      const query = match[1]?.trim() ?? ''
+      const items = workflows.list()
+        .filter((workflow) => workflow.metadataError === undefined && matchesSearchQuery([workflow.name, workflow.description, workflow.whenToUse], query))
+        .slice(0, 50)
+        .map((workflow) => ({
+          id: `workflow:${workflow.name}`,
+          label: workflow.name,
+          insertText: `/workflow:${workflow.name}`,
+          ...(workflow.description !== undefined ? { hint: workflow.description } : {}),
+          icon: 'workflow',
+        }))
+      return { items }
+    },
+  })
 
   ctx.action({
     id: 'list',

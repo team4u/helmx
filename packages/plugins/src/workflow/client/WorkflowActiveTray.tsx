@@ -4,9 +4,9 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ComposerScopeProps, ComposerStatusSlotProps } from '@helmx/protocol/browser'
+import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import { Button, DockTray, DockTrayRow, formatStopwatchMs } from '@helmx/ui'
-import { ConversationActivityLine, useComposerCommand, useConversations, usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
+import { ConversationActivityLine, useConversations, usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
 import { COPY, STATUS_COPY, statusLabel, traceOpenChildLabel, traceOpenWorkbenchRunLabel, trayAwaitingElapsed, trayCountLabel } from './copy.js'
 import { ProgressBadge } from './ExecutionPrimitives.js'
 import { useT, useWorkflowRunsDoc } from './hooks.js'
@@ -85,16 +85,6 @@ function ActiveTrayInner({ conversationId, summary }: { conversationId: number; 
       {summary.items.map(renderRow)}
     </DockTray>
   )
-}
-
-export function WorkflowCommandBridge(props: Partial<ComposerStatusSlotProps>): ReactNode {
-  const ctx = usePluginContext()
-  const conversationId = props.conversation?.id ?? ctx.conversationId
-  useComposerCommand('run-workflow', () => {
-    const query = conversationId !== undefined ? `conversationId=${conversationId}` : ''
-    ctx.openScreen(`screen:builtin:workflow/library${query ? `?${query}` : ''}`)
-  })
-  return null
 }
 
 export function WorkflowActiveTray(props: Partial<ComposerScopeProps>): ReactNode {

@@ -4,7 +4,6 @@
 import { availableParallelism } from 'node:os'
 import {
   COMPOSER_DOCK_SLOT,
-  COMPOSER_STATUS_SLOT,
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
@@ -53,7 +52,6 @@ import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME,
 export { WORKFLOW_PLUGIN_ID, WORKFLOW_SKILL_ID }
 
 const WORKFLOW_LIBRARY_SCREEN_ID = 'library' as const
-const WORKFLOW_RUN_COMMAND_ID = 'run-workflow' as const
 
 function readIntConfig(ctx: HelmxPluginContext, key: string, min: number, max: number, fallback: number): number {
   const raw = ctx.getConfig()[key]
@@ -84,7 +82,6 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
   ctx.ui.toolView({ id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'SubagentToolView' } })
   ctx.ui.toolView({ id: 'workflow-card', toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowToolView' } })
   ctx.ui.toolView({ id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' } })
-  ctx.ui.slot({ id: 'command-bridge', target: COMPOSER_STATUS_SLOT, order: 0, client: { module: 'index.tsx', export: 'WorkflowCommandBridge' } })
   ctx.ui.slot({ id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'index.tsx', export: 'WorkflowActiveTray' } })
   ctx.ui.workbenchPanel({
     id: 'tasks',
@@ -122,16 +119,13 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
     },
     client: { module: 'library.tsx', export: 'WorkflowLibraryScreen' },
   })
-  ctx.ui.command({
-    id: WORKFLOW_RUN_COMMAND_ID,
-    title: { en: 'Run Workflow', 'zh-CN': '运行工作流' },
-    description: { en: 'Open the searchable workflow launcher and choose a saved workflow to run.', 'zh-CN': '打开可搜索的工作流启动器，选择要运行的已保存工作流。' },
+  ctx.ui.composerCompleter({
+    id: 'workflow-picker',
+    label: { en: 'Workflows', 'zh-CN': '工作流' },
     icon: 'workflow',
-    slash: 'workflow',
-    actionId: 'run',
-    requiresClient: true,
-    surfaces: ['conversation', 'agent'],
-    keywords: ['workflow', 'workflows', 'run', 'launch', 'execute', '工作流', '运行', '启动', '执行'],
+    trigger: '/',
+    priority: 90,
+    source: { kind: 'action', actionId: 'complete_workflows' },
   })
   ctx.ui.command({
     id: 'view-definitions',

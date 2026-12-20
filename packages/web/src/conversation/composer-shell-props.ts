@@ -336,13 +336,29 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
     () => slashMenuSkillsWithScope(input.profile, skills, enabledPluginIds, scopedSkillCatalog.catalog?.skills),
     [input.profile, skills, enabledPluginIds, scopedSkillCatalog.catalog],
   )
-  const slashMenuItems = useMemo(
+  const staticSlashMenuItems = useMemo(
     () =>
       buildSlashMenuItems(availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, {
         templates: input.onApplySlashTemplate !== undefined ? mergedTemplates : undefined,
         onSelectTemplate: input.onApplySlashTemplate !== undefined ? handleSelectSlashTemplate : undefined,
       }),
     [availableSkills, input.slashPluginCommands, input.onRunPluginCommand, locale, t, input.onApplySlashTemplate, mergedTemplates, handleSelectSlashTemplate],
+  )
+  const dynamicSlashMenuItems = useMemo<SlashMenuItem[]>(
+    () => popovers.slashOpen ? popovers.completionSnapshot.items.map((entry) => ({
+      id: `completion:${entry.key}`,
+      label: entry.item.label,
+      plainLabel: true,
+      hint: entry.item.hint,
+      icon: entry.item.icon,
+      searchText: [entry.item.insertText, entry.item.id, entry.item.hint].filter(Boolean).join(' '),
+      apply: entry.item.insertText,
+    })) : [],
+    [popovers.slashOpen, popovers.completionSnapshot.items],
+  )
+  const slashMenuItems = useMemo(
+    () => [...staticSlashMenuItems, ...dynamicSlashMenuItems],
+    [staticSlashMenuItems, dynamicSlashMenuItems],
   )
   const completions: UseComposerCompletionsResult = { ...popovers, slashMenuItems }
 
