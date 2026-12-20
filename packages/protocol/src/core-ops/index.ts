@@ -20,7 +20,7 @@ export type {
   CoreOperationParamValidator, CoreOperationPositionalSpec, CoreOperationProcessAuth, CoreOperationSpec,
   ProcessTokenScope, ScopedProcessTokenHandle,
 } from './types.js'
-export { CORE_NODE_ID_SCHEMA, CORE_SKILL_ID_SCHEMA, cloneProtocolJsonSchema, extendCoreObjectSchema } from './types.js'
+export { CORE_NODE_ID_SCHEMA, CORE_SKILL_ID_SCHEMA, extendCoreObjectSchema } from './types.js'
 export { NODE_CORE_OPERATIONS, type NodeCoreOperation, type NodeCoreOperationKey } from './nodes.js'
 export { CONVERSATION_CORE_OPERATIONS, type ConversationCoreOperation, type ConversationCoreOperationKey } from './conversations.js'
 export { ASK_CORE_OPERATIONS, type AskCoreOperation, type AskCoreOperationKey } from './asks.js'

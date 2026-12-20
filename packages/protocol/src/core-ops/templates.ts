@@ -5,7 +5,6 @@ import { s } from '../schema-builder.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
-  cloneProtocolJsonSchema,
   defineCoreOp,
   reqPos,
   withIdSchema,
@@ -25,7 +24,7 @@ export const TEMPLATE_CORE_OPERATIONS = [
   defineCoreOp('templates.save', {
     description: 'Create or replace a global reusable prompt template (supports interactive {{slot}} controls and optional model override)',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.templateSave, TEMPLATE_ID_SCHEMA),
-    http: { pathValidators: { id: 'id' }, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.templateSave), methodNotAllowed: true },
+    http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.templateSave, methodNotAllowed: true },
     cli: { command: ['templates', 'save'], description: 'Create or replace a global prompt template (PUT /api/templates/:id)', positional: reqPos('id'), flagAliases: { thinkingLevel: 'thinking' } },
   }),
   defineCoreOp('templates.delete', {

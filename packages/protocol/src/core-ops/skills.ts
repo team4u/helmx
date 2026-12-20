@@ -9,7 +9,6 @@ import {
   CORE_NODE_ID_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
   CORE_SKILL_ID_SCHEMA,
-  cloneProtocolJsonSchema,
   defineCoreOp,
   reqPos,
   withIdSchema,
@@ -44,7 +43,7 @@ export const SKILL_KITS_RECORD_OPERATION = defineCoreOp('skills.kits_record', {
   description: 'Verify on-disk assets and record synchronized upstream companion kit baselines into kits-state.json (or pass remove: true to untrack)',
   inputSchema: withIdSchema(REQUEST_SCHEMAS.skillKitRecord, CORE_SKILL_ID_SCHEMA),
   outputSchema: s.object({ ok: s.boolean(), skillId: s.string(), removed: s.optional(s.boolean()), state: s.optional(s.anyObject()) }),
-  http: { pathValidators: { id: 'id' }, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitRecord), methodNotAllowed: true },
+  http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.skillKitRecord, methodNotAllowed: true },
   cli: {
     command: ['skills', 'kits-record'],
     description: 'Record synchronized companion skill kit baseline into kits-state.json (POST /api/skills/kits/:id/record; pass --remove to clear)',
@@ -55,9 +54,9 @@ export const SKILL_KITS_RECORD_OPERATION = defineCoreOp('skills.kits_record', {
 
 export const SKILL_KITS_EXPORT_OPERATION = defineCoreOp('skills.kits_export', {
   description: 'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files',
-  inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitExport),
+  inputSchema: REQUEST_SCHEMAS.skillKitExport,
   outputSchema: s.object({ files: s.record(s.string()), totalBytes: s.integer(), warnings: s.array(s.string()) }),
-  http: { bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitExport), methodNotAllowed: true },
+  http: { bodySchema: REQUEST_SCHEMAS.skillKitExport, methodNotAllowed: true },
   cli: { command: ['skills', 'export-kit'], description: 'Export sanitized local profiles, templates, and plugins into a local Skill kit directory (POST /api/skills/kits/export)' },
   action: { idempotent: true },
   delegate: { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_EXPORT },
@@ -99,7 +98,7 @@ export const SKILL_CORE_OPERATIONS = [
       description: 'Custom skill ID (directory name under <dataDir>/skills/; cannot overwrite managed skills)',
     })),
     outputSchema: SKILL_SUMMARY_SCHEMA,
-    http: { pathValidators: { id: 'id' }, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillSave), methodNotAllowed: true },
+    http: { pathValidators: { id: 'id' }, bodySchema: REQUEST_SCHEMAS.skillSave, methodNotAllowed: true },
     cli: {
       command: ['skills', 'save'],
       description: 'Create or update a Hub custom skill bundle (PUT /api/skills/:id; pass --skill-md/--skill-md-file and optional --references/--reference-file)',

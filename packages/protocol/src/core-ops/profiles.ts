@@ -5,7 +5,6 @@ import {
   CORE_ID_INPUT_SCHEMA,
   CORE_ID_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
-  cloneProtocolJsonSchema,
   defineCoreOp,
   optPos,
   reqPos,
@@ -33,14 +32,14 @@ export const PROFILE_CORE_OPERATIONS = [
   }),
   defineCoreOp('profiles.create', {
     description: 'Create a new Profile (rejects managedByPlugin spoofing and disabled models)',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.profileCreate),
+    inputSchema: REQUEST_SCHEMAS.profileCreate,
     http: { status: 201, methodNotAllowed: true },
     cli: { command: ['profiles', 'create'], description: 'Create a Profile (POST /api/profiles; semantic flags or --input)', positional: optPos('id'), flagAliases: PROFILE_FLAGS },
   }),
   defineCoreOp('profiles.update', {
     description: 'Partially update an existing Profile (merges provided fields onto current config; managedByPlugin is immutable)',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.profileUpdate, CORE_ID_SCHEMA, 'profileId'),
-    http: { ...ID_PATH, bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.profileUpdate) },
+    http: { ...ID_PATH, bodySchema: REQUEST_SCHEMAS.profileUpdate },
     cli: {
       command: ['profiles', 'update'],
       description: 'Update a Profile (PUT /api/profiles/:id full replacement; semantic flags auto-GET and merge to preserve untouched fields, --input alone replaces in full)',

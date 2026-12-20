@@ -2,7 +2,7 @@
  * Declarative Core Operation specifications for the `omnibox` domain.
  */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
-import { cloneProtocolJsonSchema, defineCoreOp, reqPos, type CoreOperationSpec } from './types.js'
+import { defineCoreOp, reqPos, type CoreOperationSpec } from './types.js'
 
 const OMNIBOX_CONTEXT_FLAG_ALIASES = {
   conversationId: 'conversation',
@@ -17,7 +17,7 @@ export const OMNIBOX_CORE_OPERATIONS = [
   defineCoreOp('omnibox.search', {
     description:
       'Unified context-aware Omnibox async search combining conversation full-text hits and active helmx.search plugin providers',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.omniboxSearchQuery),
+    inputSchema: REQUEST_SCHEMAS.omniboxSearchQuery,
     http: { methodNotAllowed: true },
     cli: {
       command: ['omnibox', 'search'],
@@ -29,7 +29,7 @@ export const OMNIBOX_CORE_OPERATIONS = [
   defineCoreOp('omnibox.suggest', {
     description:
       'Context-aware Omnibox empty-state suggestions from surface-matched active helmx.search plugin providers',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.omniboxSuggestQuery),
+    inputSchema: REQUEST_SCHEMAS.omniboxSuggestQuery,
     http: { methodNotAllowed: true },
     cli: { command: ['omnibox', 'suggest'], flagAliases: { ...OMNIBOX_CONTEXT_FLAG_ALIASES } },
     action: false,

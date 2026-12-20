@@ -7,7 +7,6 @@ import {
   CORE_NODE_ID_INPUT_SCHEMA,
   CORE_NODE_ID_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
-  cloneProtocolJsonSchema,
   defineCoreOp,
   reqPos,
   withIdSchema,
@@ -40,7 +39,7 @@ export const NODE_CORE_OPERATIONS = [
   }),
   defineCoreOp('nodes.issue', {
     description: 'Issue a one-time node access token and enrollment command guide',
-    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.nodeIssue),
+    inputSchema: REQUEST_SCHEMAS.nodeIssue,
     http: { status: 201, responseHeaders: { 'cache-control': 'no-store' }, redactResponse: false },
     cli: { command: ['nodes', 'issue'], positional: reqPos('nodeId', 'nodeId'), flagAliases: { hubUrl: 'hub' } },
     action: false,

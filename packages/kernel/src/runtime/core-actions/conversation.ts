@@ -4,16 +4,14 @@
 import { CONVERSATION_CORE_OPERATIONS, HelmxError, type ConversationDetailOptions, type ConversationGrepOptions, type ConversationInputAdmission, type ConversationListQuery, type MaybePromise } from '@helmx/protocol'
 import { pickDefined } from '../../shared/json.js'
 import {
-  parseConversationCompactBody,
-  parseConversationForkBody,
-  parseConversationInit,
-  parseConversationPatch,
-  parseConversationPromoteBody,
-  parseConversationResetBody,
-  parseConversationRuntimeModelBody,
-  parseConversationWithdrawBody,
-  parseInputBody,
-  parseRewriteBody,
+  normalizeConversationCompactBody,
+  normalizeConversationForkBody,
+  normalizeConversationInit,
+  normalizeConversationPatch,
+  normalizeConversationResetBody,
+  normalizeConversationRuntimeModelBody,
+  normalizeInputBody,
+  normalizeRewriteBody,
 } from '../../shared/request-validation.js'
 import type { ArtifactService } from '../../services/index.js'
 import {
@@ -85,17 +83,21 @@ const settleSubmission = (
   ? deps.conversations.waitForInput(conversationId, admission.submissionId, caller.signal)
   : admission
 
+// Upstream `createCoreOperationRouter` and `PluginHost.prepareAction` validate `inputSchema` before calling
+// these commands, so handlers only run cross-field checks and normalization.
+const fromValidated = <T, R>(normalize: (value: T) => R) => (body: Record<string, unknown>): R => normalize(body as T)
+
 export function createConversationCommands(
   deps: ConversationCommandsDeps,
 ): CoreOperationCommands<typeof CONVERSATION_CORE_OPERATIONS> {
   const { conversations } = deps
-  const submitWith = (parse: typeof parseInputBody | typeof parseRewriteBody) =>
+  const submitWith = (normalize: (body: Record<string, unknown>) => ReturnType<typeof normalizeInputBody> | ReturnType<typeof normalizeRewriteBody>) =>
     (input: Record<string, unknown>, caller: CoreOperationCaller) => mutateConversation(
       deps,
       caller,
       input as MutationInput,
       undefined,
-      ({ wait, ...body }) => ({ wait, parsed: parse(body) }),
+      ({ wait, ...body }) => ({ wait, parsed: normalize(body) }),
       async (id, { wait, parsed }, access) => {
         if (wait === true && caller.conversationId === id) {
           throw new HelmxError('self_wait_forbidden', `conversation ${id} cannot wait for its own input to finish`, 409, { conversationId: id })
@@ -130,21 +132,21 @@ export function createConversationCommands(
 
     'conversations.grep': (input, caller) => conversations.grepConversation(input as unknown as ConversationGrepOptions, caller.signal),
 
-    'conversations.create': (input) => conversations.createConversation(parseConversationInit(input)),
+    'conversations.create': (input) => conversations.createConversation(normalizeConversationInit(input as Parameters<typeof normalizeConversationInit>[0])),
 
     'conversations.update': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, parseConversationPatch, (id, patch, access) =>
+      mutateConversation(deps, caller, input as MutationInput, undefined, fromValidated(normalizeConversationPatch), (id, patch, access) =>
         conversations.updateConversation(id, patch, commitOptions(access)),
       ),
 
     'conversations.runtime_model': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, parseConversationRuntimeModelBody, (id, target, access) =>
+      mutateConversation(deps, caller, input as MutationInput, undefined, fromValidated(normalizeConversationRuntimeModelBody), (id, target, access) =>
         conversations.setConversationRuntimeModel(id, target, commitOptions(access)),
       ),
 
-    'conversations.send': submitWith(parseInputBody),
+    'conversations.send': submitWith(fromValidated(normalizeInputBody)),
 
-    'conversations.rewrite': submitWith(parseRewriteBody),
+    'conversations.rewrite': submitWith(fromValidated(normalizeRewriteBody)),
 
     'conversations.continue': (input, caller) =>
       mutateConversation(deps, caller, input as MutationInput, 'continue', ({ wait }) => wait === true, async (id, wait, access) => {
@@ -153,12 +155,12 @@ export function createConversationCommands(
       }),
 
     'conversations.withdraw': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, parseConversationWithdrawBody, (id, opts, access) =>
+      mutateConversation(deps, caller, input as MutationInput, undefined, ({ submissionId }) => ({ submissionId: submissionId as number }), (id, opts, access) =>
         conversations.withdrawQueuedInput(id, opts, commitOptions(access)),
       ),
 
     'conversations.promote': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, parseConversationPromoteBody, (id, opts, access) =>
+      mutateConversation(deps, caller, input as MutationInput, undefined, ({ submissionId }) => ({ submissionId: submissionId as number }), (id, opts, access) =>
         conversations.promoteQueuedInput(id, opts, commitOptions(access)),
       ),
 
@@ -170,18 +172,18 @@ export function createConversationCommands(
     },
 
     'conversations.reset': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, 'reset', parseConversationResetBody, (id, opts, access) =>
+      mutateConversation(deps, caller, input as MutationInput, 'reset', fromValidated(normalizeConversationResetBody), (id, opts, access) =>
         conversations.resetConversation(id, opts, commitOptions(access)),
       ),
 
     'conversations.compact': (input, caller) =>
-      mutateConversation(deps, caller, input as MutationInput, undefined, parseConversationCompactBody, (id, opts, access) =>
+      mutateConversation(deps, caller, input as MutationInput, undefined, fromValidated(normalizeConversationCompactBody), (id, opts, access) =>
         conversations.compactConversation(id, opts, commitOptions(access)),
       ),
 
     'conversations.fork': (input, caller) => {
       const { conversationId, ...body } = input
-      const forkOpts = parseConversationForkBody(body)
+      const forkOpts = normalizeConversationForkBody(body as Parameters<typeof normalizeConversationForkBody>[0])
       const ownedBy = forkOpts.ownedBy ?? (caller.forkDefaultsToHuman ? 'human' : undefined)
       return conversations.forkConversation(conversationId as number, { ...forkOpts, ...(ownedBy !== undefined ? { ownedBy } : {}) })
     },
