@@ -5,7 +5,7 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
-import './xterm.css'
+import '@xterm/xterm/css/xterm.css'
 import './terminal.css'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
