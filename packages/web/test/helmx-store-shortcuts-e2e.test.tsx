@@ -4,6 +4,7 @@ import { describe, afterEach, test } from 'vitest'
 import { act } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { actHashChange, actPointerDown, getByText, openListboxAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import {
   findVisibleComposerEditor, readComposerText, typeComposerText, waitForComposerEditor,
 } from './helpers/composer-editor-harness.js'
@@ -15,18 +16,6 @@ import { isApplePlatform, type HelmxShortcutDetail } from '../src/shell/shortcut
 
 const { App } = await import('../src/App.js')
 const harness = createShortcutsAppHarness(undefined, App)
-
-async function navigateHash(hash: string): Promise<void> {
-  window.history.replaceState(null, '', hash)
-  await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
-}
-
-async function openProfilePickerAndPick(trigger: HTMLElement, label: string): Promise<void> {
-  await actClick(trigger)
-  const findOption = () => [...document.querySelectorAll<HTMLElement>('.profile-picker-popover [role="option"]')].find((el) => el.textContent?.includes(label))
-  await waitForCondition(() => findOption() !== undefined)
-  await actClick(findOption()!)
-}
 
 describe('helmx-store-shortcuts-e2e', () => {
   afterEach(() => harness.cleanup())
@@ -113,7 +102,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     // 1. Mod+I across primary & split + IME Ctrl+; on split
     primaryTa.blur()
     assert.ok(dispatchWindowKey(modInit('i')).defaultPrevented && document.activeElement === primaryTa)
-    await act(async () => splitPane.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+    await actPointerDown(splitPane)
     splitTa.blur()
     assert.ok(dispatchWindowKey(modInit('i')).defaultPrevented && document.activeElement === splitTa && document.activeElement !== primaryTa)
 
@@ -125,8 +114,8 @@ describe('helmx-store-shortcuts-e2e', () => {
     await closePlus(splitTa)
 
     // Switch right stage to #3 -> Mod+I, Ctrl+;, Mod+J collapse/expand
-    await act(async () => primaryPane.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
-    await navigateHash('#/c/1?right=c/3')
+    await actPointerDown(primaryPane)
+    await actHashChange('#/c/1?right=c/3')
     await waitForCondition(() => {
       const p = host.querySelector<HTMLElement>('[data-helmx-panel="split"]')
       return p?.textContent?.includes('Drawer conv') === true && p.querySelector('[data-composer-draft-managed="true"]') !== null
@@ -135,7 +124,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     const rightFrame3 = rightPane3.querySelector<HTMLElement>('.right-stage-frame[data-right-frame-visible="true"]')!
     const drawerTa = rightFrame3.querySelector<HTMLElement>('[data-composer-draft-managed="true"]')!
     const drawerTrigger = rightFrame3.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
-    await act(async () => rightPane3.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+    await actPointerDown(rightPane3)
     drawerTa.blur()
     assert.ok(dispatchWindowKey(modInit('i')).defaultPrevented && document.activeElement === drawerTa)
 
@@ -162,7 +151,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     } finally { window.removeEventListener('helmx:shortcut', onDrawer) }
 
     // Navigate to #/c/2 -> Mod+I skips hidden #/c/1, Cmd+K Focus message input works
-    await navigateHash('#/c/2')
+    await actHashChange('#/c/2')
     const isVisibleTa = (ta: HTMLElement) => ta.closest('.helmx-pane')?.getAttribute('style')?.includes('none') !== true
     await waitForCondition(() => host.querySelector('[data-helmx-panel="split"]:not([hidden])') === null &&
       [...primaryPane.querySelectorAll<HTMLElement>('[data-composer-draft-managed="true"]')].some((ta) => ta !== primaryTa && isVisibleTa(ta)))
@@ -176,7 +165,7 @@ describe('helmx-store-shortcuts-e2e', () => {
 
     dispatchWindowKey(modInit('k'))
     await waitForCondition(() => [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [data-idx].nav-item')].some((b) => b.textContent?.includes('Focus message input')))
-    await actClick([...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [data-idx].nav-item')].find((b) => b.textContent?.includes('Focus message input'))!)
+    await actClick(getByText(document, 'Focus message input', '.palette-listbox [data-idx].nav-item'))
     await waitForCondition(() => document.activeElement === conv2Ta)
 
     // 2. New Topic focuses standby + Ctrl+; on standby + Overview IME keyCode 229
@@ -191,7 +180,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     assert.ok(document.querySelectorAll('.composer-plus-menu').length === 1 && document.activeElement !== standbyTrigger)
     await closePlus(standbyTa)
 
-    await navigateHash('#/overview')
+    await actHashChange('#/overview')
     await waitForCondition(() => primaryPane.querySelector('.overview-search-box input') !== null && host.querySelector('button.sidebar-new-topic-btn') !== null)
     const overviewSearch = primaryPane.querySelector<HTMLInputElement>('.overview-search-box input')!
     overviewSearch.focus()
@@ -215,15 +204,15 @@ describe('helmx-store-shortcuts-e2e', () => {
     } finally { window.removeEventListener('helmx:shortcut', onShortcut) }
 
     // Sidebar & Overview dropdowns + Cmd+K Open agent
-    await openProfilePickerAndPick(host.querySelector<HTMLButtonElement>('button.sidebar-new-topic-btn')!, 'Coder')
+    await openListboxAndClick(host.querySelector('button.sidebar-new-topic-btn'), 'Coder')
     await waitStandbyFocus('coder')
 
-    await navigateHash('#/overview')
+    await actHashChange('#/overview')
     await waitForCondition(() => primaryPane.querySelector('button.overview-newtopic-btn') !== null)
-    await openProfilePickerAndPick(primaryPane.querySelector<HTMLButtonElement>('button.overview-newtopic-btn')!, 'Assistant')
+    await openListboxAndClick(primaryPane.querySelector('button.overview-newtopic-btn'), 'Assistant')
     await waitStandbyFocus('assistant')
 
-    await navigateHash('#/overview')
+    await actHashChange('#/overview')
     await waitForCondition(() => primaryPane.querySelector('.overview-search-box input') !== null)
     const search2 = primaryPane.querySelector<HTMLInputElement>('.overview-search-box input')!
     search2.focus()
@@ -231,7 +220,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     await waitForCondition(() => document.querySelector('.palette-modal') !== null &&
       [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [data-idx].nav-item')].some((o) => o.textContent?.includes('Open agent: Coder')))
     const modal = document.querySelector<HTMLElement>('.palette-modal')!
-    const coderIdx = [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [role="option"][data-idx]')].findIndex((o) => o.textContent?.includes('Open agent: Coder'))
+    const coderIdx = queryAllByRole(document, 'option', { selector: '.palette-listbox [role="option"][data-idx]' }).findIndex((o) => o.textContent?.includes('Open agent: Coder'))
     for (let i = 0; i < coderIdx; i++) await actKey(modal, 'ArrowDown')
     await actKey(modal, 'Enter')
     await waitStandbyFocus('coder')

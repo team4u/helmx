@@ -11,14 +11,17 @@ import type { FoldableStep, ToolTrace } from '../src/conversation/timeline-model
 import { resetServerClock } from '../src/lib/server-clock.js'
 import {
   actClick,
+  actKey,
   buttonByText,
   ensureHappyDom,
   flushMacrotask,
+  mockMatchMedia,
   waitForCondition,
   withMockClipboard,
   withMountedRoot,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
+import { actHover } from './helpers/dom-interactions.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { readHostStyles } from './helpers/host-styles.js'
 
@@ -369,7 +372,7 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     await actClick(row)
     assert.equal(row.getAttribute('aria-expanded'), 'true')
     assert.ok(host.querySelector('.trace-expanded-body') && leading.firstElementChild?.classList.contains('lucide-chevron-down'))
-    await act(async () => { row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); row.click() })
+    await actKey(row, 'Enter'); await actClick(row)
     assert.ok(host.querySelector('.trace-expanded-body') === null)
 
     // running stopwatch / missing startedAt / done duration
@@ -522,7 +525,7 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     }), async ({ host }) => {
       const btn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
       assert.equal(btn.querySelector('.helmx-timeline-row-trailing')?.textContent, '13.2s')
-      await act(async () => { btn.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' })) })
+      await actHover(btn)
       await waitForCondition(() => document.querySelector('[role="tooltip"]') !== null)
       const tip = document.querySelector('[role="tooltip"]')!
       assert.match(tip.textContent ?? '', /Model 3\.2s/)
@@ -1087,7 +1090,7 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
     // 详情态按 Esc 返回列表而非关闭抽屉
     await actClick(sheet.querySelectorAll<HTMLButtonElement>('.turn-touched-sheet-row')[2]!)
     assert.ok(sheet.querySelector('.turn-touched-sheet-detail') !== null)
-    await act(async () => { sheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    await actKey(sheet, 'Escape')
     assert.ok(document.querySelector('.turn-touched-sheet[role="dialog"]') !== null)
     assert.ok(sheet.querySelector('.turn-touched-sheet-list') !== null)
 
@@ -1109,7 +1112,6 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
 
     // CloseWatcher 返回手势：列表钻入详情退两步，时间线 chip 直达一步直关
     const origCloseWatcher = (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
-    const origMatchMedia = window.matchMedia
     const watchers: Array<{ destroyed: boolean; fireClose: () => void }> = []
     class FakeCloseWatcher {
       oncancel: ((ev: Event) => void) | null = null
@@ -1132,16 +1134,7 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
     }
     const activeWatchers = () => watchers.filter((w) => !w.destroyed)
     Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: FakeCloseWatcher })
-    window.matchMedia = ((query: string) => ({
-      matches: query.includes('max-width'),
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => true,
-    })) as typeof window.matchMedia
+    const mm = mockMatchMedia((query) => query.includes('max-width'))
     try {
       // Path A: 全部 -> 文件详情 -> 第一次返回列表 -> 第二次关抽屉（共享单个 LIFO CloseWatcher）
       await actClick(allBtn)
@@ -1181,7 +1174,7 @@ test('TurnTouchedFilesBar：紧凑单行横滑标签去重、溢出标记与 Mob
     } finally {
       if (origCloseWatcher === undefined) delete (window as unknown as { CloseWatcher?: unknown }).CloseWatcher
       else Object.defineProperty(window, 'CloseWatcher', { configurable: true, writable: true, value: origCloseWatcher })
-      window.matchMedia = origMatchMedia
+      mm.restore()
     }
   })
 })

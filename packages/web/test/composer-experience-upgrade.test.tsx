@@ -25,7 +25,8 @@ import {
 import { partitionSlashMenuItems, resolvePinnedQuickActions } from '../src/conversation/conversation-stores.js'
 import { resetRecoverableDrafts } from '../src/conversation/conversation-stores.js'
 import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/conversation-stores.js'
-import { actClick, actKey, actType, ensureHappyDom, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, flushAct, mockMatchMedia, resetHappyDom, settle, waitForCondition } from './helpers/dom-harness.js'
+import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { findVisibleComposerEditor, readComposerText, setComposerSelection, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 
@@ -46,9 +47,8 @@ const makeArt = (id: string, conversationId: number, name: string, mimeType: str
 })
 
 async function openPlusMenu(plusBtn: HTMLButtonElement): Promise<HTMLElement> {
-  await act(async () => { plusBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  await waitForCondition(() => document.body.querySelector('.composer-plus-menu') !== null)
-  return document.body.querySelector<HTMLElement>('.composer-plus-menu')!
+  await actPointerDown(plusBtn)
+  return findByRole(document.body, 'menu')
 }
 
 function makeDropEvent(entries: Record<string, string>, files: File[] = []): Event {
@@ -132,8 +132,7 @@ describe('composer experience upgrades', () => {
       assert.ok(host.querySelector('.composer-expand-btn') === null && host.querySelector('.composer-quick-triggers') === null)
       const plusTrigger = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
       assert.ok(plusTrigger.classList.contains('btn-icon-sm') && plusTrigger.getAttribute('data-state') === 'closed' && host.querySelector('.composer-model-button') !== null)
-      const expandMenu = await openPlusMenu(plusTrigger)
-      await actClick(expandMenu.querySelector('.composer-plus-menu-expand-item'))
+      await openMenuAndClick(plusTrigger, 'Expand editor')
       assert.deepEqual([box.getAttribute('data-expanded'), host.querySelector('.composer-expand-btn')], ['true', null])
       await act(async () => setComposerText(ta, 'line one\nline two'))
       assert.ok(box.querySelector('.composer-expanded-stats')?.textContent?.includes('17 chars · 2 lines'))
@@ -226,14 +225,14 @@ describe('composer experience upgrades', () => {
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), '')
       const banner = host.querySelector<HTMLElement>('.composer-session-draft-banner')!
       assert.ok(banner.textContent?.includes('unsent draft after reload'))
-      await actClick([...banner.querySelectorAll('button')].find((b) => b.textContent?.includes('Restore draft')))
+      await actClick(buttonByText(banner, 'Restore draft'))
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), 'unsent draft after reload')
 
       // Switch A -> B -> C preserves B's draft and keeps C clean
       await rerender(e(Composer, { conversation: convB, prefill: null })); await flushAct()
       assert.deepEqual([readDraft(scopeA)?.text, readDraft(scopeB)?.text], ['unsent draft after reload', 'saved draft for B'])
       const bannerB = host.querySelector<HTMLElement>('.composer-session-draft-banner')!
-      await actClick([...bannerB.querySelectorAll('button')].find((b) => b.textContent?.includes('Restore draft')))
+      await actClick(buttonByText(bannerB, 'Restore draft'))
       assert.equal(readComposerText(findVisibleComposerEditor(host)!), 'saved draft for B')
       await rerender(e(Composer, { conversation: convC, prefill: null })); await flushAct()
       assert.deepEqual([readDraft(scopeC), readComposerText(findVisibleComposerEditor(host)!)], [null, ''])
@@ -244,8 +243,7 @@ describe('composer experience upgrades', () => {
       const histBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
       assert.ok(histBtn.classList.contains('btn-icon-sm') && !histBtn.classList.contains('is-active') && histBtn.getAttribute('data-state') === 'closed')
       const openHistoryFromPlus = async (): Promise<void> => {
-        const menu = await openPlusMenu(histBtn)
-        await actClick(menu.querySelector('.composer-plus-menu-history-item'))
+        await openMenuAndClick(histBtn, 'Input history')
         await waitForCondition(() => document.body.querySelector('.composer-history-popover') !== null)
       }
       await openHistoryFromPlus()
@@ -380,14 +378,14 @@ describe('composer experience upgrades', () => {
         assert.ok(modelBtn.title.includes('claude-sonnet-4-6') && (modelBtn.getAttribute('aria-label') ?? '').includes('claude-sonnet-4-6'))
 
         await actClick(modelBtn); await waitForCondition(() => document.body.querySelector('.composer-model-popover') !== null)
-        await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => b.textContent?.toLowerCase().includes('gpt-5')))
+        await actClick(getByRole(document.body, 'button', { name: /gpt-5/i, selector: '.composer-model-row-main' }))
         await flushAct()
         assert.deepEqual([patchCalls.length, store.getNotices().length], [1, notices0])
 
         await settle()
         await actClick(modelBtn); await waitForCondition(() => document.body.querySelector('.composer-model-popover') !== null)
-        await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-popover [role="radio"], .composer-model-popover button')].find((b) => b.textContent?.trim() === 'Temp'))
-        await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) => b.textContent?.toLowerCase().includes('sonnet')))
+        await actClick(getByRole(document.body, 'radio', { name: 'Temp', exact: true, selector: '.composer-model-popover [role="radio"], .composer-model-popover button' }))
+        await actClick(getByRole(document.body, 'button', { name: /sonnet/i, selector: '.composer-model-row-main' }))
         await flushAct()
         assert.ok(host.querySelector('.composer-picker-root[data-next-turn="true"]') !== null)
         assert.deepEqual([host.querySelector('.composer-model-temp-badge')?.textContent?.trim(), store.getNotices().length], ['Temp', notices0])
@@ -412,12 +410,12 @@ describe('composer experience upgrades', () => {
         assert.deepEqual([readSbDraft()?.text, readSbHist()], ['first standby prompt', []])
 
         failSubmit = false
-        await actClick([...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Retry'))
+        await actClick(buttonByText(host, /^Retry$/))
         await waitForCondition(() => submittedTexts.includes('first standby prompt'))
         assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], [null, ['first standby prompt']])
 
         sbStore.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, { text: 'stale', references: [], updatedAt: 1 }, { tier: 'session' })
-        await actClick([...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Quick Auto')))
+        await actClick(buttonByText(host, 'Quick Auto'))
         await waitForCondition(() => submittedTexts.includes('run quick auto check'))
         assert.deepEqual([readSbDraft(), readSbHist().map((x) => x.text)], [null, ['run quick auto check', 'first standby prompt']])
       })
@@ -474,8 +472,7 @@ describe('composer experience upgrades', () => {
         await flushAct()
         assert.deepEqual([document.documentElement.getAttribute('data-helmx-keyboard-open'), shell.style.getPropertyValue('--composer-vvh')], ['true', '430px'])
 
-        await openPlusMenu(plusBtn)
-        await actClick(document.body.querySelector('.composer-plus-menu-history-item'))
+        await openMenuAndClick(plusBtn, 'Input history')
         await waitForCondition(() => document.body.querySelector('.composer-history-popover') !== null)
         const histPop = document.body.querySelector<HTMLElement>('.composer-history-popover')!
         const histSearch = histPop.querySelector<HTMLInputElement>('input')!
@@ -485,8 +482,7 @@ describe('composer experience upgrades', () => {
         await actKey(histSearch, 'Escape')
         await waitForCondition(() => document.body.querySelector('.composer-history-popover') === null && document.activeElement === plusBtn)
 
-        await openPlusMenu(plusBtn)
-        await actClick(document.body.querySelector('.composer-plus-menu-history-item'))
+        await openMenuAndClick(plusBtn, 'Input history')
         await waitForCondition(() => document.body.querySelector('.composer-history-item') !== null)
         await actClick(document.body.querySelector('.composer-history-item')); await flushAct()
         assert.equal(readComposerText(ta), 'prior mobile prompt')
@@ -494,8 +490,7 @@ describe('composer experience upgrades', () => {
 
         // `+` → Prompt templates opens the searchable picker without editing the draft; coarse touch keeps the soft keyboard closed until the search is tapped
         const openTemplates = async (): Promise<HTMLElement> => {
-          const tplMenu = await openPlusMenu(plusBtn)
-          await actClick(tplMenu.querySelector('.composer-plus-menu-templates-item'))
+          await openMenuAndClick(plusBtn, 'Prompt templates')
           await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
           return document.body.querySelector<HTMLElement>('.composer-template-popover')!
         }
@@ -505,7 +500,7 @@ describe('composer experience upgrades', () => {
         assert.ok(readComposerText(ta) === '' && plusBtn.getAttribute('data-state') === 'open' && !plusBtn.classList.contains('is-active'))
         assert.ok(document.activeElement === tplLayer && document.activeElement !== tplSearch)
         await actType(tplSearch, 'daily')
-        const tplOpts = [...tplLayer.querySelectorAll<HTMLElement>('[role="option"]')]
+        const tplOpts = queryAllByRole(tplLayer, 'option')
         assert.deepEqual([tplOpts.length, tplOpts[0]?.textContent, tplOpts[0]?.dataset.active], [1, 'Daily SummaryGlobalSummarize', 'true'])
         await actClick(tplOpts[0]!)
         await flushAct()
@@ -515,12 +510,12 @@ describe('composer experience upgrades', () => {
         await act(async () => { setComposerText(ta, 'keep head keep tail'); setComposerSelection(ta, 5, 9) }); await flushAct()
         const rejPicker = await openTemplates()
         assert.ok(document.activeElement === rejPicker && readComposerText(ta) === 'keep head keep tail')
-        await actClick([...rejPicker.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('Slotted Review'))!)
+        await actClick(getByRole(rejPicker, 'option', { name: 'Slotted Review' }))
         await waitForCondition(() => document.body.querySelector('.composer-template-popover') === null && document.activeElement === plusBtn)
         assert.ok(readComposerText(ta) === 'keep head keep tail' && ta.selectionStart === 5 && ta.selectionEnd === 9)
         assert.ok(mobStore.getNotices().some((n) => n.level === 'warning' && /Clear or select existing text/.test(n.title)))
         // A plain pick still hands focus to the editor through the apply logic
-        await actClick([...(await openTemplates()).querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('Daily Summary'))!)
+        await actClick(getByRole(await openTemplates(), 'option', { name: 'Daily Summary' }))
         await waitForCondition(() => document.body.querySelector('.composer-template-popover') === null && document.activeElement === ta)
         assert.equal(readComposerText(ta), 'keep Summarize keep tail')
         await act(async () => ta.blur()); await flushAct()
@@ -554,8 +549,7 @@ describe('composer experience upgrades', () => {
         await act(async () => setComposerText(ta, 'short')); await flushAct()
         assert.ok(host.querySelector('.composer-expand-btn') === null)
 
-        const shortMenu = await openPlusMenu(plusBtn)
-        await actClick(shortMenu.querySelector('.composer-plus-menu-expand-item')); await flushAct()
+        await openMenuAndClick(plusBtn, '展开大编辑器'); await flushAct()
         assert.equal(box.getAttribute('data-expanded'), 'true')
         await actClick(box.querySelector('.composer-expanded-header button'))
 
@@ -631,8 +625,7 @@ describe('composer experience upgrades', () => {
         assert.ok(document.activeElement === ta && document.body.querySelector('.composer-plus-menu') === null && document.body.querySelector(fullSelector) !== null)
         // Pointer path from the open picker: `+` supersedes the picker, "Commands (/)" inserts `/` and shows the full list
         await actKey(ta, 'Escape'); await flushAct()
-        await openPlusMenu(plusBtn)
-        await actClick(document.body.querySelector('.composer-plus-menu-templates-item'))
+        await openMenuAndClick(plusBtn, 'Prompt templates')
         await waitForCondition(() => document.body.querySelector('.composer-template-popover') !== null)
         await openPlusMenu(plusBtn)
         await waitForCondition(() => document.body.querySelector('.composer-template-popover') === null)
@@ -666,7 +659,7 @@ describe('composer experience upgrades', () => {
         assert.equal(ta.placeholder, '插话或排队指令…')
         await act(async () => setComposerText(ta, '测试'))
         assert.equal(host.querySelector('.composer-split-main')?.getAttribute('title'), '当前步骤结束后发送')
-        await act(async () => host.querySelector('.composer-split-trigger')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })))
+        await actPointerDown(host.querySelector('.composer-split-trigger'))
         const dd = document.body.querySelector<HTMLElement>('.composer-busy-dropdown-content')!
         assert.deepEqual([dd.querySelectorAll('.helmx-kbd').length, dd.querySelector('.composer-queue-button')?.getAttribute('title')], [0, '当前回合结束后发送'])
       })

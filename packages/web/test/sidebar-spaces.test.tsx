@@ -7,6 +7,7 @@ import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { SIDEBAR_GROUP_BY_STORAGE_KEY, SIDEBAR_RECENT_QUIET_LIMIT } from '../src/overview/overview-model.js'
 import { actClick, actKey, actType, buttonByText, flushMicrotasks, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actPointerDown, findByRole, getByRole, getByText, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
 import { clickSidebarManageMenuItem, setSidebarBatchMode } from './helpers/overview-harness.js'
 import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
@@ -56,10 +57,7 @@ async function render(store: HelmxExternalStore, element: React.ReactElement): P
   mounted?.unmount(); activeStore?.dispose(); activeStore = store
   mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, element))
 }
-const openPointerDropdown = (trigger: HTMLElement) =>
-  act(async () => { trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })); trigger.click() })
-const findRow = (needle: string): HTMLElement =>
-  [...document.body.querySelectorAll<HTMLElement>('.sidebar-overview-item')].find((el) => el.textContent?.includes(needle))!
+const findRow = (needle: string): HTMLElement => getByText(document.body, needle, '.sidebar-overview-item')
 
 test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空间与设置空间跳转', async () => {
   const store = makeStore()
@@ -87,7 +85,7 @@ test('Sidebar 空间切换：全局搜索、会话总览 MRU 恢复、视图空�
 
   await actClick(body.querySelector('button[aria-label="Settings space"]'))
   assert.ok(body.querySelector('.settings-nav') !== null)
-  await actClick([...body.querySelectorAll<HTMLButtonElement>('.settings-nav-item .nav-item-main')].find((el) => el.textContent!.includes('Plugin Center'))!)
+  await actClick(getByText(body, 'Plugin Center', '.settings-nav-item .nav-item-main'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'plugins' })
   assert.equal(store.getRightTarget(), null)
 })
@@ -211,11 +209,11 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
 
   await actClick(findRow('历史安静话题').querySelector('button.sidebar-overview-desc-toggle'))
   assert.ok(closeCount === 1 && shellBubble === 1 && document.body.textContent!.includes('安静历史子会话'))
-  await actClick([...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-overview-descendant .nav-item-main')].find((el) => el.textContent?.includes('安静历史子会话'))!)
+  await actClick(getByText(document.body, '安静历史子会话', '.sidebar-overview-descendant .nav-item-main'))
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
   assert.equal(closeCount, 2)
 
-  const quietToggle = [...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-overview-section-toggle')].find((el) => el.textContent?.includes('空闲'))!
+  const quietToggle = getByText<HTMLButtonElement>(document.body, '空闲', '.sidebar-overview-section-toggle')
   await actClick(quietToggle)
   assert.ok(quietToggle.getAttribute('aria-expanded') === 'false' && !document.body.textContent!.includes('历史安静话题'))
   await actClick(document.body.querySelector('button[aria-label="筛选会话"]'))
@@ -237,11 +235,11 @@ test('Sidebar 工作集态势分节、分屏焦点、后代展开、全行命中
   assert.deepEqual(rowStore.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
   await actClick(findRow('代码评审'))
   assert.deepEqual(rowStore.getPrimaryTarget(), { kind: 'conversation', conversationId: 3 })
-  await act(async () => { rows[0]!.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  assert.ok(document.querySelectorAll('[role="menuitem"]').length > 0 && document.body.style.pointerEvents !== 'none')
-  await openPointerDropdown(weekendRow)
+  await actPointerDown(rows[0]!.querySelector('.nav-item-row-actions button'))
+  assert.ok(queryAllByRole(document, 'menuitem').length > 0 && document.body.style.pointerEvents !== 'none')
+  await actPointerDown(weekendRow); await actClick(weekendRow)
   assert.deepEqual(rowStore.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
-  assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0)
+  assert.equal(queryAllByRole(document, 'menuitem').length, 0)
 })
 
 test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、CommandPaletteModal/ScreenHost 双语与分组切换', async () => {
@@ -263,17 +261,14 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   await act(async () => moreBtn.focus())
   assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'More tools')
   await act(async () => moreBtn.blur())
-  const railItem = (text: string): HTMLElement =>
-    [...document.body.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes(text))!
-
-  await openPointerDropdown(moreBtn)
-  await waitForCondition(() => document.body.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-  assert.deepEqual([...document.body.querySelectorAll('.rail-tools-menu [role="menuitem"]')].map((el) => el.textContent?.replace(/Ctrl\+\/$|⌘\/$/, '').trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
+  await actPointerDown(moreBtn); await actClick(moreBtn)
+  await findByRole(document.body, 'menuitem', { selector: '.rail-tools-menu [role="menuitem"]' })
+  assert.deepEqual(queryAllByRole(document.body, 'menuitem', { selector: '.rail-tools-menu [role="menuitem"]' }).map((el) => el.textContent?.replace(/Ctrl\+\/$|⌘\/$/, '').trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
   assert.match(document.querySelector('.rail-tools-menu kbd')?.textContent ?? '', /^(Ctrl\+|⌘)\/$/)
   assert.ok(document.body.querySelector('.appearance-preferences-popover') === null)
-  await actClick(railItem('Preferences')); await flushMicrotasks()
+  await actClick(getByRole(document.body, 'menuitem', { name: 'Preferences', selector: '.rail-tools-menu [role="menuitem"]' })); await flushMicrotasks()
   await waitForCondition(() => document.body.querySelector('.appearance-preferences-popover') !== null && document.body.querySelector('.rail-tools-menu') === null)
-  const zhTab = [...document.body.querySelectorAll<HTMLElement>('.appearance-preferences-popover [role="tab"]')].find((el) => el.textContent?.trim() === '简体中文')!
+  const zhTab = getByRole(document.body, 'tab', { name: '简体中文', exact: true, selector: '.appearance-preferences-popover [role="tab"]' })
   await act(async () => {
     zhTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
     zhTab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }))
@@ -285,17 +280,15 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   await actKey(document.body.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
   await waitForCondition(() => document.body.querySelector('.appearance-preferences-popover') === null && document.activeElement === moreBtn)
 
-  await openPointerDropdown(moreBtn)
-  await waitForCondition(() => document.body.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-  assert.deepEqual([...document.body.querySelectorAll('.rail-tools-menu [role="menuitem"]')].map((el) => el.textContent?.replace(/^全部快捷键.*$/, 'All shortcuts').trim()), ['All shortcuts', '偏好设置', '版本与更新'])
-  await actClick(railItem('全部快捷键')); await flushMicrotasks()
+  await actPointerDown(moreBtn); await actClick(moreBtn)
+  await findByRole(document.body, 'menuitem', { selector: '.rail-tools-menu [role="menuitem"]' })
+  assert.deepEqual(queryAllByRole(document.body, 'menuitem', { selector: '.rail-tools-menu [role="menuitem"]' }).map((el) => el.textContent?.replace(/^全部快捷键.*$/, 'All shortcuts').trim()), ['All shortcuts', '偏好设置', '版本与更新'])
+  await actClick(getByRole(document.body, 'menuitem', { name: '全部快捷键', selector: '.rail-tools-menu [role="menuitem"]' })); await flushMicrotasks()
   // 菜单项选中后 Radix 在卸载定时器里触发 onCloseAutoFocus，待开浮层在那之后才提交。
   await waitForCondition(() => store.getActiveModal()?.kind === 'shortcuts')
   await act(async () => store.actions.setActiveModal(null))
 
-  await openPointerDropdown(moreBtn)
-  await waitForCondition(() => document.body.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-  await actClick(railItem('版本与更新')); await flushMicrotasks()
+  await openMenuAndClick(moreBtn, '版本与更新', { clickTrigger: true }); await flushMicrotasks()
   await waitForCondition(() => store.getActiveModal()?.kind === 'hub-changelog')
   await act(async () => store.actions.setActiveModal(null))
   assert.ok(document.body.querySelector('.sidebar-overview-open-btn') === null && document.body.querySelector('.sidebar-context-title')?.textContent === '会话' && document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')?.getAttribute('aria-label') === '管理会话列表')
@@ -312,7 +305,7 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   const realPal = palStore.actions.setLocalePreference
   stubStoreActions(palStore, { setLocalePreference: (p) => { palCalls.push(p); realPal(p) } })
   await render(palStore, e(OmniboxModal, { onClose: () => {} }))
-  await actClick([...document.querySelectorAll<HTMLElement>('.helmx-modal[aria-label="命令面板与全局搜索"] [data-idx].nav-item')].find((el) => el.textContent?.includes('切换语言为 English')))
+  await actClick(getByText(document, '切换语言为 English', '.helmx-modal[aria-label="命令面板与全局搜索"] [data-idx].nav-item'))
   assert.deepEqual(palCalls, ['en'])
 
   await render(makeTestStore({ locale: 'zh-CN', primaryTarget: { kind: 'screen', pluginId: 'ext:missing', screenId: 'overview' } }), e(ScreenHost, { pluginId: 'ext:missing', screenId: 'overview' }))
@@ -330,7 +323,7 @@ test('Sidebar Rail 更多工具菜单（偏好 / 快捷键 / 版本）、Command
   // 分组方式收进单个管理菜单（不再常驻分组触发器、定位与批量按钮）
   const manageBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-manage-btn')!
   assert.ok(document.body.querySelector('.sidebar-group-by-btn') === null && document.body.querySelector('button.sidebar-batch-toggle') === null && manageBtn.getAttribute('aria-haspopup') === 'menu')
-  await openPointerDropdown(manageBtn)
+  await actPointerDown(manageBtn); await actClick(manageBtn)
   assert.equal(navBubble, 0)
   assert.ok(document.querySelector('[data-group-by-option="status"]')?.getAttribute('aria-checked') === 'true')
   await actClick(document.querySelector('[data-group-by-option="profile"]'))
@@ -392,7 +385,7 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
 
   await actClick(buttonByText(batchBar, /^全选$/))
   assert.ok(batchBar.textContent?.includes('已选择 9 项'))
-  const recentToggle = [...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-overview-section-toggle')].find((el) => el.textContent?.includes('空闲'))!
+  const recentToggle = getByText<HTMLButtonElement>(document.body, '空闲', '.sidebar-overview-section-toggle')
   await actClick(recentToggle)
   assert.ok(batchBar.textContent?.includes('已选择 1 项'))
   await actClick(recentToggle)
@@ -472,11 +465,7 @@ test('Sidebar 批量管理（单选/全选/折叠收敛/搜索/归档/删除）�
   await actClick(document.body.querySelector('.sidebar-filter-toggle'))
   const fInput = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!
   fInput.focus()
-  await act(async () => {
-    const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    Object.defineProperty(imeEsc, 'isComposing', { value: true })
-    fInput.dispatchEvent(imeEsc)
-  })
+  await actKey(fInput, 'Escape', { isComposing: true })
   assert.ok(document.body.querySelector('.sidebar-search-input') !== null)
   await actKey(fInput, 'Escape')
   assert.ok(document.body.querySelector('.sidebar-search-input') === null && document.activeElement === document.body.querySelector('.sidebar-filter-toggle'))

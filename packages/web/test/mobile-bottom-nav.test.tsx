@@ -14,8 +14,8 @@ import {
 import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../src/conversation/conversation-stores.js'
 import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
 import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../src/shell/workspace-tabs-model.js'
-import { actClick, actKey, flushMacrotask, mountDomRoot, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
-import { navHash } from './helpers/right-stage-nav-harness.js'
+import { actClick, actKey, flushMacrotask, mockMatchMedia, mountDomRoot, waitForCondition, type MockMatchMediaHandle, type MountedDomRoot } from './helpers/dom-harness.js'
+import { actHashChange, actPointerDown, actSwipe, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { typeComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -29,61 +29,33 @@ const { AppearancePreferencesSync } = await import('../src/ui/AppearancePreferen
 const harness = createShortcutsAppHarness(undefined, App)
 const encoder = new TextEncoder()
 
-const origMatchMedia = window.matchMedia
 const origInnerWidth = window.innerWidth
 const origInnerHeight = window.innerHeight
 const origThemeAttr = document.documentElement.getAttribute('data-theme')
 const origNotification = (globalThis as Record<string, unknown>).Notification
+let matchMediaHandle: MockMatchMediaHandle | undefined
 
 function setMobileViewport(width = 390, height = 844, coarse = true): void {
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
   Object.defineProperty(window, 'innerHeight', { value: height, configurable: true, writable: true })
-  window.matchMedia = ((query: string) => {
-    let matches = false
+  matchMediaHandle?.restore()
+  matchMediaHandle = mockMatchMedia((query) => {
     const maxW = /\(max-width:\s*(\d+)px\)/.exec(query)
-    if (maxW !== null) matches = width <= Number(maxW[1])
+    if (maxW !== null) return width <= Number(maxW[1])
     const maxH = /\(max-height:\s*(\d+)px\)/.exec(query)
-    if (maxH !== null) matches = height <= Number(maxH[1])
+    if (maxH !== null) return height <= Number(maxH[1])
     const minW = /\(min-width:\s*(\d+)px\)/.exec(query)
-    if (minW !== null) matches = width >= Number(minW[1])
-    if (query.includes('pointer: coarse')) matches = coarse
-    return { matches, media: query, onchange: null, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false } as unknown as MediaQueryList
-  }) as typeof window.matchMedia
-}
-
-function swipe(target: EventTarget, points: Array<[number, number]>, startMs = 100): void {
-  const mkTouch = (x: number, y: number) => ({ identifier: 1, clientX: x, clientY: y, target }) as unknown as Touch
-  target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [mkTouch(points[0]![0], points[0]![1])] }))
-  for (let i = 1; i < points.length; i += 1) {
-    const ev = new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(points[i]![0], points[i]![1])] })
-    Object.defineProperty(ev, 'timeStamp', { value: startMs + i * 20 })
-    target.dispatchEvent(ev)
-  }
-  const last = points[points.length - 1]!
-  const endEv = new TouchEvent('touchend', { bubbles: true, cancelable: true, changedTouches: [mkTouch(last[0], last[1])] })
-  Object.defineProperty(endEv, 'timeStamp', { value: startMs + points.length * 20 })
-  target.dispatchEvent(endEv)
+    if (minW !== null) return width >= Number(minW[1])
+    return query.includes('pointer: coarse') ? coarse : false
+  })
 }
 
 const sendPluginDocEvent = (send: ((c: Uint8Array) => void) | undefined, seq: number, pluginId: string, name: string, value: unknown): void => {
   send?.(encoder.encode(`event: plugin.doc.updated\ndata: ${JSON.stringify({ seq, event: { type: 'plugin.doc.updated', doc: { pluginId, name, value } } })}\n\n`))
 }
 
-const pointerDown = (el: HTMLElement) =>
-  act(async () => { el.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-
-const openNavMenu = async (trigger: HTMLElement, root: ParentNode = document): Promise<HTMLElement> => {
-  await pointerDown(trigger)
-  await waitForCondition(() => root.querySelector('.mobile-bottom-nav-menu') !== null)
-  return root.querySelector<HTMLElement>('.mobile-bottom-nav-menu')!
-}
-
-const menuItemByText = (root: ParentNode, text: string): HTMLElement =>
-  [...root.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]')].find((el) => el.textContent?.includes(text))!
-
 const clickTabLabel = async (root: ParentNode, label: string): Promise<void> => {
-  const tab = [...root.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent?.trim() === label)!
-  assert.ok(tab !== undefined, `Expected tab ${label}`)
+  const tab = getByRole(root, 'tab', { name: label, exact: true })
   await act(async () => {
     tab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
     tab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
@@ -108,7 +80,7 @@ afterEach(async () => {
   if (origNotification === undefined) delete (globalThis as Record<string, unknown>).Notification
   else (globalThis as Record<string, unknown>).Notification = origNotification
   for (const k of ['helmx:locale', 'helmx:theme', 'helmx:quiet-notify']) localStorage.removeItem(k)
-  window.matchMedia = origMatchMedia
+  matchMediaHandle?.restore(); matchMediaHandle = undefined
   Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
   Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true })
   harness.cleanup()
@@ -181,12 +153,10 @@ describe('mobile-bottom-nav', () => {
     const tabsBtn = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
     assert.ok(tabsBtn.getAttribute('data-tab-count') === '1' && tabsBtn.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null)
 
-    window.history.replaceState(null, '', '#/c/2')
-    await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
+    await actHashChange('#/c/2')
     await waitForCondition(() => tabsBtn.getAttribute('data-tab-count') === '2' && tabsBtn.querySelector('.mobile-bottom-nav-dot') === null)
 
-    window.history.replaceState(null, '', '#/c/1')
-    await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
+    await actHashChange('#/c/1')
     await waitForCondition(() => tabsBtn.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null)
 
     tabsBtn.focus()
@@ -253,7 +223,7 @@ describe('mobile-bottom-nav', () => {
     await openSheet()
     const backdrop = host.querySelector<HTMLElement>('.helmx-mobile-sheet-backdrop')!
     await flushMacrotask()
-    await pointerDown(backdrop)
+    await actPointerDown(backdrop)
     await actClick(backdrop)
     await waitForCondition(() => sheet() === null && document.activeElement === newTrigger())
 
@@ -356,7 +326,8 @@ describe('mobile-bottom-nav', () => {
 
       await actKey(zhSwitcher, 'Escape')
       await flushMacrotask(0)
-      const appsMenu = await openNavMenu(host.querySelector<HTMLElement>('[data-testid="mobile-nav-apps"]')!)
+      await actPointerDown(host.querySelector('[data-testid="mobile-nav-apps"]'))
+      const appsMenu = await findByRole(document, 'menu')
       assert.ok(appsMenu.textContent?.includes('暂无可用视图') === true)
     } finally { store.dispose() }
   })
@@ -385,14 +356,15 @@ describe('mobile-bottom-nav', () => {
     const appsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-apps"]')!
     await waitForCondition(() => appsTrigger.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null)
 
-    const menuContent = await openNavMenu(appsTrigger, host)
+    await actPointerDown(appsTrigger)
+    const menuContent = await findByRole(host, 'menu')
     assert.equal(menuContent.getAttribute('data-swipe-ignore'), 'true')
-    await act(async () => swipe(host.querySelector<HTMLElement>('.helmx-main-stage')!, [[80, 320], [110, 321], [190, 322]], 100))
+    await actSwipe(host.querySelector<HTMLElement>('.helmx-main-stage')!, [[80, 320], [110, 321], [190, 322]], 100)
     assert.equal(host.querySelector('.helmx-shell')!.classList.contains('sidebar-open'), false)
 
-    const menuItems = [...menuContent.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    const notesItem = menuItemByText(host, 'Notes App')
-    const monitorItem = menuItemByText(host, 'Live Monitor')
+    const menuItems = queryAllByRole(menuContent, 'menuitem')
+    const notesItem = getByRole(menuContent, 'menuitem', { name: 'Notes App' })
+    const monitorItem = getByRole(menuContent, 'menuitem', { name: 'Live Monitor' })
     assert.ok(menuItems.length === 2 && notesItem.querySelector('.mobile-bottom-nav-menu-count')?.textContent === '4')
     assert.ok(notesItem.querySelector('.helmx-status-light[data-tone="blocked"]') !== null && monitorItem.querySelector('.helmx-status-light[data-tone="done"]') !== null)
 
@@ -400,28 +372,28 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null && document.activeElement === appsTrigger)
 
     await actKey(appsTrigger, 'Enter')
-    await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
-    await actClick(menuItemByText(host, 'Notes App'))
+    await findByRole(host, 'menu')
+    await actClick(getByRole(host, 'menuitem', { name: 'Notes App' }))
     await waitForCondition(() => window.location.hash.startsWith('#/views/notes/index'))
     assert.ok(appsTrigger.classList.contains('active'))
 
-    await openNavMenu(appsTrigger, host)
-    assert.equal(menuItemByText(host, 'Notes App').getAttribute('data-checked'), 'true')
-    await actKey(host.querySelector<HTMLElement>('.mobile-bottom-nav-menu')!, 'Escape')
+    await actPointerDown(appsTrigger)
+    const checkedAppsMenu = await findByRole(host, 'menu')
+    assert.equal(getByRole(checkedAppsMenu, 'menuitem', { name: 'Notes App' }).getAttribute('data-checked'), 'true')
+    await actKey(checkedAppsMenu, 'Escape')
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null)
 
     const settingsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-settings"]')!
     await actKey(settingsTrigger, 'Enter')
-    await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
+    const settingsMenu = await findByRole(host, 'menu')
     for (const label of ['Models & credentials', 'Plugin Center', 'Global search', 'Preferences', 'Focus mode', 'All shortcuts']) {
-      assert.ok(menuItemByText(host, label) !== undefined, label)
+      assert.ok(getByRole(settingsMenu, 'menuitem', { name: label }) !== null, label)
     }
-    await actClick(menuItemByText(host, 'Models & credentials'))
+    await actClick(getByRole(settingsMenu, 'menuitem', { name: 'Models & credentials' }))
     await waitForCondition(() => window.location.hash.startsWith('#/settings/models'))
 
     // 「全部快捷键」收进设置菜单：底栏可见时抽屉轨道不再带工具菜单，快捷键总览仍一键可达。
-    await openNavMenu(settingsTrigger, host)
-    await actClick(menuItemByText(host, 'All shortcuts'))
+    await openMenuAndClick(settingsTrigger, 'All shortcuts', { scope: host })
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null && host.querySelector('.mobile-bottom-nav-menu') === null)
     await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
     await waitForCondition(() => document.querySelector('.shortcuts-modal') === null)
@@ -429,8 +401,7 @@ describe('mobile-bottom-nav', () => {
     assert.ok(document.activeElement === settingsTrigger)
 
     // 底栏可见时抽屉轨道不重复底栏：偏好 / 搜索 / 设置空间由「设置」菜单承担，抽屉里不再有第二个偏好按钮。
-    await openNavMenu(settingsTrigger, host)
-    await actClick(menuItemByText(host, 'Preferences'))
+    await openMenuAndClick(settingsTrigger, 'Preferences', { scope: host })
     await waitForCondition(() => host.querySelector('.appearance-preferences-popover') !== null)
     await clickTabLabel(host.querySelector<HTMLElement>('.appearance-preferences-popover')!, '简体中文')
     await actKey(host.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
@@ -449,25 +420,24 @@ describe('mobile-bottom-nav', () => {
       ['会话列表', host.querySelector('[data-testid="mobile-nav-tabs"]')?.getAttribute('aria-label'), '新建话题', '应用与视图', '设置与工具'],
     )
 
-    const zhMenu = await openNavMenu(settingsTrigger, host)
-    assert.ok(zhMenu.textContent?.includes('系统设置') && zhMenu.textContent?.includes('工具') && menuItemByText(host, '全部快捷键') !== undefined)
-    assert.equal(menuItemByText(host, '模型').getAttribute('data-checked'), 'true')
+    await actPointerDown(settingsTrigger)
+    const zhMenu = await findByRole(host, 'menu')
+    assert.ok(zhMenu.textContent?.includes('系统设置') && zhMenu.textContent?.includes('工具') && getByRole(zhMenu, 'menuitem', { name: '全部快捷键' }) !== null)
+    assert.equal(getByRole(zhMenu, 'menuitem', { name: '模型' }).getAttribute('data-checked'), 'true')
 
-    await actClick(menuItemByText(host, '全局搜索'))
+    await actClick(getByRole(zhMenu, 'menuitem', { name: '全局搜索' }))
     await waitForCondition(() => document.querySelector('.palette-modal') !== null)
     await flushMacrotask(0)
     assert.ok(document.querySelector('.palette-modal input') !== null && document.activeElement === document.querySelector('.palette-modal input'))
     await actKey(document.querySelector<HTMLElement>('.palette-modal')!, 'Escape')
     await waitForCondition(() => document.querySelector('.palette-modal') === null)
 
-    await openNavMenu(settingsTrigger, host)
-    await actClick(menuItemByText(host, '偏好设置'))
+    await openMenuAndClick(settingsTrigger, '偏好设置', { scope: host })
     await waitForCondition(() => host.querySelector('.appearance-preferences-popover') !== null)
     await actKey(host.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
     await waitForCondition(() => host.querySelector('.appearance-preferences-popover') === null && document.activeElement === settingsTrigger)
 
-    await openNavMenu(settingsTrigger, host)
-    await actClick(menuItemByText(host, '专注模式'))
+    await openMenuAndClick(settingsTrigger, '专注模式', { scope: host })
     await waitForCondition(() => host.querySelector('.helmx-shell.is-focus-mode') !== null)
     await flushMacrotask(0)
     assert.ok(host.querySelector('[data-testid="mobile-bottom-nav"]') === null && host.querySelector('.mobile-nav-toggle') === null)
@@ -562,15 +532,16 @@ describe('mobile-bottom-nav', () => {
     const appsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-apps"]')!
     await waitForCondition(() => appsTrigger.querySelector('.mobile-bottom-nav-dot[data-tone="done"]') !== null)
 
-    await openNavMenu(appsTrigger, host)
-    assert.ok(menuItemByText(host, 'Workflow Library').querySelector('.helmx-status-light[data-tone="done"]') !== null)
+    await actPointerDown(appsTrigger)
+    const wfMenu = await findByRole(host, 'menu')
+    assert.ok(getByRole(wfMenu, 'menuitem', { name: 'Workflow Library' }).querySelector('.helmx-status-light[data-tone="done"]') !== null)
 
-    await actKey(host.querySelector<HTMLElement>('.mobile-bottom-nav-menu')!, 'Escape')
+    await actKey(wfMenu, 'Escape')
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null)
     await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
     await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    const wfRailBtn = [...host.querySelectorAll<HTMLButtonElement>('.activity-rail .rail-quick-btn')].find((el) => el.getAttribute('aria-label')?.includes('Workflow Library'))!
-    assert.ok(wfRailBtn !== undefined && wfRailBtn.querySelector('.rail-quick-dot[data-tone="done"]') !== null)
+    const wfRailBtn = getByRole<HTMLButtonElement>(host, 'button', { name: 'Workflow Library', selector: '.activity-rail .rail-quick-btn' })
+    assert.ok(wfRailBtn.querySelector('.rail-quick-dot[data-tone="done"]') !== null)
   })
   test('drawer rail restores search, spaces, and the tools menu (preferences popover, shortcuts, changelog) while the bottom nav is hidden', async () => {
     setMobileViewport(390, 844, true)
@@ -582,8 +553,6 @@ describe('mobile-bottom-nav', () => {
     })
     const host = harness.getHost()!
     const drawerAside = (): HTMLElement => host.querySelector<HTMLElement>('aside.helmx-sidebar')!
-    const railMenuItem = (text: string): HTMLElement =>
-      [...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes(text))!
 
     // 底栏可见：精简轨道只保留视图目录与固定视图。
     await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
@@ -601,19 +570,17 @@ describe('mobile-bottom-nav', () => {
     for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Views space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) {
       assert.ok(drawerAside().querySelector(selector) !== null, selector)
     }
-    await pointerDown(drawerAside().querySelector<HTMLElement>('.rail-more-toggle')!)
-    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-    assert.deepEqual([...document.querySelectorAll('.rail-tools-menu [role="menuitem"]')].map((el) => el.textContent?.trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
-    await actClick(railMenuItem('Preferences'))
+    await actPointerDown(drawerAside().querySelector('.rail-more-toggle'))
+    const railMenu = await findByRole(document, 'menu')
+    assert.deepEqual(queryAllByRole(railMenu, 'menuitem').map((el) => el.textContent?.trim()), ['All shortcuts', 'Preferences', 'Version & updates'])
+    await actClick(getByRole(railMenu, 'menuitem', { name: 'Preferences' }))
     await waitForCondition(() => document.querySelector('.appearance-preferences-popover') !== null && document.querySelector('.rail-tools-menu') === null)
     await actKey(document.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
     await waitForCondition(() => document.querySelector('.appearance-preferences-popover') === null && document.activeElement === drawerAside().querySelector('.rail-more-toggle'))
 
     // 抽屉内打开全局对话框：抽屉先关闭并把焦点交给仍挂载的汉堡按钮，对话框关闭后焦点回到它（而不是落空到主舞台）。
     const navToggle = host.querySelector<HTMLElement>('.mobile-nav-toggle')!
-    await pointerDown(drawerAside().querySelector<HTMLElement>('.rail-more-toggle')!)
-    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-    await actClick(railMenuItem('All shortcuts'))
+    await openMenuAndClick(drawerAside().querySelector('.rail-more-toggle'), 'All shortcuts')
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
     assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
     assert.ok(document.activeElement === document.querySelector<HTMLElement>('.shortcuts-modal') || document.querySelector('.shortcuts-modal')?.contains(document.activeElement) === true)
@@ -623,9 +590,7 @@ describe('mobile-bottom-nav', () => {
 
     await actClick(navToggle)
     await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
-    await pointerDown(drawerAside().querySelector<HTMLElement>('.rail-more-toggle')!)
-    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-    await actClick(railMenuItem('Version & updates'))
+    await openMenuAndClick(drawerAside().querySelector('.rail-more-toggle'), 'Version & updates')
     await waitForCondition(() => document.querySelector('.hub-changelog-modal') !== null)
     await actKey(document.querySelector<HTMLElement>('.hub-changelog-modal')!, 'Escape')
     await waitForCondition(() => document.querySelector('.hub-changelog-modal') === null)
@@ -653,9 +618,7 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
     const aside = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
     for (const selector of ['.rail-search-btn', 'button[aria-label="Conversations space"]', 'button[aria-label="Settings space"]', '.activity-rail-footer .rail-more-toggle']) assert.ok(aside.querySelector(selector) !== null, selector)
-    await pointerDown(aside.querySelector<HTMLElement>('.rail-more-toggle')!)
-    await waitForCondition(() => document.querySelector('.rail-tools-menu [role="menuitem"]') !== null)
-    await actClick([...document.querySelectorAll<HTMLElement>('.rail-tools-menu [role="menuitem"]')].find((el) => el.textContent?.includes('All shortcuts'))!)
+    await openMenuAndClick(aside.querySelector('.rail-more-toggle'), 'All shortcuts')
     await waitForCondition(() => document.querySelector('.shortcuts-modal') !== null)
     assert.ok(host.querySelector('.helmx-shell.sidebar-open') === null)
     await actKey(document.querySelector<HTMLElement>('.shortcuts-modal')!, 'Escape')
@@ -682,7 +645,7 @@ describe('mobile-bottom-nav', () => {
     const toastMentioning = (cwd: string): HTMLElement | null =>
       [...host.querySelectorAll<HTMLElement>('.toast-item')].find((el) => (el.querySelector('.toast-body')?.textContent ?? '').includes(cwd)) ?? null
     const openConversation = async (id: number) => {
-      await navHash(`#/c/${id}`)
+      await actHashChange(`#/c/${id}`)
       await waitForCondition(() => window.location.hash.startsWith(`#/c/${id}`) && host.querySelector('[data-testid="mobile-nav-new"]') !== null)
     }
 
@@ -692,7 +655,7 @@ describe('mobile-bottom-nav', () => {
     assert.ok(host.querySelector('input[aria-label="New conversation working directory"]') === null)
     updateStandbyDraft(defaultKey, { text: 'draft D' })
     // 显式打开的 /srv/review-1 待命页留下草稿 A；从 /srv/review-2 会话新建仍回到默认环境，A 留在原处并得到指向 review-1 的提示。
-    await navHash(envHash(1))
+    await actHashChange(envHash(1))
     await waitForCondition(() => standbyHash(1))
     updateStandbyDraft(draftKey(1), { text: 'draft A' })
     await openConversation(2)
@@ -700,7 +663,7 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => onDefault() && toastMentioning('/srv/review-1') !== null)
     assert.equal(getStandbyDraft(draftKey(1)).text, 'draft A')
     // /srv/review-2 待命页写下草稿 B；第三个会话新建时刚被换出的是 B，提示必须指向 review-2（而不是更早的 A），并能回到 B 的坐标。
-    await navHash(envHash(2))
+    await actHashChange(envHash(2))
     await waitForCondition(() => standbyHash(2))
     updateStandbyDraft(draftKey(2), { text: 'draft B' })
     await openConversation(3)

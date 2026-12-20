@@ -8,7 +8,8 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { serverNow } from '../src/lib/server-clock.js'
-import { actClick, actKey, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, ensureHappyDom, flushMacrotask, flushMicrotasks, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { actPointerDown, findByRole, getByRole, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
 import { makeAssistantEntry, makeAsk, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -35,38 +36,24 @@ const twoTurns = () => [
 const tree = (c: ConversationSummary, entries: ConversationEntry[], storeOverrides: Parameters<typeof makeTestStore>[0] = {}) =>
   e(HostStoreProviders, { value: makeTestStore({ conversations: [c], ...storeOverrides }) }, e(ConversationTimeline, { conversation: c, detailEntries: entries, onRequestEdit: () => {} }))
 const turnBlocks = (host: ParentNode) => [...host.querySelectorAll<HTMLElement>('.msg-ai-block')]
-const menuItems = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
-const menuLabels = () => menuItems().map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
-const menuItem = (label: string) => menuItems().find((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim() === label)!
-const openMore = async (scope: Element) => {
-  const btn = scope.querySelector<HTMLButtonElement>('.msg-more-trigger')!
-  await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
-  await flushMicrotasks()
-  await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
-}
+const menuLabels = () => queryAllByRole(document.body, 'menuitem').map((el) => (el.querySelector('.helmx-dropdown-item-label')?.textContent ?? el.textContent ?? '').trim())
+const moreTrigger = (scope: Element) => scope.querySelector<HTMLButtonElement>('.msg-more-trigger')!
+const openMore = async (scope: Element) => { await actPointerDown(moreTrigger(scope)); await findByRole(document.body, 'menu') }
 const dismissMenu = async () => {
-  const menu = document.body.querySelector<HTMLElement>('[role="menu"]')
-  if (!menu) return
-  await actKey(menu, 'Escape')
+  await actKey(document.body.querySelector<HTMLElement>('[role="menu"]'), 'Escape')
   await waitForCondition(() => document.body.querySelector('[role="menu"]') === null)
   await flushMacrotask(0)
-}
-const rightClick = async (target: Element) => {
-  const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 160 })
-  await act(async () => { target.dispatchEvent(ev) })
-  await flushMicrotasks()
-  return ev
 }
 const pressTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 /** Arms the press under fake timers first, so the timer created by the app is the one we advance. */
 const armLongPress = async (target: Element) => {
-  await act(async () => { target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true, pointerId: 7, button: 0, clientX: 40, clientY: 160 })) })
+  await actPointerDown(target, { pointerType: 'touch', isPrimary: true, pointerId: 7, clientX: 40, clientY: 160 })
   await flushMicrotasks()
 }
 const advance = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms) }) }
 const touchPress = async (target: Element) => { pressTimers(); await armLongPress(target) }
 const advanceLongPress = async () => { await advance(600); vi.useRealTimers(); await flushMicrotasks() }
-const expectMenuSoon = async () => { await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null); await flushMicrotasks() }
+const expectMenuSoon = async () => { await findByRole(document.body, 'menu'); await flushMicrotasks() }
 
 test('selectModelTagTurnKeys：仅首个已知模型轮（分隔线后重新计数），未知模型不占位', () => {
   const entries = [
@@ -97,13 +84,13 @@ test('人类历史消息：时间 + 单个更多菜单（复制/编辑并重发/
       await openMore(footer)
       assert.equal(document.body.querySelector('[role="menu"] .helmx-dropdown-label')?.textContent, 'Sent at 2026-11-10 14:28:30')
       assert.deepEqual(menuLabels(), ['Copy message', 'Edit and resend', 'Fork a new conversation from this message'])
-      await actClick(menuItem('Copy message')); await flushMacrotask(0)
+      await actClick(getByRole(document.body, 'menuitem', { name: 'Copy message', exact: true })); await flushMacrotask(0)
       assert.equal(copied.at(-1), '请检查 staged diff')
       assert.ok(store.getNotices().some((n) => n.title === 'Copied'))
 
-      await openMore(footer); await actClick(menuItem('Edit and resend')); await flushMacrotask(0)
+      await openMenuAndClick(moreTrigger(footer), 'Edit and resend', { exact: true }); await flushMacrotask(0)
       assert.deepEqual(edits, [{ text: '请检查 staged diff', entryId: 1 }])
-      await openMore(footer); await actClick(menuItem('Fork a new conversation from this message')); await flushMacrotask(0)
+      await openMenuAndClick(moreTrigger(footer), 'Fork a new conversation from this message', { exact: true }); await flushMacrotask(0)
       assert.deepEqual(forks, [1])
       assert.ok(host.querySelector('[role="menu"]') === null)
       // Trigger stays a single keyboard stop that reveals the row on focus.
@@ -154,7 +141,7 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
       // History menu: copy reply + fork, no regenerate.
       await openMore(firstFooter)
       assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
-      await actClick(menuItem('Copy reply')); await flushMacrotask(0)
+      await actClick(getByRole(document.body, 'menuitem', { name: 'Copy reply', exact: true })); await flushMacrotask(0)
       assert.equal(copied.at(-1), '第一答')
     })
 
@@ -171,7 +158,7 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
         const history = turnBlocks(host)[0]!.querySelector<HTMLElement>('.msg-ai-footer')!
         await openMore(history)
         assert.deepEqual(menuLabels(), ['Copy final reply', 'Copy full response', 'Fork a new conversation from here'])
-        await actClick(menuItem('Copy full response')); await flushMacrotask(0)
+        await actClick(getByRole(document.body, 'menuitem', { name: 'Copy full response' })); await flushMacrotask(0)
         assert.equal(copied.at(-1), '先看配置\n\n最终结论')
       })
     })
@@ -190,9 +177,7 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
 test('长按仅限消息外围（页脚）：正文/已有选区不触发；同手势平台重复事件被消费，Shift+右键/选区/正文照常放行；Esc 回焦', async () => {
   const fire = async (target: Element, init: MouseEventInit) => {
     const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, ...init })
-    await act(async () => { target.dispatchEvent(ev) })
-    await flushMicrotasks()
-    return ev
+    await actEvent(target, ev); await flushMicrotasks(); return ev
   }
   await withMountedRoot(tree(conv(), twoTurns()), async ({ host }) => {
     const history = turnBlocks(host)[0]!
@@ -243,7 +228,7 @@ test('长按仅限消息外围（页脚）：正文/已有选区不触发；同�
 
     // Movement cancels the press.
     await touchPress(footer)
-    await act(async () => { footer.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'touch', pointerId: 7, clientX: 70, clientY: 170 })) })
+    await actEvent(footer, new PointerEvent('pointermove', { bubbles: true, pointerType: 'touch', pointerId: 7, clientX: 70, clientY: 170 }))
     await advanceLongPress()
     assert.ok(document.body.querySelector('[role="menu"]') === null)
 
