@@ -15,20 +15,12 @@ import nix from 'highlight.js/lib/languages/nix'
 import powershell from 'highlight.js/lib/languages/powershell'
 import protobuf from 'highlight.js/lib/languages/protobuf'
 import scala from 'highlight.js/lib/languages/scala'
+import { registerExtraHighlightLanguages, resolveHighlightLanguage } from '../highlight-shared.js'
 import type { CodeHighlightSpan, HljsTokenKind } from './types.js'
 
-const EXTRA_LANGUAGES: ReadonlyArray<readonly [string, Parameters<typeof hljs.registerLanguage>[1]]> = [
-  ['dockerfile', dockerfile], ['protobuf', protobuf], ['nginx', nginx],
-  ['powershell', powershell], ['cmake', cmake], ['dart', dart],
-  ['elixir', elixir], ['groovy', groovy], ['nix', nix], ['scala', scala],
-]
-for (const [name, grammar] of EXTRA_LANGUAGES) hljs.registerLanguage(name, grammar)
-
-const HIGHLIGHT_LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
-  vue: 'xml', svelte: 'xml', astro: 'xml', docker: 'dockerfile', proto: 'protobuf',
-  ps1: 'powershell', pwsh: 'powershell', json5: 'json', nginxconf: 'nginx',
-  gql: 'graphql', make: 'makefile', mk: 'makefile', gradle: 'groovy', ex: 'elixir', exs: 'elixir',
-}
+registerExtraHighlightLanguages(hljs, {
+  dockerfile, protobuf, nginx, powershell, cmake, dart, elixir, groovy, nix, scala,
+})
 
 const SKIP_HIGHLIGHT_LANGS = new Set(['', 'mermaid', 'text', 'plaintext'])
 const NAMED_HTML_ENTITIES = new Set(['amp', 'lt', 'gt', 'quot', 'apos'])
@@ -69,8 +61,7 @@ function resolveHljsTokenKind(rawClassAttr: string, parentClasses: readonly stri
 /** Runs `highlight.js` on `code` and extracts UTF-16 `[from, to)` spans without DOM parsing. */
 export function extractCodeHighlightSpans(code: string, language: string): ReadonlyArray<CodeHighlightSpan> {
   if (code.length === 0) return []
-  const rawLang = language.trim().toLowerCase().split(/\s+/)[0] ?? ''
-  const normalizedLang = HIGHLIGHT_LANGUAGE_ALIASES[rawLang] ?? rawLang
+  const normalizedLang = resolveHighlightLanguage(language)
   if (SKIP_HIGHLIGHT_LANGS.has(normalizedLang) || !hljs.getLanguage(normalizedLang)) return []
 
   let html: string

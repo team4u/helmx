@@ -38,6 +38,7 @@ import {
 import { createCodeBlockNodeView, type CodeBlockNodeViewController } from './code-block-node-view.js'
 import { buildCodeBlockHighlightDecorations } from './code-highlight.js'
 import { createResolvedImageNodeView } from './image-node-view.js'
+import { GITHUB_ALERT_PREFIX_RE } from '../markdown-syntax.js'
 import { isStrictModModifier } from './config.js'
 import { resolveEditorKeyIntent } from './keymap.js'
 import {
@@ -110,7 +111,6 @@ function moveDocumentBlocks(view: EditorView, direction: -1 | 1): boolean {
   return true
 }
 
-const GITHUB_ALERT_PREFIX_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=[ \t]*(?:\n|$))/i
 const GITHUB_ALERT_CLASSES: Readonly<Record<GitHubAlertKind, string>> = {
   note: 'helmx-md-alert helmx-md-alert--note', tip: 'helmx-md-alert helmx-md-alert--tip',
   important: 'helmx-md-alert helmx-md-alert--important', warning: 'helmx-md-alert helmx-md-alert--warning',

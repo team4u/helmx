@@ -17,6 +17,9 @@ import {
   rightStageFrameKey, setRememberedTabRightStage, shouldPushRightStageFrameHistory,
   type RememberedTabRightStage,
 } from '../src/lib/right-stage-model.js'
+import {
+  promoteTabMru, reconcileClosedActiveKey, rekeyTabCollection, replaceTabInPlace,
+} from '../src/lib/tab-group-primitives.js'
 import { hydrateTabRightStage, serializeTabRightStage } from '../src/lib/workspace-scene-model.js'
 import {
   buildRightStageTabStripItems, resolveEffectiveRightWorkbenchConvId, resolveRightFrameLabel,
@@ -315,4 +318,37 @@ test('workspaceTabs doc frames derive right-stage keys from keyParams and stay i
     'views:builtin:notes/library?path=inbox%2Fb.md',
   ])
   assert.equal(rehydrated.stage.activeKey, 'views:builtin:notes/library?path=inbox%2Fb.md')
+})
+
+test('tab-group-primitives: promoteTabMru, reconcileClosedActiveKey, replaceTabInPlace, and rekeyTabCollection', () => {
+  type Item = { key: string; pinned?: boolean }
+  const keyOf = (i: Item) => i.key
+  const items: Item[] = [{ key: 'a' }, { key: 'b' }, { key: 'c' }]
+
+  assert.deepEqual(promoteTabMru(['b', 'stale'], items, keyOf, { promoteKey: 'c', appendMissing: true }), ['c', 'b', 'a'])
+  assert.deepEqual(promoteTabMru(['b', 'a'], items, keyOf, { dropKey: 'b', appendMissing: false }), ['a'])
+
+  // Neighbor order & MRU fallback policies
+  assert.equal(reconcileClosedActiveKey(items, [items[0]!, items[2]!], 'b', keyOf, { mru: ['a'], neighborOrder: 'right-then-left' }), 'a')
+  assert.equal(reconcileClosedActiveKey(items, [items[0]!, items[2]!], 'b', keyOf, { neighborOrder: 'left-then-right' }), 'a')
+  assert.equal(reconcileClosedActiveKey(items, [items[0]!, items[2]!], 'b', keyOf, { neighborOrder: 'right-then-left' }), 'c')
+  assert.equal(reconcileClosedActiveKey(items, [items[0]!, items[2]!], 'b', keyOf, { fallbackActiveKey: 'c', mru: ['a'] }), 'c')
+
+  // In-place replacement drops old key from MRU and promotes new key unless fixed
+  const replaced = replaceTabInPlace(items, ['b', 'a', 'c'], 1, { key: 'x' }, keyOf, { appendMissingMru: false })
+  assert.deepEqual(replaced.tabs.map(keyOf), ['a', 'x', 'c'])
+  assert.deepEqual([replaced.activeKey, replaced.mru], ['x', ['x', 'a', 'c']])
+  const replacedFixed = replaceTabInPlace(items, ['b', 'a', 'c'], 1, { key: 'x' }, keyOf, { isFixed: true })
+  assert.deepEqual([replacedFixed.activeKey, replacedFixed.mru], ['x', ['a', 'c']])
+
+  // Rekeying deduplicates colliding keys via mergeCollision and remaps active/mru/preview
+  const rekeyed = rekeyTabCollection(
+    { tabs: [{ key: 'raw-1' }, { key: 'raw-2', pinned: true }, { key: 'keep' }], activeKey: 'raw-1', mru: ['raw-2', 'raw-1', 'keep'], previewKey: 'raw-1' },
+    keyOf,
+    (it) => (it.key.startsWith('raw-') ? { ...it, key: 'canon' } : it),
+    (existing, incoming) => (incoming.pinned ? { ...existing, pinned: true } : existing),
+  )
+  assert.deepEqual(rekeyed.tabs, [{ key: 'canon', pinned: true }, { key: 'keep' }])
+  assert.deepEqual([rekeyed.activeKey, rekeyed.previewKey, rekeyed.mru], ['canon', 'canon', ['canon', 'keep']])
+  assert.deepEqual([...rekeyed.rekeyed.entries()], [['raw-1', 'canon'], ['raw-2', 'canon']])
 })
