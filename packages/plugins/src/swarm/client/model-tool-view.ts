@@ -1,13 +1,14 @@
 /**
  * Pure derivation for builtin:swarm tool-call timeline rows (Fast Refresh compliant).
  */
+import { truncateText } from '@helmx/plugin-client'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import { isNonNegInt, isPlainObject, isPosInt, type BoardPostKind } from './board-model.ts'
 
 function asTrimmed(v: unknown, maxChars: number): string | undefined {
   if (typeof v !== 'string') return undefined
   const t = v.trim()
-  return t === '' ? undefined : t.length > maxChars ? `${t.slice(0, maxChars - 1)}…` : t
+  return t === '' ? undefined : truncateText(t, maxChars)
 }
 
 export const extractSwarmPresentationMeta = (props: ToolViewProps): Readonly<Record<string, unknown>> | undefined =>

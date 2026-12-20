@@ -1,7 +1,7 @@
 /** builtin:mermaid client component: on-demand ```mermaid code-block rendering with lazy fullscreen modal. */
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Button, Callout, CopyButton, IconButton, LoadingState } from '@helmx/ui'
-import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import { putBoundedCacheEntry, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import type { MarkdownCodeBlockProps } from '@helmx/protocol/browser'
 import { renderMermaidSvg } from './mermaid-loader.ts'
 import { MERMAID_COPY as C } from './copy.ts'
@@ -13,11 +13,7 @@ let cachedModal: ModalComponent | null = null
 const svgCache = new Map<string, string>()
 
 function cacheSvg(key: string, svg: string): void {
-  if (svgCache.size >= 200) {
-    const oldest = svgCache.keys().next().value
-    if (oldest !== undefined) svgCache.delete(oldest)
-  }
-  svgCache.set(key, svg)
+  putBoundedCacheEntry(svgCache, key, svg, 200)
 }
 
 function LazyMermaidPreviewModal({ code, svg, onClose }: { code: string; svg: string | null; onClose: () => void }): ReactNode {

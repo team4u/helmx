@@ -2,7 +2,7 @@
  * Data hooks for the builtin:swarm client (strict boundary parsing, cancellation-safe).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { usePluginContext, usePluginLocale, useSharedNowMs } from '@helmx/plugin-client'
+import { formatErrorMessage, usePluginContext, usePluginLocale, useSharedNowMs, utf8ByteLength } from '@helmx/plugin-client'
 import {
   isPlainObject, parseBoardReadPage, parseBoardView, parseListGroupsResponse,
   type BoardPost, type BoardViewDoc, type SwarmGroupOption,
@@ -13,7 +13,6 @@ export { useSharedNowMs as useElapsedNowMs }
 
 const BOARD_WINDOW_BYTES = 256 * 1024
 const BOARD_WINDOW_POSTS = 200
-const postEncoder = new TextEncoder()
 
 function mergeBoardTail(existing: readonly BoardPost[], incoming: readonly BoardPost[]): BoardPost[] {
   const bySeq = new Map(existing.map((post) => [post.seq, post]))
@@ -22,13 +21,13 @@ function mergeBoardTail(existing: readonly BoardPost[], incoming: readonly Board
   const retained: BoardPost[] = []
   let bytes = 0
   for (const post of sorted) {
-    bytes += postEncoder.encode(JSON.stringify(post)).length + 1
+    bytes += utf8ByteLength(JSON.stringify(post)) + 1
     if (retained.length >= BOARD_WINDOW_POSTS || bytes > BOARD_WINDOW_BYTES) break
     retained.push(post)
   }
   return retained.reverse()
 }
-const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+const errText = formatErrorMessage
 
 export interface SwarmBoardFallbackState { view: BoardViewDoc | undefined; loading: boolean; error: string | undefined; reload: () => void }
 export interface SwarmConversationGroupsFallbackState { groups: SwarmGroupOption[]; loading: boolean; error: string | undefined; loadOlder?: () => void; showLatest?: () => void }

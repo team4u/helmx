@@ -8,7 +8,7 @@ import {
   Button, Callout, Card, ConfirmDialog, ErrorText, Field, HelmxIcon, HelperText, Input,
   LoadingState, MarkdownEditor, Select, Stack, Switch, type SelectOption,
 } from '@helmx/ui'
-import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
+import { formatErrorMessage, usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
   MEMORY_COPY as C, memoryCharCount, memoryConfirmDeleteTopicBody, memoryDreamCandidates,
   memoryDreamLastError, memoryDreamLastRun, memoryDreamNextRun, memoryDreamRunResult,
@@ -39,7 +39,7 @@ const emptyPanel = (profileId: string, generation: number, loading = false): Pan
   creating: null, confirmDeleteTopic: null, error: null, busy: loading ? 'load' : null,
   dreamStatus: null, dreamError: null, dreamBusy: loading ? 'status' : null, dreamRefreshFailed: false,
 })
-const errorMessage = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+const errorMessage = formatErrorMessage
 const isCoreDirty = (memory: MemoryGetResult | null, drafts: Record<string, TargetDraft>): boolean =>
   memory !== null && drafts[CORE_TARGET_VALUE] !== undefined && drafts[CORE_TARGET_VALUE].content !== memory.content
 const isTopicDirty = (loaded: LoadedTopic | undefined, draft: TargetDraft | undefined): boolean =>

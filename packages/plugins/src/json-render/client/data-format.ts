@@ -6,6 +6,7 @@
  * Only this module touches `@helmx/ui` (for the host's byte/duration rounding); the enum itself stays importable
  * server-side from `data-contract.ts` without loading React.
  */
+import { pad2 } from '@helmx/plugin-client'
 import { formatBytes, formatDurationMs, type HelmxLocale } from '@helmx/ui'
 import { SPEC_VALUE_FORMATS, isSpecValueFormat, type SpecValueFormat } from '../data-contract.js'
 
@@ -65,8 +66,6 @@ export function toEpochMs(v: unknown): number | null {
   }
   return null
 }
-
-const pad2 = (n: number): string => String(n).padStart(2, '0')
 
 function formatDateTime(ms: number, locale: HelmxLocale, withTime: boolean): string {
   // Hand-rolled instead of Intl: identical output in happy-dom / older runtimes and no locale-data dependency.

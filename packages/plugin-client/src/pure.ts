@@ -29,3 +29,8 @@ export { allocateHeadingSlug, extractMdastHeadingText, parseMarkdownAst, readMar
 export type { MarkdownAstNode, MarkdownDocumentHeading } from './markdown-document.js'
 
 export { isSchemaTimezoneValue, readSchemaValuePath, schemaFormErrorsFrom, schemaValuePath } from '@helmx/protocol/browser'
+export {
+  asRecord, formatErrorMessage, getBoundedCacheEntry, isNonNegInt, isPosInt, isRecord, pad2,
+  putBoundedCacheEntry, readEnumValue, readNonEmptyString, readString, readTrimmedString,
+  readTrimmedStrings, truncateText, utf8ByteLength,
+} from './client-utils.js'

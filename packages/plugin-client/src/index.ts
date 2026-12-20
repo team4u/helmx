@@ -146,3 +146,10 @@ export { isSchemaTimezoneValue, readSchemaValuePath, schemaFormErrorsFrom, schem
 
 export { captureMarkdownViewport, collectMarkdownBlocks, parseMarkdownViewport, restoreMarkdownViewport } from './markdown-viewport.js'
 export type { MarkdownViewport, MarkdownViewportBlock } from './markdown-viewport.js'
+
+// ---- Shared pure decoders, text, and bounded LRU cache helpers ----
+export {
+  asRecord, formatErrorMessage, getBoundedCacheEntry, isNonNegInt, isPosInt, isRecord, pad2,
+  putBoundedCacheEntry, readEnumValue, readNonEmptyString, readString, readTrimmedString,
+  readTrimmedStrings, truncateText, utf8ByteLength,
+} from './client-utils.js'

@@ -1,4 +1,5 @@
 /** Pure state parsing, card synthesis, filtering, validation, and starter preset builders for builtin:tiers client. */
+import { isRecord } from '@helmx/plugin-client'
 import type { HelmxLocale, HostModelEntry, ModelTierSpec } from '@helmx/protocol/browser'
 import type { TierTemplate } from '../contracts.js'
 
@@ -18,7 +19,6 @@ export interface TierFormDraft { id: string; model: string; thinkingLevel: strin
 export interface SetTierActionInput { id: string; model: string; thinkingLevel?: string; description?: string }
 export interface ParsedTiersDoc { tiers: Record<string, ModelTierSpec>; templates: TierTemplateView[]; activeTemplate?: string }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 
 export function parseTiersStateDoc(raw: unknown): ParsedTiersDoc {

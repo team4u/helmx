@@ -1,4 +1,5 @@
 /** Pure runtime parsers, eligibility guards, and presentation view models for builtin:steps client. */
+import { isNonNegInt, isPosInt, isRecord } from '@helmx/plugin-client'
 import type { BadgeTone, StatusLightTone } from '@helmx/ui'
 import type { ConversationStatus, ConversationSummary } from '@helmx/protocol/browser'
 import type { StepItem, StepStatus, StepsSessionView, StepsSettledOutcome, StepsToolPresentationMeta } from './types.ts'
@@ -9,8 +10,8 @@ const VALID_STEP_STATUSES: ReadonlySet<string> = new Set<StepStatus>(['pending',
 const VALID_SETTLED_OUTCOMES: ReadonlySet<string> = new Set<StepsSettledOutcome>(['completed', 'failed', 'aborted'])
 const TERMINAL_STATUSES: ReadonlySet<StepStatus> = new Set<StepStatus>(['done', 'skipped', 'failed'])
 
-export const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
-const isSafeIntMin = (v: unknown, min: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min
+export { isRecord as isPlainObject }
+const isPlainObject = isRecord
 
 function parseStepItems(raw: unknown): StepItem[] | undefined {
   if (!Array.isArray(raw)) return undefined
@@ -48,7 +49,7 @@ export function parseStepsSessionView(raw: unknown): StepsSessionView | undefine
   if (!isPlainObject(raw)) return undefined
   const steps = parseStepItems(raw['steps'])
   const { version, updatedAt, settledOutcome: settledRaw } = raw
-  if (!steps || !isSafeIntMin(version, 0) || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt < 0) {
+  if (!steps || !isNonNegInt(version) || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt < 0) {
     return undefined
   }
   const allTerminal =
@@ -61,7 +62,7 @@ export function parseStepsSessionView(raw: unknown): StepsSessionView | undefine
 export function parseStepsToolPresentationMeta(raw: unknown): StepsToolPresentationMeta | undefined {
   if (!isPlainObject(raw)) return undefined
   const steps = parseStepItems(raw['steps'])
-  if (!steps || !isSafeIntMin(raw['version'], 1)) return undefined
+  if (!steps || !isPosInt(raw['version'])) return undefined
   const c = summarizeStepItems(steps)
   return {
     version: raw['version'], total: steps.length, done: c.done, inProgressCount: c.inProgress,

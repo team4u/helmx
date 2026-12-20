@@ -9,7 +9,7 @@ import {
   PopoverContent, PopoverHeader, PopoverRoot, PopoverTrigger, formatStopwatchMs,
 } from '@helmx/ui'
 import {
-  ConversationActivityLine, useComposerCommand, useConversation, useConversations, usePluginAction, usePluginContext,
+  ConversationActivityLine, truncateText, useComposerCommand, useConversation, useConversations, usePluginAction, usePluginContext,
   usePluginLocale, usePluginSessionDocState, usePluginTranslator, useSharedNowMs,
   type ComposerCommandInvokeMeta,
 } from '@helmx/plugin-client'
@@ -111,7 +111,7 @@ function BtwJoinPopover(props: { conversationId: number; crossProfileId?: string
             </div>
           ) : (
             <div className="btw-join-preview text-xs text-muted break-word">
-              {latestReply.length <= 220 ? latestReply : `${latestReply.slice(0, 219).trimEnd()}…`}
+              {truncateText(latestReply, 220, { trimEnd: true })}
             </div>
           )}
 
