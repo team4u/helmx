@@ -620,7 +620,7 @@ export interface PluginClientContext {
   openScreen(target: string, options?: OpenScreenOptions): void
   closeScreen?(target: string, options?: CloseScreenOptions): void
   openSplitScreen(target: string, options?: OpenScreenOptions): void
-  openAgentStandby(profileId: string, options?: OpenAgentStandbyOptions): void
+  openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): void
   openConversationDrawer(conversationId: number): void
   openArtifact(artifactId: string): void
   openWorkspaceFile?(options: OpenWorkspaceFileOptions): Promise<boolean>

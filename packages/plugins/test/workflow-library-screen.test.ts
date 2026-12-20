@@ -307,7 +307,7 @@ test('绑定新会话打开标准草稿并预填工作流命令', async () => {
   })
 })
 
-test('缺少 Profile 时打开标准 Profile 选择页', async () => {
+test('缺少 Profile 时仍打开标准新建草稿', async () => {
   await mountLibrary({
     conversationId: 14,
     conversations: [makeConvSummary(14, { profileId: '' })],
@@ -316,9 +316,11 @@ test('缺少 Profile 时打开标准 Profile 选择页', async () => {
     const drawer = ui.container.querySelector('.wf-lib-drawer')!
     await actClick(submitRunButton(drawer))
     await flushAct()
-    assert.deepEqual(h.log.screens, ['profiles'])
+    assert.deepEqual(h.log.standbyOpens.at(-1), {
+      options: { cwd: '/tmp', appendText: '/workflow:profile-wf ', dedupeToken: 'workflow:profile-wf' },
+    })
+    assert.deepEqual(h.log.screens, [])
     assert.equal(h.log.notices.length, 0)
-    assert.equal(h.log.standbyOpens.length, 0)
   })
 })
 

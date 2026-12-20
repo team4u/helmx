@@ -72,7 +72,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     actions: [] as Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number; opts?: { intent?: 'query' } }>,
     inputs: [] as Array<{ conversationId: number } & Parameters<SDK.PluginClientHostPort['submitConversationInput']>[1]>,
     targets: [] as Array<{ target: string; split?: boolean }>,
-    standbyCalls: [] as Array<{ profileId: string; options?: SDK.OpenAgentStandbyOptions }>,
+    standbyCalls: [] as Array<{ profileId?: string; options?: SDK.OpenAgentStandbyOptions }>,
     drawers: [] as number[], artifacts: [] as Array<{ artifactId: string; conversationId?: number }>,
     workbench: [] as Array<boolean | string>, notices: [] as Array<{ message: string; tone: string; conversationId?: number }>,
     docs: [] as Array<{ pluginId: string; docName: string; conversationId?: number }>,
@@ -111,7 +111,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number, opts?: { intent?: 'query' }) => { log.actions.push({ pluginId, actionId, input, conversationId, ...(opts !== undefined ? { opts } : {}) }); return Promise.resolve({ done: true }) },
     submitConversationInput: (conversationId, input) => { log.inputs.push({ conversationId, ...input }); return Promise.resolve() },
     openTarget: (target: string, options?: { split?: boolean }) => { log.targets.push({ target, split: options?.split }) },
-    openAgentStandby: (profileId: string, options?: SDK.OpenAgentStandbyOptions) => { log.standbyCalls.push({ profileId, ...(options !== undefined ? { options } : {}) }) },
+    openAgentStandby: (profileId?: string, options?: SDK.OpenAgentStandbyOptions) => { log.standbyCalls.push({ ...(profileId !== undefined ? { profileId } : {}), ...(options !== undefined ? { options } : {}) }) },
     openConversationDrawer: (id: number) => { log.drawers.push(id) },
     openArtifactPreview: (artifactId: string, conversationId?: number) => { log.artifacts.push({ artifactId, conversationId }) },
     setWorkbenchOpen: (open: boolean) => { log.workbench.push(open) },
@@ -334,7 +334,7 @@ test('createPluginClientContext: actions, input, nav, workbench, docs, validatio
 
   const noConv = SDK.createPluginClientContext(createReactiveHostPort().port, 'p1', undefined)
   await assert.rejects(() => noConv.submitInput('x'), /submitInput has no target conversation/)
-  assert.throws(() => noConv.openAgentStandby('   '), /non-empty profileId/)
+  noConv.openAgentStandby('   ')
   assert.throws(() => { void noConv.callAction('a', 1, { conversationId: 0 }) }, /must be a positive integer/)
   await assert.rejects(() => noConv.getPluginSessionDoc('runs'), /getPluginSessionDoc has no target conversation/)
 

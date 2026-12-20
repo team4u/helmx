@@ -131,15 +131,10 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
   }
   const handleBindNewConversation = () => {
     if (bindPending) return
-    const profileId = currentConversation?.profileId
-    if (!profileId) {
-      ctx.openScreen('profiles')
-      return
-    }
     setBindPending(true)
     setBindError(undefined)
     try {
-      ctx.openAgentStandby(profileId, {
+      ctx.openAgentStandby(currentConversation?.profileId, {
         ...(currentConversation?.nodeId ? { nodeId: currentConversation.nodeId } : {}),
         ...(currentConversation?.cwd ? { cwd: currentConversation.cwd } : {}),
         appendText: `/workflow:${item.name} `,

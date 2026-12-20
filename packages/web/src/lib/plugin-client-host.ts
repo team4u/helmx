@@ -7,6 +7,8 @@ import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { openWorkspaceFileVerified } from '../conversation/preview-blob-hooks.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { getStandbyDraft, mergeStandbyDraftAppendText, standbyDraftKey, updateStandbyDraft, type StandbyDraftState } from '../conversation/conversation-stores.js'
+import { getLastCreatedProfileId } from '../profiles/last-created-profile.js'
+import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
@@ -24,6 +26,21 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     return cachedTranslator
   }
   const resolveSplit = (prefer: boolean): boolean => prefer && !(store.getRightStage().tabs.length === 0 && isNarrowViewportForSplit())
+  const resolveStandbyProfile = (profileId?: string): string => {
+    const explicit = profileId?.trim()
+    if (explicit) return explicit
+    const profiles = store.getProfilesSlice().profiles
+    const candidates = buildNewTopicCandidates({
+      profiles,
+      conversations: store.getConversations(),
+      plugins: store.getPlugins(),
+      sidebarItems: store.getGroupedUi().sidebarItems,
+      locale: store.getLocale(),
+    }, getLastCreatedProfileId(store.uiState))
+    const preferred = candidates[0]?.profileId
+    if (!preferred) throw new Error('No selectable profile is available for a new conversation')
+    return preferred
+  }
   const sub = <T>(sel: (s: ReturnType<typeof store.zustand.getState>) => T, eq?: (a: T, b: T) => boolean) =>
     (listener: () => void) => store.zustand.subscribe(sel, () => listener(), eq ? { equalityFn: eq } : undefined)
 
@@ -118,8 +135,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     },
     closeTarget: (target, options) => store.actions.closeTarget(target, options),
     openAgentStandby: (profileId, options) => {
-      const pid = typeof profileId === 'string' ? profileId.trim() : ''
-      if (!pid) throw new Error('openAgentStandby requires a non-empty profileId')
+      const pid = resolveStandbyProfile(profileId)
       const nodeId = typeof options?.nodeId === 'string' && options.nodeId.trim() ? options.nodeId.trim() : undefined
       const cwd = typeof options?.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : undefined
       const split = resolveSplit(options?.split === true)

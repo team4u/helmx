@@ -204,7 +204,7 @@ export interface SpyPluginClientContext extends PluginClientContext {
   openScreenCalls: Array<{ target: string; options?: OpenScreenOptions }>
   closeScreenCalls: Array<{ target: string; options?: CloseScreenOptions }>
   openSplitScreenCalls: string[]
-  openAgentStandbyCalls: Array<{ profileId: string; options?: OpenAgentStandbyOptions }>
+  openAgentStandbyCalls: Array<{ profileId?: string; options?: OpenAgentStandbyOptions }>
   openConversationDrawerCalls: number[]
   openArtifactCalls: string[]
   openWorkbenchCalls: Array<{ panelId?: string; params?: Record<string, unknown> }>

@@ -233,7 +233,7 @@ export interface WorkflowHostLog {
   notices: Array<{ message: string; tone: string; options?: PluginNotifyOptions }>
   loadDetailCalls: number[]
   liveSubscriptions: number[]
-  standbyOpens: Array<{ profileId: string; options?: SDKTypes.OpenAgentStandbyOptions }>
+  standbyOpens: Array<{ profileId?: string; options?: SDKTypes.OpenAgentStandbyOptions }>
   activeToolCallIds: Set<string>
 }
 
@@ -340,7 +340,7 @@ export function createWorkflowHostHarness(init: {
     getPluginSessionDoc: async (_p: string, _d: string, convId: number) => ({ runs: sessionRuns.get(convId) ?? emptyRuns }),
     subscribeSessionDoc: (_key: unknown, listener: () => void) => subSet(listeners, listener),
     getSessionDocState: getState,
-    openAgentStandby: (profileId: string, options?: SDKTypes.OpenAgentStandbyOptions) => { log.standbyOpens.push({ profileId, ...(options !== undefined ? { options } : {}) }) },
+    openAgentStandby: (profileId?: string, options?: SDKTypes.OpenAgentStandbyOptions) => { log.standbyOpens.push({ ...(profileId !== undefined ? { profileId } : {}), ...(options !== undefined ? { options } : {}) }) },
     invokePluginAction: async (pluginId: string, actionId: string, input: unknown) => {
       log.actions.push({ pluginId, actionId, input })
       if (init.onAction !== undefined) {

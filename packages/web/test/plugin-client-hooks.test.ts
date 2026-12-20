@@ -214,7 +214,7 @@ test('openAgentStandby：分屏/窄屏退化、幂等草稿与引用、replaceTa
     port.openAgentStandby('coder', { appendText: '[D](d.md)\n', dedupeToken: '(d.md)' })
     assert.equal(getStandbyDraft(sendingKey).text, 'Sending...')
     assert.equal(getStandbyDraft(anchoredKey).text, 'Anchored...')
-    assert.throws(() => port.openAgentStandby('   '), /non-empty profileId/)
+    assert.throws(() => port.openAgentStandby('   '), /No selectable profile is available/)
   })
 
   // 5) nodeId / cwd 坐标绑定与隔离草稿

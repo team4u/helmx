@@ -115,7 +115,7 @@ export interface PluginClientActionPort {
 export interface PluginClientNavigationPort {
   openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions): void
   closeTarget?(target: string, options?: CloseScreenOptions): void
-  openAgentStandby(profileId: string, options?: OpenAgentStandbyOptions): void
+  openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): void
   openConversationDrawer(conversationId: number): void
   openArtifactPreview(artifactId: string, conversationId?: number): void
   openWorkspaceFile?(options: { conversationId: number; path: string; startLine?: number; endLine?: number }): Promise<boolean>
