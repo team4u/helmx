@@ -2,13 +2,13 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
-import { actClick, ensureHappyDom, flushMicrotasks, settle, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, ensureHappyDom, flushMicrotasks, settle, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { makeAssistantEntry, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
 ensureHappyDom()
 
 const React = (await import('react')).default
-const { act } = await import('react')
 const { renderToString } = await import('react-dom/server')
 const { isAssistantTurnBusy } = await import('../src/conversation/timeline-model.js')
 type AssistantTurn = import('../src/conversation/timeline-model.js').AssistantTurn
@@ -83,16 +83,10 @@ test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制菜
     await withMountedRoot(renderTimelineTree(convIdle, entries), async ({ host, rerender }) => {
       const copyBtn = host.querySelector<HTMLButtonElement>('.msg-ai-block .msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
       assert.ok(copyBtn.classList.contains('btn-icon-xs') && copyBtn.classList.contains('helmx-copy-menu-trigger') && copyBtn.getAttribute('aria-haspopup') === 'menu')
-      const pick = async (label: string) => {
-        await settle()
-        await act(async () => { copyBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })); await Promise.resolve() })
-        await flushMicrotasks()
-        await actClick([...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label))!)
-        await flushMicrotasks()
-      }
-      await pick('Copy final reply')
+      await openMenuAndClick(copyBtn, 'Copy final reply'); await flushMicrotasks()
       assert.equal(copied.at(-1), '端口配置为 3202，运行正常。')
-      await pick('Copy full response')
+      await settle()
+      await openMenuAndClick(copyBtn, 'Copy full response'); await flushMicrotasks()
       assert.equal(copied.at(-1), '我先读取配置文件看一下。\n\n端口配置为 3202，运行正常。')
 
       await rerender(renderTimelineTree(convIdle, [entries[0]!, entries[3]!]))
@@ -136,7 +130,7 @@ test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状�
     await update('more output')
     assert.equal(top, 300)
     top = 80
-    await act(async () => { viewport.dispatchEvent(new Event('scroll')) })
+    await actEvent(viewport, new Event('scroll'))
     assert.ok(latest() === null)
     height = 600
     await update('latest output')
@@ -144,7 +138,7 @@ test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状�
     // A programmatic disclosure reveal reaching the bottom must not re-enable auto-follow.
     viewport.setAttribute('data-disclosure-scrolling', '')
     top = 400
-    await act(async () => { viewport.dispatchEvent(new Event('scroll')) })
+    await actEvent(viewport, new Event('scroll'))
     viewport.removeAttribute('data-disclosure-scrolling')
     height = 640
     await update('after disclosure scroll')
@@ -209,15 +203,12 @@ test.each([
       clientHeight: { value: clientHeight }, scrollHeight: { get: () => height },
       scrollTop: { get: () => top, set: (value: number) => { top = Math.min(value, height - clientHeight) } },
     })
-    const scrollTo = (nextTop: number) => act(async () => {
-      viewport.scrollTop = nextTop
-      viewport.dispatchEvent(new Event('scroll'))
-    })
+    const scrollTo = (nextTop: number) => { viewport.scrollTop = nextTop; return actEvent(viewport, new Event('scroll')) }
     await rerender(liveTree(2))
     assert.equal(top, 300)
 
     if (action === 'wheel') {
-      await act(async () => { viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true })) })
+      await actEvent(viewport, new WheelEvent('wheel', { deltaY: -1, bubbles: true }))
     } else if (action === 'close-output') {
       await actClick(tool)
       await actClick(tool)

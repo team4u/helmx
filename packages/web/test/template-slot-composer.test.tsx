@@ -9,20 +9,8 @@ import * as React from 'react'
 import { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ConversationSummary, Profile, PromptTemplate } from '@helmx/protocol'
-import {
-  actClick,
-  actKey,
-  actType,
-  buttonByText,
-  ensureHappyDom,
-  flushMacrotask,
-  mockMatchMedia,
-  mountDomRoot,
-  resetHappyDom,
-  typeIntoControl,
-  waitForCondition,
-  type MountedDomRoot,
-} from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, actType, buttonByText, ensureHappyDom, flushMacrotask, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, type MountedDomRoot } from './helpers/dom-harness.js'
+import { getByRole, getByText, queryAllByRole } from './helpers/dom-interactions.js'
 import { withFetchJson } from './helpers/fetch-stub.js'
 import { makeConversation, makeTestStore, stubStoreActions, type TestStoreOverrides } from './helpers/fixtures.js'
 import { conversationsApi, assetsApi } from '../src/lib/api.js'
@@ -85,7 +73,7 @@ const makeConvStore = (conv: ConversationSummary, overrides: TestStoreOverrides 
 
 const stubMatchMediaFalse = () => { mockMatchMedia(false) }
 const openPlusMenu = (panel: 'primary' | 'split' = 'primary') =>
-  act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel } })) })
+  actEvent(window, new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel } }))
 
 /** `+` → "Prompt templates": the single template entry opens a searchable picker over the `/` menu's template items. */
 const openTemplatePicker = async () => {
@@ -101,27 +89,7 @@ const openTemplatePicker = async () => {
 }
 const pickerSearch = (layer: HTMLElement): HTMLInputElement => layer.querySelector<HTMLInputElement>('.helmx-completion-search input')!
 const templateOptionLabels = (layer: HTMLElement) => [...layer.querySelectorAll<HTMLElement>('[role="option"] .popover-item-label')].map((el) => el.textContent ?? '')
-const pickTemplate = async (layer: HTMLElement, label: string) => {
-  const opt = [...layer.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes(label))
-  assert.ok(opt !== undefined, `template option ${label}`)
-  await actClick(opt)
-  await flushMacrotask(20)
-}
-
-function dispatchKey(target: HTMLElement, key: string, opts: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; isComposing?: boolean; keyCode?: number } = {}): KeyboardEvent {
-  const ev = new KeyboardEvent('keydown', { key, shiftKey: opts.shiftKey ?? false, ctrlKey: opts.ctrlKey ?? false, metaKey: opts.metaKey ?? false, altKey: opts.altKey ?? false, bubbles: true, cancelable: true })
-  if (opts.isComposing) Object.defineProperty(ev, 'isComposing', { value: true })
-  if (opts.keyCode !== undefined) Object.defineProperty(ev, 'keyCode', { value: opts.keyCode })
-  target.dispatchEvent(ev)
-  return ev
-}
-
-function dispatchPasteText(target: HTMLElement, text: string): Event {
-  const ev = new Event('paste', { bubbles: true, cancelable: true })
-  Object.defineProperty(ev, 'clipboardData', { value: { files: [], getData: (t: string) => (t === 'text/plain' || t === 'text' ? text : '') } })
-  target.dispatchEvent(ev)
-  return ev
-}
+const pickTemplate = async (layer: HTMLElement, label: string) => { await actClick(getByRole(layer, 'option', { name: label })); await flushMacrotask(20) }
 
 interface ConvApiSpy {
   createdInits: Array<Record<string, unknown>>
@@ -223,13 +191,14 @@ describe('TemplateSlotComposer & starter integration', () => {
     // Inline <input> upgrades dynamically to <textarea> on multiline paste & Shift+Enter
     const modInput2 = m2.host.querySelector<HTMLInputElement>('input[data-slot-name="模块"]')!
     await actType(modInput2, '')
-    await act(async () => { dispatchPasteText(modInput2, '第一行\r\n第二行\n第三行') })
+    await actEvent(modInput2, Object.defineProperty(new Event('paste', { bubbles: true, cancelable: true }), 'clipboardData', { value: { files: [], getData: (t: string) => (t === 'text/plain' || t === 'text' ? '第一行\r\n第二行\n第三行' : '') } }))
     const upgraded = [...m2.host.querySelectorAll<HTMLTextAreaElement>('textarea[data-slot-name="模块"]')]
     assert.ok(upgraded.length === 2 && upgraded[0]!.value === '第一行\n第二行\n第三行' && document.activeElement === upgraded[0])
     assert.ok(getStandbyDraft(key).text.includes('第一行\n第二行\n第三行'))
 
     const noteInput = m2.host.querySelector<HTMLInputElement>('input[data-slot-name="备注"]')!
-    await act(async () => { typeIntoControl(noteInput, '首行'); noteInput.setSelectionRange(2, 2); dispatchKey(noteInput, 'Enter', { shiftKey: true }) })
+    await actType(noteInput, '首行', { setSelectionRange: true })
+    await actKey(noteInput, 'Enter', { shiftKey: true })
     const upgradedNote = m2.host.querySelector<HTMLTextAreaElement>('textarea[data-slot-name="备注"]')!
     assert.ok(upgradedNote !== null && document.activeElement === upgradedNote && upgradedNote.value === '首行\n')
   })
@@ -255,7 +224,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.ok(document.activeElement === contentTa)
 
       sourceInput.focus()
-      await act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'focus-composer', panel: 'primary' } })) })
+      await actEvent(window, new CustomEvent('helmx:shortcut', { detail: { action: 'focus-composer', panel: 'primary' } }))
       assert.ok(document.activeElement === contentTa)
 
       await actKey(sourceInput, 'Enter')
@@ -279,11 +248,9 @@ describe('TemplateSlotComposer & starter integration', () => {
       const focusInput = m.host.querySelector<HTMLInputElement>('input[data-slot-name="关注方向"]')!
       assert.ok(selectTrigger !== null && m.host.querySelector('select') === null && document.activeElement === selectTrigger)
 
-      await act(async () => {
-        dispatchKey(focusInput, 'Enter', { isComposing: true })
-        dispatchKey(focusInput, 'Escape', { isComposing: true })
-        dispatchKey(focusInput, 'Tab', { keyCode: 229 })
-      })
+      await actKey(focusInput, 'Enter', { isComposing: true })
+      await actKey(focusInput, 'Escape', { isComposing: true })
+      await actKey(focusInput, 'Tab', { keyCode: 229 })
       assert.equal(submitted.length, 1)
       assert.ok(m.host.querySelector('[data-template-slot-composer]') !== null)
 
@@ -307,7 +274,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       await typeComposerText(unwrappedTa, '')
       await actClick(organizeBtn)
       await actClick(m.host.querySelector<HTMLButtonElement>('.template-slot-enum .helmx-select-trigger'))
-      const options = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')]
+      const options = queryAllByRole(document.body, 'option')
       assert.equal(options.length, 3)
       await actClick(options[1])
       const key = standbyDraftKey({ panel: 'primary', profileId: 'notes' })
@@ -348,7 +315,8 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.ok(document.body.querySelector('.composer-plus-menu') === null && readComposerText(ta) === '/' && document.activeElement === ta && document.body.querySelector('.composer-completion-popover') !== null)
       await act(async () => { appendComposerText(ta, 'a') })
       assert.equal(readComposerText(ta), '/a')
-      await act(async () => { dispatchKey(ta, 'Escape'); setComposerText(ta, 'existing draft'); setComposerSelection(ta, 15) })
+      await actKey(ta, 'Escape')
+      await act(async () => { setComposerText(ta, 'existing draft'); setComposerSelection(ta, 15) })
       await openPlusMenu()
       await actClick(document.body.querySelector<HTMLElement>('.composer-plus-menu-slash-item[role="menuitem"]'))
       await flushMacrotask(0)
@@ -489,7 +457,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     await actClick(trigger)
     const pop = document.body.querySelector<HTMLElement>('.composer-model-popover')!
     assert.ok(pop.querySelector('.composer-model-reset') !== null && /仅对下一条消息生效/.test(pop.textContent ?? ''))
-    await actClick([...pop.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find((b) => b.textContent?.trim() === '会话'))
+    await actClick(getByText(pop, /^会话$/, '[role="radio"], button'))
     assert.ok(/会话/.test(trigger.textContent ?? '') && applied.length === 0 && pop.querySelector('.composer-model-reset') !== null && /切换会话模型/.test(pop.textContent ?? ''))
     await actClick(pop.querySelector<HTMLButtonElement>('.composer-model-reset'))
     assert.equal(resetCount, 1)
@@ -526,7 +494,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.match(tplTrigger.textContent ?? '', /临时/)
       await actClick(tplTrigger)
       const pop2 = document.body.querySelector<HTMLElement>('.composer-model-popover')!
-      await actClick([...pop2.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find((b) => b.textContent?.trim() === '会话'))
+      await actClick(getByText(pop2, /^会话$/, '[role="radio"], button'))
       assert.match(tplTrigger.textContent ?? '', /会话/)
       await actClick(buttonByText(mounted.host, '保存模板'))
       await flushMacrotask(10)
@@ -543,7 +511,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       const m = await mountStandby(makeStore({ templates: [{ id: 'deep-review', label: '深度代码评审', prompt: '请评审 {{模块}} 的安全性', model: 'openai/gpt-5', thinkingLevel: 'high' }] }))
       const picker = await openTemplatePicker()
       assert.deepEqual(templateOptionLabels(picker), ['纯文本引导', '剪藏摘录', '整理笔记', '双槽联动', '深度代码评审'])
-      const gItem = [...picker.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('深度代码评审'))!
+      const gItem = getByRole(picker, 'option', { name: '深度代码评审' })
       // Global badge + next-turn model preset + slot count stay visible on the single picker row
       assert.match(gItem.querySelector('.popover-item-badge')?.textContent ?? '', /Global/)
       assert.match(gItem.querySelector('.popover-item-meta')?.textContent ?? '', /gpt-5 · high · Temp/)
@@ -570,7 +538,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       updateStandbyDraft(key, { model: 'openai/gpt-5', thinkingLevel: 'off', nextTurnModel: 'openai/gpt-5', nextTurnThinkingLevel: 'high' })
       const m = await mountStandby(store)
       const picker = await openTemplatePicker()
-      const gItem = [...picker.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (el.textContent ?? '').includes('架构会话模板'))!
+      const gItem = getByRole(picker, 'option', { name: '架构会话模板' })
       assert.match(gItem.querySelector('.popover-item-meta')?.textContent ?? '', /claude-sonnet-4 · high · 会话/)
       await actClick(gItem)
       assert.deepEqual([getStandbyDraft(key).model, getStandbyDraft(key).thinkingLevel, getStandbyDraft(key).nextTurnModel, getStandbyDraft(key).nextTurnThinkingLevel], ['anthropic/claude-sonnet-4', 'high', undefined, undefined])
@@ -628,8 +596,8 @@ describe('TemplateSlotComposer & starter integration', () => {
       await actClick(opts4[0])
       await actClick(m.host.querySelector<HTMLButtonElement>('button.composer-model-button'))
       const pop = document.body.querySelector<HTMLElement>('.composer-model-popover')!
-      await actClick([...pop.querySelectorAll<HTMLButtonElement>('[role="radio"], button')].find((b) => b.textContent?.trim() === '临时'))
-      await actClick([...pop.querySelectorAll<HTMLElement>('[data-model-id="openai/gpt-5"] button, button')].find((b) => (b.textContent ?? '').includes('gpt-5')))
+      await actClick(getByText(pop, /^临时$/, '[role="radio"], button'))
+      await actClick(getByText(pop, 'gpt-5', '[data-model-id="openai/gpt-5"] button, button'))
       assert.match(m.host.querySelector('.composer-model-temp-badge')?.textContent ?? '', /临时/)
       await actClick(m.host.querySelector<HTMLButtonElement>('.template-slot-clear-btn'))
       assert.match(m.host.querySelector('.composer-model-temp-badge')?.textContent ?? '', /临时/)
@@ -670,7 +638,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     spyOpen(sEmpty)
     await mountComposer(sEmpty, emptyConv)
     await openPlusMenu()
-    await actClick([...document.body.querySelectorAll<HTMLElement>('.composer-plus-menu [role="menuitem"]')].find((el) => (el.textContent ?? '').includes('管理提示模板')))
+    await actClick(getByRole(document.body, 'menuitem', { name: '管理提示模板' }))
     await flushMacrotask(0)
     assert.deepEqual(opened[1], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
     mounted!.unmount()
@@ -680,7 +648,7 @@ describe('TemplateSlotComposer & starter integration', () => {
     spyOpen(standbyEmpty)
     await mountStandby(standbyEmpty, 'empty-prof')
     await openPlusMenu()
-    await actClick([...document.body.querySelectorAll<HTMLElement>('.composer-plus-menu [role="menuitem"]')].find((el) => (el.textContent ?? '').includes('Manage prompt templates')))
+    await actClick(getByRole(document.body, 'menuitem', { name: 'Manage prompt templates' }))
     await flushMacrotask(0)
     assert.deepEqual(opened[2], { target: { kind: 'profiles', tab: 'templates' }, opts: undefined })
     mounted!.unmount()
