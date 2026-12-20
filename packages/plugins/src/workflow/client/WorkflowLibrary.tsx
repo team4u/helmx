@@ -133,7 +133,6 @@ function WorkflowLibraryDrawer({ item, initialRunSeed, inline, onClose, onDelete
     if (bindPending) return
     const profileId = currentConversation?.profileId
     if (!profileId) {
-      ctx.notify(t(COPY.libBindConversationNoProfile), 'warning')
       ctx.openScreen('profiles')
       return
     }
