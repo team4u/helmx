@@ -118,6 +118,7 @@
 .msg-hover-bar .btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .msg-ai-process { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .msg-ai-process-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-left: 11px; padding-left: 10px; border-left: 1px solid var(--line-2); }
+.msg-ai-process-body[hidden] { display: none; }
 .msg-ai-process-body > .msg-ai-body { color: var(--fg-secondary); font-size: var(--reading-secondary-font-size, 13.5px); line-height: 1.6; }
 .msg-ai-footer, .msg-human-footer { display: flex; align-items: center; flex-wrap: wrap; min-height: 20px; width: fit-content; max-width: 100%; }
 .msg-ai-footer { gap: 8px; align-self: flex-start; }
