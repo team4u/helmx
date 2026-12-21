@@ -236,7 +236,7 @@ function AssistantTurnContent({
                 open: processOpen,
                 controls: processBodyId,
                 label: t(processOpen ? 'conv.turn.processCollapse' : 'conv.turn.processExpand'),
-                onToggle: () => setProcessOverride(!processOpen),
+                onToggle: () => setProcessOverride((current) => !(current ?? defaultProcessOpen)),
               }}
             />
             <div id={processBodyId} hidden={!processOpen} className="msg-ai-process-body">

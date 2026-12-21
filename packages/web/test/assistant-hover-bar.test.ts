@@ -98,6 +98,38 @@ test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制菜
   })
 })
 
+test('执行过程总开关可以收起和重新展开', async () => {
+  const conv = makeConv({ status: 'idle' })
+  const entries: ConversationEntry[] = [
+    makeUserEntry('检查项目', { id: 1 }),
+    { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '我先检查项目。' }, { type: 'toolCall', id: 'call-collapse', name: 'bash', arguments: { command: 'pwd' } }] }] },
+    { id: 3, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'call-collapse', toolName: 'bash', content: [{ type: 'text', text: '/repo' }] }] },
+    makeAssistantEntry('检查完成。', { id: 4 }),
+  ]
+  await withMountedRoot(renderTimelineTree(conv, entries), async ({ host }) => {
+    const toggle = host.querySelector<HTMLButtonElement>('.msg-ai-process .helmx-timeline-row-body')!
+    const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(body.hidden, true)
+    await actClick(toggle)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(body.hidden, false)
+    await actClick(toggle)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(body.hidden, true)
+  })
+
+  const liveConv = makeConv({ status: 'working' })
+  await withMountedRoot(renderTimelineTree(liveConv, entries.slice(0, 2), { live: { conversationId: 1, text: '', tools: [{ callId: 'call-collapse', toolName: 'bash', status: 'running' }], updatedAt: 1 } }), async ({ host }) => {
+    const toggle = host.querySelector<HTMLButtonElement>('.msg-ai-process .helmx-timeline-row-body')!
+    const body = host.querySelector<HTMLElement>('.msg-ai-process-body')!
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    await actClick(toggle)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(body.hidden, true)
+  })
+})
+
 test('限高执行列表跟随更新，翻阅和展开输出后保留阅读状态', async () => {
   const working = makeConv({ status: 'working' })
   const user = makeUserEntry('看命令输出', { id: 1 })
