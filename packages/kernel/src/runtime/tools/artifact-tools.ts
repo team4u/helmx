@@ -305,7 +305,7 @@ export function createReadArtifactTool(
   return defineTool({
     name: 'read_artifact',
     replay: 'safe',
-    description: 'Read or search a text artifact. Paginates by byte offset/limit (default 16 KiB, max 32 KiB, UTF-8 safe with nextOffset) or searches literal substring query (returning line + byteOffset for jumping with offset).',
+    description: 'Read or search text artifacts, including user-uploaded attachments. Use the artifact ID from [Attached Files] to read directly. Pages are UTF-8 safe (default 16 KiB, max 32 KiB). To continue, use the same ID and set offset to the returned nextOffset in bytes. A literal substring query returns matches with line and byteOffset.',
     parameters: readArtifactParameters,
     outputLimits: { maxBytes: ARTIFACT_READ_OUTPUT_MAX_BYTES, maxLines: ARTIFACT_READ_OUTPUT_MAX_LINES },
     structuredOutputSchema: READ_ARTIFACT_STRUCTURED_OUTPUT_SCHEMA,

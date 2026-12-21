@@ -20,6 +20,7 @@ import {
   type GuardedMutationExpectation,
   type ReadArtifactOptions,
 } from '@helmx/protocol'
+import { BINARY_MIME, isTextMime } from '../../services/file-mime.js'
 import { normalizeContextReferences } from '../conversation-mirror.js'
 import { requireConv } from '../conversation-require.js'
 import { assistantTextOfModel, readEntryById, toConversationEntry } from '../entries.js'
@@ -37,7 +38,6 @@ import type { ConversationCtx } from './ctx.js'
 import { resetRuntimeModelOnRunEnd, resolveEffectiveModelDetails } from './profile-lifecycle.js'
 
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
-const SAFE_PLAIN_FILENAME_RE = /^[A-Za-z0-9._-]+$/
 
 export type PromptContent =
   | string
@@ -45,12 +45,6 @@ export type PromptContent =
 
 export interface ResolvedAttachmentItem {
   ref: ConversationAttachmentRef
-}
-
-function formatPullCommand(artifactId: string, fileName: string): string {
-  const outputArg = SAFE_PLAIN_FILENAME_RE.test(fileName) ? `./${fileName}` : `'./${fileName.replaceAll("'", "'\\''")}'`
-  const cmd = `helmx artifacts get ${artifactId} --output ${outputArg}`
-  return cmd.includes('`') ? `\`\` ${cmd} \`\`` : `\`${cmd}\``
 }
 
 function isParentAncestorOrSelf(ctx: ConversationCtx, childId: number, ancestorId: number): boolean {
@@ -148,14 +142,20 @@ export async function readAuthorizedArtifact(
 }
 
 export function buildAttachmentBlock(resolved: ReadonlyArray<ResolvedAttachmentItem>): string {
+  const guidance = ['Attachments are stored as artifacts and are not automatically saved to the working directory.']
+  if (resolved.some(({ ref }) => isTextMime(ref.mimeType) || ref.mimeType === BINARY_MIME)) {
+    guidance.push('When available, use `read_artifact({ id })` to read or search text attachments, including possible text labeled `application/octet-stream`.')
+  }
+  if (resolved.some(({ ref }) => IMAGE_MIMES.has(ref.mimeType))) {
+    guidance.push('Inspect images marked `inlined=true` directly when image input is supported.')
+  }
+  guidance.push('When a local file is needed or you cannot inspect an attachment directly, use `helmx artifacts get <id> --output <new-path>` if the CLI is available. Choose an unused path.')
+
   const lines = resolved.map(({ ref }) => {
-    const pull = formatPullCommand(ref.id, ref.name)
-    const inlined = IMAGE_MIMES.has(ref.mimeType)
-      ? ', inlined=true (already attached as image in this message; no need to read or pull unless a tool/script needs a local file)'
-      : ''
-    return `- ${ref.name} (id=${ref.id}, mime=${ref.mimeType}, size=${ref.size} bytes${inlined}, pull=${pull})`
+    const inlined = IMAGE_MIMES.has(ref.mimeType) ? ', inlined=true' : ''
+    return `- ${ref.name} (id=${ref.id}, mime=${ref.mimeType}, size=${ref.size} bytes${inlined})`
   })
-  return `[Attached Files]\n${lines.join('\n')}`
+  return `[Attached Files]\n${guidance.join('\n')}\n\n${lines.join('\n')}`
 }
 
 export async function buildAttachmentContent(

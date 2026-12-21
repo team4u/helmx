@@ -2,7 +2,7 @@
  * 会话上下文（reset/compact/fork/withdraw/replaceFromEntryId）、跨平台 cwd 收口与多模态附件端到端集成测试。
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { Harness } from '@earendil-works/pi-durable'
 import { FileNotFoundError } from '@helmx/env-io'
 import type { HubConnectionLocal, NodeMetadata } from '@helmx/envfabric'
@@ -286,17 +286,26 @@ test('多模态输入附件：授权边界、read_artifact 跨会话只读、文
   })
   await assert.rejects(env.kernel.conversations.resolveAuthorizedAttachments(child.id, ['no-such-artifact-id']), isHelmxErr('not_found', 404))
 
-  // submitInput text + image multimodal blocks + hook transform check
-  const captured: unknown[] = []
-  const captureStep: FauxResponseStep = (ctx) => { captured.push((ctx.messages.filter((m) => m.role === 'user').at(-1) as { content: unknown }).content); return fauxAssistantMessage('ok') }
-
   const txtConv = await env.kernel.conversations.createConversation({ title: 'text att' })
   const txtArtId = await uploadArtifact(txtConv.id, 'notes.md', new TextEncoder().encode('# content'))
-  env.faux.setResponses([captureStep])
+  let textRead = ''
+  env.faux.setResponses([
+    (ctx) => {
+      const prompt = ctx.messages.filter((m) => m.role === 'user').at(-1)?.content
+      assert.ok(typeof prompt === 'string')
+      assert.ok(prompt.includes('[Attached Files]'))
+      assert.ok(prompt.includes('read_artifact({ id })'))
+      assert.ok(prompt.includes('helmx artifacts get <id> --output <new-path>'))
+      assert.ok(!prompt.includes('./notes.md') && !prompt.includes('inlined=true'))
+      const id = prompt.match(/^- notes\.md \(id=([^,]+),/m)?.[1]
+      assert.equal(id, txtArtId)
+      return fauxAssistantMessage([fauxToolCall('read_artifact', { id })], { stopReason: 'toolUse' })
+    },
+    (ctx) => { textRead = toolResultText(ctx.messages); return fauxAssistantMessage('read ok') },
+  ])
   await env.kernel.conversations.submitInput(txtConv.id, 'inspect', { attachments: [txtArtId] })
   await env.kernel.conversations.waitForIdle(txtConv.id)
-  const txtContent = captured.at(-1) as string
-  assert.ok(txtContent.includes('[Attached Files]') && txtContent.includes(`helmx artifacts get ${txtArtId} --output ./notes.md`) && !txtContent.includes('path=') && !txtContent.includes('inlined=true'))
+  assert.ok(textRead.includes('# content'))
 
   const inputEntry = (await env.kernel.conversations.getConversationDetail(txtConv.id)).entries.find((e) => e.kind === 'helmx.input')!
   assert.deepEqual(Object.keys(((inputEntry.data as { attachments?: Array<Record<string, unknown>> }).attachments!)[0]!).sort(), ['id', 'mimeType', 'name', 'size'])
@@ -305,13 +314,27 @@ test('多模态输入附件：授权边界、read_artifact 跨会话只读、文
   const imgConv = await env.kernel.conversations.createConversation({ title: 'img att' })
   const pngId = await uploadArtifact(imgConv.id, 'Screen Shot (1).png', PNG_BYTES, 'image/png')
   const svgId = await uploadArtifact(imgConv.id, 'diagram.svg', new TextEncoder().encode('<svg/>'), 'image/svg+xml')
-  const sideId = await uploadArtifact(imgConv.id, 'side.txt', new TextEncoder().encode('side'))
-  env.faux.setResponses([captureStep])
+  const sideId = await uploadArtifact(imgConv.id, 'side.md', new TextEncoder().encode('# Side note'), 'application/octet-stream')
+  let sideRead = ''
+  let imagePrompt: unknown
+  env.faux.setResponses([
+    (ctx) => {
+      imagePrompt = ctx.messages.filter((m) => m.role === 'user').at(-1)?.content
+      return fauxAssistantMessage([fauxToolCall('read_artifact', { id: sideId })], { stopReason: 'toolUse' })
+    },
+    (ctx) => { sideRead = toolResultText(ctx.messages); return fauxAssistantMessage('read ok') },
+  ])
   await env.kernel.conversations.submitInput(imgConv.id, 'see diagram', { attachments: [pngId, svgId, sideId] })
   await env.kernel.conversations.waitForIdle(imgConv.id)
-  const blocks = captured.at(-1) as Array<{ type: string; text?: string; data?: string; mimeType?: string }>
+  assert.ok(Array.isArray(imagePrompt))
+  const blocks = imagePrompt as Array<{ type: string; text?: string; data?: string; mimeType?: string }>
   const manifestText = blocks.find((b) => b.type === 'text')!.text!
-  assert.ok(manifestText.includes('side.txt') && !manifestText.includes('path=') && manifestText.includes(`helmx artifacts get ${pngId} --output './Screen Shot (1).png'`))
+  assert.ok(sideRead.includes('# Side note'))
+  assert.ok(manifestText.includes(`side.md (id=${sideId}, mime=application/octet-stream`))
+  assert.ok(manifestText.includes('read_artifact({ id })'))
+  assert.ok(manifestText.includes('Inspect images marked `inlined=true`'))
+  assert.ok(manifestText.includes('helmx artifacts get <id> --output <new-path>'))
+  assert.ok(!manifestText.includes('./Screen Shot (1).png') && !manifestText.includes('path='))
   assert.ok(manifestText.split('\n').find((l) => l.includes(pngId))!.includes('inlined=true'))
   assert.equal(manifestText.split('\n').find((l) => l.includes(svgId))!.includes('inlined=true'), false)
   const imgs = blocks.filter((b) => b.type === 'image')
@@ -342,6 +365,7 @@ test('多模态输入附件：授权边界、read_artifact 跨会话只读、文
   env.faux.setResponses([(ctx) => { childPrompt = (ctx.messages.filter((m) => m.role === 'user').at(-1) as { content: unknown }).content; return fauxAssistantMessage('got it') }])
   assert.equal(await env.kernel.agentSpawn.spawnAgent({ parentConversationId: spParent.id, prompt: 'do work', attachments: [specArt] }), 'got it')
   assert.ok(typeof childPrompt === 'string' && childPrompt.includes('[Attached Files]') && childPrompt.includes(`id=${specArt}`))
+  assert.ok(childPrompt.includes('read_artifact({ id })'))
 })
 
 test('peer fork：子会话分叉独立顶层且清空标签/用户路由归属 human、删除源会话保留分叉附件并在末代删除后自动回收', async () => {
