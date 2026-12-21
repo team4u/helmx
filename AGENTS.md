@@ -26,7 +26,7 @@ pnpm verify --force            # 排查构建缓存异常时清空 dist、重建
 1. **单向包依赖，内核只做机制**：`@helmx/kernel`（机制）、`@helmx/plugins`（内置插件与契约）、`@helmx/hub`（组合根）单向依赖，内核不得依赖插件或组合根。平台服务（Profile/模板/技能/模型/凭据/账户）、执行环境（`@helmx/envfabric`）、HTTP/SSE 传输（`@helmx/hub-http`）、CLI 包装器安装等机制一律经**内核窄端口 + 组合根注入**接入：端口缺失即显式失败（`platform_unavailable` / `env_fabric_unavailable`），**禁自建回退、service locator、可选依赖或双实例**；内核不出现 `Request`/`Response`/Web Stream。各包职责、端口清单与依赖图见 `docs/architecture/overview.md` §3。
 2. **零角色枚举，机制不出内核、策略不进内核**：内核禁硬编码角色枚举（身份用 `profileId`、运行态用 `tags`）；编排/worktree/渲染等策略全在插件，绝不退回内核。`state.sqlite` 的 `pi_*` 表是持久真相、`helmx_*` 镜像与 FTS5 是派生索引，**业务路径严禁读写 `pi_*` 表语义**，唯一例外是启动期单点模块 `store/pi-gc.ts` 对无引用墓碑的物理回收（边界与校验见 `docs/architecture/pi-durable.md`）。
 3. **扩展面契约（零 `if/else` 插件 ID 特判）**：后端 4 Hook（`input`、`before_turn`、`agent_spawn`、`turn_settled`，`block` 仅 `input`）；前端 10 种 `ctx.ui` 贡献统一走 `client.tsx` React 单轨（详情见 `docs/architecture/extension-points.md`）。
-4. **插件铁律**（22 个默认启用的内置插件均可停用，详见 `docs/plugins/overview.md`、`plugin-development.md`）：① 停用后工具、动作、CLI、受管技能与 UI 贡献**即时消失，不留幻影提示词**；② **存储即生命周期**——单会话私有持久态用 `ctx.sessionDoc`（随会话删除同事务级联清零，停用期亦零残留），跨会话聚合/落盘资源（如 `swarm` 协作组、`workflow/runs`、`worktree`、`acp` 执行）必须实现 `conversation.deleted` 增量回收 + `service.reconcile()`（锁内二次复核）全量兜底的双轨幂等对账，禁塞全局 `ctx.doc` 或无作用域 `ctx.kv`；③ 生命周期顺序固定：全体 `prepare()` → 全体 `start()` → 按 `reconcileAfter` 软序 `reconcile()`；④ 在途 `liveTasks` 硬阻断停用/重载（`409 plugin_has_live_tasks`，不可 force），持久占用或被依赖报 `409 plugin_in_use`（可 `--force`）。
+4. **插件铁律**（默认启用的内置插件均可停用，详见 `docs/plugins/overview.md`、`plugin-development.md`）：① 停用后工具、动作、CLI、受管技能与 UI 贡献**即时消失，不留幻影提示词**；② **存储即生命周期**——单会话私有持久态用 `ctx.sessionDoc`（随会话删除同事务级联清零，停用期亦零残留），跨会话聚合/落盘资源（如 `swarm` 协作组、`workflow/runs`、`worktree`、`acp` 执行）必须实现 `conversation.deleted` 增量回收 + `service.reconcile()`（锁内二次复核）全量兜底的双轨幂等对账，禁塞全局 `ctx.doc` 或无作用域 `ctx.kv`；③ 生命周期顺序固定：全体 `prepare()` → 全体 `start()` → 按 `reconcileAfter` 软序 `reconcile()`；④ 在途 `liveTasks` 硬阻断停用/重载（`409 plugin_has_live_tasks`，不可 force），持久占用或被依赖报 `409 plugin_in_use`（可 `--force`）。
 
 ## 3. 诚实性红线与安全不变量（禁止造假）
 
@@ -67,5 +67,5 @@ pnpm verify --force            # 排查构建缓存异常时清空 dist、重建
 
 - **总览 / CLI / 发布**：`docs/README.md` · `docs/getting-started/` · `docs/cli/reference.md` · `docs/releasing.md`
 - **架构与编排**：`docs/architecture/{overview,extension-points,envfabric,pi-durable}.md` · `docs/workflows/{dsl-guide,worktree-and-gate,journaling-recovery}.md`
-- **插件生态**：`docs/plugins/overview.md` · `docs/plugins/plugin-development.md` · `docs/plugins/<plugin>.md`（22 个插件同名文档）
+- **插件生态**：`docs/plugins/overview.md` · `docs/plugins/plugin-development.md` · `docs/plugins/<plugin>.md`（每个内置插件一篇同名文档）
 - **Web 与排障技能**：`.helmx/skills/helmx-ui/SKILL.md`（+ `docs/conventions/web-{frontend,navigation}.md`）· `.helmx/skills/helmx-troubleshooting/SKILL.md`
