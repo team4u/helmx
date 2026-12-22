@@ -3,9 +3,10 @@ import type { TSchema } from 'typebox'
 import { Compile } from 'typebox/compile'
 import { Check, Default, Errors } from 'typebox/value'
 import { HelmxError } from './error.js'
+import { definePlainJsonProperty } from './json-safe.js'
 import type { JsonSchema } from './plugin-dto.js'
 import type { Schema } from './schema-builder.js'
-import { activeSchemaFieldBranch, readSchemaFieldCondition } from './schema-form-contract.js'
+import { activeSchemaFieldBranch, readSchemaFieldCondition, resolveLocalSchemaReference } from './schema-form-contract.js'
 import { isPlainObject } from './utils.js'
 
 export interface ValidationIssue {
@@ -171,12 +172,14 @@ function assertValidSubschema(
   }
 }
 
-function compile(schema: JsonSchema | TSchema): CompiledValidator {
+type SchemaReferences = Record<string, JsonSchema | boolean>
+
+function compile(schema: JsonSchema | TSchema, references?: SchemaReferences): CompiledValidator {
   if (!isPlainObject(schema)) throw invalidSchemaError(schema, 'root schema must be a plain object')
-  const cached = compiledCache.get(schema)
+  const cached = references === undefined ? compiledCache.get(schema) : undefined
   if (cached) return cached
 
-  const structuralKey = canonicalSchemaKey(schema)
+  const structuralKey = references === undefined ? canonicalSchemaKey(schema) : undefined
   if (structuralKey !== undefined) {
     const hit = structuralCache.get(structuralKey)
     if (hit) {
@@ -191,9 +194,10 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
     assertValidSubschema(schema as JsonSchema, schema, '#', new Set<object>(), false)
     validatedSchemas.add(schema)
   }
+  const context = (references ?? {}) as never
   let validator: CompiledValidator
   try {
-    const compiled = Compile(schema as never)
+    const compiled = Compile(context, schema as never)
     compiled.Check({})
     validator = {
       check: (value) => compiled.Check(value),
@@ -201,16 +205,16 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
     }
   } catch {
     try {
-      Check(schema as never, {})
+      Check(context, schema as never, {})
     } catch (error) {
       throw invalidSchemaError(schema, error instanceof Error ? error.message : String(error))
     }
     validator = {
-      check: (value) => Check(schema as never, value),
-      errors: (value) => [...(Errors(schema as never, value) as Iterable<ValidationIssue>)],
+      check: (value) => Check(context, schema as never, value),
+      errors: (value) => [...(Errors(context, schema as never, value) as Iterable<ValidationIssue>)],
     }
   }
-  compiledCache.set(schema, validator)
+  if (references === undefined) compiledCache.set(schema, validator)
   if (structuralKey !== undefined) {
     if (structuralCache.size >= MAX_STRUCTURAL_SCHEMA_CACHE) {
       const oldest = structuralCache.keys().next().value
@@ -245,8 +249,8 @@ export function findIssueByPathPrefix(
   return errors[0]
 }
 
-export function compileValidator<T = unknown>(schema: Schema<T> | JsonSchema | TSchema): CompiledSchemaValidator<T> {
-  const compiled = compile(schema as JsonSchema | TSchema)
+export function compileValidator<T = unknown>(schema: Schema<T> | JsonSchema | TSchema, references?: SchemaReferences): CompiledSchemaValidator<T> {
+  const compiled = compile(schema as JsonSchema | TSchema, references)
   const cached = publicValidatorCache.get(compiled)
   if (cached) return cached as CompiledSchemaValidator<T>
   const wrapped: CompiledSchemaValidator<T> = {
@@ -296,29 +300,59 @@ export const validateOrThrow = (
   compileValidator(schema).parse(value, message, code, status, extraDetails)
 }
 
-/** Resolve declared defaults into existing objects or array items, leaving absent containers absent. */
-export function applySchemaDefaults(schema: JsonSchema, value: unknown, maxNodes = Infinity): unknown {
+/** Apply defaults to missing values and descend into existing or explicitly defaulted containers. */
+export function applySchemaDefaults(schema: JsonSchema, value: unknown, maxNodes = Infinity, root = schema): unknown {
   let remaining = maxNodes
-  function visit(node: JsonSchema, input: unknown): unknown {
+  const spendNode = (depth: number) => {
     if (--remaining < 0) throw new HelmxError('validation_error', 'JSON Schema defaults exceed the size limit', 400)
-    const resolved = input === undefined && Object.hasOwn(node, 'default') ? Default({ default: node['default'] }, input) : input
+    if (depth > 64) throw new HelmxError('validation_error', 'JSON Schema defaults exceed the expansion depth limit', 400)
+  }
+  function countDefault(value: unknown, depth: number): void {
+    spendNode(depth)
+    if (Array.isArray(value) || isPlainObject(value)) {
+      for (const child of Object.values(value)) countDefault(child, depth + 1)
+    }
+  }
+  function visit(node: JsonSchema, input: unknown, depth: number, references?: Set<JsonSchema>): unknown {
+    spendNode(depth)
+    let resolved = input
+    if (input === undefined && Object.hasOwn(node, 'default')) {
+      const fallback = node['default']
+      countDefault(fallback, depth)
+      resolved = Default({ default: fallback }, input)
+    }
+    if (typeof node['$ref'] === 'string') {
+      const target = resolveLocalSchemaReference(root, node['$ref'])
+      if (target === undefined) throw new HelmxError('validation_error', 'JSON Schema defaults require a resolvable local $ref', 400)
+      if (isPlainObject(target)) {
+        const chain = references ?? new Set<JsonSchema>()
+        if (chain.has(node)) throw new HelmxError('validation_error', 'JSON Schema defaults cannot follow a circular $ref at one value', 400)
+        chain.add(node)
+        resolved = visit(target, resolved, depth + 1, chain)
+      }
+    }
     const properties = node['properties']
     const items = node['items']
-    if (Array.isArray(resolved) && isPlainObject(items)) return resolved.map((entry) => visit(items, entry))
+    if (Array.isArray(resolved) && isPlainObject(items)) return resolved.map((entry) => visit(items, entry, depth + 1))
     if (!isPlainObject(resolved) || !isPlainObject(properties)) return resolved
     const condition = readSchemaFieldCondition(node)
-    const selector = condition ? properties[condition.field] : undefined
-    const current = condition ? own(resolved, condition.field) : undefined
-    const branch = condition ? activeSchemaFieldBranch(condition, current !== undefined ? current : (isPlainObject(selector) ? selector['default'] : undefined)) : undefined
     const result = { ...resolved }
+    if (condition) {
+      const selector = properties[condition.field]
+      if (isPlainObject(selector)) {
+        const selected = visit(selector, own(result, condition.field), depth + 1)
+        if (selected !== undefined) definePlainJsonProperty(result, condition.field, selected)
+      }
+    }
+    const branch = condition ? activeSchemaFieldBranch(condition, own(result, condition.field)) : undefined
     for (const [key, field] of Object.entries(properties)) {
-      if (!isPlainObject(field) || (branch?.forbidden.has(key) && !Object.hasOwn(resolved, key))) continue
-      const next = visit(field, own(resolved, key))
-      if (next !== undefined) Object.defineProperty(result, key, { value: next, enumerable: true, configurable: true, writable: true })
+      if (key === condition?.field || !isPlainObject(field) || (branch?.forbidden.has(key) && !Object.hasOwn(resolved, key))) continue
+      const next = visit(field, own(resolved, key), depth + 1)
+      if (next !== undefined) definePlainJsonProperty(result, key, next)
     }
     return result
   }
-  return visit(schema, value)
+  return visit(schema, value, 0)
 }
 
 function own(value: Record<string, unknown>, key: string): unknown {

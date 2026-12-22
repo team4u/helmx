@@ -123,6 +123,7 @@ export class HelmxStore {
   getAsk(id: string): AskRow | undefined { return this.askRepo.get(id) }
   earliestPendingAskCreatedAt(conversationId: number): number | undefined { return this.askRepo.earliestPendingCreatedAt(conversationId) }
   putAsk(row: AskRow): void { this.askRepo.put(row) }
+  deletePendingAsk(id: string): boolean { return this.askRepo.deletePending(id) }
 
   listArtifacts(conversationId?: number): ArtifactRow[] { return this.artifactRepo.list(conversationId) }
   getArtifact(id: string): ArtifactRow | undefined { return this.artifactRepo.get(id) }

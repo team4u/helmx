@@ -118,8 +118,9 @@ export class AskRepo {
     return earliest
   }
 
-  put(row: AskRow): void {
+  put(input: AskRow): void {
     this.queue.assertWritable()
+    const row = { ...input }
     if (!isValidAskStatus(row.status)) {
       throw new HelmxError('validation_error', `Invalid ask status: ${String(row.status)}`, 400, {
         id: row.id,
@@ -137,7 +138,7 @@ export class AskRepo {
     if (prev !== undefined && prev.conversationId !== row.conversationId) {
       removeConvIndex(this.asksByConv, prev.conversationId, row.id)
     }
-    this.asks.set(row.id, { ...row })
+    this.asks.set(row.id, row)
     addConvIndex(this.asksByConv, row.conversationId, row.id)
     this.queue.enqueue(() =>
       this.queue.db.run(
@@ -168,7 +169,7 @@ export class AskRepo {
   advancePendingWatermarksInMemory(conversationId: number, previous: number, next: number): void {
     for (const id of this.asksByConv.get(conversationId) ?? []) {
       const row = this.asks.get(id)
-      if (row?.status === 'pending' && row.expectedStateSeq === previous) row.expectedStateSeq = next
+      if (row?.status === 'pending' && row.expectedStateSeq === previous) this.asks.set(id, { ...row, expectedStateSeq: next })
     }
   }
 
@@ -177,6 +178,16 @@ export class AskRepo {
       'UPDATE helmx_asks SET expected_state_seq = ? WHERE conversation_id = ? AND status = ? AND expected_state_seq = ?',
       next, conversationId, 'pending', previous,
     )
+  }
+
+  deletePending(id: string): boolean {
+    this.queue.assertWritable()
+    const row = this.asks.get(id)
+    if (row?.status !== 'pending') return false
+    this.asks.delete(id)
+    removeConvIndex(this.asksByConv, row.conversationId, id)
+    this.queue.enqueue(() => this.queue.db.run('DELETE FROM helmx_asks WHERE id = ?', id))
+    return true
   }
 
   deleteByConversationInMemory(conversationId: number): void {

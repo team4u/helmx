@@ -508,7 +508,7 @@ function assertNoPendingAsks(ctx: ConversationCtx, id: number, reasonLabel = 'wh
     ? ctx.o.listPendingAskIds(id)
     : ctx.store.listAsksByConversation(id, 'pending').map((ask) => ask.id)
   if (pendingAskIds.length > 0) {
-    throw new HelmxError('ask_pending', `conversation ${id} has ${pendingAskIds.length} pending AskDoc(s); rejecting submission (${reasonLabel})`, 409, { conversationId: id, pendingAskIds })
+    throw new HelmxError('ask_pending', `conversation ${id} has ${pendingAskIds.length} pending AskDoc(s); rejecting submission (${reasonLabel})`, 409, { conversationId: id, pendingAskIds: pendingAskIds.map((askId) => ctx.o.stash.redact(askId)) })
   }
 }
 

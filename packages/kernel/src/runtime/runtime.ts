@@ -290,6 +290,9 @@ export class KernelRuntime {
 
     const modelEpochBefore = this.models.alignmentEpoch
     const profileEpochBefore = this.svc.profilesSvc.mutationEpoch
+    for (const id of new Set(this.store.listAsks('pending').map((ask) => ask.conversationId))) {
+      this.svc.tracker.restorePendingAskCount(id, this.svc.asks.pendingCount(id))
+    }
     const initialDeferred = await ensureInitialConversation({
       harness: this.harness,
       store: this.store,

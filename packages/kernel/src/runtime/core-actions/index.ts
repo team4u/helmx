@@ -117,7 +117,7 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
 // ---------------------------------------------------------------------------
 
 export type AskCommandsDeps = {
-  readonly asks: Pick<AskService, 'listAsks' | 'getAsk' | 'answerAsk' | 'cancelAsk'>
+  readonly asks: Pick<AskService, 'listAsks' | 'conversationIdOfAsk' | 'answerAsk' | 'cancelAsk'>
 }
 
 export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<typeof ASK_CORE_OPERATIONS> {
@@ -137,9 +137,9 @@ export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<
     'asks.answer': async (input, caller) => {
       const { id, ...response } = input
       if (caller.conversationId !== undefined) {
-        const ask = asks.getAsk(id as string)
-        if (ask !== undefined) {
-          assertNotSelfConversationId(caller.conversationId, ask.conversationId, 'core:asks.answer', { actionId: 'answer', askId: id })
+        const conversationId = asks.conversationIdOfAsk(id as string)
+        if (conversationId !== undefined) {
+          assertNotSelfConversationId(caller.conversationId, conversationId, 'core:asks.answer', { actionId: 'answer', askId: id })
         }
       }
       await asks.answerAsk(id as string, response as unknown as AskResponse)

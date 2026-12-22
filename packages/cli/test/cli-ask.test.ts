@@ -139,12 +139,19 @@ test('ask: strict wait response validation and --timeout handling', async (t) =>
   assert.deepEqual([timedErr.details?.conversationId, timedRes.out], [9, ''])
 })
 
-test('asks answer sends the decision, native JSON and CAS watermark', async (t) => {
+test('asks answer sends typed parameters and reports a superseded approval as a conflict', async (t) => {
+  let superseded = false
   const { json, lastHit, fail } = await openMockHubCli(t, {
-    'POST /api/asks/ask-typed/answer': () => ({ body: { ok: true } }),
+    'POST /api/asks/ask-typed/answer': () => superseded
+      ? { status: 409, body: { error: { code: 'ask_state_conflict', message: 'The AskDoc was superseded.', details: { status: 'superseded' } } } }
+      : { body: { ok: true } },
   })
   const answers = { count: 4, enabled: false, items: [{ target: null }] }
   assert.deepEqual(await json(['asks', 'answer', 'ask-typed', '--decision', 'confirm', '--answers', JSON.stringify(answers), '--expected-state-seq', '12']), { ok: true })
   assert.deepEqual(lastHit()?.body, { decision: 'confirm', answers, expectedStateSeq: 12 })
   await fail(['asks', 'answer', 'ask-typed', '--answers', '[1]'], 'invalid_flag_value')
+  superseded = true
+  const { res, err } = await fail(['asks', 'answer', 'ask-typed', '--answers', '{}'], 'ask_state_conflict')
+  assert.equal(res.out, '')
+  assert.deepEqual(err.details, { status: 'superseded' })
 })

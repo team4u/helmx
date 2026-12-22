@@ -5,7 +5,7 @@
  * connection alongside `pi_` tables:
  * - First persistence error is latched and reported explicitly (via `onError` or redacted diagnostic channel);
  * - `flushPublic()` drains the FIFO tail chain and throws `HelmxError('store_flush_failed')` on any unsettled failure;
- * - Subsequent writes fail closed once in failed or closed state (never faking enqueue success);
+ * - A persistence failure stops the remaining writes. Failed and closed stores reject new writes;
  * - `close()` seals admission, drains accepted writes, and returns the first persistence error.
  * Repositories update their synchronous mirrors before enqueueing. Backpressure must precede those updates and any
  * associated SDK commit. Refusing or dropping work here would leave mirrors, FTS, or tombstones inconsistent.
@@ -72,7 +72,10 @@ export class SqliteMirrorQueue {
   enqueue(fn: SqliteWriteTask): void {
     this.assertWritable()
     // Serial tail chain: errors are caught and recorded inside the chain so it stays unbroken and strictly FIFO.
-    this.tail = this.tail.then(fn).catch((error: unknown) => {
+    this.tail = this.tail.then(() => {
+      // Later mirror snapshots may depend on a transaction that rolled back.
+      if (this.firstError === undefined) return fn()
+    }).catch((error: unknown) => {
       const isFirst = this.firstError === undefined
       this.markFailed(error)
       if (isFirst) this.reportError(error)

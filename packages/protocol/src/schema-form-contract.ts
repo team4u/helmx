@@ -138,13 +138,13 @@ export function resolveLocalSchemaReference(root: JsonSchema, ref: string): Json
 export interface SchemaFormInputIssue { instancePath: string; message: string }
 
 /** Checks the form semantics that need exact field paths at the service boundary. */
-export function schemaFormInputIssues(schema: JsonSchema, value: unknown): SchemaFormInputIssue[] {
+export function schemaFormInputIssues(schema: JsonSchema, value: unknown, root = schema): SchemaFormInputIssue[] {
   const issues: SchemaFormInputIssue[] = []
   function visit(node: JsonSchema, data: unknown, path: string, references?: Set<JsonSchema>): void {
     if (issues.length >= 64 || references?.has(node)) return
     const ref = node['$ref']
     if (typeof ref === 'string') {
-      const target = resolveLocalSchemaReference(schema, ref)
+      const target = resolveLocalSchemaReference(root, ref)
       if (isPlainObject(target)) {
         const resolved = references ?? new Set<JsonSchema>()
         resolved.add(node)

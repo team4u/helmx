@@ -77,6 +77,8 @@ export interface AssertJsonSafeOptions {
   label?: string
   requirePlainObject?: boolean
   redact?: (text: string) => string
+  /** Override redaction for string values. Object keys always use redact. */
+  redactValue?: (text: string, parent: object | undefined, key: string | undefined) => string
   maxDepth?: number
   maxNodes?: number
   maxStringUnits?: number
@@ -89,7 +91,7 @@ export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions):
 export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions): unknown {
   const rootPath = options?.path ?? 'value'
   const subject = options?.label !== undefined ? `${options.label} ${rootPath}` : rootPath
-  const { maxDepth, maxNodes, maxStringUnits, redact } = options ?? {}
+  const { maxDepth, maxNodes, maxStringUnits, redact, redactValue } = options ?? {}
   const code = options?.code ?? 'validation_error'
   const status = options?.status ?? 400
   const redactText = (text: string): string => (redact ? redact(text) : text)
@@ -131,17 +133,17 @@ export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions):
       if (FORBIDDEN_JSON_KEY_SET.has(key)) throw new HelmxError(code, `${subject} contains forbidden prototype key "${key}" at ${path}`, status, { path, key })
       if (seenKeys.has(key)) throw new HelmxError('redacted_key_conflict', `${subject} redacted fields collide at ${path}.${key}`, 500, { path, key })
       seenKeys.add(key)
-      definePlainJsonProperty(out, key, visit(rawValue, `${path}.${key}`, depth + 1))
+      definePlainJsonProperty(out, key, visit(rawValue, `${path}.${key}`, depth + 1, current, rawKey))
     }
     return out
   }
 
-  function visit(current: unknown, path: string, depth: number): unknown {
+  function visit(current: unknown, path: string, depth: number, parent?: object, key?: string): unknown {
     if (maxNodes !== undefined && ++nodes > maxNodes) {
       throw new HelmxError(code, `${subject} exceeds max node count (${maxNodes}) at ${path}`, status, { maxNodes, path })
     }
     if (current === null || typeof current === 'boolean') return current
-    if (typeof current === 'string') { countText(current); return redactText(current) }
+    if (typeof current === 'string') { countText(current); return redactValue ? redactValue(current, parent, key) : redactText(current) }
     if (typeof current === 'number') {
       if (!Number.isFinite(current)) throw new HelmxError(code, `${subject} contains a non-finite number at ${path}`, status, { path })
       return current
@@ -157,7 +159,7 @@ export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions):
     visiting.add(current)
     try {
       return Array.isArray(current)
-        ? readPlainArrayElements(current, path, guardOpts(path)).map((el, i) => visit(el, `${path}[${i}]`, depth + 1))
+        ? readPlainArrayElements(current, path, guardOpts(path)).map((el, i) => visit(el, `${path}[${i}]`, depth + 1, current, String(i)))
         : visitObject(current, path, depth)
     } finally {
       visiting.delete(current)

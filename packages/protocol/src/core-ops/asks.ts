@@ -30,7 +30,7 @@ export const ASK_CORE_OPERATIONS = [
     cli: { command: ['asks', 'cancel'], positional: reqPos('id', 'id') },
   }),
   defineCoreOp('asks.answer', {
-    description: 'Answer a pending AskDoc with a JSON object and the selected decision when declared. Supports expectedStateSeq and forbids answering your own conversation.',
+    description: 'Answer a pending AskDoc with a JSON object and the selected decision when declared. A stale answer fails with ask_state_conflict. Answering your own conversation is forbidden.',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.askAnswer),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { askId: 'id' }, bodySchema: REQUEST_SCHEMAS.askAnswer },

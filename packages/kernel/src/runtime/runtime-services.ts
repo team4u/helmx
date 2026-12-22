@@ -416,13 +416,11 @@ export function assembleRuntimeServices(
       onConversationContextCleared: (id) => hookBridge.clearPromptPrefix(id),
       managedConversations: ownership.managedConversations,
       cancelAsksByConversation: async (id) => { await asks.cancelByConversation(id) },
-      cancelPendingAsksForRewrite: async (id) => {
-        await Promise.all(asks.listPendingByConversation(id).map((ask) => asks.cancelAsk(ask.id, 'superseded')))
-      },
-      listPendingAskIds: (id) => asks.listPendingByConversation(id).map((ask) => ask.id),
+      cancelPendingAsksForRewrite: (id) => asks.cancelByConversation(id, 'superseded'),
+      listPendingAskIds: (id) => asks.listPendingIds(id),
       supersedePendingAsks: async (id) => {
-        for (const ask of asks.listPendingByConversation(id)) {
-          try { await asks.cancelAsk(ask.id, 'superseded') }
+        for (const askId of asks.listPendingIds(id)) {
+          try { await asks.cancelAsk(askId, 'superseded') }
           catch (err) {
             if (!(err instanceof HelmxError && (err.code === 'ask_already_settled' || err.code === 'not_found'))) throw err
           }
