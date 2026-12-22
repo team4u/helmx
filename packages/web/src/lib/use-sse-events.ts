@@ -451,6 +451,8 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
       const announceLive = (): void => {
         if (streamState.liveAnnounced) return
         streamState.liveAnnounced = true
+        // Full snapshots omit the asset catalog. Login loads it once, and incremental resume replays change events.
+        if (hadLiveSession && streamState.mode === 'fresh') void store.actions.refreshAssets()
         hadLiveSession = true
         store.runInBatch(() => {
           store.setSseConnected(true)

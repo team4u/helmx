@@ -124,6 +124,49 @@ describe('sse-resume', () => {
     })
   })
 
+  test('refreshes the asset catalog once per full resync, including a same-boot gap, but skips incremental resume', async () => {
+    let skillId = 'before'
+    let reads = 0
+    await withSseHarness({
+      onFetch: (path) => {
+        if (path !== '/api/skills') return undefined
+        reads++
+        return jsonOk([{ id: skillId, name: skillId, references: [] }])
+      },
+    }, async (h) => {
+      const first = await h.openSnapshot()
+      const ids = () => h.store().skills.map((skill) => skill.id)
+      await h.waitFor(() => ids().includes('before'))
+      assert.equal(reads, 1)
+
+      const resume = h.queueStream()
+      first.end()
+      const { stream: second } = await resume.connected()
+      second.send(resumedFrame({ bootId: 'b1', seq: 1, headSeq: 1 }))
+      await h.waitFor((o) => o.sseConnected)
+      assert.equal(reads, 1)
+
+      skillId = 'lead'
+      const restart = h.queueStream()
+      second.end()
+      const { stream: third } = await restart.connected()
+      third.send(snapFrame({ bootId: 'b2' }))
+      await h.waitFor(() => h.store().kernelBootId === 'b2')
+      assert.equal(reads, 2)
+      await h.waitFor(() => ids().includes('lead'))
+      assert.deepEqual(ids(), ['lead'])
+
+      skillId = 'replacement'
+      const recovery = h.queueStream()
+      third.send(gapFrame())
+      const { stream: fourth } = await recovery.connected()
+      fourth.send(snapFrame({ bootId: 'b2', seq: 99 }))
+      await h.waitFor((o) => o.sseConnected && ids().includes('replacement'))
+      assert.deepEqual(ids(), ['replacement'])
+      assert.equal(reads, 3)
+    })
+  })
+
   test('disconnect resume: dual-credential handshake, replay frame-by-frame, live at headSeq, delayed conversationLives (P1-1), no detail GETs', async () => {
     await withSseHarness(undefined, async (h) => {
       const first = await h.openSnapshot({ bootId: 'b1', seq: 3, conversations: [conv(1, 'Round 1')] })
