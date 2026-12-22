@@ -73,6 +73,7 @@ import { useMobileNavAttention } from './shell/use-attention-indicator.js'
 import { useMobileDrawerSwipe } from './shell/use-mobile-drawer-swipe.js'
 import { useMobileKeyboardOpen } from './shell/use-mobile-keyboard-open.js'
 import { useQuietNotifier } from './shell/use-quiet-notifier.js'
+import { useToastAnchor } from './shell/use-toast-anchor.js'
 import { useVersionWatcher } from './shell/use-version-watcher.js'
 import { createVersionBannerBus, VersionBannerContext, type VersionBannerBus } from './shell/version-banner-bus.js'
 import { loadModalDockRatio, saveModalDockRatio } from './shell/viewer-window-pool-model.js'
@@ -276,6 +277,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const panesRef = useRef<HTMLDivElement | null>(null)
   const primaryPaneRef = useRef<HTMLDivElement | null>(null)
   const rightPaneRef = useRef<HTMLDivElement | null>(null)
+  const [rightStageOverlay, setRightStageOverlay] = useState<HTMLDivElement | null>(null)
   const mainStageRef = useRef<HTMLElement | null>(null)
   const mobileNavToggleRef = useRef<HTMLButtonElement | null>(null)
   const sidebarRef = useRef<HTMLElement | null>(null)
@@ -472,6 +474,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     if (shellEl && toastPortalHost && !isMobileDrawerOpen && toastPortalHost.parentElement !== shellEl) shellEl.appendChild(toastPortalHost)
   }, [shellEl, toastPortalHost, isMobileDrawerOpen])
   useEffect(() => () => { toastPortalHost?.remove() }, [toastPortalHost])
+  useToastAnchor({ shell: shellEl, host: toastPortalHost, drawerOpen: isMobileDrawerOpen, rightOverlay: rightStageOverlay })
 
   if (!authReady) return <div className="app-loading-screen"><LoadingState label={t('shell.loading.connecting')} iconSize={14} /></div>
   if (authError) {
@@ -527,7 +530,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
           onOpenOverlay={openOverlayFromSidebar}
         />
         <main ref={mainStageRef} id="helmx-main" tabIndex={-1} className="helmx-main-stage" aria-hidden={isMobileDrawerOpen || undefined} inert={isMobileDrawerOpen || undefined}>
-          <WorkspaceHeader connectionDelayMs={connectionBannerDelayMs} toastHost={toastPortalHost} />
+          <WorkspaceHeader connectionDelayMs={connectionBannerDelayMs} />
           <div
             ref={panesRef}
             className={`helmx-panes${showInlineRightStage ? ' has-right' : ''}${showInlineRightStage && rightMaximized ? ' is-right-maximized' : ''}${showInlineRightStage && !rightMaximized && resizingSplit ? ' is-resizing' : ''}`}
@@ -571,7 +574,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
                 onPointerDownCapture={showInlineRightStage ? focusSplit : undefined}
                 onFocusCapture={showInlineRightStage ? focusSplit : undefined}
               >
-                <WorkspaceRightStage inline={isInlineRightStage} renderTargetPane={renderRightTargetPane} />
+                <WorkspaceRightStage inline={isInlineRightStage} renderTargetPane={renderRightTargetPane} overlayRef={setRightStageOverlay} />
               </div>
             )}
           </div>

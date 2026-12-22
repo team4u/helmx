@@ -1,6 +1,6 @@
 import { PreviewModeContext } from '../lib/preview-model.js'
 /** Unified right-stage host container (`RightStageShell`). */
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Badge, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
@@ -60,6 +60,7 @@ export interface RightStageShellProps {
   activeConversationId: number | undefined
   renderTargetPane: (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => ReactNode
   onSwapWithPrimary?: (key: string) => void
+  overlayRef?: Ref<HTMLDivElement>
   conversationWindowLimit?: number
 }
 
@@ -317,7 +318,7 @@ const dispatchStageLayerEscape = (host: HTMLElement | null, registered: Readonly
 }
 
 export function RightStageShell({
-  inline, activeConversationId, renderTargetPane, onSwapWithPrimary,
+  inline, activeConversationId, renderTargetPane, onSwapWithPrimary, overlayRef,
   conversationWindowLimit = DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT,
 }: RightStageShellProps): ReactNode {
   const externalStore = useContext(HelmxExternalStoreContext)
@@ -657,6 +658,7 @@ export function RightStageShell({
           <DialogPortal>
             <DialogOverlay className="right-stage-overlay-backdrop" aria-label={t('conv.rightStage.collapse')} />
             <DialogContent
+              ref={overlayRef}
               className="right-stage-overlay-dialog" data-helmx-panel="split" data-right-mode="overlay" data-right-tab-count={rightStage.tabs.length}
               aria-label={activeAriaLabel} aria-describedby={undefined}
               onPointerDownOutside={(event) => {
