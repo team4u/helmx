@@ -9,7 +9,7 @@ import type { WorkflowRunSummary } from '../../contracts-types.js'
 import { timingNodeTotalLine, timingSettledLine, timingStartedLine, timingWallLine, trayAwaitingElapsed } from './copy.js'
 import { summarizeWorkflowTiming } from './models.js'
 
-export interface ElapsedClockProps { active: boolean; startedAt?: number; settledMs?: number; awaitingApproval?: boolean; className?: string }
+export interface ElapsedClockProps { active: boolean; startedAt?: number; settledMs?: number; awaitingApproval?: boolean; className?: string; fallback?: ReactNode }
 
 export function ElapsedClock(props: ElapsedClockProps): ReactNode {
   const locale = usePluginLocale()
@@ -17,9 +17,8 @@ export function ElapsedClock(props: ElapsedClockProps): ReactNode {
   const ms = props.active
     ? (props.startedAt !== undefined && nowMs !== undefined && nowMs >= props.startedAt ? nowMs - props.startedAt : undefined)
     : (props.settledMs !== undefined && Number.isFinite(props.settledMs) && props.settledMs >= 0 ? props.settledMs : undefined)
-  if (ms === undefined) return null
   const formatted = props.active ? formatStopwatchMs(ms) : formatDurationMs(ms)
-  if (!formatted) return null
+  if (!formatted) return props.fallback ?? null
   return <span className={props.className ? `${props.className} tabular-nums` : 'tabular-nums'}>{props.awaitingApproval ? trayAwaitingElapsed(formatted, locale) : formatted}</span>
 }
 

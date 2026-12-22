@@ -157,6 +157,7 @@ export type BackgroundReportParse = BackgroundReportView | BackgroundReportInval
 const REPORT_KINDS = new Set<BackgroundReportKind>(['subagent_report', 'workflow_report'])
 const TERMINAL_STATUSES = new Set<BackgroundReportStatus>(['completed', 'failed', 'aborted'])
 const VALID_RUN_STATUSES = new Set<WorkflowRunStatus>(['running', ...TERMINAL_STATUSES])
+export const readWorkflowRunStatus = (value: unknown): WorkflowRunStatus | undefined => enm(value, VALID_RUN_STATUSES)
 const VALID_PRESET_HEALTH = new Set<WorkflowPresetHealthStatus>(['ok', 'missing_workflow', 'metadata_error', 'invalid_args'])
 
 const entryCreatedAt = (entry: TimelineRendererProps['entry'], data: Rec | undefined): number | undefined => {

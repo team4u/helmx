@@ -6,24 +6,15 @@
 import { useMemo, type ReactNode } from 'react'
 import type { TimelineRendererProps, ToolViewProps } from '@helmx/protocol/browser'
 import { Badge, Button, Callout, CopyButton, KvGrid, ModelBadge, StatusLight, TimelineDetailRow, TimelineRow, TimelineRowAction, formatCompactTimestamp } from '@helmx/ui'
-import { MarkdownView, useConversation, useConversations, usePluginContext, useTimelineToolCalls, useToolActivity } from '@helmx/plugin-client'
-import { COPY, runStatusLabel, statusLabel, traceOpenChildLabel, traceOpenParentLabel, traceOpenWorkbenchRunLabel, worktreeBadgeTitle } from './copy.js'
+import { MarkdownView, usePluginContext, useToolActivity } from '@helmx/plugin-client'
+import { COPY, runStatusLabel, statusLabel, SWITCH_MODEL_APPLIED_COPY, traceOpenChildLabel, traceOpenParentLabel, traceOpenWorkbenchRunLabel, worktreeBadgeTitle } from './copy.js'
 import { ElapsedClock, WorkflowTimingClock } from './ElapsedClock.js'
 import { DetailBlock, ExternalExecutionSlot, MarkdownOrCode, ProgressBadge, StatusDot, WorktreeSlots } from './ExecutionPrimitives.js'
 import { useT, useWorkflowRunsDoc } from './hooks.js'
-import {
-  aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, effectiveRunStatus, extractToolMetaLabel,
-  isActiveExecutionStatus, isBackgroundWorkflowResultHandle, isLatestSubagentCallForTarget, isManagedWorktree,
-  resolveNodeModelSpec, resolveNodeTitle, resolveRunDisplayName, resolveSubagentConversationId, resolveSubagentElapsedMs,
-  resolveSubagentExecutionMeta, resolveWorkflowRunForTool, resolveWorkflowToolFallbackLabel, statusFromConversation, type ExecutionStatus,
-} from './models.js'
-import {
-  asPlainRecord, backgroundReportPreview, cleanInlineMarkdown, inspectString,
-  isPlaceholderRunName, parseBackgroundReportEntry, parseSubagentExecutionInfo, parseSubagentSteerEntry,
-  readToolPresentationMeta, subagentSteerPreview, type BackgroundReportView,
-} from './parsers.js'
+import { isActiveExecutionStatus, isManagedWorktree, resolveSubagentElapsedMs } from './models.js'
+import { backgroundReportPreview, cleanInlineMarkdown, inspectString, isPlaceholderRunName, parseBackgroundReportEntry, parseSubagentSteerEntry, subagentSteerPreview, type BackgroundReportView } from './parsers.js'
+import { readSwitchModelToolTrace, useSubagentToolTrace, useWorkflowToolTrace } from './tool-trace.js'
 
-const safeInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) ? v : undefined)
 const cleanFirstLine = (text: string | undefined): string | undefined => (text?.trim() ? cleanInlineMarkdown(text.split(/\r?\n/, 1)[0] ?? '') : undefined)
 
 function ReportDetailBody({ invalid, children }: { invalid?: { callout: string; rawText: string }; children?: ReactNode }): ReactNode {
@@ -35,41 +26,13 @@ function ReportDetailBody({ invalid, children }: { invalid?: { callout: string; 
 }
 
 export function SubagentToolView(props: ToolViewProps): ReactNode {
-  const ctx = usePluginContext(), { locale, t } = useT(), conversations = useConversations(), subagentCalls = useTimelineToolCalls('subagent')
-  const viewerConvId = props.conversationId ?? ctx.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
-
-  const presentationMeta = useMemo(() => readToolPresentationMeta(props), [props])
-  const execInfo = useMemo(() => parseSubagentExecutionInfo(presentationMeta), [presentationMeta])
-  const execMeta = useMemo(() => (viewerConvId !== undefined ? resolveSubagentExecutionMeta({ callId: props.callId, presentationMeta }, viewerConvId, runs) : undefined), [props.callId, presentationMeta, viewerConvId, runs])
-  const childId = useMemo(() => (viewerConvId !== undefined ? resolveSubagentConversationId({ callId: props.callId, input: props.input, presentationMeta }, viewerConvId, conversations) : undefined), [props.callId, props.input, presentationMeta, viewerConvId, conversations])
-
-  const childConv = useConversation(childId, { includeDetail: false, includeLive: false })
-  const childSummary = useMemo(() => (childId !== undefined ? (conversations.find((c) => c.id === childId) ?? childConv.summary) : undefined), [childId, conversations, childConv.summary])
-  const bgRun = useMemo(() => execMeta?.run ?? (execInfo?.runId ? runs.find((r) => r.id === execInfo.runId) : undefined), [execMeta?.run, execInfo?.runId, runs])
-  const isLatest = useMemo(
-    () => viewerConvId === undefined ? true : isLatestSubagentCallForTarget({ callId: props.callId, timelineCalls: subagentCalls, conversationId: viewerConvId }, childId, conversations, execMeta?.executionId ?? execInfo?.executionId),
-    [props.callId, subagentCalls, viewerConvId, childId, conversations, execMeta?.executionId, execInfo?.executionId],
-  )
-
-  const isBgHandle = execInfo?.background === true && execInfo.runId !== undefined
-  const hasPendingAsk = isLatest && (childConv.pendingAsks.length > 0 || (childSummary?.pendingAskCount ?? 0) > 0)
-  const status: ExecutionStatus = useMemo(() => {
-    if (hasPendingAsk) return 'blocked'
-    if (!isLatest) return execInfo?.status === 'aborted' ? 'aborted' : props.status === 'error' ? 'error' : props.status === 'running' ? 'working' : 'done'
-    if (!bgRun && isBgHandle && props.status === 'done' && execInfo?.status === 'running') return 'working'
-    if (!bgRun && execInfo?.status === 'aborted' && childSummary?.status !== 'working' && childSummary?.status !== 'blocked') return 'aborted'
-    return statusFromConversation(childSummary, bgRun, props.status)
-  }, [hasPendingAsk, isLatest, childSummary, bgRun, props.status, isBgHandle, execInfo?.status])
-
+  const ctx = usePluginContext(), { locale, t } = useT()
+  const { viewerConvId, execInfo, execMeta, childId, childSummary, bgRun, isLatest, isBgHandle, status, resolvedTitle, inputRec, modelSpec, callFailed } = useSubagentToolTrace(props)
   const isRunningInBg = status === 'working' && isLatest && (bgRun?.status === 'running' || (!bgRun && isBgHandle && execInfo?.status === 'running'))
   const isActive = isLatest && isActiveExecutionStatus(status)
   useToolActivity(props.callId, isActive)
 
-  const { label: toolLabel, prompt: toolPrompt } = useMemo(() => extractToolMetaLabel(props), [props])
-  const resolvedTitle = useMemo(() => resolveNodeTitle({ kind: 'agent', conversationId: childId, summary: childSummary, run: bgRun, toolLabel, toolPrompt }, locale), [childId, childSummary, bgRun, toolLabel, toolPrompt, locale])
-
   // 红叉只跟随本次调用自己的失败；子会话/后台 run 的真实执行状态仍由状态灯表达，摘要保留错误首行作诊断。
-  const callFailed = props.status === 'error' || props.isError === true
   const isError = status === 'error' || status === 'aborted' || callFailed
   const errorFirstLine = callFailed ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : isError ? cleanFirstLine(bgRun?.error) : undefined
   const displaySummary = [execMeta?.nodeId, errorFirstLine].filter(Boolean).join(' · ') || undefined
@@ -87,13 +50,8 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
   const worktree = execMeta?.worktree, worktreeIsManaged = worktree !== undefined && isManagedWorktree(worktree)
   const worktreeTooltip = worktree ? worktreeBadgeTitle(worktree.branch, worktree.path, locale) : undefined
   const traceNodeId = execMeta?.nodeId ?? (childSummary?.nodeId || undefined)
-  const inputRec = asPlainRecord(props.input)
   const externalExecId = childId === undefined ? (execMeta?.executionId ?? execInfo?.executionId) : undefined
   const externalAgentType = execMeta?.agentType ?? (inputRec ? inspectString(inputRec, 'agentType') : undefined)
-  const modelSpec = useMemo(() => {
-    const rn = bgRun?.nodes?.[0], model = rn?.model ?? (inputRec ? inspectString(inputRec, 'model') : undefined), thinkingLevel = rn?.thinkingLevel ?? (inputRec ? inspectString(inputRec, 'effort') : undefined)
-    return resolveNodeModelSpec({ kind: 'agent', ...(model ? { model } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) }, childSummary)
-  }, [inputRec, bgRun?.nodes, childSummary])
   const hasSecondary = Boolean(idTag || childSummary?.profileId || modelSpec || worktree)
 
   return (
@@ -125,26 +83,10 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
 }
 
 export function WorkflowToolView(props: ToolViewProps): ReactNode {
-  const ctx = usePluginContext(), { locale, t } = useT(), conversations = useConversations()
-  const viewerConvId = props.conversationId ?? ctx.conversationId, { runs } = useWorkflowRunsDoc(viewerConvId)
-  const presentationMeta = useMemo(() => readToolPresentationMeta(props), [props])
-  const run = useMemo(() => (viewerConvId !== undefined ? resolveWorkflowRunForTool({ callId: props.callId, presentationMeta }, viewerConvId, runs) : undefined), [props.callId, presentationMeta, viewerConvId, runs])
-  const subtree = useMemo(() => {
-    if (!run) return aggregateExecutionNodes([])
-    if (viewerConvId !== undefined && conversations.length > 0) {
-      const matched = buildExecutionTree({ rootConversationId: viewerConvId, conversations, runs }).find((n) => n.kind === 'workflow' && n.run?.id === run.id)
-      if (matched) return aggregateExecutionNodes(matched.children)
-    }
-    return aggregateExecutionNodes(buildLeafNodesForRun(run))
-  }, [run, viewerConvId, conversations, runs])
-
-  const status: ExecutionStatus = useMemo(() => (run ? effectiveRunStatus(run, subtree) : props.status === 'error' ? 'error' : props.status === 'running' || isBackgroundWorkflowResultHandle(presentationMeta) ? 'working' : 'done'), [run, subtree, props.status, presentationMeta])
+  const ctx = usePluginContext(), { locale, t } = useT()
+  const { run, status, title, isBgHandle, callFailed, done, total } = useWorkflowToolTrace(props)
   useToolActivity(props.callId, run ? run.status === 'running' : props.status === 'running')
-
-  const isBgHandle = !run && isBackgroundWorkflowResultHandle(presentationMeta)
-  const title = run ? resolveRunDisplayName(run) : resolveWorkflowToolFallbackLabel(props.input, locale, presentationMeta)
   // 红叉只跟随本次调用自己的失败；run 的真实执行状态仍由状态灯表达，摘要保留错误首行作诊断。
-  const callFailed = props.status === 'error' || props.isError === true
   const isError = status === 'error' || status === 'aborted' || callFailed
   const summaryText =
     isError && (run?.error?.trim() || (typeof props.result === 'string' && props.result.trim()))
@@ -155,7 +97,7 @@ export function WorkflowToolView(props: ToolViewProps): ReactNode {
     <TimelineRow
       title={title} icon={callFailed ? 'x' : 'workflow'} stacked detail={props.detail} error={callFailed} errorLabel={callFailed ? statusLabel('error', locale) : undefined} summary={summaryText}
       navigation={run ? { label: `${title} — ${traceOpenWorkbenchRunLabel(run.id, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: run.id }) } : undefined}
-      badges={<ProgressBadge done={run?.nodes?.filter((n) => n.status === 'done').length ?? 0} total={run?.nodes?.length ?? 0} mono />}
+      badges={<ProgressBadge done={done} total={total} mono />}
       statusLight={callFailed && status === 'error' ? undefined : <StatusDot status={status} />}
       trailing={run ? <WorkflowTimingClock run={run} /> : <ElapsedClock active={props.status === 'running' && !isBgHandle} startedAt={props.startedAt} settledMs={!isBgHandle ? props.durationMs : undefined} />}
     />
@@ -274,19 +216,10 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
   )
 }
 
-const APPLIED_MODE_COPY = { live: COPY.switchModelAppliedLive, restarted: COPY.switchModelAppliedRestarted, idle: COPY.switchModelAppliedIdle } as const
-
 export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT()
-  const meta = useMemo(() => readToolPresentationMeta(props), [props])
-  const inputRec = useMemo(() => asPlainRecord(props.input), [props.input])
-  const metaOrInput = (k: string) => (meta ? inspectString(meta, k) : undefined) ?? (inputRec ? inspectString(inputRec, k) : undefined)
-
-  const targetConvId = safeInt(meta?.['conversationId']) ?? safeInt(inputRec?.['conversationId'])
-  const targetRunId = metaOrInput('runId'), model = metaOrInput('model'), effort = metaOrInput('effort')
-  const rawMode = meta?.['appliedMode']
-  const modeLabel = rawMode === 'live' || rawMode === 'restarted' || rawMode === 'idle' ? t(APPLIED_MODE_COPY[rawMode]) : undefined
-  const isRunning = props.status === 'running', isError = props.status === 'error' || props.isError === true
+  const { targetConvId, targetRunId, model, effort, mode, isRunning, isError } = readSwitchModelToolTrace(props)
+  const modeLabel = mode === undefined ? undefined : t(SWITCH_MODEL_APPLIED_COPY[mode])
   useToolActivity(props.callId, isRunning)
 
   const errorLine = isError ? cleanFirstLine(typeof props.result === 'string' ? props.result : undefined) : undefined

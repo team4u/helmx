@@ -52,9 +52,29 @@ export const COPY = {
   expandDetails: L('Expand call details', '展开调用详情'),
   collapseDetails: L('Collapse call details', '收起调用详情'),
   switchModelTitle: L('Switch subagent model', '切换子代理模型'),
-  switchModelAppliedLive: L('next LLM request', '下次请求生效'),
-  switchModelAppliedRestarted: L('restarted in place', '已原地重启'),
-  switchModelAppliedIdle: L('saved for next turn', '已更新配置'),
+  switchModelAppliedLive: L('Takes effect on the next model request', '下次模型请求生效'),
+  switchModelAppliedRestarted: L('Restarted in place', '已原地重启'),
+  switchModelAppliedIdle: L('Saved for the next turn', '已保存，下轮生效'),
+  toolCallStatus: L('Tool call', '工具调用'),
+  toolCallDuration: L('Call duration', '调用耗时'),
+  toolDispatchStatus: L('Dispatch status', '派工状态'),
+  toolDispatching: L('Dispatching', '派工中'),
+  toolDispatched: L('Dispatched', '已派工'),
+  toolDispatchDuration: L('Dispatch duration', '派工耗时'),
+  toolExecutionStatus: L('Execution status', '实际运行状态'),
+  toolExecutionDuration: L('Execution duration', '实际运行耗时'),
+  toolDataUnavailable: L('No record available', '无可用记录'),
+  toolPromptUnavailable: L('The prompt was not recorded.', '未记录指令。'),
+  toolRequestedModel: L('Requested model', '请求模型'),
+  toolWorktreeBranch: L('Branch', '分支'),
+  toolWorktreePath: L('Path', '路径'),
+  toolNodeProgress: L('Recorded nodes', '已记录节点'),
+  toolRunningNodes: L('Running nodes', '运行中的节点'),
+  toolSwitchMode: L('How it takes effect', '生效方式'),
+  toolSwitchConversation: L('Target conversation', '目标会话'),
+  toolSwitchNode: L('Target node', '目标节点'),
+  toolSwitchAttempt: L('Attempt', '执行尝试'),
+  toolOpenRun: L('Open run record', '打开运行记录'),
   abortWorkflowTitle: L('Abort workflow run?', '中止工作流运行？'),
   abortWorkflowConfirm: L('Abort run', '确认中止'),
   abortSubagentTitle: L('Abort subagent task?', '中止子代理任务？'),
@@ -266,6 +286,15 @@ export function dateRuleIssueMessage(reason: DateRuleDraftIssue, index: number, 
 }
 
 export const fallbackConversationTitle = (id: number, l: HelmxLocale = D) => loc(l, `Subagent #${id}`, `子代理 #${id}`)
+export const SWITCH_MODEL_APPLIED_COPY = {
+  live: COPY.switchModelAppliedLive,
+  restarted: COPY.switchModelAppliedRestarted,
+  idle: COPY.switchModelAppliedIdle,
+} as const
+
+export const toolNodeProgressLabel = (done: number, total: number, l: HelmxLocale = D): string =>
+  loc(l, `${done}/${total} completed`, `${done}/${total} 已完成`)
+
 export const traceOpenChildLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open subagent conversation #${id}`, `打开子会话 #${id}`)
 export const traceOpenParentLabel = (id: number, l: HelmxLocale = D) => loc(l, `Open parent conversation #${id}`, `打开父会话 #${id}`)
 export const traceOpenWorkbenchRunLabel = (runId: string, l: HelmxLocale = D) => loc(l, `Inspect ${runId} in Tasks`, `在任务面板查看 ${runId}`)

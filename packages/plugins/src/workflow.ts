@@ -81,9 +81,21 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
   const libraryTarget = WORKFLOW_LIBRARY_TARGET
   ctx.ui.timelineRenderer({ id: 'background-report', kinds: ['helmx.input'], matchMeta: { renderer: BACKGROUND_REPORT_RENDERER }, client: { module: 'index.tsx', export: 'BackgroundReportCard' } })
   ctx.ui.timelineRenderer({ id: 'subagent-steer', kinds: ['helmx.input'], matchMeta: { renderer: SUBAGENT_STEER_RENDERER }, client: { module: 'index.tsx', export: 'SubagentSteerCard' } })
-  ctx.ui.toolView({ id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'SubagentToolView' } })
-  ctx.ui.toolView({ id: 'workflow-card', toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowToolView' } })
-  ctx.ui.toolView({ id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], replaceRow: true, client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' } })
+  ctx.ui.toolView({
+    id: 'subagent-card', toolNames: [SUBAGENT_TOOL_NAME], replaceRow: true,
+    client: { module: 'index.tsx', export: 'SubagentToolView' },
+    detailClient: { module: 'index.tsx', export: 'SubagentToolDetail' },
+  })
+  ctx.ui.toolView({
+    id: 'workflow-card', toolNames: [SUBAGENT_WORKFLOW_TOOL_NAME], replaceRow: true,
+    client: { module: 'index.tsx', export: 'WorkflowToolView' },
+    detailClient: { module: 'index.tsx', export: 'WorkflowToolDetail' },
+  })
+  ctx.ui.toolView({
+    id: 'switch-model-card', toolNames: [WORKFLOW_SWITCH_MODEL_TOOL_NAME], replaceRow: true,
+    client: { module: 'index.tsx', export: 'WorkflowSwitchModelToolView' },
+    detailClient: { module: 'index.tsx', export: 'WorkflowSwitchModelToolDetail' },
+  })
   ctx.ui.slot({ id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'index.tsx', export: 'WorkflowActiveTray' } })
   ctx.ui.workbenchPanel({
     id: 'tasks',

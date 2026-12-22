@@ -14,6 +14,9 @@ mountSharedPluginNamespaces({ realHooks: true })
 const mod = await importWorkflowSurfaces(['index.tsx', 'workbench.tsx'], undefined, { realHooks: true })
 const SubagentToolView = mod['SubagentToolView'] as React.ComponentType<Record<string, unknown>>
 const WorkflowToolView = mod['WorkflowToolView'] as React.ComponentType<Record<string, unknown>>
+const SubagentToolDetail = mod['SubagentToolDetail'] as React.ComponentType<Record<string, unknown>>
+const WorkflowToolDetail = mod['WorkflowToolDetail'] as React.ComponentType<Record<string, unknown>>
+const WorkflowSwitchModelToolDetail = mod['WorkflowSwitchModelToolDetail'] as React.ComponentType<Record<string, unknown>>
 const WorkflowWorkbenchPanel = mod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
 const changesSlots = await importChangesClientModule('slots.tsx', undefined, { realHooks: true, scope: 'interactions-chg' })
 const worktreeSlots: WorktreeSlotComponents = {
@@ -23,6 +26,117 @@ const worktreeSlots: WorktreeSlotComponents = {
 const makeRun = (p: Partial<WorkflowRunSummary>) => makeWorkflowRunSummary({ createdAt: 1, updatedAt: 2, ...p })
 const subProps = (callId: string, prompt: string, extra: Record<string, unknown> = {}) => ({ callId, toolName: 'subagent', input: { prompt }, status: 'running', conversationId: 1, ...extra })
 const parent = makeConvSummary(1)
+
+const detailValues = (root: HTMLElement) => Object.fromEntries([...root.querySelectorAll('.kv-key')].map((key) => [key.textContent, key.nextElementSibling?.textContent]))
+
+test('子代理详情保留完整指令，并实时区分派工与实际运行', async () => {
+  const prompt = '  第一行\n\n    - 保留缩进\n' + '长文'.repeat(2000) + '\n  最后一行  '
+  const child = makeConvSummary(11, { parentConversationId: 1, parentToolCallId: 'detail-bg', title: '子会话后改标题' })
+  const node = makeWorkflowNode({
+    id: 'child', status: 'running', conversationId: 11, model: 'openai/gpt-5', thinkingLevel: 'high', startedAt: 2000,
+    worktree: { path: '/repo/worktree', branch: 'helmx/spawn-detail' },
+  })
+  const run = makeRun({ id: 'wf_detail', kind: 'subagent', parentToolCallId: 'detail-bg', nodes: [node] })
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [parent, child], runsByConversation: { 1: [run] }, locale: 'en', serverNowMs: 20000 })
+  let closed = 0
+  const onClose = () => { closed++ }
+  const props = subProps('detail-bg', prompt, {
+    input: { label: '派工原标题', prompt }, status: 'done', durationMs: 34,
+    presentationMeta: { ok: true, status: 'running', runId: run.id, background: true },
+    result: '{"status":"completed","result":"RAW-RESULT"}', onClose,
+  })
+
+  await h.withMounted(e(SubagentToolDetail, props), async ({ container }) => {
+    assert.ok([...container.querySelectorAll('*')].some((el) => el.childElementCount === 0 && el.textContent === prompt))
+    assert.ok(container.textContent?.includes('派工原标题'))
+    assert.ok(!container.textContent?.includes('RAW-RESULT'))
+    assert.deepEqual(detailValues(container), {
+      'Dispatch status': 'Dispatched', 'Dispatch duration': '34ms', 'Execution status': 'Running',
+      'Execution duration': '18s', Model: 'gpt-5·high', 'Run ID': run.id,
+      Branch: 'helmx/spawn-detail', Path: '/repo/worktree',
+    })
+    h.setRuns(1, [{ ...run, status: 'failed', nodes: [{ ...node, status: 'failed', durationMs: 3810 }] }])
+    assert.deepEqual([detailValues(container)['Dispatch status'], detailValues(container)['Execution status'], detailValues(container)['Execution duration']], ['Dispatched', 'Failed', '3.8s'])
+    await actClick(buttonByText(container, 'Open subagent conversation #11'))
+    await actClick(buttonByText(container, 'Open run record'))
+    assert.deepEqual([closed, h.log.drawers, h.log.workbenchParams], [2, [11], [{ runId: run.id }]])
+  })
+})
+
+test('子代理历史详情不借用后续回合状态、累计耗时或模型输出', async () => {
+  const child = makeConvSummary(11, { parentConversationId: 1, parentToolCallId: 'old-detail', status: 'working', runDurationMs: 321000, runStartedAt: 5000 })
+  const h = createWorkflowHostHarness({ conversationId: 1, conversations: [parent, child], locale: 'en', serverNowMs: 25000 })
+  await h.withMounted(e(SubagentToolDetail, subProps('old-detail', '旧任务', {
+    status: 'done', durationMs: 44, result: '{"status":"completed","execution":{"conversationId":99}}', onClose() {},
+  })), ({ container }) => {
+    assert.deepEqual(detailValues(container), {
+      'Tool call': 'Completed', 'Call duration': '44ms', 'Execution status': 'No record available',
+      'Execution duration': 'No record available', Model: 'No record available',
+    })
+    assert.ok(container.textContent?.includes('#11') && !container.textContent.includes('#99'))
+  })
+  await h.withMounted(e(SubagentToolDetail, subProps('old-detail', '同步执行', { startedAt: 2000, onClose() {} })), ({ container, rerender }) => {
+    assert.deepEqual([detailValues(container)['Call duration'], detailValues(container)['Execution duration']], ['23s', '20s'])
+    rerender(e(SubagentToolDetail, subProps('old-detail', '同步执行', { startedAt: 6000, onClose() {} })))
+    assert.equal(detailValues(container)['Execution duration'], 'No record available')
+  })
+  await h.withMounted(e(SubagentToolDetail, subProps('old-bg', '已转后台', {
+    status: 'done', durationMs: 57, presentationMeta: { ok: true, runId: 'wf_archived', background: true, status: 'running' }, onClose() {},
+  })), async ({ container }) => {
+    assert.deepEqual([detailValues(container)['Dispatch duration'], detailValues(container)['Execution status'], detailValues(container)['Execution duration']], ['57ms', 'No record available', 'No record available'])
+    await actClick(buttonByText(container, 'Open run record'))
+    assert.deepEqual(h.log.screens, ['screen:builtin:workflow/library?tab=runs&run=wf_archived'])
+  })
+})
+
+test('工作流详情展示已记录节点的进度，并按运行记录是否已投影选择导航', async () => {
+  const run = makeRun({ id: 'wf_graph', name: '图执行', kind: 'workflow', parentToolCallId: 'graph-detail', nodes: [
+    makeWorkflowNode({ id: 'read', status: 'done' }), makeWorkflowNode({ id: 'build', status: 'running', label: '构建任务' }),
+  ] })
+  const h = createWorkflowHostHarness({ conversationId: 1, runsByConversation: { 1: [run] }, locale: 'en' })
+  let closed = 0
+  const props = { callId: 'graph-detail', toolName: 'SubagentWorkflow', status: 'done', conversationId: 1, onClose: () => { closed++ } }
+  await h.withMounted(e(WorkflowToolDetail, props), async ({ container }) => {
+    assert.ok(container.textContent?.includes('图执行'))
+    assert.deepEqual(detailValues(container), { 'Execution status': 'Running', 'Recorded nodes': '1/2 completed', 'Running nodes': '构建任务', 'Run ID': run.id })
+    h.setRuns(1, [{ ...run, status: 'aborted' }])
+    assert.deepEqual(detailValues(container), { 'Execution status': 'Aborted', 'Recorded nodes': '1/2 completed', 'Run ID': run.id })
+    await actClick(buttonByText(container, 'Open run record'))
+    assert.deepEqual([closed, h.log.workbenchParams], [1, [{ runId: run.id }]])
+  })
+  await h.withMounted(e(WorkflowToolDetail, { ...props, callId: 'graph-old', presentationMeta: { ok: true, runId: 'wf_old', status: 'completed', label: '历史流程' } }), async ({ container }) => {
+    assert.ok(container.textContent?.includes('历史流程'))
+    assert.deepEqual(detailValues(container), { 'Execution status': 'Completed', 'Recorded nodes': 'No record available', 'Run ID': 'wf_old' })
+    await actClick(buttonByText(container, 'Open run record'))
+    assert.deepEqual([closed, h.log.screens], [2, ['screen:builtin:workflow/library?tab=runs&run=wf_old']])
+  })
+})
+
+test('切换模型详情使用返回的有效模型和生效方式，缺少回执时只显示请求', async () => {
+  const h = createWorkflowHostHarness({ conversationId: 1, locale: 'en' })
+  let closed = 0
+  const props = {
+    callId: 'switch-detail', toolName: 'workflow_switch_model', conversationId: 1, status: 'done',
+    input: { runId: 'wf_target', model: 'tier/senior', effort: 'high', restart: true }, onClose: () => { closed++ },
+  }
+  for (const [appliedMode, label] of [['live', 'Takes effect on the next model request'], ['restarted', 'Restarted in place'], ['idle', 'Saved for the next turn']] as const) {
+    await h.withMounted(e(WorkflowSwitchModelToolDetail, { ...props, presentationMeta: {
+      appliedMode, runId: 'wf_target', nodeId: 'agent-0', conversationId: 11, model: 'openai/gpt-5', ...(appliedMode === 'restarted' ? { attempt: 2 } : {}),
+    } }), async ({ container }) => {
+      assert.deepEqual(detailValues(container), {
+        'Tool call': 'Completed', Model: 'gpt-5', 'How it takes effect': label,
+        ...(appliedMode === 'restarted' ? { Attempt: '2' } : {}), 'Target conversation': '#11', 'Target node': 'agent-0', 'Run ID': 'wf_target',
+      })
+      if (appliedMode === 'restarted') await actClick(buttonByText(container, 'Open subagent conversation #11'))
+    })
+  }
+  await h.withMounted(e(WorkflowSwitchModelToolDetail, { ...props, status: 'error', result: '{"appliedMode":"restarted","conversationId":99}' }), ({ container }) => {
+    const values = detailValues(container)
+    assert.deepEqual([values['Tool call'], values['How it takes effect'], values['Target conversation']], ['Failed', 'No record available', undefined])
+    assert.match(values['Requested model'] ?? '', /senior.*high/)
+    assert.deepEqual([closed, h.log.drawers], [1, [11]])
+  })
+})
 
 test('时间线与工作台导航：主按钮开抽屉/工作台、无 run 静态不可点、外部子代理不虚构抽屉、动作按钮不冒泡', async () => {
   const child11 = makeConvSummary(11, { parentConversationId: 1, parentToolCallId: 'call-bg', status: 'working', doing: '正在跑测试' })

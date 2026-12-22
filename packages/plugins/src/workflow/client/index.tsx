@@ -11,4 +11,5 @@ export {
   WorkflowSwitchModelToolView,
   WorkflowToolView,
 } from './ToolTraceRows.js'
+export { SubagentToolDetail, WorkflowSwitchModelToolDetail, WorkflowToolDetail } from './ToolTraceDetails.js'
 export { WorkflowActiveTray } from './WorkflowActiveTray.js'

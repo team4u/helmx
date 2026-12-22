@@ -5,11 +5,11 @@
  */
 import { DEFAULT_HELMX_LOCALE, resolveConversationTiming, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
-  allowsUnsetChoice, buildSchemaFormInitialState, extractSchemaFormFields, hydrateSchemaFormValuesFromJson,
+  allowsUnsetChoice, buildSchemaFormInitialState, extractSchemaFormFields, hydrateSchemaFormValuesFromJson, readString,
   serializeSchemaFormValuesToJson, toSchemaFieldSpec, validateAndBuildSchemaFormPayload,
   type HydrateSchemaFormResult, type SchemaFormDraftValue, type SchemaFormFieldSpec,
 } from '@helmx/plugin-client'
-import type { ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../contracts-types.js'
 import { COPY, STATUS_COPY, fallbackConversationTitle, traceResumeFallbackLabel, type ExecutionStatusKey } from './copy.js'
 import { aggregateExecutionNodes, buildExecutionTree, buildLeafNodesForRun, type BuildExecutionTreeInput } from './execution-tree.js'
@@ -285,8 +285,11 @@ export function isLatestSubagentCallForTarget(
   return latest === undefined || latest === props.callId
 }
 
-export function extractToolMetaLabel(props: Pick<ToolViewProps, 'input' | 'presentationMeta'>): { label?: string; prompt?: string } {
-  const label = inputString(props.input, 'label'), prompt = inputString(props.input, 'prompt') ?? inputString(props.input, 'task')
+export function extractToolMetaLabel(input: unknown): { label?: string; prompt?: string } {
+  const record = asPlainRecord(input)
+  if (!record) return {}
+  const label = inspectString(record, 'label')
+  const prompt = readString(record, 'prompt') ?? readString(record, 'task')
   return { ...(label !== undefined ? { label } : {}), ...(prompt !== undefined ? { prompt } : {}) }
 }
 
