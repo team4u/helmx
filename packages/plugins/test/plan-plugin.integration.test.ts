@@ -93,10 +93,10 @@ async function briefingCiting(kernel: PlanKernel, conversationId: number, goal: 
   return `## Goal\n${goal}\n\n## Decisions and Constraints\nHanded off from conversation:${conversationId} [conversation:${conversationId}#${ids[0]}]${ids.length > 1 ? ` [conversation:${conversationId}#${ids.at(-1)}]` : ''}`
 }
 
-async function waitAndAnswerPendingAsk(kernel: PlanKernel, answers: Record<string, string>, cid?: number) {
+async function waitAndAnswerPendingAsk(kernel: PlanKernel, response: import('@helmx/protocol').AskResponse, cid?: number) {
   await waitFor(() => (cid !== undefined ? kernel.asks.listPendingByConversation(cid) : kernel.asks.listAsks('pending')).length === 1, { timeoutMs: 10_000 })
   const ask = (cid !== undefined ? kernel.asks.listPendingByConversation(cid) : kernel.asks.listAsks('pending'))[0]!
-  await kernel.asks.answerAsk(ask.id, answers, ask.expectedStateSeq)
+  await kernel.asks.answerAsk(ask.id, { ...response, expectedStateSeq: ask.expectedStateSeq })
   return ask
 }
 
@@ -214,10 +214,10 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     const revTurn = kernel.conversations.submitInput(cid, 'draft and propose v1')
     await waitFor(() => kernel.asks.listAsks('pending').length === 1 && kernel.conversations.getConversation(cid).status === 'blocked')
     const askRev = kernel.asks.listAsks('pending')[0]!
-    assert.deepEqual(askRev.fields.find((f) => f.name === 'decision')?.options?.map((o) => o.value), ['approve_handoff', 'approve', 'revise'])
-    assert.equal(askRev.fields.find((f) => f.name === 'executionModel')?.defaultValue, 'tier/coder')
+    assert.deepEqual(askRev.decisions?.map((option) => option.value), ['approve_handoff', 'approve', 'revise'])
+    assert.equal(askRev.initialValues['executionModel'], 'tier/coder')
     assert.equal(readPlanBadges(kernel).byConversation[String(cid)]?.tone, 'warn')
-    await kernel.asks.answerAsk(askRev.id, { decision: 'revise', feedback: 'Include metrics' }, askRev.expectedStateSeq)
+    await kernel.asks.answerAsk(askRev.id, { answers: { feedback: 'Include metrics' }, expectedStateSeq: askRev.expectedStateSeq, decision: 'revise' })
     await revTurn
     await kernel.conversations.waitForIdle(cid)
     assert.equal(readPlanSession(kernel, cid).mode, 'planning')
@@ -252,7 +252,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     // 5) Plain approve -> plan-v1.md + restores full tools
     sharedEnv.faux.setResponses([() => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Approve plain' }), () => fauxAssistantMessage('Approved.')])
     await kernel.conversations.submitInput(cid, 'propose for plain approve')
-    await waitAndAnswerPendingAsk(kernel, { decision: 'approve' })
+    await waitAndAnswerPendingAsk(kernel, { decision: 'approve', answers: {} })
     await kernel.conversations.waitForIdle(cid)
     assert.equal(readPlanSession(kernel, cid).mode, 'normal')
     const arts = await kernel.artifacts.list(cid)
@@ -275,7 +275,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
       captureRequest(handoffReqs, 'Executed on fresh handoff context.'),
     ])
     await kernel.conversations.submitInput(cid, 'save v2 and propose handoff')
-    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', feedback: 'Focus on step 1 first' })
+    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers: { feedback: 'Focus on step 1 first' } })
     await kernel.conversations.waitForIdle(cid)
     assert.equal(kernel.conversations.getConversation(cid).completionSeq, seqBefore + 1)
     assert.equal(handoffReqs[0]!.modelId, 'faux/faux-1')
@@ -290,7 +290,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
       captureRequest(modelReqs, 'Executed on coder model.'),
     ])
     await kernel.conversations.submitInput(cid, 'save v3 and handoff to coder')
-    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', executionModel: 'tier/coder', feedback: 'Proceed' })
+    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers: { executionModel: 'tier/coder', feedback: 'Proceed' } })
     await kernel.conversations.waitForIdle(cid)
     assert.equal(modelReqs[0]!.modelId, 'faux/coder')
     assert.equal(kernel.conversations.getConversation(cid).runtimeModelOverride, undefined)
@@ -312,7 +312,7 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
         (ctx) => { sawErr = JSON.stringify(ctx.messages); return fauxAssistantMessage('Staying planning.') },
       ])
       await kernel.conversations.submitInput(errCid, `propose ${execModel}`)
-      await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', executionModel: execModel }, errCid)
+      await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers: { executionModel: execModel } }, errCid)
       await kernel.conversations.waitForIdle(errCid)
       assert.match(sawErr, errRe)
       assert.equal(readPlanSession(kernel, errCid).mode, 'planning')
@@ -392,7 +392,7 @@ test('T7 & T9-skill: abort, set_mode/toggle cancelAsk, 409 gates, restart reconc
     void k1.asks.createAsk({
       id: orphanAskId, conversationId: cid, ownerPluginId: PLAN_PLUGIN_ID, title: 'Orphan',
       expectedStateSeq: k1.conversations.getConversation(cid).stateChangeSeq,
-      fields: [{ name: 'decision', label: 'Decision', type: 'select', required: true, options: [{ label: 'Approve', value: 'approve' }] }],
+      kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { decision: { type: 'string', enum: ['approve'], title: 'Decision' } }, required: ['decision'] },
     }).catch(() => {})
     await waitFor(() => k1.asks.listAsks('pending').length === 1)
     const rec = JSON.parse(k1.sessionDocStore.get(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, cid)!) as PlanConversationRecord
@@ -478,9 +478,9 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
     (ctx) => { sawClarify = JSON.stringify(ctx.messages); return fauxAssistantMessage('Targeting SQLite.') },
   ])
   await kernel.conversations.submitInput(pid, 'ask storage strategy')
-  const clarifyAsk = await waitAndAnswerPendingAsk(kernel, { q1: 'SQLite', q2: 'Use WAL mode' }, pid)
+  const clarifyAsk = await waitAndAnswerPendingAsk(kernel, { answers: { q1: 'SQLite', q2: 'Use WAL mode' } }, pid)
   assert.equal(clarifyAsk.kind, 'question')
-  assert.equal(clarifyAsk.fields[0]?.allowCustom, true)
+  assert.equal(Array.isArray((clarifyAsk.inputSchema['properties'] as Record<string, Record<string, unknown>>)['q1']?.['anyOf']), true)
   assert.equal(readPlanSession(kernel, pid).awaitingApproval, false)
   await kernel.conversations.waitForIdle(pid)
   assert.match(sawClarify, /- Layer\?: SQLite\\n/)
@@ -495,7 +495,7 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
     () => fauxAssistantMessage('Awaiting revision.'),
   ])
   await kernel.conversations.submitInput(pid, 'draft v1 dup v2 propose')
-  await waitAndAnswerPendingAsk(kernel, { decision: 'revise', feedback: 'Add step 3' }, pid)
+  await waitAndAnswerPendingAsk(kernel, { decision: 'revise', answers: { feedback: 'Add step 3' } }, pid)
   assert.deepEqual({ ver: readPlanSession(kernel, pid).draft?.version, prev: readPlanSession(kernel, pid).previousDraft?.version }, { ver: 2, prev: 1 })
   await kernel.conversations.waitForIdle(pid)
 
@@ -505,7 +505,7 @@ test('T8, T9, T10 & T11: subagent read_artifact + GC, bash/run_action guard, ask
 
   sharedEnv.faux.setResponses([() => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Approve v3' }), () => fauxAssistantMessage('Approved.')])
   await kernel.conversations.submitInput(pid, 'propose v3')
-  await waitAndAnswerPendingAsk(kernel, { decision: 'approve' }, pid)
+  await waitAndAnswerPendingAsk(kernel, { decision: 'approve', answers: {} }, pid)
   await kernel.conversations.waitForIdle(pid)
   const artifactId = readPlanSession(kernel, pid).approved!.artifactId
   assert.equal(readPlanSession(kernel, pid).approved?.artifactName, 'plan-v3.md')
@@ -572,13 +572,13 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
       captureRequest(captured, 'Reviewer done.'),
     ])
     await kernel.conversations.submitInput(convA.id, '/plan audit auth flow', { origin: 'human' })
-    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', executionProfileId: 'reviewer', executionModel: 'faux/disabled-target' }, convA.id)
+    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers: { executionProfileId: 'reviewer', executionModel: 'faux/disabled-target' } }, convA.id)
     await waitFor(() => kernel.asks.listPendingByConversation(convA.id).length === 1, { timeoutMs: 10_000 })
     assert.equal(readPlanSession(kernel, convA.id).mode, 'planning')
     assert.equal((await kernel.artifacts.list(convA.id)).length, 0)
     assert.equal(kernel.conversations.listConversations({}).length, countBefore)
 
-    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', executionProfileId: 'reviewer', executionModel: 'tier/coder', feedback: 'Verify edge cases' }, convA.id)
+    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers: { executionProfileId: 'reviewer', executionModel: 'tier/coder', feedback: 'Verify edge cases' } }, convA.id)
     await kernel.conversations.waitForIdle(convA.id)
     const convBId = readPlanSession(kernel, convA.id).approved!.handoffConversationId!
     await kernel.conversations.waitForIdle(convBId)
@@ -657,7 +657,7 @@ test('cross-profile handoff, standalone handoff, and Profile.restrictToCwd secur
       captureRequest(propReqs, 'Executing.'),
     ])
     await kernel.conversations.submitInput(planSrc.id, 'Draft and propose fix')
-    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', executionProfileId: 'external-coder', feedback: 'Run tests' }, planSrc.id)
+    await waitAndAnswerPendingAsk(kernel, { decision: 'approve_handoff', answers: { executionProfileId: 'external-coder', feedback: 'Run tests' } }, planSrc.id)
     await kernel.conversations.waitForIdle(planSrc.id)
     const targetId = (await planAct(kernel, 'get', { conversationId: planSrc.id })).approved!.handoffConversationId!
     await kernel.conversations.waitForIdle(targetId)

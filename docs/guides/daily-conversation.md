@@ -141,7 +141,7 @@ helmx conversations fork [id] [--entry-id <entryId>] [--title "分叉标题"]
 
 ```bash
 helmx asks list --status pending
-helmx asks answer <askId> --answers '{"choice":"optionA"}'
+helmx asks answer <askId> --decision confirm --answers '{"count":2,"dryRun":true}'
 ```
 
 ---

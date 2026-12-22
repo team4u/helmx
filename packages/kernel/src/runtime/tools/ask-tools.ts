@@ -6,12 +6,14 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable'
-import { arr, bool, obj, oneOf, opt, str, type Static } from '@earendil-works/pi-schema'
+import { arr, bool, map, obj, oneOf, opt, str, unknown, type Static } from '@earendil-works/pi-schema'
 import {
   matchesConversationScope,
+  isPlainObject,
+  type AskAnswers,
+  type AskJsonValue,
+  type JsonSchema,
   type AskCreateSpec,
-  type AskFieldOption,
-  type AskFieldSpec,
   type AskResult,
   type ConversationScope,
   type ConversationSummary,
@@ -65,7 +67,7 @@ export interface AskUserToolDeps {
 }
 
 const askUserParameters = obj({
-  questions: arr(
+  questions: opt(arr(
     obj({
       question: str({ minLength: 1, maxLength: LIMITS.question, description: 'Question prompt shown to the user' }),
       type: opt(
@@ -86,11 +88,14 @@ const askUserParameters = obj({
       allowCustom: opt(bool({ description: 'Also accept a free-form answer besides the options (choice questions only, default true)' })),
       required: opt(bool({ description: 'Whether an answer is required (default true)' })),
     }),
-    { minItems: 1, maxItems: LIMITS.maxQuestions, description: 'Structured questions' },
-  ),
+    { minItems: 1, maxItems: LIMITS.maxQuestions, description: 'Simple questions. Mutually exclusive with inputSchema, title and initialValues.' },
+  )),
+  inputSchema: opt(map(unknown(), { description: 'JSON Schema with type object at its root. Use with title, optionally initialValues, instead of questions.' })),
+  title: opt(str({ minLength: 1, maxLength: 120, description: 'Title for the schema-driven question.' })),
+  initialValues: opt(map(unknown(), { description: 'Optional partial JSON object containing values to prefill.' })),
 })
 
-type RawAskQuestion = Static<typeof askUserParameters>['questions'][number]
+type RawAskQuestion = NonNullable<Static<typeof askUserParameters>['questions']>[number]
 
 class AskInputError extends Error {}
 
@@ -105,15 +110,15 @@ function formatChoiceAnswer(options: readonly NormalizedOption[] | undefined, ra
   return match !== undefined ? match.label : `${redact(rawVal)}${CUSTOM_SUFFIX}`
 }
 
-function formatQuestionAnswer(q: NormalizedQuestion, rawAnswer: string | string[] | undefined, redact: (text: string) => string): string {
+function formatQuestionAnswer(q: NormalizedQuestion, rawAnswer: AskJsonValue | undefined, redact: (text: string) => string): string {
   if (q.type === 'multi_select') {
-    const selected = Array.isArray(rawAnswer) ? rawAnswer : []
+    const selected = Array.isArray(rawAnswer) ? rawAnswer.filter((value): value is string => typeof value === 'string') : []
     return selected.length === 0 ? SKIPPED : selected.map((v) => formatChoiceAnswer(q.options, v, redact)).join(', ')
   }
+  if (q.type === 'confirm') return rawAnswer === true ? 'Yes' : rawAnswer === false ? 'No' : SKIPPED
   const val = typeof rawAnswer === 'string' ? rawAnswer : ''
   if (val.trim() === '') return SKIPPED
   if (q.type === 'single_select') return formatChoiceAnswer(q.options, val, redact)
-  if (q.type === 'confirm') return val === 'true' ? 'Yes' : val === 'false' ? 'No' : redact(val.trim())
   return redact(val.trim())
 }
 
@@ -173,20 +178,22 @@ function normalizeQuestion(rawQ: RawAskQuestion, index: number, seenQuestions: S
   return { id: `q${index + 1}`, question, type: 'confirm', required }
 }
 
-function toAskFields(questions: readonly NormalizedQuestion[]): AskFieldSpec[] {
-  return questions.map((q): AskFieldSpec => {
-    const base = { name: q.id, label: q.question, required: q.required }
-    if (q.type === 'single_select' || q.type === 'multi_select') {
-      return {
-        ...base,
-        type: 'choice',
-        multiple: q.type === 'multi_select',
-        allowCustom: q.allowCustom === true,
-        options: q.options!.map((o): AskFieldOption => ({ ...o, value: o.label })),
-      }
-    }
-    return { ...base, type: q.type }
-  })
+function questionsSchema(questions: readonly NormalizedQuestion[]): JsonSchema {
+  const properties = Object.fromEntries(questions.map((question) => {
+    const { id, question: title, options } = question
+    if (question.type === 'confirm') return [id, { type: 'boolean', title }]
+    if (options === undefined) return [id, { type: 'string', title, pattern: '\\S' }]
+    const alternatives = options.map((option) => ({
+      const: option.label, title: option.label,
+      ...(option.description !== undefined ? { description: option.description } : {}),
+      ...(option.recommended ? { 'x-helmx': { recommended: true } } : {}),
+    }))
+    const choice = { type: 'string', ...(question.allowCustom ? { anyOf: [...alternatives, { type: 'string', pattern: '\\S' }] } : { oneOf: alternatives }) }
+    return [id, question.type === 'multi_select'
+      ? { type: 'array', title, items: choice, uniqueItems: true, minItems: question.required ? 1 : 0, maxItems: 32 }
+      : { ...choice, title }]
+  }))
+  return { type: 'object', properties, required: questions.filter((question) => question.required).map((question) => question.id), additionalProperties: false }
 }
 
 async function submitAsk(
@@ -230,15 +237,19 @@ function formatAskOutcome(
         type: 'text',
         text: 'Question prompt was superseded because a new user message arrived or the conversation state changed (no structured answers were received). Do not treat this as confirmation; read the subsequent user message first and only ask again if required information is still missing.',
       }],
+      structuredOutput: { outcome: 'superseded', answers: {} },
       details: { ...meta, outcome: 'superseded' } as JsonValue,
     }
   }
   if (result.status === 'cancelled') {
     return {
       output: [{ type: 'text', text: 'Question prompt was skipped or cancelled by the user. Do not treat this as approval or confirmation.' }],
+      structuredOutput: { outcome: 'cancelled', answers: {} },
       details: { ...meta, outcome: 'cancelled' } as JsonValue,
     }
   }
+  const structuredOutput: JsonValue = { outcome: 'answered', answers: result.answers }
+  if (questions.length === 0) return { output: [{ type: 'text', text: `User answers:\n${JSON.stringify(result.answers)}` }], structuredOutput, details: { ...meta, outcome: 'answered' } }
   const lines = ['User answers:']
   const items = questions.map((q) => {
     const display = formatQuestionAnswer(q, result.answers[q.id], redact)
@@ -249,7 +260,7 @@ function formatAskOutcome(
       answer: display.length <= LIMITS.metaAnswer ? display : `${display.slice(0, LIMITS.metaAnswer - 1)}…`,
     }
   })
-  return { output: [{ type: 'text', text: lines.join('\n') }], details: { ...meta, outcome: 'answered', items } as JsonValue }
+  return { output: [{ type: 'text', text: lines.join('\n') }], structuredOutput, details: { ...meta, outcome: 'answered', items } as JsonValue }
 }
 
 export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeof askUserParameters> {
@@ -260,8 +271,11 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
       'Each question only needs its `question` text: `type` is inferred (`single_select` when `options` are given, otherwise `text`; set `confirm` for a Yes/No question) ' +
       'Use {"questions":[{"question":"Which approach?","options":[{"label":"A"},{"label":"B"}]}]} for a single choice. ' +
       'The reply lists each question with the chosen option label, free text (marked `(custom)` when it is not one of the offered options), `Yes`/`No` for confirm, ' +
-      'or `(skipped)` when an optional question is left blank. A cancelled or superseded prompt is reported as such and is never an approval.',
+      'or `(skipped)` when an optional question is left blank. For structured data use inputSchema with an object root, title, and optional partial initialValues instead of questions. ' +
+      'Answers also return as typed JSON. Use standard JSON Schema and see the ask_user reference in the helmx-cli skill for Helmx display extensions. ' +
+      'Use this tool only to ask for information. Never bind actions to the form or treat the reply as approval.',
     parameters: askUserParameters,
+    structuredOutputSchema: obj({ outcome: oneOf(['answered', 'cancelled', 'superseded']), answers: map(unknown()) }),
     async execute(args, api: ToolExecutionApi, context: Context) {
       if (deps.asks === undefined) return toolTextError('ask_user_failed: AskService is not configured.')
       let conv: ConversationSummary
@@ -274,28 +288,34 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
         return toolTextError('ask_user is only available in top-level human conversations.')
       }
 
-      let normalizedQuestions: NormalizedQuestion[]
+      let normalizedQuestions: NormalizedQuestion[] = []
+      let inputSchema: JsonSchema
+      let title: AskCreateSpec['title'] = ASK_USER_TITLE
+      let initialValues: AskAnswers | undefined
       try {
-        if (!Array.isArray(args?.questions) || args.questions.length < 1 || args.questions.length > LIMITS.maxQuestions) {
-          throw new AskInputError(`ask_user requires 1-${LIMITS.maxQuestions} questions.`)
+        if (args?.questions !== undefined) {
+          if (args.inputSchema !== undefined || args.title !== undefined || args.initialValues !== undefined) throw new AskInputError('Use either questions or inputSchema with title and optional initialValues.')
+          if (!Array.isArray(args.questions) || args.questions.length < 1 || args.questions.length > LIMITS.maxQuestions) throw new AskInputError(`ask_user requires 1-${LIMITS.maxQuestions} questions.`)
+          const seenQuestions = new Set<string>()
+          normalizedQuestions = args.questions.map((q, index) => normalizeQuestion(q, index, seenQuestions, deps.redact))
+          inputSchema = questionsSchema(normalizedQuestions)
+        } else {
+          if (!isPlainObject(args?.inputSchema) || typeof args.title !== 'string' || args.title.trim() === '') throw new AskInputError('ask_user requires either questions or an object inputSchema with a non-empty title.')
+          if (args.initialValues !== undefined && !isPlainObject(args.initialValues)) throw new AskInputError('initialValues must be a JSON object.')
+          inputSchema = args.inputSchema
+          title = deps.redact(args.title.trim())
+          initialValues = args.initialValues as AskAnswers | undefined
         }
-        const seenQuestions = new Set<string>()
-        normalizedQuestions = args.questions.map((q, index) => normalizeQuestion(q, index, seenQuestions, deps.redact))
       } catch (err) {
         if (err instanceof AskInputError) return toolTextError(err.message)
         throw err
       }
       throwIfToolAborted(context.abortSignal)
 
-      const meta = { title: ASK_USER_TITLE.en, questionCount: normalizedQuestions.length }
+      const meta = { title: typeof title === 'string' ? title : title.en!, questionCount: normalizedQuestions.length || 1 }
       const askSpec: AskCreateSpec & { id: string } = {
-        id: randomUUID(),
-        conversationId: api.conversationId,
-        ownerPluginId: ASK_USER_OWNER_ID,
-        kind: 'question',
-        title: ASK_USER_TITLE,
-        expectedStateSeq: conv.stateChangeSeq,
-        fields: toAskFields(normalizedQuestions),
+        id: randomUUID(), conversationId: api.conversationId, ownerPluginId: ASK_USER_OWNER_ID,
+        kind: 'question', cancelOnRestart: true, title, expectedStateSeq: conv.stateChangeSeq, inputSchema, initialValues,
       }
       const submitted = await submitAsk(deps.asks, context, askSpec)
       if (!submitted.ok) {

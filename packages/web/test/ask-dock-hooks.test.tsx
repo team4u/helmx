@@ -6,7 +6,8 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { AskAnswers, AskFieldSpec, AskSpec } from '@helmx/protocol'
+import type { AskAnswers, AskSpec } from '@helmx/protocol'
+import type { AskDisplaySpec, AskDisplayField } from '../src/conversation/ask-dock/schema-model.js'
 import { useAskCardAnswers, useAskCardSubmission, type AskCardAnswers, type AskCardSubmission, type AskSubmitting } from '../src/conversation/ask-dock-model.js'
 import { ensureHappyDom, flushMacrotask, mountDomRoot, resetHappyDom, type MountedDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
@@ -39,14 +40,14 @@ afterEach(() => {
   resetHappyDom()
 })
 
-const choiceField = (name: string, opts: { multiple?: boolean; allowCustom?: boolean } = {}): AskFieldSpec => ({
+const choiceField = (name: string, opts: { multiple?: boolean; allowCustom?: boolean } = {}): AskDisplayField => ({
   name, label: name, type: 'choice', required: true, options: [{ value: `${name}-a`, label: 'A' }, { value: `${name}-b`, label: 'B' }], ...opts,
 })
-const textField = (name: string): AskFieldSpec => ({ name, label: name, type: 'text', required: true })
-const askOf = (id: string, fields: AskFieldSpec[], expectedStateSeq?: number): AskSpec =>
-  makeAsk({ id, title: id, kind: 'question', fields, createdAt: 0, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}) })
+const textField = (name: string): AskDisplayField => ({ name, label: name, type: 'text', required: true })
+const askOf = (id: string, fields: AskDisplayField[], expectedStateSeq?: number): AskDisplaySpec =>
+  ({ ...makeAsk({ id, title: id, kind: 'question', createdAt: 0, expectedStateSeq }), fields })
 
-async function mountAnswers(opts: { ask: AskSpec; isStepper?: boolean; isSingleConfirm?: boolean; isSingleQuickChoice?: boolean; submitting?: AskSubmitting }) {
+async function mountAnswers(opts: { ask: AskDisplaySpec; isStepper?: boolean; isSingleConfirm?: boolean; isSingleQuickChoice?: boolean; submitting?: AskSubmitting }) {
   const probe = { api: undefined as unknown as AskCardAnswers & { activeStep: number }, submits: [] as AskAnswers[], focusedSteps: [] as number[] }
   function Harness(): null {
     const [activeStep, setActiveStep] = React.useState(0)
@@ -83,7 +84,7 @@ async function mountSubmission(opts: { hasNextPendingAsk?: boolean; ask?: AskSpe
 
 describe('useAskCardAnswers', () => {
   test('applyFieldPatch defaults & sync ref, stepper preset advance, and advanceOrSubmitFromStep', async () => {
-    const p1 = await mountAnswers({ ask: askOf('ask-1', [{ ...textField('q'), defaultValue: 'prefilled' }, { ...choiceField('m', { multiple: true }), defaultValue: ['m-b'] }]) })
+    const p1 = await mountAnswers({ ask: { ...askOf('ask-1', [textField('q'), choiceField('m', { multiple: true })]), initialValues: { q: 'prefilled', m: ['m-b'] } } })
     assert.deepEqual(p1.api.answers, { q: 'prefilled', m: ['m-b'] })
     let ret: AskAnswers = {}
     act(() => { ret = p1.api.applyFieldPatch(0, { q: 'typed' }) })

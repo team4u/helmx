@@ -166,17 +166,6 @@ export function normalizeInputBody(parsed: Static<typeof REQUEST_SCHEMAS.convers
   })
 }
 
-export function normalizeAskAnswerBody(parsed: Static<typeof REQUEST_SCHEMAS.askAnswer>): {
-  answers: Record<string, string | string[]>
-  expectedStateSeq?: number
-} {
-  const answers: Record<string, string | string[]> = {}
-  for (const [k, v] of Object.entries(parsed.answers as Record<string, string | string[]>)) {
-    answers[k] = Array.isArray(v) ? [...v] : v
-  }
-  return pickDefined({ answers, expectedStateSeq: parsed.expectedStateSeq })
-}
-
 function normalizeOptionalTextActionBody<K extends 'handoff' | 'instructions'>(
   parsed: { [P in K]?: string },
   key: K,

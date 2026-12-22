@@ -66,7 +66,7 @@ test('未打开会话时，单行动态仍实时显示思考、工具参数、�
     assert.equal(line().querySelector('[role=status]')?.textContent, 'Generating')
     assert.equal(body(), 'Config verified.')
 
-    await act(async () => activityStore.updateLive((state) => ({ ...state, pendingAsks: [{ id: 'approve', conversationId: 45, title: 'Confirm deploy', fields: [], status: 'pending', createdAt: 1 }] })))
+    await act(async () => activityStore.updateLive((state) => ({ ...state, pendingAsks: [{ id: 'approve', conversationId: 45, title: 'Confirm deploy', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false }, initialValues: {}, status: 'pending', createdAt: 1 }] })))
     assert.equal(line().querySelector('[role=status]')?.textContent, 'Waiting for approval')
     assert.equal(body(), 'Confirm deploy')
     assert.ok(line().querySelector('button') === null)

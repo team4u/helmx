@@ -1,10 +1,11 @@
 /** JSON Schema boundary validator (TypeBox JIT `Compile` with pure-JS `Value.Check` fallback). */
 import type { TSchema } from 'typebox'
 import { Compile } from 'typebox/compile'
-import { Check, Errors } from 'typebox/value'
+import { Check, Default, Errors } from 'typebox/value'
 import { HelmxError } from './error.js'
 import type { JsonSchema } from './plugin-dto.js'
 import type { Schema } from './schema-builder.js'
+import { activeSchemaFieldBranch, readSchemaFieldCondition } from './schema-form-contract.js'
 import { isPlainObject } from './utils.js'
 
 export interface ValidationIssue {
@@ -89,6 +90,7 @@ function assertValidSubschema(
   path: string,
   visited: Set<object>,
   allowBoolean: boolean,
+  inspect?: (node: JsonSchema, path: string) => void,
 ): void {
   if (typeof node === 'boolean') {
     if (!allowBoolean) throw invalidSchemaError(root, `${path} must be a JSON Schema object`)
@@ -97,6 +99,7 @@ function assertValidSubschema(
   if (!isPlainObject(node)) throw invalidSchemaError(root, `${path} must be a JSON Schema object`)
   if (visited.has(node)) return
   visited.add(node)
+  inspect?.(node, path)
 
   if (node['$async'] !== undefined) {
     throw new HelmxError(
@@ -149,22 +152,22 @@ function assertValidSubschema(
     if (!isPlainObject(mapVal)) throw invalidSchemaError(root, `${path}.${key} must be an object`)
     for (const [propKey, propSchema] of Object.entries(mapVal)) {
       if (key === 'patternProperties') assertValidRegex(root, propKey, `${path}.patternProperties["${propKey}"]`)
-      assertValidSubschema(root, propSchema, `${path}.${key}.${propKey}`, visited, true)
+      assertValidSubschema(root, propSchema, `${path}.${key}.${propKey}`, visited, true, inspect)
     }
   }
   for (const key of SUBSCHEMA_KEYS) {
-    if (node[key] !== undefined) assertValidSubschema(root, node[key], `${path}.${key}`, visited, true)
+    if (node[key] !== undefined) assertValidSubschema(root, node[key], `${path}.${key}`, visited, true, inspect)
   }
   if (node['items'] !== undefined) {
     const items = node['items']
-    if (Array.isArray(items)) items.forEach((sub, i) => assertValidSubschema(root, sub, `${path}.items[${i}]`, visited, true))
-    else assertValidSubschema(root, items, `${path}.items`, visited, true)
+    if (Array.isArray(items)) items.forEach((sub, i) => assertValidSubschema(root, sub, `${path}.items[${i}]`, visited, true, inspect))
+    else assertValidSubschema(root, items, `${path}.items`, visited, true, inspect)
   }
   for (const key of SUBSCHEMA_ARRAY_KEYS) {
     const arr = node[key]
     if (arr === undefined) continue
     if (!Array.isArray(arr) || arr.length === 0) throw invalidSchemaError(root, `${path}.${key} must be a non-empty array`)
-    arr.forEach((sub, i) => assertValidSubschema(root, sub, `${path}.${key}[${i}]`, visited, true))
+    arr.forEach((sub, i) => assertValidSubschema(root, sub, `${path}.${key}[${i}]`, visited, true, inspect))
   }
 }
 
@@ -219,10 +222,10 @@ function compile(schema: JsonSchema | TSchema): CompiledValidator {
 }
 
 /** Pre-validate at registration boundary so invalid or `$async` schemas fail eagerly without JIT codegen. */
-export function assertSchemaCompilable(schema: JsonSchema | TSchema): void {
+export function assertSchemaCompilable(schema: JsonSchema | TSchema, inspect?: (node: JsonSchema, path: string) => void): void {
   if (!isPlainObject(schema)) throw invalidSchemaError(schema, 'root schema must be a plain object')
-  if (compiledCache.has(schema) || validatedSchemas.has(schema)) return
-  assertValidSubschema(schema as JsonSchema, schema, '#', new Set<object>(), false)
+  if (!inspect && (compiledCache.has(schema) || validatedSchemas.has(schema))) return
+  assertValidSubschema(schema as JsonSchema, schema, '#', new Set<object>(), false, inspect)
   validatedSchemas.add(schema)
 }
 
@@ -291,4 +294,33 @@ export const validateOrThrow = (
   extraDetails?: Record<string, unknown>,
 ): void => {
   compileValidator(schema).parse(value, message, code, status, extraDetails)
+}
+
+/** Resolve declared defaults into existing objects or array items, leaving absent containers absent. */
+export function applySchemaDefaults(schema: JsonSchema, value: unknown, maxNodes = Infinity): unknown {
+  let remaining = maxNodes
+  function visit(node: JsonSchema, input: unknown): unknown {
+    if (--remaining < 0) throw new HelmxError('validation_error', 'JSON Schema defaults exceed the size limit', 400)
+    const resolved = input === undefined && Object.hasOwn(node, 'default') ? Default({ default: node['default'] }, input) : input
+    const properties = node['properties']
+    const items = node['items']
+    if (Array.isArray(resolved) && isPlainObject(items)) return resolved.map((entry) => visit(items, entry))
+    if (!isPlainObject(resolved) || !isPlainObject(properties)) return resolved
+    const condition = readSchemaFieldCondition(node)
+    const selector = condition ? properties[condition.field] : undefined
+    const current = condition ? own(resolved, condition.field) : undefined
+    const branch = condition ? activeSchemaFieldBranch(condition, current !== undefined ? current : (isPlainObject(selector) ? selector['default'] : undefined)) : undefined
+    const result = { ...resolved }
+    for (const [key, field] of Object.entries(properties)) {
+      if (!isPlainObject(field) || (branch?.forbidden.has(key) && !Object.hasOwn(resolved, key))) continue
+      const next = visit(field, own(resolved, key))
+      if (next !== undefined) Object.defineProperty(result, key, { value: next, enumerable: true, configurable: true, writable: true })
+    }
+    return result
+  }
+  return visit(schema, value)
+}
+
+function own(value: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(value, key) ? value[key] : undefined
 }

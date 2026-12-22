@@ -83,8 +83,8 @@ async function assertGuardedWritesRejected(
   assert.throws(() => k.asks.cancelAsk('missing'), check)
   const asyncOps: Array<() => Promise<unknown>> = [
     () => k.conversations.createConversation({}),
-    () => k.asks.createAsk({ conversationId: 1, title: 't', fields: [{ name: 'f', label: 'f', type: 'text' }] }),
-    () => k.asks.answerAsk('missing', {}),
+    () => k.asks.createAsk({ conversationId: 1, title: 't', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { f: { type: 'string', title: 'f' } } } }),
+    () => k.asks.answerAsk('missing', { answers: {} }),
     () => k.triggers.dispatchTrigger({ id: 'e1', source: 's', text: 'hi', createdAt: Date.now() }),
     () => k.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'hi' }),
     () => k.nodes.issueNodeToken('node-a'),

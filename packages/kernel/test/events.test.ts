@@ -306,7 +306,7 @@ describe('EventHub redaction, shapes, and strict payload validation', () => {
   })
 
   it('rejects invalid conversation.upsert, ask.upsert, notification, node.changed, and profile.changed payloads without advancing seq', () => {
-    const baseAsk = { id: 'ask-1', conversationId: 3, title: 'deploy', fields: [{ name: 'approve', label: 'ok', type: 'confirm' }], status: 'pending', createdAt: 1_000 }
+    const baseAsk = { id: 'ask-1', conversationId: 3, title: 'deploy', kind: 'approval', inputSchema: { type: 'object' }, initialValues: {}, status: 'pending', createdAt: 1_000 }
     const invalidTables: Array<[string, RegExp, unknown[]]> = [
       ['conversation.upsert', /conversation\.upsert|invalid_event/, [
         'not-a-summary', { id: 1, profileId: 'assistant' },
@@ -315,16 +315,13 @@ describe('EventHub redaction, shapes, and strict payload validation', () => {
         { ...summary(1, 'x'), ownedBy: 'bot' }, { ...summary(1, 'x'), parentConversationId: '7' },
         { ...summary(1, 'x'), doing: 42 },
       ]],
-      ['ask.upsert', /ask\.upsert|invalid_event|thinkingLevelField|requires non-empty options|AskSpec-shaped|valid LocalizedText/i, [
+      ['ask.upsert', /ask\.upsert|invalid_event|AskSpec/, [
         'oops', { id: 'ask-1' }, { ...baseAsk, status: 'expired' }, { ...baseAsk, id: '' }, { ...baseAsk, conversationId: 3.5 },
-        { ...baseAsk, fields: [] }, { ...baseAsk, fields: [{ name: 'x', label: 'X', type: 'radio' }] },
-        { ...baseAsk, fields: [{ name: 'env', label: 'e', type: 'select' }] }, { ...baseAsk, expectedStateSeq: '3' },
-        { ...baseAsk, title: {} }, { ...baseAsk, title: { fr: 'Oui' } }, { ...baseAsk, title: { en: '   ' } },
-        { ...baseAsk, fields: [{ name: 'd', label: { en: 'D', 'zh-CN': '审' }, type: 'select', options: [{ label: { en: '  ' }, value: 'a' }] }] },
-        { ...baseAsk, fields: [{ name: 'note', label: 'N', type: 'text', thinkingLevelField: 'lvl' }] },
-        { ...baseAsk, fields: [{ name: 'm', label: 'M', type: 'model', thinkingLevelField: '  ' }] },
-        { ...baseAsk, fields: [{ name: 'd', label: 'D', type: 'choice' }] },
-        { ...baseAsk, fields: [{ name: 'd', label: 'D', type: 'choice', options: [{ label: 'Go', value: 'go', description: { fr: 'Aller' } }] }] },
+        { ...baseAsk, inputSchema: [] }, { ...baseAsk, inputSchema: { type: 'radio' } }, { ...baseAsk, initialValues: [] },
+        { ...baseAsk, expectedStateSeq: '3' }, { ...baseAsk, title: {} }, { ...baseAsk, title: { fr: 'Oui' } }, { ...baseAsk, title: { en: '   ' } },
+        { ...baseAsk, decisions: [{ label: { en: '  ' }, value: 'a', validateAnswers: true }] },
+        { ...baseAsk, decisions: [{ label: 'Go', value: 'go', description: { fr: 'Aller' }, validateAnswers: false }] },
+        { ...baseAsk, inputSchema: { type: 'object', properties: { token: { type: 'string', writeOnly: true } } } },
         { ...baseAsk, hint: {} },
       ]],
       ['notification', /notification|invalid_event/, [
@@ -363,10 +360,8 @@ describe('EventHub redaction, shapes, and strict payload validation', () => {
     hub.publish('ask.upsert', { ...baseAsk, id: 'ask-2', status: 'answered' as never })
     hub.publish('ask.upsert', {
       ...baseAsk, id: 'ask-3', title: { en: 'Plan', 'zh-CN': '计划' }, description: { en: 'Sum', 'zh-CN': '摘' }, hint: { en: 'Reply', 'zh-CN': '回复' },
-      fields: [
-        { name: 'd', label: { en: 'D', 'zh-CN': '决' }, type: 'choice', defaultValue: 'a', options: [{ label: { en: 'A', 'zh-CN': '甲' }, description: { en: 'Desc', 'zh-CN': '明' }, value: 'a' }] },
-        { name: 'm', label: { en: 'M', 'zh-CN': '模' }, type: 'model', defaultValue: '', thinkingLevelField: 'lvl' },
-      ],
+      inputSchema: { type: 'object', properties: { level: { type: 'number', default: 1 } } }, initialValues: { level: 1 },
+      decisions: [{ label: { en: 'A', 'zh-CN': '甲' }, description: { en: 'Desc', 'zh-CN': '明' }, value: 'a', validateAnswers: true }],
     })
     hub.publish('notification', { level: 'warning', title: { en: 'Fail', 'zh-CN': '失败' }, body: { en: 'Check', 'zh-CN': '查看' }, view: 'nodes:mac' })
     hub.publish('node.changed', { node: { id: 'x', kind: 'byom', online: true, installMode: 'source', autoUpgrade: { status: 'source_skipped', targetVersion: '0.2.0', attempts: 0, updatedAt: 100, reason: 'source_mode' } } })
@@ -465,7 +460,7 @@ describe('EventHub transient delta, internalPayload/dispatchInternalOnly, and B9
     })
     const offGood = hub.subscribe((f) => good.push(f))
     assert.doesNotThrow(() => hub.publish('conversation.upsert', summary(7, 'ok')))
-    assert.doesNotThrow(() => hub.publish('ask.upsert', { id: 'a1', conversationId: 9, title: 't', fields: [{ name: 'k', label: 'l', type: 'confirm' }], status: 'pending', createdAt: 1 }))
+    assert.doesNotThrow(() => hub.publish('ask.upsert', { id: 'a1', conversationId: 9, title: 't', kind: 'approval', inputSchema: { type: 'object', properties: { k: { type: 'boolean', title: 'l' } } }, initialValues: {}, status: 'pending', createdAt: 1 }))
     assert.equal(good.length, 2); assert.equal(hostEvs.length, 2)
     assert.equal(diags[0]!.source, 'events.subscriber'); assert.equal(diags[0]!.conversationId, 7)
     assert.ok(diags[0]!.error?.includes('sub boom: [REDACTED]') && !diags[0]!.error?.includes(secret))

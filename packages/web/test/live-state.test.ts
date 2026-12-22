@@ -86,8 +86,8 @@ test('applySnapshot / applyEventFrame：排序、SWR 保活与清理、缺帧/�
 
   // ask.upsert/resolved & disabled plugin cleanup
   let askState = applySnapshot(emptyLiveState(), snapshot)
-  askState = applyEventFrame(askState, { seq: 11, event: { type: 'ask.upsert', ask: { id: 'a', conversationId: 1, title: '确认', fields: [], status: 'pending', createdAt: 1 } } })
-  askState = applyEventFrame(askState, { seq: 12, event: { type: 'ask.resolved', askId: 'a', status: 'superseded' } })
+  askState = applyEventFrame(askState, { seq: 11, event: { type: 'ask.upsert', ask: { id: 'a', conversationId: 1, title: '确认', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false }, initialValues: {}, status: 'pending', createdAt: 1 } } })
+  askState = applyEventFrame(askState, { seq: 12, event: { type: 'ask.resolved', askId: 'a', status: 'superseded', answers: {} } })
   assert.deepEqual(askState.pendingAsks, [])
   askState = { ...askState, pluginDocs: { 'p/doc': { secret: false } } }
   askState = applyEventFrame(askState, { seq: 13, event: { type: 'plugin.changed', plugin: { id: 'p', name: 'P', version: '1', enabled: false, hooks: [], actions: [], tools: [] }, ui: [] } })

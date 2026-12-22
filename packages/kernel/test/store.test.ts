@@ -11,7 +11,7 @@ import { describe, it } from 'vitest'
 import { HelmxError, type SearchHit } from '@helmx/protocol'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase, type HelmxDatabase } from '../src/runtime/sqlite.js'
 import { HelmxStore, summaryOf, type ConvMeta } from '../src/runtime/store.js'
-import { parseStoredAskResult, parseStoredAskSpec } from '../src/runtime/store/ask-repo.js'
+import { parseStoredAskSpec } from '../src/runtime/store/ask-repo.js'
 import { SqliteMirrorQueue } from '../src/runtime/store/write-queue.js'
 import { MAX_SEARCH_QUERY_CHARS, MAX_SEARCH_TERMS, buildSearchSnippet } from '../src/runtime/fts-search.js'
 import { assertRejectsCode, deferred, useTempDir } from './helpers.js'
@@ -55,7 +55,7 @@ const conv = (id: number, over: Partial<ConvMeta> = {}): ConvMeta => ({
 })
 
 const askJson = (id: string, conversationId: number, over: Record<string, unknown> = {}) =>
-  JSON.stringify({ id, conversationId, title: 't', status: 'pending', createdAt: 1, fields: [], ...over })
+  JSON.stringify({ id, conversationId, title: 't', status: 'pending', createdAt: 1, kind: 'approval', inputSchema: { type: 'object' }, initialValues: {}, ...over })
 
 const isCode = (code: string, status?: number) => (err: unknown) =>
   err instanceof HelmxError && err.code === code && (status === undefined || err.status === status)
@@ -138,7 +138,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.deepEqual(store.listPluginSessionDocConversations('foo', 'runs'), [])
 
     const settledSpec = askJson('ask-1', 3, { status: 'answered' })
-    store.putAsk({ id: 'ask-1', conversationId: 3, specJson: settledSpec, status: 'answered', resultJson: JSON.stringify({ name: 'v' }), createdAt: 100, settledAt: 200 })
+    store.putAsk({ id: 'ask-1', conversationId: 3, specJson: settledSpec, status: 'answered', resultJson: JSON.stringify({ answers: { name: 'v' } }), createdAt: 100, settledAt: 200 })
 
     store.upsertConv(conv(20, { parentToolCallId: undefined })); await store.flushPublic()
     assert.equal((await database.db.get<{ parent_tool_call_id: string | null }>('SELECT parent_tool_call_id FROM helmx_conversations WHERE id = 20'))?.parent_tool_call_id, null)
@@ -226,15 +226,15 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       "INSERT INTO helmx_conversations (id, title, profile_id, tags, cwd, created_at, updated_at) VALUES (1, 't', 'assistant', '[123]', '/tmp', 1, 1)",
       "INSERT INTO helmx_conversations (id, title, profile_id, tags, owned_by, cwd, created_at, updated_at) VALUES (1, 't', 'assistant', '[]', 'rogue', '/tmp', 1, 1)",
       askRow(askJson('a1', 1), 'bogus'), askRow('null'), askRow('{}'), askRow(askJson('other', 1)),
-      askRow(askJson('a1', 1, { fields: 'bad' })),
-      askRow(askJson('a1', 1, { fields: [{ name: 'x', label: 'X', type: 'bogus' }] })),
+      askRow(askJson('a1', 1, { inputSchema: 'bad' })),
+      askRow(askJson('a1', 1, { inputSchema: { type: 'bogus' } })),
       askRow(askJson('a1', 1, { status: 'answered' }), 'answered', ', result', ", '[]'"),
       askRow(askJson('a1', 1, { status: 'answered' }), 'answered', ', result', `, '{"x":42}'`),
       askRow(askJson('a1', 1, { expectedStateSeq: 5 }), 'pending', ', expected_state_seq', ', 4'),
       askRow(askJson('a1', 1), 'pending', ', expected_state_seq', ', 5'),
       askRow(JSON.stringify({ id: 'a1', title: 't', status: 'pending', createdAt: 1, fields: [] })),
       askRow(askJson('a1', 2)),
-      askRow(JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', fields: [] })),
+      askRow(JSON.stringify({ id: 'a1', conversationId: 1, title: 't', status: 'pending', inputSchema: { type: 'object', additionalProperties: false }, initialValues: {} })),
       askRow(askJson('a1', 1, { expectedStateSeq: 5 }), 'pending', ', expected_state_seq', ', NULL'),
     ]
     for (const sql of corruptSqls) {
@@ -251,7 +251,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       { id: 'b1', conversationId: 1, specJson: 'null', status: 'pending' as const, createdAt: 1 },
       { id: 'b2', conversationId: 1, specJson: askJson('b2', 1, { status: 'answered' }), status: 'answered' as const, resultJson: '{"x":123}', createdAt: 1 },
       { id: 'b3', conversationId: 1, specJson: askJson('b3', 2), status: 'pending' as const, createdAt: 1 },
-      { id: 'b4', conversationId: 1, specJson: JSON.stringify({ id: 'b4', conversationId: 1, title: 't', status: 'pending', fields: [] }), status: 'pending' as const, createdAt: 1 },
+      { id: 'b4', conversationId: 1, specJson: JSON.stringify({ id: 'b4', conversationId: 1, title: 't', status: 'pending', inputSchema: { type: 'object', additionalProperties: false }, initialValues: {} }), status: 'pending' as const, createdAt: 1 },
     ]) {
       assert.throws(() => store.putAsk(bad), isCode('store_data_corrupted'))
       assert.equal(store.getAsk(bad.id), undefined)
@@ -487,13 +487,13 @@ describe('HelmxStore durability layer (real SQLite)', () => {
 
       assert.equal(store.earliestPendingAskCreatedAt(77), undefined)
       for (const [id, cid, status, at, settledAt] of [['a-other', 78, 'pending', 100, undefined], ['a-set', 77, 'answered', 150, 160], ['a-late', 77, 'pending', 500, undefined], ['a-early', 77, 'pending', 300, undefined]] as const) {
-        store.putAsk({ id, conversationId: cid, specJson: askJson(id, cid, { status }), status, createdAt: at, ...(settledAt !== undefined ? { settledAt } : {}) })
+        store.putAsk({ id, conversationId: cid, specJson: askJson(id, cid, { status }), status, resultJson: status === 'answered' ? '{"answers":{}}' : undefined, createdAt: at, ...(settledAt !== undefined ? { settledAt } : {}) })
       }
       assert.equal(store.earliestPendingAskCreatedAt(77), 300)
       const blk = summaryOf({ meta: store.getConv(77)!, status: 'blocked', pendingAskCount: 2, doing: 't', lastEntryId: 0, pendingAskSince: 300 })
       assert.equal(blk.runDurationMs, 12_345); assert.equal(blk.runStartedAt, 9_876_543); assert.equal(blk.pendingAskSince, 300)
       assert.equal('pendingAskSince' in summaryOf({ meta: store.getConv(77)!, status: 'working', pendingAskCount: 0, pendingAskSince: 300 }), false)
-      store.putAsk({ id: 'a-early', conversationId: 77, specJson: askJson('a-early', 77, { status: 'answered' }), status: 'answered', createdAt: 300, settledAt: 600 })
+      store.putAsk({ id: 'a-early', conversationId: 77, specJson: askJson('a-early', 77, { status: 'answered' }), status: 'answered', resultJson: '{"answers":{}}', createdAt: 300, settledAt: 600 })
       await store.close(); await database.close()
 
       const r = await reopen()
@@ -536,21 +536,16 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assert.equal(parseStoredAskSpec('spec', askJson('a1', 1, { title: 'Approve' }), { id: 'a1', conversationId: 1, status: 'pending' }).id, 'a1')
       const loc = askJson('a2', 1, {
         title: { en: 'Approve', 'zh-CN': '审批' }, description: { en: 'D', 'zh-CN': '描' },
-        fields: [
-          { name: 'd', label: { en: 'D', 'zh-CN': '决' }, type: 'select', options: [{ value: 'a', label: { en: 'A', 'zh-CN': '批' } }] },
-          { name: 'm', label: { en: 'M', 'zh-CN': '模' }, type: 'model', thinkingLevelField: 'lvl' },
-        ],
+        decisions: [{ value: 'a', label: { en: 'A', 'zh-CN': '批' }, validateAnswers: true }],
       })
       assert.equal(parseStoredAskSpec('spec', loc, { id: 'a2', conversationId: 1, status: 'pending' }).id, 'a2')
       for (const [spec, meta] of [
-        [askJson('a-bad', 1, { fields: [{ name: 'x', label: 'X', type: 'text', thinkingLevelField: 'lvl' }] }), { id: 'a-bad', conversationId: 1, status: 'pending' as const }],
+        [askJson('a-bad', 1, { inputSchema: { type: 'object', properties: { x: { type: 'string', 'x-helmx': { thinkingLevelField: 'lvl' } } } } }), { id: 'a-bad', conversationId: 1, status: 'pending' as const }],
         [askJson('a3', 1, { title: { fr: 'Oui' } }), { id: 'a3', conversationId: 1, status: 'pending' as const }],
         ['{"id":"wrong"}', { id: 'a1', conversationId: 1, status: 'pending' as const }],
       ] as const) {
         assert.throws(() => parseStoredAskSpec('spec', spec, meta), isCode('store_data_corrupted'))
       }
-      assert.deepEqual(parseStoredAskResult('result', '{"ok":"yes"}'), { ok: 'yes' })
-      assert.throws(() => parseStoredAskResult('result', '{"ok":1}'), isCode('store_data_corrupted'))
     }
   })
 })

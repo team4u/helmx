@@ -111,7 +111,7 @@ export function makeAsk(overrides: Partial<AskSpec> = {}): AskSpec {
     id,
     conversationId: 1,
     title: `Ask ${id}`,
-    fields: [{ name: 'confirm', label: 'Confirm', type: 'text', required: true }],
+    kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { confirm: { type: 'string', title: 'Confirm' } }, required: ['confirm'] }, initialValues: {},
     status: 'pending',
     createdAt: 1,
     ...overrides,

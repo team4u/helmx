@@ -296,14 +296,14 @@ describe('Ask CAS and honest settlement', () => {
     await openAskService()
     void service.createAsk({
       conversationId: 1, title: 'terminal confirm', expectedStateSeq: 10,
-      fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }],
+      kind: 'approval', inputSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } },
     }).catch(() => {})
     const ask = service.listAsks('pending')[0]!
-    await rejectsCode(() => service.answerAsk(ask.id, { confirm: 'true' }, 9), 'ask_state_conflict')
-    assert.equal((await service.answerAsk(ask.id, { confirm: 'true' }, 10)).status, 'answered')
+    await rejectsCode(() => service.answerAsk(ask.id, { answers: { confirm: true }, expectedStateSeq: 9 }), 'ask_state_conflict')
+    assert.equal((await service.answerAsk(ask.id, { answers: { confirm: true }, expectedStateSeq: 10 })).status, 'answered')
 
     for (const status of ['cancelled', 'superseded'] as const) {
-      const p = service.createAsk({ conversationId: 1, title: status, fields: [{ name: 'x', label: 'X', type: 'text' }] })
+      const p = service.createAsk({ conversationId: 1, title: status, kind: 'approval', inputSchema: { type: 'object', properties: { x: { type: 'string' } } } })
       await waitFor(() => service.listAsks('pending').length > 0)
       const pending = service.listAsks('pending')[0]!
       await service.cancelAsk(pending.id, status === 'cancelled' ? undefined : status)
@@ -320,46 +320,40 @@ describe('Ask CAS and honest settlement', () => {
     void service.createAsk({
       conversationId: 1,
       title: 'form',
-      fields: [
-        { name: 'color', label: 'Color', type: 'select', options: [{ label: 'Red', value: 'red' }, { label: 'Blue', value: 'blue' }] },
-        { name: 'agree', label: 'Agree', type: 'confirm', required: true },
-        { name: 'note', label: 'Note', type: 'text' },
-      ],
+      kind: 'question', inputSchema: { type: 'object', additionalProperties: false, required: ['agree'], properties: {
+        color: { type: 'string', enum: ['red', 'blue'] }, agree: { type: 'boolean' }, note: { type: 'string' },
+      } },
     }).catch(() => {})
     await waitFor(() => service.listAsks('pending').length > 0)
     const form = service.listAsks('pending')[0]!
     for (const bad of [
-      { agree: 'true', rogue: 'x' },
+      { agree: true, rogue: 'x' },
       { agree: 1 },
-      { agree: 'true', color: 'green' },
+      { agree: true, color: 'green' },
       { agree: 'yes' },
       { color: 'red' },
     ]) {
-      await rejectsCode(service.answerAsk(form.id, bad as never), 'validation_error')
+      await rejectsCode(service.answerAsk(form.id, { answers: bad as never }), 'validation_error')
     }
-    assert.equal((await service.answerAsk(form.id, { agree: 'true', color: 'red', note: '' })).status, 'answered')
+    assert.equal((await service.answerAsk(form.id, { answers: { agree: true, color: 'red', note: '' } })).status, 'answered')
 
     // 2. createAsk boundary matrix.
-    const textField = [{ name: 'x', label: 'X', type: 'text' as const }]
+    const question = { conversationId: 1, kind: 'question' as const, inputSchema: { type: 'object' } }
     const badCreates = [
-      { conversationId: 1, title: 'dup', fields: [{ name: 'x', label: '1', type: 'text' }, { name: 'x', label: '2', type: 'text' }] },
-      { conversationId: 1, title: 'bad type', fields: [{ name: 'x', label: 'X', type: 'radio' }] },
-      { conversationId: 1, title: '', fields: textField },
-      { conversationId: 1, title: {}, fields: textField },
-      { conversationId: 1, title: { fr: 'Oui' }, fields: textField },
-      { conversationId: 1, title: { en: '   ' }, fields: textField },
-      { conversationId: 1, title: 'empty opt', fields: [{ name: 'x', label: 'X', type: 'select', options: [{ label: '', value: 'v' }] }] },
-      { conversationId: 1, title: 'missing opt', fields: [{ name: 'x', label: 'X', type: 'select', options: [{ value: 'v' }] }] },
+      { ...question, title: '', inputSchema: { type: 'object' } },
+      { ...question, title: {} }, { ...question, title: { fr: 'Oui' } }, { ...question, title: { en: '   ' } },
+      { ...question, title: 'invalid root', inputSchema: { type: 'array' } },
+      { ...question, title: 'invalid decision', decisions: [{ label: '', value: 'v', validateAnswers: true }] },
     ]
     for (const spec of badCreates) {
       await rejectsCode(service.createAsk(spec as never), 'validation_error')
     }
-    await rejectsCode(service.createAsk({ conversationId: 424242, title: 'missing conv', fields: textField }), 'not_found')
+    await rejectsCode(service.createAsk({ ...question, conversationId: 424242, title: 'missing conv' }), 'not_found')
 
     // 3. Orphan notification after restart.
-    void service.createAsk({ conversationId: 1, title: 'orphaned', fields: textField }).catch(() => {})
+    void service.createAsk({ ...question, title: 'orphaned' }).catch(() => {})
     await waitFor(() => service.listAsks('pending').length > 0)
-    service.reportOrphans()
+    await service.reconcileAfterRestart()
     const notice = events.find((e) => e.type === 'notification' && String((e.payload as { title?: string }).title).includes('Pending AskDoc remaining after restart'))
     assert.ok(notice)
     assert.ok(String((notice.payload as { body?: string }).body).includes('pending'))
@@ -371,22 +365,15 @@ describe('Ask CAS and honest settlement', () => {
       conversationId: 1,
       title: { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' },
       description: { en: 'Review plan', 'zh-CN': '审阅方案' },
-      fields: [
-        {
-          name: 'decision', label: { en: 'Decision', 'zh-CN': '审批决策' }, type: 'select', required: true,
-          options: [{ value: 'approve', label: { en: 'Approve', 'zh-CN': '批准' } }, { value: 'revise', label: { en: 'Revise', 'zh-CN': '修订' } }],
-        },
-        { name: 'feedback', label: { en: 'Feedback', 'zh-CN': '意见' }, type: 'text' },
-      ],
+      kind: 'approval', inputSchema: { type: 'object', properties: { feedback: { type: 'string', 'x-helmx': { title: { en: 'Feedback', 'zh-CN': '意见' } } } } },
+      decisions: [{ value: 'approve', label: { en: 'Approve', 'zh-CN': '批准' }, validateAnswers: true }, { value: 'revise', label: { en: 'Revise', 'zh-CN': '修订' }, validateAnswers: false }],
     }).catch(() => {})
     await waitFor(() => service.listAsks('pending').length > 0)
     const persisted = service.listAsks('pending')[0]!
     assert.deepEqual(persisted.title, { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' })
     assert.deepEqual(persisted.description, { en: 'Review plan', 'zh-CN': '审阅方案' })
-    assert.deepEqual(persisted.fields[0]?.label, { en: 'Decision', 'zh-CN': '审批决策' })
-    assert.deepEqual(persisted.fields[0]?.options?.[0]?.label, { en: 'Approve', 'zh-CN': '批准' })
-    assert.deepEqual(persisted.fields[1]?.label, { en: 'Feedback', 'zh-CN': '意见' })
-    const settled = await service.answerAsk('ask-i18n-1', { decision: 'approve', feedback: 'ok' })
+    assert.deepEqual(persisted.decisions?.[0]?.label, { en: 'Approve', 'zh-CN': '批准' })
+    const settled = await service.answerAsk('ask-i18n-1', { decision: 'approve', answers: { feedback: 'ok' } })
     assert.equal(settled.status, 'answered')
     assert.deepEqual(settled.title, { en: 'Plan Approval v1', 'zh-CN': '计划审批 v1' })
   })

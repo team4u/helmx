@@ -242,6 +242,8 @@ export const composerMessages = defineMessages({
   'composer.ask.reject': ['Reject', '拒绝'],
   'composer.ask.confirmYes': ['Yes', '是'],
   'composer.ask.confirmNo': ['No', '否'],
+  'composer.ask.jsonAnswers': ['Answers (JSON)', '答案（JSON）'],
+  'composer.ask.invalidJsonObject': ['Enter a valid JSON object', '请输入有效的 JSON 对象'],
   'composer.ask.submit': ['Submit', '提交'],
   'composer.ask.confirm': ['Confirm', '确认'],
   'composer.ask.skip': ['Skip', '跳过'],

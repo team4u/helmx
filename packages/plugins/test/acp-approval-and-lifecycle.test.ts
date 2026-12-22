@@ -33,13 +33,13 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     const env = await createAcpHostHarness({
       t,
       onAsk: async (spec): Promise<AskResult> => {
-        if (spec.kind === 'question' && spec.fields[0]?.name === 'decision') {
-          return { id: 'ask-q', status: 'answered', answers: { decision: 'postgres' } }
+        if (spec.kind === 'question' && spec.decisions?.some((option) => option.value === 'postgres')) {
+          return { id: 'ask-q', status: 'answered', decision: 'postgres', answers: {} }
         }
-        if (spec.kind === 'question' && spec.fields[0]?.name === 'envName') {
+        if (spec.kind === 'question' && Object.hasOwn(spec.inputSchema['properties'] as object, 'envName')) {
           return { id: 'ask-el', status: 'answered', answers: { envName: 'staging' } }
         }
-        return { id: 'ask-app', status: 'answered', answers: { decision: 'reject_once' } }
+        return { id: 'ask-app', status: 'answered', decision: 'reject_once', answers: {} }
       },
     })
 
@@ -70,7 +70,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     const p = env.runProviderTurn({ conversationId: 1, agentId: 'ask-slow', prompt: 'wait ask' })
     await waitFor(() => env.askSpecs.length === 1, { timeoutMs: 3000 })
     await assertRejectsCode(() => env.host.disable(ACP_PLUGIN_ID), 'plugin_has_live_tasks')
-    askGate.resolve({ id: 'ask-1', status: 'answered', answers: { decision: 'allow_once' } })
+    askGate.resolve({ id: 'ask-1', status: 'answered', decision: 'allow_once', answers: {} })
     const res = await p
     assert.equal(res.stopReason, 'stop')
     assert.ok(assistantTextOf(res).includes('"optionId":"allow_once"'))

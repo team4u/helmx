@@ -4,7 +4,9 @@
  */
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import type { AskAnswers, AskFieldSpec, AskKind, AskSpec, ConversationSummary } from '@helmx/protocol/browser'
+import type { AskAnswers, AskKind, AskSpec, ConversationSummary } from '@helmx/protocol/browser'
+import { schemaFormErrorsFrom } from '@helmx/protocol/browser'
+import type { AskDisplayField, AskDisplaySpec } from './ask-dock/schema-model.js'
 import { coreRpc } from '../lib/api.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -64,7 +66,7 @@ function lastLines(text: string, max: number): string {
 }
 
 export function extractTerminalSnapshot(ask: AskSpec, descriptionText: string): TerminalSnapshot | undefined {
-  const fromContext = (ask as AskSpec & { context?: { terminalSnapshot?: unknown } }).context?.terminalSnapshot
+  const fromContext = ask.context?.terminalSnapshot
   if (typeof fromContext === 'string' && fromContext.trim() !== '') return { source: 'context', text: lastLines(fromContext, 40) }
   const marker = descriptionText.indexOf('```')
   if (marker !== -1) {
@@ -80,32 +82,20 @@ export function extractTerminalSnapshot(ask: AskSpec, descriptionText: string): 
 }
 
 export const resolveAskKind = (ask: Pick<AskSpec, 'kind'>): AskKind => (ask.kind === 'question' ? 'question' : 'approval')
-export const isMultiChoiceField = (field: AskFieldSpec): boolean => field.type === 'choice' && field.multiple === true
-export const shouldUseQuestionStepper = (ask: Pick<AskSpec, 'kind' | 'fields'>): boolean => resolveAskKind(ask) === 'question' && ask.fields.length >= 2
+export const isMultiChoiceField = (field: AskDisplayField): boolean => field.type === 'choice' && field.multiple === true
+export const shouldUseQuestionStepper = (ask: Pick<AskDisplaySpec, 'kind' | 'fields'>): boolean => resolveAskKind(ask) === 'question' && ask.fields.length >= 2
 
-export function initialAskAnswers(fields: ReadonlyArray<AskFieldSpec>): AskAnswers {
-  const initial: AskAnswers = {}
-  for (const f of fields) {
-    if (isMultiChoiceField(f)) {
-      if (Array.isArray(f.defaultValue) && f.defaultValue.length > 0) initial[f.name] = [...f.defaultValue]
-    } else if (typeof f.defaultValue === 'string' && f.defaultValue !== '') {
-      initial[f.name] = f.defaultValue
-    }
-  }
-  return initial
-}
-
-export function isFieldAnswered(field: AskFieldSpec, answers: AskAnswers): boolean {
+export function isFieldAnswered(field: AskDisplayField, answers: AskAnswers): boolean {
   const val = answers[field.name]
   return isMultiChoiceField(field)
-    ? Array.isArray(val) && val.some((item) => item.trim() !== '')
-    : typeof val === 'string' && val.trim() !== ''
+    ? Array.isArray(val) && val.some((item) => typeof item === 'string' && item.trim() !== '')
+    : typeof val === 'boolean' || typeof val === 'string' && val.trim() !== ''
 }
 
-export const missingRequiredFields = (ask: Pick<AskSpec, 'fields'>, answers: AskAnswers): AskFieldSpec[] =>
+export const missingRequiredFields = (ask: Pick<AskDisplaySpec, 'fields'>, answers: AskAnswers): AskDisplayField[] =>
   ask.fields.filter((f) => f.required === true && !isFieldAnswered(f, answers))
 
-export function findNextUnansweredStep(ask: Pick<AskSpec, 'fields'>, answers: AskAnswers, fromIndex: number): number {
+export function findNextUnansweredStep(ask: Pick<AskDisplaySpec, 'fields'>, answers: AskAnswers, fromIndex: number): number {
   const total = ask.fields.length
   for (let offset = 1; offset < total; offset++) {
     const idx = (fromIndex + offset) % total
@@ -114,19 +104,19 @@ export function findNextUnansweredStep(ask: Pick<AskSpec, 'fields'>, answers: As
   return -1
 }
 
-export const isSingleRequiredConfirm = (ask: Pick<AskSpec, 'fields'>): boolean =>
+export const isSingleRequiredConfirm = (ask: Pick<AskDisplaySpec, 'fields'>): boolean =>
   ask.fields.length === 1 && ask.fields[0]?.type === 'confirm' && ask.fields[0].required !== false
 
-export const isSingleQuickChoiceQuestion = (ask: Pick<AskSpec, 'kind' | 'fields'>): boolean =>
+export const isSingleQuickChoiceQuestion = (ask: Pick<AskDisplaySpec, 'kind' | 'fields'>): boolean =>
   resolveAskKind(ask) === 'question' && ask.fields.length === 1 && ask.fields[0]?.type === 'choice' && ask.fields[0].multiple !== true
 
-export function shouldPromoteFieldLabelToHeader(ask: Pick<AskSpec, 'kind' | 'fields'>, titleText: string, firstFieldLabel: string): boolean {
+export function shouldPromoteFieldLabelToHeader(ask: Pick<AskDisplaySpec, 'kind' | 'fields'>, titleText: string, firstFieldLabel: string): boolean {
   if (resolveAskKind(ask) !== 'question' || ask.fields.length !== 1) return false
   const t = titleText.trim()
   return t === '' || t === 'Clarifying Questions' || t === '问题确认' || t === firstFieldLabel.trim()
 }
 
-export function resolveAskKeyboardChoiceTarget(ask: Pick<AskSpec, 'fields'>, isStepper: boolean, activeStep: number): { field: AskFieldSpec; fieldIndex: number } | undefined {
+export function resolveAskKeyboardChoiceTarget(ask: Pick<AskDisplaySpec, 'fields'>, isStepper: boolean, activeStep: number): { field: AskDisplayField; fieldIndex: number } | undefined {
   if (isStepper) {
     const active = ask.fields[activeStep]
     return active?.type === 'choice' ? { field: active, fieldIndex: activeStep } : undefined
@@ -147,9 +137,9 @@ export function shouldAutoFocusAskDock(activeElement: Element | null, formEl: HT
   return (managed.textContent ?? '') === '' && managed.querySelector('img, hr, pre, table') === null
 }
 
-export const isPresetOptionValue = (field: AskFieldSpec, value: string): boolean => (field.options ?? []).some((o) => o.value === value)
+export const isPresetOptionValue = (field: AskDisplayField, value: string): boolean => (field.options ?? []).some((o) => o.value === value)
 
-export function composeMultiChoiceValues(field: AskFieldSpec, selectedPresets: ReadonlyArray<string>, customText: string | undefined): string[] {
+export function composeMultiChoiceValues(field: AskDisplayField, selectedPresets: ReadonlyArray<string>, customText: string | undefined): string[] {
   const seen = new Set<string>(), out: string[] = []
   for (const val of selectedPresets) {
     if (isPresetOptionValue(field, val) && !seen.has(val)) { seen.add(val); out.push(val) }
@@ -174,7 +164,7 @@ export function areAskAnswersEqual(a: AskAnswers, b: AskAnswers): boolean {
 
 export type AskKeyboardChoiceTarget = NonNullable<ReturnType<typeof resolveAskKeyboardChoiceTarget>>
 export interface AskCardKeyboardBridge {
-  ask: AskSpec; isStepper: boolean; isSingleConfirm: boolean; lastStepIndex: number
+  ask: AskDisplaySpec; isStepper: boolean; isSingleConfirm: boolean; lastStepIndex: number
   formEl: HTMLFormElement; targetEl: HTMLElement | null; sourceOrigin: 'form' | 'window'
   curStep: number; curAnswers: AskAnswers; choiceTarget: AskKeyboardChoiceTarget | undefined
   cancelBtnRef: React.RefObject<HTMLButtonElement | null>
@@ -189,7 +179,7 @@ export interface AskCardKeyboardBridge {
 
 export const canWindowAskShortcutHandle = shouldAutoFocusAskDock
 
-export function resolveConfirmStepIndex(ask: AskSpec, isStepper: boolean, activeStep: number): number {
+export function resolveConfirmStepIndex(ask: AskDisplaySpec, isStepper: boolean, activeStep: number): number {
   if (isStepper) return ask.fields[activeStep]?.type === 'confirm' ? activeStep : -1
   const indices = ask.fields.flatMap((f, i) => (f.type === 'confirm' ? [i] : []))
   return indices.length === 1 ? indices[0]! : -1
@@ -218,7 +208,10 @@ export function handleStepNavigationKeys(kb: AskCardKeyboardBridge, e: AskKeyEve
 }
 
 export function focusConfirmButtonByDigit(kb: AskCardKeyboardBridge, e: AskKeyEvent): boolean {
-  if (kb.choiceTarget !== undefined || e.shiftKey || (e.key !== '1' && e.key !== '2')) return false
+  if (kb.choiceTarget !== undefined || e.shiftKey || !/^[1-9]$/.test(e.key)) return false
+  const decision = kb.formEl.querySelectorAll<HTMLButtonElement>('[data-ask-decision]:not(:disabled)')[Number(e.key) - 1]
+  if (decision !== undefined) { e.preventDefault(); decision.focus(); return true }
+  if (e.key !== '1' && e.key !== '2') return false
   const confirmIdx = resolveConfirmStepIndex(kb.ask, kb.isStepper, kb.curStep)
   if (confirmIdx < 0) return false
   const panelEl = kb.formEl.querySelectorAll<HTMLElement>('.ask-dock-step-panel')[confirmIdx] ?? kb.formEl
@@ -237,7 +230,8 @@ export function selectChoiceByDigit(kb: AskCardKeyboardBridge, e: AskKeyEvent): 
     e.preventDefault()
     const optValue = opts[idx]!.value
     if (isMultiChoiceField(target.field)) {
-      const cur = Array.isArray(kb.curAnswers[target.field.name]) ? (kb.curAnswers[target.field.name] as string[]) : []
+      const current = kb.curAnswers[target.field.name]
+      const cur = Array.isArray(current) ? current.filter((value): value is string => typeof value === 'string') : []
       const presetSet = new Set(cur.filter((v) => isPresetOptionValue(target.field, v)))
       if (presetSet.has(optValue)) presetSet.delete(optValue); else presetSet.add(optValue)
       const customItem = cur.find((v) => !isPresetOptionValue(target.field, v))
@@ -289,7 +283,7 @@ export function handleEnterAdvance(kb: AskCardKeyboardBridge, e: AskKeyEvent): b
 export interface AskCardSubmission {
   submitting: AskSubmitting; submittingRef: React.RefObject<AskSubmitting>
   submitLocked: boolean; submitLockedRef: React.RefObject<boolean>
-  error: string | null; submitAnswers: (payload: AskAnswers) => Promise<void>; cancel: () => Promise<void>
+  error: string | null; fieldErrors: Record<string, string>; submitAnswers: (payload: AskAnswers, decision?: string) => Promise<void>; cancel: () => Promise<void>
 }
 
 export function useAskCardSubmission({ ask, formRef, hasNextPendingAsk, onFocusReturn }: {
@@ -300,6 +294,7 @@ export function useAskCardSubmission({ ask, formRef, hasNextPendingAsk, onFocusR
   const [submitting, setSubmitting] = useState<AskSubmitting>(null)
   const submittingRef = useRef<AskSubmitting>(submitting); submittingRef.current = submitting
   const [error, setError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [conflictLock, setConflictLock] = useState<{ askId: string; expectedStateSeq: number | undefined } | null>(null)
   const askSnapRef = useRef({ askId: ask.id, expectedStateSeq: ask.expectedStateSeq })
   askSnapRef.current = { askId: ask.id, expectedStateSeq: ask.expectedStateSeq }
@@ -307,8 +302,9 @@ export function useAskCardSubmission({ ask, formRef, hasNextPendingAsk, onFocusR
   const submitLockedRef = useRef(submitLocked); submitLockedRef.current = submitLocked
 
   const runRequest = useCallback(async (kind: Exclude<AskSubmitting, null>, req: () => Promise<unknown>, meta?: { askId: string; expectedStateSeq: number | undefined }): Promise<void> => {
+    if (submittingRef.current !== null) return
     const hadFocus = formRef.current?.contains(document.activeElement) ?? false
-    setSubmitting(kind); submittingRef.current = kind; setError(null)
+    setSubmitting(kind); submittingRef.current = kind; setError(null); setFieldErrors({})
     try {
       await req()
       if (mountedRef.current && kind === 'answer') setConflictLock(null)
@@ -319,24 +315,27 @@ export function useAskCardSubmission({ ask, formRef, hasNextPendingAsk, onFocusR
         if (askSnapRef.current.askId === meta.askId && askSnapRef.current.expectedStateSeq === meta.expectedStateSeq) submitLockedRef.current = true
         if (mountedRef.current) setConflictLock(meta)
       }
-      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
+        setFieldErrors(schemaFormErrorsFrom(err))
+      }
     } finally {
       submittingRef.current = null
       if (mountedRef.current) setSubmitting(null)
     }
   }, [formRef, hasNextPendingAsk, onFocusReturn])
 
-  const submitAnswers = useCallback((payload: AskAnswers): Promise<void> => {
+  const submitAnswers = useCallback((payload: AskAnswers, decision?: string): Promise<void> => {
     if (submitLockedRef.current) return Promise.resolve()
     return runRequest(
       'answer',
-      () => coreRpc.call('asks.answer', { id: ask.id, answers: payload, ...(ask.expectedStateSeq !== undefined ? { expectedStateSeq: ask.expectedStateSeq } : {}) }),
+      () => coreRpc.call('asks.answer', { id: ask.id, answers: payload, ...(decision !== undefined ? { decision } : {}), ...(ask.expectedStateSeq !== undefined ? { expectedStateSeq: ask.expectedStateSeq } : {}) }),
       { askId: ask.id, expectedStateSeq: ask.expectedStateSeq },
     )
   }, [ask.id, ask.expectedStateSeq, runRequest])
 
   const cancel = useCallback((): Promise<void> => runRequest('cancel', () => coreRpc.call('asks.cancel', { id: ask.id })), [ask.id, runRequest])
-  return { submitting, submittingRef, submitLocked, submitLockedRef, error, submitAnswers, cancel }
+  return { submitting, submittingRef, submitLocked, submitLockedRef, error, fieldErrors, submitAnswers, cancel }
 }
 
 export interface AskCardAnswers {
@@ -351,12 +350,12 @@ export interface AskCardAnswers {
 export function useAskCardAnswers({
   ask, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef, submitAnswers, focusStepPrimaryControl, setActiveStep,
 }: {
-  ask: AskSpec; isStepper: boolean; isSingleConfirm: boolean; isSingleQuickChoice: boolean; lastStepIndex: number
+  ask: AskDisplaySpec; isStepper: boolean; isSingleConfirm: boolean; isSingleQuickChoice: boolean; lastStepIndex: number
   submittingRef: React.RefObject<AskSubmitting>; submitLockedRef?: React.RefObject<boolean>
   submitAnswers: (payload: AskAnswers) => Promise<void>; focusStepPrimaryControl: (stepIndex: number) => boolean
   setActiveStep: React.Dispatch<React.SetStateAction<number>>
 }): AskCardAnswers {
-  const [answers, setAnswers] = useState<AskAnswers>(() => initialAskAnswers(ask.fields))
+  const [answers, setAnswers] = useState<AskAnswers>(() => ask.initialValues)
   const answersRef = useRef<AskAnswers>(answers); answersRef.current = answers
 
   const applyFieldPatch = useCallback((fieldIndex: number, patch: AskAnswers, meta?: FieldPatchMeta): AskAnswers => {
@@ -405,7 +404,7 @@ export function useAskCardAnswers({
 }
 
 const FOCUSABLE_STEP_CONTROL_SELECTOR =
-  '[role="radio"][tabindex="0"], [role="checkbox"][tabindex="0"], [role="radio"], [role="checkbox"], input:not(:disabled), textarea:not(:disabled), .helmx-select-trigger:not(:disabled), [role="combobox"]:not(:disabled):not([aria-disabled="true"]), .ask-dock-confirm-actions button:not(:disabled), button.helmx-model-picker-trigger:not(:disabled), button.composer-model-button:not(:disabled)'
+  '[role="radio"][tabindex="0"], [role="checkbox"][tabindex="0"], [role="radio"], [role="checkbox"], input:not(:disabled), textarea:not(:disabled), .helmx-select-trigger:not(:disabled), [role="combobox"]:not(:disabled):not([aria-disabled="true"]), .ask-dock-confirm-actions button:not(:disabled), button.helmx-model-picker-trigger:not(:disabled), [data-ask-decision]:not(:disabled), .ask-dock-submit-btn:not(:disabled)'
 
 export function useAskCardFocus({ askId, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive, hostConversationId, autoFocus = true }: {
   askId: string; formRef: React.RefObject<HTMLFormElement | null>; isPrimaryCard: boolean
@@ -484,7 +483,7 @@ export function useAskCardFocusRequest(request: number, focusStepPrimaryControl:
 }
 
 export function useAskCardKeyboard(opts: {
-  ask: AskSpec; isStepper: boolean; isSingleConfirm: boolean; lastStepIndex: number
+  ask: AskDisplaySpec; isStepper: boolean; isSingleConfirm: boolean; lastStepIndex: number
   formRef: React.RefObject<HTMLFormElement | null>; cancelBtnRef: React.RefObject<HTMLButtonElement | null>
   safeActiveStepRef: React.RefObject<number>; answersRef: React.RefObject<AskAnswers>; submittingRef: React.RefObject<AskSubmitting>
   isWindowShortcutOwner: () => boolean; focusStepPrimaryControl: (stepIndex: number) => boolean

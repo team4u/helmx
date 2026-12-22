@@ -22,7 +22,7 @@ export interface SchemaFieldCondition {
   readonly otherwise: SchemaFieldBranch
 }
 
-const META_KEYS = new Set(['title', 'description', 'secret', 'widget', 'unit', 'placeholder', 'collapsed', 'nodeRef'])
+const META_KEYS = new Set(['title', 'description', 'secret', 'widget', 'unit', 'placeholder', 'collapsed', 'nodeRef', 'recommended', 'thinkingLevelField'])
 
 export function schemaFormMetadataIssue(schema: JsonSchema): string | undefined {
   const meta = schema['x-helmx']
@@ -65,6 +65,8 @@ export function schemaFormMetadataIssue(schema: JsonSchema): string | undefined 
       return 'x-helmx.nodeRef requires a valid JSON Pointer on a file or directory field'
     }
   }
+  if (meta['recommended'] !== undefined && (typeof meta['recommended'] !== 'boolean' || !Object.hasOwn(schema, 'const'))) return 'x-helmx.recommended requires a labeled const option'
+  if (meta['thinkingLevelField'] !== undefined && (schema['format'] !== 'model' || typeof meta['thinkingLevelField'] !== 'string' || meta['thinkingLevelField'].trim() === '' || FORBIDDEN_JSON_KEY_SET.has(meta['thinkingLevelField']))) return 'x-helmx.thinkingLevelField requires a sibling field name on a model'
   if (meta['secret'] !== undefined && (meta['secret'] !== true || type !== 'string' || widget !== undefined || meta['nodeRef'] !== undefined)) return 'x-helmx.secret requires a plain string field'
   return undefined
 }
@@ -118,7 +120,7 @@ export function readSchemaValuePath(pointer: string): string[] | undefined {
   return parts.every((key) => key !== '' && !FORBIDDEN_JSON_KEY_SET.has(key)) ? parts : undefined
 }
 
-function resolveLocalSchemaReference(root: JsonSchema, ref: string): JsonSchema | undefined {
+export function resolveLocalSchemaReference(root: JsonSchema, ref: string): JsonSchema | boolean | undefined {
   if (ref === '#') return root
   if (!ref.startsWith('#/')) return undefined
   let pointer: string
@@ -130,7 +132,7 @@ function resolveLocalSchemaReference(root: JsonSchema, ref: string): JsonSchema 
     if (!(isPlainObject(node) || Array.isArray(node)) || !Object.hasOwn(node, part)) return undefined
     node = (node as Record<string, unknown>)[part]
   }
-  return isPlainObject(node) ? node : undefined
+  return isPlainObject(node) || typeof node === 'boolean' ? node : undefined
 }
 
 export interface SchemaFormInputIssue { instancePath: string; message: string }
@@ -143,7 +145,7 @@ export function schemaFormInputIssues(schema: JsonSchema, value: unknown): Schem
     const ref = node['$ref']
     if (typeof ref === 'string') {
       const target = resolveLocalSchemaReference(schema, ref)
-      if (target) {
+      if (isPlainObject(target)) {
         const resolved = references ?? new Set<JsonSchema>()
         resolved.add(node)
         visit(target, data, path, resolved)

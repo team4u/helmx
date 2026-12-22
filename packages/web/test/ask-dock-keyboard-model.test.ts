@@ -4,7 +4,8 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import type { AskAnswers, AskFieldSpec, AskSpec } from '@helmx/protocol'
+import type { AskAnswers, AskSpec } from '@helmx/protocol'
+import type { AskDisplaySpec, AskDisplayField } from '../src/conversation/ask-dock/schema-model.js'
 import {
   canWindowAskShortcutHandle,
   focusConfirmButtonByDigit,
@@ -23,11 +24,11 @@ type Mods = { shift?: boolean; alt?: boolean; ctrl?: boolean; meta?: boolean }
 const keyEvent = (key: string, m: Mods = {}): AskKeyEvent =>
   new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, shiftKey: !!m.shift, altKey: !!m.alt, ctrlKey: !!m.ctrl, metaKey: !!m.meta })
 
-const choiceField = (name: string, opts: { multiple?: boolean; allowCustom?: boolean } = {}): AskFieldSpec => ({
+const choiceField = (name: string, opts: { multiple?: boolean; allowCustom?: boolean } = {}): AskDisplayField => ({
   name, label: name, type: 'choice', required: true, options: [{ value: `${name}-a`, label: 'A' }, { value: `${name}-b`, label: 'B' }], ...opts,
 })
-const textField = (name: string): AskFieldSpec => ({ name, label: name, type: 'text', required: true })
-const askOf = (fields: AskFieldSpec[]): AskSpec => ({ id: 'ask-kb', conversationId: 1, title: 't', fields, status: 'pending', createdAt: 0 })
+const textField = (name: string): AskDisplayField => ({ name, label: name, type: 'text', required: true })
+const askOf = (fields: AskDisplayField[]): AskDisplaySpec => ({ id: 'ask-kb', conversationId: 1, title: 't', fields, kind: 'approval', inputSchema: { type: 'object' }, initialValues: {}, status: 'pending', createdAt: 0 })
 
 function makeBridge(overrides: Partial<AskCardKeyboardBridge> = {}) {
   const log = {

@@ -306,7 +306,7 @@ export async function createAcpHostHarness(opts: AcpHostHarnessOptions = {}) {
       conversations.get(id) ?? makeConversationSummary({ id, nodeId: 'local', cwd: tmp, ...(opts.parentModel ? { model: opts.parentModel } : {}) }),
     createAsk: async (spec: AskCreateSpec): Promise<AskResult> => {
       askSpecs.push(spec)
-      return opts.onAsk ? opts.onAsk(spec) : { id: 'ask-default', status: 'answered', answers: { decision: 'allow_once' } }
+      return opts.onAsk ? opts.onAsk(spec) : { id: 'ask-default', status: 'answered', decision: 'allow_once', answers: {} }
     },
     nodeIpc: {
       isOnline: () => true,

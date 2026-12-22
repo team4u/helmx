@@ -14,6 +14,9 @@ export function asksCommands(): CommandSpec[] {
     extraFlags: {
       'asks.list': [{ name: 'current', type: 'boolean', help: 'filter by HELMX_CONVERSATION_ID from environment' }],
     },
+    flagHelp: {
+      'asks.answer': { answers: 'JSON object with the answer values', decision: 'stable decision value when the request declares decisions' },
+    },
     validateInput: {
       'asks.list': (input, ctx) => {
         const conversationId = resolveConversationFlag(ctx.flags, ctx.env, false)

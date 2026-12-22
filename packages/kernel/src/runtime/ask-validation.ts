@@ -1,222 +1,160 @@
-/**
- * Single source of truth for `AskCreateSpec` / `AskSpec` structural and semantic validation,
- * shared by `AskService` (create boundary), `AskRepo` (persisted SQLite rows), and `event-validation` (`ask.upsert`).
- */
 import {
-  isPlainObject,
-  parseLocalizedText,
-  parseNonEmptyLocalizedText,
-  type AskFieldOption,
-  type AskFieldSpec,
-  type AskFieldType,
-  type AskSpec,
+  HelmxError, applySchemaDefaults, assertJsonSafe, assertSchemaCompilable, compileValidator, formatValidationIssues,
+  isPlainObject, parseLocalizedText, parseNonEmptyLocalizedText, schemaFormInputIssues, schemaFormMetadataIssue, schemaValuePath, resolveLocalSchemaReference, readOwnEnumerableDataProperty,
+  type AskAnswers, type AskResponse, type AskSpec, type JsonSchema,
 } from '@helmx/protocol'
+import { REDACTED_MARKER } from '../services/secret-stash.js'
 
-export const ASK_FIELD_TYPES: readonly AskFieldType[] = ['text', 'select', 'confirm', 'choice', 'model']
+type Redact = (value: string) => string
+const identity: Redact = (value) => value
+const MAX_NODES = 8192
+const specKeys = new Set(['id', 'conversationId', 'ownerPluginId', 'kind', 'title', 'description', 'hint', 'context', 'inputSchema', 'initialValues', 'decisions', 'cancelOnRestart', 'expectedStateSeq', 'status', 'createdAt'])
+const decisionKeys = new Set(['value', 'label', 'description', 'recommended', 'validateAnswers'])
+const answerKeys = new Set(['answers', 'decision', 'expectedStateSeq'])
 
 export function isValidAskStatus(value: unknown): value is AskSpec['status'] {
   return value === 'pending' || value === 'answered' || value === 'cancelled' || value === 'superseded'
 }
 
-export function isMultiChoiceField(field: AskFieldSpec): boolean {
-  return field.type === 'choice' && field.multiple === true
+function fail(message: string): never {
+  throw new HelmxError('validation_error', message, 400)
 }
 
-export function hasOptionValue(field: AskFieldSpec, value: string): boolean {
-  return (field.options ?? []).some((o) => o.value === value)
+function rejectSecrets(text: string, redact: Redact): string {
+  if (redact(text) !== text || text.includes(REDACTED_MARKER) || text === '******') fail('AskDoc parameters must not contain secrets or masked values')
+  return text
 }
 
-export interface AskValidationOpts {
-  /** `'create'` enforces strict non-empty fields/options, uniqueness, and defaultValue match; `'stored'` allows persisted shapes; `'event'` checks wire ask.upsert invariants. */
-  mode: 'create' | 'stored' | 'event'
-  fail: (reason: string) => never
-  redact?: (value: string) => string
+function jsonObject(value: unknown, path: string, redact: Redact, maxStringUnits = 256 * 1024): AskAnswers {
+  return assertJsonSafe(value, {
+    path, requirePlainObject: true, maxDepth: 24, maxNodes: MAX_NODES, maxStringUnits, redact,
+  }) as AskAnswers
 }
 
-const BOOL_ATTRS: ReadonlyArray<readonly ['multiple' | 'allowCustom' | 'multiline', AskFieldType]> = [
-  ['multiple', 'choice'],
-  ['allowCustom', 'choice'],
-  ['multiline', 'text'],
-]
-
-const CONFIRM_LABELS: readonly ('confirmLabel' | 'rejectLabel')[] = ['confirmLabel', 'rejectLabel']
-
-/** Validate shared optional AskSpec metadata (`kind`, `title`, `description`, `hint`, `ownerPluginId`) and `fields`. */
-export function validateAskSpecCommon(raw: Record<string, unknown>, opts: AskValidationOpts): void {
-  const { mode, fail } = opts
-  const redact = opts.redact ?? ((v: string) => v)
-  const strict = mode !== 'stored'
-  const checkTitle = strict ? parseNonEmptyLocalizedText : parseLocalizedText
-
-  if (raw.kind !== undefined && raw.kind !== 'question' && raw.kind !== 'approval') {
-    fail(`AskDoc kind must be 'question' | 'approval' (got '${redact(String(raw.kind))}')`)
-  }
-  if (checkTitle(raw.title) === undefined) {
-    fail('AskDoc requires title (non-empty string or LocalizedText map)')
-  }
-  if (raw.description !== undefined && parseLocalizedText(raw.description) === undefined) {
-    fail('AskDoc description must be a string or valid LocalizedText map')
-  }
-  if (raw.hint !== undefined && parseLocalizedText(raw.hint) === undefined) {
-    fail('AskDoc hint must be a string or valid LocalizedText map')
-  }
-  if (raw.ownerPluginId !== undefined && typeof raw.ownerPluginId !== 'string') {
-    fail('AskDoc ownerPluginId must be a string')
-  }
-  if (!Array.isArray(raw.fields) || (strict && raw.fields.length === 0)) {
-    fail('AskDoc requires at least one field')
-  }
-
-  const names = new Set<string>()
-  const thinkingFields = new Set<string>()
-  for (const field of raw.fields as unknown[]) {
-    validateAskField(field, opts, redact, names, thinkingFields)
-  }
-  if (mode === 'create') {
-    for (const key of thinkingFields) {
-      if (names.has(key)) fail(`thinkingLevelField '${redact(key)}' collides with field.name`)
-    }
-  }
-}
-
-function validateAskField(
-  raw: unknown,
-  opts: AskValidationOpts,
-  redact: (value: string) => string,
-  names: Set<string>,
-  thinkingFields: Set<string>,
-): void {
-  const { mode, fail } = opts
-  const strict = mode !== 'stored'
-  if (!isPlainObject(raw)) fail('field must be an object')
-  const field = raw as unknown as AskFieldSpec
-
-  if (typeof field.name !== 'string' || (mode === 'create' ? field.name.trim() === '' : field.name.length === 0)) {
-    fail('field.name must be a non-empty string')
-  }
-  if (mode === 'create') {
-    if (names.has(field.name)) fail(`duplicate field.name: ${redact(field.name)}`)
-    names.add(field.name)
-  }
-  const safeName = redact(field.name)
-  if ((strict ? parseNonEmptyLocalizedText : parseLocalizedText)(field.label) === undefined) {
-    fail(`field '${safeName}' label must be a non-empty string or LocalizedText map`)
-  }
-  if (!ASK_FIELD_TYPES.includes(field.type)) {
-    fail(`invalid type for field '${safeName}': ${redact(String(field.type))} (only ${ASK_FIELD_TYPES.join(' | ')})`)
-  }
-  if (field.required !== undefined && typeof field.required !== 'boolean') {
-    fail(`field '${safeName}' required must be a boolean`)
-  }
-
-  for (const [attr, allowedType] of BOOL_ATTRS) {
-    const value = field[attr]
-    if (value === undefined) continue
-    if (field.type !== allowedType) fail(`field '${safeName}' ${attr} is only allowed on ${allowedType} fields`)
-    if (typeof value !== 'boolean') fail(`field '${safeName}' ${attr} must be a boolean`)
-  }
-
-  if (field.placeholder !== undefined) {
-    if (field.type !== 'text' && !(field.type === 'choice' && field.allowCustom === true)) {
-      fail(`field '${safeName}' placeholder is only allowed on text or allowCustom choice fields`)
-    }
-    if (parseLocalizedText(field.placeholder) === undefined) {
-      fail(`field '${safeName}' placeholder must be a string or valid LocalizedText map`)
-    }
-  }
-
-  for (const attr of CONFIRM_LABELS) {
-    const value = field[attr]
-    if (value === undefined) continue
-    if (field.type !== 'confirm') fail(`field '${safeName}' ${attr} is only allowed on confirm fields`)
-    if (parseNonEmptyLocalizedText(value) === undefined) {
-      fail(`field '${safeName}' ${attr} must be a non-empty string or LocalizedText map`)
-    }
-  }
-
-  if (field.thinkingLevelField !== undefined) {
-    if (field.type !== 'model') fail(`field '${safeName}' thinkingLevelField is only allowed on model fields`)
-    if (typeof field.thinkingLevelField !== 'string' || field.thinkingLevelField.trim() === '') {
-      fail(`field '${safeName}' thinkingLevelField must be a non-empty string`)
-    }
-    if (mode === 'create') {
-      if (thinkingFields.has(field.thinkingLevelField)) {
-        fail(`duplicate thinkingLevelField: ${redact(field.thinkingLevelField)}`)
+export function validateAskInputSchema(value: unknown, redact: Redact = identity): JsonSchema {
+  const schema: JsonSchema = jsonObject(value, 'inputSchema', (text) => rejectSecrets(text, redact), 64 * 1024)
+  if (schema['type'] !== 'object') fail('AskDoc inputSchema requires type: object at the root')
+  const defaults: Array<{ node: JsonSchema; path: string }> = []
+  const schemas = new Set<JsonSchema>()
+  const references: Array<{ ref: string; path: string }> = []
+  try {
+    assertSchemaCompilable(schema, (node, path) => {
+      const metadata = schemaFormMetadataIssue(node)
+      if (metadata) fail(`AskDoc inputSchema ${path}: ${metadata}`)
+      schemas.add(node)
+      if (typeof node['$ref'] === 'string') references.push({ ref: node['$ref'], path })
+      if (Object.hasOwn(node, '$dynamicRef') || Object.hasOwn(node, '$recursiveRef')) fail(`AskDoc inputSchema ${path} requires static local references`)
+      if (node['writeOnly'] === true || node['format'] === 'password' || isPlainObject(node['x-helmx']) && node['x-helmx']['secret'] === true) {
+        fail(`AskDoc inputSchema ${path} cannot declare secret fields`)
       }
-      thinkingFields.add(field.thinkingLevelField)
+      if (Object.hasOwn(node, 'default')) defaults.push({ node, path })
+    })
+    for (const { ref, path } of references) {
+      const target = resolveLocalSchemaReference(schema, ref)
+      if (target === undefined || typeof target !== 'boolean' && !schemas.has(target)) fail(`AskDoc inputSchema ${path} requires a resolvable local $ref`)
     }
-  }
-
-  if (field.type === 'select' || field.type === 'choice') {
-    if (
-      !Array.isArray(field.options) ||
-      (strict && field.options.length === 0) ||
-      field.options.some((o) => isInvalidOption(o, strict))
-    ) {
-      fail(
-        `${field.type} field '${safeName}' requires non-empty options (each with a non-empty value, LocalizedText label, and optional valid LocalizedText description)`,
-      )
-    }
-  }
-
-  if (field.defaultValue !== undefined) {
-    validateDefaultValue(field, safeName, mode, fail, redact)
-  }
-}
-
-function isInvalidOption(option: unknown, strict: boolean): boolean {
-  if (!isPlainObject(option)) return true
-  const o = option as unknown as AskFieldOption
-  const labelBad = strict
-    ? parseNonEmptyLocalizedText(o.label) === undefined
-    : o.label !== undefined && parseLocalizedText(o.label) === undefined
-  return (
-    typeof o.value !== 'string' ||
-    o.value === '' ||
-    labelBad ||
-    (o.description !== undefined && parseLocalizedText(o.description) === undefined) ||
-    (o.recommended !== undefined && typeof o.recommended !== 'boolean')
-  )
-}
-
-function validateDefaultValue(
-  field: AskFieldSpec,
-  safeName: string,
-  mode: AskValidationOpts['mode'],
-  fail: (reason: string) => never,
-  redact: (value: string) => string,
-): void {
-  const value = field.defaultValue!
-  if (isMultiChoiceField(field)) {
-    if (!Array.isArray(value)) {
-      fail(`field '${safeName}' defaultValue must be a string array when multiple is true`)
-    }
-    const seen = new Set<string>()
-    for (const item of value) {
-      if (typeof item !== 'string' || item.trim() === '') {
-        fail(`field '${safeName}' defaultValue items must be non-empty strings`)
+    compileValidator(schema)
+    for (const { node, path } of defaults) {
+      const candidate = applySchemaDefaults(node, undefined, MAX_NODES)
+      const scoped = node === schema ? schema : {
+        ...(schema['$defs'] !== undefined ? { $defs: schema['$defs'] } : {}),
+        ...(schema['definitions'] !== undefined ? { definitions: schema['definitions'] } : {}), ...node,
       }
-      if (mode === 'create') {
-        if (seen.has(item)) fail(`field '${safeName}' defaultValue contains duplicate value '${redact(item)}'`)
-        seen.add(item)
-        if (field.allowCustom !== true && !hasOptionValue(field, item)) {
-          fail(`defaultValue '${redact(item)}' for choice field '${safeName}' must match an option value`)
+      if (!compileValidator(scoped).check(candidate) || schemaFormInputIssues(node, candidate).length > 0) {
+        fail(`AskDoc inputSchema ${path} has an invalid default`)
+      }
+    }
+  } catch (error) {
+    if (error instanceof HelmxError && error.code === 'validation_error') throw error
+    const reason = error instanceof Error ? redact(error.message) : 'unknown schema error'
+    fail(`AskDoc inputSchema is invalid: ${reason}`)
+  }
+  return schema
+}
+
+export function normalizeAskSpec(raw: Record<string, unknown>, create: boolean, redact: Redact = identity): Record<string, unknown> {
+  const entries = Reflect.ownKeys(raw).map((key) => readOwnEnumerableDataProperty(raw, key, 'AskDoc', {
+    redactText: redact, makeError: (reason) => new HelmxError('validation_error', `AskDoc ${reason}`),
+  }))
+  const spec = Object.fromEntries(entries.filter(({ value }) => !create || value !== undefined).map(({ rawKey, value }) => [rawKey, value]))
+  if (Object.keys(raw).some((key) => !specKeys.has(key)) || create && (raw.status !== undefined || raw.createdAt !== undefined)) fail('AskDoc contains unsupported fields')
+  if (raw.id !== undefined) {
+    if (typeof raw.id !== 'string' || raw.id.trim() === '') fail('AskDoc id must be a non-empty string')
+    rejectSecrets(raw.id, redact)
+  }
+  if (!Number.isSafeInteger(raw.conversationId) || Number(raw.conversationId) <= 0) fail('AskDoc requires conversationId (positive integer)')
+  if (raw.expectedStateSeq !== undefined && (!Number.isSafeInteger(raw.expectedStateSeq) || Number(raw.expectedStateSeq) < 0)) fail('expectedStateSeq must be a non-negative safe integer')
+  if (raw.cancelOnRestart !== undefined && typeof raw.cancelOnRestart !== 'boolean') fail('AskDoc cancelOnRestart must be boolean')
+  if (raw.kind !== 'question' && raw.kind !== 'approval') fail('AskDoc kind must be question or approval')
+  if (spec.ownerPluginId !== undefined) {
+    if (typeof raw.ownerPluginId !== 'string' || raw.ownerPluginId.trim() === '') fail('AskDoc ownerPluginId must be a non-empty string')
+    rejectSecrets(raw.ownerPluginId, redact)
+  }
+  if (parseNonEmptyLocalizedText(spec.title) === undefined) fail('AskDoc requires a non-empty LocalizedText title')
+  for (const key of ['description', 'hint']) {
+    if (spec[key] !== undefined && parseLocalizedText(spec[key]) === undefined) fail(`AskDoc ${key} must be LocalizedText`)
+  }
+  const schema = validateAskInputSchema(raw.inputSchema, redact)
+  const seed = jsonObject(create && raw.initialValues === undefined ? {} : raw.initialValues, 'initialValues', (text) => rejectSecrets(text, redact))
+  const initialValues = create ? jsonObject(applySchemaDefaults(schema, seed, MAX_NODES), 'initialValues', (text) => rejectSecrets(text, redact)) : seed
+  if (spec.context !== undefined && (!isPlainObject(spec.context) || Object.keys(spec.context).length !== 1 || typeof spec.context.terminalSnapshot !== 'string')) fail('AskDoc context must contain a terminalSnapshot string')
+  const display = jsonObject(Object.fromEntries(['title', 'description', 'hint', 'context', 'decisions'].filter((key) => Object.hasOwn(spec, key)).map((key) => [key, spec[key]])), 'AskDoc copy', redact)
+  if (display.decisions !== undefined) {
+    if (!Array.isArray(display.decisions) || !Array.isArray(raw.decisions) || display.decisions.length === 0 || display.decisions.length > 32) fail('AskDoc decisions must contain 1–32 options')
+    const values = new Set<string>()
+    let recommended = false
+    for (const [index, option] of display.decisions.entries()) {
+      if (!isPlainObject(option) || Object.keys(option).some((key) => !decisionKeys.has(key)) ||
+          typeof option.value !== 'string' || option.value.trim() === '' || values.has(option.value) ||
+          parseNonEmptyLocalizedText(option.label) === undefined || typeof option.validateAnswers !== 'boolean' ||
+          option.description !== undefined && parseLocalizedText(option.description) === undefined ||
+          option.recommended !== undefined && typeof option.recommended !== 'boolean' || option.recommended === true && recommended) {
+        fail('AskDoc decisions require unique values, LocalizedText labels, validateAnswers and at most one recommendation')
+      }
+      rejectSecrets(raw.decisions[index].value, redact)
+      values.add(option.value)
+      recommended ||= option.recommended === true
+    }
+  }
+  return { ...spec, ...display, inputSchema: schema, initialValues }
+}
+
+export function normalizeAskResponse(input: unknown, redact: Redact = identity): AskResponse {
+  if (!isPlainObject(input) || Object.keys(input).some((key) => !answerKeys.has(key))) fail('AskDoc answer must contain answers, with optional decision and expectedStateSeq')
+  const { decision, expectedStateSeq } = input
+  if (decision !== undefined && (typeof decision !== 'string' || decision.trim() === '')) fail('AskDoc decision must be a non-empty string')
+  if (typeof decision === 'string') rejectSecrets(decision, redact)
+  if (expectedStateSeq !== undefined && (typeof expectedStateSeq !== 'number' || !Number.isSafeInteger(expectedStateSeq) || expectedStateSeq < 0)) fail('expectedStateSeq must be a non-negative safe integer')
+  return {
+    answers: jsonObject(input.answers, 'answers', (text) => rejectSecrets(text, redact)),
+    ...(decision !== undefined ? { decision } : {}),
+    ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
+  }
+}
+
+export function validateAskAnswer(spec: AskSpec, response: AskResponse, redact: Redact = identity): Pick<AskResponse, 'answers' | 'decision'> {
+  const { answers, decision } = response
+  const option = spec.decisions?.find((item) => item.value === decision)
+  if (spec.decisions ? option === undefined : decision !== undefined) fail('AskDoc decision must match a declared option')
+  if (option?.validateAnswers === false) return { answers, decision }
+  const effective = jsonObject(applySchemaDefaults(spec.inputSchema, answers, MAX_NODES), 'answers', (text) => rejectSecrets(text, redact))
+  const issues = schemaFormInputIssues(spec.inputSchema, effective)
+  try {
+    const validator = compileValidator(spec.inputSchema)
+    if (!validator.check(effective)) {
+      for (const { instancePath = '', message = 'is invalid', keyword, params } of validator.errors(effective).slice(0, 64)) {
+        if (keyword === 'required' && Array.isArray(params?.['requiredProperties'])) {
+          for (const property of params['requiredProperties'].slice(0, 64)) {
+            if (typeof property === 'string') issues.push({ instancePath: schemaValuePath(instancePath, property), message: 'is required' })
+          }
+        } else {
+          issues.push({ instancePath, message })
         }
       }
     }
-    return
+  } catch {
+    fail('AskDoc inputSchema failed to validate answers')
   }
-  if (typeof value !== 'string') {
-    fail(`field '${safeName}' defaultValue must be a string`)
-  }
-  if (mode === 'create') {
-    const mustMatchOption =
-      value !== '' && (field.type === 'select' || (field.type === 'choice' && field.allowCustom !== true))
-    if (mustMatchOption && !hasOptionValue(field, value)) {
-      fail(`defaultValue '${redact(value)}' for ${field.type} field '${safeName}' must match an option value`)
-    }
-    if (field.type === 'confirm' && value !== '' && value !== 'true' && value !== 'false') {
-      fail(`defaultValue for confirm field '${safeName}' must be 'true' | 'false'`)
-    }
-  }
+  if (issues.length > 0) throw new HelmxError('validation_error', `AskDoc answers are invalid: ${formatValidationIssues(issues)}`, 400, { errors: issues })
+  return decision === undefined ? { answers: effective } : { answers: effective, decision }
 }

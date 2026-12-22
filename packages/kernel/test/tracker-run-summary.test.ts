@@ -22,7 +22,7 @@ async function openTracked(t: CleanupRegistrar, prefix: string) {
 
 const confirmAsk = (kernel: TestRuntime, id?: string, title = 'test approval') => {
   void kernel.asks
-    .createAsk({ ...(id ? { id } : {}), conversationId: 1, title, fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }] })
+    .createAsk({ ...(id ? { id } : {}), conversationId: 1, title, kind: 'approval', inputSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } } })
     .catch(() => {})
 }
 
@@ -152,7 +152,7 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     const blockedIdx = frames.findIndex((f) => f.status === 'blocked')
     assert.ok(blockedIdx >= 0 && !frames.slice(blockedIdx).some((f) => f.status === 'working'))
 
-    for (const a of kernel.asks.listAsks('pending')) await kernel.asks.answerAsk(a.id, { confirm: 'true' }).catch(() => {})
+    for (const a of kernel.asks.listAsks('pending')) await kernel.asks.answerAsk(a.id, { answers: { confirm: true } }).catch(() => {})
     await kernel.conversations.abortConversation(1).catch(() => {})
     await kernel.conversations.waitForIdle(1).catch(() => {})
   })
@@ -176,12 +176,12 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
     assert.ok(ask2.createdAt > ask1.createdAt)
     assert.equal(conv().pendingAskSince, ask1.createdAt)
 
-    await kernel.asks.answerAsk('ask-first', { confirm: 'true' })
+    await kernel.asks.answerAsk('ask-first', { answers: { confirm: true } })
     await waitFor(() => conv().pendingAskCount === 1)
     assert.equal(conv().pendingAskSince, ask2.createdAt)
     assert.ok(frames.some((u) => u.pendingAskCount === 1 && u.pendingAskSince === ask2.createdAt))
 
-    await kernel.asks.answerAsk('ask-second', { confirm: 'true' })
+    await kernel.asks.answerAsk('ask-second', { answers: { confirm: true } })
     await waitFor(() => conv().pendingAskCount === 0)
     assert.equal(conv().pendingAskSince, undefined)
     assert.ok(frames.at(-1)!.pendingAskCount === 0 && frames.at(-1)!.pendingAskSince === undefined)
@@ -196,14 +196,14 @@ describe('emitRunSummary: real-time summary on run start and doing semantic chan
 
     await sleep(15)
     confirmAsk(kernel, 'ask-swap-new', 'new approval')
-    await kernel.asks.answerAsk('ask-swap-old', { confirm: 'true' })
+    await kernel.asks.answerAsk('ask-swap-old', { answers: { confirm: true } })
     await waitFor(() => kernel.asks.listAsks('pending').some((a) => a.id === 'ask-swap-new'))
     const askNew = pendingById('ask-swap-new')
     assert.ok(askNew.createdAt > askOld.createdAt)
     await waitFor(() => frames.slice(beforeSwap).some((u) => u.pendingAskCount === 1 && u.pendingAskSince === askNew.createdAt))
     assert.ok(conv().pendingAskCount === 1 && conv().pendingAskSince === askNew.createdAt && conv().stateChangeSeq > seqBefore)
 
-    await kernel.asks.answerAsk('ask-swap-new', { confirm: 'true' })
+    await kernel.asks.answerAsk('ask-swap-new', { answers: { confirm: true } })
     await waitFor(() => conv().pendingAskCount === 0)
   })
 })

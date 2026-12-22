@@ -488,7 +488,7 @@ test('plan_save, previousDraft anchoring, and update_draft CAS/redaction', async
   await waitFor(() => h.createdAsks.length === 1)
   assert.equal(h.sessionDocs.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)?.lastProposedVersion, 2)
   assert.equal('lastProposedVersion' in (h.readSessionDoc(1) as unknown as Record<string, unknown>), false)
-  h.answerAsk(h.createdAsks[0]!.id!, { decision: 'revise', feedback: 'Expand step 2' })
+  h.answerAsk(h.createdAsks[0]!.id!, { decision: 'revise', answers: { feedback: 'Expand step 2' } })
   await p1
 
   await h.save('P3', '# Step 1\n# Step 2a')
@@ -507,7 +507,7 @@ test('plan_save, previousDraft anchoring, and update_draft CAS/redaction', async
   assert.deepEqual({ ver: edited.draft?.version, title: edited.draft?.title, awaiting: edited.awaitingApproval, prev: edited.previousDraft?.version }, {
     ver: 5, title: 'Edited [REDACTED] Title', awaiting: true, prev: 4,
   })
-  h.answerAsk(h.createdAsks[1]!.id!, { decision: 'approve' })
+  h.answerAsk(h.createdAsks[1]!.id!, { decision: 'approve', answers: {} })
   const res = await p2
   assert.equal(res.isError, undefined)
   assert.equal(h.createdArtifacts[0]?.name, 'plan-v5.md')
@@ -544,18 +544,18 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   assert.equal(ask1.description, 'Auth plan with [REDACTED] redacted')
   assertBilingual(ask1.title, 'title')
   assertBilingual(ask1.hint, 'hint')
-  const decisionField = ask1.fields.find((f) => f.name === 'decision')
-  assert.ok(decisionField && decisionField.type === 'choice' && decisionField.defaultValue === 'approve_handoff')
-  assert.deepEqual(decisionField.options?.map((o) => o.value), ['approve_handoff', 'approve', 'revise'])
-  assertBilingual(decisionField.label, 'decision')
-  for (const opt of decisionField.options ?? []) {
-    assertBilingual(opt.label, opt.value)
-    if (opt.description !== undefined) assertBilingual(opt.description, `${opt.value}.desc`)
+  assert.deepEqual(ask1.decisions?.map(({ value, validateAnswers }) => [value, validateAnswers]), [['approve_handoff', true], ['approve', true], ['revise', false]])
+  assert.equal(ask1.decisions?.[0]?.recommended, true)
+  for (const option of ask1.decisions ?? []) {
+    assertBilingual(option.label, option.value)
+    if (option.description !== undefined) assertBilingual(option.description, `${option.value}.desc`)
   }
-  const modelField = ask1.fields.find((f) => f.name === 'executionModel')
-  assert.ok(modelField && modelField.type === 'model' && modelField.defaultValue === 'tier/strong' && modelField.thinkingLevelField === 'executionThinkingLevel')
-  assertBilingual(modelField.label, 'model')
-  assertBilingual(ask1.fields.find((f) => f.name === 'feedback')?.label, 'feedback')
+  const fields = ask1.inputSchema['properties'] as Record<string, { format?: string; 'x-helmx'?: { title?: unknown; thinkingLevelField?: string } }>
+  assert.equal(fields['executionModel']?.format, 'model')
+  assert.equal(ask1.initialValues?.['executionModel'], 'tier/strong')
+  assert.equal(fields['executionModel']?.['x-helmx']?.thinkingLevelField, 'executionThinkingLevel')
+  assertBilingual(fields['executionModel']?.['x-helmx']?.title, 'model')
+  assertBilingual(fields['feedback']?.['x-helmx']?.title, 'feedback')
 
   // Duplicate propose & liveTasks disable guards
   const dup = await h.propose('Second concurrent ask')
@@ -564,7 +564,7 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   await assertRejectsCode(() => h.host.disable(PLAN_PLUGIN_ID), 'plugin_has_live_tasks')
   await assertRejectsCode(() => h.host.disable(PLAN_PLUGIN_ID, { force: true }), 'plugin_has_live_tasks')
 
-  h.answerAsk(ask1.id!, { decision: 'revise', feedback: 'Add rollback SECRET_TOKEN plan' })
+  h.answerAsk(ask1.id!, { decision: 'revise', answers: { feedback: 'Add rollback SECRET_TOKEN plan' } })
   const resRevise = await pRevise
   assert.equal(resRevise.isError, undefined)
   assert.match(String(resRevise.output), /\[REDACTED\]/)
@@ -587,7 +587,7 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   h.hooks.runtimeModel = async () => { throw new HelmxError('model_disabled', 'Model tier/strong target is disabled', 409) }
   const pFail = h.propose('Try model handoff')
   await waitFor(() => h.createdAsks.length === 4)
-  h.answerAsk(h.createdAsks[3]!.id!, { decision: 'approve_handoff', executionModel: 'tier/strong', feedback: 'go fast' })
+  h.answerAsk(h.createdAsks[3]!.id!, { decision: 'approve_handoff', answers: { executionModel: 'tier/strong', feedback: 'go fast' } })
   const resFail = await pFail
   assert.equal(resFail.isError, true)
   assert.match(String(resFail.output), /model_disabled|disabled/i)
@@ -611,7 +611,7 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
   }
   const pOk = h.propose('Handoff to tier/strong')
   await waitFor(() => h.createdAsks.length === 5)
-  h.answerAsk(h.createdAsks[4]!.id!, { decision: 'approve_handoff', executionModel: 'tier/strong', executionThinkingLevel: 'high', feedback: 'Include tests for SECRET_TOKEN' })
+  h.answerAsk(h.createdAsks[4]!.id!, { decision: 'approve_handoff', answers: { executionModel: 'tier/strong', executionThinkingLevel: 'high', feedback: 'Include tests for SECRET_TOKEN' } })
   const resOk = await pOk
   assert.equal(resOk.isError, undefined)
   assert.deepEqual(callOrder, ['setConversationRuntimeModel', 'createArtifact'])
@@ -639,7 +639,8 @@ test('plan_propose: validation, bilingual AskDoc, duplicate/liveTasks guards, re
     const idx = h.createdAsks.length
     const p = h.propose(`Propose ${idx}`)
     await waitFor(() => h.createdAsks.length === idx + 1)
-    h.answerAsk(h.createdAsks[idx]!.id!, answers)
+    const { decision, ...parameters } = answers
+    h.answerAsk(h.createdAsks[idx]!.id!, { decision, answers: parameters })
     const res = await p
     assert.equal(res.presentationMeta?.['outcome'], expOutcome)
     assert.equal(res.presentationMeta?.['executionModel'], expModel)
@@ -663,7 +664,7 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
   const h = await openPlanHarness(t, { deferServices: true, sessionDocStore: preseeded, seedConversations: [makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2 })] })
   h.pendingAsks.set('orphan-ask-1', {
     id: 'orphan-ask-1', status: 'pending', waiter: deferred<AskResult>(),
-    spec: { id: 'orphan-ask-1', conversationId: 1, title: 'Orphan', fields: [{ name: 'decision', label: 'Decision', type: 'select', options: [{ label: 'Ok', value: 'approve' }] }] },
+    spec: { id: 'orphan-ask-1', conversationId: 1, title: 'Orphan', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false }, decisions: [{ label: 'Ok', value: 'approve', validateAnswers: true }] },
   })
 
   await h.host.start()
@@ -694,7 +695,7 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
   await h.save('Reset Plan', '# Step 1', 2)
   const pHandoff = h.propose('Handoff', 2)
   await waitFor(() => h.createdAsks.length === 2)
-  h.answerAsk(h.createdAsks[1]!.id!, { decision: 'approve_handoff' })
+  h.answerAsk(h.createdAsks[1]!.id!, { decision: 'approve_handoff', answers: {} })
   await pHandoff
 
   const emitEntry = (kind: string) => h.dispatchEvent('conversation.entry', { type: 'conversation.entry', conversationId: 2, entry: { id: 1, kind } })
@@ -733,7 +734,7 @@ test('lifecycle: start/reconcile/inUse/force-disable/conversation.deleted/stop, 
   const pRb = h2.propose('Rollback check')
   await waitFor(() => h2.createdAsks.length === 1)
   failFlush = true
-  h2.answerAsk(h2.createdAsks[0]!.id!, { decision: 'approve' })
+  h2.answerAsk(h2.createdAsks[0]!.id!, { decision: 'approve', answers: {} })
   await assert.rejects(() => pRb, /simulated disk full/)
   failFlush = false
   const rolledBack = rbStore.getParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_RECORD_DOC, 1)
@@ -863,13 +864,14 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
 
   const p1 = h.propose('Review cross-profile plan')
   await waitFor(() => h.createdAsks.length === 1)
-  const opts = h.createdAsks[0]!.fields.find((f) => f.name === 'executionProfileId')?.options?.map((o) => o.value) ?? []
+  const props = h.createdAsks[0]!.inputSchema['properties'] as Record<string, { oneOf?: Array<{ const: string }> }>
+  const opts = props['executionProfileId']?.oneOf?.map((option) => option.const) ?? []
   assert.equal(opts[0], 'assistant')
   assert.ok(opts.includes('reviewer') && opts.includes('remote-offline'))
   assert.equal(opts.includes('ghost-role') || opts.includes('failed-role'), false)
 
   // Offline node, inactive profile, invalid thinkingLevel, and disabled model all stay planning with 0 artifacts/convs
-  h.answerAsk(h.createdAsks[0]!.id!, { decision: 'approve_handoff', executionProfileId: 'remote-offline' })
+  h.answerAsk(h.createdAsks[0]!.id!, { decision: 'approve_handoff', answers: { executionProfileId: 'remote-offline' } })
   assert.match(String((await p1).output), /offline/i)
   for (const [answers, errRe, failCreate] of [
     [{ decision: 'approve_handoff', executionProfileId: 'ghost-role' }, /inactive/i, false],
@@ -880,7 +882,8 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
     const idx = h.createdAsks.length
     const p = h.propose(`Try ${idx}`)
     await waitFor(() => h.createdAsks.length === idx + 1)
-    h.answerAsk(h.createdAsks[idx]!.id!, answers)
+    const { decision, ...parameters } = answers
+    h.answerAsk(h.createdAsks[idx]!.id!, { decision, answers: parameters })
     const r = await p
     h.hooks.createConversation = undefined
     assert.equal(r.isError, true)
@@ -893,7 +896,7 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   // Successful cross-profile approve_handoff
   const pOk = h.propose('Approve cross-profile handoff')
   await waitFor(() => h.createdAsks.length === 5)
-  h.answerAsk(h.createdAsks[4]!.id!, { decision: 'approve_handoff', executionProfileId: 'reviewer', executionModel: 'tier/strong', executionThinkingLevel: 'high', feedback: 'Check SECRET_TOKEN handling' })
+  h.answerAsk(h.createdAsks[4]!.id!, { decision: 'approve_handoff', answers: { executionProfileId: 'reviewer', executionModel: 'tier/strong', executionThinkingLevel: 'high', feedback: 'Check SECRET_TOKEN handling' } })
   const resOk = await pOk
   assert.equal(resOk.isError, undefined)
   assert.equal(resOk.control, undefined)
@@ -912,7 +915,7 @@ test('cross-profile approve_handoff and standalone builtin:plan.handoff', async 
   await h.act('set_mode', { conversationId: 1, mode: 'planning' })
   const pSame = h.propose('Same-profile handoff')
   await waitFor(() => h.createdAsks.length === 6)
-  h.answerAsk(h.createdAsks[5]!.id!, { decision: 'approve_handoff', executionProfileId: 'assistant' })
+  h.answerAsk(h.createdAsks[5]!.id!, { decision: 'approve_handoff', answers: { executionProfileId: 'assistant' } })
   const resSame = await pSame
   assert.ok(typeof resSame.control?.handoff === 'string')
   assert.equal(h.createdConversations.length, 1)
@@ -1051,7 +1054,7 @@ test('handoff_draft: no goal keeps the deterministic paths (plan verbatim / neut
   // Approved plan (real approval flow): the excerpt points at the archived artifact instead of builtin:plan.get
   const pApprove = h.propose('Approve plan A')
   await waitFor(() => h.createdAsks.length === 1)
-  h.answerAsk(h.createdAsks[0]!.id!, { decision: 'approve' })
+  h.answerAsk(h.createdAsks[0]!.id!, { decision: 'approve', answers: {} })
   await pApprove
   assert.equal(h.createdArtifacts[0]?.name, 'plan-v1.md')
   const approvedRes = await h.draft({ conversationId: 1, args: '@reviewer Continue the cache work' })

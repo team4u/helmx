@@ -62,7 +62,7 @@ describe('activity snapshot', () => {
     assert.equal(kernel.activitySnapshot().activeConversations, 1)
 
     void kernel.asks
-      .createAsk({ conversationId: 1, title: 'test approval', fields: [{ name: 'confirm', label: 'confirm', type: 'confirm' }] })
+      .createAsk({ conversationId: 1, title: 'test approval', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { confirm: { type: 'boolean', title: 'confirm' } } } })
       .catch(() => {})
     await waitFor(() => kernel.conversations.getConversation(1).status === 'blocked', 5_000)
     assert.equal(kernel.activitySnapshot().activeConversations, 1, 'blocked-with-live-run is protected work')
@@ -72,7 +72,7 @@ describe('activity snapshot', () => {
     await waitFor(() => kernel.activitySnapshot().activeConversations === 0, 5_000)
     assert.ok(kernel.conversations.getConversation(1).pendingAskCount > 0, 'the ask itself must still be pending')
     const pending = kernel.asks.listAsks('pending')
-    if (pending.length > 0) await kernel.asks.answerAsk(pending[0]!.id, { confirm: 'true' }).catch(() => {})
+    if (pending.length > 0) await kernel.asks.answerAsk(pending[0]!.id, { answers: { confirm: true } }).catch(() => {})
   })
 
   it('queued followUp input counts its conversation before the run admits it', async (t) => {

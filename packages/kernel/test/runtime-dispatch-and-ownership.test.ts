@@ -113,7 +113,7 @@ describe('triggers and cascading deletion', () => {
     const dir = useTempDir(t, 'helmx-del-cascade-')
     const k = await openTestRuntime(t, { dir })
     const conv = await k.conversations.createConversation({ title: 'conversation to delete' })
-    const askP = k.asks.createAsk({ conversationId: conv.id, title: 'ask to cancel', fields: [{ name: 'x', label: 'X', type: 'text' }] })
+    const askP = k.asks.createAsk({ conversationId: conv.id, title: 'ask to cancel', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { x: { type: 'string', title: 'X' } } } })
     await sleep(20)
     void k.services.artifacts
     await k.conversations.deleteConversation(conv.id)

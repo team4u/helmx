@@ -103,6 +103,20 @@ export class HelmxStore {
     )
   }
 
+  /** A pending-set bump preserves only AskDocs already current at the previous conversation sequence. */
+  advancePendingAskState(conversationId: number): void {
+    this.queue.assertWritable()
+    const updatedAt = Date.now()
+    const previous = this.convRepo.advanceStateInMemory(conversationId, updatedAt)
+    if (previous === undefined) return
+    const next = previous + 1
+    this.askRepo.advancePendingWatermarksInMemory(conversationId, previous, next)
+    this.queue.enqueue(() => this.db.transaction(async (tx) => {
+      await this.convRepo.advanceStateInTx(tx, conversationId, next, updatedAt)
+      await this.askRepo.advancePendingWatermarksInTx(tx, conversationId, previous, next)
+    }))
+  }
+
   listAsks(status?: string): AskRow[] { return this.askRepo.list(status) }
   listAsksByConversation(conversationId: number, status?: string): AskRow[] { return this.askRepo.listByConversation(conversationId, status) }
   countAsksByConversation(conversationId: number, status?: string): number { return this.askRepo.countByConversation(conversationId, status) }

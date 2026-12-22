@@ -139,7 +139,8 @@ export const REQUEST_SCHEMAS = Object.freeze({
   }),
   conversationRewrite: TB.strictObj({ ...CONVERSATION_INPUT_PROPS, entryId: TB.safePosInt }),
   askAnswer: TB.strictObj({
-    answers: TB.dictOf(TB.union([TB.str, TB.arr(TB.nonEmpty, { maxItems: 32 })])),
+    answers: TB.dictOf(TB.unk),
+    decision: TB.optNonWhitespace,
     expectedStateSeq: TB.optNonNegInt,
   }),
   conversationReset: TB.strictObj({ handoff: TB.optStr }),

@@ -442,7 +442,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
       const [ask] = kernel.asks.listAsks({ conversationId: conv.id, status: 'pending' })
       assert.equal(ask!.kind, 'approval')
       assert.ok(localizedBodyText(ask!.description).toLowerCase().includes('read-only'))
-      await kernel.asks.answerAsk(ask!.id, { decision: 'reject_once' }, ask!.expectedStateSeq)
+      await kernel.asks.answerAsk(ask!.id, { answers: {  }, expectedStateSeq: ask!.expectedStateSeq, decision: 'reject_once' })
       await waitForConvIdle(kernel, conv.id, 2)
 
       await kernel.plugins.invokeAction('builtin:plan', 'set_mode', { conversationId: conv.id, mode: 'normal' })

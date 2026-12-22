@@ -227,7 +227,7 @@ describe('composer-keybindings', () => {
     const c12 = makeConv({ id: 12, status: 'working' })
     const html = renderToStaticMarkup(e(HostStoreProviders, {
       value: makeTestStore({
-        conversations: [c12], pendingAsks: [makeAsk({ id: 'ask-1', conversationId: 12, title: '需要审批', fields: [] })],
+        conversations: [c12], pendingAsks: [makeAsk({ id: 'ask-1', conversationId: 12, title: '需要审批', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false }, initialValues: {} })],
         uiContributions: [{ pluginId: 'builtin:workflow', surface: 'plugin.slot', spec: { id: 'active-tray', target: COMPOSER_DOCK_SLOT, client: { module: 'tray.tsx', export: 'DockProbe' } } }],
       }),
     }, e(Composer, { conversation: c12, prefill: null })))

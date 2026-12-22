@@ -15,7 +15,7 @@ import {
   TEMPLATE_CORE_OPERATIONS,
   filterModelCatalog,
   redactJsonValue,
-  type AskAnswers,
+  type AskResponse,
   type AskStatus,
   type CoreHandlerOperationKey,
   type CoreOperationSpec,
@@ -135,14 +135,14 @@ export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<
       return { ok: true }
     },
     'asks.answer': async (input, caller) => {
-      const { id, answers, expectedStateSeq } = input
+      const { id, ...response } = input
       if (caller.conversationId !== undefined) {
         const ask = asks.getAsk(id as string)
         if (ask !== undefined) {
           assertNotSelfConversationId(caller.conversationId, ask.conversationId, 'core:asks.answer', { actionId: 'answer', askId: id })
         }
       }
-      await asks.answerAsk(id as string, { ...(answers as AskAnswers) }, expectedStateSeq as number | undefined)
+      await asks.answerAsk(id as string, response as unknown as AskResponse)
       return { ok: true }
     },
   }

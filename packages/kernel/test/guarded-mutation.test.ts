@@ -317,9 +317,9 @@ test('HTTP process token parity, agent origin, CAS, self-mutation/self-approval 
   const sb = await req(selfScoped, 'POST', '/api/conversations/bulk-delete', { ids: [fId, hId] })
   assert.equal(sb.status, 409); assert.equal(sb.body.error.code, 'self_mutation_forbidden'); assert.ok(k.conversations.getConversation(fId))
 
-  const askP = k.asks.createAsk({ id: 'ask-proc-self', conversationId: hId, title: 'Ok?', fields: [{ name: 'ok', label: 'OK', type: 'confirm' }] })
-  assert.equal((await req(selfScoped, 'POST', '/api/asks/ask-proc-self/answer', { answers: { ok: 'true' } })).body.error.code, 'self_mutation_forbidden')
-  assert.equal((await req(otherScoped, 'POST', '/api/asks/ask-proc-self/answer', { answers: { ok: 'true' } })).status, 200)
+  const askP = k.asks.createAsk({ id: 'ask-proc-self', conversationId: hId, title: 'Ok?', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } })
+  assert.equal((await req(selfScoped, 'POST', '/api/asks/ask-proc-self/answer', { answers: { ok: true } })).body.error.code, 'self_mutation_forbidden')
+  assert.equal((await req(otherScoped, 'POST', '/api/asks/ask-proc-self/answer', { answers: { ok: true } })).status, 200)
   assert.equal((await askP).status, 'answered')
   assert.deepEqual((await req(otherScoped, 'POST', '/api/conversations/bulk-delete', { ids: [fId, hId] })).body.deleted, [fId, hId])
   assert.equal((await req(proc.token, 'DELETE', `/api/conversations/${mId}`)).status, 200)

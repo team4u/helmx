@@ -762,12 +762,12 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
     if (ownedDir) await cleanupDir(dataDir)
   })
 
-  const settleAsk = (askId: string, status: 'answered' | 'cancelled' | 'superseded', answers: Record<string, string>) => {
+  const settleAsk = (askId: string, status: 'answered' | 'cancelled' | 'superseded', response: Pick<AskResult, 'answers' | 'decision'>) => {
     const entry = pendingAsks.get(askId)
     if (!entry) throw new Error(`No pending ask ${askId}`)
     if (entry.status !== 'pending') throw new Error(`Ask ${askId} already settled as ${entry.status}`)
     entry.status = status
-    entry.waiter.resolve({ id: askId, status, answers })
+    entry.waiter.resolve({ id: askId, status, ...response })
   }
 
   return {
@@ -776,8 +776,8 @@ export async function openPluginHostHarness(t: CleanupRegistrar, opts: OpenPlugi
     createdConversations, sentInputs, deletedConversations, resolveSpawnTargetCalls,
     createdAsks, cancelledAsks, createdArtifacts, updateCalls, runtimeModelCalls, emittedEvents, pendingAsks,
     hooks,
-    answerAsk: (askId: string, answers: Record<string, string>) => settleAsk(askId, 'answered', answers),
-    cancelAsk: (askId: string, reason: 'cancelled' | 'superseded') => settleAsk(askId, reason, {}),
+    answerAsk: (askId: string, response: Pick<AskResult, 'answers' | 'decision'>) => settleAsk(askId, 'answered', response),
+    cancelAsk: (askId: string, reason: 'cancelled' | 'superseded') => settleAsk(askId, reason, { answers: {} }),
     async dispatchEvent(type: string, payload: unknown) {
       for (const fn of [...(listeners.get(type) ?? [])]) await fn(payload)
     },

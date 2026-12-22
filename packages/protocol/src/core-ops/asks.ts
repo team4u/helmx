@@ -13,7 +13,7 @@ import {
 
 export const ASK_CORE_OPERATIONS = [
   defineCoreOp('asks.list', {
-    description: 'List AskDoc approval requests, optionally filtered by conversationId and/or status',
+    description: 'List AskDoc questions and approvals, optionally filtered by conversationId and/or status',
     inputSchema: s.object({
       conversationId: s.optional(SCHEMA_PRIMITIVES.safePositiveInt),
       status: s.optional(s.enum(['pending', 'answered', 'cancelled', 'superseded'] as const)),
@@ -23,14 +23,14 @@ export const ASK_CORE_OPERATIONS = [
     action: { idempotent: true },
   }),
   defineCoreOp('asks.cancel', {
-    description: 'Cancel a pending AskDoc approval request',
+    description: 'Cancel a pending AskDoc',
     inputSchema: CORE_ID_INPUT_SCHEMA,
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { askId: 'id' } },
     cli: { command: ['asks', 'cancel'], positional: reqPos('id', 'id') },
   }),
   defineCoreOp('asks.answer', {
-    description: 'Answer a pending AskDoc approval request (supports optional CAS expectedStateSeq; self-approval of caller conversation is forbidden)',
+    description: 'Answer a pending AskDoc with a JSON object and the selected decision when declared. Supports expectedStateSeq and forbids answering your own conversation.',
     inputSchema: withIdSchema(REQUEST_SCHEMAS.askAnswer),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { askId: 'id' }, bodySchema: REQUEST_SCHEMAS.askAnswer },

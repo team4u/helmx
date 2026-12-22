@@ -447,8 +447,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     assert.ok(Array.isArray((await postOk(k, 'plugins', 'rescan', {}, helmxConv.id)).registered))
 
     // Asks: list, self-approval 409, CAS expectedStateSeq, cancel, __proto__ defense
-    const ask1 = k.asks.createAsk({ id: 'ask-answer-test', conversationId: 1, title: 'Approve?', fields: [{ name: 'ok', label: 'Confirm', type: 'confirm', required: true }] })
-    const ask2 = k.asks.createAsk({ id: 'ask-cancel-test', conversationId: 1, title: 'Cancel?', fields: [{ name: 'note', label: 'Note', type: 'text' }] })
+    const ask1 = k.asks.createAsk({ id: 'ask-answer-test', conversationId: 1, title: 'Approve?', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'Confirm' } }, required: ['ok'] } })
+    const ask2 = k.asks.createAsk({ id: 'ask-cancel-test', conversationId: 1, title: 'Cancel?', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { note: { type: 'string', title: 'Note' } } } })
     await waitFor(() => k.asks.listAsks('pending').length >= 2)
     assert.equal((await postOk(k, 'asks', 'list', { conversationId: 1, status: 'pending' }, 1)).length, 2)
     assert.deepEqual(((await apiOk(k, 'GET', '/api/asks?conversationId=1&status=pending')) as Array<{ id: string }>).map((a) => a.id), ['ask-answer-test', 'ask-cancel-test'])
@@ -458,27 +458,26 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const selfTool = await runActionTool(k, { actionId: 'core:asks.answer', input: { id: 'ask-answer-test', answers: { ok: 'yes' } } }, 1)
     assert.equal(selfTool.isError, true); assert.match(selfTool.text, /cannot invoke core:asks\.answer on itself/i)
 
-    await postErr(k, 'asks', 'answer', { id: 'ask-answer-test', answers: { ok: 'true' }, expectedStateSeq: 999_999 }, 409, 'ask_state_conflict', helmxConv.id)
-    await postOk(k, 'asks', 'answer', { id: 'ask-answer-test', answers: { ok: 'true' }, expectedStateSeq: k.conversations.getConversation(1).stateChangeSeq }, helmxConv.id)
+    await postErr(k, 'asks', 'answer', { id: 'ask-answer-test', answers: { ok: true }, expectedStateSeq: 999_999 }, 409, 'ask_state_conflict', helmxConv.id)
+    await postOk(k, 'asks', 'answer', { id: 'ask-answer-test', answers: { ok: true }, expectedStateSeq: k.conversations.getConversation(1).stateChangeSeq }, helmxConv.id)
     const ask1Res = await ask1
-    assert.equal(ask1Res.status, 'answered'); assert.equal(ask1Res.answers.ok, 'true')
+    assert.equal(ask1Res.status, 'answered'); assert.equal(ask1Res.answers.ok, true)
     await postOk(k, 'asks', 'cancel', { id: 'ask-cancel-test' }, helmxConv.id)
     assert.equal((await ask2).status, 'cancelled')
     assert.deepEqual(((await apiOk(k, 'GET', '/api/asks?conversationId=1&status=answered')) as Array<{ id: string }>).map((a) => a.id), ['ask-answer-test'])
     assert.deepEqual(((await apiOk(k, 'GET', '/api/asks?status=cancelled')) as Array<{ id: string }>).map((a) => a.id), ['ask-cancel-test'])
 
-    const protoAsk = k.asks.createAsk({ id: 'ask-proto-key', conversationId: 1, title: 'Proto?', fields: [{ name: 'ok', label: 'OK', type: 'confirm' }] })
+    const protoAsk = k.asks.createAsk({ id: 'ask-proto-key', conversationId: 1, title: 'Proto?', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } })
     await waitFor(() => k.asks.listAsks('pending').some((a) => a.id === 'ask-proto-key'))
     const protoAnswers = JSON.parse('{"ok":"true","__proto__":"polluted"}') as Record<string, string>
     assert.ok(Object.hasOwn(protoAnswers, '__proto__'))
     await assert.rejects(
       () => k.plugins.invokeAction('core:asks', 'answer', { id: 'ask-proto-key', answers: protoAnswers }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && /unknown answer field/.test(e.message),
+      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && /forbidden prototype key/.test(e.message),
     )
-    const httpProto = await handleApi(new Request('http://hub/api/asks/ask-proto-key/answer', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answers: protoAnswers }),
-    }), k as never)
-    assert.equal(httpProto.status, 200); assert.deepEqual((await protoAsk).answers, { ok: 'true' })
+    await apiErr(k, 'POST', '/api/asks/ask-proto-key/answer', 400, 'validation_error', { answers: protoAnswers })
+    await apiOk(k, 'POST', '/api/asks/ask-proto-key/answer', { answers: { ok: true } })
+    assert.deepEqual((await protoAsk).answers, { ok: true })
 
     // Skills read/list/catalog + save/delete across sessions/tokens + managed protections
     const skillDir = join(dir, 'skills', 'demo-skill')
@@ -608,7 +607,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         const p = postErr(k, 'conversations', act, build(target.id, seqBefore), 409, 'state_seq_conflict', helmxCaller.id)
         await barrier.entered
         const askId = `race-bump-${act}-${target.id}`
-        k.asks.createAsk({ id: askId, conversationId: target.id, title: 'Bump', fields: [{ name: 'ok', label: 'OK', type: 'confirm' }] }).catch(() => {})
+        k.asks.createAsk({ id: askId, conversationId: target.id, title: 'Bump', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } }).catch(() => {})
         await waitFor(() => k.conversations.getConversation(target.id).stateChangeSeq > seqBefore)
         const seqAfter = k.conversations.getConversation(target.id).stateChangeSeq
         barrier.release(); await p; await verify(target.id, seqAfter)
@@ -818,7 +817,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const clrHttp = await apiOk(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, { model: null })
     assert.equal(clrHttp.runtimeModelOverride, undefined); assert.equal(clrHttp.stateChangeSeq, seqBefore)
 
-    const askP = k.asks.createAsk({ id: 'ask-rt-model-1', conversationId: humanTarget.id, ownerPluginId: 'test:ask-owner', title: 'Pending', fields: [{ name: 'ok', label: 'OK', type: 'confirm' }], expectedStateSeq: seqBefore })
+    const askP = k.asks.createAsk({ id: 'ask-rt-model-1', conversationId: humanTarget.id, ownerPluginId: 'test:ask-owner', title: 'Pending', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } }, expectedStateSeq: seqBefore })
     await waitFor(() => k.conversations.getConversation(humanTarget.id).status === 'blocked')
     await apiErr(k, 'PUT', `/api/conversations/${humanTarget.id}/runtime-model`, 409, 'ask_pending', { model: 'faux/faux-1' })
     await postErr(k, 'conversations', 'runtime_model', { conversationId: humanTarget.id, model: 'faux/faux-1' }, 409, 'ask_pending')

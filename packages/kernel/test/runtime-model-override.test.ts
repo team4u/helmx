@@ -59,7 +59,7 @@ function assertConvFields(s: ConversationSummary, expected: Partial<Record<keyof
 async function withPendingAsk(kernel: KernelRuntime, convId: number, askId: string, ownerPluginId: string, fn: () => Promise<void>) {
   const pending = kernel.asks.createAsk({
     id: askId, conversationId: convId, ownerPluginId, title: 'Confirm',
-    fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+    kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } },
     expectedStateSeq: kernel.conversations.getConversation(convId).stateChangeSeq,
   })
   await waitFor(() => kernel.conversations.getConversation(convId).status === 'blocked')
@@ -366,7 +366,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
       declaredSeq = k1.conversations.getConversation(convId).stateChangeSeq
       let askUpserted = false
       const unsub = k1.events.subscribe((f) => { if (f.event.type === 'ask.upsert' && 'ask' in f.event && f.event.ask.conversationId === convId) askUpserted = true })
-      void k1.asks.createAsk({ id: 'ask-across-provider-boot', conversationId: convId, ownerPluginId: 'test:dyn-magpie', title: 'Approve?', expectedStateSeq: declaredSeq, fields: [{ name: 'confirm', label: 'Confirm', type: 'confirm' }] }).catch(() => {})
+      void k1.asks.createAsk({ id: 'ask-across-provider-boot', conversationId: convId, ownerPluginId: 'test:dyn-magpie', title: 'Approve?', expectedStateSeq: declaredSeq, kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { confirm: { type: 'boolean', title: 'Confirm' } } } }).catch(() => {})
       await waitFor(() => askUpserted)
       unsub()
       rawStore(k1).upsertConv({ ...rawStore(k1).getConv(convId)!, updatedAt: 2_000 })
@@ -377,7 +377,7 @@ describe('symbolic effectiveModelRef, tier freezing & Profile/cold-restart align
     await regDynPlugin(k2)
     await k2.start()
     assertConvFields(k2.conversations.getConversation(convId), { thinkingLevel: 'high', updatedAt: 2_000, stateChangeSeq: seqBeforeRestart })
-    assert.equal((await k2.asks.answerAsk('ask-across-provider-boot', { confirm: 'true' }, declaredSeq)).status, 'answered')
+    assert.equal((await k2.asks.answerAsk('ask-across-provider-boot', { answers: { confirm: true }, expectedStateSeq: declaredSeq })).status, 'answered')
   })
 
   it('submitInput with modelScope: session persists override, preserves CAS, rolls back on fail', async (t) => {
