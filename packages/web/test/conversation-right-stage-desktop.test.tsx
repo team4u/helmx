@@ -171,7 +171,9 @@ describe('conversation-right-stage-desktop', () => {
       ...summary(1, undefined, 'E2E Preview Topic'), cwd: '/repo',
       entries: [
         makeUserEntry('Check workspace previews', { id: 10, createdAt: 1000, data: { id: 'in-10', text: 'Check workspace previews', origin: 'human', attachments: [artifactMeta, secondArtifact] } }),
-        makeAssistantEntry('Inspect [first.ts](src/first.ts#L3) and [second.ts](src/second.ts) plus [report](artifact:art-e2e-1).', { id: 11, createdAt: 2000 }),
+        { id: 11, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'read-first', name: 'read', arguments: { path: 'src/first.ts' } }] }] },
+        { id: 12, kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: 'read-first', toolName: 'read', content: [{ type: 'text', text: 'const a = 1' }], isError: false }] },
+        makeAssistantEntry('Inspect [first.ts](src/first.ts#L3) and [second.ts](src/second.ts) plus [report](artifact:art-e2e-1).', { id: 13, createdAt: 2000 }),
       ],
     }
 
@@ -264,6 +266,26 @@ describe('conversation-right-stage-desktop', () => {
       await actClick(artifactChip)
       await waitForCondition(() => (q('[role="dialog"].preview-modal .artifact-markdown-preview')?.textContent ?? '').includes('Artifact Report'))
       await closeModal()
+
+      const process = q<HTMLButtonElement>('button[data-process-toggle="shell"]', host!)!
+      if (process.getAttribute('aria-expanded') === 'false') await actClick(process)
+      const group = q<HTMLButtonElement>('button[data-process-toggle="root"]', host!)!
+      if (group?.getAttribute('aria-expanded') === 'false') await actClick(group)
+      const tool = qa<HTMLButtonElement>('.helmx-timeline-row-body[aria-haspopup="dialog"]', host!).find((element) => element.textContent?.includes('read'))!
+      await actClick(tool)
+      const toolLink = q<HTMLButtonElement>('.helmx-timeline-detail .trace-path-link')!
+      await act(async () => toolLink.focus())
+      await actClick(toolLink)
+      await waitForCondition(() => q('.preview-modal .preview-modal-code') !== null)
+      await closeModal()
+      await waitForCondition(() => document.activeElement === toolLink)
+      await actClick(toolLink)
+      await waitForCondition(() => q('.preview-modal .preview-modal-code') !== null)
+      await actClick(q<HTMLButtonElement>('button[aria-label="Open in workbench"]')!)
+      await waitForCondition(() => !q('.preview-modal') && q('.right-stage-overlay-dialog [data-preview-surface="file"]') !== null)
+      assert.equal(q('.helmx-timeline-detail'), null)
+      await actClick(q('.right-stage-overlay-dialog .right-stage-back-btn, .right-stage-overlay-dialog .right-stage-collapse-btn'))
+      await waitForCondition(() => !q('.right-stage-overlay-dialog'))
 
       const attachment = q<HTMLButtonElement>('.msg-attachments-wrap .attachment-chip', host!)!
       await act(async () => attachment.focus())

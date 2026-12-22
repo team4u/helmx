@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { IconButton } from './Button.js'
 import { Dialog, DialogTitle } from './Dialog.js'
 import { MobileSheet } from './MobileSheet.js'
@@ -29,12 +29,15 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
     return (width > 0 && width <= 520) || window.matchMedia?.('(max-width: 680px)').matches === true
   })
   const bodyRef = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const body = bodyRef.current
+  const attachBody = useCallback((body: HTMLDivElement | null) => {
+    bodyRef.current = body
     if (!body) return
     const close = () => onClose()
     body.addEventListener('helmx:hand-off-preview', close)
-    return () => body.removeEventListener('helmx:hand-off-preview', close)
+    return () => {
+      body.removeEventListener('helmx:hand-off-preview', close)
+      bodyRef.current = null
+    }
   }, [onClose])
   const move = (offset: number) => {
     if (navigation === undefined) return
@@ -65,7 +68,7 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
       <IconButton size="sm" icon="chevron-down" label={navigation.nextLabel} aria-disabled={navigation.index === navigation.count - 1} onClick={() => move(1)} />
     </div>
   ) : undefined
-  const body = <div ref={bodyRef} className="helmx-timeline-detail-content" role="region" aria-label={title} tabIndex={0}>{children}</div>
+  const body = <div ref={attachBody} className="helmx-timeline-detail-content" role="region" aria-label={title} tabIndex={0}>{children}</div>
   const titleText = <span className="truncate" title={title}>{title}</span>
 
   return (

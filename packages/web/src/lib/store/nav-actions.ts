@@ -9,7 +9,7 @@ import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
 import { errorText } from '../error-text.js'
 import type { HelmxExternalStore } from '../helmx-store.js'
-import { isDocumentModal, previewKey, type ArtifactPreviewRequest, type DocumentModal } from '../preview-model.js'
+import { isDocumentModal, previewKey, type ArtifactPreviewRequest, type DocumentModal, type FilePreviewRequest, type PreviewOpenIntent } from '../preview-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
 import {
   activateRightStageTab,
@@ -60,7 +60,7 @@ export interface PublicStoreNavActions {
   closeOtherRightTabs: (keepKey: string, opts?: RightStageCloseOptions) => void
   closeRightTabsToRight: (pivotKey: string, opts?: RightStageCloseOptions) => void
   promoteRightTargetToPrimary: (key?: string) => void
-  openFilePreview: (options: { conversationId: number; path: string; startLine?: number; endLine?: number; mode?: RightStageTabMode }) => void
+  openFilePreview: (options: FilePreviewRequest) => void
   openArtifactPreview: (options: ArtifactPreviewRequest) => void
   closeRightStage: (opts?: RightStageCloseOptions) => void
   setRightMaximized: (maximized: boolean) => void
@@ -148,11 +148,11 @@ export function createStoreNavActions(
     closeSourceDetail(store.previews.origin)
   }
 
-  const openPreview = (modal: DocumentModal, frame: RightStageFrame, mode?: RightStageTabMode): void => {
+  const openPreview = (modal: DocumentModal, frame: RightStageFrame, { mode, source }: PreviewOpenIntent): void => {
     const nav = store.getNavSlice()
     if (mode === undefined) {
       if (!isDocumentModal(nav.activeModal) && typeof document !== 'undefined') {
-        const active = document.activeElement
+        const active = source?.isConnected ? source : document.activeElement
         store.previews.origin = active instanceof HTMLElement && active !== document.body ? active : null
         store.previews.handingOff = false
       }
@@ -160,7 +160,7 @@ export function createStoreNavActions(
       return
     }
     if (isDocumentModal(nav.activeModal)) handOffDocument()
-    else if (typeof document !== 'undefined') closeSourceDetail(document.activeElement)
+    else if (typeof document !== 'undefined') closeSourceDetail(source ?? document.activeElement)
     patchNav({
       rightStage: tabs.openRightFrame(nav.rightStage, frame, mode),
       ...(isDocumentModal(nav.activeModal) ? { activeModal: null } : {}),
@@ -319,7 +319,7 @@ export function createStoreNavActions(
       openPreview(
         { kind: 'workspace-file', conversationId: opts.conversationId, path: opts.path, ...range },
         { kind: 'file', conversationId: opts.conversationId, path: opts.path, ...range },
-        opts.mode,
+        opts,
       )
     },
 
@@ -327,7 +327,7 @@ export function createStoreNavActions(
       const conv = opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}
       const modal = { kind: 'artifact-preview' as const, artifactId: opts.artifactId, ...conv }
       store.previews.setGroup(`${opts.mode ? 'surface' : 'modal'}:${previewKey(modal)}`, opts.siblings)
-      openPreview(modal, { kind: 'artifact', artifactId: opts.artifactId, ...conv }, opts.mode)
+      openPreview(modal, { kind: 'artifact', artifactId: opts.artifactId, ...conv }, opts)
     },
 
     setRightMaximized: (maximized) => {

@@ -4,10 +4,23 @@ import type { RightStageTabMode } from './right-stage-model.js'
 import type { ActiveModal } from './types.js'
 
 export const PreviewModeContext = createContext<RightStageTabMode | undefined>(undefined)
-export type PreviewModifiers = Pick<MouseEvent, 'shiftKey' | 'ctrlKey' | 'metaKey'>
-export function previewIntent(event?: PreviewModifiers, mode?: RightStageTabMode): { mode?: RightStageTabMode } {
-  if (event?.shiftKey || event?.ctrlKey || event?.metaKey) return { mode: 'pinned' }
-  return mode ? { mode } : {}
+export type PreviewModifiers = Pick<MouseEvent, 'shiftKey' | 'ctrlKey' | 'metaKey'> & { currentTarget?: EventTarget | null }
+export interface PreviewOpenIntent {
+  mode?: RightStageTabMode
+  source?: HTMLElement
+}
+
+export function previewIntent(event?: PreviewModifiers, defaultMode?: RightStageTabMode): PreviewOpenIntent {
+  const mode = event?.shiftKey || event?.ctrlKey || event?.metaKey ? 'pinned' : defaultMode
+  const source = event?.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  return { ...(mode ? { mode } : {}), ...(source ? { source } : {}) }
+}
+
+export interface FilePreviewRequest extends PreviewOpenIntent {
+  conversationId: number
+  path: string
+  startLine?: number
+  endLine?: number
 }
 
 export type DocumentModal = Extract<ActiveModal, { kind: 'artifact-preview' | 'workspace-file' }>
@@ -15,10 +28,9 @@ export function isDocumentModal(modal: ActiveModal): modal is DocumentModal {
   return modal?.kind === 'artifact-preview' || modal?.kind === 'workspace-file'
 }
 
-export interface ArtifactPreviewRequest {
+export interface ArtifactPreviewRequest extends PreviewOpenIntent {
   artifactId: string
   conversationId?: number
-  mode?: RightStageTabMode
   siblings?: readonly string[]
 }
 
