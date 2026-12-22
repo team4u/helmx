@@ -275,6 +275,11 @@ describe('conversation-right-stage-desktop', () => {
       await waitForCondition(() => q('.preview-modal .artifact-markdown-preview')?.textContent?.includes('Further notes') === true)
       await closeModal()
       await waitForCondition(() => document.activeElement === attachment)
+      await act(async () => window.history.forward())
+      await waitForCondition(() => q<HTMLButtonElement>('button[aria-label="Go forward"]')?.disabled === false)
+      await actClick(q<HTMLButtonElement>('button[aria-label="Go forward"]')!)
+      await waitForCondition(() => q('.preview-modal .artifact-markdown-preview')?.textContent?.includes('Further notes') === true)
+      await closeModal()
 
       await navHash('#/c/1?modal=file&conv=1&path=src%2Ffirst.ts&line=2')
       await waitForCondition(() => q('[role="dialog"].preview-modal .code-line[data-line="2"]')?.getAttribute('data-highlighted') === 'true')

@@ -69,7 +69,7 @@ export function usePreviewReader(doc: DocumentModal, modal: boolean, active: boo
     if (pre) pre.scrollLeft = position.left
     preview.refreshMarkdownReadingPosition()
     const media = body.querySelector<HTMLMediaElement>('video,audio')
-    if (media && position.time) {
+    if (media && position.time !== undefined) {
       const time = position.time
       if (media.readyState > 0) media.currentTime = time
       else media.addEventListener('loadedmetadata', () => { media.currentTime = time }, { once: true })

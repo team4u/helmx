@@ -37,6 +37,17 @@ const readHistoryPrevHash = (): string | null => {
   return s && typeof s === 'object' && typeof s[HELMX_PREV_HASH_KEY] === 'string' ? (s[HELMX_PREV_HASH_KEY] as string) : null
 }
 
+function readPreviewHistory() {
+  const depth = readPreviewDepth()
+  const chain: unknown = typeof window === 'undefined' ? undefined : window.history.state?.helmxPreviewChain
+  const previousHash = depth > 0 ? readHistoryPrevHash() : null
+  return {
+    depth,
+    chain: typeof chain === 'string' ? chain : undefined,
+    back: previousHash !== null && isDocumentModal(parseLocationHash(previousHash).activeModal),
+  }
+}
+
 function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
   const pendingRef = useRef(true)
   const authenticated = useAuthenticated()
@@ -103,13 +114,17 @@ function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalSto
   useEffect(() => { void store.checkAuth() }, [store])
 
   const pendingBackRef = useRef<PendingSymmetricBack | null>(null)
+  const previewChainSeq = useRef(0)
   const writeLocationToHistory = useCallback((from: WorkspaceLocationState, next: WorkspaceLocationState, allowBack: boolean): string | null => {
     const nextHash = formatLocationHash(next)
     const override = store.pendingHistoryMode
     if (override === 'push' || (override === null && shouldPushLocationHistory(from, next))) {
-      const depth = isDocumentModal(next.activeModal)
-        ? (isDocumentModal(from.activeModal) ? readPreviewDepth() : 0) + 1 : undefined
-      window.history.pushState({ [HELMX_PREV_HASH_KEY]: window.location.hash, helmxPreviewDepth: depth }, '', nextHash)
+      const previous = isDocumentModal(from.activeModal) ? readPreviewHistory() : null
+      const preview = isDocumentModal(next.activeModal) ? {
+        helmxPreviewDepth: (previous?.depth ?? 0) + 1,
+        helmxPreviewChain: previous?.chain ?? `${Date.now()}:${++previewChainSeq.current}`,
+      } : undefined
+      window.history.pushState({ [HELMX_PREV_HASH_KEY]: window.location.hash, ...preview }, '', nextHash)
       onHistory(true)
     } else if (allowBack && override === null && readHistoryPrevHash() === nextHash) {
       return nextHash
@@ -264,19 +279,23 @@ export function HelmxStoreProvider({ children, escAbortWindowMs, uiState }: { ch
     }
   }, [])
 
-  const [previewHistory, setPreviewHistory] = useState(() => ({ depth: readPreviewDepth(), end: readPreviewDepth(), back: false }))
+  const [previewHistory, setPreviewHistory] = useState(() => {
+    const history = readPreviewHistory()
+    return { ...history, end: history.depth }
+  })
   const onHistory = useCallback((pushed: boolean) => {
-    const depth = readPreviewDepth()
-    const previousHash = depth > 0 ? readHistoryPrevHash() : null
-    const back = previousHash !== null && isDocumentModal(parseLocationHash(previousHash).activeModal)
+    const history = readPreviewHistory()
     setPreviewHistory((previous) => {
-      const end = pushed || !depth ? depth : Math.max(previous.end, depth)
-      return previous.depth === depth && previous.end === end && previous.back === back ? previous : { depth, end, back }
+      const sameChain = !pushed && (history.depth === 0 || history.chain === previous.chain)
+      const chain = sameChain ? previous.chain : history.chain
+      const end = sameChain ? Math.max(previous.end, history.depth) : history.depth
+      return previous.depth === history.depth && previous.end === end && previous.back === history.back && previous.chain === chain
+        ? previous : { ...history, end, chain }
     })
   }, [])
   const controls = React.useMemo(() => ({
     back: previewHistory.back ? () => window.history.back() : undefined,
-    forward: previewHistory.end > previewHistory.depth ? () => window.history.forward() : undefined,
+    forward: previewHistory.depth > 0 && previewHistory.end > previewHistory.depth ? () => window.history.forward() : undefined,
   }), [previewHistory])
   if (store === null) return null
   return (
