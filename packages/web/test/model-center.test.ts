@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import React, { act } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
-import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol'
+import type { ModelProvidersRefreshResult, ModelProviderSummary, ProviderConfig } from '@helmx/protocol'
 import { actClick, actType, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
+import { jsonOk, withApiStubs, withFetchStub } from './helpers/fetch-stub.js'
 import { clickCategoryTab, withTestStore } from './helpers/center-harness.js'
-import type { ModelDescriptor } from '../src/lib/api.js'
+import { assetsApi, type ModelDescriptor } from '../src/lib/api.js'
 import { ModelCard } from '../src/models/ModelCard.js'
 import { ModelCenter } from '../src/models/ModelCenter.js'
 import {
@@ -279,11 +279,15 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
     { id: 'other-gateway', protocol: 'anthropic', baseUrl: 'https://other.example.com/v1', models: ['other-model'], enabled: true },
   ]
   const gwPuts: Array<{ providers: ProviderConfig[] }> = []
+  let rejectGatewaySave = true
   const mountFetches = new Set<string>()
   await withFetchStub(
     async (input, init) => {
       const path = String(input)
-      if (init?.method === 'PUT' && path === '/api/providers') gwPuts.push(JSON.parse(String(init.body)) as { providers: ProviderConfig[] })
+      if (init?.method === 'PUT' && path === '/api/providers') {
+        gwPuts.push(JSON.parse(String(init.body)) as { providers: ProviderConfig[] })
+        if (rejectGatewaySave) return jsonOk({ error: { code: 'invalid_provider', message: 'Gateway endpoint rejected' } }, 400)
+      }
       if (path === '/api/models/providers') { mountFetches.add(path); return jsonOk([]) }
       if (ASSET_ARRAY_PATHS.has(path)) return jsonOk([])
       if (path === '/api/models/default') return jsonOk({})
@@ -296,10 +300,16 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
         const input = m.container.querySelector<HTMLInputElement>('input#model-drawer-base-url')!
         assert.equal(input.value, 'http://10.0.0.8:8000/v1')
         await actType(input, 'http://192.168.1.5:9000/v1')
-        await actClick(buttonByText(m.container, 'Save configuration')!)
-        assert.equal(gwPuts.length, 1)
-        const updated = gwPuts[0]!.providers.find((g) => g.id === 'my-gateway')
-        const untouched = gwPuts[0]!.providers.find((g) => g.id === 'other-gateway')
+        const save = buttonByText(m.container, 'Save configuration')!
+        await actClick(save)
+        assert.match(m.container.querySelector('.callout-error')?.textContent ?? '', /Gateway endpoint rejected/)
+        assert.deepEqual(m.store.getNotices(), [])
+
+        rejectGatewaySave = false
+        await actClick(save)
+        assert.equal(gwPuts.length, 2)
+        const updated = gwPuts[1]!.providers.find((g) => g.id === 'my-gateway')
+        const untouched = gwPuts[1]!.providers.find((g) => g.id === 'other-gateway')
         assert.deepEqual([updated?.baseUrl, updated?.protocol, untouched?.baseUrl, untouched?.protocol], ['http://192.168.1.5:9000/v1', 'openai', 'https://other.example.com/v1', 'anthropic'])
       })
     },
@@ -324,6 +334,32 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       })
     },
   )
+})
+
+test('ModelCenter reports catalogue refresh diagnostics and uses a single line for success', async () => {
+  let result: ModelProvidersRefreshResult = { aborted: false, errors: { magpie: 'Gateway unavailable' }, models: [], providers: [], providerCatalog: magpieCatalog() }
+  await withApiStubs(assetsApi, { refreshModels: async () => result }, () =>
+    withModelCenter(e(ModelCenter), {
+      primaryTarget: { kind: 'models' }, actionOverrides: { refreshAssets: async () => {} },
+    }, async ({ container, store }) => {
+      const refresh = buttonByText(container, 'Refresh catalog')!
+      await actClick(refresh)
+      assert.equal(store.getNotices().length, 1)
+      assert.equal(store.getNotices()[0]?.level, 'error')
+      assert.equal(store.getNotices()[0]?.body, 'magpie: Gateway unavailable')
+
+      result = { ...result, aborted: true, errors: {} }
+      await actClick(refresh)
+      assert.equal(store.getNotices().length, 2)
+      assert.equal(store.getNotices()[1]?.level, 'error')
+      assert.match(store.getNotices()[1]?.title ?? '', /refresh was cancelled/)
+
+      result = { ...result, aborted: false }
+      await actClick(refresh)
+      assert.equal(store.getNotices().length, 3)
+      const { level, title, body } = store.getNotices()[2]!
+      assert.deepEqual({ level, title, body }, { level: 'success', title: 'Model catalog refreshed', body: undefined })
+    }))
 })
 
 test('ModelCenter: All/Configured filter pills, first-3 model preview, unified callout, and live locale switch', async () => {

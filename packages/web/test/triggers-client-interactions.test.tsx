@@ -109,7 +109,7 @@ describe('triggers-client-interactions', () => {
       assert.ok(btns.length === 4 && trigger.getAttribute('aria-busy') === 'true')
       for (const b of btns) assert.ok(b.disabled && (b === trigger || b.getAttribute('aria-busy') === null))
       await release()
-      assert.deepEqual([spy.notifyCalls[0]?.message, spy.notifyCalls[0]?.tone ?? 'info'], ['Triggered cron job "daily-report".', 'info'])
+      assert.deepEqual([spy.notifyCalls[0]?.message, spy.notifyCalls[0]?.tone ?? 'info'], ['Trigger submitted for cron job "daily-report".', 'info'])
       assert.ok(trigger.getAttribute('aria-busy') === null && btns.every((b) => !b.disabled))
 
       const dailyDel = mustQuery<HTMLButtonElement>(host, '[data-trigger-id="daily-report"] .tg-row-delete-btn')
@@ -122,7 +122,7 @@ describe('triggers-client-interactions', () => {
       assert.deepEqual(spy.actionCalls[1], { actionId: 'cron_delete', input: { id: 'daily-report' } })
       assert.equal(dailyDel.getAttribute('aria-busy'), 'true')
       await release()
-      assert.deepEqual([spy.notifyCalls[1]?.message, spy.notifyCalls[1]?.tone ?? 'info'], ['Deleted cron job "daily-report".', 'info'])
+      assert.deepEqual([spy.notifyCalls[1]?.message, spy.notifyCalls[1]?.tone ?? 'info'], ['Deleted cron job "daily-report".', 'success'])
 
       await actClick(findTab(host, 'Webhook'))
       const whDel = mustQuery<HTMLButtonElement>(host, '[data-trigger-id="ci"] .tg-row-delete-btn')
@@ -131,7 +131,7 @@ describe('triggers-client-interactions', () => {
       assert.deepEqual(spy.actionCalls[2], { actionId: 'webhook_delete', input: { id: 'ci' } })
       assert.equal(whDel.getAttribute('aria-busy'), 'true')
       await release()
-      assert.deepEqual([spy.notifyCalls[2]?.message, spy.notifyCalls[2]?.tone ?? 'info'], ['Deleted webhook endpoint "ci".', 'info'])
+      assert.deepEqual([spy.notifyCalls[2]?.message, spy.notifyCalls[2]?.tone ?? 'info'], ['Deleted webhook endpoint "ci".', 'success'])
     })
 
     const drawerSpy = makeSpyCtx()

@@ -1,5 +1,6 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { batchResultNotice } from '../lib/batch-result-notice.js'
 import type { ToastNotice } from '../lib/types.js'
 import { resolveOmniboxItemDismissAction, type OmniboxDismissIndicatorAction } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
@@ -47,55 +48,44 @@ export async function executeMarkAllDoneActivityRead(
   deps: ActivityDismissDeps,
 ): Promise<ReadonlyArray<string>> {
   const { conversations, invokePluginAction, pushNotice, t } = deps
-  const doneItems = allActivityItems.filter((item) => item.activity?.bucket === 'unread_done')
-  if (doneItems.length === 0) return []
-
-  const nonDoneKeys = new Set<string>()
-  for (const item of allActivityItems) {
-    if (item.activity?.bucket === 'unread_done') continue
-    const action = resolveOmniboxItemDismissAction(item)
-    if (action?.kind === 'mark-plugin-read') nonDoneKeys.add(`${action.pluginId}\0${action.actionId}`)
-  }
-
   const convTargets: Array<{ itemId: string; conv: ConversationSummary }> = []
-  const pluginGroups = new Map<string, { pluginId: string; actionId: string; allParam?: string; items: Array<{ itemId: string; itemIdParam: string; pluginItemId: string }> }>()
-  for (const item of doneItems) {
+  const pluginTargets: Array<{ itemId: string; action: Extract<OmniboxDismissIndicatorAction, { kind: 'mark-plugin-read' }> }> = []
+  for (const item of allActivityItems) {
+    if (item.activity?.bucket !== 'unread_done') continue
     const action = resolveOmniboxItemDismissAction(item)
-    if (!action) continue
-    if (action.kind === 'mark-conv-read') {
+    if (action?.kind === 'mark-conv-read') {
       const conv = conversations.find((c) => c.id === action.conversationId)
       if (conv?.unread) convTargets.push({ itemId: item.id, conv })
-    } else if (action.kind === 'mark-plugin-read') {
-      const key = `${action.pluginId}\0${action.actionId}`
-      let g = pluginGroups.get(key)
-      if (!g) {
-        g = { pluginId: action.pluginId, actionId: action.actionId, ...(item.activity?.markRead?.allParam ? { allParam: item.activity.markRead.allParam } : {}), items: [] }
-        pluginGroups.set(key, g)
-      }
-      g.items.push({ itemId: item.id, itemIdParam: action.itemIdParam, pluginItemId: action.itemId })
+    } else if (action?.kind === 'mark-plugin-read') {
+      pluginTargets.push({ itemId: item.id, action })
     }
   }
 
-  const failedItemIds: string[] = []
-  const tasks: Array<Promise<void>> = []
-  const pushPluginErr = (err: unknown) => pushNotice({ type: 'notification', level: 'error', title: t('shell.overview.markReadFailedTitle'), body: err instanceof Error ? err.message : String(err) })
-
+  const tasks: Array<Promise<{ failedIds: string[]; firstError?: string }>> = []
   if (convTargets.length > 0) {
-    tasks.push(
-      markConversationsRead(convTargets.map((e) => e.conv)).then((outcome) => {
-        if (outcome.rejected > 0) { pushNotice(markReadBatchNotice(outcome, t)); for (const e of convTargets) failedItemIds.push(e.itemId) }
-      }),
-    )
+    tasks.push(markConversationsRead(convTargets.map(({ conv }) => conv)).then((outcome) => {
+      const failed = new Set(outcome.failedIds)
+      return { failedIds: convTargets.filter(({ conv }) => failed.has(conv.id)).map(({ itemId }) => itemId), firstError: outcome.firstError }
+    }))
   }
-  for (const [key, g] of pluginGroups) {
-    if (g.allParam && g.items.length > 1 && !nonDoneKeys.has(key)) {
-      tasks.push(invokePluginAction(g.pluginId, g.actionId, { [g.allParam]: true }).then(() => {}, (err) => { pushPluginErr(err); for (const e of g.items) failedItemIds.push(e.itemId) }))
-    } else {
-      for (const e of g.items) {
-        tasks.push(invokePluginAction(g.pluginId, g.actionId, { [e.itemIdParam]: e.pluginItemId }).then(() => {}, (err) => { pushPluginErr(err); failedItemIds.push(e.itemId) }))
-      }
-    }
+  // The visible list is a snapshot. A plugin-wide action could also clear activity created since the click.
+  for (const { itemId, action } of pluginTargets) {
+    tasks.push(invokePluginAction(action.pluginId, action.actionId, { [action.itemIdParam]: action.itemId }).then(
+      () => ({ failedIds: [] }),
+      (err: unknown) => ({ failedIds: [itemId], firstError: err instanceof Error ? err.message : String(err) }),
+    ))
   }
-  await Promise.all(tasks)
-  return failedItemIds
+  const results = await Promise.all(tasks)
+  const attempted = convTargets.length + pluginTargets.length
+  const failedIds = results.flatMap((result) => result.failedIds)
+  if (attempted > 0) {
+    const firstError = results.find((result) => result.firstError !== undefined)?.firstError
+    const fulfilled = attempted - failedIds.length
+    pushNotice(batchResultNotice(t, { fulfilled, rejected: failedIds.length, firstError }, {
+      success: t('shell.activity.markReadCompleted', { count: fulfilled }),
+      partial: t('shell.activity.markReadPartial'),
+      failure: t('shell.overview.markReadFailedTitle'),
+    }))
+  }
+  return failedIds
 }

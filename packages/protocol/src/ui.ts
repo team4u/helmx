@@ -2,6 +2,7 @@
 import type { ModelCatalog, ModelExecutionMode, ModelTurnTraceSource, Profile } from './assets.js'
 import type { ContextReference } from './context-reference.js'
 import type { ConversationAttachmentRef, ConversationEntry, ConversationScope, ConversationSummary, ToolResultTruncation, WhenBusy } from './conversation.js'
+import type { NotificationEvent } from './events.js'
 import type { NodeInfo } from './env-rpc.js'
 import type { HelmxLocale, LocaleTranslator, LocalizedText } from './locale.js'
 import type { PluginSummary } from './plugin-dto.js'
@@ -75,7 +76,6 @@ export type ScreenActivityMarkReadTone = (typeof SCREEN_ACTIVITY_MARK_READ_TONES
 export interface ScreenActivityMarkReadSpec {
   actionId: string
   itemIdParam?: string
-  allParam?: string
   tones?: ScreenActivityMarkReadTone[]
 }
 
@@ -598,6 +598,8 @@ export interface OpenWorkspaceFileOptions extends OpenPreviewOptions {
   readonly endLine?: number
 }
 
+export type UiNoticeLevel = NotificationEvent['level'] | 'success'
+
 export interface PluginNotifyOptions {
   body?: string
   view?: string
@@ -628,7 +630,7 @@ export interface PluginClientContext {
   openWorkspaceFile?(options: OpenWorkspaceFileOptions): Promise<boolean>
   openWorkbench(panelId?: string, params?: Record<string, unknown>): void
   closeWorkbench(): void
-  notify(message: string, tone?: 'info' | 'warning' | 'error', options?: PluginNotifyOptions): void
+  notify(message: string, tone?: UiNoticeLevel, options?: PluginNotifyOptions): void
   getPluginDoc(docName: string, pluginId?: string): Promise<unknown>
   getPluginSessionDoc(docName: string, options?: { conversationId?: number; pluginId?: string }): Promise<unknown>
   composer?: ComposerController
@@ -745,7 +747,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'createTemplateSession', 'updateTemplateSessionValue', 'renderTemplateText', 'findFirstMissingRequiredSlot',
   'isTemplateUntouched', 'findTemplateSlotOccurrences', 'formatTemplateSlotToken',
   'DirectoryPickerModal', 'DirectoryInput', 'formatModelShortName', 'resolveEffectiveThinkingLevel', 'resolveDefaultChainThinkingLevel',
-  'resolveModelPickerCopy', 'resolveSchemaFieldCopy', 'resolveSchemaFormCopy', 'mergeSchemaFormCopy',
+  'resolveModelPickerCopy', 'modelCatalogRefreshNotice', 'resolveSchemaFieldCopy', 'resolveSchemaFormCopy', 'mergeSchemaFormCopy',
   'SCHEMA_FORM_ENUM_UNSET_VALUE', 'allowsUnsetChoice', 'toSchemaFieldSpec', 'resolveSchemaFieldPlaceholder',
   'extractSchemaFormFields', 'buildSchemaFormInitialState', 'buildSchemaFormInitialValues',
   'validateAndBuildSchemaFormPayload', 'serializeSchemaFormValuesToJson', 'hydrateSchemaFormValuesFromJson', 'schemaFormErrorsFrom', 'isSchemaTimezoneValue', 'readSchemaValuePath', 'schemaValuePath',

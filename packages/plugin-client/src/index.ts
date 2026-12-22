@@ -66,7 +66,7 @@ export type {
 } from './ui/ModelPicker.js'
 export {
   formatModelShortName, initialModelActiveIndex, resolveDefaultChainThinkingLevel,
-  resolveEffectiveThinkingLevel, resolveModelPickerCopy, stepActiveIndex, usePanelShortcut,
+  resolveEffectiveThinkingLevel, resolveModelPickerCopy, modelCatalogRefreshNotice, stepActiveIndex, usePanelShortcut,
 } from './ui/model-picker-model.js'
 export type { DefaultThinkingLevelChain, HelmxPanel, HelmxShortcutEventDetail, ModelPickerControlCopy } from './ui/model-picker-model.js'
 

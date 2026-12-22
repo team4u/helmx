@@ -1,6 +1,7 @@
 /** Host adapter for shared ModelPickerControl (i18n copy + notice + models center). */
 import { useCallback, useMemo } from 'react'
-import type { ModelPickerControlCopy } from '@helmx/plugin-client'
+import { resolveModelPickerCopy, type ModelPickerControlCopy } from '@helmx/plugin-client'
+import type { HelmxLocale, UiNoticeLevel } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useOptionalStoreActions } from '../lib/store-context.js'
@@ -11,8 +12,9 @@ import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 export const useModelPickerShortcutHint = (): string =>
   useHideKeyboardHints() ? '' : ` (${COMPOSER_SHORTCUTS.toggleModelPicker})`
 
-export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPickerControlCopy {
+export function buildModelPickerControlCopy(t: WebMessageTranslator, locale: HelmxLocale): ModelPickerControlCopy {
   return {
+    ...resolveModelPickerCopy(locale),
     buttonAria: t('composer.model.buttonAria'),
     levelSuffix: t('composer.model.levelSuffix'),
     defaultLabel: t('composer.model.defaultLabel'),
@@ -39,26 +41,24 @@ export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPicke
     thinkingHeader: t('composer.model.thinkingHeader'),
     rowDefaultTitle: t('composer.model.rowDefaultTitle'),
     levelChipTitle: t('composer.model.levelChipTitle'),
-    catalogPartialFailure: t('composer.model.catalogPartialFailure'),
-    catalogRefreshed: t('composer.model.catalogRefreshed'),
-    catalogRefreshFailed: t('composer.model.catalogRefreshFailed'),
   }
 }
 
 export function useModelPickerControlAdapter(conversationId?: number, isSplit?: boolean): {
   copy: ModelPickerControlCopy
-  onNotice: ((message: string, tone: 'info' | 'warning' | 'error') => void) | undefined
+  onNotice: ((message: string, tone: UiNoticeLevel, body?: string) => void) | undefined
   onOpenModelsCenter: (() => void) | undefined
 } {
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   const externalStore = useHelmxExternalStore()
   const actions = useOptionalStoreActions()
-  const copy = useMemo(() => buildModelPickerControlCopy(t), [t])
+  const copy = useMemo(() => buildModelPickerControlCopy(t, locale), [t, locale])
   const onNotice = useCallback(
-    (message: string, tone: 'info' | 'warning' | 'error') => {
+    (message: string, tone: UiNoticeLevel, body?: string) => {
       actions?.pushNotice({
         type: 'notification', level: tone, title: message,
-        ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}),
+        ...(body !== undefined ? { body } : {}),
+        ...(conversationId !== undefined && tone !== 'success' ? { target: { kind: 'conversation', conversationId } } : {}),
       })
     },
     [actions, conversationId],

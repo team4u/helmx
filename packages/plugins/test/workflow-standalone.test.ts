@@ -360,7 +360,7 @@ test('runs-signal activityItems 与 mark_read：仅投影独立运行、未读�
       const screen = host1.listUi().find((u) => u.pluginId === 'builtin:workflow' && u.surface === 'screen' && (u.spec as { id?: string }).id === 'library')
       assert.deepEqual((screen?.spec as { activity?: unknown })?.activity, {
         doc: WORKFLOW_RUNS_SIGNAL_DOC, itemsField: 'activityItems', itemParam: 'run', defaultParams: { tab: 'runs' },
-        quietNotify: false, markRead: { actionId: 'mark_read', itemIdParam: 'runId', allParam: 'all', tones: ['done', 'failed'] },
+        quietNotify: false, markRead: { actionId: 'mark_read', itemIdParam: 'runId', tones: ['done', 'failed'] },
       })
 
       await wf(host1, 'run', { conversationId: 1, script: `${META('conv-only')}return 'ignored'`, wait: true })

@@ -174,7 +174,7 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
       focus: true,
     })
     if (!delivered) openTarget({ kind: 'conversation', conversationId: targetConvId })
-    pushNotice({ type: 'notification', level: 'info', title: t('conv.preview.referencedNotice') })
+    pushNotice({ type: 'notification', level: 'success', title: t('conv.preview.referencedNotice') })
   }
 
   if (artifacts.length === 0 && !hasRelatedArtifacts) return <EmptyState compact title={t('conv.workbench.noArtifacts')} />
@@ -316,7 +316,7 @@ function WorkbenchPluginTabPane({ tab, conversationId, conversation, params, isT
         focus: detail.focus ?? true,
       })
       if (!delivered) openTarget({ kind: 'conversation', conversationId })
-      pushNotice({ type: 'notification', level: 'info', title: t('conv.preview.referencedNotice') })
+      pushNotice({ type: 'notification', level: 'success', title: t('conv.preview.referencedNotice') })
     }
     const onLocate = (event: Event) => {
       const detail = (event as CustomEvent<WorkbenchLocateEntryDetail | undefined>).detail

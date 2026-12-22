@@ -77,6 +77,7 @@ test('mobile toast queue preserves both bulk Undo actions and only times the vis
       const ids = store.getNotices().map(({ id }) => id)
       assert.equal(ids.length, 2)
       assert.equal(body().dataset.noticeId, ids[1])
+      assert.deepEqual([body().dataset.level, body().dataset.compact], ['success', 'true'])
       await act(async () => {
         visibility.mockReturnValue(true)
         document.dispatchEvent(new Event('visibilitychange'))
@@ -160,7 +161,7 @@ test('single & batch archive Undo: live tag merge, CAS expectedStateSeq, no focu
       assert.ok(calls1.length === 2 && undoBtn.disabled)
       assert.deepEqual(calls1[1], { id: 1, body: { tags: ['important', 'peer-tag'], expectedStateSeq: 7 } })
       await act(async () => { undoGate.resolve(makeConversation(1, { title: 'Task 1', tags: ['important', 'peer-tag'], stateChangeSeq: 8 })); await flushMicrotasks() })
-      assert.ok(store.getNotices().some((n) => n.title === 'Undid Archive'))
+      assert.ok(store.getNotices().some((n) => n.level === 'success' && n.title === 'Undid archive of conversation #1'))
     })
   })
 
@@ -274,7 +275,7 @@ test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActi
   const removeCalls: number[] = []
   const gate = deferred<{ ok: true }>()
   await withApiStub({ remove: ((id: number) => { removeCalls.push(id); return gate.promise }) as typeof conversationsApi.remove }, async () => {
-    await withStoreRoot(store, e(ConversationRowActionsMenu, { conversation: c1, enableDelete: true }), async ({ host }) => {
+    await withStoreRoot(store, e(React.Fragment, null, e(ConversationRowActionsMenu, { conversation: c1, enableDelete: true }), e(ToastOverlay)), async ({ host }) => {
       await openRowMenuAndClick(host, 'Delete conversation')
       const dialog = getByRole(document, 'alertdialog')
       const impact = mustQuery<HTMLElement>(dialog, '.delete-impact-summary').textContent ?? ''
@@ -282,7 +283,9 @@ test('computeDeletionImpact, ConversationConfirmDialogs, and ConversationRowActi
       await actClick(buttonByText(dialog, 'Delete conversation')!); await flushMicrotasks()
       assert.deepEqual(removeCalls, [1])
       await act(async () => { gate.resolve({ ok: true }); await flushMicrotasks() })
-      assert.ok(store.getNotices().some((n) => n.title.includes('Conversation deleted')))
+      const feedback = mustQuery<HTMLElement>(host, '.toast-item')
+      assert.deepEqual([feedback.dataset.level, feedback.dataset.compact, feedback.textContent], ['success', 'true', 'Conversation #1 deleted'])
+      assert.ok(feedback.querySelector('.lucide-check') && !feedback.querySelector('button'))
     })
   })
 })

@@ -9,7 +9,7 @@ import { renderToString } from 'react-dom/server'
 import type { PluginInstallResult, PluginRemoveResult, PluginSummary, PluginUpdateResult } from '@helmx/protocol'
 import { withApiStubs } from './helpers/fetch-stub.js'
 import { actClick, actKey, actType, buttonByText, ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
-import { makePlugin } from './helpers/fixtures.js'
+import { deferred, makePlugin } from './helpers/fixtures.js'
 import { ApiClientError, pluginsApi } from '../src/lib/api.js'
 import { makeTestStore, stubStoreActions } from './helpers/store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
@@ -127,7 +127,9 @@ test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认
     await withStoreRoot(store, drawerEl({ onPackageChanged: () => { pkgChanged++ } }), async ({ container }) => {
       await actClick(buttonByText(container, 'Update plugin')!)
       assert.deepEqual([updateCalls[0], pkgChanged], [{ id: 'my-plugin', source: undefined }, 1])
-      assert.match(store.getNotices()[0]?.body ?? '', /Source unchanged/)
+      assert.deepEqual(store.getNotices().map(({ level, title, body }) => ({ level, title, body })), [
+        { level: 'success', title: '我的外部插件: Source unchanged at 1.0.0', body: undefined },
+      ])
 
       mode = 'changed'
       await actClick(buttonByText(container, 'Change source')!)
@@ -169,6 +171,71 @@ test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认
   })
 })
 
+test('PluginDetailDialog：更新与启停互斥，延迟更新结算后恢复按钮', async () => {
+  const gate = deferred<PluginUpdateResult>()
+  let updates = 0
+  let toggles = 0
+  await withApiStubs(pluginsApi, {
+    getConfig: emptyConfig,
+    update: async () => { updates++; return gate.promise },
+  }, () => withMountedRoot(drawerEl({ onToggleEnabled: async () => { toggles++ } }), async ({ container }) => {
+    const update = buttonByText(container, 'Update plugin')
+    const enable = buttonByText(container, 'Enable plugin')
+    await act(async () => {
+      update.click()
+      enable.click()
+    })
+    assert.equal(updates, 1)
+    assert.equal(toggles, 0)
+    assert.ok(enable.disabled)
+    assert.ok(buttonByText(container, 'Updating').disabled)
+
+    await act(async () => gate.resolve(updateResult('my-plugin')))
+    assert.equal(buttonByText(container, 'Update plugin').disabled, false)
+    await actClick(enable)
+    assert.equal(toggles, 1)
+  }))
+})
+
+test('PluginDetailDialog：延迟停用期间拦截更新按钮和快捷提交，保留强制停用确认', async () => {
+  const gate = deferred<void>()
+  const forceFlags: Array<boolean | undefined> = []
+  let updates = 0
+  const plugin = makeManagedPlugin({ enabled: true })
+  await withApiStubs(pluginsApi, {
+    getConfig: emptyConfig,
+    update: async () => { updates++; return updateResult(plugin.id) },
+  }, () => withMountedRoot(drawerEl({
+    plugin,
+    onToggleEnabled: async (_plugin, _enabled, options) => {
+      forceFlags.push(options?.force)
+      if (!options?.force) await gate.promise
+    },
+  }), async ({ container }) => {
+    await actClick(buttonByText(container, 'Change source'))
+    const update = buttonByText(container, 'Update plugin')
+    const disable = buttonByText(container, 'Disable plugin')
+    await act(async () => {
+      disable.click()
+      update.click()
+    })
+    assert.ok(update.disabled)
+    await actKey(container.querySelector('input[aria-label="Change source"]'), 'Enter', { ctrlKey: true })
+    assert.equal(updates, 0)
+
+    await act(async () => gate.reject(new ApiClientError('plugin_in_use', 'Plugin is in use', 409, {
+      usages: [{ kind: 'cron_job', id: 'nightly', label: 'Nightly job' }],
+    })))
+    const confirmation = container.querySelector('.callout-warn')!
+    assert.match(confirmation.textContent ?? '', /Nightly job/)
+    await actClick(buttonByText(confirmation, 'Force disable'))
+    assert.deepEqual(forceFlags, [undefined, true])
+    assert.ok(container.querySelector('.callout-warn') === null)
+    await actClick(update)
+    assert.equal(updates, 1)
+  }))
+})
+
 test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与键盘快捷键', async () => {
   assert.doesNotMatch(renderToString(e(PluginCard, { plugin: makeManagedPlugin({ id: 'builtin:workflow', managed: undefined }), selected: false, onSelect: () => {}, onToggle: () => {}, onUpdate: () => {} })), /plugin-card-update-btn/)
   let cardSelect = 0; let cardUpdate = 0
@@ -197,33 +264,56 @@ test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与�
       await actType(modal.querySelector<HTMLInputElement>('#plugin-install-source')!, 'npm:my-plugin@1.0.0')
       await actClick(primaryInstallBtn(modal))
       assert.deepEqual([openedTargets.at(-1), syncedLists.length, syncedLists[0]?.length, container.querySelector('.plugin-install-modal')], [{ kind: 'plugins', pluginId: 'my-plugin' }, 1, 2, null])
-      const notice = store.getNotices().find((n) => n.title === 'Plugin installed')!
-      assert.ok(notice.level === 'info' && /my-plugin/.test(notice.body ?? ''))
+      assert.deepEqual(store.getNotices().map(({ level, title, body }) => ({ level, title, body })), [
+        { level: 'success', title: 'Installed my-plugin', body: undefined },
+      ])
     })
   })
 
-  const updateOrder: string[] = []; let failB = false; let listCalls = 0
+  const updateOrder: string[] = []
+  const failures = new Map<string, ApiClientError>()
+  let listCalls = 0
   await withApiStubs(pluginsApi, {
     list: async () => { listCalls += 1; return [builtin, managedA, managedB] },
-    update: async (id) => { updateOrder.push(id); if (id === 'ext-b' && failB) throw new ApiClientError('plugin_has_live_tasks', 'busy', 409); return updateResult(id, { version: id === 'ext-a' ? '2.0.0' : '1.0.0', changed: id === 'ext-a' }) },
+    update: async (id) => {
+      updateOrder.push(id)
+      const error = failures.get(id)
+      if (error) throw error
+      return updateResult(id, { version: id === 'ext-a' ? '2.0.0' : '1.0.0', changed: id === 'ext-a' })
+    },
   }, async () => {
     const store = makeTestStore({ plugins: [builtin, managedA, managedB], primaryTarget: { kind: 'plugins' } })
     await withStoreRoot(store, e(PluginCenter, { inlineDialog: true }), async ({ container }) => {
       const updateAll = container.querySelector<HTMLButtonElement>('button[aria-label="Update all managed plugins"]')!
       assert.match(updateAll.textContent ?? '', /Update all \(2\)/)
       await actClick(updateAll)
-      assert.deepEqual([updateOrder, listCalls, store.getNotices().at(-1)?.level], [['ext-a', 'ext-b'], 1, 'info'])
-      assert.match(store.getNotices().at(-1)?.body ?? '', /1 updated, 1 unchanged/)
+      assert.deepEqual([updateOrder, listCalls], [['ext-a', 'ext-b'], 1])
+      const notices = () => store.getNotices().map(({ level, title, body }) => ({ level, title, body }))
+      assert.deepEqual(notices(), [
+        { level: 'success', title: 'Plugin batch update complete (1 updated, 1 unchanged)', body: undefined },
+      ])
 
-      failB = true; updateOrder.length = 0
+      failures.set('ext-b', new ApiClientError('plugin_has_live_tasks', 'busy', 409))
+      updateOrder.length = 0
       await actClick(updateAll)
-      assert.deepEqual([updateOrder, store.getNotices().at(-1)?.level], [['ext-a', 'ext-b'], 'error'])
-      assert.match(store.getNotices().at(-1)?.body ?? '', /1 updated, 1 failed/)
+      assert.deepEqual(updateOrder, ['ext-a', 'ext-b'])
+      assert.equal(notices().length, 2)
+      assert.equal(notices()[1]?.level, 'warning')
+      assert.match(notices()[1]?.title ?? '', /1 updated, 1 failed/)
+      assert.match(notices()[1]?.body ?? '', /Ext B: .*plugin_has_live_tasks/)
 
+      failures.set('ext-a', new ApiClientError('plugin_in_use', 'Required by another plugin', 409))
+      await actClick(updateAll)
+      assert.equal(notices().length, 3)
+      assert.equal(notices()[2]?.level, 'error')
+      assert.equal(notices()[2]?.title, 'All plugin updates failed (2)')
+      assertMatches(notices()[2]?.body ?? '', [/Ext A: .*plugin_in_use: Required by another plugin/, /Ext B: .*plugin_has_live_tasks/])
+
+      failures.clear()
       updateOrder.length = 0
       await actClick(container.querySelector<HTMLButtonElement>('[data-plugin-id="ext-a"] .plugin-card-update-btn')!)
-      assert.deepEqual([updateOrder, listCalls], [['ext-a'], 3])
-      assert.match(store.getNotices().at(-1)?.body ?? '', /Ext A: Updated to 2\.0\.0/)
+      assert.deepEqual([updateOrder, listCalls], [['ext-a'], 4])
+      assert.deepEqual(notices().at(-1), { level: 'success', title: 'Ext A: Updated to 2.0.0 (was 1.0.0)', body: undefined })
     })
   })
 

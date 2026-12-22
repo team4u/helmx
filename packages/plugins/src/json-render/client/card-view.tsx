@@ -113,7 +113,7 @@ export function JsonCardView({
   }, [])
 
   /** Shared dispatch core. Never throws; every failure becomes the outcome and an inline error. */
-  const dispatch = useCallback(async (raw: unknown, actionScope: EvalScope, pendingKey: string): Promise<SpecActionOutcome> => {
+  const dispatch = useCallback(async (raw: unknown, actionScope: EvalScope, pendingKey: string, showInlineError = true): Promise<SpecActionOutcome> => {
     const live = liveRef.current
     if (live.readOnlyPreview) {
       ctx.notify(t(JR_COPY.previewReadonly), 'info')
@@ -123,20 +123,26 @@ export function JsonCardView({
     // A control may mark its own value as secret via the reserved `$secret` scope flag (runtime-owned key,
     // unreachable from spec expressions since the evaluator only resolves `$`-prefixed paths the scope owns).
     const carriesSecret = actionScope['$secret'] === true
+    const reportFailure = (message: string, tone: 'warning' | 'error', retainForRetry = false): SpecActionOutcome => {
+      if (showInlineError) fail(pendingKey, raw, actionScope, message, retainForRetry)
+      else {
+        if (mountedRef.current) setStatusMap((prev) => setStatus(prev, pendingKey, { pending: false, succeeded: false }))
+        ctx.notify(message, tone)
+      }
+      return { ok: false, error: message }
+    }
     let resolved: ReturnType<typeof resolveSpecAction>
     try {
       resolved = resolveSpecAction(raw, actionScope, live.conversationId, live.locale)
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       const text = jrTr(live.locale, `Invalid declarative action: ${msg}`, `声明式动作无效：${msg}`)
-      ctx.notify(text, 'warning')
-      return { ok: false, error: text }
+      return reportFailure(text, 'warning')
     }
     if (resolved.kind === 'invalid') {
       // Directive errors are declaration mistakes (never payload echoes); surface them verbatim.
       const text = jrTr(live.locale, `Invalid declarative action: ${resolved.message}`, `声明式动作无效：${resolved.message}`)
-      ctx.notify(text, 'warning')
-      return { ok: false, error: text }
+      return reportFailure(text, 'warning')
     }
     const secret = carriesSecret || resolved.secret === true
     // #38 / #73: a secret value may only travel as the input of a `helmx:action` (server-side schema + secret
@@ -146,8 +152,7 @@ export function JsonCardView({
       const text = jrTr(live.locale,
         `Refused: a secret value can only be submitted through helmx:action (got ${resolved.kind === 'send' ? 'helmx:send' : resolved.kind})`,
         `已拒绝：secret 值只能经 helmx:action 提交（当前为 ${resolved.kind === 'send' ? 'helmx:send' : resolved.kind}）`)
-      ctx.notify(text, 'warning')
-      return { ok: false, error: text }
+      return reportFailure(text, 'warning')
     }
 
     inflightRef.current.add(pendingKey)
@@ -196,7 +201,7 @@ export function JsonCardView({
     }
     if (outcome.ok && resolved.kind === 'export' && typeof outcome.result === 'object' && outcome.result !== null) {
       const info = outcome.result as { filename: string; rowCount: number }
-      ctx.notify(jrTr(live.locale, `Exported ${info.rowCount} rows to ${info.filename}`, `已导出 ${info.rowCount} 行到 ${info.filename}`), 'info')
+      ctx.notify(jrTr(live.locale, `Exported ${info.rowCount} rows to ${info.filename}`, `已导出 ${info.rowCount} 行到 ${info.filename}`), 'success')
     }
 
     inflightRef.current.delete(pendingKey)
@@ -218,24 +223,23 @@ export function JsonCardView({
       }
     } else if (!outcome.ok && outcome.error !== 'inflight') {
       // A secret scope must not sit in the retry map: the user re-submits from the control's current value.
-      fail(pendingKey, raw, actionScope, outcome.error, !secret)
+      return reportFailure(outcome.error, 'error', !secret)
     } else if (outcome.ok && !next.applied && next.error !== undefined) {
       // The host call succeeded but the result could not be stored (oversized): say so instead of pretending.
-      fail(pendingKey, raw, actionScope, next.error, false)
-      return { ok: false, error: next.error }
+      return reportFailure(next.error, 'error')
     }
     return outcome
   }, [ctx, initialStateMap, markSucceeded, fail, t])
 
-  const runAction = useCallback((raw: unknown, actionScope: EvalScope, pendingKey: string): void => {
-    void dispatch(raw, actionScope, pendingKey)
+  const runAction = useCallback((raw: unknown, actionScope: EvalScope, pendingKey: string, feedback?: 'inline'): void => {
+    void dispatch(raw, actionScope, pendingKey, feedback === 'inline')
   }, [dispatch])
 
-  const retryAction = useCallback((pendingKey: string): void => {
+  const retryActionFor = useCallback((pendingKey: string): (() => void) | undefined => {
     const last = lastFailedRef.current.get(pendingKey)
     // Defensive: never replay a scope that carries a secret (such entries are not stored; this guards the invariant).
     if (last === undefined || last.scope['$secret'] === true) return
-    void dispatch(last.raw, last.scope, pendingKey)
+    return () => { void dispatch(last.raw, last.scope, pendingKey) }
   }, [dispatch])
 
   /** Toolbar refresh (#38): user click only; writes `$result.<resultKey>` and the snapshot time in place.
@@ -314,7 +318,7 @@ export function JsonCardView({
         lastFailedRef.current.delete(key)
         setStatusMap((prev) => setStatus(prev, key, { error: undefined }))
       },
-      retryAction,
+      retryActionFor,
       getState: (key: string) => (isSafeStateKey(key) ? liveRef.current.state[key] : undefined),
       setState: (key: string, value: unknown): boolean => {
         if (liveRef.current.readOnlyPreview) return false
@@ -325,7 +329,7 @@ export function JsonCardView({
       },
       notify: (message, tone) => ctx.notify(message, tone),
     }
-  }, [scope, locale, conversationId, readOnlyPreview, refreshing, snapshotAt, statusMap, runAction, dispatch, retryAction, ctx])
+  }, [scope, locale, conversationId, readOnlyPreview, refreshing, snapshotAt, statusMap, runAction, dispatch, retryActionFor, ctx])
   renderCtxRef.current = renderCtx
 
   if (normalized.root === null) return null

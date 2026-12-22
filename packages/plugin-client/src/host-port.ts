@@ -7,8 +7,8 @@ import type { CardVariant } from '@helmx/ui'
 import type {
   AskSpec, CloseScreenOptions, ComposerController, ConversationDetail, ConversationLive,
   ConversationScopeTarget, ConversationSummary, HelmxLocale, HostModelsSlice, HostNodesSlice,
-  HostProfilesSlice, LocaleTranslator, NodeDirectoryListing, OpenAgentStandbyOptions,
-  OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, UsePluginsResult, WhenBusy,
+  HostProfilesSlice, LocaleTranslator, ModelProvidersRefreshResult, NodeDirectoryListing, OpenAgentStandbyOptions,
+  OpenScreenOptions, PluginNotifyOptions, PluginSlotContributionSpec, UiNoticeLevel, UsePluginsResult, WhenBusy,
 } from '@helmx/protocol/browser'
 
 export interface PluginSessionDocKey { pluginId: string; docName: string; conversationId: number }
@@ -77,7 +77,7 @@ export interface PluginClientPluginsPort {
 export interface PluginClientModelsPort {
   getModels?(): HostModelsSlice | undefined
   subscribeModels?(listener: () => void): () => void
-  refreshModels?(): Promise<{ errors?: Record<string, string> }>
+  refreshModels?(): Promise<Pick<ModelProvidersRefreshResult, 'aborted' | 'errors' | 'providers' | 'providerCatalog'>>
 }
 
 export interface PluginClientNodesPort {
@@ -122,7 +122,7 @@ export interface PluginClientNavigationPort {
   openWorkbench?(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
-  notify(message: string, tone: 'info' | 'warning' | 'error', conversationId?: number, options?: PluginNotifyOptions): void
+  notify(message: string, tone: UiNoticeLevel, conversationId?: number, options?: PluginNotifyOptions): void
 }
 
 export interface ConversationActivityLineProps {

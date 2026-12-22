@@ -231,9 +231,9 @@ describe('notes-client-interactions', () => {
         for (const item of ['Version History', 'Copy full note', 'Copy path', 'Reload from disk', 'Delete']) assert.ok(joined.includes(item))
 
         await clickMenuItemByText(document.body, 'Copy full note'); await settle()
-        assert.ok(clip.copied.length === 1 && clip.copied[0]!.includes('# Vault Overview') && harness.logs.notices.some((n) => n.tone === 'info' && n.message.includes('Copied note content')))
+        assert.ok(clip.copied.length === 1 && clip.copied[0]!.includes('# Vault Overview') && harness.logs.notices.some((n) => n.tone === 'success' && n.message.includes('Copied note content')))
         await clickTabMenuItem(stageHost, 'Copy path'); await settle()
-        assert.ok(clip.copied[1] === 'topics/overview.md' && harness.logs.notices.some((n) => n.tone === 'info' && n.message.includes('Copied path')))
+        assert.ok(clip.copied[1] === 'topics/overview.md' && harness.logs.notices.some((n) => n.tone === 'success' && n.message.includes('Copied path')))
         await clickTabMenuItem(stageHost, 'Reload from disk'); await settle()
       })
 

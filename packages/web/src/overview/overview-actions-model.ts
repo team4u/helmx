@@ -1,7 +1,7 @@
 import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
-import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
+import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from '../lib/api.js'
-import type { ToastNotice } from '../lib/types.js'
+import { batchResultNotice, type BatchResultCounts } from '../lib/batch-result-notice.js'
 
 export const OVERVIEW_BATCH_PATCH_CONCURRENCY = 6
 
@@ -14,14 +14,10 @@ export interface UnreadResultOpenRequest extends ConversationOpenRequest {
   hasAssistantResult: boolean
 }
 
-export interface BatchMutationOutcome {
+export interface BatchMutationOutcome extends BatchResultCounts {
   attempted: number
-  fulfilled: number
-  rejected: number
-  firstError?: string
+  failedIds: number[]
 }
-
-export type OverviewBatchNotice = Omit<ToastNotice, 'id' | 'createdAt'>
 
 const NON_EXECUTION_TAIL_KINDS = new Set(['helmx.input', 'pi.reset', 'pi.compaction', 'helmx.rewind'])
 const isPositiveSafeInt = (v: number | undefined): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
@@ -75,10 +71,10 @@ type BatchPatchTarget = Pick<ConversationSummary, 'id'> & { stateChangeSeq?: num
 
 async function runBatchPatch<T extends BatchPatchTarget>(
   targets: ReadonlyArray<T>,
-  patch: { unread?: boolean; clearError?: boolean },
+  patch: { unread?: boolean; clearError?: boolean; pinned?: boolean },
   concurrency = OVERVIEW_BATCH_PATCH_CONCURRENCY,
 ): Promise<BatchMutationOutcome> {
-  if (targets.length === 0) return { attempted: 0, fulfilled: 0, rejected: 0 }
+  if (targets.length === 0) return { attempted: 0, fulfilled: 0, rejected: 0, failedIds: [] }
   const settled: Array<PromiseSettledResult<ConversationSummary>> = new Array(targets.length)
   let nextIdx = 0
   const worker = async (): Promise<void> => {
@@ -94,16 +90,16 @@ async function runBatchPatch<T extends BatchPatchTarget>(
   await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, targets.length)) }, worker))
 
   let fulfilled = 0
-  let rejected = 0
+  const failedIds: number[] = []
   let firstError: string | undefined
-  for (const res of settled) {
+  for (const [index, res] of settled.entries()) {
     if (res.status === 'fulfilled') fulfilled += 1
     else {
-      rejected += 1
+      failedIds.push(targets[index]!.id)
       if (firstError === undefined) firstError = res.reason instanceof Error ? res.reason.message : String(res.reason)
     }
   }
-  return { attempted: targets.length, fulfilled, rejected, ...(firstError !== undefined ? { firstError } : {}) }
+  return { attempted: targets.length, fulfilled, rejected: failedIds.length, failedIds, ...(firstError !== undefined ? { firstError } : {}) }
 }
 
 export const markConversationsRead = (
@@ -114,36 +110,21 @@ export const acknowledgeConversationErrors = (
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'status'> & { stateChangeSeq?: number }>,
 ): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter((c) => c.status === 'error'), { clearError: true })
 
-function formatBatchNotice(
-  outcome: BatchMutationOutcome,
-  t: WebMessageTranslator,
-  keys: { okTitle: WebMessageKey; okBody: WebMessageKey; failTitle: WebMessageKey; failBody: WebMessageKey; partialTitle: WebMessageKey; partialBody: WebMessageKey },
-): OverviewBatchNotice {
-  if (outcome.rejected === 0) {
-    return { type: 'notification', level: 'info', title: t(keys.okTitle), body: t(keys.okBody, { count: outcome.fulfilled }) }
-  }
-  const suffix = outcome.firstError !== undefined ? t('shell.archive.errorSuffix', { error: outcome.firstError }) : ''
-  return outcome.fulfilled === 0
-    ? { type: 'notification', level: 'error', title: t(keys.failTitle), body: t(keys.failBody, { count: outcome.rejected }) + suffix }
-    : { type: 'notification', level: 'warning', title: t(keys.partialTitle), body: t(keys.partialBody, { fulfilled: outcome.fulfilled, rejected: outcome.rejected }) + suffix }
-}
+export const setConversationsPinned = (
+  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'pinned' | 'stateChangeSeq'>>,
+  pinned: boolean,
+): Promise<BatchMutationOutcome> => runBatchPatch(conversations.filter((c) => Boolean(c.pinned) !== pinned), { pinned })
 
-export const markReadBatchNotice = (outcome: BatchMutationOutcome, t: WebMessageTranslator): OverviewBatchNotice =>
-  formatBatchNotice(outcome, t, {
-    okTitle: 'shell.overview.markReadCompletedTitle',
-    okBody: 'shell.overview.markReadCompletedBody',
-    failTitle: 'shell.overview.markReadFailedTitle',
-    failBody: 'shell.overview.markReadFailedBody',
-    partialTitle: 'shell.overview.markReadPartialTitle',
-    partialBody: 'shell.overview.markReadPartialBody',
+export const markReadBatchNotice = (outcome: BatchResultCounts, t: WebMessageTranslator) =>
+  batchResultNotice(t, outcome, {
+    success: t('shell.overview.markReadCompleted', { count: outcome.fulfilled }),
+    partial: t('shell.overview.markReadPartialTitle'),
+    failure: t('shell.overview.markReadFailedTitle'),
   })
 
-export const clearErrorBatchNotice = (outcome: BatchMutationOutcome, t: WebMessageTranslator): OverviewBatchNotice =>
-  formatBatchNotice(outcome, t, {
-    okTitle: 'shell.overview.clearErrorCompletedTitle',
-    okBody: 'shell.overview.clearErrorCompletedBody',
-    failTitle: 'shell.overview.clearErrorFailedTitle',
-    failBody: 'shell.overview.clearErrorFailedBody',
-    partialTitle: 'shell.overview.clearErrorPartialTitle',
-    partialBody: 'shell.overview.clearErrorPartialBody',
+export const clearErrorBatchNotice = (outcome: BatchResultCounts, t: WebMessageTranslator) =>
+  batchResultNotice(t, outcome, {
+    success: t('shell.overview.clearErrorCompleted', { count: outcome.fulfilled }),
+    partial: t('shell.overview.clearErrorPartialTitle'),
+    failure: t('shell.overview.clearErrorFailedTitle'),
   })

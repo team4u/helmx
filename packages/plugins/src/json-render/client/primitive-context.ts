@@ -3,14 +3,13 @@
  * `SpecRenderContext` is the contract every primitive consumes; the card runtime (card-runtime.ts) implements it.
  */
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import type { UiNoticeLevel } from '@helmx/protocol/browser'
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.ts'
 import type { NormalizedSpecNode } from './spec-normalize.ts'
 
 // Single source (#65 / #67-1): the key rule lives in evaluator.ts; re-exported here so existing importers keep working.
 export { isSafeStateKey } from './evaluator.ts'
-
-export type SpecNotifyTone = 'info' | 'warning' | 'error'
 
 /** Result of an awaited declarative action; `result` is the raw host action output (for `resultKey` binding). */
 export type SpecActionOutcome = { ok: true; result?: unknown } | { ok: false; error: string }
@@ -37,7 +36,7 @@ export interface SpecRenderContext {
   snapshotAt?: string
   renderChildren(children: NormalizedSpecNode[]): ReactNode
   /** Fire-and-forget dispatch (legacy path). Kept void for existing callers; prefer `runActionAsync` when a rollback is needed. */
-  runAction(rawAction: unknown, scope: EvalScope, pendingKey: string): void
+  runAction(rawAction: unknown, scope: EvalScope, pendingKey: string, feedback?: 'inline'): void
   /** Awaited dispatch resolving to the action outcome; rejections are captured (never thrown) so callers can roll back. */
   runActionAsync?(rawAction: unknown, scope: EvalScope, pendingKey: string): Promise<SpecActionOutcome>
   isPending(pendingKey: string): boolean
@@ -46,13 +45,13 @@ export interface SpecRenderContext {
   actionError?(pendingKey: string): string | undefined
   /** Clear the inline error of a control (called when the user edits the value again). */
   clearActionError?(pendingKey: string): void
-  /** Re-run the last failed dispatch of a control (same raw action and scope). */
-  retryAction?(pendingKey: string): void
+  /** Retry the last failed dispatch when the action and scope can be replayed. */
+  retryActionFor?(pendingKey: string): (() => void) | undefined
   /** Read a bound top-level state key (`undefined` when unset). */
   getState?(key: string): unknown
   /** Write a bound top-level state key (validated by `isSafeStateKey`); returns false when rejected. */
   setState?(key: string, value: unknown): boolean
-  notify?(message: string, tone: SpecNotifyTone): void
+  notify?(message: string, tone: UiNoticeLevel): void
 }
 
 export const tr = (ctx: SpecRenderContext, text: LocalizedText): string => resolveLocalizedText(text, ctx.locale)

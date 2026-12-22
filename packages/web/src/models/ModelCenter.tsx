@@ -2,7 +2,7 @@ import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, Stack, usePersistedState } from '@helmx/ui'
-import { useHostModels } from '@helmx/plugin-client'
+import { modelCatalogRefreshNotice, resolveModelPickerCopy, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { CenterTabSwitch, GuidedStepStrip, ToolbarAction } from '../centers/CenterPrimitives.js'
 import { notify, notifyError, useCenterFilters } from '../centers/center-hooks.js'
@@ -39,7 +39,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
   const storeProviders = useProviders()
   const credentials = useCredentials()
   const { refreshAssets, pushNotice } = useStoreActions()
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   useSearchFocusAnchor()
 
   const [catalog, setCatalog] = useState<ModelProviderSummary[]>([])
@@ -98,63 +98,57 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
     hasModelsSynced: models.some((m) => m.available && m.disabled !== true), hasDefaultModel: Boolean(defaultModelInfo?.defaultModel),
   }, t), [nav.isDialogOpen, hasConfiguredProvider, models, defaultModelInfo?.defaultModel, t])
 
-  const runMutation = async (failKey: 'models.notice.saveFailed' | 'models.notice.catalogRefreshFailed', task: () => Promise<void>) => {
-    try { await task() } catch (err) { notifyError(pushNotice, t(failKey), err); throw err }
-  }
-
   const handleRefreshAll = async () => {
     setRefreshingCatalog(true)
     try {
-      await assetsApi.refreshModels()
-      const cat = await coreRpc.call('models.providers').catch(() => [])
-      if (Array.isArray(cat)) setCatalog(cat)
+      const result = await assetsApi.refreshModels()
+      setCatalog(result.providerCatalog)
       await refreshAssets?.()
-      notify(pushNotice, 'info', t('models.notice.catalogRefreshed'), t('models.notice.catalogRefreshedBody'))
-    } catch (err) { notifyError(pushNotice, t('models.notice.catalogRefreshFailed'), err) }
+      const notice = modelCatalogRefreshNotice(result, resolveModelPickerCopy(locale))
+      notify(pushNotice, notice.level, notice.title, notice.body)
+    } catch (err) { notifyError(pushNotice, resolveModelPickerCopy(locale).catalogRefreshFailed, err) }
     finally { setRefreshingCatalog(false) }
   }
 
   const handleSave = async (providerId: string, data: ProviderSavePayload) => {
     if (onSaveProvider) { await onSaveProvider(providerId, data); return }
     const provider = providers.find((p) => p.id === providerId)
-    await runMutation('models.notice.saveFailed', async () => {
-      if (data.apiKey) await assetsApi.setCredential(providerId, data.apiKey)
-      if (provider?.custom === true && data.baseUrl) {
-        const gateways = storeProviders ?? []
-        const gateway = gateways.find((g) => g.id === providerId)
-        if (!gateway) throw new Error(`Custom gateway ${providerId} not found in providers.json; cannot update the endpoint`)
-        const next: ProviderConfig = {
-          ...gateway, baseUrl: data.baseUrl,
-          ...(data.protocol !== undefined ? { protocol: data.protocol } : {}),
-          ...(data.label !== undefined ? { label: data.label || undefined } : {}),
-          ...(data.customModelIds !== undefined ? { models: data.customModelIds } : {}),
-        }
-        await coreRpc.call('providers.set', { providers: gateways.map((g) => (g.id === providerId ? next : g)) })
+    if (data.apiKey) await assetsApi.setCredential(providerId, data.apiKey)
+    if (provider?.custom === true && data.baseUrl) {
+      const gateways = storeProviders ?? []
+      const gateway = gateways.find((g) => g.id === providerId)
+      if (!gateway) throw new Error(`Custom gateway ${providerId} not found in providers.json; cannot update the endpoint`)
+      const next: ProviderConfig = {
+        ...gateway, baseUrl: data.baseUrl,
+        ...(data.protocol !== undefined ? { protocol: data.protocol } : {}),
+        ...(data.label !== undefined ? { label: data.label || undefined } : {}),
+        ...(data.customModelIds !== undefined ? { models: data.customModelIds } : {}),
       }
-      if (data.models && isProviderFilterEligible(provider, models)) {
-        await assetsApi.setModelFilter({ provider: providerId, disabledModels: data.models.filter((m) => !m.enabled).map((m) => m.id) })
-      }
-      notify(pushNotice, 'info', t('models.notice.providerUpdated'), t('models.notice.providerUpdatedBody', { providerId }))
-      await refreshAssets?.()
-    })
+      await coreRpc.call('providers.set', { providers: gateways.map((g) => (g.id === providerId ? next : g)) })
+    }
+    if (data.models && isProviderFilterEligible(provider, models)) {
+      await assetsApi.setModelFilter({ provider: providerId, disabledModels: data.models.filter((m) => !m.enabled).map((m) => m.id) })
+    }
+    await refreshAssets?.()
+    notify(pushNotice, 'success', t('models.notice.providerUpdated', { name: data.label || provider?.name || providerId }))
   }
 
-  const handleCreateCustomGateway = (input: CustomGatewayCreateInput) => runMutation('models.notice.saveFailed', async () => {
+  const handleCreateCustomGateway = async (input: CustomGatewayCreateInput) => {
     const next: ProviderConfig = { id: input.id, protocol: input.protocol, baseUrl: input.baseUrl, models: input.models, ...(input.label ? { label: input.label } : {}), enabled: true }
     await coreRpc.call('providers.set', { providers: [...(storeProviders ?? []), next] })
     if (input.apiKey) await assetsApi.setCredential(input.id, input.apiKey)
     await refreshAssets?.()
-    notify(pushNotice, 'info', t('models.notice.customCreated'), t('models.notice.customCreatedBody', { name: input.label || input.id, id: input.id }))
+    notify(pushNotice, 'success', t('models.notice.customCreated', { name: input.label || input.id }))
     nav.select(input.id)
-  })
+  }
 
-  const handleDeleteCustomGateway = (providerId: string) => runMutation('models.notice.saveFailed', async () => {
+  const handleDeleteCustomGateway = async (providerId: string) => {
     const target = providers.find((p) => p.id === providerId)
     await coreRpc.call('providers.set', { providers: (storeProviders ?? []).filter((g) => g.id !== providerId) })
     await refreshAssets?.()
-    notify(pushNotice, 'info', t('models.notice.customDeleted'), t('models.notice.customDeletedBody', { name: target?.name || providerId }))
+    notify(pushNotice, 'success', t('models.notice.customDeleted', { name: target?.name || providerId }))
     nav.close()
-  })
+  }
 
   return (
     <ResourceCenter

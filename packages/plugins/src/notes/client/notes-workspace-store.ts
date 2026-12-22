@@ -540,7 +540,7 @@ export class NotesWorkspaceStore {
     })) as NotesVaultInfo
     await this.fetchVaults({ force: true })
     if (this.mounted) {
-      this.host.ctx.notify(notesVaultLinkedNotice(created.label, this.host.locale), 'info')
+      this.host.ctx.notify(notesVaultLinkedNotice(created.label, this.host.locale), 'success')
       this.selectVault(created.id)
     }
     return created
@@ -549,14 +549,14 @@ export class NotesWorkspaceStore {
   renameVault = async (id: string, label: string): Promise<NotesVaultInfo> => {
     const updated = (await this.host.ctx.callAction('update_vault', { id, label })) as NotesVaultInfo
     await this.fetchVaults({ force: true })
-    if (this.mounted) this.host.ctx.notify(notesVaultRenamedNotice(updated.label, this.host.locale), 'info')
+    if (this.mounted) this.host.ctx.notify(notesVaultRenamedNotice(updated.label, this.host.locale), 'success')
     return updated
   }
 
   setVaultAutoCommit = async (id: string, autoCommit: boolean): Promise<NotesVaultInfo> => {
     const updated = (await this.host.ctx.callAction('update_vault', { id, autoCommit })) as NotesVaultInfo
     await this.fetchVaults({ force: true })
-    if (this.mounted) this.host.ctx.notify(notesVaultAutoCommitNotice(updated.label, updated.autoCommit, this.host.locale), 'info')
+    if (this.mounted) this.host.ctx.notify(notesVaultAutoCommitNotice(updated.label, updated.autoCommit, this.host.locale), 'success')
     return updated
   }
 
@@ -566,7 +566,7 @@ export class NotesWorkspaceStore {
     invalidateNotesVaultIndex(id)
     if (this.host.activeVaultId === id) this.selectVault(NOTES_DEFAULT_VAULT_ID)
     await this.fetchVaults({ force: true })
-    if (this.mounted) this.host.ctx.notify(notesVaultUnlinkedNotice(existing?.label ?? id, this.host.locale), 'info')
+    if (this.mounted) this.host.ctx.notify(notesVaultUnlinkedNotice(existing?.label ?? id, this.host.locale), 'success')
   }
 
   setQuery = (nextQuery: string): void => {
@@ -995,7 +995,7 @@ export class NotesWorkspaceStore {
       if (this.deferredIndexTimer !== null) { clearTimeout(this.deferredIndexTimer); this.deferredIndexTimer = null }
       this.refreshVaultIndex(next.vaultId)
       void this.cleanupUnusedAssetsSilently(candidates, next.key).then((count) => {
-        if (count > 0 && this.mounted) this.host.ctx.notify(notesSavedNotice(current.note!.title, this.host.locale, count), 'info')
+        if (count > 0 && this.mounted) this.host.ctx.notify(notesSavedNotice(current.note!.title, this.host.locale, count), 'success')
       })
       if (!replaced && !closing) void this.fetchNote(next.key, { silent: true })
       return { ok: true, vaultId: next.vaultId, path: current.note.path, note: current.note }
@@ -1219,7 +1219,7 @@ export class NotesWorkspaceStore {
         for (const p of deletedAssets) this.assetCache.evict(p, targetVaultId)
         const doc = this.resources(targetTabKey)
         if (doc) this.resetEditorResources(doc)
-        this.host.ctx.notify(notesDeletedNotice(target.title, this.host.locale, deletedAssets.length), 'info')
+        this.host.ctx.notify(notesDeletedNotice(target.title, this.host.locale, deletedAssets.length), 'success')
         this.refreshVaultIndex(targetVaultId)
         this.closeHostDocumentByKey(targetTabKey, { force: true })
       } catch (err) {
@@ -1239,7 +1239,7 @@ export class NotesWorkspaceStore {
     const createdPath = typeof res?.path === 'string' && res.path ? res.path : normalized
     this.expandDirAndAncestors(createdPath)
     this.refreshVaultIndex(targetVaultId)
-    this.host.ctx.notify(notesFolderCreatedNotice(createdPath, this.host.locale), 'info')
+    this.host.ctx.notify(notesFolderCreatedNotice(createdPath, this.host.locale), 'success')
     return res
   }
 
@@ -1272,7 +1272,7 @@ export class NotesWorkspaceStore {
       else if (this.host.folder.startsWith(prefix)) this.host.updateParams({ folder: `${finalNewFolder}${this.host.folder.slice(oldNorm.length)}` })
       this.expandDirAndAncestors(finalNewFolder)
       this.refreshVaultIndex(targetVaultId)
-      this.host.ctx.notify(notesFolderRenamedNotice(oldNorm, finalNewFolder, this.host.locale), 'info')
+      this.host.ctx.notify(notesFolderRenamedNotice(oldNorm, finalNewFolder, this.host.locale), 'success')
       return res
     } finally {
       this.selfSavesInFlight = Math.max(0, this.selfSavesInFlight - 1)
@@ -1305,7 +1305,7 @@ export class NotesWorkspaceStore {
       this.host.updateParams({ folder: getParentFolder(normFolder) || undefined })
     }
     this.refreshVaultIndex(targetVaultId)
-    this.host.ctx.notify(notesFolderDeletedNotice(normFolder, Array.isArray(res?.deletedNotes) ? res.deletedNotes.length : 0, this.host.locale, deletedAssets.length), 'info')
+    this.host.ctx.notify(notesFolderDeletedNotice(normFolder, Array.isArray(res?.deletedNotes) ? res.deletedNotes.length : 0, this.host.locale, deletedAssets.length), 'success')
     return res
   }
 
@@ -1344,7 +1344,7 @@ export class NotesWorkspaceStore {
       this.refreshVaultIndex(targetVaultId)
       this.host.ctx.notify(
         destFolderForNotice !== undefined ? notesNoteMovedNotice(newTitle, destFolderForNotice, this.host.locale) : notesNoteRenamedNotice(newTitle, this.host.locale),
-        'info',
+        'success',
       )
       return res
     } finally {
@@ -1405,7 +1405,7 @@ export class NotesWorkspaceStore {
     this.patchHistory({ initializingGit: true, error: null })
     try {
       await this.host.ctx.callAction('init_git', vaultActionParam(session.vaultId))
-      if (this.mounted) this.host.ctx.notify(notesGitInitializedNotice(this.host.locale), 'info')
+      if (this.mounted) this.host.ctx.notify(notesGitInitializedNotice(this.host.locale), 'success')
       if (this.document === doc && doc.historySeq === reqId) await this.openHistoryForTab(session.key)
     } catch (err) {
       if (this.document === doc && doc.historySeq === reqId) this.patchHistory({ error: err instanceof Error ? err.message : String(err), initializingGit: false })
@@ -1428,7 +1428,7 @@ export class NotesWorkspaceStore {
       await this.host.ctx.callAction('save', { ...target, content, ...(currentSha !== undefined ? { expectedSha256: currentSha } : {}) })
       if (!this.mounted) return
       const shortRev = history.entries.find((entry) => entry.rev === rev)?.shortRev ?? rev.slice(0, 7)
-      this.host.ctx.notify(notesHistoryRestoredNotice(shortRev, this.host.locale), 'info')
+      this.host.ctx.notify(notesHistoryRestoredNotice(shortRev, this.host.locale), 'success')
       this.refreshVaultIndex(session.vaultId)
       if (this.document === doc && this.activeKey === session.key) {
         if (doc.historySeq === reqId) this.closeHistory()
@@ -1446,13 +1446,13 @@ export class NotesWorkspaceStore {
     if (raw === undefined) return false
     const effectiveTitle = (sess?.editing ? sess.draftTitle?.trim() : undefined) || sess?.note?.title || getNoteBasenameTitle(parseNoteTabKey(tabKey).relPath)
     const ok = await copyToClipboard(buildCopyableNoteMarkdown(raw, effectiveTitle))
-    this.host.ctx.notify(resolveLocalizedText(ok ? NOTES_COPY.contentCopied : NOTES_COPY.copyContentFailed, this.host.locale), ok ? 'info' : 'error')
+    this.host.ctx.notify(resolveLocalizedText(ok ? NOTES_COPY.contentCopied : NOTES_COPY.copyContentFailed, this.host.locale), ok ? 'success' : 'error')
     return ok
   }
 
   copyNotePath = async (notePath: string): Promise<void> => {
     const ok = await copyToClipboard(notePath)
-    this.host.ctx.notify(resolveLocalizedText(ok ? NOTES_COPY.pathCopied : NOTES_COPY.copyPathFailed, this.host.locale), ok ? 'info' : 'error')
+    this.host.ctx.notify(resolveLocalizedText(ok ? NOTES_COPY.pathCopied : NOTES_COPY.copyPathFailed, this.host.locale), ok ? 'success' : 'error')
   }
 
   private buildNoteContextRef(vaultId: string, relPath: string, title: string | undefined, suffix?: string, revision?: string): ContextReference {

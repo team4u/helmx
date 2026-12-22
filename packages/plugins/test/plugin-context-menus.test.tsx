@@ -421,16 +421,33 @@ describe('built-in plugin context menus', () => {
 
     // Part B: PortForwardManagerScreen Delete -> ConfirmDialog
     const actionCalls: Array<{ actionId: string; input: unknown }> = []
+    const notices: Array<{ message: string; tone?: string }> = []
     const mgrHost = await mountWithProviders(
-      makePluginCtx('builtin:port-forward', { onAction: (actionId, input) => { actionCalls.push({ actionId, input }); return {} } }),
+      {
+        ...makePluginCtx('builtin:port-forward', { onAction: (actionId, input) => {
+          actionCalls.push({ actionId, input })
+          if (actionCalls.length === 1) throw new Error('Listener is busy')
+          return {}
+        } }),
+        notify: (message, tone) => notices.push({ message, tone }),
+      },
       e(PortForwardManagerScreen, { pluginId: 'builtin:port-forward', screenId: 'main', isSplit: false, params: {}, setParams: noop, inlineDialog: true }),
       makeHostPort({ docs: { [`builtin:port-forward/${PF_RULES_DOC}`]: { items: rules }, [`builtin:port-forward/${PF_RUNTIME_DOC}`]: { byId: runtime } }, nodes }),
     )
-    await openContextMenu(mgrHost.querySelector<HTMLElement>('[data-rule-id="pf-1"]')!, { clientX: 200, clientY: 120 })
-    await clickMenuItem('Delete')
-    const pfAlert = assertDialogHasFocus('alertdialog')
-    await act(async () => { [...pfAlert.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.className.includes('btn-danger'))!.click() })
-    await settleMenuClose()
-    assert.deepEqual(actionCalls, [{ actionId: 'delete', input: { id: 'pf-1' } }])
+    const confirmDeletion = async () => {
+      await openContextMenu(mgrHost.querySelector<HTMLElement>('[data-rule-id="pf-1"]')!, { clientX: 200, clientY: 120 })
+      await clickMenuItem('Delete')
+      const pfAlert = assertDialogHasFocus('alertdialog')
+      await act(async () => { [...pfAlert.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.className.includes('btn-danger'))!.click() })
+      await settleMenuClose()
+    }
+    await confirmDeletion()
+    assert.match(mgrHost.textContent ?? '', /Listener is busy/)
+    assert.deepEqual(notices, [])
+
+    await confirmDeletion()
+    assert.deepEqual(actionCalls, Array(2).fill({ actionId: 'delete', input: { id: 'pf-1' } }))
+    assert.doesNotMatch(mgrHost.textContent ?? '', /Listener is busy/)
+    assert.deepEqual(notices, [{ message: 'Deleted mapping "redis-local"', tone: 'success' }])
   })
 })

@@ -95,7 +95,7 @@ export const triggersActionFailed = (actionId: string, message: string, locale: 
   resolveLocalizedText({ en: `${actionId} failed: ${message}`, 'zh-CN': `${actionId} 失败：${message}` }, locale)
 
 export const triggersCronTriggeredNotice = (id: string, locale: HelmxLocale): string =>
-  resolveLocalizedText({ en: `Triggered cron job "${id}".`, 'zh-CN': `已触发定时任务「${id}」。` }, locale)
+  resolveLocalizedText({ en: `Trigger submitted for cron job "${id}".`, 'zh-CN': `已提交定时任务「${id}」的触发请求。` }, locale)
 
 export const triggersCronDeletedNotice = (id: string, locale: HelmxLocale): string =>
   resolveLocalizedText({ en: `Deleted cron job "${id}".`, 'zh-CN': `已删除定时任务「${id}」。` }, locale)

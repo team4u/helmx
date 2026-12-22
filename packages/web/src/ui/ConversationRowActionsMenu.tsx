@@ -61,7 +61,10 @@ export function ConversationRowActionsMenu({
     setPinning(true)
     try {
       await conversationsApi.patch(conversation.id, { pinned: nextPinned })
-      pushNotice({ type: 'notification', level: 'info', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle'), body: conversation.title || t('conv.labelWithId', { id: conversation.id }) })
+      pushNotice({
+        type: 'notification', level: 'success', tag: `conversation-pin:${conversation.id}`,
+        title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle', { title: conversation.title || t('conv.labelWithId', { id: conversation.id }) }),
+      })
       closeMenus()
     } catch (err) { notifyErr(t('shell.sidebar.pinFailed'), err) }
     finally { setPinning(false) }
@@ -137,7 +140,7 @@ export function ConversationRowActionsMenu({
               setDeleting(true)
               try {
                 await conversationsApi.remove(conversation.id)
-                pushNotice({ type: 'notification', level: 'info', title: t('conv.pane.conversationDeleted'), body: t('conv.pane.conversationDeletedBody', { id: conversation.id }) })
+                pushNotice({ type: 'notification', level: 'success', title: t('conv.pane.conversationDeleted', { id: conversation.id }) })
               } catch (err) {
                 pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.deleteFailed'), body: errorText(err) })
               } finally { deletingRef.current = false; setDeleting(false) }

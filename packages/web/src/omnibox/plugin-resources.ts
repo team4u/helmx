@@ -45,7 +45,7 @@ function resolveSecondaryAction(
         actionId,
         ...(sec.input !== undefined ? { input: sec.input } : {}),
         ...(confirm !== undefined ? { confirm } : {}),
-        ...(successNotice !== undefined ? { successNotice } : {}),
+        ...(successNotice !== undefined ? { successNotice, noticeLevel: sec.noticeLevel } : {}),
       },
     }
   }

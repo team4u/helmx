@@ -177,7 +177,7 @@ describe('notes-hub-widgets', () => {
       assert.ok(item !== null && !EMOJI_RE.test(item.textContent ?? ''))
       await actClick(item); await flushMacrotask()
       assert.equal(menuClosed, 1); assert.deepEqual(ctx.actionCalls.map((c) => [c.actionId, c.input]), [['capture_conversation', { conversationId: 42 }]])
-      assert.ok(ctx.notifyCalls.length === 1 && ctx.notifyCalls[0]!.tone === 'info' && ctx.notifyCalls[0]!.message.includes('Architecture Review') && ctx.notifyCalls[0]!.message.includes('inbox/2026-12/architecture-review.md'))
+      assert.ok(ctx.notifyCalls.length === 1 && ctx.notifyCalls[0]!.tone === 'success' && ctx.notifyCalls[0]!.message.includes('Architecture Review') && ctx.notifyCalls[0]!.message.includes('inbox/2026-12/architecture-review.md'))
       assert.deepEqual(ctx.openSplitScreenCalls, [])
     })
   })
@@ -199,7 +199,7 @@ describe('notes-hub-widgets', () => {
       assert.match(saveBtn.textContent ?? '', /转为笔记/); assert.ok(!EMOJI_RE.test(saveBtn.textContent ?? ''))
       await actClick(saveBtn); await flushMacrotask()
       assert.deepEqual(baseCtx.actionCalls.find((c) => c.actionId === 'import')?.input, { artifactId: 'art-plan', conversationId: 7 })
-      assert.ok(baseCtx.notifyCalls[0]!.tone === 'info' && baseCtx.notifyCalls[0]!.message.includes('inbox/2026-12/plan.md'))
+      assert.ok(baseCtx.notifyCalls[0]!.tone === 'success' && baseCtx.notifyCalls[0]!.message.includes('inbox/2026-12/plan.md'))
       await actClick(host.querySelector<HTMLButtonElement>('[data-notes-preview-open="true"]'))
       assert.deepEqual(baseCtx.openScreenCalls.map((c) => c.target), ['screen:builtin:notes/library?path=inbox%2F2026-12%2Fplan.md'])
 

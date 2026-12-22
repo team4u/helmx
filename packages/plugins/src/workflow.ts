@@ -117,7 +117,7 @@ function registerWorkflowUi(ctx: HelmxPluginContext): void {
       itemParam: 'run',
       defaultParams: { tab: 'runs' },
       quietNotify: false,
-      markRead: { actionId: 'mark_read', itemIdParam: 'runId', allParam: 'all', tones: ['done', 'failed'] },
+      markRead: { actionId: 'mark_read', itemIdParam: 'runId', tones: ['done', 'failed'] },
     },
     client: { module: 'library.tsx', export: 'WorkflowLibraryScreen' },
   })

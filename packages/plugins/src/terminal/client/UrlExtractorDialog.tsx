@@ -51,7 +51,7 @@ export function UrlExtractorDialog({ open, inline, terminal, urls, onClose, onRe
         nodeId: terminal.nodeId, listenPort: item.port, targetPort: item.port, name: `${terminal.title} :${item.port}`.slice(0, 64),
       }, { pluginId: PORT_FORWARD_PLUGIN_ID })
       setForwardedPorts((prev) => new Set(prev).add(item.port!))
-      ctx.notify(`${t(TERMINAL_COPY.portForwardCreated)}:${item.port}`, 'info')
+      ctx.notify(`${t(TERMINAL_COPY.portForwardCreated)}:${item.port}`, 'success')
     } catch (err) {
       ctx.notify(`${t(TERMINAL_COPY.portForwardConflict)} (${formatErrorMessage(err)})`, 'warning')
       ctx.openScreen(PORT_FORWARD_MAIN_SCREEN)

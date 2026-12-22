@@ -95,7 +95,7 @@ import {
   type ThemePreference,
   type ToastNotice,
 } from './types.js'
-import { isBriefNotice, shouldReplaceNotice } from './toast-notice-model.js'
+import { isBriefNotice, isTransientNotice, shouldReplaceNotice } from './toast-notice-model.js'
 import { parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
 import { loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
 
@@ -549,7 +549,7 @@ export class HelmxExternalStore {
   }
   pushNotice = (notice: Omit<ToastNotice, 'id' | 'createdAt'>): void => {
     const id = `notice-${++this.noticeSequence}`
-    if (notice.level === 'info') {
+    if (isTransientNotice(notice)) {
       const duration = isBriefNotice(notice) ? this.briefNoticeDurationMs : this.infoNoticeDurationMs
       this.noticeTimers.set(id, { timer: null, remainingMs: notice.durationMs ?? duration, startedAt: null })
     }

@@ -86,7 +86,7 @@ test('ConversationOverview 批量模式：选卡/退出、批量归档、批量�
       await actClick(deleteBtn); await overviewSettle()
       await actClick(buttonByText(document.querySelector('[role="alertdialog"]')!, 'Delete conversation')!); await overviewSettle()
       assert.deepEqual([stub.bulkDeletes, stub.deletes], [[[1, 2, 4]], []])
-      assert.ok(s.getNotices().some((n) => n.title === 'Bulk delete completed') && container.querySelector('.overview-batch-bar') === null)
+      assert.ok(s.getNotices().some((n) => n.level === 'success' && n.title === 'Deleted 3 conversations') && container.querySelector('.overview-batch-bar') === null)
     })
   })
 
@@ -268,7 +268,7 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
       assert.ok(markAll.textContent?.includes('Mark all read (2)'))
       await actClick(markAll); await overviewSettle()
       assert.deepEqual(patches.sort((a, b) => a.id - b.id), [{ id: 10, body: { unread: false, expectedStateSeq: 4 } }, { id: 11, body: { unread: false, expectedStateSeq: 7 } }])
-      assert.ok(unreadStore.getNotices().some((n) => n.title === 'Marked as read'))
+      assert.ok(unreadStore.getNotices().some((n) => n.level === 'success' && n.title === 'Marked 2 conversations as read'))
       await actClick(cardById(container, 10)!.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')!)
       assert.deepEqual([unreadStore.getNavSlice().primaryTarget, unreadStore.getNavSlice().highlightedEntry], [{ kind: 'conversation', conversationId: 10, entryId: 108 }, { conversationId: 10, entryId: 108 }])
     })
@@ -305,7 +305,7 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
   compactStore.updateLive((s) => ({ ...s, conversationDetails: { ...s.conversationDetails, 23: { ...conv({ id: 23, status: 'done', unread: true, lastEntryId: 60 }), entries: [{ id: 60, kind: 'pi.compaction' }] } } }))
   await withOverview(compactStore, ({ container }) => { assert.equal(cardById(container, 23)!.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')!.textContent, 'Open latest update') })
 
-  assert.deepEqual((() => { const n = clearErrorBatchNotice({ attempted: 2, fulfilled: 2, rejected: 0 }, createWebTranslator('en')); return [n.level, n.title] })(), ['info', 'Dismissed errors'])
+  assert.deepEqual((() => { const n = clearErrorBatchNotice({ fulfilled: 2, rejected: 0 }, createWebTranslator('en')); return [n.level, n.title] })(), ['success', 'Dismissed 2 errors'])
 
   const mixedStore = overviewStore({ conversations: [conv({ id: 1, title: '人类任务', createdAt: 9000 }), conv({ id: 30, title: 'Cron · nightly', ownedBy: 'helmx', status: 'done', createdAt: 9500 })], primaryTarget: { kind: 'overview', params: { source: 'all' } } })
   await withOverview(mixedStore, async ({ container }) => {

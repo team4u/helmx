@@ -9,9 +9,11 @@ import type { ActionManifest, PluginSummary, SkillSummary } from '@helmx/protoco
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
-import { coreRpc } from '../src/lib/api.js'
-import { actClick, actType, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
-import { makePlugin } from './helpers/fixtures.js'
+import { ApiClientError, coreRpc, pluginsApi } from '../src/lib/api.js'
+import { applyEventFrame } from '../src/lib/live-state.js'
+import { actClick, actType, buttonByText, ensureHappyDom, flushMacrotask, resetHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { withApiStubs } from './helpers/fetch-stub.js'
+import { deferred, makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
 const React = (await import('react')).default
@@ -143,6 +145,118 @@ test('PluginCenter DOM 交互：搜索过滤、四态筛选药丸、详情抽屉
     assert.equal(omniClosed, true)
     assert.deepEqual(omniOpened, [{ kind: 'plugins' }])
   })
+})
+
+test('PluginCenter 启停按错误码反馈，列表通知和详情确认各自只出现一次', async () => {
+  const active = makePlugin({ id: 'ext-active', name: 'Active', enabled: true })
+  const disabled = makePlugin({ id: 'ext-disabled', name: 'Disabled', enabled: false })
+  const plugins = [active, disabled]
+  const store = makeTestStore({ plugins, primaryTarget: { kind: 'plugins' } })
+  const inUse = new ApiClientError('plugin_in_use', 'Plugin has an active resource usage', 409, {
+    usages: [{ kind: 'cron_job', id: 'nightly', label: 'Nightly job' }],
+  })
+  const liveTasks = new ApiClientError('plugin_has_live_tasks', 'Plugin is busy', 409)
+  const dependency = new ApiClientError('plugin_dependency_not_enabled', 'Enable the required dependency first', 409)
+  let disableError: ApiClientError | undefined = inUse
+  const forceFlags: Array<boolean | undefined> = []
+
+  await withApiStubs(pluginsApi, {
+    getConfig: async () => ({ values: {}, schema: {} }),
+    disable: async (_id, options) => {
+      forceFlags.push(options?.force)
+      if (disableError) throw disableError
+      return plugins
+    },
+    enable: async () => { throw dependency },
+  }, () => withStoreRoot(store, e(PluginCenter, { inlineDialog: true }), async ({ host }) => {
+    await actClick(host.querySelector('[data-plugin-id="ext-active"] [role="switch"]')!)
+    assert.equal(store.getNotices().length, 1)
+    assert.equal(store.getNotices()[0]?.level, 'error')
+    assertMatches(store.getNotices()[0]?.body ?? '', [/plugin_in_use/, /Retry from plugin details/])
+
+    disableError = liveTasks
+    await actClick(host.querySelector('[data-plugin-id="ext-active"] [role="switch"]')!)
+    assert.equal(store.getNotices().length, 2)
+    assertMatches(store.getNotices()[1]?.body ?? '', [/plugin_has_live_tasks/, /Wait for them to finish/])
+
+    await actClick(host.querySelector('[data-plugin-id="ext-disabled"] [role="switch"]')!)
+    assert.equal(store.getNotices().length, 3)
+    assert.equal(store.getNotices()[2]?.body, 'plugin_dependency_not_enabled: Enable the required dependency first')
+    await actClick(host.querySelector('[data-plugin-id="ext-disabled"]')!)
+    await actClick(buttonByText(host, 'Enable plugin')!)
+    assert.equal(store.getNotices().length, 3)
+    assert.equal(host.querySelectorAll('.callout-error').length, 1)
+    assert.match(host.querySelector('.callout-error')?.textContent ?? '', /Enable the required dependency first/)
+
+    disableError = inUse
+    await actClick(host.querySelector('.helmx-modal button[aria-label="Close"]')!)
+    await actClick(host.querySelector('[data-plugin-id="ext-active"]')!)
+    await actClick(buttonByText(host, 'Disable plugin')!)
+    assert.equal(store.getNotices().length, 3)
+    assert.ok(host.querySelector('.callout-error') === null)
+    assert.match(host.querySelector('.callout-warn')?.textContent ?? '', /Nightly job/)
+
+    disableError = liveTasks
+    await actClick(buttonByText(host, 'Force disable')!)
+    assert.equal(forceFlags.at(-1), true)
+    assert.equal(store.getNotices().length, 3)
+    assert.ok(host.querySelector('.callout-warn') === null)
+    assert.equal(host.querySelectorAll('.callout-error').length, 1)
+    assertMatches(host.querySelector('.callout-error')?.textContent ?? '', [/plugin_has_live_tasks/, /Wait for them to finish/])
+
+    disableError = undefined
+    await actClick(buttonByText(host, 'Disable plugin')!)
+    assert.ok(host.querySelector('.callout-error') === null)
+    const success = store.getNotices().at(-1)
+    assert.deepEqual([success?.level, success?.title, success?.body], ['success', 'Disabled Active', undefined])
+  }))
+})
+
+test.each(['summary first', 'response first'] as const)('PluginCenter 启用失败仅显示一次并保留持久诊断（%s）', async (order) => {
+  const plugin = makePlugin({ id: 'ext-broken', enabled: false, status: 'disabled' })
+  const message = 'Service startup timed out'
+  const summaryFirst = order === 'summary first'
+  const code = summaryFirst ? 'plugin_execution_failed' : 'service_start_failed'
+  const failure = summaryFirst
+    ? new ApiClientError('plugin_enable_failed', `Failed to enable plugin ${plugin.id}: ${message}`, 500)
+    : new ApiClientError(code, message, 500)
+  const failed = makePlugin({ ...plugin, status: 'failed', error: { code, message, stage: 'enable' } })
+  const store = makeTestStore({ plugins: [plugin], primaryTarget: { kind: 'plugins', pluginId: plugin.id } })
+  store.updateLive((state) => ({ ...state, seq: 0 }))
+  const gate = deferred<PluginSummary[]>()
+  const publish = (summary: PluginSummary) => act(async () => {
+    store.updateLive((state) => applyEventFrame(state, {
+      seq: state.seq + 1, event: { type: 'plugin.changed', plugin: summary, ui: [] },
+    }))
+  })
+
+  await withApiStubs(pluginsApi, {
+    getConfig: async () => ({ values: {}, schema: {} }),
+    enable: async () => gate.promise,
+  }, () => withStoreRoot(store, e(PluginCenter, { inlineDialog: true }), async ({ host }) => {
+    const dialog = () => host.querySelector('.helmx-modal')!
+    const assertSingleError = () => {
+      assert.equal(dialog().textContent?.split(message).length, 2)
+      assert.equal(dialog().querySelectorAll('.callout-error').length, 1)
+    }
+
+    await actClick(buttonByText(dialog(), 'Enable plugin'))
+    if (summaryFirst) await publish(failed)
+    await act(async () => gate.reject(failure))
+    assertSingleError()
+    if (!summaryFirst) await publish(failed)
+    assertSingleError()
+    assertMatches(dialog().querySelector('.callout-error')?.textContent ?? '', [/Failure stage:.*enable/, new RegExp(code)])
+    assert.equal(store.getNotices().length, 0)
+
+    await publish(plugin)
+    assert.equal(dialog().querySelectorAll('.callout-error').length, 0)
+    await publish(failed)
+    await actClick(dialog().querySelector('button[aria-label="Close"]'))
+    await actClick(host.querySelector('[data-plugin-id="ext-broken"]'))
+    assertSingleError()
+    assert.equal(dialog().querySelector('.plugin-diagnostic-message')?.textContent, message)
+  }))
 })
 
 test('PluginCenter 降权的内核能力子页与只读抽屉：次级入口/返回、聚合过滤搜索、动作选中/收起/缺失诊断与 zh-CN 零 Emoji', async () => {

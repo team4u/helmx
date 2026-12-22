@@ -128,7 +128,7 @@ describe('triggers-manager-model', () => {
       assert.equal(h.model.dialogVisible, true)
       await runAndFlush(() => h.model.triggerNow('daily-report'))
       assert.deepEqual(ctx.actionCalls, [{ actionId: 'cron_trigger', input: { id: 'daily-report' } }])
-      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Triggered cron job "daily-report".', 'info']])
+      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Trigger submitted for cron job "daily-report".', 'info']])
 
       act(() => h.model.requestDelete({ kind: 'webhook', id: 'ci' }))
       assert.deepEqual(h.model.pendingDelete, { kind: 'webhook', id: 'ci' })

@@ -166,7 +166,7 @@ describe('port-forward-manager-model', () => {
       act(() => h.model.patchDraft({ listenPort: '18888' }))
       await runAndFlush(() => h.model.submitDraft())
       assert.deepEqual(ctx.actionCalls, [{ actionId: 'create', input: { nodeId: 'gpu-1', listenHost: '127.0.0.1', listenPort: 18888, targetHost: '127.0.0.1', targetPort: 8888, enabled: true } }])
-      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Created mapping "created-rule"', 'info']])
+      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Created mapping "created-rule"', 'success']])
       assert.equal(h.model.formError, null)
       assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
     }, { node: 'gpu-1', create: '1' })
@@ -193,7 +193,7 @@ describe('port-forward-manager-model', () => {
       assert.deepEqual([h.model.actions.pending, h.model.actions.pendingKey, h.model.canSave, ctx.notifyCalls.length], [true, 'toggle:r-working', false, 0])
       await runAndFlush(() => stopGate.resolve())
       assert.deepEqual([h.model.actions.pending, h.model.actions.pendingKey], [false, undefined])
-      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Stopped mapping "vllm-api"', 'info']])
+      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Stopped mapping "vllm-api"', 'success']])
 
       await runAndFlush(() => h.model.toggleRule(working, true))
       assert.deepEqual(ctx.actionCalls.at(-1), { actionId: 'start', input: { id: 'r-working' } })

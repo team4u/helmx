@@ -494,20 +494,29 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   // Export serialization is deferred to the click (CopyButton options are only labels here): never pre-build
   // large outputs during render. Errors are surfaced inline after the user invokes export.
   const [exportErrorText, setExportErrorText] = useState<string | null>(null)
-  const copyExport = useCallback((format: ExportFormat): void => {
+  const exportInFlight = useRef(false)
+  const [exportPending, setExportPending] = useState(false)
+  const copyExport = useCallback(async (format: ExportFormat): Promise<void> => {
+    if (exportInFlight.current) return
     let text: string
     try {
       text = serializeTableRows(filtered, exportColumns, format, locale)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      setExportErrorText(message)
+      setExportErrorText(`${tc(copyCtx, 'exportTooLarge')}${message}`)
       return
     }
+    exportInFlight.current = true
+    setExportPending(true)
     setExportErrorText(null)
-    void copyToClipboard(text).then((ok) => {
-      if (!ok) ctx.notify?.(jrTr(locale, 'Copy failed', '复制失败'), 'error')
-    })
-  }, [filtered, exportColumns, locale, ctx])
+    try {
+      if (await copyToClipboard(text)) ctx.notify?.(jrTr(locale, 'Table data copied', '已复制表格数据'), 'success')
+      else setExportErrorText(jrTr(locale, 'Copy failed', '复制失败'))
+    } finally {
+      exportInFlight.current = false
+      setExportPending(false)
+    }
+  }, [filtered, exportColumns, locale, ctx, copyCtx])
   const exportOptions = exportFormats.map((format) => ({
     id: `export-${format}`,
     format,
@@ -545,25 +554,25 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
           {exportErrorText !== null && !readOnly && (
             <span className="jr-export-error" role="status">
               <HelmxIcon name="alert-triangle" size={12} />
-              <span className="selectable">{tc(copyCtx, 'exportTooLarge')}{exportErrorText}</span>
+              <span className="selectable">{exportErrorText}</span>
             </span>
           )}
           {exportOptions.length > 0 && !readOnly && (
             <span className="jr-toolbar-actions">
               {exportOptions.length === 1 ? (
-                <Button size="sm" variant="secondary" icon="download" onClick={() => copyExport(exportOptions[0]!.format)}>
+                <Button size="sm" variant="secondary" icon="download" pending={exportPending} onClick={() => void copyExport(exportOptions[0]!.format)}>
                   <span className="pane-action-label">{tc(copyCtx, 'export')}</span>
                 </Button>
               ) : (
                 <DropdownMenuRoot>
                   <DropdownMenuTrigger asChild>
-                    <Button size="sm" variant="secondary" icon="download">
+                    <Button size="sm" variant="secondary" icon="download" pending={exportPending}>
                       <span className="pane-action-label">{tc(copyCtx, 'export')}</span>
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" portalled>
                     {exportOptions.map((o) => (
-                      <DropdownMenuItem key={o.id} icon="download" onSelect={() => copyExport(o.format)}>
+                      <DropdownMenuItem key={o.id} icon="download" onSelect={() => void copyExport(o.format)}>
                         {o.label}
                       </DropdownMenuItem>
                     ))}
@@ -664,13 +673,13 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                                   <Button
                                     size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
                                     variant={desc.variant}
-                                    onClick={() => gateDanger(desc.confirm, () => ctx.runAction(desc.action, rowScope, pendingKey))}
+                                    onClick={() => gateDanger(desc.confirm, () => ctx.runAction(desc.action, rowScope, pendingKey, 'inline'))}
                                     title={desc.label}
                                   >
                                     {desc.label}
                                   </Button>
                                   {error !== undefined && (
-                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly || ctx.retryAction === undefined ? undefined : () => ctx.retryAction?.(pendingKey)} />
+                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly ? undefined : ctx.retryActionFor?.(pendingKey)} />
                                   )}
                                 </span>
                               )

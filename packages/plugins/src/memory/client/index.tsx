@@ -369,7 +369,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
       if (keptDirty) notice = `${notice} ${t(C.dreamDraftKept)}`
       if (!isCurrent(targetId, token)) return
       const warnTone = result.conflict || keptDirty || (!result.ran && result.reason === DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED)
-      notifyRef.current(notice, warnTone ? 'warning' : 'info')
+      notifyRef.current(notice, warnTone ? 'warning' : result.applied ? 'success' : 'info')
       await loadDreamStatus(targetId, token)
     })
   }
@@ -385,7 +385,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
     void runDreamOp('auto', async (targetId, token) => {
       await callAction.current('dream_configure', { enabled: nextEnabled })
       if (!isCurrent(targetId, token)) return
-      notifyRef.current(t(nextEnabled ? C.dreamResumedNotice : C.dreamPausedNotice), 'info')
+      notifyRef.current(t(nextEnabled ? C.dreamResumedNotice : C.dreamPausedNotice), 'success')
       await loadDreamStatus(targetId, token)
     })
   }
@@ -417,7 +417,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         memory: fresh, topics: fresh.topics ?? prev.topics,
         drafts: prev.drafts[CORE_TARGET_VALUE]?.content === submittedText ? { ...prev.drafts, [CORE_TARGET_VALUE]: { content: fresh.content } } : prev.drafts,
       }))
-      notifyRef.current(t(C.savedNotice), 'info')
+      notifyRef.current(t(C.savedNotice), 'success')
     })
   }
 
@@ -438,7 +438,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         const stillSame = curDraft?.content === submittedText && (curDraft?.description ?? '') === submittedDesc
         return { topics: fresh.topics ?? prev.topics, loadedTopics: { ...prev.loadedTopics, [topic]: freshLoaded }, drafts: stillSame ? { ...prev.drafts, [topic]: { ...freshLoaded } } : prev.drafts }
       })
-      notifyRef.current(t(C.topicSavedNotice), 'info')
+      notifyRef.current(t(C.topicSavedNotice), 'success')
     })
   }
 
@@ -461,7 +461,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         loadedTopics: { ...prev.loadedTopics, [createdSlug]: freshLoaded },
         drafts: { ...prev.drafts, [createdSlug]: { ...freshLoaded } },
       }))
-      notifyRef.current(t(C.topicCreatedNotice), 'info')
+      notifyRef.current(t(C.topicCreatedNotice), 'success')
     })
   }
 
@@ -478,7 +478,7 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         const { [topic]: _d, ...drafts } = prev.drafts
         return { memory: fresh, topics: fresh.topics ?? [], loadedTopics, drafts, activeTarget: prev.activeTarget === topic ? CORE_TARGET_VALUE : prev.activeTarget }
       })
-      notifyRef.current(t(C.topicDeletedNotice), 'info')
+      notifyRef.current(t(C.topicDeletedNotice), 'success')
     }, { confirmDeleteTopic: null })
   }
 

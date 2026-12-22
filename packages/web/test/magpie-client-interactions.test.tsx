@@ -139,7 +139,7 @@ describe('magpie-client-interactions', () => {
     await withSettings(spy, async (host) => {
       await actClick(buttonByText(host, /Refresh model catalog/))
       assert.deepEqual(spy.actionCalls, [{ actionId: 'refresh', input: {} }])
-      assert.deepEqual(spy.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Magpie model catalog refreshed.', 'info']])
+      assert.deepEqual(spy.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Magpie model catalog refreshed.', 'success']])
     })
     const failing = makeSpyCtx('en', async () => { throw new Error('网关不可达') })
     await withSettings(failing, async (host) => {

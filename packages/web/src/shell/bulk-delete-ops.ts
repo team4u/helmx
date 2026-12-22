@@ -5,6 +5,7 @@ import type {
   ConversationSummary,
 } from '@helmx/protocol/browser'
 import { coreRpc } from '../lib/api.js'
+import { batchResultNotice } from '../lib/batch-result-notice.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 
 export interface DeletionImpactSummary {
@@ -21,13 +22,6 @@ export interface BulkDeleteOutcome {
   deleted: number
   failed: number
   firstError?: string
-}
-
-export type BulkDeleteNotice = {
-  type: 'notification'
-  level: 'info' | 'warning' | 'error'
-  title: string
-  body: string
 }
 
 export function computeDeletionImpact(
@@ -92,28 +86,10 @@ export async function bulkDeleteConversations(ids: readonly number[]): Promise<B
   }
 }
 
-export function bulkDeleteNotice(outcome: BulkDeleteOutcome, t: WebMessageTranslator): BulkDeleteNotice {
-  if (outcome.failed === 0) {
-    return {
-      type: 'notification',
-      level: 'info',
-      title: t('shell.batch.bulkDeleteCompleted'),
-      body: t('shell.batch.bulkDeleteCompletedBody', { count: outcome.deleted }),
-    }
-  }
-  const suffix = outcome.firstError !== undefined ? ` (${outcome.firstError})` : ''
-  if (outcome.deleted === 0) {
-    return {
-      type: 'notification',
-      level: 'error',
-      title: t('shell.batch.bulkDeleteFailed'),
-      body: t('shell.batch.bulkDeleteFailedBody', { count: outcome.failed }) + suffix,
-    }
-  }
-  return {
-    type: 'notification',
-    level: 'warning',
-    title: t('shell.batch.bulkDeletePartial'),
-    body: t('shell.batch.bulkDeletePartialBody', { fulfilled: outcome.deleted, rejected: outcome.failed }) + suffix,
-  }
+export function bulkDeleteNotice(outcome: BulkDeleteOutcome, t: WebMessageTranslator) {
+  return batchResultNotice(t, { fulfilled: outcome.deleted, rejected: outcome.failed, firstError: outcome.firstError }, {
+    success: t('shell.batch.bulkDeleteCompleted', { count: outcome.deleted }),
+    partial: t('shell.batch.bulkDeletePartial'),
+    failure: t('shell.batch.bulkDeleteFailed'),
+  })
 }

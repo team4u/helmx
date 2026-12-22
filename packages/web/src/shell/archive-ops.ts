@@ -1,3 +1,4 @@
+import { batchResultNotice } from '../lib/batch-result-notice.js'
 import type { ConversationPatch, ConversationSummary } from '@helmx/protocol/browser'
 import { conversationsApi } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
@@ -51,12 +52,11 @@ export async function executeSingleArchiveWithUndo({
   undoHistory?.recordMutation(updated, getConversation?.(updated.id))
   const tag = `archive-single:${conversation.id}`
   const target = { kind: 'conversation' as const, conversationId: conversation.id }
-  const undoVerb = targetArchived ? t('shell.archive.verbArchive') : t('shell.archive.verbRestore')
   let undone = false
 
   pushNotice({
     type: 'notification',
-    level: 'info',
+    level: 'success',
     tag,
     durationMs: ARCHIVE_UNDO_DURATION_MS,
     title: t(targetArchived ? 'shell.archive.archivedOne' : 'shell.archive.restoredOne', { id: conversation.id }),
@@ -79,13 +79,9 @@ export async function executeSingleArchiveWithUndo({
           undoHistory?.recordMutation(reverted, getConversation?.(reverted.id))
           pushNotice({
             type: 'notification',
-            level: 'info',
+            level: 'success',
             tag,
-            title: t('shell.archive.undoCompletedTitle', { verb: undoVerb }),
-            body: targetArchived
-              ? t('shell.archive.undoCompletedSingleBody', { id: conversation.id })
-              : t('shell.archive.undoReArchivedSingleBody', { id: conversation.id }),
-            target,
+            title: t(targetArchived ? 'shell.archive.undoArchiveCompleted' : 'shell.archive.undoRestoreCompleted', { id: conversation.id }),
           })
         } catch (err) {
           pushNotice({
@@ -147,32 +143,15 @@ export function archiveBatchNotice(
   action?: ToastNoticeAction,
 ): Omit<ToastNotice, 'id' | 'createdAt'> {
   const verb = archived ? t('shell.archive.verbArchive') : t('shell.archive.verbRestore')
-  if (outcome.rejected === 0) {
-    const singular = outcome.fulfilled === 1
-    return {
-      type: 'notification',
-      level: 'info',
-      title: singular
-        ? t(archived ? 'shell.archive.archivedOneInBatch' : 'shell.archive.restoredOneInBatch')
-        : t(archived ? 'shell.archive.archivedMany' : 'shell.archive.restoredMany', { count: outcome.fulfilled }),
-      success: true,
-      ...(action !== undefined ? { durationMs: ARCHIVE_UNDO_DURATION_MS, action } : {}),
-    }
-  }
-  const suffix = outcome.firstError !== undefined ? t('shell.archive.errorSuffix', { error: outcome.firstError }) : ''
-  if (outcome.fulfilled === 0) {
-    return {
-      type: 'notification',
-      level: 'error',
-      title: t('shell.archive.failedTitle', { verb }),
-      body: t('shell.archive.failedBody', { verb, count: outcome.rejected }) + suffix,
-    }
-  }
-  return {
-    type: 'notification',
-    level: 'warning',
-    title: t('shell.archive.partialTitle', { verb }),
-    body: t('shell.archive.partialBody', { fulfilled: outcome.fulfilled, rejected: outcome.rejected }) + suffix,
-    ...(action !== undefined ? { action } : {}),
-  }
+  const success = outcome.fulfilled === 1
+    ? t(archived ? 'shell.archive.archivedOneInBatch' : 'shell.archive.restoredOneInBatch')
+    : t(archived ? 'shell.archive.archivedMany' : 'shell.archive.restoredMany', { count: outcome.fulfilled })
+  const notice = batchResultNotice(t, outcome, {
+    success,
+    partial: t('shell.archive.partialTitle', { verb }),
+    failure: t('shell.archive.failedTitle', { verb }),
+  })
+  return action !== undefined && outcome.fulfilled > 0
+    ? { ...notice, action, ...(notice.level === 'success' ? { durationMs: ARCHIVE_UNDO_DURATION_MS } : {}) }
+    : notice
 }

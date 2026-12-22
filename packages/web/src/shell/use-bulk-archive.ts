@@ -91,9 +91,8 @@ export function useBulkArchive({
                 pushNotice({
                   ...base,
                   ...(skipped > 0 ? {
-                    body: base.body
-                      ? base.body + t('shell.archive.undoBatchSkippedSuffix', { skipped })
-                      : t('shell.archive.undoBatchSkipped', { skipped }),
+                    level: base.level === 'success' ? 'warning' : base.level,
+                    body: [base.body, t('shell.archive.undoBatchSkipped', { skipped })].filter(Boolean).join('\n'),
                   } : {}),
                 })
               },

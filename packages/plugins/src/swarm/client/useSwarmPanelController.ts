@@ -223,7 +223,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
       })
       .catch((err: unknown) => {
         if (!isGuardValid(targetConvId, epoch)) return
-        const msg = errorText(err); setCloseError(msg); ctx.notify(C.panelCloseFailed(msg, locale), 'error')
+        setCloseError(C.panelCloseFailed(errorText(err), locale))
       })
       .finally(() => { if (isGuardValid(targetConvId, epoch)) setBusyAction(undefined) })
   }

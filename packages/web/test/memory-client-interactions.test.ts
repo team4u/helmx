@@ -96,7 +96,7 @@ describe('memory-client-interactions', () => {
       assert.deepEqual(ui.notifications, [])
       await save(ui.host)
       assert.equal(calls.find((c) => c.action === 'set' && c.profileId === 'b')?.input.text, 'B 修改')
-      assert.deepEqual(ui.notifications, [{ message: 'Long-term memory saved.', tone: 'info' }])
+      assert.deepEqual(ui.notifications, [{ message: 'Long-term memory saved.', tone: 'success' }])
     })
   })
 
@@ -246,7 +246,7 @@ describe('memory-client-interactions', () => {
       await actClick(dreamRunButton(ui.host))
       assert.equal(await editorValue(ui.host), '原文\n- 整理新增行')
       assert.ok(!ui.host.querySelector('.memory-dream-notice') && statusCalls >= 2 && saveButton(ui.host).disabled && !/Unsaved changes/.test(ui.host.textContent!))
-      assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'info' }])
+      assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'success' }])
     })
 
     gets = 0
@@ -275,7 +275,7 @@ describe('memory-client-interactions', () => {
       assert.ok(/Dream status unavailable; manual organizing still works/.test(ui.host.textContent!) && /boom: dream_status 503/.test(ui.host.textContent!) && !dreamRunButton(ui.host).disabled)
       statusFails = false
       await actClick(dreamRunButton(ui.host))
-      assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'info' }])
+      assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'success' }])
       assert.match(ui.host.textContent!, /daily 03:00/)
       assert.equal(await editorValue(ui.host), '原文\n- 整理新增行')
     })
@@ -352,7 +352,7 @@ describe('memory-client-interactions', () => {
     }, async (ui) => {
       await actClick(dreamRunButton(ui.host))
       assert.equal(await editorValue(ui.host), '原文')
-      assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'info' }])
+      assert.deepEqual(ui.notifications, [{ message: 'Dream applied (2 candidates merged).', tone: 'success' }])
       assert.ok(ui.host.querySelector('[role="alert"].memory-dream-refresh-error') && /failed to reload it; the editor still shows the previous version/.test(ui.host.textContent!))
       await actClick(buttonByText(ui.host, /^Retry$/))
       assert.equal(await editorValue(ui.host), '原文\n- 整理新增行')
@@ -370,8 +370,8 @@ describe('memory-client-interactions', () => {
       await actClick(buttonByText(ui.host, /^Pause auto$/))
       await actClick(buttonByText(ui.host, /^Resume auto$/))
       assert.deepEqual(ui.notifications, [
-        { message: 'Daily auto-organize paused.', tone: 'info' },
-        { message: 'Daily auto-organize resumed.', tone: 'info' },
+        { message: 'Daily auto-organize paused.', tone: 'success' },
+        { message: 'Daily auto-organize resumed.', tone: 'success' },
       ])
     })
   })

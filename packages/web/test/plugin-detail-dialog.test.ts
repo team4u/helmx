@@ -217,8 +217,8 @@ test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGenera
       assert.equal(reloads, 1)
       await actClick(buttonByText(container, 'Clear')!)
       assert.deepEqual(store.getNotices().map((n) => [n.level, n.title, n.body]), [
-        ['info', 'Configuration field reset', 'Endpoint restored to default'],
-        ['info', 'Secret cleared', 'Access token cleared'],
+        ['success', 'Restored Endpoint to its default', undefined],
+        ['success', 'Cleared Access token', undefined],
       ])
     }),
   )
@@ -240,7 +240,7 @@ test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGenera
   assertMatches(enField, [/API key/, /Provider credential\./]); assert.ok(!enField.includes('接口密钥'))
 
   const zhDrawer = renderDrawerHtml({ plugin: makePlugin({ id: 'external:broken', name: { en: 'Broken Plugin', 'zh-CN': '损坏插件' }, description: undefined, enabled: false, status: 'failed', tools: [], actions: [], hooks: [], error: { code: 'plugin_load_failed', message: 'missing entry', stage: 'load' } }) }, makeTestStore({ locale: 'zh-CN' }))
-  assertMatches(zhDrawer, [/损坏插件/, /加载失败/, /当前状态/, /异常/, /启用插件/, /插件加载或启用失败/, /故障阶段：模块加载（load） · 错误码：/, /能力清单/, /无声明工具/, /无声明动作/, /无拦截钩子/, /配置项/])
+  assertMatches(zhDrawer, [/损坏插件/, /当前状态/, /异常/, /启用插件/, /插件加载或启用失败/, /故障阶段：模块加载（load） · 错误码：/, /能力清单/, /无声明工具/, /无声明动作/, /无拦截钩子/, /配置项/])
   assert.doesNotMatch(zhDrawer, /Current status|Capabilities/)
 
   assertMatches(renderFormHtml({ pluginId: 'test:zh-form', locale: 'zh-CN', onSaved: () => {}, config: { values: { endpoint: 'http://localhost', apiKey: '******', enabled: true }, sources: { endpoint: 'default', apiKey: 'configured' }, schema: configSchema({ endpoint: { type: 'string', 'x-helmx': { title: { en: 'Endpoint', 'zh-CN': '端点' } } }, apiKey: { type: 'string', 'x-helmx': { title: { en: 'API key', 'zh-CN': '密钥' }, secret: true } }, enabled: { type: 'boolean', 'x-helmx': { title: { en: 'Enabled', 'zh-CN': '启用' } } } }) } }), [/默认/, /已配置/, /已配置（留空保持不变）/, /清除/, /保存配置/, /aria-checked="true"/])

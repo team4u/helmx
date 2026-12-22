@@ -68,7 +68,7 @@ function WorkflowRunCard(props: {
           {canResume ? (
             <IconButton
               variant="secondary" size="xs" icon="rotate-cw" pending={actionCtl.pendingKey === `resume:${run.id}`} disabled={actionCtl.pending} label={t(COPY.resume)} title={t(COPY.resume)}
-              onClick={() => launchExistingWorkflowRun(actionCtl, { run, kind: 'resume', onSuccess: (newId) => ctx.notify(resumeInitiatedNotice(newId, locale)) })}
+              onClick={() => launchExistingWorkflowRun(actionCtl, { run, kind: 'resume', onSuccess: (newId) => ctx.notify(resumeInitiatedNotice(newId, locale), 'info') })}
             />
           ) : null}
           {canReplay ? (
@@ -77,7 +77,7 @@ function WorkflowRunCard(props: {
               pending={actionCtl.pendingKey === `replay:${run.id}`} disabled={actionCtl.pending}
               onSubmitArgs={(args, cb) => launchExistingWorkflowRun(actionCtl, {
                 run, kind: 'replay', args,
-                onSuccess: (newRunId) => { if (newRunId !== undefined) ctx.notify(replayAcceptedNotice(newRunId, locale)); cb.resetAndClose() },
+                onSuccess: (newRunId) => { if (newRunId !== undefined) ctx.notify(replayAcceptedNotice(newRunId, locale), 'info'); cb.resetAndClose() },
                 onError: cb.setError,
               })}
             />
@@ -157,7 +157,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
         actions={
           <>
             {conversationId !== undefined && resumableRuns.length > 0 ? (
-              <Button size="xs" icon="rotate-cw" pending={batchResume.pending} title={t(COPY.workbenchResumeTitle)} onClick={() => batchResume.resumeFailed({ conversationId }, { notifyNoneAsInfo: true })}>
+              <Button size="xs" icon="rotate-cw" pending={batchResume.pending} title={t(COPY.workbenchResumeTitle)} onClick={() => batchResume.resumeFailed({ conversationId })}>
                 {workbenchResumeFailedButton(resumableRuns.length, locale)}
               </Button>
             ) : null}

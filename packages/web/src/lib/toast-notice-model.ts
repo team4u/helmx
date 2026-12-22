@@ -7,8 +7,12 @@ function hasNoticeAction(notice: NewNotice): boolean {
   return notice.action !== undefined || notice.view !== undefined || notice.target !== undefined
 }
 
+export function isTransientNotice(notice: Pick<NewNotice, 'level'>): boolean {
+  return notice.level === 'info' || notice.level === 'success'
+}
+
 export function isBriefNotice(notice: NewNotice): boolean {
-  return notice.level === 'info' && !notice.body?.trim() && !hasNoticeAction(notice)
+  return isTransientNotice(notice) && !notice.body?.trim() && !hasNoticeAction(notice)
 }
 
 export function shouldReplaceNotice(existing: ToastNotice, next: NewNotice): boolean {
@@ -23,8 +27,9 @@ export function shouldReplaceNotice(existing: ToastNotice, next: NewNotice): boo
 
 function noticePriority(notice: ToastNotice): number {
   if (notice.id === ESC_ABORT_NOTICE_ID) return -1
-  if (notice.level === 'info' && notice.action) return 0
-  if (notice.level !== 'info') return 1
+  const transient = isTransientNotice(notice)
+  if (transient && notice.action) return 0
+  if (!transient) return 1
   return hasNoticeAction(notice) ? 2 : 3
 }
 

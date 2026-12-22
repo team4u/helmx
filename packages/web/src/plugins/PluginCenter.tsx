@@ -4,8 +4,7 @@ import { resolveLocalizedText, type PluginSummary } from '@helmx/protocol/browse
 import { ToolbarAction } from '../centers/CenterPrimitives.js'
 import { notify, useAsyncOps, useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { ApiClientError, pluginsApi } from '../lib/api.js'
-import { errorText } from '../lib/error-text.js'
+import { pluginsApi } from '../lib/api.js'
 import { useCatalogActions, useOptionalGroupedUi, usePluginConfigCatalog, usePlugins, useSkills, useStoreActions } from '../lib/store-context.js'
 import type { PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
@@ -17,7 +16,7 @@ import { PluginCard } from './PluginCard.js'
 import { PluginDetailDialog } from './PluginDetailDialog.js'
 import { PluginInstallModal } from './PluginInstallModal.js'
 import { filterPlugins, pluginStatusTabLabel, pluginsCenterTab, summarizePlugins, type PluginStatusFilter } from './plugin-center-model.js'
-import { formatBatchUpdateSummary, formatUpdateResultDetail, listManagedPlugins, pluginPackageErrorText } from './plugin-package-model.js'
+import { formatBatchUpdateSummary, formatUpdateResultDetail, isPluginConflict, listManagedPlugins, pluginPackageErrorText, pluginToggleErrorText } from './plugin-package-model.js'
 
 const PLUGIN_STATUS_TABS: ReadonlyArray<PluginStatusFilter> = ['all', 'views', 'enabled', 'disabled']
 const CORE_FILTER_TABS: ReadonlyArray<CoreCapabilityFilter> = ['all', 'actions', 'skills']
@@ -40,7 +39,8 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   const ops = useAsyncOps<'refresh'>()
 
   const [refreshingCore, setRefreshingCore] = useState(false)
-  const [togglingId, setTogglingId] = useState<string | null>(null)
+  const togglingRef = useRef(new Set<string>())
+  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set())
   const [installOpen, setInstallOpen] = useState(false)
   const [updatingIds, setUpdatingIds] = useState<ReadonlySet<string>>(() => new Set())
   const [batchUpdate, setBatchUpdate] = useState<{ current: number; total: number } | null>(null)
@@ -93,18 +93,30 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
   }
 
   const handleTogglePlugin = async (plugin: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => {
-    if (togglingId === plugin.id) return
-    setTogglingId(plugin.id)
+    if (togglingRef.current.has(plugin.id)) return
+    togglingRef.current.add(plugin.id)
+    setTogglingIds(new Set(togglingRef.current))
     const nextEnabled = targetEnabled ?? !plugin.enabled
     const name = resolveLocalizedText(plugin.name, locale) || plugin.id
     try {
-      if (nextEnabled) await pluginsApi.enable(plugin.id); else await pluginsApi.disable(plugin.id, options)
-      notify(pushNotice, 'info', t(nextEnabled ? 'plugins.notice.enabledTitle' : 'plugins.notice.disabledTitle'), t(nextEnabled ? 'plugins.notice.enabledBody' : 'plugins.notice.disabledBody', { name }))
+      if (nextEnabled) await pluginsApi.enable(plugin.id)
+      else await pluginsApi.disable(plugin.id, options)
+      notify(pushNotice, 'success', t(nextEnabled ? 'plugins.notice.enabled' : 'plugins.notice.disabled', { name }))
+    } finally {
+      togglingRef.current.delete(plugin.id)
+      if (ops.isMounted()) setTogglingIds(new Set(togglingRef.current))
+    }
+  }
+
+  const handleListToggle = async (plugin: PluginSummary, enabled: boolean) => {
+    try {
+      await handleTogglePlugin(plugin, enabled)
     } catch (err) {
-      notify(pushNotice, 'error', t(nextEnabled ? 'plugins.notice.enableFailedTitle' : 'plugins.notice.disableFailedTitle'),
-        err instanceof ApiClientError && err.status === 409 ? t('plugins.notice.liveTasksError', { code: err.code }) : errorText(err))
-      throw err
-    } finally { setTogglingId(null) }
+      const name = resolveLocalizedText(plugin.name, locale) || plugin.id
+      const detail = pluginToggleErrorText(err, t)
+      notify(pushNotice, 'error', t(enabled ? 'plugins.notice.enableFailed' : 'plugins.notice.disableFailed', { name }),
+        !enabled && isPluginConflict(err, 'plugin_in_use') ? t('plugins.notice.inUseHint', { detail }) : detail)
+    }
   }
 
   const handleUpdateSingle = async (plugin: PluginSummary) => {
@@ -114,10 +126,10 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
       try {
         const result = await pluginsApi.update(plugin.id)
         if (!ops.isMounted()) return
-        notify(pushNotice, 'info', t('plugins.package.updateNoticeTitle'), t('plugins.package.updateNoticeBody', { name, detail: formatUpdateResultDetail(result, t) }))
+        notify(pushNotice, 'success', t('plugins.package.updateNotice', { name, detail: formatUpdateResultDetail(result, t) }))
         handlePackageChanged()
       } catch (err) {
-        if (ops.isMounted()) notify(pushNotice, 'error', t('plugins.package.updateFailedNoticeTitle'), t('plugins.package.updateNoticeBody', { name, detail: pluginPackageErrorText(err, t('plugins.package.action.update'), t) }))
+        if (ops.isMounted()) notify(pushNotice, 'error', t('plugins.package.updateFailedNotice', { name }), pluginPackageErrorText(err, t('plugins.package.action.update'), t))
       }
     })
   }
@@ -141,8 +153,15 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
       }
       if (!ops.isMounted()) return
       handlePackageChanged()
-      const summary = formatBatchUpdateSummary({ updated, unchanged, failed: failures.length }, t)
-      notify(pushNotice, failures.length > 0 ? 'error' : 'info', t(failures.length > 0 ? 'plugins.package.updateAllPartialTitle' : 'plugins.package.updateAllDoneTitle'), failures.length > 0 ? `${summary} (${failures.join('; ')})` : summary)
+      const failed = failures.length
+      const summary = formatBatchUpdateSummary({ updated, unchanged, failed }, t)
+      if (failed === 0) {
+        notify(pushNotice, 'success', t('plugins.package.updateAllDone', { summary }))
+      } else {
+        const allFailed = failed === targets.length
+        const title = allFailed ? t('plugins.package.updateAllFailed', { count: failed }) : t('plugins.package.updateAllPartial', { summary })
+        notify(pushNotice, allFailed ? 'error' : 'warning', title, failures.join(' · '))
+      }
     } finally { batchRunningRef.current = false; if (ops.isMounted()) setBatchUpdate(null) }
   }
 
@@ -187,13 +206,13 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
         <CoreCapabilityCard owner={item as CoreCapabilityOwner} selected={coreNav.selectedId === item.id} onSelect={() => coreNav.select(item.id)} />
       ) : (
         <PluginCard plugin={item as PluginSummary} selected={pluginNav.selectedId === item.id} onSelect={() => pluginNav.select(item.id)}
-          onToggle={(enabled) => handleTogglePlugin(item as PluginSummary, enabled)} toggling={togglingId === item.id}
+          onToggle={(enabled) => handleListToggle(item as PluginSummary, enabled)} toggling={togglingIds.has(item.id)}
           onUpdate={(item as PluginSummary).managed !== undefined ? () => handleUpdateSingle(item as PluginSummary) : undefined}
           updating={updatingIds.has(item.id)} updateDisabled={batchUpdate !== null || updatingIds.size > 0} />
       )}
       overlays={
         <>
-          <PluginDetailDialog plugin={pluginNav.selectedItem} open={pluginNav.isDialogOpen} onClose={pluginNav.close} onToggleEnabled={handleTogglePlugin} toggling={togglingId === pluginNav.selectedItem?.id}
+          <PluginDetailDialog plugin={pluginNav.selectedItem} open={pluginNav.isDialogOpen} onClose={pluginNav.close} onToggleEnabled={handleTogglePlugin} toggling={pluginNav.selectedItem !== null && togglingIds.has(pluginNav.selectedItem.id)}
             externalUpdating={batchUpdate !== null || (pluginNav.selectedItem ? updatingIds.has(pluginNav.selectedItem.id) : false)}
             onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDialog} skills={skills} navigate={pluginNav.navigate} onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} />
           <CoreCapabilityDetailDialog owner={coreNav.selectedItem} open={coreNav.isDialogOpen} selectedActionId={selectedCoreActionId} onClose={coreNav.close}
@@ -202,8 +221,8 @@ export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCe
           <PluginInstallModal open={installOpen} onClose={() => setInstallOpen(false)} inline={inlineDialog}
             onInstalled={(pluginId, enableError) => {
               pluginNav.select(pluginId); handlePackageChanged()
-              if (enableError) notify(pushNotice, 'error', t('plugins.notice.installEnableFailedTitle'), `${enableError.code}: ${enableError.message}`)
-              else notify(pushNotice, 'info', t('plugins.package.installNoticeTitle'), t('plugins.package.installNoticeBody', { id: pluginId }))
+              if (enableError) notify(pushNotice, 'warning', t('plugins.notice.installEnableFailed', { id: pluginId }), `${enableError.code}: ${enableError.message}`)
+              else notify(pushNotice, 'success', t('plugins.package.installNotice', { id: pluginId }))
             }} />
         </>
       }

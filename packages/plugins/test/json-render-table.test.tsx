@@ -7,6 +7,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
 import { resolveSpecAction } from '../src/json-render/client/spec-action.js'
 import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
@@ -350,7 +351,7 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   assert.ok(resolveSpecAction(dispatched[1]!.raw, dispatched[1]!.scope, 7).kind === 'send')
   assert.ok(dispatched[1]!.key.endsWith('-row-a-1'))
 
-  const errCtx: Record<string, unknown> = { ...makeCtx(), actionError: (key: string) => (key.endsWith('-row-a-0') ? 'boom' : undefined), retryAction: (key: string) => { ((errCtx as Record<string, unknown>)['retried'] as string[] | undefined)?.push(key) ?? ((errCtx as Record<string, unknown>)['retried'] = [key]) } }
+  const errCtx: Record<string, unknown> = { ...makeCtx(), actionError: (key: string) => (key.endsWith('-row-a-0') ? 'boom' : undefined), retryActionFor: (key: string) => () => { ((errCtx as Record<string, unknown>)['retried'] as string[] | undefined)?.push(key) ?? ((errCtx as Record<string, unknown>)['retried'] = [key]) } }
   root.render({ component: 'Table', rowKey: 'id', rows, rowActions: [{ label: 'Go', action: { type: 'helmx:send', text: 'x' } }] }, errCtx)
   const inline = container.querySelector('.jr-row-action .jr-inline-error')
   assert.ok(inline !== null, '使用共享 InlineActionError')
@@ -369,7 +370,7 @@ test('rowActions：$row 作用域派发、危险动作经 ConfirmDialog、只读
   click(findButton(container, 'X')!)
   assert.ok(document.body.querySelector('[role="alertdialog"]') === null, '只读时不弹确认框也不派发')
 
-  const roErr: Record<string, unknown> = { ...makeCtx({ readOnly: true }), actionError: () => 'boom', retryAction: () => {} }
+  const roErr: Record<string, unknown> = { ...makeCtx({ readOnly: true }), actionError: () => 'boom', retryActionFor: () => () => {} }
   root.render({ component: 'Table', rowKey: 'id', rows, rowActions: [{ label: 'Go', action: { type: 'helmx:send', text: 'x' } }] }, roErr)
   assert.ok(container.querySelector('.jr-inline-error button') === null, '只读时不渲染重试按钮')
 })
@@ -523,30 +524,36 @@ test('分页：范围文案、页码夹取、每页条数切换、双语', (t) =
   assert.ok(findButton(container, '下一页') !== undefined)
 })
 
-test('导出：点击时才序列化（渲染不预造），单格式直接复制，多格式菜单；exportable:false 隐藏', (t) => {
+test('导出：点击时才序列化（渲染不预造），单格式直接复制，多格式菜单；exportable:false 隐藏', async (t) => {
   const { container, root } = mount(t)
   const copied: string[] = []
+  const write = deferred<void>()
   const origClipboard = (globalThis.navigator as { clipboard?: unknown } | undefined)?.clipboard
-  Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text) } } })
+  Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text); if (copied.length === 2) await write.promise } } })
   t.onTestFinished(() => { if (origClipboard === undefined) delete (globalThis.navigator as { clipboard?: unknown }).clipboard; else Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: origClipboard }) })
-  root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, makeCtx())
+  const ctx = makeCtx()
+  root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, ctx)
   assert.ok(container.querySelector('.jr-toolbar-actions button') !== null)
   const menuTrigger = container.querySelector('.jr-toolbar-actions button')!
   React.act(() => { menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })) })
   assert.ok(copied.length === 0, '打开菜单不复制')
   const menuItems = [...document.querySelectorAll('[role="menuitem"]')]
   assert.ok(menuItems.length === 3)
-  click(menuItems[0]!)
+  await React.act(async () => { (menuItems[0] as HTMLElement).click() })
   assert.ok(copied.length === 1, '点击菜单项才序列化复制')
   assert.ok(copied[0]!.split('\r\n').length === 5, 'online 4 行 + 表头')
+  assert.deepEqual(ctx.notices, [{ message: 'Table data copied', tone: 'success' }])
 
   root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: false }, makeCtx())
   assert.ok(container.querySelector('.jr-toolbar-actions') === null)
   root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: ['json'] }, makeCtx())
   assert.ok(container.querySelector('.jr-toolbar-actions button') !== null, '单选项渲染直接按钮')
-  click(container.querySelector('.jr-toolbar-actions button')!)
-  assert.ok(copied.length === 2)
+  const exportButton = container.querySelector<HTMLButtonElement>('.jr-toolbar-actions button')!
+  await React.act(async () => { exportButton.click(); exportButton.click() })
+  assert.ok(copied.length === 2 && exportButton.disabled)
   assert.ok(copied[1]!.startsWith('['))
+  await React.act(async () => write.resolve())
+  assert.ok(!exportButton.disabled)
 })
 
 test('只读：搜索/过滤/选择/展开/导出全部禁用或隐藏，但内容可浏览', (t) => {

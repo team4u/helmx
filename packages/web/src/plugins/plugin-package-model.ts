@@ -1,9 +1,10 @@
 import type {
   HelmxLocale, PluginDoctorReport, PluginPackageSource, PluginSummary, PluginUpdateResult,
 } from '@helmx/protocol/browser'
-import { isAbsoluteTargetPath } from '@helmx/protocol/browser'
+import { CoreRpcError, isAbsoluteTargetPath } from '@helmx/protocol/browser'
 import { isPlainRecord } from '../centers/center-utils.js'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
+import { errorText } from '../lib/error-text.js'
 
 export type PluginSourceKindHint = 'npm' | 'git' | 'local' | 'unknown'
 export interface PluginSourceHint { kind: PluginSourceKindHint; label: string }
@@ -53,11 +54,23 @@ export const buildDoctorCheckItems = (report: PluginDoctorReport): PluginDoctorC
     errorText: c.error === undefined ? '' : `${c.error.code}: ${c.error.message}`,
   }))
 
+export function isPluginConflict<Code extends 'plugin_in_use' | 'plugin_has_live_tasks'>(
+  err: unknown, code: Code,
+): err is CoreRpcError & { status: 409; code: Code } {
+  return err instanceof CoreRpcError && err.status === 409 && err.code === code
+}
+
+function pluginRequestErrorText(err: unknown): string {
+  return err instanceof CoreRpcError ? `${err.code}: ${err.message}` : errorText(err)
+}
+
+export function pluginToggleErrorText(err: unknown, t: WebMessageTranslator): string {
+  const detail = pluginRequestErrorText(err)
+  return isPluginConflict(err, 'plugin_has_live_tasks') ? t('plugins.notice.liveTasksError', { detail }) : detail
+}
+
 export function pluginPackageErrorText(err: unknown, action: string, t: WebMessageTranslator): string {
-  if (err instanceof Error && 'status' in err && (err as { status?: number }).status === 409) {
-    return t('plugins.package.errorLiveTasks', { action, code: (err as { code?: string }).code ?? 'plugin_has_live_tasks' })
-  }
-  return err instanceof Error ? t('plugins.package.errorWithMessage', { action, message: err.message }) : t('plugins.package.errorGeneric', { action })
+  return err instanceof Error ? t('plugins.package.errorWithMessage', { action, message: pluginToggleErrorText(err, t) }) : t('plugins.package.errorGeneric', { action })
 }
 
 function isDoctorReportShape(v: unknown): v is PluginDoctorReport {
@@ -73,8 +86,8 @@ export function extractDoctorReport(err: unknown): PluginDoctorReport | null {
 export function formatUpdateResultDetail(result: PluginUpdateResult, t: WebMessageTranslator): string {
   const version = result.record.version || t('plugins.package.unknownVersion')
   return result.changed
-    ? t('plugins.package.updatedBody', { version, previous: result.previousVersion || t('plugins.package.unknownVersion') })
-    : t('plugins.package.unchangedBody', { version })
+    ? t('plugins.package.updatedDetail', { version, previous: result.previousVersion || t('plugins.package.unknownVersion') })
+    : t('plugins.package.unchangedDetail', { version })
 }
 
 export function formatBatchUpdateSummary(counts: { updated: number; unchanged: number; failed: number }, t: WebMessageTranslator): string {

@@ -18,6 +18,7 @@ import {
   type OpenScreenOptions,
   type PluginClientContext,
   type PluginNotifyOptions,
+  type UiNoticeLevel,
   type PluginSummary,
   type Profile,
   type SkillSummary,
@@ -211,7 +212,7 @@ export interface SpyPluginClientContext extends PluginClientContext {
   closeWorkbenchCalls: number
   notifyCalls: Array<{
     message: string
-    tone?: 'info' | 'warning' | 'error'
+    tone?: UiNoticeLevel
     options?: PluginNotifyOptions
   }>
 }

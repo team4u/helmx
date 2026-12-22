@@ -28,6 +28,7 @@ import {
   type OmniboxSurfaceContext,
   type PluginSearchItem,
   type PluginSearchItemActionConfirm,
+  type PluginSearchItemActionSecondaryAction,
   type PluginSearchItemKind,
   type PluginSearchItemSecondaryAction,
   type PluginSearchProvider,
@@ -251,7 +252,7 @@ function parseSecondaryAction(raw: unknown, redact: (t: string) => string): Plug
   if (hasTarget === (raw['actionId'] !== undefined)) throw BAD_HIT
 
   if (hasTarget) {
-    if (raw['input'] !== undefined || raw['confirm'] !== undefined || raw['successNotice'] !== undefined) throw BAD_HIT
+    if (raw['input'] !== undefined || raw['confirm'] !== undefined || raw['successNotice'] !== undefined || raw['noticeLevel'] !== undefined) throw BAD_HIT
     const target = redact(reqStr(raw['target'], MAX_TARGET_LENGTH))
     const focusAnchor = optStr(raw['focusAnchor'], MAX_FOCUS_ANCHOR_LENGTH)
     return pickDefined({ label, target, icon, focusAnchor: focusAnchor !== undefined ? redact(focusAnchor) : undefined })
@@ -277,7 +278,9 @@ function parseSecondaryAction(raw: unknown, redact: (t: string) => string): Plug
       danger: c['danger'] as boolean | undefined,
     })
   }
-  return pickDefined({ label, actionId, input, icon, confirm, successNotice: optLoc(raw['successNotice'], redact) })
+  const noticeLevel = raw['noticeLevel']
+  if (noticeLevel !== undefined && noticeLevel !== 'info' && noticeLevel !== 'success') throw BAD_HIT
+  return pickDefined({ label, actionId, input, icon, confirm, successNotice: optLoc(raw['successNotice'], redact), noticeLevel } satisfies PluginSearchItemActionSecondaryAction)
 }
 
 function validateAndProjectPluginHit(

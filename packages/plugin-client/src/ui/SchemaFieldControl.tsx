@@ -4,7 +4,7 @@
  * `<PluginClientHostContext.Provider>` never crashes. Fast Refresh compliant.
  */
 import React, { useContext, useId, useMemo, useState } from 'react'
-import type { HelmxLocale } from '@helmx/protocol/browser'
+import type { HelmxLocale, UiNoticeLevel } from '@helmx/protocol/browser'
 import { Badge, Button, IconButton, Input, isImeComposingEvent, MultiSelect, Select, Stack, Switch, Textarea } from '@helmx/ui'
 import { PluginClientHostContext } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
@@ -38,7 +38,7 @@ export interface SchemaFieldControlProps {
   browseDisabledReason?: string
   locale?: HelmxLocale
   copy?: SchemaFieldControlCopyOverride
-  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
+  onNotice?: (message: string, tone: UiNoticeLevel, body?: string) => void
 }
 
 interface SelectBase {
@@ -206,7 +206,7 @@ function ModelFieldControl({
 }: {
   spec: Extract<SchemaFieldSpec, { kind: 'model' }>; value: string; id?: string; ariaLabel?: string
   size: 'sm' | 'md'; invalid?: boolean; disabled: boolean; copy: SchemaFieldControlCopy
-  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void; onChange: (next: string) => void
+  onNotice?: (message: string, tone: UiNoticeLevel, body?: string) => void; onChange: (next: string) => void
 }) {
   const port = useContext(PluginClientHostContext)
   const unsetText = spec.placeholderLabel ?? copy.modelUnset

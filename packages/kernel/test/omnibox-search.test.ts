@@ -284,7 +284,7 @@ test('runOmniboxSearch: timeout/error isolation, shape/secondaryAction validatio
           impl: {
             search: () => [
               { id: 'ok-nav', kind: 'resource', title: 'Deploy', target: 'screen:demo:wf/l?p=1', score: 95, secondaryAction: { label: { en: `Run ${SECRET}`, 'zh-CN': '运行' }, icon: 'play', target: `screen:demo:wf/l?tok=${SECRET}`, focusAnchor: `anchor-${SECRET}` } },
-              { id: 'ok-action', kind: 'resource', title: 'Action', target: 'screen:demo:wf/l?p=2', score: 94, secondaryAction: { label: { en: 'Run', 'zh-CN': '运行' }, icon: 'play', actionId: 'run', input: { preset: 'p2', note: `tok=${SECRET}` }, confirm: { title: { en: 'C', 'zh-CN': '确' }, description: { en: `T ${SECRET}`, 'zh-CN': `目 ${SECRET}` }, confirmText: { en: 'Go', 'zh-CN': '走' }, danger: false }, successNotice: { en: `Done ${SECRET}`, 'zh-CN': '完' } } },
+              { id: 'ok-action', kind: 'resource', title: 'Action', target: 'screen:demo:wf/l?p=2', score: 94, secondaryAction: { label: { en: 'Run', 'zh-CN': '运行' }, icon: 'play', actionId: 'run', input: { preset: 'p2', note: `tok=${SECRET}` }, confirm: { title: { en: 'C', 'zh-CN': '确' }, description: { en: `T ${SECRET}`, 'zh-CN': `目 ${SECRET}` }, confirmText: { en: 'Go', 'zh-CN': '走' }, danger: false }, noticeLevel: 'info', successNotice: { en: `Done ${SECRET}`, 'zh-CN': '完' } } },
               { id: 'bad-empty', kind: 'resource', title: 'B1', target: 'screen:demo:wf/l?p=3', score: 90, secondaryAction: { label: '', target: 'screen:demo:wf/l?p=3' } as unknown as PluginSearchItem['secondaryAction'] },
               { id: 'bad-both', kind: 'resource', title: 'B2', target: 'screen:demo:wf/l?p=4', score: 89, secondaryAction: { label: 'R', target: 'screen:demo:wf/l?p=4', actionId: 'run' } as unknown as PluginSearchItem['secondaryAction'] },
               { id: 'bad-input', kind: 'resource', title: 'B3', target: 'screen:demo:wf/l?p=5', score: 88, secondaryAction: { label: 'R', actionId: 'run', input: ['arr'] } as unknown as PluginSearchItem['secondaryAction'] },
@@ -301,6 +301,7 @@ test('runOmniboxSearch: timeout/error isolation, shape/secondaryAction validatio
   assert.ok(navSa && 'focusAnchor' in navSa && navSa.focusAnchor === 'anchor-[REDACTED]')
   const actSa = secAct.pluginItems.find((i) => i.itemId === 'ok-action')!.secondaryAction
   assert.ok(actSa && 'input' in actSa)
+  assert.equal(actSa.noticeLevel, 'info')
   assert.deepEqual(actSa.input, { preset: 'p2', note: 'tok=[REDACTED]' })
 
   // Surface affinity matching, tier caps, contextOnly across screen/conversation/overview/agent

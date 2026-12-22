@@ -161,7 +161,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     const built = buildSavePayloadFromDraft(draft)
     if (!built.ok) return setFormError(built.error)
     if (!(await actions.run('save', built.payload, { key: 'save' }))) return
-    ctx.notify(locale === 'zh-CN' ? 'ACP 代理配置已保存' : 'ACP agent saved', 'info')
+    ctx.notify(locale === 'zh-CN' ? 'ACP 代理配置已保存' : 'ACP agent saved', 'success')
     closeDialog()
   }
 
@@ -194,14 +194,14 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     const target = pendingDelete
     setPendingDelete(null)
     if (!(await actions.run('remove', { id: target.id }, { key: `remove:${target.id}` }))) return
-    ctx.notify(locale === 'zh-CN' ? `已移除 ACP 代理 ${target.name}` : `Removed ACP agent ${target.name}`, 'info')
+    ctx.notify(locale === 'zh-CN' ? `已移除 ACP 代理 ${target.name}` : `Removed ACP agent ${target.name}`, 'success')
     if (editingId === target.id) dialog.close()
   }
 
   const parkIdle = async (): Promise<void> => {
     const res = await actions.run<{ parkedProcesses: number; busySkipped: number }>('park', {}, { key: 'park' })
     if (!res) return
-    ctx.notify(locale === 'zh-CN' ? `已回收 ${res.parkedProcesses} 个空闲进程` : `Parked ${res.parkedProcesses} warm idle process(es)`, 'info')
+    ctx.notify(locale === 'zh-CN' ? `已回收 ${res.parkedProcesses} 个空闲进程` : `Parked ${res.parkedProcesses} warm idle process(es)`, 'success')
   }
 
   return {

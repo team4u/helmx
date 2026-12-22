@@ -166,9 +166,9 @@ export async function executePluginSlashAction(cmd: QualifiedCommand, deps: Plug
   const actionInput = deps.args && argField ? { ...baseInput, [argField]: deps.args } : cmd.spec.input
   try {
     await deps.invokePluginAction(commandActionPluginId(cmd), cmd.spec.actionId, actionInput, deps.conversationId)
-    deps.pushNotice({ type: 'notification', level: 'info', title: t('composer.command.executed'), body: formatPluginCommandLabel(cmd, deps.locale), ...(target ? { target } : {}) })
+    deps.pushNotice({ type: 'notification', level: 'success', title: t('composer.command.executed', { command: formatPluginCommandLabel(cmd, deps.locale) }) })
   } catch (err: unknown) {
-    deps.pushNotice({ type: 'notification', level: 'error', title: t('composer.command.failed', { command: `/${cmd.spec.slash ?? cmd.spec.id}` }), body: err instanceof Error ? err.message : String(err), ...(target ? { target } : {}) })
+    deps.pushNotice({ type: 'notification', level: 'error', title: t('composer.command.failed', { command: formatPluginCommandLabel(cmd, deps.locale) }), body: err instanceof Error ? err.message : String(err), ...(target ? { target } : {}) })
     throw err
   }
 }

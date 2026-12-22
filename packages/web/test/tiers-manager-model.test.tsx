@@ -123,7 +123,7 @@ describe('tiers-manager-model', () => {
       act(() => h.model.patchDraft({ model: 'faux/workhorse', thinkingLevel: '' }))
       await runAndFlush(() => h.model.saveTier())
       assert.deepEqual(ctx.actionCalls, [{ actionId: 'set', input: { id: 'scout', model: 'faux/workhorse', description: coderPreset.description } }])
-      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Saved tier "tier/scout" and synced to kernel.', 'info']])
+      assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Saved tier "tier/scout" and synced to kernel.', 'success']])
       assert.equal(h.model.formError, null)
       assert.deepEqual(h.patches.at(-1)?.patch, { tab: undefined, edit: undefined, create: undefined })
       assert.deepEqual([h.model.dialogOpen, h.model.selectedStarterId], [false, undefined])
@@ -202,7 +202,7 @@ describe('tiers-manager-model', () => {
       act(() => h.model.openSaveTemplate())
       await runAndFlush(() => h.model.saveTemplate({ id: 'weekly', name: 'Weekly', description: 'd' }))
       assert.deepEqual(ok.actionCalls, [{ actionId: 'save_template', input: { id: 'weekly', name: 'Weekly', description: 'd' } }])
-      assert.deepEqual(ok.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Saved template "Weekly".', 'info']])
+      assert.deepEqual(ok.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Saved template "Weekly".', 'success']])
       assert.deepEqual([h.model.saveTemplateOpen, h.model.templateSaveError], [false, null])
     })
 

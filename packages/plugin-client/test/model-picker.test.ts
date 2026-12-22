@@ -12,7 +12,7 @@ import {
   DEFAULT_MODEL_PICKER_COPY, formatModelPickerCopy, formatModelRowDisplay, formatModelShortName,
   initialModelActiveIndex, resolveDefaultChainThinkingLevel, resolveEffectiveThinkingLevel, stepActiveIndex,
 } from '../src/ui/model-picker-model.js'
-import type { PluginClientHostPort } from '../src/host-port.js'
+import type { PluginClientHostPort, PluginClientModelsPort } from '../src/host-port.js'
 import { useHostModels } from '../src/conversation-hooks.js'
 import {
   actClick, actKey, actRender, actType, e, makeStubHostPort, mountDomRoot, mustQuery,
@@ -211,9 +211,9 @@ test('churn isolation, empty/populated popover chrome, CTA, current-row state, a
     assert.ok(popover.querySelector('.composer-model-header .composer-model-search-bar') && popover.querySelector('.composer-model-header .composer-model-header-actions .composer-model-refresh-btn') && popover.querySelector('.composer-model-scroll .popover-header .popover-kbd-hint') === null && popover.querySelector('.composer-model-footer .composer-model-reset') && popover.querySelector('.composer-model-footer .popover-kbd-hint'))
     const currentRow = mustQuery<HTMLElement>(popover, '.composer-model-row[data-current="true"]')
     assert.ok(/gpt-4o-mini/.test(currentRow.textContent ?? '') && !currentRow.classList.contains('popover-item-active'))
-  }, { refreshModels: async () => ({ errors: {} }) })
+  }, { refreshModels: async () => ({ errors: {}, aborted: false, providers: [], providerCatalog: [] }) })
 
-  let resolveRefresh: ((v: { errors: Record<string, string> }) => void) | undefined, refreshedCallbacks = 0
+  let resolveRefresh: ((v: Awaited<ReturnType<NonNullable<PluginClientModelsPort['refreshModels']>>>) => void) | undefined, refreshedCallbacks = 0
   const notices: Array<{ message: string; tone: string }> = []
   const mounted = await mountDomRoot(pickerTree(makeModelsPort({ models: CATALOG_MODELS }, { refreshModels: () => new Promise((r) => { resolveRefresh = r }) }).port, {
     effectiveModel: 'openai/gpt-4o-mini', activeThinkingLevel: 'medium',
@@ -223,8 +223,36 @@ test('churn isolation, empty/populated popover chrome, CTA, current-row state, a
   await actClick(document.body.querySelector('.composer-model-refresh-btn'))
   assert.ok(resolveRefresh !== undefined)
   await mounted.unmount()
-  await actRender(async () => { resolveRefresh?.({ errors: {} }); await Promise.resolve() })
+  await actRender(async () => { resolveRefresh?.({ errors: {}, aborted: false, providers: [], providerCatalog: [] }); await Promise.resolve() })
   assert.deepEqual([refreshedCallbacks, notices.length], [0, 0])
+})
+
+test('ModelPickerControl reports cancelled, failed, partial and completed catalogue refreshes', async () => {
+  const notices: Array<[string, string, string?]> = []
+  const providerCatalog = [{ id: 'dynamic', name: 'Dynamic', modelCount: 2, dynamic: true, authMethods: [] }]
+  let result: Awaited<ReturnType<NonNullable<PluginClientModelsPort['refreshModels']>>> = {
+    providers: [], providerCatalog, aborted: true, errors: {},
+  }
+  await withPicker({ models: CATALOG_MODELS }, {
+    effectiveModel: 'openai/gpt-4o-mini', activeThinkingLevel: 'medium',
+    onNotice: (message, level, body) => { notices.push([message, level, body]) },
+  }, async ({ openPopover }) => {
+    const popover = await openPopover()
+    const refresh = mustQuery<HTMLButtonElement>(popover, '.composer-model-refresh-btn')
+    await actClick(refresh)
+    result = { ...result, aborted: false, errors: { dynamic: 'Unavailable' } }
+    await actClick(refresh)
+    result = { ...result, providerCatalog: [...providerCatalog, { ...providerCatalog[0]!, id: 'other' }] }
+    await actClick(refresh)
+    result = { ...result, errors: {} }
+    await actClick(refresh)
+    assert.deepEqual(notices, [
+      ['Model catalog refresh was cancelled; retry.', 'error', undefined],
+      ['Failed to refresh model catalog', 'error', 'dynamic: Unavailable'],
+      ['Some provider catalog refreshes failed', 'warning', 'dynamic: Unavailable'],
+      ['Model catalog refreshed', 'success', undefined],
+    ])
+  }, { refreshModels: async () => result })
 })
 
 test('ModelPickerControl nextTurnMode: one-turn tab, badge, clear, busy, initialMode, override, field', async () => {

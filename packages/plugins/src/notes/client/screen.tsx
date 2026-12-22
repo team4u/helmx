@@ -397,7 +397,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     const target = formatNavigationTargetHash(buildClientNoteDeepLinkTarget(path, vaultId, anchor))
     if (target) {
       const url = new URL(target, window.location.href)
-      void copyToClipboard(url.href).then((ok) => ctx.notify(t(ok ? NOTES_COPY.copySectionLinkDone : NOTES_COPY.copyContentFailed), ok ? 'info' : 'error'))
+      void copyToClipboard(url.href).then((ok) => ctx.notify(t(ok ? NOTES_COPY.copySectionLinkDone : NOTES_COPY.copyContentFailed), ok ? 'success' : 'error'))
     }
   }
 

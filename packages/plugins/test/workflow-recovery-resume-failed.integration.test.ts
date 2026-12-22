@@ -10,7 +10,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
 import type { KernelRuntime } from '@helmx/kernel'
 import { startHub } from '@helmx/hub-http'
-import type { WorkflowRunSummary } from '../src/contracts.js'
+import { CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, type ConversationSpawnGuardCapability, type WorkflowRunSummary } from '../src/contracts.js'
 import { createMemoryKvStore, WorkflowService, type RunDetail, type RunHeader } from '../src/workflow/runs/index.js'
 import { assertRejectsCode, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 import { makeWorkflowServiceHost, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
@@ -22,6 +22,7 @@ const listConvRuns = async (kernel: KernelRuntime, conversationId: number) =>
 test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次调用幂等 0 新拉起）与真 CLI helmx workflows resume-failed 端到端', async (t) => {
   const dataDir = useTempDir(t, 'helmx-t5-batch-')
   const externalResumes: AgentSpawnRequest[] = []
+  let blockedConversationId: number | undefined
   const faux = makeFauxProvider()
   faux.setResponses(Array.from({ length: 20 }, (_, i) => fauxAssistantMessage(`RESUMED_OK_${i + 1}`)))
 
@@ -29,6 +30,11 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
     kernel.plugins.register({
       id: 'test:ext-runtime', name: 'External Runtime Stub',
       definePlugin(ctx) {
+        ctx.provide<ConversationSpawnGuardCapability>(CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, {
+          assertCanSpawn(conversationId) {
+            if (conversationId === blockedConversationId) throw new HelmxError('conversation_spawn_blocked', 'Conversation is blocked for resume', 409)
+          },
+        })
         ctx.hook.onAgentSpawn(async (req) => {
           if (req.agentType === 'ext:cli' || req.resume === 'pane-ext-4') {
             externalResumes.push(req)
@@ -108,10 +114,11 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
 
     const firstCli = await runCli(['workflows', 'resume-failed', '--current', '--json'], { ...cliEnv, HELMX_CONVERSATION_ID: String(conv1) })
     assert.equal(firstCli.code, 0, firstCli.err)
-    const firstOut = JSON.parse(firstCli.out) as { resumed: WorkflowRunSummary[]; skipped: Array<{ runId: string; reason: string }> }
+    const firstOut = JSON.parse(firstCli.out) as { resumed: WorkflowRunSummary[]; skipped: Array<{ runId: string; reason: string; kind: string }> }
     assert.deepEqual(firstOut.resumed.map((r) => r.replayedFrom), ['wf_fail_dsl_01', 'wf_fail_dsl_02', 'wf_fail_sub_native_03', 'wf_fail_sub_ext_04'])
     assert.equal(firstOut.skipped.length, 1)
     assert.equal(firstOut.skipped[0]!.runId, 'wf_fail_uncertain_05')
+    assert.equal(firstOut.skipped[0]!.kind, 'not_resumable')
     assert.match(firstOut.skipped[0]!.reason, /workflow_action_uncertain/)
 
     const listedConv1 = await listConvRuns(app.kernel, conv1)
@@ -125,6 +132,13 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
     assert.equal(secondCli.code, 0, secondCli.err)
     const secondOut = JSON.parse(secondCli.out) as { resumed: WorkflowRunSummary[]; skipped: unknown[] }
     assert.deepEqual({ resumed: secondOut.resumed.length, skipped: secondOut.skipped.length }, { resumed: 0, skipped: 5 })
+
+    blockedConversationId = conv2
+    const blocked = await app.kernel.plugins.invokeAction('builtin:workflow', 'resume_failed', { conversationId: conv2 })
+    assert.deepEqual(blocked, {
+      resumed: [], skipped: [{ runId: 'wf_fail_conv2_06', reason: 'Conversation is blocked for resume', kind: 'failed' }],
+    })
+    blockedConversationId = undefined
 
     const globalCli = await runCli(['workflows', 'resume-failed', '--all', '--json'], cliEnv)
     assert.equal(globalCli.code, 0, globalCli.err)

@@ -1,6 +1,6 @@
 /** State, dialog routing, and actions model for the `builtin:tiers` manager screen (Fast Refresh friendly). */
 import { useMemo, useState } from 'react'
-import type { ScreenProps } from '@helmx/protocol/browser'
+import type { ScreenProps, UiNoticeLevel } from '@helmx/protocol/browser'
 import {
   useHostModels, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale,
   usePluginTranslator, useScreenDialog,
@@ -75,7 +75,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
     loading: rawDoc === undefined,
     locale,
     actions,
-    notify: (message: string, tone?: 'info' | 'warning' | 'error') => ctx.notify(message, tone),
+    notify: (message: string, tone: UiNoticeLevel, body?: string) => ctx.notify(message, tone, { body }),
     parsed,
     tierItems,
     filteredItems,
@@ -114,7 +114,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
       await actions.run('set', checked.payload, {
         key: 'save-tier', onError: setFormError,
         onSuccess: () => {
-          ctx.notify(tiersTierSavedNotice(checked.payload.id, locale))
+          ctx.notify(tiersTierSavedNotice(checked.payload.id, locale), 'success')
           setPendingPreset(undefined)
           if (creating && !hasHostParams) setLocalTab('tiers')
           dialog.close(creating ? { tab: undefined } : undefined)
@@ -130,7 +130,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
       void actions.run('remove', { id: target.id }, {
         key: `remove:${target.id}`,
         onSuccess: () => {
-          ctx.notify(tiersTierDeletedNotice(target.id, locale))
+          ctx.notify(tiersTierDeletedNotice(target.id, locale), 'success')
           if (editingId === target.id) closeDialog()
         },
         onError: (msg) => { if (dialogOpen) setFormError(msg) },
@@ -138,7 +138,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
     },
     applyTemplate: (tpl: TierTemplateView): void => {
       void actions.run('apply_template', { id: tpl.id }, {
-        key: `apply-tpl:${tpl.id}`, onSuccess: () => ctx.notify(tiersTemplateAppliedNotice(tpl.name, locale)),
+        key: `apply-tpl:${tpl.id}`, onSuccess: () => ctx.notify(tiersTemplateAppliedNotice(tpl.name, locale), 'success'),
       })
     },
     saveTemplateOpen,
@@ -151,7 +151,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
         key: 'save-template', onError: setTemplateSaveError,
         onSuccess: () => {
           setSaveTemplateOpen(false)
-          ctx.notify(tiersTemplateSavedNotice(payload.name, locale))
+          ctx.notify(tiersTemplateSavedNotice(payload.name, locale), 'success')
         },
       })
     },
@@ -162,7 +162,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
       if (target === null) return
       setPendingDeleteTemplate(null)
       void actions.run('delete_template', { id: target.id }, {
-        key: `delete-tpl:${target.id}`, onSuccess: () => ctx.notify(tiersTemplateDeletedNotice(target.name, locale)),
+        key: `delete-tpl:${target.id}`, onSuccess: () => ctx.notify(tiersTemplateDeletedNotice(target.name, locale), 'success'),
       })
     },
   }

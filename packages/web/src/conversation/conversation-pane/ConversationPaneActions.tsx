@@ -93,7 +93,7 @@ export function ConversationPaneActions({
               <DropdownMenuItem className="popover-item" onSelect={() => { suppressCloseFocusRef.current = true; onRename() }}>
                 <span className="pane-more-item-label"><HelmxIcon name="edit" size={13} />{t('conv.pane.renameConversation')}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem className="popover-item" disabled={actionPending !== null || isCompacting} onSelect={() => void runAction('compact', () => conversationsApi.compact(conversation.id), t('conv.context.compactionSubmitted'))}>
+              <DropdownMenuItem className="popover-item" disabled={actionPending !== null || isCompacting} onSelect={() => void runAction('compact', () => conversationsApi.compact(conversation.id))}>
                 <span className="pane-more-item-label">
                   <HelmxIcon name={compactPending ? 'loader' : 'archive'} size={13} className={compactPending ? 'spin-slow' : undefined} />
                   {isCompacting ? t('conv.divider.compacting') : t('conv.pane.compactContext')}

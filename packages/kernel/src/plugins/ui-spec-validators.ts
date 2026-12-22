@@ -361,9 +361,8 @@ function validateSidebarItemSpec(spec: Record<string, unknown>, id: string, ctx:
 const markReadRules = (path: string, label: string): PathRule[] => [
   [`${path}/actionId`, `${label}.actionId must be a valid action identifier`],
   [`${path}/itemIdParam`, `${label}.itemIdParam must be a valid param key (/^[A-Za-z0-9._-]+$/)`],
-  [`${path}/allParam`, `${label}.allParam must be a valid param key (/^[A-Za-z0-9._-]+$/)`],
   [`${path}/tones`, `${label}.tones must be a non-empty array of 'done' | 'failed'`],
-  [path, `${label} only allows { actionId, itemIdParam?, allParam?, tones? }`],
+  [path, `${label} only allows { actionId, itemIdParam?, tones? }`],
 ];
 
 const SCREEN_RULES: readonly PathRule[] = [
@@ -388,12 +387,11 @@ const SCREEN_RULES: readonly PathRule[] = [
   ['/activity', 'activity only allows { doc, itemsField?, itemParam?, defaultParams?, quietNotify?, markRead? }'],
 ];
 
-type MarkReadSpec = { itemIdParam?: string; allParam?: string; tones?: string[] };
+type MarkReadSpec = { itemIdParam?: string; tones?: string[] };
 
 function validateMarkReadSpec(markRead: MarkReadSpec | undefined, prefix: string, id: string, ctx: UiSpecContext): void {
   if (!markRead) return;
   assertSafeField(markRead.itemIdParam, `${prefix}.itemIdParam`, 'itemIdParam', id, ctx);
-  assertSafeField(markRead.allParam, `${prefix}.allParam`, 'allParam', id, ctx);
   if (markRead.tones) assertUnique(markRead.tones, ctx, id, `${prefix}.tones`);
 }
 

@@ -60,8 +60,8 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
     switchOn: t('plugins.config.switchOn'), switchOff: t('plugins.config.switchOff'),
     unsetOption: t('plugins.config.unsetOption'), modelUnset: t('plugins.config.modelUnset'),
     modelResetTitle: t('plugins.config.resetDefaultTitle'), nodeOffline: t('plugins.config.nodeOffline'),
-    referenceNotFound: t('plugins.config.referenceNotFound'), modelPicker: buildModelPickerControlCopy(t),
-  }), [t])
+    referenceNotFound: t('plugins.config.referenceNotFound'), modelPicker: buildModelPickerControlCopy(t, locale),
+  }), [t, locale])
 
   useEffect(() => {
     const previous = previousBaseline.current
@@ -119,13 +119,11 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
       await pluginsApi.setConfig(pluginId, payload)
       if (reset === undefined) {
         setValues(previousBaseline.current)
-        notify(actions?.pushNotice, 'info', t('plugins.config.savedNoticeTitle'), t('plugins.config.savedNoticeBody', { name: pluginName || pluginId }))
+        notify(actions?.pushNotice, 'success', t('plugins.config.savedNotice', { name: pluginName || pluginId }))
       } else {
         setValues((prev) => updatePluginConfigDraft(prev, reset.path, pluginConfigDraftAt(previousBaseline.current, reset.path)))
-        notify(actions?.pushNotice, 'info',
-          t(reset.field.secret ? 'plugins.config.clearedNoticeTitle' : 'plugins.config.resetNoticeTitle'),
-          t(reset.field.secret ? 'plugins.config.clearedNoticeBody' : 'plugins.config.resetNoticeBody', { field: reset.field.label }),
-        )
+        notify(actions?.pushNotice, 'success',
+          t(reset.field.secret ? 'plugins.config.clearedNotice' : 'plugins.config.resetNotice', { field: reset.field.label }))
       }
       setSubmitAttempted(false)
       await onSaved()
