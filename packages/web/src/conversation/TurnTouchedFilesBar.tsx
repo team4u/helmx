@@ -12,7 +12,7 @@ import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { summarizeTurnTouchedFiles } from './tool-execution-model.js'
-import { wantsPinnedOpen } from './file-open-intent.js'
+import { previewIntent, type PreviewOpenIntent } from '../lib/preview-model.js'
 import { isCompactTimelineContainer } from './compact-timeline.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from './turn-touched-files.js'
 import {
@@ -183,10 +183,9 @@ export function TurnTouchedFilesBar({
   const nextFileLabel = t('conv.turn.nextFile')
   const modifiedFilesTitle = t('conv.turn.modifiedFilesTitle', { count: agg.fileCount })
 
-  const openTouched = (file: TurnTouchedFile, pinned: boolean) => {
-    const mode = pinned ? { mode: 'pinned' as const } : {}
-    if (file.artifactId) openArtifactPreview({ artifactId: file.artifactId, conversationId: file.conversationId, ...mode })
-    else void openFile({ conversationId: file.conversationId, path: file.path, ...(file.startLine !== undefined ? { startLine: file.startLine } : {}), ...mode })
+  const openTouched = (file: TurnTouchedFile, intent: PreviewOpenIntent) => {
+    if (file.artifactId) openArtifactPreview({ artifactId: file.artifactId, conversationId: file.conversationId, ...intent })
+    else void openFile({ conversationId: file.conversationId, path: file.path, ...(file.startLine !== undefined ? { startLine: file.startLine } : {}), ...intent })
   }
   const closeViewer = (handingOffFocus = false) => {
     handoffFocusRef.current = handingOffFocus
@@ -215,13 +214,12 @@ export function TurnTouchedFilesBar({
     fileHandoffRef.current = null
     setViewer({ ...viewer, fileKey, fromList: true })
   }
-  const handleOpenFile = (file: TurnTouchedFile, pinned: boolean) => {
-    if (pinned) closeViewer(true)
-    else {
+  const handleOpenFile = (file: TurnTouchedFile, intent: PreviewOpenIntent) => {
+    if (intent.mode !== 'pinned') {
       const body = viewerBodyRef.current
       fileHandoffRef.current = { top: body?.scrollTop ?? 0, left: body?.scrollLeft ?? 0 }
     }
-    openTouched(file, pinned)
+    openTouched(file, { ...intent, onPromote: () => closeViewer(true) })
   }
   const openChangesWorkbench = (targetConversationId: number, filePath?: string) => {
     if (!changesTabId) return
@@ -237,9 +235,9 @@ export function TurnTouchedFilesBar({
   }
 
   const handleChipClick = (file: TurnTouchedFile, key: string, ev: ReactMouseEvent<HTMLButtonElement>) => {
-    const pinned = wantsPinnedOpen(ev)
-    if (pinned || !file.edits?.length) {
-      openTouched(file, pinned)
+    const intent = previewIntent(ev)
+    if (intent.mode === 'pinned' || !file.edits?.length) {
+      openTouched(file, intent)
       return
     }
     openViewer(key, ev.currentTarget)
@@ -307,9 +305,9 @@ export function TurnTouchedFilesBar({
               aria-busy={isOpening || undefined}
               title={file.path}
               onClick={(ev) => {
-                const pinned = wantsPinnedOpen(ev)
-                if (hasDiff && !pinned) showViewerFile(key)
-                else handleOpenFile(file, pinned)
+                const intent = previewIntent(ev)
+                if (hasDiff && intent.mode === undefined) showViewerFile(key)
+                else handleOpenFile(file, intent)
               }}
             >
               <HelmxIcon
@@ -349,7 +347,7 @@ export function TurnTouchedFilesBar({
       viewChangesLabel={viewChangesLabel}
       openFileLabel={openFileLabel}
       onViewChanges={changesTabId ? () => { const f = viewerFile; closeViewer(true); openChangesWorkbench(f.conversationId, f.path) } : null}
-      onOpenFile={(ev) => handleOpenFile(viewerFile, wantsPinnedOpen(ev))}
+      onOpenFile={(ev) => handleOpenFile(viewerFile, previewIntent(ev))}
     />
   ) : changesTabId && turnEntryId ? (
     <ViewerActions
@@ -480,7 +478,7 @@ export function TurnTouchedFilesBar({
           defaultWindowMode={resumeMode}
           onWindowModeChange={(mode) => { if (mode === 'modal' || mode === 'fullscreen') modeRef.current = mode }}
           size="lg"
-          dockable
+          dockable allowDock={false} allowMinimize={false}
           flushBody
           icon="file-diff"
           className="turn-touched-viewer-modal"

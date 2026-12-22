@@ -425,6 +425,7 @@ export async function openWorkspaceFileVerified(
       ...(req.endLine !== undefined ? { endLine: req.endLine } : {}),
       ...(req.mode !== undefined ? { mode: req.mode } : {}),
       ...(req.source !== undefined ? { source: req.source } : {}),
+      ...(req.onPromote !== undefined ? { onPromote: req.onPromote } : {}),
     })
     return { ok: true, path: canonicalPath }
   } catch (error: unknown) {

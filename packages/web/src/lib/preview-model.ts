@@ -8,6 +8,7 @@ export type PreviewModifiers = Pick<MouseEvent, 'shiftKey' | 'ctrlKey' | 'metaKe
 export interface PreviewOpenIntent {
   mode?: RightStageTabMode
   source?: HTMLElement
+  onPromote?: () => void
 }
 
 export function previewIntent(event?: PreviewModifiers, defaultMode?: RightStageTabMode): PreviewOpenIntent {
@@ -55,6 +56,7 @@ export function previewKey(doc: DocumentModal): string {
 /** Transient view data only. Target identity and navigation remain in the URL store. */
 export class PreviewMemory {
   origin: HTMLElement | null = null
+  onPromote: (() => void) | undefined
   handingOff = false
   private readonly positions = new Map<string, PreviewPosition>()
   private readonly groups = new Map<string, readonly string[]>()
@@ -82,6 +84,7 @@ export class PreviewMemory {
   }
   clear() {
     this.origin = null
+    this.onPromote = undefined
     this.handingOff = false
     this.positions.clear()
     this.groups.clear()

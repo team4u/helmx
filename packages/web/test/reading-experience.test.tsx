@@ -340,7 +340,7 @@ describe('reading-experience', () => {
     // StandardCodeBlock auto-fold, fold viewport pin, download & changes workbench jump
     const cbStore = makeTestStore({ conversations: [makeConv(1)], plugins: [realChangesPlugin], uiContributions: [realChangesPanel] })
     // 关联文件链接的打开请求经 openFilePreview spy 记录（须在挂载前替换，hook 闭包在首次渲染即捕获）
-    const fileCalls: Array<{ conversationId: number; path: string; mode?: string }> = []
+    const fileCalls: Array<{ conversationId: number; path: string; mode?: string; source?: HTMLElement }> = []
     const restoreOpenFile = stubStoreActions(cbStore, { openFilePreview: (opts) => { fileCalls.push(opts) } })
     const longDiff = ['--- a/src/feature.ts', '+++ b/src/feature.ts', '@@ -1,3 +1,3 @@', ...Array.from({ length: 40 }, (_, i) => `+line ${i + 1}`)].join('\n')
     try {
@@ -397,7 +397,9 @@ describe('reading-experience', () => {
           await actClick(host.querySelector<HTMLButtonElement>('button.code-block-change-link'), { metaKey: true })
           await waitForCondition(() => fileCalls.length === 3)
         })
-        assert.deepEqual(fileCalls, [
+        const source = host.querySelector('button.code-block-change-link')
+        assert.ok(fileCalls.every((call) => (call as { source?: HTMLElement }).source === source))
+        assert.deepEqual(fileCalls.map(({ source: _source, ...request }) => request), [
           { conversationId: 1, path: 'src/feature.ts' },
           { conversationId: 1, path: 'src/feature.ts', mode: 'pinned' },
           { conversationId: 1, path: 'src/feature.ts', mode: 'pinned' },

@@ -144,21 +144,26 @@ export function createStoreNavActions(
   }
   const handOffDocument = (): void => {
     store.previews.handingOff = true
-    closeSourceDetail(store.previews.origin)
+    const onPromote = store.previews.onPromote
+    store.previews.onPromote = undefined
+    if (onPromote) onPromote()
+    else closeSourceDetail(store.previews.origin)
   }
 
-  const openPreview = (modal: DocumentModal, frame: RightStageFrame, { mode, source }: PreviewOpenIntent): void => {
+  const openPreview = (modal: DocumentModal, frame: RightStageFrame, { mode, source, onPromote }: PreviewOpenIntent): void => {
     const nav = store.getNavSlice()
     if (mode === undefined) {
       if (!isDocumentModal(nav.activeModal) && typeof document !== 'undefined') {
         const active = source?.isConnected ? source : document.activeElement
         store.previews.origin = active instanceof HTMLElement && active !== document.body ? active : null
         store.previews.handingOff = false
+        store.previews.onPromote = onPromote
       }
       publicNavActions.setActiveModal(modal)
       return
     }
     if (isDocumentModal(nav.activeModal)) handOffDocument()
+    else if (onPromote) onPromote()
     else if (typeof document !== 'undefined') closeSourceDetail(source ?? document.activeElement)
     patchNav({
       rightStage: tabs.openRightFrame(nav.rightStage, frame, mode),

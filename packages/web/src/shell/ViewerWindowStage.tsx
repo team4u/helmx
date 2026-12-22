@@ -160,6 +160,7 @@ export function ViewerWindowStage({
     if (!memory || readCurrentModal() !== null) return
     const origin = memory.origin
     memory.origin = null
+    memory.onPromote = undefined
     if (memory.handingOff) {
       memory.handingOff = false
       const right = document.querySelector<HTMLElement>('[data-helmx-panel="split"]:not([hidden])')

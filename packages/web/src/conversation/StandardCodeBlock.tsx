@@ -5,7 +5,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { pinElementViewportTop } from '../lib/dom-scroll.js'
 import { useOptionalConversationSummary, useOptionalGroupedUi, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import { resolveCodeBlockChangeLink, resolveCodeBlockFoldState, suggestCodeDownloadFilename } from './code-block-model.js'
-import { wantsPinnedOpen } from './file-open-intent.js'
+import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
 import { SyntaxCode, type CodeLineRange } from './SyntaxCode.js'
 import { useTurnTouchedFiles } from './turn-touched-files-context.js'
@@ -77,12 +77,12 @@ export function StandardCodeBlock({
   const languageLabel = language === '' ? 'text' : language
   const isOpeningChange = changeLink !== null && conversationId !== undefined && openingKey === workspaceFileRequestKey({ conversationId, path: changeLink.path })
 
-  const openChangedFile = (pinned: boolean): void => {
+  const openChangedFile = (event: PreviewModifiers): void => {
     if (changeLink === null || conversationId === undefined) return
     const touched = changeLink.touchedFile
-    const mode = pinned ? { mode: 'pinned' as const } : {}
-    if (touched?.artifactId !== undefined && storeActions !== null) { storeActions.openArtifactPreview({ artifactId: touched.artifactId, conversationId, ...mode }); return }
-    void openFile({ conversationId, path: changeLink.path, ...(touched?.startLine !== undefined ? { startLine: touched.startLine } : {}), ...mode })
+    const intent = previewIntent(event)
+    if (touched?.artifactId !== undefined && storeActions !== null) { storeActions.openArtifactPreview({ artifactId: touched.artifactId, conversationId, ...intent }); return }
+    void openFile({ conversationId, path: changeLink.path, ...(touched?.startLine !== undefined ? { startLine: touched.startLine } : {}), ...intent })
   }
 
   return (
@@ -94,7 +94,7 @@ export function StandardCodeBlock({
           {foldInfo.offerCollapse ? <span className="code-block-line-meta mono tabular-nums">{t('common.linesCount', { count: foldInfo.lineCount })}</span> : null}
           {changeLink !== null && conversationId !== undefined ? (
             <>
-              <button type="button" className="code-block-change-link" aria-busy={isOpeningChange || undefined} title={t('conv.codeblock.openChangedFile', { path: changeLink.path })} onClick={(ev) => openChangedFile(wantsPinnedOpen(ev))}>
+              <button type="button" className="code-block-change-link" aria-busy={isOpeningChange || undefined} title={t('conv.codeblock.openChangedFile', { path: changeLink.path })} onClick={openChangedFile}>
                 <HelmxIcon name={isOpeningChange ? 'loader' : 'file-text'} size={11} className={isOpeningChange ? 'spin' : undefined} />
                 <span className="code-block-change-path mono">{changeLink.displayPath}</span>
                 {changeLink.touchedFile?.addedLines ? <span className="code-block-change-add mono tabular-nums">+{changeLink.touchedFile.addedLines}</span> : null}
@@ -138,7 +138,7 @@ export function StandardCodeBlock({
       {zoomOpen ? (
         <ModalDialog
           open
-          dockable
+          dockable allowDock={false} allowMinimize={false} fullscreenOnMobile
           flushBody
           size="lg"
           icon="file-code"

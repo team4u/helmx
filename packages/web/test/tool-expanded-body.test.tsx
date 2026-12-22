@@ -1044,9 +1044,9 @@ const touchedFileWorkbench = (workbenchCalls: Array<{ tab?: string; conversation
 test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情/返回、上一项下一项与安全左右键、完整文件固定意图、焦点归还）', async () => {
   const { isSafeArrowPagingTarget, resolveAdjacentDiffFileKey } = await import('../src/conversation/turn-touched-viewer-model.js')
   const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
-  const fileCalls: Array<{ conversationId: number; path: string; mode?: string }> = []
+  const fileCalls: Array<Parameters<ReturnType<typeof makeTestStore>['actions']['openFilePreview']>[0]> = []
   const store = touchedFileWorkbench(workbenchCalls)
-  stubStoreActions(store, { openFilePreview: (opts) => { fileCalls.push(opts) } })
+  stubStoreActions(store, { openFilePreview: (opts) => { if (opts.mode === 'pinned') opts.onPromote?.(); fileCalls.push(opts) } })
   const conv = makeConversation({ id: 12, status: 'idle', cwd: '/repo' })
   const paths = [
     '/repo/packages/ui/src/primitives/roving-nav.ts',
@@ -1183,13 +1183,18 @@ test('TurnTouchedFilesBar：桌面居中 ModalDialog 预览 diff（列表/详情
       // 普通点击「打开文件」不传 mode 且预览保持打开（宿主文件弹窗叠于其上，关闭后仍回到 diff）；Shift 单击固定标签页并收起预览
       await actClick(chips[0]!)
       const directView = viewerEl()!
-      await actClick(buttonByText(directView, /^Open file$/))
+      const openFileButton = buttonByText(directView, /^Open file$/)!
+      await actClick(openFileButton)
       await waitForCondition(() => fileCalls.length === 1)
-      assert.deepEqual(fileCalls, [{ conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1 }])
+      const { source: fileSource, onPromote: normalPromote, ...fileRequest } = fileCalls[0]!
+      assert.ok(fileSource === openFileButton && typeof normalPromote === 'function')
+      assert.deepEqual(fileRequest, { conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1 })
       assert.ok(viewerEl() !== null)
       await actClick(buttonByText(directView, /^Open file$/), { shiftKey: true })
       await waitForCondition(() => fileCalls.length === 2)
-      assert.deepEqual(fileCalls[1], { conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1, mode: 'pinned' })
+      const { source: pinnedSource, onPromote: pinnedPromote, ...pinnedRequest } = fileCalls[1]!
+      assert.ok(pinnedSource === openFileButton && typeof pinnedPromote === 'function')
+      assert.deepEqual(pinnedRequest, { conversationId: 12, path: 'packages/ui/src/primitives/roving-nav.ts', startLine: 1, mode: 'pinned' })
       assert.ok(viewerEl() === null)
       assert.equal(chips[0]!.getAttribute('aria-expanded'), 'false')
 

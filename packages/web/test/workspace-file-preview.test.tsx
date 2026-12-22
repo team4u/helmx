@@ -577,10 +577,6 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       edits: [{ diff: { rows: [{ kind: 'add' as const, newLine: 3, text: 'added line' }], addedLines: 1, removedLines: 0, firstChangedLine: 3, truncated: false } }],
     }
     const store = makeTestStore({ conversations: [conversation] })
-    // Drive the real file modal through the host's default-open contract on both pane widths.
-    stubStoreActions(store, { openFilePreview: ({ conversationId, path, startLine, endLine }) => {
-      store.actions.setActiveModal({ kind: 'workspace-file', conversationId, path, startLine, endLine })
-    } })
     function PreviewHarness() {
       const modal = useActiveModal()
       return e(React.Fragment, null,
@@ -592,6 +588,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
       )
     }
 
+    const qFilePreview = () => document.querySelector<HTMLElement>('.preview-modal[role="dialog"]')
     await withFilePreviewFetch(async () => {
       for (const [width, selector] of [[950, '.turn-touched-viewer-modal'], [390, '.turn-touched-sheet']] as const) {
         await withMountedRoot(e(HostStoreProviders, { value: store }, e(PreviewHarness)), async ({ host }) => {
@@ -622,6 +619,13 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
           await actKey(diff(), 'Escape')
           await flushMacrotask()
           assert.ok(diff() === null && document.activeElement === chip)
+          await actClick(chip)
+          await actClick(fileButton())
+          await waitForCondition(() => qFilePreview() !== null)
+          await actClick(getByRole(qFilePreview()!, 'button', { name: 'Open in workbench' }))
+          assert.ok(diff() === null && qFilePreview() === null)
+          assert.equal(store.getRightStage().activeKey, 'file:40:src/app.ts')
+          await act(async () => store.actions.closeRightStage())
         })
       }
     })
@@ -639,7 +643,7 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
     await withFilePreviewFetch(async () => {
       const conversation = conv(40, '/repo')
       const opened: Array<Parameters<HelmxExternalStore['actions']['openFilePreview']>[0]> = []
-      const store = makeTestStore({ conversations: [conversation], actionOverrides: { openFilePreview: (request) => { opened.push(request) } } })
+      const store = makeTestStore({ conversations: [conversation], actionOverrides: { openFilePreview: (request) => { if (request.mode === 'pinned') request.onPromote?.(); opened.push(request) } } })
       const turn = {
         kind: 'assistant' as const, key: 'turn-40', entryIds: [1], live: false,
         segments: [
@@ -662,11 +666,15 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
         assert.ok(host.querySelector('.turn-touched-diff-panel') === null)
         // 普通点击「打开文件」：不传 mode，预览保持打开（宿主文件弹窗叠于其上）
         await clickAndFlush(buttonByText(viewer, /^Open file$|打开完整文件$/))
-        assert.deepEqual(opened, [{ conversationId: 40, path: '/etc/nginx/nginx.conf', startLine: 18 }])
+        const { onPromote, source, ...request } = opened[0]!
+        assert.ok(source === buttonByText(viewer, /^Open file$|打开完整文件$/) && typeof onPromote === 'function')
+        assert.deepEqual(request, { conversationId: 40, path: '/etc/nginx/nginx.conf', startLine: 18 })
         assert.ok(document.querySelector('.turn-touched-viewer-modal[role="dialog"]') !== null)
         // Ctrl 单击「打开文件」：传 mode: 'pinned' 并收起预览（焦点交由新打开的标签页，不抢回）
         await clickAndFlush(buttonByText(viewer, /^Open file$|打开完整文件$/), { ctrlKey: true })
-        assert.deepEqual(opened[1], { conversationId: 40, path: '/etc/nginx/nginx.conf', startLine: 18, mode: 'pinned' })
+        const { source: pinnedSource, onPromote: pinnedPromote, ...pinnedRequest } = opened[1]!
+        assert.ok(pinnedSource === source && typeof pinnedPromote === 'function')
+        assert.deepEqual(pinnedRequest, { conversationId: 40, path: '/etc/nginx/nginx.conf', startLine: 18, mode: 'pinned' })
         assert.ok(document.querySelector('.turn-touched-viewer-modal[role="dialog"]') === null)
         assert.equal(chip.getAttribute('aria-expanded'), 'false')
       })
@@ -704,9 +712,10 @@ describe('WorkspaceFilePreviewModal & AssistantTurnView touched files', () => {
         assert.ok(document.querySelector('.turn-touched-viewer-modal[role="dialog"]') === null)
         // 无 diff 的写入文件 chip：普通点击不传 mode，Shift 单击固定为 mode: 'pinned'
         await clickAndFlush(chips[2])
-        assert.deepEqual(opened, [{ conversationId: 40, path: 'docs/new.md' }])
+        assert.ok(opened[0]?.source === chips[2])
+        assert.deepEqual(opened.map(({ source: _source, ...request }) => request), [{ conversationId: 40, path: 'docs/new.md' }])
         await clickAndFlush(chips[2], { shiftKey: true })
-        assert.deepEqual(opened[1], { conversationId: 40, path: 'docs/new.md', mode: 'pinned' })
+        assert.deepEqual(opened[1], { conversationId: 40, path: 'docs/new.md', mode: 'pinned', source: chips[2] })
       })
     })
   })
