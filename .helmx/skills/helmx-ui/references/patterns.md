@@ -535,7 +535,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
 
 ## 7. Single-Line Timeline Cards with `TimelineRow`
 
-For every `toolView` row and `timelineRenderer` header. With `replaceRow: true`, forward `props.disclosure` verbatim—host still owns raw input/output/truncation diagnostics.
+For every `toolView` row and `timelineRenderer` header. With `replaceRow: true`, forward `props.detail` verbatim—host still owns raw input/output/truncation diagnostics.
 
 ```tsx
 import type { ReactNode } from 'react'
@@ -548,7 +548,7 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
   return (
     <TimelineRow title="Update steps" icon={running ? 'loader' : failed ? 'x' : 'check-square'} spinning={running}
       error={failed} errorLabel={failed ? 'Failed' : undefined}
-      summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'} disclosure={props.disclosure}
+      summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'} detail={props.detail}
       status={failed ? undefined : <Badge tone="accent" mono>2/3</Badge>}
       statusLight={failed ? undefined : <StatusLight tone={running ? 'working' : 'done'} label={running ? 'Running' : 'Done'} />}
       trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined} />
@@ -556,9 +556,9 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 }
 ```
 
-- **Zone order**: Leading (chevron + `icon`) → Content (`title`, `badges`, `secondary`, `summary`) → Result (`trailing`, `status`) → `navigation` → Actions (`<TimelineRowAction>`) → rightmost `statusLight`. `timelineRenderer` cards own `open` + `disclosure`; body in `<div id={bodyId} hidden={!open}>`.
-- **Failure**: a failed call shows only the leading `x` with `error` + `errorLabel` (tooltip + accessible name); omit badge and `statusLight`, keep summary / elapsed neutral, never propagate `data-error` to parents—the host keeps raw IO in the expanded body.
-- **Jumps & space**: jumps go through `navigation` (`{ label, onClick }`, never nested with `disclosure`). Single-line everywhere (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px` unless `stacked`).
+- **Zone order**: Leading (chevron + `icon`) → Content (`title`, `badges`, `secondary`, `summary`) → Result (`trailing`, `status`) → `navigation` → Actions (`<TimelineRowAction>`) → rightmost `statusLight`. Use `TimelineDetailRow` for plugin-owned details. Use `disclosure` for groups with an inline body.
+- **Failure**: a failed call shows only the leading `x` with `error` + `errorLabel` (tooltip + accessible name); omit badge and `statusLight`, keep summary / elapsed neutral, never propagate `data-error` to parents—the host keeps raw IO in the detail dialog.
+- **Jumps & space**: jumps go through `navigation` (`{ label, onClick }`), rendered as a separate button when the row has `detail` or `disclosure`. Single-line everywhere (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px` unless `stacked`).
 
 ## 8. Compact Reader, Modal, and Workbench Toolbar (`PaneToolbar` + `CopyButton responsiveLabel`)
 

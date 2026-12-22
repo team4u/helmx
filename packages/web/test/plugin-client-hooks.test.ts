@@ -1,6 +1,6 @@
 /**
  * @helmx/plugin-client 标准共享 hooks 与宿主导航端口测试：
- * useConversations / useConversation / openConversationDrawer / openTarget / openAgentStandby。
+ * useConversations / useConversation / openConversationInSplit / openTarget / openAgentStandby。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -121,9 +121,9 @@ test('useConversations / useConversation：引用一致性、按需加载、防�
   })
 })
 
-test('openConversationDrawer 与 openTarget：右舞台标签组联动、宽/窄视口分屏退化', () => {
+test('openConversationInSplit 与 openTarget：右舞台标签组联动、宽/窄视口分屏退化', () => {
   const wbOpenStore = makeTestStore({ workbenchOpen: true })
-  createPluginClientContext(createPluginClientHostPort(wbOpenStore), 'test:plugin', 1).openConversationDrawer(42)
+  createPluginClientContext(createPluginClientHostPort(wbOpenStore), 'test:plugin', 1).openConversationInSplit(42)
   assert.equal(wbOpenStore.getActiveModal(), null)
   assert.deepEqual(wbOpenStore.getRightStage().tabs, [{ kind: 'workbench', tab: 'artifacts' }, { kind: 'conversation', conversationId: 42 }])
   assert.equal(wbOpenStore.zustand.getState().workbench.workbenchOpen, false)
@@ -132,7 +132,7 @@ test('openConversationDrawer 与 openTarget：右舞台标签组联动、宽/窄
   assert.equal(wbOpenStore.zustand.getState().workbench.workbenchOpen, true)
 
   const wbClosedStore = makeTestStore({ workbenchOpen: false })
-  createPluginClientContext(createPluginClientHostPort(wbClosedStore), 'test:plugin', undefined).openConversationDrawer(7)
+  createPluginClientContext(createPluginClientHostPort(wbClosedStore), 'test:plugin', undefined).openConversationInSplit(7)
   assert.deepEqual(wbClosedStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 7 }])
   assert.equal(wbClosedStore.zustand.getState().workbench.workbenchOpen, false)
 

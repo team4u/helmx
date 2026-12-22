@@ -78,7 +78,7 @@ describe('swarm-client-interactions', () => {
       assert.ok(host.querySelector('.helmx-timeline-row-link')?.classList.contains('lucide-external-link') === true)
       assert.deepEqual(ariaLabelParts(btn), ['Dispatch member', '@author · Implement token refresh in isolated worktree and post handoff when done', '#1', 'Done', '4.2s'])
       await actClick(btn)
-      assert.deepEqual([spy.openConversationDrawerCalls, spy.openWorkbenchCalls.length], [[51], 0])
+      assert.deepEqual([spy.openConversationInSplitCalls, spy.openWorkbenchCalls.length], [[51], 0])
     }, { spy })
 
     await mountTool({
@@ -98,7 +98,7 @@ describe('swarm-client-interactions', () => {
       assert.ok(row !== null && row.querySelector('button, .helmx-timeline-row-link, .helmx-timeline-row-chevron') === null && host.querySelector('details.tool-call-details') === null)
       assert.deepEqual([row.getAttribute('aria-expanded'), row.getAttribute('aria-controls')], [null, null])
       await actClick(row)
-      assert.deepEqual(spy.openConversationDrawerCalls, [51])
+      assert.deepEqual(spy.openConversationInSplitCalls, [51])
       assert.ok(host.querySelector('details.tool-call-details') === null)
     }, { spy })
 
@@ -125,7 +125,7 @@ describe('swarm-client-interactions', () => {
       assert.match(host.textContent ?? '', /Abort member/)
       await actClick(row)
       assert.ok(host.querySelector('details.tool-call-details') === null)
-      assert.deepEqual([spy.openConversationDrawerCalls, spy.openWorkbenchCalls.length], [[51], 1])
+      assert.deepEqual([spy.openConversationInSplitCalls, spy.openWorkbenchCalls.length], [[51], 1])
     }, { spy })
     assert.deepEqual(spy.actionCalls, [])
   })
@@ -168,7 +168,7 @@ describe('swarm-client-interactions', () => {
       const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
       assert.deepEqual(ariaLabelParts(btn), ['Dispatch member', 'Failed', firstLine, '1.5s'])
       await actClick(btn)
-      assert.deepEqual(spy.openConversationDrawerCalls, [51])
+      assert.deepEqual(spy.openConversationInSplitCalls, [51])
     }, { spy })
 
     const nonStringCases: Array<[string, undefined | Record<string, unknown> | unknown[], 'done' | 'error']> = [
@@ -195,7 +195,7 @@ describe('swarm-client-interactions', () => {
         assert.ok(host.querySelector('.helmx-timeline-row[data-error]') === null && host.textContent?.includes(label) === true)
       }, { spy })
     }
-    assert.deepEqual(spy.openConversationDrawerCalls, [51])
+    assert.deepEqual(spy.openConversationInSplitCalls, [51])
 
     await mountTool({
       callId: 'call-e-zh', toolName: 'swarm_close_group', input: { groupId: 'grp-live' }, status: 'done', isError: true, durationMs: 300,
@@ -231,7 +231,7 @@ describe('swarm-client-interactions', () => {
         const btn = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
         assert.ok(btn.closest('.helmx-timeline-row') !== null)
         await actClick(btn)
-        assert.deepEqual(spy.openConversationDrawerCalls, [51])
+        assert.deepEqual(spy.openConversationInSplitCalls, [51])
       })
     }
 
@@ -281,7 +281,7 @@ describe('swarm-client-interactions', () => {
       assert.ok(host.querySelector('.dock-tray-row-id, .sw-tray-row-actions .dock-tray-row-abort') === null)
       assert.doesNotMatch(row.textContent ?? '', /#52/)
       await actClick(row)
-      assert.deepEqual(spy.openConversationDrawerCalls, [52])
+      assert.deepEqual(spy.openConversationInSplitCalls, [52])
     })
 
     await mountTray(({ host, subscribedSessionKeys }) => {
@@ -297,7 +297,7 @@ describe('swarm-client-interactions', () => {
       await clickSel(host, '.sw-tray-bar-toggle')
       assert.ok(host.querySelector('.sw-tray-row-actions .dock-tray-row-abort') === null)
       await clickSel(host, '.sw-tray-row-main')
-      assert.deepEqual(spy.openConversationDrawerCalls, [52])
+      assert.deepEqual(spy.openConversationInSplitCalls, [52])
     })
 
     const allIdle = boardViewFixture()
@@ -343,7 +343,7 @@ describe('swarm-client-interactions', () => {
       assert.ok(rows[4]!.querySelector('.sw-tray-row-elapsed-warn') !== null && rows[0]!.querySelector('.sw-tray-row-elapsed-warn') === null)
       assert.match(rows[11]!.textContent ?? '', /@worker-12/)
       await clickSel(rows[11]!, '.sw-tray-row-main')
-      assert.deepEqual(spy.openConversationDrawerCalls, [112])
+      assert.deepEqual(spy.openConversationInSplitCalls, [112])
     }, { conversations, serverNowMs: NOW })
   })
 
@@ -472,7 +472,7 @@ describe('swarm-client-interactions', () => {
       const memberBtns = [...receiptDialog()!.querySelectorAll<HTMLButtonElement>('.sw-receipt-member-btn')]
       assert.equal(memberBtns.length, 3)
       await actClick(memberBtns[1]!)
-      assert.deepEqual(spy.openConversationDrawerCalls, [52])
+      assert.deepEqual(spy.openConversationInSplitCalls, [52])
     }, { entries: [entry1, entry2] })
 
     const blockerEntry = makeReceiptEntry(108, {

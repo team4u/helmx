@@ -140,6 +140,14 @@ export function createStoreNavActions(
     if (next !== nav.rightStage) patchNav({ rightStage: next })
   }
 
+  const closeSourceDetail = (source: Element | null): void => {
+    source?.dispatchEvent(new Event('helmx:hand-off-preview', { bubbles: true }))
+  }
+  const handOffDocument = (): void => {
+    store.previews.handingOff = true
+    closeSourceDetail(store.previews.origin)
+  }
+
   const openPreview = (modal: DocumentModal, frame: RightStageFrame, mode?: RightStageTabMode): void => {
     const nav = store.getNavSlice()
     if (mode === undefined) {
@@ -151,7 +159,8 @@ export function createStoreNavActions(
       publicNavActions.setActiveModal(modal)
       return
     }
-    if (isDocumentModal(nav.activeModal)) store.previews.handingOff = true
+    if (isDocumentModal(nav.activeModal)) handOffDocument()
+    else if (typeof document !== 'undefined') closeSourceDetail(document.activeElement)
     patchNav({
       rightStage: tabs.openRightFrame(nav.rightStage, frame, mode),
       ...(isDocumentModal(nav.activeModal) ? { activeModal: null } : {}),
@@ -240,7 +249,7 @@ export function createStoreNavActions(
         ? { tab, ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}), params: Object.freeze({ ...opts.params }) }
         : null
       const dismissPreview = isDocumentModal(nav.activeModal)
-      if (dismissPreview) store.previews.handingOff = true
+      if (dismissPreview) handOffDocument()
       patchNav({
         rightStage: tabs.openRightFrame(nav.rightStage, nextFrame, 'pinned'),
         rightCollapsed: false,

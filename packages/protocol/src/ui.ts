@@ -625,7 +625,7 @@ export interface PluginClientContext {
   closeScreen?(target: string, options?: CloseScreenOptions): void
   openSplitScreen(target: string, options?: OpenScreenOptions): void
   openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): void
-  openConversationDrawer(conversationId: number): void
+  openConversationInSplit(conversationId: number): void
   openArtifact(artifactId: string, options?: OpenPreviewOptions): void
   openWorkspaceFile?(options: OpenWorkspaceFileOptions): Promise<boolean>
   openWorkbench(panelId?: string, params?: Record<string, unknown>): void

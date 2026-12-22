@@ -116,7 +116,7 @@ export interface PluginClientNavigationPort {
   openTarget(target: string, options?: { split?: boolean } & OpenScreenOptions): void
   closeTarget?(target: string, options?: CloseScreenOptions): void
   openAgentStandby(profileId?: string, options?: OpenAgentStandbyOptions): void
-  openConversationDrawer(conversationId: number): void
+  openConversationInSplit(conversationId: number): void
   openArtifactPreview(artifactId: string, conversationId?: number, mode?: 'preview' | 'pinned'): void
   openWorkspaceFile?(options: { mode?: 'preview' | 'pinned'; conversationId: number; path: string; startLine?: number; endLine?: number }): Promise<boolean>
   openWorkbench?(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void

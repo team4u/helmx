@@ -224,7 +224,7 @@ describe('triggers-manager-model', () => {
       await click(drawer.querySelector('.tg-run-open-btn'))
       assert.deepEqual(ctx.openScreenCalls.map((c) => c.target), ['conversation:901'])
       await click(mustQuery(drawer, '[data-run-id="901"] .helmx-list-row-trigger'))
-      assert.deepEqual(ctx.openConversationDrawerCalls, [901])
+      assert.deepEqual(ctx.openConversationInSplitCalls, [901])
       await click(buttonByText(drawer, /^Trigger now$/))
       await click(buttonByText(drawer, /^Delete$/))
       await click(drawer.querySelector('button[aria-label="Close"]'))

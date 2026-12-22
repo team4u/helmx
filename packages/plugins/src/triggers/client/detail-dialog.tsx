@@ -78,7 +78,7 @@ export function TriggerDetailDialog({
     [conversations, targetConversationId],
   )
   const nowMs = useSharedNowMs(runs.some((r) => r.status === 'working' || r.status === 'blocked' || r.pendingAskCount > 0))
-  const peekConversation = (id: number): void => ctx.openConversationDrawer(id)
+  const peekConversation = (id: number): void => ctx.openConversationInSplit(id)
   const openConversation = (id: number): void => ctx.openScreen(`conversation:${id}`)
   const deleteTarget: TriggerDetailSelection | undefined = cronJob
     ? { kind: 'cron', id: cronJob.id }

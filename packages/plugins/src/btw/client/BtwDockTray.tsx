@@ -41,7 +41,7 @@ function useBtwAsk(conversationId: number): { ask: (rawArgs: string) => void; pe
     if (parsed.profileId !== undefined) payload['profileId'] = parsed.profileId
     void askCtl.run(BTW_ACTION_ASK, payload, {
       conversationId,
-      onSuccess: (res) => { const nextId = extractBtwConversationId(res); if (nextId !== undefined) ctx.openConversationDrawer(nextId) },
+      onSuccess: (res) => { const nextId = extractBtwConversationId(res); if (nextId !== undefined) ctx.openConversationInSplit(nextId) },
     })
   }, [askCtl, conversationId, ctx])
   return { ask, pending: askCtl.pending }
@@ -222,7 +222,7 @@ function BtwParentTrayRow(props: { parentConversationId: number; parentProfileId
         live={isRunning ? (
           <ConversationActivityLine conversationId={pointer.btwConversationId} status={isBlocked ? 'blocked' : 'working'} className="dock-tray-row-live" />
         ) : <span className="dock-tray-row-live" title={snippet}>{snippet}</span>}
-        onOpen={() => ctx.openConversationDrawer(pointer.btwConversationId)}
+        onOpen={() => ctx.openConversationInSplit(pointer.btwConversationId)}
         openAriaLabel={btwTrayOpenAria(pointer.question, locale)}
         actions={
           <IconButton
@@ -248,7 +248,7 @@ function BtwParentDock({ conversationId, parentProfileId }: { conversationId: nu
   useComposerCommand(BTW_COMMAND_ID, useCallback((meta?: ComposerCommandInvokeMeta): boolean | void => {
     const args = meta?.args?.trim() ?? ''
     if (args !== '') { if (!askPending) ask(args); return }
-    if (pointer !== null && btwSummary !== undefined) { ctx.openConversationDrawer(pointer.btwConversationId); return }
+    if (pointer !== null && btwSummary !== undefined) { ctx.openConversationInSplit(pointer.btwConversationId); return }
     return false
   }, [ask, askPending, btwSummary, ctx, pointer]))
 

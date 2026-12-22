@@ -54,7 +54,7 @@ function BoardReceiptExpandedBody(props: Pick<BoardReceiptCardProps, 'audience' 
                 <span className="sw-receipt-post-route truncate mono">{`${formatSpeakerLabel(post.from)} -> ${C.panelPostTargets(post)}`}</span>
                 <span className="sw-receipt-post-meta shrink-0">
                   {post.refs.length > 0 ? <span className="sw-receipt-post-refs mono tabular-nums">{post.refs.map((refSeq) => <span key={refSeq} className="sw-receipt-post-ref">{`#${refSeq}`}</span>)}</span> : null}
-                  {memberConvId !== undefined ? <IconButton variant="ghost" size="xs" icon="message-square" className="sw-receipt-member-btn shrink-0" label={C.panelRowOpenLabel(post.from, locale)} onClick={() => { props.onClose(); ctx.openConversationDrawer(memberConvId) }} /> : null}
+                  {memberConvId !== undefined ? <IconButton variant="ghost" size="xs" icon="message-square" className="sw-receipt-member-btn shrink-0" label={C.panelRowOpenLabel(post.from, locale)} onClick={() => { props.onClose(); ctx.openConversationInSplit(memberConvId) }} /> : null}
                   <span className="sw-receipt-post-seq mono tabular-nums">{`#${post.seq}`}</span>
                 </span>
               </div>

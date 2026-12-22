@@ -155,7 +155,7 @@ describe('triggers-client-interactions', () => {
       const runDialog = mustQuery(host, '[role="dialog"].helmx-modal')
       assert.ok(/Recent runs/.test(runDialog.textContent ?? '') && /#901/.test(runDialog.textContent ?? '') && /upstream 502/.test(runDialog.textContent ?? ''))
       await actClick(runDialog.querySelector('[data-run-id="901"] .helmx-list-row-trigger'))
-      assert.deepEqual(drawerSpy.openConversationDrawerCalls, [901])
+      assert.deepEqual(drawerSpy.openConversationInSplitCalls, [901])
       await actClick(runDialog.querySelector('.tg-run-open-btn'))
       assert.deepEqual(drawerSpy.openScreenCalls.map((c) => c.target), ['conversation:901'])
       await actClick(runDialog.querySelector('button[aria-label="Close"]'))

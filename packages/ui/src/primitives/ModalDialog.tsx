@@ -57,6 +57,7 @@ export interface ModalDialogProps {
   dockable?: boolean
   /** Allow a dockable window to be parked beside the main stage. Defaults to true. */
   allowDock?: boolean
+  allowMinimize?: boolean
   defaultWindowMode?: ModalWindowRestoreMode
   onWindowModeChange?: (mode: ModalWindowMode) => void
   flushBody?: boolean
@@ -293,6 +294,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     icon,
     size = 'md',
     allowDock = true,
+    allowMinimize = true,
     defaultWindowMode = 'modal',
     onWindowModeChange,
     closeDisabled = false,
@@ -348,7 +350,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const rawMode: ModalWindowMode =
     registry !== null ? (registeredEntry?.mode ?? persistedRef.current?.mode ?? defaultWindowMode) : fallbackMode
   const canDock = allowDock && registry !== null && snap.canDock && !insideRightStage
-  const canMinimize = registry !== null
+  const canMinimize = allowMinimize && registry !== null
   const effectiveMode: ModalWindowMode =
     rawMode === 'docked' && !canDock ? (size === 'fullscreen' ? 'fullscreen' : 'modal') : rawMode
   const isModalSurface = effectiveMode === 'modal' || effectiveMode === 'fullscreen'

@@ -112,7 +112,7 @@ function createReactiveHostPort(init: PortStateInit = {}) {
     submitConversationInput: (conversationId, input) => { log.inputs.push({ conversationId, ...input }); return Promise.resolve() },
     openTarget: (target: string, options?: { split?: boolean }) => { log.targets.push({ target, split: options?.split }) },
     openAgentStandby: (profileId?: string, options?: SDK.OpenAgentStandbyOptions) => { log.standbyCalls.push({ ...(profileId !== undefined ? { profileId } : {}), ...(options !== undefined ? { options } : {}) }) },
-    openConversationDrawer: (id: number) => { log.drawers.push(id) },
+    openConversationInSplit: (id: number) => { log.drawers.push(id) },
     openArtifactPreview: (artifactId: string, conversationId?: number) => { log.artifacts.push({ artifactId, conversationId }) },
     setWorkbenchOpen: (open: boolean) => { log.workbench.push(open) },
     setWorkbenchTab: (tab: string) => { log.workbench.push(tab) },
@@ -310,7 +310,7 @@ test('createPluginClientContext: actions, input, nav, workbench, docs, validatio
     { op: 'close', target: 'screen:builtin:notes/library?path=a.md', options: { force: true } },
   ])
 
-  ctx.openConversationDrawer(3); ctx.openArtifact('art-1')
+  ctx.openConversationInSplit(3); ctx.openArtifact('art-1')
   ctx.openWorkbench('plugin:builtin:memory/main'); ctx.openWorkbench('tasks'); ctx.openWorkbench('artifacts'); ctx.closeWorkbench()
   ctx.notify('boom', 'error')
   await ctx.getPluginDoc('state'); await ctx.getPluginDoc('state', 'p2'); await ctx.getPluginSessionDoc('runs', { conversationId: 8 })

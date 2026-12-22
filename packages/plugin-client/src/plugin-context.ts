@@ -129,7 +129,7 @@ export function createPluginClientContext(
       const trimmed = typeof profileId === 'string' ? profileId.trim() : undefined
       port.openAgentStandby(trimmed || undefined, options)
     },
-    openConversationDrawer: (targetConversationId) => port.openConversationDrawer(targetConversationId),
+    openConversationInSplit: (targetConversationId) => port.openConversationInSplit(targetConversationId),
     openArtifact: (artifactId, options) => port.openArtifactPreview(artifactId, conversationId, resolvePreviewMode(options?.mode)),
     ...(port.openWorkspaceFile !== undefined
       ? {

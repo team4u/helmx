@@ -63,7 +63,7 @@ function makePluginCtx(pluginId: string, opts: { locale?: HelmxLocale; onAction?
     pluginId, callAction: async (id, inp) => (await opts.onAction?.(id, inp)) ?? {},
     fetchRoute: async () => { throw new Error('fetchRoute not used') },
     submitInput: async () => {}, openScreen: noop, openSplitScreen: noop, openAgentStandby: noop,
-    openConversationDrawer: noop, openArtifact: noop, openWorkbench: noop, closeWorkbench: noop, notify: noop,
+    openConversationInSplit: noop, openArtifact: noop, openWorkbench: noop, closeWorkbench: noop, notify: noop,
     getPluginDoc: async () => undefined, getPluginSessionDoc: async () => undefined,
     theme: 'dark', locale, translate: (text) => resolveLocalizedText(text, locale),
   }

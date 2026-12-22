@@ -186,7 +186,7 @@ export function PreviewShell({
     const target = event.target
     if (!(target instanceof HTMLElement)) return
     const dialog = target.closest('.preview-modal')
-    if (presentation.kind === 'modal' && dialog && isModModifier(event) && event.key.toLowerCase() === 'g') {
+    if (presentation.kind === 'modal' && dialog === target.closest('[role="dialog"]') && dialog && isModModifier(event) && event.key.toLowerCase() === 'g') {
       const trigger = dialog.querySelector<HTMLButtonElement>('.conversation-outline-trigger')
       if (trigger) { event.preventDefault(); trigger.click() }
       return

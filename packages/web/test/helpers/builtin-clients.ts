@@ -344,7 +344,7 @@ export function createBuiltinHostHarness(options: {
       }
     },
     openAgentStandby: () => {},
-    openConversationDrawer: () => {},
+    openConversationInSplit: () => {},
     openArtifactPreview: () => {},
     openWorkspaceFile: async (opts) => {
       logs.workspaceFileOpens.push(opts)
@@ -388,7 +388,7 @@ export function createBuiltinHostHarness(options: {
     openScreen: (target) => port.openTarget(target),
     openSplitScreen: (target) => port.openTarget(target, { split: true }),
     openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
-    openConversationDrawer: () => {},
+    openConversationInSplit: () => {},
     openArtifact: () => {},
     openWorkspaceFile: (opts) =>
       port.openWorkspaceFile!({

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { IconButton } from './Button.js'
 import { Dialog, DialogTitle } from './Dialog.js'
 import { MobileSheet } from './MobileSheet.js'
@@ -29,6 +29,13 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
     return (width > 0 && width <= 520) || window.matchMedia?.('(max-width: 680px)').matches === true
   })
   const bodyRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (!body) return
+    const close = () => onClose()
+    body.addEventListener('helmx:hand-off-preview', close)
+    return () => body.removeEventListener('helmx:hand-off-preview', close)
+  }, [onClose])
   const move = (offset: number) => {
     if (navigation === undefined) return
     const index = navigation.index + offset
@@ -70,7 +77,7 @@ export function TimelineDetail({ trigger, onClose, title, icon, meta, navigation
           </MobileSheet>
         </Dialog>
       ) : (
-        <ModalDialog open onClose={onClose} className="helmx-timeline-detail" size="lg" title={titleText} icon={icon} titleExtra={meta} headerActions={headerActions}>
+        <ModalDialog open dockable allowDock={false} allowMinimize={false} onClose={onClose} className="helmx-timeline-detail" size="lg" title={titleText} icon={icon} titleExtra={meta} headerActions={headerActions}>
           {body}
         </ModalDialog>
       )}

@@ -113,7 +113,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
       tone={status === 'error' ? 'error' : status === 'blocked' ? 'warn' : 'default'}
       nested={!standalone || depth > 0}
       disclosure={isControlled || hasExpandable ? { open: bodyOpen, controls: bodyId, label: t(bodyOpen ? COPY.collapseDetails : COPY.expandDetails), onToggle: handleToggle } : undefined}
-      navigation={convId !== undefined ? { label: traceOpenChildLabel(convId, locale), onClick: () => ctx.openConversationDrawer(convId) } : undefined}
+      navigation={convId !== undefined ? { label: traceOpenChildLabel(convId, locale), onClick: () => ctx.openConversationInSplit(convId) } : undefined}
       status={<StatusDot status={status} />}
       title={resolvedTitle.text}
       idTag={convId !== undefined ? (!resolvedTitle.isFallback ? `#${convId}` : undefined) : node.executionId}

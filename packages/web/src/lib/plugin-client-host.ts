@@ -164,7 +164,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         { flush: false },
       )
     },
-    openConversationDrawer: (id) => store.actions.openRightConversation(id),
+    openConversationInSplit: (id) => store.actions.openRightConversation(id),
     openArtifactPreview: (artifactId, conversationId, mode) => store.actions.openArtifactPreview({ artifactId, ...(mode ? { mode } : {}), ...(conversationId !== undefined ? { conversationId } : {}) }),
     openWorkspaceFile: async (opts) =>
       (await openWorkspaceFileVerified(

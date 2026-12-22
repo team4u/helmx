@@ -89,7 +89,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
   const navigation = clickTarget !== undefined ? {
     label: [title, displaySummary, seqBadge, clickTarget.kind === 'member' && facts.memberName ? C.traceOpenMemberLabel(facts.memberName, locale) : C.traceOpenWorkbenchLabel(locale)].filter(Boolean).join(' · '),
     onClick: () => {
-      if (clickTarget.kind === 'member') { ctx.openConversationDrawer(clickTarget.conversationId); return }
+      if (clickTarget.kind === 'member') { ctx.openConversationInSplit(clickTarget.conversationId); return }
       const focusParams: Record<string, unknown> = { ...(targetGroupId !== undefined ? { groupId: targetGroupId } : {}), ...(facts.seq !== undefined ? { postSeq: facts.seq } : {}) }
       ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, Object.keys(focusParams).length > 0 ? focusParams : undefined)
     },

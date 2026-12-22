@@ -76,7 +76,7 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
   const failedLabel = callFailed ? statusLabel('error', locale) : undefined
   const targetWbRunId = bgRun?.id ?? execInfo?.runId
   const navigation = childId !== undefined
-    ? { label: `${resolvedTitle.text} — ${traceOpenChildLabel(childId, locale)}`, onClick: () => ctx.openConversationDrawer(childId) }
+    ? { label: `${resolvedTitle.text} — ${traceOpenChildLabel(childId, locale)}`, onClick: () => ctx.openConversationInSplit(childId) }
     : targetWbRunId !== undefined
       ? { label: `${resolvedTitle.text} — ${traceOpenWorkbenchRunLabel(targetWbRunId, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: targetWbRunId }) }
       : undefined
@@ -207,7 +207,7 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
   const failed = view.invalid || view.status === 'failed' || view.status === 'aborted'
   const status = view.invalid ? t(COPY.corruptedBadge) : runStatusLabel(view.status, locale)
   const navigation = convId !== undefined
-    ? { label: traceOpenChildLabel(convId, locale), onClick: () => ctx.openConversationDrawer(convId) }
+    ? { label: traceOpenChildLabel(convId, locale), onClick: () => ctx.openConversationInSplit(convId) }
     : !view.invalid ? { label: traceOpenWorkbenchRunLabel(view.runId, locale), onClick: () => ctx.openWorkbench('tasks', { runId: view.runId }) } : undefined
 
   return (
@@ -228,7 +228,7 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
       >
         {(close) => (
           <ReportDetailBody invalid={view.invalid ? { callout: t(COPY.reportInvalidCallout), rawText: view.rawText } : undefined}>
-            {!view.invalid ? <ReportExpandedBody view={view} conversationId={convId ?? props.conversationId ?? ctx.conversationId} onOpenChild={convId !== undefined ? () => { close(); ctx.openConversationDrawer(convId) } : undefined} /> : null}
+            {!view.invalid ? <ReportExpandedBody view={view} conversationId={convId ?? props.conversationId ?? ctx.conversationId} onOpenChild={convId !== undefined ? () => { close(); ctx.openConversationInSplit(convId) } : undefined} /> : null}
           </ReportDetailBody>
         )}
       </TimelineDetailRow>
@@ -242,7 +242,7 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
   const parentConvId = view.invalid ? undefined : view.parentConversationId
   const title = t(view.invalid ? COPY.steerInvalidTitle : COPY.steerCardTitle)
   const rowTitle = parentConvId !== undefined ? `${title} #${parentConvId}` : title
-  const openParent = parentConvId !== undefined ? () => ctx.openConversationDrawer(parentConvId) : undefined
+  const openParent = parentConvId !== undefined ? () => ctx.openConversationInSplit(parentConvId) : undefined
   return (
     <div>
       <TimelineDetailRow
@@ -299,7 +299,7 @@ export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
       summary={errorLine ?? ([targetConvId !== undefined ? `#${targetConvId}` : targetRunId, modeLabel].filter(Boolean).join(' · ') || undefined)}
       secondary={model !== undefined ? <ModelBadge model={model} thinkingLevel={effort} /> : undefined}
       navigation={
-        targetConvId !== undefined ? { label: `${title} — ${traceOpenChildLabel(targetConvId, locale)}`, onClick: () => ctx.openConversationDrawer(targetConvId) }
+        targetConvId !== undefined ? { label: `${title} — ${traceOpenChildLabel(targetConvId, locale)}`, onClick: () => ctx.openConversationInSplit(targetConvId) }
           : targetRunId !== undefined ? { label: `${title} — ${traceOpenWorkbenchRunLabel(targetRunId, locale)}`, onClick: () => ctx.openWorkbench('tasks', { runId: targetRunId }) } : undefined
       }
       statusLight={isError ? undefined : <StatusDot status={isRunning ? 'working' : 'done'} />}

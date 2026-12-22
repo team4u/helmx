@@ -1,3 +1,4 @@
+import { previewIntent } from '../lib/preview-model.js'
 /** Input, output, and structured diagnostics for built-in tool details. */
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ToolEditDiff } from '@helmx/protocol/browser'
@@ -247,7 +248,7 @@ function PathSuffix({ path, conversationId, startLine }: { path?: string; conver
         className="helmx-prose-link trace-path-link"
         aria-busy={isOpening || undefined}
         title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
-        onClick={() => void openFile({ conversationId: fileRef.conversationId, path: fileRef.path, ...(effectiveStartLine !== undefined ? { startLine: effectiveStartLine } : {}), ...(effectiveStartLine === startLine ? {} : fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}) })}
+        onClick={(event) => void openFile({ ...previewIntent(event), conversationId: fileRef.conversationId, path: fileRef.path, ...(effectiveStartLine !== undefined ? { startLine: effectiveStartLine } : {}), ...(effectiveStartLine === startLine ? {} : fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}) })}
       >
         {path}
       </button>
@@ -494,7 +495,7 @@ function AskUserToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): 
 function ArtifactEntry({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
-  return tool.artifactRef ? <Button variant="inline" icon="external-link" title={tool.artifactRef} onClick={() => openArtifactPreview({ artifactId: tool.artifactRef!, conversationId })}>{t('conv.tool.openFullArtifact')}</Button> : null
+  return tool.artifactRef ? <Button variant="inline" icon="external-link" title={tool.artifactRef} onClick={(event) => openArtifactPreview({ artifactId: tool.artifactRef!, conversationId, ...previewIntent(event) })}>{t('conv.tool.openFullArtifact')}</Button> : null
 }
 
 const TOOL_BODY_MAP: Record<string, (props: ToolBodyProps) => ReactNode> = {

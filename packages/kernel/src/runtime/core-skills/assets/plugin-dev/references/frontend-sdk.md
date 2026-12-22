@@ -61,7 +61,7 @@ export function CounterScreen(): ReactNode {
 
 - **Priority & multi-panel rules**: `timelineRenderer`, `markdownCodeBlock`, `toolView`, and `composerCompleter` adjudicate by descending `priority` (default `0`; ties keep registration order). A plugin may declare multiple `settingsPanel` blocks ordered by `order`. `markdownCodeBlock` claims Markdown fences by `languages` and falls back to plain code blocks when unmatched.
 - **`toolView` & `ToolViewProps`**: bounded UI replay metadata arrives on `props.presentationMeta` (`undefined` when absent; no `structuredOutput` or `siblingCalls`). Read `props.presentationMeta` directly and fall back to `ToolCallDetails` or plain error `props.result` instead of parsing model text as JSON. Subscribe via `useTimelineToolCalls(toolName)` (returns `TimelineToolCallSummary[]`) when sibling calls are needed for folding or deduplication.
-- **Single-line timeline cards use `TimelineRow`**: every `toolView` (with or without `replaceRow`) and every `timelineRenderer` header renders `<TimelineRow>` from `@helmx/ui`. Never hand-assemble the row with `.trace-row*`, `trace-group-summary`, or private chevron / icon / badge CSS — the shared row owns a single-line four-zone layout (Leading / Content / Result / Actions) and all geometry across desktop, narrow panes and touch. Slots only supply semantic content: the tool name (`title`), `status` and elapsed time (`trailing`) never shrink or hide, `summary` ellipsizes on the same line, and `secondary` hides in `<= 450px` containers to preserve a single line. Info-dense rows opt in with `stacked` to keep `secondary` and stack title / `secondary` / summary lines in `<= 450px` containers. Jump targets go through `navigation` (never a bare external-link button in `actions`); copy and slot-injected actions are named buttons each wrapped in `<TimelineRowAction>` inside `actions`. With `replaceRow: true`, pass the host-owned `props.disclosure` straight through (`disclosure={props.disclosure}`): it is the only way the host input/output panel opens, and the host still owns the raw input, output, truncation and running diagnostics. With `replaceRow` omitted, the host draws its own default row above your inline view; do not draw a second one.
+- **Single-line timeline cards use `TimelineRow`**: every `toolView` (with or without `replaceRow`) and every `timelineRenderer` header renders `<TimelineRow>` from `@helmx/ui`. Never hand-assemble the row with `.trace-row*`, `trace-group-summary`, or private chevron / icon / badge CSS — the shared row owns a single-line four-zone layout (Leading / Content / Result / Actions) and all geometry across desktop, narrow panes and touch. Slots only supply semantic content: the tool name (`title`), `status` and elapsed time (`trailing`) never shrink or hide, `summary` ellipsizes on the same line, and `secondary` hides in `<= 450px` containers to preserve a single line. Info-dense rows opt in with `stacked` to keep `secondary` and stack title / `secondary` / summary lines in `<= 450px` containers. Jump targets go through `navigation` (never a bare external-link button in `actions`); copy and slot-injected actions are named buttons each wrapped in `<TimelineRowAction>` inside `actions`. With `replaceRow: true`, pass the host-owned `props.detail` straight through (`detail={props.detail}`): it is the only way the host input/output dialog opens, and the host still owns the raw input, output, truncation and running diagnostics. With `replaceRow` omitted, the host draws its own default row above your inline view; do not draw a second one.
 
 Minimal `toolView` registration and row (real `builtin:steps` shape):
 
@@ -90,10 +90,8 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
       spinning={running}
       error={failed}
       errorLabel={failedLabel}
-      summary={failed ? String(props.result ?? '').split(/
-?
-/, 1)[0] : '2 of 3 done'}
-      disclosure={props.disclosure}
+      summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'}
+      detail={props.detail}
       status={failed ? undefined : <Badge tone="accent" mono>2/3</Badge>}
       statusLight={failed ? undefined : <StatusLight tone={running ? 'working' : 'done'} label={running ? 'Running' : 'Done'} />}
       trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}
@@ -102,40 +100,27 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 }
 ```
 
-Real `timelineRenderer` row with its own expansion plus an independent action (real `builtin:swarm` board receipt shape):
+A `timelineRenderer` can use `TimelineDetailRow` for its own report body and a separate `navigation` action. Pass `disclosure` on `TimelineRow` when expanding a group of items inline.
 
 ```tsx
-import { useId, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { TimelineRendererProps } from '@helmx/protocol/browser'
-import { Badge, CopyButton, TimelineRow, TimelineRowAction } from '@helmx/ui'
+import { usePluginContext } from '@helmx/plugin-client'
+import { TimelineDetailRow } from '@helmx/ui'
 
 export function BoardReceiptCard(props: TimelineRendererProps): ReactNode {
   const ctx = usePluginContext()
-  const [open, setOpen] = useState(false)
-  const bodyId = useId()
-  const disclosure = { open, controls: bodyId, label: 'Toggle board message', onToggle: () => setOpen((v) => !v) }
-  // Jump targets are navigation (sibling of disclosure), never a bare external-link button in actions.
-  const navigation = { label: 'Board message — open swarm workbench', onClick: () => ctx.openWorkbench('groups') }
+  const navigation = { label: 'Open swarm workbench', onClick: () => ctx.openWorkbench('groups') }
   return (
-    <div>
-      <TimelineRow
-        title="Board message"
-        icon="network"
-        badges={<Badge tone="ok">Delivered</Badge>}
-        summary="Ready for review"
-        disclosure={disclosure}
-        navigation={navigation}
-        actions={(
-          <TimelineRowAction><CopyButton text={String(props.entry.data.text ?? '')} /></TimelineRowAction>
-        )}
-      />
-      <div id={bodyId} hidden={!open}>{open ? <PostBody entry={props.entry} /> : null}</div>
-    </div>
+    <TimelineDetailRow title="Board message" icon="network" summary="Ready for review"
+      navigation={navigation}>
+      <p>{String(props.entry.data.text ?? '')}</p>
+    </TimelineDetailRow>
   )
 }
 ```
 
-`TimelineRow` props map to five zones: **Leading** `icon` (HelmxIcon name, `12px`, muted by default) + `spinning` (the chevron is owned by the row); **Content** `title` (required, primary identifier, single-line and non-shrinking), `badges` (next to the title), `secondary` (context such as `#id` or `@profile`; inline on desktop, hidden in `<= 450px` panes), `stacked` (opt-in stacked layout for info-dense rows in narrow panes: keeps `secondary` and stacks title / `secondary` / summary lines), `summary` (single line, the ellipsis zone); **Result** `trailing` (fact data such as elapsed time, never hidden or capped) and `status` (outcome badges / progress / diff stats, always complete, left of `navigation` / `actions`); **Actions** `actions` (independent named controls — copy, open, `PluginSlot` — each wrapped in `<TimelineRowAction>` so they share one size, hit area and focus ring); **Rightmost StatusLight** `statusLight` (6px `<StatusLight>`, pinned at the far right edge after `actions` so every row's light aligns on one vertical rail). `error` tints only the leading icon `--err` through a row-level attribute; pair it with `errorLabel` so the red `x` carries a tooltip and joins the accessible name—never add a failure badge or a failed `statusLight` for a failed call, and never propagate `data-error` to parent groups. Pass `disclosure` for expansion, `navigation` for a jump target; passing both renders two sibling buttons (disclosure owns chevron + icon, navigation owns the title onwards) — never nest buttons yourself. The accessible name is composed from the real title, summary, status, statusLight, and elapsed nodes (so a `StatusLight label` or badge text is read out); `disclosure.label` / `navigation.label` become the hover `title` of their own button, and `aria-describedby` is left free for `tooltip`. `timelineRenderer` cards own their expansion state and pass a local `disclosure` object; `toolView` rows pass `props.disclosure` verbatim.
+`TimelineRow` props map to five zones: **Leading** `icon` (HelmxIcon name, `12px`, muted by default) + `spinning` (the chevron is owned by the row); **Content** `title` (required, primary identifier, single-line and non-shrinking), `badges` (next to the title), `secondary` (context such as `#id` or `@profile`; inline on desktop, hidden in `<= 450px` panes), `stacked` (opt-in stacked layout for info-dense rows in narrow panes: keeps `secondary` and stacks title / `secondary` / summary lines), `summary` (single line, the ellipsis zone); **Result** `trailing` (fact data such as elapsed time, never hidden or capped) and `status` (outcome badges / progress / diff stats, always complete, left of `navigation` / `actions`); **Actions** `actions` (independent named controls — copy, open, `PluginSlot` — each wrapped in `<TimelineRowAction>` so they share one size, hit area and focus ring); **Rightmost StatusLight** `statusLight` (6px `<StatusLight>`, pinned at the far right edge after `actions` so every row's light aligns on one vertical rail). `error` tints only the leading icon `--err` through a row-level attribute; pair it with `errorLabel` so the red `x` carries a tooltip and joins the accessible name—never add a failure badge or a failed `statusLight` for a failed call, and never propagate `data-error` to parent groups. Pass `disclosure` for expansion, `navigation` for a jump target; passing both renders two sibling buttons (disclosure owns chevron + icon, navigation owns the title onwards) — never nest buttons yourself. The accessible name is composed from the real title, summary, status, statusLight, and elapsed nodes (so a `StatusLight label` or badge text is read out); `disclosure.label` / `navigation.label` become the hover `title` of their own button, and `aria-describedby` is left free for `tooltip`. `timelineRenderer` cards own their expansion state and pass a local `disclosure` object; `toolView` rows pass `props.detail` verbatim.
 - **`screen` & URL-hash navigation**: `sp.<key>` (main pane) and `ssp.<key>` (split pane) namespaces keep multiple instances isolated. `setParams` replaces by default; pass `{ push: true }` to push history. Never build parallel routing or call `history.*` directly. For routed detail dialog navigation, use `useScreenDialog`.
 - **`command` slash trigger**: declaring `slash` derives a `/` completion item; reserved words (new/clear/compact) and the `skill:` prefix cannot be claimed; names must not collide across active plugins and must bind to this plugin's `actionId` (or `actionPluginId` cross-plugin).
 - **`composerCompleter`**: declares pure-data completion for `@` / `#` / `:` and named slash intents. For a slash intent, add `trigger: '/'`, `queryPrefix: 'deploy:'`, and optional `namespace: { label, description?, aliases?, canonicalPrefix: 'deploy:', icon? }`. The host shows the namespace for `/` and alias queries such as `/flow`, then activates `source` only after the canonical prefix is present. `source` must be `{ kind: 'action', actionId, actionPluginId? }` (input `{ query, conversationId?, profileId? }`, output `{ items: [{ id, label, insertText, hint?, icon? }] }`, `idempotent: true`) or `{ kind: 'doc' | 'sessionDoc', name, itemsField }`. It only writes text back to the Composer.
@@ -167,7 +152,7 @@ Strictly disjoint from `@helmx/ui`; carries plugin runtime hooks, host-port subs
 
 | Category | Exported symbols | Key usage rules |
 | :--- | :--- | :--- |
-| **Context, Actions & Locale** | `usePluginContext`, `usePluginAction`, `usePluginLocale`, `usePluginTranslator`, `useSharedNowMs` | `usePluginContext()` gives `callAction`, `fetchRoute` (Bearer-injected for `/api/plugins/:id/routes<path>`), `submitInput`, `openScreen(target, options?)`, `closeScreen?(target, options?)`, `openSplitScreen(target, options?)`, `openAgentStandby`, `openConversationDrawer`, `openArtifact`, `openWorkbench(panelId?, params?)`, `notify`. `usePluginAction()` adds re-entrancy mutex + `pending`/`pendingKey`/`error`. |
+| **Context, Actions & Locale** | `usePluginContext`, `usePluginAction`, `usePluginLocale`, `usePluginTranslator`, `useSharedNowMs` | `usePluginContext()` gives `callAction`, `fetchRoute` (Bearer-injected for `/api/plugins/:id/routes<path>`), `submitInput`, `openScreen(target, options?)`, `closeScreen?(target, options?)`, `openSplitScreen(target, options?)`, `openAgentStandby`, `openConversationInSplit`, `openArtifact`, `openWorkbench(panelId?, params?)`, `notify`. `usePluginAction()` adds re-entrancy mutex + `pending`/`pendingKey`/`error`. |
 | **Docs & SessionDocs** | `usePluginDoc`, `usePluginDocState`, `usePluginSessionDoc`, `usePluginSessionDocState` | `*State` hooks expose honest 3-state `{ data, status: 'loading' \| 'ready' \| 'error', error?, retry }`; `usePluginSessionDoc*` takes `conversationId` or `{ conversationId?, pluginId? }` with per-conversation SSE. |
 | **Host Port Slices** | `useConversations`, `useConversation`, `usePlugins`, `usePluginConfig`, `useHostModels`, `useHostNodes`, `useHostProfiles` | `useHostModels` / `useHostNodes` / `useHostProfiles` strictly distinguish `undefined` (not injected / initial load incomplete) from `[]` (loaded & empty); `usePluginConfig<T>()` excludes `secret: true` fields. |
 | **Screen, Timeline & Composer** | `useScreenParams`, `useScreenDialog`, `usePluginCommand`, `usePanelShortcut`, `useComposerCommand`, `useToolActivity`, `useTimelineToolCalls` | `useScreenParams()` returns `null` outside a plugin screen; `useScreenDialog()` exposes `dialogProps` for a `ModalDialog` driven by its Screen’s Hash params; `usePluginCommand(commandId, handler, { enabled?, containerRef? })` subscribes to declared `ctx.ui.command` (`target: 'command:<id>'`, auto-gated by `useScreenTabHost().active` and owning pane); `useTimelineToolCalls(toolName)` yields sharded `TimelineToolCallSummary[]`. |

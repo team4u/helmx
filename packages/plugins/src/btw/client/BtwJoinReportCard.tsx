@@ -35,7 +35,7 @@ export function BtwJoinReportCard(props: TimelineRendererProps): ReactNode {
         summary={view.summary}
         status={view.selected.length > 0 ? <Badge tone="neutral">{btwJoinSelectedCountLabel(view.selected.length, locale)}</Badge> : undefined}
         statusLight={<StatusLight status="done" label={t(BTW_COPY.joinCardDelivered)} />}
-        navigation={canOpenSource ? { label: t(BTW_COPY.joinCardOpenSource), onClick: () => ctx.openConversationDrawer(view.btwConversationId!) } : undefined}
+        navigation={canOpenSource ? { label: t(BTW_COPY.joinCardOpenSource), onClick: () => ctx.openConversationInSplit(view.btwConversationId!) } : undefined}
       >
         <div className="trace-expanded-body btw-join-expanded flex-col gap-2 selectable">
           {kvItems.length > 0 ? <KvGrid items={kvItems} /> : null}
