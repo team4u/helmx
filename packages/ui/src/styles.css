@@ -9,6 +9,7 @@
 @import './primitives/ToggleChip.css' layer(ui-primitives);
 @import './primitives/StatusLight.css' layer(ui-primitives);
 @import './primitives/TimelineDetail.css' layer(ui-primitives);
+@import './primitives/ToolDetailContent.css' layer(ui-primitives);
 @import './primitives/TimelineRow.css' layer(ui-primitives);
 @import './primitives/ExecutionCard.css' layer(ui-primitives);
 @import './primitives/Feedback.css' layer(ui-primitives);

@@ -435,21 +435,21 @@ test('locale fallback/precedence and ToolCallDetails SSR + DOM localization/arti
   await withMountedRoot(withPlugin(reactive.port, 'p1', 7, e(SDK.ToolCallDetails, { input: { resume: 11 }, result: 'done text', artifactRef: 'art_full' })), async ({ host }) => {
     const details = host.querySelector<HTMLDetailsElement>('details.tool-call-details')!
     assert.deepEqual([details.open, details.querySelector('summary')?.textContent, details.querySelector('.trace-expanded-body')?.classList.contains('selectable')], [false, '调用详情', true])
-    assert.deepEqual([...details.querySelectorAll('.trace-section-label')].map((n) => n.textContent), ['输入', '输出'])
+    assert.deepEqual([...details.querySelectorAll('h3')].map((n) => n.textContent), ['输入', '输出'])
     assert.match(details.textContent!, /"resume": 11[\s\S]*done text/)
     const artifact = details.querySelector('button')!
     assert.deepEqual([artifact.textContent, artifact.title, artifact.classList.contains('btn-inline')], ['打开完整产物', 'art_full', true])
     await actClick(artifact)
     assert.deepEqual(reactive.log.artifacts, [{ artifactId: 'art_full', conversationId: 7 }])
     await actRender(() => reactive.setLocale('en'))
-    assert.deepEqual([host.querySelector('summary')?.textContent, artifact.textContent, [...host.querySelectorAll('.trace-section-label')].map((n) => n.textContent)], ['Call details', 'Open full artifact', ['Input', 'Output']])
+    assert.deepEqual([host.querySelector('summary')?.textContent, artifact.textContent, [...host.querySelectorAll('h3')].map((n) => n.textContent)], ['Call details', 'Open full artifact', ['Input', 'Output']])
   })
   await withMountedRoot(withPlugin(reactive.port, 'p1', 7, e(SDK.ToolCallDetails, { input: { prompt: 'hello' }, result: 'world', defaultOpen: true })), ({ host }) => {
     assert.equal(host.querySelector<HTMLDetailsElement>('details.tool-call-details')?.open, true)
   })
   await withMountedRoot(withPlugin(createReactiveHostPort().port, 'p1', 7, e(SDK.ToolCallDetails, { result: { ok: true }, artifactRef: '' })), ({ host }) => {
     const details = host.querySelector('details.tool-call-details')!
-    assert.deepEqual([[...details.querySelectorAll('.trace-section-label')].map((n) => n.textContent), details.querySelectorAll('button').length], [['输出'], 0])
+    assert.deepEqual([[...details.querySelectorAll('h3')].map((n) => n.textContent), details.querySelectorAll('button').length], [['输出'], 0])
     assert.match(details.textContent!, /"ok": true/)
   })
 })

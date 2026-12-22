@@ -4,7 +4,7 @@
  */
 import { useMemo, useState, type ReactNode } from 'react'
 import type { LocalizedText } from '@helmx/protocol/browser'
-import { Button } from '@helmx/ui'
+import { Button, ToolDetailSection, ToolDetailText } from '@helmx/ui'
 import { usePluginTranslator } from './i18n.js'
 import { usePluginContext } from './plugin-context.js'
 
@@ -46,16 +46,14 @@ export function ToolCallDetails({ input, result, artifactRef, defaultOpen = fals
       <summary>{t(TOOL_DETAILS_COPY.callDetails)}</summary>
       <div className="trace-expanded-body selectable">
         {inputJson !== undefined ? (
-          <div>
-            <div className="trace-section-label">{t(TOOL_DETAILS_COPY.detailsInput)}</div>
-            <pre className="code-block-pre"><code>{inputJson}</code></pre>
-          </div>
+          <ToolDetailSection title={t(TOOL_DETAILS_COPY.detailsInput)}>
+            {typeof input === 'string' ? <ToolDetailText text={inputJson} /> : <pre className="code-block-pre code-block-pre-wrap"><code>{inputJson}</code></pre>}
+          </ToolDetailSection>
         ) : null}
         {resultText !== undefined ? (
-          <div>
-            <div className="trace-section-label">{t(TOOL_DETAILS_COPY.detailsOutput)}</div>
-            <pre className="code-block-pre"><code>{resultText}</code></pre>
-          </div>
+          <ToolDetailSection title={t(TOOL_DETAILS_COPY.detailsOutput)}>
+            {typeof result === 'string' ? <ToolDetailText text={resultText} /> : <pre className="code-block-pre code-block-pre-wrap"><code>{resultText}</code></pre>}
+          </ToolDetailSection>
         ) : null}
         {artifactRef !== undefined && artifactRef !== '' ? (
           <Button variant="inline" icon="external-link" title={artifactRef} onClick={() => ctx.openArtifact(artifactRef)}>

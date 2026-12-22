@@ -122,7 +122,7 @@ flowchart LR
 | `screen` | `'screen'` | 完整独立管理或工作区页面；插件内复用 `@helmx/ui` 的 `<Screen>` / `<ScreenToolbar>` / `<ScreenSection>` 排版。支持声明可选 `workspaceTabs`（多文档平级标签与 `itemStatus` 实时灯）或互斥的 `activity: ScreenActivitySpec`（单页屏离散活动源，发布 `ScreenActivityItem[]` 到全局活动总览、标签状态灯与可选 `quietNotify` 后台通知，由 `validateScreenSpec` 校验并与 `workspaceTabs.itemStatus` 互斥）。 |
 | `timelineRenderer` | `'timeline.renderer'` | 接管会话时间线中的特定协议消息卡片渲染；单行卡头统一用 `<TimelineRow>`（四区 Leading / Content / Result / Actions 由公共行约束）并自管 `disclosure` 折叠态，跳转经 `navigation`，复制 / 插槽动作各包 `<TimelineRowAction>`。 |
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、JSON Render）可视化渲染器。 |
-| `toolView` | `'tool.view'` | 自定义特定工具调用条目的单行摘要与展开视图：行统一渲染 `@helmx/ui` `<TimelineRow>`（工具名与耗时永不截断，仅摘要可省略），`replaceRow: true` 时透传宿主 `props.detail` 承接输入/输出面板（原始入参、输出、截断与运行中诊断仍归宿主），建议配合 `useTimelineToolCalls` 读取同回合工具追踪。 |
+| `toolView` | `'tool.view'` | 定制工具调用的时间线摘要和详情正文。用 `client` 注册行组件，用可选的 `detailClient` 注册详情组件。`replaceRow: true` 时向 `<TimelineRow>` 透传宿主的 `props.detail`。宿主管理详情容器、连续浏览和原始诊断。详情组件消费 `ToolDetailProps`，业务事实来自 `input` 与 `presentationMeta`。 |
 | `composerCompleter` | `'composer.completer'` | 声明 `@`、`#`、`:` 补全数据源。候选可回写文本，或附带结构化 `ContextReference`。宿主按数据源分组，在草稿中插入引用并保留其他正文。 |
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页（支持 `layout: 'padded' \| 'full-bleed'`、`preferredWidth: 'compact' \| 'wide'` 自适应宿主容器、可选语义能力声明 `purpose: 'workspace-changes'` 供宿主零硬编码深链路由、右栏会话内联页签切换，以及通过 `WorkbenchPanelProps.onDirtyChange` 向右舞台页签与版本自动刷新门控上报未保存编辑态）。 |
 | `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选快捷键和移动端全局「新建」入口。`surfaces` / `screenIds` 声明 Omnibox 上下文亲和度。 |

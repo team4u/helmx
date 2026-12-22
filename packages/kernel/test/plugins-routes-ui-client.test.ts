@@ -47,8 +47,9 @@ test('routing declaration relative path: host prepends plugin namespace and reje
 
 test('UI ten functions collect serializable specs across all surfaces and reject non-serializable specs', async (t) => {
   const { host, dataDir } = await openTestPluginHost(t)
-  const uiClientRoot = writeFiles(join(dataDir, 'p-ui-client'), { 'index.tsx': 'export function Graph() { return null; }\n' })
+  const uiClientRoot = writeFiles(join(dataDir, 'p-ui-client'), { 'index.tsx': 'export function Graph() { return null; }\n', 'detail.tsx': 'export function Detail() { return null; }\n' })
   const client = { module: 'index.tsx', export: 'Graph' }
+  const detailClient = { module: 'detail.tsx', export: 'Detail' }
 
   await host.register(makeTestPlugin('p:ui', (ctx) => {
     ctx.action({ id: 'search', description: 'search', idempotent: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' }, handler: () => ({ items: [] }) })
@@ -56,7 +57,7 @@ test('UI ten functions collect serializable specs across all surfaces and reject
     ctx.ui.screen({ id: 'graph', label: 'recall graph', client })
     ctx.ui.timelineRenderer({ id: 'report', kinds: ['worker.report'] })
     ctx.ui.markdownCodeBlock({ id: 'fence', languages: ['mermaid'], client })
-    ctx.ui.toolView({ id: 'term', toolNames: ['bash'] })
+    ctx.ui.toolView({ id: 'term', toolNames: ['bash'], detailClient })
     ctx.ui.composerCompleter({ id: 'at', label: 'Mention', trigger: '@', source: { kind: 'action', actionId: 'search' } })
     ctx.ui.workbenchPanel({ id: 'panel', label: 'artifact' })
     ctx.ui.command({ id: 'cmd', title: 'run inspection', actionPluginId: 'builtin:superagent', actionId: 'patrol' })
@@ -71,6 +72,15 @@ test('UI ten functions collect serializable specs across all surfaces and reject
     assert.ok(surfaces.has(s), `missing ${s}`)
   }
   assert.deepEqual(ui.find((u) => u.surface === 'sidebar.item')!.spec, { id: 'home', label: 'person assist', target: 'conversation:1' })
+
+  assert.deepEqual(ui.find((u) => u.surface === 'tool.view')!.spec, { id: 'term', toolNames: ['bash'], detailClient })
+  assert.ok(host.list().find((plugin) => plugin.id === 'p:ui')?.clientHashes?.['detail.tsx'])
+  await rejectsCode(host.register(makeTestPlugin('p:detail-bad', (ctx) => {
+    ctx.ui.toolView({ id: 'term', toolNames: ['bash'], detailClient: { module: '../detail.tsx', export: 'Detail' } })
+  }, { clientRoot: uiClientRoot })), 'invalid_client_module')
+  await rejectsCode(host.register(makeTestPlugin('p:wrong-detail-surface', (ctx) => {
+    ctx.ui.screen({ id: 'graph', label: 'Graph', detailClient } as never)
+  }, { clientRoot: uiClientRoot })), 'invalid_ui_spec')
 
   await rejectsCode(
     host.register(makeTestPlugin('p:ui-bad', (ctx) => { ctx.ui.screen({ id: 'fn', label: 'x', client: { module: 'index.tsx', export: 'X' }, cb: () => 1 } as never) })),

@@ -22,6 +22,7 @@ import {
   assistantModelFullLabel,
   assistantModelShortLabel,
   isAssistantTurnBusy,
+  toolRowView,
   type AssistantModelIdentity,
   type AssistantTurn,
   type ProcessShortcutCommand,
@@ -156,7 +157,7 @@ function AssistantTurnContent({
     if (processShortcut !== undefined) setProcessOverride(processShortcut.open)
   }, [processShortcut?.seq])
   const processOpen = processOverride ?? defaultProcessOpen
-  const hasOnlyPluginRows = presentation.processBlocks.length > 0 && presentation.processBlocks.every((block) => block.kind === 'tool' && block.tool.toolView !== undefined)
+  const hasOnlyPluginRows = presentation.processBlocks.length > 0 && presentation.processBlocks.every((block) => block.kind === 'tool' && toolRowView(block.tool) !== undefined)
   const showProcessShell = presentation.hasProcess && !hasOnlyPluginRows
   // The latest turn keeps its quick actions inline; history folds them into one `...` menu.
   const historyMenuActive = showHoverBar && !isLatestTurn

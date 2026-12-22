@@ -1,5 +1,4 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ToolViewSpec } from '@helmx/protocol/browser'
 import {
   Badge, Button, HelmxIcon, IconButton,
   StatusLight, TimelineDetail, TimelineRow, TimelineRowAction, useIsomorphicLayoutEffect, type BadgeTone,
@@ -11,9 +10,10 @@ import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { useStepGroupScroll } from './use-step-group-scroll.js'
-import { ToolExpandedBody, ToolIoBody, ToolRawBody } from './ToolExpandedBody.js'
+import { ToolExpandedBody } from './ToolExpandedBody.js'
 import {
   buildToolViewProps,
+  toolRowView,
   toolSummaryText,
   type FoldableStep,
   type ProcessShortcutCommand,
@@ -113,13 +113,6 @@ function foldableStepKey(step: FoldableStep): string {
   return step.kind === 'thinking' ? step.thinking.key : step.tool.key
 }
 
-function TraceDetailBody({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
-  const toolView = tool.toolView?.spec as ToolViewSpec | undefined
-  if (toolView?.replaceRow === true) return <ToolIoBody tool={tool} conversationId={conversationId} />
-  if (toolView !== undefined) return <ToolRawBody tool={tool} conversationId={conversationId} />
-  return <ToolExpandedBody tool={tool} conversationId={conversationId} />
-}
-
 function TraceDetails({ steps, selected, onSelect, conversationId }: {
   steps: ReadonlyArray<FoldableStep>
   selected: DetailSelection | null
@@ -135,18 +128,19 @@ function TraceDetails({ steps, selected, onSelect, conversationId }: {
   if (step === undefined || selected === null) return null
 
   const line = step.kind === 'tool' ? toolLinePresentation(step.tool) : undefined
-  const isAsk = step.kind === 'tool' && step.tool.toolView === undefined && step.tool.toolName === 'ask_user'
+  const isAsk = step.kind === 'tool' && toolRowView(step.tool) === undefined && step.tool.toolName === 'ask_user'
   const ask = isAsk ? parseAskUserToolMeta(step.tool.presentationMeta) : undefined
   const running = step.kind === 'thinking' ? step.thinking.active === true : step.tool.status === 'running'
   const failed = line?.error === true || ask?.outcome === 'error'
   const title = step.kind === 'thinking' ? t(running ? 'status.thinking' : 'conv.thinking.label') : isAsk ? t('conv.ask.questionRowTitle') : line!.title
+  const close = () => onSelect(null)
   const iconName = failed ? 'x' : running ? 'loader' : isAsk ? ask?.outcome === 'answered' ? 'check' : 'message-circle' : line?.icon
   const elapsed = step.kind === 'tool' ? renderToolElapsed(step.tool) : undefined
 
   return (
     <TimelineDetail
       trigger={selected.trigger}
-      onClose={() => onSelect(null)}
+      onClose={close}
       title={title}
       icon={iconName ? <HelmxIcon name={iconName} size={14} className={failed ? 'trace-detail-icon-err' : running ? 'spin-slow' : undefined} aria-hidden="true" /> : undefined}
       meta={failed || elapsed !== undefined ? <span className="trace-detail-meta tabular-nums">{failed ? <span className="helmx-sr-only">{t('status.failed')}</span> : null}{elapsed}</span> : undefined}
@@ -159,7 +153,7 @@ function TraceDetails({ steps, selected, onSelect, conversationId }: {
       {step.kind === 'thinking' ? (
         <ThinkingBody key={selected.key} text={step.thinking.text} conversationId={conversationId} active={running} />
       ) : (
-        <div key={selected.key} className="trace-expanded-body"><TraceDetailBody tool={step.tool} conversationId={conversationId} /></div>
+        <div key={selected.key} className="trace-expanded-body"><ToolExpandedBody tool={step.tool} conversationId={conversationId} onClose={close} /></div>
       )}
     </TimelineDetail>
   )
@@ -174,13 +168,13 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, onOpenDet
   const { t } = useWebLocale()
   const line = toolLinePresentation(tool)
   const rowFailed = line.error
-  const toolView = tool.toolView
+  const toolView = toolRowView(tool)
   const isAskUserRow = toolView === undefined && tool.toolName === 'ask_user'
   const askMeta = useMemo(() => (isAskUserRow ? parseAskUserToolMeta(tool.presentationMeta) : undefined), [isAskUserRow, tool.presentationMeta])
   const elapsed = renderToolElapsed(tool)
   const settledStatus = tool.status === 'running' || rowFailed ? undefined : elapsed === undefined && tool.status === 'done' ? t('status.completed') : undefined
   const stats = useMemo(() => toolRowStats(tool, t), [tool, t])
-  const toolViewSpec = toolView?.spec as ToolViewSpec | undefined
+  const toolViewSpec = toolView?.spec
   const replaceRow = toolViewSpec?.replaceRow === true
   const outlineCardId = toolView !== undefined && toolViewSpec?.foldable !== true ? tool.key : undefined
   const detail = {

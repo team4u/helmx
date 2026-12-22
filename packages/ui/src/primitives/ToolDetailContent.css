@@ -1,0 +1,5 @@
+.helmx-tool-detail-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.helmx-tool-detail-section-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.helmx-tool-detail-section-header > h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--fg-secondary); overflow-wrap: anywhere; }
+.helmx-tool-detail-section-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
+.helmx-tool-detail-text { font-family: var(--font-sans); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }

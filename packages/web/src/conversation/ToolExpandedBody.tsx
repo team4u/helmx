@@ -1,8 +1,8 @@
 import { previewIntent } from '../lib/preview-model.js'
 /** Input, output, and structured diagnostics for built-in tool details. */
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ToolEditDiff } from '@helmx/protocol/browser'
-import { Badge, Button, CopyButton, HelmxIcon, KvGrid, type BadgeTone } from '@helmx/ui'
+import type { ToolDetailProps, ToolEditDiff } from '@helmx/protocol/browser'
+import { Badge, Button, Callout, CopyButton, HelmxIcon, KvGrid, ToolDetailSection, ToolDetailText, type BadgeTone } from '@helmx/ui'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
@@ -18,15 +18,19 @@ import {
   type WordSegment,
 } from './edit-diff-model.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-blob-hooks.js'
-import type { ToolTrace } from './timeline-model.js'
+import { PluginUiView } from '../ui/PluginUiView.js'
+import { buildToolViewProps, type ToolTrace } from './timeline-model.js'
 import {
+  asRecord,
   bashBodyData,
   firstChangedDiffLine,
+  formatToolJson,
   headLines,
   inputKvEntries,
   inputPathOf,
   parseAskUserToolMeta,
   prettyJson,
+  prettyToolInput,
   readBodyData,
   readOffsetLineOf,
   tailLines,
@@ -43,7 +47,8 @@ const DIFF_FOLD_ROWS = 32
 const WRITE_PREVIEW_LINES = 12
 const READ_PREVIEW_LINES = 12
 const BASH_TAIL_LINES = 8
-const GENERIC_RESULT_PREVIEW_LINES = 40
+const DETAIL_PREVIEW_LINES = 24
+const DETAIL_PREVIEW_CHARS = 2400
 const ASK_OUTCOME_META: Record<AskUserToolOutcome, { tone: BadgeTone; labelKey: WebMessageKey }> = {
   answered: { tone: 'ok', labelKey: 'conv.ask.outcomeAnswered' },
   cancelled: { tone: 'neutral', labelKey: 'conv.ask.outcomeCancelled' },
@@ -200,18 +205,34 @@ function OutputFoldOrTruncFooter({
   return <div className="trace-out-foot">{!expanded ? <span className="trace-tool-note">{t(hiddenKey, { count: slice.hiddenLines })}</span> : null}{btn}</div>
 }
 
-function RawToolData({ tool, resultFetch, defaultOpen = false }: { tool: ToolTrace; resultFetch: ToolResultFullTextState; defaultOpen?: boolean }): ReactNode {
+function ToolValuePreview({ text, format }: { text: string; format: 'text' | 'json' }): ReactNode {
+  const { t } = useWebLocale()
+  const [expanded, setExpanded] = useState(false)
+  const preview = useMemo(() => {
+    const prefix = text.slice(0, DETAIL_PREVIEW_CHARS).replace(/[\uD800-\uDBFF]$/, '')
+    const slice = headLines(prefix, DETAIL_PREVIEW_LINES)
+    return prefix.length === text.length && slice.hiddenLines === 0 ? text : slice.visible
+  }, [text])
+  const visible = expanded ? text : preview
+  return (
+    <>
+      {format === 'text' ? <ToolDetailText text={visible} /> : <pre tabIndex={0} className="code-block-pre code-block-pre-wrap">{visible}</pre>}
+      {preview.length < text.length ? <FoldToggleButton expanded={expanded} label={t(expanded ? 'common.collapse' : 'conv.tool.showRemaining')} onToggle={() => setExpanded((v) => !v)} /> : null}
+    </>
+  )
+}
+
+function RawToolData({ tool, resultFetch, defaultOpen = false, showTruncation = true }: { tool: ToolTrace; resultFetch: ToolResultFullTextState; defaultOpen?: boolean; showTruncation?: boolean }): ReactNode {
   const { t } = useWebLocale()
   const [open, setOpen] = useState(defaultOpen)
-  const inputJson = useMemo(() => (tool.input !== undefined ? prettyJson(tool.input) : undefined), [tool.input])
-  const metaJson = useMemo(() => (tool.presentationMeta !== undefined ? prettyJson(tool.presentationMeta) : undefined), [tool.presentationMeta])
-  if (inputJson === undefined && tool.resultText === undefined && metaJson === undefined) return null
+  const inputJson = useMemo(() => (open && tool.input !== undefined ? prettyToolInput(tool.input) : undefined), [open, tool.input])
+  const metaJson = useMemo(() => (open && tool.presentationMeta !== undefined ? prettyJson(tool.presentationMeta) : undefined), [open, tool.presentationMeta])
+  if (tool.input === undefined && tool.resultText === undefined && tool.presentationMeta === undefined) return null
   const block = (label: string, action: ReactNode, text: string, footer?: ReactNode) => (
-    <div>
-      <div className="trace-code-head"><span className="trace-section-label">{label}</span>{action}</div>
-      <pre tabIndex={0} className="code-block-pre">{text}</pre>
+    <ToolDetailSection title={label} actions={action}>
+      <ToolValuePreview text={text} format="json" />
       {footer}
-    </div>
+    </ToolDetailSection>
   )
   return (
     <div className="trace-raw">
@@ -219,7 +240,7 @@ function RawToolData({ tool, resultFetch, defaultOpen = false }: { tool: ToolTra
       {open ? (
         <div className="trace-raw-body">
           {inputJson !== undefined ? block(t('conv.raw.inputJson'), <CopyButton text={inputJson} label={t('conv.raw.copyInputJson')} />, inputJson) : null}
-          {tool.resultText !== undefined ? block(t('conv.raw.output'), <ResultCopyGate text={tool.resultText} label={t('conv.raw.copyOutput')} tool={tool} resultFetch={resultFetch} />, tool.resultText, tool.resultTruncation ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null) : null}
+          {tool.resultText !== undefined ? block(t('conv.raw.output'), <ResultCopyGate text={tool.resultText} label={t('conv.raw.copyOutput')} tool={tool} resultFetch={resultFetch} />, tool.resultText, showTruncation && tool.resultTruncation ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null) : null}
           {metaJson !== undefined ? block(t('conv.raw.structuredJson'), <CopyButton text={metaJson} label={t('conv.raw.copyStructured')} />, metaJson) : null}
         </div>
       ) : null}
@@ -442,31 +463,41 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   )
 }
 
+function ToolOutput({ tool, resultFetch }: Pick<ToolBodyProps, 'tool' | 'resultFetch'>): ReactNode {
+  const { t } = useWebLocale()
+  const output = tool.resultText
+  const json = useMemo(() => output !== undefined && !tool.resultTruncation && !tool.artifactRef ? formatToolJson(output) : undefined, [output, tool.resultTruncation, tool.artifactRef])
+  const failed = tool.status === 'error' || tool.isError
+  if (output === undefined && !failed) return <span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.tool.executing' : 'conv.tool.noOutput')}</span>
+  const content = <ToolValuePreview text={json ?? (failed ? output || t('conv.edit.noErrorDetails') : output ?? '')} format={json === undefined ? 'text' : 'json'} />
+  return (
+    <ToolDetailSection title={t(failed ? 'status.failed' : 'conv.tool.output')} actions={output !== undefined ? <ResultCopyGate text={output} label={t('conv.tool.copyOutput')} tool={tool} resultFetch={resultFetch} /> : undefined}>
+      {failed ? <Callout tone="err">{content}</Callout> : content}
+      {tool.resultTruncation ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
+    </ToolDetailSection>
+  )
+}
+
 function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
-  const kv = useMemo(() => inputKvEntries(tool.input), [tool.input])
-  const [expanded, setExpanded] = useState(false)
-  const failed = tool.status === 'error' || tool.isError
-  const slice = tool.resultText !== undefined ? headLines(tool.resultText, GENERIC_RESULT_PREVIEW_LINES) : undefined
+  const input = asRecord(tool.input)
+  const fields = useMemo(() => input ? inputKvEntries(input) : [], [input])
+  const inputText = typeof tool.input === 'string' ? tool.input : undefined
+  const inputJson = useMemo(() => inputText === undefined ? undefined : formatToolJson(inputText), [inputText])
   return (
     <>
-      {kv.length > 0 ? (
-        <>
-          <div className="trace-section-label">{t('conv.generic.input')}</div>
-          <KvGrid className="trace-kv" items={kv.map((e) => ({ key: e.key, value: e.block ? <pre tabIndex={0} className="trace-kv-block code-block-pre">{e.value}</pre> : e.value }))} />
-        </>
+      {tool.input !== undefined ? (
+        <ToolDetailSection title={t('conv.generic.input')}>
+          {fields.length > 0 ? (
+            <KvGrid className="trace-kv trace-generic-input" items={fields.map(({ key, value, format }) => ({
+              key: <code>{key}</code>,
+              value: <ToolValuePreview text={value} format={format} />,
+            }))} />
+          ) : <ToolValuePreview text={inputJson ?? inputText ?? prettyToolInput(tool.input)} format={inputText !== undefined && inputJson === undefined ? 'text' : 'json'} />}
+        </ToolDetailSection>
       ) : null}
-      {slice ? (
-        <>
-          <div className="trace-code-head">
-            <span className="trace-section-label">{t('conv.tool.output')}</span>
-            <ResultCopyGate text={tool.resultText!} label={t('conv.tool.copyOutput')} tool={tool} resultFetch={resultFetch} />
-          </div>
-          <pre tabIndex={0} className={failed ? 'code-block-pre trace-error-pre' : 'code-block-pre'}>{expanded ? tool.resultText : slice.visible}</pre>
-          <OutputFoldOrTruncFooter tool={tool} resultFetch={resultFetch} slice={slice} expanded={expanded} hiddenDirection="below" onToggle={() => setExpanded((v) => !v)} />
-        </>
-      ) : <span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.tool.executing' : 'conv.tool.noOutput')}</span>}
-      <RawToolData tool={tool} resultFetch={resultFetch} />
+      <ToolOutput tool={tool} resultFetch={resultFetch} />
+      <RawToolData tool={tool} resultFetch={resultFetch} showTruncation={false} />
     </>
   )
 }
@@ -506,18 +537,28 @@ const TOOL_BODY_MAP: Record<string, (props: ToolBodyProps) => ReactNode> = {
   ask_user: AskUserToolBody,
 }
 
-export function ToolRawBody({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
-  const resultFetch = useToolResultFullText(tool, conversationId)
-  return (<><RawToolData tool={tool} resultFetch={resultFetch} defaultOpen /><ArtifactEntry tool={tool} conversationId={conversationId} /></>)
-}
-
-export function ToolIoBody({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
-  const resultFetch = useToolResultFullText(tool, conversationId)
-  return (<div className="trace-tool-body"><GenericToolBody tool={tool} conversationId={conversationId} resultFetch={resultFetch} /><ArtifactEntry tool={tool} conversationId={conversationId} /></div>)
-}
-
-export function ToolExpandedBody({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
+export function ToolExpandedBody({ tool, conversationId, onClose }: {
+  tool: ToolTrace
+  conversationId: number
+  onClose?: () => void
+}): ReactNode {
+  const { t } = useWebLocale()
   const resultFetch = useToolResultFullText(tool, conversationId)
   const Body = Object.hasOwn(TOOL_BODY_MAP, tool.toolName) ? TOOL_BODY_MAP[tool.toolName]! : GenericToolBody
-  return (<div className="trace-tool-body"><Body tool={tool} conversationId={conversationId} resultFetch={resultFetch} /><ArtifactEntry tool={tool} conversationId={conversationId} /></div>)
+  const failed = tool.status === 'error' || tool.isError
+  const view = tool.toolView
+  const detailClient = view?.spec.detailClient
+  const slotProps: ToolDetailProps | undefined = onClose ? { ...buildToolViewProps(tool, conversationId), onClose } : undefined
+  return (
+    <div className="trace-tool-body">
+      {view && detailClient && slotProps ? (
+        <>
+          <PluginUiView pluginId={view.pluginId} spec={{ client: detailClient }} conversationId={conversationId} slotProps={{ ...slotProps }} label={t('conv.tool.viewLabel', { name: tool.toolName })} />
+          {failed ? <ToolOutput tool={tool} resultFetch={resultFetch} /> : tool.resultTruncation ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
+          <RawToolData tool={tool} resultFetch={resultFetch} showTruncation={false} />
+        </>
+      ) : <Body tool={tool} conversationId={conversationId} resultFetch={resultFetch} />}
+      <ArtifactEntry tool={tool} conversationId={conversationId} />
+    </div>
+  )
 }

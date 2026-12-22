@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
-  asRecord, bashBodyData, headLines, inputKvEntries, isSyntheticBashEmptyExitText,
+  asRecord, bashBodyData, formatToolJson, headLines, inputKvEntries, isSyntheticBashEmptyExitText,
   prettyJson, readBodyData, summarizeStepGroup, tailLines, toolRowStats, writeBodyData,
 } from '../src/conversation/tool-body-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -12,6 +12,22 @@ const trace = (overrides: Partial<ToolTrace> = {}): ToolTrace => ({ key: 't', to
 const thinkingStep = (key: string, thinking: Partial<ThinkingTrace> = {}): FoldableStep => ({ kind: 'thinking', thinking: { key, text: '思路', ...thinking } })
 const toolStep = (overrides: Partial<ToolTrace> = {}): FoldableStep => ({ kind: 'tool', tool: trace(overrides) })
 
+test('完整 JSON 缩进时保留数字原文、重复键和转义，片段与大文本保持原样', () => {
+  const original = String.raw`{"id":12345678901234567890,"a":[{},"\n{,}",true],"id":2}`
+  assert.equal(formatToolJson(original), String.raw`{
+  "id": 12345678901234567890,
+  "a": [
+    {},
+    "\n{,}",
+    true
+  ],
+  "id": 2
+}`)
+  for (const text of ['{"a":', '{ok}', '```json\n{}\n```', '"text"', '['.repeat(25) + ']'.repeat(25), '{"a":"' + 'x'.repeat(64 * 1024) + '"}']) {
+    assert.equal(formatToolJson(text), undefined)
+  }
+})
+
 test('行切片、键值归一、prettyJson 与 write/read/bash 数据提取', () => {
   assert.deepEqual(headLines('l1\nl2\nl3\nl4', 2), { visible: 'l1\nl2', totalLines: 4, hiddenLines: 2 })
   assert.ok(headLines('l1\nl2', 12).hiddenLines === 0 && headLines('l1\nl2', 12).visible === 'l1\nl2')
@@ -19,10 +35,12 @@ test('行切片、键值归一、prettyJson 与 write/read/bash 数据提取', (
 
   const entries = inputKvEntries({ path: '/a.ts', note: 'line1\nline2', long: 'x'.repeat(200), opts: { a: 1 } })
   assert.equal(entries.length, 4)
-  assert.deepEqual(entries[0], { key: 'path', value: '/a.ts', block: false })
-  assert.ok(entries[1]!.block && entries[2]!.block && entries[3]!.block && entries[3]!.value === '{\n  "a": 1\n}')
-  assert.deepEqual(inputKvEntries('raw'), [{ key: 'input', value: 'raw', block: false }])
-  assert.deepEqual(inputKvEntries(undefined), [])
+  assert.deepEqual(entries, [
+    { key: 'path', value: '/a.ts', format: 'text' },
+    { key: 'note', value: 'line1\nline2', format: 'text' },
+    { key: 'long', value: 'x'.repeat(200), format: 'text' },
+    { key: 'opts', value: '{\n  "a": 1\n}', format: 'json' },
+  ])
   assert.equal(asRecord('x'), undefined)
 
   assert.equal(prettyJson({ a: 1 }), '{\n  "a": 1\n}')

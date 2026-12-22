@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   HelmxError,
+  UI_CLIENT_REF_FIELDS,
   clientNpmRootsOf,
   type PluginBuildProvider,
   type PluginDefinition,
@@ -127,9 +128,12 @@ export async function doctorPluginDir(dir: string, options: PluginDoctorOptions)
             const value = Reflect.get(target, prop, target);
             if (typeof value !== 'function') return value;
             return (...args: unknown[]) => {
-              const spec = args[0] as { id?: unknown; client?: { module?: unknown; export?: unknown } } | undefined;
-              if (spec?.client && typeof spec.client === 'object' && typeof spec.client.module === 'string' && typeof spec.client.export === 'string') {
-                clientRefs.push({ module: spec.client.module, export: spec.client.export });
+              const spec = args[0] as Record<string, unknown> | undefined;
+              for (const field of UI_CLIENT_REF_FIELDS) {
+                const ref = spec?.[field] as { module?: unknown; export?: unknown } | undefined;
+                if (typeof ref?.module === 'string' && typeof ref.export === 'string') {
+                  clientRefs.push({ module: ref.module, export: ref.export });
+                }
               }
               if (prop === 'screen' && typeof spec?.id === 'string') screenIds.push(spec.id);
               return (value as (...a: unknown[]) => unknown).apply(target, args);

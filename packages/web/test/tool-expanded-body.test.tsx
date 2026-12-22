@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ConversationEntry, ConversationLive, ToolViewProps } from '@helmx/protocol'
+import type { ConversationEntry, ConversationLive, ToolDetailProps, ToolViewProps } from '@helmx/protocol'
 import type { FoldableStep, ToolTrace } from '../src/conversation/timeline-model.js'
 import { resetServerClock } from '../src/lib/server-clock.js'
 import {
@@ -391,11 +391,11 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
     await rerender(rowUi(trace({ toolName: 'bash', status: 'unknown', isError: false })))
     assert.ok(host.querySelector('.helmx-timeline-row-trailing') === null && host.querySelector('.helmx-timeline-row-leading .lucide-circle'))
 
-    // inline tool.view preserves raw IO entry without built-in body
+    // inline tool.view uses the default readable body
     await rerender(rowUi(trace({ toolName: 'subagent', input: { prompt: '保留插件的原始输入' }, resultText: '原始派工结果', toolView: { pluginId: 'builtin:workflow', spec: { id: 'subagent-view', toolNames: ['subagent'] } } })))
     assert.ok(host.querySelector('.trace-toolview'))
     await actClick(host.querySelector('button.helmx-timeline-row-body'))
-    assert.ok(findDetail()?.querySelector('.trace-expanded-body') && findDetail()?.querySelector('.trace-tool-body') === null)
+    assert.ok(findDetail()?.querySelector('.trace-tool-body'))
     assert.match(findDetail()?.textContent ?? '', /保留插件的原始输入/)
     assert.match(findDetail()?.textContent ?? '', /原始派工结果/)
     await closeDetail()
@@ -779,7 +779,7 @@ test('TraceRow 插件 tool.view：replaceRow 详情桥接、presentationMeta 透
       assert.equal(received.at(-1)!.presentationMeta, meta)
     })
 
-    // 3. replaceRow host IO detail (truncation, artifact, raw, zh-CN running bash override)
+    // 3. replaceRow host IO detail (truncation, artifact, raw, zh-CN running native bash detail)
     await withMountedRoot(tvUi(trace({
       key: 'tool:sw-1', callId: 'sw-1', toolName: 'swarm_dispatch_worker',
       input: { name: 'author', prompt: 'Line 1: audit auth\nLine 2: run tests' },
@@ -807,12 +807,74 @@ test('TraceRow 插件 tool.view：replaceRow 详情桥接、presentationMeta 透
         toolView: { pluginId: 'demo:tv', spec: { id: 'bc', toolNames: ['bash'], replaceRow: true, client: { module: 'index.tsx', export: 'CardRow' } } },
       }), 'zh-CN'))
       await actClick(host.querySelector('button.helmx-timeline-row-body'))
-      assert.ok(!findDetail()?.querySelector('.trace-cmd-head') && findDetail()?.querySelector('.trace-kv'))
+      assert.ok(findDetail()?.querySelector('.trace-cmd-head') && !findDetail()?.querySelector('.trace-kv'))
       assert.match(findDetail()?.textContent ?? '', /执行中，暂无输出。/)
     })
   } finally {
     resetPluginClientCache()
   }
+})
+
+test('工具详情按需加载插件正文，连续切换、原始诊断和加载失败均由宿主承接', async () => {
+  resetPluginClientCache()
+  const received: ToolDetailProps[] = []
+  const pluginId = 'demo:detail'
+  seedPluginClientModule(pluginId, 'details.tsx', {
+    Detail: (props: ToolDetailProps) => {
+      received.push(props)
+      return e('button', { type: 'button', onClick: props.onClose }, 'Open target')
+    },
+  }, 'detail-hash')
+  const model = makeTestStore({ plugins: [makePlugin({ id: pluginId, clientHashes: { 'details.tsx': 'detail-hash' } })] })
+  const tool = (callId: string, exp: string): FoldableStep => ({ kind: 'tool', tool: trace({
+    key: callId, callId, toolName: 'demo_tool', status: 'error', isError: true,
+    input: { nested: { password: 'private-text', data: callId } }, resultText: 'dispatch diagnostic',
+    presentationMeta: { id: callId }, resultEntryId: 8, resultTruncation: { truncated: true }, artifactRef: 'art_1',
+    toolView: { pluginId, spec: { id: 'detail', toolNames: ['demo_tool'], detailClient: { module: 'details.tsx', export: exp } } },
+  }) })
+  try {
+    await withMountedRoot(e(HostStoreProviders, { value: model }, e(StepGroup, {
+      steps: [tool('first', 'Detail'), tool('second', 'Missing')], active: true, autoOpen: true, conversationId: 7,
+    })), async ({ host }) => {
+      assert.equal(received.length, 0)
+      await actClick(host.querySelector('.trace-group-steps .helmx-timeline-row-body'))
+      await waitForCondition(() => received.length > 0)
+      const panel = findDetail()!
+      assert.deepEqual([received.at(-1)?.callId, received.at(-1)?.conversationId, received.at(-1)?.presentationMeta], ['first', 7, { id: 'first' }])
+      assert.match(panel.textContent ?? '', /1\/2.*Open target.*dispatch diagnostic.*Load more preview.*Raw data.*Open full artifact/s)
+      assert.doesNotMatch(panel.textContent ?? '', /private-text|"nested"/)
+      await actClick(buttonByText(panel, 'Raw data'))
+      assert.match(panel.textContent ?? '', /"nested".*"password": "\[REDACTED\]"/s)
+      await actClick(panel.querySelector('.helmx-timeline-detail-navigation button:last-child'))
+      await waitForCondition(() => (panel.textContent ?? '').includes('Missing'))
+      assert.ok(findDetail() === panel)
+      assert.match(panel.textContent ?? '', /2\/2.*dispatch diagnostic.*Raw data/s)
+      assert.doesNotMatch(panel.textContent ?? '', /"nested"|Open target/)
+      await actClick(panel.querySelector('.helmx-timeline-detail-navigation button:first-child'))
+      await actClick(buttonByText(panel, 'Open target'))
+      assert.ok(findDetail() === null)
+    })
+  } finally {
+    model.dispose()
+    resetPluginClientCache()
+  }
+})
+
+test('通用工具详情按文本与 JSON 展示，长行可展开，复制使用原输出', async () => {
+  const input = '连续中文任务指令和很长的路径'.repeat(240) + '任务末尾'
+  const resultText = '{"ok":true,"data":[1,2]}'
+  await withMockClipboard(async (clipboard) => {
+    await withMountedRoot(bodyUi(trace({ toolName: 'demo_tool', input: { prompt: input }, resultText })), async ({ host }) => {
+      const prose = host.querySelector('.helmx-tool-detail-text')!
+      assert.ok(prose.textContent?.startsWith('连续中文') && !prose.textContent.includes('任务末尾'))
+      assert.ok(prose.closest('pre') === null)
+      await actClick(buttonByText(host, 'Show more'))
+      assert.equal(prose.textContent, input)
+      assert.match(host.querySelector('pre')?.textContent ?? '', /^{\n  "ok": true,/)
+      await actClick(buttonByText(host, 'Copy output'))
+      assert.deepEqual(clipboard.copied, [resultText])
+    })
+  })
 })
 
 test('ConversationTimeline 端到端装配：presentationMeta 透传与 TimelineToolCallsContext 按 toolName 分片隔离', async () => {
@@ -1024,10 +1086,10 @@ test('AssistantTurnView：子任务批处理、TurnTouchedFilesBar 联动与防�
     function Probe() { return e('span', { 'data-probe': useTurnTouchedFiles().map((f) => f.path).join(',') }) }
     await withMountedRoot(e(Probe), async ({ host }) => { assert.equal(host.querySelector('[data-probe]')?.getAttribute('data-probe'), '') })
     assert.deepEqual(inputKvEntries({ token: 'secret-tok', password: 'pw', maxTokens: 500, endpoint: '/ok' }), [
-      { key: 'token', value: '[REDACTED]', block: false },
-      { key: 'password', value: '[REDACTED]', block: false },
-      { key: 'maxTokens', value: '500', block: false },
-      { key: 'endpoint', value: '/ok', block: false },
+      { key: 'token', value: '[REDACTED]', format: 'text' },
+      { key: 'password', value: '[REDACTED]', format: 'text' },
+      { key: 'maxTokens', value: '500', format: 'text' },
+      { key: 'endpoint', value: '/ok', format: 'text' },
     ])
   } finally {
     resetPluginClientCache()

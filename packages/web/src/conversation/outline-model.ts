@@ -5,6 +5,7 @@ import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { extractAstHeadings, type AstHeadingInfo } from './markdown-model.js'
 import {
   parseHelmxInputData,
+  toolRowView,
   toolSummaryText,
   type AssistantTurn,
   type DividerItem,
@@ -183,7 +184,7 @@ function appendAssistantNodes(
         bodyEmitted = true
         out.push(makeAssistantNode(turn, anchorId, summarizeOutlineText(fullMarkdown, 0, tt), fullMarkdown, parentHumanKey))
       }
-    } else if (seg.kind === 'tool' && seg.tool.toolView !== undefined) {
+    } else if (seg.kind === 'tool' && toolRowView(seg.tool) !== undefined) {
       cardEmitted = true
       const tool: ToolTrace = seg.tool
       const summary = toolSummaryText(tool.toolName, tool.input)

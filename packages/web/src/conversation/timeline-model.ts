@@ -588,8 +588,17 @@ interface RawSegment {
   failedAttempt?: true
 }
 
-export const isFoldableStep = (step: FoldableStep): boolean =>
-  step.kind === 'thinking' || (step.tool.toolName !== 'ask_user' && (step.tool.toolView === undefined || (step.tool.toolView.spec as ToolViewSpec).foldable === true))
+export function toolRowView(tool: ToolTrace): QualifiedToolView | undefined {
+  const view = tool.toolView
+  if (view?.spec.detailClient && !view.spec.client && !view.spec.replaceRow) return undefined
+  return view
+}
+
+export function isFoldableStep(step: FoldableStep): boolean {
+  if (step.kind === 'thinking') return true
+  const view = toolRowView(step.tool)
+  return step.tool.toolName !== 'ask_user' && (view === undefined || view.spec.foldable === true)
+}
 
 export function foldTurnSegments(raw: ReadonlyArray<RawSegment>, live = false): AssistantSegment[] {
   const out: AssistantSegment[] = []

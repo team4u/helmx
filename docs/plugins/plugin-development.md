@@ -545,7 +545,7 @@ ctx.ui.command({
    - `no-raw-control-class`：禁止在原生小写 JSX 标签上使用已废弃类名（`.btn*`、`.input` / `.input-sm`、`.section-flat`、`.form-grid`、`.kv-list`、`.tabs-bar`、`.tab-btn`、`modal` / `modal-*`、`.dropdown-panel`、`.kbd-hint`、`.card`）；
    - `hover-media-gate`：任何 `:hover` CSS 规则必须置于 `@media (hover: hover)` 或 `@media (hover: none)` 内。
 3. **代码分割**：重型图表、编辑器或解析库请用标准 ESM 动态导入 `const mod = await import('./heavy.ts')`（切勿手写 `globalThis.__helmx_import_chunk` 或拼接 `/api/plugins/:id/client.mjs` URL）。构建器自动生成带 `contentHash` 与 `.gz` 的独立 chunk 并经 Bearer 鉴权按需下发；可用 `helmx plugins client <id> --module index.tsx --chunk <name> --json` 查看产物体积。
-4. **工具卡片与输入补全**：`ctx.ui.toolView` 直接读取 `props.presentationMeta`（严禁 `JSON.parse(props.result)`），需关联同时间线同类工具调用时使用 `useTimelineToolCalls(toolName)`。`ctx.ui.composerCompleter` 支持触发符 `@` / `#` / `:`（`/` 保留给指令与技能），数据源为 `{ kind: 'doc' | 'sessionDoc', name, itemsField }` 或 `{ kind: 'action', actionId }`（目标动作必须标 `idempotent: true`，接收 `{ query, conversationId?, profileId? }` 并返回 `{ items: [{ id, label, insertText, hint?, icon? }] }`）。
+4. **工具卡片与输入补全**：`ctx.ui.toolView` 直接读取 `props.presentationMeta`（严禁 `JSON.parse(props.result)`），需关联同时间线同类工具调用时使用 `useTimelineToolCalls(toolName)`。可选的 `detailClient: { module, export }` 注册详情正文组件。它接收 `ToolDetailProps`，用共享 UI 组件展示业务内容，跳转前调用 `onClose()`。移动端面板、连续切换、原始输入输出、错误和截断诊断由宿主提供。`ctx.ui.composerCompleter` 支持触发符 `@` / `#` / `:`（`/` 保留给指令与技能），数据源为 `{ kind: 'doc' | 'sessionDoc', name, itemsField }` 或 `{ kind: 'action', actionId }`（目标动作必须标 `idempotent: true`，接收 `{ query, conversationId?, profileId? }` 并返回 `{ items: [{ id, label, insertText, hint?, icon? }] }`）。
 
 ### 人类交互渠道插件（`ctx.humanChannel`：微信 / 飞书 / Telegram / Discord）
 

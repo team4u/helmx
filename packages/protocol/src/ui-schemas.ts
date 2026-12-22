@@ -133,7 +133,10 @@ export const UI_SPEC_SCHEMAS = Object.freeze({
   screen: TB.obj({ keywords: TB.opt(Keywords), workspaceTabs: TB.opt(WorkspaceTabsSchema), activity: TB.opt(ActivitySchema) }),
   'timeline.renderer': TB.obj({ matchMeta: TB.opt(TimelineMatchMetaSchema), coalesceAdjacent: TB.optBool }),
   'markdown.codeBlock': TB.obj({ languages: TB.arr(TB.pattern(UI_SPEC_PATTERNS.markdownLanguage), { minItems: 1 }) }),
-  'tool.view': TB.obj({ replaceRow: TB.optBool, foldable: TB.optBool, toolNames: TB.arr(TB.nonEmpty, { minItems: 1 }) }),
+  'tool.view': TB.obj({
+    replaceRow: TB.optBool, foldable: TB.optBool, toolNames: TB.arr(TB.nonEmpty, { minItems: 1 }),
+    detailClient: TB.opt(TB.strictObj({ module: TB.nonEmpty, export: TB.nonEmpty })),
+  }),
   'composer.completer': TB.obj({
     trigger: TB.en(COMPOSER_COMPLETER_TRIGGERS),
     source: CompletionSourceSchema,
@@ -175,7 +178,7 @@ type _UiLocks = [
   AssertExact<Static<typeof TimelineMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['timeline.renderer']>, Pick<TimelineRendererSpec, 'matchMeta' | 'coalesceAdjacent'>>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['markdown.codeBlock']>, Pick<MarkdownCodeBlockSpec, 'languages'>>,
-  AssertExact<Static<typeof UI_SPEC_SCHEMAS['tool.view']>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'toolNames'>>,
+  AssertExact<Static<typeof UI_SPEC_SCHEMAS['tool.view']>, Pick<ToolViewSpec, 'replaceRow' | 'foldable' | 'toolNames' | 'detailClient'>>,
   AssertExact<Static<typeof CompletionSourceSchema>, ComposerCompletionSource>,
   AssertExact<Static<typeof UI_SPEC_SCHEMAS['composer.completer']>, Pick<ComposerCompleterSpec, 'trigger' | 'source' | 'purpose'>>,
   AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,

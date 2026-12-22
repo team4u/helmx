@@ -6,6 +6,7 @@
 import { assertPrebuiltEntryIntegrity, materializePrebuiltBundle, readPrebuiltClientManifest, type VerifiedPrebuiltEntry } from '@helmx/env-io';
 import {
   HelmxError,
+  UI_CLIENT_REF_FIELDS,
   UI_SURFACES,
   assertModuleRefShape,
   clientNpmRootsOf,
@@ -113,18 +114,22 @@ export class UiRegistry {
     validateUiSpecEarly(surface, spec, id, ctx);
     assertConversationScope(pluginId, `Plugin ${pluginId} ui.${fnName}`, spec.scope);
 
-    const client = spec.client;
-    if (client !== undefined) {
+    if (surface !== 'tool.view' && spec.detailClient !== undefined) {
+      throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} does not support detailClient`, 400, { pluginId, id });
+    }
+    for (const field of UI_CLIENT_REF_FIELDS) {
+      const client = spec[field];
+      if (client === undefined) continue;
       if (clientRoot === undefined && prebuiltClientDir === undefined) {
         throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} declared a client reference, but definition did not provide clientRoot or prebuiltClientDir`, 400, { pluginId });
       }
-      if (!isPlainObject(client) || Object.keys(client).some((k) => k !== 'module' && k !== 'export')) {
-        throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} client may only contain { module, export }`, 400);
+      if (!isPlainObject(client) || typeof client.module !== 'string' || Object.keys(client).some((k) => k !== 'module' && k !== 'export')) {
+        throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} ${field} may only contain { module, export }`, 400);
       }
-      const moduleRef = String(client.module ?? '');
+      const moduleRef = client.module;
       assertModuleRefShape(pluginId, moduleRef);
       if (typeof client.export !== 'string' || !/^[A-Za-z0-9_$]+$/.test(client.export)) {
-        throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} client.export must be a valid non-empty export identifier`, 400);
+        throw new HelmxError('invalid_ui_spec', `Plugin ${pluginId} ui.${fnName} ${field}.export must be a valid non-empty export identifier`, 400);
       }
       if (prebuiltClientDir !== undefined) {
         const { entry } = this.getOrVerifyPrebuiltEntry(pluginId, lifecycleAssets?.epoch, prebuiltClientDir, moduleRef).verified;
@@ -205,8 +210,11 @@ export class UiRegistry {
   getDeclaredClientModules(pluginId: string): string[] {
     const seen = new Set<string>();
     for (const c of this.ui.get(pluginId) ?? []) {
-      const mod = (c.spec as { client?: { module?: unknown } }).client?.module;
-      if (typeof mod === 'string') seen.add(mod);
+      const spec = c.spec as Partial<Record<(typeof UI_CLIENT_REF_FIELDS)[number], { module: string }>>;
+      for (const field of UI_CLIENT_REF_FIELDS) {
+        const ref = spec[field];
+        if (ref !== undefined) seen.add(ref.module);
+      }
     }
     return [...seen];
   }

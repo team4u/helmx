@@ -3,7 +3,7 @@ import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
-import { isSensitiveToolInputKey, unionDurationMs, type FoldableStep, type ToolResultTruncation, type ToolTrace } from './timeline-model.js'
+import { isSensitiveToolInputKey, toolRowView, unionDurationMs, type FoldableStep, type ToolResultTruncation, type ToolTrace } from './timeline-model.js'
 
 export const asRecord = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined)
 const strField = (rec: Record<string, unknown> | undefined, key: string): string | undefined => (typeof rec?.[key] === 'string' ? (rec[key] as string) : undefined)
@@ -30,15 +30,55 @@ export function tailLines(text: string, maxLines: number): LineSlice {
   return { visible: lines.slice(lines.length - keep).join('\n'), totalLines: lines.length, hiddenLines: lines.length - keep }
 }
 
-export interface KvEntry { key: string; value: string; block: boolean }
-const KV_INLINE_MAX_CHARS = 160
-export function inputKvEntries(input: unknown): KvEntry[] {
-  const rec = asRecord(input)
-  if (!rec) return typeof input === 'string' ? [{ key: 'input', value: input, block: input.includes('\n') || input.length > KV_INLINE_MAX_CHARS }] : []
-  return Object.entries(rec).map(([key, value]) => {
-    if (isSensitiveToolInputKey(key)) return { key, value: '[REDACTED]', block: false }
-    const text = typeof value === 'string' ? value : prettyJson(value)
-    return { key, value: text, block: text.includes('\n') || text.length > KV_INLINE_MAX_CHARS }
+const JSON_FORMAT_MAX_CHARS = 64 * 1024
+const JSON_FORMAT_MAX_DEPTH = 24
+
+/** Indent complete objects and arrays while preserving string escapes, numeric text and duplicate keys. */
+export function formatToolJson(text: string): string | undefined {
+  if (text.length > JSON_FORMAT_MAX_CHARS || !/^\s*[\[{]/.test(text)) return undefined
+  try { JSON.parse(text) } catch { return undefined }
+
+  const tokens = text.match(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\],:]|[^{}\[\],:"\s]+/g) ?? []
+  let depth = 0
+  let formatted = ''
+  const newline = () => `\n${'  '.repeat(depth)}`
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]
+    switch (token) {
+      case '{':
+      case '[':
+        depth += 1
+        if (depth > JSON_FORMAT_MAX_DEPTH) return undefined
+        formatted += token
+        if (tokens[i + 1] !== '}' && tokens[i + 1] !== ']') formatted += newline()
+        break
+      case '}':
+      case ']':
+        depth -= 1
+        if (tokens[i - 1] !== '{' && tokens[i - 1] !== '[') formatted += newline()
+        formatted += token
+        break
+      case ',': formatted += `,${newline()}`; break
+      case ':': formatted += ': '; break
+      default: formatted += token
+    }
+  }
+  return formatted
+}
+
+export function prettyToolInput(value: unknown): string {
+  try {
+    return JSON.stringify(value, (key, item) => isSensitiveToolInputKey(key) ? '[REDACTED]' : item, 2) ?? String(value)
+  } catch { return String(value) }
+}
+
+export interface KvEntry { key: string; value: string; format: 'text' | 'json' }
+export function inputKvEntries(input: Record<string, unknown>): KvEntry[] {
+  return Object.entries(input).map(([key, value]) => {
+    if (isSensitiveToolInputKey(key)) return { key, value: '[REDACTED]', format: 'text' }
+    if (value !== null && typeof value === 'object') return { key, value: prettyToolInput(value), format: 'json' }
+    const formatted = typeof value === 'string' ? formatToolJson(value) : undefined
+    return { key, value: formatted ?? String(value), format: formatted === undefined ? 'text' : 'json' }
   })
 }
 
@@ -116,7 +156,7 @@ export function bashBodyData(tool: ToolTrace): BashBodyData {
 
 export interface ToolRowStats { addCount?: number; removeCount?: number; text?: string; title: string }
 export function toolRowStats(tool: ToolTrace, t: WebMessageTranslator): ToolRowStats | undefined {
-  if (tool.toolView !== undefined) return undefined
+  if (toolRowView(tool) !== undefined) return undefined
   if (tool.toolName === 'edit') {
     if (tool.status === 'done' && !tool.isError) {
       const check = checkEditToolResult(tool.presentationMeta)

@@ -39,6 +39,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   PREBUILT_CLIENT_DIR_NAME,
   PREBUILT_CLIENT_MANIFEST_FILE,
+  UI_CLIENT_REF_FIELDS,
   assertPrebuiltClientManifest,
   clientNpmRootsOf,
   prebuiltChunkFileName,
@@ -152,11 +153,9 @@ function captureClientRefs(def, pkgRoot) {
     {
       get(_t, _surface) {
         return (spec) => {
-          if (spec && typeof spec === 'object' && spec.client && typeof spec.client === 'object') {
-            refs.push({
-              module: String(spec.client.module ?? ''),
-              export: String(spec.client.export ?? ''),
-            });
+          for (const field of UI_CLIENT_REF_FIELDS) {
+            const ref = spec?.[field];
+            if (ref && typeof ref === 'object') refs.push({ module: String(ref.module ?? ''), export: String(ref.export ?? '') });
           }
         };
       },

@@ -9,6 +9,8 @@ import { isOmniboxSurfaceKind, type OmniboxSurfaceKind } from './search.js'
 import { isReservedPluginCommandShortcut, parsePluginCommandShortcut } from './shortcut.js'
 import { isPlainObject } from './utils.js'
 
+export const UI_CLIENT_REF_FIELDS = ['client', 'detailClient'] as const
+
 export const PLUGIN_CLIENT_CSS_EXPORT = '__helmxClientCss' as const
 
 export interface ClientComponentRef {
@@ -141,6 +143,8 @@ export interface ToolViewSpec extends UiSpecBase {
   toolNames: string[]
   replaceRow?: boolean
   foldable?: boolean
+  /** Optional content inside the host-owned tool detail dialog. */
+  detailClient?: ClientComponentRef
 }
 
 export interface ComposerCompletionItem {
@@ -513,6 +517,11 @@ export interface ToolViewProps {
   conversationId: number
 }
 
+export interface ToolDetailProps extends Omit<ToolViewProps, 'detail'> {
+  /** Close the tool detail before navigating to another view. */
+  onClose: () => void
+}
+
 export interface ComposerController {
   readonly draft: string
   readonly attachments: ReadonlyArray<ConversationAttachmentRef>
@@ -703,7 +712,7 @@ export const UI_SHARED_EXPORTS = [
   'resolveKeyboardContextMenuPoint', 'resolveContextMenuPoint', 'useContextMenuTrigger',
   'AlertDialog', 'AlertDialogPortal', 'AlertDialogOverlay', 'AlertDialogContent', 'AlertDialogTitle', 'AlertDialogDescription', 'AlertDialogAction', 'AlertDialogCancel', 'AlertDialogTrigger',
   'ConfirmDialog', 'KeepAliveBoundary', 'useKeepAliveBoundary', 'useKeepAliveCleanup',
-  'ViewBoundary', 'Callout', 'StatusLight', 'TimelineRow', 'TimelineRowAction', 'TimelineDetail', 'TimelineDetailRow', 'ModelBadge', 'ExecutionCard',
+  'ViewBoundary', 'Callout', 'StatusLight', 'TimelineRow', 'TimelineRowAction', 'TimelineDetail', 'TimelineDetailRow', 'ToolDetailSection', 'ToolDetailText', 'ModelBadge', 'ExecutionCard',
   'STATUS_LIGHT_TONES', 'STATUS_LIGHT_PRIORITY', 'normalizeStatusLightTone', 'isKnownStatusLightStatus',
   'Button', 'IconButton', 'SplitButton', 'Badge', 'ToggleChip', 'ToggleChipGroup', 'Kbd', 'Stack', 'Input', 'Textarea',
   'MarkdownEditor', 'MarkdownFrontmatterCard', 'extractMarkdownFrontmatter', 'composeMarkdownWithFrontmatter',
