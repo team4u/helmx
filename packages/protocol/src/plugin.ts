@@ -4,7 +4,7 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import type { Duplex } from 'node:stream'
 import type { TSchema } from 'typebox'
 import type { ArtifactMetadata } from './artifact.js'
-import type { AskAnswers, AskCreateSpec, AskResult, AskSpec, AskStatus } from './ask.js'
+import type { AskResponse, AskCreateSpec, AskResult, AskSpec, AskStatus } from './ask.js'
 import type {
   ModelCatalog,
   ModelExecutionMode,
@@ -479,7 +479,7 @@ export interface HumanChannelHandle {
   forkConversation(id: number, opts?: Pick<ConversationForkOptions, 'entryId' | 'title'>): Promise<ConversationSummary>
   updateConversation(conversationId: number, patch: ConversationPatch): Promise<ConversationSummary>
   listAsks(conversationId: number, status?: AskStatus, opts?: HumanChannelListAsksOptions): AskSpec[]
-  answerAsk(conversationId: number, askId: string, answers: AskAnswers, opts?: { expectedStateSeq?: number }): Promise<void>
+  answerAsk(conversationId: number, askId: string, response: AskResponse): Promise<void>
 }
 
 export interface HelmxHostConversationApi {

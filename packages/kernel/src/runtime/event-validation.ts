@@ -21,7 +21,7 @@ import {
   type PublicPluginSessionDoc,
 } from '@helmx/protocol'
 import { stripUndefinedProperties } from '../shared/json.js'
-import { validateAskSpecCommon } from './ask-validation.js'
+import { normalizeAskResponse, normalizeAskSpec } from './ask-validation.js'
 
 export function pruneUndefined(value: unknown, visiting: WeakSet<object>): unknown {
   return stripUndefinedProperties(value, {
@@ -55,17 +55,9 @@ const CORE_EVENT_VALIDATORS = new Map(Object.entries(CORE_EVENT_PAYLOADS).map(([
 }]))
 
 function assertAskSpecShape(value: unknown): AskSpec {
-  const failAsk = (reason: string): never => failEvent(`ask.upsert: ${reason}`)
-  if (!VALIDATORS.askSpec.check(value) && isPlainObject(value)) {
-    validateAskSpecCommon(value, { mode: 'event', fail: failAsk })
-  }
-  const ask = parseEventShape(
-    VALIDATORS.askSpec,
-    value,
-    'ask.upsert requires an AskSpec-shaped ask (id/conversationId/title/fields/status/createdAt)',
-  )
-  validateAskSpecCommon(ask as unknown as Record<string, unknown>, { mode: 'event', fail: failAsk })
-  return ask
+  const ask = parseEventShape(VALIDATORS.askSpec, value, 'ask.upsert requires an AskSpec with inputSchema and initialValues')
+  try { return normalizeAskSpec(ask as unknown as Record<string, unknown>, false) as unknown as AskSpec }
+  catch (error) { return failEvent(`ask.upsert: ${error instanceof Error ? error.message : 'invalid AskDoc'}`) }
 }
 
 type CoreEventAssembler = (source: Record<string, unknown> | undefined) => HelmxEvent
@@ -108,6 +100,14 @@ export function assembleHelmxEvent(type: string, payload: unknown, redact: (text
   if (core !== undefined) {
     const parsed = parseEventShape(core.validator, source, core.message)
     if (type === 'notification') validateNotification(parsed)
+    if (type === 'ask.resolved') {
+      try {
+        const response = normalizeAskResponse({ answers: parsed.answers, decision: parsed.decision })
+        if (parsed.status !== 'answered' && (response.decision !== undefined || Object.keys(response.answers).length > 0)) {
+          failEvent('ask.resolved requires empty answers for cancellation or supersession')
+        }
+      } catch (error) { failEvent(`ask.resolved: ${error instanceof Error ? error.message : 'invalid answer'}`) }
+    }
     const event: Record<string, unknown> = { type }
     for (const field of core.fields) {
       if (Object.hasOwn(parsed, field) && parsed[field] !== undefined) event[field] = parsed[field]

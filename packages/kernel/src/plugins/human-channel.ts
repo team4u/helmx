@@ -8,7 +8,6 @@ import {
   isPlainObject,
   parseLocalizedText,
   parseNonEmptyLocalizedText,
-  type AskAnswers,
   type AskSpec,
   type ConversationForkOptions,
   type ConversationInit,
@@ -327,16 +326,9 @@ export function createHumanChannelHandle(
       return structuredClone(merged) as AskSpec[];
     },
 
-    answerAsk: async (conversationId, askId, answers, opts) => {
+    answerAsk: async (conversationId, askId, response) => {
       assertPositiveConversationId(conversationId);
       assertVal(typeof askId === 'string' && askId.trim().length > 0, 'channel.answerAsk askId must be a non-empty string');
-      assertVal(isPlainObject(answers), 'channel.answerAsk answers must be a plain object');
-      assertVal(opts === undefined || isPlainObject(opts), 'channel.answerAsk opts must be a plain object');
-      assertVal(
-        opts?.expectedStateSeq === undefined || (Number.isSafeInteger(opts.expectedStateSeq) && opts.expectedStateSeq >= 0),
-        'channel.answerAsk expectedStateSeq must be a non-negative safe integer',
-        { expectedStateSeq: opts?.expectedStateSeq },
-      );
       return runTracked('channel.answerAsk', conversationId, async (hc) => {
         const ask = hc.getAsk(askId);
         if (!ask) throw new HelmxError('not_found', `AskDoc not found: ${askId}`, 404, { askId, conversationId });
@@ -349,7 +341,7 @@ export function createHumanChannelHandle(
           );
         }
         commitGuard(conversationId, 'channel.answerAsk')();
-        await hc.answerAsk(askId, answers as AskAnswers, opts?.expectedStateSeq);
+        await hc.answerAsk(askId, response);
       });
     },
   };

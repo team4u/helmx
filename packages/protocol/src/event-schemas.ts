@@ -29,15 +29,14 @@ const localizedOf = <S extends TSchema>(str: S) =>
 const LOC_STR = localizedOf(TB.str)
 const LOC_NON_EMPTY = localizedOf(TB.nonEmpty)
 
-const ASK_OPT = TB.obj({
+const ASK_DECISION = TB.strictObj({
   label: LOC_NON_EMPTY,
   value: TB.nonEmpty,
   description: TB.opt(LOC_STR),
   recommended: TB.optBool,
+  validateAnswers: TB.bool,
 })
 
-const askField = <K extends string, E extends TProperties>(type: K, extra: E) =>
-  TB.strictObj({ name: TB.str, label: LOC_NON_EMPTY, required: TB.optBool, type: TB.lit(type), ...extra })
 
 // Reuse the host's nested DTO checks without pulling TypeBox into the browser
 // or offline SDK event type graph.
@@ -103,29 +102,21 @@ const specialPayloads = {
     historyEstimatedTokens: TB.safeNonNegInt,
     totalEstimatedTokens: TB.safeNonNegInt,
   }),
-  askSpec: TB.obj({
+  askSpec: TB.strictObj({
     id: TB.nonEmpty,
     conversationId: Type.Integer(),
-    kind: TB.opt(TB.en(['question', 'approval'] as const)),
+    kind: TB.en(['question', 'approval'] as const),
     title: LOC_NON_EMPTY,
-    fields: TB.arr(TB.union([
-      askField('text', { defaultValue: TB.optStr, multiline: TB.optBool, placeholder: TB.opt(LOC_STR) }),
-      askField('select', { options: TB.arr(ASK_OPT, { minItems: 1 }), defaultValue: TB.optStr }),
-      askField('confirm', { defaultValue: TB.optStr, confirmLabel: TB.opt(LOC_NON_EMPTY), rejectLabel: TB.opt(LOC_NON_EMPTY) }),
-      askField('choice', {
-        options: TB.arr(ASK_OPT, { minItems: 1 }),
-        defaultValue: TB.opt(TB.union([TB.str, TB.arr(TB.nonEmpty)])),
-        multiple: TB.optBool,
-        allowCustom: TB.optBool,
-        placeholder: TB.opt(LOC_STR),
-      }),
-      askField('model', { defaultValue: TB.optStr, thinkingLevelField: TB.optNonWhitespace }),
-    ]), { minItems: 1 }),
+    inputSchema: TB.dictOf(TB.unk),
+    initialValues: TB.dictOf(TB.unk),
+    decisions: TB.opt(TB.arr(ASK_DECISION, { minItems: 1, maxItems: 32 })),
+    cancelOnRestart: TB.optBool,
     status: TB.en(['pending', 'answered', 'cancelled', 'superseded'] as const),
     createdAt: TB.num,
     ownerPluginId: TB.optStr,
     description: TB.opt(LOC_STR),
     hint: TB.opt(LOC_STR),
+    context: TB.opt(TB.strictObj({ terminalSnapshot: TB.str })),
     expectedStateSeq: TB.opt(Type.Integer()),
   }),
   sessionDocUpdate: TB.obj({

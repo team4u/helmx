@@ -1,12 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { resolveLocalizedText, type AskSpec } from '@helmx/protocol/browser'
-import { Button, Callout, Field, HelmxIcon, HelperText, IconButton, Stack } from '@helmx/ui'
+import { isPlainObject, resolveLocalizedText, type AskAnswers, type AskDecision, type AskSpec } from '@helmx/protocol/browser'
+import { Button, Callout, Field, HelmxIcon, HelperText, IconButton, Stack, Textarea } from '@helmx/ui'
+import { SchemaForm, validateAndBuildSchemaFormPayload, type SchemaFormDraftValue, type SchemaFormValues } from '@helmx/plugin-client'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useStoreActions } from '../../lib/store-context.js'
 import {
   areAskAnswersEqual,
   extractTerminalSnapshot,
-  initialAskAnswers,
   isMultiChoiceField,
   isSingleQuickChoiceQuestion,
   isSingleRequiredConfirm,
@@ -24,6 +24,7 @@ import {
 } from '../ask-dock-model.js'
 import { AskFieldInput } from '../AskDockFields.js'
 import { clearConversationFormDirty, setConversationFormDirty } from '../conversation-stores.js'
+import { askInputLayout } from './schema-model.js'
 import { useConversationDirtySink } from '../conversation-window-model.js'
 
 export interface AskSourceInfo {
@@ -57,16 +58,25 @@ export function AskCard({
   const collapseBtnRef = useRef<HTMLButtonElement | null>(null)
   const collapsed = collapse?.collapsed === true
 
+  const layout = useMemo(() => askInputLayout(ask, locale), [ask, locale])
+  const displayAsk = useMemo(() => ({ ...ask, fields: layout.kind === 'simple' ? layout.fields : [] }), [ask, layout])
+  const [draft, setDraft] = useState(() => layout.kind === 'form' ? layout.initial : { values: {} as SchemaFormValues, touched: {} as Record<string, boolean> })
+  const initialJson = useMemo(() => JSON.stringify(ask.initialValues, null, 2), [ask.initialValues])
+  const [json, setJson] = useState(initialJson)
+  const [localErrors, setLocalErrors] = useState<Record<string, string>>({})
+  const [jsonError, setJsonError] = useState(false)
+  const defaultDecision = ask.decisions?.find((option) => option.recommended && option.validateAnswers) ??
+    (ask.decisions?.length === 1 && ask.decisions[0]?.validateAnswers ? ask.decisions[0] : undefined)
   const askKind = resolveAskKind(ask)
   const isQuestion = askKind === 'question'
-  const isStepper = shouldUseQuestionStepper(ask)
-  const isSingleConfirm = isSingleRequiredConfirm(ask)
-  const isSingleQuickChoice = isSingleQuickChoiceQuestion(ask)
-  const lastStepIndex = Math.max(0, ask.fields.length - 1)
+  const isStepper = shouldUseQuestionStepper(displayAsk)
+  const isSingleConfirm = ask.decisions === undefined && isSingleRequiredConfirm(displayAsk)
+  const isSingleQuickChoice = ask.decisions === undefined && isSingleQuickChoiceQuestion(displayAsk)
+  const lastStepIndex = Math.max(0, displayAsk.fields.length - 1)
 
   const titleText = resolveLocalizedText(ask.title, locale)
-  const singleField = ask.fields.length === 1 ? ask.fields[0] : undefined
-  const promoteLabelToHeader = singleField !== undefined && shouldPromoteFieldLabelToHeader(ask, titleText, resolveLocalizedText(singleField.label, locale))
+  const singleField = displayAsk.fields.length === 1 ? displayAsk.fields[0] : undefined
+  const promoteLabelToHeader = singleField !== undefined && shouldPromoteFieldLabelToHeader(displayAsk, titleText, resolveLocalizedText(singleField.label, locale))
   const headerTitle = promoteLabelToHeader && singleField !== undefined ? resolveLocalizedText(singleField.label, locale) : titleText
   const descText = ask.description !== undefined ? resolveLocalizedText(ask.description, locale) : ''
   const hintText = ask.hint !== undefined ? resolveLocalizedText(ask.hint, locale) : ''
@@ -81,22 +91,58 @@ export function AskCard({
   const { isWindowShortcutOwner, focusStepPrimaryControl } = useAskCardFocus({
     askId: ask.id, formRef, isPrimaryCard, safeActiveStep, safeActiveStepRef, shortcutPanel, shortcutActive: shortcutActive && !collapsed, hostConversationId, autoFocus,
   })
-  const { submitting, submittingRef, submitLocked, submitLockedRef, error, submitAnswers, cancel } = useAskCardSubmission({
+  const { submitting, submittingRef, submitLocked, submitLockedRef, error, fieldErrors, submitAnswers, cancel } = useAskCardSubmission({
     ask, formRef, hasNextPendingAsk, onFocusReturn,
   })
+  const submitDraft = async (simple: AskAnswers, option = defaultDecision): Promise<void> => {
+    if (ask.decisions !== undefined && option === undefined) return
+    const validate = option?.validateAnswers !== false
+    let payload = simple
+    setLocalErrors({})
+    setJsonError(false)
+    if (layout.kind === 'simple') {
+      payload = Object.fromEntries(Object.entries(simple).filter(([name, value]) => {
+        if (value !== '') return true
+        const properties = ask.inputSchema['properties']
+        const field = isPlainObject(properties) ? properties[name] : undefined
+        return isPlainObject(field) && field['type'] === 'string' && field['pattern'] !== '\\S' &&
+          field['enum'] === undefined && field['oneOf'] === undefined && field['anyOf'] === undefined
+      }))
+    } else if (layout.kind === 'form') {
+      const parsed = validateAndBuildSchemaFormPayload(layout.fields, draft.values, locale, { touched: draft.touched, partial: !validate })
+      if (!parsed.ok && validate) { setLocalErrors(parsed.fieldErrors); return }
+      payload = parsed.ok ? parsed.payload as AskAnswers : {}
+    } else if (layout.kind === 'json') {
+      try {
+        const parsed: unknown = JSON.parse(json)
+        if (!isPlainObject(parsed)) throw new Error('expected a JSON object')
+        payload = parsed as AskAnswers
+      } catch {
+        if (validate) { setJsonError(true); return }
+        payload = {}
+      }
+    }
+    await submitAnswers(payload, option?.value)
+  }
   const { answers, answersRef, applyFieldPatch, advanceOrSubmitFromStep, submitSingleOption, enterNextOrSubmit, submitForm } = useAskCardAnswers({
-    ask, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef, submitAnswers, focusStepPrimaryControl, setActiveStep,
+    ask: displayAsk, isStepper, isSingleConfirm, isSingleQuickChoice, lastStepIndex, submittingRef, submitLockedRef,
+    submitAnswers: submitDraft, focusStepPrimaryControl, setActiveStep,
   })
   const { handleSharedKeyDown, optionFocusReqs, customFocusSignals } = useAskCardKeyboard({
-    ask, isStepper, isSingleConfirm, lastStepIndex, formRef, cancelBtnRef, safeActiveStepRef, answersRef, submittingRef,
-    isWindowShortcutOwner, focusStepPrimaryControl, submitAnswers, applyFieldPatch, advanceOrSubmitFromStep, setActiveStep,
+    ask: displayAsk, isStepper, isSingleConfirm, lastStepIndex, formRef, cancelBtnRef, safeActiveStepRef, answersRef, submittingRef,
+    isWindowShortcutOwner, focusStepPrimaryControl, submitAnswers: submitDraft, applyFieldPatch, advanceOrSubmitFromStep, setActiveStep,
     disabled: collapsed,
   })
+  useEffect(() => {
+    if (!isStepper) return
+    const first = displayAsk.fields.findIndex(({ name }) => Object.hasOwn(fieldErrors, name))
+    if (first >= 0) setActiveStep(first)
+  }, [fieldErrors, displayAsk.fields, isStepper])
   useAskCardFocusRequest(focusRequest, focusStepPrimaryControl, safeActiveStepRef, collapseBtnRef)
 
   const dirtySink = useConversationDirtySink()
-  const baselineAnswers = useMemo(() => initialAskAnswers(ask.fields), [ask.fields])
-  const isDraftDirty = submitting !== null || !areAskAnswersEqual(answers, baselineAnswers)
+  const isDraftDirty = submitting !== null || (layout.kind === 'simple' && !areAskAnswersEqual(answers, ask.initialValues)) ||
+    (layout.kind === 'json' && json !== initialJson) || (layout.kind === 'form' && draft !== layout.initial)
   const formDirtyKey = `ask-card:${formId}`
   if (dirtySink?.forms !== undefined) {
     if (isDraftDirty) dirtySink.forms.set(formDirtyKey, true)
@@ -108,14 +154,14 @@ export function AskCard({
     if (dirtySink?.isHidden !== true) dirtySink?.forms?.delete(formDirtyKey)
   }, [formDirtyKey, dirtySink])
 
-  const missingRequiredCount = useMemo(() => missingRequiredFields(ask, answers).length, [ask, answers])
+  const missingRequiredCount = useMemo(() => missingRequiredFields(displayAsk, answers).length, [displayAsk, answers])
   const visibleDescription = snapshot?.source === 'description' ? snapshot.prefix : descText.trim() ? descText : undefined
-  const activeChoiceField = resolveAskKeyboardChoiceTarget(ask, isStepper, safeActiveStep)?.field
-  const shortcutHint = isStepper && ask.fields[safeActiveStep] !== undefined
+  const activeChoiceField = resolveAskKeyboardChoiceTarget(displayAsk, isStepper, safeActiveStep)?.field
+  const shortcutHint = isStepper && displayAsk.fields[safeActiveStep] !== undefined
     ? t('composer.ask.shortcutHintStepper')
     : activeChoiceField !== undefined
       ? t(isMultiChoiceField(activeChoiceField) ? 'composer.ask.shortcutHintMulti' : 'composer.ask.shortcutHint')
-      : resolveConfirmStepIndex(ask, isStepper, safeActiveStep) >= 0 ? '1 / 2 · ←→ · Enter · Esc' : null
+      : resolveConfirmStepIndex(displayAsk, isStepper, safeActiveStep) >= 0 ? '1 / 2 · ←→ · Enter · Esc' : null
 
   const goToPrevStep = (): void => setActiveStep((s) => Math.max(0, s - 1))
   const goToNextStep = (): void => setActiveStep((s) => Math.min(lastStepIndex, s + 1))
@@ -135,6 +181,7 @@ export function AskCard({
       data-ask-kind={askKind}
       data-collapsed={collapsed ? 'true' : undefined}
       tabIndex={-1}
+      noValidate
       onKeyDown={(e) => handleSharedKeyDown(e, 'form')}
       onSubmit={(e) => { e.preventDefault(); if (!collapsed) void submitForm() }}
     >
@@ -146,7 +193,7 @@ export function AskCard({
               <HelmxIcon name="chevron-left" size={13} />
             </button>
             <span className="ask-dock-step-counter tabular-nums" aria-live="polite">
-              {t('composer.ask.stepCounter', { current: safeActiveStep + 1, total: ask.fields.length })}
+              {t('composer.ask.stepCounter', { current: safeActiveStep + 1, total: displayAsk.fields.length })}
             </span>
             <button type="button" className="ask-dock-step-nav-btn" aria-label={t('composer.ask.stepNext')} title={t('composer.ask.stepNext')} disabled={submitting !== null || safeActiveStep >= lastStepIndex} onClick={goToNextStep}>
               <HelmxIcon name="chevron-right" size={13} />
@@ -196,9 +243,9 @@ export function AskCard({
             </div>
           ) : null}
 
-          {ask.fields.length > 0 ? (
+          {displayAsk.fields.length > 0 ? (
             <Stack gap="sm" className="ask-dock-fields">
-              {ask.fields.map((field, index) => {
+              {displayAsk.fields.map((field, index) => {
                 const fieldLabel = resolveLocalizedText(field.label, locale)
                 const fieldId = `${formId}-${field.name}`
                 const rawThinking = typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '' ? answers[field.thinkingLevelField] : undefined
@@ -224,9 +271,9 @@ export function AskCard({
                 return (
                   <div key={field.name} className="ask-dock-step-panel" hidden={isStepper && index !== safeActiveStep}>
                     {promoteLabelToHeader ? (
-                      <div className="ask-dock-field">{control}</div>
+                      <div className="ask-dock-field">{control}{fieldErrors[field.name] && <HelperText>{fieldErrors[field.name]}</HelperText>}</div>
                     ) : (
-                      <Field className="ask-dock-field" label={fieldLabel} required={!isQuestion && field.required === true} htmlFor={field.type === 'confirm' || field.type === 'choice' ? false : fieldId}>
+                      <Field className="ask-dock-field" label={fieldLabel} required={!isQuestion && field.required === true} htmlFor={field.type === 'confirm' || field.type === 'choice' ? false : fieldId} error={fieldErrors[field.name]}>
                         {control}
                       </Field>
                     )}
@@ -235,6 +282,24 @@ export function AskCard({
               })}
             </Stack>
           ) : null}
+
+          {layout.kind === 'form' && (
+            <SchemaForm fields={layout.fields} locale={locale} values={draft.values} touched={draft.touched}
+              fieldErrors={{ ...fieldErrors, ...localErrors }} disabled={submitting !== null} inline
+              onFieldChange={(key, value: SchemaFormDraftValue | undefined) => {
+                const values = { ...draft.values }
+                if (value === undefined) delete values[key]
+                else values[key] = value
+                setDraft({ ...draft, values, touched: { ...draft.touched, [key]: true } })
+                setLocalErrors({})
+              }} />
+          )}
+          {layout.kind === 'json' && (
+            <Field label={t('composer.ask.jsonAnswers')} error={jsonError ? t('composer.ask.invalidJsonObject') : undefined}>
+              <Textarea mono value={json} rows={5} invalid={jsonError} disabled={submitting !== null}
+                onChange={(event) => { setJson(event.target.value); setJsonError(false) }} />
+            </Field>
+          )}
 
           {hintText.trim() !== '' ? <HelperText className="ask-dock-hint">{hintText}</HelperText> : null}
 
@@ -261,7 +326,16 @@ export function AskCard({
             </Button>
             {shortcutHint !== null ? <span className="ask-dock-shortcut-hint">{shortcutHint}</span> : null}
           </div>
-          {isSingleConfirm ? null : isStepper && safeActiveStep < lastStepIndex && missingRequiredCount > 0 ? (
+          {ask.decisions !== undefined ? (
+            <Stack direction="horizontal" justify="end" wrap gap="xs">
+              {[...ask.decisions].sort((left, right) => Number(left === defaultDecision) - Number(right === defaultDecision)).map((decision: AskDecision) => (
+                <Button key={decision.value} data-ask-decision={decision.value} size="sm" variant={decision === defaultDecision ? 'primary' : 'secondary'}
+                  title={decision.description && resolveLocalizedText(decision.description, locale)}
+                  disabled={submitLocked || submitting !== null || decision.validateAnswers && missingRequiredCount > 0}
+                  onClick={() => void submitDraft(answers, decision)}>{resolveLocalizedText(decision.label, locale)}</Button>
+              ))}
+            </Stack>
+          ) : isSingleConfirm ? null : isStepper && safeActiveStep < lastStepIndex && missingRequiredCount > 0 ? (
             <Button variant="primary" size="sm" className="ask-dock-submit-btn" disabled={submitting !== null} onClick={goToNextStep}>{t('composer.ask.stepNext')}</Button>
           ) : (
             <Button

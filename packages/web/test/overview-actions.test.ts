@@ -228,14 +228,14 @@ test('ConversationOverview：内联 AskCard 审批、错误消除/未读批量�
   await withFetchJson([{ match: '/api/asks/ask-ov-1/answer', method: 'POST', respond: () => jsonOk({ ok: true }) }], async (stub) => {
     const store = overviewStore({
       conversations: [conv({ id: 1, title: '主任务', createdAt: 9000 }), conv({ id: 11, parentConversationId: 1, title: '待批子任务', status: 'blocked', pendingAskCount: 1, createdAt: 9100 })],
-      pendingAsks: [makeAsk({ id: 'ask-ov-1', conversationId: 11, kind: 'approval', title: 'Approve deployment?', fields: [{ name: 'approve', label: 'Decision', type: 'confirm', required: true }], expectedStateSeq: 12, createdAt: 100 })],
+      pendingAsks: [makeAsk({ id: 'ask-ov-1', conversationId: 11, kind: 'approval', title: 'Approve deployment?', inputSchema: { type: 'object', additionalProperties: false, properties: { approve: { type: 'boolean', title: 'Decision' } }, required: ['approve'] }, initialValues: {}, expectedStateSeq: 12, createdAt: 100 })],
       primaryTarget: { kind: 'overview' },
     })
     await withOverview(store, async ({ container }) => {
       const askForm = cardById(container, 1)!.querySelector<HTMLFormElement>('form.ask-dock.ask-dock--compact')!
       assert.ok((document.activeElement === null || document.activeElement === document.body) && askForm.querySelector('.ask-dock-source-btn')?.textContent === 'From #11')
       await actClick(buttonByText(askForm.querySelector('.ask-dock-confirm-actions')!, 'Approve')!); await overviewSettle()
-      assert.deepEqual(stub.calls[0]?.json, { answers: { approve: 'true' }, expectedStateSeq: 12 })
+      assert.deepEqual(stub.calls[0]?.json, { answers: { approve: true }, expectedStateSeq: 12 })
       assert.equal(store.getPrimaryTarget().kind, 'overview')
     })
   }, { fallback: [] })

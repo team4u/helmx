@@ -198,7 +198,12 @@ void app.kernel.asks.createAsk({
   conversationId: chat.id,
   title: 'Browser acceptance: please confirm',
   description: 'Approval card for the acceptance server; does not control a real terminal.',
-  fields: [{ name: 'allow', label: 'Continue test', type: 'confirm', required: true }],
+  kind: 'approval',
+  inputSchema: { type: 'object', additionalProperties: false },
+  decisions: [
+    { value: 'approve', label: 'Approve', validateAnswers: true },
+    { value: 'reject', label: 'Reject', validateAnswers: false },
+  ],
 }).catch(console.error)
 const hub = await startHub({ kernel: app.kernel, port: 3202 })
 const infoPath = process.env.HELMX_WEB_ACCEPTANCE_INFO ?? join(dataDir, 'browser.json')

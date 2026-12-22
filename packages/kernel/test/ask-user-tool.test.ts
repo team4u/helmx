@@ -71,31 +71,27 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.equal(ask.kind, 'question')
     assert.equal(ask.ownerPluginId, ASK_USER_OWNER_ID)
     // Identifiers are generated internally: `q1`…`q4` for fields and the label for each option.
-    assert.deepEqual(ask.fields.map((f) => [f.name, f.type, f.label]), [
-      ['q1', 'choice', 'Which framework?'],
-      ['q2', 'choice', 'Which features?'],
-      ['q3', 'text', 'Any extra context?'],
-      ['q4', 'confirm', 'Continue now?'],
+    const fields = ask.inputSchema['properties'] as Record<string, Record<string, unknown>>
+    assert.deepEqual(Object.entries(fields).map(([name, field]) => [name, field['type'], field['title']]), [
+      ['q1', 'string', 'Which framework?'], ['q2', 'array', 'Which features?'],
+      ['q3', 'string', 'Any extra context?'], ['q4', 'boolean', 'Continue now?'],
     ])
-    assert.equal(ask.fields[0]?.allowCustom, true)
-    assert.deepEqual(ask.fields[0]?.options, [
-      { value: 'React', label: 'React', recommended: true },
-      { value: 'Vue', label: 'Vue', description: 'Progressive framework' },
+    assert.deepEqual(fields['q1']?.['anyOf'], [
+      { const: 'React', title: 'React', 'x-helmx': { recommended: true } },
+      { const: 'Vue', title: 'Vue', description: 'Progressive framework' },
+      { type: 'string', pattern: '\\S' },
     ])
-    assert.equal(ask.fields[1]?.multiple, true)
-    assert.equal(ask.fields[3]?.confirmLabel, undefined)
     assert.equal(runtime.conversations.getConversation(1).status, 'blocked')
     assert.ok(capturedSections.some((s) => s.id === 'prompt.tools.ask_user'))
 
-    await runtime.asks.answerAsk(
-      ask.id,
-      { q1: 'Svelte', q2: ['Auth', 'telemetry-MY_SECRET_TOKEN'], q3: 'Use token MY_SECRET_TOKEN', q4: 'true' },
-      ask.expectedStateSeq,
-    )
+    await assertRejectsCode(() => runtime.asks.answerAsk(ask.id, { answers: { q3: 'Use token MY_SECRET_TOKEN' } }), 'validation_error')
+    await runtime.asks.answerAsk(ask.id, {
+      answers: { q1: 'Svelte', q2: ['Auth', 'telemetry'], q3: 'Use safe settings', q4: true }, expectedStateSeq: ask.expectedStateSeq,
+    })
     await runtime.conversations.waitForIdle(1)
 
     // The model sees question and option copy only; free text outside the options is marked `(custom)`.
-    for (const expected of ['- Which framework?: Svelte (custom)', '- Which features?: Auth, telemetry-[REDACTED] (custom)', '- Any extra context?: Use token [REDACTED]', '- Continue now?: Yes']) {
+    for (const expected of ['- Which framework?: Svelte (custom)', '- Which features?: Auth, telemetry (custom)', '- Any extra context?: Use safe settings', '- Continue now?: Yes']) {
       assert.ok(secondTurnMessagesText.includes(expected), expected)
     }
     assert.equal(secondTurnMessagesText.includes('MY_SECRET_TOKEN'), false)
@@ -115,8 +111,8 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
         outcome: 'answered',
         items: [
           ['q1', 'Which framework?', 'Svelte (custom)'],
-          ['q2', 'Which features?', 'Auth, telemetry-[REDACTED] (custom)'],
-          ['q3', 'Any extra context?', 'Use token [REDACTED]'],
+          ['q2', 'Which features?', 'Auth, telemetry (custom)'],
+          ['q3', 'Any extra context?', 'Use safe settings'],
           ['q4', 'Continue now?', 'Yes'],
         ],
       },
@@ -130,9 +126,9 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.equal(resolved.status, 'answered')
     assert.deepEqual(resolved.answers, {
       q1: 'Svelte',
-      q2: ['Auth', 'telemetry-[REDACTED]'],
-      q3: 'Use token [REDACTED]',
-      q4: 'true',
+      q2: ['Auth', 'telemetry'],
+      q3: 'Use safe settings',
+      q4: true,
     })
   })
 
@@ -151,14 +147,14 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
 
     await runtime.conversations.submitInput(1, 'Pick cache')
     await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { q1: 'Redis' })
+    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { answers: { q1: 'Redis' } })
     await runtime.conversations.waitForIdle(1)
     assert.ok(results[0]!.includes('User answers:\\n- Which cache?: Redis"'), results[0])
     assert.equal(results[0]!.includes('Redis (custom)'), false)
 
     await runtime.conversations.submitInput(1, 'Pick cache and extras')
     await waitFor(() => runtime.asks.listAsks('pending').length === 1)
-    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { q1: 'SQLite', q2: ['AOF', 'Replica'] })
+    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { answers: { q1: 'SQLite', q2: ['AOF', 'Replica'] } })
     await runtime.conversations.waitForIdle(1)
     assert.ok(results[1]!.includes('User answers:\\n- Which cache?: SQLite (custom)\\n- Which extras?: AOF, Replica (custom)"'), results[1])
 
@@ -166,10 +162,10 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     await runtime.conversations.submitInput(1, 'Pick cache strictly')
     await waitFor(() => runtime.asks.listAsks('pending').length === 1)
     const strictAsk = runtime.asks.listAsks('pending')[0]!
-    assert.equal(strictAsk.fields[0]?.allowCustom, false)
-    await assertRejectsCode(() => runtime.asks.answerAsk(strictAsk.id, { q1: 'SQLite' }), 'validation_error')
+    assert.ok((strictAsk.inputSchema['properties'] as Record<string, Record<string, unknown>>)['q1']?.['oneOf'])
+    await assertRejectsCode(() => runtime.asks.answerAsk(strictAsk.id, { answers: { q1: 'SQLite' } }), 'validation_error')
     assert.equal(runtime.asks.getAsk(strictAsk.id)?.status, 'pending')
-    await runtime.asks.answerAsk(strictAsk.id, { q1: 'Memory' })
+    await runtime.asks.answerAsk(strictAsk.id, { answers: { q1: 'Memory' } })
     await runtime.conversations.waitForIdle(1)
     assert.ok(results[2]!.includes('User answers:\\n- Which cache?: Memory"'), results[2])
   })
@@ -282,7 +278,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     )
     assert.equal(runtime.asks.getAsk(activeAskId)?.status, 'pending')
 
-    await runtime.asks.answerAsk(activeAskId, { q1: 'true' })
+    await runtime.asks.answerAsk(activeAskId, { answers: { q1: true } })
     await runtime.conversations.waitForIdle(1)
 
     // Commit-point TOCTOU race
@@ -305,7 +301,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     await hookEntered.promise
     void runtime.asks.createAsk({
       id: 'race-ask-1', conversationId: raceConv.id, title: 'Concurrent Ask',
-      fields: [{ name: 'ok', label: 'OK?', type: 'confirm' }],
+      kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK?' } } },
     }).catch(() => {})
     await waitFor(() => runtime.asks.listPendingByConversation(raceConv.id).length === 1)
     const seqAfterAskCreated = runtime.conversations.getConversation(raceConv.id).stateChangeSeq
@@ -351,7 +347,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.equal(runtime.conversations.getConversation(1).stateChangeSeq, seqWhileBlocked)
     assert.equal(runtime.conversations.getConversation(1).unread, false)
     assert.equal(runtime.conversations.getConversation(1).pinned, true)
-    assert.equal((await runtime.asks.answerAsk(ask.id, { q1: 'true' }, ask.expectedStateSeq)).status, 'answered')
+    assert.equal((await runtime.asks.answerAsk(ask.id, { answers: { q1: true }, expectedStateSeq: ask.expectedStateSeq })).status, 'answered')
     await runtime.conversations.waitForIdle(1)
 
     // Mid-run doing transition while AskDoc pending refreshes doing without advancing stateChangeSeq.
@@ -368,13 +364,13 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     const seqBeforeAsk = runtime.conversations.getConversation(1).stateChangeSeq
     const liveAskP = runtime.asks.createAsk({
       id: 'live-doing-ask', conversationId: 1, title: 'Live doing ask',
-      expectedStateSeq: seqBeforeAsk, fields: [{ name: 'ok', label: 'OK?', type: 'confirm' }],
+      expectedStateSeq: seqBeforeAsk, kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK?' } } },
     })
     await waitFor(() => runtime.conversations.getConversation(1).status === 'blocked')
     const seqAfterAskCreated = runtime.conversations.getConversation(1).stateChangeSeq
     await waitFor(() => upserts.frames.some((u) => u.status === 'blocked' && u.doing !== undefined && u.doing !== 'bash: running'))
     assert.equal(runtime.conversations.getConversation(1).stateChangeSeq, seqAfterAskCreated)
-    assert.equal((await runtime.asks.answerAsk('live-doing-ask', { ok: 'true' }, seqBeforeAsk)).status, 'answered')
+    assert.equal((await runtime.asks.answerAsk('live-doing-ask', { answers: { ok: true }, expectedStateSeq: seqBeforeAsk })).status, 'answered')
     assert.equal((await liveAskP).status, 'answered')
     secondTurnGate.resolve()
     await runtime.conversations.waitForIdle(1)
@@ -395,8 +391,8 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       assert.notEqual(r1.conversations.getConversation(1).status, 'blocked')
 
       void r1.asks.createAsk({
-        id: 'orphan-ask-user-1', conversationId: 1, ownerPluginId: ASK_USER_OWNER_ID,
-        kind: 'question', title: 'Orphaned question', fields: [{ name: 'q', label: 'Question', type: 'text' }],
+        id: 'orphan-ask-user-1', conversationId: 1, ownerPluginId: ASK_USER_OWNER_ID, cancelOnRestart: true,
+        kind: 'question', title: 'Orphaned question', inputSchema: { type: 'object', additionalProperties: false, properties: { q: { type: 'string', title: 'Question' } } },
       }).catch(() => {})
       await waitFor(() => r1.asks.listAsks('pending').length === 1)
     } finally {
@@ -410,7 +406,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.notEqual(r2.conversations.getConversation(1).status, 'blocked')
   })
 
-  it('model schema is closed: question-only shape is accepted and removed fields (id/value/title/confirmLabel/multiline/placeholder) are rejected', async (t) => {
+  it('model schema accepts both entry shapes and rejects unsupported question fields', async (t) => {
     const rootDir = useTempDir(t, 'helmx-ask-schema-')
     const tool = createAskUserTool({
       redact: (text) => text,
@@ -421,12 +417,12 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     for (const ok of [
       { questions: [{ question: 'Proceed?' }] },
       { questions: [{ question: 'Proceed?', type: 'confirm' }] },
+      { title: 'Settings', inputSchema: { type: 'object' }, initialValues: {} },
       { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B', description: 'b', recommended: true }], allowCustom: false, required: false }] },
     ]) {
       assert.equal(schema.check(ok), true, JSON.stringify(ok))
     }
     for (const bad of [
-      { title: 'Project Setup', questions: [{ question: 'Proceed?' }] },
       { questions: [{ id: 'q1', question: 'Proceed?' }] },
       { questions: [{ question: 'Which?', options: [{ value: 'a', label: 'A' }, { label: 'B' }] }] },
       { questions: [{ question: 'Proceed?', type: 'confirm', confirmLabel: 'Go', rejectLabel: 'Stop' }] },
@@ -452,6 +448,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       },
     })
     const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ questions: [{ question: 'Proceed?' }], title: 'Settings', inputSchema: { type: 'object' } }, /Use either questions or inputSchema/],
       [{ questions: [{ question: '   ' }] }, /^Question 1 prompt must be 1-300 characters\.$/],
       [{ questions: [{ question: 'Which?', options: [{ label: 'Only one' }] }] }, /^Question 1 \("Which\?"\) \(single_select\) must provide 2-8 options\.$/],
       [{ questions: [{ question: 'Which?', options: [{ label: 'Same' }, { label: 'Same' }] }] }, /^Question 1 \("Which\?"\) has duplicate option label "Same"\.$/],
@@ -492,6 +489,35 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
     assert.equal(runtime.asks.listAsks().length, 0)
   })
 
+  it('accepts a standalone schema question and returns native JSON through the real tool chain', async (t) => {
+    const runtime = await openTestRuntime(t)
+    let modelReply = ''
+    runtime.__faux.setResponses([
+      () => askToolMsg({ title: 'Deployment settings', inputSchema: {
+        type: 'object', additionalProperties: false, required: ['count'],
+        properties: { count: { type: 'integer' }, enabled: { type: 'boolean', default: false } },
+      }, initialValues: {} }),
+      (ctx) => { modelReply = JSON.stringify(ctx.messages); return fauxAssistantMessage('Received settings.') },
+    ])
+    await runtime.conversations.submitInput(1, 'Ask for settings')
+    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
+    const [ask] = runtime.asks.listAsks('pending')
+    assert.equal(ask?.kind, 'question')
+    assert.equal(ask?.decisions, undefined)
+    assert.deepEqual(ask?.initialValues, { enabled: false })
+    await runtime.asks.answerAsk(ask!.id, { answers: { count: 3 }, expectedStateSeq: ask!.expectedStateSeq })
+    await runtime.conversations.waitForIdle(1)
+    assert.match(modelReply, /Deployment settings|User answers/)
+    assert.ok(modelReply.includes(JSON.stringify(JSON.stringify({ count: 3, enabled: false })).slice(1, -1)))
+    const tool = createAskUserTool({
+      redact: (text) => text, getConversation: (id) => runtime.conversations.getConversation(id), asks: runtime.asks,
+    })
+    const pending = tool.execute({ title: 'Settings', inputSchema: { type: 'object' } }, { conversationId: 1 } as never, {} as never)
+    await waitFor(() => runtime.asks.listAsks('pending').length === 1)
+    await runtime.asks.answerAsk(runtime.asks.listAsks('pending')[0]!.id, { answers: { count: 4, enabled: false } })
+    assert.deepEqual((await pending).structuredOutput, { outcome: 'answered', answers: { count: 4, enabled: false } })
+  })
+
   it('reports optional blank answers as skipped and keeps long answers bounded in presentationMeta', async (t) => {
     const rootDir = useTempDir(t, 'helmx-ask-skip-')
     const longText = 'x'.repeat(1500)
@@ -501,7 +527,7 @@ describe('ask_user kernel tool lifecycle and scoping', () => {
       asks: {
         createAsk: async () => ({
           id: 'ask-skip', status: 'answered',
-          answers: { q1: '', q2: [], q3: ['A', longText], q4: 'false' },
+          answers: { q1: '', q2: [], q3: ['A', longText], q4: false },
         }),
         cancelAsk: async () => ({} as never),
       },

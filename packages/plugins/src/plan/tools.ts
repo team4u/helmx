@@ -3,8 +3,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
-  HelmxError, s,
-  type AskCreateSpec, type AskFieldSpec, type AskResult, type ConversationSummary,
+  HelmxError, MODEL_THINKING_LEVELS, s,
+  type AskCreateSpec, type JsonSchema, type AskResult, type ConversationSummary,
   type HelmxPluginContext, type Infer, type PluginToolResultEnvelope, type Profile,
 } from '@helmx/protocol'
 import { errorMessageOf } from '../shared-helpers.js'
@@ -146,23 +146,20 @@ function validateProposeSummary(
   return { ok: true, summary: safeSummary }
 }
 
-function buildExecutionProfileField(activeProfiles: ReadonlyArray<Profile>, currentProfileId: string): AskFieldSpec | undefined {
+function buildExecutionProfileField(activeProfiles: ReadonlyArray<Profile>, currentProfileId: string): JsonSchema | undefined {
   if (activeProfiles.length === 0) return undefined
   const sorted = [...activeProfiles].sort((a, b) =>
     a.id === currentProfileId ? -1 : b.id === currentProfileId ? 1 : a.id.localeCompare(b.id),
   )
   return {
-    name: 'executionProfileId',
-    label: { en: 'Execution profile (for fresh-context handoff)', 'zh-CN': '执行角色（新上下文交接，可选）' },
-    type: 'select',
-    required: false,
-    defaultValue: sorted.some((p) => p.id === currentProfileId) ? currentProfileId : '',
-    options: sorted.map((p) => {
+    type: 'string',
+    'x-helmx': { title: { en: 'Execution profile (for fresh-context handoff)', 'zh-CN': '执行角色（新上下文交接，可选）' } },
+    oneOf: sorted.map((p) => {
       const display = p.name?.trim()
       const base = display && display !== p.id ? `${display} (${p.id})` : p.id
       return {
-        value: p.id,
-        label: p.id === currentProfileId ? { en: `${base} (current)`, 'zh-CN': `${base}（当前）` } : { en: base, 'zh-CN': base },
+        const: p.id,
+        'x-helmx': { title: p.id === currentProfileId ? { en: `${base} (current)`, 'zh-CN': `${base}（当前）` } : base },
       }
     }),
   }
@@ -178,25 +175,26 @@ function buildPlanApprovalAskSpec(params: {
     id: askId, conversationId, ownerPluginId: PLAN_PLUGIN_ID, kind: 'approval', expectedStateSeq, description: summary,
     title: { en: `Plan Approval v${draft.version}: ${draft.title}`, 'zh-CN': `计划审批 v${draft.version}：${draft.title}` },
     hint: { en: 'Tip: To request changes, you can also reply directly in the composer below.', 'zh-CN': '提示：如需修改计划，也可直接在下方输入框发送意见。' },
-    fields: [
+    decisions: [
       {
-        name: 'decision', label: { en: 'Decision', 'zh-CN': '审批决定' }, type: 'choice', required: true, defaultValue: 'approve_handoff',
-        options: [
-          {
-            value: 'approve_handoff', label: { en: 'Approve & start fresh context', 'zh-CN': '批准并在新上下文执行' }, recommended: true,
-            description: { en: 'Archive plan and start execution with a clean context (or hand off to another profile)', 'zh-CN': '归档计划并以干净上下文开始执行（可选交接给其他角色）' },
-          },
-          { value: 'approve', label: { en: 'Approve & keep current context', 'zh-CN': '批准并在当前上下文继续' } },
-          { value: 'revise', label: { en: 'Request revisions', 'zh-CN': '退回修改' } },
-        ],
+        value: 'approve_handoff', label: { en: 'Approve & start fresh context', 'zh-CN': '批准并在新上下文执行' }, recommended: true, validateAnswers: true,
+        description: { en: 'Archive plan and start execution with a clean context (or hand off to another profile)', 'zh-CN': '归档计划并以干净上下文开始执行（可选交接给其他角色）' },
       },
-      ...(profileField !== undefined ? [profileField] : []),
-      {
-        name: 'executionModel', label: { en: 'Execution model (optional)', 'zh-CN': '执行模型（可选）' }, type: 'model',
-        required: false, defaultValue: configuredExecutionModel ?? '', thinkingLevelField: 'executionThinkingLevel',
-      },
-      { name: 'feedback', label: { en: 'Additional notes (optional)', 'zh-CN': '补充说明（可选）' }, type: 'text', required: false },
+      { value: 'approve', label: { en: 'Approve & keep current context', 'zh-CN': '批准并在当前上下文继续' }, validateAnswers: true },
+      { value: 'revise', label: { en: 'Request revisions', 'zh-CN': '退回修改' }, validateAnswers: false },
     ],
+    inputSchema: {
+      type: 'object', additionalProperties: false, properties: {
+        ...(profileField !== undefined ? { executionProfileId: profileField } : {}),
+        executionModel: { type: 'string', format: 'model', 'x-helmx': { title: { en: 'Execution model (optional)', 'zh-CN': '执行模型（可选）' }, thinkingLevelField: 'executionThinkingLevel' } },
+        executionThinkingLevel: { type: 'string', enum: ['', ...MODEL_THINKING_LEVELS], 'x-helmx': { title: { en: 'Thinking level', 'zh-CN': '思考级别' } } },
+        feedback: { type: 'string', 'x-helmx': { title: { en: 'Additional notes (optional)', 'zh-CN': '补充说明（可选）' } } },
+      },
+    },
+    initialValues: {
+      ...(profileField !== undefined && activeProfiles.some((p) => p.id === currentProfileId) ? { executionProfileId: currentProfileId } : {}),
+      ...(configuredExecutionModel ? { executionModel: configuredExecutionModel } : {}),
+    },
   }
 }
 
@@ -233,7 +231,7 @@ async function settlePlanProposal(params: {
 
   const redactOpt = (raw: unknown): string | undefined =>
     typeof raw === 'string' && raw.trim() !== '' ? ctx.host.redact(raw.trim()).trim() || undefined : undefined
-  const decision = typeof askResult.answers['decision'] === 'string' ? askResult.answers['decision'] : ''
+  const decision = askResult.decision
   const feedback = typeof askResult.answers['feedback'] === 'string' ? ctx.host.redact(askResult.answers['feedback']).trim() : ''
   const selectedProfileId = redactOpt(askResult.answers['executionProfileId'])
   const selectedModel = redactOpt(askResult.answers['executionModel'])

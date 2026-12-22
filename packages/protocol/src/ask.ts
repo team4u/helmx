@@ -1,33 +1,19 @@
-/** AskDoc human-in-the-loop approval & question contracts (browser-safe). */
+/** AskDoc human-in-the-loop contracts shared by producers and human channels. */
 import type { LocalizedText } from './locale.js'
+import type { JsonSchema } from './plugin-contract-types.js'
 
 export type AskKind = 'question' | 'approval'
-export type AskFieldType = 'text' | 'select' | 'confirm' | 'choice' | 'model'
-export type AskAnswerValue = string | string[]
-export type AskAnswers = Record<string, AskAnswerValue>
+export type AskJsonValue = null | boolean | number | string | AskJsonValue[] | AskAnswers
+export interface AskAnswers { [key: string]: AskJsonValue }
 export type AskStatus = 'pending' | 'answered' | 'cancelled' | 'superseded'
 
-export interface AskFieldOption {
-  label: LocalizedText
+export interface AskDecision {
   value: string
+  label: LocalizedText
   description?: LocalizedText
   recommended?: boolean
-}
-
-export interface AskFieldSpec {
-  name: string
-  label: LocalizedText
-  type: AskFieldType
-  options?: Array<AskFieldOption>
-  required?: boolean
-  defaultValue?: AskAnswerValue
-  multiple?: boolean
-  allowCustom?: boolean
-  multiline?: boolean
-  placeholder?: LocalizedText
-  confirmLabel?: LocalizedText
-  rejectLabel?: LocalizedText
-  thinkingLevelField?: string
+  /** Apply defaults and validate business parameters for this decision. */
+  validateAnswers: boolean
 }
 
 export interface AskListFilter {
@@ -39,28 +25,33 @@ export interface AskSpec {
   id: string
   conversationId: number
   ownerPluginId?: string
-  kind?: AskKind
+  kind: AskKind
   title: LocalizedText
   description?: LocalizedText
   hint?: LocalizedText
-  fields: AskFieldSpec[]
+  context?: { terminalSnapshot: string }
+  inputSchema: JsonSchema
+  initialValues: AskAnswers
+  decisions?: AskDecision[]
+  /** Supersede a pending request during fresh Hub startup. */
+  cancelOnRestart?: boolean
   expectedStateSeq?: number
   status: AskStatus
   createdAt: number
 }
 
-export interface AskCreateSpec extends Omit<AskSpec, 'id' | 'status' | 'createdAt'> {
+export interface AskCreateSpec extends Omit<AskSpec, 'id' | 'status' | 'createdAt' | 'initialValues'> {
   id?: string
+  initialValues?: AskAnswers
 }
 
-export interface AskResult {
+export interface AskResponse {
+  answers: AskAnswers
+  decision?: string
+  expectedStateSeq?: number
+}
+
+export interface AskResult extends Pick<AskResponse, 'answers' | 'decision'> {
   id: string
-  status: 'answered' | 'cancelled' | 'superseded'
-  answers: AskAnswers
-}
-
-export interface AskAnswer {
-  askId: string
-  answers: AskAnswers
-  answeredAt: number
+  status: Exclude<AskStatus, 'pending'>
 }

@@ -28,7 +28,6 @@ import {
   createSkillCommands,
   createTemplateCommands,
   ForwardSessionNotFoundError,
-  normalizeAskAnswerBody,
   parseIdParam,
   parseSearchTerms,
   requireHttpUrl,
@@ -189,13 +188,6 @@ const dispatchCoreOperations = createCoreOperationRouter(CORE_OPERATIONS, (kerne
     'conversations.continue': strictWaitHandler(convCommands['conversations.continue']),
 
     ...bindCoreOperationCommands(askCommands),
-    // Keep HTTP's historical object-assignment clone of `answers` without re-running `REQUEST_SCHEMAS.askAnswer`.
-    'asks.answer': (input, ctx) =>
-      askCommands['asks.answer'](
-        { ...input, ...normalizeAskAnswerBody(ctx.body as Parameters<typeof normalizeAskAnswerBody>[0]) },
-        httpOperationCaller(ctx),
-      ),
-
     ...nodeCommands,
     'nodes.forward_inspect': forwardNotFoundAsResponse(nodeCommands['nodes.forward_inspect']),
     'nodes.forward_stop': forwardNotFoundAsResponse(nodeCommands['nodes.forward_stop']),

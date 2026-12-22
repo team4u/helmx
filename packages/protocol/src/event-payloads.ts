@@ -43,7 +43,8 @@ export function defineEventPayloads(nested: {
     askResolved: openObject({
       askId: str,
       status: enumSchema(['answered', 'cancelled', 'superseded'] as const),
-      answers: s.optional(eventDto<AskAnswers>(openObject({}, s.union([str, s.array(str)])))),
+      answers: eventDto<AskAnswers>(openObject({})),
+      decision: s.optional(nonEmpty),
     }),
     pluginChanged: openObject({ plugin: eventDto<PluginSummary>(openObject({ id: str })), ui: s.array(eventDto<PluginUiContribution>(s.unknown())) }),
     pluginDocUpdated: openObject({ doc: openObject({ pluginId: str, name: str, value: s.unknown() }) }),

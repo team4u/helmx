@@ -5,7 +5,7 @@
 > - **解决的问题**：将"挂起等待人类决策"这一运行时状态机制与 Web 交互卡片、CLI、外部 IM 渠道的展现形式彻底解耦，并通过 CAS 序列号消除并发回复、插话覆盖与迟到审批的竞态错乱。
 > - **核心速览**：
 >   - **机制与策略分离**：内核定义 `AskDoc` 挂起对象、`whenPendingAsk` 并发门控与 `expectedStateSeq` CAS 校验；前端与插件负责卡片渲染或文本降级转化。
->   - **5 种字段 + `LocalizedText` 9 字段**：支持 `confirm`、`choice`（单选/多选）、`select`、`text`（单行/多行）与 `model` 控件，全部展现文案遵循双语协议且不改写执行提示词。
+>   - **一份输入 Schema**约束原生 JSON 答案。客户端用同一 Schema 渲染问题或业务参数，通过独立的决定值提交批准、拒绝或修改请求。
 >   - **跨会话审批、防自批与 CAS 并发闭环**：人类、其他会话的 Agent（`run_action`）与 `process` Token 均可跨会话答复或取消 `AskDoc`，内核强制拦截自批自身会话（`409 self_mutation_forbidden`）与过期提交（`409 ask_state_conflict`）；外部人类聊天终端通过 `ctx.humanChannel` 受权接入并由宿主加盖不可伪造的 `input.channel`。
 
 ---
@@ -21,7 +21,7 @@ Helmx 将人机交互拆分为两个独立正交层：
 
 ### `ask_user` 原生工具作用域
 
-内置工具 **`ask_user`** 的启用作用域严格锁定为 **`{ topLevelOnly: true, ownedBy: 'human' }`**，单次提问可包含 **1 至 4 个**结构化字段。自动化子会话或后台代理无法调用 `ask_user` 阻塞自身执行；子孙会话若需人工批准操作（如插件触发的高危工具审批），其待决 `AskDoc` 会沿父链聚合显示到人类顶层会话的 `AskDock` 中统一裁决。
+内置工具 **`ask_user`** 的启用作用域严格锁定为 **`{ topLevelOnly: true, ownedBy: 'human' }`**。工具接受 1 至 4 个便捷题目，也支持提交一份根类型为 `object` 的 JSON Schema。自动化子会话或后台代理无法调用 `ask_user` 阻塞自身执行；子孙会话若需人工批准操作（如插件触发的高危工具审批），其待决 `AskDoc` 会沿父链聚合显示到人类顶层会话的 `AskDock` 中统一裁决。
 
 ---
 
@@ -38,7 +38,7 @@ sequenceDiagram
   Agent->>Kernel: 挂起 AskDoc (锁定基准 stateChangeSeq = N)
   Kernel-->>UI: SSE 推送 blocked 状态与 AskSpec
   par 路径 A: 人类点击交互卡片
-    UI->>Kernel: answerAsk(askId, answers, expectedStateSeq = N)
+    UI->>Kernel: answerAsk(askId, { answers, decision, expectedStateSeq: N })
     Kernel->>Kernel: CAS 校验 stateChangeSeq == N (通过并递增至 N+1)
     Kernel-->>Agent: 写入 AskResult 并恢复 working 运行
   and 路径 B: 人类直接发送文本插话
@@ -50,7 +50,7 @@ sequenceDiagram
       Kernel-->>Agent: 新用户输入入队并开启后续回合
     end
   end
-  Note over UI,Kernel: 路径 B 后若再到达原卡片延迟提交 (expectedStateSeq = N)，因 N != N+1 被拒收 (409 ask_state_conflict)
+  Note over UI,Kernel: 原卡片延迟提交时，宿主以 409 拒绝过期或已结算请求
 ```
 
 - **`whenPendingAsk: 'reject'`**：要求在进入下一步之前必须显式完成或取消当前 `AskDoc`；例如原地续跑 `continueConversation` 在检测到 pending `AskDoc` 时固定拦截并返回 **`409 ask_pending`**。
@@ -60,67 +60,43 @@ sequenceDiagram
 
 ## 3. 协议规格与字段映射
 
-### 3.1 `AskSpec` 的两种类型与 5 种字段
+### 3.1 请求、答复与结算
 
-`AskKind` 分为 **`'approval'`**（高危动作/流程确认）与 **`'question'`**（信息澄清提问；字段数 >= 2 时 Web 渲染为分步 Question Stepper）。必填校验规则为：只有显式标记 **`required: true`** 的字段才会阻止提交，各控件的默认填写规则对齐下表：
+| 字段 | 契约 |
+| :--- | :--- |
+| `kind` | `question` 用于澄清，`approval` 用于人工决策。 |
+| `inputSchema` | 根节点必须声明 `type: 'object'`。无业务参数的请求可使用 `{ type: 'object', additionalProperties: false }`。 |
+| `initialValues` | 可省略的预填 JSON 对象，允许缺少必填属性。宿主应用 Schema 默认值后发布完整 `AskSpec.initialValues`。 |
+| `decisions` | 可省略的选项数组。每项有唯一 `value`、本地化 `label` 和布尔值 `validateAnswers`，也可提供 `description`、`recommended`。 |
+| `cancelOnRestart` | 可选。设为 `true` 时，Hub 启动对账将仍挂起的请求置为 `superseded`。 |
+| `answers` | 原生 JSON 对象，保留布尔、数字、数组、嵌套对象和 `null`。 |
+| `decision` | `AskResponse` 和已答复的 `AskResult` 中的稳定选项值。请求声明 `decisions` 时必须匹配其中一项，其他请求直接提交 `answers`。 |
 
-| `AskFieldType` | 核心属性与扩展能力 | 回答值形态与 UI 控件 |
-| :--- | :--- | :--- |
-| **`'confirm'`** | 可自定义 `confirmLabel` / `rejectLabel` | 按钮确认字符串（二元审批） |
-| **`'choice'`** | 选项列表 `options`；支持 `multiple: true` 多选与自定义输入项 | 单选为 `string`；多选为 `string[]` |
-| **`'select'`** | 选项列表 `options` | 使用 `@helmx/ui` `<Select>` 下拉单选 `string` |
-| **`'text'`** | 支持 `multiline: true` 与 `placeholder` | 单行 `<Input>` 或多行 `<Textarea>` 字符串 |
-| **`'model'`** | 选择模型与关联思考等级（`thinkingLevel`） | 复用模型选择器输出目标模型标识 |
-
-插件侧构建 `AskSpec` 的典型 TypeScript 映射示例：
+`validateAnswers: true` 使宿主填写缺省值、校验 Schema 与共享表单约束，再把同一份 `answers` 写入数据库、发布 `ask.resolved` 并返回给调用方。宿主只为已有对象和数组元素补全子属性。预填值仅用于展示，发送方应提交最终答案对象。`validateAnswers: false` 跳过业务 Schema 和默认值填充，可以携带可选反馈。所有决定仍执行 JSON 和机密检查。取消走 `/cancel`，终态为 `cancelled`，答案为 `{}`。
 
 ```ts
-import type { AskSpec } from '@helmx/protocol'
-
-const spec: Omit<AskSpec, 'id' | 'conversationId' | 'expectedStateSeq' | 'status'> = {
-  kind: 'question',
-  title: { en: 'Select release scope', 'zh-CN': '选择发布范围' },
-  description: { en: 'Choose target package and confirmation strategy.', 'zh-CN': '选择目标包与确认策略。' },
-  fields: [
-    {
-      type: 'choice',
-      name: 'packages',
-      label: { en: 'Packages', 'zh-CN': '目标包' },
-      multiple: true,
-      required: true,
-      options: [
-        { value: 'kernel', label: '@helmx/kernel' },
-        { value: 'web', label: '@helmx/web' },
-      ],
-    },
-    {
-      type: 'confirm',
-      name: 'proceed',
-      label: { en: 'Confirm execution', 'zh-CN': '确认继续' },
-      required: true,
-      confirmLabel: { en: 'Proceed', 'zh-CN': '确认执行' },
-      rejectLabel: { en: 'Abort', 'zh-CN': '放弃' },
-    },
+const result = await ctx.host.createAsk({
+  conversationId,
+  kind: 'approval',
+  title: { en: 'Confirm job settings', 'zh-CN': '确认任务参数' },
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['count'],
+    properties: { count: { type: 'integer', minimum: 1 }, dryRun: { type: 'boolean', default: true } },
+  },
+  decisions: [
+    { value: 'confirm', label: { en: 'Confirm', 'zh-CN': '确认' }, validateAnswers: true },
+    { value: 'decline', label: { en: 'Decline', 'zh-CN': '拒绝' }, validateAnswers: false },
   ],
-}
+})
 ```
 
-### 3.2 `LocalizedText` 9 字段与语言解析契约
+`POST /api/asks/:askId/answer`、`core:asks.answer` 和 `channel.answerAsk(conversationId, askId, response)` 接收 `{ answers, decision?, expectedStateSeq? }`。Action 另传 `id`，CLI 用 `--answers`、`--decision` 和 `--expected-state-seq`。`ask.upsert` 携带完整请求，`ask.resolved` 携带 `askId`、`status`、`answers` 和适用的 `decision`。参数错误的 `details.errors` 包含 JSON Pointer 字段路径，修正后可重新提交同一请求。
 
-为保证展示文案双语友好且**不因界面语言差异改变智能体提示词行为**，协议严格区分两类文本（见 [locale.ts](../../packages/protocol/src/locale.ts)）：
+### 3.2 表单与本地化
 
-- **`ExecutionText`**：面向大模型上下文、日志与工作流判定的纯字符串，永远不参与界面本地化翻译。
-- **`LocalizedText`**：可传入纯 `string` 或 `{ en?, 'zh-CN'? }` 映射（入口边界经 `parseLocalizedText` / `parseNonEmptyLocalizedText` 拒绝未知语种键与空白值），前端与渠道使用 `resolveLocalizedText(text, locale)` 按 **`精确匹配当前语言 -> 回落 DEFAULT_HELMX_LOCALE ('en') -> 首个可用条目 -> ''`** 解析。
+`title`、`description`、`hint` 和决定的 `label`、`description` 接受字符串或 `{ en?, 'zh-CN'? }`。JSON Schema 的 `title` 和 `description` 使用字符串。布局可以用 `x-helmx.title`、`description`、`placeholder` 提供本地化文案。Web 复用共享 SchemaForm，简单题支持逐题和数字键选择，无法完整投影的 Schema 以 JSON 编辑。可选 `x-helmx.widget: 'json'` 字段也能直接编辑任意 JSON 值。
 
-在 `AskDoc` 体系中，以下 **9 个展示字段**均支持 `LocalizedText`：
-
-| 层级 | `LocalizedText` 字段 |
-| :--- | :--- |
-| **Ask 卡片级（3 项）** | `ask.title`、`ask.description`、`ask.hint` |
-| **字段级（4 项）** | `field.label`、`field.placeholder`、`field.confirmLabel`、`field.rejectLabel` |
-| **选项级（2 项）** | `option.label`、`option.description` |
-
----
+`ask_user` 只创建 `question`。简便 `questions` 入口维持原有文本结果，Schema 入口使用 `inputSchema`、`title` 和可选 `initialValues`。两者都返回结构化的 `{ outcome, answers }`。调用方使用插件或宿主的审批能力请求批准。
 
 ## 4. 安全边界：防自批、CAS 并发与 `ctx.humanChannel`
 
@@ -128,7 +104,9 @@ const spec: Omit<AskSpec, 'id' | 'conversationId' | 'expectedStateSeq' | 'status
 
 1. **允许跨会话答复与取消，严格禁止自批（`409 self_mutation_forbidden`）**：`core:asks.answer`、`core:asks.cancel` 与 HTTP `POST /api/asks/:id/{answer,cancel}` 对人类用户、其他会话的 Agent（`run_action`）及 `process` Token 均开放，支持多智能体与自动化脚本跨会话协同决策；当调用方绑定的 `callerConversationId === ask.conversationId` 时（无论是会话内 `run_action` 还是该会话子进程携带的 `process` Token），内核一律拒绝替自身会话审批并返回 **`409 self_mutation_forbidden`**。
 2. **Plan Mode 只读守卫**：若调用会话处于 `builtin:plan` 规划模式，非幂等审批写动作受 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截并返回 **`403 action_read_only_violation`**。
-3. **CAS 状态序列校验**：任意回答均须附带挂起时刻的 `expectedStateSeq`；若期间会话已重置、继续或被新消息推翻，原子校验失败并返回 **`409 ask_state_conflict`**（或原提问已转为 `superseded`）。
+3. **CAS 状态序列校验**：渠道应回传请求所带的 `expectedStateSeq`；若期间会话已重置、继续或被新消息推翻，原子校验失败并返回 **`409 ask_state_conflict`**（或原提问已转为 `superseded`）。
+4. 挂起集合变化时，宿主在一个事务中推进会话序列和仍有效的挂起卡水位。卡片公开的 `expectedStateSeq` 保持创建时的值。会话真实变更留下的过期卡继续失效。
+
 
 ### 4.2 外部交互渠道接入规范（`ctx.humanChannel`）
 
@@ -138,4 +116,6 @@ const spec: Omit<AskSpec, 'id' | 'conversationId' | 'expectedStateSeq' | 'status
 | :--- | :--- |
 | **归属权闭环** | 渠道句柄只能创建或向 **`ownedBy === 'human'`** 会话发起 `submitInput`、`continueConversation` 与 `abortConversation`；若目标会话已变为 `helmx` 归属，`assertBeforeCommit` 立即拦截。 |
 | **不可伪造来源印记** | `submitInput` 投递的消息 `origin` 固定为 `'human'`，并由宿主按渠道绑定事实自动盖章 **`input.channel`**（`pluginId`、`externalMessageId?`、`externalThreadId?`、`senderName?`）。 |
-| **渠道侧卡片与文本回退** | 支持交互卡片的 IM 渠道应订阅 `AskDoc` 事件并透传 `expectedStateSeq` 回传 `answerAsk`；纯文本渠道或用户直接打字回复时，可向 `submitInput` 传入 `whenPendingAsk: 'supersede'` 以自然消息推动对话流。 |
+| **渠道侧卡片与文本回退** | 支持交互卡片的 IM 渠道应订阅 `AskDoc` 事件并通过 `answerAsk` 回传 `answers`、适用的 `decision` 和 `expectedStateSeq`；纯文本渠道或用户直接打字回复时，可向 `submitInput` 传入 `whenPendingAsk: 'supersede'` 以自然消息推动对话流。 |
+
+随 Hub 进程结束的请求可声明 `cancelOnRestart: true`。插件如需按业务持久态对账，可调用 `ctx.host.invokeAction('core:asks', 'list', { status: 'pending' })`，按 `ownerPluginId` 筛选并核对插件持久态。确认孤立后调用 `ctx.host.cancelAsk(id, 'superseded')`。取消时如果请求已结算，应按幂等对账处理。

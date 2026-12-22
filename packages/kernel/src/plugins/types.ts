@@ -1,5 +1,5 @@
 import type {
-  AskAnswers,
+  AskResponse,
   AskSpec,
   AskStatus,
   ContextReference,
@@ -116,7 +116,7 @@ export interface PluginHostHumanChannelBackend {
   updateConversation(conversationId: number, patch: ConversationPatch, assertBeforeCommit: () => void): Promise<ConversationSummary>;
   listAsks(conversationId: number, status?: AskStatus): AskSpec[];
   getAsk(askId: string): AskSpec | undefined;
-  answerAsk(askId: string, answers: AskAnswers, expectedStateSeq?: number): Promise<void>;
+  answerAsk(askId: string, response: AskResponse): Promise<void>;
 }
 
 export interface PluginHostBackend

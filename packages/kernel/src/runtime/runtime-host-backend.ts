@@ -173,7 +173,7 @@ export function createPluginHostBackend(runtime: RuntimeHostBackendSource, plugi
       updateConversation: (id, patch, assertBeforeCommit) => conversations.updateConversation(id, patch, { assertBeforeCommit }),
       listAsks: (conversationId, status) => asks.listAsks({ conversationId, ...(status !== undefined ? { status } : {}) }),
       getAsk: (askId) => asks.getAsk(askId),
-      answerAsk: async (askId, answers, expectedStateSeq) => { await asks.answerAsk(askId, answers, expectedStateSeq) },
+      answerAsk: async (askId, response) => { await asks.answerAsk(askId, response) },
     },
   }
 }

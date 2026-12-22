@@ -23,9 +23,10 @@ import type { PluginHostBackend } from '../src/plugins/index.js'
 import type { KernelRuntime } from '../src/runtime/index.js'
 import { deferred, doctorPluginDir, useTempDir, waitFor, type CleanupRegistrar } from './helpers.js'
 import { makeConversation, makeTestPlugin, openTestPluginHost, rejectsCode, throwsCode } from './helpers/plugin-fixture.js'
+import { apiCall } from './helpers/http-api.js'
 import { openTestRuntimeCtx } from './helpers/runtime-fixture.js'
 
-const CONFIRM_FIELDS = [{ name: 'ok', label: 'OK', type: 'confirm' as const }]
+const CONFIRM_SCHEMA = { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } }
 const openHcRuntime = (t: CleanupRegistrar, prefix: string) => openTestRuntimeCtx(t, { prefix, buildProvider: createPluginBuildProvider() })
 
 function stubHumanChannel(overrides: Partial<NonNullable<PluginHostBackend['humanChannel']>> = {}): NonNullable<PluginHostBackend['humanChannel']> {
@@ -39,7 +40,7 @@ function stubHumanChannel(overrides: Partial<NonNullable<PluginHostBackend['huma
 }
 
 const createConfirmAsk = (kernel: KernelRuntime, id: string, conversationId: number, ownerPluginId: string, title: string, expectedStateSeq?: number) =>
-  kernel.asks.createAsk({ id, conversationId, ownerPluginId, title, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}), fields: CONFIRM_FIELDS })
+  kernel.asks.createAsk({ id, conversationId, ownerPluginId, title, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}), kind: 'approval' as const, inputSchema: CONFIRM_SCHEMA })
 
 test('ctx.humanChannel declaration validation, duplicate/late guard, disabled projection, doctor, unwired 501 & liveTasks', async (t) => {
   const { host } = await openTestPluginHost(t, { prefix: 'helmx-hc-decl-' })
@@ -169,13 +170,13 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
   await waitFor(() => channel.listAsks(conv.id, 'pending').length === 1, 5_000)
 
   const listedAsk = channel.listAsks(conv.id, 'pending')[0]!
-  await rejectsCode(() => channel.answerAsk(conv.id, 'ask-foreign', { ok: 'true' }), 'ask_conversation_mismatch', 403)
-  await rejectsCode(() => channel.answerAsk(conv.id, listedAsk.id, { ok: 'true' }, { expectedStateSeq: (listedAsk.expectedStateSeq ?? 0) + 99 }), 'ask_state_conflict', 409)
+  await rejectsCode(() => channel.answerAsk(conv.id, 'ask-foreign', { answers: { ok: true } }), 'ask_conversation_mismatch', 403)
+  await rejectsCode(() => channel.answerAsk(conv.id, listedAsk.id, { answers: { ok: true }, expectedStateSeq: (listedAsk.expectedStateSeq ?? 0) + 99 }), 'ask_state_conflict', 409)
   await rejectsCode(() => channel.submitInput(conv.id, 'blocked by ask', { whenPendingAsk: 'reject' }), 'ask_pending', 409)
-  await channel.answerAsk(conv.id, listedAsk.id, { ok: 'true' }, { expectedStateSeq: listedAsk.expectedStateSeq })
+  await channel.answerAsk(conv.id, listedAsk.id, { answers: { ok: true }, expectedStateSeq: listedAsk.expectedStateSeq })
   const answered = await ownAsk
   assert.equal(answered.status, 'answered')
-  assert.deepEqual(answered.answers, { ok: 'true' })
+  assert.deepEqual(answered.answers, { ok: true })
 
   const askSupersede = createConfirmAsk(kernel, 'ask-supersede', conv.id, 'ext:wechat', 'Supersede me')
   await waitFor(() => channel.listAsks(conv.id, 'pending').length === 1, 5_000)
@@ -231,7 +232,7 @@ test('real KernelRuntime: HumanChannelHandle full interactive lifecycle, durable
     () => channel.withdrawQueuedInput(helmxConv.id, { submissionId: 1 }), () => channel.continueConversation(helmxConv.id),
     () => channel.abortConversation(helmxConv.id), () => channel.resetConversation(helmxConv.id),
     () => channel.compactConversation(helmxConv.id), () => channel.forkConversation(helmxConv.id),
-    () => channel.updateConversation(helmxConv.id, { title: 'nope' }), () => channel.answerAsk(helmxConv.id, 'ask-own', { ok: 'true' }),
+    () => channel.updateConversation(helmxConv.id, { title: 'nope' }), () => channel.answerAsk(helmxConv.id, 'ask-own', { answers: { ok: true } }),
   ]) {
     await rejectsCode(async () => call(), 'ownership_conflict', 409)
   }
@@ -383,19 +384,19 @@ test('ctx.host parity, core:* action parity, HTTP process token parity, self-app
 
   // Self-approval guard (409 self_mutation_forbidden) vs cross-conv answer & cancel
   for (const [path, body] of [
-    ['/api/asks/ask-guard-answer/answer', { answers: { ok: 'true' } }],
-    ['/api/actions/core%3Aasks/answer', { input: { id: 'ask-guard-answer', answers: { ok: 'true' } }, conversationId: humanConv.id }],
-    ['/api/actions/core%3Aasks/answer', { input: { id: 'ask-guard-answer', answers: { ok: 'true' } } }],
-    ['/api/actions/core%3Aasks/answer', { input: { id: 'ask-guard-answer', answers: { ok: 'true' } }, conversationId: otherHumanConv.id }],
+    ['/api/asks/ask-guard-answer/answer', { answers: { ok: true } }],
+    ['/api/actions/core%3Aasks/answer', { input: { id: 'ask-guard-answer', answers: { ok: true } }, conversationId: humanConv.id }],
+    ['/api/actions/core%3Aasks/answer', { input: { id: 'ask-guard-answer', answers: { ok: true } } }],
+    ['/api/actions/core%3Aasks/answer', { input: { id: 'ask-guard-answer', answers: { ok: true } }, conversationId: otherHumanConv.id }],
   ] as const) {
     const res = await httpCall('POST', path, localHumanScoped, body)
     assert.equal(res.status, 409)
     assert.equal((res.body.error as { code?: string })?.code, 'self_mutation_forbidden')
   }
-  assert.equal((await httpCall('POST', '/api/asks/ask-guard-answer/answer', otherHumanScoped, { answers: { ok: 'true' } })).status, 200)
+  assert.equal((await httpCall('POST', '/api/asks/ask-guard-answer/answer', otherHumanScoped, { answers: { ok: true } })).status, 200)
   const answeredAsk = await askForAnswer
   assert.equal(answeredAsk.status, 'answered')
-  assert.equal(answeredAsk.answers.ok, 'true')
+  assert.equal(answeredAsk.answers.ok, true)
   assert.equal((await httpCall('POST', '/api/asks/ask-guard-cancel/cancel', helmxScoped)).status, 200)
   assert.equal((await askForCancel).status, 'cancelled')
 
@@ -468,18 +469,57 @@ test('real KernelRuntime: HumanChannelHandle listAsks(includeDescendants) & desc
     throwsCode(() => channel.listAsks(d1Id, 'pending', { includeDescendants: true }), 'ownership_conflict', 409)
 
     for (const blockedAskId of ['ask-d33', 'ask-human-child', 'ask-helmx-under-human', 'ask-unrelated']) {
-      await rejectsCode(() => channel.answerAsk(rootHuman.id, blockedAskId, { ok: 'true' }), 'ask_conversation_mismatch', 403)
+      await rejectsCode(() => channel.answerAsk(rootHuman.id, blockedAskId, { answers: { ok: true } }), 'ask_conversation_mismatch', 403)
     }
     const d32Ask = channel.listAsks(rootHuman.id, 'pending', { includeDescendants: true }).find((a) => a.id === 'ask-d32')!
-    await rejectsCode(() => channel.answerAsk(rootHuman.id, 'ask-d32', { ok: 'true' }, { expectedStateSeq: (d32Ask.expectedStateSeq ?? 0) + 99 }), 'ask_state_conflict', 409)
-    await channel.answerAsk(rootHuman.id, 'ask-d32', { ok: 'true' }, { expectedStateSeq: d32Ask.expectedStateSeq })
+    await rejectsCode(() => channel.answerAsk(rootHuman.id, 'ask-d32', { answers: { ok: true }, expectedStateSeq: (d32Ask.expectedStateSeq ?? 0) + 99 }), 'ask_state_conflict', 409)
+    await channel.answerAsk(rootHuman.id, 'ask-d32', { answers: { ok: true }, expectedStateSeq: d32Ask.expectedStateSeq })
     const resolvedD32 = await askPromises[2]!
     assert.equal(resolvedD32.status, 'answered')
-    assert.deepEqual(resolvedD32.answers, { ok: 'true' })
+    assert.deepEqual(resolvedD32.answers, { ok: true })
   } finally {
     for (const [id] of askSpecs) { try { await kernel.asks.cancelAsk(id, 'cancelled') } catch { /* already settled */ } }
     await Promise.allSettled(askPromises)
   }
+})
+
+test('HTTP, human channels and public events use the same AskDoc schema and decision envelopes', async (t) => {
+  const { runtime: kernel } = await openHcRuntime(t, 'helmx-hc-schema-')
+  let channel!: HumanChannelHandle
+  await kernel.plugins.register(makeTestPlugin('ext:schema-channel', (ctx) => {
+    channel = ctx.humanChannel({ label: 'Schema channel' })
+  }))
+  const conv = await channel.createConversation()
+  const spec = {
+    conversationId: conv.id, kind: 'approval' as const, title: 'Parameters',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['count'], properties: {
+      count: { type: 'integer' }, enabled: { type: 'boolean', default: false },
+      args: { 'x-helmx': { widget: 'json' } },
+    } },
+    initialValues: { args: [1, null, false] },
+    decisions: [{ value: 'confirm', label: 'Confirm', validateAnswers: true }, { value: 'decline', label: 'Decline', validateAnswers: false }],
+  }
+  const frames: import('@helmx/protocol').HelmxEvent[] = []
+  const off = kernel.events.subscribe(({ event }) => frames.push(event))
+  t.onTestFinished(off)
+  const completion = kernel.asks.createAsk({ ...spec, id: 'schema-channel' })
+  await waitFor(() => frames.some((event) => event.type === 'ask.upsert'))
+  const [listed] = channel.listAsks(conv.id, 'pending')
+  assert.deepEqual(listed?.initialValues, { args: [1, null, false], enabled: false })
+  assert.deepEqual((await apiCall(kernel, 'GET', `/api/asks?conversationId=${conv.id}`)).body, [listed])
+  assert.deepEqual(frames.find((event) => event.type === 'ask.upsert'), { type: 'ask.upsert', ask: listed })
+  const invalid = await apiCall(kernel, 'POST', '/api/asks/schema-channel/answer', { decision: 'confirm', answers: { args: 4 } })
+  assert.equal(invalid.status, 400)
+  assert.deepEqual(invalid.body.error.details.errors, [{ instancePath: '/count', message: 'is required' }])
+  await channel.answerAsk(conv.id, 'schema-channel', { decision: 'confirm', answers: { count: 2, args: [1, null, false] } })
+  const expected = { decision: 'confirm', answers: { count: 2, args: [1, null, false], enabled: false }, status: 'answered' }
+  assert.deepEqual(await completion, { id: 'schema-channel', ...expected })
+  assert.deepEqual(frames.find((event) => event.type === 'ask.resolved'), { type: 'ask.resolved', askId: 'schema-channel', ...expected })
+
+  const declined = kernel.asks.createAsk({ ...spec, id: 'schema-http' })
+  await waitFor(() => channel.listAsks(conv.id, 'pending').length === 1)
+  assert.equal((await apiCall(kernel, 'POST', '/api/asks/schema-http/answer', { decision: 'decline', answers: {} })).status, 200)
+  assert.deepEqual(await declined, { id: 'schema-http', decision: 'decline', status: 'answered', answers: {} })
 })
 
 test('HumanChannelHandle listAsks & answerAsk terminate cleanly on cyclic parentConversationId graphs', async (t) => {
@@ -488,7 +528,7 @@ test('HumanChannelHandle listAsks & answerAsk terminate cleanly on cyclic parent
   // Cycle through root 10 (10 <- 20 <- 21 <- 10) + disconnected cycle (30 <-> 31)
   const byId = new Map([mkConv(10, 21, 'human'), mkConv(20, 10, 'helmx'), mkConv(21, 20, 'helmx'), mkConv(30, 31, 'helmx'), mkConv(31, 30, 'helmx')].map((c) => [c.id, c]))
   const mkAsk = (id: string, conversationId: number, title: string, createdAt: number) =>
-    ({ id, conversationId, ownerPluginId: 'ext:cycle', title, fields: CONFIRM_FIELDS, status: 'pending' as const, createdAt })
+    ({ id, conversationId, ownerPluginId: 'ext:cycle', title, kind: 'approval' as const, inputSchema: CONFIRM_SCHEMA, initialValues: {}, status: 'pending' as const, createdAt })
   const asks = [mkAsk('ask-10', 10, 'Root', 1), mkAsk('ask-21', 21, 'Reachable child', 2), mkAsk('ask-30', 30, 'Cycle outside root', 3)]
   const getOr404 = (id: number) => { const found = byId.get(id); if (!found) throw new HelmxError('not_found', `not found ${id}`, 404); return found }
 
@@ -504,5 +544,5 @@ test('HumanChannelHandle listAsks & answerAsk terminate cleanly on cyclic parent
   let channel!: HumanChannelHandle
   await host.register(makeTestPlugin('ext:cycle', (ctx) => { channel = ctx.humanChannel({ label: 'Cycle' }) }))
   assert.deepEqual(channel.listAsks(10, 'pending', { includeDescendants: true }).map((a) => a.id), ['ask-10', 'ask-21'])
-  await rejectsCode(() => channel.answerAsk(10, 'ask-30', { ok: 'true' }), 'ask_conversation_mismatch', 403)
+  await rejectsCode(() => channel.answerAsk(10, 'ask-30', { answers: { ok: true } }), 'ask_conversation_mismatch', 403)
 })

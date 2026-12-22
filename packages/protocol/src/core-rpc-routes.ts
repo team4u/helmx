@@ -1,6 +1,6 @@
 /** Browser-safe Core HTTP route table (`CORE_HTTP_ROUTES`) and pure-TS RPC contract (`CoreRpcContract`). */
 import type { PublicArtifactMetadata } from './artifact.js'
-import type { AskAnswers, AskListFilter, AskSpec } from './ask.js'
+import type { AskResponse, AskListFilter, AskSpec } from './ask.js'
 import type {
   ModelCatalog,
   ModelProviderSummary,
@@ -269,7 +269,7 @@ type Rpc<I, O> = { input: I; output: O }
 export interface CoreRpcContract {
   'asks.list': Rpc<AskListFilter, AskSpec[]>
   'asks.cancel': Rpc<IdInput, OkResponse>
-  'asks.answer': Rpc<{ id: string; answers: AskAnswers; expectedStateSeq?: number }, OkResponse>
+  'asks.answer': Rpc<{ id: string } & AskResponse, OkResponse>
 
   'auth.status': Rpc<EmptyInput, AuthStatus>
   'auth.setup': Rpc<{ password: string }, AuthToken>

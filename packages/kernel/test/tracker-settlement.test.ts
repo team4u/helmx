@@ -184,7 +184,7 @@ describe('ConversationTracker settlement vs run handOver (real harness)', () => 
     // 2. setPendingAskCount 1->1 shift bumps seq & deduplicates repeats.
     const { tracker, store, summaries, conversationId: askCid } = await openTracker(t)
     const putAsk = (id: string, status: 'pending' | 'answered', createdAt: number, settledAt?: number) =>
-      store.putAsk({ id, conversationId: askCid, specJson: JSON.stringify({ id, conversationId: askCid, title: id, status, createdAt, fields: [] }), status, createdAt, ...(settledAt !== undefined ? { settledAt } : {}) })
+      store.putAsk({ id, conversationId: askCid, specJson: JSON.stringify({ id, conversationId: askCid, title: id, status, createdAt, kind: 'approval', initialValues: {}, inputSchema: { type: 'object', additionalProperties: false } }), status, resultJson: status === 'answered' ? '{"answers":{}}' : undefined, createdAt, ...(settledAt !== undefined ? { settledAt } : {}) })
 
     putAsk('ask-t1', 'pending', 10_000)
     tracker.setPendingAskCount(askCid, 1)

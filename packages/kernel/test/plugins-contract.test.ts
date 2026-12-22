@@ -311,7 +311,7 @@ test('host lifecycle ports: manageConversation, rollback, onEvent in-flight guar
     definePlugin: (ctx) => {
       void ctx.host.updateConversation(1, { title: 'renamed' })
       ctx.host.markConversationOwnership(5, 'helmx')
-      void ctx.host.createAsk({ conversationId: 1, title: 'confirm', fields: [{ name: 'ok', label: 'OK', type: 'confirm' }] })
+      void ctx.host.createAsk({ conversationId: 1, title: 'confirm', kind: 'approval', inputSchema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', title: 'OK' } } } })
     },
   })
   let extHost!: Parameters<PluginDefinition['definePlugin']>[0]['host']

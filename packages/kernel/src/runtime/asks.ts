@@ -1,31 +1,19 @@
 /**
  * AskService: AskDoc lifecycle + atomic CAS check against persisted watermark and live conversation stateChangeSeq.
  */
-import type { AskAnswers, AskAnswerValue, AskCreateSpec, AskListFilter, AskResult, AskSpec } from '@helmx/protocol'
-import { HelmxError, isPlainObject, redactJsonValue } from '@helmx/protocol'
+import type { AskCreateSpec, AskResponse, AskListFilter, AskResult, AskSpec } from '@helmx/protocol'
+import { HelmxError, isPlainObject } from '@helmx/protocol'
 import { randomUUID } from 'node:crypto'
 
-import { hasOptionValue, isMultiChoiceField, validateAskSpecCommon } from './ask-validation.js'
+import { normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from './ask-validation.js'
 import { parseStoredAskSpec, type AskRow } from './store/ask-repo.js'
 import type { HelmxStore } from './store.js'
 
-interface AskSettled {
-  askId: string
-  status: 'answered' | 'cancelled' | 'superseded'
-  answers?: AskAnswers
-}
-
-type WaiterOutcome = AskSettled | { failure: unknown }
-
-function redactAnswerValue(value: AskAnswerValue, redact: (text: string) => string): AskAnswerValue {
-  return Array.isArray(value) ? value.map((item) => redact(item)) : redact(value)
-}
+type WaiterOutcome = Omit<AskResult, 'id'> | { failure: unknown }
 
 export class AskService {
   private readonly store: HelmxStore
   private readonly waiters = new Map<string, Array<(outcome: WaiterOutcome) => void>>()
-  /** Bridges single-tick window while `onConvPendingChanged` advances `stateChangeSeq` before `putAsk` persists effective CAS ceiling. */
-  private readonly creatingPendingSeq = new Map<string, number>()
   private readonly onEvent: (type: string, payload: unknown) => void
   private readonly onConvPendingChanged: (conversationId: number) => void
   private readonly validateConversation?: (conversationId: number) => boolean | Promise<boolean>
@@ -75,13 +63,8 @@ export class AskService {
 
   async createAsk(spec: AskCreateSpec): Promise<AskResult> {
     this.assertWritable()
-    if (isPlainObject(spec) && typeof spec.id === 'string' && this.redact(spec.id) !== spec.id) {
-      throw new HelmxError('validation_error', 'AskDoc id contains sensitive secret and cannot be persisted')
-    }
-    validateAskCreateSpec(spec, this.redact)
-    const redactedSpec = redactJsonValue(spec, this.redact, { stripUndefined: 'plain' }) as AskCreateSpec
-    // Re-validate after redaction so collisions introduced by masking distinct secret names/values fail before write.
-    validateAskCreateSpec(redactedSpec, this.redact)
+    if (!isPlainObject(spec)) throw new HelmxError('validation_error', 'AskDoc spec must be an object')
+    const redactedSpec = normalizeAskSpec(spec as unknown as Record<string, unknown>, true, this.redact) as unknown as Omit<AskSpec, 'id' | 'status' | 'createdAt'> & { id?: string }
     if (this.validateConversation && !(await this.validateConversation(redactedSpec.conversationId))) {
       throw new HelmxError('not_found', `conversation not found: ${redactedSpec.conversationId}`, 404)
     }
@@ -119,11 +102,7 @@ export class AskService {
           if (current.length === 0) this.waiters.delete(id)
         }
         if ('failure' in outcome) return reject(outcome.failure)
-        resolve({
-          id,
-          status: outcome.status,
-          answers: outcome.status === 'answered' ? (outcome.answers ?? {}) : {},
-        })
+        resolve({ id, ...outcome })
       }
       const list = this.waiters.get(id) ?? []
       list.push(push)
@@ -142,43 +121,20 @@ export class AskService {
           createdAt,
         })
         await this.store.flushPublic()
-        const seqBeforePending = this.store.getConv(redactedSpec.conversationId)?.stateChangeSeq
-        if (redactedSpec.expectedStateSeq !== undefined && seqBeforePending === redactedSpec.expectedStateSeq) {
-          this.creatingPendingSeq.set(id, redactedSpec.expectedStateSeq)
-        }
-        try {
-          this.onConvPendingChanged(redactedSpec.conversationId)
-        } finally {
-          this.creatingPendingSeq.delete(id)
-        }
-        const seqAfterPending = this.store.getConv(redactedSpec.conversationId)?.stateChangeSeq
-        if (
-          redactedSpec.expectedStateSeq !== undefined &&
-          seqBeforePending !== undefined &&
-          seqAfterPending !== undefined &&
-          redactedSpec.expectedStateSeq === seqBeforePending &&
-          seqAfterPending > seqBeforePending
-        ) {
-          const currentRow = this.store.getAsk(id)
-          if (currentRow !== undefined && currentRow.status === 'pending') {
-            this.store.putAsk({ ...currentRow, expectedStateSeq: seqAfterPending })
-            await this.store.flushPublic()
-          }
-        }
-        this.onEvent('ask.upsert', full)
+        this.onConvPendingChanged(redactedSpec.conversationId)
+        await this.store.flushPublic()
+        if (this.store.getAsk(id)?.status === 'pending') this.onEvent('ask.upsert', full)
       } catch (error) {
-        this.creatingPendingSeq.delete(id)
         push({ failure: error })
       }
     })()
     return settled
   }
 
-  async answerAsk(id: string, answers: AskAnswers, expectedStateSeq?: number): Promise<AskSpec> {
+  async answerAsk(id: string, input: AskResponse): Promise<AskSpec> {
     this.assertWritable()
-    if (expectedStateSeq !== undefined && (!Number.isSafeInteger(expectedStateSeq) || expectedStateSeq < 0)) {
-      throw new HelmxError('validation_error', 'expectedStateSeq must be a non-negative safe integer', 400)
-    }
+    const response = normalizeAskResponse(input, this.redact)
+    const { expectedStateSeq } = response
     const row = this.requirePendingRow(id)
     const spec = parseAskSpecRow(row)
     const declaredWatermark = spec.expectedStateSeq
@@ -194,11 +150,7 @@ export class AskService {
 
     const conv = this.store.getConv(row.conversationId)
     if (declaredWatermark !== undefined && conv !== undefined) {
-      const inSelfPendingBump = this.creatingPendingSeq.get(id) === declaredWatermark
-      const effectiveCeiling = inSelfPendingBump
-        ? Math.max(row.expectedStateSeq ?? declaredWatermark, conv.stateChangeSeq)
-        : (row.expectedStateSeq ?? declaredWatermark)
-      if (conv.stateChangeSeq > effectiveCeiling) {
+      if (conv.stateChangeSeq > (row.expectedStateSeq ?? declaredWatermark)) {
         return this.settle(id, 'superseded')
       }
     } else if (expectedStateSeq !== undefined && conv !== undefined && conv.stateChangeSeq !== expectedStateSeq) {
@@ -210,20 +162,7 @@ export class AskService {
       )
     }
 
-    validateAnswersAgainstFields(spec, answers, this.redact)
-
-    const stored: AskAnswers = {}
-    for (const field of spec.fields) {
-      const raw = answers[field.name]
-      stored[field.name] = isMultiChoiceField(field)
-        ? (Array.isArray(raw) ? raw.map((item) => this.redact(item)) : [])
-        : this.redact(typeof raw === 'string' ? raw : '')
-      if (field.type === 'model' && typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '') {
-        const thinkingRaw = answers[field.thinkingLevelField]
-        if (typeof thinkingRaw === 'string') stored[field.thinkingLevelField] = this.redact(thinkingRaw)
-      }
-    }
-    return this.settle(id, 'answered', { answers: stored })
+    return this.settle(id, 'answered', validateAskAnswer(spec, response, this.redact))
   }
 
   cancelAsk(id: string, reason: 'cancelled' | 'superseded' = 'cancelled'): Promise<AskSpec> {
@@ -232,15 +171,14 @@ export class AskService {
     return this.settle(id, reason)
   }
 
-  async supersedeOrphanedByOwner(ownerPluginId: string): Promise<number> {
+  async reconcileAfterRestart(): Promise<void> {
     this.assertWritable()
-    const orphaned = this.listAsks('pending').filter((ask) => ask.ownerPluginId === ownerPluginId)
-    for (const ask of orphaned) await this.settle(ask.id, 'superseded')
-    return orphaned.length
-  }
-
-  reportOrphans(): void {
     for (const ask of this.listAsks('pending')) {
+      if (this.store.getAsk(ask.id)?.status !== 'pending') continue
+      if (ask.cancelOnRestart === true) {
+        await this.settle(ask.id, 'superseded')
+        continue
+      }
       this.onEvent('notification', {
         level: 'warning',
         title: 'Pending AskDoc remaining after restart',
@@ -267,31 +205,27 @@ export class AskService {
   private async settle(
     id: string,
     status: 'answered' | 'cancelled' | 'superseded',
-    options: { answers?: AskAnswers } = {},
+    response?: Pick<AskResponse, 'answers' | 'decision'>,
   ): Promise<AskSpec> {
     const row = this.requirePendingRow(id)
     try {
       const spec = parseAskSpecRow(row)
       const settledSpec: AskSpec = { ...spec, status }
-      const answers =
-        status === 'answered'
-          ? Object.fromEntries(
-              Object.entries(options.answers ?? {}).map(([k, v]) => [k, redactAnswerValue(v, this.redact)]),
-            )
-          : undefined
+      const result = { status, ...(response ?? { answers: {} }) }
       this.store.putAsk({
         ...row,
         status,
         specJson: JSON.stringify(settledSpec),
-        resultJson: answers !== undefined ? JSON.stringify(answers) : undefined,
+        resultJson: response !== undefined ? JSON.stringify(response) : undefined,
         settledAt: Date.now(),
       })
       await this.store.flushPublic()
       this.onConvPendingChanged(spec.conversationId)
-      this.onEvent('ask.resolved', answers !== undefined ? { askId: id, status, answers } : { askId: id, status })
+      await this.store.flushPublic()
+      this.onEvent('ask.resolved', { askId: id, ...result })
       const waiters = this.waiters.get(id) ?? []
       this.waiters.delete(id)
-      for (const waiter of waiters) waiter({ askId: id, status, answers })
+      for (const waiter of waiters) waiter(result)
       return settledSpec
     } catch (error) {
       const waiters = this.waiters.get(id) ?? []
@@ -309,84 +243,4 @@ function parseAskSpecRow(row: AskRow): AskSpec {
     status: row.status,
     expectedStateSeq: row.expectedStateSeq,
   })
-}
-
-function failValidation(message: string): never {
-  throw new HelmxError('validation_error', message)
-}
-
-function validateAskCreateSpec(spec: AskCreateSpec, redact: (value: string) => string): void {
-  if (!isPlainObject(spec)) failValidation('AskDoc spec must be an object')
-  if (spec.id !== undefined && (typeof spec.id !== 'string' || spec.id.trim() === '')) {
-    failValidation('AskDoc id must be a non-empty string')
-  }
-  if (!Number.isInteger(spec.conversationId) || (spec.conversationId ?? 0) <= 0) {
-    failValidation('AskDoc requires conversationId (positive integer)')
-  }
-  if (spec.expectedStateSeq !== undefined && (!Number.isSafeInteger(spec.expectedStateSeq) || spec.expectedStateSeq < 0)) {
-    failValidation('expectedStateSeq must be a non-negative integer')
-  }
-  validateAskSpecCommon(spec as unknown as Record<string, unknown>, {
-    mode: 'create',
-    fail: failValidation,
-    redact,
-  })
-}
-
-function validateAnswersAgainstFields(spec: AskSpec, answers: AskAnswers, redact: (value: string) => string): void {
-  if (!isPlainObject(answers)) failValidation('answers must be an object')
-  const byName = new Map(spec.fields.map((f) => [f.name, f]))
-  const thinkingKeys = new Set(
-    spec.fields
-      .filter((f) => f.type === 'model' && typeof f.thinkingLevelField === 'string' && f.thinkingLevelField !== '')
-      .map((f) => f.thinkingLevelField!),
-  )
-  for (const [key, value] of Object.entries(answers)) {
-    const safeKey = redact(key)
-    const field = byName.get(key)
-    if (field === undefined && !thinkingKeys.has(key)) {
-      failValidation(`unknown answer field: ${safeKey} (not declared on AskDoc)`)
-    }
-    if (field !== undefined && isMultiChoiceField(field)) {
-      if (!Array.isArray(value)) failValidation(`answer field '${safeKey}' must be an array of strings`)
-    } else if (typeof value !== 'string') {
-      failValidation(`answer field '${safeKey}' must be a string (got ${typeof value})`)
-    }
-  }
-  for (const field of spec.fields) {
-    const value = answers[field.name]
-    const safeName = redact(field.name)
-    if (isMultiChoiceField(field)) {
-      if (value === undefined) {
-        if (field.required) failValidation(`missing required field: ${safeName}`)
-        continue
-      }
-      if (!Array.isArray(value)) failValidation(`answer field '${safeName}' must be an array of strings`)
-      if (value.length > 32) failValidation(`answer field '${safeName}' exceeds 32 selections`)
-      if (field.required && value.length === 0) failValidation(`missing required field: ${safeName}`)
-      const seen = new Set<string>()
-      for (const item of value) {
-        if (typeof item !== 'string' || item.trim() === '') {
-          failValidation(`answer items for multi-choice field '${safeName}' must be non-empty strings`)
-        }
-        if (seen.has(item)) failValidation(`duplicate selection '${redact(item)}' for multi-choice field '${safeName}'`)
-        seen.add(item)
-        if (field.allowCustom !== true && !hasOptionValue(field, item)) {
-          failValidation(`answer '${redact(item)}' for choice field '${safeName}' is not among the allowed options`)
-        }
-      }
-      continue
-    }
-    const strValue = typeof value === 'string' ? value : undefined
-    if (field.required && (strValue === undefined || strValue.trim() === '')) {
-      failValidation(`missing required field: ${safeName}`)
-    }
-    if (strValue === undefined || strValue === '') continue
-    if ((field.type === 'select' || (field.type === 'choice' && field.allowCustom !== true)) && !hasOptionValue(field, strValue)) {
-      failValidation(`answer '${redact(strValue)}' for ${field.type} field '${safeName}' is not among the allowed options`)
-    }
-    if (field.type === 'confirm' && strValue !== 'true' && strValue !== 'false') {
-      failValidation(`answer for confirm field '${safeName}' must be 'true' | 'false' (got '${redact(strValue)}')`)
-    }
-  }
 }

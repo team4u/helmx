@@ -69,7 +69,6 @@ import type { HelmxDatabase } from './sqlite.js'
 import { summaryOf, type HelmxStore } from './store.js'
 import { invalidPathText, normalizePathForTarget, targetPlatformForNode } from './target-platform.js'
 import { clearRegistryToolAbortFallbacks } from './tool-registry.js'
-import { ASK_USER_OWNER_ID } from './tools.js'
 
 export type KernelRuntimeOptions = KernelBootOptions
 
@@ -299,8 +298,7 @@ export class KernelRuntime {
       hasProvider: (p) => typeof this.models.models.getProvider !== 'function' || this.models.models.getProvider(p) !== undefined,
       cwd: this.init.cwd,
     })
-    await this.svc.asks.supersedeOrphanedByOwner(ASK_USER_OWNER_ID)
-    this.svc.asks.reportOrphans()
+    await this.svc.asks.reconcileAfterRestart()
     const recovered = await recoverExistingConversations({
       conversations: this.conversations,
       harness: this.harness,

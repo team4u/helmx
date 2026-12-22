@@ -926,7 +926,7 @@ export class ConversationTracker {
       return
     }
     mirror.pendingAskCount = count
-    if (meta) this.o.store.upsertConv({ ...meta, stateChangeSeq: meta.stateChangeSeq + 1, updatedAt: Date.now() })
+    if (meta) this.o.store.advancePendingAskState(conversationId)
     this.publishSummary(conversationId, this.summaryOf(conversationId, count))
   }
 

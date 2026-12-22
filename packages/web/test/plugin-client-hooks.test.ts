@@ -27,7 +27,7 @@ const summary = (id: number, status: ConversationSummary['status']) =>
   makeConversation({ id, title: `会话 ${id}`, profileId: 'coder', cwd: '/tmp', model: '', status, stateChangeSeq: 1, completionSeq: 0, createdAt: 0, updatedAt: 0 })
 
 const ask = (id: string, conversationId: number) =>
-  makeAsk({ id, conversationId, title: `审批 ${id}`, fields: [], status: 'pending', createdAt: 1 })
+  makeAsk({ id, conversationId, title: `审批 ${id}`, kind: 'approval', inputSchema: { type: 'object', additionalProperties: false }, initialValues: {}, status: 'pending', createdAt: 1 })
 
 type RecordedOpenCall = { target: Parameters<HelmxStoreActions['openTarget']>[0]; split?: boolean }
 function spyOpenTarget(store: HelmxExternalStore): RecordedOpenCall[] {

@@ -79,6 +79,7 @@ export interface AssertJsonSafeOptions {
   redact?: (text: string) => string
   maxDepth?: number
   maxNodes?: number
+  maxStringUnits?: number
   code?: string
   status?: number
 }
@@ -88,7 +89,7 @@ export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions):
 export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions): unknown {
   const rootPath = options?.path ?? 'value'
   const subject = options?.label !== undefined ? `${options.label} ${rootPath}` : rootPath
-  const { maxDepth, maxNodes, redact } = options ?? {}
+  const { maxDepth, maxNodes, maxStringUnits, redact } = options ?? {}
   const code = options?.code ?? 'validation_error'
   const status = options?.status ?? 400
   const redactText = (text: string): string => (redact ? redact(text) : text)
@@ -105,6 +106,13 @@ export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions):
 
   const visiting = new WeakSet<object>()
   let nodes = 0
+  let stringUnits = 0
+  function countText(text: string): void {
+    stringUnits += text.length
+    if (maxStringUnits !== undefined && stringUnits > maxStringUnits) {
+      throw new HelmxError(code, `${subject} exceeds the text size limit (${maxStringUnits})`, status)
+    }
+  }
   const guardOpts = (path: string): PlainJsonGuardOptions => ({
     redactText,
     makeError: (reason, extra) => new HelmxError(code, `${subject} ${reason}`, status, extra ?? { path }),
@@ -118,6 +126,7 @@ export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions):
     const seenKeys = new Set<string>()
     for (const rawOwnKey of Reflect.ownKeys(current)) {
       const { rawKey, value: rawValue } = readOwnEnumerableDataProperty(current, rawOwnKey, path, opts)
+      countText(rawKey)
       const key = redactText(rawKey)
       if (FORBIDDEN_JSON_KEY_SET.has(key)) throw new HelmxError(code, `${subject} contains forbidden prototype key "${key}" at ${path}`, status, { path, key })
       if (seenKeys.has(key)) throw new HelmxError('redacted_key_conflict', `${subject} redacted fields collide at ${path}.${key}`, 500, { path, key })
@@ -132,7 +141,7 @@ export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions):
       throw new HelmxError(code, `${subject} exceeds max node count (${maxNodes}) at ${path}`, status, { maxNodes, path })
     }
     if (current === null || typeof current === 'boolean') return current
-    if (typeof current === 'string') return redactText(current)
+    if (typeof current === 'string') { countText(current); return redactText(current) }
     if (typeof current === 'number') {
       if (!Number.isFinite(current)) throw new HelmxError(code, `${subject} contains a non-finite number at ${path}`, status, { path })
       return current
@@ -141,6 +150,9 @@ export function assertJsonSafe(value: unknown, options?: AssertJsonSafeOptions):
     if (visiting.has(current)) throw new HelmxError(code, `${subject} contains a circular reference at ${path}`, status, { path })
     if (maxDepth !== undefined && depth > maxDepth) {
       throw new HelmxError(code, `${subject} exceeds max nesting depth (${maxDepth}) at ${path}`, status, { maxDepth, path })
+    }
+    if (Array.isArray(current) && maxNodes !== undefined && current.length > maxNodes - nodes) {
+      throw new HelmxError(code, `${subject} exceeds max node count (${maxNodes}) at ${path}`, status, { maxNodes, path })
     }
     visiting.add(current)
     try {

@@ -2,9 +2,9 @@
  * `AskRepo`: table-scoped mirror, per-conversation secondary index, and structural validators
  * (`parseStoredAskSpec`, `parseStoredAskResult`) for `helmx_asks`.
  */
-import { HelmxError, isPlainObject, type AskAnswers, type AskSpec } from '@helmx/protocol'
+import { HelmxError, isPlainObject, type AskResponse, type AskSpec } from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
-import { isValidAskStatus, validateAskSpecCommon } from '../ask-validation.js'
+import { isValidAskStatus, normalizeAskResponse, normalizeAskSpec, validateAskAnswer } from '../ask-validation.js'
 import { addConvIndex, parseStoredJson, removeConvIndex } from './shared.js'
 import type { SqliteMirrorQueue } from './write-queue.js'
 
@@ -48,13 +48,13 @@ export class AskRepo {
           { id: row.id, status: row.status },
         )
       }
-      parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.spec, {
+      const spec = parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.spec, {
         id: row.id,
         conversationId: row.conversation_id,
         status: row.status,
         expectedStateSeq: row.expected_state_seq ?? undefined,
       })
-      if (row.result !== null) parseStoredAskResult(`helmx_asks#${row.id}.result`, row.result)
+      parseStoredAskResult(`helmx_asks#${row.id}.result`, row.result ?? undefined, spec)
       this.asks.set(row.id, {
         id: row.id,
         conversationId: row.conversation_id,
@@ -126,13 +126,13 @@ export class AskRepo {
         status: row.status,
       })
     }
-    parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.specJson, {
+    const spec = parseStoredAskSpec(`helmx_asks#${row.id}.spec`, row.specJson, {
       id: row.id,
       conversationId: row.conversationId,
       status: row.status,
       expectedStateSeq: row.expectedStateSeq,
     })
-    if (row.resultJson !== undefined) parseStoredAskResult(`helmx_asks#${row.id}.result`, row.resultJson)
+    parseStoredAskResult(`helmx_asks#${row.id}.result`, row.resultJson, spec)
     const prev = this.asks.get(row.id)
     if (prev !== undefined && prev.conversationId !== row.conversationId) {
       removeConvIndex(this.asksByConv, prev.conversationId, row.id)
@@ -165,6 +165,20 @@ export class AskRepo {
     )
   }
 
+  advancePendingWatermarksInMemory(conversationId: number, previous: number, next: number): void {
+    for (const id of this.asksByConv.get(conversationId) ?? []) {
+      const row = this.asks.get(id)
+      if (row?.status === 'pending' && row.expectedStateSeq === previous) row.expectedStateSeq = next
+    }
+  }
+
+  advancePendingWatermarksInTx(tx: SqliteExecutor, conversationId: number, previous: number, next: number): Promise<void> {
+    return tx.run(
+      'UPDATE helmx_asks SET expected_state_seq = ? WHERE conversation_id = ? AND status = ? AND expected_state_seq = ?',
+      next, conversationId, 'pending', previous,
+    )
+  }
+
   deleteByConversationInMemory(conversationId: number): void {
     const askIds = this.asksByConv.get(conversationId)
     if (askIds === undefined) return
@@ -186,7 +200,6 @@ export function parseStoredAskSpec(
   const fail: (reason: string) => never = (reason) => {
     throw new HelmxError('store_data_corrupted', `Persisted data corrupted (${what}): ${reason}`, 500, {
       what,
-      raw: raw.slice(0, 200),
     })
   }
   if (!isPlainObject(parsed)) return fail('expected JSON object for AskSpec')
@@ -223,21 +236,21 @@ export function parseStoredAskSpec(
       fail(`row expectedStateSeq ${expected.expectedStateSeq} is below spec.expectedStateSeq ${parsed.expectedStateSeq}`)
     }
   }
-  validateAskSpecCommon(parsed, { mode: 'stored', fail })
-  return parsed as unknown as AskSpec
+  try {
+    return normalizeAskSpec(parsed, false) as unknown as AskSpec
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : 'invalid AskDoc')
+  }
 }
 
-export function parseStoredAskResult(what: string, raw: string): AskAnswers {
-  const parsed = parseStoredJson<unknown>(what, raw)
-  const isValidVal = (v: unknown): boolean =>
-    typeof v === 'string' || (Array.isArray(v) && v.every((item) => typeof item === 'string'))
-  if (!isPlainObject(parsed) || Object.values(parsed).some((v) => !isValidVal(v))) {
-    throw new HelmxError(
-      'store_data_corrupted',
-      `Persisted data corrupted (${what}): expected JSON object mapping field names to strings or string arrays`,
-      500,
-      { what, raw: raw.slice(0, 200) },
-    )
+function parseStoredAskResult(what: string, raw: string | undefined, spec: AskSpec): Pick<AskResponse, 'answers' | 'decision'> | undefined {
+  try {
+    if (spec.status !== 'answered' && raw === undefined) return undefined
+    if (spec.status !== 'answered' || raw === undefined) throw new Error('result does not match the AskDoc status')
+    const parsed = normalizeAskResponse(parseStoredJson<unknown>(what, raw))
+    if (parsed.expectedStateSeq !== undefined) throw new Error('stored result contains expectedStateSeq')
+    return validateAskAnswer(spec, parsed)
+  } catch (error) {
+    throw new HelmxError('store_data_corrupted', `Persisted data corrupted (${what}): ${error instanceof Error ? error.message : 'invalid AskDoc result'}`, 500, { what })
   }
-  return parsed as AskAnswers
 }

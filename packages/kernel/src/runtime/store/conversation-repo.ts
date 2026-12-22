@@ -104,6 +104,19 @@ export class ConversationRepo {
     if (existing) existing.lastEntryId = lastEntryId
   }
 
+  advanceStateInMemory(id: number, updatedAt: number): number | undefined {
+    const existing = this.convs.get(id)
+    if (!existing) return undefined
+    const previous = existing.stateChangeSeq
+    existing.stateChangeSeq = previous + 1
+    existing.updatedAt = updatedAt
+    return previous
+  }
+
+  advanceStateInTx(tx: SqliteExecutor, id: number, next: number, updatedAt: number): Promise<void> {
+    return tx.run('UPDATE helmx_conversations SET state_change_seq = ?, updated_at = ? WHERE id = ?', next, updatedAt, id)
+  }
+
   setOwnership(id: number, owner: ConversationOwnership, isDeleted: (id: number) => boolean): boolean {
     this.queue.assertWritable()
     const existing = this.convs.get(id)

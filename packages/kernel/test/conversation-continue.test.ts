@@ -304,7 +304,7 @@ describe('Conversation continue (in-place turn retry)', () => {
     const pendingAsk = kernel.asks.listAsks('pending').find((a) => a.conversationId === askConv.id)!
     await assertRejectsCode(() => convs.continueConversation(askConv.id), 'ask_pending', 409)
     assert.equal(kernel.asks.getAsk(pendingAsk.id)?.status, 'pending')
-    await kernel.asks.answerAsk(pendingAsk.id, { q1: 'true' })
+    await kernel.asks.answerAsk(pendingAsk.id, { answers: { q1: true } })
     await convs.waitForIdle(askConv.id)
 
     // 6. Disabled model -> model_disabled, then succeeds once re-enabled

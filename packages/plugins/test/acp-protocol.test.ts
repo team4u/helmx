@@ -372,7 +372,7 @@ describe('acp model whitelist, cursor routing, budgets, and read-only ask-bridge
 
     const createdAsks: Array<{ title: string; description?: string; kind: string }> = []
     const roCtx = {
-      host: { redact: (s: string) => s, createAsk: async (spec: { title: string; description?: string; kind: string }) => { createdAsks.push(spec); return { askId: 'ask-1', status: 'answered', answers: { decision: 'reject_once' } } } } as never,
+      host: { redact: (s: string) => s, createAsk: async (spec: { title: string; description?: string; kind: string }) => { createdAsks.push(spec); return { askId: 'ask-1', status: 'answered', decision: 'reject_once', answers: {} } } } as never,
       agentId: 'fake', parentConversationId: 1, approvalMode: 'auto' as const, isReadOnly: () => true, onEnterAsk: () => {}, onLeaveAsk: () => {},
     }
     assert.deepEqual(
@@ -617,23 +617,23 @@ describe('acp scoped form elicitation, security warnings, and soft-error slot he
       'Permits destructive shell commands permanently.',
     )
 
-    const askedSpecs: Array<{ description?: string; fields: Array<Record<string, unknown>> }> = []
-    const mkCtx = (approvalMode: 'auto' | 'ask', answers: Record<string, unknown>) => ({
-      host: { redact: (s: string) => s, createAsk: async (spec: { description?: string; fields: Array<Record<string, unknown>> }) => { askedSpecs.push(spec); return { id: 'ask-1', status: 'answered' as const, answers } } } as never,
+    const askedSpecs: Array<import('@helmx/protocol').AskCreateSpec> = []
+    const mkCtx = (approvalMode: 'auto' | 'ask', answers: Record<string, unknown>, decision?: string) => ({
+      host: { redact: (s: string) => s, createAsk: async (spec: import('@helmx/protocol').AskCreateSpec) => { askedSpecs.push(spec); return { id: 'ask-1', status: 'answered' as const, answers, decision } } } as never,
       agentId: 'agy', parentConversationId: 1, approvalMode, onEnterAsk: () => {}, onLeaveAsk: () => {},
     })
 
     assert.deepEqual(
-      await handleAcpInboundRequest('session/request_permission', { toolCall: { toolCallId: 'tc_perm_1', title: 'Run command', kind: 'execute' }, options: [{ optionId: 'opt_a', name: 'Allow', kind: 'allow_once', _meta: { 'agy.security.warning': { title: 'High risk' } } }] }, mkCtx('ask', { decision: 'opt_a' })),
+      await handleAcpInboundRequest('session/request_permission', { toolCall: { toolCallId: 'tc_perm_1', title: 'Run command', kind: 'execute' }, options: [{ optionId: 'opt_a', name: 'Allow', kind: 'allow_once', _meta: { 'agy.security.warning': { title: 'High risk' } } }] }, mkCtx('ask', {}, 'opt_a')),
       { outcome: { outcome: 'selected', optionId: 'opt_a' } },
     )
-    assert.match(askedSpecs[0]!.description ?? '', /Security warning: High risk/)
+    assert.match(String(askedSpecs[0]!.description ?? ''), /Security warning: High risk/)
 
     assert.deepEqual(
-      await handleAcpInboundRequest('session/request_permission', { toolCall: { toolCallId: 'interaction_pick_db', title: 'Pick DB' }, options: [{ optionId: 'opt_a', name: 'Postgres' }] }, mkCtx('auto', { decision: 'opt_a' })),
+      await handleAcpInboundRequest('session/request_permission', { toolCall: { toolCallId: 'interaction_pick_db', title: 'Pick DB' }, options: [{ optionId: 'opt_a', name: 'Postgres' }] }, mkCtx('auto', {}, 'opt_a')),
       { outcome: { outcome: 'selected', optionId: 'opt_a' } },
     )
-    assert.equal(askedSpecs[1]!.fields[0]!['allowCustom'], undefined)
+    assert.deepEqual(askedSpecs[1]!.decisions, [{ value: 'opt_a', label: 'Postgres', validateAnswers: true }])
 
     // Elicitation url declined; form maps oneOf + _other + array anyOf
     assert.deepEqual(
@@ -656,10 +656,10 @@ describe('acp scoped form elicitation, security warnings, and soft-error slot he
       },
       mkCtx('auto', { framework: 'esbuild', features: ['lint', 'tests'] }),
     )
-    const fields = askedSpecs[2]!.fields
-    assert.equal(fields.length, 2)
-    assert.deepEqual([fields[0]!['name'], fields[0]!['type'], fields[0]!['allowCustom']], ['framework', 'choice', true])
-    assert.deepEqual([fields[1]!['name'], fields[1]!['multiple']], ['features', true])
+    const properties = askedSpecs[2]!.inputSchema['properties'] as Record<string, Record<string, unknown>>
+    assert.deepEqual(Object.keys(properties), ['framework', 'features'])
+    assert.ok(Array.isArray(properties['framework']?.['anyOf']))
+    assert.equal(properties['features']?.['type'], 'array')
     assert.deepEqual(accepted, { action: 'accept', content: { framework: 'other', framework_other: 'esbuild', features: ['lint', 'tests'] } })
 
     // Retry noise, soft errors, and session invalidation

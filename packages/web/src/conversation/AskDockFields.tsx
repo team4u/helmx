@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
-import { resolveLocalizedText, type AskAnswers, type AskAnswerValue, type AskFieldSpec, type AskKind } from '@helmx/protocol/browser'
+import { resolveLocalizedText, type AskAnswers, type AskJsonValue, type AskKind } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, Input, Select, Stack, Textarea } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { composeMultiChoiceValues, isMultiChoiceField } from './ask-dock-model.js'
+import type { AskDisplayField } from './ask-dock/schema-model.js'
 import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 
 export interface FocusChoiceOptionRequest { index: number; seq: number }
@@ -45,9 +46,9 @@ function AskChoiceOptionButton({
 function AskChoiceGroup({
   field, fieldLabel, value, disabled, isStepper, focusCustomSignal, focusOptionReq, onChange, onSingleOptionEnter, onEnterNextOrSubmit,
 }: {
-  field: AskFieldSpec; fieldLabel: string; value: AskAnswerValue | undefined; disabled: boolean; isStepper: boolean
+  field: AskDisplayField; fieldLabel: string; value: AskJsonValue | undefined; disabled: boolean; isStepper: boolean
   focusCustomSignal: number; focusOptionReq?: FocusChoiceOptionRequest
-  onChange: (next: AskAnswerValue, meta?: { fromPresetClick?: boolean }) => void
+  onChange: (next: AskJsonValue, meta?: { fromPresetClick?: boolean }) => void
   onSingleOptionEnter: (optValue: string) => void; onEnterNextOrSubmit: () => void
 }) {
   const { locale, t } = useWebLocale()
@@ -60,7 +61,7 @@ function AskChoiceGroup({
   const presetValues = useMemo(() => new Set(options.map((o) => o.value)), [options])
 
   const singleStr = !multiple && typeof value === 'string' ? value : ''
-  const multiList = multiple && Array.isArray(value) ? value : []
+  const multiList = multiple && Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
   const externalSingleCustom = !multiple && singleStr !== '' && !presetValues.has(singleStr)
   const externalMultiCustom = multiple ? multiList.find((item) => !presetValues.has(item)) : undefined
 
@@ -204,7 +205,7 @@ function AskChoiceGroup({
 }
 
 function AskModelField({ conversationId, field, fieldId, fieldLabel, stringValue, thinkingLevelValue, disabled, onPatchAnswers }: {
-  conversationId: number; field: AskFieldSpec; fieldId: string; fieldLabel: string; stringValue: string
+  conversationId: number; field: AskDisplayField; fieldId: string; fieldLabel: string; stringValue: string
   thinkingLevelValue?: string; disabled: boolean; onPatchAnswers: (patch: AskAnswers, meta?: { fromPresetClick?: boolean }) => void
 }) {
   const { t } = useWebLocale()
@@ -227,28 +228,28 @@ function AskModelField({ conversationId, field, fieldId, fieldLabel, stringValue
   )
 }
 
-function AskConfirmButtons({ askKind, field, stringValue, disabled, onStringChange }: {
-  askKind: AskKind; field: AskFieldSpec; stringValue: string; disabled: boolean; onStringChange: (value: string) => void
+function AskConfirmButtons({ askKind, value, disabled, onChange }: {
+  askKind: AskKind; value: AskJsonValue | undefined; disabled: boolean; onChange: (value: boolean) => void
 }) {
-  const { locale, t } = useWebLocale()
+  const { t } = useWebLocale()
   const yesRef = useRef<HTMLButtonElement | null>(null)
   const noRef = useRef<HTMLButtonElement | null>(null)
-  const yesText = field.confirmLabel !== undefined ? resolveLocalizedText(field.confirmLabel, locale) : t(askKind === 'question' ? 'composer.ask.confirmYes' : 'composer.ask.approve')
-  const noText = field.rejectLabel !== undefined ? resolveLocalizedText(field.rejectLabel, locale) : t(askKind === 'question' ? 'composer.ask.confirmNo' : 'composer.ask.reject')
+  const yesText = t(askKind === 'question' ? 'composer.ask.confirmYes' : 'composer.ask.approve')
+  const noText = t(askKind === 'question' ? 'composer.ask.confirmNo' : 'composer.ask.reject')
   const swapFocus = (e: React.KeyboardEvent<HTMLButtonElement>, targetRef: React.RefObject<HTMLButtonElement | null>) => {
     if (!e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(e.key)) { e.preventDefault(); targetRef.current?.focus() }
   }
   return (
     <Stack direction="horizontal" inline gap="xs" className="ask-dock-confirm-actions">
-      <Button ref={yesRef} variant={stringValue === 'true' ? 'primary' : 'secondary'} size="sm" icon={<HelmxIcon name="check" size={12} />} disabled={disabled} onClick={() => onStringChange('true')} onKeyDown={(e) => swapFocus(e, noRef)}>{yesText}</Button>
-      <Button ref={noRef} variant={stringValue === 'false' ? 'danger' : 'secondary'} size="sm" icon={<HelmxIcon name="x" size={12} />} disabled={disabled} onClick={() => onStringChange('false')} onKeyDown={(e) => swapFocus(e, yesRef)}>{noText}</Button>
+      <Button ref={yesRef} variant={value === true ? 'primary' : 'secondary'} size="sm" icon={<HelmxIcon name="check" size={12} />} disabled={disabled} onClick={() => onChange(true)} onKeyDown={(e) => swapFocus(e, noRef)}>{yesText}</Button>
+      <Button ref={noRef} variant={value === false ? 'danger' : 'secondary'} size="sm" icon={<HelmxIcon name="x" size={12} />} disabled={disabled} onClick={() => onChange(false)} onKeyDown={(e) => swapFocus(e, yesRef)}>{noText}</Button>
     </Stack>
   )
 }
 
 export interface AskFieldInputProps {
-  conversationId: number; askKind: AskKind; isStepper: boolean; field: AskFieldSpec; fieldId: string; fieldLabel: string
-  value: AskAnswerValue | undefined; thinkingLevelValue?: string; focusCustomSignal: number; focusOptionReq?: FocusChoiceOptionRequest
+  conversationId: number; askKind: AskKind; isStepper: boolean; field: AskDisplayField; fieldId: string; fieldLabel: string
+  value: AskJsonValue | undefined; thinkingLevelValue?: string; focusCustomSignal: number; focusOptionReq?: FocusChoiceOptionRequest
   onPatchAnswers: (patch: AskAnswers, meta?: { fromPresetClick?: boolean }) => void
   onSingleOptionEnter: (optValue: string) => void; onEnterNextOrSubmit: () => void; onExitTextToCard: () => void; disabled: boolean
 }
@@ -279,7 +280,7 @@ export function AskFieldInput({
     return <AskModelField conversationId={conversationId} field={field} fieldId={fieldId} fieldLabel={fieldLabel} stringValue={stringValue} thinkingLevelValue={thinkingLevelValue} disabled={disabled} onPatchAnswers={onPatchAnswers} />
   }
   if (field.type === 'confirm') {
-    return <AskConfirmButtons askKind={askKind} field={field} stringValue={stringValue} disabled={disabled} onStringChange={onStringChange} />
+    return <AskConfirmButtons askKind={askKind} value={value} disabled={disabled} onChange={(answer) => onPatchAnswers({ [field.name]: answer })} />
   }
 
   const placeholderText = field.placeholder !== undefined ? resolveLocalizedText(field.placeholder, locale) : fieldLabel
