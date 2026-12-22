@@ -325,11 +325,11 @@ export function ButtonImpl({ node, ctx, resolved }: PrimitiveProps): ReactNode {
         size="sm" pending={pending} disabled={desc.action === undefined || readOnly || readBool(p, 'disabled')}
         icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
         title={readOnly ? readOnlyTitle(ctx) : undefined}
-        onClick={() => gate(() => ctx.runAction(desc.action, ctx.scope, pendingKey))}
+        onClick={() => gate(() => ctx.runAction(desc.action, ctx.scope, pendingKey, 'inline'))}
       >
         {desc.label}
       </Button>
-      {ctx.actionError?.(pendingKey) !== undefined && <InlineActionError ctx={ctx} message={ctx.actionError(pendingKey)!} onRetry={ctx.retryAction ? () => ctx.retryAction!(pendingKey) : undefined} pending={pending} />}
+      {ctx.actionError?.(pendingKey) !== undefined && <InlineActionError ctx={ctx} message={ctx.actionError(pendingKey)!} onRetry={readOnly ? undefined : ctx.retryActionFor?.(pendingKey)} pending={pending} />}
       {dialog}
     </>
   )

@@ -447,7 +447,9 @@ test('运行时：非法 input / 缺失模板不得误提交（send text 为空�
   for (const label of ['Empty', 'BadTarget']) await click(btn(h.container, label)!)
   assert.equal(h.inputs.length, 0)
   assert.equal(h.actions.length, 0)
-  assert.equal(h.notices.filter((n) => n.tone === 'warning').length, 2)
+  assert.equal(h.container.querySelectorAll('.jr-inline-error-text').length, 2)
+  assert.equal(btn(h.container, 'Retry', true), undefined)
+  assert.deepEqual(h.notices, [])
 })
 
 test('运行时：卸载后迟到结果不更新状态、不通知', async (t) => {
@@ -806,12 +808,30 @@ test('运行时（#73/#157）：控件级 secret（$secret 作用域）经 helmx
   await flush()
   assert.equal(h.inputs.length, 0, 'secret 值经 helmx:send 不得执行')
   assert.equal(h.actions.length, 0)
-  const refusals = h.notices.filter((n) => /Refused: a secret value can only be submitted through helmx:action/.test(n.message))
-  assert.equal(refusals.length, 2, 'send 与 state:set 均被运行时拒绝')
-  assert.ok(refusals.some((n) => /helmx:send/.test(n.message)) && refusals.some((n) => /state:set/.test(n.message)))
-  assert.equal(JSON.stringify(h.notices).includes('sk-live-123'), false, '拒绝通知不得回显 secret')
-  assert.equal(JSON.stringify(h.notices).includes('sk-live-456'), false)
-  assert.equal((h.container.textContent ?? '').includes('sk-live-123'), false)
+  const refusals = [...h.container.querySelectorAll('.jr-inline-error-text')].map((el) => el.textContent ?? '')
+  assert.equal(refusals.length, 2, '两个控件均显示拒绝原因')
+  assert.ok(refusals.every((message) => message.startsWith('Refused: a secret value can only be submitted through helmx:action')))
+  assert.ok(refusals.some((message) => message.includes('(got helmx:send)')))
+  assert.ok(refusals.some((message) => message.includes('(got state:set)')))
+  assert.deepEqual(h.notices, [], '控件错误只在原位显示')
+  assert.doesNotMatch(h.container.textContent ?? '', /sk-live-(123|456)/, '错误提示不得回显 secret')
+})
+
+test('运行时：有错误区域的按钮原位提示，动作栏失败显示一条通知', async (t) => {
+  const h = mount(t, { autoResolve: ({ actionId }) => { throw new Error(`${actionId} failed`) } })
+  await h.render(JSON.stringify({
+    component: 'Stack',
+    children: [
+      { component: 'Button', label: 'Save', action: { type: 'helmx:action', actionId: 'save' } },
+      { component: 'ActionBar', actions: [{ label: 'Refresh', action: { type: 'helmx:action', actionId: 'refresh' } }] },
+    ],
+  }))
+  await click(btn(h.container, 'Save')!)
+  assert.match(h.container.querySelector('.jr-inline-error-text')?.textContent ?? '', /save failed/)
+  assert.deepEqual(h.notices, [])
+  await click(btn(h.container, 'Refresh')!)
+  assert.deepEqual(h.notices, [{ message: 'refresh failed', tone: 'error' }])
+  assert.equal(h.container.querySelectorAll('.jr-inline-error-text').length, 1)
 })
 
 test('运行时（#73）：secret 的 helmx:action 失败后 retryAction 不重放旧作用域（须由控件以当前值显式重新提交）', async (t) => {
@@ -912,9 +932,9 @@ test('导出（#146/#166）：作用域绑定的 data 不受 Spec 预算约束�
   await flush()
   assert.equal(downloads, 0, '不得下载')
   assert.equal(h.actions.length, 1, '导出不走宿主')
-  assert.ok(h.notices.some((n) => /data:export data evaluated to undefined/.test(n.message)), '求值缺失须显式提示')
-  assert.ok(h.notices.every((n) => !/Exported \d+ rows/.test(n.message)), '失败不得报成功')
-  assert.equal(JSON.stringify(h.notices).includes('"v":1'), false, '失败通知不得回显载荷')
+  assert.match(h.container.textContent ?? '', /data:export data evaluated to undefined/, '求值缺失须显式提示')
+  assert.deepEqual(h.notices, [], '失败原因只在原位显示')
+  assert.doesNotMatch(h.container.textContent ?? '', /"v":1/, '失败诊断不得回显载荷')
 })
 
 test('导出（#146）：作用域载荷在 MAX_RESULT_ARRAY_ITEMS 内但超过 MAX_EXPORT_CELLS 时，点击期 ExportError 转原位错误', async (t) => {

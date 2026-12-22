@@ -665,13 +665,13 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
                                   <Button
                                     size="xs" disabled={readOnly} pending={ctx.isPending(pendingKey)} icon={ctx.isSucceeded?.(pendingKey) === true ? 'check' : desc.icon}
                                     variant={desc.variant}
-                                    onClick={() => gateDanger(desc.confirm, () => ctx.runAction(desc.action, rowScope, pendingKey))}
+                                    onClick={() => gateDanger(desc.confirm, () => ctx.runAction(desc.action, rowScope, pendingKey, 'inline'))}
                                     title={desc.label}
                                   >
                                     {desc.label}
                                   </Button>
                                   {error !== undefined && (
-                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly || ctx.retryAction === undefined ? undefined : () => ctx.retryAction?.(pendingKey)} />
+                                    <InlineActionError message={error} ctx={copyCtx} pending={ctx.isPending(pendingKey)} onRetry={readOnly ? undefined : ctx.retryActionFor?.(pendingKey)} />
                                   )}
                                 </span>
                               )

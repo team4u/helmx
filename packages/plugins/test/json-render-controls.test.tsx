@@ -51,7 +51,6 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
   let rerender: (() => void) | undefined
   const pendingKeys = new Set<string>()
   const errors = new Map<string, string>()
-  const lastDispatch = new Map<string, { raw: unknown; scope: EvalScope }>()
   let outcomeIdx = 0
 
   // The runtime injects `$state`/`$result` into the evaluation scope; mirror that so `{$state.x}` resolves.
@@ -65,7 +64,6 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
       // Mirror the runtime: read-only preview hard-blocks every dispatch and explains itself (#35/#19).
       if (ctx.readOnly === true) { notices.push({ message: 'Preview only: interactive actions are disabled while editing.', tone: 'info' }); return }
       dispatched.push({ raw, scope, key })
-      lastDispatch.set(key, { raw, scope })
       pendingKeys.add(key); errors.delete(key)
       const outcome = options.outcomes?.[Math.min(outcomeIdx++, (options.outcomes?.length ?? 1) - 1)] ?? { ok: true }
       void Promise.resolve().then(() => { pendingKeys.delete(key); if (!outcome.ok) errors.set(key, outcome.error) })
@@ -73,7 +71,6 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
     runActionAsync: async (raw, scope, key) => {
       if (ctx.readOnly === true) { notices.push({ message: 'Preview only: interactive actions are disabled while editing.', tone: 'info' }); return { ok: false, error: 'Preview only' } }
       dispatched.push({ raw, scope, key })
-      lastDispatch.set(key, { raw, scope })
       pendingKeys.add(key); errors.delete(key)
       const outcome = options.outcomes?.[Math.min(outcomeIdx++, (options.outcomes?.length ?? 1) - 1)] ?? { ok: true }
       await Promise.resolve()
@@ -86,7 +83,6 @@ function mount(t: { onTestFinished: (fn: () => void | Promise<void>) => void }, 
     isSucceeded: () => false,
     actionError: (key) => errors.get(key),
     clearActionError: (key) => { errors.delete(key) },
-    retryAction: (key) => { const last = lastDispatch.get(key); if (last) void (ctx.runActionAsync as NonNullable<SpecRenderContext['runActionAsync']>)(last.raw, last.scope, key) },
     getState: (key) => state[key],
     // Mirror the runtime store: a bind write updates $state and re-renders the card (#35).
     setState: (key, value) => {

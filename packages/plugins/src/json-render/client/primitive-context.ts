@@ -36,7 +36,7 @@ export interface SpecRenderContext {
   snapshotAt?: string
   renderChildren(children: NormalizedSpecNode[]): ReactNode
   /** Fire-and-forget dispatch (legacy path). Kept void for existing callers; prefer `runActionAsync` when a rollback is needed. */
-  runAction(rawAction: unknown, scope: EvalScope, pendingKey: string): void
+  runAction(rawAction: unknown, scope: EvalScope, pendingKey: string, feedback?: 'inline'): void
   /** Awaited dispatch resolving to the action outcome; rejections are captured (never thrown) so callers can roll back. */
   runActionAsync?(rawAction: unknown, scope: EvalScope, pendingKey: string): Promise<SpecActionOutcome>
   isPending(pendingKey: string): boolean
@@ -45,8 +45,8 @@ export interface SpecRenderContext {
   actionError?(pendingKey: string): string | undefined
   /** Clear the inline error of a control (called when the user edits the value again). */
   clearActionError?(pendingKey: string): void
-  /** Re-run the last failed dispatch of a control (same raw action and scope). */
-  retryAction?(pendingKey: string): void
+  /** Retry the last failed dispatch when the action and scope can be replayed. */
+  retryActionFor?(pendingKey: string): (() => void) | undefined
   /** Read a bound top-level state key (`undefined` when unset). */
   getState?(key: string): unknown
   /** Write a bound top-level state key (validated by `isSafeStateKey`); returns false when rejected. */
