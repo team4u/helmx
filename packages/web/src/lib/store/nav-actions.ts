@@ -31,7 +31,6 @@ import {
   rightStagePlacementAfterDroppingFrames,
   type RightStageFrame,
   type RightStageState,
-  type RightStageTabMode,
 } from '../right-stage-model.js'
 import { applyRouteParamsPatch, applyScreenParamsPatch, defaultSpaceTarget, partitionScreenParamsPatch, resolveSpaceSwitch, type SpaceTargetInput } from '../space-navigation.js'
 import { conversationEntryHighlight, isInlineRightStageViewport, isSameResolvedTarget, resolveTargetString, type ActiveModal, type FocusedPanel, type ResolvedTarget, type SidebarSpace } from '../types.js'
