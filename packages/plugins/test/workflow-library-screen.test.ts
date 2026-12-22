@@ -328,7 +328,7 @@ test('缺少 Profile 时仍打开标准新建草稿', async () => {
 test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实时刷新/Ask 审批/mark_read -> 带结果进对话', async () => {
   const initialRun = makeWfRun('wf_std_1', 'audit', { savedName: 'audit', nodeId: 'gpu-box', cwd: '/srv/app', profileId: 'ops', carrierConversationId: 41, updatedAt: 1100, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'running', conversationId: 42, startedAt: 1005 }] })
   const settledRun: WorkflowRunSummary = { ...initialRun, status: 'completed', updatedAt: 2000, result: 'Audit finished cleanly', hasResult: true, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'done', conversationId: 42, startedAt: 1005, settledAt: 1990 }] }
-  let inspectCalls = 0, createCalls = 0
+  let inspectCalls = 0, createCalls = 0, runCalls = 0
   await mountLibrary({
     conversations: [makeConvSummary(41, { title: '[workflow] audit', ownedBy: 'helmx', pendingAskCount: 0 }), makeConvSummary(42, { title: 'Inspect repo', ownedBy: 'helmx', parentConversationId: 41, pendingAskCount: 1 })],
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu-1' }],
@@ -337,7 +337,10 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     onAction: (pluginId, actionId, input) => {
       if (pluginId === 'builtin:workflow' && actionId === 'list') return { workflows: [{ name: 'audit', description: 'Run audit', updatedAt: 1, size: 100, inputSchema: { type: 'object', required: ['branch'], properties: { branch: { type: 'string' }, fix: { type: 'boolean', default: true } } } }] }
       if (pluginId === 'builtin:workflow' && actionId === 'get') return { workflow: { name: 'audit', description: 'Run audit', updatedAt: 1, size: 100, script: 'export const meta = { name: "audit", description: "d" }\nreturn 1' } }
-      if (pluginId === 'builtin:workflow' && actionId === 'run') return { run: initialRun }
+      if (pluginId === 'builtin:workflow' && actionId === 'run') {
+        if (++runCalls === 1) throw new Error('Target node is offline')
+        return { run: initialRun }
+      }
       if (pluginId === 'builtin:workflow' && actionId === 'inspect') return { run: ++inspectCalls === 1 ? initialRun : settledRun }
       if (pluginId === 'core:conversations' && actionId === 'create') {
         if (++createCalls === 1) throw new Error('Target node is offline')
@@ -354,9 +357,13 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     await actSetValue(cwdInput, '/srv/app')
     await actSetValue(inputs.find((i) => i !== cwdInput)!, 'main')
     await actClick(submitRunButton(drawer))
+    assert.match(drawer.textContent ?? '', /Run failed: Target node is offline/)
+    assert.deepEqual(h.log.notices, [])
+    await actClick(submitRunButton(drawer))
     await flushAct()
     assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, { name: 'audit', cwd: '/srv/app', args: { branch: 'main' } })
-    assert.deepEqual([props.params['wf'], props.params['run'], h.log.notices.length], [undefined, undefined, 0])
+    assert.deepEqual([props.params['wf'], props.params['run']], [undefined, undefined])
+    assert.deepEqual(h.log.notices.splice(0), [{ tone: 'info', message: 'Run submitted for "audit"' }])
 
     await rerender({ run: 'wf_std_1' })
     const runDrawer = ui.container.querySelector('.wf-run-dialog')!
@@ -608,6 +615,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
     assert.ok(h.log.notices.some((n) => n.tone === 'success' && n.message.includes('Imported workflow local-import')) && h.log.actions.filter((a) => a.actionId === 'list').length >= 2)
   }, { initialTicks: 1 })
 
+  let rejectQuickRun = false
   const startedRuns = [
     makeWfRun('wf_preset_run_1', 'Deploy Staging', { savedName: 'release', presetId: 'preset_stage', presetName: 'Deploy Staging', nodeId: 'gpu-1', cwd: '/srv/staging', createdAt: 2000, updatedAt: 2000, args: { env: 'staging' } }),
     makeWfRun('wf_preset_run_2', 'Deploy Prod', { savedName: 'release', presetId: 'preset_prod', presetName: 'Deploy Prod', createdAt: 2100, updatedAt: 2100 }),
@@ -624,6 +632,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
         ],
       }
       if (actionId === 'run') {
+        if (rejectQuickRun) throw new Error('Target node is offline')
         const rec = input as Record<string, unknown>
         const found = startedRuns[rec['preset'] === 'preset_stage' ? 0 : rec['preset'] === 'preset_prod' ? 1 : rec['name'] === 'audit' ? 2 : -1]
         return found ? { run: found } : undefined
@@ -645,13 +654,20 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
     const auditQuickRunBtn = auditRow.querySelector<HTMLButtonElement>('.helmx-list-row-actions .wf-quick-run-btn')!
 
     await actClick(stageRow.querySelector<HTMLButtonElement>('.wf-quick-run-btn')!)
-    assert.deepEqual([h.log.actions.find((a) => a.actionId === 'run')?.input, props.params['run'], h.log.notices.length], [{ preset: 'preset_stage' }, undefined, 0])
+    assert.deepEqual([h.log.actions.find((a) => a.actionId === 'run')?.input, props.params['run']], [{ preset: 'preset_stage' }, undefined])
+    assert.deepEqual(h.log.notices.splice(0), [{ tone: 'info', message: 'Run submitted for "Deploy Staging"' }])
     await actClick(prodRow.querySelector<HTMLButtonElement>('.wf-quick-run-btn')!)
     assert.equal(h.log.actions.filter((a) => a.actionId === 'run').length, 1)
+    assert.deepEqual(h.log.notices, [])
     await actClick(exactButton(ui.container, 'Run preset'))
     assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'run')[1]?.input, props.params['run']], [{ preset: 'preset_prod' }, undefined])
+    assert.deepEqual(h.log.notices.splice(0), [{ tone: 'info', message: 'Run submitted for "Deploy Prod"' }])
     await actClick(auditQuickRunBtn)
-    assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'run')[2]?.input, props.params['run'], h.log.notices.length], [{ name: 'audit' }, undefined, 0])
+    assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'run')[2]?.input, props.params['run']], [{ name: 'audit' }, undefined])
+    assert.deepEqual(h.log.notices.splice(0), [{ tone: 'info', message: 'Run submitted for "audit"' }])
+    rejectQuickRun = true
+    await actClick(auditQuickRunBtn)
+    assert.deepEqual(h.log.notices, [{ tone: 'error', message: 'Run failed: Target node is offline' }])
   })
 
   await mountLibrary({

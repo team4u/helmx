@@ -52,7 +52,8 @@ export function PluginDetailDialog({
   const versionLabel = pluginDrawerVersionLabel(plugin)
   const activeConfig = configLoader.config && plugin && configLoader.config.pluginId === plugin.id ? configLoader.config : null
   const managed = plugin?.managed
-  const packageLocked = ops.packageOp !== 'idle' || externalUpdating
+  const updating = ops.pendingAction === 'update' || externalUpdating
+  const removing = ops.pendingAction === 'remove'
   const installedAt = managed ? formatInstalledAt(managed.installedAt, locale) : ''
   const isExternalPlugin = plugin !== null && !plugin.id.startsWith('builtin:')
   const depAnalysis = plugin ? analyzePluginDependencies(plugin, allPlugins, locale) : null
@@ -70,7 +71,7 @@ export function PluginDetailDialog({
         onSubmit={() => {
           if (ops.editingSource) {
             const trimmed = ops.sourceDraft.trim()
-            if (ops.packageOp === 'idle' && !externalUpdating && trimmed && isInstallSourceSubmittable(trimmed)) void ops.handleUpdatePackage()
+            if (!ops.actionBusy && trimmed && isInstallSourceSubmittable(trimmed)) void ops.handleUpdatePackage()
           } else configSubmitRef.current?.()
         }}
         titleExtra={
@@ -84,17 +85,7 @@ export function PluginDetailDialog({
           </>
         }
         meta={plugin?.id ? <MonoId value={plugin.id} /> : undefined}
-        headerDetails={plugin ? (
-          <>
-            <div className="plugin-dialog-desc">{getPluginDescription(plugin, locale, t)}</div>
-            {isPluginFailed(plugin) && plugin.error && (
-              <div className="plugin-dialog-failed-note flex-row flex-wrap" role="note">
-                <Badge tone="err">{t('plugins.drawer.failedToLoad')}</Badge>
-                <span className="mono selectable">{t('plugins.drawer.failedNoteDetail', { code: plugin.error.code, message: plugin.error.message, stage: plugin.error.stage })}</span>
-              </div>
-            )}
-          </>
-        ) : undefined}
+        headerDetails={plugin ? <div className="plugin-dialog-desc">{getPluginDescription(plugin, locale, t)}</div> : undefined}
         aria-label={plugin ? t('plugins.drawer.ariaSelected', { name: resolveLocalizedText(plugin.name, locale) || plugin.id }) : t('plugins.drawer.titleFallback')}
         closeLabel={t('common.close')}
       >
@@ -125,12 +116,22 @@ export function PluginDetailDialog({
                         onClick={() => actions.openTarget({ kind: 'screen', pluginId: primaryScreen.pluginId, screenId: primaryScreen.screenId }, { split: true })}>{t('plugins.drawer.openSplit')}</Button>
                     </>
                   )}
-                  <Button variant={plugin.enabled ? 'secondary' : 'primary'} size="sm" icon={plugin.enabled ? 'square' : 'play'} disabled={toggling} onClick={() => void ops.handleToggle(plugin, !plugin.enabled)}>
+                  <Button variant={plugin.enabled ? 'secondary' : 'primary'} size="sm" icon={plugin.enabled ? 'square' : 'play'} disabled={ops.actionBusy} onClick={() => void ops.handleToggle(plugin, !plugin.enabled)}>
                     {t(plugin.enabled ? 'plugins.drawer.disablePlugin' : 'plugins.drawer.enablePlugin')}
                   </Button>
                 </Stack>
               </Stack>
             </Card>
+
+            {plugin.error && (
+              <Callout tone="err">
+                <div className="plugin-diagnostic-body flex-col flex-1" role="alert">
+                  <div className="plugin-diagnostic-title">{t('plugins.drawer.diagnosticTitle')}</div>
+                  <div className="text-subtle">{t('plugins.drawer.diagnosticMetaPrefix', { stage: pluginErrorStageLabel(plugin.error.stage, t) })}<span className="mono">{plugin.error.code}</span></div>
+                  <div className="selectable plugin-diagnostic-message text-sm">{plugin.error.message}</div>
+                </div>
+              </Callout>
+            )}
 
             {ops.actionError && <StatusCallout tone="err" selectable>{ops.actionError}</StatusCallout>}
 
@@ -144,13 +145,13 @@ export function PluginDetailDialog({
                         <Stack direction="horizontal" gap="xs" align="center" wrap className="plugin-package-source-row">
                           <Badge tone="neutral" mono data-source-kind={managed.source.kind}>{pluginSourceBadgeLabel(managed.source, t)}</Badge>
                           <span className="mono selectable plugin-package-source-text">{pluginSourceDisplayText(managed.source)}</span>
-                          <Button variant="ghost" size="xs" disabled={packageLocked} onClick={() => ops.patch({ editingSource: !ops.editingSource, sourceDraft: ops.editingSource ? '' : managed.source.raw })}>
+                          <Button variant="ghost" size="xs" disabled={ops.actionBusy} onClick={() => ops.patch({ editingSource: !ops.editingSource, sourceDraft: ops.editingSource ? '' : managed.source.raw })}>
                             {t(ops.editingSource ? 'common.cancel' : 'plugins.package.changeSource')}
                           </Button>
                         </Stack>
                         {ops.editingSource && (
                           <Stack direction="vertical" gap="xs" className="plugin-package-source-editor">
-                            <PluginSourceInput value={ops.sourceDraft} onChange={(sourceDraft) => ops.patch({ sourceDraft })} onSubmit={() => void ops.handleUpdatePackage()} disabled={packageLocked} placeholder={t('plugins.package.newSourcePlaceholder')} ariaLabel={t('plugins.package.changeSource')} t={t} />
+                            <PluginSourceInput value={ops.sourceDraft} onChange={(sourceDraft) => ops.patch({ sourceDraft })} onSubmit={() => void ops.handleUpdatePackage()} disabled={ops.actionBusy} placeholder={t('plugins.package.newSourcePlaceholder')} ariaLabel={t('plugins.package.changeSource')} t={t} />
                           </Stack>
                         )}
                       </Stack>
@@ -160,26 +161,16 @@ export function PluginDetailDialog({
                   ...(installedAt ? [{ key: t('plugins.package.installedAtLabel'), value: <span className="tabular-nums">{installedAt}</span> }] : []),
                 ]} />
                 <Stack direction="horizontal" gap="sm" align="center" wrap className="plugin-package-actions">
-                  <Button size="sm" icon={<HelmxIcon name="refresh-cw" size={12} className={ops.packageOp === 'updating' || externalUpdating ? 'spin' : undefined} />}
-                    disabled={packageLocked || (ops.editingSource && !isInstallSourceSubmittable(ops.sourceDraft))} onClick={() => void ops.handleUpdatePackage()}>
-                    {t(ops.packageOp === 'updating' || externalUpdating ? 'plugins.package.updating' : 'plugins.package.updatePlugin')}
+                  <Button size="sm" icon={<HelmxIcon name="refresh-cw" size={12} className={updating ? 'spin' : undefined} />}
+                    disabled={ops.actionBusy || (ops.editingSource && !isInstallSourceSubmittable(ops.sourceDraft))} onClick={() => void ops.handleUpdatePackage()}>
+                    {t(updating ? 'plugins.package.updating' : 'plugins.package.updatePlugin')}
                   </Button>
-                  <Button variant="danger" size="sm" icon="trash-2" disabled={packageLocked} onClick={() => ops.patch({ confirmRemoveOpen: true })}>
-                    {t(ops.packageOp === 'removing' ? 'plugins.package.uninstalling' : 'plugins.package.uninstallPlugin')}
+                  <Button variant="danger" size="sm" icon="trash-2" disabled={ops.actionBusy} onClick={() => ops.patch({ confirmRemoveOpen: true })}>
+                    {t(removing ? 'plugins.package.uninstalling' : 'plugins.package.uninstallPlugin')}
                   </Button>
                 </Stack>
                 {ops.updateDoctorReport && <PluginDoctorChecks report={ops.updateDoctorReport} />}
               </Card>
-            )}
-
-            {plugin.error && (
-              <Callout tone="err">
-                <div className="plugin-diagnostic-body flex-col flex-1" role="alert">
-                  <div className="plugin-diagnostic-title">{t('plugins.drawer.diagnosticTitle')}</div>
-                  <div className="text-subtle">{t('plugins.drawer.diagnosticMetaPrefix', { stage: pluginErrorStageLabel(plugin.error.stage, t) })}<span className="mono">{plugin.error.code}</span></div>
-                  <div className="selectable plugin-diagnostic-message text-sm">{plugin.error.message}</div>
-                </div>
-              </Callout>
             )}
 
             {ops.inUseConfirm && ops.inUseConfirm.plugin.id === plugin.id && (
@@ -190,7 +181,7 @@ export function PluginDetailDialog({
                   <ul className="plugin-inuse-list flex-col-xs text-sm">{ops.inUseConfirm.usages.map((u) => <li key={`${u.kind}/${u.id}`} title={`${u.kind}/${u.id}`}>{u.label}</li>)}</ul>
                   <Stack direction="horizontal" gap="sm" align="center" justify="end" className="plugin-inuse-actions">
                     <Button variant="ghost" size="sm" onClick={() => ops.patch({ inUseConfirm: null })}>{t('common.cancel')}</Button>
-                    <Button variant="danger" size="sm" icon="square" disabled={toggling} onClick={() => void ops.handleForceDisable()}>{t('plugins.drawer.forceDisable')}</Button>
+                    <Button variant="danger" size="sm" icon="square" disabled={ops.actionBusy} onClick={() => void ops.handleForceDisable()}>{t('plugins.drawer.forceDisable')}</Button>
                   </Stack>
                 </div>
               </Callout>
@@ -302,11 +293,11 @@ export function PluginDetailDialog({
       </ModalDialog>
       <ConfirmDialog
           open={ops.confirmRemoveOpen && Boolean(plugin?.managed)} inline={inline} contentClassName="plugin-remove-confirm"
-          onOpenChange={(isOpen) => { if (!isOpen && ops.packageOp !== 'removing') ops.patch({ confirmRemoveOpen: false }) }}
+          onOpenChange={(isOpen) => { if (!isOpen && !removing) ops.patch({ confirmRemoveOpen: false }) }}
           title={t('plugins.package.uninstallPlugin')}
           description={t('plugins.package.confirmUninstallBody', { name: (plugin ? resolveLocalizedText(plugin.name, locale) : '') || plugin?.id || '', id: plugin?.id ?? '' })}
-          confirmText={t(ops.packageOp === 'removing' ? 'plugins.package.uninstalling' : 'plugins.package.confirmUninstall')}
-          cancelText={t('common.cancel')} danger pending={ops.packageOp === 'removing'}
+          confirmText={t(removing ? 'plugins.package.uninstalling' : 'plugins.package.confirmUninstall')}
+          cancelText={t('common.cancel')} danger pending={removing}
           onConfirm={() => void ops.handleRemovePackage()} onCancel={() => ops.patch({ confirmRemoveOpen: false })}
         />
     </>

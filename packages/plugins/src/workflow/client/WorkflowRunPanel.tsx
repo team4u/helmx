@@ -157,7 +157,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
         actions={
           <>
             {conversationId !== undefined && resumableRuns.length > 0 ? (
-              <Button size="xs" icon="rotate-cw" pending={batchResume.pending} title={t(COPY.workbenchResumeTitle)} onClick={() => batchResume.resumeFailed({ conversationId }, { notifyNoneAsInfo: true })}>
+              <Button size="xs" icon="rotate-cw" pending={batchResume.pending} title={t(COPY.workbenchResumeTitle)} onClick={() => batchResume.resumeFailed({ conversationId })}>
                 {workbenchResumeFailedButton(resumableRuns.length, locale)}
               </Button>
             ) : null}

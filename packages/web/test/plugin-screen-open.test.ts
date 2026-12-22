@@ -109,7 +109,7 @@ test('PluginDetailDialog 主/分屏打开与 enabled=true+failed 故障态隐藏
         const bar = host.querySelector('.plugin-dialog-screen-actions')!
         assert.ok(bar.querySelector('.plugin-dialog-split-btn') === null)
         assert.deepEqual([...bar.querySelectorAll('button')].map((b) => b.textContent?.trim()), ['Disable plugin'])
-        assert.ok(host.querySelector('.plugin-dialog-failed-note') !== null)
+        assert.equal(host.querySelectorAll('.plugin-diagnostic-message').length, 1)
       },
     ),
   )

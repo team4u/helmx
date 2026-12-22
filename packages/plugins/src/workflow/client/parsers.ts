@@ -266,7 +266,7 @@ export const buildWorkflowRunTargetOptions = (
 export const buildWorkflowEditRequest = (name: string, detail?: { description?: string }, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   buildWorkflowEditRequestLines(name, detail?.description !== undefined ? firstLineOf(detail.description, 120) : undefined, locale).join('\n')
 
-export function parseResumeFailedResult(raw: unknown): { resumedCount: number; skippedCount: number } | undefined {
+export function parseResumeFailedResult(raw: unknown) {
   const r = rec(raw)
   if (!r) return undefined
   const resumed = arr(r['resumed'], (i) => {
@@ -275,9 +275,12 @@ export function parseResumeFailedResult(raw: unknown): { resumedCount: number; s
   })
   const skipped = arr(r['skipped'], (i) => {
     const o = rec(i)
-    return o && rawStr(o, 'runId') !== undefined && rawStr(o, 'reason') !== undefined ? true : undefined
+    if (!o) return undefined
+    const runId = nonEmpty(o, 'runId'), reason = rawStr(o, 'reason'), kind = o['kind']
+    if (runId === undefined || reason === undefined || (kind !== 'not_resumable' && kind !== 'failed')) return undefined
+    return { runId, reason, kind }
   })
-  return resumed && skipped ? { resumedCount: resumed.length, skippedCount: skipped.length } : undefined
+  return resumed && skipped ? { resumedCount: resumed.length, skipped } : undefined
 }
 
 function parseRunIdentity(r: Rec) {

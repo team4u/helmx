@@ -20,6 +20,7 @@ import {
   pluginPackageErrorText,
   pluginSourceBadgeLabel,
   pluginSourceDisplayText,
+  pluginToggleErrorText,
 } from '../src/plugins/plugin-package-model.js'
 import { ApiClientError } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -30,6 +31,18 @@ const zhT = createWebTranslator('zh-CN')
 const npmSource: PluginPackageSource = { kind: 'npm', raw: 'npm:pkg@1.0.0', spec: 'pkg@1.0.0' }
 const gitSource: PluginPackageSource = { kind: 'git', raw: 'git:https://github.com/u/r.git@dev', repo: 'https://github.com/u/r.git', ref: 'dev' }
 const localSource: PluginPackageSource = { kind: 'local', raw: '/abs/path', path: '/abs/path' }
+
+test('启停与包管理的在途任务冲突保留处置说明、错误码和内核任务诊断', () => {
+  const message = 'Plugin ext-sync still has 2 live task(s) (sync-notes, export-report); refusing disable/unregister'
+  const error = new ApiClientError('plugin_has_live_tasks', message, 409, { activeTasks: ['sync-notes', 'export-report'] })
+  const detail = `plugin_has_live_tasks: ${message}`
+  const english = `The plugin has live tasks. Wait for them to finish or abort them, then retry. ${detail}`
+  const chinese = `插件存在在途任务。请等待任务结束或中止后再试。${detail}`
+  assert.equal(pluginToggleErrorText(error, enT), english)
+  assert.equal(pluginToggleErrorText(error, zhT), chinese)
+  assert.equal(pluginPackageErrorText(error, 'Uninstall', enT), `Uninstall failed: ${english}`)
+  assert.equal(pluginPackageErrorText(error, '卸载', zhT), `卸载失败：${chinese}`)
+})
 
 test('来源识别、徽章文案与时间格式化（en / zh-CN）', () => {
   const enCases: Array<[string, { kind: string; label: string }]> = [
@@ -113,11 +126,8 @@ test('doctor 条目化、extractDoctorReport 严格形状校验、错误文案�
   }
 
   // 错误诊断文案
-  const err409 = new ApiClientError('plugin_has_live_tasks', 'Plugin has live tasks', 409)
-  assert.match(pluginPackageErrorText(err409, 'Uninstall', enT), /Uninstall failed[\s\S]*live tasks[\s\S]*plugin_has_live_tasks/)
   assert.match(pluginPackageErrorText(new Error('boom'), 'Update', enT), /Update failed: boom/)
   assert.match(pluginPackageErrorText('strange', 'Install', enT), /Install failed/)
-  assert.match(pluginPackageErrorText(err409, '卸载', zhT), /卸载失败：插件存在在途任务（plugin_has_live_tasks）/)
   assert.equal(pluginPackageErrorText(new Error('boom'), '更新', zhT), '更新失败：boom')
   assert.equal(pluginPackageErrorText('raw', '安装', zhT), '安装失败')
 

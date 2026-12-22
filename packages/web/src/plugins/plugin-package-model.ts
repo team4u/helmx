@@ -65,12 +65,12 @@ function pluginRequestErrorText(err: unknown): string {
 }
 
 export function pluginToggleErrorText(err: unknown, t: WebMessageTranslator): string {
-  return isPluginConflict(err, 'plugin_has_live_tasks') ? t('plugins.notice.liveTasksError') : pluginRequestErrorText(err)
+  const detail = pluginRequestErrorText(err)
+  return isPluginConflict(err, 'plugin_has_live_tasks') ? t('plugins.notice.liveTasksError', { detail }) : detail
 }
 
 export function pluginPackageErrorText(err: unknown, action: string, t: WebMessageTranslator): string {
-  if (isPluginConflict(err, 'plugin_has_live_tasks')) return t('plugins.package.errorLiveTasks', { action, code: err.code })
-  return err instanceof Error ? t('plugins.package.errorWithMessage', { action, message: pluginRequestErrorText(err) }) : t('plugins.package.errorGeneric', { action })
+  return err instanceof Error ? t('plugins.package.errorWithMessage', { action, message: pluginToggleErrorText(err, t) }) : t('plugins.package.errorGeneric', { action })
 }
 
 function isDoctorReportShape(v: unknown): v is PluginDoctorReport {

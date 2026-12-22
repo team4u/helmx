@@ -12,7 +12,7 @@ import {
 } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
-import { COPY, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeAllSkipped, workbenchResumeInvalidResult, workbenchResumeStarted } from './copy.js'
+import { COPY, actionFailedNotice, formHydrateError, libListInvalid, workbenchResumeInvalidResult, workbenchResumeOutcome } from './copy.js'
 import {
   buildInitialFormState, compileFormValuesToArgs, extractSchemaFormFields, hydrateFormValuesFromJson,
   type ArgsFormFieldSpec, type ArgsFormValue,
@@ -123,15 +123,24 @@ export function launchExistingWorkflowRun(
 
 export function useResumeFailedRuns() {
   const ctx = usePluginContext(), { locale, t } = useT(), ctl = useWorkflowAction(() => COPY.resume)
-  const resumeFailed = (input: Record<string, unknown>, opts?: { notifyNoneAsInfo?: boolean; onDone?: () => void }) => {
+  const resumeFailed = (input: Record<string, unknown>, onDone?: () => void) => {
     void ctl.run('resume_failed', input, {
       onSuccess: (raw) => {
         const parsed = parseResumeFailedResult(raw)
         if (!parsed) { ctx.notify(workbenchResumeInvalidResult(locale), 'error'); return }
-        if (parsed.resumedCount > 0) ctx.notify(workbenchResumeStarted(parsed.resumedCount, parsed.skippedCount, locale), 'info')
-        else if (opts?.notifyNoneAsInfo && parsed.skippedCount === 0) ctx.notify(t(COPY.workbenchResumeNone), 'info')
-        else ctx.notify(workbenchResumeAllSkipped(parsed.skippedCount, locale), 'warning')
-        opts?.onDone?.()
+        const { resumedCount, skipped } = parsed
+        if (skipped.length > 0) {
+          const failedCount = skipped.filter((item) => item.kind === 'failed').length
+          const body = skipped.map(({ runId, reason, kind }) => {
+            const label = t(kind === 'failed' ? COPY.workbenchResumeFailed : COPY.workbenchResumeSkipped)
+            return `${label} ${runId}: ${reason}`
+          }).join(' · ')
+          ctx.notify(workbenchResumeOutcome(resumedCount, skipped.length - failedCount, failedCount, locale),
+            resumedCount === 0 && failedCount > 0 ? 'error' : 'warning', { body })
+        } else {
+          ctx.notify(resumedCount > 0 ? workbenchResumeOutcome(resumedCount, 0, 0, locale) : t(COPY.workbenchResumeNone), 'info')
+        }
+        onDone?.()
       },
     })
   }

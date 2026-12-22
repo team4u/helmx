@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   isPluginSummaryActive, resolveLocalizedText, type HelmxLocale, type PluginDoctorReport, type PluginManifestProjection, type PluginSummary,
 } from '@helmx/protocol/browser'
@@ -12,7 +12,7 @@ import {
   extractDoctorReport, formatUpdateResultDetail, isInstallSourceSubmittable, isPluginConflict, pluginPackageErrorText, pluginToggleErrorText,
 } from '../plugin-package-model.js'
 
-export type PluginPackageOp = 'idle' | 'updating' | 'removing'
+type PluginDialogAction = 'toggle' | 'update' | 'remove'
 export interface PluginInUseConfirm { plugin: PluginSummary; usages: PluginUsageItem[] }
 
 export function usePluginConfigLoader(open: boolean, pluginId: string | undefined) {
@@ -42,11 +42,11 @@ export function usePluginConfigLoader(open: boolean, pluginId: string | undefine
 }
 
 interface DialogActionsState {
-  actionError: string | null; packageOp: PluginPackageOp; editingSource: boolean; sourceDraft: string
+  actionError: { text: string; enableRequest?: ApiClientError } | null; editingSource: boolean; sourceDraft: string
   updateDoctorReport: PluginDoctorReport | null; confirmRemoveOpen: boolean; inUseConfirm: PluginInUseConfirm | null
 }
 const INITIAL_ACTIONS: DialogActionsState = {
-  actionError: null, packageOp: 'idle', editingSource: false, sourceDraft: '',
+  actionError: null, editingSource: false, sourceDraft: '',
   updateDoctorReport: null, confirmRemoveOpen: false, inUseConfirm: null,
 }
 
@@ -62,13 +62,42 @@ export function usePluginDialogActions({
 }: PluginDialogActionsOptions) {
   const [state, setState] = useState<DialogActionsState>(INITIAL_ACTIONS)
   const ops = useAsyncOps<'action'>()
+  const pendingRef = useRef(new Map<string, PluginDialogAction>())
+  const [pendingActions, setPendingActions] = useState<ReadonlyMap<string, PluginDialogAction>>(() => new Map())
+  const pendingAction = plugin ? pendingActions.get(plugin.id) : undefined
+  const actionBusy = pendingAction !== undefined || toggling || externalUpdating
   const patch = (p: Partial<DialogActionsState>) => setState((prev) => ({ ...prev, ...p }))
 
   useEffect(() => { ops.invalidate('action'); setState(INITIAL_ACTIONS) }, [open, plugin?.id, ops])
 
-  const handleToggle = async (target: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => {
-    if (toggling) return
+  const { actionError } = state
+  const enableRequest = actionError?.enableRequest
+  const diagnostic = plugin?.error
+  // The kernel publishes the underlying exception, and wraps non-Helmx errors for the RPC response.
+  const hasMatchingDiagnostic = plugin !== null && enableRequest !== undefined && diagnostic?.stage === 'enable' && (
+    (diagnostic.code === enableRequest.code && diagnostic.message === enableRequest.message) ||
+    (diagnostic.code === 'plugin_execution_failed' && enableRequest.code === 'plugin_enable_failed' &&
+      enableRequest.message === `Failed to enable plugin ${plugin.id}: ${diagnostic.message}`)
+  )
+  useEffect(() => {
+    if (hasMatchingDiagnostic) setState((prev) => prev.actionError === actionError ? { ...prev, actionError: null } : prev)
+  }, [actionError, hasMatchingDiagnostic])
+
+  const runAction = async (id: string, action: PluginDialogAction, run: (isCurrent: () => boolean) => Promise<void>) => {
+    if (!open || plugin?.id !== id || toggling || externalUpdating || pendingRef.current.has(id)) return
+    // Keep the request locked until settlement, even if the dialog changes selection in the meantime.
+    pendingRef.current.set(id, action)
+    setPendingActions(new Map(pendingRef.current))
     const isCurrent = ops.begin('action')
+    try {
+      await run(isCurrent)
+    } finally {
+      pendingRef.current.delete(id)
+      if (ops.isMounted()) setPendingActions(new Map(pendingRef.current))
+    }
+  }
+
+  const handleToggle = (target: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) => runAction(target.id, 'toggle', async (isCurrent) => {
     const enabled = targetEnabled ?? !target.enabled
     patch({ actionError: null, inUseConfirm: null })
     try {
@@ -82,56 +111,53 @@ export function usePluginDialogActions({
           return
         }
       }
-      patch({ actionError: pluginToggleErrorText(err, t) })
+      patch({ actionError: { text: pluginToggleErrorText(err, t), ...(enabled && err instanceof ApiClientError ? { enableRequest: err } : {}) } })
     }
-  }
+  })
 
   const handleUpdatePackage = async () => {
-    if (!plugin?.managed || state.packageOp !== 'idle' || externalUpdating) return
+    if (!plugin?.managed) return
     const nextSource = state.editingSource ? state.sourceDraft.trim() : undefined
     if (state.editingSource && (!nextSource || !isInstallSourceSubmittable(nextSource))) return
     const target = plugin
-    const isCurrent = ops.begin('action')
-    patch({ packageOp: 'updating', actionError: null, updateDoctorReport: null })
-    try {
-      const result = nextSource !== undefined ? await pluginsApi.update(target.id, { source: nextSource }) : await pluginsApi.update(target.id)
-      notify(actions?.pushNotice, 'success', t('plugins.package.updateNotice', {
-        name: resolveLocalizedText(target.name, locale) || target.id, detail: formatUpdateResultDetail(result, t),
-      }))
-      if (isCurrent()) patch({ editingSource: false, sourceDraft: '' })
-      onPackageChanged?.()
-    } catch (err) {
-      if (isCurrent()) patch({ actionError: pluginPackageErrorText(err, t('plugins.package.action.update'), t), updateDoctorReport: extractDoctorReport(err) })
-    } finally {
-      if (isCurrent()) patch({ packageOp: 'idle' })
-    }
+    await runAction(target.id, 'update', async (isCurrent) => {
+      patch({ actionError: null, updateDoctorReport: null })
+      try {
+        const result = nextSource !== undefined ? await pluginsApi.update(target.id, { source: nextSource }) : await pluginsApi.update(target.id)
+        notify(actions?.pushNotice, 'success', t('plugins.package.updateNotice', {
+          name: resolveLocalizedText(target.name, locale) || target.id, detail: formatUpdateResultDetail(result, t),
+        }))
+        if (isCurrent()) patch({ editingSource: false, sourceDraft: '' })
+        onPackageChanged?.()
+      } catch (err) {
+        if (isCurrent()) patch({ actionError: { text: pluginPackageErrorText(err, t('plugins.package.action.update'), t) }, updateDoctorReport: extractDoctorReport(err) })
+      }
+    })
   }
 
   const handleRemovePackage = async () => {
-    if (!plugin?.managed || state.packageOp !== 'idle') return
+    if (!plugin?.managed) return
     const target = plugin
-    const isCurrent = ops.begin('action')
-    patch({ packageOp: 'removing', actionError: null })
-    try {
-      await pluginsApi.remove(target.id)
-      notify(actions?.pushNotice, 'success', t('plugins.package.removeNotice', { name: resolveLocalizedText(target.name, locale) || target.id }))
-      if (isCurrent()) { patch({ confirmRemoveOpen: false }); onRemoved?.() }
-      onPackageChanged?.()
-    } catch (err) {
-      if (isCurrent()) patch({ actionError: pluginPackageErrorText(err, t('plugins.package.action.uninstall'), t), confirmRemoveOpen: false })
-    } finally {
-      if (isCurrent()) patch({ packageOp: 'idle' })
-    }
+    await runAction(target.id, 'remove', async (isCurrent) => {
+      patch({ actionError: null })
+      try {
+        await pluginsApi.remove(target.id)
+        notify(actions?.pushNotice, 'success', t('plugins.package.removeNotice', { name: resolveLocalizedText(target.name, locale) || target.id }))
+        if (isCurrent()) { patch({ confirmRemoveOpen: false }); onRemoved?.() }
+        onPackageChanged?.()
+      } catch (err) {
+        if (isCurrent()) patch({ actionError: { text: pluginPackageErrorText(err, t('plugins.package.action.uninstall'), t) }, confirmRemoveOpen: false })
+      }
+    })
   }
 
   const handleForceDisable = async () => {
     const pending = state.inUseConfirm
     if (!pending) return
-    patch({ inUseConfirm: null })
     await handleToggle(pending.plugin, false, { force: true })
   }
 
-  return { ...state, patch, handleToggle, handleUpdatePackage, handleRemovePackage, handleForceDisable }
+  return { ...state, actionError: hasMatchingDiagnostic ? null : actionError?.text, pendingAction, actionBusy, patch, handleToggle, handleUpdatePackage, handleRemovePackage, handleForceDisable }
 }
 
 export interface PluginDiagnosticsState {
