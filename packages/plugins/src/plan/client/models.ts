@@ -160,6 +160,13 @@ export const isHandoffTargetChangedError = (err: unknown): boolean =>
 
 export const extractFallbackToolTitle = (input: unknown): string | undefined => (isPlainObject(input) ? nonEmpty(input['title']) : undefined)
 
+/** Plan body carried by this `plan_save` call (`input.markdown`); the tool detail must never borrow the live draft. */
+export const extractPlanSaveMarkdown = (input: unknown): string | undefined =>
+  isPlainObject(input) && typeof input['markdown'] === 'string' && input['markdown'].trim() !== '' ? input['markdown'] : undefined
+
+/** Plain-text summary carried by this `plan_propose` call (`input.summary`). */
+export const extractPlanProposeSummary = (input: unknown): string | undefined => (isPlainObject(input) ? nonEmpty(input['summary']) : undefined)
+
 export function extractFirstErrorLine(result: unknown): string | undefined {
   if (typeof result !== 'string') return undefined
   for (const line of result.split(/\r?\n/)) {

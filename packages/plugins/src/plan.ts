@@ -295,7 +295,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
           badge: { doc: PLAN_BADGES_DOC, byConversationField: 'byConversation' },
           client: { module: 'index.tsx', export: 'PlanWorkbenchPanel' },
         })
-        ctx.ui.toolView({ id: 'plan-tool-row', toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE], replaceRow: true, client: { module: 'index.tsx', export: 'PlanToolRow' } })
+        ctx.ui.toolView({ id: 'plan-tool-row', toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE], replaceRow: true, client: { module: 'index.tsx', export: 'PlanToolRow' }, detailClient: { module: 'index.tsx', export: 'PlanToolDetail' } })
       }
     },
   }

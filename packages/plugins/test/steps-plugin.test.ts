@@ -27,7 +27,7 @@ async function openStepsHarness(opts: {
 } = {}) {
   const dataDir = await makeTempDir('helmx-steps-unit-')
   const clientDir = opts.skipClientRoot ? undefined : await makeTempDir('helmx-steps-client-')
-  if (clientDir) writeFileSync(join(clientDir, 'index.tsx'), 'export function StepsActiveTray() { return null }\nexport function StepsToolRow() { return null }\n', 'utf8')
+  if (clientDir) writeFileSync(join(clientDir, 'index.tsx'), 'export function StepsActiveTray() { return null }\nexport function StepsToolRow() { return null }\nexport function StepsToolDetail() { return null }\n', 'utf8')
   const kvStore = opts.kvStore ?? new MemoryKvStore(), sessionDocStore = opts.sessionDocStore ?? new MemorySessionDocStore()
   const conversations = new Map<number, ConversationSummary>((opts.seedConversations ?? [makeConversationSummary({ id: 1, stateChangeSeq: 1 })]).map((c) => [c.id, c]))
   const detailPages = new Map<number, ConversationEntry[][]>(), listeners = new Map<string, Set<(p: unknown) => Promise<void> | void>>()
@@ -95,6 +95,7 @@ test('contracts, pure helpers & manifest registration', async () => {
     assert.equal(m.ui.find((u) => u.surface === 'plugin.slot')?.spec['target'], COMPOSER_DOCK_SLOT)
     const tv = m.ui.find((u) => u.surface === 'tool.view')?.spec
     assert.deepEqual([tv?.['toolNames'], tv?.['replaceRow'], tv?.['foldable']], [[STEPS_TOOL_UPDATE], true, true])
+    assert.deepEqual([tv?.['client'], tv?.['detailClient']], [{ module: 'index.tsx', export: 'StepsToolRow' }, { module: 'index.tsx', export: 'StepsToolDetail' }])
     assert.deepEqual([m.actions.find((a) => a.id === 'get')?.idempotent, m.actions.find((a) => a.id === 'dismiss')?.visibility, m.actions.every((a) => a.exposeToPrompt === false)], [true, 'ui', true])
   } finally { await h.close() }
 })

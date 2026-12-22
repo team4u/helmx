@@ -114,7 +114,7 @@ test('T3 & T4: /plan <task>, standby inputMeta, strict 8-tool whitelist, normal 
   const panel = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'workbench.panel')
   assert.deepEqual({ id: (panel?.spec as { id?: unknown }).id, scope: (panel?.spec as { scope?: unknown }).scope }, { id: PLAN_PANEL_ID, scope: { topLevelOnly: true } })
   const clientMod = await kernel.plugins.getClientModule(PLAN_PLUGIN_ID, 'index.tsx')
-  for (const sym of ['PlanMenuItem', 'PlanToolbarButton', 'useComposerCommand', 'PlanActiveTray', 'PlanWorkbenchPanel', 'PlanToolRow']) assert.match(clientMod.code, new RegExp(sym))
+  for (const sym of ['PlanMenuItem', 'PlanToolbarButton', 'useComposerCommand', 'PlanActiveTray', 'PlanWorkbenchPanel', 'PlanToolRow', 'PlanToolDetail']) assert.match(clientMod.code, new RegExp(sym))
 
   await kernel.profiles.save({ id: 'reviewer', name: 'Reviewer', system: 'Code reviewer profile.' })
 

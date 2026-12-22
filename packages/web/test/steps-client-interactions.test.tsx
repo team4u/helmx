@@ -6,9 +6,9 @@ import assert from 'node:assert/strict'
 import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ComposerScopeProps, ConversationSummary, PluginClientContext as PluginClientContextType, ToolViewProps } from '@helmx/protocol'
-import { STEPS_COPY, stepsToolRowSummary } from '../../plugins/src/steps/client/copy.ts'
-import { deriveStepsTraySummary, isStepsEligibleConversation, parseStepsSessionView, parseStepsToolPresentationMeta } from '../../plugins/src/steps/client/models.ts'
+import type { ComposerScopeProps, ConversationSummary, PluginClientContext as PluginClientContextType, ToolDetailProps, ToolViewProps } from '@helmx/protocol'
+import { STEPS_COPY, stepSnapshotStatusLabel, stepsDetailStatsLabel, stepsToolRowSummary } from '../../plugins/src/steps/client/copy.ts'
+import { deriveStepsTraySummary, isStepsEligibleConversation, parseStepsSessionView, parseStepsToolPresentationMeta, resolveStepSnapshotTone, resolveStepsProgressBadgeTone } from '../../plugins/src/steps/client/models.ts'
 import { STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE, type StepsSessionView } from '../../plugins/src/steps/client/types.ts'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, ensureHappyDom, mustQuery, withMountedRoot } from './helpers/dom-harness.js'
@@ -26,6 +26,7 @@ const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 let rawModule: Record<string, unknown>
 let StepsActiveTray: (p: Partial<ComposerScopeProps>) => React.ReactElement | null
 let StepsToolRow: (p: ToolViewProps) => React.ReactElement
+let StepsToolDetail: (p: ToolDetailProps) => React.ReactElement
 
 const makeSpyCtx = (overrides: SpyHostOverrides = {}) =>
   makeSpyHost({
@@ -92,12 +93,13 @@ describe('steps-client-interactions', () => {
     rawModule = await importBuiltinClientModule(STEPS_PLUGIN_ID)
     StepsActiveTray = rawModule['StepsActiveTray'] as typeof StepsActiveTray
     StepsToolRow = rawModule['StepsToolRow'] as typeof StepsToolRow
+    StepsToolDetail = rawModule['StepsToolDetail'] as typeof StepsToolDetail
   })
 
   test('locked shared contracts, Fast Refresh exports, CSS, parsers, and zero-Emoji copy', () => {
     assert.deepEqual([STEPS_PLUGIN_ID, STEPS_SESSION_DOC, STEPS_TOOL_UPDATE], ['builtin:steps', 'steps', 'update_steps'])
     const exportNames = Object.keys(rawModule).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual(exportNames, ['StepsActiveTray', 'StepsToolRow'])
+    assert.deepEqual(exportNames, ['StepsActiveTray', 'StepsToolDetail', 'StepsToolRow'])
     for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawModule[name] === 'function')
     assert.match(rawModule['__helmxClientCss'] as string, /\.steps-tray-row/)
 
@@ -287,5 +289,92 @@ describe('steps-client-interactions', () => {
     } finally {
       style.remove()
     }
+  })
+
+  test('StepsToolDetail: renders the checklist snapshot saved by this call with its recorded statuses; never reads the live checklist', async () => {
+    const sectionTitle = (host: HTMLElement) => host.querySelector('.helmx-tool-detail-section h3')?.textContent ?? ''
+    const badges = (host: HTMLElement) => [...host.querySelectorAll('.helmx-tool-detail-section-actions .badge')].map((b) => b.textContent ?? '')
+    const texts = (host: HTMLElement) => [...host.querySelectorAll('.helmx-tool-detail-text')].map((n) => n.textContent ?? '')
+    const rows = (host: HTMLElement) => [...host.querySelectorAll('.steps-detail-list .dock-tray-row')].map((row) => [
+      row.querySelector('.dock-tray-row-title')?.textContent ?? '',
+      row.querySelector('.helmx-status-light')?.getAttribute('data-tone') ?? '',
+      row.querySelector('.helmx-status-light')?.getAttribute('aria-label') ?? '',
+      [...row.querySelectorAll('.badge')].map((b) => b.textContent ?? '').join(','),
+    ])
+    // A live checklist that differs from the historical snapshot: the detail must not borrow it to pose as history.
+    const harness = createStepsHarness()
+    harness.setDocValue(10, makeStepsView([{ title: 'LIVE_STEP_TITLE', status: 'in_progress' }], 9))
+
+    // Mixed statuses saved by this call: every row shows the status exactly as recorded (in_progress = in progress, never reinterpreted as paused)
+    await withStepsHost(makeSpyCtx({ conversationId: 10 }), e(StepsToolDetail, {
+      conversationId: 10, callId: 'c-detail-1', toolName: STEPS_TOOL_UPDATE, status: 'done', durationMs: 9, onClose: () => {},
+      result: 'Updated steps: 1/4 done, current: Wait for pipeline and npm.',
+      presentationMeta: {
+        version: 6,
+        steps: [
+          { title: 'Check release preconditions', status: 'done' },
+          { title: 'Run release pipeline', status: 'failed' },
+          { title: 'Fix terminal wait', status: 'skipped' },
+          { title: 'Wait for pipeline and npm', status: 'in_progress' },
+        ],
+      },
+    }), ({ host }) => {
+      const text = host.textContent ?? ''
+      assert.equal(sectionTitle(host), 'Checklist')
+      assert.deepEqual(badges(host), ['v6', '1/4'])
+      assert.ok(host.querySelector('.badge-accent'), 'in-flight checklist keeps the accent progress badge')
+      assert.deepEqual(texts(host), ['1/4 done · 1 in progress · 1 failed · 1 skipped'])
+      assert.deepEqual(rows(host), [
+        ['Check release preconditions', 'done', 'Done', ''],
+        ['Run release pipeline', 'failed', 'Failed', 'Failed'],
+        ['Fix terminal wait', 'idle', 'Skipped', 'Skipped'],
+        ['Wait for pipeline and npm', 'working', 'In progress', 'In progress'],
+      ])
+      // Raw output stays with the host; no tray chrome or buttons inside the detail
+      assert.doesNotMatch(text, /LIVE_STEP_TITLE|Updated steps: 1\/4/)
+      assert.equal(host.querySelectorAll('button, .dock-tray-bar-toggle').length, 0)
+      assert.equal(EMOJI_RE.test(text), false)
+    }, harness)
+
+    // Cleared, running, failed and legacy calls: honest notes, no fabricated checklist
+    await withStepsHost(makeSpyCtx({ conversationId: 10 }), e(StepsToolDetail, {
+      conversationId: 10, callId: 'c-detail-2', toolName: STEPS_TOOL_UPDATE, status: 'done', onClose: () => {},
+      result: 'Cleared steps.', presentationMeta: { version: 3, steps: [] },
+    }), async ({ host, rerender }) => {
+      assert.deepEqual([sectionTitle(host), badges(host), texts(host)], ['Checklist', ['v3'], ['Cleared checklist']])
+      assert.ok(host.querySelector('.steps-detail-list') === null)
+
+      await rerender(e(StepsToolDetail, { conversationId: 10, callId: 'c-detail-3', toolName: STEPS_TOOL_UPDATE, status: 'running', onClose: () => {}, input: { steps: [{ title: 'Submitting', status: 'pending' }] } }))
+      assert.deepEqual([sectionTitle(host), badges(host), texts(host)], ['Checklist', ['Running'], ['Updating the checklist…']])
+      assert.doesNotMatch(host.textContent ?? '', /Submitting/)
+
+      await rerender(e(StepsToolDetail, {
+        conversationId: 10, callId: 'c-detail-4', toolName: STEPS_TOOL_UPDATE, status: 'error', isError: true, onClose: () => {},
+        input: { steps: [{ title: 'Bad', status: 'bogus' }] }, result: 'steps[0].status must be one of: pending, in_progress, done, skipped, failed',
+      }))
+      // 调用失败：本次没有保存清单快照；原始错误由宿主渲染，这里不伪造清单
+      assert.deepEqual([sectionTitle(host), badges(host), texts(host)], ['Checklist', ['Failed'], ['No checklist snapshot was recorded for this call.']])
+      assert.doesNotMatch(host.textContent ?? '', /steps\[0\]|Bad/)
+
+      await rerender(e(StepsToolDetail, { conversationId: 10, callId: 'c-detail-5', toolName: STEPS_TOOL_UPDATE, status: 'done', onClose: () => {}, result: 'Updated steps: 2/2 completed.' }))
+      assert.deepEqual([badges(host), texts(host)], [[], ['No checklist snapshot was recorded for this call.']])
+    }, harness)
+
+    // zh-CN copy, shared snapshot helpers and zero Emoji
+    await withStepsHost(makeSpyCtx({ conversationId: 10, locale: 'zh-CN' }), e(StepsToolDetail, {
+      conversationId: 10, callId: 'c-detail-6', toolName: STEPS_TOOL_UPDATE, status: 'done', onClose: () => {},
+      presentationMeta: { version: 4, steps: [{ title: '阅读现有代码', status: 'done' }, { title: '运行验收', status: 'done' }] },
+    }), ({ host }) => {
+      assert.deepEqual([sectionTitle(host), badges(host), texts(host)], ['步骤清单', ['v4', '2/2'], ['已完成 2/2']])
+      assert.ok(host.querySelector('.badge-ok'))
+      assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
+    }, harness)
+    const mixed = parseStepsToolPresentationMeta({ version: 2, steps: [{ title: 'A', status: 'done' }, { title: 'B', status: 'in_progress' }, { title: 'C', status: 'failed' }] })!
+    assert.deepEqual([
+      resolveStepSnapshotTone('in_progress'), resolveStepSnapshotTone('skipped'), resolveStepSnapshotTone('done'), resolveStepSnapshotTone('pending'),
+      stepSnapshotStatusLabel('in_progress', 'en'), stepSnapshotStatusLabel('in_progress', 'zh-CN'),
+      resolveStepsProgressBadgeTone(mixed), resolveStepsProgressBadgeTone(parseStepsToolPresentationMeta({ version: 1, steps: [{ title: 'A', status: 'done' }] })!),
+      stepsDetailStatsLabel(mixed, 'en'), stepsDetailStatsLabel(mixed, 'zh-CN'), stepsDetailStatsLabel(parseStepsToolPresentationMeta({ version: 3, steps: [] })!, 'en'),
+    ], ['working', 'idle', 'done', 'pending', 'In progress', '执行中', 'accent', 'ok', '1/3 done · 1 in progress · 1 failed', '已完成 1/3 · 1 项进行中 · 1 项失败', 'Cleared checklist'])
   })
 })

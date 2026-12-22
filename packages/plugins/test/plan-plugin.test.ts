@@ -69,7 +69,7 @@ async function openPlanHarness(t: TestContext, options: {
   if (clientDir !== undefined) {
     writeFileSync(
       join(clientDir, 'index.tsx'),
-      ['PlanMenuItem', 'PlanToolbarButton', 'PlanActiveTray', 'PlanWorkbenchPanel', 'PlanToolRow']
+      ['PlanMenuItem', 'PlanToolbarButton', 'PlanActiveTray', 'PlanWorkbenchPanel', 'PlanToolRow', 'PlanToolDetail']
         .map((n) => `export function ${n}() { return null }`).join('\n'),
       'utf8',
     )
@@ -233,12 +233,13 @@ test('registration: valid UI specs, model configSchema, bilingual labels, Englis
     id: PLAN_PANEL_ID, icon: 'list-tree', scope: { topLevelOnly: true }, badge: { doc: PLAN_BADGES_DOC, byConversationField: 'byConversation' }, client: { module: 'index.tsx', export: 'PlanWorkbenchPanel' },
   })
   const toolView = findUi('tool.view')
-  assert.deepEqual({ id: toolView['id'], toolNames: toolView['toolNames'], replaceRow: toolView['replaceRow'], client: toolView['client'] }, {
-    id: 'plan-tool-row', toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE], replaceRow: true, client: { module: 'index.tsx', export: 'PlanToolRow' },
+  assert.deepEqual({ id: toolView['id'], toolNames: toolView['toolNames'], replaceRow: toolView['replaceRow'], client: toolView['client'], detailClient: toolView['detailClient'] }, {
+    id: 'plan-tool-row', toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE], replaceRow: true,
+    client: { module: 'index.tsx', export: 'PlanToolRow' }, detailClient: { module: 'index.tsx', export: 'PlanToolDetail' },
   })
 
   const compiled = await h.host.getClientModule(PLAN_PLUGIN_ID, 'index.tsx')
-  assert.ok(compiled.code.includes('PlanToolbarButton') && compiled.code.includes('PlanMenuItem'))
+  assert.ok(compiled.code.includes('PlanToolbarButton') && compiled.code.includes('PlanMenuItem') && compiled.code.includes('PlanToolDetail'))
 
   const actions = h.host.listActions().filter((a) => a.pluginId === PLAN_PLUGIN_ID)
   assert.deepEqual(actions.map((a) => a.id).sort(), ['get', 'handoff', 'handoff_draft', 'set_mode', 'toggle', 'update_draft'])

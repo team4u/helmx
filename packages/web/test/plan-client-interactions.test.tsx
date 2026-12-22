@@ -8,7 +8,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type {
   ComposerMenuSlotProps, ComposerScopeProps, ComposerToolbarSlotProps,
-  PluginClientContext as PluginClientContextType, ToolViewProps, WorkbenchPanelProps,
+  PluginClientContext as PluginClientContextType, ToolDetailProps, ToolViewProps, WorkbenchPanelProps,
 } from '@helmx/protocol'
 import type { CodeBlockViewProps, MarkdownViewProps, PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
 import { KeepAliveBoundary } from '@helmx/ui'
@@ -22,7 +22,10 @@ import {
   planOutcomeLabel, planSaveStatsLabel,
 } from '../../plugins/src/plan/client/copy.ts'
 import { MAX_PLAN_DIFF_DP_CELLS, MAX_PLAN_DIFF_LINES, PLAN_DIFF_CONTEXT_LINES, computePlanDraftDiff } from '../../plugins/src/plan/client/diff.ts'
-import { extractHandoffConversationId, isPlanEligibleConversation, parsePlanSessionView, parsePlanToolPresentationMeta } from '../../plugins/src/plan/client/models.ts'
+import {
+  extractHandoffConversationId, extractPlanProposeSummary, extractPlanSaveMarkdown, isPlanEligibleConversation, parsePlanSessionView,
+  parsePlanToolPresentationMeta,
+} from '../../plugins/src/plan/client/models.ts'
 import { createBuiltinHostHarness, importBuiltinClientModule } from './helpers/builtin-clients.js'
 import { actClick, actType, buttonByText, ensureHappyDom, mustQuery, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
 import { makeConversation, makeSpyHost, type SpyHostOverrides } from './helpers/fixtures.js'
@@ -42,6 +45,7 @@ interface PlanComponents {
   PlanActiveTray: (p: Partial<ComposerScopeProps>) => React.ReactElement | null
   PlanWorkbenchPanel: (p: Partial<WorkbenchPanelProps>) => React.ReactElement
   PlanToolRow: (p: ToolViewProps) => React.ReactElement
+  PlanToolDetail: (p: ToolDetailProps) => React.ReactElement
 }
 
 let rawModule: Record<string, unknown>
@@ -134,7 +138,7 @@ describe('plan-client-interactions', () => {
       ['builtin:plan', 'plan', 'plan-badges', 'plan', 'toggle-plan', 'plan', 'plan_save', 'plan_propose'],
     )
     const exportNames = Object.keys(rawModule).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual(exportNames, ['PlanActiveTray', 'PlanHandoffDialog', 'PlanMenuItem', 'PlanToolRow', 'PlanToolbarButton', 'PlanWorkbenchPanel'])
+    assert.deepEqual(exportNames, ['PlanActiveTray', 'PlanHandoffDialog', 'PlanMenuItem', 'PlanToolDetail', 'PlanToolRow', 'PlanToolbarButton', 'PlanWorkbenchPanel'])
     for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawModule[name] === 'function')
     const cssText = rawModule['__helmxClientCss'] as string
     assert.equal(typeof cssText, 'string')
@@ -695,6 +699,129 @@ describe('plan-client-interactions', () => {
         }
       })
     }
+  })
+
+  test('PlanToolDetail: renders only this call\'s own facts (presentationMeta + input), never the live draft or parsed result', async () => {
+    const sectionTitles = (host: HTMLElement) => [...host.querySelectorAll('.helmx-tool-detail-section h3')].map((h) => h.textContent ?? '')
+    const badges = (host: HTMLElement) => [...host.querySelectorAll('.helmx-tool-detail-section-actions .badge')].map((b) => b.textContent ?? '')
+    // A live draft that differs from the historical call: the detail must not borrow it to pose as history.
+    const harness = createSessionDocHarness(planDocEntry(40, { mode: 'planning', awaitingApproval: false, draft: makeDraft('LIVE_DRAFT_TITLE', 'LIVE_DRAFT_BODY', 9) }))
+    let closed = 0
+    const onClose = () => { closed += 1 }
+
+    // plan_save: real title / version / size + the plan body from this call's input rendered as Markdown
+    const saveSpy = makeSpyCtx({ conversationId: 40 })
+    await withSessionHost(saveSpy, e(C.PlanToolDetail, {
+      callId: 'd1', toolName: PLAN_TOOL_SAVE, status: 'done', conversationId: 40, onClose,
+      presentationMeta: { kind: 'save', title: 'Cache Migration Plan', version: 3, lineCount: 28, charCount: 940 },
+      input: { title: 'Cache Migration Plan', markdown: '## Goal\n\nShip the TTL cache.\n\n## Steps\n\n1. Add cache module' },
+      result: 'Saved plan draft v3: "Cache Migration Plan" (28 lines, 940 chars). RESULT_TEXT_MUST_NOT_RENDER',
+    }), async ({ host }) => {
+      const text = host.textContent ?? ''
+      assert.deepEqual(sectionTitles(host), ['Cache Migration Plan', 'Plan body'])
+      assert.deepEqual(badges(host), ['v3', 'Saved'])
+      for (const s of ['28 lines · 940 chars', 'Goal', 'Ship the TTL cache.', 'Add cache module', 'Plan panel', 'Open current plan']) assert.ok(text.includes(s), s)
+      assert.doesNotMatch(text, /LIVE_DRAFT|RESULT_TEXT_MUST_NOT_RENDER/)
+      assert.ok(host.querySelector('.plan-markdown.msg-ai-body'), 'plan body uses the shared MarkdownView')
+      assert.deepEqual(harness.subscribedKeys, [], 'detail must not subscribe the live plan session doc')
+      assert.equal(closed, 0)
+      await actClick(buttonByText(host, 'Open current plan'))
+      // Jumping to the plan panel closes the detail first so the panel is not covered by the dialog.
+      assert.deepEqual([closed, saveSpy.openWorkbenchCalls], [1, [{ panelId: 'plan' }]])
+    }, { harness })
+
+    // plan_propose approved with a cross-profile handoff: outcome, artifact, execution facts and the handoff conversation jump
+    const handoffSpy = makeSpyCtx({ conversationId: 40 })
+    await withSessionHost(handoffSpy, e(C.PlanToolDetail, {
+      callId: 'd2', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, onClose, durationMs: 2500,
+      presentationMeta: {
+        kind: 'propose', title: 'Cache Migration Plan', version: 3, outcome: 'approved_handoff',
+        artifactId: 'art_1', artifactName: 'plan-v3.md', executionProfileId: 'reviewer', executionModel: 'tier/senior', handoffConversationId: 99,
+      },
+      input: { summary: 'Move the session cache to Redis with a TTL.' },
+      result: 'Plan v3 ("Cache Migration Plan") approved, saved as plan-v3.md (art_1), and handed off to profile "reviewer" ... RESULT_TEXT_MUST_NOT_RENDER',
+    }), async ({ host }) => {
+      const text = host.textContent ?? ''
+      assert.deepEqual(sectionTitles(host), ['Cache Migration Plan', 'Summary'])
+      assert.deepEqual(badges(host), ['v3', 'Approved · Fresh context'])
+      for (const s of ['Move the session cache to Redis with a TTL.', 'plan-v3.md', '@reviewer', 'tier/senior', 'New conversation', 'Open conversation #99']) assert.ok(text.includes(s), s)
+      assert.doesNotMatch(text, /LIVE_DRAFT|RESULT_TEXT_MUST_NOT_RENDER|Plan body|Decision/)
+      assert.deepEqual(harness.subscribedKeys, [])
+      closed = 0
+      await actClick(buttonByText(host, 'plan-v3.md'))
+      assert.deepEqual([handoffSpy.openArtifactCalls, closed], [['art_1'], 0])
+      await actClick(buttonByText(host, 'Open conversation #99'))
+      assert.deepEqual([closed, handoffSpy.openScreenCalls], [1, [{ target: 'conversation:99' }]])
+    }, { harness })
+
+    // plan_propose revised: the plugin-authored decision text (with the user's feedback) is shown verbatim, never parsed
+    await withSessionHost(makeSpyCtx({ conversationId: 40 }), e(C.PlanToolDetail, {
+      callId: 'd3', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, onClose,
+      presentationMeta: { kind: 'propose', title: 'Retry Backoff Plan', version: 1, outcome: 'revised' },
+      input: { summary: 'Add exponential backoff to the webhook client.' },
+      result: 'User requested revisions to plan v1 ("Retry Backoff Plan"):\nPlease cover jitter as well.\n',
+    }), ({ host }) => {
+      const text = host.textContent ?? ''
+      assert.deepEqual(sectionTitles(host), ['Retry Backoff Plan', 'Summary', 'Decision'])
+      assert.deepEqual(badges(host), ['v1', 'Revision requested'])
+      assert.ok(text.includes('Add exponential backoff to the webhook client.') && text.includes('Please cover jitter as well.'))
+      assert.doesNotMatch(text, /Artifact|Execution profile|Handoff conversation|Plan body/)
+    }, { harness })
+
+    // Failed save: the body the model submitted is still this call's fact; the raw error stays with the host.
+    await withSessionHost(makeSpyCtx({ conversationId: 40 }), e(C.PlanToolDetail, {
+      callId: 'd4', toolName: PLAN_TOOL_SAVE, status: 'error', isError: true, conversationId: 40, onClose,
+      input: { title: 'Oversized Draft', markdown: '## Goal\n\nBody that never got saved.' },
+      result: 'Plan markdown exceeds maximum size of 98304 UTF-8 bytes.',
+    }), ({ host }) => {
+      const text = host.textContent ?? ''
+      assert.deepEqual(sectionTitles(host), ['Oversized Draft', 'Plan body'])
+      assert.deepEqual(badges(host), ['Failed'])
+      assert.ok(text.includes('Body that never got saved.'))
+      assert.doesNotMatch(text, /98304|Saved/)
+    }, { harness })
+
+    // Running propose: waiting note + summary; settled call without structured meta: honest "Details unavailable"
+    const runningCases: Array<{ props: ToolDetailProps; titles: string[]; badges: string[]; matches: RegExp[] }> = [
+      {
+        props: { callId: 'd5', toolName: PLAN_TOOL_PROPOSE, status: 'running', conversationId: 40, onClose, input: { summary: 'Ship the retry queue.' } },
+        titles: ['Propose plan', 'Summary'], badges: ['Running'], matches: [/Waiting for the approval decision…/, /Ship the retry queue\./],
+      },
+      {
+        props: { callId: 'd6', toolName: PLAN_TOOL_SAVE, status: 'running', conversationId: 40, onClose, input: { title: 'Streaming Draft', markdown: '## Goal\n\nStill writing.' } },
+        titles: ['Streaming Draft', 'Plan body'], badges: ['Running'], matches: [/Saving the plan draft…/, /Still writing\./],
+      },
+      {
+        props: { callId: 'd7', toolName: PLAN_TOOL_SAVE, status: 'done', conversationId: 40, onClose, result: 'Saved plan draft v1: "Legacy". It is now visible' },
+        titles: ['Save plan'], badges: [], matches: [/Details unavailable/],
+      },
+    ]
+    for (const c of runningCases) {
+      await withSessionHost(makeSpyCtx({ conversationId: 40 }), e(C.PlanToolDetail, c.props), ({ host }) => {
+        const text = host.textContent ?? ''
+        assert.deepEqual(sectionTitles(host), c.titles)
+        assert.deepEqual(badges(host), c.badges)
+        for (const re of c.matches) assert.match(text, re)
+        assert.doesNotMatch(text, /LIVE_DRAFT/)
+      }, { harness })
+    }
+
+    // zh-CN copy and zero Emoji
+    await withSessionHost(makeSpyCtx({ conversationId: 40, locale: 'zh-CN' }), e(C.PlanToolDetail, {
+      callId: 'd8', toolName: PLAN_TOOL_PROPOSE, status: 'done', conversationId: 40, onClose,
+      presentationMeta: { kind: 'propose', title: '缓存迁移计划', version: 2, outcome: 'approved_handoff', artifactId: 'art_2', artifactName: 'plan-v2.md', executionProfileId: 'reviewer', handoffConversationId: 77 },
+      input: { summary: '把会话缓存迁移到 Redis。' },
+    }), ({ host }) => {
+      const text = host.textContent ?? ''
+      assert.deepEqual(sectionTitles(host), ['缓存迁移计划', '摘要'])
+      assert.deepEqual(badges(host), ['v2', '已批准 · 新上下文'])
+      for (const s of ['把会话缓存迁移到 Redis。', '跨角色新会话', '打开会话 #77', '计划面板', '查看当前计划', '执行角色']) assert.ok(text.includes(s), s)
+      assert.equal(EMOJI_RE.test(text), false)
+    }, { harness })
+    for (const key of ['detailSize', 'detailSummary', 'detailDecision', 'detailPlanBody', 'detailPlanPanel', 'detailOpenCurrentPlan', 'detailSaving', 'detailAwaitingApproval'] as const) {
+      assert.ok(PLAN_COPY[key].en.trim() && PLAN_COPY[key]['zh-CN'].trim() && !EMOJI_RE.test(PLAN_COPY[key].en) && !EMOJI_RE.test(PLAN_COPY[key]['zh-CN']), key)
+    }
+    assert.deepEqual([extractPlanSaveMarkdown({ markdown: '  ' }), extractPlanSaveMarkdown({ markdown: '# Body' }), extractPlanProposeSummary('text'), extractPlanProposeSummary({ summary: ' Sum ' })], [undefined, '# Body', undefined, 'Sum'])
   })
 
   test('KeepAliveBoundary hide -> wake preserves PlanActiveTray expanded state and PlanWorkbenchPanel unsaved editing draft', async () => {

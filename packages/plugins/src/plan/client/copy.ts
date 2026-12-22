@@ -76,6 +76,16 @@ export const PLAN_COPY = {
   toolFallbackUnavailable: { en: 'Details unavailable', 'zh-CN': '暂无结构化摘要' },
   toolOpenWorkbench: { en: 'Open Plan panel', 'zh-CN': '在工作台查看计划' },
 
+  // Tool detail (one call's own facts: presentationMeta + input; never the live draft)
+  detailSize: { en: 'Size', 'zh-CN': '篇幅' },
+  detailSummary: { en: 'Summary', 'zh-CN': '摘要' },
+  detailDecision: { en: 'Decision', 'zh-CN': '审批结论' },
+  detailPlanBody: { en: 'Plan body', 'zh-CN': '计划正文' },
+  detailPlanPanel: { en: 'Plan panel', 'zh-CN': '计划面板' },
+  detailOpenCurrentPlan: { en: 'Open current plan', 'zh-CN': '查看当前计划' },
+  detailSaving: { en: 'Saving the plan draft…', 'zh-CN': '正在保存计划草稿…' },
+  detailAwaitingApproval: { en: 'Waiting for the approval decision…', 'zh-CN': '等待审批决定…' },
+
   // Propose outcomes
   outcomeApproved: { en: 'Approved', 'zh-CN': '已批准' },
   outcomeApprovedHandoff: { en: 'Approved · Fresh context', 'zh-CN': '已批准 · 新上下文' },

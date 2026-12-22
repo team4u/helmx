@@ -1,10 +1,10 @@
 /** Timeline renderer (`toolView` with `replaceRow: true`) for `update_steps`. */
 import type { ReactNode } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
-import { Badge, StatusLight, TimelineRow, formatDurationMs, type BadgeTone, type StatusLightTone } from '@helmx/ui'
+import { Badge, StatusLight, TimelineRow, formatDurationMs, type StatusLightTone } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator, useToolActivity } from '@helmx/plugin-client'
 import { STEPS_COPY, stepsToolRowSummary } from './copy.ts'
-import { extractFirstErrorLine, parseStepsToolPresentationMeta } from './models.ts'
+import { extractFirstErrorLine, parseStepsToolPresentationMeta, resolveStepsProgressBadgeTone } from './models.ts'
 
 export function StepsToolRow(props: ToolViewProps): ReactNode {
   const locale = usePluginLocale()
@@ -27,8 +27,7 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 
   let badge: ReactNode
   if (!isRunning && !isError && meta && !meta.cleared) {
-    const tone: BadgeTone = !meta.allTerminal ? 'accent' : meta.failedCount > 0 ? 'neutral' : 'ok'
-    badge = <Badge tone={tone} mono>{`${meta.done}/${meta.total}`}</Badge>
+    badge = <Badge tone={resolveStepsProgressBadgeTone(meta)} mono>{`${meta.done}/${meta.total}`}</Badge>
   }
 
   return (

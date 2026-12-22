@@ -129,3 +129,13 @@ export function resolveStepItemVisualTone(
   if (status === 'skipped') return 'idle'
   return isWorking ? 'working' : settledOutcome === 'aborted' ? 'aborted' : 'blocked'
 }
+
+/**
+ * Historical snapshot (tool detail): the status recorded by that very call, verbatim —
+ * `in_progress` reads as in progress at that moment, never reinterpreted from the live checklist.
+ */
+export const resolveStepSnapshotTone = (status: StepStatus): StatusLightTone => resolveStepItemVisualTone(status, true, undefined)
+
+/** Progress badge tone shared by the timeline row and the tool detail: in flight → accent; settled → ok, or neutral when failures remain. */
+export const resolveStepsProgressBadgeTone = (meta: StepsToolPresentationMeta): BadgeTone =>
+  !meta.allTerminal ? 'accent' : meta.failedCount > 0 ? 'neutral' : 'ok'

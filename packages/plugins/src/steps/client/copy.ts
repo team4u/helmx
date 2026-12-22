@@ -26,6 +26,9 @@ export const STEPS_COPY = {
   toolStatusDone: { en: 'Done', 'zh-CN': '已完成' },
   toolStatusError: { en: 'Failed', 'zh-CN': '失败' },
   toolFallbackUnavailable: { en: 'Details unavailable', 'zh-CN': '暂无结构化摘要' },
+  detailChecklist: { en: 'Checklist', 'zh-CN': '步骤清单' },
+  detailRunning: { en: 'Updating the checklist…', 'zh-CN': '正在更新步骤清单…' },
+  detailNoSnapshot: { en: 'No checklist snapshot was recorded for this call.', 'zh-CN': '本次调用没有记录清单快照。' },
 } as const satisfies Record<string, LocalizedText>
 
 const PHASE_COPY: Readonly<Record<StepsTrayVisualPhase, LocalizedText>> = {
@@ -49,6 +52,20 @@ export function stepsItemStatusLabel(
     ? (isWorking ? STEPS_COPY.statusWorking : settledOutcome === 'aborted' ? STEPS_COPY.statusInterrupted : STEPS_COPY.statusPaused)
     : STATIC_ITEM_COPY[status]
   return resolveLocalizedText(key, locale)
+}
+
+/** Item label for a historical snapshot: the status exactly as that call recorded it (no live working/paused reinterpretation). */
+export const stepSnapshotStatusLabel = (status: StepStatus, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  stepsItemStatusLabel(status, true, undefined, locale)
+
+/** One-line statistics for a saved checklist snapshot: `2/4 done · 1 in progress · 1 failed · 1 skipped` (non-done parts only when non-zero). */
+export function stepsDetailStatsLabel(meta: StepsToolPresentationMeta, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
+  if (meta.cleared) return resolveLocalizedText(STEPS_COPY.toolCleared, locale)
+  const parts = [isZh(locale) ? `已完成 ${meta.done}/${meta.total}` : `${meta.done}/${meta.total} done`]
+  if (meta.inProgressCount > 0) parts.push(isZh(locale) ? `${meta.inProgressCount} 项进行中` : `${meta.inProgressCount} in progress`)
+  if (meta.failedCount > 0) parts.push(isZh(locale) ? `${meta.failedCount} 项失败` : `${meta.failedCount} failed`)
+  if (meta.skippedCount > 0) parts.push(isZh(locale) ? `${meta.skippedCount} 项跳过` : `${meta.skippedCount} skipped`)
+  return parts.join(' · ')
 }
 
 export function stepsTrayHeaderCount(summary: StepsTraySummary, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
