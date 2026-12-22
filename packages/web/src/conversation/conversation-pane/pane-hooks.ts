@@ -67,7 +67,7 @@ export function useConversationPaneActions(conversationId: number, conversation:
     const targetArchived = !isConversationArchived(conversation)
     await withPending(targetArchived ? 'archive' : 'restore-archive', async () => {
       try {
-        await executeSingleArchiveWithUndo({ conversation, targetArchived, getConversation: externalStore?.getConversationSummary, pushNotice, t })
+        await executeSingleArchiveWithUndo({ conversation, targetArchived, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice, t })
       } catch (err) {
         pushNotice({ type: 'notification', level: 'error', title: t('conv.pane.actionFailedTitle', { title: targetArchived ? t('conv.pane.archived') : t('conv.pane.restored') }), body: err instanceof Error ? err.message : String(err), target: { kind: 'conversation', conversationId } })
       }

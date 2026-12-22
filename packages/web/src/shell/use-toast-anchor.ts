@@ -13,6 +13,7 @@ const LAYOUT_CONTAINERS = [
   '.right-stage-shell', '.right-stage-stage-slot', '.right-stage-stage-host', '.right-stage-stage-content',
   '.right-stage-body', '.right-stage-frame', '.right-stage-conv-frame', '.right-stage-target-frame', '.right-stage-wb-frame',
   '.helmx-pane', '.screen-host-toolbar-slot', '.screen-host-body', '.screen-container', '.sidebar-context',
+  '.helmx-master-detail', '.helmx-master-detail-master', '.helmx-master-detail-detail', '[data-helmx-toast-layout]',
   '.helmx-workbench-view', '.workbench-surface-container', '.workbench-body', '.workbench-artifacts-body', '.workbench-plugin-body',
 ].join(', ')
 

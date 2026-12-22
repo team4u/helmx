@@ -22,6 +22,7 @@ import type {
   UsePluginsResult,
 } from '@helmx/protocol/browser'
 import { cloneUiPreferences, createDefaultUiPreferences, resolveLocalizedText } from '@helmx/protocol/browser'
+import { ArchiveUndoHistory } from '../conversation/archive-model.js'
 import { clearPendingComposerInserts } from '../conversation/conversation-stores.js'
 import { resetRecoverableDrafts } from '../conversation/conversation-stores.js'
 import { resetStandbyDrafts } from '../conversation/conversation-stores.js'
@@ -117,6 +118,7 @@ interface NoticeTimerEntry {
 
 export class HelmxExternalStore {
   readonly previews = new PreviewMemory()
+  readonly archiveUndoHistory = new ArchiveUndoHistory()
   readonly uiState: UiStateStore
   readonly zustand: HelmxZustandStore
   readonly requests = new StoreRequestManager()
@@ -401,6 +403,7 @@ export class HelmxExternalStore {
     const derived = deriveNextLivePatch(prev, nextLive)
     if (!derived) return
     const prevDetails = prev.live.conversationDetails
+    if (derived.summaryById) this.archiveUndoHistory.observeSummaries(derived.summaryById)
     this.runInBatch(() => { this.commitInternal(derived); this.cache.onLiveDetailsChanged(prevDetails, nextLive.conversationDetails) })
   }
 
@@ -586,6 +589,7 @@ export class HelmxExternalStore {
   }
   prepareLogoutHistoryReset(): void {
     this.previews.clear()
+    this.archiveUndoHistory.clear()
     this.cancelInFlightAuthCheck()
     this.uiPrefsEpoch += 1
     this.uiPrefsInFlight = false

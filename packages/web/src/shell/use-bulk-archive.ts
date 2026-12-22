@@ -54,7 +54,10 @@ export function useBulkArchive({
       const idSet = new Set(effectiveArchivableSelectedIds)
       const convs = (archiveSourceRoots ?? renderedRoots).filter((c) => idSet.has(c.id) && isConversationArchivable(c))
       if (convs.length === 0) return
+      const undoHistory = externalStore?.archiveUndoHistory
+      for (const conv of convs) undoHistory?.track(conv)
       const { outcome, succeeded } = await patchConversationsArchivedDetailed(convs, targetArchived)
+      for (const item of succeeded) undoHistory?.recordMutation(item, externalStore?.getConversationSummary(item.id))
       let undone = false
       const undoAction =
         outcome.fulfilled > 0 && succeeded.length > 0
@@ -70,7 +73,7 @@ export function useBulkArchive({
                     externalStore !== null ? externalStore.getConversationSummary(item.id) : item,
                     item,
                   )
-                  if (live === undefined || isConversationArchived(live) !== targetArchived) skipped += 1
+                  if (live === undefined || isConversationArchived(live) !== targetArchived || undoHistory?.supersedes(item)) skipped += 1
                   else eligible.push(live)
                 }
                 if (eligible.length === 0) {
@@ -83,6 +86,7 @@ export function useBulkArchive({
                   return
                 }
                 const undoRes = await patchConversationsArchivedDetailed(eligible, !targetArchived, { useExpectedStateSeq: true })
+                for (const item of undoRes.succeeded) undoHistory?.recordMutation(item, externalStore?.getConversationSummary(item.id))
                 const base = archiveBatchNotice(!targetArchived, undoRes.outcome, t)
                 pushNotice({
                   ...base,

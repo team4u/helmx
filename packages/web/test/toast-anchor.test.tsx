@@ -137,6 +137,24 @@ test('uses the lowest visible split control and follows a workbench toolbar thro
   })
 })
 
+test('follows a nested detail toolbar opted into the top layout', async () => {
+  const { shell, host, read } = setupShell(`
+    <main class="helmx-main-stage"><div class="helmx-pane">
+      <div class="pane-topbar"></div>
+      <div class="screen-container"><div data-helmx-toast-layout>
+        <div class="helmx-master-detail"><div class="helmx-master-detail-detail">
+          <div data-helmx-toast-layout><div role="toolbar"></div></div>
+        </div></div>
+      </div></div>
+    </div></main>
+  `)
+  mockRect(mustQuery(shell, '.pane-topbar'), 0, 46)
+  mockRect(mustQuery(shell, '[role="toolbar"]'), 46, 90)
+  await withMountedRoot(<ToastAnchor shell={shell} host={host} drawerOpen={false} rightOverlay={null} />, async () => {
+    assert.equal(read(), '90px')
+  })
+})
+
 test('switches from the mobile toggle to a late-mounted drawer header on the persistent toast host', async () => {
   const { shell, host, read } = setupShell(`
     <button class="mobile-nav-toggle"></button>

@@ -326,7 +326,7 @@ describe('screen-host-shell', () => {
     host = await mount(<HostStoreProviders value={stackStore}><ToastOverlay /></HostStoreProviders>)
     const renderedIds = () => [...host.querySelectorAll('.toast-item')].map((el) => el.getAttribute('data-notice-id'))
     assert.deepEqual(renderedIds(), ['n-5', 'n-4'])
-    assert.equal(host.querySelector('.toast-close-btn'), null)
+    assert.ok(host.querySelector('.toast-close-btn') === null)
     const overflow = host.querySelector<HTMLButtonElement>('.toast-overflow-btn')!
     assert.equal(overflow.textContent, '3 more')
     await actClick(overflow)

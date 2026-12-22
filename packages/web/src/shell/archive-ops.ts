@@ -7,6 +7,7 @@ import {
   archiveConversationTags,
   isConversationArchived,
   restoreConversationTags,
+  type ArchiveUndoHistory,
 } from '../conversation/archive-model.js'
 
 export const ARCHIVE_UNDO_DURATION_MS = 7000
@@ -31,6 +32,7 @@ export interface SingleArchiveWithUndoOptions {
   conversation: Pick<ConversationSummary, 'id' | 'tags' | 'stateChangeSeq'>
   targetArchived: boolean
   getConversation?: (id: number) => ConversationSummary | undefined
+  undoHistory?: ArchiveUndoHistory
   pushNotice: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
   t: WebMessageTranslator
 }
@@ -39,10 +41,14 @@ export async function executeSingleArchiveWithUndo({
   conversation,
   targetArchived,
   getConversation,
+  undoHistory,
   pushNotice,
   t,
 }: SingleArchiveWithUndoOptions): Promise<ConversationSummary> {
-  const updated = await patchConversationArchived(getConversation?.(conversation.id) ?? conversation, targetArchived)
+  const before = getConversation?.(conversation.id) ?? conversation
+  undoHistory?.track(before)
+  const updated = await patchConversationArchived(before, targetArchived)
+  undoHistory?.recordMutation(updated, getConversation?.(updated.id))
   const tag = `archive-single:${conversation.id}`
   const target = { kind: 'conversation' as const, conversationId: conversation.id }
   const undoVerb = targetArchived ? t('shell.archive.verbArchive') : t('shell.archive.verbRestore')
@@ -64,12 +70,13 @@ export async function executeSingleArchiveWithUndo({
           pushNotice({ type: 'notification', level: 'warning', tag, title: t('shell.archive.undoMissingTitle'), body: t('shell.archive.undoMissingBody', { id: conversation.id }) })
           return
         }
-        if (isConversationArchived(liveNow) !== targetArchived) {
+        if (isConversationArchived(liveNow) !== targetArchived || undoHistory?.supersedes(updated)) {
           pushNotice({ type: 'notification', level: 'warning', tag, title: t('shell.archive.undoAlreadyChangedTitle'), body: t('shell.archive.undoAlreadyChangedBody', { id: conversation.id }), target })
           return
         }
         try {
-          await patchConversationArchived(liveNow, !targetArchived, { expectedStateSeq: liveNow.stateChangeSeq })
+          const reverted = await patchConversationArchived(liveNow, !targetArchived, { expectedStateSeq: liveNow.stateChangeSeq })
+          undoHistory?.recordMutation(reverted, getConversation?.(reverted.id))
           pushNotice({
             type: 'notification',
             level: 'info',

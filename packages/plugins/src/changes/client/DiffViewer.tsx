@@ -162,7 +162,7 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
   const showPager = totalFiles !== undefined && totalFiles > 1 && fileIndex !== undefined && fileIndex >= 0
 
   return (
-    <div className="chg-viewer flex-col">
+    <div className="chg-viewer flex-col" data-helmx-toast-layout>
       <PaneToolbar
         surface="elevated" density="compact" className="chg-viewer-head" label={filePath}
         start={onBack ? <Button variant="ghost" size="sm" icon="arrow-left" className="chg-mobile-back" title={t(CHG_COPY.backToFilesTitle)} onClick={onBack}>{t(CHG_COPY.backToFiles)}</Button> : undefined}

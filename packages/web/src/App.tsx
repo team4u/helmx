@@ -48,6 +48,7 @@ import {
   useHasRememberedRightConversations,
   useHomeLandingPending,
   useHelmxSelector,
+  useHelmxExternalStore,
   usePrimaryTarget,
   useRightMaximized,
   useRightOpen,
@@ -253,7 +254,8 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
   const hasRememberedRight = useHasRememberedRightConversations()
   const groupedUi = useGroupedUi()
   const activeModal = useActiveModal()
-  const { setActiveModal, setFocusedPanel, checkAuth, collapseRightStage } = useStoreActions()
+  const { setActiveModal, setFocusedPanel, checkAuth, collapseRightStage, openTarget } = useStoreActions()
+  const externalStore = useHelmxExternalStore()
   const { t } = useWebLocale()
 
   const [modalWindowRegistry] = useState(() => new ModalWindowRegistry({ initialDockRatio: loadModalDockRatio() }))
@@ -477,6 +479,19 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
     }
   }, [shellEl, toastPortalHost, isMobileDrawerOpen, rightStageOverlay])
   useEffect(() => () => { toastPortalHost?.remove() }, [toastPortalHost])
+  const revealToastTarget = useCallback((target: ResolvedTarget) => {
+    if (isMobileDrawerOpen) {
+      skipDrawerFocusRestoreRef.current = true
+      setSidebarOpen(false)
+    }
+    openTarget(target)
+    if (externalStore?.getNavSlice().focusedPanel === 'split') return
+    if (rightStageOverlay) collapseRightStage()
+    requestAnimationFrame(() => {
+      if (!hasDialogOpen()) primaryPaneRef.current?.focus({ preventScroll: true })
+    })
+  }, [isMobileDrawerOpen, openTarget, externalStore, rightStageOverlay, collapseRightStage])
+  const toast = <ToastOverlay scopedToDialog={isMobileDrawerOpen || rightStageOverlay !== null} onView={revealToastTarget} />
   useToastAnchor({ shell: shellEl, host: toastPortalHost, drawerOpen: isMobileDrawerOpen, rightOverlay: rightStageOverlay })
 
   if (!authReady) return <div className="app-loading-screen"><LoadingState label={t('shell.loading.connecting')} iconSize={14} /></div>
@@ -604,7 +619,7 @@ function HelmxShellInner({ connectionBannerDelayMs }: { connectionBannerDelayMs?
             <ShortcutsModal onClose={closeModal} />
           </Suspense>
         )}
-        {toastPortalHost ? createPortal(<ToastOverlay />, toastPortalHost) : <ToastOverlay />}
+        {toastPortalHost ? createPortal(toast, toastPortalHost) : toast}
       </div>
     </ModalWindowProvider>
   )

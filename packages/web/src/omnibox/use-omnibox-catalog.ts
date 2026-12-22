@@ -362,7 +362,7 @@ export function useOmniboxCatalog({
     if (!conv || !isConversationArchivable(conv)) return
     const nextArchived = !isConversationArchived(conv)
     try {
-      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: nextArchived, getConversation: externalStore?.getConversationSummary, pushNotice: actions.pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: nextArchived, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice: actions.pushNotice, t })
     } catch (err: unknown) {
       actions.pushNotice({ type: 'notification', level: 'error', title: nextArchived ? t('conv.row.archiveFailed') : t('conv.row.restoreFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }

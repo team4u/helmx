@@ -71,7 +71,7 @@ export function ConversationRowActionsMenu({
     if (archiving || hostArchiveAction === null) return
     setArchiving(true)
     try {
-      await executeSingleArchiveWithUndo({ conversation, targetArchived: hostArchiveAction === 'archive', getConversation: externalStore?.getConversationSummary, pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation, targetArchived: hostArchiveAction === 'archive', getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice, t })
       closeMenus()
     } catch (err) { notifyErr(t(hostArchiveAction === 'archive' ? 'conv.row.archiveFailed' : 'conv.row.restoreFailed'), err) }
     finally { setArchiving(false) }

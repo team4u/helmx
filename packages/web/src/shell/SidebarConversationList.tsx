@@ -948,7 +948,7 @@ export function SidebarConversationList({ store, background, viewedConversationI
 
   const handleSwipeArchive = useCallback(async (conv: ConversationSummary) => {
     try {
-      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: true, getConversation: externalStore?.getConversationSummary, pushNotice, t })
+      await executeSingleArchiveWithUndo({ conversation: conv, targetArchived: true, getConversation: externalStore?.getConversationSummary, undoHistory: externalStore?.archiveUndoHistory, pushNotice, t })
     } catch (err) {
       pushNotice({ type: 'notification', level: 'error', title: t('conv.row.archiveFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }

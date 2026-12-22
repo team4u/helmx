@@ -330,7 +330,7 @@ export function ChangesInspectorStage({
         </>
       }
       detail={
-        <div className="flex-col flex-1 min-h-0" tabIndex={-1} data-testid="changes-diff-detail" onKeyDown={handleDetailKeyDown}>
+        <div className="flex-col flex-1 min-h-0" tabIndex={-1} data-testid="changes-diff-detail" data-helmx-toast-layout onKeyDown={handleDetailKeyDown}>
           <DiffViewer
             filePath={selectedFileEntry?.path}
             missingFilePath={isExplicitFileMissing ? requestedFilePath : undefined}
@@ -379,13 +379,13 @@ export function ChangesInspectorStage({
           </ScreenToolbar>
         }
       >
-        <div ref={effectiveStageRef} className="flex-col flex-1 min-h-0">{stageBody}</div>
+        <div ref={effectiveStageRef} data-helmx-toast-layout className="flex-col flex-1 min-h-0">{stageBody}</div>
       </Screen>
     )
   }
 
   return (
-    <div ref={effectiveStageRef} className={`chg-wb-stage flex-col w-full${narrowMod ? ' chg-is-narrow-diff' : ''}`}>
+    <div ref={effectiveStageRef} data-helmx-toast-layout className={`chg-wb-stage flex-col w-full${narrowMod ? ' chg-is-narrow-diff' : ''}`}>
       {activeSelection !== undefined ? (
         <PaneToolbar
           surface="elevated"

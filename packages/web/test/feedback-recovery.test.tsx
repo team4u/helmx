@@ -64,6 +64,7 @@ test('mobile toast queue preserves both bulk Undo actions and only times the vis
   const mobile = mockMatchMedia((query) => query === '(max-width: 680px)')
   const store = makeTestStore({ notices: [] })
   const undone: number[] = []
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   try {
     await withStoreRoot(store, e(ToastOverlay), async ({ host }) => {
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
@@ -74,8 +75,18 @@ test('mobile toast queue preserves both bulk Undo actions and only times the vis
       })
       await act(async () => { store.pushNotice(archive(1)); store.pushNotice(archive(2)) })
       const ids = store.getNotices().map(({ id }) => id)
-      assert.deepEqual(ids.length, 2)
+      assert.equal(ids.length, 2)
       assert.equal(body().dataset.noticeId, ids[1])
+      await act(async () => {
+        visibility.mockReturnValue(true)
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await act(async () => vi.advanceTimersByTime(30_000))
+      assert.equal(body().dataset.noticeId, ids[1])
+      await act(async () => {
+        visibility.mockReturnValue(false)
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
       await act(async () => vi.advanceTimersByTime(6000))
       const more = mustQuery<HTMLButtonElement>(host, '.toast-overflow-btn')
       assert.equal(more.textContent, '1 more')
@@ -87,12 +98,41 @@ test('mobile toast queue preserves both bulk Undo actions and only times the vis
       assert.equal(body().dataset.noticeId, ids[1])
       await actClick(mustQuery<HTMLButtonElement>(host, '.toast-custom-action-btn'))
       assert.deepEqual(undone, [1, 2])
-      assert.equal(host.querySelector('.toast-overlay'), null)
+      assert.ok(host.querySelector('.toast-overlay') === null)
     })
   } finally {
     vi.useRealTimers()
+    visibility.mockRestore()
     store.dispose()
     mobile.restore()
+  }
+})
+
+test('undo skips a later archive of the same conversation and still merges unrelated tags', async () => {
+  const original = makeConversation(1, { tags: [], stateChangeSeq: 1 })
+  const archived = makeConversation(1, { tags: [ARCHIVED_TAG], stateChangeSeq: 2 })
+  const store = makeTestStore({ conversations: [original] })
+  const history = store.archiveUndoHistory
+  try {
+    history.track(original)
+    await setConvs(store, [archived])
+    history.recordMutation(archived, store.getConversationSummary(1))
+
+    const retagged = makeConversation(1, { tags: ['peer-tag', ARCHIVED_TAG], stateChangeSeq: 3 })
+    await setConvs(store, [retagged])
+    assert.equal(history.supersedes(archived), false)
+
+    const restored = makeConversation(1, { tags: ['peer-tag'], stateChangeSeq: 4 })
+    const archivedAgain = makeConversation(1, { tags: ['peer-tag', ARCHIVED_TAG], stateChangeSeq: 5 })
+    store.runInBatch(() => {
+      store.updateLive((state) => ({ ...state, conversations: [restored] }))
+      store.updateLive((state) => ({ ...state, conversations: [archivedAgain] }))
+    })
+    history.recordMutation(restored, store.getConversationSummary(1))
+    assert.equal(history.supersedes(archived), true)
+    assert.equal(history.supersedes(archivedAgain), false)
+  } finally {
+    store.dispose()
   }
 })
 
