@@ -118,7 +118,7 @@
 .msg-hover-bar .btn:disabled { opacity: 0.35; cursor: not-allowed; }
 /* Keep the hanging chevron inside the paint containment of historical turns. */
 .timeline-inner > :has(> .msg-ai-block > .msg-ai-process) {
-  --process-gutter: min(18px, var(--conversation-gutter));
+  --process-gutter: min(17px, var(--conversation-gutter));
   margin-inline-start: calc(-1 * var(--process-gutter));
   padding-inline-start: var(--process-gutter);
 }
@@ -128,16 +128,14 @@
   margin-inline-start: calc(-1 * var(--process-gutter));
 }
 .msg-ai-process .helmx-timeline-row:not(.trace-group-steps *) { --timeline-row-start-inset: 0px; }
-.msg-ai-process > .helmx-timeline-row-container > .helmx-timeline-row { --timeline-row-body-gap: calc(var(--process-gutter) - 11px); }
-.msg-ai-process > .helmx-timeline-row-container .helmx-timeline-row-chevron {
-  position: relative;
-  inset-inline-start: var(--process-rail-offset);
+.msg-ai-process > .helmx-timeline-row-container > .helmx-timeline-row {
+  --timeline-row-start-inset: var(--process-rail-offset);
+  --timeline-row-body-gap: 5px;
+  font-size: var(--control-font-md);
 }
+.msg-ai-process > .helmx-timeline-row-container .helmx-timeline-row-chevron { width: 12px; height: 12px; }
 @media (max-width: 680px) {
   .msg-ai-process { --process-rail-offset: 4px; }
-  .msg-ai-process > .helmx-timeline-row-container > .helmx-timeline-row {
-    --timeline-row-body-gap: calc(var(--process-rail-offset) + 5px);
-  }
 }
 .msg-ai-process-body {
   display: flex; flex-direction: column; gap: 2px; min-width: 0;
