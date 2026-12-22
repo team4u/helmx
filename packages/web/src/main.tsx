@@ -8,7 +8,7 @@ import { preloadAuthStatus } from './lib/api.js'
 import { registerBrowserNotificationServiceWorker } from './lib/browser-notification.js'
 import { resolveInitialLocale } from './lib/theme-preferences.js'
 import { detectDocumentProductionEntry } from './shell/version-watch-model.js'
-import { ViewBoundary } from '@helmx/ui'
+import { ViewBoundary, WindowViewportProvider } from '@helmx/ui'
 
 const container = document.getElementById('root')
 if (container) {
@@ -26,7 +26,9 @@ if (container) {
       createRoot(container).render(
         <StrictMode>
           <ViewBoundary label="Helmx Console">
-            <App initialProductionEntry={initialProductionEntry} />
+            <WindowViewportProvider titlebar={document.getElementById('helmx-window-titlebar')}>
+              <App initialProductionEntry={initialProductionEntry} />
+            </WindowViewportProvider>
           </ViewBoundary>
         </StrictMode>,
       )

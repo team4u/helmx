@@ -1,0 +1,22 @@
+#helmx-window-titlebar { display: none; }
+
+@media (display-mode: window-controls-overlay) {
+  :root {
+    --helmx-titlebar-x: env(titlebar-area-x, 0px);
+    --helmx-titlebar-y: env(titlebar-area-y, 0px);
+    --helmx-titlebar-width: env(titlebar-area-width, 100vw);
+    --helmx-titlebar-height: env(titlebar-area-height, 0px);
+    --helmx-window-top: calc(var(--helmx-titlebar-y) + var(--helmx-titlebar-height));
+  }
+  #root { position: relative; top: var(--helmx-window-top); height: var(--helmx-window-height); }
+  #helmx-window-titlebar {
+    display: block; position: fixed; inset: 0 0 auto; height: var(--helmx-window-top);
+    background: var(--bg-subtle); box-shadow: inset 0 -1px var(--border);
+  }
+  .helmx-window-drag-region {
+    position: absolute; top: var(--helmx-titlebar-y); left: var(--helmx-titlebar-x);
+    width: var(--helmx-titlebar-width); height: var(--helmx-titlebar-height);
+    /* Radix modal dialogs disable pointer events on the body. */
+    pointer-events: auto; -webkit-app-region: drag; app-region: drag;
+  }
+}

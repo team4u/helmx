@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { HelmxIconName } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { useScreenTabHost } from '../screen-host.js'
@@ -8,6 +8,7 @@ import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { Button, IconButton } from './Button.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
 import { useArrowItemNavigation } from './roving-nav.js'
+import { WindowTopContext } from './window-viewport.js'
 import { computeTouchSelectionLayout, readSelectionVisualViewport } from './use-selection-ask.js'
 
 export type SelectionAskBarPlacement = 'floating' | 'touch-floating' | 'bottom-dock'
@@ -95,17 +96,17 @@ function isEventInForeignPanel(barEl: HTMLElement, event: KeyboardEvent): boolea
   return (targetPanel !== null && targetPanel !== ownPanel) || (activePanel !== null && activePanel !== ownPanel)
 }
 
-function computeFloatingCssVars(anchor: SelectionAnchorRect, measured: { width: number; height: number } | null): CSSProperties {
+function computeFloatingCssVars(anchor: SelectionAnchorRect, measured: { width: number; height: number } | null, viewportTop: number): CSSProperties {
   const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : undefined
   const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : undefined
   const w = measured && measured.width > 0 ? measured.width : 104
   const h = measured && measured.height > 0 ? measured.height : 40
   const bottom = anchor.bottom ?? (anchor.height !== undefined ? anchor.top + anchor.height : anchor.top + 20)
-  const rawTop = anchor.top < Math.max(52, h + 4 + VIEWPORT_MARGIN) ? bottom + 8 : anchor.top - (h + 4)
-  const clamp = (val: number, max: number | undefined) => Math.round(max !== undefined ? Math.min(Math.max(VIEWPORT_MARGIN, val), max) : Math.max(VIEWPORT_MARGIN, val))
+  const rawTop = anchor.top - viewportTop < Math.max(52, h + 4 + VIEWPORT_MARGIN) ? bottom + 8 : anchor.top - (h + 4)
+  const clamp = (val: number, min: number, max: number = Infinity) => Math.round(Math.max(min, Math.min(val, max)))
   return {
-    ['--helmx-sel-top' as string]: `${clamp(rawTop, vh !== undefined ? Math.max(VIEWPORT_MARGIN, vh - h - VIEWPORT_MARGIN) : undefined)}px`,
-    ['--helmx-sel-left' as string]: `${clamp(anchor.left, vw !== undefined ? Math.max(VIEWPORT_MARGIN, vw - w - VIEWPORT_MARGIN) : undefined)}px`,
+    ['--helmx-sel-top' as string]: `${clamp(rawTop, viewportTop + VIEWPORT_MARGIN, vh !== undefined ? vh - h - VIEWPORT_MARGIN : undefined)}px`,
+    ['--helmx-sel-left' as string]: `${clamp(anchor.left, VIEWPORT_MARGIN, vw !== undefined ? vw - w - VIEWPORT_MARGIN : undefined)}px`,
   }
 }
 
@@ -113,6 +114,7 @@ export function SelectionAskBar({
   open, selectionText, placement = 'floating', anchorRect = null, locale: localeProp,
   askLabel, askTitle, active = true, onAskSelection, actions, onDismiss, className,
 }: SelectionAskBarProps): ReactNode {
+  const viewportTop = useContext(WindowTopContext)
   const contextLocale = useUiLocale()
   const locale = localeProp ?? contextLocale
   const { active: screenActive } = useScreenTabHost()
@@ -177,6 +179,7 @@ export function SelectionAskBar({
         readSelectionVisualViewport(typeof window !== 'undefined' ? window : null),
         measuredSize,
         placement === 'bottom-dock',
+        viewportTop,
       )
     : null
   const effectivePlacement = touchLayout
@@ -198,7 +201,7 @@ export function SelectionAskBar({
   const barStyle = touchLayout
     ? touchLayout.vars
     : isDesktopFloating
-      ? computeFloatingCssVars(anchorRect, measuredSize)
+      ? computeFloatingCssVars(anchorRect, measuredSize, viewportTop)
       : undefined
   const showDismissButton = isTouchPlacement && onDismiss !== undefined
   const visibleActions = actions?.filter((a) => a.disabled !== true) ?? []

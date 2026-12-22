@@ -1,4 +1,4 @@
-.toast-overlay { position: fixed; top: 56px; right: 16px; z-index: var(--z-toast); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: min(360px, calc(100vw - 32px)); max-height: calc(100dvh - 72px); pointer-events: none; }
+.toast-overlay { position: fixed; top: calc(var(--helmx-window-top) + 56px); right: 16px; z-index: var(--z-toast); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: min(360px, calc(100vw - 32px)); max-height: calc(var(--helmx-window-height) - 72px); pointer-events: none; }
 @keyframes helmxToastEnter {
   from { opacity: 0; transform: translate3d(12px, -4px, 0) scale(0.98); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }

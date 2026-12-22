@@ -45,20 +45,21 @@ export function computeTouchSelectionLayout(
   vv: SelectionVisualViewportBox | null,
   measured: { width: number; height: number } | null,
   forceBottomDock = false,
+  viewportTop = 0,
 ): ComputedTouchSelectionLayout {
   const w = measured && measured.width > 0 ? measured.width : 140
   const h = measured && measured.height > 0 ? measured.height : 40
   if (vv === null) return { mode: 'bottom-dock', useVisualViewportVars: false, vars: undefined }
 
-  const vvTop = vv.offsetTop
+  const vvTop = Math.max(vv.offsetTop, viewportTop)
   const vvLeft = vv.offsetLeft
-  const vvBottom = vvTop + vv.height
+  const vvBottom = vv.offsetTop + vv.height
   const minLeft = vvLeft + TOUCH_VIEWPORT_MARGIN
   const maxLeft = Math.max(minLeft, vvLeft + vv.width - w - TOUCH_VIEWPORT_MARGIN)
   const clampLeft = (rawLeft: number): number => Math.round(Math.min(Math.max(minLeft, rawLeft), maxLeft))
 
   const buildVisualViewportBottomDock = (): ComputedTouchSelectionLayout => {
-    const needsVvPin = vv.keyboardOpen || vvTop > 0 || vvLeft > 0 || Math.abs(vv.layoutHeight - vv.height) >= 24
+    const needsVvPin = vv.keyboardOpen || vv.offsetTop > 0 || vvLeft > 0 || Math.abs(vv.layoutHeight - vv.height) >= 24
     if (!needsVvPin) return { mode: 'bottom-dock', useVisualViewportVars: false, vars: undefined }
     const top = Math.round(Math.max(vvTop + 8, vvBottom - h - KEYBOARD_DOCK_BOTTOM_GAP))
     const left = clampLeft(vvLeft + (vv.width - w) / 2)

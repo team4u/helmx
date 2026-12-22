@@ -7,7 +7,8 @@
   },
   "include": [
     "test/**/*.ts",
-    "test/**/*.tsx"
+    "test/**/*.tsx",
+    "../plugins/src/client-css.d.ts"
   ],
   "exclude": [
     "test/profile-binding.test.ts"

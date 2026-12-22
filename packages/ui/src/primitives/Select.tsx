@@ -15,6 +15,7 @@ import {
   type SelectOption,
 } from './primitive-helpers.js'
 import { useFloatingPortalContainer } from './floating-portal-container.js'
+import { useWindowCollisionPadding } from './window-viewport.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 
@@ -117,6 +118,7 @@ function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T
     popoverClassName,
   } = props
   const s = useSharedSelectState(props)
+  const collisionPadding = useWindowCollisionPadding()
   const [mounted, setMounted] = useState(false)
   useEffect(() => { setMounted(true) }, [])
 
@@ -163,6 +165,7 @@ function SingleSelectInner<T extends string = string>(props: SingleSelectProps<T
               side={s.popperSide}
               sideOffset={4}
               avoidCollisions
+              collisionPadding={collisionPadding}
               data-plugin-id={s.pluginScopeId}
               className={joinClass('helmx-select-popover', popoverClassName)}
               style={s.layeredPopoverStyle}

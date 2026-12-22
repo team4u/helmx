@@ -24,7 +24,10 @@
   transform-origin: var(--radix-popper-transform-origin, center);
   animation: helmxPopoverEnter var(--dur-fast) var(--ease-out);
 }
-.helmx-popover-content { max-width: calc(100vw - 16px); }
+.helmx-popover-content {
+  max-width: calc(100vw - 16px); max-height: var(--radix-popover-content-available-height, none);
+}
+.helmx-popover-content:where(:not(:has(.helmx-popover-arrow))) { overflow-y: auto; overscroll-behavior: contain; }
 .helmx-dropdown-content {
   min-width: 180px;
   max-height: min(70vh, var(--radix-dropdown-menu-content-available-height, 70vh));
@@ -38,7 +41,7 @@
 /* On-demand coordinate-anchored context menu virtual trigger */
 .helmx-context-menu-anchor {
   --helmx-context-x: 0px; --helmx-context-y: 0px;
-  position: fixed; left: var(--helmx-context-x); top: var(--helmx-context-y);
+  position: fixed; left: var(--helmx-context-x); top: max(var(--helmx-window-top), var(--helmx-context-y));
   width: 1px; height: 1px; margin: 0; padding: 0; border: 0;
   opacity: 0; pointer-events: none; overflow: hidden; contain: strict;
 }

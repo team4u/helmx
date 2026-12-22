@@ -186,10 +186,11 @@
 .helmx-tab-strip-overflow-count { font-variant-numeric: tabular-nums; }
 
 /* "All open tabs" Popover */
-.helmx-tab-strip-popover { min-width: 220px; max-width: 320px; }
+.helmx-tab-strip-popover { display: flex; flex-direction: column; min-width: 220px; max-width: 320px; }
+.helmx-tab-strip-popover > .popover-header { flex-shrink: 0; }
 .helmx-tab-strip-popover-list,
 .helmx-tab-strip-popover-group { display: flex; flex-direction: column; gap: 1px; }
-.helmx-tab-strip-popover-list { max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
+.helmx-tab-strip-popover-list { min-height: 0; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
 .helmx-tab-strip-popover-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line-2); }
 .helmx-tab-strip-popover-group:first-child { margin-top: 0; padding-top: 0; border-top: none; }
 .helmx-tab-strip-popover-group-header {

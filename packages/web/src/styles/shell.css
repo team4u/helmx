@@ -1,4 +1,4 @@
-.helmx-shell { display: flex; width: 100vw; height: 100dvh; overflow: hidden; background: var(--bg); }
+.helmx-shell { display: flex; width: 100vw; height: var(--helmx-window-height); overflow: hidden; background: var(--bg); }
 .helmx-shell.is-resizing-sidebar { user-select: none; cursor: col-resize; }
 .helmx-toast-portal-host { display: contents; }
 .helmx-sidebar { --helmx-sidebar-width: 296px; position: relative; width: var(--helmx-sidebar-width); min-width: var(--helmx-sidebar-width); flex-shrink: 0; height: 100%; display: flex; flex-direction: row; background: var(--bg-subtle); border-right: 1px solid var(--border); overflow: hidden; }
@@ -57,7 +57,7 @@
   .helmx-shell.sidebar-collapsed .rail-space-dot-collapsed-only { display: block; }
   .helmx-sidebar.helmx-sidebar-rail-only .desktop-sidebar-expand-btn { display: none; }
 }
-.app-loading-screen, .auth-gate { width: 100vw; height: 100dvh; display: flex; align-items: center; justify-content: center; }
+.app-loading-screen, .auth-gate { width: 100vw; height: var(--helmx-window-height); display: flex; align-items: center; justify-content: center; }
 .app-loading-screen { color: var(--fg-muted); font-size: 13px; }
 .app-loading-screen .loading-state, .screen-loading .loading-state { padding: 0; font-size: inherit; }
 .auth-gate { background: var(--bg); padding: 24px; }
@@ -66,8 +66,8 @@
 .auth-gate-brand { display: flex; align-items: center; gap: 8px; }
 .auth-gate-title { font-size: 16px; font-weight: 600; }
 .auth-gate-desc { font-size: 12.5px; color: var(--fg-muted); line-height: 1.5; }
-.right-stage-overlay-backdrop { position: fixed; inset: 0; background: var(--bg-backdrop); backdrop-filter: blur(8px) saturate(1.1); -webkit-backdrop-filter: blur(8px) saturate(1.1); border: none; cursor: pointer; animation: helmxOverlayFadeIn var(--dur-normal) var(--ease-out); }
-.right-stage-overlay-dialog { position: fixed; top: 0; right: 0; bottom: 0; width: min(740px, 94vw); box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--border); box-shadow: var(--shadow-drawer); overflow: hidden; animation: drawerSlideIn var(--dur-normal) var(--ease-out); }
+.right-stage-overlay-backdrop { position: fixed; inset: var(--helmx-window-top) 0 0; background: var(--bg-backdrop); backdrop-filter: blur(8px) saturate(1.1); -webkit-backdrop-filter: blur(8px) saturate(1.1); border: none; cursor: pointer; animation: helmxOverlayFadeIn var(--dur-normal) var(--ease-out); }
+.right-stage-overlay-dialog { position: fixed; top: var(--helmx-window-top); right: 0; bottom: 0; width: min(740px, 94vw); box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--border); box-shadow: var(--shadow-drawer); overflow: hidden; animation: drawerSlideIn var(--dur-normal) var(--ease-out); }
 .right-stage-overlay-dialog:focus, .right-stage-overlay-dialog:focus-visible { outline: none; }
 .right-stage-shell.is-inline, .right-stage-body, .right-stage-frame, .right-stage-conv-frame, .right-stage-wb-frame, .right-stage-target-frame, .helmx-workbench-view { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .right-stage-shell.is-inline { height: 100%; }
@@ -104,12 +104,12 @@
 .workspace-tab-split-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .workspace-tab-split-expand-btn { position: relative; flex-shrink: 0; }
 .workspace-tab-split-expand-btn[data-badge-tone]::after { content: ''; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--accent); border: 1.5px solid var(--tab-rail-bg, var(--bg-subtle)); box-sizing: content-box; pointer-events: none; }
-.connection-banner { position: fixed; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: var(--z-banner); display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; max-width: min(640px, calc(100vw - 32px)); padding: 6px 14px; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: var(--radius-pill); box-shadow: var(--shadow-md); color: var(--warn); font-size: 12px; line-height: 1.4; }
+.connection-banner { position: fixed; top: calc(var(--helmx-window-top) + max(10px, env(safe-area-inset-top))); left: 50%; transform: translateX(-50%); z-index: var(--z-banner); display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; max-width: min(640px, calc(100vw - 32px)); padding: 6px 14px; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: var(--radius-pill); box-shadow: var(--shadow-md); color: var(--warn); font-size: 12px; line-height: 1.4; }
 .connection-banner-hint { color: var(--fg-secondary); }
 .screen-loading, .lazy-load-error { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .screen-loading { color: var(--fg-muted); font-size: 12.5px; }
-.screen-loading-overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: var(--z-loading-overlay); flex: none; padding: 10px 16px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
-.lazy-load-error-overlay { position: fixed; inset: 0; z-index: var(--z-error-overlay); background: var(--bg-backdrop); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.screen-loading-overlay { position: fixed; top: calc(var(--helmx-window-top) + var(--helmx-window-height) / 2); left: 50%; transform: translate(-50%, -50%); z-index: var(--z-loading-overlay); flex: none; padding: 10px 16px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
+.lazy-load-error-overlay { position: fixed; inset: var(--helmx-window-top) 0 0; z-index: var(--z-error-overlay); background: var(--bg-backdrop); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .lazy-load-error .callout { max-width: 420px; align-items: flex-start; background: var(--bg-elevated); box-shadow: var(--shadow-lg); }
 .lazy-load-error-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .lazy-load-error-body p { margin: 0; font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }
@@ -156,24 +156,3 @@
 /* The persistent stage host and its parking slots are layout-transparent in the inline pane and in the overlay dialog. */
 .right-stage-stage-slot, .right-stage-stage-host { display: contents; }
 .right-stage-tab-count-btn { flex-shrink: 0; }
-
-/* 桌面 PWA 沉浸式标题栏（manifest `display_override: window-controls-overlay`）：系统标题栏隐藏，窗口按钮叠在视口右上角。
-   贴顶的顶栏本体兼任窗口拖拽区，其内可交互元素必须显式 no-drag（否则点击会被当作拖动窗口），顶栏右侧内边距按
-   `titlebar-area-*` 给窗口按钮让位。整段仅在 WCO 生效时匹配：浏览器标签页、移动端以及用户在 `...` 菜单切回系统
-   标题栏时零残留。新增贴顶顶栏 / 横幅时须同步加入下方拖拽区与让位两组规则。 */
-@media (display-mode: window-controls-overlay) {
-  :root { --helmx-wco-controls-w: calc(100vw - env(titlebar-area-x, 0vw) - env(titlebar-area-width, 100vw)); }
-  .activity-rail, .sidebar-header, .workspace-tab-bar, .right-stage-tab-bar,
-  .helmx-main-stage:not(:has(> .workspace-tab-bar)) .helmx-primary-pane :is(.pane-topbar, .home-landing-skeleton-bar),
-  .app-loading-screen, .auth-gate, .connection-screen { -webkit-app-region: drag; app-region: drag; }
-  .activity-rail :is(button, a, input, .activity-rail-quick, .activity-rail-footer),
-  .sidebar-header :is(button, a, input),
-  :is(.workspace-tab-bar, .right-stage-tab-bar) :is(.helmx-tab-strip-item, button, a, input),
-  .helmx-primary-pane .pane-topbar :is(button, a, input, textarea, .pane-title),
-  :is(.app-loading-screen, .auth-gate, .connection-screen) :is(button, a, input, .helmx-card) { -webkit-app-region: no-drag; app-region: no-drag; }
-  .workspace-tab-bar { --tab-strip-h: max(36px, env(titlebar-area-height, 0px)); padding-right: calc(8px + var(--helmx-wco-controls-w)); }
-  .helmx-tab-strip.right-stage-tab-bar { padding-right: calc(8px + var(--helmx-wco-controls-w)); }
-  .helmx-main-stage:not(:has(> .workspace-tab-bar)) .helmx-primary-pane .pane-topbar { padding-right: calc(16px + var(--helmx-wco-controls-w)); }
-  .helmx-main-stage > .version-banner { padding-right: calc(16px + var(--helmx-wco-controls-w)); }
-  .helmx-main-stage > .helmx-card.hub-update-card { margin-right: calc(16px + var(--helmx-wco-controls-w)); }
-}
