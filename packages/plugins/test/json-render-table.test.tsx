@@ -7,6 +7,7 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'vitest'
+import { deferred } from '@helmx/test-kit'
 import { normalizeSpec, type NormalizedSpecNode } from '../src/json-render/client/spec-normalize.js'
 import { resolveSpecAction } from '../src/json-render/client/spec-action.js'
 import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
@@ -526,8 +527,9 @@ test('分页：范围文案、页码夹取、每页条数切换、双语', (t) =
 test('导出：点击时才序列化（渲染不预造），单格式直接复制，多格式菜单；exportable:false 隐藏', async (t) => {
   const { container, root } = mount(t)
   const copied: string[] = []
+  const write = deferred<void>()
   const origClipboard = (globalThis.navigator as { clipboard?: unknown } | undefined)?.clipboard
-  Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text) } } })
+  Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text); if (copied.length === 2) await write.promise } } })
   t.onTestFinished(() => { if (origClipboard === undefined) delete (globalThis.navigator as { clipboard?: unknown }).clipboard; else Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: origClipboard }) })
   const ctx = makeCtx()
   root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: true, filter: { field: 'status', value: 'online', allValue: 'all' } }, ctx)
@@ -546,9 +548,12 @@ test('导出：点击时才序列化（渲染不预造），单格式直接复�
   assert.ok(container.querySelector('.jr-toolbar-actions') === null)
   root.render({ component: 'Table', rowKey: 'id', rows, columns, exportable: ['json'] }, makeCtx())
   assert.ok(container.querySelector('.jr-toolbar-actions button') !== null, '单选项渲染直接按钮')
-  click(container.querySelector('.jr-toolbar-actions button')!)
-  assert.ok(copied.length === 2)
+  const exportButton = container.querySelector<HTMLButtonElement>('.jr-toolbar-actions button')!
+  await React.act(async () => { exportButton.click(); exportButton.click() })
+  assert.ok(copied.length === 2 && exportButton.disabled)
   assert.ok(copied[1]!.startsWith('['))
+  await React.act(async () => write.resolve())
+  assert.ok(!exportButton.disabled)
 })
 
 test('只读：搜索/过滤/选择/展开/导出全部禁用或隐藏，但内容可浏览', (t) => {

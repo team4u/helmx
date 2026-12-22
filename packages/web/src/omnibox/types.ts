@@ -43,6 +43,7 @@ export interface OmniboxPluginActionIntent {
   input?: Record<string, unknown>
   confirm?: OmniboxActionConfirm
   successNotice?: string
+  noticeLevel?: 'info' | 'success'
 }
 export type OmniboxIntent =
   | { type: 'activate-tab'; tabKey: string; splitTarget?: ResolvedTarget }

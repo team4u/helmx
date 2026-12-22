@@ -57,7 +57,6 @@ const ScreenParamKey = TB.pattern(UI_SPEC_PATTERNS.screenParamKey, { minLength: 
 const MarkReadSchema = TB.strictObj({
   actionId: TB.pattern(UI_SPEC_PATTERNS.commandActionId),
   itemIdParam: TB.opt(ScreenParamKey),
-  allParam: TB.opt(ScreenParamKey),
   tones: TB.opt(TB.arr(TB.en(SCREEN_ACTIVITY_MARK_READ_TONES), { minItems: 1 })),
 })
 

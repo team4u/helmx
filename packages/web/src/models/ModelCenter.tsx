@@ -2,7 +2,7 @@ import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, Stack, usePersistedState } from '@helmx/ui'
-import { useHostModels } from '@helmx/plugin-client'
+import { modelCatalogRefreshNotice, resolveModelPickerCopy, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { CenterTabSwitch, GuidedStepStrip, ToolbarAction } from '../centers/CenterPrimitives.js'
 import { notify, notifyError, useCenterFilters } from '../centers/center-hooks.js'
@@ -39,7 +39,7 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
   const storeProviders = useProviders()
   const credentials = useCredentials()
   const { refreshAssets, pushNotice } = useStoreActions()
-  const { t } = useWebLocale()
+  const { t, locale } = useWebLocale()
   useSearchFocusAnchor()
 
   const [catalog, setCatalog] = useState<ModelProviderSummary[]>([])
@@ -104,16 +104,9 @@ export function ModelCenter({ isSplit = false, inlineDialog = false, providers: 
       const result = await assetsApi.refreshModels()
       setCatalog(result.providerCatalog)
       await refreshAssets?.()
-      const failures = Object.entries(result.errors).map(([id, error]) => `${id}: ${error}`)
-      const diagnostics = failures.join(' · ')
-      if (result.aborted) {
-        notify(pushNotice, 'error', t('models.refresh.cancelled'), diagnostics || undefined)
-      } else if (failures.length > 0) {
-        notify(pushNotice, 'warning', t('models.notice.catalogRefreshProviderErrors', { count: failures.length }), diagnostics)
-      } else {
-        notify(pushNotice, 'success', t('models.notice.catalogRefreshed'))
-      }
-    } catch (err) { notifyError(pushNotice, t('models.notice.catalogRefreshFailed'), err) }
+      const notice = modelCatalogRefreshNotice(result, resolveModelPickerCopy(locale))
+      notify(pushNotice, notice.level, notice.title, notice.body)
+    } catch (err) { notifyError(pushNotice, resolveModelPickerCopy(locale).catalogRefreshFailed, err) }
     finally { setRefreshingCatalog(false) }
   }
 

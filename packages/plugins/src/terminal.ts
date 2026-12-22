@@ -822,7 +822,7 @@ export function createTerminalPlugin(): PluginDefinition {
           keyParams: ['id'], requiredKeyParams: ['id'], itemIcon: 'terminal', titleParam: 'id',
           itemStatus: {
             doc: C.TERMINAL_SUMMARY_DOC, itemsField: 'terminals', keyParam: 'id', pruneMissing: true,
-            markRead: { actionId: 'mark_read', itemIdParam: 'id', allParam: 'all', tones: ['done'] },
+            markRead: { actionId: 'mark_read', itemIdParam: 'id', tones: ['done'] },
           },
         },
         client: { module: 'screen.tsx', export: 'TerminalWorkspaceScreen' },

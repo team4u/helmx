@@ -4,7 +4,7 @@
  */
 import { Fragment, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
-import type { HelmxLocale } from '@helmx/protocol/browser'
+import type { HelmxLocale, UiNoticeLevel } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, IconButton, isImeComposingEvent, Select } from '@helmx/ui'
 import { PluginClientHostContext } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
@@ -36,7 +36,7 @@ export interface TemplateSlotComposerProps {
   locale?: HelmxLocale
   copy?: TemplateSlotComposerCopyOverride
   allowedFormats?: ReadonlyArray<TemplateSlotFormat>
-  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
+  onNotice?: (message: string, tone: UiNoticeLevel, body?: string) => void
   handleRef?: React.RefObject<TemplateSlotComposerHandle | null>
   onSlotChange: (name: string, value: string) => void
   onSubmit: (event: TemplateSlotSubmitEvent) => void
@@ -66,7 +66,7 @@ export function TemplateSlotComposer({
   const copy = useResolvedCopy(TEMPLATE_SLOT_COMPOSER_COPY, effectiveLocale, copyOverride)
   const allowedFormatSet = useMemo(() => (allowedFormats !== undefined ? new Set(allowedFormats) : null), [allowedFormats])
   const onNotice = useMemo(
-    () => onNoticeProp ?? (hostPort !== null ? (msg: string, tone: 'info' | 'warning' | 'error') => hostPort.notify(msg, tone) : undefined),
+    () => onNoticeProp ?? (hostPort !== null ? (msg: string, tone: UiNoticeLevel, body?: string) => hostPort.notify(msg, tone, undefined, { body }) : undefined),
     [hostPort, onNoticeProp],
   )
 

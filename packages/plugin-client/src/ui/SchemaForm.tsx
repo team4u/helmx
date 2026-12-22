@@ -3,7 +3,7 @@
  * Exports only the component and its TypeScript props type (Fast Refresh compliant).
  */
 import React, { useEffect, useRef, useState, type ReactNode } from 'react'
-import { readSchemaValuePath, type HelmxLocale } from '@helmx/protocol/browser'
+import { readSchemaValuePath, type HelmxLocale, type UiNoticeLevel } from '@helmx/protocol/browser'
 import { Button, ErrorText, Field, HelperText, IconButton, Input, isImeComposingEvent, ScreenSection, Stack } from '@helmx/ui'
 import { usePluginLocale } from '../i18n.js'
 import { useResolvedCopy } from '../internal/hooks.js'
@@ -33,7 +33,7 @@ export interface SchemaFormProps {
   copy?: Partial<SchemaFormCopy>
   fieldCopy?: SchemaFieldControlCopyOverride
   className?: string
-  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
+  onNotice?: (message: string, tone: UiNoticeLevel, body?: string) => void
 }
 
 function focusFirstInvalidControl(container: HTMLElement | null): void {

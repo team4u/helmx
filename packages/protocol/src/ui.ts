@@ -74,7 +74,6 @@ export type ScreenActivityMarkReadTone = (typeof SCREEN_ACTIVITY_MARK_READ_TONES
 export interface ScreenActivityMarkReadSpec {
   actionId: string
   itemIdParam?: string
-  allParam?: string
   tones?: ScreenActivityMarkReadTone[]
 }
 
@@ -739,7 +738,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'createTemplateSession', 'updateTemplateSessionValue', 'renderTemplateText', 'findFirstMissingRequiredSlot',
   'isTemplateUntouched', 'findTemplateSlotOccurrences', 'formatTemplateSlotToken',
   'DirectoryPickerModal', 'DirectoryInput', 'formatModelShortName', 'resolveEffectiveThinkingLevel', 'resolveDefaultChainThinkingLevel',
-  'resolveModelPickerCopy', 'resolveSchemaFieldCopy', 'resolveSchemaFormCopy', 'mergeSchemaFormCopy',
+  'resolveModelPickerCopy', 'modelCatalogRefreshNotice', 'resolveSchemaFieldCopy', 'resolveSchemaFormCopy', 'mergeSchemaFormCopy',
   'SCHEMA_FORM_ENUM_UNSET_VALUE', 'allowsUnsetChoice', 'toSchemaFieldSpec', 'resolveSchemaFieldPlaceholder',
   'extractSchemaFormFields', 'buildSchemaFormInitialState', 'buildSchemaFormInitialValues',
   'validateAndBuildSchemaFormPayload', 'serializeSchemaFormValuesToJson', 'hydrateSchemaFormValuesFromJson', 'schemaFormErrorsFrom', 'isSchemaTimezoneValue', 'readSchemaValuePath', 'schemaValuePath',

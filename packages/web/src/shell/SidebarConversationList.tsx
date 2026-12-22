@@ -962,7 +962,10 @@ export function SidebarConversationList({ store, background, viewedConversationI
     const nextPinned = !conv.pinned
     try {
       await conversationsApi.patch(conv.id, { pinned: nextPinned })
-      pushNotice({ type: 'notification', level: 'success', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle') })
+      pushNotice({
+        type: 'notification', level: 'success', tag: `conversation-pin:${conv.id}`,
+        title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle', { title: conv.title || t('conv.labelWithId', { id: conv.id }) }),
+      })
     } catch (err) {
       pushNotice({ type: 'notification', level: 'error', title: t('shell.sidebar.pinFailed'), body: t('conv.row.errorBody', { id: conv.id, error: err instanceof Error ? err.message : String(err) }) })
     }

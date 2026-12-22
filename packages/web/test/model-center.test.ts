@@ -345,7 +345,7 @@ test('ModelCenter reports catalogue refresh diagnostics and uses a single line f
       const refresh = buttonByText(container, 'Refresh catalog')!
       await actClick(refresh)
       assert.equal(store.getNotices().length, 1)
-      assert.equal(store.getNotices()[0]?.level, 'warning')
+      assert.equal(store.getNotices()[0]?.level, 'error')
       assert.equal(store.getNotices()[0]?.body, 'magpie: Gateway unavailable')
 
       result = { ...result, aborted: true, errors: {} }

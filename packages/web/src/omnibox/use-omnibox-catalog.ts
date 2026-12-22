@@ -250,7 +250,7 @@ export function useOmniboxCatalog({
   const runPluginSecondaryAction = useCallback(async (intent: OmniboxPluginActionIntent): Promise<void> => {
     try {
       await actions.invokePluginAction(intent.pluginId, intent.actionId, intent.input)
-      if (intent.successNotice !== undefined) actions.pushNotice({ type: 'notification', level: 'success', title: intent.successNotice })
+      if (intent.successNotice !== undefined) actions.pushNotice({ type: 'notification', level: intent.noticeLevel ?? 'success', title: intent.successNotice })
     } catch (err: unknown) {
       actions.pushNotice({ type: 'notification', level: 'error', title: t('modals.palette.cmdFailed'), body: err instanceof Error ? err.message : String(err) })
     }

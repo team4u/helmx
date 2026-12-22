@@ -155,9 +155,9 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ['screen', { id: 'bad-act-field', activity: { doc: 'activity', itemsField: 'bad field' } }, 'activity.itemsField'],
     ['screen', { id: 'bad-act-param', activity: { doc: 'activity', itemParam: 'bad param' } }, 'activity.itemParam'],
     ['screen', { id: 'bad-act-quiet', activity: { doc: 'activity', quietNotify: 'yes' } }, 'activity.quietNotify'],
+    ['screen', { id: 'bad-act-mr-proto', activity: { doc: 'activity', markRead: { actionId: 'mark_read', itemIdParam: 'constructor' } } }, 'prototype key'],
     ['screen', { id: 'bad-act-mr-extra', activity: { doc: 'activity', markRead: { actionId: 'mark_read', extra: 1 } } }, 'activity.markRead'],
     ['screen', { id: 'bad-act-mr-tones', activity: { doc: 'activity', markRead: { actionId: 'mark_read', tones: ['blocked'] } } }, 'activity.markRead.tones'],
-    ['screen', { id: 'bad-act-mr-proto', activity: { doc: 'activity', markRead: { actionId: 'mark_read', allParam: 'constructor' } } }, 'prototype key'],
     ...mapBad<unknown>(
       [{}, ['runs'], { 'bad key': 'runs' }, { tab: ' runs ' }, { tab: '' }, { tab: 'a'.repeat(257) }, Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 'v']))],
       (defaultParams) => ['screen', { id: 'bad-act-dp', activity: { doc: 'activity', defaultParams } }, 'activity.defaultParams'],

@@ -61,7 +61,10 @@ export function ConversationRowActionsMenu({
     setPinning(true)
     try {
       await conversationsApi.patch(conversation.id, { pinned: nextPinned })
-      pushNotice({ type: 'notification', level: 'success', title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle') })
+      pushNotice({
+        type: 'notification', level: 'success', tag: `conversation-pin:${conversation.id}`,
+        title: t(nextPinned ? 'shell.sidebar.pinnedTitle' : 'shell.sidebar.unpinnedTitle', { title: conversation.title || t('conv.labelWithId', { id: conversation.id }) }),
+      })
       closeMenus()
     } catch (err) { notifyErr(t('shell.sidebar.pinFailed'), err) }
     finally { setPinning(false) }

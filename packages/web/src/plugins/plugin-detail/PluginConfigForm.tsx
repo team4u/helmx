@@ -60,8 +60,8 @@ export function PluginConfigForm({ pluginId, pluginName, config, locale, onSaved
     switchOn: t('plugins.config.switchOn'), switchOff: t('plugins.config.switchOff'),
     unsetOption: t('plugins.config.unsetOption'), modelUnset: t('plugins.config.modelUnset'),
     modelResetTitle: t('plugins.config.resetDefaultTitle'), nodeOffline: t('plugins.config.nodeOffline'),
-    referenceNotFound: t('plugins.config.referenceNotFound'), modelPicker: buildModelPickerControlCopy(t),
-  }), [t])
+    referenceNotFound: t('plugins.config.referenceNotFound'), modelPicker: buildModelPickerControlCopy(t, locale),
+  }), [t, locale])
 
   useEffect(() => {
     const previous = previousBaseline.current

@@ -494,7 +494,10 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
   // Export serialization is deferred to the click (CopyButton options are only labels here): never pre-build
   // large outputs during render. Errors are surfaced inline after the user invokes export.
   const [exportErrorText, setExportErrorText] = useState<string | null>(null)
-  const copyExport = useCallback((format: ExportFormat): void => {
+  const exportInFlight = useRef(false)
+  const [exportPending, setExportPending] = useState(false)
+  const copyExport = useCallback(async (format: ExportFormat): Promise<void> => {
+    if (exportInFlight.current) return
     let text: string
     try {
       text = serializeTableRows(filtered, exportColumns, format, locale)
@@ -503,11 +506,16 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
       setExportErrorText(`${tc(copyCtx, 'exportTooLarge')}${message}`)
       return
     }
+    exportInFlight.current = true
+    setExportPending(true)
     setExportErrorText(null)
-    void copyToClipboard(text).then((ok) => {
-      if (ok) ctx.notify?.(jrTr(locale, 'Table data copied', '已复制表格数据'), 'success')
+    try {
+      if (await copyToClipboard(text)) ctx.notify?.(jrTr(locale, 'Table data copied', '已复制表格数据'), 'success')
       else setExportErrorText(jrTr(locale, 'Copy failed', '复制失败'))
-    })
+    } finally {
+      exportInFlight.current = false
+      setExportPending(false)
+    }
   }, [filtered, exportColumns, locale, ctx, copyCtx])
   const exportOptions = exportFormats.map((format) => ({
     id: `export-${format}`,
@@ -552,19 +560,19 @@ export function TableImpl({ node, ctx, resolved }: SpecImplProps): ReactNode {
           {exportOptions.length > 0 && !readOnly && (
             <span className="jr-toolbar-actions">
               {exportOptions.length === 1 ? (
-                <Button size="sm" variant="secondary" icon="download" onClick={() => copyExport(exportOptions[0]!.format)}>
+                <Button size="sm" variant="secondary" icon="download" pending={exportPending} onClick={() => void copyExport(exportOptions[0]!.format)}>
                   <span className="pane-action-label">{tc(copyCtx, 'export')}</span>
                 </Button>
               ) : (
                 <DropdownMenuRoot>
                   <DropdownMenuTrigger asChild>
-                    <Button size="sm" variant="secondary" icon="download">
+                    <Button size="sm" variant="secondary" icon="download" pending={exportPending}>
                       <span className="pane-action-label">{tc(copyCtx, 'export')}</span>
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" portalled>
                     {exportOptions.map((o) => (
-                      <DropdownMenuItem key={o.id} icon="download" onSelect={() => copyExport(o.format)}>
+                      <DropdownMenuItem key={o.id} icon="download" onSelect={() => void copyExport(o.format)}>
                         {o.label}
                       </DropdownMenuItem>
                     ))}

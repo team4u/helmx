@@ -67,7 +67,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     subscribePlugins: sub((s) => s.pluginsSnapshot),
     getModels: store.getHostModelsSlice,
     subscribeModels: sub((s) => s.hostModelsSlice),
-    refreshModels: async () => { const res = await assetsApi.refreshModels(); await store.actions.refreshAssets(); return { errors: res.errors ?? {} } },
+    refreshModels: async () => { const res = await assetsApi.refreshModels(); await store.actions.refreshAssets(); return res },
     getNodes: store.getHostNodesSlice,
     subscribeNodes: sub((s) => s.hostNodesSlice),
     listNodeDirs: (nodeId, opts) => nodesApi.listDirs(nodeId, opts),

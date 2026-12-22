@@ -1,6 +1,6 @@
 /** Detail dialog for creating or editing a single model tier (`builtin:tiers`). */
 import type { ReactNode } from 'react'
-import type { HostModelsSlice } from '@helmx/protocol/browser'
+import type { HostModelsSlice, UiNoticeLevel } from '@helmx/protocol/browser'
 import {
   Badge, Button, Callout, ModalDialog, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
   type BadgeTone, type LocalizedText,
@@ -20,7 +20,7 @@ export interface TierDetailDialogProps {
   existingIds: ReadonlySet<string>; starterPresets: ReadonlyArray<StarterTierPreset>; hostModels: HostModelsSlice | undefined
   pickerCopy: Partial<ModelPickerControlCopy>; dirty: boolean; saving: boolean; busy: boolean; error: string | null
   locale: 'en' | 'zh-CN'; translate: (text: LocalizedText) => string
-  onNotice: (message: string, tone: 'info' | 'warning' | 'error') => void
+  onNotice: (message: string, tone: UiNoticeLevel, body?: string) => void
   onChange: (patch: Partial<TierFormDraft>) => void; onApplyPreset: (preset: StarterTierPreset) => void
   onSave: () => void; onRequestDelete: (item: TierItemView) => void; onClose: () => void
 }

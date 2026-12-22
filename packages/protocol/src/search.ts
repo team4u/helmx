@@ -120,6 +120,7 @@ export interface PluginSearchItemActionSecondaryAction {
   icon?: string
   confirm?: PluginSearchItemActionConfirm
   successNotice?: LocalizedText
+  noticeLevel?: 'info' | 'success'
   target?: never
 }
 

@@ -10,7 +10,9 @@ import {
   type HelmxLocale,
   type HostModelEntry,
   type HostModelsSlice,
+  type ModelProvidersRefreshResult,
   type ModelTierCatalogEntry,
+  type UiNoticeLevel,
   type PromptModelScope,
 } from '@helmx/protocol/browser'
 import { scrollListItemIntoView, useListHoverGuard, type ListHoverPointerEvent } from '@helmx/ui'
@@ -156,6 +158,7 @@ const MODEL_PICKER_COPY_ENTRIES = {
   catalogUnavailable: ['Model catalog unavailable', '模型目录不可用'],
   catalogPartialFailure: ['Some provider catalog refreshes failed', '部分供应商目录刷新失败'],
   catalogRefreshed: ['Model catalog refreshed', '已刷新模型目录'],
+  catalogRefreshCancelled: ['Model catalog refresh was cancelled; retry.', '模型目录刷新已取消，请重试。'],
   catalogRefreshFailed: ['Failed to refresh model catalog', '刷新模型目录失败'],
 } as const
 
@@ -175,6 +178,22 @@ export const DEFAULT_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = MODEL
 export const ZH_CN_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = MODEL_PICKER_COPY.zhCN
 export const resolveModelPickerCopy = (locale: HelmxLocale): ModelPickerControlCopy => MODEL_PICKER_COPY.resolve(locale)
 export const formatModelPickerCopy = formatCopyTemplate
+
+type ModelCatalogRefreshCopy = Pick<ModelPickerControlCopy, 'catalogPartialFailure' | 'catalogRefreshed' | 'catalogRefreshFailed' | 'catalogRefreshCancelled'>
+
+export function modelCatalogRefreshNotice(
+  result: Pick<ModelProvidersRefreshResult, 'aborted' | 'errors' | 'providers' | 'providerCatalog'>,
+  copy: ModelCatalogRefreshCopy,
+): { level: UiNoticeLevel; title: string; body?: string } {
+  const failures = Object.entries(result.errors)
+  const body = failures.map(([provider, error]) => `${provider}: ${error}`).join('\n')
+  if (result.aborted) return { level: 'error', title: copy.catalogRefreshCancelled, body: body || undefined }
+  if (failures.length === 0) return { level: 'success', title: copy.catalogRefreshed }
+  const requested = result.providers.length > 0 ? result.providers : result.providerCatalog.filter(({ dynamic }) => dynamic).map(({ id }) => id)
+  return requested.some((id) => !Object.hasOwn(result.errors, id))
+    ? { level: 'warning', title: copy.catalogPartialFailure, body }
+    : { level: 'error', title: copy.catalogRefreshFailed, body }
+}
 
 export interface ModelPickerNextTurnMode {
   model?: string
@@ -220,7 +239,7 @@ export interface ModelPickerControlProps {
   excludeAgentTurnModels?: boolean
   disabled?: boolean
   pending?: boolean
-  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
+  onNotice?: (message: string, tone: UiNoticeLevel, body?: string) => void
   onApply: (model: string, thinkingLevel: string | null) => void | Promise<void>
   onResetDefault?: () => void | Promise<void>
   onCatalogRefreshed?: () => void | Promise<void>
@@ -399,13 +418,10 @@ export function useModelPickerState(
       if (!isCurrent()) return
       await onCatalogRefreshed?.()
       if (!isCurrent()) return
-      const errors = Object.entries(res?.errors ?? {})
-      onNotice?.(
-        errors.length > 0 ? `${copy.catalogPartialFailure} — ${errors.map(([p, err]) => `${p}: ${err}`).join('; ')}` : copy.catalogRefreshed,
-        errors.length > 0 ? 'warning' : 'info',
-      )
+      const notice = modelCatalogRefreshNotice(res, copy)
+      onNotice?.(notice.title, notice.level, notice.body)
     } catch (err) {
-      if (isCurrent()) onNotice?.(`${copy.catalogRefreshFailed} — ${formatErrorMessage(err)}`, 'error')
+      if (isCurrent()) onNotice?.(copy.catalogRefreshFailed, 'error', formatErrorMessage(err))
     } finally {
       refreshReq.finish(gen)
     }
