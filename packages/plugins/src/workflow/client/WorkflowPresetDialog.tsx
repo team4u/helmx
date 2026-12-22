@@ -70,7 +70,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
     argsState.reset(savedWorkflows.find((w) => w.name === next.workflowName)?.inputSchema, preset?.args ?? initialDraft?.args)
   }, [resetIdentity])
 
-  const saveCtl = useWorkflowAction(() => COPY.save, false), deleteCtl = useWorkflowAction(() => COPY.delete)
+  const saveCtl = useWorkflowAction(() => COPY.save, false), deleteCtl = useWorkflowAction(() => COPY.delete, false)
   const presetRunsQuery = useWorkflowRunsQuery({ presetId: preset?.id, limit: 50, enabled: !isCreate && drawerTab === 'runs', refreshKey: signal?.rev ?? 0 })
 
   const workflowOptions = useMemo(() => {
@@ -102,7 +102,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
       onSuccess: (raw) => {
         const parsed = parseWorkflowPresetSaveResult(raw)
         if (!parsed) return argsState.setError(t(COPY.presetsSaveInvalid))
-        ctx.notify(presetSavedNotice(parsed.preset.name, parsed.created, locale))
+        ctx.notify(presetSavedNotice(parsed.preset.name, parsed.created, locale), 'success')
         onSaved(parsed.preset)
       },
       onError: argsState.applyServerError,
@@ -141,7 +141,6 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
         <SwitchField label={t(COPY.presetsFieldConfirm)} hint={t(COPY.presetsFieldConfirmHint)} checked={draft.confirmBeforeRun} onChange={(confirmBeforeRun) => patchDraft({ confirmBeforeRun })} />
         <SwitchField label={t(COPY.presetsFieldPinned)} hint={t(COPY.presetsFieldPinnedHint)} checked={draft.pinned} onChange={(pinned) => patchDraft({ pinned })} rowClass="wf-preset-confirm-row" />
       </Stack>
-      {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
     </div>
   )
 
@@ -168,6 +167,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
           </>
         }
       >
+        {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
         {isCreate ? renderConfigForm() : (
           <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : 'config')}>
             <TabsList>
@@ -186,7 +186,7 @@ export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inl
           open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen} inline={inline} danger pending={deleteCtl.pending}
           title={t(COPY.presetsDeleteTitle)} description={presetDeleteConfirmDesc(preset.name, locale)}
           confirmText={deleteCtl.pending ? t(COPY.deleting) : t(COPY.presetsDeleteConfirmBtn)} cancelText={t(COPY.cancel)}
-          onConfirm={() => void deleteCtl.run('preset_delete', { id: preset.id }, { onSuccess: () => { ctx.notify(presetDeletedNotice(preset.name, locale)); setDeleteConfirmOpen(false); onDeleted() } })}
+          onConfirm={() => void deleteCtl.run('preset_delete', { id: preset.id }, { onSuccess: () => { ctx.notify(presetDeletedNotice(preset.name, locale), 'success'); setDeleteConfirmOpen(false); onDeleted() } })}
         />
       ) : undefined}
     </>

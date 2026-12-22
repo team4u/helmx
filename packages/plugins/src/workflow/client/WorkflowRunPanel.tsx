@@ -68,7 +68,7 @@ function WorkflowRunCard(props: {
           {canResume ? (
             <IconButton
               variant="secondary" size="xs" icon="rotate-cw" pending={actionCtl.pendingKey === `resume:${run.id}`} disabled={actionCtl.pending} label={t(COPY.resume)} title={t(COPY.resume)}
-              onClick={() => launchExistingWorkflowRun(actionCtl, { run, kind: 'resume', onSuccess: (newId) => ctx.notify(resumeInitiatedNotice(newId, locale)) })}
+              onClick={() => launchExistingWorkflowRun(actionCtl, { run, kind: 'resume', onSuccess: (newId) => ctx.notify(resumeInitiatedNotice(newId, locale), 'info') })}
             />
           ) : null}
           {canReplay ? (
@@ -77,7 +77,7 @@ function WorkflowRunCard(props: {
               pending={actionCtl.pendingKey === `replay:${run.id}`} disabled={actionCtl.pending}
               onSubmitArgs={(args, cb) => launchExistingWorkflowRun(actionCtl, {
                 run, kind: 'replay', args,
-                onSuccess: (newRunId) => { if (newRunId !== undefined) ctx.notify(replayAcceptedNotice(newRunId, locale)); cb.resetAndClose() },
+                onSuccess: (newRunId) => { if (newRunId !== undefined) ctx.notify(replayAcceptedNotice(newRunId, locale), 'info'); cb.resetAndClose() },
                 onError: cb.setError,
               })}
             />

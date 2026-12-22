@@ -41,7 +41,7 @@ export function TriggersManagerScreen(props: TriggersManagerScreenProps): ReactN
         </ScreenToolbar>
       }
     >
-      {actions.error !== undefined ? <Callout tone="err"><span className="callout-text">{actions.error}</span></Callout> : null}
+      {!model.dialogVisible && actions.error !== undefined ? <Callout tone="err"><span className="callout-text">{actions.error}</span></Callout> : null}
 
       <TriggerRoster
         kind={model.activeTab} loading={isCron ? model.cronsLoading : model.webhooksLoading}

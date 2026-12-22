@@ -262,7 +262,7 @@ test('工作流库 Screen：ListRow 列表、push 深链、搜索；详情抽屉
     await actClick([...dialog.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete').at(-1)!)
     await flushAct()
     assert.deepEqual([h.log.actions.find((c) => c.actionId === 'delete')?.input, props.setParamsRecords.filter((r) => r.patch['wf'] === undefined).at(-1)], [{ name: 'release' }, { patch: { wf: undefined }, options: undefined }])
-    assert.ok(h.log.notices.some((n) => n.message.includes('Deleted workflow release')) && h.log.actions.filter((c) => c.actionId === 'list').length >= 2)
+    assert.ok(h.log.notices.some((n) => n.tone === 'success' && n.message.includes('Deleted workflow release')) && h.log.actions.filter((c) => c.actionId === 'list').length >= 2)
   })
 })
 
@@ -328,7 +328,7 @@ test('缺少 Profile 时仍打开标准新建草稿', async () => {
 test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实时刷新/Ask 审批/mark_read -> 带结果进对话', async () => {
   const initialRun = makeWfRun('wf_std_1', 'audit', { savedName: 'audit', nodeId: 'gpu-box', cwd: '/srv/app', profileId: 'ops', carrierConversationId: 41, updatedAt: 1100, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'running', conversationId: 42, startedAt: 1005 }] })
   const settledRun: WorkflowRunSummary = { ...initialRun, status: 'completed', updatedAt: 2000, result: 'Audit finished cleanly', hasResult: true, nodes: [{ id: 'step-0', kind: 'agent', label: 'Inspect repo', status: 'done', conversationId: 42, startedAt: 1005, settledAt: 1990 }] }
-  let inspectCalls = 0
+  let inspectCalls = 0, createCalls = 0
   await mountLibrary({
     conversations: [makeConvSummary(41, { title: '[workflow] audit', ownedBy: 'helmx', pendingAskCount: 0 }), makeConvSummary(42, { title: 'Inspect repo', ownedBy: 'helmx', parentConversationId: 41, pendingAskCount: 1 })],
     nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu-1' }],
@@ -339,7 +339,10 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
       if (pluginId === 'builtin:workflow' && actionId === 'get') return { workflow: { name: 'audit', description: 'Run audit', updatedAt: 1, size: 100, script: 'export const meta = { name: "audit", description: "d" }\nreturn 1' } }
       if (pluginId === 'builtin:workflow' && actionId === 'run') return { run: initialRun }
       if (pluginId === 'builtin:workflow' && actionId === 'inspect') return { run: ++inspectCalls === 1 ? initialRun : settledRun }
-      if (pluginId === 'core:conversations' && actionId === 'create') return makeConvSummary(99, { title: String((input as { title?: string }).title ?? 'new'), ownedBy: 'human' })
+      if (pluginId === 'core:conversations' && actionId === 'create') {
+        if (++createCalls === 1) throw new Error('Target node is offline')
+        return makeConvSummary(99, { title: String((input as { title?: string }).title ?? 'new'), ownedBy: 'human' })
+      }
       return pluginId === 'core:conversations' && actionId === 'send' ? { submissionId: 777 } : undefined
     },
   }, { wf: 'audit' }, async ({ h, props, ui, rerender }) => {
@@ -366,8 +369,14 @@ test('Standalone 全链路：表单填参提交 -> 通知模式 -> RunDrawer 实
     assert.match(runDrawer.textContent!, /Audit finished cleanly/)
     assert.deepEqual(h.log.actions.filter((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'mark_read').map((a) => a.input), [{ runId: 'wf_std_1' }])
 
-    await actClick(buttonByText(runDrawer, 'Discuss result'))
+    const discuss = buttonByText(runDrawer, 'Discuss result')
+    await actClick(discuss)
+    assert.match(runDrawer.textContent ?? '', /Discuss result failed: Target node is offline/)
+    assert.deepEqual(h.log.notices, [])
+    assert.deepEqual(h.log.screens, [])
+    await actClick(discuss)
     await flushAct()
+    assert.doesNotMatch(runDrawer.textContent ?? '', /Target node is offline/)
     assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'core:conversations' && a.actionId === 'create')?.input, { title: 'audit (wf_std_1)', nodeId: 'gpu-box', cwd: '/srv/app', profileId: 'ops' })
     const sendIn = h.log.actions.find((a) => a.pluginId === 'core:conversations' && a.actionId === 'send')?.input as { conversationId?: number; text?: string }
     assert.ok(sendIn.conversationId === 99 && /Audit finished cleanly/.test(sendIn.text ?? ''))
@@ -586,7 +595,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
     assert.equal(clicked, true)
 
     await act(async () => { await triggerFileInputChange(fileInput, { name: 'empty.js', size: 3, text: async () => '   ' }) })
-    assert.ok(h.log.actions.filter((a) => a.actionId === 'save').length === 0 && /Selected file "empty\.js" is empty/.test(ui.container.textContent ?? '') && h.log.notices.some((n) => n.tone === 'error' && n.message.includes('is empty')))
+    assert.ok(h.log.actions.filter((a) => a.actionId === 'save').length === 0 && /Selected file "empty\.js" is empty/.test(ui.container.textContent ?? '') && h.log.notices.length === 0)
 
     await act(async () => { await triggerFileInputChange(fileInput, { name: 'release.js', size: 64, text: async () => 'export const meta = { name: "release", description: "dup" }\nreturn 1' }) })
     assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'save').map((a) => a.input), [{ script: 'export const meta = { name: "release", description: "dup" }\nreturn 1' }])
@@ -596,7 +605,7 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
 
     await act(async () => { await triggerFileInputChange(fileInput, { name: 'local-import.mjs', size: importedScript.length, text: async () => importedScript }) })
     assert.deepEqual([h.log.actions.filter((a) => a.actionId === 'save')[1]?.input, props.params['wf'], props.params['tab']], [{ script: importedScript }, 'local-import', undefined])
-    assert.ok(h.log.notices.some((n) => n.message.includes('Imported workflow local-import')) && h.log.actions.filter((a) => a.actionId === 'list').length >= 2)
+    assert.ok(h.log.notices.some((n) => n.tone === 'success' && n.message.includes('Imported workflow local-import')) && h.log.actions.filter((a) => a.actionId === 'list').length >= 2)
   }, { initialTicks: 1 })
 
   const startedRuns = [
@@ -657,15 +666,48 @@ test('导入本地脚本、快捷预设一键运行（含二次确认）与内�
   })
 })
 
+test('Workflow preset deletion failure remains visible on the Runs tab and can be retried', async () => {
+  const preset = makeWfPreset('p_delete', 'Staging Deploy', 'release')
+  let deleteCalls = 0
+  await mountLibrary({
+    onAction: (_p, id) => {
+      if (id === 'list') return LIST_RAW
+      if (id === 'preset_list') return { presets: [preset] }
+      if (id === 'runs') return { runs: [], hasMore: false }
+      if (id === 'preset_delete') {
+        if (++deleteCalls === 1) throw new Error('Preset is in use')
+        return { deleted: true }
+      }
+    },
+  }, { preset: preset.id }, async ({ h, ui, props }) => {
+    const drawer = ui.container.querySelector('.wf-lib-dialog')!
+    await actTab(exactButton(drawer, 'Runs'))
+    const remove = exactButton(drawer, 'Delete')
+    await actClick(remove)
+    await actClick(exactButton(ui.container.querySelector('[role="alertdialog"]')!, 'Delete preset'))
+    assert.match(drawer.textContent ?? '', /Preset is in use/)
+    assert.deepEqual(h.log.notices, [])
+
+    await actClick(remove)
+    await actClick(exactButton(ui.container.querySelector('[role="alertdialog"]')!, 'Delete preset'))
+    assert.equal(deleteCalls, 2)
+    assert.equal(props.params['preset'], undefined)
+    assert.deepEqual(h.log.notices.map(({ message, tone }) => ({ message, tone })), [{ message: 'Deleted preset "Staging Deploy"', tone: 'success' }])
+  })
+})
+
 test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置顶/改参重跑/同名覆盖确认）与 mark_read 边界', async () => {
   const normalRun = makeWfRun('wf_hist_1', 'Deploy Staging', { runtime: 'node', savedName: 'release', presetId: 'preset_stage', presetName: 'Deploy Staging', nodeId: 'gpu-1', cwd: '/srv/staging', status: 'completed', updatedAt: 1500, hasResult: true, result: { ok: true }, liveOutput: 'Pulling image...\nHealthy after 2 checks', args: { env: 'staging', tag: 'v1.2.3' } })
   const freshRerun = { ...normalRun, id: 'wf_fresh_2', status: 'running' as const, createdAt: 2000, updatedAt: 2000 }
   const redactedRun = makeWfRun('wf_secret_1', 'release', { savedName: 'release', status: 'completed', updatedAt: 1200, args: { env: 'prod', token: '[REDACTED]' }, argsRedacted: true })
 
+  let replayCalls = 0
   await mountLibrary({
-    onAction: (_p, id, input) =>
-      id === 'list' ? LIST_RAW : id === 'preset_list' ? { presets: [] } : id === 'run' ? { run: freshRerun }
-      : id === 'inspect' ? { run: (input as Record<string, unknown>)['runId'] === redactedRun.id ? redactedRun : (input as Record<string, unknown>)['runId'] === freshRerun.id ? freshRerun : normalRun } : undefined,
+    onAction: (_p, id, input) => {
+      if (id === 'run' && (input as Record<string, unknown>)['resumeFromRunId'] && ++replayCalls === 1) throw new Error('Checkpoint unavailable')
+      return id === 'list' ? LIST_RAW : id === 'preset_list' ? { presets: [] } : id === 'run' ? { run: freshRerun }
+        : id === 'inspect' ? { run: (input as Record<string, unknown>)['runId'] === redactedRun.id ? redactedRun : (input as Record<string, unknown>)['runId'] === freshRerun.id ? freshRerun : normalRun } : undefined
+    },
   }, { run: normalRun.id }, async ({ h, props, ui, rerender }) => {
     const runDrawer = ui.container.querySelector('.wf-run-dialog')!
     for (const re of [/Node script/, /Output log/, /Pulling image\.\.\./, /Arguments/, /v1\.2\.3/, /Preset/]) assert.match(runDrawer.textContent ?? '', re)
@@ -694,7 +736,11 @@ test('WorkflowRunDialog 重跑/脱敏/存为预设/重放、高频交互（置�
     await clickOverflowMenuItem(ui.container.querySelector('.wf-run-dialog')!, ui.container, 'More actions', 'Checkpoint replay')
     await flushAct()
     await actClick(exactButton(ui.container, 'Start replay'))
+    assert.match(ui.container.textContent ?? '', /Checkpoint unavailable/)
+    assert.deepEqual(h.log.notices.map((n) => n.tone), ['info'])
+    await actClick(exactButton(ui.container, 'Start replay'))
     assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, { resumeFromRunId: normalRun.id })
+    assert.deepEqual(h.log.notices.map((n) => n.tone), ['info', 'info'])
 
     await rerender({ run: redactedRun.id, preset: undefined })
     const redactedDrawer = ui.container.querySelector('.wf-run-dialog')!

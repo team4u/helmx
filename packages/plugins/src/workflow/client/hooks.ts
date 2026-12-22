@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { resolveLocalizedText, usePersistedState, type HelmxLocale, type LocalizedText } from '@helmx/ui'
 import {
   useConversations, useHostNodes, useHostProfiles, usePluginAction, usePluginContext, usePluginDoc,
-  schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState,
+  schemaFormErrorsFrom, schemaValuePath, usePluginLocale, usePluginSessionDocState, type RunPluginActionOptions,
 } from '@helmx/plugin-client'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WorkflowNodeState, WorkflowRunStatus, WorkflowRunSummary, WorkflowRunsSignalDocState } from '../../contracts-types.js'
@@ -39,11 +39,16 @@ export function useLatestRef<T>(value: T): MutableRefObject<T> {
 }
 
 export function useWorkflowAction(labelFor: (actionId: string) => LocalizedText, notifyError = true) {
+  const ctx = usePluginContext()
   const { locale, t } = useT()
-  return usePluginAction({
-    notifyError,
+  const { run, ...action } = usePluginAction({
     formatError: (err, id) => actionFailedNotice(t(labelFor(id)), err instanceof Error ? err.message : String(err), locale),
   })
+  const runWithFeedback = useCallback(<T = unknown>(id: string, input?: unknown, options?: RunPluginActionOptions<T>) => {
+    if (!notifyError || options?.onError) return run(id, input, options)
+    return run(id, input, { ...options, onError: (message) => ctx.notify(message, 'error') })
+  }, [ctx, notifyError, run])
+  return { ...action, run: runWithFeedback }
 }
 
 export function buildTargetPayload(input: { nodeId: string; cwd: string; profileId: string; args?: unknown }): Record<string, unknown> {
@@ -123,8 +128,8 @@ export function useResumeFailedRuns() {
       onSuccess: (raw) => {
         const parsed = parseResumeFailedResult(raw)
         if (!parsed) { ctx.notify(workbenchResumeInvalidResult(locale), 'error'); return }
-        if (parsed.resumedCount > 0) ctx.notify(workbenchResumeStarted(parsed.resumedCount, parsed.skippedCount, locale))
-        else if (opts?.notifyNoneAsInfo && parsed.skippedCount === 0) ctx.notify(t(COPY.workbenchResumeNone))
+        if (parsed.resumedCount > 0) ctx.notify(workbenchResumeStarted(parsed.resumedCount, parsed.skippedCount, locale), 'info')
+        else if (opts?.notifyNoneAsInfo && parsed.skippedCount === 0) ctx.notify(t(COPY.workbenchResumeNone), 'info')
         else ctx.notify(workbenchResumeAllSkipped(parsed.skippedCount, locale), 'warning')
         opts?.onDone?.()
       },
