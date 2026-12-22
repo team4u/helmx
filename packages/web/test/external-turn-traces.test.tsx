@@ -57,7 +57,7 @@ const VALID_EDIT_META = {
 } as const
 
 describe('external turn traces: settled & live splicing, parsing, source resolution', () => {
-  test('settled splicing: interleaved StepGroups, timing breakdown, touched files, SSR copy menu, and match priority (responseId -> latest attempt taskId -> <=5s timestamp)', () => {
+  test('settled splicing: interleaved StepGroups, timing breakdown, touched files, SSR direct copy button, and match priority (responseId -> latest attempt taskId -> <=5s timestamp)', () => {
     const entry = makeAsst(10, [
       { type: 'thinking', thinking: 'Plan step 0' },
       { type: 'text', text: 'Intermediate narration #1' },
@@ -81,7 +81,9 @@ describe('external turn traces: settled & live splicing, parsing, source resolut
 
     const conv = makeSummary(7)
     const html = renderToString(e(HostStoreProviders, { value: makeTestStore({ conversations: [conv] }) }, e(AssistantTurnView, { turn, conversation: conv, isLatestTurn: true, onForkFromHere: async () => {} })))
-    for (const tok of ['src/app.ts', 'src/new.ts', 'Intermediate narration #1', 'Final answer #3', 'aria-haspopup="menu"']) assert.ok(html.includes(tok))
+    for (const tok of ['src/app.ts', 'src/new.ts', 'Intermediate narration #1', 'Final answer #3', 'aria-label="Copy"']) assert.ok(html.includes(tok))
+    // Multi-segment turn still renders a plain copy button for the final reply, never an options menu.
+    assert.ok(!html.includes('aria-haspopup="menu"'))
 
     // Priority matching: attempt 2 wins over attempt 1, <=5000ms matches empty-content entry, >5000ms does not match
     const items = buildTimelineItems([

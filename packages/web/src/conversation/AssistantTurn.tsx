@@ -2,7 +2,7 @@ import { memo, useContext, useEffect, useId, useMemo, useRef, useState, type Rea
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   CopyButton, DropdownMenuItem, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger,
-  TimelineRow, useContextMenuTrigger, type CopyOption,
+  TimelineRow, useContextMenuTrigger,
 } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -91,24 +91,12 @@ function AssistantTurnContent({
     for (let i = turn.segments.length - 1; i >= 0; i--) if (turn.segments[i]!.kind === 'text') return i
     return -1
   }, [turn.segments])
-  const textSegments = useMemo(() => turn.segments.filter((s): s is Extract<typeof s, { kind: 'text' }> => s.kind === 'text' && s.text.trim() !== ''), [turn.segments])
-  const fullTurnText = useMemo(() => (textSegments.length >= 2 ? textSegments.map((s) => s.text).join('\n\n') : ''), [textSegments])
-
   const hasPendingAsk = typeof conversation.pendingAskCount === 'number' && Number.isFinite(conversation.pendingAskCount) && conversation.pendingAskCount > 0
   const isBlocked = conversation.status === 'blocked' || hasPendingAsk
   const presentation = useMemo(() => presentAssistantTurn(turn, { blocked: isBlocked }), [turn, isBlocked])
   const renderBlocks = useMemo(() => [...presentation.processBlocks, ...presentation.answerBlocks], [presentation])
+  // Copy always takes the final reply only: the interim text before tool calls is process, not the answer.
   const lastText = useMemo(() => presentation.answerBlocks.at(-1)?.text ?? '', [presentation.answerBlocks])
-  const copyOptions = useMemo<ReadonlyArray<CopyOption> | undefined>(
-    () =>
-      lastText && fullTurnText && fullTurnText !== lastText
-        ? [
-            { id: 'last', icon: 'message-square', label: t('conv.turn.copyFinalReply'), description: t('conv.turn.copyFinalReplyDesc'), text: lastText },
-            { id: 'all', icon: 'file-text', label: t('conv.turn.copyFullResponse'), description: t('conv.turn.copyFullResponseDesc', { count: textSegments.length }), text: fullTurnText },
-          ]
-        : undefined,
-    [lastText, fullTurnText, textSegments.length, t],
-  )
   // The waiting stopwatch is the single live timer for a pending ask (the composer drops its duplicate, see #16/#23).
   // It reads only this conversation's own summary: a sub-conversation's ask shown as a "from #id" card in a parent's
   // AskDock never marks the parent as waiting, so the parent keeps its generating timer and is never mislabelled.
@@ -201,9 +189,7 @@ function AssistantTurnContent({
 
   const historyMenuItems = historyMenuActive ? (
     <>
-      {copyOptions
-        ? copyOptions.map((opt) => <DropdownMenuItem key={opt.id} icon={opt.icon} description={opt.description} onSelect={() => copyWithNotice(opt.text)}>{opt.label}</DropdownMenuItem>)
-        : lastText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(lastText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
+      {lastText ? <DropdownMenuItem icon="copy" onSelect={() => copyWithNotice(lastText)}>{t('conv.turn.copyReply')}</DropdownMenuItem> : null}
       <DropdownMenuItem icon="git-fork" disabled={forking || turn.entryIds.length === 0} onSelect={() => void forkFromTail()}>{t('conv.turn.forkFromHere')}</DropdownMenuItem>
     </>
   ) : null
@@ -280,7 +266,7 @@ function AssistantTurnContent({
                   <TimelineMessageActions label={t('conv.message.moreActions')} items={historyMenuItems} align="start" contextMenu={contextMenu.menuProps} />
                 ) : (
                   <>
-                    {lastText ? <CopyButton text={lastText} options={copyOptions} menuSide="top" menuAlign="start" className="btn btn-ghost btn-icon-xs" /> : null}
+                    {lastText ? <CopyButton text={lastText} className="btn btn-ghost btn-icon-xs" /> : null}
                     {isLatestTurn && onRegenerate && !hasBgActivity ? (
                       <IconButton
                         icon={<HelmxIcon name="rotate-cw" size={12} />}
