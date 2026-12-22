@@ -1,6 +1,6 @@
 /**
  * Tests for cross-node DirectoryPickerModal, pure path helpers, and integration
- * with ProfileDetailDrawer and ComposerEnvFields.
+ * with ProfileDetailDialog and ComposerEnvFields.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -17,7 +17,7 @@ ensureHappyDom()
 
 const { DirectoryPickerModal } = await import('@helmx/plugin-client')
 const { withStoreRoot } = await import('./helpers/host-store.js')
-const { ProfileDetailDrawer } = await import('../src/profiles/ProfileDetailDrawer.js')
+const { ProfileDetailDialog } = await import('../src/profiles/ProfileDetailDialog.js')
 const { ComposerEnvFields } = await import('../src/conversation/ComposerEnvFields.js')
 
 const e = React.createElement
@@ -72,7 +72,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
   const waitFooter = (scope: ParentNode, expected: string) =>
     waitForCondition(() => (scope.querySelector('.dir-picker-footer-path')?.textContent ?? '') === expected)
 
-  test('ProfileDetailDrawer opens DirectoryPickerModal, navigates, filters, toggles hidden, selects dir, keeps drawer open on Escape', async () => {
+  test('ProfileDetailDialog opens DirectoryPickerModal, navigates, filters, toggles hidden, selects dir, keeps drawer open on Escape', async () => {
     const listings: Record<string, NodeDirectoryListing> = {
       '/root': makeListing('/root', [{ name: 'code', path: '/root/code' }, { name: 'docs', path: '/root/docs' }, { name: '.helmx', path: '/root/.helmx' }]),
       '/root/code': makeListing('/root/code', [{ name: 'helm', path: '/root/code/helm' }, { name: 'linked', path: '/root/code/linked', isSymlink: true }, { name: '.cache', path: '/root/code/.cache' }], { parent: '/root' }),
@@ -89,7 +89,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
 
     const store = makeTestStore({ profiles: [profile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-off', kind: 'byom', online: false }] })
     let drawerClosed = false
-    await withStoreRoot(store, e(ProfileDetailDrawer, { profile, isNew: false, open: true, inline: true, onClose: () => { drawerClosed = true } }), async ({ host }) => {
+    await withStoreRoot(store, e(ProfileDetailDialog, { profile, isNew: false, open: true, inline: true, onClose: () => { drawerClosed = true } }), async ({ host }) => {
       await flushMicrotasks()
       const cwdInput = host.querySelector<HTMLInputElement>('#profile-form-cwd')!
       const browseBtn = host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
@@ -148,7 +148,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     })
 
     const offStore = makeTestStore({ profiles: [offlineProfile], nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-off', kind: 'byom', online: false }] })
-    await withStoreRoot(offStore, e(ProfileDetailDrawer, { profile: offlineProfile, isNew: false, open: true, inline: true, onClose: () => {} }), async ({ host }) => {
+    await withStoreRoot(offStore, e(ProfileDetailDialog, { profile: offlineProfile, isNew: false, open: true, inline: true, onClose: () => {} }), async ({ host }) => {
       await flushMicrotasks()
       const cwd = host.querySelector<HTMLInputElement>('#profile-form-cwd')!
       assert.ok(host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!.disabled && !cwd.disabled)

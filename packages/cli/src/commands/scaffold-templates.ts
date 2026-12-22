@@ -134,14 +134,14 @@ export default {
 } satisfies PluginDefinition
 `
 
-export const SCAFFOLD_CLIENT_APP_TSX = `import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+export const SCAFFOLD_CLIENT_APP_TSX = `import { useMemo, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, Checkbox, DetailDrawer, EmptyState, Field, Input, KvGrid,
+  Badge, Button, Callout, Checkbox, ModalDialog, EmptyState, Field, Input, KvGrid,
   List, ListRow, LoadingState, Screen, ScreenToolbar, SearchBox, Stack, StatusLight,
-  TabCount, Tabs, TabsList, TabsTrigger, formatTime,
+  TabCount, Tabs, TabsList, TabsTrigger, formatTime, isImeComposingEvent,
 } from '@helmx/ui'
-import { usePluginAction, usePluginContext, usePluginDoc, useScreenDrawer } from '@helmx/plugin-client'
+import { usePluginAction, usePluginContext, usePluginDoc, useScreenDialog } from '@helmx/plugin-client'
 
 interface Item { id: string; title: string; done: boolean; createdAt: number }
 
@@ -154,20 +154,17 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
   const [draft, setDraft] = useState('')
   const list = doc?.list ?? []
   const doneCount = list.filter((it) => it.done).length
-  const drawer = useScreenDrawer({ param: 'item', createParam: 'create', hasItem: (id) => doc === undefined || list.some((it) => it.id === id), scope: props })
+  const dialog = useScreenDialog({ param: 'item', createParam: 'create', hasItem: (id) => doc === undefined || list.some((it) => it.id === id), scope: props })
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return list.filter((it) => (statusFilter !== 'open' || !it.done) && (statusFilter !== 'done' || it.done) && (!q || it.title.toLowerCase().includes(q)))
   }, [list, statusFilter, query])
-  const selected = drawer.itemId !== undefined ? list.find((it) => it.id === drawer.itemId) : undefined
-  const openCreate = (): void => { setDraft(''); actions.clearError(); drawer.openCreate() }
+  const selected = dialog.itemId !== undefined ? list.find((it) => it.id === dialog.itemId) : undefined
+  const openCreate = (): void => { setDraft(''); actions.clearError(); dialog.openCreate() }
   const handleCreate = async (): Promise<void> => {
     const title = draft.trim()
-    if (!title) return
-    if ((await actions.run('add_item', { title }, { key: 'add_item' })) !== undefined) { setDraft(''); ctx.notify('Added item'); drawer.close() }
-  }
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && draft.trim() && !actions.pending) { e.preventDefault(); void handleCreate() }
+    if (!title || actions.pending) return
+    if ((await actions.run('add_item', { title }, { key: 'add_item' })) !== undefined) { setDraft(''); ctx.notify('Added item'); dialog.close() }
   }
   return (
     <Screen
@@ -202,36 +199,35 @@ export function MainScreen(props: Partial<ScreenProps>): ReactNode {
           {filtered.map((item) => (
             <ListRow
               key={item.id}
-              selected={drawer.itemId === item.id}
+              selected={dialog.itemId === item.id}
               title={item.title}
               meta={<span className="mono tabular-nums">{formatTime(item.createdAt)}</span>}
               trailing={<Checkbox checked={item.done} disabled={actions.pendingKey === \`toggle:\${item.id}\`} aria-label={\`Mark \${item.title} as \${item.done ? 'open' : 'completed'}\`} onChange={(checked) => void actions.run('set_done', { id: item.id, done: checked }, { key: \`toggle:\${item.id}\` })} />}
               status={<StatusLight tone={item.done ? 'done' : 'idle'} label={item.done ? 'Completed' : 'Open'} />}
-              onSelect={() => drawer.openItem(item.id)}
+              onSelect={() => dialog.openItem(item.id)}
             />
           ))}
         </List>
       )}
-      <DetailDrawer open={drawer.creating} onClose={() => drawer.close()} title="New Item" footer={<><div className="flex-1" /><Button variant="ghost" size="sm" disabled={actions.pending} onClick={() => drawer.close()}>Cancel</Button><Button variant="primary" size="sm" icon="check" pending={actions.pendingKey === 'add_item'} disabled={!draft.trim()} onClick={() => void handleCreate()}>Create</Button></>}>
-        <div onKeyDown={onKeyDown}>
-          <Stack gap="md">
-            {actions.error !== undefined && <Callout tone="err">{actions.error}</Callout>}
-            <Field label="Item title" required>
-              <Input value={draft} placeholder="Enter item title..." disabled={actions.pending} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && draft.trim() && !actions.pending) { e.preventDefault(); void handleCreate() } }} />
-            </Field>
-          </Stack>
-        </div>
-      </DetailDrawer>
-      <DetailDrawer
-        open={!drawer.creating && selected !== undefined}
-        onClose={() => drawer.close()}
+      <ModalDialog fullscreenOnMobile closeWatcher={false} open={dialog.creating} initialFocus="first-field" onSubmit={() => void handleCreate()} onClose={() => dialog.close()} title="New Item" footer={<><div className="flex-1" /><Button variant="ghost" size="sm" disabled={actions.pending} onClick={() => dialog.close()}>Cancel</Button><Button variant="primary" size="sm" icon="check" pending={actions.pendingKey === 'add_item'} disabled={!draft.trim()} onClick={() => void handleCreate()}>Create</Button></>}>
+        <Stack gap="md">
+          {actions.error !== undefined && <Callout tone="err">{actions.error}</Callout>}
+          <Field label="Item title" required>
+            <Input value={draft} placeholder="Enter item title..." disabled={actions.pending} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !isImeComposingEvent(e) && draft.trim() && !actions.pending) { e.preventDefault(); void handleCreate() } }} />
+          </Field>
+        </Stack>
+      </ModalDialog>
+      <ModalDialog
+        fullscreenOnMobile closeWatcher={false}
+        open={!dialog.creating && selected !== undefined}
+        onClose={() => dialog.close()}
         title={selected?.title ?? ''}
         titleExtra={selected && <Badge tone={selected.done ? 'ok' : 'neutral'}>{selected.done ? 'Completed' : 'Open'}</Badge>}
         meta={selected?.id}
-        footer={selected && <><div className="flex-1" /><Button variant="secondary" size="sm" pending={actions.pendingKey === \`toggle:\${selected.id}\`} onClick={() => void actions.run('set_done', { id: selected.id, done: !selected.done }, { key: \`toggle:\${selected.id}\` })}>{selected.done ? 'Mark Open' : 'Mark Completed'}</Button><Button variant="ghost" size="sm" onClick={() => drawer.close()}>Close</Button></>}
+        footer={selected && <><div className="flex-1" /><Button variant="secondary" size="sm" pending={actions.pendingKey === \`toggle:\${selected.id}\`} onClick={() => void actions.run('set_done', { id: selected.id, done: !selected.done }, { key: \`toggle:\${selected.id}\` })}>{selected.done ? 'Mark Open' : 'Mark Completed'}</Button><Button variant="ghost" size="sm" onClick={() => dialog.close()}>Close</Button></>}
       >
         {selected && <KvGrid items={[{ key: 'Status', value: <Badge tone={selected.done ? 'ok' : 'neutral'}>{selected.done ? 'Completed' : 'Open'}</Badge> }, { key: 'Created', value: <span className="mono tabular-nums">{formatTime(selected.createdAt)}</span> }, { key: 'Data source', value: "public doc 'items' (live usePluginDoc subscription)" }]} />}
-      </DetailDrawer>
+      </ModalDialog>
     </Screen>
   )
 }

@@ -221,7 +221,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
       },
     })
 
-    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { edit: 'agy' }, inlineDrawer: true, setParams: () => {} }), harness, async (container) => {
+    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { edit: 'agy' }, inlineDialog: true, setParams: () => {} }), harness, async (container) => {
       const text = container.textContent ?? ''
       for (const s of ['Antigravity CLI', 'acp:agy', '/srv/remote-repo', 'API_TOKEN']) assert.ok(text.includes(s))
       assert.equal(container.querySelectorAll('select').length, 0)
@@ -265,7 +265,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
     const harness = createAcpUiHarness({ docs: makeAcpDocs([]) })
     await withMountedUi(
       React.createElement(AcpAgentsScreen, {
-        screenId: 'acp', params: paramsState, inlineDrawer: true,
+        screenId: 'acp', params: paramsState, inlineDialog: true,
         setParams: (patch: Record<string, string | undefined>) => {
           const next = { ...paramsState }
           for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v }
@@ -280,7 +280,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
       },
     )
 
-    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { create: '1', preset: 'claude' }, inlineDrawer: true, setParams: () => {} }), harness, async (container) => {
+    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { create: '1', preset: 'claude' }, inlineDialog: true, setParams: () => {} }), harness, async (container) => {
       assert.ok((container.textContent ?? '').includes('Quick Presets') && (container.textContent ?? '').includes('npm i -g @agentclientprotocol/claude-agent-acp'))
       assert.ok([...container.querySelectorAll<HTMLInputElement>('input')].some((i) => i.value === 'claude-agent-acp'))
       const presetBar = container.querySelector('.acp-preset-bar')!
@@ -480,7 +480,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
       } : actionId === 'save' ? { agent: { id: 'agy' }, parkedProcesses: 0 } : {},
     })
 
-    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { edit: 'agy' }, inlineDrawer: true, setParams: () => {} }), harness, async (container) => {
+    await withMountedUi(React.createElement(AcpAgentsScreen, { screenId: 'acp', params: { edit: 'agy' }, inlineDialog: true, setParams: () => {} }), harness, async (container) => {
       const readBadges = () => [...container.querySelectorAll('.acp-model-meta')].map((el) => el.textContent?.trim() ?? '').filter(Boolean)
       assert.deepEqual(readBadges(), [])
       const drawerText = container.textContent ?? ''

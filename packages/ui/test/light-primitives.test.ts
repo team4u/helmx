@@ -4,7 +4,7 @@ import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, test } from 'vitest'
 import {
-  Button, Checkbox, ConfirmDialog, DetailDrawer, Dialog, DialogClose, DialogContent, DialogTitle, DockTray, DockTrayRow,
+  Button, Checkbox, ConfirmDialog, ModalDialog, Dialog, DialogClose, DialogContent, DialogTitle, DockTray, DockTrayRow,
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
   EmptyState, Field, IconButton, Input, List, ListRow, LoadingState, MonoId, MultiSelect, Popover, PopoverContent,
   PopoverTrigger, Screen, ScreenHostContext, ScreenToolbar, SearchBox, SelectCard, Switch, Tabs, TabsList, TabsTrigger,
@@ -541,7 +541,7 @@ test('Screen DOM: headerActionsSlot, toolbarSlot, and sidebarSlot portals + clai
   } finally { slot.remove(); toolbarSlot.remove(); sidebarSlot.remove() }
 })
 
-test('overlay-stack: tracks Dialog, DetailDrawer, and ConfirmDialog through open/close and unmount', async () => {
+test('overlay-stack: tracks Dialog, ModalDialog, and ConfirmDialog through open/close and unmount', async () => {
   assert.equal(getOpenOverlayCount(), 0)
   const notifications: number[] = []
   const unsub = subscribeOverlayStack(() => notifications.push(getOpenOverlayCount()))
@@ -549,7 +549,7 @@ test('overlay-stack: tracks Dialog, DetailDrawer, and ConfirmDialog through open
     e('div', null,
       e('span', { 'data-has-overlay': String(useHasOpenOverlay()) }),
       e(Dialog, { open: dialogOpen, onOpenChange: noop }, e(DialogContent, null, e(DialogTitle, null, 'Dialog Title'), 'Dialog body')),
-      e(DetailDrawer, { open: drawerOpen, onClose: noop, title: 'Drawer Title', children: 'Drawer body' }),
+      e(ModalDialog, { open: drawerOpen, onClose: noop, title: 'Drawer Title', children: 'Drawer body' }),
       e(ConfirmDialog, { open: confirmOpen, onOpenChange: noop, title: 'Confirm Title', description: 'Confirm desc', onConfirm: noop }))
 
   const mounted = await mountDomRoot(e(Harness, { dialogOpen: false, drawerOpen: false, confirmOpen: false }))

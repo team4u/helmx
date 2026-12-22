@@ -116,7 +116,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     await withMountedTerminal(
       <HostedScreenShell title="终端" multiDocHosted>
         <TerminalWorkspaceScreen
-          params={{ id: 'term-1' }} inlineDrawer xtermCtors={createMinimalXtermCtors()}
+          params={{ id: 'term-1' }} inlineDialog xtermCtors={createMinimalXtermCtors()}
           wsOptionsOverride={{ fetchTicket: async () => { throw new Error('offline-test') }, reconnect: false }}
         />
       </HostedScreenShell>,
@@ -152,7 +152,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     document.body.innerHTML = ''
     await withMountedTerminal(
       <HostedScreenShell title="终端" multiDocHosted>
-        <TerminalWorkspaceScreen params={{}} inlineDrawer xtermCtors={createMinimalXtermCtors()} />
+        <TerminalWorkspaceScreen params={{}} inlineDialog xtermCtors={createMinimalXtermCtors()} />
       </HostedScreenShell>,
       harness,
       async ({ container: overviewHost }) => {
@@ -176,7 +176,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     await withMountedTerminal(
       <HostedScreenShell title="终端" multiDocHosted={false}>
         <TerminalWorkspaceScreen
-          params={{ id: 'term-1' }} isSplit inlineDrawer xtermCtors={createMinimalXtermCtors()}
+          params={{ id: 'term-1' }} isSplit inlineDialog xtermCtors={createMinimalXtermCtors()}
           wsOptionsOverride={{ fetchTicket: async () => { throw new Error('offline-test') }, reconnect: false }}
         />
       </HostedScreenShell>,

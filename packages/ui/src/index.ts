@@ -220,7 +220,6 @@ export {
   type SelectionAskExtracted, type UseSelectionAskOptions, type UseSelectionAskContainerProps, type UseSelectionAskResult,
 } from './primitives/use-selection-ask.js'
 export { Callout, type CalloutProps } from './callout.js'
-export { DetailDrawer, type DetailDrawerProps } from './primitives/DetailDrawer.js'
 export { DockTray, DockTrayRow, type DockTrayProps, type DockTrayRowProps } from './primitives/DockTray.js'
 export {
   ZoomPanStage,

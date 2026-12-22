@@ -6,7 +6,7 @@ import React, { act } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildProfileSavePayload } from '../src/profiles/profile-center-model.js'
 import { summarizeSingleLine } from '../src/lib/format.js'
-import { ProfileDetailDrawer } from '../src/profiles/ProfileDetailDrawer.js'
+import { ProfileDetailDialog } from '../src/profiles/ProfileDetailDialog.js'
 import { actClick, actKey, actType, ensureHappyDom, mountDomRoot, waitForCondition } from './helpers/dom-harness.js'
 import { stubFetch } from './helpers/fetch-stub.js'
 import { jsonResponse } from './helpers/fixtures.js'
@@ -28,7 +28,7 @@ const searchSkills: SkillSummary[] = [
 const allowlistProfile: Profile = { id: 'helper', name: '助手', tags: [], skills: [] }
 
 const renderSkillsDrawerHtml = (profile: Profile, skills: SkillSummary[]) =>
-  renderToStaticMarkup(e(HostStoreProviders, { value: makeTestStore({ profiles: [profile], models: [], skills }) }, e(ProfileDetailDrawer, { profile, isNew: false, open: true, inline: true, onClose: () => {} })))
+  renderToStaticMarkup(e(HostStoreProviders, { value: makeTestStore({ profiles: [profile], models: [], skills }) }, e(ProfileDetailDialog, { profile, isNew: false, open: true, inline: true, onClose: () => {} })))
 
 const countCheckboxes = (html: string) => html.split('role="checkbox"').length - 1
 const listCheckboxes = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('.profile-skills-scroll [role="checkbox"]')]
@@ -48,12 +48,12 @@ async function mountSkillsDrawer(t: Pick<TestContext, 'onTestFinished'>, skills:
   const detail: Profile = { ...allowlistProfile, name: '助手详情' }
   const restoreFetch = stubFetch(async (input) => (String(input) === '/api/profiles/helper' ? jsonResponse(detail) : jsonResponse({}, 404)))
   const store = makeTestStore({ profiles: [allowlistProfile], models: [], skills })
-  const tree = (open: boolean) => e(HostStoreProviders, { value: store }, e(ProfileDetailDrawer, { profile: allowlistProfile, isNew: false, open, inline: true, onClose }))
+  const tree = (open: boolean) => e(HostStoreProviders, { value: store }, e(ProfileDetailDialog, { profile: allowlistProfile, isNew: false, open, inline: true, onClose }))
   const mounted = await mountDomRoot(tree(true))
   t.onTestFinished(() => { mounted.unmount(); restoreFetch() })
-  await waitForCondition(() => mounted.host.querySelector('.primary-drawer-title')?.textContent === detail.name)
+  await waitForCondition(() => mounted.host.querySelector('.helmx-modal-title')?.textContent === detail.name)
   const searchInput = mounted.host.querySelector<HTMLInputElement>('.search-box input')!
-  const content = mounted.host.querySelector<HTMLElement>('.primary-drawer-content')!
+  const content = mounted.host.querySelector<HTMLElement>('.helmx-modal')!
   assert.ok(searchInput !== null && content !== null)
   return { host: mounted.host, searchInput, content, setOpen: (open: boolean) => mounted.rerender(tree(open)) }
 }
@@ -73,7 +73,7 @@ test('buildProfileSavePayload tri-state & summarizeSingleLine', () => {
   assert.ok([...cut].every((ch) => ch === '😀' || ch === '…') && [...cut].length === 120)
 })
 
-test('ProfileDetailDrawer SSR: description summaries, threshold-gated search box (6 vs 5), and all-skills mode', () => {
+test('ProfileDetailDialog SSR: description summaries, threshold-gated search box (6 vs 5), and all-skills mode', () => {
   const longDesc = `开头 ${'很'.repeat(200)} 结尾`
   const descHtml = renderSkillsDrawerHtml(allowlistProfile, [
     { id: 'review', name: '代码审查', description: '审查当前改动。\n第二步核对一致性。', references: [] },
@@ -100,7 +100,7 @@ test('ProfileDetailDrawer SSR: description summaries, threshold-gated search box
   assert.match(allModeHtml, /This profile may use every available skill without restriction\./)
 })
 
-test('ProfileDetailDrawer DOM: search filtering, selection preservation, layered Escape, and query reset', async (t) => {
+test('ProfileDetailDialog DOM: search filtering, selection preservation, layered Escape, and query reset', async (t) => {
   let closeCalls = 0
   const { host, searchInput, content, setOpen } = await mountSkillsDrawer(t, searchSkills, () => { closeCalls += 1 })
   assert.ok(listCheckboxes(host).length === 6 && host.querySelector('.search-box-clear') === null)
@@ -162,7 +162,7 @@ test('ProfileDetailDrawer DOM: search filtering, selection preservation, layered
   await actType(reopenedInput, 'zeta')
   assert.equal(listCheckboxes(host).length, 1)
   await setOpen(false)
-  assert.ok(host.querySelector('.primary-drawer-content') === null)
+  assert.ok(host.querySelector('.helmx-modal') === null)
   await setOpen(true)
   assert.deepEqual([host.querySelector<HTMLInputElement>('.search-box input')!.value, listCheckboxes(host).length], ['', 6])
 })

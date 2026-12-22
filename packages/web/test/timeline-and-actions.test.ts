@@ -15,7 +15,7 @@ import { groupUiContributions } from '../src/lib/types.js'
 import { findToolView, humanItemEntryKind, matchTimelineRenderer, sortByPriorityDescStable } from '../src/conversation/timeline-model.js'
 import { pluginsApi } from '../src/lib/api.js'
 import { ConversationRowActionsMenu } from '../src/ui/ConversationRowActionsMenu.js'
-import { PluginDetailDrawer } from '../src/plugins/PluginDetailDrawer.js'
+import { PluginDetailDialog } from '../src/plugins/PluginDetailDialog.js'
 
 const e = React.createElement
 afterEach(() => resetHappyDom())
@@ -47,7 +47,7 @@ test('sortByPriorityDescStable, findToolView, matchTimelineRenderer & humanItemE
   assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: 1, text: 't', origin: 'human', fallback: true }), 'pi.user')
 })
 
-test('groupedUi.settingsPanels, PluginDetailDrawer 多面板与 ConversationRowActionsMenu 门禁/本地化', async () => {
+test('groupedUi.settingsPanels, PluginDetailDialog 多面板与 ConversationRowActionsMenu 门禁/本地化', async () => {
   const contributions: PluginUiContribution[] = [
     { pluginId: 'plugin-c', surface: 'settings.panel', spec: { id: 'p2', label: '第二面板', order: 20 } satisfies SettingsPanelSpec },
     { pluginId: 'plugin-c', surface: 'settings.panel', spec: { id: 'p1', label: '第一面板', order: 10 } satisfies SettingsPanelSpec },
@@ -61,7 +61,7 @@ test('groupedUi.settingsPanels, PluginDetailDrawer 多面板与 ConversationRowA
   await withApiStubs(pluginsApi, { getConfig: async () => ({ values: {}, schema: { type: 'object', additionalProperties: false, properties: {} } }) }, () =>
     withStoreRoot(
       makeTestStore({ uiContributions: contributions }),
-      e(PluginDetailDrawer, { plugin: makePlugin({ id: 'plugin-c', name: '多面板测试插件', version: '1.0.0', enabled: true }), open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false }),
+      e(PluginDetailDialog, { plugin: makePlugin({ id: 'plugin-c', name: '多面板测试插件', version: '1.0.0', enabled: true }), open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false }),
       ({ host }) => {
         const t = host.textContent ?? ''
         const [i1, i2, i0] = ['第一面板', '第二面板', '缺省顺序'].map((s) => t.indexOf(s))

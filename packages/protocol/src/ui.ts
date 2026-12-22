@@ -305,9 +305,9 @@ const hostSlot = <T extends HostSlotTarget>(
 ) => Object.freeze({ target, ownerPluginId, slotName, mode: 'list' as const, propsType, conversationContext, description })
 
 export const HOST_SLOT_CATALOG = Object.freeze([
-  hostSlot(PROFILE_DETAIL_SECTION_SLOT, 'builtin:profile', 'detail-section', 'ProfileDetailSlotProps', 'none', 'Profile detail drawer extension section'),
-  hostSlot(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model', 'provider-detail-section', 'ModelProviderDetailSlotProps', 'none', 'Model provider detail drawer extension section'),
-  hostSlot(NODE_DETAIL_SECTION_SLOT, 'builtin:node', 'detail-section', 'NodeDetailSlotProps', 'none', 'Existing node detail drawer extension section'),
+  hostSlot(PROFILE_DETAIL_SECTION_SLOT, 'builtin:profile', 'detail-section', 'ProfileDetailSlotProps', 'none', 'Profile detail dialog extension section'),
+  hostSlot(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model', 'provider-detail-section', 'ModelProviderDetailSlotProps', 'none', 'Model provider detail dialog extension section'),
+  hostSlot(NODE_DETAIL_SECTION_SLOT, 'builtin:node', 'detail-section', 'NodeDetailSlotProps', 'none', 'Existing node detail dialog extension section'),
   hostSlot(COMPOSER_STATUS_SLOT, 'builtin:composer', 'status', 'ComposerStatusSlotProps', 'optional', 'Read-only telemetry row below composer (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_TOOLBAR_SLOT, 'builtin:composer', 'toolbar', 'ComposerToolbarSlotProps', 'optional', 'Compact interactive input controls inside composer toolbar (persisted conversation or standby draft)'),
   hostSlot(COMPOSER_MENU_SLOT, 'builtin:composer', 'menu', 'ComposerMenuSlotProps', 'optional', 'Action and mode items inside the composer unified + dropdown menu (persisted conversation or standby draft)'),
@@ -723,7 +723,7 @@ export const UI_SHARED_EXPORTS = [
   'WORKING_SET_SECTION_HEAD_SELECTOR', 'WORKING_SET_SECTION_TOGGLE_SELECTOR', 'WORKING_SET_ROW_SELECTOR', 'WORKING_SET_ROW_TRIGGER_SELECTOR', 'WORKING_SET_ROW_ACTION_SELECTOR',
   'MonoId', 'SearchBox', 'EmptyState', 'LoadingState',
   'Screen', 'useScreenSidebarHosted', 'useScreenTabHost', 'ScreenSection', 'ScreenToolbar', 'PaneToolbar',
-  'SelectionAskBar', 'useSelectionAsk', 'MasterDetail', 'BatchBar', 'DataTable', 'KvGrid', 'DetailDrawer', 'DockTray', 'DockTrayRow',
+  'SelectionAskBar', 'useSelectionAsk', 'MasterDetail', 'BatchBar', 'DataTable', 'KvGrid', 'DockTray', 'DockTrayRow',
   'ZoomPanStage', 'DiffView', 'buildTextDiffHunks', 'computeWordDiffSegments', 'decorateDiffHunks',
   'CopyButton', 'copyToClipboard', 'HelmxIcon',
   'formatTime', 'formatCompactTimestamp', 'formatDurationMs', 'formatStopwatchMs', 'formatOffsetMs', 'resolveConversationTiming', 'formatBytes',
@@ -737,7 +737,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'usePluginContext', 'usePluginLocale', 'usePluginTranslator',
   'usePluginDoc', 'usePluginDocState', 'usePluginSessionDoc', 'usePluginSessionDocState',
   'useToolActivity', 'useTimelineToolCalls', 'useConversations', 'useConversation', 'usePlugins', 'usePluginConfig',
-  'useScreenParams', 'useScreenDrawer', 'useHostModels', 'useHostNodes', 'useHostProfiles', 'useSharedNowMs', 'usePluginAction',
+  'useScreenParams', 'useScreenDialog', 'useHostModels', 'useHostNodes', 'useHostProfiles', 'useSharedNowMs', 'usePluginAction',
   'ModelPickerControl', 'SchemaFieldControl', 'SchemaForm', 'TemplateSlotComposer',
   'resolveTemplateSlotComposerCopy', 'mergeTemplateSlotComposerCopy', 'parsePromptTemplate', 'hasTemplateSlots',
   'createTemplateSession', 'updateTemplateSessionValue', 'renderTemplateText', 'findFirstMissingRequiredSlot',

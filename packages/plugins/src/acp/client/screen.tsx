@@ -7,7 +7,7 @@ import './styles.css'
 import { Badge, Button, Callout, ConfirmDialog, LoadingState, Screen, ScreenToolbar, SearchBox, TabCount, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { AcpFilter } from './models.ts'
-import { AcpAgentDrawer } from './drawer.tsx'
+import { AcpAgentDialog } from './agent-dialog.tsx'
 import { AcpAgentList } from './list.tsx'
 import { useAcpAgentsModel, type AcpAgentsScreenProps } from './useAcpAgentsModel.ts'
 import {
@@ -45,7 +45,7 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
           <Button variant="secondary" size="sm" icon="rotate-ccw" pending={actions.pendingKey === 'park'} disabled={actions.pending || counts.warmIdleProcesses === 0} onClick={() => void model.parkIdle()}>
             <span className="pane-action-label">{t(ACP_PARK_IDLE)}</span>
           </Button>
-          <Button variant="primary" size="sm" icon="plus" disabled={actions.pending} onClick={() => model.openCreateDrawer()}>
+          <Button variant="primary" size="sm" icon="plus" disabled={actions.pending} onClick={() => model.openCreateDialog()}>
             <span className="pane-action-label">{t(ACP_ADD_AGENT)}</span>
           </Button>
         </>
@@ -73,7 +73,7 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
         </ScreenToolbar>
       }
     >
-      {actions.error !== undefined && !model.drawerOpen && (
+      {actions.error !== undefined && !model.dialogOpen && (
         <Callout tone="err">
           <span>{actions.error}</span>
         </Callout>
@@ -84,16 +84,16 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
         hasAgents={model.agents.length > 0}
         editingId={model.editingId}
         busy={actions.pending}
-        onSelect={model.openEditDrawer}
+        onSelect={model.openEditDialog}
         onToggleEnabled={(row, next) => void model.toggleEnabled(row, next)}
         onRequestDelete={model.setPendingDelete}
-        onCreate={model.openCreateDrawer}
+        onCreate={model.openCreateDialog}
         onResetFilters={model.resetFilters}
       />
 
-      <AcpAgentDrawer
-        open={model.drawerOpen}
-        inline={props.inlineDrawer}
+      <AcpAgentDialog
+        open={model.dialogOpen}
+        inline={props.inlineDialog}
         creating={model.creating}
         editingAgent={model.editingAgent}
         activePresetId={model.activePresetId}
@@ -113,7 +113,7 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
           const target = model.rows.find((r) => r.id === model.editingId)
           if (target) model.setPendingDelete(target)
         }}
-        onClose={model.closeDrawer}
+        onClose={model.closeDialog}
       />
 
       <ConfirmDialog
@@ -124,7 +124,7 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
         confirmText={t(ACP_DELETE)}
         cancelText={t(ACP_CANCEL)}
         danger
-        inline={props.inlineDrawer}
+        inline={props.inlineDialog}
         onConfirm={() => void model.confirmDelete()}
         onCancel={() => model.setPendingDelete(null)}
       />

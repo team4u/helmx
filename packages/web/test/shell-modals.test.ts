@@ -378,8 +378,8 @@ test('SSR 渲染回归：Sidebar 控件、无 Emoji、状态圆点、Activity Ra
   assert.ok(splitHtml.slice(start, splitHtml.indexOf('>', start)).includes('aria-current="page"'))
 })
 
-test('ToastOverlay：悬停暂停自动关闭、移开恢复；Radix DetailDrawer 打开时关 Toast 不关抽屉', async () => {
-  const [{ HelmxExternalStore }, { parseLocationHash }, { ToastOverlay }, { DetailDrawer }] = await Promise.all([
+test('ToastOverlay：悬停暂停自动关闭、移开恢复；Radix ModalDialog 打开时关 Toast 不关抽屉', async () => {
+  const [{ HelmxExternalStore }, { parseLocationHash }, { ToastOverlay }, { ModalDialog }] = await Promise.all([
     import('../src/lib/helmx-store.js'), import('../src/lib/url-hash-model.js'),
     import('../src/shell/ToastOverlay.js'), import('@helmx/ui'),
   ])
@@ -404,7 +404,7 @@ test('ToastOverlay：悬停暂停自动关闭、移开恢复；Radix DetailDrawe
   try {
     await withMountedRoot(
       e(HostStoreProviders, { value: s2 }, e(React.Fragment, null,
-        e(DetailDrawer, { open: true, onClose: () => { drawerCloseCount += 1 }, title: 'Drawer title', children: e('div', null, 'Body') }),
+        e(ModalDialog, { open: true, onClose: () => { drawerCloseCount += 1 }, title: 'Drawer title', children: e('div', null, 'Body') }),
         e(ToastOverlay),
       )),
       async ({ container }) => {

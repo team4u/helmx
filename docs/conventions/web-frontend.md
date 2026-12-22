@@ -5,7 +5,7 @@
 > - **解决的问题**：统一控制台与全部插件 UI 的视觉密度、组件原语、模态层级与响应式触控规范，防止样式权重失控、原生控件混用或破坏 Fast Refresh。
 > - **核心速览**：
 >   - **Quiet Surface 单一真源**：CSS 固定 6 层 `@layer`；零 Emoji（统一 `HelmxIcon`）；三档高度 `32/28/22px`、`Button` 5 变体默认 `secondary`；全仓禁原生 `<select>` 与手写浮层。
->   - **精确三类弹窗 + 3 档阅读标尺**：区分 URL 持久化弹窗（产物/工作区文件）、瞬态 `ActiveModal`（Omnibox/快捷键/更新日志）与局部 `<ModalDialog>`（目录选择器/图片灯箱）。
+>   - **弹窗导航与 3 档阅读标尺**：详情弹窗沿用页面路由，预览深链使用 `modal` 参数。命令面板等宿主瞬态弹窗和目录选择器等局部弹窗由各自的状态控制。
 >   - **工程硬门禁**：所有 `:hover` 必须包在 `@media (hover: hover)` 内；6 项静态门禁（`focus-ring-erasure`、`ellipsis-vertical-clip`、`no-positive-tabindex`、`no-nested-interactive`、`no-unconditional-keydown-stop`、`no-raw-global-keydown-in-plugin`）在 `pnpm check:hygiene` 与 `helmx plugins doctor` 双端 1:1 强制拦截；单行文本省略统一用 `.truncate` 或 `overflow-x: clip; min-width: 0; white-space: nowrap; text-overflow: ellipsis`（禁 `overflow: hidden` 与 `< 1.35` 行高裁切字母上下伸部）；`.tsx` 严守 Fast Refresh 只导组件与 TS 类型；全量设置写用 `PUT`，局部修改用 `PATCH`。
 
 ---
@@ -35,7 +35,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 ### 2.1 零 Emoji 与原生控件禁令
 
 - **严格零 Emoji**：所有导航项、按钮、徽章、空状态、错误信息及插件 `ctx.ui` 注册文案**一律禁止出现任何 Emoji**。图标统一使用 `@helmx/ui` 导出的 `HelmxIcon`（底层映射 `lucide-react`），无合适图标时直接保留清晰文本。
-- **禁原生离散控件与手写浮层**：全仓与插件前端**禁止使用原生 `<select>`、原生 `<input type="search">` 以及手写 `position: fixed/absolute` 浮层**。必须使用 `@helmx/ui` 提供的 Radix 封装组件：`<Select>`、`<SearchBox>`、`<DropdownMenu>`、`<Popover>`、`<Tooltip>`、`<ModalDialog>`、`<DetailDrawer>` 与 `<ConfirmDialog>`。
+- **禁原生离散控件与手写浮层**：全仓与插件前端**禁止使用原生 `<select>`、原生 `<input type="search">` 以及手写 `position: fixed/absolute` 浮层**。必须使用 `@helmx/ui` 提供的 Radix 封装组件：`<Select>`、`<SearchBox>`、`<DropdownMenu>`、`<Popover>`、`<Tooltip>`、`<ModalDialog>` 与 `<ConfirmDialog>`。
 - **输入区附属列表浮层唯一原语与工具栏同阶对齐**：所有挂载于输入区（会话 Composer、`MarkdownEditor`、Notes `[[`、Terminal `SendBox` 等）的命令、引用/补全及可搜索历史列表浮层，**一律使用 `@helmx/ui` `<CompletionPopoverShell>` + `<PopoverHeader>` + `<PopoverItem icon? badge? meta? trailing?>` + `useListKeyboardNav`**（需内嵌搜索时通过 `header` + `search={{ value, onChange, ... }}` + `triggerRef` + `onReturnFocus` 交由原语统一托管 `surface="subtle"` 搜索栏、触控免弹软键盘、IME 两段式 `Esc` 与回焦；行尾微动作使用 `.helmx-completion-row` + `.helmx-completion-row-actions` 单停点 Tab），**严禁退回裸 `<PopoverRoot>/<PopoverContent>` 手写平行壳子或私有宽高/行样式**。输入区工具栏并排图标触发器（`+`、长文展开；`@`、`/`、提示模板与输入历史统一收进 `+` 菜单，所有屏一致，历史浮层以 `+` 为触发器）严格统一 `size="sm"`（`28px`），并以中性 `data-state="open"`（`--bg-muted`）表达菜单/浮层展开态，禁止将 `--accent` 的 `active` 用于瞬态浮层开关。
 
 ### 2.2 控件尺寸、Button 变体与 Z-Index 阶梯
@@ -57,15 +57,15 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 ---
 
-## 3. 页面骨架、抽屉与全部弹窗清单
+## 3. 页面骨架、导航抽屉与弹窗
 
-### 3.1 页面骨架、统一右侧舞台与详情抽屉
+### 3.1 页面骨架、统一右侧舞台与详情弹窗
 
 - **唯一主工具栏与紧凑二级工具条分工**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏（`<ScreenToolbar>` 仅用于全屏 `<Screen toolbar>` 的左筛右搜条），禁止在内容区再次叠放冗余页面级标题条。所有二级区域、阅读器、预览面、弹窗工具条（`<ModalDialog toolbar>`）与工作台面板统一使用 `@helmx/ui` 的 **`<PaneToolbar start meta actions surface? border? density? label? />`**，禁止各页面手写平行工具条样式或 JS `ResizeObserver`。
 - **文本选区浮动操作栏标准（`<SelectionAskBar>` + `useSelectionAsk`）**：所有只读正文、Markdown / 文件 / 产物预览面及 Git 变更 Diff 视图的划词问 AI 交互统一使用 `@helmx/ui` 的 **`<SelectionAskBar>` + `useSelectionAsk`**（**严禁在正文顶部插入会顶动排版的文档流选区通栏条**）。桌面端以 Quiet Surface 浮层（`28px sm` 单一 `primary` `sparkles`「问 AI」按钮）锚定在首个可见选区行片段上方（贴顶自动下翻、按实测尺寸防视口溢出、鼠标拖拽期抑制闪现、祖先滚动自动收起、按下保选区不丢、栈感知 `Esc` 在不误关外层 `<ModalDialog>` 且不抢上层 Popover/Menu/分屏的前提下收起并清选区）；触屏或 `<= 680px` 视口自动切换为底部居中停靠（`'bottom-dock'`）配 `sm` `ghost` `×` 关闭钮及 150ms 防抖。
-- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-pane-toolbar`、`.helmx-pane`、`.helmx-right-pane`、`.helmx-workbench-view`、`.helmx-modal-docked`、`.helmx-modal-fullscreen` 与 `.primary-drawer-content` 共同建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
-- **右侧详情抽屉（`DetailDrawer`）**：桌面宽度固定 **`min(540px, 94vw)`**，头部高度基准 **`min-height: 46px`**，窄屏自动贴边铺满。配置列表的创建/编辑统一使用 `DetailDrawer` 或 `MasterDetail`，禁止把管理型列表与长表单塞入居中模态框。
-- **桌面 PWA 沉浸式标题栏（Window Controls Overlay）**。工作区标签栏与系统窗口按钮共享同一行。宿主读取 `titlebar-area-*`，`useWindowHeader` 按每条顶栏的实际位置计算左右避让。`ScreenFrame`、`TabStrip`、`PaneToolbar`、`ModalDialog` 和 `DetailDrawer` 内置该行为。自定义的贴顶顶栏可复用同一 Hook。顶栏空白处可拖动窗口，交互元素保留点击和输入。菜单和浮动工具条继续使用共享碰撞边界。运行 `node packages/web/test/browser/window-viewport.mjs` 可用 `agent-browser` 验证左右系统按钮布局、单行标题栏及浮层操作。
+- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-pane-toolbar`、`.helmx-pane`、`.helmx-right-pane`、`.helmx-workbench-view`、`.helmx-modal-docked`、`.helmx-modal-fullscreen`与启用 `fullscreenOnMobile` 的 `.helmx-modal` 共同建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
+- **业务详情与表单**统一使用居中的 `<ModalDialog fullscreenOnMobile>`。短表单和简单详情用默认的 `md`（540px），复杂表单和阅读面用 `lg`（680px）。视口宽度不超过 680px 时铺满视口，跨断点时保留同一份表单。标题区可用 `titleExtra`、`meta` 和 `headerDetails`，正文独立滚动，`footer` 固定在正文下方。表单字段使用 32px 控件，页脚使用 28px 按钮。管理目录留在 `<Screen>` 或 `<MasterDetail>`。
+- **桌面 PWA 沉浸式标题栏（Window Controls Overlay）**。工作区标签栏与系统窗口按钮共享同一行。宿主读取 `titlebar-area-*`，`useWindowHeader` 按每条顶栏的实际位置计算左右避让。`ScreenFrame`、`TabStrip`、`PaneToolbar`、`ModalDialog` 内置该行为。自定义的贴顶顶栏可复用同一 Hook。顶栏空白处可拖动窗口，交互元素保留点击和输入。菜单和浮动工具条继续使用共享碰撞边界。运行 `node packages/web/test/browser/window-viewport.mjs` 可用 `agent-browser` 验证左右系统按钮布局、单行标题栏及浮层操作。
 
 ### 3.2 居中与可停靠弹窗（`ModalDialog`）与前端全量弹窗分类
 
@@ -75,11 +75,14 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 - **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，支持多窗口挂起与一键原位恢复；
 - **全屏切换（`fullscreen`）**：在窗口模式与铺满应用可用区域的模式间一键切换。
 
-整个 Web 工作台的模态窗口严格分为三类：
+需要最小化与全屏、同时禁止侧边停靠的检视窗可传 `dockable allowDock={false}`。`allowDock` 默认 `true`。
+
+弹窗按导航归属分为四类。
 
 | 类别 | 组件名与用途 | 触发与路由归属 |
 | :--- | :--- | :--- |
 | **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片 / 音视频 / PDF）与下载（`dockable`）<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位（`dockable`）<br>**`SkillPreviewModal`**：技能定义与参考文件阅读（支持 Hub 与会话 `(nodeId, cwd)` 作用域，`dockable`） | 前台模态写入 Hash 参数（`modal=artifact` / `modal=file` / `modal=skill`）；由 `ViewerWindowStage` 有界保活池托管，侧边停靠或最小化后不阻塞新弹窗或 `Mod+K`（详情见 [web-navigation.md](./web-navigation.md)）。 |
+| **页面详情弹窗** | 设置中心的对象详情与创建表单，插件 Screen 的工作流、终端等详情与表单 | 使用设置子路径或 Screen 的 `sp.*` / `ssp.*` 参数。 |
 | **宿主瞬态 `ActiveModal`** | **`OmniboxModal`**：上下文感知全局命令面板与联合搜索（4 个固定 Scope 页签 + 可移除当前界面 Context Pill + 领域自治贡献模块 + 首帧锚点防竞态选中）<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗（`dockable`） | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`Omnibox` / `Shortcuts` 打开时不销毁底层检视窗）。 |
 | **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台，`dockable`） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |
 

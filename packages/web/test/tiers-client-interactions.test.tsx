@@ -74,7 +74,7 @@ describe('tiers-client-interactions', () => {
       assert.ok(/No model tiers yet/i.test(host.textContent ?? '') && /Starter tiers/i.test(host.textContent ?? ''))
       assert.deepEqual([...host.querySelectorAll<HTMLElement>('.helmx-list-row[data-starter-tier]')].map((r) => r.getAttribute('data-starter-tier')), ['scout', 'coder', 'senior', 'architect', 'reviewer'])
       await actClick(mustQuery(host, '.helmx-list-row[data-starter-tier="coder"] .helmx-list-row-trigger'))
-      const drawer = mustQuery(document.body, '.tiers-drawer')
+      const drawer = mustQuery(document.body, '.tiers-dialog')
       const idInput = mustQuery<HTMLInputElement>(drawer, '.helmx-input-wrap input')
       assert.ok(idInput.value === 'coder' && !idInput.disabled && drawer.querySelectorAll('.helmx-select-trigger, select').length === 0)
       assert.match(drawer.querySelector('button.helmx-model-picker-trigger')?.textContent ?? '', /suggested: high/)
@@ -106,9 +106,9 @@ describe('tiers-client-interactions', () => {
       assert.equal(host.querySelectorAll('.helmx-list-row[data-tier-id]').length, 2)
 
       await actClick(mustQuery(host, '[data-tier-id="coder"] .helmx-list-row-trigger'))
-      const drawerShell = mustQuery(document.body, '.tiers-drawer-shell')
-      const drawer = mustQuery(drawerShell, '.tiers-drawer')
-      assert.ok(/^tier\/coder$/.test(drawerShell.querySelector('.primary-drawer-title')?.textContent ?? '') && !drawer.querySelector('.helmx-input-wrap input'))
+      const drawerShell = mustQuery(document.body, '.tiers-dialog-shell')
+      const drawer = mustQuery(drawerShell, '.tiers-dialog')
+      assert.ok(/^tier\/coder$/.test(drawerShell.querySelector('.helmx-modal-title')?.textContent ?? '') && !drawer.querySelector('.helmx-input-wrap input'))
       const saveBtn = buttonByText(drawerShell, 'Save')
       assert.equal(saveBtn.disabled, true)
 
@@ -120,7 +120,7 @@ describe('tiers-client-interactions', () => {
       assert.ok(/flagship/.test(pickerBtn.textContent ?? '') && /xhigh/.test(pickerBtn.textContent ?? '') && !saveBtn.disabled)
       await actClick(saveBtn)
       assert.deepEqual(ctx.actionCalls[0], { actionId: 'set', input: { id: 'coder', model: 'faux/flagship', thinkingLevel: 'xhigh', description: 'Mainline' } })
-      assert.ok(!document.body.querySelector('.tiers-drawer') && !host.querySelector('.callout-ok'))
+      assert.ok(!document.body.querySelector('.tiers-dialog') && !host.querySelector('.callout-ok'))
       assert.deepEqual(ctx.notifyCalls[0], { message: 'Saved tier "tier/coder" and synced to kernel.' })
 
       const staleDel = mustQuery<HTMLButtonElement>(host, '[data-tier-id="stale"] .tiers-row-delete-btn')
@@ -170,7 +170,7 @@ describe('tiers-client-interactions', () => {
     assert.deepEqual(exportNames, ['TiersManagerScreen'])
     for (const name of exportNames) assert.ok(/^[A-Z]/.test(name) && typeof rawTiersModule[name] === 'function')
     const css = rawTiersModule['__helmxClientCss'] as string
-    assert.ok(/\.tiers-drawer/.test(css) && !/\.tiers-borrow-pill|\.tiers-orch-/.test(css))
+    assert.ok(/\.tiers-dialog/.test(css) && !/\.tiers-borrow-pill|\.tiers-orch-/.test(css))
     for (const [k, entry] of Object.entries(TIERS_COPY)) assert.equal(EMOJI_RE.test(entry.en) || EMOJI_RE.test(entry['zh-CN']), false, k)
 
     const parsed = parseTiersStateDoc({
@@ -242,17 +242,17 @@ describe('tiers-client-interactions', () => {
     }
   })
 
-  test('TiersManagerScreen: per-model thinking default inheritance & useScreenDrawer push/replace history', async () => {
+  test('TiersManagerScreen: per-model thinking default inheritance & useScreenDialog push/replace history', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: { state: { tiers: {}, templates: {} } } })
     await withHost(e(PluginClientContext.Provider, { value: ctx }, e(TiersManagerScreen, { screenId: 'main' })), async (host) => {
       const openCreate = async (id: string) => {
         await actClick(buttonByText(host, 'Add tier'))
-        const drawer = mustQuery(document.body, '.tiers-drawer')
+        const drawer = mustQuery(document.body, '.tiers-dialog')
         await actType(mustQuery<HTMLInputElement>(drawer, '.helmx-input-wrap input'), id)
         return mustQuery<HTMLButtonElement>(drawer, 'button.helmx-model-picker-trigger')
       }
-      const submitCreate = () => actClick(buttonByText(mustQuery(document.body, '.tiers-drawer-shell'), 'Create'))
+      const submitCreate = () => actClick(buttonByText(mustQuery(document.body, '.tiers-dialog-shell'), 'Create'))
 
       let btn = await openCreate('coder')
       await actClick(btn)
@@ -288,7 +288,7 @@ describe('tiers-client-interactions', () => {
     let params: Record<string, string> = {}
     const paramCalls: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }> = []
     const screenEl = () => e(PluginClientContext.Provider, { value: ctx }, e(TiersManagerScreen, {
-      pluginId: 'builtin:tiers', screenId: 'main', isSplit: false, inlineDrawer: true, params,
+      pluginId: 'builtin:tiers', screenId: 'main', isSplit: false, inlineDialog: true, params,
       setParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => {
         paramCalls.push({ patch, options })
         const next = { ...params }
@@ -300,16 +300,16 @@ describe('tiers-client-interactions', () => {
       await actClick(mustQuery(host, '[data-tier-id="coder"] .helmx-list-row-trigger'))
       assert.deepEqual(paramCalls.at(-1), { patch: { edit: 'coder', create: undefined }, options: { push: true } })
       await rerender(screenEl())
-      assert.ok(host.querySelector('.tiers-drawer') !== null)
+      assert.ok(host.querySelector('.tiers-dialog') !== null)
 
       await actClick(mustQuery(host, '[data-tier-id="architect"] .helmx-list-row-trigger'))
       assert.deepEqual(paramCalls.at(-1), { patch: { edit: 'architect', create: undefined }, options: undefined })
       await rerender(screenEl())
 
-      await actClick(mustQuery(document.body, '.primary-drawer-content button[aria-label="Close"]'))
+      await actClick(mustQuery(document.body, '.helmx-modal button[aria-label="Close"]'))
       assert.deepEqual(paramCalls.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
       await rerender(screenEl())
-      assert.ok(host.querySelector('.tiers-drawer') === null)
+      assert.ok(host.querySelector('.tiers-dialog') === null)
 
       await actClick(buttonByText(host, 'Add tier'))
       assert.deepEqual(paramCalls.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })

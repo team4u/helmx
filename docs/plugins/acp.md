@@ -14,8 +14,8 @@
 
 ### 1. Web 界面配置代理
 
-1. 点击左侧 Activity Rail 的「**ACP 代理**」（路由 `#/views/builtin:acp/acp`），或按 `Mod+K` 执行「**新建 ACP 代理**」；在插件中心打开「外部 ACP 代理」详情抽屉点「打开视图」即直达（摘要式的设置面板只是重复同一跳转，已不再注册），模型中心 `acp` 供应商抽屉同样列出已启用代理并可「管理 ACP 代理」。
-2. 点击顶栏「新建代理」打开右侧 `<DetailDrawer>`：
+1. 点击左侧 Activity Rail 的「**ACP 代理**」（路由 `#/views/builtin:acp/acp`），或按 `Mod+K` 执行「**新建 ACP 代理**」；在插件中心打开「外部 ACP 代理」详情弹窗点「打开视图」即直达（摘要式的设置面板只是重复同一跳转，已不再注册），模型中心 `acp` 供应商抽屉同样列出已启用代理并可「管理 ACP 代理」。
+2. 点击顶栏「新建代理」打开`<ModalDialog>`：
    - 可点击顶部**快捷预设**（Claude Code、Codex、Antigravity、Grok）一键预填命令与推荐环境变量；
    - 选择默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`；
    - 按需填写非敏感 `env` 与敏感 `secretEnv`（只写不回显，存 `ctx.host.secrets`）；

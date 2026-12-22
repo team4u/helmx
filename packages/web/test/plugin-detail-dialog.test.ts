@@ -16,7 +16,7 @@ ensureHappyDom()
 const e = React.createElement
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 const { withTestStore } = await import('./helpers/center-harness.js')
-const { PluginDetailDrawer, PluginConfigForm } = await import('../src/plugins/PluginDetailDrawer.js')
+const { PluginDetailDialog, PluginConfigForm } = await import('../src/plugins/PluginDetailDialog.js')
 
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 afterEach(resetHappyDom)
@@ -24,9 +24,9 @@ afterEach(resetHappyDom)
 const makePlugin = (partial: Partial<PluginSummary> = {}): PluginSummary =>
   makeBasePlugin({ id: 'builtin:workflow', name: '工作流引擎', version: '1.2.0', enabled: true, hooks: ['before_turn', 'turn_settled'], actions: ['run', 'inspect'], tools: ['subagent', 'cleanup_worktree'], ...partial })
 
-type DrawerProps = Partial<ComponentProps<typeof PluginDetailDrawer>> & { plugin?: PluginSummary }
+type DrawerProps = Partial<ComponentProps<typeof PluginDetailDialog>> & { plugin?: PluginSummary }
 const drawerEl = (props: DrawerProps = {}): React.ReactElement =>
-  e(PluginDetailDrawer, { plugin: props.plugin ?? makePlugin(), open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false, ...props })
+  e(PluginDetailDialog, { plugin: props.plugin ?? makePlugin(), open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false, ...props })
 const renderDrawerHtml = (props: DrawerProps = {}, store?: ReturnType<typeof makeTestStore>): string =>
   renderToString(store ? e(HostStoreProviders, { value: store }, drawerEl(props)) : drawerEl(props))
 const renderFormHtml = (props: ComponentProps<typeof PluginConfigForm>): string => renderToString(e(PluginConfigForm, props))
@@ -55,18 +55,18 @@ const withConfigForm = <T>(
 const optionByText = (root: ParentNode, text: string, exact = false): HTMLElement | undefined =>
   [...root.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => (exact ? el.textContent?.trim() === text : (el.textContent ?? '').includes(text)))
 
-test('PluginDetailDrawer：SSR 元信息、能力清单、open=false、无图标、右屏按钮与故障态契约', () => {
+test('PluginDetailDialog：SSR 元信息、能力清单、open=false、无图标、右屏按钮与故障态契约', () => {
   const html = renderDrawerHtml({ plugin: makePlugin() })
-  assertMatches(html, [/class="[^"]*primary-drawer-content[^"]*"/, /role="dialog"/, /工作流引擎/, /builtin:workflow/, /v1\.2\.0/, /subagent/, /cleanup_worktree/, /run/, /inspect/, /before_turn/, /turn_settled/, /Enabled/, /Disable plugin/])
+  assertMatches(html, [/class="[^"]*helmx-modal[^"]*"/, /role="dialog"/, /工作流引擎/, /builtin:workflow/, /v1\.2\.0/, /subagent/, /cleanup_worktree/, /run/, /inspect/, /before_turn/, /turn_settled/, /Enabled/, /Disable plugin/])
   assert.doesNotMatch(html, EMOJI_RE)
 
   const closedHtml = renderDrawerHtml({ open: false })
-  assert.doesNotMatch(closedHtml, /class="[^"]*primary-drawer-content[^"]*"|工作流引擎/)
+  assert.doesNotMatch(closedHtml, /class="[^"]*helmx-modal[^"]*"|工作流引擎/)
 
-  assertMatches(renderDrawerHtml({ plugin: makePlugin({ id: 'custom:unspecified-icon', name: '自定义扩展插件', icon: undefined }) }), [/自定义扩展插件/, /custom:unspecified-icon/, /primary-drawer-title-col/, /primary-drawer-id/, /btn-icon-sm/])
+  assertMatches(renderDrawerHtml({ plugin: makePlugin({ id: 'custom:unspecified-icon', name: '自定义扩展插件', icon: undefined }) }), [/自定义扩展插件/, /custom:unspecified-icon/, /helmx-modal-title-col/, /helmx-modal-meta/, /btn-icon-sm/])
 
   const splitStore = makeTestStore({ uiContributions: [{ pluginId: 'custom:demo', surface: 'screen', spec: { id: 'main', label: '主视图', title: '主视图', client: { module: 'index.tsx', export: 'Main' } } }] })
-  assertMatches(renderDrawerHtml({ plugin: makePlugin({ id: 'custom:demo', enabled: true }) }, splitStore), [/split-toggle-btn plugin-drawer-split-btn/, /Open in split/])
+  assertMatches(renderDrawerHtml({ plugin: makePlugin({ id: 'custom:demo', enabled: true }) }, splitStore), [/split-toggle-btn plugin-dialog-split-btn/, /Open in split/])
 
   const brokenHtml = renderDrawerHtml({ plugin: makePlugin({ id: 'external:broken', name: '损坏插件', enabled: false, status: 'failed', error: { code: 'plugin_load_failed', message: '入口文件 index.ts 转译失败：SyntaxError: Unexpected token', stage: 'load' } }) })
   assertMatches(brokenHtml, [/badge badge-err/, /<span>Error<\/span>/, /callout callout-error/, /Failure stage: Module loading \(load\) · Error code:/, /plugin_load_failed/, /入口文件 index\.ts 转译失败/])
@@ -81,7 +81,7 @@ test('PluginDetailDrawer：SSR 元信息、能力清单、open=false、无图标
   assert.doesNotMatch(depBrokenHtml, /badge badge-ok/)
 })
 
-test('PluginDetailDrawer：关闭/Escape、settings.panel 挂载、启停 409 硬阻断、plugin_in_use 强停与跨插件竞争隔离', async () => {
+test('PluginDetailDialog：关闭/Escape、settings.panel 挂载、启停 409 硬阻断、plugin_in_use 强停与跨插件竞争隔离', async () => {
   let closeCount = 0
   await withMountedRoot(drawerEl({ onClose: () => { closeCount++ } }), async ({ container }) => {
     await actClick(container.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!)
@@ -168,7 +168,7 @@ test('PluginDetailDrawer：关闭/Escape、settings.panel 挂载、启停 409 �
   }))
 })
 
-test('PluginDetailDrawer & PluginConfigForm：动态加载/保存、configGeneration、sources 重置、必填保护与双语/CSS 契约', async () => {
+test('PluginDetailDialog & PluginConfigForm：动态加载/保存、configGeneration、sources 重置、必填保护与双语/CSS 契约', async () => {
   // 动态加载与保存 + secret 留空
   let savedPayload: Record<string, unknown> | null = null
   await withApiStubs({
@@ -474,11 +474,11 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
     stubStoreActions(store, { openTarget: (target) => { rawOpened.push(target) } })
     const navigableDrawer = (plugin: PluginSummary) => drawerEl({ plugin, navigate: (target: ResolvedTarget) => { navigated.push(target) } })
     await withStoreRoot(store, navigableDrawer(gateway), async ({ container, rerender }) => {
-      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
       const link = buttonByText(container, 'Models: Magpie')
       assert.equal(link.getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
-      assert.ok(container.querySelectorAll('.plugin-drawer-provider-link').length === 1)
-      assert.ok(container.querySelector('.plugin-drawer-status-wrap .plugin-drawer-provider-link') !== null)
+      assert.ok(container.querySelectorAll('.plugin-dialog-provider-link').length === 1)
+      assert.ok(container.querySelector('.plugin-dialog-status-wrap .plugin-dialog-provider-link') !== null)
       assert.doesNotMatch(container.textContent ?? '', /Extension settings panels/)
       await actClick(link)
       assert.deepEqual<unknown>(navigated, [{ kind: 'models', providerId: 'magpie' }])
@@ -489,14 +489,14 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
       // re-read for the new active state in the background and must not resurrect the link while the plugin is disabled...
       await rerender(navigableDrawer(disabledGateway))
       await waitForCondition(() => (container.textContent ?? '').includes('Disabled'))
-      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
       await waitForCondition(() => manifestCount() === 2)
       await flushMicrotasks()
       await act(async () => {})
-      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
       // ...and re-enabling in the same drawer re-reads the projection and restores the entry.
       await rerender(navigableDrawer(gateway))
-      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
       assert.equal(manifestCount(), 3)
       assert.equal(buttonByText(container, 'Models: Magpie').getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
     })
@@ -505,14 +505,14 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
     const fallbackStore = makeTestStore({ locale: 'en', plugins: [gateway] })
     stubStoreActions(fallbackStore, { openTarget: (target) => { rawOpened.push(target) } })
     await withStoreRoot(fallbackStore, drawerEl({ plugin: gateway }), async ({ container }) => {
-      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
       await actClick(buttonByText(container, 'Models: Magpie'))
       assert.deepEqual(rawOpened, [{ kind: 'models', providerId: 'magpie' }])
     })
 
     const zhStore = makeTestStore({ locale: 'zh-CN', plugins: [gateway] })
     await withStoreRoot(zhStore, drawerEl({ plugin: gateway }), async ({ container }) => {
-      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
       const link = buttonByText(container, '模型中心：Magpie')
       assert.equal(link.getAttribute('title'), '在模型中心打开供应商 Magpie（magpie）')
       assert.equal(EMOJI_RE.test(container.textContent ?? ''), false)
@@ -521,7 +521,7 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
     // A plugin without a declared provider keeps a clean status row (no dead link).
     await withStoreRoot(makeTestStore({ locale: 'en', plugins: [plain] }), drawerEl({ plugin: plain }), async ({ container }) => {
       await waitForCondition(() => (container.textContent ?? '').includes('Permissions & runtime exposure'))
-      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
     })
   })
 
@@ -543,21 +543,21 @@ test('Direction 10：模型供应商插件的状态卡只留一条「模型中�
     const store = makeTestStore({ locale: 'en', plugins: [gateway, disabledGateway] })
     await withStoreRoot(store, drawerEl({ plugin: disabledGateway }), async ({ container, rerender }) => {
       await waitForCondition(() => manifestCalls === 1)
-      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
       await rerender(drawerEl({ plugin: gateway }))
-      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
       assert.equal(manifestCalls, 2)
       staleGate.resolve()
       await flushMicrotasks()
       await act(async () => {})
-      assert.ok(container.querySelector('.plugin-drawer-provider-link') !== null)
+      assert.ok(container.querySelector('.plugin-dialog-provider-link') !== null)
       assert.equal(buttonByText(container, 'Models: Magpie').getAttribute('title'), 'Open provider Magpie (magpie) in the Models center')
       // Disabling again hides it immediately (live gate) and re-enabling re-reads the projection once more.
       await rerender(drawerEl({ plugin: disabledGateway }))
       await waitForCondition(() => manifestCalls === 3)
-      assert.ok(container.querySelector('.plugin-drawer-provider-link') === null)
+      assert.ok(container.querySelector('.plugin-dialog-provider-link') === null)
       await rerender(drawerEl({ plugin: gateway }))
-      await waitForCondition(() => container.querySelector('.plugin-drawer-provider-link') !== null)
+      await waitForCondition(() => container.querySelector('.plugin-dialog-provider-link') !== null)
       assert.equal(manifestCalls, 4)
     })
   })
@@ -585,7 +585,7 @@ test('Direction 11：快测与重载共享同一清单代次——doctor 在途�
     }) as typeof coreRpc.call,
     getConfig: emptyConfig,
   }, () => withStoreRoot(makeTestStore({ locale: 'en', plugins: [ext] }), drawerEl({ plugin: ext }), async ({ container }) => {
-    const providerLinks = () => [...container.querySelectorAll('.plugin-drawer-provider-link')].map((el) => el.textContent)
+    const providerLinks = () => [...container.querySelectorAll('.plugin-dialog-provider-link')].map((el) => el.textContent)
     await waitForCondition(() => providerLinks().length === 1)
     assert.deepEqual(providerLinks(), ['Models: V1'])
 

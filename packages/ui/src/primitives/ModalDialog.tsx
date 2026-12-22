@@ -18,7 +18,7 @@ import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { FieldContext } from './field-context.js'
 import { ModalShell } from './DialogFrame.js'
-import { findFallbackFocusTarget, OverlayLayerContext } from './primitive-helpers.js'
+import { findFallbackFocusTarget, isElementVisiblyFocusable, isImeComposingEvent, OverlayLayerContext } from './primitive-helpers.js'
 import {
   extractModalWindowTitleText,
   formatModalDockWidthCss,
@@ -48,9 +48,15 @@ export interface ModalDialogProps {
   windowTitle?: string
   icon?: string | ReactNode
   titleExtra?: ReactNode
+  meta?: ReactNode
   description?: ReactNode
+  headerDetails?: ReactNode
   size?: ModalDialogSize
+  /** Fill the viewport at widths up to 680px. */
+  fullscreenOnMobile?: boolean
   dockable?: boolean
+  /** Allow a dockable window to be parked beside the main stage. Defaults to true. */
+  allowDock?: boolean
   defaultWindowMode?: ModalWindowRestoreMode
   onWindowModeChange?: (mode: ModalWindowMode) => void
   flushBody?: boolean
@@ -65,6 +71,8 @@ export interface ModalDialogProps {
   overlayClassName?: string
   bodyClassName?: string
   'aria-label'?: string
+  initialFocus?: 'container' | 'first-field'
+  onSubmit?: () => void
   onOpenAutoFocus?: DialogContentProps['onOpenAutoFocus']
   onCloseAutoFocus?: DialogContentProps['onCloseAutoFocus']
   onEscapeKeyDown?: DialogContentProps['onEscapeKeyDown']
@@ -88,6 +96,17 @@ const FOCUSABLE_SELECTOR = [
   '[contenteditable="true"]',
   '[contenteditable=""]',
   '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
+const FIRST_FIELD_SELECTOR = [
+  'input:not([type="hidden"]):not([readonly])',
+  'textarea:not([readonly])',
+  'select',
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
+  '[role="combobox"]',
+  '[role="switch"]',
+  '[role="checkbox"]',
 ].join(', ')
 
 function listDialogFocusables(container: HTMLElement): HTMLElement[] {
@@ -130,7 +149,9 @@ function ModalDialogShell({
       title={<DialogTitle className="helmx-modal-title">{props.title}</DialogTitle>}
       icon={props.icon}
       titleExtra={props.titleExtra}
+      meta={props.meta}
       description={hasDescription ? <DialogDescription className="helmx-modal-desc">{props.description}</DialogDescription> : undefined}
+      headerDetails={props.headerDetails}
       headerActions={props.headerActions}
       windowControls={windowControls}
       toolbar={props.toolbar}
@@ -156,6 +177,7 @@ function modalContentProps(
   contentRef: { current: HTMLDivElement | null },
   modalSurface = true,
 ): DialogContentProps {
+  const { onSubmit } = props
   return {
     className: joinClass('helmx-modal', sizeClass, props.className),
     'aria-label': props['aria-label'],
@@ -166,7 +188,20 @@ function modalContentProps(
         return
       }
       event.preventDefault()
-      if (modalSurface) contentRef.current?.focus({ preventScroll: true })
+      const content = contentRef.current
+      if (!modalSurface || content === null) return
+      const fields = props.initialFocus === 'first-field'
+        ? content.querySelector(':scope > .helmx-modal-body')?.querySelectorAll<HTMLElement>(FIRST_FIELD_SELECTOR)
+        : undefined
+      const field = fields && Array.from(fields).find((element) => !element.matches(':disabled') && isElementVisiblyFocusable(element))
+      ;(field ?? content).focus({ preventScroll: true })
+    },
+    onKeyDown: !modalSurface || onSubmit === undefined ? undefined : (event) => {
+      if (event.defaultPrevented || event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey === event.metaKey || isImeComposingEvent(event)) return
+      // Leave the shortcut to the innermost dialog, including portalled children.
+      if (!(event.target instanceof Element) || event.target.closest('[role="dialog"], [role="alertdialog"]') !== event.currentTarget) return
+      event.preventDefault()
+      onSubmit()
     },
     onCloseAutoFocus: props.onCloseAutoFocus,
     onEscapeKeyDown(event) {
@@ -176,15 +211,26 @@ function modalContentProps(
   }
 }
 
+function modalBackdropClass(fullscreen: boolean, fullscreenOnMobile?: boolean, className?: string): string {
+  return joinClass(
+    'helmx-modal-backdrop',
+    fullscreen ? 'helmx-modal-backdrop-fullscreen' : undefined,
+    fullscreenOnMobile ? 'helmx-modal-backdrop-mobile-fullscreen' : undefined,
+    className,
+  )
+}
+
 function DockableFrameWrapper({
   mode,
   isEffectiveFullscreen,
+  fullscreenOnMobile,
   dockWidthCss,
   overlayClassName,
   children,
 }: {
   mode: ModalWindowMode
   isEffectiveFullscreen: boolean
+  fullscreenOnMobile?: boolean
   dockWidthCss: string
   overlayClassName?: string
   children: ReactNode
@@ -198,7 +244,7 @@ function DockableFrameWrapper({
     ? 'helmx-modal-minimized-frame'
     : isDocked
       ? 'helmx-modal-dock-frame'
-      : joinClass('helmx-modal-backdrop', isEffectiveFullscreen ? 'helmx-modal-backdrop-fullscreen' : undefined, overlayClassName)
+      : modalBackdropClass(isEffectiveFullscreen, fullscreenOnMobile, overlayClassName)
   const wrapperStyle: CSSProperties | undefined =
     isModalSurface && layer !== null
       ? ({ zIndex: layer.overlayZIndex, '--dialog-layer-z': layer.overlayZIndex } as CSSProperties)
@@ -246,6 +292,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     windowTitle,
     icon,
     size = 'md',
+    allowDock = true,
     defaultWindowMode = 'modal',
     onWindowModeChange,
     closeDisabled = false,
@@ -275,7 +322,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     const candRestore: ModalWindowRestoreMode = saved?.restoreMode ?? (candMode === 'minimized' ? defaultWindowMode : candMode)
     registry.register(
       windowId,
-      { title, titleText: resolvedTitleText, icon, closeDisabled, onClose },
+      { title, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock },
       inRightPane && candMode === 'docked' ? nonDock : candMode,
       inRightPane && candRestore === 'docked' ? nonDock : candRestore,
     )
@@ -290,9 +337,9 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
 
   useIsomorphicLayoutEffect(() => {
     if (open && registry !== null) {
-      registry.updateMeta(windowId, { title, titleText: resolvedTitleText, icon, closeDisabled, onClose })
+      registry.updateMeta(windowId, { title, titleText: resolvedTitleText, icon, closeDisabled, onClose, allowDock })
     }
-  }, [open, registry, windowId, title, resolvedTitleText, icon, closeDisabled, onClose])
+  }, [open, registry, windowId, title, resolvedTitleText, icon, closeDisabled, onClose, allowDock])
 
   const registeredEntry = registry !== null ? snap.entries.find((e) => e.id === windowId) : undefined
   if (open && registeredEntry !== undefined) {
@@ -300,7 +347,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   }
   const rawMode: ModalWindowMode =
     registry !== null ? (registeredEntry?.mode ?? persistedRef.current?.mode ?? defaultWindowMode) : fallbackMode
-  const canDock = registry !== null && snap.canDock && !insideRightStage
+  const canDock = allowDock && registry !== null && snap.canDock && !insideRightStage
   const canMinimize = registry !== null
   const effectiveMode: ModalWindowMode =
     rawMode === 'docked' && !canDock ? (size === 'fullscreen' ? 'fullscreen' : 'modal') : rawMode
@@ -433,6 +480,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     ) : undefined
 
   const contentSizeClass = isDocked ? 'helmx-modal-docked' : isEffectiveFullscreen ? 'helmx-modal-fullscreen' : SIZE_CLASS[size]
+  const contentProps = modalContentProps(props, contentSizeClass, contentRef, isModalSurface)
 
   return (
     <>
@@ -451,6 +499,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
           <DockableFrameWrapper
             mode={effectiveMode}
             isEffectiveFullscreen={isEffectiveFullscreen}
+            fullscreenOnMobile={props.fullscreenOnMobile}
             dockWidthCss={formatModalDockWidthCss(snap.dockRatio)}
             overlayClassName={overlayClassName}
           >
@@ -460,10 +509,13 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
               role={isModalSurface ? 'dialog' : 'complementary'}
               aria-modal={isModalSurface ? true : undefined}
               data-window-mode={effectiveMode}
-              {...modalContentProps(props, contentSizeClass, contentRef, isModalSurface)}
+              {...contentProps}
               onScrollCapture={handleScrollCapture}
               onFocusCapture={() => { if (!isMinimized) hadFocusInsideRef.current = true }}
-              onKeyDown={handleModalTabKeyDown}
+              onKeyDown={(event) => {
+                contentProps.onKeyDown?.(event)
+                if (!event.defaultPrevented) handleModalTabKeyDown(event)
+              }}
               onFocusOutside={(event) => event.preventDefault()}
               onPointerDownOutside={blockOutside}
               onInteractOutside={blockOutside}
@@ -507,7 +559,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
   return (
     <Dialog open={open} inline={inline} closeWatcher={closeWatcher} onOpenChange={(isOpen) => { if (!isOpen && !closeDisabled) onClose() }}>
       <DialogPortal inline={inline}>
-        <DialogOverlay className={joinClass('helmx-modal-backdrop', size === 'fullscreen' ? 'helmx-modal-backdrop-fullscreen' : undefined, overlayClassName)}>
+        <DialogOverlay className={modalBackdropClass(size === 'fullscreen', props.fullscreenOnMobile, overlayClassName)}>
           <DialogContent
             ref={contentRef}
             tabIndex={-1}

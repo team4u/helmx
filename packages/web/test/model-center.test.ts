@@ -13,9 +13,9 @@ import { ModelCenter } from '../src/models/ModelCenter.js'
 import {
   buildDefaultProviders, buildMergedProviders, buildProviderCategoryCounts,
   filterProviders, isProviderFilterEligible, parseCustomModelIds, sortProvidersConfiguredFirst,
-  summarizeCardModels, validateProviderDrawerDraft, type ProviderItem,
+  summarizeCardModels, validateProviderDialogDraft, type ProviderItem,
 } from '../src/models/model-center-model.js'
-import { ModelDetailDrawer } from '../src/models/ModelDetailDrawer.js'
+import { ModelDetailDialog } from '../src/models/ModelDetailDialog.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -69,7 +69,7 @@ test('model-center-model: presets, custom validation, filter eligibility, fuzzy 
   for (const p of DEFAULT_PROVIDERS) assert.equal(p.pluginId, undefined, p.id)
 
   assert.deepEqual(parseCustomModelIds('gpt-4o, claude-3\nqwen-72b, gpt-4o'), ['gpt-4o', 'claude-3', 'qwen-72b'])
-  const checkGw = (id: string) => validateProviderDrawerDraft({ isNewCustom: true, isCustom: true, providerId: id, customId: id, baseUrl: 'http://127.0.0.1:8000/v1', customModelsText: 'qwen-72b', apiKey: '', existingIds: [] }, enT).firstError
+  const checkGw = (id: string) => validateProviderDialogDraft({ isNewCustom: true, isCustom: true, providerId: id, customId: id, baseUrl: 'http://127.0.0.1:8000/v1', customModelsText: 'qwen-72b', apiKey: '', existingIds: [] }, enT).firstError
   assert.equal(checkGw('vllm-local'), null)
   for (const bad of ['BAD ID', 'new', 'defaults']) assert.notEqual(checkGw(bad), null, bad)
 
@@ -143,9 +143,9 @@ test('model-center-model: presets, custom validation, filter eligibility, fuzzy 
   assert.equal(zhDyn.find((p) => p.id === 'dyn-x')?.description, '支持动态模型目录刷新的大语言模型供应商。')
 })
 
-// 2. ModelCard, ModelDetailDrawer & ModelCenter SSR tests
+// 2. ModelCard, ModelDetailDialog & ModelCenter SSR tests
 
-test('ModelCard & ModelDetailDrawer SSR: configured/unconfigured cards, drawer forms, and zero Emoji', () => {
+test('ModelCard & ModelDetailDialog SSR: configured/unconfigured cards, drawer forms, and zero Emoji', () => {
   const dsHtml = renderHtml(e(ModelCard, {
     provider: { id: 'deepseek', name: 'DeepSeek', type: 'commercial', configured: true, modelsCount: 2, description: '深度求索 R1 与通用基座。', models: [{ id: 'deepseek-reasoner', name: 'DeepSeek R1', enabled: true }, { id: 'deepseek-chat', name: 'DeepSeek V3', enabled: true }] },
     selected: false, onSelect: () => {},
@@ -165,7 +165,7 @@ test('ModelCard & ModelDetailDrawer SSR: configured/unconfigured cards, drawer f
   assertMatches(ollamaHtml, [/class="[^"]*is-selected[^"]*"/, 'aria-pressed="true"', /helmx-status-light-pending[\s\S]*?Not configured/, '3 models available'])
   assert.doesNotMatch(ollamaHtml, EMOJI_RE)
 
-  const drawerHtml = renderHtml(e(ModelDetailDrawer, {
+  const drawerHtml = renderHtml(e(ModelDetailDialog, {
     provider: {
       id: 'openai', name: 'OpenAI', type: 'commercial', configured: true, modelsCount: 2, baseUrl: 'https://api.openai.com/v1',
       models: [{ id: 'gpt-4o', name: 'GPT-4o', tags: ['Multimodal', '128K'], enabled: true }, { id: 'o1', name: 'o1 Reasoning', tags: ['Deep reasoning'], enabled: false }],
@@ -182,7 +182,7 @@ test('ModelCard & ModelDetailDrawer SSR: configured/unconfigured cards, drawer f
   assert.doesNotMatch(drawerHtml, /id="model-drawer-base-url"|mchip-check/)
   assert.doesNotMatch(drawerHtml, EMOJI_RE)
 
-  const groqHtml = renderHtml(e(ModelDetailDrawer, {
+  const groqHtml = renderHtml(e(ModelDetailDialog, {
     provider: { id: 'groq', name: 'Groq', type: 'commercial', configured: false, modelsCount: 1, models: [{ id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B', enabled: true }] },
     open: true, inline: true, onClose: () => {},
   }))
@@ -191,7 +191,7 @@ test('ModelCard & ModelDetailDrawer SSR: configured/unconfigured cards, drawer f
 })
 
 test('ModelCenter SSR: en/zh-CN chrome, drawer deep-link, empty/split, defaults tab, and dynamic catalog plugin gateway', () => {
-  const enHtml = renderHtml(e(ModelCenter, { inlineDrawer: true }), {
+  const enHtml = renderHtml(e(ModelCenter, { inlineDialog: true }), {
     primaryTarget: { kind: 'models' },
     credentials: [{ id: 'anthropic', configured: true }, { id: 'deepseek', configured: true }],
   }, true)
@@ -206,15 +206,15 @@ test('ModelCenter SSR: en/zh-CN chrome, drawer deep-link, empty/split, defaults 
   assert.doesNotMatch(enHtml, /model-center-tabs/)
   assert.doesNotMatch(enHtml, EMOJI_RE)
 
-  const drawerOpenHtml = renderHtml(e(ModelCenter, { inlineDrawer: true }), { primaryTarget: { kind: 'models', providerId: 'anthropic' }, credentials: [{ id: 'anthropic', configured: true }] }, true)
-  assertMatches(drawerOpenHtml, [/class="[^"]*primary-drawer-content[^"]*"/, 'Claude 3.7 Sonnet', 'Hybrid reasoning', 'API key', 'Test connection'])
+  const drawerOpenHtml = renderHtml(e(ModelCenter, { inlineDialog: true }), { primaryTarget: { kind: 'models', providerId: 'anthropic' }, credentials: [{ id: 'anthropic', configured: true }] }, true)
+  assertMatches(drawerOpenHtml, [/class="[^"]*helmx-modal[^"]*"/, 'Claude 3.7 Sonnet', 'Hybrid reasoning', 'API key', 'Test connection'])
   assert.doesNotMatch(drawerOpenHtml, EMOJI_RE)
 
-  const emptySplitHtml = renderHtml(e(ModelCenter, { providers: [], isSplit: true, inlineDrawer: true }), { primaryTarget: { kind: 'models' } }, true)
+  const emptySplitHtml = renderHtml(e(ModelCenter, { providers: [], isSplit: true, inlineDialog: true }), { primaryTarget: { kind: 'models' } }, true)
   assertMatches(emptySplitHtml, ['No matching providers', 'is-split'])
   assert.doesNotMatch(emptySplitHtml, EMOJI_RE)
 
-  const defaultsHtml = renderHtml(e(ModelCenter, { inlineDrawer: true }), {
+  const defaultsHtml = renderHtml(e(ModelCenter, { inlineDialog: true }), {
     primaryTarget: { kind: 'models', tab: 'defaults' },
     models: [makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['off', 'low', 'high'] }), makeModel('openai', 'gpt-4o')],
   }, true)
@@ -224,21 +224,21 @@ test('ModelCenter SSR: en/zh-CN chrome, drawer deep-link, empty/split, defaults 
     'Not set (inherits system baseline)', 'Not set (use current conversation model)',
     'helmx-model-picker-field', 'helmx-model-picker-trigger', 'composer-model-button',
   ])
-  assert.doesNotMatch(defaultsHtml, /class="[^"]*primary-drawer-content[^"]*"/)
+  assert.doesNotMatch(defaultsHtml, /class="[^"]*helmx-modal[^"]*"/)
   assert.doesNotMatch(defaultsHtml, EMOJI_RE)
 
   // Plugin gateway catalog SSR
   const magpieOpts = { primaryTarget: { kind: 'models' as const, providerId: 'magpie' } }
-  assert.doesNotMatch(renderHtml(e(ModelCenter, { inlineDrawer: true }), magpieOpts, true), /Magpie/)
+  assert.doesNotMatch(renderHtml(e(ModelCenter, { inlineDialog: true }), magpieOpts, true), /Magpie/)
   const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [], magpieCatalog(5), enT)
   const magpie = merged.find((p) => p.id === 'magpie')
   assert.deepEqual([magpie?.pluginId, magpie?.dynamic, magpie?.modelsCount], ['builtin:magpie', true, 5])
-  const magpieHtml = renderHtml(e(ModelCenter, { providers: merged, inlineDrawer: true }), magpieOpts, true)
+  const magpieHtml = renderHtml(e(ModelCenter, { providers: merged, inlineDialog: true }), magpieOpts, true)
   assertMatches(magpieHtml, ['Magpie', 'Dynamic sync', 'Refresh catalog'])
   assert.doesNotMatch(magpieHtml, EMOJI_RE)
 
   // zh-CN locale
-  const zhHtml = renderHtml(e(ModelCenter, { inlineDrawer: true }), { locale: 'zh-CN', primaryTarget: { kind: 'models', providerId: 'anthropic' }, credentials: [{ id: 'anthropic', configured: true }] }, true)
+  const zhHtml = renderHtml(e(ModelCenter, { inlineDialog: true }), { locale: 'zh-CN', primaryTarget: { kind: 'models', providerId: 'anthropic' }, credentials: [{ id: 'anthropic', configured: true }] }, true)
   assertMatches(zhHtml, ['模型与凭证中心', '供应商</span>', '全局默认', '刷新目录', '已配置', '未配置', '3 个模型可用', 'Claude 系列前沿模型，支持超长上下文窗口与深度逻辑推理。', '混合推理', '凭证与连接设置', '模型清单与路由控制', '测试连接'])
   assert.doesNotMatch(zhHtml, EMOJI_RE)
 })
@@ -260,7 +260,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       return jsonOk({ ok: true })
     },
     async () => {
-      await withModelCenter(e(ModelCenter, { inlineDrawer: true }), {
+      await withModelCenter(e(ModelCenter, { inlineDialog: true }), {
         primaryTarget: { kind: 'models', tab: 'defaults' },
         models: [makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['off', 'low', 'high'] }), makeModel('openai', 'gpt-4o-mini', { thinkingLevels: ['off', 'low', 'medium'] })],
         modelDefaults: { defaultModel: 'anthropic/claude-3-7-sonnet', defaultThinkingLevel: 'high', defaultCompactionModel: 'openai/gpt-4o-mini', defaultCompactionThinkingLevel: 'low' },
@@ -290,7 +290,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       return jsonOk({ ok: true })
     },
     async () => {
-      await withModelCenter(e(ModelCenter, { inlineDrawer: true }), { providers: gateways, primaryTarget: { kind: 'models', providerId: 'my-gateway' } }, async (m) => {
+      await withModelCenter(e(ModelCenter, { inlineDialog: true }), { providers: gateways, primaryTarget: { kind: 'models', providerId: 'my-gateway' } }, async (m) => {
         await waitForCondition(() => mountFetches.has('/api/models/providers'))
         await act(async () => {})
         const input = m.container.querySelector<HTMLInputElement>('input#model-drawer-base-url')!
@@ -316,7 +316,7 @@ test('ModelCenter: GlobalDefaultsPanel saves compactionModel/ThinkingLevel; cust
       return jsonOk(path === '/api/models/default' ? {} : { ok: true })
     },
     async () => {
-      await withModelCenter(e(ModelCenter, { providers: merged, inlineDrawer: true }), { primaryTarget: { kind: 'models', providerId: 'magpie' } }, async (m) => {
+      await withModelCenter(e(ModelCenter, { providers: merged, inlineDialog: true }), { primaryTarget: { kind: 'models', providerId: 'magpie' } }, async (m) => {
         assert.ok(m.container.querySelector('input#model-drawer-base-url') === null)
         assert.match(m.container.textContent ?? '', /This endpoint is managed by the configuration of plugin builtin:magpie/)
         await actClick(buttonByText(m.container, 'Save configuration')!)
@@ -350,7 +350,7 @@ test('ModelCenter: All/Configured filter pills, first-3 model preview, unified c
   assert.ok(!cardHtml.includes('Claude 3 Opus') && !cardHtml.includes('style='))
 
   await withFetchStub(async () => jsonOk({}), async () => {
-    await withModelCenter(e(ModelCenter, { providers: customList, inlineDrawer: true }), { locale: 'en', primaryTarget: { kind: 'models' } }, async ({ container, store }) => {
+    await withModelCenter(e(ModelCenter, { providers: customList, inlineDialog: true }), { locale: 'en', primaryTarget: { kind: 'models' } }, async ({ container, store }) => {
       const before = [...container.querySelectorAll('.helmx-select-card')]
       assert.equal(before.length, 2)
       assert.match(before[0]?.textContent ?? '', /Anthropic/)
@@ -368,7 +368,7 @@ test('ModelCenter: All/Configured filter pills, first-3 model preview, unified c
       assert.equal(after.length, 1)
       assert.match(after[0]?.textContent ?? '', /Anthropic/)
 
-      const drawerHtml = renderToStaticMarkup(e(HostStoreProviders, { value: store }, e(ModelDetailDrawer, { provider: customList[1]!, open: true, inline: true, onClose: () => {} })))
+      const drawerHtml = renderToStaticMarkup(e(HostStoreProviders, { value: store }, e(ModelDetailDialog, { provider: customList[1]!, open: true, inline: true, onClose: () => {} })))
       assert.ok(drawerHtml.includes('btn btn-ghost btn-icon-sm') && !drawerHtml.includes('callout--'))
 
       assertMatches(container.textContent ?? '', ['Models & Credentials Center', 'Global default'])
@@ -391,7 +391,7 @@ test('ModelCenter(isSplit=true):「配置插件」与「全局默认」跳转保
     async () => {
       const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [], magpieCatalog(2), enT)
       const primary = { kind: 'conversation' as const, conversationId: 42 }
-      const center = e(ModelCenter, { isSplit: true, inlineDrawer: true, providers: merged })
+      const center = e(ModelCenter, { isSplit: true, inlineDialog: true, providers: merged })
       const storeOptions = { primaryTarget: primary, rightTarget: { kind: 'models', providerId: 'magpie' } } as const
       for (const [label, target] of [
         ['Configure plugin builtin:magpie', { kind: 'plugins', pluginId: 'builtin:magpie' }],

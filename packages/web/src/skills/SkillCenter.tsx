@@ -7,21 +7,21 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useSkills, useStoreActions } from '../lib/store-context.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { createCategoryTabParser } from '../ui/resource-center-model.js'
-import { useCenterDrawerNavigation, useCenterTarget } from '../ui/use-center-drawer-navigation.js'
+import { useCenterDialogNavigation, useCenterTarget } from '../ui/use-center-dialog-navigation.js'
 import { SkillCard } from './SkillCard.js'
-import { SkillDetailDrawer } from './SkillDetailDrawer.js'
+import { SkillDetailDialog } from './SkillDetailDialog.js'
 import { buildSkillCategoryCounts, filterSkills, skillCategoryTabLabel, skillsApi, type SkillCategoryTab } from './skill-center-model.js'
 import type { SkillKitsTransport } from './skill-kits-api.js'
 import { readScopedSkillFile } from './skill-scope-api.js'
 import { HUB_SKILL_NODE_ID, buildSkillNodeOptions, isNodeSourceSkill, parseSkillCenterNodeId, skillCenterTarget } from './skill-scope-model.js'
 import { useScopedSkillCatalog, useSkillKits } from './use-scoped-skills.js'
 
-export interface SkillCenterProps { isSplit?: boolean; inlineDrawer?: boolean; kitsTransport?: SkillKitsTransport }
+export interface SkillCenterProps { isSplit?: boolean; inlineDialog?: boolean; kitsTransport?: SkillKitsTransport }
 
 const CATEGORY_TABS: ReadonlyArray<SkillCategoryTab> = ['all', 'core', 'builtin', 'plugins', 'agents', 'node', 'workspace']
 const parseSkillCategoryTab = createCategoryTabParser(CATEGORY_TABS)
 
-export function SkillCenter({ isSplit = false, inlineDrawer = false, kitsTransport }: SkillCenterProps): React.JSX.Element {
+export function SkillCenter({ isSplit = false, inlineDialog = false, kitsTransport }: SkillCenterProps): React.JSX.Element {
   const hubSkills = useSkills() ?? []
   const nodes = useNodes()
   const { refreshAssets } = useStoreActions()
@@ -44,7 +44,7 @@ export function SkillCenter({ isSplit = false, inlineDrawer = false, kitsTranspo
   })
   const filteredSkills = useMemo(() => filterSkills(skills, { query: filters.query, categoryTab: filters.activeTab }), [skills, filters.query, filters.activeTab])
 
-  const nav = useCenterDrawerNavigation({
+  const nav = useCenterDialogNavigation({
     kind: 'skills', isSplit, items: skills,
     readSelectedId: (target) => target.skillId,
     buildTarget: (skillId) => skillCenterTarget(nodeId, { skillId }),
@@ -74,7 +74,7 @@ export function SkillCenter({ isSplit = false, inlineDrawer = false, kitsTranspo
       toolbarLabel={t('skills.center.filterLabel')}
       toolbarLeading={
         <div className="skill-scope-picker flex-row-sm shrink-0">
-          <Select className="skill-scope-select" size="sm" inline={inlineDrawer} value={nodeId ?? HUB_SKILL_NODE_ID} options={scopeOptions} aria-label={t('skills.scope.label')} prefixIcon="server"
+          <Select className="skill-scope-select" size="sm" inline={inlineDialog} value={nodeId ?? HUB_SKILL_NODE_ID} options={scopeOptions} aria-label={t('skills.scope.label')} prefixIcon="server"
             onChange={(ev) => nav.navigate(skillCenterTarget(ev.target.value === HUB_SKILL_NODE_ID ? undefined : ev.target.value))} />
         </div>
       }
@@ -111,10 +111,10 @@ export function SkillCenter({ isSplit = false, inlineDrawer = false, kitsTranspo
         </>
       ) : undefined}
       overlays={
-        <SkillDetailDrawer
-          skill={nav.selectedItem} open={nav.isDrawerOpen} onClose={nav.close} isSplit={isSplit}
+        <SkillDetailDialog
+          skill={nav.selectedItem} open={nav.isDialogOpen} onClose={nav.close} isSplit={isSplit}
           onOpenOwner={nav.navigate} kitStatus={nav.selectedItem ? skillKits.kitsBySkillId.get(nav.selectedItem.id) : undefined}
-          inline={inlineDrawer} readSkill={drawerReader} nodeScope={scope}
+          inline={inlineDialog} readSkill={drawerReader} nodeScope={scope}
         />
       }
       items={filteredSkills} getItemKey={(s) => s.id}

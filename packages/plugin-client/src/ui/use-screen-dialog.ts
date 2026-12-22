@@ -1,5 +1,5 @@
 /**
- * Universal URL-hash-backed detail drawer controller for plugin Screen views.
+ * URL-hash-backed dialog controller for plugin Screen views.
  * Pure `.ts` hook module (Fast Refresh friendly).
  */
 import { useCallback, useMemo, useState } from 'react'
@@ -7,27 +7,27 @@ import type { ScreenParamsScope } from '@helmx/protocol/browser'
 import { useLatest } from '../internal/hooks.js'
 import { useScreenParams } from '../screen-params.js'
 
-export type ScreenDrawerMode = 'closed' | 'create' | 'edit'
+export type ScreenDialogMode = 'closed' | 'create' | 'edit'
 
-export interface UseScreenDrawerOptions {
+export interface UseScreenDialogOptions {
   param?: string
   createParam?: string
   hasItem?: (id: string) => boolean
   scope?: Partial<Pick<ScreenParamsScope, 'params' | 'setParams'>>
 }
 
-export interface UseScreenDrawerResult {
+export interface UseScreenDialogResult {
   open: boolean
-  mode: ScreenDrawerMode
+  mode: ScreenDialogMode
   itemId: string | undefined
   creating: boolean
   openItem: (id: string, extraPatch?: Record<string, string | undefined>) => void
   openCreate: (extraPatch?: Record<string, string | undefined>) => void
   close: (extraPatch?: Record<string, string | undefined>) => void
-  drawerProps: { open: boolean; onClose: () => void }
+  dialogProps: { open: boolean; onClose: () => void }
 }
 
-export function useScreenDrawer(options?: UseScreenDrawerOptions): UseScreenDrawerResult {
+export function useScreenDialog(options?: UseScreenDialogOptions): UseScreenDialogResult {
   const param = options?.param ?? 'edit'
   const createParam = options?.createParam
   const contextScope = useScreenParams()
@@ -43,7 +43,7 @@ export function useScreenDrawer(options?: UseScreenDrawerOptions): UseScreenDraw
   const rawItem = isHosted ? activeParams?.[param] : local.item
   const itemId = creating ? undefined : rawItem !== undefined && rawItem !== '' ? rawItem : undefined
   const open = creating || (itemId !== undefined && (options?.hasItem ? options.hasItem(itemId) : true))
-  const mode: ScreenDrawerMode = creating ? 'create' : open ? 'edit' : 'closed'
+  const mode: ScreenDialogMode = creating ? 'create' : open ? 'edit' : 'closed'
 
   const stateRef = useLatest({ open, isHosted, setParams: activeSetParams })
 
@@ -77,6 +77,6 @@ export function useScreenDrawer(options?: UseScreenDrawerOptions): UseScreenDraw
     [param, createParam, mutate],
   )
 
-  const drawerProps = useMemo(() => ({ open, onClose: () => close() }), [open, close])
-  return { open, mode, itemId, creating, openItem, openCreate, close, drawerProps }
+  const dialogProps = useMemo(() => ({ open, onClose: () => close() }), [open, close])
+  return { open, mode, itemId, creating, openItem, openCreate, close, dialogProps }
 }

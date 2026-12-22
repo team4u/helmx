@@ -10,7 +10,7 @@ import {
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { StatusFilter } from './models.ts'
-import { PortForwardRuleDrawer } from './form.tsx'
+import { PortForwardRuleDialog } from './form.tsx'
 import { PortForwardRuleList } from './list.tsx'
 import { usePortForwardManagerModel, type PortForwardManagerScreenProps } from './usePortForwardManagerModel.ts'
 import { PF_COPY as C, pfActiveConnsPill, pfConfirmDeleteBody, pfNodeFilterLabel } from './copy.ts'
@@ -62,7 +62,7 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
                   disabled={actions.pending} pending={actions.pendingKey === 'pause_runtime' || actions.pendingKey === 'stop_all'}
                 />
               </DropdownMenuTrigger>
-              <DropdownMenuContent portalled inline={props.inlineDrawer} align="end">
+              <DropdownMenuContent portalled inline={props.inlineDialog} align="end">
                 <DropdownMenuItem icon="rotate-ccw" disabled={actions.pending || (counts.active === 0 && counts.activeConnections === 0)} onSelect={() => model.requestBulkConfirm('pause')}>
                   {t(C.disconnectAll)}
                 </DropdownMenuItem>
@@ -72,7 +72,7 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          <Button variant="primary" size="sm" icon="plus" aria-label={t(C.newMapping)} title={t(C.newMapping)} disabled={actions.pending} onClick={model.openCreateDrawer}>
+          <Button variant="primary" size="sm" icon="plus" aria-label={t(C.newMapping)} title={t(C.newMapping)} disabled={actions.pending} onClick={model.openCreateDialog}>
             <span className="pane-action-label">{t(C.newMapping)}</span>
           </Button>
         </>
@@ -101,21 +101,21 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
         </ScreenToolbar>
       }
     >
-      {actions.error !== undefined && !model.drawerOpen && <Callout tone="err"><span>{actions.error}</span></Callout>}
+      {actions.error !== undefined && !model.dialogOpen && <Callout tone="err"><span>{actions.error}</span></Callout>}
 
       <PortForwardRuleList
         rows={model.filteredRows} hasRules={model.rules.length > 0} nodes={model.nodes} editingId={model.editingId}
-        busy={actions.pending} pendingKey={actions.pendingKey} inlineMenu={props.inlineDrawer}
-        onResetFilters={model.resetFilters} onToggle={model.toggleRule} onRequestDelete={model.requestDelete} onSelect={model.openEditDrawer}
+        busy={actions.pending} pendingKey={actions.pendingKey} inlineMenu={props.inlineDialog}
+        onResetFilters={model.resetFilters} onToggle={model.toggleRule} onRequestDelete={model.requestDelete} onSelect={model.openEditDialog}
       />
 
-      <PortForwardRuleDrawer
-        open={model.drawerOpen} inline={props.inlineDrawer} creating={model.creating}
+      <PortForwardRuleDialog
+        open={model.dialogOpen} inline={props.inlineDialog} creating={model.creating}
         editingRule={model.editingRule} editingRow={model.editingRow} draft={model.draft} onDraftChange={model.patchDraft}
         formError={model.formError} actionError={actions.error} allowPublicBind={model.allowPublicBind}
         nodes={model.nodes} canSave={model.canSave} busy={actions.pending} saving={actions.pendingKey === 'save-drawer'}
         onRequestDelete={() => { if (model.editingRow) model.requestDelete(model.editingRow) }}
-        onClose={model.closeDrawer} onSubmit={() => void model.submitDraft()}
+        onClose={model.closeDialog} onSubmit={() => void model.submitDraft()}
       />
 
       <ConfirmDialog
@@ -126,7 +126,7 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
         confirmText={confirm?.confirmText ?? t(C.delete)}
         cancelText={t(C.cancel)}
         danger={confirm?.danger ?? false}
-        inline={props.inlineDrawer}
+        inline={props.inlineDialog}
         onConfirm={() => confirm?.onConfirm()}
         onCancel={() => confirm?.onClose()}
       />

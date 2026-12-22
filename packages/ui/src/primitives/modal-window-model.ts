@@ -39,6 +39,7 @@ export interface ModalWindowMeta {
   titleText: string
   icon?: string | ReactNode
   closeDisabled?: boolean
+  allowDock?: boolean
   onClose: () => void
 }
 
@@ -148,10 +149,12 @@ export class ModalWindowRegistry {
       this.updateMeta(id, meta)
       return
     }
-    const restoreMode: ModalWindowRestoreMode = initialRestoreMode ?? (initialMode === 'minimized' ? 'modal' : initialMode)
-    const enteredDock = initialMode === 'docked'
+    const mode = meta.allowDock === false && initialMode === 'docked' ? 'modal' : initialMode
+    const requestedRestore = initialRestoreMode ?? (mode === 'minimized' ? 'modal' : mode)
+    const restoreMode = meta.allowDock === false && requestedRestore === 'docked' ? 'modal' : requestedRestore
+    const enteredDock = mode === 'docked'
     if (enteredDock) this.demoteOtherDocked(id)
-    this.records.set(id, { id, meta, mode: initialMode, restoreMode })
+    this.records.set(id, { id, meta, mode, restoreMode })
     this.commit()
     if (enteredDock && this.canDock) this.onDockActivate?.()
   }
@@ -166,8 +169,13 @@ export class ModalWindowRegistry {
       prevIconStr !== null || nextIconStr !== null ? prevIconStr !== nextIconStr : Boolean(prev.icon) !== Boolean(meta.icon)
     const changed =
       prev.titleText !== meta.titleText || iconChanged || (prev.closeDisabled ?? false) !== (meta.closeDisabled ?? false)
+    const invalidDock = meta.allowDock === false && (rec.mode === 'docked' || rec.restoreMode === 'docked')
     rec.meta = meta
-    if (changed) this.commit()
+    if (invalidDock) {
+      if (rec.mode === 'docked') rec.mode = 'modal'
+      if (rec.restoreMode === 'docked') rec.restoreMode = 'modal'
+    }
+    if (changed || invalidDock) this.commit()
   }
 
   unregister(id: string): void {
@@ -180,7 +188,7 @@ export class ModalWindowRegistry {
 
   setMode = (id: string, nextMode: ModalWindowMode): void => {
     const rec = this.records.get(id)
-    if (!rec || rec.mode === nextMode) return
+    if (!rec || rec.mode === nextMode || (nextMode === 'docked' && rec.meta.allowDock === false)) return
     const enteredDock = nextMode === 'docked'
     if (enteredDock) this.demoteOtherDocked(id)
     if (nextMode === 'minimized') {

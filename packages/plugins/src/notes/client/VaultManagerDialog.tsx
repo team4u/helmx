@@ -1,11 +1,11 @@
 /**
- * Right-side `<DetailDrawer>` (`520~560px`) for linking external local or remote
+ * Modal dialog for linking external local or remote
  * folder vaults (`mode="link"`) and managing mounted vaults (`mode="manage"`).
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, Callout, ConfirmDialog, DetailDrawer, Field, IconButton, Input, List, ListRow,
+  Badge, Button, Callout, ConfirmDialog, ModalDialog, Field, IconButton, Input, List, ListRow,
   Select, Stack, Switch, isImeComposingEvent, type SelectOption,
 } from '@helmx/ui'
 import { DirectoryInput, useHostNodes, usePluginTranslator } from '@helmx/plugin-client'
@@ -13,16 +13,16 @@ import type { HelmxLocale } from '@helmx/protocol/browser'
 import { formatVaultMetaPath, type NotesVaultInfo } from './models.ts'
 import { NOTES_COPY, notesActionFailed, notesVaultUnlinkConfirmBody } from './copy.ts'
 
-export type VaultDrawerMode = 'link' | 'manage' | null
+export type VaultDialogMode = 'link' | 'manage' | null
 
-export interface VaultManagerDrawerProps {
-  mode: VaultDrawerMode
+export interface VaultManagerDialogProps {
+  mode: VaultDialogMode
   locale: HelmxLocale
   vaults: readonly NotesVaultInfo[]
   activeVaultId: string
   inline?: boolean
   onClose: () => void
-  onSwitchMode: (mode: Exclude<VaultDrawerMode, null>) => void
+  onSwitchMode: (mode: Exclude<VaultDialogMode, null>) => void
   onSelectVault: (vaultId: string) => void
   onAddVault: (input: { nodeId?: string; path: string; label?: string; autoCommit?: boolean }) => Promise<NotesVaultInfo>
   onRenameVault: (id: string, label: string) => Promise<NotesVaultInfo>
@@ -43,10 +43,10 @@ const INITIAL_LINK_FORM: LinkFormState = {
   nodeId: 'local', path: '', label: '', autoCommit: false, submitting: false, error: undefined,
 }
 
-export function VaultManagerDrawer({
+export function VaultManagerDialog({
   mode, locale, vaults, activeVaultId, inline, onClose, onSwitchMode,
   onSelectVault, onAddVault, onRenameVault, onToggleAutoCommit, onRemoveVault,
-}: VaultManagerDrawerProps): ReactNode {
+}: VaultManagerDialogProps): ReactNode {
   const t = usePluginTranslator()
   const hostNodes = useHostNodes()
   const [linkForm, setLinkForm] = useState<LinkFormState>(INITIAL_LINK_FORM)
@@ -102,13 +102,6 @@ export function VaultManagerDrawer({
     }
   }
 
-  const handleLinkKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
-    if (!isImeComposingEvent(event) && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
-      event.preventDefault()
-      void submitLink()
-    }
-  }
-
   const submitRename = async (vaultId: string): Promise<void> => {
     if (renaming === null || renaming.id !== vaultId || renaming.busy) return
     const trimmed = renaming.draft.trim()
@@ -148,8 +141,9 @@ export function VaultManagerDrawer({
 
   if (mode === 'link') {
     return (
-      <DetailDrawer
+      <ModalDialog size="md" fullscreenOnMobile
         open onClose={onClose} inline={inline} title={t(NOTES_COPY.linkVaultDrawerTitle)} initialFocus="first-field"
+        onSubmit={() => void submitLink()}
         footer={
           <>
             <div className="flex-1" />
@@ -164,7 +158,7 @@ export function VaultManagerDrawer({
           </>
         }
       >
-        <Stack gap="md" onKeyDown={handleLinkKeyDown}>
+        <Stack gap="md">
           {linkForm.error !== undefined ? <Callout tone="err"><div className="break-word">{linkForm.error}</div></Callout> : null}
           <Field label={t(NOTES_COPY.linkVaultNodeLabel)}>
             <Select
@@ -197,115 +191,115 @@ export function VaultManagerDrawer({
             />
           </Field>
         </Stack>
-      </DetailDrawer>
+      </ModalDialog>
     )
   }
 
   return (
-    <DetailDrawer
-      open={mode === 'manage'} onClose={onClose} inline={inline} title={t(NOTES_COPY.manageVaultsDrawerTitle)}
-      onEscapeKeyDown={(event) => { if (renaming !== null) { event.preventDefault(); setRenaming(null) } }}
-      footer={
-        <>
-          <div className="flex-1" />
-          <Button variant="secondary" size="sm" onClick={onClose}>{t(NOTES_COPY.done)}</Button>
-          <Button variant="primary" size="sm" icon="plus" onClick={() => onSwitchMode('link')}>{t(NOTES_COPY.manageVaultsAddButton)}</Button>
-        </>
-      }
-      aux={
-        <ConfirmDialog
-          open={pendingUnlink !== null}
-          onOpenChange={(open) => { if (!open && !unlinkingBusy) setPendingUnlink(null) }}
-          title={t(NOTES_COPY.vaultUnlinkConfirmTitle)}
-          description={pendingUnlink !== null ? notesVaultUnlinkConfirmBody(pendingUnlink.label, pendingUnlink.path, locale) : ''}
-          confirmText={t(NOTES_COPY.vaultUnlinkConfirmButton)} cancelText={t(NOTES_COPY.cancel)} danger
-          pending={unlinkingBusy} inline={inline}
-          onConfirm={() => void confirmUnlink()} onCancel={() => setPendingUnlink(null)}
-        />
-      }
-    >
-      <Stack gap="md">
-        {manageError !== undefined ? <Callout tone="err"><div className="break-word">{manageError}</div></Callout> : null}
-        <List>
-          {vaults.map((vault) => {
-            const displayLabel = vault.isDefault ? t(NOTES_COPY.defaultVaultLabel) : vault.label
-            const isActive = vault.id === activeVaultId
-            const isRenaming = renaming?.id === vault.id
-            const metaPath = formatVaultMetaPath(vault)
-            const showAutoCommit = !vault.isDefault && !isRenaming && onToggleAutoCommit !== undefined
-            return (
-              <ListRow
-                key={vault.id}
-                title={
-                  isRenaming ? (
-                    <div className="notes-vault-rename-row flex-row w-full min-w-0">
-                      <Input
-                        size="sm" value={renaming.draft}
-                        onChange={(ev) => setRenaming((prev) => (prev !== null ? { ...prev, draft: ev.target.value } : null))}
-                        placeholder={t(NOTES_COPY.vaultRenamePlaceholder)} aria-label={t(NOTES_COPY.vaultRenamePlaceholder)}
-                        disabled={renaming.busy} maxLength={80}
-                        onKeyDown={(ev) => {
-                          if (isImeComposingEvent(ev)) return
-                          if (ev.key === 'Enter') { ev.preventDefault(); void submitRename(vault.id) }
-                          else if (ev.key === 'Escape') { ev.preventDefault(); setRenaming(null) }
-                        }}
-                      />
-                      <Button variant="primary" size="xs" pending={renaming.busy} disabled={renaming.busy || renaming.draft.trim() === ''} onClick={() => void submitRename(vault.id)}>
-                        {t(NOTES_COPY.save)}
-                      </Button>
-                      <Button variant="ghost" size="xs" disabled={renaming.busy} onClick={() => setRenaming(null)}>{t(NOTES_COPY.cancel)}</Button>
-                    </div>
-                  ) : (
-                    <span className="notes-vault-row-title flex-wrap">
-                      <span>{displayLabel}</span>
-                      {vault.isDefault ? <Badge tone="neutral">{t(NOTES_COPY.vaultBadgeDefault)}</Badge> : null}
-                      {vault.online === false ? <Badge tone="warn">{t(NOTES_COPY.vaultBadgeOffline)}</Badge>
-                        : !vault.exists ? <Badge tone="warn">{t(NOTES_COPY.vaultBadgeMissing)}</Badge> : null}
-                    </span>
-                  )
-                }
-                meta={
-                  metaPath !== undefined || showAutoCommit ? (
-                    <div className="notes-vault-row-meta flex-col min-w-0">
-                      {metaPath !== undefined ? <span className="mono break-word">{metaPath}</span> : null}
-                      {showAutoCommit ? (
-                        <div className="notes-vault-autocommit-row flex-row flex-wrap gap-2">
-                          <Switch
-                            checked={vault.autoCommit === true} disabled={togglingIds.has(vault.id)}
-                            onChange={(checked) => void handleToggleAutoCommit(vault.id, checked)}
-                            label={t(NOTES_COPY.vaultAutoCommitLabel)}
-                          />
-                          <span className="notes-vault-autocommit-hint text-muted">{t(NOTES_COPY.vaultAutoCommitHint)}</span>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : undefined
-                }
-                trailing={
-                  !isRenaming ? (
-                    <div className="notes-vault-row-actions shrink-0">
-                      {!isActive ? (
-                        <Button variant="secondary" size="xs" onClick={() => { onSelectVault(vault.id); onClose() }}>
-                          {t(NOTES_COPY.vaultOpenAction)}
+    <>
+      <ModalDialog size="md" fullscreenOnMobile
+        open={mode === 'manage'} onClose={onClose} inline={inline} title={t(NOTES_COPY.manageVaultsDrawerTitle)}
+        onEscapeKeyDown={(event) => { if (renaming !== null) { event.preventDefault(); setRenaming(null) } }}
+        footer={
+          <>
+            <div className="flex-1" />
+            <Button variant="secondary" size="sm" onClick={onClose}>{t(NOTES_COPY.done)}</Button>
+            <Button variant="primary" size="sm" icon="plus" onClick={() => onSwitchMode('link')}>{t(NOTES_COPY.manageVaultsAddButton)}</Button>
+          </>
+        }
+      >
+        <Stack gap="md">
+          {manageError !== undefined ? <Callout tone="err"><div className="break-word">{manageError}</div></Callout> : null}
+          <List>
+            {vaults.map((vault) => {
+              const displayLabel = vault.isDefault ? t(NOTES_COPY.defaultVaultLabel) : vault.label
+              const isActive = vault.id === activeVaultId
+              const isRenaming = renaming?.id === vault.id
+              const metaPath = formatVaultMetaPath(vault)
+              const showAutoCommit = !vault.isDefault && !isRenaming && onToggleAutoCommit !== undefined
+              return (
+                <ListRow
+                  key={vault.id}
+                  title={
+                    isRenaming ? (
+                      <div className="notes-vault-rename-row flex-row w-full min-w-0">
+                        <Input
+                          size="sm" value={renaming.draft}
+                          onChange={(ev) => setRenaming((prev) => (prev !== null ? { ...prev, draft: ev.target.value } : null))}
+                          placeholder={t(NOTES_COPY.vaultRenamePlaceholder)} aria-label={t(NOTES_COPY.vaultRenamePlaceholder)}
+                          disabled={renaming.busy} maxLength={80}
+                          onKeyDown={(ev) => {
+                            if (isImeComposingEvent(ev)) return
+                            if (ev.key === 'Enter') { ev.preventDefault(); void submitRename(vault.id) }
+                            else if (ev.key === 'Escape') { ev.preventDefault(); setRenaming(null) }
+                          }}
+                        />
+                        <Button variant="primary" size="xs" pending={renaming.busy} disabled={renaming.busy || renaming.draft.trim() === ''} onClick={() => void submitRename(vault.id)}>
+                          {t(NOTES_COPY.save)}
                         </Button>
-                      ) : null}
-                      {!vault.isDefault ? (
-                        <>
-                          <IconButton
-                            variant="ghost" size="xs" icon="edit" label={t(NOTES_COPY.vaultRenameAction)}
-                            onClick={() => { setRenaming({ id: vault.id, draft: vault.label, busy: false }); setManageError(undefined) }}
-                          />
-                          <IconButton variant="ghost" size="xs" icon="trash-2" label={t(NOTES_COPY.vaultUnlinkAction)} onClick={() => setPendingUnlink(vault)} />
-                        </>
-                      ) : null}
-                    </div>
-                  ) : null
-                }
-              />
-            )
-          })}
-        </List>
-      </Stack>
-    </DetailDrawer>
+                        <Button variant="ghost" size="xs" disabled={renaming.busy} onClick={() => setRenaming(null)}>{t(NOTES_COPY.cancel)}</Button>
+                      </div>
+                    ) : (
+                      <span className="notes-vault-row-title flex-wrap">
+                        <span>{displayLabel}</span>
+                        {vault.isDefault ? <Badge tone="neutral">{t(NOTES_COPY.vaultBadgeDefault)}</Badge> : null}
+                        {vault.online === false ? <Badge tone="warn">{t(NOTES_COPY.vaultBadgeOffline)}</Badge>
+                          : !vault.exists ? <Badge tone="warn">{t(NOTES_COPY.vaultBadgeMissing)}</Badge> : null}
+                      </span>
+                    )
+                  }
+                  meta={
+                    metaPath !== undefined || showAutoCommit ? (
+                      <div className="notes-vault-row-meta flex-col min-w-0">
+                        {metaPath !== undefined ? <span className="mono break-word">{metaPath}</span> : null}
+                        {showAutoCommit ? (
+                          <div className="notes-vault-autocommit-row flex-row flex-wrap gap-2">
+                            <Switch
+                              checked={vault.autoCommit === true} disabled={togglingIds.has(vault.id)}
+                              onChange={(checked) => void handleToggleAutoCommit(vault.id, checked)}
+                              label={t(NOTES_COPY.vaultAutoCommitLabel)}
+                            />
+                            <span className="notes-vault-autocommit-hint text-muted">{t(NOTES_COPY.vaultAutoCommitHint)}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : undefined
+                  }
+                  trailing={
+                    !isRenaming ? (
+                      <div className="notes-vault-row-actions shrink-0">
+                        {!isActive ? (
+                          <Button variant="secondary" size="xs" onClick={() => { onSelectVault(vault.id); onClose() }}>
+                            {t(NOTES_COPY.vaultOpenAction)}
+                          </Button>
+                        ) : null}
+                        {!vault.isDefault ? (
+                          <>
+                            <IconButton
+                              variant="ghost" size="xs" icon="edit" label={t(NOTES_COPY.vaultRenameAction)}
+                              onClick={() => { setRenaming({ id: vault.id, draft: vault.label, busy: false }); setManageError(undefined) }}
+                            />
+                            <IconButton variant="ghost" size="xs" icon="trash-2" label={t(NOTES_COPY.vaultUnlinkAction)} onClick={() => setPendingUnlink(vault)} />
+                          </>
+                        ) : null}
+                      </div>
+                    ) : null
+                  }
+                />
+              )
+            })}
+          </List>
+        </Stack>
+      </ModalDialog>
+      <ConfirmDialog
+        open={pendingUnlink !== null}
+        onOpenChange={(open) => { if (!open && !unlinkingBusy) setPendingUnlink(null) }}
+        title={t(NOTES_COPY.vaultUnlinkConfirmTitle)}
+        description={pendingUnlink !== null ? notesVaultUnlinkConfirmBody(pendingUnlink.label, pendingUnlink.path, locale) : ''}
+        confirmText={t(NOTES_COPY.vaultUnlinkConfirmButton)} cancelText={t(NOTES_COPY.cancel)} danger
+        pending={unlinkingBusy} inline={inline}
+        onConfirm={() => void confirmUnlink()} onCancel={() => setPendingUnlink(null)}
+      />
+    </>
   )
 }

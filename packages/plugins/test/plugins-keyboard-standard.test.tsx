@@ -33,21 +33,21 @@ import { createFakeXtermAddonConstructors } from './helpers/terminal-test-harnes
 
 ensureHappyDom()
 const { createTerminalKeyEventHandler } = await import('../src/terminal/client/clipboard-links.ts')
-const { PresetManagerDrawer } = await import('../src/terminal/client/TerminalDrawers.tsx')
-const { TerminalShortcutsDrawer } = await import('../src/terminal/client/ShortcutDrawers.tsx')
+const { PresetManagerDialog } = await import('../src/terminal/client/TerminalDialogs.tsx')
+const { TerminalShortcutsDialog } = await import('../src/terminal/client/ShortcutDialogs.tsx')
 const { MacroListView } = await import('../src/terminal/client/ShortcutEditorList.tsx')
 const { TextSelectionOverlay, ViewportSearchPill } = await import('../src/terminal/client/ViewportOverlays.tsx')
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 const { NotesSidebar } = await import('../src/notes/client/NotesSidebar.tsx')
 const { NoteLinkCompleter } = await import('../src/notes/client/NoteLinkCompleter.tsx')
-const { VaultManagerDrawer } = await import('../src/notes/client/VaultManagerDrawer.tsx')
+const { VaultManagerDialog } = await import('../src/notes/client/VaultManagerDialog.tsx')
 const { NoteStreamView } = await import('../src/notes/client/NoteStreamView.tsx')
 const { ChangesInspectorStage } = await import('../src/changes/client/ChangesInspectorStage.tsx')
-const { AcpAgentDrawer } = await import('../src/acp/client/drawer.tsx')
+const { AcpAgentDialog } = await import('../src/acp/client/agent-dialog.tsx')
 const { createEmptyDraft } = await import('../src/acp/client/models.ts')
-const { TierDetailDrawer } = await import('../src/tiers/client/TierDetailDrawer.tsx')
-const { PortForwardRuleDrawer } = await import('../src/port-forward/client/form.tsx')
-const { WorkflowPresetDrawer } = await import('../src/workflow/client/WorkflowPresetDrawer.tsx')
+const { TierDetailDialog } = await import('../src/tiers/client/TierDetailDialog.tsx')
+const { PortForwardRuleDialog } = await import('../src/port-forward/client/form.tsx')
+const { WorkflowPresetDialog } = await import('../src/workflow/client/WorkflowPresetDialog.tsx')
 const { MermaidPreviewModal } = await import('../src/mermaid/client/MermaidPreviewModal.tsx')
 const { TextInputImpl } = await import('../src/json-render/client/primitives-interactive.tsx')
 const { SchemaFormImpl } = await import('../src/json-render/client/primitive-schema-form.tsx')
@@ -241,7 +241,7 @@ describe('builtin:terminal keyboard standard', () => {
     }
   })
 
-  test('Terminal commands, sidebar ArrowRight/Left, hidden/IME gating, MacroListView reorder, and PresetManagerDrawer', async () => {
+  test('Terminal commands, sidebar ArrowRight/Left, hidden/IME gating, MacroListView reorder, and PresetManagerDialog', async () => {
     const commands = collectRegisteredCommands(createTerminalPlugin)
     for (const id of ['search-terminal', 'toggle-sendbox', 'open-macros', 'clear-terminal']) {
       const cmd = commands.find((c) => c['id'] === id)
@@ -256,7 +256,7 @@ describe('builtin:terminal keyboard standard', () => {
     } as never
 
     const { host } = mountWithHarness(
-      <TerminalWorkspaceScreen inlineDrawer xtermCtors={createFakeXtermAddonConstructors().ctors} />,
+      <TerminalWorkspaceScreen inlineDialog xtermCtors={createFakeXtermAddonConstructors().ctors} />,
       {
         pluginId: 'builtin:terminal',
         docs: {
@@ -277,7 +277,7 @@ describe('builtin:terminal keyboard standard', () => {
       assert.ok(document.activeElement === mainBtn)
     }
 
-    // TextSelectionOverlay / ViewportSearchPill / TerminalShortcutsDrawer
+    // TextSelectionOverlay / ViewportSearchPill / TerminalShortcutsDialog
     let closeCalls = 0
     const selMount = mountWithHarness(
       <TextSelectionOverlay text="hello" terminal={fakeTerminal} onClose={() => { closeCalls += 1 }} onAskHelmx={noop} />,
@@ -307,13 +307,13 @@ describe('builtin:terminal keyboard standard', () => {
     assert.equal(searchCount, 1)
 
     const drawerMount = mountWithHarness(
-      <TerminalShortcutsDrawer open inline initialTab="macros" initialMode="create" onClose={noop} preferencesOverride={{ keybindings: [], mobileToolbarIds: [] }} />,
+      <TerminalShortcutsDialog open inline initialTab="macros" initialMode="create" onClose={noop} preferencesOverride={{ keybindings: [], mobileToolbarIds: [] }} />,
       { pluginId: 'builtin:terminal', screenActive: false },
     )
     assert.equal(dispatchKey(window, { key: 'Enter' }).defaultPrevented, false)
     assert.ok(drawerMount.host.textContent !== null)
 
-    // MacroListView reorder & PresetManagerDrawer Mod+Enter / layered Esc
+    // MacroListView reorder & PresetManagerDialog Mod+Enter / layered Esc
     const reorders: Array<[number, number]> = []
     const bindings = [
       { id: 'm1', label: 'First', steps: [{ kind: 'text' as const, value: 'ls' }] },
@@ -334,7 +334,7 @@ describe('builtin:terminal keyboard standard', () => {
 
     let closed = 0
     const presetMount = mountWithHarness(
-      <PresetManagerDrawer open inline presets={[{ id: 'custom-1', name: 'Custom CLI', builtin: false }]} onClose={() => { closed += 1 }} />,
+      <PresetManagerDialog open inline presets={[{ id: 'custom-1', name: 'Custom CLI', builtin: false }]} onClose={() => { closed += 1 }} />,
       { pluginId: 'builtin:terminal' },
     )
     act(() => { presetMount.host.querySelector<HTMLButtonElement>('.helmx-list-row-trigger')!.click() })
@@ -352,7 +352,7 @@ describe('builtin:terminal keyboard standard', () => {
 })
 
 describe('builtin:notes keyboard standard', () => {
-  test('commands, NotesSidebar roving and navigation, hidden completer/selection, VaultManagerDrawer Esc/IME, and NoteStreamView roving', () => {
+  test('commands, NotesSidebar roving and navigation, hidden completer/selection, VaultManagerDialog Esc/IME, and NoteStreamView roving', () => {
     const commands = collectRegisteredCommands(createNotesPlugin)
     assert.equal(commands.find((c) => c['id'] === 'create-note')?.['screenIds'], undefined)
     for (const [id, shortcut] of [['new-note', 'N'], ['edit-note', 'E'], ['ask-ai-note', 'A'], ['note-history', 'H']] as const) {
@@ -415,7 +415,7 @@ describe('builtin:notes keyboard standard', () => {
     assert.equal(splitOpened.length, 2)
     sb.unmount()
 
-    // Hidden NoteLinkCompleter / SelectionAskBar + VaultManagerDrawer inline rename Esc/IME
+    // Hidden NoteLinkCompleter / SelectionAskBar + VaultManagerDialog inline rename Esc/IME
     let completerClosed = 0
     let selDismissed = 0
     const hiddenMount = mountWithHarness(
@@ -432,7 +432,7 @@ describe('builtin:notes keyboard standard', () => {
     let vaultClosed = 0
     let renameCount = 0
     const vaultMount = mountWithHarness(
-      <VaultManagerDrawer
+      <VaultManagerDialog
         mode="manage" locale="en" inline
         vaults={[
           { id: 'default', label: 'Default', nodeId: 'local', path: '/notes', isDefault: true, exists: true },
@@ -521,7 +521,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     let acpSubmitted = 0
     const patches: Array<Record<string, unknown>> = []
     const acpMount = mountWithHarness(
-      <AcpAgentDrawer
+      <AcpAgentDialog
         open inline creating editingAgent={undefined} draft={createEmptyDraft()}
         onPatchDraft={(p) => patches.push(p as Record<string, unknown>)}
         nodes={[{ id: 'local', kind: 'local', online: true }]} formError={null} actionError={undefined}
@@ -544,7 +544,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
 
     let tierSaves = 0
     const tierMount = mountWithHarness(
-      <TierDetailDrawer
+      <TierDetailDialog
         open mode="create" inline draft={{ id: 'fast', model: 'openai/gpt-5', thinkingLevel: '', description: '' }}
         existingIds={new Set()} starterPresets={[]} hostModels={{ models: [] }} pickerCopy={{}}
         dirty saving={false} busy={false} error={null} locale="en" translate={(x) => x.en}
@@ -561,7 +561,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
 
     let pfSaves = 0
     const pfMount = mountWithHarness(
-      <PortForwardRuleDrawer
+      <PortForwardRuleDialog
         open inline creating editingRule={undefined} editingRow={undefined}
         draft={{ name: 'web', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '8080', targetHost: '127.0.0.1', targetPort: '3000', enabled: true }}
         onDraftChange={noop} formError={null} actionError={undefined} allowPublicBind={false}
@@ -578,7 +578,7 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
     pfMount.unmount()
 
     const wfMount = mountWithHarness(
-      <WorkflowPresetDrawer
+      <WorkflowPresetDialog
         inline
         preset={{ id: 'p1', name: 'Nightly', workflowName: 'deploy', confirmBeforeRun: false, pinned: false, health: { status: 'ok' }, createdAt: 1, updatedAt: 1 }}
         savedWorkflows={[{ name: 'deploy', size: 10, updatedAt: 1 }]}

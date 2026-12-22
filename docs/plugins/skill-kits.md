@@ -12,7 +12,7 @@
 
 ### 1. 对话中同步或更新套件
 
-在顶层人类会话输入 `/skill:<技能ID> 请同步该套件`（或在「技能中心 -> 技能详情抽屉」点击**「交由助手同步」**，会预填指令草稿等待你确认），助理加载受管技能 **`skill-kits`** 后按 SOP 执行：
+在顶层人类会话输入 `/skill:<技能ID> 请同步该套件`（或在「技能中心 -> 技能详情弹窗」点击**「交由助手同步」**，会预填指令草稿等待你确认），助理加载受管技能 **`skill-kits`** 后按 SOP 执行：
 
 1. `run_action({ actionId: "core:skills.kits_status", input: { nodeId?, cwd? } })` 读取五态差异；`invalid_manifest` 如实报告，绝不部分应用。
 2. 插件依赖 `missing` / `source_changed` **必须先 `ask_user`** 再执行 `helmx plugins install/update`（插件在 Hub 进程内以受信 Node/UI 代码运行，无沙箱）；远端节点上的内嵌 `path` 插件如实报告 `remote_plugin_path_unsupported`。

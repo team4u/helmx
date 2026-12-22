@@ -99,7 +99,7 @@ test('PluginCenter DOM 交互：搜索过滤、四态筛选药丸、详情抽屉
   })
   spyOpenTarget(store, opened)
 
-  await withStoreRoot(store, e(PluginCenter, { inlineDrawer: true }), async ({ host }) => {
+  await withStoreRoot(store, e(PluginCenter, { inlineDialog: true }), async ({ host }) => {
     assert.equal(host.querySelectorAll('.plugin-card').length, 5)
     const tabs = [...host.querySelectorAll<HTMLButtonElement>('.tabs-pills [role="tab"]')]
     assert.equal(tabs.length, 4)
@@ -121,13 +121,13 @@ test('PluginCenter DOM 交互：搜索过滤、四态筛选药丸、详情抽屉
     await actClick(cards[0]!, {})
     assert.deepEqual(opened.at(-1), { kind: 'plugins', pluginId: 'builtin:workflow' })
 
-    const drawer = host.querySelector('.primary-drawer-content')!
-    assert.match(drawer.querySelector('.primary-drawer-title')?.textContent ?? '', /工作流引擎/)
+    const drawer = host.querySelector('.helmx-modal')!
+    assert.match(drawer.querySelector('.helmx-modal-title')?.textContent ?? '', /工作流引擎/)
     await actClick(drawer.querySelector<HTMLButtonElement>('[data-plugin-managed-skill="workflow-guide"]')!)
     assert.deepEqual(opened.at(-1), { kind: 'skills', skillId: 'workflow-guide' })
 
     await act(async () => { store.navActions.applyPrimaryTarget({ kind: 'plugins', pluginId: 'builtin:workflow' }) })
-    await actClick(host.querySelector('.primary-drawer-content button[aria-label="Close"]')!, {})
+    await actClick(host.querySelector('.helmx-modal button[aria-label="Close"]')!, {})
     assert.deepEqual(opened.at(-1), { kind: 'plugins' })
   })
 
@@ -150,7 +150,7 @@ test('PluginCenter 降权的内核能力子页与只读抽屉：次级入口/返
   const store = makeTestStore({ plugins: mockPlugins, actions: mockCoreActions, skills: mockCoreSkills, primaryTarget: { kind: 'plugins' } })
   spyOpenTarget(store, opened)
 
-  await withStoreRoot(store, e(PluginCenter, { inlineDrawer: true }), async ({ host }) => {
+  await withStoreRoot(store, e(PluginCenter, { inlineDialog: true }), async ({ host }) => {
     // Demotion: the roster has no peer "Core" tab; a secondary toolbar action opens the read-only core sub-page.
     assert.ok(host.querySelector('.segmented-control') === null)
     const coreAction = host.querySelector<HTMLButtonElement>('button[aria-label="Core capabilities"]')!
@@ -200,8 +200,8 @@ test('PluginCenter 降权的内核能力子页与只读抽屉：次级入口/返
     primaryTarget: { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins', coreAction: 'list' },
   })
   spyOpenTarget(zhStore, zhOpened)
-  await withStoreRoot(zhStore, e(PluginCenter, { inlineDrawer: true }), async ({ host }) => {
-    const drawer = host.querySelector('.primary-drawer-content')!
+  await withStoreRoot(zhStore, e(PluginCenter, { inlineDialog: true }), async ({ host }) => {
+    const drawer = host.querySelector('.helmx-modal')!
     assertMatches(drawer.textContent ?? '', [/内核/, /只读/, /core:plugins\.list/, /helmx plugins list/])
     assert.ok(drawer.querySelector('[data-core-action-detail="list"]') && drawer.querySelector('[data-core-managed-skill="plugin-dev"]'))
     assert.doesNotMatch(drawer.innerHTML, emojiRegex)
@@ -235,7 +235,7 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：仅替�
     assert.deepEqual(parsed.rightFrame, expectedRight)
   }
 
-  await withStoreRoot(store, e(PluginCenter, { isSplit: true, inlineDrawer: true }), async ({ host }) => {
+  await withStoreRoot(store, e(PluginCenter, { isSplit: true, inlineDialog: true }), async ({ host }) => {
     await actClick(host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')!)
     assertSplitJump('plugin-dev')
     await act(async () => { realOpenTarget({ kind: 'plugins', pluginId: 'builtin:workflow' }, { split: true }) })
@@ -249,7 +249,7 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：仅替�
   })
   const primaryCalls: Array<{ target: unknown; opts: unknown }> = []
   wrapOpen(primaryStore, primaryCalls)
-  await withStoreRoot(primaryStore, e(PluginCenter, { inlineDrawer: true }), async ({ host }) => {
+  await withStoreRoot(primaryStore, e(PluginCenter, { inlineDialog: true }), async ({ host }) => {
     await actClick(host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')!)
     assert.deepEqual(primaryCalls.at(-1), { target: { kind: 'skills', skillId: 'plugin-dev' }, opts: undefined })
     assert.deepEqual(primaryStore.zustand.getState().locationTargets.primaryTarget, { kind: 'skills', skillId: 'plugin-dev' })
@@ -268,9 +268,9 @@ test('PluginCenter(isSplit=true) 供应商链接经 pluginNav.navigate 留在右
   try {
     const primary = { kind: 'conversation' as const, conversationId: 42 }
     const store = makeTestStore({ plugins: mockPlugins, primaryTarget: primary, rightTarget: { kind: 'plugins', pluginId: 'builtin:workflow' } })
-    await withStoreRoot(store, e(PluginCenter, { isSplit: true, inlineDrawer: true }), async ({ host }) => {
-      await waitForCondition(() => host.querySelector('.plugin-drawer-provider-link') !== null)
-      await actClick(host.querySelector<HTMLButtonElement>('.plugin-drawer-provider-link')!)
+    await withStoreRoot(store, e(PluginCenter, { isSplit: true, inlineDialog: true }), async ({ host }) => {
+      await waitForCondition(() => host.querySelector('.plugin-dialog-provider-link') !== null)
+      await actClick(host.querySelector<HTMLButtonElement>('.plugin-dialog-provider-link')!)
       const locs = store.zustand.getState().locationTargets
       assert.deepEqual(locs.primaryTarget, primary)
       assert.deepEqual(locs.rightTarget, { kind: 'models', providerId: 'magpie' })

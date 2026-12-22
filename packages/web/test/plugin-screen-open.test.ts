@@ -1,6 +1,6 @@
 /**
  * 插件中心 Screen 快捷打开测试：
- * PluginCard / PluginDetailDrawer 快捷主屏与分屏打开、停用/无 Screen/无 Provider 隐藏、enabled+failed 恢复路径。
+ * PluginCard / PluginDetailDialog 快捷主屏与分屏打开、停用/无 Screen/无 Provider 隐藏、enabled+failed 恢复路径。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -12,7 +12,7 @@ import { withFetchJson } from './helpers/fetch-stub.js'
 import { makePlugin } from './helpers/fixtures.js'
 import { PluginCard } from '../src/plugins/PluginCard.js'
 import { pluginHasOpenableScreen } from '../src/plugins/plugin-card-model.js'
-import { PluginDetailDrawer } from '../src/plugins/PluginDetailDrawer.js'
+import { PluginDetailDialog } from '../src/plugins/PluginDetailDialog.js'
 import { makeTestStore } from './helpers/store.js'
 import { withStoreRoot } from './helpers/host-store.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
@@ -67,12 +67,12 @@ test('PluginCard：enabled+Screen 渲染主屏/分屏按钮且阻止冒泡；停
   })
 })
 
-test('PluginDetailDrawer 主/分屏打开与 enabled=true+failed 故障态隐藏入口并保留停用恢复', async () => {
+test('PluginDetailDialog 主/分屏打开与 enabled=true+failed 故障态隐藏入口并保留停用恢复', async () => {
   const store = makeTestStore({ plugins: [APP_PLUGIN], uiContributions: SCREEN_UI })
   await withFetchJson(drawerRoutes(APP_PLUGIN), () =>
-    withStoreRoot(store, e(PluginDetailDrawer, { plugin: APP_PLUGIN, open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false }), async ({ host }) => {
-      const bar = host.querySelector('.plugin-drawer-screen-actions')!
-      const splitBtn = bar.querySelector<HTMLButtonElement>('.plugin-drawer-split-btn')!
+    withStoreRoot(store, e(PluginDetailDialog, { plugin: APP_PLUGIN, open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false }), async ({ host }) => {
+      const bar = host.querySelector('.plugin-dialog-screen-actions')!
+      const splitBtn = bar.querySelector<HTMLButtonElement>('.plugin-dialog-split-btn')!
       const primaryBtn = [...bar.querySelectorAll<HTMLButtonElement>('button')].find((b) => b !== splitBtn)!
       await actClick(splitBtn)
       const rightAfterSplit = store.getRightTarget()
@@ -95,7 +95,7 @@ test('PluginDetailDrawer 主/分屏打开与 enabled=true+failed 故障态隐藏
       failedStore,
       e(React.Fragment, null,
         e(PluginCard, { plugin: failedPlugin, selected: false, onSelect: () => {}, onToggle: (next) => { toggled.push(next) } }),
-        e(PluginDetailDrawer, { plugin: failedPlugin, open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false }),
+        e(PluginDetailDialog, { plugin: failedPlugin, open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false }),
       ),
       async ({ host }) => {
         const card = host.querySelector('.plugin-card')!
@@ -106,10 +106,10 @@ test('PluginDetailDrawer 主/分屏打开与 enabled=true+failed 故障态隐藏
         await actClick(sw)
         assert.deepEqual(toggled, [false])
 
-        const bar = host.querySelector('.plugin-drawer-screen-actions')!
-        assert.ok(bar.querySelector('.plugin-drawer-split-btn') === null)
+        const bar = host.querySelector('.plugin-dialog-screen-actions')!
+        assert.ok(bar.querySelector('.plugin-dialog-split-btn') === null)
         assert.deepEqual([...bar.querySelectorAll('button')].map((b) => b.textContent?.trim()), ['Disable plugin'])
-        assert.ok(host.querySelector('.plugin-drawer-failed-note') !== null)
+        assert.ok(host.querySelector('.plugin-dialog-failed-note') !== null)
       },
     ),
   )

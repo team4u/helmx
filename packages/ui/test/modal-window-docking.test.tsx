@@ -82,6 +82,46 @@ test('ModalDialog dockable SSR & DOM: modal/docked/minimized/fullscreen zero-unm
   })
 })
 
+test('ModalDialog allowDock=false keeps fullscreen and minimize, even with a docked default', async () => {
+  const registry = new ModalWindowRegistry({ canDock: true })
+  let dockActivations = 0
+  const renderWindow = (allowDock: boolean) => (
+    <ModalWindowProvider registry={registry} canDock onDockActivate={() => { dockActivations += 1 }}>
+      <ModalMinimizedBar /><ModalDockStageSlot />
+      <ModalDialog open dockable allowDock={allowDock} windowId="file" defaultWindowMode="docked" title="Document" onClose={noop}>
+        <StatefulChild id="file" />
+      </ModalDialog>
+    </ModalWindowProvider>
+  )
+  await withMountedRoot(renderWindow(false), async ({ rerender }) => {
+    const content = mustQuery(document, '#file-inc')
+    assert.equal(registry.getEntry('file')?.mode, 'modal')
+    assert.ok(document.querySelector(DOCK_BTN) === null)
+    assert.equal(dockActivations, 0)
+    await actRender(() => registry.setMode('file', 'docked'))
+    assert.equal(registry.getEntry('file')?.mode, 'modal')
+
+    await actClick(mustQuery(document, FS_BTN))
+    assert.equal(registry.getEntry('file')?.mode, 'fullscreen')
+    await actClick(mustQuery(document, MIN_BTN))
+    assert.equal(registry.getEntry('file')?.mode, 'minimized')
+    await actClick(mustQuery(document, '.helmx-modal-minimized-restore'))
+    assert.equal(registry.getEntry('file')?.mode, 'fullscreen')
+    assert.ok(document.querySelector('#file-inc') === content)
+    await actClick(mustQuery(document, EXIT_FS_BTN))
+
+    await rerender(renderWindow(true))
+    await actClick(mustQuery(document, DOCK_BTN))
+    await actClick(mustQuery(document, MIN_BTN))
+    assert.equal(registry.getEntry('file')?.restoreMode, 'docked')
+    await rerender(renderWindow(false))
+    await actClick(mustQuery(document, '.helmx-modal-minimized-restore'))
+    assert.equal(registry.getEntry('file')?.mode, 'modal')
+    assert.ok(document.querySelector('#file-inc') === content && document.querySelector(DOCK_BTN) === null)
+    assert.equal(dockActivations, 1)
+  })
+})
+
 test('ModalWindowRegistry contention + headerActions/toolbar separation + split-pane docking opt-out', async () => {
   const reg = new ModalWindowRegistry({ canDock: true })
   let closedB = 0

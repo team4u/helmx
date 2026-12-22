@@ -14,7 +14,7 @@ import {
   Screen, ScreenToolbar, SearchBox, SegmentedControl, StatusLight, TabCount, Tabs,
   TabsList, TabsTrigger, usePersistedState,
 } from '@helmx/ui'
-import { usePluginAction, usePluginContext, usePluginDoc, useScreenDrawer } from '@helmx/plugin-client'
+import { usePluginAction, usePluginContext, usePluginDoc, useScreenDialog } from '@helmx/plugin-client'
 
 type RuleKindFilter = 'all' | 'cron' | 'webhook'
 const parseRuleKind = (raw: unknown): RuleKindFilter | undefined =>
@@ -30,7 +30,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
   const ctx = usePluginContext()
   const doc = usePluginDoc<{ rules: RuleItem[] }>('state')
   const actions = usePluginAction()
-  const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
+  const dialog = useScreenDialog({ param: 'edit', createParam: 'create', scope: props })
 
   const [view, setView] = useState<'rules' | 'history'>('rules')
   const [kind, setKind] = usePersistedState<RuleKindFilter>('rules-kind', 'all', { tier: 'local', parse: parseRuleKind })
@@ -69,7 +69,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
           <Button variant="secondary" size="sm" icon="refresh-cw" pending={actions.pendingKey === 'refresh'} onClick={() => void actions.run('refresh', {}, { key: 'refresh' })}>
             <span className="pane-action-label">Refresh</span>
           </Button>
-          <Button variant="primary" size="sm" icon="plus" disabled={actions.pending} onClick={() => drawer.openCreate()}>
+          <Button variant="primary" size="sm" icon="plus" disabled={actions.pending} onClick={() => dialog.openCreate()}>
             <span className="pane-action-label">New Rule</span>
           </Button>
         </>
@@ -108,7 +108,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
           hintSubtle
           action={
             rules.length === 0 ? (
-              <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>New Rule</Button>
+              <Button variant="primary" size="sm" icon="plus" onClick={() => dialog.openCreate()}>New Rule</Button>
             ) : (
               <Button variant="secondary" size="sm" icon="rotate-ccw" onClick={resetFilters}>Reset Filters</Button>
             )
@@ -119,7 +119,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
           {filtered.map((item) => (
             <ListRow
               key={item.id}
-              selected={drawer.itemId === item.id}
+              selected={dialog.itemId === item.id}
               tone={item.enabled ? 'default' : 'warn'}
               title={<span className="mono">{item.name}</span>}
               meta={<code className="mono">{item.schedule}</code>}
@@ -136,7 +136,7 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
                   onClick={() => setPendingDelete(item)}
                 />
               }
-              onSelect={() => drawer.openItem(item.id)}
+              onSelect={() => dialog.openItem(item.id)}
             />
           ))}
         </List>
@@ -262,34 +262,33 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
 }
 ```
 
-## 3. Right-Side `DetailDrawer` Form
+## 3. Centered `ModalDialog` Form
 
-Pair with `useScreenDrawer` for URL-hash / Back-stack integration. Icon-free headers: create shows `"New <Entity>"`, edit title + status `<Badge>` + `<MonoId>`. `md (32px)` fields (`Input` `prefix`/`suffix`, `ModelPickerControl variant="field"`), `Mod+Enter` submit, dirty-state gating, left-danger / right-cancel / rightmost-primary footer.
+Pair with `useScreenDialog` for Hash navigation and set `closeWatcher={false}` for routed dialogs. Use `fullscreenOnMobile` and `size="lg"` for this form. Icon-free headers: create shows `"New <Entity>"`, edit title + status `<Badge>` + `<MonoId>`. `md (32px)` fields (`Input` `prefix`/`suffix`, `ModelPickerControl variant="field"`), `Mod+Enter` submit, dirty-state gating, left-danger / right-cancel / rightmost-primary footer.
 
 ```tsx
-import type { KeyboardEvent, ReactNode } from 'react'
-import { Badge, Button, Callout, DetailDrawer, Field, Input, MonoId, SegmentedControl, Stack, Textarea } from '@helmx/ui'
+import type { ReactNode } from 'react'
+import { Badge, Button, Callout, ModalDialog, Field, Input, MonoId, SegmentedControl, Stack, Textarea } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
 
 interface TierDraft {
   id: string; scope: 'global' | 'workspace'; model: string; thinkingLevel: string; timeoutSec: string; description: string
 }
 
-interface TierFormDrawerProps {
+interface TierFormDialogProps {
   open: boolean; mode: 'create' | 'edit'; draft: TierDraft; dirty: boolean; saving: boolean; error: string | null
   onChange: (patch: Partial<TierDraft>) => void; onSave: () => void; onRequestDelete?: () => void; onClose: () => void
 }
 
-export function TierFormDrawer({
+export function TierFormDialog({
   open, mode, draft, dirty, saving, error, onChange, onSave, onRequestDelete, onClose,
-}: TierFormDrawerProps): ReactNode {
+}: TierFormDialogProps): ReactNode {
   const canSave = !saving && (mode === 'create' || dirty)
-  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSave) { e.preventDefault(); onSave() }
-  }
 
   return (
-    <DetailDrawer
+    <ModalDialog
+      size="lg" fullscreenOnMobile closeWatcher={false}
+      initialFocus="first-field" onSubmit={canSave ? onSave : undefined}
       open={open}
       onClose={onClose}
       title={mode === 'create' ? 'New Tier' : `tier/${draft.id}`}
@@ -308,47 +307,45 @@ export function TierFormDrawer({
         </>
       }
     >
-      <div onKeyDown={handleKeyDown}>
-        <Stack gap="md">
-          {error !== null && <Callout tone="err">{error}</Callout>}
-          {mode === 'create' && (
-            <Field label="Tier ID" required hint="Lowercase letters, digits, hyphens.">
-              <Input prefix="tier/" mono value={draft.id} disabled={saving} placeholder="fast" onChange={(e) => onChange({ id: e.target.value })} />
-            </Field>
-          )}
-          <Field label="Scope" htmlFor={false}>
-            <SegmentedControl
-              size="sm"
-              aria-label="Tier scope"
-              value={draft.scope}
-              disabled={saving}
-              onValueChange={(next) => onChange({ scope: next === 'workspace' ? 'workspace' : 'global' })}
-              items={[{ value: 'global', label: 'Global' }, { value: 'workspace', label: 'Workspace' }]}
-            />
+      <Stack gap="md">
+        {error !== null && <Callout tone="err">{error}</Callout>}
+        {mode === 'create' && (
+          <Field label="Tier ID" required hint="Lowercase letters, digits, hyphens.">
+            <Input prefix="tier/" mono value={draft.id} disabled={saving} placeholder="fast" onChange={(e) => onChange({ id: e.target.value })} />
           </Field>
-          <Field label="Target Model" required>
-            <ModelPickerControl
-              variant="field"
-              size="md"
-              buttonAriaLabel="Target model"
-              effectiveModel={draft.model || undefined}
-              activeThinkingLevel={draft.thinkingLevel}
-              allowTiers={false}
-              enableShortcut={false}
-              disabled={saving}
-              onApply={(model, level) => onChange({ model, thinkingLevel: level ?? '' })}
-              onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}
-            />
-          </Field>
-          <Field label="Timeout">
-            <Input type="number" mono suffix="s" min={5} max={600} value={draft.timeoutSec} disabled={saving} onChange={(e) => onChange({ timeoutSec: e.target.value })} />
-          </Field>
-          <Field label="Description">
-            <Textarea rows={2} value={draft.description} disabled={saving} placeholder="When should agents choose this tier?" onChange={(e) => onChange({ description: e.target.value })} />
-          </Field>
-        </Stack>
-      </div>
-    </DetailDrawer>
+        )}
+        <Field label="Scope" htmlFor={false}>
+          <SegmentedControl
+            size="sm"
+            aria-label="Tier scope"
+            value={draft.scope}
+            disabled={saving}
+            onValueChange={(next) => onChange({ scope: next === 'workspace' ? 'workspace' : 'global' })}
+            items={[{ value: 'global', label: 'Global' }, { value: 'workspace', label: 'Workspace' }]}
+          />
+        </Field>
+        <Field label="Target Model" required>
+          <ModelPickerControl
+            variant="field"
+            size="md"
+            buttonAriaLabel="Target model"
+            effectiveModel={draft.model || undefined}
+            activeThinkingLevel={draft.thinkingLevel}
+            allowTiers={false}
+            enableShortcut={false}
+            disabled={saving}
+            onApply={(model, level) => onChange({ model, thinkingLevel: level ?? '' })}
+            onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}
+          />
+        </Field>
+        <Field label="Timeout">
+          <Input type="number" mono suffix="s" min={5} max={600} value={draft.timeoutSec} disabled={saving} onChange={(e) => onChange({ timeoutSec: e.target.value })} />
+        </Field>
+        <Field label="Description">
+          <Textarea rows={2} value={draft.description} disabled={saving} placeholder="When should agents choose this tier?" onChange={(e) => onChange({ description: e.target.value })} />
+        </Field>
+      </Stack>
+    </ModalDialog>
   )
 }
 ```

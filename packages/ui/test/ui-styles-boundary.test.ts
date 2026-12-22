@@ -51,7 +51,6 @@ const UI_HOST_EXPORTS = [
 ] as const
 
 const UI_SEMANTIC_CLASS_ALLOWLIST: Readonly<Record<string, string>> = {
-  'primary-drawer-id': 'DetailDrawer meta-line semantic marker; visuals carried by sibling mono/text-subtle',
   'helmx-select-multi': 'MultiSelect root semantic marker; visuals carried by sibling .helmx-select and .helmx-select-multi-option',
 }
 

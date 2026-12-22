@@ -22,7 +22,7 @@ ensureHappyDom()
 interface LoadedModules {
   useTriggersManagerModel: (props: TriggersManagerScreenProps) => TriggersManagerModel
   TriggerRoster: (p: Record<string, unknown>) => React.ReactElement
-  TriggerDetailDrawer: (p: Record<string, unknown>) => React.ReactElement
+  TriggerDetailDialog: (p: Record<string, unknown>) => React.ReactElement
 }
 
 let loaded: LoadedModules
@@ -54,14 +54,14 @@ describe('triggers-manager-model', () => {
     const [modelMod, listMod, drawerMod] = await Promise.all([
       importBuiltinClientModule('builtin:triggers', 'useTriggersManagerModel.ts'),
       importBuiltinClientModule('builtin:triggers', 'list.tsx'),
-      importBuiltinClientModule('builtin:triggers', 'drawer.tsx'),
+      importBuiltinClientModule('builtin:triggers', 'detail-dialog.tsx'),
     ])
     const keys = (m: Record<string, unknown>) => Object.keys(m).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual([keys(modelMod), keys(listMod), keys(drawerMod)], [['useTriggersManagerModel'], ['TriggerRoster'], ['TriggerDetailDrawer']])
+    assert.deepEqual([keys(modelMod), keys(listMod), keys(drawerMod)], [['useTriggersManagerModel'], ['TriggerRoster'], ['TriggerDetailDialog']])
     loaded = {
       useTriggersManagerModel: modelMod['useTriggersManagerModel'] as LoadedModules['useTriggersManagerModel'],
       TriggerRoster: listMod['TriggerRoster'] as LoadedModules['TriggerRoster'],
-      TriggerDetailDrawer: drawerMod['TriggerDetailDrawer'] as LoadedModules['TriggerDetailDrawer'],
+      TriggerDetailDialog: drawerMod['TriggerDetailDialog'] as LoadedModules['TriggerDetailDialog'],
     }
   })
 
@@ -75,7 +75,7 @@ describe('triggers-manager-model', () => {
 
     stubFull()
     await withModel(ctx, async (h) => {
-      assert.deepEqual([h.model.jobs.map((j) => j.id), h.model.hooks.map((k) => k.id), h.model.conversations.length, h.model.drawerVisible, h.model.selectedCron, h.model.selectedWebhook], [['daily-report', 'broken'], ['ci'], 2, false, undefined, undefined])
+      assert.deepEqual([h.model.jobs.map((j) => j.id), h.model.hooks.map((k) => k.id), h.model.conversations.length, h.model.dialogVisible, h.model.selectedCron, h.model.selectedWebhook], [['daily-report', 'broken'], ['ci'], 2, false, undefined, undefined])
 
       act(() => h.model.setActiveTab('webhook'))
       assert.deepEqual(h.patches.at(-1), { patch: { tab: 'webhook' }, options: undefined })
@@ -97,19 +97,19 @@ describe('triggers-manager-model', () => {
 
       act(() => h.model.openTrigger({ kind: 'cron', id: 'daily-report' }))
       assert.deepEqual(h.patches.at(-1), { patch: { trigger: 'cron:daily-report' }, options: { push: true } })
-      assert.deepEqual([h.model.drawerVisible, h.model.selectedCron?.id, h.model.selectedWebhook], [true, 'daily-report', undefined])
+      assert.deepEqual([h.model.dialogVisible, h.model.selectedCron?.id, h.model.selectedWebhook], [true, 'daily-report', undefined])
 
       act(() => h.model.openTrigger({ kind: 'webhook', id: 'ci' }))
       assert.deepEqual(h.patches.at(-1), { patch: { trigger: 'webhook:ci' }, options: undefined })
       assert.deepEqual([h.model.selectedWebhook?.id, h.model.selectedCron], ['ci', undefined])
 
-      act(() => h.model.closeDrawer())
+      act(() => h.model.closeDialog())
       assert.deepEqual(h.patches.at(-1), { patch: { trigger: undefined }, options: undefined })
-      assert.equal(h.model.drawerVisible, false)
+      assert.equal(h.model.dialogVisible, false)
     })
 
     await withModel(ctx, (h) => {
-      assert.equal(h.model.drawerVisible, false)
+      assert.equal(h.model.dialogVisible, false)
       act(() => h.model.openTrigger({ kind: 'cron', id: 'broken' }))
       assert.deepEqual(h.patches.at(-1), { patch: { trigger: 'cron:broken' }, options: { push: true } })
     }, { trigger: 'cron:missing' })
@@ -125,7 +125,7 @@ describe('triggers-manager-model', () => {
     const ctx = makeSpyCtx()
     stubFull()
     await withModel(ctx, async (h) => {
-      assert.equal(h.model.drawerVisible, true)
+      assert.equal(h.model.dialogVisible, true)
       await runAndFlush(() => h.model.triggerNow('daily-report'))
       assert.deepEqual(ctx.actionCalls, [{ actionId: 'cron_trigger', input: { id: 'daily-report' } }])
       assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Triggered cron job "daily-report".', 'info']])
@@ -151,11 +151,11 @@ describe('triggers-manager-model', () => {
       act(() => h.model.requestDelete({ kind: 'cron', id: 'daily-report' }))
       assert.deepEqual(h.model.pendingDelete, { kind: 'cron', id: 'daily-report' })
       h.setParams({})
-      assert.deepEqual([h.model.drawerVisible, h.model.pendingDelete], [false, null])
+      assert.deepEqual([h.model.dialogVisible, h.model.pendingDelete], [false, null])
     }, { trigger: 'cron:daily-report' })
   })
 
-  test('TriggerRoster / TriggerDetailDrawer: states, lights, callbacks, busy gating & run projection', async () => {
+  test('TriggerRoster / TriggerDetailDialog: states, lights, callbacks, busy gating & run projection', async () => {
     const ctx = makeSpyCtx()
     stubFull()
     let source!: TriggersManagerModel
@@ -214,12 +214,12 @@ describe('triggers-manager-model', () => {
 
     const [requests, dTriggers]: [TriggerDetailSelection[], string[]] = [[], []]
     let closes = 0
-    await withElement(ctx, e(loaded.TriggerDetailDrawer, {
+    await withElement(ctx, e(loaded.TriggerDetailDialog, {
       cronJob: jobs[0]!, conversations, runs: runs.get('cron:daily-report'), inline: true, busy: false, pendingKey: undefined, error: 'cron_trigger failed: hub unreachable',
       onTrigger: (id: string) => dTriggers.push(id), onClose: () => { closes += 1 }, onRequestDelete: (t: TriggerDetailSelection) => requests.push(t),
     }), async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
-      assert.ok(drawer.querySelector('.primary-drawer-title')?.textContent === 'daily-report' && drawer.querySelector('pre')?.textContent === '生成日报')
+      assert.ok(drawer.querySelector('.helmx-modal-title')?.textContent === 'daily-report' && drawer.querySelector('pre')?.textContent === '生成日报')
       for (const re of [/Enabled/, /0 9 \* \* \*/, /cron_trigger failed: hub unreachable/, /Recent runs \(1\)/, /upstream 502/]) assert.match(drawer.textContent ?? '', re)
       await click(drawer.querySelector('.tg-run-open-btn'))
       assert.deepEqual(ctx.openScreenCalls.map((c) => c.target), ['conversation:901'])
@@ -231,17 +231,17 @@ describe('triggers-manager-model', () => {
       assert.deepEqual([dTriggers, requests, closes], [['daily-report'], [{ kind: 'cron', id: 'daily-report' }], 1])
     })
 
-    await withElement(ctx, e(loaded.TriggerDetailDrawer, {
+    await withElement(ctx, e(loaded.TriggerDetailDialog, {
       webhook: hooks[0]!, conversations, runs: runs.get('webhook:ci'), inline: true, busy: true, pendingKey: 'webhook-delete:ci', error: undefined,
       onTrigger: () => assert.fail('no trigger'), onClose: () => assert.fail('no close'), onRequestDelete: () => assert.fail('busy'),
     }), (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
-      assert.equal(drawer.querySelector('.primary-drawer-title')?.textContent, 'ci')
+      assert.equal(drawer.querySelector('.helmx-modal-title')?.textContent, 'ci')
       for (const re of [/Webhook/, /Configured \(plaintext protected/, /Recent runs \(1\)/, /Webhook · ci · 09:05/]) assert.match(drawer.textContent ?? '', re)
       assert.ok(queryByText(drawer, /^Trigger now$/, 'button') === null && buttonByText(drawer, /^Delete$/).disabled)
     })
 
-    await withElement(ctx, e(loaded.TriggerDetailDrawer, {
+    await withElement(ctx, e(loaded.TriggerDetailDialog, {
       cronJob: { ...jobs[0]!, targetConversationId: 901 }, conversations, inline: true, busy: false, pendingKey: undefined, error: undefined,
       onTrigger: () => assert.fail('no trigger'), onClose: () => assert.fail('no close'), onRequestDelete: () => assert.fail('no delete'),
     }), (host) => {

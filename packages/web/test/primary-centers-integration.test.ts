@@ -107,10 +107,10 @@ test('URL hash contract & four-center SSR main-stage + drawer auto-open wiring',
   for (const s of ['pane-topbar', 'screen-toolbar-bar', 'Models &amp; Credentials Center', 'btn-primary']) assert.ok(modelHtml.includes(s))
 
   const drawerCases: Array<[React.ReactElement, Parameters<typeof makeTestStore>[0], string[]]> = [
-    [e(ProfileCenter, { inlineDrawer: true }), { profiles: [{ id: 'superagent', name: 'SuperAgent 中枢', description: '总控', tags: [] }], primaryTarget: { kind: 'profiles', profileId: 'superagent' } }, ['primary-drawer-content', 'SuperAgent 中枢']],
-    [e(SkillCenter, { inlineDrawer: true }), { skills: [{ id: 'helmx-cli', name: 'Helmx CLI', description: '命令行', references: [] }], primaryTarget: { kind: 'skills', skillId: 'helmx-cli' } }, ['primary-drawer-content']],
-    [e(NodeCenter, { inlineDrawer: true }), { nodes: [{ id: 'local', kind: 'local', online: true, platform: 'linux', version: '0.1.0' }], primaryTarget: { kind: 'nodes', nodeId: 'local' } }, ['primary-drawer-content', 'System overview']],
-    [e(ModelCenter, { inlineDrawer: true }), { primaryTarget: { kind: 'models', providerId: 'anthropic' } }, ['primary-drawer-content', 'Credentials and connection settings']],
+    [e(ProfileCenter, { inlineDialog: true }), { profiles: [{ id: 'superagent', name: 'SuperAgent 中枢', description: '总控', tags: [] }], primaryTarget: { kind: 'profiles', profileId: 'superagent' } }, ['helmx-modal', 'SuperAgent 中枢']],
+    [e(SkillCenter, { inlineDialog: true }), { skills: [{ id: 'helmx-cli', name: 'Helmx CLI', description: '命令行', references: [] }], primaryTarget: { kind: 'skills', skillId: 'helmx-cli' } }, ['helmx-modal']],
+    [e(NodeCenter, { inlineDialog: true }), { nodes: [{ id: 'local', kind: 'local', online: true, platform: 'linux', version: '0.1.0' }], primaryTarget: { kind: 'nodes', nodeId: 'local' } }, ['helmx-modal', 'System overview']],
+    [e(ModelCenter, { inlineDialog: true }), { primaryTarget: { kind: 'models', providerId: 'anthropic' } }, ['helmx-modal', 'Credentials and connection settings']],
   ]
   for (const [el, opts, expected] of drawerCases) {
     const html = renderCenter(el, makeTestStore(opts))

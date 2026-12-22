@@ -1,6 +1,6 @@
 import type * as React from 'react'
 import type { SkillSummary } from '@helmx/protocol/browser'
-import { Badge, Button, DetailDrawer, HelmxIcon, MonoId, Stack } from '@helmx/ui'
+import { Badge, Button, ModalDialog, HelmxIcon, MonoId, Stack } from '@helmx/ui'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { getStandbyDraft, standbyDraftKey, updateStandbyDraft } from '../conversation/conversation-stores.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -13,7 +13,7 @@ import {
 import type { SkillScope } from './skill-scope-model.js'
 import { SkillProvenance, SkillReaderView, SkillSourceBadgeView } from './SkillReaderView.js'
 
-export interface SkillDetailDrawerProps {
+export interface SkillDetailDialogProps {
   skill: SkillSummary | null; open: boolean; onClose: () => void; isSplit?: boolean
   onOpenOwner?: (target: Extract<ResolvedTarget, { kind: 'plugins' }>) => void
   kitStatus?: SkillKitStatusSummary; onSyncKit?: (skill: SkillSummary) => void
@@ -21,10 +21,10 @@ export interface SkillDetailDrawerProps {
   readSkill?: (id: string, path?: string) => Promise<{ text: string }>; nodeScope?: SkillScope
 }
 
-export function SkillDetailDrawer({
+export function SkillDetailDialog({
   skill, open, onClose, isSplit = false, onOpenOwner, kitStatus, onSyncKit,
   inline = false, initialContent, readSkill, nodeScope,
-}: SkillDetailDrawerProps): React.JSX.Element {
+}: SkillDetailDialogProps): React.JSX.Element {
   const { t } = useWebLocale()
   const actions = useOptionalStoreActions()
   const refSummary = skill ? summarizeSkillReferences(skill.references) : null
@@ -47,29 +47,29 @@ export function SkillDetailDrawer({
   }
 
   return (
-    <DetailDrawer
-      open={open} inline={inline} closeWatcher={false} onClose={onClose} overlayClassName="skill-drawer-backdrop" className="skill-drawer-content"
-      title={skill?.name || skill?.id || t('skills.drawer.detailsFallback')} titleClassName="break-word"
+    <ModalDialog size="lg" fullscreenOnMobile
+      open={open} inline={inline} closeWatcher={false} onClose={onClose} className="skill-detail-dialog" bodyClassName="skill-detail-dialog-body"
+      title={skill?.name || skill?.id || t('skills.drawer.detailsFallback')}
       titleExtra={skill || kitBadge ? (
         <>
           <SkillSourceBadgeView skill={skill} />
           {kitBadge && <Badge tone={kitBadge.tone} icon={kitBadge.icon} title={kitBadge.title} data-kit-status={kitStatus?.status ?? 'manifest'}>{kitBadge.label}</Badge>}
         </>
       ) : undefined}
-      meta={skill ? <MonoId value={skill.id} /> : undefined} metaClassName="text-subtle break-word"
-      belowTitle={
+      meta={skill ? <MonoId value={skill.id} /> : undefined}
+      headerDetails={
         <>
           <SkillProvenance skill={skill} scope={nodeScope} onOpenOwner={handleOpenOwner} lineClassName="text-subtle" />
           {kitStatus?.status === 'invalid_manifest' && (
-            <div className="skill-drawer-kit-warning break-word" role="alert">
+            <div className="skill-dialog-kit-warning break-word" role="alert">
               <HelmxIcon name="alert-triangle" size={12} />
               <span>{kitStatus.error ? t('skills.kit.invalidManifestDetail', { error: kitStatus.error }) : t('skills.kit.badgeInvalidTitle')}</span>
             </div>
           )}
           {skill !== null && isSkillKitPendingSync(kitStatus) && (
-            <Stack direction="horizontal" gap="xs" align="center" wrap className="skill-drawer-kit-bar">
+            <Stack direction="horizontal" gap="xs" align="center" wrap className="skill-dialog-kit-bar">
               {kitAssetSummary !== '' && <span className="text-subtle">{kitAssetSummary}</span>}
-              <Button variant="secondary" size="xs" icon="bot" className="skill-drawer-kit-sync-btn"
+              <Button variant="secondary" size="xs" icon="bot" className="skill-dialog-kit-sync-btn"
                 title={t('skills.kit.syncWithAssistantTitle', { id: skill.id })} onClick={() => handleSyncKit(skill)}>
                 {t('skills.kit.syncWithAssistant')}
               </Button>
@@ -81,6 +81,6 @@ export function SkillDetailDrawer({
       closeLabel={t('common.close')}
     >
       <SkillReaderView skill={skill} open={open} inline={inline} initialContent={initialContent} nodeScope={nodeScope} readSkill={readSkill} />
-    </DetailDrawer>
+    </ModalDialog>
   )
 }

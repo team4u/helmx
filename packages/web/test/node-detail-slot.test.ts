@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { NODE_DETAIL_SECTION_SLOT, type PluginUiContribution } from '@helmx/protocol'
-import { NodeDetailDrawer } from '../src/nodes/NodeDetailDrawer.js'
+import { NodeDetailDialog } from '../src/nodes/NodeDetailDialog.js'
 import type { NodeInfo } from '../src/nodes/node-center-model.js'
 import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { makeTestStore } from './helpers/store.js'
@@ -26,7 +26,7 @@ const slotContribution = (pluginId: string, id: string, extra: Record<string, un
 const renderDrawer = (contributions: PluginUiContribution[], props: { node: NodeInfo | null; isNew?: boolean }): string =>
   renderToStaticMarkup(e(
     HostStoreProviders, { value: makeTestStore({ uiContributions: contributions }) },
-    e(NodeDetailDrawer, { node: props.node, isNew: props.isNew ?? false, open: true, onClose: () => {}, inline: true }),
+    e(NodeDetailDialog, { node: props.node, isNew: props.isNew ?? false, open: true, onClose: () => {}, inline: true }),
   ))
 
 const opsContribution = (): PluginUiContribution => {

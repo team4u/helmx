@@ -1,11 +1,11 @@
 /**
- * Right DetailDrawer for creating, editing, inspecting, and launching a saved workflow launch preset.
+ * Dialog for creating, editing, inspecting, and launching a saved workflow launch preset.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, Callout, ConfirmDialog, DetailDrawer, EmptyState, Field, Input, MonoId, Select,
-  Stack, Switch, TabCount, Tabs, TabsContent, TabsList, TabsTrigger, isImeComposingEvent,
+  Badge, Button, Callout, ConfirmDialog, ModalDialog, EmptyState, Field, Input, MonoId, Select,
+  Stack, Switch, TabCount, Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
 import type { WorkflowDateRule, WorkflowPresetView, WorkflowRunSummary } from '../../contracts-types.js'
@@ -24,7 +24,7 @@ export interface PresetDraftSeed {
   name?: string; description?: string; workflowName?: string; nodeId?: string; cwd?: string; profileId?: string
   args?: Record<string, unknown>; dateRules?: WorkflowDateRule[]; confirmBeforeRun?: boolean; pinned?: boolean
 }
-export interface WorkflowPresetDrawerProps {
+export interface WorkflowPresetDialogProps {
   preset?: WorkflowPresetView; initialDraft?: PresetDraftSeed; savedWorkflows: ReadonlyArray<SavedWorkflowView>; inline?: boolean
   onClose: () => void; onSaved: (preset: WorkflowPresetView) => void; onDeleted: () => void; onOpenRun: (run: WorkflowRunSummary) => void
 }
@@ -52,7 +52,7 @@ function SwitchField({ label, hint, checked, onChange, rowClass }: { label: stri
   )
 }
 
-export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inline, onClose, onSaved, onDeleted, onOpenRun }: WorkflowPresetDrawerProps): ReactNode {
+export function WorkflowPresetDialog({ preset, initialDraft, savedWorkflows, inline, onClose, onSaved, onDeleted, onOpenRun }: WorkflowPresetDialogProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT(), isCreate = preset === undefined
   const [drawerTab, setDrawerTab] = useState<'config' | 'runs'>('config')
   const [draft, setDraft] = useState(() => buildPresetDraft(preset, initialDraft, savedWorkflows))
@@ -109,15 +109,9 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
     })
   }, [draft, argsState, preset, saveCtl, ctx, locale, onSaved, governedDateFields, dateFields])
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!isImeComposingEvent(e) && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter' && drawerTab === 'config') {
-      e.preventDefault(); handleSave()
-    }
-  }
-
   const unhealthy = preset !== undefined && preset.health.status !== 'ok'
   const renderConfigForm = () => (
-    <div onKeyDown={handleKeyDown}>
+    <div>
       {unhealthy && preset.health.message ? <Callout tone="warn">{preset.health.message}</Callout> : null}
       <Stack gap="md">
         <Field label={t(COPY.presetsFieldName)} required>
@@ -152,18 +146,42 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
   )
 
   return (
-    <DetailDrawer
-      open inline={inline} closeWatcher={false} initialFocus="first-field" onClose={onClose} className="wf-lib-drawer"
-      title={isCreate ? t(COPY.presetsNewTitle) : preset.name}
-      titleExtra={!isCreate ? (
-        <>
-          {preset.pinned ? <Badge tone="accent">{t(COPY.presetsBadgePinned)}</Badge> : null}
-          {unhealthy ? <Badge tone="warn">{t(COPY.presetsBadgeUnhealthy)}</Badge> : preset.confirmBeforeRun ? <Badge tone="neutral">{t(COPY.presetsBadgeConfirm)}</Badge> : null}
-        </>
-      ) : undefined}
-      meta={!isCreate ? <MonoId value={preset.id} /> : undefined}
-      closeLabel={t(COPY.close)}
-      aux={!isCreate ? (
+    <>
+      <ModalDialog size="lg" fullscreenOnMobile
+        open inline={inline} closeWatcher={false} initialFocus="first-field" onClose={onClose} className="wf-lib-dialog"
+        onSubmit={drawerTab === 'config' && !saveCtl.pending && !deleteCtl.pending ? handleSave : undefined}
+        title={isCreate ? t(COPY.presetsNewTitle) : preset.name}
+        titleExtra={!isCreate ? (
+          <>
+            {preset.pinned ? <Badge tone="accent">{t(COPY.presetsBadgePinned)}</Badge> : null}
+            {unhealthy ? <Badge tone="warn">{t(COPY.presetsBadgeUnhealthy)}</Badge> : preset.confirmBeforeRun ? <Badge tone="neutral">{t(COPY.presetsBadgeConfirm)}</Badge> : null}
+          </>
+        ) : undefined}
+        meta={!isCreate ? <MonoId value={preset.id} /> : undefined}
+        closeLabel={t(COPY.close)}
+        footer={
+          <>
+            {!isCreate ? <Button variant="danger" size="sm" icon="trash-2" pending={deleteCtl.pending} disabled={saveCtl.pending} onClick={() => setDeleteConfirmOpen(true)}>{t(COPY.delete)}</Button> : null}
+            <div className="flex-1" />
+            <Button variant="ghost" size="sm" disabled={saveCtl.pending || deleteCtl.pending} onClick={onClose}>{t(COPY.cancel)}</Button>
+            <Button variant="primary" size="sm" icon="check" pending={saveCtl.pending} disabled={deleteCtl.pending} onClick={handleSave}>{saveCtl.pending ? t(COPY.saving) : t(COPY.save)}</Button>
+          </>
+        }
+      >
+        {isCreate ? renderConfigForm() : (
+          <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : 'config')}>
+            <TabsList>
+              <TabsTrigger value="config">{t(COPY.presetsTabConfig)}</TabsTrigger>
+              <TabsTrigger value="runs"><span>{t(COPY.libTabRuns)}</span>{presetRunsQuery.runs !== undefined ? <TabCount>{presetRunsQuery.runs.length}</TabCount> : null}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="config" className="wf-lib-tab-panel flex-col gap-3">{renderConfigForm()}</TabsContent>
+            <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
+              <WorkflowRunListSection runs={presetRunsQuery.runs} loading={presetRunsQuery.loading} error={presetRunsQuery.error} onRetry={() => void presetRunsQuery.reload()} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.presetsNoRuns)} />} showSavedName={false} onSelectRun={onOpenRun} />
+            </TabsContent>
+          </Tabs>
+        )}
+      </ModalDialog>
+      {!isCreate ? (
         <ConfirmDialog
           open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen} inline={inline} danger pending={deleteCtl.pending}
           title={t(COPY.presetsDeleteTitle)} description={presetDeleteConfirmDesc(preset.name, locale)}
@@ -171,27 +189,6 @@ export function WorkflowPresetDrawer({ preset, initialDraft, savedWorkflows, inl
           onConfirm={() => void deleteCtl.run('preset_delete', { id: preset.id }, { onSuccess: () => { ctx.notify(presetDeletedNotice(preset.name, locale)); setDeleteConfirmOpen(false); onDeleted() } })}
         />
       ) : undefined}
-      footer={
-        <>
-          {!isCreate ? <Button variant="danger" size="sm" icon="trash-2" pending={deleteCtl.pending} disabled={saveCtl.pending} onClick={() => setDeleteConfirmOpen(true)}>{t(COPY.delete)}</Button> : null}
-          <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={saveCtl.pending || deleteCtl.pending} onClick={onClose}>{t(COPY.cancel)}</Button>
-          <Button variant="primary" size="sm" icon="check" pending={saveCtl.pending} disabled={deleteCtl.pending} onClick={handleSave}>{saveCtl.pending ? t(COPY.saving) : t(COPY.save)}</Button>
-        </>
-      }
-    >
-      {isCreate ? renderConfigForm() : (
-        <Tabs variant="underline" size="sm" value={drawerTab} onValueChange={(next) => setDrawerTab(next === 'runs' ? 'runs' : 'config')}>
-          <TabsList>
-            <TabsTrigger value="config">{t(COPY.presetsTabConfig)}</TabsTrigger>
-            <TabsTrigger value="runs"><span>{t(COPY.libTabRuns)}</span>{presetRunsQuery.runs !== undefined ? <TabCount>{presetRunsQuery.runs.length}</TabCount> : null}</TabsTrigger>
-          </TabsList>
-          <TabsContent value="config" className="wf-lib-tab-panel flex-col gap-3">{renderConfigForm()}</TabsContent>
-          <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
-            <WorkflowRunListSection runs={presetRunsQuery.runs} loading={presetRunsQuery.loading} error={presetRunsQuery.error} onRetry={() => void presetRunsQuery.reload()} conversationsById={conversationsById} listLabel={t(COPY.libTabRuns)} emptyState={<EmptyState compact title={t(COPY.presetsNoRuns)} />} showSavedName={false} onSelectRun={onOpenRun} />
-          </TabsContent>
-        </Tabs>
-      )}
-    </DetailDrawer>
+    </>
   )
 }

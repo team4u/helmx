@@ -1,7 +1,7 @@
 /**
  * 版本感知装配 hook 测试（use-version-watcher.ts）：
  * bootId 触发、clean/dirty 挂起与补刷、visibility/focus 节流、轮询、vite:preloadError 兜底、
- * WebView-safe 刷新阶梯与跨页防循环、卸载清理、HelmxStoreProvider / App / DetailDrawer 集成。
+ * WebView-safe 刷新阶梯与跨页防循环、卸载清理、HelmxStoreProvider / App / ModalDialog 集成。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -460,7 +460,7 @@ describe('use-version-watcher', () => {
     })
   })
 
-  test('HelmxStoreProvider bootId 推进、App 版本横幅集成与 DetailDrawer 本地化/挂起集成', async () => {
+  test('HelmxStoreProvider bootId 推进、App 版本横幅集成与 ModalDialog 本地化/挂起集成', async () => {
     const [{ HelmxStoreProvider }, { useHelmxStore }] = await Promise.all([import('../src/lib/HelmxStoreProvider.js'), import('../src/lib/store-context.js')])
     const snap = (bootId: string) => makeSnapshotFrame({ bootId, seq: 1, conversations: [makeConversation(1, { title: 'c1', cwd: '/tmp', model: 'm', completionSeq: 0, createdAt: 1, updatedAt: 1 })] })
     const liveHandles: ControlledEventStream[] = []
@@ -521,8 +521,8 @@ describe('use-version-watcher', () => {
       })
     } finally { Object.defineProperty(window.location, 'replace', { configurable: true, value: origReplace }); await setDirty(); cleanupActive() }
 
-    // DetailDrawer defer + en/zh-CN preloadError localization without duplicate listener
-    const { DetailDrawer } = await import('@helmx/ui')
+    // ModalDialog defer + en/zh-CN preloadError localization without duplicate listener
+    const { ModalDialog } = await import('@helmx/ui')
     entryCleanup = installEntry(CURRENT_ENTRY)
     let html = builtHtml(CURRENT_ENTRY)
     let reloadCount = 0
@@ -536,7 +536,7 @@ describe('use-version-watcher', () => {
     }) as typeof window.addEventListener
     const DrawerProbe = ({ drawerOpen }: { drawerOpen: boolean }) => {
       latestView.current = useVersionWatcher({ reload: () => { reloadCount += 1 } })
-      return <DetailDrawer open={drawerOpen} onClose={() => {}} title="Settings Drawer"><span>Drawer form</span></DetailDrawer>
+      return <ModalDialog open={drawerOpen} onClose={() => {}} title="Settings Drawer"><span>Drawer form</span></ModalDialog>
     }
     const tree = (open: boolean) => <HelmxExternalStoreContext.Provider value={store}><DrawerProbe drawerOpen={open} /></HelmxExternalStoreContext.Provider>
     try {

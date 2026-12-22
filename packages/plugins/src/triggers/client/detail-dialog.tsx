@@ -1,11 +1,11 @@
 /**
- * Right-side detail drawer for `builtin:triggers` (`TriggerDetailDrawer`).
+ * Detail dialog for `builtin:triggers` (`TriggerDetailDialog`).
  * Fast Refresh compliant: exports only React components and TypeScript types.
  */
 import { useMemo, type ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, DetailDrawer, IconButton, KvGrid, List, ListRow, ScreenSection,
+  Badge, Button, Callout, ModalDialog, IconButton, KvGrid, List, ListRow, ScreenSection,
   Stack, StatusLight, Tooltip, formatDurationMs, formatStopwatchMs, formatTime, resolveConversationTiming,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator, useSharedNowMs } from '@helmx/plugin-client'
@@ -58,15 +58,15 @@ function TriggerRunRow({ run, nowMs, onPeek, onOpen }: {
   )
 }
 
-export interface TriggerDetailDrawerProps {
+export interface TriggerDetailDialogProps {
   cronJob?: CronJobRow; webhook?: WebhookRow; conversations: ReadonlyArray<ConversationSummary>
   runs?: ReadonlyArray<ConversationSummary>; inline?: boolean; busy: boolean; pendingKey: string | undefined; error: string | undefined
   onTrigger: (jobId: string) => void; onClose: () => void; onRequestDelete: (target: TriggerDetailSelection) => void
 }
 
-export function TriggerDetailDrawer({
+export function TriggerDetailDialog({
   cronJob, webhook, conversations, runs = [], inline, busy, pendingKey, error, onTrigger, onClose, onRequestDelete,
-}: TriggerDetailDrawerProps): ReactNode {
+}: TriggerDetailDialogProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -87,13 +87,13 @@ export function TriggerDetailDrawer({
       : undefined
 
   return (
-    <DetailDrawer
-      open inline={inline} closeWatcher={false} onClose={onClose} aria-label={title} title={title} titleClassName="break-word mono"
+    <ModalDialog size="md" fullscreenOnMobile
+      open inline={inline} closeWatcher={false} onClose={onClose} aria-label={title} title={<span className="mono">{title}</span>}
       titleExtra={
         cronJob ? <Badge tone={cronJob.enabled ? 'ok' : 'neutral'}>{t(cronJob.enabled ? TRIGGERS_COPY.enabled : TRIGGERS_COPY.disabled)}</Badge>
           : webhook ? <Badge tone="neutral">Webhook</Badge> : undefined
       }
-      belowTitle={<div className="text-subtle">{t(cronJob ? TRIGGERS_COPY.cronDetailSubtitle : TRIGGERS_COPY.webhookDetailSubtitle)}</div>}
+      description={t(cronJob ? TRIGGERS_COPY.cronDetailSubtitle : TRIGGERS_COPY.webhookDetailSubtitle)}
       closeLabel={t(TRIGGERS_COPY.close)}
       footer={
         deleteTarget ? (
@@ -182,6 +182,6 @@ export function TriggerDetailDrawer({
           )}
         </ScreenSection>
       )}
-    </DetailDrawer>
+    </ModalDialog>
   )
 }

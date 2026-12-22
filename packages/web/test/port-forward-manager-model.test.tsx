@@ -22,7 +22,7 @@ ensureHappyDom()
 interface LoadedModules {
   usePortForwardManagerModel: (props: PortForwardManagerScreenProps) => PortForwardManagerModel
   PortForwardRuleList: (p: Record<string, unknown>) => React.ReactElement
-  PortForwardRuleDrawer: (p: Record<string, unknown>) => React.ReactElement
+  PortForwardRuleDialog: (p: Record<string, unknown>) => React.ReactElement
 }
 
 let loaded: LoadedModules
@@ -88,14 +88,14 @@ describe('port-forward-manager-model', () => {
     loaded = {
       usePortForwardManagerModel: modelMod['usePortForwardManagerModel'] as LoadedModules['usePortForwardManagerModel'],
       PortForwardRuleList: listMod['PortForwardRuleList'] as LoadedModules['PortForwardRuleList'],
-      PortForwardRuleDrawer: formMod['PortForwardRuleDrawer'] as LoadedModules['PortForwardRuleDrawer'],
+      PortForwardRuleDialog: formMod['PortForwardRuleDialog'] as LoadedModules['PortForwardRuleDialog'],
     }
   })
 
   test('Fast Refresh export contract, loading gate, row synthesis/counts, filters & resetFilters', async () => {
     const keys = (m: Record<string, unknown>) => Object.keys(m).filter((k) => k !== '__helmxClientCss').sort()
-    assert.deepEqual([keys(rawModelModule), keys(rawListModule), keys(rawFormModule)], [['usePortForwardManagerModel'], ['PortForwardRuleList'], ['PortForwardRuleDrawer']])
-    assert.ok(typeof loaded.usePortForwardManagerModel === 'function' && typeof loaded.PortForwardRuleList === 'function' && typeof loaded.PortForwardRuleDrawer === 'function')
+    assert.deepEqual([keys(rawModelModule), keys(rawListModule), keys(rawFormModule)], [['usePortForwardManagerModel'], ['PortForwardRuleList'], ['PortForwardRuleDialog']])
+    assert.ok(typeof loaded.usePortForwardManagerModel === 'function' && typeof loaded.PortForwardRuleList === 'function' && typeof loaded.PortForwardRuleDialog === 'function')
 
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
@@ -134,13 +134,13 @@ describe('port-forward-manager-model', () => {
     const ctx = makeSpyCtx()
     stubSample(true)
     await withModel(ctx, async (h) => {
-      assert.deepEqual([h.model.drawerOpen, h.model.canSave], [false, false])
-      act(() => h.model.openCreateDrawer())
+      assert.deepEqual([h.model.dialogOpen, h.model.canSave], [false, false])
+      act(() => h.model.openCreateDialog())
       assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
       assert.equal(h.model.draft.nodeId, 'gpu-1')
-      assert.deepEqual([h.model.creating, h.model.drawerOpen, h.model.editingRule, h.model.editingRow, h.model.canSave], [true, true, undefined, undefined, true])
+      assert.deepEqual([h.model.creating, h.model.dialogOpen, h.model.editingRule, h.model.editingRow, h.model.canSave], [true, true, undefined, undefined, true])
 
-      act(() => h.model.openEditDrawer('r-error'))
+      act(() => h.model.openEditDialog('r-error'))
       assert.deepEqual(h.patches.at(-1), { patch: { edit: 'r-error', create: undefined }, options: undefined })
       assert.deepEqual([h.model.creating, h.model.editingId, h.model.editingRule?.id, h.model.editingRow?.lastError, h.model.draftDirty, h.model.canSave], [false, 'r-error', 'r-error', 'EADDRINUSE: already in use', false, false])
       assert.deepEqual(h.model.draft, { name: 'broken-port', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '19000', targetHost: '127.0.0.1', targetPort: '9000', enabled: true })
@@ -148,9 +148,9 @@ describe('port-forward-manager-model', () => {
       act(() => h.model.patchDraft({ name: 'broken-port-updated' }))
       assert.deepEqual([h.model.draftDirty, h.model.canSave], [true, true])
 
-      act(() => h.model.closeDrawer())
+      act(() => h.model.closeDialog())
       assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: undefined }, options: undefined })
-      assert.deepEqual([h.model.drawerOpen, h.model.formError, ctx.actionCalls.length], [false, null, 0])
+      assert.deepEqual([h.model.dialogOpen, h.model.formError, ctx.actionCalls.length], [false, null, 0])
     }, { node: 'gpu-1' })
 
     stubSample(false)
@@ -221,11 +221,11 @@ describe('port-forward-manager-model', () => {
       act(() => h.model.requestDelete(h.model.editingRow!))
       assert.equal(h.model.pendingDelete?.id, 'r-error')
       h.setParams({})
-      assert.deepEqual([h.model.drawerOpen, h.model.pendingDelete], [false, null])
+      assert.deepEqual([h.model.dialogOpen, h.model.pendingDelete], [false, null])
     }, { edit: 'r-error' })
   })
 
-  test('PortForwardRuleList & PortForwardRuleDrawer: states, callbacks, busy gating, public-bind, shortcuts & footer', async () => {
+  test('PortForwardRuleList & PortForwardRuleDialog: states, callbacks, busy gating, public-bind, shortcuts & footer', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
 
@@ -270,7 +270,7 @@ describe('port-forward-manager-model', () => {
     })
 
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
-    await withElement(ctx, e(loaded.PortForwardRuleDrawer, baseDrawerProps()), (host) => {
+    await withElement(ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps()), (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
       assert.match(drawer.textContent ?? '', /may have been deleted or has not finished loading/)
       assert.deepEqual([...drawer.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim()).filter(Boolean), ['Cancel'])
@@ -278,14 +278,14 @@ describe('port-forward-manager-model', () => {
 
     const drafts: Array<Record<string, unknown>> = []
     const events: string[] = []
-    await withElement(ctx, e(loaded.PortForwardRuleDrawer, baseDrawerProps({
+    await withElement(ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps({
       creating: true,
       draft: { name: '', nodeId: 'gpu-1', listenHost: '0.0.0.0', listenPort: '18000', targetHost: '127.0.0.1', targetPort: '8000', enabled: true },
       onDraftChange: (p: Record<string, unknown>) => drafts.push(p), actionError: 'boom', allowPublicBind: false, nodes: undefined,
       onRequestDelete: () => events.push('delete'), onClose: () => events.push('close'), onSubmit: () => events.push('submit'),
     })), async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
-      assert.equal(drawer.querySelector('.primary-drawer-title')?.textContent, 'New port-forward rule')
+      assert.equal(drawer.querySelector('.helmx-modal-title')?.textContent, 'New port-forward rule')
       for (const re of [/boom/, /Non-loopback bind exposes target service/, /allowPublicBind = false/]) assert.match(drawer.textContent ?? '', re)
       const sel = mustQuery<HTMLButtonElement>(drawer, '.helmx-select-trigger')
       assert.ok(sel.disabled && sel.textContent?.trim() === 'gpu-1' && buttonByText(drawer, 'Create').disabled)
@@ -300,13 +300,13 @@ describe('port-forward-manager-model', () => {
     })
 
     const editEvents: string[] = []
-    await withElement(ctx, e(loaded.PortForwardRuleDrawer, baseDrawerProps({
+    await withElement(ctx, e(loaded.PortForwardRuleDialog, baseDrawerProps({
       editingRule, editingRow,
       draft: { name: 'broken-port-updated', nodeId: 'local', listenHost: '127.0.0.1', listenPort: '19000', targetHost: '127.0.0.1', targetPort: '9000', enabled: true },
       canSave: true, onRequestDelete: () => editEvents.push('delete'), onClose: () => editEvents.push('close'), onSubmit: () => editEvents.push('submit'),
     })), async (host) => {
       const drawer = mustQuery(host, '[role="dialog"]')
-      assert.ok(drawer.querySelector('.primary-drawer-title')?.textContent === 'broken-port' && /r-error/.test(drawer.querySelector('.primary-drawer-id')?.textContent ?? '') && drawer.querySelector('.kv-grid') && /EADDRINUSE: already in use/.test(drawer.textContent ?? ''))
+      assert.ok(drawer.querySelector('.helmx-modal-title')?.textContent === 'broken-port' && /r-error/.test(drawer.querySelector('.helmx-modal-meta')?.textContent ?? '') && drawer.querySelector('.kv-grid') && /EADDRINUSE: already in use/.test(drawer.textContent ?? ''))
       const saveBtn = buttonByText(drawer, 'Save')
       assert.ok(!saveBtn.disabled && saveBtn.getAttribute('aria-busy') === null)
       await actKey(drawer.querySelector('input'), 'Enter', { ctrlKey: true })

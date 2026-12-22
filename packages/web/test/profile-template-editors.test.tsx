@@ -5,10 +5,10 @@ import * as React from 'react'
 import { act } from 'react'
 import type { Profile, PromptTemplate } from '@helmx/protocol'
 import { UiLocaleProvider } from '@helmx/ui'
-import { ProfileDetailDrawer } from '../src/profiles/ProfileDetailDrawer.js'
+import { ProfileDetailDialog } from '../src/profiles/ProfileDetailDialog.js'
 import { ProfileStartersCard } from '../src/profiles/profile-detail/ProfileStartersCard.js'
 import { ProfileSystemPromptCard } from '../src/profiles/profile-detail/ProfileSystemPromptCard.js'
-import { TemplateDetailDrawer } from '../src/profiles/TemplateDetailDrawer.js'
+import { TemplateDetailDialog } from '../src/profiles/TemplateDetailDialog.js'
 import { assetsApi } from '../src/lib/api.js'
 import {
   actClick, actKey, actType, buttonByText, ensureHappyDom, flushMicrotasks,
@@ -40,12 +40,12 @@ async function withStubbedSaveTemplate<T>(
 }
 
 const templateDrawerEl = (store: ReturnType<typeof makeTestStore>, template: PromptTemplate) =>
-  e(HostStoreProviders, { value: store }, e(TemplateDetailDrawer, { template, isNew: false, open: true, inline: true, onClose: () => {} }))
+  e(HostStoreProviders, { value: store }, e(TemplateDetailDialog, { template, isNew: false, open: true, inline: true, onClose: () => {} }))
 
 afterEach(() => { resetHappyDom() })
 
 describe('Profile & Template MarkdownEditor integrations', () => {
-  test('ProfileSystemPromptCard & ProfileDetailDrawer: promptSafe XML/brackets, zero false-dirty hydration, and PUT submit', async () => {
+  test('ProfileSystemPromptCard & ProfileDetailDialog: promptSafe XML/brackets, zero false-dirty hydration, and PUT submit', async () => {
     let latestSystem = '<role>\nYou are a reviewer.\n</role>\n\nCheck [PRIORITY] rules.'
     const changes: string[] = []
     function PromptHarness() {
@@ -90,7 +90,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
         let closeCalls = 0
         const store = makeTestStore({ profiles: [listProfile], models: [], skills: [] })
         await withMountedRoot(
-          e(HostStoreProviders, { value: store }, e(ProfileDetailDrawer, { profile: listProfile, isNew: false, open: true, inline: true, onClose: () => { closeCalls += 1 } })),
+          e(HostStoreProviders, { value: store }, e(ProfileDetailDialog, { profile: listProfile, isNew: false, open: true, inline: true, onClose: () => { closeCalls += 1 } })),
           async ({ host }) => {
             await waitForCondition(() => (host.querySelector('.profile-system-editor .helmx-md-prosemirror')?.textContent ?? '').includes('Verify invariants'))
             await actClick(buttonByText(host, /^Cancel$/))
@@ -175,7 +175,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     })
   })
 
-  test('TemplateDetailDrawer: slot quick-pick, XML preservation, Ctrl+Enter save, and autoSend gating', async () => {
+  test('TemplateDetailDialog: slot quick-pick, XML preservation, Ctrl+Enter save, and autoSend gating', async () => {
     const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
     const saveGate = deferred<PromptTemplate>()
     const tpl: PromptTemplate = { id: 'xml-template', label: 'XML Slot Template', prompt: '<task>\nInspect {{dir@directory}} and {{risk?}}\n</task>' }
@@ -236,7 +236,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     )
   })
 
-  test('TemplateDetailDrawer: same-ID refresh folds into open draft and survives mid-flight save', async () => {
+  test('TemplateDetailDialog: same-ID refresh folds into open draft and survives mid-flight save', async () => {
     const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
     let gate: ReturnType<typeof deferred<PromptTemplate>> | null = null
     let deferNext = false

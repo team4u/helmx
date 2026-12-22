@@ -1,5 +1,5 @@
 /**
- * Extracted views for `TerminalShortcutsDrawer` (`MacroListView`, `MacroEditorForm`, `MobileKeybarEditor`).
+ * Extracted views for `TerminalShortcutsDialog` (`MacroListView`, `MacroEditorForm`, `MobileKeybarEditor`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
