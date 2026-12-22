@@ -614,7 +614,7 @@ export interface WorkflowServiceOptions {
   redact?: (text: string) => string
   autoRecoverOnRestart?: boolean | (() => boolean)
   deferReconcile?: boolean
-  confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<void>
+  confirmLaunch?: (launch: WorkflowLaunchConfirmation) => Promise<unknown>
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
   writeStderr?: (chunk: string) => void
 }
@@ -1392,13 +1392,6 @@ export class WorkflowService {
         throw new HelmxError('node_offline', `目标节点 ${sourceNodeId} 当前离线，无法执行节点脚本 "${meta.name}"`, 409, { nodeId: sourceNodeId })
       }
     }
-    if (meta?.inputSchema !== undefined) {
-      const checked = validateWorkflowInputArgs(meta.inputSchema, args, { applyDefaults: !reuseArgs })
-      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name, errors: checked.errors })
-      args = checked.args
-    }
-
-    const argsJson = encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
     const launchedName = savedName ?? meta?.name
     const needsApproval = request.reference !== undefined || context?.turnReferences?.some((ref) =>
       ref.provider === WORKFLOW_PLUGIN_ID && ref.id === launchedName,
@@ -1414,9 +1407,14 @@ export class WorkflowService {
       if (this.redact(script) !== script) {
         throw new HelmxError('workflow_approval_source_redacted', '源码含有登记的机密，无法保存完整的运行快照', 400)
       }
-      // Validate and materialize once. The approval authorizes this launch, including defaults and resolved dates.
-      args = argsJson === undefined ? undefined : JSON.parse(argsJson)
-      await this.confirmLaunch({ target: parent, name: launchedName, args, signal: context?.signal })
+      const initialArgs = encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow arguments for approval')
+      args = await this.confirmLaunch({
+        target: parent,
+        name: launchedName,
+        inputSchema: meta?.inputSchema,
+        args: initialArgs === undefined ? undefined : JSON.parse(initialArgs),
+        signal: context?.signal,
+      })
       context?.signal?.throwIfAborted()
       const currentTarget = this.host.getConversation(parent.id)
       if ((currentTarget.nodeId ?? 'local') !== sourceNodeId || currentTarget.cwd !== sourceCwd || currentTarget.profileId !== parent.profileId) {
@@ -1434,6 +1432,12 @@ export class WorkflowService {
       }
     }
 
+    if (meta?.inputSchema !== undefined) {
+      const checked = validateWorkflowInputArgs(meta.inputSchema, args, { applyDefaults: !approvedSource && !reuseArgs })
+      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name, errors: checked.errors })
+      args = checked.args
+    }
+    encodeBoundedJson(args, MAX_WORKER_MESSAGE_BYTES, 'workflow args')
     const runId = newRunId()
     const journalPath = this.repo.journalPathFor(runId)
     const scriptBase = scriptPath !== undefined ? deriveScriptPathLabel(scriptPath) : undefined

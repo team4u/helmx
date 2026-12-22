@@ -35,9 +35,11 @@ async function fixture(t: TestContext) {
     const ask = asks.listPendingByConversation(id)[0]!
     assert.equal(ask.kind, 'approval')
     assert.equal(ask.ownerPluginId, WORKFLOW_PLUGIN_ID)
-    assert.deepEqual(ask.fields.map((field) => [field.name, field.type, field.required]), [['run', 'confirm', true]])
+    assert.deepEqual(ask.decisions?.map(({ value }) => value), ['run', 'reject'])
     return ask
   }
+  const answer = (ask: Awaited<ReturnType<typeof onlyAsk>>, decision: 'run' | 'reject', answers: Record<string, unknown> = {}) =>
+    kernel.plugins.invokeAction('core:asks', 'answer', { id: ask.id, decision, answers, expectedStateSeq: ask.expectedStateSeq })
   const modelCall = (surface: 'run' | 'run_graph' | 'native', input: Record<string, unknown>) => surface === 'native'
     ? fauxToolMsg('SubagentWorkflow', input)
     : fauxToolMsg('run_action', { actionId: `${WORKFLOW_PLUGIN_ID}.${surface}`, input })
@@ -45,7 +47,7 @@ async function fixture(t: TestContext) {
     faux.setResponses([modelCall(surface, input), fauxAssistantMessage('Synthetic turn finished.')])
     await conversations.submitInput(id, 'Run the selected fixture with these parameters.', { references })
   }
-  return { kernel, faux, action, asks, conversations, newConversation, runs, onlyAsk, submitRun, modelCall }
+  return { kernel, faux, action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun, modelCall }
 }
 
 test('resolves multiple references as read-only context, bounds metadata, and drops the contribution on disable', async (t) => {
@@ -77,8 +79,8 @@ test('resolves multiple references as read-only context, bounds metadata, and dr
   await assertRejectsCode(() => conversations.submitInput(id, 'Compare the definitions', { references: definitions }), 'reference_provider_unavailable')
 })
 
-test('run, run_graph and the native tool all approve the actual defaulted snapshot before starting', async (t) => {
-  const { kernel, action, asks, conversations, newConversation, runs, onlyAsk, submitRun } = await fixture(t)
+test('run, run_graph and the native tool all execute the edited and defaulted approval snapshot', async (t) => {
+  const { kernel, action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
   for (const [surface, name] of [['run', 'alpha'], ['run_graph', 'beta'], ['native', 'alpha']] as const) {
     const id = await newConversation()
     await submitRun(id, surface, { name, args: { count: 3 }, ...(surface === 'run' ? { wait: true } : { background: false }) })
@@ -86,13 +88,13 @@ test('run, run_graph and the native tool all approve the actual defaulted snapsh
     assert.deepEqual(ask.title, { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` })
     const target = conversations.getConversation(id)
     const description = (ask.description as { en: string }).en
-    assert.ok(description.startsWith(`Target ${target.nodeId ?? 'local'}:${target.cwd} (${target.profileId})\n`))
-    const confirmedArgs = JSON.parse(description.split('Final arguments\n')[1]!)
-    assert.deepEqual(confirmedArgs, { count: 3, region: 'staging' })
+    assert.equal(description, `Target ${target.nodeId ?? 'local'}:${target.cwd} (${target.profileId})`)
+    assert.deepEqual(ask.initialValues, { count: 3, region: 'staging' })
+    const confirmedArgs = { count: 4, region: 'staging' }
     assert.deepEqual(await runs(id), [])
-    await assertRejectsCode(() => kernel.plugins.invokeAction('core:asks', 'answer', { id: ask.id, answers: { run: 'true' } },
+    await assertRejectsCode(() => kernel.plugins.invokeAction('core:asks', 'answer', { id: ask.id, decision: 'run', answers: { count: 4 } },
       { conversationId: id }, { surface: 'run_action' }), 'self_mutation_forbidden')
-    await asks.answerAsk(ask.id, { run: 'true' }, ask.expectedStateSeq)
+    await answer(ask, 'run', { count: 4 })
     await conversations.waitForIdle(id)
     const launched = await runs(id)
     assert.equal(launched.length, 1)
@@ -104,8 +106,8 @@ test('run, run_graph and the native tool all approve the actual defaulted snapsh
   }
 })
 
-test('approval cancellation, rejection, expiry, source replacement, abort and invalid args never start a run', async (t) => {
-  const { action, asks, conversations, newConversation, runs, onlyAsk, submitRun } = await fixture(t)
+test('approval cancellation, rejection, expiry, source replacement and abort never start a run', async (t) => {
+  const { action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
   for (const outcome of ['cancel', 'reject', 'expire', 'overwrite', 'abort'] as const) {
     const id = await newConversation()
     const clock = new AbortController()
@@ -117,11 +119,11 @@ test('approval cancellation, rejection, expiry, source replacement, abort and in
       await submitRun(id, 'native', { name: 'alpha', background: false })
       const ask = await onlyAsk(id)
       if (outcome === 'cancel') await asks.cancelAsk(ask.id)
-      if (outcome === 'reject') await asks.answerAsk(ask.id, { run: 'false' }, ask.expectedStateSeq)
+      if (outcome === 'reject') await answer(ask, 'reject')
       if (outcome === 'expire') clock.abort()
       if (outcome === 'overwrite') {
         await action('save', { script: scriptFor('alpha', 'return "updated"'), overwrite: true })
-        await asks.answerAsk(ask.id, { run: 'true' }, ask.expectedStateSeq)
+        await answer(ask, 'run')
       }
       if (outcome === 'abort') await conversations.abortConversation(id)
       await conversations.waitForIdle(id)
@@ -136,14 +138,49 @@ test('approval cancellation, rejection, expiry, source replacement, abort and in
   await submitRun(id, 'native', { script: scriptFor('alpha', 'return "changed inline copy"'), background: false })
   await conversations.waitForIdle(id)
   assert.deepEqual([await runs(id), asks.listAsks({ conversationId: id })], [[], []])
+})
 
-  await submitRun(id, 'run', { name: 'alpha', args: { count: -1 } })
+test('a schema approval accepts a partial draft and retains the request after an invalid submission', async (t) => {
+  const { action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
+  await action('save', { script: `export const meta = {
+    name: 'alpha', description: 'Required input fixture', inputSchema: {
+      type: 'object', properties: { region: { type: 'string', minLength: 1 }, count: { type: 'integer', minimum: 1, default: 2 } },
+      required: ['region'], additionalProperties: false,
+    },
+  }
+return args`, overwrite: true })
+  const id = await newConversation()
+  await submitRun(id, 'run', { name: 'alpha', wait: true })
+  const ask = await onlyAsk(id)
+  assert.deepEqual(ask.initialValues, { count: 2 })
+  await assertRejectsCode(() => answer(ask, 'run', { count: -1 }), 'validation_error')
+  assert.equal(asks.listPendingByConversation(id)[0]?.id, ask.id)
+  assert.deepEqual(await runs(id), [])
+  await answer(ask, 'run', { region: 'dev', count: 5 })
   await conversations.waitForIdle(id)
-  assert.deepEqual([await runs(id), asks.listAsks({ conversationId: id })], [[], []])
+  assert.deepEqual((await runs(id)).map(({ status, result }) => [status, result]), [['completed', { region: 'dev', count: 5 }]])
+
+  const rejectId = await newConversation()
+  await submitRun(rejectId, 'run', { name: 'alpha' })
+  await answer(await onlyAsk(rejectId), 'reject')
+  await conversations.waitForIdle(rejectId)
+  assert.deepEqual(await runs(rejectId), [])
+})
+
+test('a workflow without an input schema preserves non-object arguments in approval', async (t) => {
+  const { action, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
+  await action('save', { script: 'export const meta = { name: "alpha", description: "JSON argument fixture" }\nreturn args', overwrite: true })
+  const id = await newConversation()
+  await submitRun(id, 'run', { name: 'alpha', args: [1, false], wait: true })
+  const ask = await onlyAsk(id)
+  assert.deepEqual(ask.initialValues, { args: [1, false] })
+  await answer(ask, 'run', { args: [3, true] })
+  await conversations.waitForIdle(id)
+  assert.deepEqual((await runs(id)).map(({ status, result }) => [status, result]), [['completed', [3, true]]])
 })
 
 test('current references do not block unrelated launches, and an earlier reference can be selected explicitly', async (t) => {
-  const { action, asks, conversations, newConversation, runs, onlyAsk, submitRun } = await fixture(t)
+  const { action, asks, conversations, newConversation, runs, onlyAsk, answer, submitRun } = await fixture(t)
   const id = await newConversation()
   await submitRun(id, 'native', { name: 'beta', background: false }, [alpha])
   await conversations.waitForIdle(id)
@@ -152,7 +189,7 @@ test('current references do not block unrelated launches, and an earlier referen
 
   await submitRun(id, 'run_graph', { reference: 'alpha', background: false }, [])
   const ask = await onlyAsk(id)
-  await asks.answerAsk(ask.id, { run: 'true' }, ask.expectedStateSeq)
+  await answer(ask, 'run')
   await conversations.waitForIdle(id)
   assert.deepEqual((await runs(id)).map((run) => run.savedName).sort(), ['alpha', 'beta'])
 

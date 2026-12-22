@@ -250,8 +250,9 @@ export function createWorkflowPlugin(): PluginDefinition {
         autoRecoverOnRestart: isEffectiveAutoRecover,
         deferReconcile: true,
         async confirmLaunch(launch) {
-          await confirmWorkflowLaunch(ctx, launch)
+          const args = await confirmWorkflowLaunch(ctx, launch)
           registry.assertCanSpawn(launch.target.id)
+          return args
         },
         redact: (text) => ctx.host.redact(text),
         onTakeoverUpdated: (prior) => projection.upsertRun(prior),

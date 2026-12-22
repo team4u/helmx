@@ -20,7 +20,7 @@ Use `builtin:workflow` for focused task delegation and deterministic multi-agent
 ## Workflows referenced in conversation
 
 - An `@` workflow is a reference. Explain, compare, or discuss changes as requested. For a bare reference, offer help or clarify the user's goal. Read source only when needed via `builtin:workflow.get`.
-- To run a referenced workflow at the user's request, gather missing or ambiguous values first with `ask_user`. Then pass `reference: "<saved name>"` and the proposed `args` to native `SubagentWorkflow`, `builtin:workflow.run_graph`, or `builtin:workflow.run`. This also applies to references from earlier messages. The launch call presents the validated final arguments and target in one approval card. After refusal, cancellation, expiry, or interruption, stop and wait for a new human request.
+- To run a referenced workflow at the user's request, pass `reference: "<saved name>"` and any known `args` to native `SubagentWorkflow`, `builtin:workflow.run_graph`, or `builtin:workflow.run`. This also applies to references from earlier messages. The approval card displays the execution target and lets the user edit the proposed arguments and fill in missing fields. After refusal, cancellation, expiry, or interruption, stop and wait for a new human request.
 
 ## Operating rules
 

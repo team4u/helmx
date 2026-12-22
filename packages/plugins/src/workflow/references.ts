@@ -10,6 +10,7 @@ import {
   s,
   type HelmxPluginContext,
   type Infer,
+  type JsonSchema,
   type ComposerCompletionItem,
   type ConversationSummary,
   type PluginContextResolver,
@@ -63,7 +64,7 @@ export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: W
       }
       const name = JSON.stringify(workflow.name)
       const access = `Read source or full metadata on demand with builtin:workflow.get({ name: ${name} }) via run_action.`
-      const instructions = `A workflow reference provides context only. Explain, compare, reference, or discuss requested edits without launching it. For a bare reference, offer help or collect missing parameters. When the user wants a run, clarify missing values with ask_user, then call builtin:workflow.run (or run_graph / SubagentWorkflow) with reference: ${name} and args. The launch itself displays the final parameters in an approval card and starts only if approved. After refusal, cancellation or expiry, stop and wait for a new human request.`
+      const instructions = `A workflow reference provides context only. Explain, compare, reference, or discuss requested edits without launching it. For a bare reference, offer help. When the user requests a run, call builtin:workflow.run (or run_graph / SubagentWorkflow) with reference: ${name} and any arguments you can infer. The approval card lets the user fill in missing values and edit the proposed arguments. After refusal, cancellation or expiry, stop and wait for a new human request.`
       const fields = [
         `Name: ${workflow.name}`,
         ...(workflow.inputSchema !== undefined ? [`Input Schema: ${JSON.stringify(workflow.inputSchema)}`] : ['Input Schema: none declared']),
@@ -93,24 +94,40 @@ export function registerWorkflowReferences(ctx: HelmxPluginContext, workflows: W
 export interface WorkflowLaunchConfirmation {
   target: ConversationSummary
   name: string
+  inputSchema?: JsonSchema
   args: unknown
   signal?: AbortSignal
 }
 
-export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: WorkflowLaunchConfirmation): Promise<void> {
-  const { target, name, args, signal } = launch
+const workflowArgsInputSchema: JsonSchema = {
+  type: 'object',
+  properties: { args: { title: 'Arguments', 'x-helmx': { title: { en: 'Arguments', 'zh-CN': '参数' }, widget: 'json' } } },
+  additionalProperties: false,
+}
+
+export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: WorkflowLaunchConfirmation): Promise<unknown> {
+  const { target, name, inputSchema, args, signal } = launch
   const { id: conversationId, nodeId, cwd, profileId } = target
   signal?.throwIfAborted()
   const argsText = args === undefined ? undefined : JSON.stringify(args, null, 2)
   if (argsText !== undefined && (ctx.host.redact(argsText) !== argsText || JSON.stringify(redactJsonValue(args, ctx.host.redact), null, 2) !== argsText)) {
     throw new HelmxError('workflow_approval_args_redacted', '最终参数含有登记的机密，无法在审批卡中完整展示', 400)
   }
+  if (inputSchema !== undefined && args !== undefined && !isPlainObject(args)) {
+    throw new HelmxError('validation_error', '工作流审批参数必须是对象', 400)
+  }
+  const initialValues = inputSchema === undefined
+    ? (args === undefined ? {} : { args })
+    : (isPlainObject(args) ? args : {})
   const timeout = AbortSignal.timeout(APPROVAL_TIMEOUT_MS)
   const askSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
   const deadline = Date.now() + APPROVAL_TIMEOUT_MS
   const id = randomUUID()
   const stale = () => new HelmxError('workflow_approval_not_granted', `工作流「${name}」的运行请求未获批准`, 409, { askId: id })
   const location = `${nodeId ?? 'local'}:${cwd} (${profileId})`
+  if (ctx.host.redact(location) !== location) {
+    throw new HelmxError('workflow_approval_target_redacted', '执行环境含有登记的机密，无法在审批卡中完整展示', 400)
+  }
   let published = false
   let rejectCancellation!: (error: unknown) => void
   const cancellationFailed = new Promise<never>((_resolve, reject) => { rejectCancellation = reject })
@@ -135,20 +152,18 @@ export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: Wor
       expectedStateSeq: target.stateChangeSeq,
       kind: 'approval',
       title: { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` },
-      description: {
-        en: `Target ${location}\n${argsText === undefined ? 'No arguments.' : `Final arguments\n${argsText}`}`,
-        'zh-CN': `目标 ${location}\n${argsText === undefined ? '无参数。' : `最终参数\n${argsText}`}`,
-      },
+      description: { en: `Target ${location}`, 'zh-CN': `目标 ${location}` },
       hint: { en: 'This approval expires in 10 minutes.', 'zh-CN': '此审批 10 分钟后过期。' },
-      fields: [{
-        name: 'run', type: 'confirm', required: true,
-        label: { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` },
-        confirmLabel: { en: 'Run', 'zh-CN': '运行' },
-        rejectLabel: { en: 'Do not run', 'zh-CN': '不运行' },
-      }],
+      inputSchema: inputSchema ?? workflowArgsInputSchema,
+      initialValues,
+      decisions: [
+        { value: 'run', label: { en: 'Confirm and run', 'zh-CN': '确认并运行' } },
+        { value: 'reject', label: { en: 'Do not run', 'zh-CN': '不运行' }, skipAnswers: true },
+      ],
     }), cancellationFailed])
     signal?.throwIfAborted()
-    if (timeout.aborted || Date.now() >= deadline || result.status !== 'answered' || result.answers['run'] !== 'true') throw stale()
+    if (timeout.aborted || Date.now() >= deadline || result.status !== 'answered' || result.decision !== 'run') throw stale()
+    return inputSchema === undefined ? result.answers['args'] : result.answers
   } finally {
     askSignal.removeEventListener('abort', cancelPublishedAsk)
     unsubscribe()
