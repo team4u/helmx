@@ -94,7 +94,7 @@ const result = await ctx.host.createAsk({
 
 ### 3.2 表单与本地化
 
-`title`、`description`、`hint` 和决定的 `label`、`description` 接受字符串或 `{ en?, 'zh-CN'? }`。JSON Schema 的 `title` 和 `description` 使用字符串。布局可以用 `x-helmx.title`、`description`、`placeholder` 提供本地化文案。Web 复用共享 SchemaForm，简单题支持逐题和数字键选择，无法完整投影的 Schema 以 JSON 编辑。可选 `x-helmx.widget: 'json'` 字段也能直接编辑任意 JSON 值。
+`title`、`description`、`hint` 和决定的 `label`、`description` 接受字符串或 `{ en?, 'zh-CN'? }`。JSON Schema 的 `title` 和 `description` 使用字符串。布局可以用 `x-helmx.title`、`description`、`placeholder` 提供本地化文案。Web 复用共享 SchemaForm。简单题支持逐题和数字键选择。复杂表单在移动端可从审批卡打开底部弹层，关闭弹层会保留草稿。无法完整投影的 Schema 以 JSON 编辑。可选 `x-helmx.widget: 'json'` 字段也能直接编辑任意 JSON 值。
 
 `ask_user` 只创建 `question`。简便 `questions` 入口维持原有文本结果，Schema 入口使用 `inputSchema`、`title` 和可选 `initialValues`。两者都返回结构化的 `{ outcome, answers }`。调用方使用插件或宿主的审批能力请求批准。
 
