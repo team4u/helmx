@@ -54,6 +54,8 @@ export function CounterScreen(): ReactNode {
 }
 ```
 
+Open a document with `ctx.openArtifact(id)` or `ctx.openWorkspaceFile({ path })`. The host selects a dialog from conversations and the preview tab from Workbench. Pass `mode` to override the default (`'modal'`, `'preview'`, or `'pinned'`). Use `ctx.openConversationInSplit(id)` to open a conversation in the right pane.
+
 ## Frontend 10 ctx.ui registration methods
 
 `ctx.ui` exposes 10 single-track React contribution methods:
