@@ -1,3 +1,4 @@
+import { useWindowHeader } from './primitives/window-viewport.js'
 import { Children, Fragment, isValidElement, useEffect, useId, useRef, useState, type AriaRole, type HTMLAttributes, type ReactElement, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useUiTranslator } from './ui-locale-context.js'
@@ -48,6 +49,7 @@ export function ScreenFrame({
   className, dataView, icon, title, titleSlot, titleHidden, subtitle, actions,
   topbarEnd, topbarTrailing, topbar, toolbar, bodyId, bodyRole, overlays, children,
 }: ScreenFrameProps): ReactNode {
+  const headerRef = useWindowHeader()
   const pluginScopeId = useUiScopeId()
   const hostTopbarTrailing = useScreenTopbarTrailing()
   const hostNavigation = useScreenTopbarNavigation()
@@ -64,7 +66,7 @@ export function ScreenFrame({
   return (
     <div className={joinClass('helmx-pane', 'screen-pane', className)} data-view={dataView} data-plugin-id={pluginScopeId}>
       {hasRenderable(topbar) ? topbar : (
-        <div className="pane-topbar">
+        <div ref={headerRef} className="pane-topbar">
           <div className="pane-title-group">
             {hasTopbarLeading && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
             {hasRenderable(icon) && (typeof icon === 'string' ? <HelmxIcon name={icon} size={14} /> : icon)}

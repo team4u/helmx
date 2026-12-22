@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { PluginClientContext, createPluginClientContext } from '@helmx/plugin-client'
-import { Button, DetailDrawer, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PointDropdownMenu, Popover, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
+import { Button, DetailDrawer, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenu, ModalMinimizedBar, ModalWindowProvider, PaneToolbar, PointDropdownMenu, Popover, ScreenFrame, Select, SelectionAskBar, TabStrip, TabSwitcherDialog, WindowViewportProvider } from '@helmx/ui'
 import { MermaidPreviewModal } from '../../../plugins/src/mermaid/client/MermaidPreviewModal.tsx'
 import { MarkdownView } from '../../src/conversation/MarkdownView.js'
 import { preloadWebLocale } from '../../src/i18n/catalog.js'
@@ -19,6 +19,9 @@ const diagram = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><
 const tabs = Array.from({ length: 25 }, (_, index) => ({ key: String(index), label: `Conversation tab ${index}` }))
 
 function Fixture() {
+  const [showConversationHeader, setShowConversationHeader] = useState(false)
+  const [splitPreview, setSplitPreview] = useState(false)
+  const [banner, setBanner] = useState(false)
   const [mermaid, setMermaid] = useState(false)
   const [drawer, setDrawer] = useState(false)
   const [selected, setSelected] = useState(false)
@@ -29,7 +32,24 @@ function Fixture() {
   const [search, setSearch] = useState(false)
   return (
     <main className="helmx-shell" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
-      <TabStrip items={tabs} activeKey={activeTab} onActivate={setActiveTab} ariaLabel="Workspace tabs" collapse="never" />
+      {banner && <div className="version-banner" style={{ width: '100%', height: 70, flexShrink: 0 }}><Button onClick={() => setBanner(false)}>Hide banner</Button></div>}
+      {showConversationHeader ? (
+        <div className="helmx-primary-pane" style={{ width: '100%', flex: '0 0 auto', height: 'auto' }}>
+          <ScreenFrame title="Conversation" actions={<Button onClick={() => setShowConversationHeader(false)}>Close conversation header</Button>} />
+        </div>
+      ) : <TabStrip className="workspace-tab-bar" items={tabs} activeKey={activeTab} onActivate={setActiveTab} ariaLabel="Workspace tabs" collapse="never" />}
+      <Button onClick={() => setShowConversationHeader(true)}>Show conversation header</Button>
+      <Button onClick={() => setSplitPreview(true)}>Open compact split preview</Button>
+      <Dialog open={splitPreview} onOpenChange={setSplitPreview}>
+        <DialogPortal>
+          <DialogOverlay className="right-stage-overlay-backdrop" />
+          <DialogContent className="right-stage-overlay-dialog" aria-describedby={undefined}>
+            <DialogTitle className="sr-only">Split file preview</DialogTitle>
+            <PaneToolbar className="preview-surface-toolbar" start={<Button onClick={() => setSplitPreview(false)}>Return from split</Button>} meta="notes.md" />
+          </DialogContent>
+        </DialogPortal>
+      </Dialog>
+      <Button onClick={() => setBanner(true)}>Show banner</Button>
       <Button onClick={() => setSwitcher(true)}>Open tab switcher</Button>
       <TabSwitcherDialog open={switcher} onOpenChange={setSwitcher} title="Tab switcher" items={tabs} activeKey={activeTab} onActivate={setActiveTab} />
       <Button onClick={() => setSearch(true)}>Open search layout</Button>
@@ -86,6 +106,8 @@ motion.textContent = '*, *::before, *::after { animation: none !important; trans
 document.head.append(motion)
 const titlebar = new URLSearchParams(location.search)
 if (titlebar.has('height')) {
+  const overlay = new EventTarget()
+  Object.defineProperty(navigator, 'windowControlsOverlay', { configurable: true, value: overlay })
   const rule = Array.from(document.styleSheets).map((sheet) => titlebarRule(sheet.cssRules)).find(Boolean)
   if (!rule) throw new Error('Window Controls Overlay CSS missing')
   rule.media.mediaText = 'all'

@@ -1,3 +1,4 @@
+import { useWindowHeader } from './window-viewport.js'
 import React, { type CSSProperties, type ReactNode } from 'react'
 import type * as RadixDialog from '@radix-ui/react-dialog'
 import { HelmxIcon } from '../icons.js'
@@ -252,11 +253,13 @@ export function ModalShell({
         : null
   const hasDescription = hasRenderable(description)
   const hasHeaderTools = hasRenderable(headerActions)
+  const headerRef = useWindowHeader()
   const hasHeaderChrome = hasRenderable(windowControls) || hasRenderable(close)
 
   return (
     <>
       <div
+        ref={headerRef}
         className={joinClass(
           'helmx-modal-header',
           hasDescription ? 'helmx-modal-header-has-desc' : undefined,

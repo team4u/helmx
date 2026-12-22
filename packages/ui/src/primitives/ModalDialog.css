@@ -13,7 +13,7 @@
   animation: helmxOverlayFadeIn var(--dur-normal) var(--ease-out);
 }
 .helmx-modal-backdrop-fullscreen {
-  width: 100vw; padding: 0; background: var(--bg);
+  inset: 0; width: 100vw; padding: 0; background: var(--bg);
   z-index: var(--dialog-layer-z, var(--z-dialog-top)); animation: none;
 }
 
@@ -27,7 +27,7 @@
 .helmx-modal-md { max-width: 540px; }
 .helmx-modal-lg { max-width: 680px; }
 .helmx-modal-fullscreen {
-  width: 100vw; max-width: 100vw; height: var(--helmx-window-height); max-height: var(--helmx-window-height);
+  width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh;
   border-radius: 0; border: none; box-shadow: none; animation: none; container-type: inline-size;
 }
 
@@ -89,7 +89,7 @@
 }
 .helmx-modal-minimized-frame { display: none !important; }
 .helmx-modal-dock-frame {
-  position: fixed; inset: var(--helmx-window-top) 0 0 auto; width: var(--helmx-modal-dock-width); max-width: 100vw;
+  position: fixed; inset: 0 0 0 auto; width: var(--helmx-modal-dock-width); max-width: 100vw;
   z-index: var(--z-floating); display: flex; flex-direction: column;
   pointer-events: auto; box-sizing: border-box;
 }

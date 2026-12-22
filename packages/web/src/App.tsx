@@ -27,7 +27,7 @@ import {
   Stack,
   StatusLight,
   TooltipProvider,
-  useIsomorphicLayoutEffect,
+  useIsomorphicLayoutEffect, useWindowHeader,
 } from '@helmx/ui'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationWindowStage } from './conversation/ConversationWindowStage.js'
@@ -186,11 +186,12 @@ function VersionWatcherMount({ bus, initialEntry }: { bus: VersionBannerBus; ini
 }
 
 function VersionBannerSlot() {
+  const headerRef = useWindowHeader()
   const { t } = useWebLocale()
   const snap = useVersionBanner()
   if (!snap.updateAvailable) return null
   return (
-    <div className="version-banner" role="status">
+    <div ref={headerRef} className="version-banner" role="status">
       <HelmxIcon name="refresh-cw" size={13} />
       <span className="version-banner-text">
         {snap.deferReason !== null ? t('shell.version.bannerWithHint', { hint: versionDeferHint(snap.deferReason, t) }) : t('shell.version.banner')}

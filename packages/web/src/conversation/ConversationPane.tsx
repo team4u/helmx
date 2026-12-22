@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationAttachmentRef } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useScreenTopbarNavigation } from '@helmx/ui'
+import { useScreenTopbarNavigation, useWindowHeader } from '@helmx/ui'
 import {
   useConversationDetail, useConversationSummary, useHelmxExternalStore, useLoadError,
   useLocationTargets, useProfilesSlice, useRightStage, useStoreActions, useWorkbenchState,
@@ -130,6 +130,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
     })
   })
 
+  const headerRef = useWindowHeader<HTMLElement>()
   const workbenchTabs = useWorkbenchTabs(conversationId, conversation)
 
   if (detailError) return <ConversationPaneError conversationId={conversationId} detailError={detailError} onRetry={() => loadConversationDetail(conversationId, true)} />
@@ -150,7 +151,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
 
   return (
     <div className="helmx-pane" data-conversation-staged={staged ? 'true' : 'false'}>
-      <header className="pane-topbar conversation-topbar">
+      <header ref={headerRef} className="pane-topbar conversation-topbar">
         <ConversationTitleGroup
           leading={hostNavigation.leading}
           conversation={conversation} currentNodeId={currentNodeId} renaming={renaming} titleDraft={titleDraft}

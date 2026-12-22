@@ -26,6 +26,7 @@ import {
   useArrowItemNavigation,
   useIsomorphicLayoutEffect,
   usePersistedState,
+  useWindowHeader,
   type OverlayLayer,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -245,8 +246,14 @@ function ActivityRail({
   const commandPaletteLabel = drawerMode ? t('shell.globalSearch') : t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
   const spaceKeys: SidebarSpace[] = compact ? (hasViews ? ['views'] : []) : ['conversations', 'views', 'settings']
 
+  const railHeaderRef = useWindowHeader<HTMLElement>(true)
+  const assignRail = useCallback((node: HTMLElement | null) => {
+    railNav.containerRef.current = node
+    railHeaderRef(node)
+  }, [railNav.containerRef, railHeaderRef])
+
   return (
-    <nav ref={railNav.containerRef} className="activity-rail" aria-label={t('shell.sidebar.mainNavigation')} onKeyDown={railNav.onKeyDown} onFocusCapture={railNav.onFocusCapture}>
+    <nav ref={assignRail} className="activity-rail" aria-label={t('shell.sidebar.mainNavigation')} onKeyDown={railNav.onKeyDown} onFocusCapture={railNav.onFocusCapture}>
       <div className="activity-rail-brand" title="Helmx">
         <img src="/favicon.svg" alt="" width="30" height="30" />
         <StatusDot connected={sseConnected} />
@@ -531,6 +538,7 @@ export function Sidebar({
   // 固定视图已在可见的「快捷栏视图」分区带徽标列出时，轨道图标不再重复画同一状态点；折叠态仍靠轨道点提示。
   const pinnedCatalogVisible = contextSpace === 'views' && !pluginSidebarActive && !managingViews && !(sidebarCollapsed && !drawerMode)
 
+  const headerRef = useWindowHeader()
   const sidebarContent = (
     <>
       {showRail && (
@@ -587,7 +595,7 @@ export function Sidebar({
         />
       )}
       <div className="sidebar-context">
-        <div className="sidebar-header">
+        <div ref={headerRef} className="sidebar-header">
           <div className="sidebar-context-title">
             {showBackToViewsBtn ? (
               <Tooltip content={t('shell.sidebar.allViews')} side="bottom">

@@ -36,6 +36,18 @@ const insideWindow = async (selector, top, height) => {
   assert.ok(box.top >= top - 0.5 && box.bottom > box.top && box.bottom <= height + 0.5,
     `${selector} spans ${box.top}–${box.bottom}, expected within ${top}–${height}`)
 }
+const insideTitlebar = async (selector, titlebar) => {
+  if (!titlebar) return
+  const box = await rect(selector)
+  assert.ok(box.left >= titlebar.x - 0.5 && box.right <= titlebar.x + titlebar.width + 0.5,
+    `${selector} spans ${box.left}–${box.right}, expected within ${titlebar.x}–${titlebar.x + titlebar.width}`)
+}
+const clearsControls = async (selector, titlebar, height) => {
+  await insideWindow(selector, 0, height)
+  if (titlebar && (await rect(selector)).top < titlebar.y + titlebar.height - 0.5) {
+    await insideTitlebar(selector, titlebar)
+  }
+}
 const closePreview = async (name) => {
   await click(name)
   await browser('wait', '--fn', `!document.querySelector('.helmx-modal-fullscreen, .helmx-modal-docked')`)
@@ -54,21 +66,37 @@ try {
     await browser('open', `http://127.0.0.1:3201/?${params}`)
     await browser('set', 'viewport', String(width), String(height))
     await browser('wait', '.msg-md-table-expand-btn')
-    assert.deepEqual(await verticalBounds('#root'), { top, bottom: height })
+    assert.deepEqual(await verticalBounds('#root'), { top: 0, bottom: height })
+    const tabBar = '.workspace-tab-bar'
+    const tabBox = await verticalBounds(tabBar)
+    assert.deepEqual(tabBox, { top: 0, bottom: Math.max(36, top) })
     if (titlebar) {
-      assert.deepEqual(await rect('.helmx-window-drag-region'), {
+      assert.deepEqual(await rect('#helmx-window-titlebar'), {
         top: titlebar.y, bottom: top, left: titlebar.x, right: titlebar.x + titlebar.width,
       })
+      await insideTitlebar(`${tabBar} .helmx-tab-strip-list`, titlebar)
+      await insideTitlebar(`${tabBar} .helmx-tab-strip-overflow-btn`, titlebar)
+      assert.equal(await browser('eval', `getComputedStyle(document.querySelector('${tabBar}')).webkitAppRegion === 'drag'`), 'true')
+      assert.equal(await browser('eval', `getComputedStyle(document.querySelector('${tabBar} button')).webkitAppRegion === 'no-drag'`), 'true')
+      await click('Show banner')
+      await browser('wait', '--fn', `!document.querySelector('${tabBar}').hasAttribute('data-window-header')`)
+      assert.deepEqual(await verticalBounds(tabBar), { top: 70, bottom: 106 })
+      await click('Hide banner')
+      await browser('wait', `${tabBar}[data-window-header='inline']`)
     } else {
       assert.equal(await browser('eval', `getComputedStyle(document.querySelector('#helmx-window-titlebar')).display === 'none'`), 'true')
     }
 
     await click('All open tabs')
-    await insideWindow('.helmx-tab-strip-popover', top, height)
+    await clearsControls('.helmx-tab-strip-popover', titlebar, height)
     await browser('scrollintoview', '.helmx-tab-strip-popover-list .helmx-tab-strip-popover-row:last-child button')
     await click('Conversation tab 24')
 
     if (width <= 860) {
+      await click('Open compact split preview')
+      await browser('wait', '.preview-surface-toolbar button')
+      await clearsControls('.preview-surface-toolbar button', titlebar, height)
+      await click('Return from split')
       await click('Open tab switcher')
       await insideWindow('.helmx-mobile-sheet', top, height)
       await click('Close')
@@ -79,18 +107,21 @@ try {
     await click('Result 24')
 
     await click('Expand table')
-    assert.deepEqual(await verticalBounds('.helmx-modal-fullscreen'), { top, bottom: height })
+    assert.deepEqual(await verticalBounds('.helmx-modal-fullscreen'), { top: 0, bottom: height })
+    await insideTitlebar('.helmx-modal-header-actions button:last-child', titlebar)
     await click('Wrap cells')
     assert.equal(await browser('get', 'attr', '.msg-md-table-modal-scroll', 'data-wrap-cells'), 'true')
     await closePreview('Close')
 
     await click('Open diagram')
-    assert.deepEqual(await verticalBounds('.helmx-modal-fullscreen'), { top, bottom: height })
+    assert.deepEqual(await verticalBounds('.helmx-modal-fullscreen'), { top: 0, bottom: height })
+    await insideTitlebar('.helmx-modal-header-actions button:last-child', titlebar)
     await click('Zoom in (+)')
     await browser('wait', '--text', '120%')
     if (width > 860) {
       await click('Dock to side')
-      assert.deepEqual(await verticalBounds('.helmx-modal-docked'), { top, bottom: height })
+      assert.deepEqual(await verticalBounds('.helmx-modal-docked'), { top: 0, bottom: height })
+      await insideTitlebar('.helmx-modal-header-actions button:last-child', titlebar)
       await click('Minimize')
       await browser('click', '[data-modal-restore-id]')
       await browser('wait', '.helmx-modal-docked')
@@ -100,7 +131,8 @@ try {
 
     await click('Open details')
     await browser('wait', '.primary-drawer-content')
-    assert.deepEqual(await verticalBounds('.primary-drawer-content'), { top, bottom: height })
+    assert.deepEqual(await verticalBounds('.primary-drawer-content'), { top: 0, bottom: height })
+    await insideTitlebar('.primary-drawer-header > button', titlebar)
     await browser('find', 'role', 'combobox', 'click', '--name', 'Choice')
     await insideWindow('.helmx-select-popover', top, height)
     await browser('press', 'Escape')
@@ -116,8 +148,15 @@ try {
     if (titlebar) {
       const tallerTop = top + 16
       await browser('eval', `document.documentElement.style.setProperty('--helmx-titlebar-height', '${titlebar.height + 16}px')`)
-      assert.deepEqual(await verticalBounds('#root'), { top: tallerTop, bottom: height })
+      assert.deepEqual(await verticalBounds('#root'), { top: 0, bottom: height })
+      assert.deepEqual(await verticalBounds(tabBar), { top: 0, bottom: tallerTop })
       await insideWindow('.helmx-popover-content', tallerTop, height)
+      const shifted = { ...titlebar, x: titlebar.x === 0 ? 48 : 0 }
+      await browser('eval', `(() => {
+        document.documentElement.style.setProperty('--helmx-titlebar-x', '${shifted.x}px');
+        navigator.windowControlsOverlay.dispatchEvent(new Event('geometrychange'));
+      })()`)
+      await insideTitlebar(`${tabBar} .helmx-tab-strip-list`, shifted)
     }
     await browser('press', 'Escape')
     await browser('wait', '--fn', `!document.querySelector('.helmx-popover-content')`)
@@ -129,6 +168,25 @@ try {
     await click('Ask AI')
     console.log(`Window viewport ${width}×${height}, titlebar inset ${top}px: passed`)
   }
+  // A header may need a second line when less than a usable row fits beside the system buttons.
+  await browser('open', 'http://127.0.0.1:3201/?x=0&y=0&width=132&height=36')
+  await browser('set', 'viewport', '360', '430')
+  await browser('wait', '.workspace-tab-bar[data-window-header="below"]')
+  assert.deepEqual(await verticalBounds('#root'), { top: 0, bottom: 430 })
+  assert.equal((await rect('.workspace-tab-bar')).top, 0)
+  assert.ok((await rect('.helmx-tab-strip-overflow-btn')).top >= 36)
+  await browser('eval', `document.querySelector('.workspace-tab-bar').style.top = '-16px'`)
+  await browser('wait', '--fn', `document.querySelector('.workspace-tab-bar').style.getPropertyValue('--helmx-window-header-band') === '52px'`)
+  assert.ok((await rect('.helmx-tab-strip-overflow-btn')).top >= 36)
+  await click('Show conversation header')
+  await browser('wait', '.pane-topbar[data-window-header="below"]')
+  assert.ok((await rect('.pane-topbar .pane-actions button')).top >= 36)
+  await click('Close conversation header')
+  await click('Expand table')
+  await browser('wait', '.helmx-modal-header[data-window-header="below"]')
+  assert.ok((await rect('.helmx-modal-header-actions button:last-child')).top >= 36)
+  await closePreview('Close')
+  console.log('Narrow titlebar fallback: passed')
 } catch (error) {
   console.error(await browser('errors').catch(() => ''), await browser('snapshot', '-i').catch(() => ''))
   throw error

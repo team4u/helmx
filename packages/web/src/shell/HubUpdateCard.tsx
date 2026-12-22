@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, Card, HelmxIcon, Stack } from '@helmx/ui'
+import { Button, Card, HelmxIcon, Stack, useWindowHeader } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, coreRpc } from '../lib/api.js'
 import { DEFAULT_HUB_STATUS_POLL_MS, fetchHubUpdateStatusOnce, publishHubUpdateStatus, useHubUpdateStatusPoll } from './hub-update-status.js'
@@ -10,6 +10,7 @@ type Phase = 'idle' | 'switching' | 'switched' | 'error'
 export interface HubUpdateCardProps { pollMs?: number; switchPollMs?: number; switchTimeoutMs?: number }
 
 export function HubUpdateCard({ pollMs = DEFAULT_HUB_STATUS_POLL_MS, switchPollMs = 2_000, switchTimeoutMs = 180_000 }: HubUpdateCardProps): ReactNode | null {
+  const headerRef = useWindowHeader<HTMLElement>()
   const { t } = useWebLocale()
   const versionBanner = useVersionBanner()
   const [status, setStatus] = useHubUpdateStatusPoll(pollMs)
@@ -67,7 +68,7 @@ export function HubUpdateCard({ pollMs = DEFAULT_HUB_STATUS_POLL_MS, switchPollM
   if (phase === 'switched') {
     if (versionBanner.updateAvailable) return null
     return (
-      <Card variant="subtle" className="hub-update-card hub-update-card-switched" role="status">
+      <Card ref={headerRef} variant="subtle" className="hub-update-card hub-update-card-switched" role="status">
         <Stack direction="horizontal" gap="sm" align="center" wrap>
           <HelmxIcon name="check" size={14} />
           <span className="hub-update-card-text">{t('shell.hubUpdate.switched', { version: ver })}</span>
@@ -78,7 +79,7 @@ export function HubUpdateCard({ pollMs = DEFAULT_HUB_STATUS_POLL_MS, switchPollM
   }
   if (phase === 'switching') {
     return (
-      <Card variant="subtle" className="hub-update-card hub-update-card-switching" role="status">
+      <Card ref={headerRef} variant="subtle" className="hub-update-card hub-update-card-switching" role="status">
         <Stack direction="horizontal" gap="sm" align="center" wrap>
           <HelmxIcon name="loader" size={14} className="spin-slow" />
           <span className="hub-update-card-text">{t('shell.hubUpdate.switching', { version: ver })}</span>
@@ -89,7 +90,7 @@ export function HubUpdateCard({ pollMs = DEFAULT_HUB_STATUS_POLL_MS, switchPollM
   if (phase === 'error') {
     const ready = status?.active === true ? (status.readyVersion ?? null) : null
     return (
-      <Card variant="subtle" className="hub-update-card" role="status">
+      <Card ref={headerRef} variant="subtle" className="hub-update-card" role="status">
         <Stack direction="horizontal" gap="sm" align="center" wrap>
           <HelmxIcon name="alert-circle" size={14} />
           {ready ? <span className="hub-update-card-text">{t('shell.hubUpdate.ready', { current: status?.currentVersion ?? '?', version: ready })}</span>
@@ -102,7 +103,7 @@ export function HubUpdateCard({ pollMs = DEFAULT_HUB_STATUS_POLL_MS, switchPollM
   }
   if (!status?.active || status.readyVersion == null) return null
   return (
-    <Card variant="subtle" className="hub-update-card" role="status">
+    <Card ref={headerRef} variant="subtle" className="hub-update-card" role="status">
       <Stack direction="horizontal" gap="sm" align="center" wrap>
         <HelmxIcon name="download" size={14} />
         <span className="hub-update-card-text">{t('shell.hubUpdate.ready', { current: status.currentVersion ?? '?', version: status.readyVersion })}</span>

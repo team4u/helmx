@@ -1,3 +1,4 @@
+import { useWindowHeader } from './window-viewport.js'
 import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
@@ -42,6 +43,7 @@ export function DetailDrawer({
   children, aux, onEscapeKeyDown, onSubmit,
 }: DetailDrawerProps): ReactNode {
   const t = useUiTranslator()
+  const headerRef = useWindowHeader()
   const contentRef = useRef<HTMLDivElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const resolvedCloseLabel = closeLabel ?? t(uiCopy.close)
@@ -75,7 +77,7 @@ export function DetailDrawer({
             onEscapeKeyDown?.(e)
           }}
         >
-          <div className="primary-drawer-header">
+          <div ref={headerRef} className="primary-drawer-header">
             <div className="primary-drawer-header-left">
               <div className="primary-drawer-title-col">
                 <div className="primary-drawer-title-row">

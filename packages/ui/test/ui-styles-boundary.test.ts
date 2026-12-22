@@ -38,7 +38,7 @@ const UI_HOST_EXPORTS = [
   'subscribeOverlayStack', 'getOpenOverlayCount', 'useHasOpenOverlay', 'useDialogFocusReturn',
   'OverlayLayerContext', 'FloatingLayerRegistryContext', 'useRegisterFloatingLayer',
   'findTopOpenPopper', 'dispatchCloseWatcherEscape', 'useCloseWatcher',
-  'FloatingPortalContainerHost', 'WindowViewportProvider',
+  'FloatingPortalContainerHost', 'WindowViewportProvider', 'useWindowHeader',
   'DEFAULT_MODAL_DOCK_RATIO', 'MIN_MODAL_DOCK_RATIO', 'MAX_MODAL_DOCK_RATIO', 'MODAL_DOCK_RATIO_STEP',
   'clampModalDockRatio', 'stepModalDockRatio', 'formatModalDockWidthCss', 'extractModalWindowTitleText',
   'ModalWindowRegistry', 'ModalWindowManagerContext', 'useModalWindowRegistry', 'useModalWindowSnapshot',

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { HelmxIconName } from '../icons.js'
 import { joinClass } from '../join-class.js'
 import { useScreenTabHost } from '../screen-host.js'
@@ -8,7 +8,7 @@ import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { Button, IconButton } from './Button.js'
 import { isImeComposingEvent } from './primitive-helpers.js'
 import { useArrowItemNavigation } from './roving-nav.js'
-import { WindowTopContext } from './window-viewport.js'
+import { useWindowControlsBottom } from './window-viewport.js'
 import { computeTouchSelectionLayout, readSelectionVisualViewport } from './use-selection-ask.js'
 
 export type SelectionAskBarPlacement = 'floating' | 'touch-floating' | 'bottom-dock'
@@ -114,7 +114,7 @@ export function SelectionAskBar({
   open, selectionText, placement = 'floating', anchorRect = null, locale: localeProp,
   askLabel, askTitle, active = true, onAskSelection, actions, onDismiss, className,
 }: SelectionAskBarProps): ReactNode {
-  const viewportTop = useContext(WindowTopContext)
+  const viewportTop = useWindowControlsBottom()
   const contextLocale = useUiLocale()
   const locale = localeProp ?? contextLocale
   const { active: screenActive } = useScreenTabHost()

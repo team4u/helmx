@@ -1,6 +1,7 @@
 import * as React from 'react'
-import { hasRenderable } from '../has-renderable.js'
+import { assignRef, hasRenderable } from '../has-renderable.js'
 import { joinClass } from '../join-class.js'
+import { useWindowHeader } from './window-viewport.js'
 
 export type PaneToolbarSurface = 'subtle' | 'elevated' | 'transparent'
 export type PaneToolbarBorder = 'bottom' | 'all' | 'none'
@@ -35,12 +36,17 @@ export const PaneToolbar = React.forwardRef<HTMLDivElement, PaneToolbarProps>(fu
   { start, meta, actions, surface = 'subtle', border = 'bottom', density = 'default', label, role = 'toolbar', 'aria-label': ariaLabel, className, ...rest },
   ref,
 ) {
+  const headerRef = useWindowHeader()
+  const attach = React.useCallback((node: HTMLDivElement | null) => {
+    headerRef(node)
+    assignRef(ref, node)
+  }, [headerRef, ref])
   const hasStart = hasRenderable(start)
   const hasMeta = hasRenderable(meta)
   const hasActions = hasRenderable(actions)
   return (
     <div
-      ref={ref}
+      ref={attach}
       role={role}
       aria-label={ariaLabel ?? label}
       data-surface={surface}

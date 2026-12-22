@@ -1,0 +1,26 @@
+[data-window-header] {
+  --helmx-window-header-left: 0px;
+  --helmx-window-header-right: 0px;
+  --helmx-window-header-band: 0px;
+}
+:is([data-window-header='inline'], [data-window-header='below']) { min-height: var(--helmx-window-header-min-height); }
+[data-window-header='inline'] {
+  border-left: var(--helmx-window-header-left, 0px) solid transparent;
+  border-right: var(--helmx-window-header-right, 0px) solid transparent;
+  --helmx-window-header-min-height: max(36px, var(--helmx-window-header-band));
+}
+:is([data-window-header='inline'], [data-window-header='drag']) {
+  -webkit-app-region: drag; app-region: drag;
+}
+[data-window-header='below'] {
+  position: relative; border-top: var(--helmx-window-header-band) solid transparent;
+  --helmx-window-header-min-height: calc(46px + var(--helmx-window-header-band));
+}
+[data-window-header='below']::before {
+  content: ''; position: absolute; top: calc(-1 * var(--helmx-window-header-band));
+  left: var(--helmx-window-header-left); right: var(--helmx-window-header-right); height: var(--helmx-window-header-band);
+  -webkit-app-region: drag; app-region: drag;
+}
+:is([data-window-header='inline'], [data-window-header='drag']) :is(button, a, input, textarea, select, [role='button'], [role='tab'], [contenteditable], [draggable='true'], [data-window-no-drag], .pane-title) {
+  -webkit-app-region: no-drag; app-region: no-drag;
+}

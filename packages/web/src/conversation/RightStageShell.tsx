@@ -5,7 +5,7 @@ import {
   Badge, Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, DropdownMenuItem, DropdownMenuSeparator,
   FloatingLayerRegistryContext, FloatingPortalContainerHost, HelmxIcon, IconButton, KeepAliveBoundary, ScreenTopbarNavigationContext, TabCountButton, TabStrip, TabSwitcherDialog, Tooltip, formatShortcutDisplay,
   useIsomorphicLayoutEffect, useScreenTopbarNavigation, type FloatingLayerRegistry, type HelmxIconName, type ScreenBeforeTabCloseHandler, type ScreenTabMetaUpdate, type ScreenTopbarNavigationState, type TabStripItem,
-  type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection,
+  type TabStripLabels, type TabSwitcherDialogLabels, type TabSwitcherSection, useWindowHeader,
 } from '@helmx/ui'
 import { ScreenParamsContext } from '@helmx/plugin-client'
 import type { ScreenParamsScope } from '@helmx/protocol/browser'
@@ -217,13 +217,14 @@ function FlattenedWorkbenchFrame({
   )
   const scope = useMemo<ScreenParamsScope>(() => ({ params: routeParams, setParams: setWorkbenchRouteParams, isSplit: true }), [routeParams, setWorkbenchRouteParams])
   const hostNavigation = useScreenTopbarNavigation()
+  const headerRef = useWindowHeader<HTMLElement>()
   const activeWorkbenchLabel = tabs.find((tab) => tab.id === frame.tab)?.label ?? frame.tab
   const hasHostNavigation = hostNavigation.leading !== undefined || hostNavigation.trailing !== undefined
   return (
     <ScreenParamsContext.Provider value={scope}>
       <div className="right-stage-wb-frame">
         {hasHostNavigation ? (
-          <header className="pane-topbar workbench-host-topbar">
+          <header ref={headerRef} className="pane-topbar workbench-host-topbar">
             <div className="pane-title-group">
               {hostNavigation.leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
               <span className="pane-title">{activeWorkbenchLabel}</span>

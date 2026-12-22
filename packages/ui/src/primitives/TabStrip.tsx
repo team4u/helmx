@@ -1,4 +1,5 @@
 /** Quiet Surface dynamic `<TabStrip>` primitive (`@helmx/ui`). */
+import { useWindowHeader } from './window-viewport.js'
 import {
   useCallback,
   useEffect,
@@ -124,6 +125,7 @@ export function TabStrip({
     [labels],
   )
 
+  const headerRef = useWindowHeader()
   const listRef = useRef<HTMLDivElement | null>(null)
   const itemRefs = useRef(new Map<string, HTMLDivElement>())
   const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>())
@@ -351,6 +353,7 @@ export function TabStrip({
 
   return (
     <div
+      ref={headerRef}
       className={joinClass('helmx-tab-strip', VARIANT_CLASS[variant], className)}
       data-variant={variant}
       data-overflowing={isOverflowing ? 'true' : undefined}
@@ -385,7 +388,7 @@ export function TabStrip({
                 isDirty ? 'is-dirty' : undefined, hasIndicator ? 'has-indicator' : undefined, closable ? 'is-closable' : undefined,
               )}
               style={offsetX !== 0 ? { transform: `translateX(${offsetX}px)` } : undefined}
-              data-tab-key={item.key} data-active={isActive ? 'true' : undefined} data-fixed={isFixed ? 'true' : undefined}
+              data-window-no-drag="" data-tab-key={item.key} data-active={isActive ? 'true' : undefined} data-fixed={isFixed ? 'true' : undefined}
               data-preview={isPreview ? 'true' : undefined} data-dirty={isDirty ? 'true' : undefined}
               data-dragging={reorder.draggingKey === item.key ? 'true' : undefined}
               data-context-menu-open={tabContextMenu.isOpenFor(item.key) ? 'true' : undefined}

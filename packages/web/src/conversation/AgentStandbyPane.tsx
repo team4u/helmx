@@ -1,7 +1,7 @@
 /** Agent standby pane: first send persists the conversation. */
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ConversationScopeTarget } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, Stack, useScreenTopbarNavigation, useScreenTopbarTrailing } from '@helmx/ui'
+import { Button, HelmxIcon, Stack, useScreenTopbarNavigation, useScreenTopbarTrailing, useWindowHeader } from '@helmx/ui'
 import { ComposerCommandContext, useHostModels } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
@@ -177,12 +177,13 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   )
   const fallbackFocusComposer = useCallback((): void => { focusComposerInput(textareaRef) }, [])
 
+  const headerRef = useWindowHeader<HTMLElement>()
   const pinnedStarters = profile ? selectEmptyPinnedStarters(profile.starters) : []
   const isNoDefaultModelCta = modelReadiness === 'no-default-model'
 
   return (
     <div ref={paneRef} className="helmx-pane agent-standby-pane" data-agent={profileId}>
-      <header className="pane-topbar conversation-topbar">
+      <header ref={headerRef} className="pane-topbar conversation-topbar">
         <div className="pane-title-group">
           {hostNavigation.leading !== undefined && <span className="pane-topbar-nav-leading shrink-0">{hostNavigation.leading}</span>}
           <span className="pane-title">{t('composer.standby.newTopic')}</span>

@@ -2,12 +2,12 @@
 @keyframes drawerSlideIn { from { transform: translateX(100%); } to { transform: translateX(0); } }
 
 .primary-drawer-backdrop {
-  position: fixed; inset: var(--helmx-window-top) 0 0; background: var(--bg-backdrop);
+  position: fixed; inset: 0; background: var(--bg-backdrop);
   backdrop-filter: blur(8px) saturate(1.1); -webkit-backdrop-filter: blur(8px) saturate(1.1);
   animation: helmxOverlayFadeIn var(--dur-normal) var(--ease-out);
 }
 .primary-drawer-content {
-  position: fixed; inset: var(--helmx-window-top) 0 0 auto; width: min(540px, 94vw); box-sizing: border-box;
+  position: fixed; inset: 0 0 0 auto; width: min(540px, 94vw); box-sizing: border-box;
   background: var(--bg-elevated); border-left: 1px solid var(--border); box-shadow: var(--shadow-drawer);
   display: flex; flex-direction: column; outline: none; container-type: inline-size;
   animation: drawerSlideIn var(--dur-normal) var(--ease-out);
