@@ -31,27 +31,33 @@ export function usePreviewReader(doc: DocumentModal, modal: boolean, active: boo
   const transfer = useHelmxSelector(() => modal ? undefined : memory?.pending(key), () => undefined)
   const [wrapped, setWrapped] = useState(false)
   const [zoom, setZoom] = useState<{ scale: number; offset: ZoomPanOffset }>({ scale: 1, offset: { x: 0, y: 0 } })
+  const [readerKey, setReaderKey] = useState(key)
+  if (readerKey !== key) {
+    setReaderKey(key)
+    setWrapped(false)
+    setZoom({ scale: 1, offset: { x: 0, y: 0 } })
+  }
   const ready = preview.state.phase === 'loaded' && preview.textState !== 'decoding'
   const read = useStableCallback((body: HTMLElement): PreviewPosition => ({
     view: preview.view, wrapped, range, ...zoom,
-    top: body.scrollTop, left: body.querySelector('pre')?.scrollLeft ?? 0,
+    top: body.scrollTop, left: body.querySelector('.preview-modal-code pre')?.scrollLeft ?? 0,
     anchor: visibleAnchor(body), time: body.querySelector<HTMLMediaElement>('video,audio')?.currentTime,
   }))
   const restored = useRef<string | null>(null)
-  const pending = useRef<PreviewPosition | undefined>(undefined)
+  const pending = useRef<{ key: string; position: PreviewPosition } | undefined>(undefined)
   useLayoutEffect(() => {
     if (!ready || !active || (restored.current === key && !transfer)) return
     restored.current = key
     const position = modal ? memory?.position(key) : memory?.take(key)
     if (!position) return
-    pending.current = position
+    pending.current = { key, position }
     preview.setView(position.view)
     setWrapped(position.wrapped)
     restoreRange?.(position.range ?? null)
     setZoom({ scale: position.scale, offset: position.offset })
   }, [ready, active, key, transfer, memory, modal, preview.setView, restoreRange])
   useEffect(() => {
-    const position = pending.current
+    const position = pending.current?.key === key ? pending.current.position : undefined
     const body = preview.modalBodyRef.current
     if (!position || !body || !ready || preview.view !== position.view || wrapped !== position.wrapped) return
     pending.current = undefined
@@ -59,7 +65,7 @@ export function usePreviewReader(doc: DocumentModal, modal: boolean, active: boo
     body.scrollTop = block && position.anchor
       ? body.scrollTop + block.getBoundingClientRect().top - body.getBoundingClientRect().top - position.anchor.offset
       : position.top
-    const pre = body.querySelector('pre')
+    const pre = body.querySelector('.preview-modal-code pre')
     if (pre) pre.scrollLeft = position.left
     preview.refreshMarkdownReadingPosition()
     const media = body.querySelector<HTMLMediaElement>('video,audio')

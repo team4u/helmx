@@ -1,4 +1,4 @@
-import { previewIntent, PreviewModeContext } from '../lib/preview-model.js'
+import { isDocumentModal, previewIntent, PreviewModeContext } from '../lib/preview-model.js'
 import { Children, createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -544,7 +544,7 @@ function MarkdownAnchor({ localHref, onActivate, children, ...props }: Omit<Comp
 function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: {
   target: NonArtifactNavTarget; rawHref: string; inline: boolean; onLinkClickRef: RefObject<MarkdownViewProps['onLinkClick']>; children: ReactNode
 }): ReactNode {
-  const { openTarget } = useStoreActions()
+  const { openTarget, setActiveModal } = useStoreActions()
   const groupedUi = useOptionalGroupedUi()
   const plugins = useOptionalPlugins()
   const pluginCatalogReady = usePluginCatalogReady()
@@ -567,12 +567,17 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
     )
   }
   const linkClass = inline ? 'helmx-prose-link helmx-target-link' : 'attachment-chip helmx-target-link'
-  const dispatchOpen = (metaOrCtrl: boolean) => openTarget(rawHref, metaOrCtrl ? { tabMode: 'pinned', history: 'push' } : { split: true })
+  const dispatchOpen = (event: MouseEvent<HTMLElement>) => {
+    if (event.currentTarget.closest('.preview-key-scope, .preview-modal')) {
+      setActiveModal((active) => isDocumentModal(active) ? null : active)
+    }
+    openTarget(rawHref, event.metaKey || event.ctrlKey ? { tabMode: 'pinned', history: 'push' } : { split: true })
+  }
   const title = t('conv.attachment.clickToOpenTarget', { target: rawHref })
   const hashHref = formatNavigationTargetHash(target)
   if (hashHref === null) {
     return (
-      <button type="button" className={linkClass} title={title} onClick={(e) => dispatchOpen(e.metaKey || e.ctrlKey)}>
+      <button type="button" className={linkClass} title={title} onClick={dispatchOpen}>
         {label}
       </button>
     )
@@ -588,7 +593,7 @@ function HelmxTargetLink({ target, rawHref, inline, onLinkClickRef, children }: 
         const task = onLinkClickRef.current?.(rawHref, event)
         if (event.defaultPrevented) return task
         event.preventDefault()
-        dispatchOpen(event.metaKey || event.ctrlKey)
+        dispatchOpen(event)
       }}
     >
       {label}

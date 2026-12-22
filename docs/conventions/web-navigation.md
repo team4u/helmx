@@ -45,8 +45,8 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 1. **统一右侧舞台激活帧（`?right=`）**：主视图右侧的所有内容统一建模为平级标签页组 `rightStage: RightStageState`（`tabs` 默认上限 `MAX_RIGHT_STAGE_TABS = 12`，仅剩未保存文档和当前标签时暂时允许超出，支持斜体 `previewKey` 单槽预览复用、`mru` 保活与关闭标签时优先按 MRU 回退至来源标签）。URL 参数 `?right=` 仅在右侧舞台展开（`rightOpen`）时序列化当前激活的单一右侧标签令牌；收起右侧舞台时保持内部标签组无损并仅从 URL 清除 `?right=`。目标与右侧帧令牌统一由 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 的 `formatResolvedTargetToken` / `parseResolvedTargetToken` 与 `formatRightFrameToken` / `parseRightFrameToken` 单源编解码（含 `ssp.*` 查询参数），`WorkspaceScene` 复用同一编码契约，支持五类帧令牌：
    - **会话帧（`c/<id>`）**：右侧直接展示对应会话正文与时间线（如子代理或对照会话），不再额外挂载二级表面页签条或嵌套抽屉；
    - **工作台面板帧（`wb[@<convId>]/<tab>`）**：扁平化为独立标签页 `wb:<convId|primary>:<tab>` 直接渲染工作台面板正文；非主会话作用域的工作台标签自动前缀 `#<id> ·` 以便区分上下文；
-   - **工作区文件预览帧（`file@<convId>?path=<path>[&line=<start>[-<end>]]`）**：桌面端行/附件/工具卡片文件点击以斜体预览标签页进入右侧舞台，支持固定与单预览槽替换（窄屏 `< 1024px` 自动降级为 `?modal=file` 深链弹窗）；
-   - **产物预览帧（`artifact/<artifactId>[?conv=<convId>]`）**：桌面端产物点击以斜体预览标签页进入右侧舞台（窄屏 `< 1024px` 降级为 `?modal=artifact` 深链弹窗）；
+   - **工作区文件预览帧（`file@<convId>?path=<path>[&line=<start>[-<end>]]`）**。工作台内打开文件复用斜体预览标签。显式分屏会固定标签。
+   - **产物预览帧（`artifact/<artifactId>[?conv=<convId>]`）**。与文件采用相同的预览和固定方式。窄屏仍使用工作台标签，由覆盖层显示。
    - **目标视图帧（`<target>`）**：在右侧打开任意主视图路由目标（如 `overview`、`views/<pluginId>/<screenId>`、`a/<profileId>`、`settings/...`；若携带草稿 env 参数或 `ssp.*` 参数则随令牌一并编码）。每个屏幕帧都以自身 target 作为 `ScreenHost targetOverride` 挂载：同屏并存的两个文档标签（如两篇笔记）各自读取自己的 `params`，只有当前激活且展开的帧拥有 `ssp.*` 写入权，后台 / 收起 / 已淘汰的隐藏实例绝不把参数写进当前激活帧；未被保活挂载的文档帧仍按 `ScreenSpec.workspaceTabs.titleParam` 显示文档标题与 `itemIcon`，不会退化为页面名。
 2. **`sp.<k>=<v>` 与 `ssp.<k>=<v>` 严格隔离**：
    - `sp.*` 仅绑定到**主视图（`primaryTarget`）**的 `screen` 或 `overview`；
@@ -73,6 +73,8 @@ Web 前端采用基于 `location.hash` 的单轨导航架构，全部解析、�
 | **组件局部 `<ModalDialog>`** | `DirectoryPickerModal`、`ImageLightboxModal` | 不写入 Hash | 归属所属业务组件内部开关状态，不进入导航路由树。 |
 
 ---
+
+**文件和产物的入口决定打开方式。** 会话、输入框和全局搜索默认打开弹窗。工作台内打开文件时复用预览标签。「在工作台打开」、文件链接的 `Shift+单击` 和全局搜索的 `Mod+Enter` 可以固定到工作台。视口宽度决定工作台以分屏或覆盖层显示。预览中的文件链接切换同一个前台弹窗，浏览器历史记录上一份文档。关闭回到来源，转入工作台时跳过临时预览路径并传递阅读状态。
 
 设置中心通过 `useCenterDialogNavigation` 读取当前面板目标，插件通过 `useScreenDialog` 读写所属 Screen 参数。调用方保留原有路径、参数和值，并为 URL 驱动的弹窗传 `closeWatcher={false}`，让浏览器负责历史回退。
 
