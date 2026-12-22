@@ -12,7 +12,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary, Profile, ToolEditDiff } from '@helmx/protocol/browser'
 import { actClick, actEvent, ensureHappyDom, flushMacrotask, flushMicrotasks, mockMatchMedia, mountDomRoot, resetHappyDom, waitForCondition, withMockClipboard, type MountedDomRoot } from './helpers/dom-harness.js'
-import { actPointerDown, openMenuAndClick, queryAllByRole } from './helpers/dom-interactions.js'
+import { openMenuAndClick } from './helpers/dom-interactions.js'
 import { withFetchStub } from './helpers/fetch-stub.js'
 import {
   makeConversation as makeBaseConv,
@@ -289,7 +289,7 @@ describe('WebUI conversation UX improvements', () => {
     assert.ok(focusClamp.getAttribute('aria-expanded') === 'true' && !focusBody.classList.contains('msg-human-body-clamped'))
   })
 
-  it('AssistantTurnView copy dropdown/meta popover, Composer thumbnails/pure-attachment/+ button, and crisp layout zoom plane', async () => {
+  it('AssistantTurnView copy/meta popover, Composer thumbnails/pure-attachment/+ button, and crisp layout zoom plane', async () => {
     await withMockClipboard(async ({ copied }) => {
       const conv = makeConversation()
       const multiTurn: AssistantTurn = {
@@ -297,35 +297,19 @@ describe('WebUI conversation UX improvements', () => {
         model: { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
         segments: [{ kind: 'text', key: 's1', text: 'First step intro' }, { kind: 'text', key: 's2', text: 'Final answer' }],
       }
-      // 最新轮：复制下拉与元信息浮层保持内联（历史轮收进「更多」菜单，见 timeline-message-footer.test）。
-      const { store, host, rerender } = await mountWithStore(e(AssistantTurnView, { turn: multiTurn, conversation: conv, isLatestTurn: true, onForkFromHere: asyncNoop }))
+      // 最新轮：多段正文也只直接复制最终回复（无选项菜单），元信息浮层保持内联（历史轮收进「更多」菜单，见 timeline-message-footer.test）。
+      const { host } = await mountWithStore(e(AssistantTurnView, { turn: multiTurn, conversation: conv, isLatestTurn: true, onForkFromHere: asyncNoop }))
       assert.ok(host.querySelector('button.msg-copy-all-btn') === null)
-      const menuTrigger = host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button.helmx-copy-menu-trigger')!
-      assert.equal(menuTrigger.getAttribute('aria-haspopup'), 'menu')
-
-      await actPointerDown(menuTrigger)
-      await waitForCondition(() => queryAllByRole(document.body, 'menuitem').length === 2)
-      const firstItems = queryAllByRole(document.body, 'menuitem')
-      assert.ok(firstItems[0]?.textContent?.includes('Copy final reply') && firstItems[1]?.textContent?.includes('Copy full response'))
-      await actClick(firstItems[0]); await flushMicrotasks()
+      const copyBtn = host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
+      assert.equal(copyBtn.getAttribute('aria-haspopup'), null)
+      await actClick(copyBtn); await flushMicrotasks()
+      assert.equal(copied.length, 1)
       assert.equal(copied[0], 'Final answer')
-      await flushMacrotask()
-      await openMenuAndClick(menuTrigger, 'Copy full response'); await flushMicrotasks()
-      assert.equal(copied[1], 'First step intro\n\nFinal answer')
-      await flushMacrotask()
 
       await actClick(host.querySelector<HTMLButtonElement>('button.msg-meta-trigger'))
       await waitForCondition(() => document.body.querySelector('.msg-meta-popover') !== null)
       const pop = document.body.querySelector('.msg-meta-popover')!
       assert.ok(pop.textContent?.includes('openai/gpt-5') && pop.textContent?.includes('high'))
-
-      await rerender(e(HostStoreProviders, { value: store }, e(AssistantTurnView, { turn: { ...multiTurn, key: 't2', segments: [{ kind: 'text', key: 's1', text: 'Only reply' }] }, conversation: conv, isLatestTurn: true, onForkFromHere: asyncNoop })))
-      await flushMicrotasks()
-      const directCopy = host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
-      assert.equal(directCopy.getAttribute('aria-haspopup'), null)
-      await actClick(directCopy)
-      await flushMicrotasks()
-      assert.equal(copied[2], 'Only reply')
     })
 
     // Composer thumbnail lightbox, pure-attachment sends, and IconButton size="sm" plus trigger

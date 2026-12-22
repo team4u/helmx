@@ -145,7 +145,7 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
       assert.equal(copied.at(-1), '第一答')
     })
 
-    // Multi-segment history turn offers the same two copy options as the latest-turn copy menu.
+    // Multi-segment history turn copies the final reply only, exactly like the latest-turn copy button.
     const multi: ConversationEntry[] = [
       humanAt(1, 'q', T0 - 5_000),
       aiEntry(2, '', { at: T0, durationMs: 3_000, model: 'glm-4.6', content: [{ type: 'text', text: '先看配置' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
@@ -157,9 +157,9 @@ test('AI 历史轮：常驻只留耗时（时钟时间进浮层），模型标�
       await withMountedRoot(tree(conv(), multi), async ({ host }) => {
         const history = turnBlocks(host)[0]!.querySelector<HTMLElement>('.msg-ai-footer')!
         await openMore(history)
-        assert.deepEqual(menuLabels(), ['Copy final reply', 'Copy full response', 'Fork a new conversation from here'])
-        await actClick(getByRole(document.body, 'menuitem', { name: 'Copy full response' })); await flushMacrotask(0)
-        assert.equal(copied.at(-1), '先看配置\n\n最终结论')
+        assert.deepEqual(menuLabels(), ['Copy reply', 'Fork a new conversation from here'])
+        await actClick(getByRole(document.body, 'menuitem', { name: 'Copy reply', exact: true })); await flushMacrotask(0)
+        assert.equal(copied.at(-1), '最终结论')
       })
     })
 

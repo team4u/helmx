@@ -238,9 +238,7 @@
   .msg-human-footer { gap: 2px 10px; }
   .msg-hover-bar { margin-inline: -6px; }
   .msg-hover-bar .btn { width: var(--control-h-md); height: var(--control-h-md); border-radius: var(--control-radius-md); }
-  .msg-hover-bar .btn.helmx-copy-menu-trigger { width: auto; min-width: 38px; padding: 0 6px; }
-  .msg-hover-bar .btn svg:not(.helmx-copy-menu-chevron) { width: 14px; height: 14px; }
-  .msg-hover-bar .btn .helmx-copy-menu-chevron { width: 10px; height: 10px; }
+  .msg-hover-bar .btn svg { width: 14px; height: 14px; }
   .msg-meta-trigger { min-height: var(--control-h-md); padding-block: 0; margin-block: 0; }
   .msg-human-skill-chip, .msg-human-file-chip { min-height: 28px; }
   .msg-human-collapse-btn, .msg-human-clamp-btn { min-height: var(--control-h-md); padding: 4px 8px; }

@@ -2,8 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
-import { actClick, actEvent, ensureHappyDom, flushMicrotasks, settle, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
-import { openMenuAndClick } from './helpers/dom-interactions.js'
+import { actClick, actEvent, ensureHappyDom, flushMicrotasks, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { makeAssistantEntry, makeConversation, makeTestStore, makeUserEntry } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -66,7 +65,7 @@ test('isAssistantTurnBusy：live、最新 working/blocked、running 工具、act
   assert.equal(isAssistantTurnBusy(sgTurn, { id: 1 }, { activeToolCallIds: new Set() }), false)
 })
 
-test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制菜单（末段/全文）与单段直复制', async () => {
+test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制只取最终回复且无选项菜单', async () => {
   const convWorking = makeConv({ title: '工作流演示', status: 'working' })
   const simpleEntries = [makeUserEntry('简单演示下工作流编排', { id: 1 }), makeAssistantEntry('正在进行工作流编排…', { id: 2 })]
   assert.doesNotMatch(renderToString(renderTimelineTree(convWorking, simpleEntries, { live: { conversationId: 1, text: '正在进行工作流编排…', tools: [], updatedAt: 210 } })), /Fork a new conversation from here/)
@@ -80,20 +79,14 @@ test('ConversationTimeline：响应中隐藏分叉按钮，多段回复复制菜
     makeAssistantEntry('端口配置为 3202，运行正常。', { id: 4 }),
   ]
   await withMockClipboard(async ({ copied }) => {
-    await withMountedRoot(renderTimelineTree(convIdle, entries), async ({ host, rerender }) => {
+    await withMountedRoot(renderTimelineTree(convIdle, entries), async ({ host }) => {
+      // The interim text before the tool call is process, not the answer: copy takes the final reply only, directly.
       const copyBtn = host.querySelector<HTMLButtonElement>('.msg-ai-block .msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
-      assert.ok(copyBtn.classList.contains('btn-icon-xs') && copyBtn.classList.contains('helmx-copy-menu-trigger') && copyBtn.getAttribute('aria-haspopup') === 'menu')
-      await openMenuAndClick(copyBtn, 'Copy final reply'); await flushMicrotasks()
-      assert.equal(copied.at(-1), '端口配置为 3202，运行正常。')
-      await settle()
-      await openMenuAndClick(copyBtn, 'Copy full response'); await flushMicrotasks()
-      assert.equal(copied.at(-1), '我先读取配置文件看一下。\n\n端口配置为 3202，运行正常。')
-
-      await rerender(renderTimelineTree(convIdle, [entries[0]!, entries[3]!]))
-      const directBtn = host.querySelector<HTMLButtonElement>('.msg-ai-block .msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
-      assert.equal(directBtn.getAttribute('aria-haspopup'), null)
-      await actClick(directBtn); await flushMicrotasks()
-      assert.equal(copied.at(-1), '端口配置为 3202，运行正常。')
+      assert.ok(copyBtn.classList.contains('btn-icon-xs') && !copyBtn.classList.contains('helmx-copy-menu-trigger'))
+      assert.equal(copyBtn.getAttribute('aria-haspopup'), null)
+      await actClick(copyBtn); await flushMicrotasks()
+      assert.equal(copied.length, 1)
+      assert.equal(copied[0], '端口配置为 3202，运行正常。')
     })
   })
 })
