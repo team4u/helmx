@@ -50,7 +50,7 @@ export function AskCard({
   /** Monotonic counter: each increment moves focus into this card (see `useAskCardFocusRequest`). */
   focusRequest?: number
 }) {
-  const { openRightConversation } = useStoreActions()
+  const { openRightConversation, pushNotice } = useStoreActions()
   const { locale, t } = useWebLocale()
   const formId = useId()
   const snapshotPanelId = useId()
@@ -97,6 +97,7 @@ export function AskCard({
   })
   const { submitting, submittingRef, submitLocked, submitLockedRef, error, fieldErrors, submitAnswers, cancel } = useAskCardSubmission({
     ask, formRef, hasNextPendingAsk, onFocusReturn,
+    onSuperseded: () => pushNotice({ type: 'notification', level: 'warning', title: t('composer.ask.supersededNotice') }),
   })
   const submitDraft = async (simple: AskAnswers, option = defaultDecision): Promise<void> => {
     if (ask.decisions !== undefined && option === undefined) return
