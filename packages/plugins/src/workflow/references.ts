@@ -3,11 +3,12 @@ import {
   COMPOSER_COMPLETION_ITEM_SCHEMA,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
+  assertJsonSafe,
   escapeXml,
   isPlainObject,
-  redactJsonValue,
   matchesSearchQuery,
   s,
+  type AskAnswers,
   type HelmxPluginContext,
   type Infer,
   type JsonSchema,
@@ -109,16 +110,10 @@ export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: Wor
   const { target, name, inputSchema, args, signal } = launch
   const { id: conversationId, nodeId, cwd, profileId } = target
   signal?.throwIfAborted()
-  const argsText = args === undefined ? undefined : JSON.stringify(args, null, 2)
-  if (argsText !== undefined && (ctx.host.redact(argsText) !== argsText || JSON.stringify(redactJsonValue(args, ctx.host.redact), null, 2) !== argsText)) {
-    throw new HelmxError('workflow_approval_args_redacted', '最终参数含有登记的机密，无法在审批卡中完整展示', 400)
-  }
-  if (inputSchema !== undefined && args !== undefined && !isPlainObject(args)) {
-    throw new HelmxError('validation_error', '工作流审批参数必须是对象', 400)
-  }
-  const initialValues = inputSchema === undefined
-    ? (args === undefined ? {} : { args })
-    : (isPlainObject(args) ? args : {})
+  const initialValues = assertJsonSafe(
+    inputSchema === undefined ? (args === undefined ? {} : { args }) : (args === undefined ? {} : args),
+    { path: 'initialValues', requirePlainObject: true, maxDepth: 24, maxNodes: 8192, redact: ctx.host.redact },
+  ) as AskAnswers
   const timeout = AbortSignal.timeout(APPROVAL_TIMEOUT_MS)
   const askSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
   const deadline = Date.now() + APPROVAL_TIMEOUT_MS
@@ -151,14 +146,15 @@ export async function confirmWorkflowLaunch(ctx: HelmxPluginContext, launch: Wor
       conversationId,
       expectedStateSeq: target.stateChangeSeq,
       kind: 'approval',
+      cancelOnRestart: true,
       title: { en: `Run workflow ${name}`, 'zh-CN': `运行工作流 ${name}` },
       description: { en: `Target ${location}`, 'zh-CN': `目标 ${location}` },
       hint: { en: 'This approval expires in 10 minutes.', 'zh-CN': '此审批 10 分钟后过期。' },
       inputSchema: inputSchema ?? workflowArgsInputSchema,
       initialValues,
       decisions: [
-        { value: 'run', label: { en: 'Confirm and run', 'zh-CN': '确认并运行' } },
-        { value: 'reject', label: { en: 'Do not run', 'zh-CN': '不运行' }, skipAnswers: true },
+        { value: 'run', label: { en: 'Confirm and run', 'zh-CN': '确认并运行' }, validateAnswers: true },
+        { value: 'reject', label: { en: 'Do not run', 'zh-CN': '不运行' }, validateAnswers: false },
       ],
     }), cancellationFailed])
     signal?.throwIfAborted()
