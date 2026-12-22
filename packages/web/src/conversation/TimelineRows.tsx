@@ -27,12 +27,9 @@ import {
   type StepGroupSummary,
 } from './tool-body-model.js'
 import {
-  buildStepGroupNodes,
   describeStepGroup,
   toolLinePresentation,
-  shouldFlattenSingleToolRun,
   type StandaloneTaskBatchKind,
-  type StepGroupNode,
   type ToolCollectionSummary,
 } from './tool-execution-model.js'
 
@@ -254,60 +251,6 @@ export const TraceRow = memo(function TraceRow({ tool, conversationId, onOpenDet
   )
 })
 
-type ToolRunNode = Extract<StepGroupNode, { kind: 'tool-run' }>
-
-function RepeatedToolRunRow({
-  node,
-  conversationId,
-  open,
-  onToggle,
-  onOpenDetail,
-}: {
-  node: ToolRunNode
-  conversationId: number
-  open: boolean
-  onToggle: () => void
-  onOpenDetail: OpenStepDetail
-}): ReactNode {
-  const { t } = useWebLocale()
-  const { toolName, tools, summary } = node
-  // 分组行不向上报失败：无红叉、无失败计数，只有每一笔都真实 done 才给 check；部分失败或 unknown 保持无图标中性。
-  const hasRunning = summary.runningCount > 0
-  const allDone = summary.doneCount >= tools.length
-  const bodyId = useId()
-  const effectiveMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
-
-  return (
-    <div className="trace-group trace-repeat-run">
-      <TimelineRow
-        title={toolName}
-        icon={hasRunning ? 'loader' : allDone ? 'check' : undefined}
-        spinning={hasRunning}
-        badges={<span className="trace-repeat-count">{`×${tools.length}`}</span>}
-        summary={summary.targetsPreview || undefined}
-        disclosure={{ open, controls: bodyId, label: t('conv.exec.repeatRunToggle', { name: toolName, count: tools.length }), onToggle }}
-        tooltip={buildCollectionTimingTooltip(summary, t)}
-        status={!open && !hasRunning ? renderDiffStatsBadge(summary.diffAddedLines, summary.diffRemovedLines, t('conv.stats.appliedDiff')) : undefined}
-        trailing={!hasRunning && effectiveMs && effectiveMs > 0 ? formatDurationMs(effectiveMs) : undefined}
-      />
-      <div id={bodyId} hidden={!open}>
-        {open ? (
-          <div className="trace-group-steps">
-            {tools.map((tool) => (
-              <TraceRow
-                key={tool.key}
-                tool={tool}
-                conversationId={conversationId}
-                onOpenDetail={onOpenDetail}
-              />
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </div>
-  )
-}
-
 export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
   batchKind,
   tools,
@@ -400,9 +343,6 @@ export const StepGroup = memo(function StepGroup({
   const first = steps[0]
   const singleThinking = steps.length === 1 && first?.kind === 'thinking' ? first.thinking : undefined
   const { open, toggle } = useDisclosureOverride({ defaultOpen: autoOpen || full || reading || selected !== null, shortcutToggle })
-  // Live rows keep their keys when repeated calls settle, including the detail's focus origin.
-  const [hasLiveList, setHasLiveList] = useState(autoOpen)
-  if (autoOpen && !hasLiveList) setHasLiveList(true)
   const desc = useMemo(() => describeStepGroup(steps, t), [steps, t])
   const title = desc.title
   const summary = desc.stepSummary
@@ -418,23 +358,6 @@ export const StepGroup = memo(function StepGroup({
   const openStepDetail: OpenStepDetail = (key, trigger) => {
     inspectRow()
     setSelected({ key, trigger })
-  }
-
-  // Keep manual choices for repeated historical calls when their details unmount.
-  const [runOverrides, setRunOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
-  const nodes = useMemo(() => {
-    if (!open || singleThinking) return []
-    if (hasLiveList || autoOpen) return steps.map((step): StepGroupNode => step.kind === 'thinking'
-      ? { ...step, key: step.thinking.key } : { ...step, key: step.tool.key })
-    const grouped = buildStepGroupNodes(steps)
-    return shouldFlattenSingleToolRun(grouped)
-      ? grouped.flatMap((node): StepGroupNode[] => node.kind === 'tool-run' ? node.tools.map((tool) => ({ kind: 'tool', key: tool.key, tool })) : [node])
-      : grouped
-  }, [open, singleThinking, hasLiveList, autoOpen, steps])
-  const runOpen = (node: ToolRunNode) => runOverrides.get(node.key) ?? node.summary.runningCount > 0
-  const toggleRun = (node: ToolRunNode) => {
-    if (!runOpen(node)) inspectRow()
-    setRunOverrides((prev) => new Map(prev).set(node.key, !(prev.get(node.key) ?? node.summary.runningCount > 0)))
   }
 
   const timing = buildStepTimingTooltip(summary, showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined, t)
@@ -480,11 +403,9 @@ export const StepGroup = memo(function StepGroup({
       >
         {open ? (
           <div className="trace-group-steps" ref={scroll.contentRef}>
-            {nodes.map((node) => node.kind === 'thinking'
-              ? <ThinkingRow key={node.key} active={node.thinking.active} onOpen={(trigger) => openStepDetail(node.key, trigger)} />
-              : node.kind === 'tool-run'
-                ? <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} open={runOpen(node)} onToggle={() => toggleRun(node)} onOpenDetail={openStepDetail} />
-                : <TraceRow key={node.key} tool={node.tool} conversationId={conversationId} onOpenDetail={openStepDetail} />)}
+            {steps.map((step) => step.kind === 'thinking'
+              ? <ThinkingRow key={step.thinking.key} active={step.thinking.active} onOpen={(trigger) => openStepDetail(step.thinking.key, trigger)} />
+              : <TraceRow key={step.tool.key} tool={step.tool} conversationId={conversationId} onOpenDetail={openStepDetail} />)}
           </div>
         ) : null}
       </div>

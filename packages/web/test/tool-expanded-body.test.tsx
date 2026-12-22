@@ -486,7 +486,7 @@ test('TraceRow：展开收起、耗时秒表、inline toolView、单行统计、
   })
 })
 
-test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收起、单思考步与连续同名 RepeatedToolRunRow', async () => {
+test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收起、单思考步与同名工具逐条显示', async () => {
   // 1. Group never propagates failures upward: no red row, no failed-name summary, no "N failed" badge; only the failed child carries the left × and stays collapsed
   const failSteps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: '先检查环境' } },
@@ -584,126 +584,25 @@ test('StepGroup：失败折叠、tooltip 耗时拆分(i18n)、active 手动收�
     assert.deepEqual([singleBtn.querySelector('.helmx-timeline-row-title')?.textContent, singleBtn.querySelector('.helmx-timeline-row-status'), singleBtn.querySelector('.helmx-timeline-row-trailing')], ['Thinking', null, null])
   })
 
-  // 4. RepeatedToolRunRow: success ×3, failing nested collapse, running sticky collapse, parallel no-badge
+  // 4. 历史过程按执行顺序显示同名调用，每一行直接打开对应详情。
   await withMountedRoot(stepGroupUi([
     { kind: 'thinking', thinking: { key: 'th-rep', text: '读取相关源码' } },
-    { kind: 'tool', tool: trace({ key: 'r1', toolName: 'read', durationMs: 40, input: { path: 'src/a.ts' }, resultText: 'a' }) },
-    { kind: 'tool', tool: trace({ key: 'r2', toolName: 'read', durationMs: 50, input: { path: 'src/b.ts' }, resultText: 'b' }) },
-    { kind: 'tool', tool: trace({ key: 'r3', toolName: 'read', durationMs: 60, input: { path: 'src/c.ts' }, resultText: 'c' }) },
+    { kind: 'tool', tool: trace({ key: 'r1', toolName: 'read', durationMs: 40, input: { path: 'src/a.ts' }, resultText: 'first file content' }) },
+    { kind: 'tool', tool: trace({ key: 'r2', toolName: 'read', durationMs: 50, input: { path: 'src/b.ts' }, resultText: 'second file content' }) },
+    { kind: 'tool', tool: trace({ key: 'r3', toolName: 'read', durationMs: 60, input: { path: 'src/c.ts' }, resultText: 'third file content' }) },
     { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', durationMs: 100, input: { command: 'pnpm test' } }) },
-  ], false), async ({ host }) => {
+  ]), async ({ host }) => {
     const rootBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
     assert.match(rootBtn.textContent ?? '', /Thinking and steps · 5/)
     await actClick(rootBtn)
-    const rep = host.querySelector<HTMLElement>('.trace-repeat-run')!
-    const repBtn = rep.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
-    assert.deepEqual([repBtn.getAttribute('aria-expanded'), repBtn.querySelector('.trace-repeat-count')?.textContent, repBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, repBtn.querySelector('.helmx-timeline-row-icon .lucide-check') !== null], ['false', '×3', '150ms', true])
-    assert.match(repBtn.textContent ?? '', /src\/a\.ts, src\/b\.ts, src\/c\.ts/)
-    await actClick(repBtn)
-    assert.equal(rep.querySelectorAll('.trace-group-steps .helmx-timeline-row').length, 3)
-  })
-
-  await withMountedRoot(stepGroupUi([
-    { kind: 'thinking', thinking: { key: 'th-f', text: '重试命令' } },
-    { kind: 'tool', tool: trace({ key: 'b-ok', toolName: 'bash', durationMs: 50, input: { command: 'echo 1' } }) },
-    { kind: 'tool', tool: trace({ key: 'b-err', toolName: 'bash', status: 'error', isError: true, durationMs: 80, input: { command: 'pnpm verify' }, resultText: 'failed line' }) },
-  ], false), async ({ host }) => {
-    await actClick(host.querySelector(SUMMARY_BTN_SEL))
-    const repBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
-    // 部分失败的连续调用：分组行无红叉、无失败计数、不给 check（避免误报全部成功），保持中性无图标
-    assert.deepEqual([repBtn.getAttribute('aria-expanded'), repBtn.querySelector('.helmx-timeline-row-status'), repBtn.closest('.helmx-timeline-row')!.hasAttribute('data-error'), repBtn.querySelector('.helmx-timeline-row-icon'), ariaNameParts(repBtn)], ['false', null, false, null, ['bash', 'echo 1, pnpm verify', '130ms']])
-    assert.doesNotMatch(host.textContent ?? '', /failed line/)
-    await actClick(repBtn)
-    const childBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run .trace-group-steps .helmx-timeline-row[data-error] button.helmx-timeline-row-body')!
-    assert.deepEqual([childBtn.getAttribute('aria-haspopup'), ariaNameParts(childBtn)], ['dialog', ['bash', 'Failed', 'pnpm verify', '80ms']])
-    await actClick(childBtn)
-    assert.match(findDetail()?.textContent ?? '', /failed line/)
-  })
-
-  await withMountedRoot(stepGroupUi([
-    { kind: 'thinking', thinking: { key: 'th-u', text: '结算缺结果' } },
-    { kind: 'tool', tool: trace({ key: 'u-1', toolName: 'bash', input: { command: 'cmd 1' }, resultText: 'ok' }) },
-    { kind: 'tool', tool: trace({ key: 'u-2', toolName: 'bash', status: 'unknown', isError: false, input: { command: 'cmd 2' } }) },
-  ], false), async ({ host }) => {
-    await actClick(host.querySelector(SUMMARY_BTN_SEL))
-    // done + unknown（已结算回合里无对应结果的调用）：没有真实全部成功，不给 check，也不报红
-    const repBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
-    assert.ok(repBtn !== null && repBtn.querySelector('.helmx-timeline-row-icon') === null && repBtn.querySelector('.helmx-timeline-row-status') === null && !repBtn.closest('.helmx-timeline-row')!.hasAttribute('data-error'))
-    await actClick(repBtn)
-    assert.equal(host.querySelectorAll('.trace-repeat-run .trace-group-steps .helmx-timeline-row[data-error]').length, 0)
-  })
-
-  const t0 = 1_700_000_000_000
-  await withMountedRoot(stepGroupUi([
-    { kind: 'thinking', thinking: { key: 'th-r', text: '连续运行' } },
-    { kind: 'tool', tool: trace({ key: 'b-1', toolName: 'bash', status: 'done', durationMs: 20, input: { command: 'cmd 1' } }) },
-    { kind: 'tool', tool: trace({ key: 'b-2', toolName: 'bash', status: 'running', input: { command: 'cmd 2' } }) },
-  ], true), async ({ host, rerender }) => {
-    await actClick(host.querySelector(SUMMARY_BTN_SEL))
-    const repBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
-    assert.ok(repBtn.querySelector('.helmx-timeline-row-status .badge') === null && !/1\/2/.test(repBtn.textContent ?? ''))
-    await actClick(repBtn)
-    await rerender(stepGroupUi([
-      { kind: 'thinking', thinking: { key: 'th-r', text: '连续运行' } },
-      { kind: 'tool', tool: trace({ key: 'b-1', toolName: 'bash', status: 'error', isError: true, durationMs: 30, input: { command: 'cmd 1' }, resultText: 'boom' }) },
-      { kind: 'tool', tool: trace({ key: 'b-2', toolName: 'bash', status: 'running', input: { command: 'cmd 2' } }) },
-    ], true))
-    // 新增失败不覆盖人工收起：运行中的连续调用保持折叠、无失败徽标、不报红
-    const stickyRep = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
-    assert.deepEqual([stickyRep.getAttribute('aria-expanded'), stickyRep.querySelector('.helmx-timeline-row-status'), stickyRep.closest('.helmx-timeline-row')!.hasAttribute('data-error')], ['false', null, false])
-
-    await rerender(stepGroupUi([
-      { kind: 'tool', tool: trace({ key: 'p-1', toolName: 'read', status: 'done', startedAt: t0, durationMs: 40, endedAt: t0 + 40, input: { path: 'a.ts' } }) },
-      { kind: 'tool', tool: trace({ key: 'p-2', toolName: 'read', status: 'running', startedAt: t0, input: { path: 'b.ts' } }) },
-      { kind: 'tool', tool: trace({ key: 'p-3', toolName: 'bash', status: 'running', startedAt: t0, input: { command: 'ls' } }) },
-    ], true))
-    const pBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
-    assert.ok(pBtn.querySelector('.helmx-timeline-row-status .badge') === null && !/Parallel|并行|1\/3/.test(pBtn.textContent ?? ''))
-    await actClick(pBtn)
-    assert.ok(pBtn.querySelector('.helmx-timeline-row-status .badge') === null)
-  })
-
-  // 5. 内层连续调用的人工收起存活过外层收起（卸载子组、IO 懒加载）与再次挂载：子组默认值在重新挂载时仍为「运行中打开」，只有沿用人工选择才不会弹开
-  const nestedThinking: FoldableStep = { kind: 'thinking', thinking: { key: 'th-n', text: '嵌套组' } }
-  const rowcount = (host: HTMLElement) => host.querySelectorAll('.trace-repeat-run .trace-group-steps .helmx-timeline-row').length
-  await withMountedRoot(stepGroupUi([
-    nestedThinking,
-    { kind: 'tool', tool: trace({ key: 'n-1', toolName: 'bash', status: 'running', input: { command: 'cmd 1' } }) },
-    { kind: 'tool', tool: trace({ key: 'n-2', toolName: 'bash', status: 'running', input: { command: 'cmd 2' } }) },
-  ], true), async ({ host, rerender }) => {
-    const outer = () => host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
-    const inner = () => host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
-    await actClick(outer())
-    assert.deepEqual([outer().getAttribute('aria-expanded'), inner().getAttribute('aria-expanded'), rowcount(host)], ['true', 'true', 2])
-    await actClick(inner())
-    assert.equal(inner().getAttribute('aria-expanded'), 'false')
-
-    const settled: FoldableStep[] = [
-      nestedThinking,
-      { kind: 'tool', tool: trace({ key: 'n-1', toolName: 'bash', status: 'done', durationMs: 20, input: { command: 'cmd 1' } }) },
-      { kind: 'tool', tool: trace({ key: 'n-2', toolName: 'bash', status: 'done', durationMs: 30, input: { command: 'cmd 2' } }) },
-    ]
-    await actClick(outer())
-    await rerender(stepGroupUi(settled, false))
-    assert.ok(outer().getAttribute('aria-expanded') === 'false' && host.querySelector('.trace-repeat-run') === null)
-
-    // 同组再次活动，重新挂载子组时沿用之前的手动收起。
-    await rerender(stepGroupUi([...settled, { kind: 'tool', tool: trace({ key: 'n-3', toolName: 'bash', status: 'running', input: { command: 'cmd 3' } }) }], true))
-    assert.equal(outer().getAttribute('aria-expanded'), 'false')
-    await actClick(outer())
-    assert.deepEqual([outer().getAttribute('aria-expanded'), inner().getAttribute('aria-expanded'), host.querySelector('.trace-repeat-run .trace-group-steps')], ['true', 'false', null])
-    await actClick(inner())
-    assert.equal(rowcount(host), 3)
-
-    // 外层手动收起再打开同样卸载/重挂子组：子组选择照样存活
-    await actClick(inner())
-    assert.equal(inner().getAttribute('aria-expanded'), 'false')
-    await actClick(outer())
-    assert.ok(outer().getAttribute('aria-expanded') === 'false' && host.querySelector('.trace-repeat-run') === null)
-    await actClick(outer())
-    assert.deepEqual([inner().getAttribute('aria-expanded'), host.querySelector('.trace-repeat-run .trace-group-steps')], ['false', null])
-    await actClick(inner())
-    assert.equal(rowcount(host), 3)
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.trace-group-steps button.helmx-timeline-row-body')]
+    assert.deepEqual(buttons.map(ariaNameParts), [
+      ['Thinking'], ['read', 'src/a.ts', '40ms'], ['read', 'src/b.ts', '50ms'], ['read', 'src/c.ts', '60ms'], ['bash', 'pnpm test', '100ms'],
+    ])
+    assert.ok(buttons.every((button) => button.getAttribute('aria-haspopup') === 'dialog'))
+    await actClick(buttons[2]!)
+    assert.match(findDetail()?.textContent ?? '', /second file content/)
+    await closeDetail()
   })
 })
 

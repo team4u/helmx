@@ -2,7 +2,7 @@
 import type { ConversationLive } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { checkEditToolResult } from './edit-diff-model.js'
-import { isStringRecord, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ThinkingTrace, type ToolTrace } from './timeline-model.js'
+import { isStringRecord, toolStatusIcon, toolSummaryText, unionDurationMs, type AssistantSegment, type AssistantTurn, type FoldableStep, type ToolTrace } from './timeline-model.js'
 import { summarizeStepGroup, type StepGroupSummary } from './tool-body-model.js'
 import { formatCompactFilePath, type TurnTouchedFile } from './turn-touched-files.js'
 
@@ -101,30 +101,6 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
     targetsPreview: shown.length > 0 ? (hidden > 0 ? `${shown.join(', ')} (+${hidden})` : shown.join(', ')) : '',
   }
 }
-
-export type StepGroupNode =
-  | { readonly kind: 'thinking'; readonly key: string; readonly thinking: ThinkingTrace }
-  | { readonly kind: 'tool'; readonly key: string; readonly tool: ToolTrace }
-  | { readonly kind: 'tool-run'; readonly key: string; readonly toolName: string; readonly tools: ReadonlyArray<ToolTrace>; readonly summary: ToolCollectionSummary }
-
-export function buildStepGroupNodes(steps: ReadonlyArray<FoldableStep>): StepGroupNode[] {
-  const nodes: StepGroupNode[] = []
-  let run: ToolTrace[] = []
-  const flush = () => {
-    if (run.length === 1) nodes.push({ kind: 'tool', key: run[0]!.key, tool: run[0]! })
-    else if (run.length > 1) nodes.push({ kind: 'tool-run', key: `run:${run[0]!.key}`, toolName: run[0]!.toolName, tools: run, summary: summarizeToolCollection(run) })
-    run = []
-  }
-  for (const step of steps) {
-    if (step.kind === 'thinking') { flush(); nodes.push({ kind: 'thinking', key: step.thinking.key, thinking: step.thinking }) }
-    else if (run.length > 0 && run[0]!.toolName === step.tool.toolName) run.push(step.tool)
-    else { flush(); run.push(step.tool) }
-  }
-  flush()
-  return nodes
-}
-
-export const shouldFlattenSingleToolRun = (nodes: ReadonlyArray<StepGroupNode>): boolean => nodes.length === 1 && nodes[0]!.kind === 'tool-run'
 
 export type StandaloneTaskBatchKind = 'subagent' | 'swarm-dispatch'
 export type TurnRenderBlock =

@@ -3,8 +3,8 @@ import { test } from 'vitest'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import type { AssistantSegment, AssistantTurn, FoldableStep, ToolTrace } from '../src/conversation/timeline-model.js'
 import {
-  buildStepGroupNodes, describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
-  resolveBatchableTaskKind, shouldFlattenSingleToolRun, summarizeToolCollection,
+  describeStepGroup, extractToolTargetLabel, groupTurnRenderSegments, presentAssistantTurn,
+  resolveBatchableTaskKind, summarizeToolCollection,
   summarizeTurnExecution, summarizeTurnTouchedFiles,
 } from '../src/conversation/tool-execution-model.js'
 import { computeCompactFileLabels, splitFilePathParts, type TurnTouchedFile } from '../src/conversation/turn-touched-files.js'
@@ -93,7 +93,7 @@ test('presentAssistantTurn separates process text and final answer while preserv
   assert.deepEqual(presentAssistantTurn(mixed, { blocked: true }).answerBlocks, [])
 })
 
-test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched files & turn execution summary', () => {
+test('groupTurnRenderSegments, describeStepGroup, touched files & turn execution summary', () => {
   const steps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: 'Inspect files' } },
     { kind: 'tool', tool: trace({ key: 'r1', input: { path: 'src/a.ts' } }) },
@@ -101,22 +101,6 @@ test('buildStepGroupNodes, groupTurnRenderSegments, describeStepGroup, touched f
     { kind: 'tool', tool: trace({ key: 'r3', input: { path: 'src/c.ts' } }) },
     { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', input: { command: 'pnpm test' } }) },
   ]
-  const nodes = buildStepGroupNodes(steps)
-  assert.ok(nodes.length === 3 && nodes[0]!.kind === 'thinking' && nodes[1]!.kind === 'tool-run' && nodes[2]!.kind === 'tool' && !shouldFlattenSingleToolRun(nodes))
-  if (nodes[1]!.kind === 'tool-run') assert.ok(nodes[1]!.toolName === 'read' && nodes[1]!.tools.length === 3 && nodes[1]!.summary.targetsPreview === 'src/a.ts, src/b.ts, src/c.ts')
-
-  const onlyReads = buildStepGroupNodes([{ kind: 'tool', tool: trace({ key: 'r1', input: { path: 'a.ts' } }) }, { kind: 'tool', tool: trace({ key: 'r2', input: { path: 'b.ts' } }) }])
-  assert.ok(onlyReads.length === 1 && onlyReads[0]!.kind === 'tool-run' && shouldFlattenSingleToolRun(onlyReads))
-
-  const cmd1 = 'cd /root/code/helm && git rev-parse main && git merge-base main helmx/spawn-8f501a4e'
-  const cmd2 = 'cd /root/code/helm && git rev-parse HEAD && git log --oneline --stat ef9648eab..main'
-  const bashNodes = buildStepGroupNodes([
-    { kind: 'thinking', thinking: { key: 'th-bash', text: 'Check branches' } },
-    { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', input: { command: cmd1 } }) },
-    { kind: 'tool', tool: trace({ key: 'b2', toolName: 'bash', input: { command: cmd2 } }) },
-  ])
-  assert.ok(bashNodes.length === 2 && bashNodes[1]!.kind === 'tool-run' && bashNodes[1]!.summary.targetsPreview === `${cmd1}, ${cmd2}`)
-
   // groupTurnRenderSegments
   const mkView = (pluginId: string, id: string, toolNames: string[], exp: string, module = 'index.tsx') =>
     ({ pluginId, spec: { id, toolNames, replaceRow: true, client: { module, export: exp } } })
