@@ -242,7 +242,7 @@ describe('timeline-workbench-ux', () => {
     assert.ok(promoteIdx >= 0 && moreIdx > promoteIdx)
     assert.ok([...actionsEl.querySelectorAll('button[aria-label]')].every((b) => b.getAttribute('aria-label') !== 'Workbench'))
 
-    // 父会话回退与分叉源回跳（含 en/zh-CN、已删除源有无 entryId）
+    // 父会话回退；分叉来源只保留在标题浮层（含 en/zh-CN、已删除源有无 entryId）
     const parent = makeConv(41, { title: '原始探索' })
     const child = makeConv(42, { title: '子任务', parentConversationId: 41 })
     const forked = makeConv(48, { title: '分叉实验', forkedFrom: { conversationId: 41, entryId: 12 } })
@@ -258,14 +258,12 @@ describe('timeline-workbench-ux', () => {
     assert.deepEqual(storeRel.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
 
     await ui.render(storeRel, e(ConversationPane, { key: 'forked', conversationId: 48 }))
-    const forkBtn = ui.host.querySelector<HTMLButtonElement>('button.pane-fork-link')!
-    assert.ok(forkBtn.querySelector('svg') !== null && ui.host.querySelector('.pane-fork-deleted') === null)
-    assert.equal(forkBtn.textContent, 'Forked from 原始探索')
-    await act(async () => { storeRel.setLocale('zh-CN') })
-    assert.equal(forkBtn.textContent, '分叉自 原始探索')
+    assert.ok(ui.host.querySelector('.pane-fork-link, .pane-fork-deleted') === null)
     await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+    assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /Forked from.*#41 · entry #12/s)
+    await act(async () => { storeRel.setLocale('zh-CN') })
     assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /分叉自.*#41 · 条目 #12/s)
-    await actClick(forkBtn)
+    await actClick(document.body.querySelector<HTMLButtonElement>('.pane-title-popover button.pane-title-meta-link.mono')!)
     assert.deepEqual(storeRel.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
 
     // 已删除分叉源（有/无 entryId）
@@ -277,21 +275,15 @@ describe('timeline-workbench-ux', () => {
       primaryTarget: { kind: 'conversation', conversationId: 43 },
     })
     await ui.render(orphanStore, e(ConversationPane, { key: 'orphan-43', conversationId: 43 }))
-    assert.ok(ui.host.querySelector('button.pane-fork-link') === null)
-    const delLabel = ui.host.querySelector<HTMLElement>('.pane-fork-deleted')!
-    assert.equal(delLabel.tagName, 'SPAN')
-    assert.ok(delLabel.querySelector('svg') !== null)
-    assert.equal(delLabel.textContent, 'Forked from #41 (deleted)')
-    await actClick(delLabel)
-    assert.deepEqual(orphanStore.getPrimaryTarget(), { kind: 'conversation', conversationId: 43 })
+    assert.ok(ui.host.querySelector('.pane-fork-link, .pane-fork-deleted') === null)
     const tBtn = ui.host.querySelector<HTMLButtonElement>('.pane-title-btn')!
     await actClick(tBtn)
     assert.match(ui.host.querySelector('.env-subtitle-full')?.textContent ?? '', /^unlisted-agent · /)
     assert.equal(document.body.querySelector('.pane-title-popover .conversation-preview-facts')?.textContent, 'unlisted-agent · @local')
     assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /#41 · entry #9 \(deleted\)/)
     await act(async () => { orphanStore.setLocale('zh-CN') })
-    assert.equal(delLabel.textContent, '分叉自 #41（已删除）')
     assert.match(document.body.querySelector('.pane-title-popover')!.textContent ?? '', /#41 · 条目 #9（已删除）/)
+    assert.ok(document.body.querySelector('.pane-title-popover button.pane-title-meta-link.mono') === null)
     await actClick(tBtn)
 
     await act(async () => { orphanStore.setLocale('en') })
@@ -302,7 +294,7 @@ describe('timeline-workbench-ux', () => {
     assert.doesNotMatch(pop2, /entry #/)
     await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
 
-    // 右侧舞台隐藏顶栏芯片、血缘归入可点击标题浮层且主舞台保留返航
+    // 右侧舞台隐藏父会话返回芯片、血缘归入可点击标题浮层；分叉来源在主/右舞台都不占顶栏
     const allConvs = [
       makeConv(1, { title: '根主会话' }),
       makeConv(12, { title: '中间子代理', parentConversationId: 1 }),
@@ -335,7 +327,7 @@ describe('timeline-workbench-ux', () => {
       assert.equal(store.getRightStage().tabs.some((f) => f.kind === 'conversation' && f.conversationId === 41), false)
 
       await ui.render(store, e(ConversationPane, { key: 'rs-42', conversationId: 42, isSplit: true }))
-      assert.ok(ui.host.querySelector('.pane-fork-link') === null && ui.host.querySelector('.pane-fork-deleted') === null)
+      assert.ok(ui.host.querySelector('.pane-parent-link, .pane-fork-link, .pane-fork-deleted') === null)
       await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
       assert.match(document.body.querySelector('.pane-title-popover')?.textContent ?? '', /#41 · entry #5/)
       await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
@@ -360,7 +352,11 @@ describe('timeline-workbench-ux', () => {
       await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
 
       await ui.render(store, e(ConversationPane, { key: 'primary-fork', conversationId: 42 }))
-      assert.ok(ui.host.querySelector('button.pane-fork-link') !== null)
+      assert.ok(ui.host.querySelector('.pane-fork-link, .pane-fork-deleted') === null)
+      await actClick(ui.host.querySelector<HTMLButtonElement>('.pane-title-btn'))
+      assert.match(document.body.querySelector('.pane-title-popover button.pane-title-meta-link.mono')?.textContent ?? '', /#41 · entry #5/)
+      await actClick(document.body.querySelector<HTMLButtonElement>('.pane-title-popover button.pane-title-meta-link.mono')!)
+      assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
 
       await ui.render(store, e(ConversationPane, { key: 'primary-child-forked', conversationId: 44 }))
       const primaryParentBtn = ui.host.querySelector<HTMLButtonElement>('.pane-parent-link')!

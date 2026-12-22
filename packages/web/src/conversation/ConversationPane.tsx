@@ -158,7 +158,7 @@ export function ConversationPane({ conversationId, isSplit, onPromoteToPrimary, 
           onTitleDraftChange={setTitleDraft} onRenameCommit={() => { setRenaming(false); void actions.saveTitle(titleDraft) }}
           onRenameCancel={() => setRenaming(false)} parentConversationId={parentConversationId} hideParentLink={isSplit === true}
           parentTitle={parentTitle} onOpenParent={() => { if (parentConversationId !== undefined) openTarget({ kind: 'conversation', conversationId: parentConversationId }, isSplit ? { split: true } : undefined) }}
-          forkedFrom={forkedFrom} hideForkLink={isSplit === true} forkSourceTitle={forkSourceTitle}
+          forkedFrom={forkedFrom} forkSourceTitle={forkSourceTitle}
           onOpenForkSource={() => { if (forkedFrom !== undefined && forkSourceSummary !== undefined) openTarget({ kind: 'conversation', conversationId: forkedFrom.conversationId }, isSplit ? { split: true } : undefined) }}
         />
         <ConversationPaneActions

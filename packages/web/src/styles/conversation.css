@@ -1,11 +1,8 @@
-.pane-parent-link, .pane-fork-link, .pane-fork-deleted { display: inline-flex; align-items: center; gap: 3px; flex: 0 1 auto; min-width: 0; max-width: 180px; padding: 0; border: 0; background: transparent; color: var(--fg-muted); font-size: 11px; white-space: nowrap; overflow-x: clip; text-overflow: ellipsis; }
-.pane-fork-link, .pane-fork-deleted { max-width: 220px; }
-.pane-parent-link, .pane-fork-link { cursor: pointer; }
-.pane-fork-deleted { cursor: default; opacity: 0.8; }
-.pane-parent-link svg, .pane-fork-link svg, .pane-fork-deleted svg, .pane-more-item-label svg { flex-shrink: 0; }
-.pane-parent-link > span, .pane-fork-link > span, .pane-fork-deleted > span { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
-.pane-parent-link:focus-visible, .pane-fork-link:focus-visible { outline: none; color: var(--fg); border-radius: var(--radius-xs); box-shadow: 0 0 0 1px var(--border-focus); }
-@media (hover: hover) { .pane-parent-link:hover, .pane-fork-link:hover { color: var(--fg); } }
+.pane-parent-link { display: inline-flex; align-items: center; gap: 3px; flex: 0 1 auto; min-width: 0; max-width: 180px; padding: 0; border: 0; background: transparent; color: var(--fg-muted); font-size: 11px; white-space: nowrap; overflow-x: clip; text-overflow: ellipsis; cursor: pointer; }
+.pane-parent-link svg, .pane-more-item-label svg { flex-shrink: 0; }
+.pane-parent-link > span { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+.pane-parent-link:focus-visible { outline: none; color: var(--fg); border-radius: var(--radius-xs); box-shadow: 0 0 0 1px var(--border-focus); }
+@media (hover: hover) { .pane-parent-link:hover { color: var(--fg); } }
 .pane-cwd-subtitle { font-size: 11.5px; color: var(--fg-muted); background: transparent; border: none; padding: 0; max-width: 320px; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; cursor: default; flex-shrink: 1; min-width: 0; }
 .pane-cwd-subtitle .env-subtitle-compact { display: none; }
 .conversation-title-popover { padding: 8px 10px; }

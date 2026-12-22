@@ -34,12 +34,12 @@ export interface ConversationTitleGroupProps {
   conversation: ConversationSummary; profileLabel: string; currentNodeId: string; renaming: boolean; titleDraft: string
   onTitleDraftChange: (next: string) => void; onRenameCommit: () => void; onRenameCancel: () => void
   parentConversationId?: number; hideParentLink?: boolean; parentTitle: string; onOpenParent: () => void
-  forkedFrom?: ConversationForkSource; hideForkLink?: boolean; forkSourceTitle?: string; onOpenForkSource?: () => void
+  forkedFrom?: ConversationForkSource; forkSourceTitle?: string; onOpenForkSource?: () => void
 }
 
 export function ConversationTitleGroup({
   leading, conversation, profileLabel, currentNodeId, renaming, titleDraft, onTitleDraftChange, onRenameCommit, onRenameCancel,
-  parentConversationId, hideParentLink = false, parentTitle, onOpenParent, forkedFrom, hideForkLink = false, forkSourceTitle, onOpenForkSource,
+  parentConversationId, hideParentLink = false, parentTitle, onOpenParent, forkedFrom, forkSourceTitle, onOpenForkSource,
 }: ConversationTitleGroupProps) {
   const { t } = useWebLocale()
   const [metaOpen, setMetaOpen] = useState(false)
@@ -67,17 +67,6 @@ export function ConversationTitleGroup({
         <button type="button" className="pane-parent-link" title={t('conv.pane.openParent', { title: parentTitle })} aria-label={t('conv.pane.openParent', { title: parentTitle })} onClick={onOpenParent}>
           <HelmxIcon name="arrow-left" size={11} /><span>{parentTitle}</span>
         </button>
-      ) : null}
-      {parentConversationId === undefined && resolvedForkedFrom !== undefined && !hideForkLink ? (
-        forkSourceTitle !== undefined ? (
-          <button type="button" className="pane-fork-link" title={t('conv.pane.openForkSource', { title: forkSourceTitle })} aria-label={t('conv.pane.openForkSource', { title: forkSourceTitle })} onClick={onOpenForkSource}>
-            <HelmxIcon name="git-fork" size={11} /><span>{t('conv.pane.forkedFromLabel', { title: forkSourceTitle })}</span>
-          </button>
-        ) : (
-          <span className="pane-fork-deleted" title={t('conv.pane.forkedFromDeleted', { id: resolvedForkedFrom.conversationId })}>
-            <HelmxIcon name="git-fork" size={11} /><span>{t('conv.pane.forkedFromDeleted', { id: resolvedForkedFrom.conversationId })}</span>
-          </span>
-        )
       ) : null}
       {renaming ? (
         <Input
