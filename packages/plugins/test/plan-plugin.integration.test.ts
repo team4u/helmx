@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError } from '@helmx/protocol'
@@ -28,7 +28,7 @@ import {
   type PlanBadgesDoc, type PlanConversationRecord, type PlanHandoffDraft, type PlanHandoffResult, type PlanSessionView,
 } from '../src/plan.js'
 import {
-  assertRejectsCode, cleanupDir, fauxToolMsg, makeFauxProvider, makeTempDir, openMinimalRuntime,
+  assertRejectsCode, cleanupDir, deferred, fauxToolMsg, makeFauxProvider, makeTempDir, openMinimalRuntime,
   waitFor, type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
 import { localShellPwd } from './helpers/local-shell-pwd.js'
@@ -327,6 +327,92 @@ test('T5 & T6: plan_propose outcome matrix, tier/coder handoff, and disabled/mis
     disposeSecret()
     await kernel.models.setDisabledModels('faux', [])
     await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
+  }
+})
+
+test.each(['stale answer', 'concurrent answer', 'late publication'] as const)('draft edits invalidate v1 approval before executing v2 (%s)', async (scenario) => {
+  const { kernel } = sharedEnv.app
+  const { id: conversationId } = await kernel.conversations.createConversation({ title: 'Edit submitted plan' })
+  const v1 = { title: 'First plan', markdown: '# Reviewed content' }
+  const v2 = { title: 'Second plan', markdown: '# Changed content' }
+  const updateDraft = (content: typeof v1) => kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'update_draft', {
+    conversationId, ...content, expectedVersion: 1,
+  }, undefined, { surface: 'http', authKind: 'user' }) as Promise<PlanSessionView>
+  const entered = deferred()
+  const release = deferred()
+  const answer = { decision: 'approve_handoff', answers: {} }
+  const createAsk = kernel.asks.createAsk.bind(kernel.asks)
+  const cancelAsk = kernel.asks.cancelAsk.bind(kernel.asks)
+  const createSpy = scenario === 'late publication' ? vi.spyOn(kernel.asks, 'createAsk').mockImplementationOnce(async (spec) => {
+    entered.resolve()
+    await release.promise
+    return createAsk(spec)
+  }) : undefined
+  const cancelSpy = scenario === 'concurrent answer' ? vi.spyOn(kernel.asks, 'cancelAsk').mockImplementationOnce(async (askId, reason) => {
+    entered.resolve()
+    await release.promise
+    return cancelAsk(askId, reason)
+  }) : undefined
+
+  try {
+    let resultMessages = ''
+    sharedEnv.faux.setResponses([
+      () => fauxToolMsg(PLAN_TOOL_SAVE, v1),
+      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Review the first draft' }),
+      (ctx) => { resultMessages = JSON.stringify(ctx.messages); return fauxAssistantMessage('Ready to review the revision.') },
+    ])
+    await kernel.conversations.submitInput(conversationId, '/plan propose v1')
+
+    if (scenario === 'late publication') {
+      await entered.promise
+      assert.equal((await updateDraft(v2)).awaitingApproval, false)
+      release.resolve()
+    } else {
+      await waitFor(() => kernel.asks.listPendingByConversation(conversationId).length === 1)
+      const [ask] = kernel.asks.listPendingByConversation(conversationId)
+      assert.match(JSON.stringify(ask!.title), /v1/)
+      assert.equal((await updateDraft(v1)).awaitingApproval, true)
+      const editing = updateDraft(v2)
+      if (scenario === 'concurrent answer') {
+        await entered.promise
+        const result = await kernel.asks.answerAsk(ask!.id, { ...answer, expectedStateSeq: ask!.expectedStateSeq })
+        assert.equal(result.status, 'answered')
+        release.resolve()
+      }
+      assert.equal((await editing).awaitingApproval, false)
+      if (scenario === 'stale answer') {
+        assert.equal(kernel.asks.getAsk(ask!.id)?.status, 'superseded')
+        await assertRejectsCode(() => kernel.asks.answerAsk(ask!.id, { ...answer, expectedStateSeq: ask!.expectedStateSeq }), 'ask_already_settled', 409)
+      }
+    }
+
+    await kernel.conversations.waitForIdle(conversationId)
+    assert.match(resultMessages, /Plan proposal was superseded/)
+    const { mode, awaitingApproval, draft, approved } = readPlanSession(kernel, conversationId)
+    assert.deepEqual({ mode, awaitingApproval, version: draft?.version, approved }, { mode: 'planning', awaitingApproval: false, version: 2, approved: undefined })
+    assert.deepEqual(kernel.asks.listPendingByConversation(conversationId), [])
+    assert.deepEqual(await kernel.artifacts.list(conversationId), [])
+    const detail = await kernel.conversations.getConversationDetail(conversationId)
+    assert.equal(detail.entries.some((entry) => entry.kind === 'pi.reset'), false)
+
+    const executionRequests: CapturedTurnRequest[] = []
+    sharedEnv.faux.setResponses([
+      () => fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Review the second draft' }),
+      captureRequest(executionRequests, 'Executing the approved revision.'),
+    ])
+    await kernel.conversations.submitInput(conversationId, 'propose v2')
+    const newAsk = await waitAndAnswerPendingAsk(kernel, answer, conversationId)
+    assert.match(JSON.stringify(newAsk.title), /v2/)
+    await kernel.conversations.waitForIdle(conversationId)
+    const [artifact] = await kernel.artifacts.list(conversationId)
+    assert.equal(artifact?.name, 'plan-v2.md')
+    assert.equal(Buffer.from(await kernel.artifacts.readBuffer(artifact!.id)).toString('utf8'), v2.markdown)
+    assert.equal(readPlanSession(kernel, conversationId).approved?.version, 2)
+    assert.match(JSON.stringify(executionRequests[0]?.messages), /Changed content/)
+  } finally {
+    release.resolve()
+    createSpy?.mockRestore()
+    cancelSpy?.mockRestore()
   }
 })
 

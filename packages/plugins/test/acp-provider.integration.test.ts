@@ -738,6 +738,37 @@ describe('builtin:acp runtime model provider (T1–T7, T12–T14, T16–T22)', (
     }
   })
 
+  test('Hub restart supersedes pending ACP permission and elicitation cards', () =>
+    withStack('helmx-acp-ask-restart-', async (stack) => {
+      const asks = []
+      for (const [id, env, kind] of [
+        ['permission', { FAKE_ACP_PERMISSION: '1' }, 'approval'],
+        ['elicitation', { FAKE_ACP_ELICITATION: '1' }, 'question'],
+      ] as const) {
+        await stack.save({ id, env, approvalMode: 'ask' })
+        const conversation = await stack.kernel.conversations.createConversation({ title: id, model: `acp/${id}/fake-model-1` })
+        await stack.kernel.conversations.submitInput(conversation.id, `Start ${id} request`)
+        await waitFor(() => stack.kernel.asks.listPendingByConversation(conversation.id).length === 1 &&
+          stack.kernel.conversations.getConversation(conversation.id).status === 'blocked', { timeoutMs: 10_000 })
+        const [ask] = stack.kernel.asks.listPendingByConversation(conversation.id)
+        assert.ok(ask)
+        assert.equal(ask.kind, kind)
+        assert.equal(ask.cancelOnRestart, true)
+        asks.push(ask)
+      }
+
+      await stack.close(true)
+      const restarted = await openHubStack('helmx-acp-ask-reopened-', { dataDir: stack.dataDir, repoDir: stack.repoDir })
+      try {
+        for (const ask of asks) {
+          assert.equal(restarted.kernel.asks.getAsk(ask.id)?.status, 'superseded')
+          await assertRejectsCode(() => restarted.kernel.asks.answerAsk(ask.id, { answers: {} }), 'ask_already_settled', 409)
+        }
+      } finally {
+        await restarted.close()
+      }
+    }))
+
   test('T22 E2E external-agent context capability pipeline: memory (mounted vs unsupported), plan, swarm coordinator, worktree & forked subagent', () =>
     withStack('helmx-acp-t22-', async ({ kernel, faux, rootDir, repoDir, rootConvId, save, getRuntime }) => {
       initGitRepo(repoDir)

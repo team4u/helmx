@@ -125,4 +125,6 @@ helmx acp remove --id agy
 | 实时进程态、MCP 与在途轨迹 | `ctx.sessionDoc('acp_runtime', null, { public: true, durable: false })` | 单会话内存态（含 `activeTurn` 与实时归一化 `toolSteps`），零回合中 SQLite 写入，进程回收/关闭或 Hub 重启自动回落 `standby` |
 | 敏感环境变量 | `ctx.host.secrets`（`env:<agentId>:<VAR>`） | `0600` 凭据存储 + `SecretStash` 逐值脱敏；`remove`/`stop()` 释放句柄 |
 
+ACP 权限审批、`interaction_*` 提问和表单 elicitation 卡只在对应请求仍有接收方时有效。Hub 重启时会将这些挂起的 `AskDoc` 标为 `superseded`。
+
 停用 `builtin:acp` 时：若存在在途回合或挂起 `AskDoc` 审批，由 `RuntimeProviderTracker` 与 `acp-pool` `liveTasks()` 硬阻断 `409 plugin_has_live_tasks`；空闲停用后 `acp/*` 从模型目录与选择器即时消失，关联 `tier/*` 标记不可用，动作、CLI、受管技能与 UI 贡献即时卸载，零残留。
