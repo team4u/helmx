@@ -5,7 +5,7 @@ import {
   SearchBox, Stack, TabCount, Tabs, TabsList, TabsTrigger, Textarea, isImeComposingEvent,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
-import { TierDetailDrawer } from './TierDetailDrawer.tsx'
+import { TierDetailDialog } from './TierDetailDialog.tsx'
 import { TierTemplatesRoster, TiersRoster } from './list.tsx'
 import { validateTemplateForm } from './models.ts'
 import { useTiersManagerModel, type TiersManagerScreenProps } from './useTiersManagerModel.ts'
@@ -112,7 +112,7 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
               <span className="pane-action-label">{t(C.saveAsTemplate)}</span>
             </Button>
           )}
-          <Button variant="primary" size="sm" icon="plus" aria-label={t(C.addRow)} title={t(C.addRow)} disabled={actions.pending} onClick={() => model.openCreateDrawer()}>
+          <Button variant="primary" size="sm" icon="plus" aria-label={t(C.addRow)} title={t(C.addRow)} disabled={actions.pending} onClick={() => model.openCreateDialog()}>
             <span className="pane-action-label">{t(C.addRow)}</span>
           </Button>
         </>
@@ -133,14 +133,14 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
         </ScreenToolbar>
       }
     >
-      {actions.error !== undefined && !model.drawerOpen && !model.saveTemplateOpen && <Callout tone="err"><span>{actions.error}</span></Callout>}
+      {actions.error !== undefined && !model.dialogOpen && !model.saveTemplateOpen && <Callout tone="err"><span>{actions.error}</span></Callout>}
 
       {model.activeTab === 'tiers' ? (
         <TiersRoster
           items={model.filteredItems} hasItems={savedCount > 0} hostModels={model.hostModels}
           starterPresets={model.starterPresets} selectedStarterId={model.selectedStarterId} editingId={model.editingId}
           busy={actions.pending} pendingKey={actions.pendingKey}
-          onCreate={model.openCreateDrawer} onEdit={model.openEditDrawer} onRequestDelete={model.requestDeleteTier}
+          onCreate={model.openCreateDialog} onEdit={model.openEditDialog} onRequestDelete={model.requestDeleteTier}
           onResetQuery={() => model.setQuery('')}
         />
       ) : (
@@ -151,18 +151,18 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
         />
       )}
 
-      <TierDetailDrawer
-        open={model.drawerOpen} mode={model.creating ? 'create' : 'edit'} inline={props.inlineDrawer}
+      <TierDetailDialog
+        open={model.dialogOpen} mode={model.creating ? 'create' : 'edit'} inline={props.inlineDialog}
         draft={model.draft} editingItem={model.editingItem} existingIds={model.existingIds}
         starterPresets={model.starterPresets} hostModels={model.hostModels} pickerCopy={model.pickerCopy}
         dirty={model.dirty} saving={actions.pendingKey === 'save-tier'} busy={actions.pending}
         error={model.formError} locale={locale} translate={t}
         onNotice={model.notify} onChange={model.patchDraft} onApplyPreset={model.applyPreset}
-        onSave={() => void model.saveTier()} onRequestDelete={model.requestDeleteTier} onClose={model.closeDrawer}
+        onSave={() => void model.saveTier()} onRequestDelete={model.requestDeleteTier} onClose={model.closeDialog}
       />
 
       <SaveTemplateDialog
-        open={model.saveTemplateOpen} inline={props.inlineDrawer} activeTierCount={savedCount}
+        open={model.saveTemplateOpen} inline={props.inlineDialog} activeTierCount={savedCount}
         pending={actions.pendingKey === 'save-template'} error={model.templateSaveError}
         onSubmit={model.saveTemplate} onClose={model.closeSaveTemplate}
       />
@@ -175,7 +175,7 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
         confirmText={deleteConfirm?.confirmText ?? ''}
         cancelText={t(C.cancel)}
         danger
-        inline={props.inlineDrawer}
+        inline={props.inlineDialog}
         onConfirm={() => deleteConfirm?.onConfirm()}
         onCancel={() => deleteConfirm?.onCancel()}
       />

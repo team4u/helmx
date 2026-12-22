@@ -63,10 +63,10 @@ describe('conversation-right-stage-nav', () => {
     await doAndSettle(() => storeHandle!.closeRightStage()); assert.deepEqual(observed?.rightStage.tabs, [])
 
     mockViewportWidth(true)
-    await doAndSettle(() => storeHandle!.openFilePreview({ conversationId: 1, path: 'src/App.tsx', startLine: 12 }))
+    await doAndSettle(() => storeHandle!.openFilePreview({ mode: 'preview', conversationId: 1, path: 'src/App.tsx', startLine: 12 }))
     assert.equal(observed?.rightStage.previewKey, 'file:1:src/App.tsx')
     assert.ok(q('.helmx-tab-strip-item.is-preview') && q('[data-right-frame-kind="file"]'))
-    await doAndSettle(() => storeHandle!.openArtifactPreview({ artifactId: 'art-55', conversationId: 1 }))
+    await doAndSettle(() => storeHandle!.openArtifactPreview({ mode: 'preview', artifactId: 'art-55', conversationId: 1 }))
     assert.equal(observed?.rightStage.previewKey, 'artifact:art-55')
     assert.ok(observed?.rightStage.tabs.length === 1 && q('[data-right-frame-kind="artifact"]'))
     await doAndSettle(() => storeHandle!.pinRightTab('artifact:art-55')); assert.equal(observed?.rightStage.previewKey, undefined)

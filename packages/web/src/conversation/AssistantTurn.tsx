@@ -207,7 +207,7 @@ function AssistantTurnContent({
     if (block.kind === 'tool-batch') {
       return <SubtaskBatchGroup key={block.key} batchKind={block.batchKind} tools={block.tools} summary={block.summary} conversationId={conversation.id} activeToolCallIds={activeToolCallIds} />
     }
-    return <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} defaultOpen={false} />
+    return <TraceRow key={block.key} tool={block.tool} conversationId={conversation.id} />
   }
 
   return (
@@ -216,6 +216,7 @@ function AssistantTurnContent({
         {showProcessShell ? (
           <div className="msg-ai-process">
             <TimelineRow
+              data-process-toggle="shell"
               title={turn.live ? t('conv.turn.processRunning') : t('conv.turn.process')}
               disclosure={{
                 open: processOpen,

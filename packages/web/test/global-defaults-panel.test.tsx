@@ -75,7 +75,7 @@ async function mountDefaultsPanel(savedMap: Record<string, string>, options: Mou
     return jsonOk(ARRAY_ENDPOINTS.has(path) ? [] : { ok: true })
   })
 
-  const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true })))
+  const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDialog: true })))
   return { container: mounted.container, putBodies, requestedPaths, store, unmount: () => { restoreFetch(); mounted.unmount() } }
 }
 

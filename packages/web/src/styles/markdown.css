@@ -159,6 +159,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .skill-reader-wrap-toggle[aria-pressed='true'] { color: var(--accent); background: var(--accent-bg); }
 .preview-wrap-toggle[aria-pressed='true'] { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-border, var(--accent)); }
 .code-block-header-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+/* 放大窗：预览类 ModalDialog 内的只读滚动区（flushBody 后由它承担纵向滚动，横向滚动仍归内部 pre），键盘聚焦只画左侧 2px 边缘竖条。 */
+.code-block-zoom.helmx-modal-lg { max-width: 1040px; }
+.code-block-zoom-title { display: block; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+.code-block-zoom-body { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.code-block-zoom-body:focus-visible { outline: none; box-shadow: inset 2px 0 0 0 var(--border-focus); }
 .msg-ai-body .msg-md-pre-fallback { margin: 10px 0; border: 1px solid var(--code-border); border-radius: var(--radius-sm); }
 .msg-ai-body > pre:not(.code-block-pre), .msg-ai-body :not(.code-block-wrap) > pre:not(.code-block-pre) { margin: 10px 0; padding: 10px 12px; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; background: var(--code-bg); border: 1px solid var(--code-border); border-radius: var(--radius-sm); color: var(--fg); font-family: var(--font-mono); font-size: 13px; line-height: 1.6; }
 .hljs-comment, .hljs-quote { color: var(--code-token-comment); font-style: italic; }

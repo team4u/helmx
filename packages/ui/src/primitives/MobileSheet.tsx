@@ -8,6 +8,7 @@ import { DialogClose, DialogContent, DialogOverlay, DialogPortal, type DialogCon
 export interface MobileSheetProps extends DialogContentProps {
   inline?: boolean
   portalContainer?: HTMLElement | null
+  overlayClassName?: string
   heading: ReactNode
   headerActions?: ReactNode
   closeLabel?: string
@@ -16,13 +17,13 @@ export interface MobileSheetProps extends DialogContentProps {
 }
 
 export const MobileSheet = forwardRef<HTMLDivElement, MobileSheetProps>(function MobileSheet(
-  { inline, portalContainer, heading, headerActions, closeLabel, beforeBody, bodyId, className, children, ...contentProps },
+  { inline, portalContainer, overlayClassName, heading, headerActions, closeLabel, beforeBody, bodyId, className, children, ...contentProps },
   ref,
 ) {
   const t = useUiTranslator()
   return (
     <DialogPortal inline={inline} container={portalContainer ?? undefined}>
-      <DialogOverlay className="helmx-modal-backdrop helmx-mobile-sheet-backdrop" data-swipe-ignore="true">
+      <DialogOverlay className={joinClass('helmx-modal-backdrop', 'helmx-mobile-sheet-backdrop', overlayClassName)} data-swipe-ignore="true">
         <DialogContent
           ref={ref}
           aria-describedby={undefined}

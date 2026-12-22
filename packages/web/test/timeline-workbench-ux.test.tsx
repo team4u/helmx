@@ -153,7 +153,7 @@ describe('timeline-workbench-ux', () => {
     const p1 = primaryToggles[0]!
     const p2 = primaryRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="root"]')!
     const s2 = splitRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="root"]')!
-    const d1 = drawerRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="root"]')!
+    const d1 = drawerRoot.querySelector<HTMLButtonElement>('[data-process-toggle="shell"]')!
     const states = () => [p1, p2, s2, d1].map((b) => b.getAttribute('aria-expanded'))
     const fireCtrlO = (panel: 'primary' | 'split') =>
       act(async () => { window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-process-groups', panel } })) })
@@ -161,13 +161,17 @@ describe('timeline-workbench-ux', () => {
     assert.deepEqual(states(), ['false', 'false', 'false', 'false'])
     await fireCtrlO('primary')
     assert.deepEqual(states(), ['false', 'true', 'false', 'false'])
-    assert.match(primaryRoot.textContent ?? '', /primary-最新思考推理详情/)
+    assert.ok(primaryRoot.querySelector('[data-latest-process-turn="true"] .trace-group-steps button[aria-haspopup="dialog"]'))
+    assert.ok(!document.querySelector('.helmx-timeline-detail'))
     await fireCtrlO('primary')
     assert.equal(p2.getAttribute('aria-expanded'), 'false')
+    const latestShell = primaryRoot.querySelector<HTMLButtonElement>('[data-latest-process-turn="true"] [data-process-toggle="shell"]')!
+    await actClick(latestShell)
     await actClick(p2)
     assert.equal(p2.getAttribute('aria-expanded'), 'true')
     await fireCtrlO('primary')
     assert.equal(p2.getAttribute('aria-expanded'), 'false')
+    await actClick(latestShell)
     await actClick(p2)
     await actClick(p2)
     assert.equal(p2.getAttribute('aria-expanded'), 'false')
@@ -175,6 +179,16 @@ describe('timeline-workbench-ux', () => {
     assert.equal(p2.getAttribute('aria-expanded'), 'true')
     await fireCtrlO('split')
     assert.equal(s2.getAttribute('aria-expanded'), 'true')
+
+    await ui.render(store, e('div', { 'data-helmx-panel': 'primary' },
+      e(ConversationTimeline, { conversation: convPrimary, detailEntries: [], timelineItems: drawerItems, onRequestEdit: () => {} })))
+    const soloShell = ui.host.querySelector('[data-process-toggle="shell"]')!
+    assert.equal(soloShell.getAttribute('aria-expanded'), 'false')
+    await fireCtrlO('primary')
+    assert.equal(soloShell.getAttribute('aria-expanded'), 'true')
+    assert.ok(ui.host.querySelector('button[aria-haspopup="dialog"]') && !document.querySelector('.helmx-timeline-detail'))
+    await fireCtrlO('primary')
+    assert.equal(soloShell.getAttribute('aria-expanded'), 'false')
   })
 
   test('ConversationPane 顶栏、标题 Popover、分屏按钮顺序，以及父会话/分叉（含已删除源）/右侧舞台血缘导航', async () => {
@@ -524,7 +538,7 @@ describe('timeline-workbench-ux', () => {
       const spillList = ui.host.querySelector('.artifact-spill-list')!
       assert.match(spillList.textContent ?? '', /bash-stdout-001\.log.*bash-stdout-002\.log/s)
 
-      await actClick(spillList.querySelector<HTMLButtonElement>('button[aria-label="Preview bash-stdout-001.log"]'))
+      await actClick(spillList.querySelector<HTMLButtonElement>('[data-artifact-id="art-spill-1"] button'))
       assert.equal(store.getRightStage().previewKey, 'artifact:art-spill-1')
       assert.ok(store.getRightStage().tabs.some((f) => f.kind === 'artifact' && f.artifactId === 'art-spill-1'))
 
@@ -583,7 +597,7 @@ describe('timeline-workbench-ux', () => {
       await waitForCondition(() => ui.host.querySelector('[aria-label="工作台面板"]') !== null)
       for (const sel of ['[aria-label="工作台面板"]', '[aria-label="收起右侧面板"]', '[aria-label="正式产物"]']) assert.ok(ui.host.querySelector(sel) !== null)
       assert.ok([...ui.host.querySelectorAll('.right-stage-tab-bar [role="tab"]')].some((el) => el.textContent?.includes('产物')))
-      for (const pat of [/正式产物/, /预览/, /下载/]) assert.match(ui.host.textContent ?? '', pat)
+      for (const pat of [/正式产物/, /report.md/, /下载/]) assert.match(ui.host.textContent ?? '', pat)
       await act(async () => { storeZh.setLocale('en') })
       await ui.render(storeZh, e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }))
       assert.ok(ui.host.querySelector('[aria-label="Workbench panel"]') !== null && ui.host.querySelector('[aria-label="Collapse right panel"]') !== null)

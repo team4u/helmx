@@ -1,9 +1,9 @@
-/** State, drawer routing, and actions model for the `builtin:tiers` manager screen (Fast Refresh friendly). */
+/** State, dialog routing, and actions model for the `builtin:tiers` manager screen (Fast Refresh friendly). */
 import { useMemo, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   useHostModels, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale,
-  usePluginTranslator, useScreenDrawer,
+  usePluginTranslator, useScreenDialog,
 } from '@helmx/plugin-client'
 import {
   TIERS_STATE_DOC, createEmptyTierDraft, filterTierItems, getStarterTierPresets, isTierDraftDirty,
@@ -15,7 +15,7 @@ import {
   tiersTemplateDeletedNotice, tiersTemplateSavedNotice, tiersTierDeletedNotice, tiersTierSavedNotice,
 } from './copy.ts'
 
-export type TiersManagerScreenProps = Partial<ScreenProps> & { inlineDrawer?: boolean }
+export type TiersManagerScreenProps = Partial<ScreenProps> & { inlineDialog?: boolean }
 export type TiersManagerModel = ReturnType<typeof useTiersManagerModel>
 
 const VALIDATION_ERROR_COPY = { id_required: C.errIdRequired, duplicate_id: C.errDuplicateId, model_required: C.errModelRequired } as const
@@ -32,11 +32,11 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const models = hostModels?.models ?? []
 
   const actions = usePluginAction({ formatError: (err) => tiersActionFailed(err, locale) })
-  const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
+  const dialog = useScreenDialog({ param: 'edit', createParam: 'create', scope: props })
   const hasHostParams = typeof props.setParams === 'function'
   const [localTab, setLocalTab] = useState<TiersManagerTab>('tiers')
   const activeTab: TiersManagerTab = hasHostParams ? (props.params?.['tab'] === 'templates' ? 'templates' : 'tiers') : localTab
-  const { itemId: editingId, creating, open: drawerOpen } = drawer
+  const { itemId: editingId, creating, open: dialogOpen } = dialog
 
   const setActiveTab = (tab: TiersManagerTab): void => {
     if (hasHostParams) props.setParams?.({ tab: tab === 'tiers' ? undefined : tab })
@@ -53,13 +53,13 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const filteredItems = useMemo(() => filterTierItems(tierItems, { query }), [tierItems, query])
   const existingIds = useMemo(() => new Set(Object.keys(parsed.tiers)), [parsed.tiers])
   const editingItem = useMemo(() => (editingId !== undefined ? tierItems.find((item) => item.id === editingId) : undefined), [tierItems, editingId])
-  const drawerTargetKey = creating ? `create:${pendingPreset?.id ?? ''}` : editingId !== undefined ? `edit:${editingId}:${editingItem ? 'ready' : 'missing'}` : 'closed'
+  const dialogTargetKey = creating ? `create:${pendingPreset?.id ?? ''}` : editingId !== undefined ? `edit:${editingId}:${editingItem ? 'ready' : 'missing'}` : 'closed'
 
   const initialDraft = () => editingItem ? tierSpecToDraft(editingItem.id, editingItem.spec) : createEmptyTierDraft(creating ? pendingPreset : undefined)
-  const [form, setForm] = useState(() => ({ target: drawerTargetKey, draft: initialDraft(), error: null as string | null }))
-  if (form.target !== drawerTargetKey) {
-    setForm({ target: drawerTargetKey, draft: initialDraft(), error: null })
-    if (!drawerOpen) {
+  const [form, setForm] = useState(() => ({ target: dialogTargetKey, draft: initialDraft(), error: null as string | null }))
+  if (form.target !== dialogTargetKey) {
+    setForm({ target: dialogTargetKey, draft: initialDraft(), error: null })
+    if (!dialogOpen) {
       setPendingPreset(undefined)
       setPendingDeleteTier(null)
     }
@@ -69,7 +69,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
   const patchDraft = (patch: Partial<TierFormDraft>): void => {
     setForm((current) => ({ ...current, draft: { ...current.draft, ...patch }, error: null }))
   }
-  const closeDrawer = (): void => { setFormError(null); setPendingPreset(undefined); drawer.close() }
+  const closeDialog = (): void => { setFormError(null); setPendingPreset(undefined); dialog.close() }
 
   return {
     loading: rawDoc === undefined,
@@ -87,21 +87,21 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
     setActiveTab,
     query,
     setQuery,
-    drawerOpen,
+    dialogOpen,
     creating,
     editingId,
     editingItem,
     selectedStarterId: creating ? pendingPreset?.id : undefined,
-    openCreateDrawer: (preset?: StarterTierPreset): void => {
+    openCreateDialog: (preset?: StarterTierPreset): void => {
       actions.clearError()
       setPendingPreset(preset)
       if (creating) setForm({ ...form, draft: createEmptyTierDraft(preset), error: null })
-      drawer.openCreate()
+      dialog.openCreate()
     },
-    openEditDrawer: (tierId: string): void => {
-      actions.clearError(); setFormError(null); setPendingPreset(undefined); drawer.openItem(tierId)
+    openEditDialog: (tierId: string): void => {
+      actions.clearError(); setFormError(null); setPendingPreset(undefined); dialog.openItem(tierId)
     },
-    closeDrawer,
+    closeDialog,
     draft,
     patchDraft,
     applyPreset: ({ id, suggestedThinkingLevel, description }: StarterTierPreset) => patchDraft({ id, suggestedThinkingLevel, description }),
@@ -117,7 +117,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
           ctx.notify(tiersTierSavedNotice(checked.payload.id, locale))
           setPendingPreset(undefined)
           if (creating && !hasHostParams) setLocalTab('tiers')
-          drawer.close(creating ? { tab: undefined } : undefined)
+          dialog.close(creating ? { tab: undefined } : undefined)
         },
       })
     },
@@ -131,9 +131,9 @@ export function useTiersManagerModel(props: TiersManagerScreenProps) {
         key: `remove:${target.id}`,
         onSuccess: () => {
           ctx.notify(tiersTierDeletedNotice(target.id, locale))
-          if (editingId === target.id) closeDrawer()
+          if (editingId === target.id) closeDialog()
         },
-        onError: (msg) => { if (drawerOpen) setFormError(msg) },
+        onError: (msg) => { if (dialogOpen) setFormError(msg) },
       })
     },
     applyTemplate: (tpl: TierTemplateView): void => {

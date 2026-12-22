@@ -89,7 +89,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
   const navigation = clickTarget !== undefined ? {
     label: [title, displaySummary, seqBadge, clickTarget.kind === 'member' && facts.memberName ? C.traceOpenMemberLabel(facts.memberName, locale) : C.traceOpenWorkbenchLabel(locale)].filter(Boolean).join(' · '),
     onClick: () => {
-      if (clickTarget.kind === 'member') { ctx.openConversationDrawer(clickTarget.conversationId); return }
+      if (clickTarget.kind === 'member') { ctx.openConversationInSplit(clickTarget.conversationId); return }
       const focusParams: Record<string, unknown> = { ...(targetGroupId !== undefined ? { groupId: targetGroupId } : {}), ...(facts.seq !== undefined ? { postSeq: facts.seq } : {}) }
       ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, Object.keys(focusParams).length > 0 ? focusParams : undefined)
     },
@@ -100,7 +100,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
       title={title} icon={isError ? 'x' : facts.toolName === 'swarm_dispatch_worker' ? 'bot' : 'network'} stacked={facts.model !== undefined}
       error={isError} errorLabel={failedLabel} badges={dispatchStandbyBadge} summary={displaySummary}
       secondary={facts.model !== undefined ? <ModelBadge model={facts.model} thinkingLevel={facts.thinkingLevel} /> : undefined}
-      disclosure={props.disclosure} navigation={navigation}
+      detail={props.detail} navigation={navigation}
       status={seqBadge ? <Badge tone="neutral" mono>{seqBadge}</Badge> : undefined}
       statusLight={isError ? undefined : <StatusLight tone={lightTone} label={lightLabel} />}
       trailing={elapsedMs !== undefined ? formatDurationMs(elapsedMs) : undefined}

@@ -1,9 +1,9 @@
-/** Right-side detail drawer for creating or editing a single model tier (`builtin:tiers`). */
-import type { KeyboardEvent, ReactNode } from 'react'
+/** Detail dialog for creating or editing a single model tier (`builtin:tiers`). */
+import type { ReactNode } from 'react'
 import type { HostModelsSlice } from '@helmx/protocol/browser'
 import {
-  Badge, Button, Callout, DetailDrawer, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
-  isImeComposingEvent, type BadgeTone, type LocalizedText,
+  Badge, Button, Callout, ModalDialog, Field, Input, Stack, Textarea, ToggleChip, ToggleChipGroup,
+  type BadgeTone, type LocalizedText,
 } from '@helmx/ui'
 import { ModelPickerControl, resolveDefaultChainThinkingLevel, type ModelPickerControlCopy } from '@helmx/plugin-client'
 import type { StarterTierPreset, TierAvailabilityStatus, TierFormDraft, TierItemView } from './models.ts'
@@ -15,7 +15,7 @@ const STATUS_BADGE: Readonly<Record<TierAvailabilityStatus, { tone: BadgeTone; c
   unavailable: { tone: 'warn', copy: C.statusUnavailable },
 }
 
-export interface TierDetailDrawerProps {
+export interface TierDetailDialogProps {
   open: boolean; mode: 'create' | 'edit'; inline?: boolean; draft: TierFormDraft; editingItem?: TierItemView
   existingIds: ReadonlySet<string>; starterPresets: ReadonlyArray<StarterTierPreset>; hostModels: HostModelsSlice | undefined
   pickerCopy: Partial<ModelPickerControlCopy>; dirty: boolean; saving: boolean; busy: boolean; error: string | null
@@ -25,10 +25,10 @@ export interface TierDetailDrawerProps {
   onSave: () => void; onRequestDelete: (item: TierItemView) => void; onClose: () => void
 }
 
-export function TierDetailDrawer({
+export function TierDetailDialog({
   open, mode, inline, draft, editingItem, existingIds, starterPresets, hostModels, pickerCopy,
   dirty, saving, busy, error, locale, translate: t, onNotice, onChange, onApplyPreset, onSave, onRequestDelete, onClose,
-}: TierDetailDrawerProps): ReactNode {
+}: TierDetailDialogProps): ReactNode {
   const missingTarget = mode === 'edit' && editingItem === undefined
   const availablePresets = mode === 'create' ? starterPresets.filter((p) => !existingIds.has(p.id)) : []
   const displayLevel = resolveDefaultChainThinkingLevel(hostModels, draft.model, draft.thinkingLevel, 'tier')
@@ -37,16 +37,11 @@ export function TierDetailDrawer({
   const statusBadge = editingItem !== undefined ? STATUS_BADGE[editingItem.status] : undefined
   const canSave = !busy && (mode === 'create' || dirty)
 
-  const handleFormKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (!isImeComposingEvent(e) && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter' && canSave) {
-      e.preventDefault(); onSave()
-    }
-  }
-
   return (
-    <DetailDrawer
+    <ModalDialog size="lg" fullscreenOnMobile
       open={open} onClose={onClose} inline={inline} closeWatcher={false} initialFocus={missingTarget ? 'container' : 'first-field'}
-      className="tiers-drawer-shell" bodyClassName="tiers-drawer"
+      onSubmit={!missingTarget && canSave ? onSave : undefined}
+      className="tiers-dialog-shell" bodyClassName="tiers-dialog"
       title={
         mode === 'create' ? t(C.drawerCreateTitle)
           : editingItem !== undefined ? <span className="mono"><span className="tiers-prefix">tier/</span>{editingItem.id}</span>
@@ -73,7 +68,7 @@ export function TierDetailDrawer({
       {missingTarget ? (
         <Callout tone="warn">{t(C.drawerNotFoundBody)}</Callout>
       ) : (
-        <div className="tiers-drawer-form" onKeyDown={handleFormKeyDown}>
+        <div className="tiers-dialog-form">
           <Stack gap="md">
             {error !== null && <Callout tone="err"><span>{error}</span></Callout>}
             {availablePresets.length > 0 && (
@@ -120,6 +115,6 @@ export function TierDetailDrawer({
           </Stack>
         </div>
       )}
-    </DetailDrawer>
+    </ModalDialog>
   )
 }

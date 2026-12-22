@@ -267,7 +267,7 @@ test('core skills, CLI, UI SDK, and helmx-ui HIG single-source drift guards', as
   for (const ref of ['references/backend-api.md', 'references/frontend-sdk.md', 'references/ui-hig.md', 'references/ui-patterns.md', 'references/code-splitting.md']) {
     assert.ok(PLUGIN_DEV_SKILL_MD.includes(ref))
   }
-  for (const marker of ['<TabsList scrollable>', '<DropdownMenuItem icon description shortcut trailing checked danger>', 'surface="subtle"', 'surface="frameless"', '<ModalDialog size="sm|md|lg|fullscreen">', '<Kbd', '.helmx-toolbar-pill', '.section-flat', '.modal-header', '.modal-backdrop', '.modal-fullscreen', '.kbd-hint', '<EmptyState compact|prominent>', '<LoadingState>', '<TimelineRow>', 'disclosure={props.disclosure}', '<PaneToolbar', 'responsiveLabel', '.helmx-pane-toolbar-title', '@container (max-width: 680px)']) {
+  for (const marker of ['<TabsList scrollable>', '<DropdownMenuItem icon description shortcut trailing checked danger>', 'surface="subtle"', 'surface="frameless"', '<ModalDialog size="sm|md|lg|fullscreen">', '<Kbd', '.helmx-toolbar-pill', '.section-flat', '.modal-header', '.modal-backdrop', '.modal-fullscreen', '.kbd-hint', '<EmptyState compact|prominent>', '<LoadingState>', '<TimelineRow>', 'detail={props.detail}', '<PaneToolbar', 'responsiveLabel', '.helmx-pane-toolbar-title', '@container (max-width: 680px)']) {
     assert.ok(HELMX_UI_HIG_BODY_MD.includes(marker), `HELMX_UI_HIG_BODY_MD missing ${marker}`)
   }
   assert.equal(/\p{Extended_Pictographic}/u.test(skillRaw) || /\p{Extended_Pictographic}/u.test(patternsRaw), false)

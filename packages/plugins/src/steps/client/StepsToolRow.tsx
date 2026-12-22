@@ -34,12 +34,12 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
   return (
     <TimelineRow
       title={t(STEPS_COPY.toolTitle)}
-      icon={isRunning ? 'loader' : isError ? 'x' : 'check-square'}
-      spinning={isRunning}
+      icon={isError ? 'x' : isRunning ? 'loader' : 'check-square'}
+      spinning={isRunning && !isError}
       error={isError}
       errorLabel={failedLabel}
       summary={summary}
-      disclosure={props.disclosure}
+      detail={props.detail}
       status={badge}
       statusLight={isError ? undefined : <StatusLight tone={lightTone} label={lightLabel} />}
       trailing={!isRunning && props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}

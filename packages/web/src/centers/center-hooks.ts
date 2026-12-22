@@ -109,7 +109,7 @@ export function useAsyncOps<K extends string = 'default'>() {
   return useMemo(() => ({ invalidate, begin, isMounted }), [invalidate, begin, isMounted])
 }
 
-/** Layered Esc guard for DetailDrawer `onEscapeKeyDown`: clears a focused filter input before dismissing. */
+/** Layered Esc guard for ModalDialog `onEscapeKeyDown`: clears a focused filter input before dismissing. */
 export function useEscClearInput(
   inputRef: RefObject<HTMLInputElement | null>,
   value: string,

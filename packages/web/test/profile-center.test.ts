@@ -15,9 +15,9 @@ import {
   resolveEffectiveProfileModel, resolveProfileModel,
 } from '../src/profiles/profile-center-model.js'
 import { ProfileCard } from '../src/profiles/ProfileCard.js'
-import { ProfileDetailDrawer } from '../src/profiles/ProfileDetailDrawer.js'
+import { ProfileDetailDialog } from '../src/profiles/ProfileDetailDialog.js'
 import { ProfileCenter } from '../src/profiles/ProfileCenter.js'
-import { TemplateDetailDrawer } from '../src/profiles/TemplateDetailDrawer.js'
+import { TemplateDetailDialog } from '../src/profiles/TemplateDetailDialog.js'
 import { buildTemplateSavePayload, filterTemplates, templateIdValid, validateTemplateForm } from '../src/profiles/template-form-model.js'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { makeTestStore } from './helpers/store.js'
@@ -57,8 +57,8 @@ const renderHtml = (element: React.ReactElement, storeOpts?: Parameters<typeof m
 const renderCardHtml = (el: React.ReactElement, uiContributions: PluginUiContribution[] = []) =>
   renderHtml(el, { uiContributions })
 
-const drawerEl = (props: Partial<ComponentProps<typeof ProfileDetailDrawer>>) =>
-  e(ProfileDetailDrawer, { profile: mockProfiles[3], isNew: false, open: true, inline: true, onClose: () => {}, ...props })
+const drawerEl = (props: Partial<ComponentProps<typeof ProfileDetailDialog>>) =>
+  e(ProfileDetailDialog, { profile: mockProfiles[3], isNew: false, open: true, inline: true, onClose: () => {}, ...props })
 
 const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation({
@@ -216,13 +216,13 @@ test('ProfileCard: SSR badges/short-model/node-inherit, Conversation stopPropaga
   }
 })
 
-// 3. ProfileDetailDrawer, ProfileCenter & TemplateDetailDrawer SSR tests
+// 3. ProfileDetailDialog, ProfileCenter & TemplateDetailDialog SSR tests
 
-test('ProfileDetailDrawer: SSR edit/system/new, ModelPickerControl, node binding, restrictToCwd, and PluginSlot injection', () => {
+test('ProfileDetailDialog: SSR edit/system/new, ModelPickerControl, node binding, restrictToCwd, and PluginSlot injection', () => {
   const baseStore = { models: mockModels, skills: mockSkills }
   const editHtml = renderHtml(drawerEl({}), baseStore)
   assertMatches(editHtml, [
-    /class="[^"]*primary-drawer-content[^"]*"/, '代码审查助手', 'code-reviewer', 'System prompt (SYSTEM.md)',
+    /class="[^"]*helmx-modal[^"]*"/, '代码审查助手', 'code-reviewer', 'System prompt (SYSTEM.md)',
     'Available skills allowlist', 'Save profile', /class="btn btn-danger btn-sm"[^>]*>[\s\S]*?Delete profile/,
   ])
   for (const forbidden of [/id="profile-form-desc"/, /长期记忆 \(MEMORY\.md\)/, /长期记忆/, /text-err/, /unconfigured-provider\/unconfigured-model/, /Unconfigured Model/, EMOJI_RE]) {
@@ -275,16 +275,16 @@ test('ProfileDetailDrawer: SSR edit/system/new, ModelPickerControl, node binding
   assertMatches(slotHtml, ['data-probe="memory"', '长期记忆 (code-reviewer)', '启用长期记忆'])
 })
 
-test('ProfileCenter & TemplateDetailDrawer: SSR en/empty/zh-CN, dual tabs, template validation/payload, zero emoji & zero <select>', () => {
-  const enCenter = renderHtml(e(ProfileCenter, { isSplit: false, inlineDrawer: true }), { profiles: mockProfiles, models: mockModels, skills: mockSkills, primaryTarget: { kind: 'profiles' } })
+test('ProfileCenter & TemplateDetailDialog: SSR en/empty/zh-CN, dual tabs, template validation/payload, zero emoji & zero <select>', () => {
+  const enCenter = renderHtml(e(ProfileCenter, { isSplit: false, inlineDialog: true }), { profiles: mockProfiles, models: mockModels, skills: mockSkills, primaryTarget: { kind: 'profiles' } })
   assertMatches(enCenter, ['data-view="profile-center"', 'Agent Profile Center', 'New profile', 'Search profile name, ID, model, tags or skills…', 'All', 'Built-in', 'Custom', 'SuperAgent 中枢', '巡检看门狗', '自定义专员', '代码审查助手'])
   assert.doesNotMatch(enCenter, EMOJI_RE)
 
-  const emptyCenter = renderHtml(e(ProfileCenter, { isSplit: true, inlineDrawer: true }), { profiles: [], primaryTarget: { kind: 'profiles' } })
+  const emptyCenter = renderHtml(e(ProfileCenter, { isSplit: true, inlineDialog: true }), { profiles: [], primaryTarget: { kind: 'profiles' } })
   assertMatches(emptyCenter, ['screen-pane is-split', 'btn-primary', 'No matching profiles', 'Try adjusting the search keywords or switching category tabs'])
   assert.doesNotMatch(emptyCenter, EMOJI_RE)
 
-  const zhCenter = renderHtml(e(ProfileCenter, { isSplit: false, inlineDrawer: true }), { locale: 'zh-CN', profiles: mockProfiles, models: mockModels, skills: mockSkills, primaryTarget: { kind: 'profiles' } })
+  const zhCenter = renderHtml(e(ProfileCenter, { isSplit: false, inlineDialog: true }), { locale: 'zh-CN', profiles: mockProfiles, models: mockModels, skills: mockSkills, primaryTarget: { kind: 'profiles' } })
   assertMatches(zhCenter, ['智能体角色中心', '新建角色', '搜索角色名称、ID、模型、标签或技能…', 'aria-label="角色分类筛选"', '全部', '自定义', '绑定模型：claude-3-7-sonnet', '技能配置：2 个技能', '个技能', '对话'])
   assert.doesNotMatch(zhCenter, /Agent Profile Center|New profile/)
   assert.doesNotMatch(zhCenter, EMOJI_RE)
@@ -307,25 +307,25 @@ test('ProfileCenter & TemplateDetailDrawer: SSR en/empty/zh-CN, dual tabs, templ
   )
 
   const zhTplOpts = { locale: 'zh-CN' as const, profiles: mockProfiles, templates: sampleTemplates, models: mockModels, primaryTarget: { kind: 'profiles' as const, tab: 'templates' as const } }
-  const tplCenter = renderHtml(e(ProfileCenter, { inlineDrawer: true }), zhTplOpts)
+  const tplCenter = renderHtml(e(ProfileCenter, { inlineDialog: true }), zhTplOpts)
   assertMatches(tplCenter, ['角色', '通用模板', '新建模板', '深度代码评审', 'code-review', '2 个变量', '每日总结'])
   assert.doesNotMatch(tplCenter, /<select\b/i)
   assert.doesNotMatch(tplCenter, EMOJI_RE)
 
-  const tplEdit = renderHtml(e(TemplateDetailDrawer, { template: sampleTemplates[0]!, isNew: false, open: true, inline: true, onClose: () => {} }), zhTplOpts)
+  const tplEdit = renderHtml(e(TemplateDetailDialog, { template: sampleTemplates[0]!, isNew: false, open: true, inline: true, onClose: () => {} }), zhTplOpts)
   assertMatches(tplEdit, ['深度代码评审', '删除模板', '保存模板', '@directory'])
   assert.doesNotMatch(tplEdit, /<select\b/i)
   assert.doesNotMatch(tplEdit, EMOJI_RE)
 
-  const tplNew = renderHtml(e(TemplateDetailDrawer, { template: null, isNew: true, open: true, inline: true, onClose: () => {} }), { locale: 'en', models: mockModels })
+  const tplNew = renderHtml(e(TemplateDetailDialog, { template: null, isNew: true, open: true, inline: true, onClose: () => {} }), { locale: 'en', models: mockModels })
   assertMatches(tplNew, ['New global template', 'Save template'])
   assert.doesNotMatch(tplNew, /Delete template|<select\b/i)
   assert.doesNotMatch(tplNew, EMOJI_RE)
 })
 
-// 4. Interactive ProfileDetailDrawer tests
+// 4. Interactive ProfileDetailDialog tests
 
-test('ProfileDetailDrawer: per-model thinking default, SSE refresh preservation, and typing during async save', async () => {
+test('ProfileDetailDialog: per-model thinking default, SSE refresh preservation, and typing during async save', async () => {
   await withTestStore(
     drawerEl({ profile: { ...mockProfiles[3], model: 'claude-3-7-sonnet', defaultModel: 'claude-3-7-sonnet', thinkingLevel: 'low' } }),
     { models: mockModels, modelDefaults: { modelThinkingLevels: { 'claude-3-7-sonnet': 'high' } }, skills: mockSkills },
@@ -367,7 +367,7 @@ test('ProfileDetailDrawer: per-model thinking default, SSE refresh preservation,
   )
 })
 
-test('ProfileDetailDrawer: zh-CN switch, override chain, settings search, and duplicate ID guard', async () => {
+test('ProfileDetailDialog: zh-CN switch, override chain, settings search, and duplicate ID guard', async () => {
   localStorage.clear()
 
   const mounted = await mountWithTestStore(drawerEl({}), {
@@ -388,9 +388,9 @@ test('ProfileDetailDrawer: zh-CN switch, override chain, settings search, and du
     await mounted.rerender(drawerEl({ profile: { id: 'assistant', name: 'Assistant', nodeId: 'gpu-offline', cwd: 'relative/path' }, isNew: false }))
     assertMatches(host.textContent ?? '', ['Effective model & override chain', 'openai/gpt-4o', 'Relative path detected', 'Node "gpu-offline" is currently offline'])
 
-    assert.ok(host.querySelector('.center-drawer-search') === null)
+    assert.ok(host.querySelector('.center-dialog-search') === null)
     await actClick(buttonByText(host, 'Search settings')!)
-    await actType(host.querySelector<HTMLInputElement>('.center-drawer-search .search-box input')!, 'guardrail')
+    await actType(host.querySelector<HTMLInputElement>('.center-dialog-search .search-box input')!, 'guardrail')
     assert.ok(host.querySelector('#profile-form-restrict-cwd') !== null && (host.textContent ?? '').includes('Advanced workspace guardrails'))
 
     await mounted.rerender(drawerEl({ profile: null, isNew: true }))

@@ -1,13 +1,13 @@
 /**
- * Unified Shortcuts & Mobile Keybar Manager (`TerminalShortcutsDrawer`),
+ * Unified Shortcuts & Mobile Keybar Manager (`TerminalShortcutsDialog`),
  * Desktop Shortcut Popover (`DesktopShortcutPopover`), and pinned `DesktopMacroStrip`.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { TERMINAL_SHORTCUTS } from '../shortcuts.js'
 import './terminal-input.css'
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import {
-  Button, Callout, ConfirmDialog, DetailDrawer, EmptyState, IconButton, Popover, PopoverContent,
+  Button, Callout, ConfirmDialog, ModalDialog, EmptyState, IconButton, Popover, PopoverContent,
   PopoverHeader, PopoverPortal, PopoverTrigger, SearchBox, Stack, TabCount, Tabs, TabsList, TabsTrigger,
   formatShortcutDisplay, isImeComposingEvent, useListKeyboardNav, usePersistedState, useScreenTabHost, type HelmxIconName,
 } from '@helmx/ui'
@@ -29,7 +29,7 @@ import { moveArrayItem } from './shortcut-reorder.ts'
 import { KeybindingChipList, ProcessScopeChips, type KeybindingChipSection } from './shortcut-shared.tsx'
 import { MacroEditorForm, MacroListView, MobileKeybarEditor } from './ShortcutEditorList.tsx'
 
-export type TerminalShortcutsDrawerTab = 'macros' | 'keybar'
+export type TerminalShortcutsDialogTab = 'macros' | 'keybar'
 
 const preventMouse = (e: MouseEvent): void => e.preventDefault()
 const isEditableTarget = (el: Element | null): boolean =>
@@ -226,10 +226,10 @@ export function DesktopMacroStrip({
   )
 }
 
-// --- TerminalShortcutsDrawer ---
+// --- TerminalShortcutsDialog ---
 export interface TerminalShortcutCreateSeed { readonly text: string; readonly process?: string }
-export interface TerminalShortcutsDrawerProps {
-  open: boolean; inline?: boolean; onClose: () => void; initialTab?: TerminalShortcutsDrawerTab
+export interface TerminalShortcutsDialogProps {
+  open: boolean; inline?: boolean; onClose: () => void; initialTab?: TerminalShortcutsDialogTab
   initialMode?: 'list' | 'create'; initialCreateSeed?: TerminalShortcutCreateSeed | null
   preferencesOverride?: TerminalPreferencesDoc; presets?: readonly TerminalPreset[]
 }
@@ -244,13 +244,13 @@ const EMPTY_DRAFT: MacroDraftState = {
   label: '', labelTouched: false, icon: 'zap', showInDesktop: true, pinToMobileBar: false, processes: [],
 }
 
-export function TerminalShortcutsDrawer({
+export function TerminalShortcutsDialog({
   open, inline, onClose, initialTab = 'macros', initialMode = 'list', initialCreateSeed = null, preferencesOverride, presets,
-}: TerminalShortcutsDrawerProps): ReactNode {
+}: TerminalShortcutsDialogProps): ReactNode {
   const ctx = usePluginContext(), t = usePluginTranslator(), { active: screenActive } = useScreenTabHost()
   const drawerBodyRef = useRef<HTMLDivElement | null>(null)
   const prefs = useTerminalPreferences(preferencesOverride)
-  const [activeTab, setActiveTab] = useState<TerminalShortcutsDrawerTab>(initialTab)
+  const [activeTab, setActiveTab] = useState<TerminalShortcutsDialogTab>(initialTab)
   const [listSearch, setListSearch] = useState('')
   const [processFilter, setProcessFilter] = useState('all')
   const [editing, setEditing] = useState<'create' | TerminalKeybinding | null>(null)
@@ -429,40 +429,117 @@ export function TerminalShortcutsDrawer({
   const dialogBase = { inline, danger: true, pending: saving }
 
   return (
-    <DetailDrawer
-      open={open} onClose={onClose} inline={inline} closeWatcher={false}
-      title={isEditing ? (isEditingExisting ? editing.label : t(TERMINAL_INPUT_COPY.kbNewTitle)) : t(TERMINAL_INPUT_COPY.unifiedManagerTitle)}
-      initialFocus={isEditing ? 'first-field' : 'container'}
-      onEscapeKeyDown={(event) => { if (isEditing) { event.preventDefault(); closeEditor() } }}
-      footer={
-        <div className="flex-row-sm w-full">
-          {isEditing ? (
-            isEditingExisting ? <Button variant="danger" size="sm" icon="trash-2" disabled={saving} onClick={() => setDeleteTarget(editing)}>{t(TERMINAL_INPUT_COPY.kbDelete)}</Button> : null
-          ) : (
-            <Button variant="secondary" size="sm" icon="rotate-ccw" disabled={saving} data-testid={activeTab === 'macros' ? 'terminal-kb-reset-defaults' : 'terminal-toolbar-reset-defaults'} onClick={() => setResetTarget(activeTab)}>
-              {t(TERMINAL_INPUT_COPY.kbResetDefaults)}
-            </Button>
-          )}
-          <div className="flex-1" />
-          {isEditing ? (
-            <>
-              <Button variant="ghost" size="sm" disabled={saving} onClick={closeEditor}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
-              <Button variant="primary" size="sm" pending={saving} disabled={!canSaveMacro} data-testid="terminal-kb-save-btn" onClick={() => void handleSaveEditor()}>{t(TERMINAL_INPUT_COPY.save)}</Button>
-            </>
-          ) : activeTab === 'macros' ? (
-            <Button variant="primary" size="sm" icon="plus" disabled={saving} data-testid="terminal-kb-new-btn" onClick={() => openCreateEditor({ defaultProcess: activeCreateProcess })}>{t(TERMINAL_INPUT_COPY.kbNewButton)}</Button>
-          ) : (
-            <>
-              <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
-              <Button variant="primary" size="sm" pending={saving} disabled={!keybarDirty} data-testid="terminal-toolbar-save-btn" onClick={async () => { if (!saving && (await persistPreferences({ mobileToolbarIds: draftIds }))) onClose() }}>
-                {t(TERMINAL_INPUT_COPY.save)}
+    <>
+      <ModalDialog size="lg" fullscreenOnMobile
+        open={open} onClose={onClose} inline={inline} closeWatcher={false}
+        title={isEditing ? (isEditingExisting ? editing.label : t(TERMINAL_INPUT_COPY.kbNewTitle)) : t(TERMINAL_INPUT_COPY.unifiedManagerTitle)}
+        initialFocus={isEditing ? 'first-field' : 'container'}
+        onSubmit={isEditing && canSaveMacro ? () => void handleSaveEditor() : undefined}
+        onEscapeKeyDown={(event) => { if (isEditing) { event.preventDefault(); closeEditor() } }}
+        footer={
+          <div className="flex-row-sm w-full">
+            {isEditing ? (
+              isEditingExisting ? <Button variant="danger" size="sm" icon="trash-2" disabled={saving} onClick={() => setDeleteTarget(editing)}>{t(TERMINAL_INPUT_COPY.kbDelete)}</Button> : null
+            ) : (
+              <Button variant="secondary" size="sm" icon="rotate-ccw" disabled={saving} data-testid={activeTab === 'macros' ? 'terminal-kb-reset-defaults' : 'terminal-toolbar-reset-defaults'} onClick={() => setResetTarget(activeTab)}>
+                {t(TERMINAL_INPUT_COPY.kbResetDefaults)}
               </Button>
-            </>
-          )}
+            )}
+            <div className="flex-1" />
+            {isEditing ? (
+              <>
+                <Button variant="ghost" size="sm" disabled={saving} onClick={closeEditor}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
+                <Button variant="primary" size="sm" pending={saving} disabled={!canSaveMacro} data-testid="terminal-kb-save-btn" onClick={() => void handleSaveEditor()}>{t(TERMINAL_INPUT_COPY.save)}</Button>
+              </>
+            ) : activeTab === 'macros' ? (
+              <Button variant="primary" size="sm" icon="plus" disabled={saving} data-testid="terminal-kb-new-btn" onClick={() => openCreateEditor({ defaultProcess: activeCreateProcess })}>{t(TERMINAL_INPUT_COPY.kbNewButton)}</Button>
+            ) : (
+              <>
+                <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>{t(TERMINAL_INPUT_COPY.cancel)}</Button>
+                <Button variant="primary" size="sm" pending={saving} disabled={!keybarDirty} data-testid="terminal-toolbar-save-btn" onClick={async () => { if (!saving && (await persistPreferences({ mobileToolbarIds: draftIds }))) onClose() }}>
+                  {t(TERMINAL_INPUT_COPY.save)}
+                </Button>
+              </>
+            )}
+          </div>
+        }
+      >
+        <div
+          ref={drawerBodyRef}
+          data-testid={activeTab === 'keybar' ? 'terminal-toolbar-manager-drawer' : 'terminal-keybinding-manager-drawer'}
+        >
+          <Stack gap="md">
+            {!isEditing ? (
+              <Tabs variant="underline" value={activeTab} onValueChange={(next) => { if (next === 'macros' || next === 'keybar') { setActiveTab(next); setErrorMessage(null) } }}>
+                <TabsList scrollable>
+                  <TabsTrigger value="macros" data-testid="terminal-shortcuts-tab-macros">{t(TERMINAL_INPUT_COPY.unifiedTabMacros)}<TabCount>{displayedBindings.length}</TabCount></TabsTrigger>
+                  <TabsTrigger value="keybar" data-testid="terminal-shortcuts-tab-keybar">{t(TERMINAL_INPUT_COPY.unifiedTabKeybar)}<TabCount>{draftIds.length}</TabCount></TabsTrigger>
+                </TabsList>
+              </Tabs>
+            ) : null}
+            {errorMessage ? <Callout tone="err">{errorMessage}</Callout> : null}
+            {activeTab === 'macros' && !isEditing ? (
+              <MacroListView
+                bindings={displayedBindings} filteredList={filteredList} listSearch={listSearch} onListSearchChange={setListSearch}
+                availableProcesses={availableProcesses} processFilter={effectiveProcessFilter} onProcessFilterChange={setProcessFilter}
+                mobileBarSet={mobileBarSet} saving={saving} onCreate={() => openCreateEditor({ defaultProcess: activeCreateProcess })}
+                onEdit={openEditEditor} onDelete={setDeleteTarget} onReorder={(from, to) => void handleReorderMacros(from, to)}
+              />
+            ) : activeTab === 'macros' && isEditing ? (
+              <MacroEditorForm
+                {...draft} isEditingExisting={isEditingExisting} isCoarsePointer={isCoarsePointer} effectiveLabel={effectiveLabel}
+                knownProcesses={availableProcesses} presets={presets} recording={recording} onBack={closeEditor}
+                onApplyTemplate={(tpl: KeybindingQuickTemplate) => {
+                  const inf = inferMacroEditorDraft({ steps: tpl.steps.map((s) => ({ ...s })) })
+                  patchDraft({ editorMode: inf.mode, commandDraft: inf.command, chordDraft: inf.chord, steps: inf.steps, label: tpl.label, labelTouched: true, icon: tpl.icon, selectedStepIdx: null })
+                }}
+                onModeChange={handleModeChange}
+                onCommandDraftChange={(fn) => setDraft((prev) => ({ ...prev, commandDraft: fn(prev.commandDraft) }))}
+                onChordDraftChange={(fn) => setDraft((prev) => ({ ...prev, chordDraft: fn(prev.chordDraft) }))}
+                onToggleRecording={() => setRecording((prev) => { if (!prev && document.activeElement instanceof HTMLElement) document.activeElement.blur(); return !prev })}
+                onClearSteps={() => patchDraft({ steps: [], selectedStepIdx: null })}
+                onSelectStep={(selectedStepIdx) => patchDraft({ selectedStepIdx })}
+                onMoveSelectedStep={(delta) => setDraft((prev) => {
+                  if (prev.selectedStepIdx === null) return prev
+                  const nextIdx = prev.selectedStepIdx + delta
+                  return nextIdx < 0 || nextIdx >= prev.steps.length ? prev : { ...prev, steps: moveArrayItem(prev.steps, prev.selectedStepIdx, nextIdx), selectedStepIdx: nextIdx }
+                })}
+                onDeleteSelectedStep={() => setDraft((prev) => prev.selectedStepIdx === null ? prev : { ...prev, steps: prev.steps.filter((_, i) => i !== prev.selectedStepIdx), selectedStepIdx: null })}
+                onUpdateSelectedStepValue={(val) => setDraft((prev) => prev.selectedStepIdx === null ? prev : {
+                  ...prev,
+                  steps: prev.steps.map((step, i) => {
+                    if (i !== prev.selectedStepIdx) return step
+                    if (step.kind === 'delay') { const ms = clampDelayMs(val); return { kind: 'delay', value: String(ms), delayMs: ms } }
+                    return { ...step, value: val }
+                  }),
+                })}
+                onAppendSteps={appendSteps}
+                onLabelChange={(label) => patchDraft({ labelTouched: true, label })}
+                onIconChange={(icon) => patchDraft({ icon })}
+                onPinToMobileBarChange={(pinToMobileBar) => patchDraft({ pinToMobileBar })}
+                onShowInDesktopChange={(showInDesktop) => patchDraft({ showInDesktop })}
+                onToggleProcess={(proc) => setDraft((prev) => ({ ...prev, processes: prev.processes.includes(proc) ? prev.processes.filter((x) => x !== proc) : [...prev.processes, proc].slice(0, 16) }))}
+                onAddProcesses={(nextProcs) => setDraft((prev) => {
+                  const next = [...prev.processes]
+                  for (const proc of nextProcs) if (!next.includes(proc) && next.length < 16) next.push(proc)
+                  return { ...prev, processes: next }
+                })}
+              />
+            ) : (
+              <MobileKeybarEditor
+                draftIds={draftIds} keybindings={prefs.keybindings} selectedKeybarId={selectedKeybarId} onSelectKeybarId={setSelectedKeybarId}
+                onToggleItem={(id) => setDraftIds((prev) => {
+                  if (prev.includes(id)) { if (selectedKeybarId === id) setSelectedKeybarId(null); return prev.filter((x) => x !== id) }
+                  return [...prev, id]
+                })}
+                onMoveItem={(from, to) => setDraftIds((prev) => moveArrayItem(prev, from, to))}
+                onCreatePinnedMacro={() => openCreateEditor({ pinMobile: true })}
+              />
+            )}
+          </Stack>
         </div>
-      }
-      aux={
-        <>
+      </ModalDialog>
+      <>
           <ConfirmDialog {...dialogBase} open={deleteTarget !== null} onOpenChange={(next) => { if (!next) setDeleteTarget(null) }} title={t(TERMINAL_INPUT_COPY.kbDeleteConfirmTitle)} description={t(TERMINAL_INPUT_COPY.kbDeleteConfirmDesc)} confirmText={t(TERMINAL_INPUT_COPY.kbDelete)} onConfirm={() => void handleConfirmDelete()} />
           <ConfirmDialog
             {...dialogBase} open={resetTarget !== null} onOpenChange={(next) => { if (!next) setResetTarget(null) }}
@@ -471,85 +548,6 @@ export function TerminalShortcutsDrawer({
             confirmText={t(TERMINAL_INPUT_COPY.kbResetDefaults)} cancelText={t(TERMINAL_INPUT_COPY.cancel)} onConfirm={() => void handleConfirmReset()}
           />
         </>
-      }
-    >
-      <div
-        ref={drawerBodyRef}
-        data-testid={activeTab === 'keybar' ? 'terminal-toolbar-manager-drawer' : 'terminal-keybinding-manager-drawer'}
-        onKeyDown={(e: ReactKeyboardEvent<HTMLDivElement>) => {
-          if (!isImeComposingEvent(e) && isEditing && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSaveMacro) { e.preventDefault(); void handleSaveEditor() }
-        }}
-      >
-        <Stack gap="md">
-          {!isEditing ? (
-            <Tabs variant="underline" value={activeTab} onValueChange={(next) => { if (next === 'macros' || next === 'keybar') { setActiveTab(next); setErrorMessage(null) } }}>
-              <TabsList scrollable>
-                <TabsTrigger value="macros" data-testid="terminal-shortcuts-tab-macros">{t(TERMINAL_INPUT_COPY.unifiedTabMacros)}<TabCount>{displayedBindings.length}</TabCount></TabsTrigger>
-                <TabsTrigger value="keybar" data-testid="terminal-shortcuts-tab-keybar">{t(TERMINAL_INPUT_COPY.unifiedTabKeybar)}<TabCount>{draftIds.length}</TabCount></TabsTrigger>
-              </TabsList>
-            </Tabs>
-          ) : null}
-          {errorMessage ? <Callout tone="err">{errorMessage}</Callout> : null}
-          {activeTab === 'macros' && !isEditing ? (
-            <MacroListView
-              bindings={displayedBindings} filteredList={filteredList} listSearch={listSearch} onListSearchChange={setListSearch}
-              availableProcesses={availableProcesses} processFilter={effectiveProcessFilter} onProcessFilterChange={setProcessFilter}
-              mobileBarSet={mobileBarSet} saving={saving} onCreate={() => openCreateEditor({ defaultProcess: activeCreateProcess })}
-              onEdit={openEditEditor} onDelete={setDeleteTarget} onReorder={(from, to) => void handleReorderMacros(from, to)}
-            />
-          ) : activeTab === 'macros' && isEditing ? (
-            <MacroEditorForm
-              {...draft} isEditingExisting={isEditingExisting} isCoarsePointer={isCoarsePointer} effectiveLabel={effectiveLabel}
-              knownProcesses={availableProcesses} presets={presets} recording={recording} onBack={closeEditor}
-              onApplyTemplate={(tpl: KeybindingQuickTemplate) => {
-                const inf = inferMacroEditorDraft({ steps: tpl.steps.map((s) => ({ ...s })) })
-                patchDraft({ editorMode: inf.mode, commandDraft: inf.command, chordDraft: inf.chord, steps: inf.steps, label: tpl.label, labelTouched: true, icon: tpl.icon, selectedStepIdx: null })
-              }}
-              onModeChange={handleModeChange}
-              onCommandDraftChange={(fn) => setDraft((prev) => ({ ...prev, commandDraft: fn(prev.commandDraft) }))}
-              onChordDraftChange={(fn) => setDraft((prev) => ({ ...prev, chordDraft: fn(prev.chordDraft) }))}
-              onToggleRecording={() => setRecording((prev) => { if (!prev && document.activeElement instanceof HTMLElement) document.activeElement.blur(); return !prev })}
-              onClearSteps={() => patchDraft({ steps: [], selectedStepIdx: null })}
-              onSelectStep={(selectedStepIdx) => patchDraft({ selectedStepIdx })}
-              onMoveSelectedStep={(delta) => setDraft((prev) => {
-                if (prev.selectedStepIdx === null) return prev
-                const nextIdx = prev.selectedStepIdx + delta
-                return nextIdx < 0 || nextIdx >= prev.steps.length ? prev : { ...prev, steps: moveArrayItem(prev.steps, prev.selectedStepIdx, nextIdx), selectedStepIdx: nextIdx }
-              })}
-              onDeleteSelectedStep={() => setDraft((prev) => prev.selectedStepIdx === null ? prev : { ...prev, steps: prev.steps.filter((_, i) => i !== prev.selectedStepIdx), selectedStepIdx: null })}
-              onUpdateSelectedStepValue={(val) => setDraft((prev) => prev.selectedStepIdx === null ? prev : {
-                ...prev,
-                steps: prev.steps.map((step, i) => {
-                  if (i !== prev.selectedStepIdx) return step
-                  if (step.kind === 'delay') { const ms = clampDelayMs(val); return { kind: 'delay', value: String(ms), delayMs: ms } }
-                  return { ...step, value: val }
-                }),
-              })}
-              onAppendSteps={appendSteps}
-              onLabelChange={(label) => patchDraft({ labelTouched: true, label })}
-              onIconChange={(icon) => patchDraft({ icon })}
-              onPinToMobileBarChange={(pinToMobileBar) => patchDraft({ pinToMobileBar })}
-              onShowInDesktopChange={(showInDesktop) => patchDraft({ showInDesktop })}
-              onToggleProcess={(proc) => setDraft((prev) => ({ ...prev, processes: prev.processes.includes(proc) ? prev.processes.filter((x) => x !== proc) : [...prev.processes, proc].slice(0, 16) }))}
-              onAddProcesses={(nextProcs) => setDraft((prev) => {
-                const next = [...prev.processes]
-                for (const proc of nextProcs) if (!next.includes(proc) && next.length < 16) next.push(proc)
-                return { ...prev, processes: next }
-              })}
-            />
-          ) : (
-            <MobileKeybarEditor
-              draftIds={draftIds} keybindings={prefs.keybindings} selectedKeybarId={selectedKeybarId} onSelectKeybarId={setSelectedKeybarId}
-              onToggleItem={(id) => setDraftIds((prev) => {
-                if (prev.includes(id)) { if (selectedKeybarId === id) setSelectedKeybarId(null); return prev.filter((x) => x !== id) }
-                return [...prev, id]
-              })}
-              onMoveItem={(from, to) => setDraftIds((prev) => moveArrayItem(prev, from, to))}
-              onCreatePinnedMacro={() => openCreateEditor({ pinMobile: true })}
-            />
-          )}
-        </Stack>
-      </div>
-    </DetailDrawer>
+    </>
   )
 }

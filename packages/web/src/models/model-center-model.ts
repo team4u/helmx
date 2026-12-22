@@ -50,7 +50,7 @@ export function parseCustomModelIds(raw: string): string[] {
   return Array.from(seen)
 }
 
-export function validateProviderDrawerDraft(
+export function validateProviderDialogDraft(
   input: {
     isNewCustom: boolean
     isCustom: boolean

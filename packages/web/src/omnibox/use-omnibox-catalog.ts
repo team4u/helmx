@@ -277,10 +277,10 @@ export function useOmniboxCatalog({
 
     if (intent.type === 'preview') { setPreviewCmd({ pluginId: intent.pluginId, spec: intent.spec }); return }
     if (intent.type === 'workspace-file') {
-      skipCloseAutoFocusRef.current = true
+      skipCloseAutoFocusRef.current = options?.forceSplit === true
       close()
       void openWorkspaceFileVerified(
-        { conversationId: intent.conversationId, path: intent.path, ...(intent.startLine !== undefined ? { startLine: intent.startLine } : {}), ...(intent.endLine !== undefined ? { endLine: intent.endLine } : {}), mode: options?.forceSplit === true ? 'pinned' : 'preview' },
+        { conversationId: intent.conversationId, path: intent.path, ...(intent.startLine !== undefined ? { startLine: intent.startLine } : {}), ...(intent.endLine !== undefined ? { endLine: intent.endLine } : {}), ...(options?.forceSplit === true ? { mode: 'pinned' as const } : {}) },
         { openFilePreview: actions.openFilePreview, pushNotice: actions.pushNotice, t },
       )
       return

@@ -57,9 +57,9 @@ test('plugins init --template app: files, content contracts, shared export parit
 
   const client = await fsp.readFile(path.join(dir, 'client', 'index.tsx'), 'utf8')
   assertMatches(client, [
-    'Screen', 'ScreenToolbar', 'SearchBox', 'Tabs', 'TabCount', 'List', 'ListRow', 'DetailDrawer',
+    'Screen', 'ScreenToolbar', 'SearchBox', 'Tabs', 'TabCount', 'List', 'ListRow', 'ModalDialog',
     'LoadingState', 'EmptyState', 'KvGrid', 'Checkbox', 'Button', 'Field', 'Input', 'StatusLight',
-    'usePluginDoc', 'usePluginAction', 'usePluginContext', 'useScreenDrawer', 'export function MainScreen', "'items'",
+    'usePluginDoc', 'usePluginAction', 'usePluginContext', 'useScreenDialog', 'export function MainScreen', "'items'",
   ])
   assertNotMatches(client, ['variant="default"', 'DataTable', /\b(font-medium|text-subtle|text-xs)\b/, "import './styles.css'", /\bapp-(form|input|done|col-check)\b/])
   await assert.rejects(fsp.access(path.join(dir, 'client', 'styles.css')))

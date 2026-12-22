@@ -164,11 +164,11 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         { flush: false },
       )
     },
-    openConversationDrawer: (id) => store.actions.openRightConversation(id),
-    openArtifactPreview: (artifactId, conversationId) => store.actions.openArtifactPreview({ artifactId, ...(conversationId !== undefined ? { conversationId } : {}) }),
+    openConversationInSplit: (id) => store.actions.openRightConversation(id),
+    openArtifactPreview: (artifactId, conversationId, mode) => store.actions.openArtifactPreview({ artifactId, ...(mode ? { mode } : {}), ...(conversationId !== undefined ? { conversationId } : {}) }),
     openWorkspaceFile: async (opts) =>
       (await openWorkspaceFileVerified(
-        { conversationId: opts.conversationId, path: opts.path, ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) },
+        { conversationId: opts.conversationId, path: opts.path, ...(opts.mode ? { mode: opts.mode } : {}), ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}), ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}) },
         { openFilePreview: store.actions.openFilePreview, pushNotice: store.actions.pushNotice, t: createWebTranslator(store.getLocale()) },
       )).ok,
     openWorkbench: (opts) => store.actions.openRightWorkbench(opts),

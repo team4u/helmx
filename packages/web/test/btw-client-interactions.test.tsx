@@ -157,12 +157,12 @@ describe('btw-client-interactions', () => {
       let res: { handled: boolean } | undefined
       await act(async () => { res = commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' }) })
       assert.equal(res?.handled, false)
-      assert.deepEqual([ctx.actionCalls.length, ctx.openConversationDrawerCalls.length, ctx.notifyCalls.length], [0, 0, 0])
+      assert.deepEqual([ctx.actionCalls.length, ctx.openConversationInSplitCalls.length, ctx.notifyCalls.length], [0, 0, 0])
 
       await act(async () => { res = commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { args: 'Check lock order', source: 'slash' }) })
       assert.equal(res?.handled, true)
       assert.deepEqual(ctx.actionCalls, [{ actionId: 'ask', input: { question: 'Check lock order', conversationId: 10, keepOpen: true, wait: false }, options: { conversationId: 10 } }])
-      assert.deepEqual(ctx.openConversationDrawerCalls, [88])
+      assert.deepEqual(ctx.openConversationInSplitCalls, [88])
 
       await act(async () => {
         harness.setDocValue(10, makeBtwState())
@@ -170,7 +170,7 @@ describe('btw-client-interactions', () => {
       })
       await act(async () => { res = commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, { source: 'shortcut' }) })
       assert.equal(res?.handled, true)
-      assert.deepEqual(ctx.openConversationDrawerCalls, [88, 88])
+      assert.deepEqual(ctx.openConversationInSplitCalls, [88, 88])
     })
   })
 
@@ -191,7 +191,7 @@ describe('btw-client-interactions', () => {
       assert.ok(harness.loadDetailCalls.length === 0 && !EMOJI_RE.test(host.textContent ?? ''))
 
       await actClick(mustQuery<HTMLButtonElement>(host, 'button.dock-tray-row-clickable'))
-      assert.deepEqual(ctx.openConversationDrawerCalls, [88])
+      assert.deepEqual(ctx.openConversationInSplitCalls, [88])
 
       await actClick(mustQuery<HTMLButtonElement>(host, 'button[aria-label="Stop side thread"]'))
       assert.deepEqual(ctx.actionCalls[0], { actionId: 'stop', input: { conversationId: 10 }, options: { conversationId: 10 } })
@@ -222,7 +222,7 @@ describe('btw-client-interactions', () => {
         { actionId: 'dismiss', input: { conversationId: 88 }, options: { conversationId: 88 } },
         { actionId: 'ask', input: { question: 'fresh side question', conversationId: 88, keepOpen: true, wait: false }, options: { conversationId: 88 } },
       ])
-      assert.deepEqual(ctx.openConversationDrawerCalls, [99])
+      assert.deepEqual(ctx.openConversationInSplitCalls, [99])
     })
   })
 
@@ -294,14 +294,16 @@ describe('btw-client-interactions', () => {
       for (const s of ['Peer assist', '@reviewer', '2 points', 'Focus on item 1']) assert.ok(host.textContent?.includes(s), s)
       assert.equal(EMOJI_RE.test(host.textContent ?? ''), false)
 
-      await actClick(mustQuery<HTMLButtonElement>(host, 'button[aria-expanded="false"]'))
-      assert.ok(host.querySelector('button[aria-expanded="true"]') && host.textContent?.includes('Invert lock order A->B') && host.textContent?.includes('#88'))
-
-      await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body[title="Open side thread"]'))
-      assert.deepEqual(cardCtx.openConversationDrawerCalls, [88])
+      const trigger = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body[aria-haspopup="dialog"]')
+      await actClick(trigger)
+      const dialog = mustQuery<HTMLElement>(document.body, '.helmx-timeline-detail[role="dialog"]')
+      assert.ok(!trigger.querySelector('.helmx-timeline-row-chevron') && dialog.textContent?.includes('Invert lock order A->B') && dialog.textContent?.includes('#88'))
+      await actClick(mustQuery<HTMLButtonElement>(dialog, 'button[aria-label="Close"]'))
+      await actClick(mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-navigation[title="Open side thread"]'))
+      assert.deepEqual(cardCtx.openConversationInSplitCalls, [88])
 
       await rerender(renderCard({ ...joinEntry, data: { ...joinEntry.data, meta: { ...joinEntry.data.meta, dismissed: true } } }))
-      assert.ok(host.querySelector('button.helmx-timeline-row-body[title="Open side thread"]') === null)
+      assert.ok(host.querySelector('button.helmx-timeline-row-navigation[title="Open side thread"]') === null)
     })
   })
 })

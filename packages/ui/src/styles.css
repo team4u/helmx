@@ -8,6 +8,7 @@
 @import './primitives/Badge.css' layer(ui-primitives);
 @import './primitives/ToggleChip.css' layer(ui-primitives);
 @import './primitives/StatusLight.css' layer(ui-primitives);
+@import './primitives/TimelineDetail.css' layer(ui-primitives);
 @import './primitives/TimelineRow.css' layer(ui-primitives);
 @import './primitives/ExecutionCard.css' layer(ui-primitives);
 @import './primitives/Feedback.css' layer(ui-primitives);
@@ -36,7 +37,6 @@
 @import './primitives/ModalDialog.css' layer(ui-primitives);
 @import './primitives/MobileSheet.css' layer(ui-primitives);
 @import './primitives/MobileActionSheet.css' layer(ui-primitives);
-@import './primitives/DetailDrawer.css' layer(ui-primitives);
 @import './primitives/DockTray.css' layer(ui-primitives);
 @import './primitives/ZoomPanStage.css' layer(ui-primitives);
 @import './primitives/DiffView.css' layer(ui-primitives);

@@ -75,6 +75,6 @@ Load the matching reference before acting:
 
 - `references/backend-api.md` — build/runtime modes (`pnpm build` vs `helmx plugins build`), dependencies, cross-plugin calls/events/capabilities, backend hooks, `ctx.action`/`ctx.tool` three-channel separation, `ctx.doc`/`ctx.sessionDoc`/`ctx.kv`/`ctx.route`/`ctx.service`/`ensureSkill`, and host APIs (`execEnv`, `forkConversation`, `openTunnel`).
 - `references/frontend-sdk.md` — `client.tsx` compilation, `clientDependencies`, CSS scoping, all 10 `ctx.ui.*` methods, `CounterScreen` example, and complete categorized export tables for `@helmx/ui` and `@helmx/plugin-client`.
-- `references/ui-hig.md` — mandatory Quiet Surface UI Human Interface Guidelines (scale, 5-variant `Button`, stage archetypes, `<Screen toolbar>`, `DetailDrawer`, CSS hygiene, pre-delivery checklist).
-- `references/ui-patterns.md` — 6 canonical copy-pasteable JSX recipes (`List`, `CardGrid`, `DetailDrawer` form, narrow panels, `ModalDialog`/`DropdownMenu`, `Popover`/`MasterDetail`/`BatchBar`).
+- `references/ui-hig.md` — mandatory Quiet Surface UI Human Interface Guidelines (scale, 5-variant `Button`, stage archetypes, `<Screen toolbar>`, `ModalDialog`, CSS hygiene, pre-delivery checklist).
+- `references/ui-patterns.md` — 6 canonical copy-pasteable JSX recipes (`List`, `CardGrid`, `ModalDialog` form, narrow panels, `ModalDialog`/`DropdownMenu`, `Popover`/`MasterDetail`/`BatchBar`).
 - `references/code-splitting.md` — dynamic `import()`, async chunk performance, verification commands, and failure handling for heavy client dependencies.

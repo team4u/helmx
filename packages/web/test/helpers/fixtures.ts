@@ -205,7 +205,7 @@ export interface SpyPluginClientContext extends PluginClientContext {
   closeScreenCalls: Array<{ target: string; options?: CloseScreenOptions }>
   openSplitScreenCalls: string[]
   openAgentStandbyCalls: Array<{ profileId?: string; options?: OpenAgentStandbyOptions }>
-  openConversationDrawerCalls: number[]
+  openConversationInSplitCalls: number[]
   openArtifactCalls: string[]
   openWorkbenchCalls: Array<{ panelId?: string; params?: Record<string, unknown> }>
   closeWorkbenchCalls: number
@@ -233,7 +233,7 @@ export function makeSpyHost(overrides: SpyHostOverrides = {}): SpyPluginClientCo
   const closeScreenCalls: SpyPluginClientContext['closeScreenCalls'] = []
   const openSplitScreenCalls: SpyPluginClientContext['openSplitScreenCalls'] = []
   const openAgentStandbyCalls: SpyPluginClientContext['openAgentStandbyCalls'] = []
-  const openConversationDrawerCalls: SpyPluginClientContext['openConversationDrawerCalls'] = []
+  const openConversationInSplitCalls: SpyPluginClientContext['openConversationInSplitCalls'] = []
   const openArtifactCalls: SpyPluginClientContext['openArtifactCalls'] = []
   const openWorkbenchCalls: SpyPluginClientContext['openWorkbenchCalls'] = []
   const notifyCalls: SpyPluginClientContext['notifyCalls'] = []
@@ -258,7 +258,7 @@ export function makeSpyHost(overrides: SpyHostOverrides = {}): SpyPluginClientCo
     closeScreenCalls,
     openSplitScreenCalls,
     openAgentStandbyCalls,
-    openConversationDrawerCalls,
+    openConversationInSplitCalls,
     openArtifactCalls,
     openWorkbenchCalls,
     closeWorkbenchCalls: 0,
@@ -295,9 +295,9 @@ export function makeSpyHost(overrides: SpyHostOverrides = {}): SpyPluginClientCo
       openAgentStandbyCalls.push({ profileId, ...(options !== undefined ? { options } : {}) })
       overrides.openAgentStandby?.(profileId, options)
     },
-    openConversationDrawer: (conversationId) => {
-      openConversationDrawerCalls.push(conversationId)
-      overrides.openConversationDrawer?.(conversationId)
+    openConversationInSplit: (conversationId) => {
+      openConversationInSplitCalls.push(conversationId)
+      overrides.openConversationInSplit?.(conversationId)
     },
     openArtifact: (artifactId) => {
       openArtifactCalls.push(artifactId)

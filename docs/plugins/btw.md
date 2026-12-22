@@ -13,7 +13,7 @@
 
 | 入口 | 行为说明 |
 | :--- | :--- |
-| `/btw <问题>` 回车 | 发起同角色 `ask({ question, keepOpen: true, wait: false })` 并经 `ctx.openConversationDrawer(btwConversationId)` 在右舞台打开原生 `ConversationPane` |
+| `/btw <问题>` 回车 | 发起同角色 `ask({ question, keepOpen: true, wait: false })` 并经 `ctx.openConversationInSplit(btwConversationId)` 在右舞台打开原生 `ConversationPane` |
 | `/btw @<profileId> <问题>` 回车 | 解析目标 Profile ID 并发起跨角色 `ask({ question, profileId, keepOpen: true, wait: false })`，在右舞台以独立侧边会话打开 |
 | `Ctrl+Shift+/` · 空参数 `/btw` · `Mod+K` | 若当前会话已有存活的 `#btw`，直接重新唤出右舞台旁问；否则草稿为空时回填 `/btw ` 并聚焦，草稿已有其他内容时温和提示且绝不覆盖草稿 |
 | 右舞台 `#btw` 顶部控制条（28px） | 跨角色时显示 `@<profileId>` 徽标；显示状态提示（同角色 / 跨角色 / 只读计划模式）+ 空闲且已有完成回复时显示 **`[回灌主对话]`**（打开要点勾选与附注 Popover）+ **`[保存为对话]`**（原地转正）+ **`[销毁]`** |

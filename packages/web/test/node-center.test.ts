@@ -13,7 +13,7 @@ import {
   filterNodes, formatNodePlatformArch, getNodeDisplayName, isNodeLocal, isNodeOnline, type NodeInfo,
 } from '../src/nodes/node-center-model.js'
 import { NodeCard } from '../src/nodes/NodeCard.js'
-import { NodeDetailDrawer } from '../src/nodes/NodeDetailDrawer.js'
+import { NodeDetailDialog } from '../src/nodes/NodeDetailDialog.js'
 import { NodeCenter } from '../src/nodes/NodeCenter.js'
 import { resolveHubEndpointOptions, validateNodeIdInput } from '../src/modals/nodes-modal-model.js'
 import { nodesApi } from '../src/lib/api.js'
@@ -65,7 +65,7 @@ const renderHtml = (el: React.ReactElement, storeOpts?: TestStoreOverrides, asSt
   const tree = e(HostStoreProviders, { value: makeTestStore(storeOpts) }, el)
   return asString ? renderToString(tree) : renderToStaticMarkup(tree)
 }
-const drawerEl = (props: Partial<ComponentProps<typeof NodeDetailDrawer>>) => e(NodeDetailDrawer, { node: null, open: true, inline: true, onClose: () => {}, ...props })
+const drawerEl = (props: Partial<ComponentProps<typeof NodeDetailDialog>>) => e(NodeDetailDialog, { node: null, open: true, inline: true, onClose: () => {}, ...props })
 const buttonMatching = (root: ParentNode, re: RegExp, sel = 'button') => [...root.querySelectorAll<HTMLButtonElement>(sel)].find((b) => re.test(b.textContent ?? ''))
 const assertHas = (text: string, patterns: ReadonlyArray<string | RegExp>) => {
   for (const p of patterns) typeof p === 'string' ? assert.ok(text.includes(p), `missing: ${p}`) : assert.match(text, p)
@@ -149,9 +149,9 @@ test('node-center-model, Hub endpoints, ID validation, and autoUpgrade projectio
   assert.ok(badgeHtml.includes('需手动升级') && !EMOJI_RE.test(badgeHtml))
 })
 
-// 2. SSR tests: NodeCard, NodeDetailDrawer, NodeCenter
+// 2. SSR tests: NodeCard, NodeDetailDialog, NodeCenter
 
-test('NodeCard, NodeDetailDrawer & NodeCenter SSR: states, unreported tools honesty, callouts, split/empty/zh-CN', async () => {
+test('NodeCard, NodeDetailDialog & NodeCenter SSR: states, unreported tools honesty, callouts, split/empty/zh-CN', async () => {
   const [localNode, remoteNode, offlineNode] = mockNodes()
   const localHtml = renderHtml(e(NodeCard, { node: localNode!, selected: false, onSelect: () => {} }))
   assertHas(localHtml, [/helmx-select-card/, '本机开发微内核', 'local', 'linux / x64', 'Online', 'bash', 'read', /helmx-select-card-status[\s\S]*?helmx-status-light-done[\s\S]*?Online/])
@@ -188,7 +188,7 @@ test('NodeCard, NodeDetailDrawer & NodeCenter SSR: states, unreported tools hone
   const nodes = mockNodes()
   const detailHtml = renderHtml(drawerEl({ node: nodes[1]! }))
   assertHas(detailHtml, [
-    'role="dialog"', 'primary-drawer-content', 'GPU 推理集群节点 A', 'worker-gpu-1', 'Online', 'System overview', 'Operating system',
+    'role="dialog"', 'helmx-modal', 'GPU 推理集群节点 A', 'worker-gpu-1', 'Online', 'System overview', 'Operating system',
     'CPU architecture', 'arm64', 'gpu-server-01', '/opt/helmx-worker', 'Health check and resource load', 'Health check', 'CPU usage',
     '68%', 'System load', 'Controlled machine enrollment command', 'npm install -g @helmx/node', 'helmx-node start -d', '--token',
     'Issue access token', 'helmx-node service install', 'helmx-node doctor', 'Registered tools', 'env_exec',
@@ -209,19 +209,19 @@ test('NodeCard, NodeDetailDrawer & NodeCenter SSR: states, unreported tools hone
   assert.equal(renderHtml(drawerEl({ node: exhaustedNode, isNew: true })).includes('Auto-upgrade'), false)
   assert.ok(renderHtml(drawerEl({ node: nodes[2]! }), { locale: 'zh-CN' }).includes('loginctl enable-linger'))
 
-  const centerHtml = renderHtml(e(NodeCenter, { inlineDrawer: true }), { nodes: nodes as never, primaryTarget: { kind: 'nodes' } })
+  const centerHtml = renderHtml(e(NodeCenter, { inlineDialog: true }), { nodes: nodes as never, primaryTarget: { kind: 'nodes' } })
   assertHas(centerHtml, ['screen-pane', 'node-center', 'Compute Nodes Center', 'Connect node', 'btn-primary', 'screen-toolbar-bar', 'search-box-toolbar', 'helmx-tab-count', 'Search node ID, name, platform, version or OS', 'tabs-pill', 'All', '本机', 'Remote', 'Online', '离线', 'helmx-card-grid', '本机开发微内核', 'GPU 推理集群节点 A', '离线备用计算节点'])
   assert.doesNotMatch(centerHtml, EMOJI_RE)
-  assert.match(renderHtml(e(NodeCenter, { isSplit: true, inlineDrawer: true }), { nodes: nodes as never, primaryTarget: { kind: 'nodes' } }), /is-split/)
-  assertHas(renderHtml(e(NodeCenter, { inlineDrawer: true }), { nodes: nodes as never, primaryTarget: { kind: 'nodes', nodeId: 'worker-gpu-1' } }), ['role="dialog"', 'GPU 推理集群节点 A', 'System overview'])
-  assertHas(renderHtml(e(NodeCenter, { inlineDrawer: true }), { nodes: [], primaryTarget: { kind: 'nodes' } }), ['empty-state-prominent', 'No matching compute nodes'])
-  assertHas(renderHtml(e(NodeCenter, { inlineDrawer: true }), { locale: 'zh-CN', nodes: nodes as never, primaryTarget: { kind: 'nodes', nodeId: 'worker-gpu-1' } }, true), ['计算节点中心', '接入节点', '搜索节点 ID、名称、平台架构、版本或操作系统…', '全部', '本机', '远端', '在线', '离线', '系统概览', '操作系统', '注册工具能力'])
+  assert.match(renderHtml(e(NodeCenter, { isSplit: true, inlineDialog: true }), { nodes: nodes as never, primaryTarget: { kind: 'nodes' } }), /is-split/)
+  assertHas(renderHtml(e(NodeCenter, { inlineDialog: true }), { nodes: nodes as never, primaryTarget: { kind: 'nodes', nodeId: 'worker-gpu-1' } }), ['role="dialog"', 'GPU 推理集群节点 A', 'System overview'])
+  assertHas(renderHtml(e(NodeCenter, { inlineDialog: true }), { nodes: [], primaryTarget: { kind: 'nodes' } }), ['empty-state-prominent', 'No matching compute nodes'])
+  assertHas(renderHtml(e(NodeCenter, { inlineDialog: true }), { locale: 'zh-CN', nodes: nodes as never, primaryTarget: { kind: 'nodes', nodeId: 'worker-gpu-1' } }, true), ['计算节点中心', '接入节点', '搜索节点 ID、名称、平台架构、版本或操作系统…', '全部', '本机', '远端', '在线', '离线', '系统概览', '操作系统', '注册工具能力'])
 })
 
-// 3. Interactive NodeCenter & NodeDetailDrawer tests
+// 3. Interactive NodeCenter & NodeDetailDialog tests
 
-test('NodeCenter & NodeDetailDrawer: live locale switch, health check 503, and token binding/stale discard', async () => {
-  await withTestStore(e(NodeCenter, { inlineDrawer: true }), { locale: 'en', nodes: mockNodes() as never, primaryTarget: { kind: 'nodes' } }, async ({ container, store }) => {
+test('NodeCenter & NodeDetailDialog: live locale switch, health check 503, and token binding/stale discard', async () => {
+  await withTestStore(e(NodeCenter, { inlineDialog: true }), { locale: 'en', nodes: mockNodes() as never, primaryTarget: { kind: 'nodes' } }, async ({ container, store }) => {
     assertHas(container.textContent ?? '', ['Compute Nodes Center', 'Remote'])
     await act(async () => { store.setLocale('zh-CN') })
     assertHas(container.textContent ?? '', ['计算节点中心', '远端'])
@@ -244,7 +244,7 @@ test('NodeCenter & NodeDetailDrawer: live locale switch, health check 503, and t
   const issued: string[] = []
   const calls: Array<{ nodeId: string; hubUrl?: string }> = []
   const access: HubAccessInfo = { listenHost: '0.0.0.0', listenPort: 3202, wildcard: true, loopbackOnly: false, endpoints: [{ url: 'http://192.168.1.42:3202', host: '192.168.1.42', kind: 'lan', interface: 'eth0' }] }
-  const renderD = (p: Partial<ComponentProps<typeof NodeDetailDrawer>>) => drawerEl({ onTokenIssued: (tok) => issued.push(tok), ...p })
+  const renderD = (p: Partial<ComponentProps<typeof NodeDetailDialog>>) => drawerEl({ onTokenIssued: (tok) => issued.push(tok), ...p })
 
   await withApiStubs(nodesApi,
     {
@@ -298,7 +298,7 @@ test('NodeCenter & NodeDetailDrawer: live locale switch, health check 503, and t
   )
 })
 
-test('NodeDetailDrawer: Hub address chips, custom URL/ID validation, tools filter, delete ConfirmDialog & retryAutoUpgrade', async () => {
+test('NodeDetailDialog: Hub address chips, custom URL/ID validation, tools filter, delete ConfirmDialog & retryAutoUpgrade', async () => {
   resetHappyDom()
   const remoteNode = { id: 'worker-gpu-1', kind: 'byom' as const, online: true, os: 'linux', arch: 'arm64', tools: Array.from({ length: 10 }, (_, i) => `node_tool_${i}`) } satisfies NodeInfo
   let issueCalls = 0

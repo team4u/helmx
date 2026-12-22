@@ -1,5 +1,5 @@
 /**
- * Node detail drawer section slot for `builtin:port-forward` (`NODE_DETAIL_SECTION_SLOT`).
+ * Node detail dialog section slot for `builtin:port-forward` (`NODE_DETAIL_SECTION_SLOT`).
  * Fast Refresh compliant: exports only React components and TypeScript types.
  */
 import { useMemo, type ReactNode } from 'react'

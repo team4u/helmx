@@ -37,7 +37,7 @@ test('TimelineRow SSR: display-only group and composed aria-labelledby with no d
   assert.match(sparse, /aria-labelledby="[^"]*-title"/); assert.doesNotMatch(sparse, /aria-labelledby="[^"]*(summary|status|trailing)/); assert.match(sparse, /aria-expanded="true"/)
 })
 
-test('TimelineRow interactive modes: disclosure-only, navigation-only, and split disclosure + nav + actions', async () => {
+test('TimelineRow interactive modes: disclosure-only, navigation-only, and details with independent navigation and actions', async () => {
   let [toggles, open, navs] = [0, false, 0]
   await withMountedRoot(
     <TimelineRow title="Thinking and execution (3 steps)" summary="first line" disclosure={{ open: false, controls: 'panel-1', label: 'Expand details', onToggle: () => { toggles += 1; open = !open } }} />,
@@ -63,24 +63,25 @@ test('TimelineRow interactive modes: disclosure-only, navigation-only, and split
   const log: string[] = []
   await withMountedRoot(
     <TimelineRow title="Dispatch member" icon="bot" summary="@author · Implement token refresh" error
-      disclosure={{ open: false, controls: 'io-panel', label: 'Show input & output for swarm_dispatch_worker', onToggle: () => { log.push('disclosure') } }}
+      detail={{ label: 'Show input & output for swarm_dispatch_worker', onOpen: (trigger) => { assert.ok(document.activeElement === trigger); log.push('detail') } }}
       navigation={{ label: 'Dispatch member — open @author', onClick: () => { log.push('navigation') } }}
-      status={<StatusLight tone="failed" label="Failed" />}
+      statusLight={<StatusLight tone="done" label="Delivered" />}
       actions={<TimelineRowAction><button type="button" aria-label="Copy">copy</button></TimelineRowAction>} />,
     async ({ host }) => {
       const root = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
-      const disc = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-disclosure')
-      const body = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body')
-      const actBtn = mustQuery<HTMLButtonElement>(host, '.helmx-timeline-row-actions button')
-      assert.ok(root.hasAttribute('data-error') && root.hasAttribute('data-split') && host.querySelectorAll('button').length === 3)
-      assert.ok(!disc.contains(body) && !body.contains(disc) && !body.contains(actBtn) && (disc.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING))
-      assert.ok(disc.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') && disc.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-icon .lucide-bot') && !body.querySelector('.helmx-timeline-row-leading'))
-      assert.deepEqual([disc.getAttribute('aria-expanded'), disc.getAttribute('aria-controls'), disc.getAttribute('aria-labelledby'), disc.getAttribute('title')], ['false', 'io-panel', body.getAttribute('aria-labelledby'), 'Show input & output for swarm_dispatch_worker'])
-      assert.deepEqual([body.getAttribute('aria-expanded'), body.getAttribute('aria-labelledby')?.split(' ').length, body.getAttribute('title')], [null, 3, 'Dispatch member — open @author'])
-      assert.deepEqual(childClasses(root), ['helmx-timeline-row-disclosure', 'helmx-timeline-row-body', 'helmx-timeline-row-actions'])
-      assert.deepEqual(childClasses(body), ['helmx-timeline-row-content', 'helmx-timeline-row-result', 'lucide'])
-      assert.ok(actBtn.parentElement?.classList.contains('helmx-timeline-row-action'))
-      await actClick(body); await actClick(disc); await actClick(actBtn); assert.deepEqual(log, ['navigation', 'disclosure'])
+      const body = mustQuery<HTMLButtonElement>(root, 'button.helmx-timeline-row-body')
+      const jump = mustQuery<HTMLButtonElement>(root, 'button.helmx-timeline-row-navigation')
+      const action = mustQuery<HTMLButtonElement>(root, '.helmx-timeline-row-actions button')
+      assert.ok(root.hasAttribute('data-error') && host.querySelectorAll('button').length === 3)
+      assert.ok(!body.contains(jump) && !body.contains(action) && !body.querySelector('.helmx-timeline-row-chevron'))
+      assert.deepEqual([body.getAttribute('aria-haspopup'), body.getAttribute('aria-expanded'), body.getAttribute('aria-controls'), body.title], ['dialog', null, null, 'Show input & output for swarm_dispatch_worker'])
+      assert.equal(jump.getAttribute('aria-label'), 'Dispatch member — open @author')
+      assert.deepEqual(childClasses(root), ['helmx-timeline-row-body', 'btn', 'helmx-timeline-row-actions', 'helmx-timeline-row-light'])
+      await actClick(body)
+      await actClick(jump)
+      await actClick(action)
+      await actClick(mustQuery(root, '.helmx-timeline-row-light'))
+      assert.deepEqual(log, ['detail', 'navigation', 'detail'])
     },
   )
 })
@@ -101,7 +102,7 @@ test('TimelineRow slots, stacked opt-in, and rightmost statusLight click delegat
     <TimelineRow title="Subagent" icon="bot" stacked secondary="#12" summary="prompt" error disclosure={noopDisc(false, { controls: 'panel-stacked' })} navigation={{ label: 'Open #12', onClick: () => {} }} />,
     ({ host }) => {
       const root = mustQuery<HTMLElement>(host, '.helmx-timeline-row')
-      assert.ok(root.getAttribute('data-stacked') === '' && root.hasAttribute('data-split') && root.hasAttribute('data-error') && root.querySelector('.helmx-timeline-row-secondary')?.textContent === '#12' && root.querySelectorAll('button').length === 2)
+      assert.ok(root.getAttribute('data-stacked') === '' && root.querySelector('.helmx-timeline-row-navigation') !== null && root.hasAttribute('data-error') && root.querySelector('.helmx-timeline-row-secondary')?.textContent === '#12' && root.querySelectorAll('button').length === 2)
     },
   )
   assert.ok(!renderToString(<TimelineRow title="bash" summary="ls" stacked={false} />).includes('data-stacked') && !renderToString(<TimelineRow title="bash" summary="ls" />).includes('data-stacked'))
@@ -188,9 +189,9 @@ test('TimelineRow failure: only the left × carries the error — tooltip + sr l
     <TimelineRow title="Dispatch" icon="x" error errorLabel="Failed" summary="@author" disclosure={{ open: false, controls: 'io', label: 'Show IO', onToggle: () => {} }} navigation={{ label: 'Open @author', onClick: () => {} }} />,
     ({ host }) => {
       const body = mustQuery<HTMLElement>(host, 'button.helmx-timeline-row-body')
-      const disc = mustQuery<HTMLElement>(host, 'button.helmx-timeline-row-disclosure')
       const sr = mustQuery<HTMLElement>(host, '.helmx-sr-only')
-      assert.deepEqual([sr.closest('button'), body.getAttribute('aria-labelledby')?.split(' ').includes(sr.id), disc.getAttribute('aria-labelledby')?.split(' ').includes(sr.id), mustQuery(host, '.helmx-timeline-row-icon').getAttribute('title')], [disc, true, true, 'Failed'])
+      assert.ok(sr.closest('button') === body && body.getAttribute('aria-labelledby')?.split(' ').includes(sr.id))
+      assert.equal(mustQuery(host, '.helmx-timeline-row-icon').getAttribute('title'), 'Failed')
     },
   )
 

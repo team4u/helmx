@@ -40,11 +40,11 @@ const wsMod = await import('../src/terminal/client/ws-client.ts')
 const xm = await import('../src/terminal/client/xterm-manager.ts')
 const clip = await import('../src/terminal/client/clipboard-links.ts')
 const mh = await import('../src/terminal/client/mobile-helpers.ts')
-const { UrlExtractorDrawer } = await import('../src/terminal/client/UrlExtractorDrawer.tsx')
+const { UrlExtractorDialog } = await import('../src/terminal/client/UrlExtractorDialog.tsx')
 const { SendBox } = await import('../src/terminal/client/SendBox.tsx')
 const { TerminalViewport } = await import('../src/terminal/client/TerminalViewport.tsx')
 type TerminalViewportController = import('../src/terminal/client/TerminalViewport.tsx').TerminalViewportController
-const { CreateTerminalDrawer, PresetManagerDrawer } = await import('../src/terminal/client/TerminalDrawers.tsx')
+const { CreateTerminalDialog, PresetManagerDialog } = await import('../src/terminal/client/TerminalDialogs.tsx')
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 const { TerminalWorkbenchPanel } = await import('../src/terminal/client/workbench.tsx')
 const { getTerminalScreenRuntime } = await import('../src/terminal/client/live-docs.ts')
@@ -127,11 +127,11 @@ function makeWorkspaceEl(
   params: Record<string, string> = {},
   extra: Partial<React.ComponentProps<typeof TerminalWorkspaceScreen>> = {},
 ) {
-  return React.createElement(TerminalWorkspaceScreen, { params, inlineDrawer: true, ...extra })
+  return React.createElement(TerminalWorkspaceScreen, { params, inlineDialog: true, ...extra })
 }
 
 const mountCreateDrawer = (
-  props: Omit<React.ComponentProps<typeof CreateTerminalDrawer>, 'open' | 'inline' | 'onClose' | 'onCreated'> & {
+  props: Omit<React.ComponentProps<typeof CreateTerminalDialog>, 'open' | 'inline' | 'onClose' | 'onCreated'> & {
     onClose?: () => void
     onCreated?: (id: string) => void
   },
@@ -139,7 +139,7 @@ const mountCreateDrawer = (
   fn: (ctx: { container: HTMLDivElement }) => Promise<void> | void,
 ) =>
   withMountedTerminal(
-    React.createElement(CreateTerminalDrawer, { open: true, inline: true, onClose: () => {}, onCreated: () => {}, ...props }),
+    React.createElement(CreateTerminalDialog, { open: true, inline: true, onClose: () => {}, onCreated: () => {}, ...props }),
     harness,
     async ({ container }) => { await actFlush(10); await fn({ container }) },
   )
@@ -532,7 +532,7 @@ describe('builtin:terminal client frontend', () => {
     )
   })
 
-  test('CreateTerminalDrawer & PresetManagerDrawer use Radix Select + DirectoryInput and run probe/create/preset CRUD', async () => {
+  test('CreateTerminalDialog & PresetManagerDialog use Radix Select + DirectoryInput and run probe/create/preset CRUD', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const createdIds: string[] = []
     const presets = types.parsePresetsDoc({ items: [{ id: 'my-agent', name: 'My Agent', command: 'my-agent', probeBinary: 'my-agent' }] })
@@ -550,7 +550,7 @@ describe('builtin:terminal client frontend', () => {
       assert.deepEqual(inp && { nodeId: inp['nodeId'], cwd: inp['cwd'], title: inp['title'], presetId: inp['presetId'] }, { nodeId: 'local', cwd: '/workspace/custom-dir', title: 'My Custom Session', presetId: 'agy' })
       assert.deepEqual(createdIds, ['term-new-1'])
     })
-    await withMountedTerminal(React.createElement(PresetManagerDrawer, { open: true, inline: true, presets, onClose: () => {} }), harness, async ({ container }) => {
+    await withMountedTerminal(React.createElement(PresetManagerDialog, { open: true, inline: true, presets, onClose: () => {} }), harness, async ({ container }) => {
       assert.ok(container.querySelector('select') === null && (container.textContent ?? '').includes('My Agent'))
       await actClick(mustButtonByText(container, '新增预设', { includes: true }))
       assert.ok(container.querySelector('select') === null && (container.textContent ?? '').includes('预设 ID'))
@@ -594,7 +594,7 @@ describe('builtin:terminal client frontend', () => {
     )
     const conv = { id: 42, profileId: 'assistant', nodeId: 'local', cwd: '/workspace/proj', title: 'Project' } as unknown as ConversationSummary
     await withMountedTerminal(
-      React.createElement(TerminalWorkbenchPanel, { conversation: conv, inlineDrawer: true, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-wb' }).wsOptionsOverride, xtermCtors: ctors }),
+      React.createElement(TerminalWorkbenchPanel, { conversation: conv, inlineDialog: true, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-wb' }).wsOptionsOverride, xtermCtors: ctors }),
       harness,
       ({ container }) => {
         assert.ok(container.querySelector('select') === null)
@@ -603,7 +603,7 @@ describe('builtin:terminal client frontend', () => {
     )
     // 空态：节点 · 目录只在空态提示里出现一次，工具栏不再重复连接信息
     await withMountedTerminal(
-      React.createElement(TerminalWorkbenchPanel, { inlineDrawer: true, conversation: { id: 77, profileId: 'assistant', nodeId: 'local', cwd: '/elsewhere', title: 'Empty' } as unknown as ConversationSummary, xtermCtors: createFakeXtermCtors().ctors }),
+      React.createElement(TerminalWorkbenchPanel, { inlineDialog: true, conversation: { id: 77, profileId: 'assistant', nodeId: 'local', cwd: '/elsewhere', title: 'Empty' } as unknown as ConversationSummary, xtermCtors: createFakeXtermCtors().ctors }),
       harness,
       ({ container }) => {
         assert.ok(container.querySelector('.term-workbench-scope') === null)
@@ -613,7 +613,7 @@ describe('builtin:terminal client frontend', () => {
     )
     // 远端节点已指定但目录为空且尚无终端：空态仍独立呈现已知节点（快启会带该节点进新建页），不虚构目录
     await withMountedTerminal(
-      React.createElement(TerminalWorkbenchPanel, { inlineDrawer: true, conversation: { id: 78, profileId: 'assistant', nodeId: 'gpu-9', cwd: '', title: 'Remote no cwd' } as unknown as ConversationSummary, xtermCtors: createFakeXtermCtors().ctors }),
+      React.createElement(TerminalWorkbenchPanel, { inlineDialog: true, conversation: { id: 78, profileId: 'assistant', nodeId: 'gpu-9', cwd: '', title: 'Remote no cwd' } as unknown as ConversationSummary, xtermCtors: createFakeXtermCtors().ctors }),
       harness,
       ({ container }) => {
         const hint = container.querySelector('.term-empty-stage .empty-state-hint')
@@ -665,7 +665,7 @@ describe('builtin:terminal client frontend', () => {
     await withMountedTerminal(
       React.createElement(TerminalViewport, {
         terminal: makeTerminalViewItem({ id: 'term-idle-1', agentSignal: { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', updatedAt: 0 } }),
-        active: true, inlineDrawer: true, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-idle' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors,
+        active: true, inlineDialog: true, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-idle' }).wsOptionsOverride, xtermCtors: createFakeXtermCtors().ctors,
       }),
       createHarness({ locale: 'zh-CN' }),
       ({ container }) => {
@@ -697,7 +697,7 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
-  test('CreateTerminalDrawer hides Model field for shell, loads preset_models & passes model for agy, and refreshes models on click', async () => {
+  test('CreateTerminalDialog hides Model field for shell, loads preset_models & passes model for agy, and refreshes models on click', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     await mountCreateDrawer({ nodes: harness.hostPort.getNodes?.(), presets: types.parsePresetsDoc({ items: [] }), initialNodeId: 'local', initialCwd: '/workspace/proj' }, harness, async ({ container }) => {
       await actFlush(5)
@@ -739,7 +739,7 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
-  test('CreateTerminalDrawer retains the static model choices and reports a failed live request', async () => {
+  test('CreateTerminalDialog retains the static model choices and reports a failed live request', async () => {
     const presets = types.parsePresetsDoc(undefined)
     const harness = createHarness({ locale: 'en', onAction: async (actionId) => {
       if (actionId === 'preset_models') throw new Error('Model service unavailable')
@@ -753,13 +753,13 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
-  test('CreateTerminalDrawer & PresetManagerDrawer parse KEY=VALUE env text into create/preset_save payloads, reject malformed lines without submitting, and keep private preset env blank', async () => {
+  test('CreateTerminalDialog & PresetManagerDialog parse KEY=VALUE env text into create/preset_save payloads, reject malformed lines without submitting, and keep private preset env blank', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const presets = types.parsePresetsDoc({ items: [{ id: 'my-agent', name: 'My Agent', command: 'my-agent', env: { B_TAIL: '2', A_URL: 'https://x/?a=1' } }] })
     const findEnv = (root: HTMLElement) => mustQuery<HTMLTextAreaElement>(root, 'textarea[placeholder="KEY=VALUE，每行一条"]')
     const countAction = (id: string) => harness.actionCalls.filter((c) => c.actionId === id).length
-    const drawerProps = { nodes: harness.hostPort.getNodes?.(), presets, initialNodeId: 'local', initialCwd: '/workspace/proj' }
-    await mountCreateDrawer(drawerProps, harness, async ({ container }) => {
+    const dialogProps = { nodes: harness.hostPort.getNodes?.(), presets, initialNodeId: 'local', initialCwd: '/workspace/proj' }
+    await mountCreateDrawer(dialogProps, harness, async ({ container }) => {
       assert.ok((container.textContent ?? '').includes('仅填写非机密变量'))
       await actType(findEnv(container), '\n  NODE_ENV=production\n\nAPI_URL=https://example.com/a=b\nEMPTY=\nDUP=first\nDUP=second  \n')
       await actClick(mustButtonByText(container, '创建'))
@@ -767,7 +767,7 @@ describe('builtin:terminal client frontend', () => {
         NODE_ENV: 'production', API_URL: 'https://example.com/a=b', EMPTY: '', DUP: 'second',
       })
     })
-    await mountCreateDrawer(drawerProps, harness, async ({ container }) => {
+    await mountCreateDrawer(dialogProps, harness, async ({ container }) => {
       const before = countAction('create')
       await actType(findEnv(container), 'FOO=bar\nnot an assignment')
       await actClick(mustButtonByText(container, '创建'))
@@ -778,7 +778,7 @@ describe('builtin:terminal client frontend', () => {
       assert.deepEqual((harness.actionCalls.filter((c) => c.actionId === 'create').at(-1)?.input as { env?: unknown })?.env, { FOO: 'bar', BAZ: 'qux' })
       assert.equal((container.textContent ?? '').includes('环境变量格式错误'), false)
     })
-    await withMountedTerminal(React.createElement(PresetManagerDrawer, { open: true, inline: true, presets, onClose: () => {} }), harness, async ({ container }) => {
+    await withMountedTerminal(React.createElement(PresetManagerDialog, { open: true, inline: true, presets, onClose: () => {} }), harness, async ({ container }) => {
       await actClick(mustButtonByText(container, 'My Agent', { includes: true }))
       assert.equal(findEnv(container).value, '')
       await actType(findEnv(container), 'A_URL=https://x/?a=1\nB_TAIL=2\nNEW=x=y')
@@ -802,11 +802,11 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
-  test('PresetManagerDrawer back-fills and submits workingPatterns alongside blockedPatterns', async () => {
+  test('PresetManagerDialog back-fills and submits workingPatterns alongside blockedPatterns', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const presets = types.parsePresetsDoc({ items: [{ id: 'opencode', name: 'OpenCode', statusStrategy: 'agent-heuristic', blockedPatterns: ['Permission required'], workingPatterns: ['ctrl+c to interrupt'] }] })
     assert.deepEqual(presets.find((p) => p.id === 'opencode')?.workingPatterns, ['ctrl+c to interrupt'])
-    await withMountedTerminal(<PresetManagerDrawer open inline presets={presets} onClose={() => undefined} />, harness, async ({ container }) => {
+    await withMountedTerminal(<PresetManagerDialog open inline presets={presets} onClose={() => undefined} />, harness, async ({ container }) => {
       await actClick(mustButtonByText(container, 'OpenCode', { includes: true }))
       const ta = mustQuery<HTMLTextAreaElement>(container, 'textarea[placeholder="esc to interrupt"]')
       assert.equal(ta.value, 'ctrl+c to interrupt')
@@ -816,12 +816,12 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
-  test('PresetManagerDrawer back-fills static models as `id | label` lines after Default Model, submits parsed models in typed order, and blocks saving on an empty-id line with a line-numbered error', async () => {
+  test('PresetManagerDialog back-fills static models as `id | label` lines after Default Model, submits parsed models in typed order, and blocks saving on an empty-id line with a line-numbered error', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const presets = types.parsePresetsDoc({ items: [{ id: 'p1', name: 'P1', modelFlag: '--model', models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'Model | Two' }] }] })
     const findModels = (root: HTMLElement) => mustQuery<HTMLTextAreaElement>(root, 'textarea[placeholder="model-id | 显示名"]')
     const saves = () => harness.actionCalls.filter((c) => c.actionId === 'preset_save')
-    await withMountedTerminal(React.createElement(PresetManagerDrawer, { open: true, inline: true, presets, onClose: () => {} }), harness, async ({ container }) => {
+    await withMountedTerminal(React.createElement(PresetManagerDialog, { open: true, inline: true, presets, onClose: () => {} }), harness, async ({ container }) => {
       const openP1 = () => actClick(mustButtonByText(container, 'P1', { includes: true }))
       await openP1()
       const ta = findModels(container)
@@ -851,7 +851,7 @@ describe('builtin:terminal client frontend', () => {
     })
   })
 
-  test('extractTerminalUrls stitches soft-wrapped multi-line URLs and UrlExtractorDrawer gates Port Forward on active plugin and remote node', async () => {
+  test('extractTerminalUrls stitches soft-wrapped multi-line URLs and UrlExtractorDialog gates Port Forward on active plugin and remote node', async () => {
     const lines = [
       { text: 'Visit https://example.com/oauth?client=abc', isWrapped: false },
       { text: '&redirect=https%3A%2F%2Fapp.test/cb).', isWrapped: true },
@@ -874,7 +874,7 @@ describe('builtin:terminal client frontend', () => {
       [remoteTerminal, pfActive, 2], [remoteTerminal, pfDisabled, 0], [{ ...remoteTerminal, nodeId: 'local' }, pfActive, 0],
     ] as const) {
       await withMountedTerminal(
-        React.createElement(UrlExtractorDrawer, { open: true, inline: true, terminal: term, urls: extracted, onClose: () => {} }),
+        React.createElement(UrlExtractorDialog, { open: true, inline: true, terminal: term, urls: extracted, onClose: () => {} }),
         harness,
         async ({ container }) => {
           byTestId(container, 'terminal-url-drawer')
@@ -1407,7 +1407,7 @@ describe('builtin:terminal client frontend', () => {
       await withMountedTerminal(
         React.createElement(TerminalViewport, {
           terminal: makeTerminalViewItem({ id: 'term-remote-mobile', nodeId: 'gpu-1', title: 'dev-server' }),
-          active: true, inlineDrawer: true, controllerRef, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-mobile' }).wsOptionsOverride, xtermCtors: ctors,
+          active: true, inlineDialog: true, controllerRef, wsOptionsOverride: makeWsOptions({ ticket: 'tkt-mobile' }).wsOptionsOverride, xtermCtors: ctors,
         }),
         harness,
         async ({ container }) => {
@@ -2324,7 +2324,7 @@ describe('builtin:terminal client frontend', () => {
       })
       const wbXterm = createFakeXtermCtors()
       await withMountedTerminal(
-        React.createElement(TerminalWorkbenchPanel, { inlineDrawer: true, conversation: { id: 7, title: 'Conv 7', profileId: 'assistant', nodeId: 'local', cwd: '/repo/a', createdAt: 1000, updatedAt: 1000 } as never, xtermCtors: wbXterm.ctors, wsOptionsOverride: wsOverride }),
+        React.createElement(TerminalWorkbenchPanel, { inlineDialog: true, conversation: { id: 7, title: 'Conv 7', profileId: 'assistant', nodeId: 'local', cwd: '/repo/a', createdAt: 1000, updatedAt: 1000 } as never, xtermCtors: wbXterm.ctors, wsOptionsOverride: wsOverride }),
         baseHarness(),
         async () => { await actFlush(30); assert.equal(wbXterm.tracker.terminals[0]!.focusCount, 0) },
       )
@@ -2666,7 +2666,7 @@ describe('builtin:terminal client frontend', () => {
     } finally { realMgr.dispose(); container.remove() }
   })
 
-  test('CreateTerminalDrawer skips stale-node probe on open, discards late stale probe responses on node switch, and sends refresh:true on reprobe', async () => {
+  test('CreateTerminalDialog skips stale-node probe on open, discards late stale probe responses on node switch, and sends refresh:true on reprobe', async () => {
     const presets = types.parsePresetsDoc({ items: [] })
     let resolveSlow!: (v: unknown) => void
     const probeCalls: Array<{ nodeId?: string; refresh?: boolean }> = []
@@ -2690,7 +2690,7 @@ describe('builtin:terminal client frontend', () => {
     })
     const nodes = [{ id: 'probe-slow-local', kind: 'local' as const, online: true, hostname: 'hub-local' }, { id: 'probe-code2', kind: 'byom' as const, online: true, hostname: 'code2' }]
     const drawerEl = (open: boolean, initialNodeId?: string) =>
-      React.createElement(CreateTerminalDrawer, { open, inline: true, nodes, presets, ...(initialNodeId ? { initialNodeId } : {}), onClose: () => {}, onCreated: () => {} })
+      React.createElement(CreateTerminalDialog, { open, inline: true, nodes, presets, ...(initialNodeId ? { initialNodeId } : {}), onClose: () => {}, onCreated: () => {} })
     await withMountedTerminal(drawerEl(false), harness, async (mounted) => {
       await mounted.rerender(drawerEl(true, 'probe-code2')); await actFlush(10)
       assert.deepEqual(probeCalls.map((c) => c.nodeId), ['probe-code2'])
@@ -2857,7 +2857,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     assert.deepEqual(p.readUniqueStringList({ xs: [' a ', '', 42, 'b', 'a'] }, 'xs'), ['a', 'b'])
   })
 
-  test('CreateTerminalDrawer aggregates cross-node project chips, remembers last-used preset/model, and honors template pre-fill', async () => {
+  test('CreateTerminalDialog aggregates cross-node project chips, remembers last-used preset/model, and honors template pre-fill', async () => {
     const chips = types.buildProjectWorkspaceSuggestions({
       activeNodeId: 'local',
       serverItems: [
@@ -3394,7 +3394,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     assert.equal(normalizeProcessScope('pwsh'), normalizeProcessScope('pwsh.exe'))
   })
 
-  test('CreateTerminalDrawer shows Windows psmux ready state (backend, version, commit bfa1503, default shell basename, arch, win32) and the Windows cwd placeholder', async () => {
+  test('CreateTerminalDialog shows Windows psmux ready state (backend, version, commit bfa1503, default shell basename, arch, win32) and the Windows cwd placeholder', async () => {
     const readyNodes = [{ ...WIN_NODE, id: 'win-psmux-ready' }, POSIX_NODE]
     await mountCreateDrawer(
       { nodes: readyNodes, presets: PRESETS, initialNodeId: 'win-psmux-ready', initialCwd: 'C:\\workspace\\demo' },
@@ -3409,7 +3409,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     )
   })
 
-  test('CreateTerminalDrawer blocks Windows psmux missing/incompatible: Create disabled, Ask assistant opens node-bound standby with exact install guide, Copy writes the same guide', async () => {
+  test('CreateTerminalDialog blocks Windows psmux missing/incompatible: Create disabled, Ask assistant opens node-bound standby with exact install guide, Copy writes the same guide', async () => {
     const { buildBackendInstallPrompt } = await import('../src/terminal/client/backend-guide.ts')
     const missingId = 'win-psmux-missing'
     const missingHarness = createHarness({ locale: 'zh-CN', onAction: async (id, inp) => id === 'probe_node' ? psmuxBlockedProbe(((inp ?? {}) as { nodeId?: string }).nodeId ?? missingId, 'missing') : { ok: true } })
@@ -3461,7 +3461,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     })
   })
 
-  test('CreateTerminalDrawer blocks POSIX tmux missing with the tmux >= 3.0 guide and the POSIX cwd placeholder; unsupported platforms never offer install actions', async () => {
+  test('CreateTerminalDialog blocks POSIX tmux missing with the tmux >= 3.0 guide and the POSIX cwd placeholder; unsupported platforms never offer install actions', async () => {
     const missingId = 'posix-tmux-missing'
     const harness = createHarness({ locale: 'zh-CN', onAction: async (id, inp) => id === 'probe_node' ? tmuxMissingProbe(((inp ?? {}) as { nodeId?: string }).nodeId ?? missingId) : { ok: true } })
     await mountCreateDrawer({ nodes: [{ ...POSIX_NODE, id: missingId }], presets: PRESETS, initialNodeId: missingId, initialCwd: '/workspace/demo' }, harness, async ({ container }) => {
@@ -3507,7 +3507,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     }
   })
 
-  test('CreateTerminalDrawer switches cwd placeholder and hint between Windows and POSIX nodes when the selection changes', async () => {
+  test('CreateTerminalDialog switches cwd placeholder and hint between Windows and POSIX nodes when the selection changes', async () => {
     let current = 'win-switch'
     const nodes = [{ ...WIN_NODE, id: 'win-switch' }, { ...POSIX_NODE, id: 'posix-switch' }]
     await mountCreateDrawer(

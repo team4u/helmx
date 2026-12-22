@@ -1,3 +1,4 @@
+import { PreviewModeContext } from '../lib/preview-model.js'
 /** Unified right-stage host container (`RightStageShell`). */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -295,7 +296,7 @@ function RightStageAuxiliaryFrameHost({
       })}
     </div>
   )
-  return <RightStageFrameWrapper active={isActive} visible={isVisible}>{body}</RightStageFrameWrapper>
+  return <RightStageFrameWrapper active={isActive} visible={isVisible}><PreviewModeContext value="preview">{body}</PreviewModeContext></RightStageFrameWrapper>
 }
 
 const STAGE_LAYER_TRIGGER_SELECTOR = '[data-state="open"][aria-haspopup], [data-state="open"][aria-controls]'

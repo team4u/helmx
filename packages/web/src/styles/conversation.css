@@ -48,8 +48,10 @@
   .artifact-action-btn > span { display: none; }
   .artifact-mime { max-width: 96px; }
 }
+.preview-key-scope { display: contents; }
+.preview-sequence { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--fg-muted); white-space: nowrap; }
 .preview-modal { container-type: inline-size; }
-.preview-modal:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) { max-width: min(1280px, 94vw); max-height: 90vh; }
+.preview-modal:not(.helmx-modal-fullscreen):not(.helmx-modal-docked) { max-width: min(1120px, 94vw); height: min(86dvh, 960px); max-height: 90vh; }
 .preview-modal-error-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .preview-modal-body { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 16px; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; }
 .preview-modal-body:focus-visible { outline: none; box-shadow: inset 2px 0 0 0 var(--border-focus); }

@@ -1,7 +1,7 @@
 /**
  * DOM & helper tests covering WebUI message rendering and interaction improvements
  * across mobile and desktop: fork viewport routing, GFM tasks/lightbox, soft-wrap/tables,
- * Bash copy gate + clickable tool paths, ThinkingRow override/stick-to-bottom,
+ * Bash copy gate + clickable tool paths, Thinking details stick-to-bottom,
  * scroll-bottom pill/editing/clamping, AssistantTurn copy/meta, Composer thumbnails/plus,
  * zoom plane, and leading /skill + structured references.
  */
@@ -40,7 +40,7 @@ const { useTimelineEntryActions } = await import('../src/conversation/timeline-a
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { StandardCodeBlock } = await import('../src/conversation/StandardCodeBlock.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
-const { ThinkingRow } = await import('../src/conversation/TimelineRows.js')
+const { StepGroup } = await import('../src/conversation/TimelineRows.js')
 const { TimelineFixture: ConversationTimeline } = await import('./helpers/timeline-fixture.js')
 const { TimelineHumanMessage } = await import('../src/conversation/TimelineHumanMessage.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
@@ -199,47 +199,39 @@ describe('WebUI conversation UX improvements', () => {
         await actClick(pathLinks[0])
         await flushMicrotasks()
         assert.deepEqual([store.getSnapshot().activeModal, store.getSnapshot().rightStage.tabs, store.getSnapshot().rightStage.previewKey],
-          [null, [{ kind: 'file', conversationId: 1, path: 'src/app.ts', startLine: 11 }], 'file:1:src/app.ts'])
+          [{ kind: 'workspace-file', conversationId: 1, path: 'src/app.ts', startLine: 11 }, [], undefined])
         await actClick(pathLinks[2])
         await flushMicrotasks()
         assert.deepEqual([store.getSnapshot().activeModal, store.getSnapshot().rightStage.tabs, store.getSnapshot().rightStage.previewKey],
-          [null, [{ kind: 'file', conversationId: 1, path: 'src/index.ts', startLine: 42 }], 'file:1:src/index.ts'])
+          [{ kind: 'workspace-file', conversationId: 1, path: 'src/index.ts', startLine: 42 }, [], undefined])
       })
     })
   })
 
-  it('ThinkingRow override/stick-to-bottom, scroll-bottom pill, editing highlight, clamping/focus/highlight auto-expand, and attachment-only row', async () => {
-    // ThinkingRow
-    const pairUi = (t1: string, t2: string, active: boolean) =>
-      e('div', null, e(ThinkingRow, { text: t1, conversationId: 1, active, defaultOpen: false }), e(ThinkingRow, { text: t2, conversationId: 1, active, defaultOpen: false }))
-    const m = await mountWithStore(pairUi('initial reasoning', 'auto reasoning', true))
-    const getTriggers = () => m.host.querySelectorAll('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')
-    const getBodies = () => m.host.querySelectorAll('.thinking-expanded-body')
-    assert.equal(getBodies().length, 2)
-    await actClick(getTriggers()[0])
-    await flushMicrotasks()
-    assert.equal(getBodies().length, 1)
-    await actClick(getTriggers()[0])
-    await flushMicrotasks()
-    assert.equal(getBodies().length, 2)
-
-    const body0 = getBodies()[0] as HTMLDivElement
+  it('Thinking details stick-to-bottom, scroll-bottom pill, editing highlight, clamping/focus/highlight auto-expand, and attachment-only row', async () => {
+    const thinkingUi = (text: string, active: boolean) =>
+      e(StepGroup, { steps: [{ kind: 'thinking', thinking: { key: 'thinking:1', text, active } }], active, conversationId: 1 })
+    const m = await mountWithStore(thinkingUi('initial reasoning', true))
+    assert.ok(!m.host.querySelector('.thinking-expanded-body') && !document.querySelector('.helmx-timeline-detail'))
+    await actClick(m.host.querySelector('button[aria-haspopup="dialog"]'))
+    const body0 = document.querySelector<HTMLDivElement>('.helmx-timeline-detail .helmx-modal-body')!
     let mockTop = 0
     let mockH = 500
     Object.defineProperties(body0, { clientHeight: { configurable: true, get: () => 200 }, scrollHeight: { configurable: true, get: () => mockH }, scrollTop: { configurable: true, get: () => mockTop, set: (v: number) => { mockTop = v } } })
     mockH = 700
-    await m.rerender(e(HostStoreProviders, { value: m.store }, pairUi('initial reasoning\nmore streaming tokens', 'auto reasoning\nmore auto tokens', true)))
+    await m.rerender(e(HostStoreProviders, { value: m.store }, thinkingUi('initial reasoning\nmore streaming tokens', true)))
     await flushMicrotasks()
     assert.equal(mockTop, 700)
     mockTop = 100
     await act(async () => { body0.dispatchEvent(new Event('scroll')); await flushMicrotasks() })
     mockH = 900
-    await m.rerender(e(HostStoreProviders, { value: m.store }, pairUi('initial reasoning\neven more tokens', 'auto reasoning\nmore auto tokens', true)))
+    await m.rerender(e(HostStoreProviders, { value: m.store }, thinkingUi('initial reasoning\neven more tokens', true)))
     await flushMicrotasks()
     assert.equal(mockTop, 100)
-    await m.rerender(e(HostStoreProviders, { value: m.store }, pairUi('initial reasoning\neven more tokens', 'auto reasoning\nmore auto tokens', false)))
+    await m.rerender(e(HostStoreProviders, { value: m.store }, thinkingUi('initial reasoning\neven more tokens', false)))
     await flushMicrotasks()
-    assert.ok(getBodies().length === 1 && getBodies()[0]?.textContent?.includes('initial reasoning'))
+    assert.match(body0.textContent ?? '', /even more tokens/)
+    await actClick(document.querySelector('.helmx-timeline-detail button[aria-label="Close"]'))
 
     // Scroll-bottom pill, editing highlight, clamping, attachment-only row
     assert.deepEqual([shouldClampSettledHumanText('short'), shouldClampSettledHumanText('x'.repeat(901)), shouldClampSettledHumanText(Array.from({ length: 15 }, (_, i) => `l${i}`).join('\n'))], [false, true, true])
@@ -441,7 +433,9 @@ describe('WebUI conversation UX improvements', () => {
       await withFetchStub(async () => new Response(new Blob(['export {}\n'], { type: 'text/plain; charset=utf-8' }), {
         status: 200, headers: { 'x-helmx-resolved-path': encodeURIComponent('/repo/src/app.ts'), 'x-helmx-inside-cwd': '1', 'x-helmx-workspace-path': encodeURIComponent('src/app.ts') },
       }), async () => { await actClick(refChips[0]); await flushMicrotasks() })
-      assert.deepEqual(previewReqs[0], { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
+      const { source, ...filePreview } = previewReqs[0] as { source?: HTMLElement }
+      assert.ok(source === refChips[0])
+      assert.deepEqual(filePreview, { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
       await actClick(refChips[1])
       assert.deepEqual(openReqs[0], { target: 'screen:plugin:docs/library?path=topics%2Foverview.md', opts: { split: true } })
       await pickMsgMenuItem(rows[6]!, /复制消息|Copy message/)

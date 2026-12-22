@@ -1,10 +1,10 @@
 /**
- * Right DetailDrawer for inspecting & controlling any workflow run from the Workflow Library.
+ * Dialog for inspecting and controlling any workflow run from the Workflow Library.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Badge, Button, Callout, DetailDrawer, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot,
+  Badge, Button, Callout, DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot,
   DropdownMenuSeparator, DropdownMenuTrigger, Field, IconButton, Input, LoadingState, ModalDialog, isImeComposingEvent,
 } from '@helmx/ui'
 import { usePluginContext } from '@helmx/plugin-client'
@@ -17,7 +17,7 @@ import { launchExistingWorkflowRun, useAsyncRequest, useConversationsById, useLa
 import { buildExecutionTree, canReplayWorkflowRun, canResumeWorkflowRun, resolveRunDisplayName, resolveRunDisplayStatus, type ExecutionNode } from './models.js'
 import { asPlainRecord, buildDiscussRunPrompt, parseWorkflowArgsInput, parseWorkflowRunResult } from './parsers.js'
 
-export interface WorkflowRunDrawerProps {
+export interface WorkflowRunDialogProps {
   runId: string; initialRun?: WorkflowRunSummary; inline?: boolean; onClose: () => void
   onSelectRun?: (runId: string) => void; onOpenWorkflow?: (name: string) => void; onOpenPreset?: (presetId: string) => void
   onSaveAsPreset?: (run: WorkflowRunSummary) => void; onEditRerun?: (run: WorkflowRunSummary) => void; onMutated?: () => void
@@ -28,7 +28,7 @@ function extractCreatedConvId(raw: unknown): number | undefined {
   return typeof cand === 'number' && Number.isSafeInteger(cand) && cand >= 1 ? cand : undefined
 }
 
-export function WorkflowRunDrawer({ runId, initialRun, inline, onClose, onSelectRun, onOpenWorkflow, onOpenPreset, onSaveAsPreset, onEditRerun, onMutated }: WorkflowRunDrawerProps): ReactNode {
+export function WorkflowRunDialog({ runId, initialRun, inline, onClose, onSelectRun, onOpenWorkflow, onOpenPreset, onSaveAsPreset, onEditRerun, onMutated }: WorkflowRunDialogProps): ReactNode {
   const ctx = usePluginContext(), { locale, t } = useT(), ctxRef = useLatestRef(ctx)
   const signal = useWorkflowRunsSignal(), { conversations, conversationsById } = useConversationsById()
 
@@ -153,48 +153,66 @@ export function WorkflowRunDrawer({ runId, initialRun, inline, onClose, onSelect
   const refreshItem = <DropdownMenuItem icon="rotate-cw" disabled={runReq.loading} onSelect={() => runReq.reload(true)}>{t(COPY.refresh)}</DropdownMenuItem>
 
   return (
-    <DetailDrawer
-      open inline={inline} closeWatcher={false} onClose={onClose} className="wf-lib-drawer wf-run-drawer" title={title} meta={runId} closeLabel={t(COPY.close)}
-      titleExtra={
-        <>
-          {displayRun ? (
-            <>
-              {displayRun.runtime === 'node' ? <Badge tone="neutral">{t(COPY.runtimeNodeBadge)}</Badge> : null}
-              <Badge tone={displayRun.conversationId === undefined ? 'neutral' : 'ok'}>{displayRun.conversationId !== undefined ? libRunsConvBadge(displayRun.conversationId, locale) : t(COPY.libRunsStandaloneBadge)}</Badge>
-              <WorkflowTimingClock run={displayRun} />
-            </>
-          ) : null}
-          <StatusDot size="sm" status={headerStatus} ariaOnly />
-        </>
-      }
-      footer={displayRun?.status === 'running' ? (
-        <>
-          <Button variant="danger" size="sm" icon="square" pending={actionCtl.pendingKey === `abort:${displayRun.id}`} disabled={actionCtl.pending} onClick={() => setAbortOpen(true)}>{t(COPY.abort)}</Button>
-          <div className="flex-1" />
-          <DropdownMenuRoot>{moreTrigger}<DropdownMenuContent portalled inline={inline} align="end">{refreshItem}</DropdownMenuContent></DropdownMenuRoot>
-        </>
-      ) : (
-        <>
-          <DropdownMenuRoot>
-            {moreTrigger}
-            <DropdownMenuContent portalled inline={inline} align="start">
-              {canEditRerun && displayRun ? <DropdownMenuItem icon="sliders" disabled={actionCtl.pending} onSelect={() => onEditRerun(displayRun)}>{t(COPY.runDrawerEditRerun)}</DropdownMenuItem> : null}
-              {canSaveAsPreset && displayRun ? <DropdownMenuItem icon="bookmark-plus" disabled={actionCtl.pending} onSelect={() => onSaveAsPreset(displayRun)}>{t(COPY.libSaveAsPreset)}</DropdownMenuItem> : null}
-              {canReplay ? <DropdownMenuItem icon="play" disabled={actionCtl.pending} onSelect={() => { setReplayError(undefined); setReplayOpen(true) }}>{t(COPY.replayMenu)}</DropdownMenuItem> : null}
-              {canResume ? <DropdownMenuItem icon="message-square" disabled={discussPending} onSelect={() => void handleDiscuss()}>{t(COPY.runDrawerDiscuss)}</DropdownMenuItem> : null}
-              {canEditRerun || canSaveAsPreset || canReplay || canResume ? <DropdownMenuSeparator /> : null}
-              {refreshItem}
-            </DropdownMenuContent>
-          </DropdownMenuRoot>
-          <div className="flex-1" />
-          {canResume && displayRun ? (
-            <>{rerunBtn('secondary')}<Button variant="primary" size="sm" icon="rotate-cw" pending={actionCtl.pendingKey === `resume:${displayRun.id}`} disabled={actionCtl.pending} onClick={() => runFromCurrent('resume', resumeInitiatedNotice)}>{t(COPY.resume)}</Button></>
-          ) : displayRun ? (
-            <><Button variant={canFreshRerun ? 'secondary' : 'primary'} size="sm" icon="message-square" pending={discussPending} disabled={discussPending} onClick={() => void handleDiscuss()}>{t(COPY.runDrawerDiscuss)}</Button>{rerunBtn('primary')}</>
-          ) : null}
-        </>
-      )}
-      aux={displayRun ? (
+    <>
+      <ModalDialog size="lg" fullscreenOnMobile
+        open inline={inline} closeWatcher={false} onClose={onClose} className="wf-lib-dialog wf-run-dialog" title={title} meta={runId} closeLabel={t(COPY.close)}
+        titleExtra={
+          <>
+            {displayRun ? (
+              <>
+                {displayRun.runtime === 'node' ? <Badge tone="neutral">{t(COPY.runtimeNodeBadge)}</Badge> : null}
+                <Badge tone={displayRun.conversationId === undefined ? 'neutral' : 'ok'}>{displayRun.conversationId !== undefined ? libRunsConvBadge(displayRun.conversationId, locale) : t(COPY.libRunsStandaloneBadge)}</Badge>
+                <WorkflowTimingClock run={displayRun} />
+              </>
+            ) : null}
+            <StatusDot size="sm" status={headerStatus} ariaOnly />
+          </>
+        }
+        footer={displayRun?.status === 'running' ? (
+          <>
+            <Button variant="danger" size="sm" icon="square" pending={actionCtl.pendingKey === `abort:${displayRun.id}`} disabled={actionCtl.pending} onClick={() => setAbortOpen(true)}>{t(COPY.abort)}</Button>
+            <div className="flex-1" />
+            <DropdownMenuRoot>{moreTrigger}<DropdownMenuContent portalled inline={inline} align="end">{refreshItem}</DropdownMenuContent></DropdownMenuRoot>
+          </>
+        ) : (
+          <>
+            <DropdownMenuRoot>
+              {moreTrigger}
+              <DropdownMenuContent portalled inline={inline} align="start">
+                {canEditRerun && displayRun ? <DropdownMenuItem icon="sliders" disabled={actionCtl.pending} onSelect={() => onEditRerun(displayRun)}>{t(COPY.runDrawerEditRerun)}</DropdownMenuItem> : null}
+                {canSaveAsPreset && displayRun ? <DropdownMenuItem icon="bookmark-plus" disabled={actionCtl.pending} onSelect={() => onSaveAsPreset(displayRun)}>{t(COPY.libSaveAsPreset)}</DropdownMenuItem> : null}
+                {canReplay ? <DropdownMenuItem icon="play" disabled={actionCtl.pending} onSelect={() => { setReplayError(undefined); setReplayOpen(true) }}>{t(COPY.replayMenu)}</DropdownMenuItem> : null}
+                {canResume ? <DropdownMenuItem icon="message-square" disabled={discussPending} onSelect={() => void handleDiscuss()}>{t(COPY.runDrawerDiscuss)}</DropdownMenuItem> : null}
+                {canEditRerun || canSaveAsPreset || canReplay || canResume ? <DropdownMenuSeparator /> : null}
+                {refreshItem}
+              </DropdownMenuContent>
+            </DropdownMenuRoot>
+            <div className="flex-1" />
+            {canResume && displayRun ? (
+              <>{rerunBtn('secondary')}<Button variant="primary" size="sm" icon="rotate-cw" pending={actionCtl.pendingKey === `resume:${displayRun.id}`} disabled={actionCtl.pending} onClick={() => runFromCurrent('resume', resumeInitiatedNotice)}>{t(COPY.resume)}</Button></>
+            ) : displayRun ? (
+              <><Button variant={canFreshRerun ? 'secondary' : 'primary'} size="sm" icon="message-square" pending={discussPending} disabled={discussPending} onClick={() => void handleDiscuss()}>{t(COPY.runDrawerDiscuss)}</Button>{rerunBtn('primary')}</>
+            ) : null}
+          </>
+        )}
+      >
+        {runReq.loading && !displayRun ? <LoadingState label={t(COPY.loading)} /> : null}
+        {runReq.error ? <RetryableErrorCallout error={runReq.error} onRetry={() => runReq.reload(true)} /> : null}
+        {discussError ? <Callout tone="err">{discussError}</Callout> : null}
+        {displayRun ? (
+          <div className="wf-dialog-detail-body flex-col gap-3">
+            <WorkflowRunDetail
+              run={displayRun} conversationsById={conversationsById} childrenByNodeId={childrenByNodeId} descendantNodes={descendantNodes}
+              inspectedNodeById={inspectedNodeById} inspectLoading={runReq.loading && !hasFullInspect && displayRun.result === undefined}
+              onRequestInspect={() => runReq.reload(true)} onRetryInspect={() => runReq.reload(true)}
+              hasResult={displayRun.result !== undefined || displayRun.hasResult === true} hasResolvedResult={displayRun.result !== undefined}
+              resolvedResult={displayRun.result} collapsibleResult={false} drawerMode showPhasesHeading
+              onOpenWorkflow={onOpenWorkflow} onOpenPreset={onOpenPreset} onSelectRun={onSelectRun}
+            />
+          </div>
+        ) : null}
+      </ModalDialog>
+      {displayRun ? (
         <>
           <AbortConfirmDialog open={abortOpen} onOpenChange={setAbortOpen} onConfirm={handleAbort} targetName={title} kind="workflow" pending={actionCtl.pendingKey === `abort:${displayRun.id}`} />
           <ModalDialog
@@ -217,22 +235,6 @@ export function WorkflowRunDrawer({ runId, initialRun, inline, onClose, onSelect
           </ModalDialog>
         </>
       ) : undefined}
-    >
-      {runReq.loading && !displayRun ? <LoadingState label={t(COPY.loading)} /> : null}
-      {runReq.error ? <RetryableErrorCallout error={runReq.error} onRetry={() => runReq.reload(true)} /> : null}
-      {discussError ? <Callout tone="err">{discussError}</Callout> : null}
-      {displayRun ? (
-        <div className="wf-drawer-detail-body flex-col gap-3">
-          <WorkflowRunDetail
-            run={displayRun} conversationsById={conversationsById} childrenByNodeId={childrenByNodeId} descendantNodes={descendantNodes}
-            inspectedNodeById={inspectedNodeById} inspectLoading={runReq.loading && !hasFullInspect && displayRun.result === undefined}
-            onRequestInspect={() => runReq.reload(true)} onRetryInspect={() => runReq.reload(true)}
-            hasResult={displayRun.result !== undefined || displayRun.hasResult === true} hasResolvedResult={displayRun.result !== undefined}
-            resolvedResult={displayRun.result} collapsibleResult={false} drawerMode showPhasesHeading
-            onOpenWorkflow={onOpenWorkflow} onOpenPreset={onOpenPreset} onSelectRun={onSelectRun}
-          />
-        </div>
-      ) : null}
-    </DetailDrawer>
+    </>
   )
 }

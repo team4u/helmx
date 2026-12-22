@@ -3,14 +3,14 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
-import { useConversations, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, useScreenDrawer } from '@helmx/plugin-client'
+import { useConversations, usePluginAction, usePluginContext, usePluginDoc, usePluginLocale, useScreenDialog } from '@helmx/plugin-client'
 import {
   encodeTriggerSelection, filterCronJobs, filterWebhooks, indexTriggerRuns, parseCronJobs, parseTriggerSelection, parseWebhooks, triggerDeleteKey,
   type TriggerDetailSelection, type TriggersManagerTab,
 } from './models.ts'
 import { triggersActionFailed, triggersCronDeletedNotice, triggersCronTriggeredNotice, triggersWebhookDeletedNotice } from './copy.ts'
 
-export type TriggersManagerScreenProps = ScreenProps & { inlineDrawer?: boolean }
+export type TriggersManagerScreenProps = ScreenProps & { inlineDialog?: boolean }
 
 export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   const ctx = usePluginContext()
@@ -38,7 +38,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   const filteredJobs = useMemo(() => filterCronJobs(jobs, query), [jobs, query])
   const filteredHooks = useMemo(() => filterWebhooks(hooks, query), [hooks, query])
 
-  const drawer = useScreenDrawer({
+  const dialog = useScreenDialog({
     param: 'trigger',
     hasItem: (raw) => {
       if (docsLoading) return true
@@ -48,20 +48,20 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
     },
     scope: props,
   })
-  const selection = parseTriggerSelection(drawer.itemId)
+  const selection = parseTriggerSelection(dialog.itemId)
   const selectionRef = useRef(selection)
   selectionRef.current = selection
   const [pendingDelete, setPendingDelete] = useState<TriggerDetailSelection | null>(null)
 
   const selectedCron = selection?.kind === 'cron' ? jobs.find((job) => job.id === selection.id) : undefined
   const selectedWebhook = selection?.kind === 'webhook' ? hooks.find((hook) => hook.id === selection.id) : undefined
-  const drawerVisible = selectedCron !== undefined || selectedWebhook !== undefined
+  const dialogVisible = selectedCron !== undefined || selectedWebhook !== undefined
 
-  const wasDrawerVisibleRef = useRef(false)
+  const wasDialogVisibleRef = useRef(false)
   useEffect(() => {
-    if (wasDrawerVisibleRef.current && !drawerVisible) setPendingDelete(null)
-    wasDrawerVisibleRef.current = drawerVisible
-  }, [drawerVisible])
+    if (wasDialogVisibleRef.current && !dialogVisible) setPendingDelete(null)
+    wasDialogVisibleRef.current = dialogVisible
+  }, [dialogVisible])
 
   const triggerNow = (jobId: string): void => {
     void actions.run('cron_trigger', { id: jobId }, {
@@ -82,7 +82,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
         key: triggerDeleteKey(target),
         onSuccess: () => {
           ctx.notify((isCron ? triggersCronDeletedNotice : triggersWebhookDeletedNotice)(target.id, locale))
-          if (selectionRef.current?.kind === target.kind && selectionRef.current.id === target.id) drawer.close()
+          if (selectionRef.current?.kind === target.kind && selectionRef.current.id === target.id) dialog.close()
         },
       },
     )
@@ -91,9 +91,9 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps) {
   return {
     actions, locale, cronsLoading: crons === undefined, webhooksLoading: webhooks === undefined,
     jobs, hooks, conversations, runs, activeTab, setActiveTab, query, setQuery, filteredJobs, filteredHooks,
-    selectedCron, selectedWebhook, drawerVisible, selectedRuns: drawer.itemId ? runs.get(drawer.itemId) : undefined,
-    openTrigger: (target: TriggerDetailSelection) => drawer.openItem(encodeTriggerSelection(target)),
-    closeDrawer: () => drawer.close(),
+    selectedCron, selectedWebhook, dialogVisible, selectedRuns: dialog.itemId ? runs.get(dialog.itemId) : undefined,
+    openTrigger: (target: TriggerDetailSelection) => dialog.openItem(encodeTriggerSelection(target)),
+    closeDialog: () => dialog.close(),
     triggerNow, pendingDelete, requestDelete: setPendingDelete, confirmDelete,
   }
 }

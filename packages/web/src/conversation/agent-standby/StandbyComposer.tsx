@@ -105,7 +105,7 @@ export function StandbyComposer({
 }: StandbyComposerProps) {
   const { t } = useWebLocale()
   const hideShortcutHints = useHideKeyboardHints()
-  const { openTarget } = useStoreActions()
+  const { openTarget, openArtifactPreview } = useStoreActions()
   const draftPersistence = useComposerDraftPersistence()
   const persistenceScopeKey = standbyDraftScopeKey(draftKey)
   const sessionHistory = useComposerInputHistory(persistenceScopeKey)
@@ -249,7 +249,7 @@ export function StandbyComposer({
 
   const previewInput = useMemo(() => draft.localFiles.map((att) => ({ key: att.key, file: att.file, mimeType: att.mimeType })), [draft.localFiles])
   const imagePreviewUrls = useLocalFilePreviewUrls(previewInput)
-  const attachmentItems = useMemo<ComposerAttachmentItem[]>(() => buildStandbyAttachmentItems(draft, draftKey, busy, t, imagePreviewUrls), [draft.localFiles, draft.uploaded, draftKey, busy, t, imagePreviewUrls])
+  const attachmentItems = useMemo<ComposerAttachmentItem[]>(() => buildStandbyAttachmentItems(draft, draftKey, busy, t, imagePreviewUrls, openArtifactPreview), [draft.localFiles, draft.uploaded, draft.conversationId, draftKey, busy, t, imagePreviewUrls, openArtifactPreview])
 
   return (
     <ComposerInputShell

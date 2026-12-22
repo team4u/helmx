@@ -190,7 +190,7 @@ test('元数据刷新保活滚动、深链延迟解码、样式与会话同源�
       const toolbar = document.querySelector<HTMLElement>('.preview-modal .helmx-modal-toolbar')!
       const titleRow = document.querySelector<HTMLElement>('.preview-modal .helmx-modal-title-row')!
       const titleEl = document.querySelector<HTMLElement>('.preview-modal .preview-modal-title')!
-      assert.ok(header && toolbar && !header.querySelector('.helmx-modal-header-tools'))
+      assert.ok(header && toolbar && header.querySelector('button[aria-label="Open in workbench"], button[aria-label="在工作台打开"]'))
       assert.ok(toolbar.querySelector('.helmx-pane-toolbar-start .helmx-tabs-segmented') && toolbar.querySelector('.helmx-pane-toolbar-start .conversation-outline-trigger'))
       assert.ok(toolbar.querySelector('.helmx-pane-toolbar-actions button[aria-label="Copy"] .pane-action-label, .helmx-pane-toolbar-actions button[aria-label="复制"] .pane-action-label'))
       assert.ok(toolbar.querySelector('.helmx-pane-toolbar-actions button[aria-label="Download"] .pane-action-label, .helmx-pane-toolbar-actions button[aria-label="下载"] .pane-action-label'))
@@ -199,8 +199,9 @@ test('元数据刷新保活滚动、深链延迟解码、样式与会话同源�
       assert.notEqual(ts.overflowY, 'hidden')
 
       await rerenderArtifact('art-csv'); await flush()
-      assert.ok(!document.querySelector('.preview-modal .helmx-modal-toolbar'))
-      assert.ok(document.querySelector('.preview-modal .helmx-modal-header-tools button[aria-label="Download"] .pane-action-label, .preview-modal .helmx-modal-header-tools button[aria-label="下载"] .pane-action-label'))
+      const csvToolbar = document.querySelector('.preview-modal .helmx-modal-toolbar')!
+      assert.ok(csvToolbar.querySelector('button[aria-label="Copy"], button[aria-label="复制"]'))
+      assert.ok(csvToolbar.querySelector('button[aria-label="Download"], button[aria-label="下载"]'))
     })
   } finally { styleEl.remove(); convRef.remove() }
 

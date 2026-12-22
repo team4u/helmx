@@ -13,13 +13,13 @@ import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import type { ProviderItem, ProviderModelItem } from '../src/models/model-center-model.js'
-import { ModelDetailDrawer, type ModelDetailDrawerProps as DrawerProps } from '../src/models/ModelDetailDrawer.js'
+import { ModelDetailDialog, type ModelDetailDialogProps as DrawerProps } from '../src/models/ModelDetailDialog.js'
 
 ensureHappyDom()
 
 const e = React.createElement
 const drawerEl = (props: Partial<DrawerProps> & { provider: ProviderItem | null }) =>
-  e(ModelDetailDrawer, { open: true, inline: true, onClose: () => {}, ...props })
+  e(ModelDetailDialog, { open: true, inline: true, onClose: () => {}, ...props })
 const renderDrawerHtml = (props: Partial<DrawerProps> & { provider: ProviderItem | null }, storeOpts?: TestStoreOverrides) =>
   renderToStaticMarkup(e(HostStoreProviders, { value: makeTestStore(storeOpts) }, drawerEl(props)))
 
@@ -54,7 +54,7 @@ const withDrawer = (
 
 // 1. SSR: chip cutoff, tags, endpoint editability, zh-CN locale, and PluginSlot
 
-test('ModelDetailDrawer SSR: cutoff, tag order, read-only endpoints, zh-CN locale, and provider detail slot', () => {
+test('ModelDetailDialog SSR: cutoff, tag order, read-only endpoints, zh-CN locale, and provider detail slot', () => {
   const bulk = renderDrawerHtml({ provider: makeBulkProvider(100, ['m-95']) })
   assertHas(bulk, [/Model 0\b/, /Model 79\b/, '20 hidden', 'Enable all', 'Disable all'])
   assert.doesNotMatch(bulk, /Model 81\b|Model 95\b|Model 99(?![0-9])/)
@@ -90,7 +90,7 @@ test('ModelDetailDrawer SSR: cutoff, tag order, read-only endpoints, zh-CN local
 
 // 2. Interactive chips, custom gateway CRUD, keyboard, standalone toast, and SSE/switch race protection
 
-test('ModelDetailDrawer DOM: filtered bulk toggles, expand/collapse, chip badges, custom CRUD, plugin nav, keyboard & toast', async () => {
+test('ModelDetailDialog DOM: filtered bulk toggles, expand/collapse, chip badges, custom CRUD, plugin nav, keyboard & toast', async () => {
   const savedPayloads: ProviderModelItem[][] = []
   const provider = makeProvider({
     modelsCount: 4,
@@ -201,7 +201,7 @@ test('ModelDetailDrawer DOM: filtered bulk toggles, expand/collapse, chip badges
   })
 })
 
-test('ModelDetailDrawer: SSE preservation, stale test discard (#160), guided setup, tier steps, and Save & test (#99)', async () => {
+test('ModelDetailDialog: SSE preservation, stale test discard (#160), guided setup, tier steps, and Save & test (#99)', async () => {
   // 1. SSE preservation + stale test discard on switch
   const firstTest = deferred<{ success: boolean; latencyMs?: number; message?: string }>()
   let calls = 0

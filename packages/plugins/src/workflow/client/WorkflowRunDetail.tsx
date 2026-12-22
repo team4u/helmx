@@ -125,7 +125,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
     if (run.nodeId !== undefined) push(t(COPY.nodeKvNode), <span className="mono">{run.nodeId}</span>)
     if (run.cwd !== undefined) push(t(COPY.nodeKvCwd), <span className="mono">{run.cwd}</span>)
     if (run.profileId !== undefined) push(t(COPY.runDrawerProfile), <span className="mono">{run.profileId}</span>)
-    if (run.carrierConversationId !== undefined) push(t(COPY.runDrawerCarrier), link(`#${run.carrierConversationId}`, () => ctx.openConversationDrawer(run.carrierConversationId!)))
+    if (run.carrierConversationId !== undefined) push(t(COPY.runDrawerCarrier), link(`#${run.carrierConversationId}`, () => ctx.openConversationInSplit(run.carrierConversationId!)))
     if (run.replayedFrom !== undefined) push(t(COPY.runKvSourceRun), runLink(run.replayedFrom))
     if (run.resumedByRunId !== undefined) push(t(COPY.runKvResumedBy), runLink(run.resumedByRunId))
     else if (run.resumable === false && run.nonResumableCode !== undefined) push(t(COPY.runKvResumability), nonResumableReasonLabel(run.nonResumableCode, locale))
@@ -162,7 +162,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
             {pendingAsks.map((conv) => (
               <div key={conv.id} className="wf-pending-ask-row flex-between">
                 <span>{runDrawerPendingAskItem(conv.id, conv.title, conv.pendingAskCount, locale)}</span>
-                <Button size="xs" variant="secondary" onClick={() => ctx.openConversationDrawer(conv.id)}>{t(COPY.runDrawerApproveAsk)}</Button>
+                <Button size="xs" variant="secondary" onClick={() => ctx.openConversationInSplit(conv.id)}>{t(COPY.runDrawerApproveAsk)}</Button>
               </div>
             ))}
           </div>

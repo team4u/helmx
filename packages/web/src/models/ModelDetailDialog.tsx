@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps, type ModelProviderTestResult } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
-  Badge, Button, Card, ConfirmDialog, DetailDrawer, EmptyState, Field, HelperText,
+  Badge, Button, Card, ConfirmDialog, ModalDialog, EmptyState, Field, HelperText,
   HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
 } from '@helmx/ui'
 import { GuidedStepStrip, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
@@ -16,7 +16,7 @@ import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import {
   buildProviderSetupSteps, isProviderFilterEligible, listProviderDefaultCandidates,
   parseCustomModelIds, resolveKnownModelProviderId, resolveModelErrorRemediation,
-  validateProviderDrawerDraft, type ProviderItem, type ProviderModelItem,
+  validateProviderDialogDraft, type ProviderItem, type ProviderModelItem,
 } from './model-center-model.js'
 
 const CHIP_RENDER_LIMIT = 80
@@ -28,7 +28,7 @@ export interface ProviderSavePayload {
 export interface CustomGatewayCreateInput {
   id: string; label?: string; protocol: 'openai' | 'anthropic'; baseUrl: string; models: string[]; apiKey?: string
 }
-export interface ModelDetailDrawerProps {
+export interface ModelDetailDialogProps {
   provider: ProviderItem | null; isNewCustom?: boolean; existingProviderIds?: ReadonlyArray<string>
   open: boolean; onClose: () => void; inline?: boolean; availableModels?: ModelDescriptor[]
   onSave?: (providerId: string, data: ProviderSavePayload) => Promise<void> | void
@@ -64,10 +64,10 @@ const toInitialDraft = (provider: ProviderItem | null, isNewCustom: boolean): Pr
         apiKey: '', baseUrl: provider.baseUrl ?? '', models: provider.models ? provider.models.map((m) => ({ ...m })) : [],
       }
 
-export function ModelDetailDrawer({
+export function ModelDetailDialog({
   provider, isNewCustom = false, existingProviderIds = [], open, onClose, inline = false,
   availableModels, onSave, onCreateCustomGateway, onDeleteCustomGateway, onTestConnection, navigate,
-}: ModelDetailDrawerProps): React.JSX.Element {
+}: ModelDetailDialogProps): React.JSX.Element {
   const storeModels = useOptionalModels()
   const modelDefaults = useOptionalModelDefaults()
   const actions = useOptionalStoreActions()
@@ -143,7 +143,7 @@ export function ModelDetailDrawer({
     }, { testResult: null })
   }
 
-  const draftValidation = useMemo(() => validateProviderDrawerDraft({
+  const draftValidation = useMemo(() => validateProviderDialogDraft({
     isNewCustom, isCustom: provider?.custom === true, providerId: provider?.id,
     customId: draft.customId, baseUrl: draft.baseUrl, customModelsText: draft.customModelsText,
     apiKey: draft.apiKey, existingIds: existingProviderIds,
@@ -235,10 +235,10 @@ export function ModelDetailDrawer({
 
   return (
     <>
-      <DetailDrawer
+      <ModalDialog size="lg" fullscreenOnMobile
         open={open} inline={inline} closeWatcher={false} onClose={onClose} initialFocus="first-field" onEscapeKeyDown={handleEscape}
         onSubmit={() => { if (!asyncState.saving && (isNewCustom || provider !== null)) void handleSaveProvider() }}
-        title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')} titleClassName="break-word"
+        title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
         titleExtra={isNewCustom ? <Badge tone="neutral">{t('models.customBadge')}</Badge> : (
           <>
             <Badge tone={provider?.configured ? 'ok' : 'neutral'}>{t(provider?.configured ? 'status.configured' : 'status.notConfigured')}</Badge>
@@ -246,7 +246,7 @@ export function ModelDetailDrawer({
             {provider?.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
           </>
         )}
-        meta={!isNewCustom && provider?.id ? <MonoId value={provider.id} /> : undefined} metaClassName="text-subtle break-word"
+        meta={!isNewCustom && provider?.id ? <MonoId value={provider.id} /> : undefined}
         aria-label={isNewCustom ? t('models.custom.drawerTitle') : provider ? t('models.drawer.ariaSelected', { name: provider.name }) : t('models.drawer.ariaDefault')}
         closeLabel={t('common.close')}
         footer={
@@ -392,9 +392,9 @@ export function ModelDetailDrawer({
                     </div>
                   )}
                   {(defaultCandidates.length > 0 || currentDefaultBelongsHere || actions !== null) && (
-                    <div className="model-drawer-default-bar">
-                      <div className="model-drawer-default-bar-head">
-                        <span className="model-drawer-default-bar-title">{t('models.drawer.defaultModelTitle')}</span>
+                    <div className="model-dialog-default-bar">
+                      <div className="model-dialog-default-bar-head">
+                        <span className="model-dialog-default-bar-title">{t('models.drawer.defaultModelTitle')}</span>
                         {currentDefaultBelongsHere && modelDefaults?.defaultModel && <Badge tone="ok" mono>{t('models.drawer.currentGlobalDefault', { model: modelDefaults.defaultModel })}</Badge>}
                       </div>
                       {defaultCandidates.length > 0 && (
@@ -419,7 +419,7 @@ export function ModelDetailDrawer({
             )}
           </>
         )}
-      </DetailDrawer>
+      </ModalDialog>
 
       <ConfirmDialog
         open={confirmDialog !== 'none'} onOpenChange={(next) => { if (!next) setConfirmDialog('none') }}

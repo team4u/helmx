@@ -624,19 +624,23 @@ describe('plan-client-interactions', () => {
 
   test('PlanToolRow: renders plan_save & plan_propose from presentationMeta only (never JSON.parse(result)), handles error & missing meta honestly', async () => {
     const spy = makeSpyCtx({ conversationId: 40 })
+    let detailsOpened = 0
     await withSessionHost(spy, e(C.PlanToolRow, {
       callId: 'call-save-1', toolName: PLAN_TOOL_SAVE, status: 'done', conversationId: 40, durationMs: 120,
       presentationMeta: { kind: 'save', title: 'Database Migration Plan', version: 3, lineCount: 28, charCount: 940 },
       result: '{"title":"IGNORED_FROM_RESULT","version":999}',
+      detail: { label: 'Show input & output', onOpen: () => { detailsOpened += 1 } },
     }), async ({ host }) => {
       const text = host.textContent ?? ''
       for (const re of [/Save plan/, /Database Migration Plan/, /28 lines · 940 chars/, /v3/, /120ms/]) assert.match(text, re)
       assert.doesNotMatch(text, /IGNORED_FROM_RESULT|999/)
       assert.equal(EMOJI_RE.test(text), false)
       const rowBtn = mustQuery<HTMLButtonElement>(host, 'button.helmx-timeline-row-body')
-      assert.ok(rowBtn.querySelector('.helmx-timeline-row-status') && rowBtn.querySelector('.helmx-timeline-row-link.lucide-external-link') && !rowBtn.querySelector('.helmx-timeline-row-chevron'))
+      assert.ok(rowBtn.querySelector('.helmx-timeline-row-status') && !rowBtn.querySelector('.helmx-timeline-row-chevron'))
       assert.equal(rowBtn.getAttribute('aria-expanded'), null)
       await actClick(rowBtn)
+      assert.deepEqual([detailsOpened, spy.openWorkbenchCalls.length], [1, 0])
+      await actClick(mustQuery(host, 'button.helmx-timeline-row-navigation'))
       assert.deepEqual(spy.openWorkbenchCalls, [{ panelId: 'plan' }])
     })
 

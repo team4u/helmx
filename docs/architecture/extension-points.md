@@ -112,7 +112,7 @@ flowchart LR
 
 ## 6. 前端 `ctx.ui` 10 大表面与 9 个宿主插槽
 
-插件前端遵循单轨 React 构建原则：唯一入口 `client.tsx` 经 `@helmx/plugin-build` 打包为 ESM，运行期通过 `UI_SHARED_EXPORTS`（`@helmx/ui`：React 原语、`Screen`、`ScreenToolbar`、`ScreenSection`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 为宿主专用，不向插件导出）与 `PLUGIN_CLIENT_SHARED_EXPORTS`（`@helmx/plugin-client`：`usePluginContext`、`usePluginDoc`、`usePluginSessionDoc`、`useConversations`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）共享宿主实例，与 `@helmx/web` 完全解耦。
+插件前端遵循单轨 React 构建原则：唯一入口 `client.tsx` 经 `@helmx/plugin-build` 打包为 ESM，运行期通过 `UI_SHARED_EXPORTS`（`@helmx/ui`：React 原语、`Screen`、`ScreenToolbar`、`ScreenSection`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 为宿主专用，不向插件导出）与 `PLUGIN_CLIENT_SHARED_EXPORTS`（`@helmx/plugin-client`：`usePluginContext`、`usePluginDoc`、`usePluginSessionDoc`、`useConversations`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）共享宿主实例，与 `@helmx/web` 完全解耦。
 
 ### 6.1 全部 10 种 `ctx.ui` 注册表面（`UI_SURFACES`）
 
@@ -122,7 +122,7 @@ flowchart LR
 | `screen` | `'screen'` | 完整独立管理或工作区页面；插件内复用 `@helmx/ui` 的 `<Screen>` / `<ScreenToolbar>` / `<ScreenSection>` 排版。支持声明可选 `workspaceTabs`（多文档平级标签与 `itemStatus` 实时灯）或互斥的 `activity: ScreenActivitySpec`（单页屏离散活动源，发布 `ScreenActivityItem[]` 到全局活动总览、标签状态灯与可选 `quietNotify` 后台通知，由 `validateScreenSpec` 校验并与 `workspaceTabs.itemStatus` 互斥）。 |
 | `timelineRenderer` | `'timeline.renderer'` | 接管会话时间线中的特定协议消息卡片渲染；单行卡头统一用 `<TimelineRow>`（四区 Leading / Content / Result / Actions 由公共行约束）并自管 `disclosure` 折叠态，跳转经 `navigation`，复制 / 插槽动作各包 `<TimelineRowAction>`。 |
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、JSON Render）可视化渲染器。 |
-| `toolView` | `'tool.view'` | 自定义特定工具调用条目的单行摘要与展开视图：行统一渲染 `@helmx/ui` `<TimelineRow>`（工具名与耗时永不截断，仅摘要可省略），`replaceRow: true` 时透传宿主 `props.disclosure` 承接输入/输出面板（原始入参、输出、截断与运行中诊断仍归宿主），建议配合 `useTimelineToolCalls` 读取同回合工具追踪。 |
+| `toolView` | `'tool.view'` | 自定义特定工具调用条目的单行摘要与展开视图：行统一渲染 `@helmx/ui` `<TimelineRow>`（工具名与耗时永不截断，仅摘要可省略），`replaceRow: true` 时透传宿主 `props.detail` 承接输入/输出面板（原始入参、输出、截断与运行中诊断仍归宿主），建议配合 `useTimelineToolCalls` 读取同回合工具追踪。 |
 | `composerCompleter` | `'composer.completer'` | 声明 `@`、`#`、`:` 补全数据源。候选可回写文本，或附带结构化 `ContextReference`。宿主按数据源分组，在草稿中插入引用并保留其他正文。 |
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页（支持 `layout: 'padded' \| 'full-bleed'`、`preferredWidth: 'compact' \| 'wide'` 自适应宿主容器、可选语义能力声明 `purpose: 'workspace-changes'` 供宿主零硬编码深链路由、右栏会话内联页签切换，以及通过 `WorkbenchPanelProps.onDirtyChange` 向右舞台页签与版本自动刷新门控上报未保存编辑态）。 |
 | `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选快捷键和移动端全局「新建」入口。`surfaces` / `screenIds` 声明 Omnibox 上下文亲和度。 |
@@ -151,9 +151,9 @@ ctx.provide('helmx.context-resolver', { resolve: resolveDocumentReference })
 
 | 常量标识 | 插槽 ID | 传入 Props 类型 | 会话上下文要求 | 挂载位置说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `ProfileDetailSlotProps` (`profileId`, `isNew`, `disabled`) | `none` | Profile 详情抽屉扩展分区（如关联知识库/记忆配置） |
+| `PROFILE_DETAIL_SECTION_SLOT` | `builtin:profile/detail-section` | `ProfileDetailSlotProps` (`profileId`, `isNew`, `disabled`) | `none` | Profile 详情弹窗扩展分区（如关联知识库/记忆配置） |
 | `MODEL_PROVIDER_DETAIL_SECTION_SLOT` | `builtin:model/provider-detail-section` | `ModelProviderDetailSlotProps` (`providerId`, `pluginId?`, `isDynamic`, `isNew`) | `none` | 模型中心 Provider 详情区扩展分区（如分层路由或自定义网关配置） |
-| `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `NodeDetailSlotProps` (`nodeId`, `isLocal`, `isOnline`, `isNew`) | `none` | 节点详情抽屉扩展分区（如端口转发列表、远端探测工具） |
+| `NODE_DETAIL_SECTION_SLOT` | `builtin:node/detail-section` | `NodeDetailSlotProps` (`nodeId`, `isLocal`, `isOnline`, `isNew`) | `none` | 节点详情弹窗扩展分区（如端口转发列表、远端探测工具） |
 | `COMPOSER_STATUS_SLOT` | `builtin:composer/status` | `ComposerStatusSlotProps` (`conversation?`, `composer?`, `effectiveModel?`, `profileId?`) | `optional` | 输入框**下方**遥测状态行（如 `builtin:token-speed` 解码速率、`builtin:magpie` 配额指示、`builtin:context-receipt` 上下文回执药丸；支持待命态与已有会话） |
 | `COMPOSER_TOOLBAR_SLOT` | `builtin:composer/toolbar` | `ComposerToolbarSlotProps` (扩展 `draftMeta?`, `setDraftMeta?`, `disabled?`) | `optional` | 输入框底部 `.composer-toolbar-left` 内紧邻 `ModelPicker` 的紧凑状态胶囊或工具条按钮（支持待命态草稿绑定） |
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `ComposerMenuSlotProps` (`onCloseMenu?` 等，继承 Toolbar Props) | `optional` | 输入框 `+` 统一菜单中的开关与动作项（支持待命态与已有会话） |

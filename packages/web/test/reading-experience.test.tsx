@@ -34,10 +34,10 @@ import { TimelineHumanMessage } from '../src/conversation/TimelineHumanMessage.j
 import { buildTimelineItems } from '../src/conversation/timeline-model.js'
 import { TurnTouchedFilesContext } from '../src/conversation/turn-touched-files-context.js'
 import { pinElementViewportTop } from '../src/lib/dom-scroll.js'
-import { actClick, actEvent, buttonByText, flushMacrotask, flushMicrotasks, makeRect, mockMatchMedia, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
+import { actClick, actEvent, actKey, buttonByText, flushMacrotask, flushMicrotasks, makeRect, mockMatchMedia, waitForCondition, withMockClipboard, withMountedRoot } from './helpers/dom-harness.js'
 import { actPointerDown, getByLabel, queryAllByRole } from './helpers/dom-interactions.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
-import { makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { makeConversation, makeTestStore, stubStoreActions } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 
 const e = React.createElement
@@ -76,6 +76,36 @@ const realChangesPanel: PluginUiContribution = {
   pluginId: 'builtin:changes', surface: 'workbench.panel',
   spec: { id: 'changes', label: 'Changes', icon: 'file-diff', order: 25, layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' } },
 }
+
+test('StandardCodeBlock enlarges the full snippet and restores focus without changing inline folding', async () => {
+  const store = makeTestStore({ locale: 'en' })
+  const lastLine = CODE_BLOCK_AUTO_FOLD_LINES + 3
+  const code = Array.from({ length: lastLine + 1 }, (_, i) => `const line${i} = ${i}`).join('\n')
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e('div', null,
+    e(StandardCodeBlock, { language: 'ts', code }),
+    e(StandardCodeBlock, { language: 'ts', code: 'const other = 1', hideHeader: true }),
+  )), async ({ host }) => {
+    const [inline, headless] = host.querySelectorAll<HTMLElement>('.code-block-wrap')
+    const enlarge = inline!.querySelector<HTMLButtonElement>('button[aria-label="Enlarge code block"]')!
+    const inlineBody = inline!.querySelector('.code-block-body')!
+    assert.equal(inline!.dataset.foldMode, 'preview')
+    assert.doesNotMatch(inlineBody.textContent ?? '', new RegExp(`line${lastLine}`))
+    assert.ok(headless!.querySelector('.code-block-enlarge-btn') === null)
+
+    await actClick(enlarge)
+    const zoom = document.querySelector<HTMLElement>('.code-block-zoom[role="dialog"]')!
+    assert.ok(zoom.classList.contains('helmx-modal-lg'))
+    assert.match(zoom.querySelector('.code-block-zoom-body')?.textContent ?? '', new RegExp(`line${lastLine}`))
+    await actClick(zoom.querySelector('button[aria-label="Enable word wrap"]'))
+    assert.equal(inline!.querySelector('.code-block-wrap-btn')?.getAttribute('aria-pressed'), 'true')
+    await actClick(zoom.querySelector('button[aria-label="Fullscreen"]'))
+    assert.ok(zoom.classList.contains('helmx-modal-fullscreen'))
+    await actKey(zoom, 'Escape')
+    await flushMacrotask()
+    assert.ok(document.querySelector('.code-block-zoom') === null && document.activeElement === enlarge)
+    assert.equal(inline!.dataset.foldMode, 'preview')
+  })
+})
 
 describe('reading-experience', () => {
   afterEach(() => { FakeIO.instances = [] })
@@ -309,6 +339,9 @@ describe('reading-experience', () => {
 
     // StandardCodeBlock auto-fold, fold viewport pin, download & changes workbench jump
     const cbStore = makeTestStore({ conversations: [makeConv(1)], plugins: [realChangesPlugin], uiContributions: [realChangesPanel] })
+    // 关联文件链接的打开请求经 openFilePreview spy 记录（须在挂载前替换，hook 闭包在首次渲染即捕获）
+    const fileCalls: Array<{ conversationId: number; path: string; mode?: string; source?: HTMLElement }> = []
+    const restoreOpenFile = stubStoreActions(cbStore, { openFilePreview: (opts) => { fileCalls.push(opts) } })
     const longDiff = ['--- a/src/feature.ts', '+++ b/src/feature.ts', '@@ -1,3 +1,3 @@', ...Array.from({ length: 40 }, (_, i) => `+line ${i + 1}`)].join('\n')
     try {
       await withMountedRoot(e(HostStoreProviders, { value: cbStore },
@@ -354,8 +387,25 @@ describe('reading-experience', () => {
         await actClick(host.querySelector<HTMLButtonElement>('button.code-block-changes-btn')!)
         assert.deepEqual([cbStore.getNavSlice().workbenchTab, cbStore.getNavSlice().workbenchParams],
           ['plugin:builtin:changes/changes', { conversationId: 1, tab: 'plugin:builtin:changes/changes', params: { scope: 'working', file: 'src/feature.ts' } }])
+
+        // 关联文件链接：普通点击不传 mode（宿主默认文件弹窗）；Shift / Ctrl 单击传 mode: 'pinned'
+        await withFetchStub(async () => new Response(new Blob(['ok\n'], { type: 'text/plain; charset=utf-8' }), { status: 200 }), async () => {
+          await actClick(host.querySelector<HTMLButtonElement>('button.code-block-change-link'))
+          await waitForCondition(() => fileCalls.length === 1)
+          await actClick(host.querySelector<HTMLButtonElement>('button.code-block-change-link'), { shiftKey: true })
+          await waitForCondition(() => fileCalls.length === 2)
+          await actClick(host.querySelector<HTMLButtonElement>('button.code-block-change-link'), { metaKey: true })
+          await waitForCondition(() => fileCalls.length === 3)
+        })
+        const source = host.querySelector('button.code-block-change-link')
+        assert.ok(fileCalls.every((call) => (call as { source?: HTMLElement }).source === source))
+        assert.deepEqual(fileCalls.map(({ source: _source, ...request }) => request), [
+          { conversationId: 1, path: 'src/feature.ts' },
+          { conversationId: 1, path: 'src/feature.ts', mode: 'pinned' },
+          { conversationId: 1, path: 'src/feature.ts', mode: 'pinned' },
+        ])
       })
-    } finally { dlStub.restore() }
+    } finally { dlStub.restore(); restoreOpenFile() }
 
     // pinElementViewportTop：内层滚到头时由外层补齐，非滚动祖先跳过
     const outer = Object.assign(document.createElement('div'), { className: 'pin-outer' }); outer.style.overflowY = 'auto'
@@ -394,8 +444,8 @@ describe('reading-experience', () => {
         const chipBtns = [...host.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
         assert.equal(chipBtns.length, 3)
         await actClick(chipBtns[1]!)
-        assert.ok(refStore.getNavSlice().rightOpen)
-        assert.deepEqual(refStore.getNavSlice().rightStage.tabs[0], { kind: 'artifact', artifactId: 'art-42', conversationId: conv.id })
+        assert.equal(refStore.getNavSlice().rightOpen, false)
+        assert.deepEqual(refStore.getNavSlice().activeModal, { kind: 'artifact-preview', artifactId: 'art-42', conversationId: conv.id })
         await withFetchStub(async () => jsonOk({ ok: true, workspacePath: 'src/main.ts', resolvedPath: 'src/main.ts', insideCwd: true, content: 'export const ok = 1\n', mime: 'text/typescript', size: 20 }), async () => {
           await actClick(chipBtns[0]!, { metaKey: true })
           await flushMacrotask(10)

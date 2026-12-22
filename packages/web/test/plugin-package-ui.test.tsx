@@ -1,5 +1,5 @@
 /**
- * 插件包管理 Web 交互测试 (plugin-package-ui)：PluginInstallModal / PluginDetailDrawer / PluginCard / PluginCenter。
+ * 插件包管理 Web 交互测试 (plugin-package-ui)：PluginInstallModal / PluginDetailDialog / PluginCard / PluginCenter。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -18,7 +18,7 @@ ensureHappyDom()
 const e = React.createElement
 const { HostStoreProviders, withStoreRoot } = await import('./helpers/host-store.js')
 const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
-const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
+const { PluginDetailDialog } = await import('../src/plugins/PluginDetailDialog.js')
 const { PluginCard } = await import('../src/plugins/PluginCard.js')
 const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
 
@@ -37,8 +37,8 @@ const updateResult = (id: string, opts: { version?: string; raw?: string; spec?:
   return { record: { id: `rec-${id}`, pluginId: id, source: { kind: 'npm', raw: opts.raw ?? `npm:${id}@${version}`, spec: opts.spec ?? `${id}@${version}` }, installPath: `/data/plugins/${id}`, version, installedAt: 1, updatedAt: 2 }, summary: makeManagedPlugin({ id, version }), changed: opts.changed ?? version !== '1.0.0', previousVersion: '1.0.0' }
 }
 
-const drawerEl = (props: Partial<ComponentProps<typeof PluginDetailDrawer>> = {}) =>
-  e(PluginDetailDrawer, { plugin: makeManagedPlugin(), open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false, ...props })
+const drawerEl = (props: Partial<ComponentProps<typeof PluginDetailDialog>> = {}) =>
+  e(PluginDetailDialog, { plugin: makeManagedPlugin(), open: true, inline: true, onClose: () => {}, onToggleEnabled: async () => {}, toggling: false, ...props })
 const modalEl = (props: Partial<ComponentProps<typeof PluginInstallModal>> = {}) =>
   e(PluginInstallModal, { open: true, inline: true, onClose: () => {}, onInstalled: () => {}, ...props })
 const primaryInstallBtn = (root: ParentNode): HTMLButtonElement =>
@@ -46,7 +46,7 @@ const primaryInstallBtn = (root: ParentNode): HTMLButtonElement =>
 const emptyConfig = async () => ({ values: {}, schema: { type: 'object', additionalProperties: false, properties: {} } })
 const assertMatches = (text: string, patterns: ReadonlyArray<RegExp>): void => { for (const re of patterns) assert.match(text, re) }
 
-test('PluginInstallModal & PluginDetailDrawer：SSR 安全提示、包管理区块与 zh-CN 文案', () => {
+test('PluginInstallModal & PluginDetailDialog：SSR 安全提示、包管理区块与 zh-CN 文案', () => {
   const modalHtml = renderToString(modalEl())
   assertMatches(modalHtml, [/Install plugin/, /run inside the Hub process/, /not sandboxed/, /Enable after install/, /helmx-modal-backdrop/, /helmx-modal-header/, /helmx-modal-footer/, /plugin-install-modal/])
   assert.doesNotMatch(modalHtml, /helmx-field-horizontal|[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
@@ -113,7 +113,7 @@ test('PluginInstallModal：实时来源识别、安装提交（enable 开关）�
   }))
 })
 
-test('PluginDetailDrawer：受管包更新、换源与 422 诊断、卸载确认及 409 在途任务拦截', async () => {
+test('PluginDetailDialog：受管包更新、换源与 422 诊断、卸载确认及 409 在途任务拦截', async () => {
   const updateCalls: Array<{ id: string; source?: string }> = []; let pkgChanged = 0; let mode: 'unchanged' | 'changed' | 'doctor' = 'unchanged'
   await withApiStubs(pluginsApi, {
     getConfig: emptyConfig,
@@ -164,7 +164,7 @@ test('PluginDetailDrawer：受管包更新、换源与 422 诊断、卸载确认
       await actClick(buttonByText(container, 'Uninstall plugin')!)
       await actClick(buttonByText(container.querySelector('[role="alertdialog"]')!, 'Confirm uninstall')!)
       assertMatches(container.querySelector('.callout-error')?.textContent ?? '', [/plugin_has_live_tasks/, /live tasks/])
-      assert.ok(removedCb === 0 && container.querySelector('.primary-drawer-content') !== null)
+      assert.ok(removedCb === 0 && container.querySelector('.helmx-modal') !== null)
     })
   })
 })
@@ -190,7 +190,7 @@ test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与�
       syncPlugins: (l) => { syncedLists.push(l); realSync(l) },
       openTarget: (t) => { openedTargets.push(t); store.navActions.applyPrimaryTarget(typeof t === 'string' ? { kind: 'plugins' } : (t as ResolvedTarget)) },
     })
-    await withStoreRoot(store, e(PluginCenter, { inlineDrawer: true }), async ({ container }) => {
+    await withStoreRoot(store, e(PluginCenter, { inlineDialog: true }), async ({ container }) => {
       await actClick(container.querySelector<HTMLButtonElement>('button[aria-label="Install plugin"]')!)
       const modal = container.querySelector('.helmx-modal-backdrop .plugin-install-modal')!
       serverPlugins = [builtin, makeManagedPlugin()]
@@ -208,7 +208,7 @@ test('PluginCard、PluginCenter 集成（安装/全部更新/单卡更新）与�
     update: async (id) => { updateOrder.push(id); if (id === 'ext-b' && failB) throw new ApiClientError('plugin_has_live_tasks', 'busy', 409); return updateResult(id, { version: id === 'ext-a' ? '2.0.0' : '1.0.0', changed: id === 'ext-a' }) },
   }, async () => {
     const store = makeTestStore({ plugins: [builtin, managedA, managedB], primaryTarget: { kind: 'plugins' } })
-    await withStoreRoot(store, e(PluginCenter, { inlineDrawer: true }), async ({ container }) => {
+    await withStoreRoot(store, e(PluginCenter, { inlineDialog: true }), async ({ container }) => {
       const updateAll = container.querySelector<HTMLButtonElement>('button[aria-label="Update all managed plugins"]')!
       assert.match(updateAll.textContent ?? '', /Update all \(2\)/)
       await actClick(updateAll)

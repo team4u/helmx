@@ -107,12 +107,12 @@ describe('tiers-manager-model', () => {
     const ctx = makeSpyCtx()
     useDocs()
     await withModel(ctx, async (h) => {
-      assert.deepEqual([h.model.drawerOpen, h.model.dirty, h.model.formError], [false, false, null])
+      assert.deepEqual([h.model.dialogOpen, h.model.dirty, h.model.formError], [false, false, null])
       const coderPreset = h.model.starterPresets.find((p) => p.id === 'coder')!
-      act(() => h.model.openCreateDrawer(coderPreset))
+      act(() => h.model.openCreateDialog(coderPreset))
       assert.deepEqual(h.patches.at(-1), { patch: { edit: undefined, create: '1' }, options: { push: true } })
       assert.equal(h.model.draft.id, 'coder')
-      assert.deepEqual([h.model.creating, h.model.drawerOpen, h.model.selectedStarterId, h.model.editingItem, h.model.dirty, h.model.draft.suggestedThinkingLevel], [true, true, 'coder', undefined, true, coderPreset.suggestedThinkingLevel])
+      assert.deepEqual([h.model.creating, h.model.dialogOpen, h.model.selectedStarterId, h.model.editingItem, h.model.dirty, h.model.draft.suggestedThinkingLevel], [true, true, 'coder', undefined, true, coderPreset.suggestedThinkingLevel])
 
       await runAndFlush(() => h.model.saveTier())
       assert.ok(ctx.actionCalls.length === 0 && /already exists/.test(h.model.formError ?? ''))
@@ -126,7 +126,7 @@ describe('tiers-manager-model', () => {
       assert.deepEqual(ctx.notifyCalls.map((n) => [n.message, n.tone ?? 'info']), [['Saved tier "tier/scout" and synced to kernel.', 'info']])
       assert.equal(h.model.formError, null)
       assert.deepEqual(h.patches.at(-1)?.patch, { tab: undefined, edit: undefined, create: undefined })
-      assert.deepEqual([h.model.drawerOpen, h.model.selectedStarterId], [false, undefined])
+      assert.deepEqual([h.model.dialogOpen, h.model.selectedStarterId], [false, undefined])
     })
 
     await withModel(ctx, (h) => {
@@ -134,7 +134,7 @@ describe('tiers-manager-model', () => {
       const arch = h.model.starterPresets.find((p) => p.id === 'architect')!
       act(() => h.model.applyPreset(arch))
       assert.deepEqual(h.model.draft, { id: 'architect', model: '', thinkingLevel: '', suggestedThinkingLevel: arch.suggestedThinkingLevel, description: arch.description })
-      act(() => h.model.closeDrawer())
+      act(() => h.model.closeDialog())
       assert.deepEqual(h.patches.at(-1)?.patch, { edit: undefined, create: undefined })
     }, { create: '1' })
 
@@ -147,7 +147,7 @@ describe('tiers-manager-model', () => {
       await runAndFlush(() => h.model.saveTier())
       assert.deepEqual(editCtx.actionCalls, [{ actionId: 'set', input: { id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', description: 'Daily coding' } }])
       assert.deepEqual(h.patches.at(-1)?.patch, { edit: undefined, create: undefined })
-      assert.equal(h.model.drawerOpen, false)
+      assert.equal(h.model.dialogOpen, false)
     }, { edit: 'coder' })
 
     await withModel(editCtx, async (h) => {
@@ -164,7 +164,7 @@ describe('tiers-manager-model', () => {
       act(() => h.model.requestDeleteTier(h.model.tierItems.find((i) => i.id === 'broken')!))
       assert.equal(h.model.pendingDeleteTier?.id, 'broken')
       h.setParams({})
-      assert.deepEqual([h.model.drawerOpen, h.model.pendingDeleteTier, h.model.formError], [false, null, null])
+      assert.deepEqual([h.model.dialogOpen, h.model.pendingDeleteTier, h.model.formError], [false, null, null])
     }, { create: '1' })
   })
 

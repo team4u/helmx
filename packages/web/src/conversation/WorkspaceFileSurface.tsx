@@ -81,7 +81,7 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
     [conversationId, path, preview.resolvedPath, preview.nodeId],
   )
   const presentation: PreviewPresentation = modal !== undefined
-    ? { kind: 'modal', ariaLabel: t('conv.workspaceFile.previewAria', { path }), windowId: modal.windowId, onWindowModeChange: preview.handleWindowModeChange, inline: modal.inline, onClose: modal.onClose, preferToolbar: preview.isTextLike }
+    ? { ...modal, kind: 'modal', ariaLabel: t('conv.workspaceFile.previewAria', { path }), onWindowModeChange: preview.handleWindowModeChange, preferToolbar: preview.isTextLike }
     : { kind: 'surface', surfaceKind: 'file' }
 
   const showRemoteNode = preview.nodeId !== undefined && preview.nodeId !== 'local'
@@ -96,6 +96,8 @@ export function WorkspaceFilePreview({ conversationId, path, startLine, endLine,
 
   return (
     <PreviewShell
+      document={{ kind: 'workspace-file', conversationId, path, startLine, endLine }}
+      onRestoreRange={setManualLineRange}
       presentation={presentation}
       preview={preview}
       title={path}

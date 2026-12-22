@@ -13,7 +13,7 @@
 ### 1. Web 界面管理（触发器管理）
 
 1. 点击左侧栏「**触发器管理**」（路由 `#/views/builtin:triggers/manager`），或通过 `Mod+K` 搜索单个 Cron 任务 / Webhook 端点及「打开 Webhook 端点管理」。
-2. 在「Cron 定时任务」或「Webhook 端点」标签页新建或点击任一行打开右侧抽屉，查看投递目标、运行历史、最近跳过/错误原因，或一键点击「立即触发」。
+2. 在「Cron 定时任务」或「Webhook 端点」标签页新建或点击任一行打开详情弹窗，查看投递目标、运行历史、最近跳过/错误原因，或一键点击「立即触发」。
 
 ### 2. CLI 创建定时任务与 Webhook
 
@@ -96,7 +96,7 @@ Cron 与 Webhook 共享同一套投递层（`delivery.ts`），事件正文先�
 
 ### 5. Web 界面、Omnibox 与受管技能
 
-- **管理主屏、抽屉与角色详情插槽**：提供左栏「触发器管理」（`TriggersManagerScreen`，唯一管理入口，插件抽屉「打开视图」直达；原仅含计数与跳转按钮的设置面板与之重复，已移除）、命令面板入口 `triggers-open-webhooks`，以及注入角色详情抽屉（`PROFILE_DETAIL_SECTION_SLOT` / `builtin:profile/detail-section`）的 `ProfileTriggersSection` 分节——按 `mode !== undefined && (item.profileId ?? 'assistant') === profileId` 聚合该角色绑定的 Cron 定时任务与 Webhook 端点（新建角色时不渲染），展示状态灯、表达式或端点路径、最近运行/错误与停用标记，支持行内一键触发或跳转至触发器管理页；详情抽屉直接关联实时会话列表展示最近运行记录。
+- **管理主屏、详情弹窗与角色详情插槽**：提供左栏「触发器管理」（`TriggersManagerScreen`，唯一管理入口，插件详情「打开视图」直达；原仅含计数与跳转按钮的设置面板与之重复，已移除）、命令面板入口 `triggers-open-webhooks`，以及注入角色详情弹窗（`PROFILE_DETAIL_SECTION_SLOT` / `builtin:profile/detail-section`）的 `ProfileTriggersSection` 分节——按 `mode !== undefined && (item.profileId ?? 'assistant') === profileId` 聚合该角色绑定的 Cron 定时任务与 Webhook 端点（新建角色时不渲染），展示状态灯、表达式或端点路径、最近运行/错误与停用标记，支持行内一键触发或跳转至触发器管理页；详情弹窗直接关联实时会话列表展示最近运行记录。
 - **Omnibox 搜索与空态推荐（`helmx.search`）**：提供 `meta`、`search` 与空态 `suggest`——按 ID、描述、Cron 表达式、Profile 或端点路径检索触发器，并在触发器管理界面自动获 `primary` 亲和度，空态按「异常 Cron（启用优先）> 正常启用 Cron > Webhook 端点 > 已停用 Cron」顺序推荐条目（所有索引摘要先过脱敏，绝不含密钥）。
 - **受管技能 `triggers`**：随插件启动自举，指导 Agent 在对话中优先通过 `run_action` 安全管理 Cron 任务以及查询/更新/删除 Webhook（并明确禁止在会话内创建 Webhook）。
 

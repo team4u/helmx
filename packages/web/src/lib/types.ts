@@ -356,8 +356,8 @@ export interface HelmxStoreValue {
   closeOtherRightTabs(keepKey: string, opts?: { force?: boolean }): void
   closeRightTabsToRight(pivotKey: string, opts?: { force?: boolean }): void
   promoteRightTargetToPrimary(key?: string): void
-  openFilePreview(options: { conversationId: number; path: string; startLine?: number; endLine?: number; mode?: RightStageTabMode }): void
-  openArtifactPreview(options: { artifactId: string; conversationId?: number; mode?: RightStageTabMode }): void
+  openFilePreview(options: import('./preview-model.js').FilePreviewRequest): void
+  openArtifactPreview(options: import('./preview-model.js').ArtifactPreviewRequest): void
   closeRightStage(opts?: { force?: boolean }): void
   setRightMaximized(maximized: boolean): void
   toggleRightMaximized(): void

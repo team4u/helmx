@@ -9,6 +9,7 @@ import { clearOmniboxQueryHistory } from '../omnibox/query-history.js'
 import { registerBrowserNotificationNavigator } from './browser-notification.js'
 import { HelmxExternalStore, type StoreBootLocation } from './helmx-store.js'
 import { PluginClientHostBridge } from './plugin-host-bridge.js'
+import { isDocumentModal, PreviewHistoryContext } from './preview-model.js'
 import { collectRightStageConversationIds } from './right-stage-model.js'
 import {
   HelmxExternalStoreContext, useActiveModal, useAuthenticated, useConversationDetail, useHighlightedEntry,
@@ -23,11 +24,28 @@ import { useSseEvents } from './use-sse-events.js'
 import { useUnreadSync } from './use-unread-sync.js'
 
 const HELMX_PREV_HASH_KEY = '__helmxPrevHash'
-interface PendingSymmetricBack { expectedHash: string; superseded: boolean; timer: ReturnType<typeof setTimeout> | null }
+// A preview chain belongs to the current browser entry. Never step past its original page.
+const readPreviewDepth = (): number => {
+  if (typeof window === 'undefined') return 0
+  const depth: unknown = window.history.state?.helmxPreviewDepth
+  return typeof depth === 'number' && Number.isSafeInteger(depth) && depth > 0 && depth < window.history.length ? depth : 0
+}
+interface PendingSymmetricBack { expectedHash: string; closingPreview?: true; superseded: boolean; timer: ReturnType<typeof setTimeout> | null }
 
 const readHistoryPrevHash = (): string | null => {
   const s = window.history.state as Record<string, unknown> | null
   return s && typeof s === 'object' && typeof s[HELMX_PREV_HASH_KEY] === 'string' ? (s[HELMX_PREV_HASH_KEY] as string) : null
+}
+
+function readPreviewHistory() {
+  const depth = readPreviewDepth()
+  const chain: unknown = typeof window === 'undefined' ? undefined : window.history.state?.helmxPreviewChain
+  const previousHash = depth > 0 ? readHistoryPrevHash() : null
+  return {
+    depth,
+    chain: typeof chain === 'string' ? chain : undefined,
+    back: previousHash !== null && isDocumentModal(parseLocationHash(previousHash).activeModal),
+  }
 }
 
 function HomeLandingWatcher({ store }: { store: HelmxExternalStore }) {
@@ -54,7 +72,7 @@ function HighlightedEntryWatcher({ store }: { store: HelmxExternalStore }) {
   return highlightedEntry ? <HighlightedEntryActiveWatcher store={store} conversationId={highlightedEntry.conversationId} highlightedEntry={highlightedEntry} /> : null
 }
 
-function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: StoreBootLocation }) {
+function HelmxStoreEffects({ store, boot, onHistory }: { store: HelmxExternalStore; boot: StoreBootLocation; onHistory: (pushed: boolean) => void }) {
   const authenticated = useAuthenticated()
   const { primaryTarget, rightOpen } = useLocationTargets()
   const rightStage = useRightStage()
@@ -96,18 +114,25 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
   useEffect(() => { void store.checkAuth() }, [store])
 
   const pendingBackRef = useRef<PendingSymmetricBack | null>(null)
+  const previewChainSeq = useRef(0)
   const writeLocationToHistory = useCallback((from: WorkspaceLocationState, next: WorkspaceLocationState, allowBack: boolean): string | null => {
     const nextHash = formatLocationHash(next)
     const override = store.pendingHistoryMode
     if (override === 'push' || (override === null && shouldPushLocationHistory(from, next))) {
-      window.history.pushState({ [HELMX_PREV_HASH_KEY]: window.location.hash }, '', nextHash)
+      const previous = isDocumentModal(from.activeModal) ? readPreviewHistory() : null
+      const preview = isDocumentModal(next.activeModal) ? {
+        helmxPreviewDepth: (previous?.depth ?? 0) + 1,
+        helmxPreviewChain: previous?.chain ?? `${Date.now()}:${++previewChainSeq.current}`,
+      } : undefined
+      window.history.pushState({ [HELMX_PREV_HASH_KEY]: window.location.hash, ...preview }, '', nextHash)
+      onHistory(true)
     } else if (allowBack && override === null && readHistoryPrevHash() === nextHash) {
       return nextHash
     } else {
       window.history.replaceState(override === 'replace' ? null : window.history.state, '', nextHash)
     }
     return null
-  }, [store])
+  }, [store, onHistory])
 
   const clearPendingBack = useCallback(() => {
     const p = pendingBackRef.current
@@ -130,7 +155,8 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
     resetUnreadSync()
     window.history.replaceState(null, '', '#/settings/profiles')
     store.finishLogoutStateReset()
-  }, [clearPendingBack, resetUnreadSync, store])
+    onHistory(true)
+  }, [clearPendingBack, resetUnreadSync, store, onHistory])
 
   useEffect(() => {
     window.addEventListener('helmx:unauthorized', logout)
@@ -147,10 +173,17 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
 
   useEffect(() => {
     const applyUrl = () => {
+      onHistory(false)
       const pending = pendingBackRef.current
       if (pending) {
         if (pending.timer !== null) clearTimeout(pending.timer)
         pendingBackRef.current = null
+        if (pending.closingPreview) {
+          if (window.location.hash !== pending.expectedHash) store.pendingHistoryMode = 'replace'
+          flushLatestLocation()
+          onHistory(false)
+          return
+        }
         if (pending.superseded) { flushLatestLocation(); return }
         if (window.location.hash === pending.expectedHash) return
       }
@@ -164,27 +197,37 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
     window.addEventListener('hashchange', applyUrl)
     window.addEventListener('popstate', applyUrl)
     return () => { window.removeEventListener('hashchange', applyUrl); window.removeEventListener('popstate', applyUrl) }
-  }, [flushLatestLocation, store])
+  }, [flushLatestLocation, store, onHistory])
 
   useEffect(() => {
     if (!authenticated) return
     const nextHash = formatLocationHash(locationState)
     if (pendingBackRef.current) { pendingBackRef.current.superseded = true; return }
     if (nextHash === window.location.hash) { store.lastSyncedLocation = locationState; store.pendingHistoryMode = null; return }
-    const backHash = writeLocationToHistory(store.lastSyncedLocation, locationState, true)
-    store.pendingHistoryMode = null
+    const from = store.lastSyncedLocation
+    const leavingReader = isDocumentModal(from.activeModal) && locationState.activeModal === null && store.pendingHistoryMode !== 'replace'
+    const steps = leavingReader ? readPreviewDepth() : 0
+    const sourceHash = formatLocationHash({ ...from, activeModal: null })
+    if (leavingReader && steps === 0) store.pendingHistoryMode = 'replace'
+    const backHash = steps ? sourceHash : writeLocationToHistory(from, locationState, true)
+    store.pendingHistoryMode = steps && backHash !== nextHash ? 'push' : null
     store.lastSyncedLocation = locationState
     if (backHash !== null) {
-      const pending: PendingSymmetricBack = { expectedHash: backHash, superseded: false, timer: null }
+      const pending: PendingSymmetricBack = {
+        expectedHash: backHash, superseded: false, timer: null,
+        ...(steps ? { closingPreview: true } : {}),
+      }
       pendingBackRef.current = pending
       pending.timer = setTimeout(() => {
         if (pendingBackRef.current !== pending) return
         pendingBackRef.current = null
+        if (steps) store.pendingHistoryMode = 'replace'
         flushLatestLocation()
+        onHistory(false)
       }, SYMMETRIC_BACK_FALLBACK_MS)
-      window.history.back()
+      window.history.go(-(steps || 1))
     }
-  }, [authenticated, flushLatestLocation, locationState, store, writeLocationToHistory])
+  }, [authenticated, flushLatestLocation, locationState, store, writeLocationToHistory, onHistory])
 
   useGlobalShortcuts(store)
   useSseEvents({ store, authenticated, logout, unreadSync })
@@ -236,12 +279,30 @@ export function HelmxStoreProvider({ children, escAbortWindowMs, uiState }: { ch
     }
   }, [])
 
+  const [previewHistory, setPreviewHistory] = useState(() => {
+    const history = readPreviewHistory()
+    return { ...history, end: history.depth }
+  })
+  const onHistory = useCallback((pushed: boolean) => {
+    const history = readPreviewHistory()
+    setPreviewHistory((previous) => {
+      const sameChain = !pushed && (history.depth === 0 || history.chain === previous.chain)
+      const chain = sameChain ? previous.chain : history.chain
+      const end = sameChain ? Math.max(previous.end, history.depth) : history.depth
+      return previous.depth === history.depth && previous.end === end && previous.back === history.back && previous.chain === chain
+        ? previous : { ...history, end, chain }
+    })
+  }, [])
+  const controls = React.useMemo(() => ({
+    back: previewHistory.back ? () => window.history.back() : undefined,
+    forward: previewHistory.depth > 0 && previewHistory.end > previewHistory.depth ? () => window.history.forward() : undefined,
+  }), [previewHistory])
   if (store === null) return null
   return (
     <HelmxExternalStoreContext.Provider value={store}>
       <HelmxUi.UiStateProvider store={store.uiState}>
-        <HelmxStoreEffects store={store} boot={initial.boot} />
-        <PluginClientHostBridge store={store}>{children}</PluginClientHostBridge>
+        <HelmxStoreEffects store={store} boot={initial.boot} onHistory={onHistory} />
+        <PreviewHistoryContext value={controls}><PluginClientHostBridge store={store}>{children}</PluginClientHostBridge></PreviewHistoryContext>
       </HelmxUi.UiStateProvider>
     </HelmxExternalStoreContext.Provider>
   )

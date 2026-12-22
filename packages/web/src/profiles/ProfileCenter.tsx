@@ -13,30 +13,30 @@ import { useModelDefaults, useProfilesSlice, useStoreActions, useTemplates } fro
 import type { ProfilesCenterTab } from '../lib/types.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { createCategoryTabParser } from '../ui/resource-center-model.js'
-import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
+import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
 import { ProfileCard } from './ProfileCard.js'
-import { ProfileDetailDrawer } from './ProfileDetailDrawer.js'
-import { TemplateDetailDrawer } from './TemplateDetailDrawer.js'
+import { ProfileDetailDialog } from './ProfileDetailDialog.js'
+import { TemplateDetailDialog } from './TemplateDetailDialog.js'
 import { buildProfileCategoryCounts, filterProfiles, type Profile, type ProfileCategoryTab } from './profile-center-model.js'
 import { filterTemplates, templatesAtLimit } from './template-form-model.js'
 
 const PROFILE_TABS: ReadonlyArray<ProfileCategoryTab> = ['all', 'system', 'custom']
 const parseProfileCategoryTab = createCategoryTabParser(PROFILE_TABS)
 
-export interface ProfileCenterProps { isSplit?: boolean; inlineDrawer?: boolean }
+export interface ProfileCenterProps { isSplit?: boolean; inlineDialog?: boolean }
 
-export function ProfileCenter({ isSplit = false, inlineDrawer = false }: ProfileCenterProps): React.JSX.Element {
+export function ProfileCenter({ isSplit = false, inlineDialog = false }: ProfileCenterProps): React.JSX.Element {
   const { profiles } = useProfilesSlice()
   const templates = useTemplates()
   const modelDefaults = useModelDefaults()
   const { refreshAssets, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
-  const nav = useCenterDrawerNavigation({
+  const nav = useCenterDialogNavigation({
     kind: 'profiles', isSplit, items: profiles, createId: 'new',
     readSelectedId: (target) => (target.tab === 'templates' ? undefined : target.profileId),
     buildTarget: (profileId) => (profileId !== undefined ? { kind: 'profiles', profileId } : { kind: 'profiles' }),
   })
-  const templateNav = useCenterDrawerNavigation({
+  const templateNav = useCenterDialogNavigation({
     kind: 'profiles', isSplit, items: templates, createId: 'new',
     readSelectedId: (target) => (target.tab === 'templates' ? target.templateId : undefined),
     buildTarget: (templateId) => templateId !== undefined ? { kind: 'profiles', tab: 'templates', templateId } : { kind: 'profiles', tab: 'templates' },
@@ -129,13 +129,13 @@ export function ProfileCenter({ isSplit = false, inlineDrawer = false }: Profile
       canResetFilters={filters.canReset} resetFiltersLabel={t('common.resetFilters')} onResetFilters={filters.reset}
       overlays={
         <>
-          <ProfileDetailDrawer
-            profile={nav.selectedItem} isNew={nav.isCreating} open={!isTemplatesTab && nav.isDrawerOpen} onClose={nav.close} inline={inlineDrawer}
+          <ProfileDetailDialog
+            profile={nav.selectedItem} isNew={nav.isCreating} open={!isTemplatesTab && nav.isDialogOpen} onClose={nav.close} inline={inlineDialog}
             onSaved={(saved: Profile) => { notifyAndRefresh(t('profiles.notice.savedTitle'), t('profiles.notice.savedBody', { name: saved.name || saved.id })); nav.select(saved.id) }}
             onDeleted={(id: string) => { notifyAndRefresh(t('profiles.notice.deletedTitle'), t('profiles.notice.deletedBody', { id })); nav.close() }}
           />
-          <TemplateDetailDrawer
-            template={templateNav.selectedItem} isNew={templateNav.isCreating} open={isTemplatesTab && templateNav.isDrawerOpen} onClose={templateNav.close} inline={inlineDrawer}
+          <TemplateDetailDialog
+            template={templateNav.selectedItem} isNew={templateNav.isCreating} open={isTemplatesTab && templateNav.isDialogOpen} onClose={templateNav.close} inline={inlineDialog}
             onSaved={(saved: PromptTemplate) => { notifyAndRefresh(t('profiles.templates.notice.savedTitle'), t('profiles.templates.notice.savedBody', { label: saved.label })); templateNav.select(saved.id) }}
             onDeleted={(id: string) => { notifyAndRefresh(t('profiles.templates.notice.deletedTitle'), t('profiles.templates.notice.deletedBody', { id })); templateNav.close() }}
           />

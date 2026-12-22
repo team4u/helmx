@@ -16,7 +16,7 @@ const e = React.createElement
 ensureHappyDom()
 
 let C: {
-  TriggersManagerScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean }) => React.ReactElement
+  TriggersManagerScreen: (p: Partial<ScreenProps> & { inlineDialog?: boolean }) => React.ReactElement
   ProfileTriggersSection: (p: ProfileDetailSlotProps) => React.ReactElement | null
 }
 
@@ -40,7 +40,7 @@ const SAMPLE_RUNS = [
   makeConversation({ id: 902, title: 'Webhook · ci · 09:05', ownedBy: 'helmx', tags: ['trigger', 'webhook:ci'], cwd: '/tmp', model: 'faux/faux-1', status: 'done', stateChangeSeq: 2, completionSeq: 1, createdAt: 1_800_000_300_000, updatedAt: 1_800_000_305_000 }),
 ]
 const restoreDefaultStub = () => setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
-const managerEl = (extra: Partial<ScreenProps> & { inlineDrawer?: boolean } = {}) =>
+const managerEl = (extra: Partial<ScreenProps> & { inlineDialog?: boolean } = {}) =>
   e(C.TriggersManagerScreen, { pluginId: 'builtin:triggers', screenId: 'manager', isSplit: false, ...extra })
 
 describe('triggers-client-interactions', () => {
@@ -135,27 +135,27 @@ describe('triggers-client-interactions', () => {
     })
 
     const drawerSpy = makeSpyCtx()
-    await withBuiltinScreen(drawerSpy, (scope) => managerEl({ ...scope, inlineDrawer: true }), async (handle) => {
+    await withBuiltinScreen(drawerSpy, (scope) => managerEl({ ...scope, inlineDialog: true }), async (handle) => {
       const { host, patches: paramCalls } = handle
       assert.ok(host.querySelector('.screen-header .screen-heading'))
       await actClick(host.querySelector('[data-trigger-id="broken"] .helmx-list-row-trigger'))
       await flushAct(1)
       assert.deepEqual(paramCalls.at(-1), { patch: { trigger: 'cron:broken' }, options: { push: true } })
-      const dialog = mustQuery(host, '[role="dialog"].primary-drawer-content')
+      const dialog = mustQuery(host, '[role="dialog"].helmx-modal')
       assert.ok(/broken/.test(dialog.textContent ?? '') && /0 \* \* \* \*/.test(dialog.textContent ?? '') && /失败任务/.test(dialog.textContent ?? '') && dialog.querySelector('.callout.callout-error'))
 
       await actClick(dialog.querySelector('button[aria-label="Close"]'))
       await flushAct(1)
-      assert.ok(paramCalls.at(-1)?.patch.trigger === undefined && !host.querySelector('[role="dialog"].primary-drawer-content'))
+      assert.ok(paramCalls.at(-1)?.patch.trigger === undefined && !host.querySelector('[role="dialog"].helmx-modal'))
 
       const dailyRow = mustQuery(host, '[data-trigger-id="daily-report"]')
       assert.ok(dailyRow.querySelector('.helmx-status-light[data-tone="failed"]'))
       await actClick(dailyRow.querySelector('.helmx-list-row-trigger'))
       await flushAct(1)
-      const runDialog = mustQuery(host, '[role="dialog"].primary-drawer-content')
+      const runDialog = mustQuery(host, '[role="dialog"].helmx-modal')
       assert.ok(/Recent runs/.test(runDialog.textContent ?? '') && /#901/.test(runDialog.textContent ?? '') && /upstream 502/.test(runDialog.textContent ?? ''))
       await actClick(runDialog.querySelector('[data-run-id="901"] .helmx-list-row-trigger'))
-      assert.deepEqual(drawerSpy.openConversationDrawerCalls, [901])
+      assert.deepEqual(drawerSpy.openConversationInSplitCalls, [901])
       await actClick(runDialog.querySelector('.tg-run-open-btn'))
       assert.deepEqual(drawerSpy.openScreenCalls.map((c) => c.target), ['conversation:901'])
       await actClick(runDialog.querySelector('button[aria-label="Close"]'))
@@ -165,7 +165,7 @@ describe('triggers-client-interactions', () => {
       await actClick(host.querySelector('[data-trigger-id="ci"] .helmx-list-row-trigger'))
       await flushAct(1)
       assert.deepEqual(paramCalls.at(-1), { patch: { trigger: 'webhook:ci' }, options: { push: true } })
-      const whDialog = mustQuery(host, '[role="dialog"].primary-drawer-content')
+      const whDialog = mustQuery(host, '[role="dialog"].helmx-modal')
       assert.ok(/CI 构建/.test(whDialog.textContent ?? '') && !/hasSecret/.test(whDialog.textContent ?? ''))
       await actClick(buttonByText(whDialog, 'Delete'))
       await actClick(host.querySelector('[role="alertdialog"] button.btn-danger'))

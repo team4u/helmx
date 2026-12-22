@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { DetailDrawer } from '@helmx/ui'
-import { ScreenParamsContext, useScreenDrawer } from '@helmx/plugin-client'
+import { ModalDialog } from '@helmx/ui'
+import { ScreenParamsContext, useScreenDialog } from '@helmx/plugin-client'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { useHelmxStore } from '../src/lib/store-context.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
@@ -268,10 +268,10 @@ test('overview sp.* 筛选参数与 skills 节点选择参数的历史栈与还�
   })
 })
 
-test('useScreenDrawer 端到端真实 history：后退关抽屉、开关无幽灵帧、深链关闭安全', async () => {
+test('useScreenDialog 端到端真实 history：后退关抽屉、开关无幽灵帧、深链关闭安全', async () => {
   await withNavFetch(async () => {
     snapshotDelayMs = 0
-    let drawerHandle: ReturnType<typeof useScreenDrawer> | undefined
+    let drawerHandle: ReturnType<typeof useScreenDialog> | undefined
     let openTargetFn: ((target: string, opts?: { split?: boolean }) => void) | undefined
     let capturedPrimary: HelmxStoreValue['primaryTarget'] = { kind: 'conversation', conversationId: 1 }
 
@@ -283,10 +283,10 @@ test('useScreenDrawer 端到端真实 history：后退关抽屉、开关无幽�
       const isBoard = target.kind === 'screen' && target.pluginId === 'test:nav' && target.screenId === 'board'
       const params = isBoard && target.params !== undefined ? target.params : {}
       const Inner = (): React.ReactNode => {
-        const drawer = useScreenDrawer({ param: 'edit', createParam: 'create' })
+        const drawer = useScreenDialog({ param: 'edit', createParam: 'create' })
         drawerHandle = drawer
-        return e(DetailDrawer, {
-          ...drawer.drawerProps, inline: true,
+        return e(ModalDialog, {
+          ...drawer.dialogProps, inline: true,
           title: drawer.creating ? 'New' : (drawer.itemId ?? 'Empty'),
           children: e('div', { 'data-drawer-item': drawer.itemId ?? (drawer.creating ? 'new' : '') }, 'body'),
         })
@@ -363,9 +363,9 @@ test('三大中心新建模式抽屉：打开 push、后退关抽屉不卡死', 
     function CentersHost(): React.ReactNode {
       const store = useHelmxStore()
       openTargetFn = (target) => store.openTarget(target as never)
-      if (store.primaryTarget.kind === 'profiles') return e(ProfileCenter, { inlineDrawer: true })
-      if (store.primaryTarget.kind === 'nodes') return e(NodeCenter, { inlineDrawer: true })
-      if (store.primaryTarget.kind === 'models') return e(ModelCenter, { inlineDrawer: true })
+      if (store.primaryTarget.kind === 'profiles') return e(ProfileCenter, { inlineDialog: true })
+      if (store.primaryTarget.kind === 'nodes') return e(NodeCenter, { inlineDialog: true })
+      if (store.primaryTarget.kind === 'models') return e(ModelCenter, { inlineDialog: true })
       return e('div', null, 'other')
     }
 
@@ -379,15 +379,15 @@ test('三大中心新建模式抽屉：打开 push、后退关抽屉不卡死', 
         { kind: 'models', newBtnText: 'Add custom gateway', expectedHash: '#/settings/models/new', listHash: '#/settings/models' },
       ]) {
         await act(async () => { openTargetFn!({ kind: spec.kind }) }); await flushSettle()
-        assert.ok(window.location.hash === spec.listHash && host.querySelector('.primary-drawer-content') === null)
+        assert.ok(window.location.hash === spec.listHash && host.querySelector('.helmx-modal') === null)
 
         const addBtn = [...host.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes(spec.newBtnText))
         assert.ok(addBtn !== undefined, `expected "${spec.newBtnText}" in ${spec.kind}`)
         await act(async () => { addBtn.click() }); await flushSettle()
-        assert.ok(window.location.hash === spec.expectedHash && host.querySelector('.primary-drawer-content') !== null)
+        assert.ok(window.location.hash === spec.expectedHash && host.querySelector('.helmx-modal') !== null)
 
         await act(async () => { window.history.back() }); await flushSettle()
-        assert.ok(window.location.hash === spec.listHash && host.querySelector('.primary-drawer-content') === null)
+        assert.ok(window.location.hash === spec.listHash && host.querySelector('.helmx-modal') === null)
       }
     } finally { unmount() }
   })

@@ -5,7 +5,7 @@
 > - **解决的问题**：统一控制台与全部插件 UI 的视觉密度、组件原语、模态层级与响应式触控规范，防止样式权重失控、原生控件混用或破坏 Fast Refresh。
 > - **核心速览**：
 >   - **Quiet Surface 单一真源**：CSS 固定 6 层 `@layer`；零 Emoji（统一 `HelmxIcon`）；三档高度 `32/28/22px`、`Button` 5 变体默认 `secondary`；全仓禁原生 `<select>` 与手写浮层。
->   - **精确三类弹窗 + 3 档阅读标尺**：区分 URL 持久化弹窗（产物/工作区文件）、瞬态 `ActiveModal`（Omnibox/快捷键/更新日志）与局部 `<ModalDialog>`（目录选择器/图片灯箱）。
+>   - **弹窗导航与 3 档阅读标尺**：详情弹窗沿用页面路由，预览深链使用 `modal` 参数。命令面板等宿主瞬态弹窗和目录选择器等局部弹窗由各自的状态控制。
 >   - **工程硬门禁**：所有 `:hover` 必须包在 `@media (hover: hover)` 内；6 项静态门禁（`focus-ring-erasure`、`ellipsis-vertical-clip`、`no-positive-tabindex`、`no-nested-interactive`、`no-unconditional-keydown-stop`、`no-raw-global-keydown-in-plugin`）在 `pnpm check:hygiene` 与 `helmx plugins doctor` 双端 1:1 强制拦截；单行文本省略统一用 `.truncate` 或 `overflow-x: clip; min-width: 0; white-space: nowrap; text-overflow: ellipsis`（禁 `overflow: hidden` 与 `< 1.35` 行高裁切字母上下伸部）；`.tsx` 严守 Fast Refresh 只导组件与 TS 类型；全量设置写用 `PUT`，局部修改用 `PATCH`。
 
 ---
@@ -35,7 +35,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 ### 2.1 零 Emoji 与原生控件禁令
 
 - **严格零 Emoji**：所有导航项、按钮、徽章、空状态、错误信息及插件 `ctx.ui` 注册文案**一律禁止出现任何 Emoji**。图标统一使用 `@helmx/ui` 导出的 `HelmxIcon`（底层映射 `lucide-react`），无合适图标时直接保留清晰文本。
-- **禁原生离散控件与手写浮层**：全仓与插件前端**禁止使用原生 `<select>`、原生 `<input type="search">` 以及手写 `position: fixed/absolute` 浮层**。必须使用 `@helmx/ui` 提供的 Radix 封装组件：`<Select>`、`<SearchBox>`、`<DropdownMenu>`、`<Popover>`、`<Tooltip>`、`<ModalDialog>`、`<DetailDrawer>` 与 `<ConfirmDialog>`。
+- **禁原生离散控件与手写浮层**：全仓与插件前端**禁止使用原生 `<select>`、原生 `<input type="search">` 以及手写 `position: fixed/absolute` 浮层**。必须使用 `@helmx/ui` 提供的 Radix 封装组件：`<Select>`、`<SearchBox>`、`<DropdownMenu>`、`<Popover>`、`<Tooltip>`、`<ModalDialog>` 与 `<ConfirmDialog>`。
 - **输入区附属列表浮层唯一原语与工具栏同阶对齐**：所有挂载于输入区（会话 Composer、`MarkdownEditor`、Notes `[[`、Terminal `SendBox` 等）的命令、引用/补全及可搜索历史列表浮层，**一律使用 `@helmx/ui` `<CompletionPopoverShell>` + `<PopoverHeader>` + `<PopoverItem icon? badge? meta? trailing?>` + `useListKeyboardNav`**（需内嵌搜索时通过 `header` + `search={{ value, onChange, ... }}` + `triggerRef` + `onReturnFocus` 交由原语统一托管 `surface="subtle"` 搜索栏、触控免弹软键盘、IME 两段式 `Esc` 与回焦；行尾微动作使用 `.helmx-completion-row` + `.helmx-completion-row-actions` 单停点 Tab），**严禁退回裸 `<PopoverRoot>/<PopoverContent>` 手写平行壳子或私有宽高/行样式**。输入区工具栏并排图标触发器（`+`、长文展开；`@`、`/`、提示模板与输入历史统一收进 `+` 菜单，所有屏一致，历史浮层以 `+` 为触发器）严格统一 `size="sm"`（`28px`），并以中性 `data-state="open"`（`--bg-muted`）表达菜单/浮层展开态，禁止将 `--accent` 的 `active` 用于瞬态浮层开关。
 
 ### 2.2 控件尺寸、Button 变体与 Z-Index 阶梯
@@ -57,15 +57,15 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 ---
 
-## 3. 页面骨架、抽屉与全部弹窗清单
+## 3. 页面骨架、导航抽屉与弹窗
 
-### 3.1 页面骨架、统一右侧舞台与详情抽屉
+### 3.1 页面骨架、统一右侧舞台与详情弹窗
 
 - **唯一主工具栏与紧凑二级工具条分工**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏（`<ScreenToolbar>` 仅用于全屏 `<Screen toolbar>` 的左筛右搜条），禁止在内容区再次叠放冗余页面级标题条。所有二级区域、阅读器、预览面、弹窗工具条（`<ModalDialog toolbar>`）与工作台面板统一使用 `@helmx/ui` 的 **`<PaneToolbar start meta actions surface? border? density? label? />`**，禁止各页面手写平行工具条样式或 JS `ResizeObserver`。
 - **文本选区浮动操作栏标准（`<SelectionAskBar>` + `useSelectionAsk`）**：所有只读正文、Markdown / 文件 / 产物预览面及 Git 变更 Diff 视图的划词问 AI 交互统一使用 `@helmx/ui` 的 **`<SelectionAskBar>` + `useSelectionAsk`**（**严禁在正文顶部插入会顶动排版的文档流选区通栏条**）。桌面端以 Quiet Surface 浮层（`28px sm` 单一 `primary` `sparkles`「问 AI」按钮）锚定在首个可见选区行片段上方（贴顶自动下翻、按实测尺寸防视口溢出、鼠标拖拽期抑制闪现、祖先滚动自动收起、按下保选区不丢、栈感知 `Esc` 在不误关外层 `<ModalDialog>` 且不抢上层 Popover/Menu/分屏的前提下收起并清选区）；触屏或 `<= 680px` 视口自动切换为底部居中停靠（`'bottom-dock'`）配 `sm` `ghost` `×` 关闭钮及 150ms 防抖。
-- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-pane-toolbar`、`.helmx-pane`、`.helmx-right-pane`、`.helmx-workbench-view`、`.helmx-modal-docked`、`.helmx-modal-fullscreen` 与 `.primary-drawer-content` 共同建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
-- **右侧详情抽屉（`DetailDrawer`）**：桌面宽度固定 **`min(540px, 94vw)`**，头部高度基准 **`min-height: 46px`**，窄屏自动贴边铺满。配置列表的创建/编辑统一使用 `DetailDrawer` 或 `MasterDetail`，禁止把管理型列表与长表单塞入居中模态框。
-- **桌面 PWA 沉浸式标题栏（Window Controls Overlay）**。工作区标签栏与系统窗口按钮共享同一行。宿主读取 `titlebar-area-*`，`useWindowHeader` 按每条顶栏的实际位置计算左右避让。`ScreenFrame`、`TabStrip`、`PaneToolbar`、`ModalDialog` 和 `DetailDrawer` 内置该行为。自定义的贴顶顶栏可复用同一 Hook。顶栏空白处可拖动窗口，交互元素保留点击和输入。菜单和浮动工具条继续使用共享碰撞边界。运行 `node packages/web/test/browser/window-viewport.mjs` 可用 `agent-browser` 验证左右系统按钮布局、单行标题栏及浮层操作。
+- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-pane-toolbar`、`.helmx-pane`、`.helmx-right-pane`、`.helmx-workbench-view`、`.helmx-modal-docked`、`.helmx-modal-fullscreen`与启用 `fullscreenOnMobile` 的 `.helmx-modal` 共同建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
+- **业务详情与表单**统一使用居中的 `<ModalDialog fullscreenOnMobile>`。短表单和简单详情用默认的 `md`（540px），复杂表单和阅读面用 `lg`（680px）。视口宽度不超过 680px 时铺满视口，跨断点时保留同一份表单。标题区可用 `titleExtra`、`meta` 和 `headerDetails`，正文独立滚动，`footer` 固定在正文下方。表单字段使用 32px 控件，页脚使用 28px 按钮。管理目录留在 `<Screen>` 或 `<MasterDetail>`。
+- **桌面 PWA 沉浸式标题栏（Window Controls Overlay）**。工作区标签栏与系统窗口按钮共享同一行。宿主读取 `titlebar-area-*`，`useWindowHeader` 按每条顶栏的实际位置计算左右避让。`ScreenFrame`、`TabStrip`、`PaneToolbar`、`ModalDialog` 内置该行为。自定义的贴顶顶栏可复用同一 Hook。顶栏空白处可拖动窗口，交互元素保留点击和输入。菜单和浮动工具条继续使用共享碰撞边界。运行 `node packages/web/test/browser/window-viewport.mjs` 可用 `agent-browser` 验证左右系统按钮布局、单行标题栏及浮层操作。
 - **全局通知区**。窗口顶部由 `WorkspaceHeader` 统一排布，工作区标签栏与系统按钮共享首行。连接状态、前端刷新、Hub 升级和升级结果统一进入标签栏下方的 `GlobalNotices`。没有标签栏时，通知区从窗口控件底边以下开始。通知区同时显示一条，优先级依次为连接状态、切换中或异常、前端刷新、升级结果、待升级。低优先级通知继续跟踪状态。通知条使用浅色背景和底部分隔线，可关闭的通知提供带可访问名称的 `×`，窄屏可换行。局部业务反馈由所属页面承载。
 
 ### 3.2 居中与可停靠弹窗（`ModalDialog`）与前端全量弹窗分类
@@ -76,13 +76,16 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 - **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，支持多窗口挂起与一键原位恢复；
 - **全屏切换（`fullscreen`）**：在窗口模式与铺满应用可用区域的模式间一键切换。
 
-整个 Web 工作台的模态窗口严格分为三类：
+文件和产物预览使用 `dockable allowDock={false}`，标题栏提供「在工作台打开」。工具详情使用 `TimelineDetail`，桌面提供全屏操作，窄栏使用 `MobileSheet`。
+
+弹窗按导航归属分为四类。
 
 | 类别 | 组件名与用途 | 触发与路由归属 |
 | :--- | :--- | :--- |
-| **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片 / 音视频 / PDF）与下载（`dockable`）<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位（`dockable`）<br>**`SkillPreviewModal`**：技能定义与参考文件阅读（支持 Hub 与会话 `(nodeId, cwd)` 作用域，`dockable`） | 前台模态写入 Hash 参数（`modal=artifact` / `modal=file` / `modal=skill`）；由 `ViewerWindowStage` 有界保活池托管，侧边停靠或最小化后不阻塞新弹窗或 `Mod+K`（详情见 [web-navigation.md](./web-navigation.md)）。 |
+| **URL 持久化深链弹窗** | **`ArtifactPreviewModal`**：产物预览（Markdown / 代码 / 图片 / 音视频 / PDF）与下载（`dockable allowDock={false}`）<br>**`WorkspaceFilePreviewModal`**：工作区文件浏览与 `startLine`–`endLine` 行高亮定位（`dockable allowDock={false}`）<br>**`SkillPreviewModal`**：技能定义与参考文件阅读（支持 Hub 与会话 `(nodeId, cwd)` 作用域，`dockable`） | 前台模态写入 Hash 参数（`modal=artifact` / `modal=file` / `modal=skill`）；由 `ViewerWindowStage` 有界保活池托管，侧边停靠或最小化后不阻塞新弹窗或 `Mod+K`（详情见 [web-navigation.md](./web-navigation.md)）。 |
+| **页面详情弹窗** | 设置中心的对象详情与创建表单，插件 Screen 的工作流、终端等详情与表单 | 使用设置子路径或 Screen 的 `sp.*` / `ssp.*` 参数。 |
 | **宿主瞬态 `ActiveModal`** | **`OmniboxModal`**：上下文感知全局命令面板与联合搜索（4 个固定 Scope 页签 + 可移除当前界面 Context Pill + 领域自治贡献模块 + 首帧锚点防竞态选中）<br>**`ShortcutsModal`**：快捷键总览（`max-width: 520px`）<br>**`HubChangelogModal`**：Hub 版本更新日志弹窗（`dockable`） | 由顶层 `ActiveModal` 驱动但不序列化进 URL（`Omnibox` / `Shortcuts` 打开时不销毁底层检视窗）。 |
-| **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台，`dockable`） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |
+| **局部 `<ModalDialog>` 浮层** | **`DirectoryPickerModal`**：跨节点工作目录选择器（`max-width: 560px`，对接 `/api/nodes/:id/dirs`）<br>**`ImageLightboxModal`**：图片灯箱（封装 `@helmx/ui` **`<ZoomPanStage>`** 缩放平移舞台，`dockable allowDock={false}`） | 由所属触发组件局部管理开关状态，独立于全局路由树。 |
 
 ---
 
@@ -135,7 +138,7 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 - **REST 动词约定**：整份配置替换（如 `PUT /api/profiles/:id`、`PUT /api/providers`、`PUT /api/credentials/:id`、`PUT /api/models/default`、`PUT /api/models/filter`、`PUT /api/plugins/:id/config`）统一采用 **`PUT`**；增量补丁更新（如 `PATCH /api/conversations/:id`）采用 **`PATCH`**。
 - **时间线单行统一组件与工作台执行卡片**：时间线内的小型单行状态/折叠卡统一使用 `@helmx/ui` 的 `<TimelineRow>`，宿主与插件共用同一套布局语言 **Leading / Content / Result / Actions / Rightmost StatusLight**（DOM 顺序固定：折叠 chevron + 业务图标 → 标题 / 徽标 / 次要元信息 / 摘要 → 耗时 / 结果徽标（`trailing` / `status`）→ 跳转 `↗` → 动作 → 最右 `statusLight` 状态灯）。插槽只提供语义内容，不得自行决定外层几何、不得重画行头或依赖宿主 `.trace-row*` 类。组件支持纯展示、仅折叠、仅导航和折叠 + 独立导航；跳转目标一律经 `navigation` 表达（禁止把裸 `external-link` 按钮塞进 `actions`），复制与 `PluginSlot` 注入动作各自包在 `<TimelineRowAction>` 内以共享统一尺寸、热区与焦点环；不得嵌套按钮或把折叠和跳转合并成同一点击动作。工作台中的子代理、Swarm 成员、工作流容器与子节点统一使用 `@helmx/ui` 的 `<ExecutionCard>` 与 `<ModelBadge>`（同时展示短模型名与有效 `thinkingLevel`、`off`/空省略），共享四层骨架（Header / Meta / Live / Body）、单左沿 `disclosure` 折叠开关、`@container (max-width: 420px)` 窄栏折行与 `@media (pointer: coarse)` 32px 实体触控热区，头部右侧「耗时 → 打开 `↗` → 动作 → 最右状态灯」按图标边缘等距（桌面 8px、触屏 10px），状态灯统一贴最右确保纵向垂直对齐，打开图标与动作图标同色；卡片头部与输入框 `DockTrayRow` 严禁挂中止按钮防移动端误触（原生子代理/成员在详情会话抽屉内停止，多步工作流与无活跃子回合的兜底在展开详情底部或运行抽屉底部提供 `<ConfirmDialog danger>` 二次确认）。插件不得重画行头、卡片壳或依赖宿主 `.trace-row*` 类。
 - **状态灯全局对齐不变量（双轨规则）**：同一纵向列表或卡片组内，所有 `<StatusLight>` 中心距容器右边界的距离必须跨行恒定，严禁在状态灯右侧放置数量随行变化的动态按钮：① **动态执行流（`ExecutionCard`、`TimelineRow`）**：状态灯固定在整行/卡片头最右（`actions` 之后），点击灯槽委托给主按钮且无 hover 截断；② **管理目录、侧栏与选择器（`ListRow`、`SelectCard`、侧栏、`TabSwitcherDialog`、`OmniboxRow`）**：保留行尾终结动作（`...` / `×` / 删除 / 主操作）贴右并锁定灯右侧宽度恒定（`<List>` 内 `actions` 跨行等宽、常驻 `<Switch>` 放 `trailing`；`SelectCard` 头部至多 1 个固定 `...` 菜单；主侧栏与终端侧栏行尾统一为单个 `...` 菜单；`TabSwitcherDialog` 将 `[Pin]` 置于灯左侧并保留固定单关闭槽；`OmniboxRow` 行尾预留固定 `14px` 灯槽）。
-- **工具追踪渲染边界**：插件 `tool.view` 严格消费 [ui.ts](../../packages/protocol/src/ui.ts) 定义的 `ToolViewProps` 标准字段（`input`、`status`、`result`、`presentationMeta`、`resultTruncation`、`artifactRef`）与 `useTimelineToolCalls`，不假定或硬解析非规范扩展属性。声明 `replaceRow: true` 时必须渲染 `<TimelineRow disclosure={props.disclosure}>`；该窄桥由宿主拥有，唯一用途是打开宿主 IO 面板（原始输入、输出、截断和运行中诊断仍归宿主），插件只提供业务图标、标题、摘要、状态与独立导航动作。`timelineRenderer` 自己拥有业务折叠态，仍用同一个 `<TimelineRow disclosure={...}>`，不得渲染第二套行头。
+- **工具追踪渲染边界**：插件 `tool.view` 严格消费 [ui.ts](../../packages/protocol/src/ui.ts) 定义的 `ToolViewProps` 标准字段（`input`、`status`、`result`、`presentationMeta`、`resultTruncation`、`artifactRef`）与 `useTimelineToolCalls`，不假定或硬解析非规范扩展属性。声明 `replaceRow: true` 时必须渲染 `<TimelineRow detail={props.detail}>`；该窄桥由宿主拥有，负责打开宿主输入和输出详情（原始输入、输出、截断和运行中诊断仍归宿主），插件只提供业务图标、标题、摘要、状态与独立导航动作。插件使用 `TimelineDetailRow` 展示单项报告。成组内容通过 `TimelineRow.disclosure` 折叠，跳转由 `TimelineRow.navigation` 承担。
 - **TimelineRow 响应式规则（单行静音轨迹，按容器宽度自适应）**：桌面与窄栏统一保持单行布局（桌面 `26px`，触屏 `32px` 行高及 `32px` 真实实体按钮热区，不靠伪元素）；公共 wrapper `.helmx-timeline-row-container` 是容器查询边界（行不能作为自己的容器），按行自身可用宽度触发。行内 Leading（chevron 与柔和淡色 `--fg-muted` 图标，错误态恢复 `--err`）、Content、Result 之间统一保留 `--timeline-row-gap` 间隙；**标题 / 工具名、状态徽标与耗时**保持单行不收缩、不隐藏；**只有摘要可以省略**，且行内唯一 `text-overflow: ellipsis` 归 summary。容器 `<= 450px` 时收紧边距并隐藏次要元信息（`secondary`），保持单行不折成两行。信息密集型卡片（子代理 / 工作流 / 汇报 / 纠偏 / 切换模型）通过 `stacked` 选择堆叠：容器 `<= 450px` 时首行保留标题 + 徽标 + 状态 / 耗时，次要元信息与摘要各占一整行（标题可换行、仅摘要省略）；标题、元信息与摘要共用一条左边，状态灯与打开图标固定在首行；汇报 / 纠偏卡的会话号在窄屏不单独占行，桌面仍为单行；普通工具行不传 `stacked`，窄栏保持单行。带双动作的行让 disclosure 按钮容纳 chevron 与业务图标，导航按钮拥有标题起的区域，二者为兄弟按钮。右侧「结果 → 打开 `↗` → 动作 → 最右状态灯」按图标边缘等距（桌面 8px、触屏 10px），打开图标与动作图标同色，折叠箭头展开后保持灰色。
 - **工具失败只保留左侧红叉、不向上传播、不自动展开**：单笔工具调用失败时 `<TimelineRow icon="x" error errorLabel="…">`——只有 Leading 图标着 `--err`，`errorLabel` 以 `title` Tooltip 与 `.helmx-sr-only` 文案经 `aria-labelledby` 并入可访问名称（图标本身 `aria-hidden` 防重复朗读）；摘要（可保留错误首行）与耗时保持中性色，不再渲染「失败」徽标与失败状态灯（失败时省略 `statusLight`），展开体的原始输入 / 输出 / 诊断不变。宿主 `TraceRow` / `ask_user` 与插件 `replaceRow` 行（plan / steps / swarm / workflow）共用同一契约；子代理 / 工作流行上表达 run 或子会话真实状态的灯与错误首行摘要属于交付事实，不按调用失败折叠。`StepGroup` / `RepeatedToolRunRow` / `SubtaskBatchGroup` 不设 `data-error`、不出「N 失败」徽标、摘要不点名失败工具：批次只有全部结算成功才给 `done` 灯，连续调用只有每一笔真实 `done` 才给 `check`，部分失败显示中性 `n/total` 真实进度。`AssistantTurn` 工具块与批次子行 `defaultOpen={false}`，批次只随 active 打开；人工展开 / 收起是粘性选择——跨结算、新失败与同组再次活动都保持，嵌套连续调用子组的选择由外层 `MultiStepGroup` 按子组 key 托管、存活过父级收起卸载与重新挂载——只有用户再次点击或 `Ctrl+O` 才改写。
 - **工作台面板头不重复面板名**：右侧舞台标签已承载 `workbenchPanel` 名称，面板头部统一用 `<PaneToolbar label>`（`label` 仅供读屏）只留真实数字徽章与面板动作，不再渲染面板标题（工作流 / 执行计划已收敛，终端 / JSON 卡片 / 改动检视本就不重复）；默认折叠的运行卡在卡头直接露出失败 / 中止原因，展开后由详情错误提示承接，详情只在运行自身状态与子树有效状态不同时保留「状态」行；已批准计划历史默认收起为一行摘要并按会话记忆展开态；成员卡只为非缺省权限（只读审阅）出徽章，可由卡片直接读出的「执行中 / 待命 / 空闲」名单不再单独渲染态势摘要。

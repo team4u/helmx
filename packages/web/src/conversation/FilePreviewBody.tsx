@@ -1,5 +1,5 @@
 import { useEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
-import { Callout, ZoomPanStage } from '@helmx/ui'
+import { Callout, ZoomPanStage, type ZoomPanStageProps } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
 import { MAX_PREVIEW_TEXT_BYTES } from './artifact-preview-text.js'
@@ -7,7 +7,10 @@ import { CodeBlockView, MarkdownView } from './MarkdownView.js'
 import { useImageNaturalSize, type FilePreviewTextState } from './preview-blob-hooks.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 
+type ImageControls = Pick<ZoomPanStageProps, 'scale' | 'offset' | 'onScaleChange' | 'onOffsetChange'>
+
 export interface FilePreviewBodyProps {
+  imageControls?: ImageControls
   name: string; mime: string; blobUrl: string; text: string | null; textState: FilePreviewTextState
   isTextLike: boolean; markdown: boolean; view: 'rich' | 'source'; language: string
   conversationId?: number; workspaceBaseDir?: string; markdownPreviewRef: RefObject<HTMLDivElement | null>
@@ -23,12 +26,13 @@ export function isCodePreviewActive(opts: {
   return opts.isTextLike && opts.textState !== 'binary' && opts.textState !== 'exceeded' && !(opts.markdown && opts.view === 'rich' && opts.text !== null)
 }
 
-function ImagePreviewStage({ blobUrl, name, mime }: { blobUrl: string; name: string; mime: string }): ReactNode {
+function ImagePreviewStage({ blobUrl, name, mime, imageControls }: { imageControls?: ImageControls; blobUrl: string; name: string; mime: string }): ReactNode {
   const { t } = useWebLocale()
   const { imgRef, naturalSize, onImageLoad } = useImageNaturalSize(blobUrl)
   return (
     <ZoomPanStage
       className="preview-modal-image-stage"
+      {...imageControls}
       intrinsicSize={naturalSize}
       allowUpscale={mime === 'image/svg+xml'}
       doubleTapToggleZoom
@@ -43,7 +47,7 @@ function ImagePreviewStage({ blobUrl, name, mime }: { blobUrl: string; name: str
 }
 
 export function FilePreviewBody({
-  name, mime, blobUrl, text, textState, isTextLike, markdown, view, language,
+  name, mime, blobUrl, imageControls, text, textState, isTextLike, markdown, view, language,
   conversationId, workspaceBaseDir, markdownPreviewRef, showLineNumbers, highlightLines, active = true,
   hideCodeHeader = true, wrapCode, onLineClick,
 }: FilePreviewBodyProps): ReactNode {
@@ -63,7 +67,7 @@ export function FilePreviewBody({
     target?.scrollIntoView?.({ block: 'center' })
   }, [active, showCodeView, highlightLines?.start, highlightLines?.end, text, view])
 
-  if (isImage) return <ImagePreviewStage blobUrl={blobUrl} name={name} mime={mime} />
+  if (isImage) return <ImagePreviewStage imageControls={imageControls} blobUrl={blobUrl} name={name} mime={mime} />
   // eslint-disable-next-line jsx-a11y/media-has-caption
   if (isAudio) return <audio controls src={blobUrl} className="preview-modal-audio" />
   if (isVideo) return <video controls src={blobUrl} className="preview-modal-video" />
@@ -73,7 +77,7 @@ export function FilePreviewBody({
   if (markdown && view === 'rich' && text !== null) {
     return (
       <div ref={markdownPreviewRef} className="artifact-markdown-preview">
-        <MarkdownView text={text} conversationId={conversationId} workspaceBaseDir={workspaceBaseDir} />
+        <MarkdownView sourcePositions text={text} conversationId={conversationId} workspaceBaseDir={workspaceBaseDir} />
       </div>
     )
   }

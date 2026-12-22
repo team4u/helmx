@@ -21,7 +21,7 @@ import {
   type TerminalThemeMode,
 } from './types.ts'
 import { useAsyncRequest, useIsMobileLayout, useTerminalList, useTerminalLiveDocs } from './live-docs.ts'
-import { TerminalBackendBadges, TerminalBackendInstallActions } from './TerminalDrawers.tsx'
+import { TerminalBackendBadges, TerminalBackendInstallActions } from './TerminalDialogs.tsx'
 import { TerminalStatusLight } from './terminal-actions.tsx'
 
 const NO_RUNTIME_DETAILS: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()

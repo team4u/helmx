@@ -44,7 +44,7 @@ describe('swarm-client-panel-interactions', () => {
       expectMatches(host.textContent ?? '', [/协同审改组/, /零回归完成鉴权改造/, /In progress/, /Handoff/, /helmx\/author/, /#2/])
       assert.ok(host.querySelector('.sw-panel-fallback-note') === null && host.querySelector('.sw-panel-members .helmx-exec-card') !== null)
       await clickSel(host, '.sw-panel-member-item .helmx-exec-card-main')
-      assert.deepEqual(spy.openConversationDrawerCalls, [52], '排序后首个成员（verifier 排前）点击打开抽屉')
+      assert.deepEqual(spy.openConversationInSplitCalls, [52], '排序后首个成员（verifier 排前）点击打开抽屉')
       assert.deepEqual(actionPairs(spy), [{ actionId: 'board_read', input: { groupId: 'grp-live', limit: 20 } }], '工作台仅按需拉取最近帖子窗口，不经 SSE 重复传输正文')
     })
 
@@ -301,7 +301,7 @@ describe('swarm-client-panel-interactions', () => {
       await actClick(toggleBtn)
       assert.deepEqual([...host.querySelectorAll<HTMLElement>('.sw-tray-row-elapsed')].map((el) => [el.textContent, el.classList.contains('sw-tray-row-elapsed-warn')]), [['等待审批 25s', true], ['12s', false], ['12s', false]])
       await clickSel(host, '.sw-tray-row-main')
-      assert.deepEqual(spy.openConversationDrawerCalls, [61])
+      assert.deepEqual(spy.openConversationInSplitCalls, [61])
     }, { ctx: { locale: 'zh-CN' }, conversations: DEFAULT_SWARM_CONVERSATIONS, serverNowMs: NOW })
 
     await mountPanel(({ host }) => {

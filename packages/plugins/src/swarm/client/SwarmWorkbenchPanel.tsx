@@ -85,7 +85,7 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
       </div>
       {headlineText ? <p className={`sw-panel-headline sw-panel-headline-${model.headlineTone} break-word`}>{headlineText}</p> : null}
       {model.objective !== undefined ? <div className="sw-panel-objective flex-col"><span className="sw-panel-kv-key text-xs">{t(C.PANEL_OBJECTIVE)}</span><p className="sw-panel-objective-text break-word">{model.objective}</p></div> : null}
-      <SwarmMembersSection locale={s.locale} effectiveBoard={effectiveBoard} model={model} nowMs={s.nowMs} onOpenConversation={s.ctx.openConversationDrawer} />
+      <SwarmMembersSection locale={s.locale} effectiveBoard={effectiveBoard} model={model} nowMs={s.nowMs} onOpenConversation={s.ctx.openConversationInSplit} />
       {effectiveBoard.nextArchivedBefore !== undefined || s.archivedBefore !== undefined ? (
         <Stack direction="horizontal" gap="xs">
           {effectiveBoard.nextArchivedBefore !== undefined ? <Button size="xs" variant="ghost" pending={s.archivePage.loading} onClick={() => s.showArchive(effectiveBoard.nextArchivedBefore)}>{t(C.PANEL_OLDER_MEMBERS)}</Button> : null}

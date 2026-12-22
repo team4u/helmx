@@ -1,3 +1,4 @@
+import { previewIntent, type PreviewModifiers } from '../lib/preview-model.js'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   COMPOSER_DOCK_SLOT,
@@ -327,7 +328,7 @@ export const Composer = memo(function Composer({
         size: att.size,
         icon: 'paperclip',
         previewUrl: imagePreviewUrls.get(att.artifactId),
-        onPreview: () => openArtifactPreview({ artifactId: att.artifactId, conversationId: conversation.id }),
+        onPreview: (event: PreviewModifiers) => openArtifactPreview({ artifactId: att.artifactId, conversationId: conversation.id, siblings: sendState.attachments.map((a) => a.artifactId), ...previewIntent(event) }),
         onRemove: () => sendState.removeAttachment(att.artifactId),
       })),
     [sendState.attachments, imagePreviewUrls, sendState.removeAttachment, openArtifactPreview, conversation.id],

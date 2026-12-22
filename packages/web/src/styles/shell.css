@@ -67,7 +67,8 @@
 .auth-gate-title { font-size: 16px; font-weight: 600; }
 .auth-gate-desc { font-size: 12.5px; color: var(--fg-muted); line-height: 1.5; }
 .right-stage-overlay-backdrop { position: fixed; inset: 0; background: var(--bg-backdrop); backdrop-filter: blur(8px) saturate(1.1); -webkit-backdrop-filter: blur(8px) saturate(1.1); border: none; cursor: pointer; animation: helmxOverlayFadeIn var(--dur-normal) var(--ease-out); }
-.right-stage-overlay-dialog { position: fixed; top: 0; right: 0; bottom: 0; width: min(740px, 94vw); box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--border); box-shadow: var(--shadow-drawer); overflow: hidden; animation: drawerSlideIn var(--dur-normal) var(--ease-out); }
+@keyframes rightStageSlideIn { from { transform: translateX(100%); } to { transform: translateX(0); } }
+.right-stage-overlay-dialog { position: fixed; top: 0; right: 0; bottom: 0; width: min(740px, 94vw); box-sizing: border-box; display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--border); box-shadow: var(--shadow-drawer); overflow: hidden; animation: rightStageSlideIn var(--dur-normal) var(--ease-out); }
 .right-stage-overlay-dialog:focus, .right-stage-overlay-dialog:focus-visible { outline: none; }
 .right-stage-shell.is-inline, .right-stage-body, .right-stage-frame, .right-stage-conv-frame, .right-stage-wb-frame, .right-stage-target-frame, .helmx-workbench-view { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .right-stage-shell.is-inline { height: 100%; }

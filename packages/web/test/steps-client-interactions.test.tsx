@@ -249,7 +249,7 @@ describe('steps-client-interactions', () => {
     )
   })
 
-  test('StepsToolRow 结构回归：replaceRow 完整显示工具名与耗时、仅摘要可省略、disclosure 与按钮永不嵌套', async () => {
+  test('StepsToolRow 结构回归：replaceRow 完整显示工具名与耗时、仅摘要可省略、详情按钮与其他操作不嵌套', async () => {
     const style = document.createElement('style')
     style.textContent = readHostStyles()
     document.head.appendChild(style)
@@ -258,13 +258,13 @@ describe('steps-client-interactions', () => {
       await withStepsHost(makeSpyCtx({ locale: 'en' }), e(StepsToolRow, {
         conversationId: 10, callId: 'c-struct', toolName: STEPS_TOOL_UPDATE, status: 'done', durationMs: 1234,
         presentationMeta: { version: 2, steps: [{ title: 'Write tests', status: 'done' }, { title: 'Run verify', status: 'in_progress' }] },
-        disclosure: { open: false, controls: 'host-io-panel', label: 'Show input & output for update_steps', onToggle: () => { toggles += 1 } },
+        detail: { label: 'Show input & output for update_steps', onOpen: () => { toggles += 1 } },
       }), async ({ host }) => {
         const row = mustQuery(host, '.helmx-timeline-row')
         const body = mustQuery<HTMLButtonElement>(row, 'button.helmx-timeline-row-body')
         assert.ok(row.querySelector('button.helmx-timeline-row-disclosure') === null)
         assert.deepEqual([...body.children].map((el) => el.classList[0]), ['helmx-timeline-row-leading', 'helmx-timeline-row-content', 'helmx-timeline-row-result'])
-        assert.ok(body.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') && body.querySelector('.helmx-timeline-row-leading .lucide-check-square'))
+        assert.ok(!body.querySelector('.helmx-timeline-row-leading .helmx-timeline-row-chevron') && body.querySelector('.helmx-timeline-row-leading .lucide-check-square'))
 
         const title = mustQuery(body, '.helmx-timeline-row-title')
         const summary = mustQuery(body, '.helmx-timeline-row-summary')
@@ -280,7 +280,7 @@ describe('steps-client-interactions', () => {
 
         const buttons = [...row.querySelectorAll('button')]
         for (const a of buttons) for (const b of buttons) assert.ok(a === b || !a.contains(b))
-        assert.deepEqual([body.getAttribute('aria-expanded'), body.getAttribute('aria-controls'), body.getAttribute('title')], ['false', 'host-io-panel', 'Show input & output for update_steps'])
+        assert.deepEqual([body.getAttribute('aria-haspopup'), body.getAttribute('aria-controls'), body.getAttribute('title')], ['dialog', null, 'Show input & output for update_steps'])
         await actClick(body)
         assert.equal(toggles, 1)
       })

@@ -53,7 +53,7 @@ function ActiveTrayInner({ conversationId, summary }: { conversationId: number; 
         badge={item.progress ? <ProgressBadge done={item.progress.done} total={item.progress.total} className="dock-tray-badge tabular-nums" /> : undefined}
         elapsed={waiting && itemElapsed ? <span className="dock-tray-elapsed dock-tray-elapsed-warn tabular-nums">{itemElapsed}</span> : itemElapsed}
         live={<ActiveTrayLiveLine item={item} />}
-        onOpen={item.conversationId !== undefined ? () => ctx.openConversationDrawer(item.conversationId!) : item.runId !== undefined ? () => ctx.openWorkbench('tasks', { runId: item.runId }) : undefined}
+        onOpen={item.conversationId !== undefined ? () => ctx.openConversationInSplit(item.conversationId!) : item.runId !== undefined ? () => ctx.openWorkbench('tasks', { runId: item.runId }) : undefined}
         openAriaLabel={
           item.conversationId !== undefined ? `${item.title} — ${traceOpenChildLabel(item.conversationId, locale)}`
             : item.runId !== undefined ? `${item.title} — ${traceOpenWorkbenchRunLabel(item.runId, locale)}` : item.title

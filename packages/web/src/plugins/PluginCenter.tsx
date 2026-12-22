@@ -10,11 +10,11 @@ import { useCatalogActions, useOptionalGroupedUi, usePluginConfigCatalog, usePlu
 import type { PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { createCategoryTabParser } from '../ui/resource-center-model.js'
-import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
-import { CoreCapabilityCard, CoreCapabilityDetailDrawer } from './CoreCapabilityDetailDrawer.js'
+import { useCenterDialogNavigation } from '../ui/use-center-dialog-navigation.js'
+import { CoreCapabilityCard, CoreCapabilityDetailDialog } from './CoreCapabilityDetailDialog.js'
 import { buildCoreCapabilityOwners, coreCapabilityFilterLabel, filterCoreCapabilities, summarizeCoreCapabilities, type CoreCapabilityFilter, type CoreCapabilityOwner } from './core-capability-model.js'
 import { PluginCard } from './PluginCard.js'
-import { PluginDetailDrawer } from './PluginDetailDrawer.js'
+import { PluginDetailDialog } from './PluginDetailDialog.js'
 import { PluginInstallModal } from './PluginInstallModal.js'
 import { filterPlugins, pluginStatusTabLabel, pluginsCenterTab, summarizePlugins, type PluginStatusFilter } from './plugin-center-model.js'
 import { formatBatchUpdateSummary, formatUpdateResultDetail, listManagedPlugins, pluginPackageErrorText } from './plugin-package-model.js'
@@ -27,9 +27,9 @@ const coreTarget = (coreOwner?: string, coreAction?: string): Extract<ResolvedTa
   kind: 'plugins', tab: 'core', ...(coreOwner !== undefined ? { coreOwner } : {}), ...(coreAction !== undefined ? { coreAction } : {}),
 })
 
-export interface PluginCenterProps { isSplit?: boolean; inlineDrawer?: boolean }
+export interface PluginCenterProps { isSplit?: boolean; inlineDialog?: boolean }
 
-export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCenterProps): React.JSX.Element {
+export function PluginCenter({ isSplit = false, inlineDialog = false }: PluginCenterProps): React.JSX.Element {
   const plugins = usePlugins() ?? []
   const catalogActions = useCatalogActions()
   const pluginConfigCatalog = usePluginConfigCatalog()
@@ -58,7 +58,7 @@ export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCe
   })
   const filteredPlugins = useMemo(() => filterPlugins(plugins, { query: pluginFilters.query, status: pluginFilters.activeTab }, locale, groupedUi, pluginConfigCatalog), [plugins, pluginFilters.query, pluginFilters.activeTab, locale, groupedUi, pluginConfigCatalog])
 
-  const pluginNav = useCenterDrawerNavigation({
+  const pluginNav = useCenterDialogNavigation({
     kind: 'plugins', isSplit, items: plugins,
     readSelectedId: (target) => (pluginsCenterTab(target) === 'plugins' ? target.pluginId : undefined),
     buildTarget: (pluginId) => (pluginId !== undefined ? { kind: 'plugins', pluginId } : { kind: 'plugins' }),
@@ -66,7 +66,7 @@ export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCe
   const centerTab: PluginsCenterTab = pluginNav.target !== null ? pluginsCenterTab(pluginNav.target) : 'plugins'
 
   const coreOwners = useMemo(() => buildCoreCapabilityOwners(catalogActions, skills, t), [catalogActions, skills, t])
-  const coreNav = useCenterDrawerNavigation({
+  const coreNav = useCenterDialogNavigation({
     kind: 'plugins', isSplit, items: coreOwners,
     readSelectedId: (target) => (pluginsCenterTab(target) === 'core' ? target.coreOwner : undefined),
     buildTarget: coreTarget,
@@ -193,13 +193,13 @@ export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCe
       )}
       overlays={
         <>
-          <PluginDetailDrawer plugin={pluginNav.selectedItem} open={pluginNav.isDrawerOpen} onClose={pluginNav.close} onToggleEnabled={handleTogglePlugin} toggling={togglingId === pluginNav.selectedItem?.id}
+          <PluginDetailDialog plugin={pluginNav.selectedItem} open={pluginNav.isDialogOpen} onClose={pluginNav.close} onToggleEnabled={handleTogglePlugin} toggling={togglingId === pluginNav.selectedItem?.id}
             externalUpdating={batchUpdate !== null || (pluginNav.selectedItem ? updatingIds.has(pluginNav.selectedItem.id) : false)}
-            onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDrawer} skills={skills} navigate={pluginNav.navigate} onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} />
-          <CoreCapabilityDetailDrawer owner={coreNav.selectedItem} open={coreNav.isDrawerOpen} selectedActionId={selectedCoreActionId} onClose={coreNav.close}
+            onPackageChanged={handlePackageChanged} onRemoved={pluginNav.close} inline={inlineDialog} skills={skills} navigate={pluginNav.navigate} onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} />
+          <CoreCapabilityDetailDialog owner={coreNav.selectedItem} open={coreNav.isDialogOpen} selectedActionId={selectedCoreActionId} onClose={coreNav.close}
             onSelectAction={(actionId) => { if (coreNav.selectedItem) coreNav.navigate(coreTarget(coreNav.selectedItem.id, actionId)) }}
-            onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} inline={inlineDrawer} />
-          <PluginInstallModal open={installOpen} onClose={() => setInstallOpen(false)} inline={inlineDrawer}
+            onOpenSkill={(skillId) => pluginNav.navigate({ kind: 'skills', skillId })} inline={inlineDialog} />
+          <PluginInstallModal open={installOpen} onClose={() => setInstallOpen(false)} inline={inlineDialog}
             onInstalled={(pluginId, enableError) => {
               pluginNav.select(pluginId); handlePackageChanged()
               if (enableError) notify(pushNotice, 'error', t('plugins.notice.installEnableFailedTitle'), `${enableError.code}: ${enableError.message}`)

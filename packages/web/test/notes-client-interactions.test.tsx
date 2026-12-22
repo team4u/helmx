@@ -460,7 +460,7 @@ describe('notes-client-interactions', () => {
     setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
     const h = createHarness({ locale: 'zh-CN', onAction: () => SAMPLE_INDEX })
     const html = renderToString(e(PluginClientHostContext.Provider, { value: h.port }, e(PluginClientContext.Provider, { value: h.ctx },
-      e(getNotesComponents().NotesLibraryScreen, { pluginId: 'builtin:notes', screenId: 'library', isSplit: false, params: {}, setParams: () => {}, inlineDrawer: true }))))
+      e(getNotesComponents().NotesLibraryScreen, { pluginId: 'builtin:notes', screenId: 'library', isSplit: false, params: {}, setParams: () => {}, inlineDialog: true }))))
     assert.ok(html.includes('笔记库') && html.includes('笔记助手') && html.includes('正在加载笔记库...') && !EMOJI_RE.test(html))
   })
 

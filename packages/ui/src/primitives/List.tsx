@@ -25,7 +25,7 @@ export interface ListRowProps extends Omit<React.ComponentPropsWithoutRef<'div'>
   tone?: ListRowTone
   disabled?: boolean
   interactive?: boolean
-  onSelect?: () => void
+  onSelect?: (event: React.MouseEvent<HTMLElement>) => void
   'aria-label'?: string
   children?: React.ReactNode
 }
@@ -124,7 +124,7 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
         LIST_ROW_TONE_CLASS[tone],
         className,
       )}
-      onClick={isInteractive ? (e) => { if (!disabled && shouldTriggerSurfaceClick(e)) onSelect() } : undefined}
+      onClick={isInteractive ? (e) => { if (!disabled && shouldTriggerSurfaceClick(e)) onSelect(e) } : undefined}
       {...rest}
     >
       <div className="helmx-list-row-line">
@@ -135,7 +135,7 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
             disabled={disabled}
             aria-pressed={selected}
             aria-label={ariaLabel}
-            onClick={(e) => { e.stopPropagation(); if (!disabled) onSelect() }}
+            onClick={(e) => { e.stopPropagation(); if (!disabled) onSelect(e) }}
           >
             {mainContent}
           </button>
