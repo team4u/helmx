@@ -158,7 +158,7 @@ const RESUME_FAILED_INPUT_SCHEMA = s.object({
 
 const RESUME_FAILED_OUTPUT_SCHEMA = s.object({
   resumed: s.array(s.anyObject()),
-  skipped: s.array(s.object({ runId: s.string(), reason: s.string() })),
+  skipped: s.array(s.object({ runId: s.string(), reason: s.string(), kind: s.enum(['not_resumable', 'failed'] as const) })),
 })
 
 const MARK_READ_INPUT_SCHEMA = s.object({
@@ -479,7 +479,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   ctx.action<Infer<typeof RESUME_FAILED_INPUT_SCHEMA>, unknown>({
     id: 'resume_failed',
-    description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or across all runs; non-recoverable items (non-failed, missing handle/spec, workflow_action_uncertain, crash_recovery_limit, or already superseded by resumedByRunId) are recorded in skipped without fabricating recovery.',
+    description: 'Batch resume recoverable failed workflows and background subagents for a conversation, standalone runs, or across all runs. Entries in skipped include a reason and distinguish ineligible runs (not_resumable) from errors during recovery (failed).',
     exposeToPrompt: false,
     inputSchema: RESUME_FAILED_INPUT_SCHEMA,
     outputSchema: RESUME_FAILED_OUTPUT_SCHEMA,
@@ -502,18 +502,18 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         .sort((a, b) => a.createdAt - b.createdAt)
 
       const resumed: Array<Record<string, unknown>> = []
-      const skipped: Array<{ runId: string; reason: string }> = []
+      const skipped: Infer<typeof RESUME_FAILED_OUTPUT_SCHEMA>['skipped'] = []
       for (const item of summaries) {
-        const verdict = workflows.inspectResumability(item.id)
-        if (!verdict.resumable) {
-          skipped.push({ runId: item.id, reason: verdict.reason })
-          continue
-        }
         try {
+          const verdict = workflows.inspectResumability(item.id)
+          if (!verdict.resumable) {
+            skipped.push({ runId: item.id, reason: verdict.reason, kind: 'not_resumable' })
+            continue
+          }
           if (item.conversationId !== undefined) assertCanSpawn(item.conversationId)
           resumed.push((await workflows.run({ resumeFromRunId: item.id })) as unknown as Record<string, unknown>)
         } catch (error) {
-          skipped.push({ runId: item.id, reason: error instanceof Error ? error.message : String(error) })
+          skipped.push({ runId: item.id, reason: error instanceof Error ? error.message : String(error), kind: 'failed' })
         }
       }
       syncRunsDoc?.()

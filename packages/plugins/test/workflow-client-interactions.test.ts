@@ -102,11 +102,28 @@ test('单卡后台子代理 Resume、工作台顶栏批量 Resume failed 与 run
     await act(async () => { batchBtn.click(); batchBtn.click() })
     assert.deepEqual(h2.log.actions.map((a) => [a.actionId, a.input]), [['resume_failed', { conversationId: 1 }]])
     assert.equal(batchBtn.disabled, true)
-    await act(async () => { resolveBatch?.({ resumed: [{ id: 'wf_r1' }, { id: 'wf_r2' }], skipped: [{ runId: 'wf_no', reason: 'workflow_action_uncertain' }] }) })
-    assert.ok(h2.log.notices.some((n) => n.message.includes('Resumed 2') && n.message.includes('skipped 1')))
-    await actClick(batchBtn)
-    await act(async () => { resolveBatch?.({ unexpected: true }) })
-    assert.equal(h2.log.notices.at(-1)?.tone, 'error')
+    const skipped = { runId: 'wf_no', reason: 'workflow_action_uncertain', kind: 'not_resumable' }
+    const failed = { runId: 'wf_f2', reason: 'Target node is offline', kind: 'failed' }
+    await act(async () => { resolveBatch?.({ resumed: [{ id: 'wf_r1' }], skipped: [skipped, failed] }) })
+    assert.deepEqual(h2.log.notices.splice(0), [{
+      tone: 'warning', message: 'Resume submitted for 1 run · Skipped 1 · Resume failed for 1 run',
+      options: { body: 'Skipped wf_no: workflow_action_uncertain · Resume failed wf_f2: Target node is offline' },
+    }])
+
+    for (const [result, notice] of [
+      [{ resumed: [], skipped: [skipped, failed] }, {
+        tone: 'error', message: 'Skipped 1 · Resume failed for 1 run',
+        options: { body: 'Skipped wf_no: workflow_action_uncertain · Resume failed wf_f2: Target node is offline' },
+      }],
+      [{ resumed: [], skipped: [skipped] }, { tone: 'warning', message: 'Skipped 1', options: { body: 'Skipped wf_no: workflow_action_uncertain' } }],
+      [{ resumed: [], skipped: [] }, { tone: 'info', message: 'No failed runs to resume.' }],
+      [{ resumed: [{ id: 'wf_r2' }], skipped: [] }, { tone: 'info', message: 'Resume submitted for 1 run' }],
+      [{ unexpected: true }, { tone: 'error', message: 'Invalid resume_failed response payload' }],
+    ]) {
+      await actClick(batchBtn)
+      await act(async () => { resolveBatch?.(result) })
+      assert.deepEqual(h2.log.notices.splice(0), [notice])
+    }
     h2.setRuns(1, batchRuns.map((r) => ({ ...r, resumedByRunId: 'wf_done' })))
     assert.equal([...ui.container.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Resume failed')), false)
   })

@@ -373,13 +373,16 @@ return { pong: "cluster-green-ok" }`
   assert.deepEqual([byName[0]?.id, byName[0]?.secondaryAction], ['workflow:sync-billing', undefined])
   assert.deepEqual(byName.find((i) => i.id === 'preset:preset-regular')?.secondaryAction, {
     label: { en: 'Run', 'zh-CN': '运行' }, icon: 'play', actionId: 'run', input: { preset: 'preset-regular' },
+    successNotice: { en: 'Run submitted for "普通账单同步"', 'zh-CN': '已提交「普通账单同步」的运行请求' }, noticeLevel: 'info',
   })
   const qp = await sp.search({ query: 'quick-ping', limit: 8 }, signal)
   assert.deepEqual(qp.find((i) => i.id === 'workflow:quick-ping')?.secondaryAction, {
     label: { en: 'Run', 'zh-CN': '运行' }, icon: 'play', actionId: 'run', input: { name: 'quick-ping' },
+    successNotice: { en: 'Run submitted for "quick-ping"', 'zh-CN': '已提交「quick-ping」的运行请求' }, noticeLevel: 'info',
   })
   assert.deepEqual(qp.find((i) => i.id === 'preset:preset-pinned')?.secondaryAction, {
     label: { en: 'Run', 'zh-CN': '运行' }, icon: 'play', actionId: 'run', input: { preset: 'preset-pinned' },
+    successNotice: { en: 'Run submitted for "置顶健康检查"', 'zh-CN': '已提交「置顶健康检查」的运行请求' }, noticeLevel: 'info',
     confirm: {
       title: { en: 'Confirm preset run', 'zh-CN': '确认运行预设' },
       description: { en: 'Launch preset "置顶健康检查" (quick-ping on local)?', 'zh-CN': '确定运行快捷预设“置顶健康检查”（quick-ping，目标：local）吗？' },

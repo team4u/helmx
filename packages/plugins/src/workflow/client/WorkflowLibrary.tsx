@@ -11,6 +11,7 @@ import {
 } from '@helmx/ui'
 import { usePluginContext, useScreenDialog } from '@helmx/plugin-client'
 import type { WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
+import { workflowRunSubmitted } from '../launch-copy.js'
 import { workflowReference } from '../reference-model.js'
 import { WorkflowLaunchForm, type RunTargetMode } from './WorkflowArgsForm.js'
 import { WorkflowPresetDialog, type PresetDraftSeed } from './WorkflowPresetDialog.js'
@@ -126,7 +127,10 @@ function WorkflowLibraryDialog({ item, initialRunSeed, inline, onClose, onDelete
     const dateRulePayload = rules.length > 0 ? { dateRules: rules } : {}
     const payload: Record<string, unknown> = { name: item.name, ...buildTargetPayload({ nodeId: draft.nodeId, cwd: draft.cwd, profileId: draft.profileId, args: resolved.args }), ...dateRulePayload }
     void runCtl.run('run', payload, {
-      onSuccess: (raw) => { onRunStarted(parseWorkflowRunResult(raw)) },
+      onSuccess: (raw) => {
+        ctx.notify(t(workflowRunSubmitted(item.name)), 'info')
+        onRunStarted(parseWorkflowRunResult(raw))
+      },
       onError: argsState.applyServerError,
     })
   }
@@ -381,9 +385,17 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     presetDrawer.openItem(NEW_PRESET_TOKEN, clearOthers('preset', true))
   }
 
-  const runQuick = (key: string, input: Record<string, unknown>, onAfter?: () => void) =>
-    void quickRunCtl.run('run', input, { key, onSuccess: (raw) => { const s = parseWorkflowRunResult(raw); if (s) setCachedRunsById((p) => ({ ...p, [s.id]: s })); onAfter?.() } })
-  const execPreset = (p: WorkflowPresetView) => runQuick(`preset:${p.id}`, { preset: p.id }, () => void presetsQuery.reload())
+  const runQuick = (key: string, name: string, input: { name: string } | { preset: string }, onAfter?: () => void) =>
+    void quickRunCtl.run('run', input, {
+      key,
+      onSuccess: (raw) => {
+        const run = parseWorkflowRunResult(raw)
+        if (run) setCachedRunsById((prev) => ({ ...prev, [run.id]: run }))
+        ctx.notify(t(workflowRunSubmitted(name)), 'info')
+        onAfter?.()
+      },
+    })
+  const execPreset = (p: WorkflowPresetView) => runQuick(`preset:${p.id}`, p.name, { preset: p.id }, () => void presetsQuery.reload())
 
   const extractRunSeed = (run: WorkflowRunSummary) => {
     if (run.argsRedacted) ctx.notify(t(COPY.runArgsRedactedNotice), 'warning')
@@ -502,7 +514,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                     meta={metaBadges.length > 0 ? metaBadges : undefined}
                     description={item.metadataError ? <span className="wf-lib-row-warn">{libMetadataErrorText(firstLineOf(item.metadataError, 120), locale)}</span> : item.description ? firstLineOf(item.description, 140) : t(COPY.libNoDescription)}
                     actions={quickRunnable ? (
-                      <Button variant="secondary" size="xs" icon="play" className="wf-quick-run-btn" pending={quickRunCtl.pendingKey === `wf:${item.name}`} disabled={quickRunCtl.pending} aria-label={`${t(COPY.libQuickRunAria)} ${item.name}`} title={t(COPY.libQuickRunAria)} onClick={(e) => { e.stopPropagation(); runQuick(`wf:${item.name}`, { name: item.name }) }}>
+                      <Button variant="secondary" size="xs" icon="play" className="wf-quick-run-btn" pending={quickRunCtl.pendingKey === `wf:${item.name}`} disabled={quickRunCtl.pending} aria-label={`${t(COPY.libQuickRunAria)} ${item.name}`} title={t(COPY.libQuickRunAria)} onClick={(e) => { e.stopPropagation(); runQuick(`wf:${item.name}`, item.name, { name: item.name }) }}>
                         {t(COPY.run)}
                       </Button>
                     ) : undefined}
@@ -530,7 +542,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
               </>
             }
             actions={resumableStandaloneCount > 0 ? (
-              <Button variant="secondary" size="sm" icon="rotate-cw" pending={batchResume.pending} title={libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)} aria-label={libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)} onClick={() => batchResume.resumeFailed({ standalone: true }, { onDone: () => void runsQuery.reload() })}>
+              <Button variant="secondary" size="sm" icon="rotate-cw" pending={batchResume.pending} title={libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)} aria-label={libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)} onClick={() => batchResume.resumeFailed({ standalone: true }, () => void runsQuery.reload())}>
                 <span className="pane-action-label">{libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)}</span>
               </Button>
             ) : undefined}

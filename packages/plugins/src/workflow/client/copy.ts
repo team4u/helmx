@@ -90,6 +90,8 @@ export const COPY = {
   workbenchLoadError: L('Failed to sync task state.', '任务状态同步失败。'),
   workbenchResumeTitle: L('Resume all resumable failed runs in this conversation', '恢复当前会话下所有可续跑的失败任务'),
   workbenchResumeNone: L('No failed runs to resume.', '没有需要恢复的失败任务。'),
+  workbenchResumeSkipped: L('Skipped', '已跳过'),
+  workbenchResumeFailed: L('Resume failed', '续跑失败'),
   defaultPhaseTitle: L('Other Steps', '其他步骤'),
   runNoNodes: L('No steps recorded yet.', '暂无执行步骤。'),
   runResultSection: L('Result', '执行结果'),
@@ -275,11 +277,13 @@ export const worktreeBadgeTitle = (branch: string, path: string | undefined, l: 
   return loc(l, `Isolated worktree: ${detail}`, `隔离工作树：${detail}`)
 }
 export const workbenchResumeFailedButton = (n: number, l: HelmxLocale = D) => loc(l, `Resume failed (${n})`, `恢复失败 (${n})`)
-export const workbenchResumeStarted = (resumed: number, skipped: number, l: HelmxLocale = D) =>
-  skipped > 0
-    ? loc(l, `Resumed ${resumed} failed run(s), skipped ${skipped}`, `已拉起 ${resumed} 个失败任务，跳过 ${skipped} 个`)
-    : loc(l, `Resumed ${resumed} failed run(s)`, `已拉起 ${resumed} 个失败任务`)
-export const workbenchResumeAllSkipped = (n: number, l: HelmxLocale = D) => loc(l, `No resumable runs (skipped ${n})`, `无可恢复任务（已跳过 ${n} 个）`)
+export const workbenchResumeOutcome = (resumed: number, skipped: number, failed: number, l: HelmxLocale = D) => {
+  const parts: string[] = []
+  if (resumed > 0) parts.push(loc(l, `Resume submitted for ${resumed} ${resumed === 1 ? 'run' : 'runs'}`, `已提交 ${resumed} 个续跑任务`))
+  if (skipped > 0) parts.push(loc(l, `Skipped ${skipped}`, `已跳过 ${skipped} 个任务`))
+  if (failed > 0) parts.push(loc(l, `Resume failed for ${failed} ${failed === 1 ? 'run' : 'runs'}`, `${failed} 个任务续跑失败`))
+  return parts.join(' · ')
+}
 export const workbenchResumeInvalidResult = (l: HelmxLocale = D) => loc(l, 'Invalid resume_failed response payload', '批量恢复返回结果格式无效')
 export const trayCountLabel = (blocked: number, running: number, total: number, l: HelmxLocale = D) =>
   blocked > 0 && running > 0
