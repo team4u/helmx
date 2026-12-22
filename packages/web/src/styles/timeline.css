@@ -116,8 +116,22 @@
 .msg-human-row:has(:focus-visible) .msg-hover-bar, .msg-ai-block:has(:focus-visible) .msg-hover-bar, .msg-hover-bar:active, .msg-hover-bar:focus-within, .msg-hover-bar:has([data-state='open']), .msg-hover-bar:has([data-copied='true']), .msg-hover-bar:has([data-copy-failed='true']) { opacity: 1; }
 .msg-hover-bar .btn { color: var(--fg-muted); }
 .msg-hover-bar .btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.msg-ai-process { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.msg-ai-process-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-left: 11px; padding-left: 10px; border-left: 1px solid var(--line-2); }
+/* Keep the hanging chevron inside the paint containment of historical turns. */
+.timeline-inner > :has(> .msg-ai-block > .msg-ai-process) {
+  --process-gutter: min(18px, var(--conversation-gutter));
+  margin-inline-start: calc(-1 * var(--process-gutter));
+  padding-inline-start: var(--process-gutter);
+}
+.msg-ai-process {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  margin-inline-start: calc(-1 * var(--process-gutter));
+}
+.msg-ai-process .helmx-timeline-row:not(.trace-group-steps *) { --timeline-row-start-inset: 0px; }
+.msg-ai-process > .helmx-timeline-row-container > .helmx-timeline-row { --timeline-row-body-gap: calc(var(--process-gutter) - 11px); }
+.msg-ai-process-body {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  margin-inline-start: 5px; padding-inline-start: calc(var(--process-gutter) - 6px); border-inline-start: 1px solid var(--line-2);
+}
 .msg-ai-process-body[hidden] { display: none; }
 .msg-ai-process-body > .msg-ai-body { color: var(--fg-secondary); font-size: var(--reading-secondary-font-size, 13.5px); line-height: 1.6; }
 .msg-ai-footer, .msg-human-footer { display: flex; align-items: center; flex-wrap: wrap; min-height: 20px; width: fit-content; max-width: 100%; }

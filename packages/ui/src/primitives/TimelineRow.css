@@ -3,6 +3,7 @@
 
 .helmx-timeline-row {
   --timeline-row-height: 26px; --timeline-row-inset: 8px; --timeline-row-gap: 7px;
+  --timeline-row-start-inset: var(--timeline-row-inset); --timeline-row-body-gap: var(--timeline-row-gap);
   --timeline-row-trailing-gap: 8px; --timeline-row-action-target: var(--control-h-xs);
   --timeline-row-action-pad: calc((var(--timeline-row-action-target) - 12px) / 2);
   --timeline-row-action-radius: var(--control-radius-xs);
@@ -15,10 +16,10 @@
   padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent;
   color: inherit; font: inherit; text-align: start;
 }
-.helmx-timeline-row-body { flex: 1; flex-wrap: nowrap; gap: var(--timeline-row-gap); overflow: hidden; }
-.helmx-timeline-row-body:first-child { padding-inline-start: var(--timeline-row-inset); }
+.helmx-timeline-row-body { flex: 1; flex-wrap: nowrap; gap: var(--timeline-row-body-gap); overflow: hidden; }
+.helmx-timeline-row-body:first-child { padding-inline-start: var(--timeline-row-start-inset); }
 .helmx-timeline-row[data-split] .helmx-timeline-row-body { padding-inline: calc((var(--timeline-row-height) - 1.4em) / 2); }
-.helmx-timeline-row-disclosure { flex: none; gap: var(--timeline-row-gap); padding-inline: var(--timeline-row-inset) var(--timeline-row-gap); box-sizing: border-box; }
+.helmx-timeline-row-disclosure { flex: none; gap: var(--timeline-row-gap); padding-inline: var(--timeline-row-start-inset) var(--timeline-row-gap); box-sizing: border-box; }
 .helmx-timeline-row-leading { display: flex; flex: none; align-items: center; gap: var(--timeline-row-gap); }
 .helmx-timeline-row-icon { display: flex; flex: none; color: var(--fg-muted); opacity: 0.65; }
 
