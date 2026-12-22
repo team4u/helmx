@@ -61,7 +61,7 @@ flowchart TD
 
 ### 3. 时间线紧凑轨迹（`StepsToolRow`）
 
-`StepsToolRow` 注册在 `toolView`（`replaceRow: true, foldable: true`），只消费 `props.presentationMeta` 渲染公共 `<TimelineRow>`（图标、当前步骤或完成摘要、`done/total` Badge 与状态灯；通过 `props.detail` 打开宿主详情，正文展示该次调用提交的步骤清单，原始输入输出由宿主提供；工具名、进度徽标与耗时永不截断，仅步骤摘要可省略）；因声明 `foldable: true`，过程更新会自动归入 `<StepGroup>` 折叠组内，不切碎思考/工具流，也不会挤占右侧会话大纲条目。
+`StepsToolRow` 注册在 `toolView`（`replaceRow: true, foldable: true`），只消费 `props.presentationMeta` 渲染公共 `<TimelineRow>`（图标、当前步骤或完成摘要、`done/total` Badge 与状态灯；通过 `props.detail` 打开宿主详情，`StepsToolDetail` 展示该次调用记录的步骤快照，原始输入输出由宿主提供；工具名、进度徽标与耗时永不截断，仅步骤摘要可省略）；因声明 `foldable: true`，过程更新会自动归入 `<StepGroup>` 折叠组内，不切碎思考/工具流，也不会挤占右侧会话大纲条目。
 
 **状态灯与进度徽标各表其意**：状态灯只表示这次 `update_steps` 调用正在运行或已完成；调用自身失败时不出失败灯与失败徽标，只在行左侧显示红叉（悬停 / 读屏可知名「失败」），摘要保留错误首行且不着色；清单里出现 `failed` 步骤不会把成功的调用标成失败；`done/total` 徽标只表达进度（清单进行中为强调色，全部完成为成功色，全部到终态但含失败为中性色）。哪一步失败由托盘的条目标签与摘要文字提示。
 
@@ -86,7 +86,7 @@ flowchart TD
 | 插件入口、工具与动作注册 | [`packages/plugins/src/steps.ts`](../../packages/plugins/src/steps.ts) |
 | 契约、Schema 与边界校验 | [`packages/plugins/src/steps/contracts.ts`](../../packages/plugins/src/steps/contracts.ts) |
 | 状态持久化与生命周期收敛 | [`packages/plugins/src/steps/state.ts`](../../packages/plugins/src/steps/state.ts) |
-| 前端组件与视图模型 | `packages/plugins/src/steps/client/`（`index.tsx`、`StepsActiveTray.tsx`、`StepsToolRow.tsx`、`models.ts`、`copy.ts`、`types.ts`、`styles.css`） |
+| 前端组件与视图模型 | `packages/plugins/src/steps/client/`（`index.tsx`、`StepsActiveTray.tsx`、`StepsToolRow.tsx`、`StepsToolDetail.tsx`、`models.ts`、`copy.ts`、`types.ts`、`styles.css`） |
 | 单测、集成与前端测试 | [`packages/plugins/test/steps-plugin.test.ts`](../../packages/plugins/test/steps-plugin.test.ts)、[`packages/plugins/test/steps-plugin.integration.test.ts`](../../packages/plugins/test/steps-plugin.integration.test.ts)、[`packages/web/test/steps-client-interactions.test.tsx`](../../packages/web/test/steps-client-interactions.test.tsx) |
 
 相关文档：

@@ -6,6 +6,8 @@
 .steps-tray-dismiss-btn { color: var(--fg-muted); }
 /* Tool detail: the saved checklist snapshot reuses the tray rows inside a hairline container. */
 .steps-detail-list { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); overflow: hidden; }
+.steps-detail-list .steps-tray-row-main { height: auto; min-height: var(--control-h-md); padding-block: 4px; }
+.steps-detail-list .steps-tray-row-title { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 @media (hover: hover) {
   .steps-tray-dismiss-btn:hover:not(:disabled) { color: var(--fg); }
 }

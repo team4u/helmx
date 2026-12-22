@@ -56,7 +56,7 @@ export function PlanToolDetail(props: ToolDetailProps): ReactNode {
   }
   if (meta?.kind === 'propose') {
     const artifactId = meta.artifactId
-    if (artifactId !== undefined) {
+    if (artifactId !== undefined && artifactId !== props.artifactRef) {
       facts.push({
         key: t(PLAN_COPY.approvedKvArtifact),
         value: <Button variant="inline" size="xs" icon="file-text" onClick={() => ctx.openArtifact(artifactId)}>{meta.artifactName ?? artifactId}</Button>,
